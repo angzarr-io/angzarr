@@ -4,12 +4,12 @@
 //! [`list_dead_letters`] answers them by pages, as the store has them.
 //!
 //! [`Kernel::put_back`] has the handler of each dead letter it is asked for given
-//! that event, and no later one, through the running handler
-//! ([`EventHandlers`](crate::EventHandlers)). What the stream recorded since
-//! comes with its next event, or with a catch-up ([`Kernel::catch_up`]); one that
-//! arrives while the dead letter's is handled follows at once, with what is missing
-//! before it (C-1159). So a stream that nothing happens on any more stays behind
-//! until it is caught up on. The call answers a [`PutBack`], which tells of
+//! that event, through the running handler
+//! ([`EventHandlers`](crate::EventHandlers)). Once it is handled, what the stream
+//! recorded since follows, in order and to the stream's end (C-1159), as the bus's
+//! ordinary work: no part of the call, which answers before it, and cut off by a stop
+//! like any other. One of those that fails is a dead letter of its own. The call
+//! answers a [`PutBack`], which tells of
 //! each dead letter as its event ends ([`PutBack::next`]): handled, failed again and
 //! why, or suspended. What became of it is read from the store: the handler's
 //! position is past the event, or the dead letter is still there. One whose event
@@ -20,7 +20,7 @@
 //! The dead letters are those kept as the call begins, in the order they were first
 //! kept: one that a stream has only since is not put back. A caller that
 //! leaves, dropping the [`PutBack`], has no further dead letter put back; the event in
-//! hand is finished. It is an operator's act: one line of the log says what it came
+//! hand is finished, and what waits behind it follows. It is an operator's act: one line of the log says what it came
 //! to ([`crate::log::ACTS`]).
 //!
 //! [`Kernel::put_back_by_age`] is a host's timer doing the same with one dead letter,
@@ -281,7 +281,7 @@ pub fn put_back_unopened(which: Option<&Which>, cause: StoreError) -> CodedError
 
 /// Dead letters being put back ([`Kernel::put_back`]), one by one. No task runs
 /// it: a dead letter is put back while [`PutBack::next`] is polled. Dropped, no
-/// further dead letter is; the event in hand is finished.
+/// further dead letter is; the event in hand is finished, and its stream goes on.
 #[must_use = "a dead letter is put back only while `next` is polled"]
 pub struct PutBack<P> {
     trying: Trying<P>,
@@ -351,7 +351,7 @@ where
         let stream = StreamKey::try_from(&letter.stream).map_err(unavailable)?;
         let past = letter.sequence + 1;
         let turned = loop {
-            let Some(asked) = runs.backfill(&stream, letter.sequence) else {
+            let Some(asked) = runs.put_back(&stream, letter.sequence) else {
                 return Err(stopped(name));
             };
             match ended(asked.await?.turned)? {

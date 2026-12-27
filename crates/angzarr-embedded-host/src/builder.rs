@@ -10,7 +10,7 @@ use angzarr_embedded::angzarr_ports::metrics::Metrics;
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_embedded::{
     Backoff, DeadLetterStore, EventHandlers, Misconfigured, OnRetryable, Publishes, Settings,
-    SnapshotPolicy, Spawn, StateCache, TimeLimit, WriteWatches,
+    SnapshotPolicy, Spawn, StateCache, TimeLimit, Timestamp, WriteWatches,
 };
 use angzarr_proto::v1::{ComponentKind, RuntimeCondition};
 use coded_diagnostic::Report;
@@ -59,6 +59,9 @@ pub struct AppBuilder<R: Stores> {
     /// The components that have a limit of their own
     /// ([`AppBuilder::component_within`]).
     pub(crate) components_within: BTreeMap<String, Option<Duration>>,
+    /// The policies and reactors that have a start time
+    /// ([`AppBuilder::component_handles_from`]).
+    pub(crate) start_times: BTreeMap<String, Timestamp>,
     /// Where what is recorded is published ([`AppBuilder::publish_to`]).
     pub(crate) publish: Option<Arc<dyn Publishes>>,
     /// The age that dead letters are put back at
@@ -191,6 +194,27 @@ impl<R: Stores> AppBuilder<R> {
         self
     }
 
+    /// Has one policy or reactor, `component` by the name it is registered as, begin a
+    /// stream that is new to it at the first event recorded at `start` or after
+    /// ([`Settings::component_handles_from`]): a fixed instant, the same at every start
+    /// of the application, never the time of the start. Until given, it is handed the
+    /// whole history. A stream that it has begun goes on from its position. Any other
+    /// name is refused at start ([`Misconfigured::UnknownComponent`]), a projector's
+    /// too, which needs the whole history.
+    ///
+    /// **Warning:** give it before the component first runs. Given later, a stream whose
+    /// very first event for that component is on the DLQ, and older than `start`, counts
+    /// as new: that event is passed over, and is never handled. Its dead letter
+    /// disappears once a later event of the stream is handled. Nothing prevents it.
+    pub fn component_handles_from(
+        mut self,
+        component: impl Into<String>,
+        start: Timestamp,
+    ) -> AppBuilder<R> {
+        self.start_times.insert(component.into(), start);
+        self
+    }
+
     /// How many calls from outside each aggregate has under way at most: one more
     /// is turned away at once, `ANGZARR_REASON_COMPONENT_BUSY`, which may be sent
     /// again. What the application's own policies send is not counted. 256 until
@@ -217,7 +241,8 @@ impl<R: Stores> AppBuilder<R> {
 
     /// Puts each dead letter back by itself once its latest failure is `age` old
     /// (BUS-STUCK-005), as an operator does ([`App::put_back`]), again and again
-    /// until its event is handled; that of a permanent failure never. Off until
+    /// until its event is handled, which has the stream go on with what waits behind
+    /// it; that of a permanent failure never. Off until
     /// given; an age of zero is refused at start
     /// ([`HostError::Register`]).
     ///
@@ -258,6 +283,18 @@ impl<R: Stores> AppBuilder<R> {
     /// How a step's retryable failure is retried ([`Settings::on_retryable`]).
     pub fn on_retryable(mut self, retry: OnRetryable) -> AppBuilder<R> {
         self.settings = self.settings.on_retryable(retry);
+        self
+    }
+
+    /// How many hops a message may be from the client's or outside message that began
+    /// its chain ([`Settings::max_hops`]), one number for the whole application: what
+    /// a policy or a reactor would send further is not sent, and the event that it
+    /// answered is a dead letter. 100 until given.
+    ///
+    /// **Warning:** the limit bounds how long a chain is, not how many messages it
+    /// sends. Handlers that send two for each event may double them at each hop.
+    pub fn max_hops(mut self, hops: NonZeroU32) -> AppBuilder<R> {
+        self.settings = self.settings.max_hops(hops);
         self
     }
 
@@ -305,7 +342,8 @@ impl<R: Stores> AppBuilder<R> {
     /// ([`App::catch_up`]).
     ///
     /// A time limit of zero, a limit for a component that is not there
-    /// ([`AppBuilder::component_within`]), an age of zero
+    /// ([`AppBuilder::component_within`]) or a start time for what is no policy or
+    /// reactor ([`AppBuilder::component_handles_from`]), an age of zero
     /// ([`AppBuilder::put_back_after`]), and a handler that cannot be fed (one with no aggregate to handle, or of
     /// another application's, or a policy or reactor of one that is nowhere)
     /// fails the start with why, a handler's a [`Misconfigured`]
@@ -317,7 +355,7 @@ impl<R: Stores> AppBuilder<R> {
     /// STARTING until all of that is done, and are cleared of it only
     /// then: an application refused at start never reports ready.
     pub async fn start(self) -> Result<App<R>, HostError> {
-        let wrong = self.wrong_limit();
+        let wrong = self.wrong_setting();
         let Some(spawn) = self.spawn else {
             self.conditions.set(RuntimeCondition::Stopping, "", None);
             self.host.shutdown().await;
@@ -346,6 +384,9 @@ impl<R: Stores> AppBuilder<R> {
                 Some(limit) => settings.component_within(component, limit),
                 None => settings.component_without_limit(component),
             };
+        }
+        for (component, start) in self.start_times {
+            settings = settings.component_handles_from(component, start);
         }
         let app = App {
             host: self.host,
@@ -382,9 +423,9 @@ impl<R: Stores> AppBuilder<R> {
         Ok(app)
     }
 
-    /// The first limit that was not meant: of a component that is not there, or
-    /// zero.
-    fn wrong_limit(&self) -> Option<Misconfigured> {
+    /// The first setting that was not meant: of a component that is not there, or a
+    /// limit of zero.
+    fn wrong_setting(&self) -> Option<Misconfigured> {
         let unknown = self.unknown_component();
         let unknown = unknown.map(|component| Misconfigured::UnknownComponent { component });
         unknown.or_else(|| self.zero_limit())
@@ -408,15 +449,20 @@ impl<R: Stores> AppBuilder<R> {
     }
 
     /// The first component given a limit that the application does not run, or
-    /// whose calls have none.
+    /// whose calls have none; or given a start time, and no policy or reactor.
     fn unknown_component(&self) -> Option<String> {
         let registry = self.settings.registry();
         let limits = |name: &&String| {
             let kind = registry.kind_of(name);
             kind.is_some_and(|kind| kind != ComponentKind::Ingester)
         };
-        let mut limited = self.components_within.keys();
-        limited.find(|name| !limits(name)).cloned()
+        let begins = |name: &&String| {
+            use ComponentKind::{Policy, Reactor};
+            matches!(registry.kind_of(name), Some(Policy | Reactor))
+        };
+        let limited = self.components_within.keys().filter(|name| !limits(name));
+        let started = self.start_times.keys().filter(|name| !begins(name));
+        limited.chain(started).next().cloned()
     }
 }
 

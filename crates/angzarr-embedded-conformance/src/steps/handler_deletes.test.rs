@@ -259,7 +259,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^once "inventory" can be reached and the dead letter is put back, "inventory" "([\w-]+)" is deleted, the dead letter has left the DLQ, and "\w+" is handed (\w+) once order "([\w-]+)" has its next event$"#,
+        r#"^once "inventory" can be reached and the dead letter is put back, "inventory" "([\w-]+)" is deleted, the dead letter has left the DLQ, and "\w+" is then handed (\w+)$"#,
         |w, c| {
             Box::pin(async move {
                 let back = w.remotes.remove("inventory").expect("away").away(None);
@@ -272,9 +272,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                     "{left:?}"
                 );
                 assert_eq!(w.letters(), []);
-                assert!(!was_handed(w, c.text(1)));
-                let order = w.cover("order", c.text(2));
-                w.record(&order, "OrderShipped", None).await;
                 assert!(was_handed(w, c.text(1)));
             })
         },

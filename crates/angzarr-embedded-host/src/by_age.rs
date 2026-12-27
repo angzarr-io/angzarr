@@ -4,7 +4,8 @@
 //! sleeps on the host's time until the oldest failure that can pass is as old as
 //! the host said, and puts that dead letter back as an operator does, but for
 //! what the log says of it ([`Kernel::put_back_by_age`]). One after the other: what came due together after a long
-//! outage is not handed out at once.
+//! outage is not handed out at once. What waits behind a dead letter in its stream
+//! follows by itself, and the next dead letter does not wait for it.
 //!
 //! - **It looks only when there is something to find.** As the store opens it reads
 //!   which dead letter is the first ([`DeadLetterStore::next_passing`]), and again

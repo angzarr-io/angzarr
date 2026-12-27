@@ -398,6 +398,8 @@ where
         let position = port.position(name, &cover).await.map_err(unavailable)?;
         let outcome = match &turned {
             None => CatchUpOutcome::Level,
+            // All of them older than its start time: nothing was owed.
+            Some(Turned::To { .. }) if position == from => CatchUpOutcome::Level,
             Some(_) if position >= head => CatchUpOutcome::CaughtUp,
             Some(Turned::Paused) => CatchUpOutcome::Suspended,
             Some(_) => CatchUpOutcome::Failed,

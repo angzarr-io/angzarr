@@ -33,14 +33,14 @@ between them.
 a delete goes last; what depends on something having happened follows the event that records it. Any aggregate may be the target. It
 follows from the message's type; if several aggregates take the type, or it is unknown here, the cover names which one. The
 coordinator adds the rest of the [envelope](../../prior-art.md#envelope): the id (Aggregates), the [correlation](../../prior-art.md#correlation-identifier), the cause, and how many reactions led to this message.
-angzarr counts them, so that an endless ring can be seen, but never stops one. A handler states no expected
+angzarr counts them, and stops a chain that goes on past a limit (Bus, *When it fails*). A handler states no expected
 sequence: sequences are for control, not data (Aggregates). The target decides on its present state.
 
 **A wrong message is a permanent failure.** A handler declares the types it sends. A type not declared or a missing
 root is found before any of the answer is sent. A message that its target cannot read or does not know is the
 handler's error too, not a refusal; what other targets took stands. A policy may send
 to any stream, the one whose event it answers included. While an application runs, angzarr does not look for messages that go
-round in circles; the generator is to warn of them *(planned)* (Code generation, *When a declaration is wrong*).
+round in circles, it only counts; the generator is to warn of circles *(planned)* (Code generation, *When a declaration is wrong*).
 
 **A fact that any aggregate may take**, such as the scheduler's alarm, is different: if its target does not take it, there
 is an alert, no dead letter, and the event counts as handled. One such target must not stop a handler that serves all.
@@ -149,8 +149,8 @@ A corrected projector gets a new name and is backfilled beside the old one (a [b
 is whole. The answer to the backfill tells how each stream ended; then the application points its readers to the new one.
 Both projectors run in one process, for now.
 
-A handler whose name is new is given the whole history, also if it sends or acts. For the exceptions, mostly reactors, the platform can
-set a start time (Bus).
+A handler whose name is new is given the whole history, also if it sends or acts. The platform can give a policy or a reactor, never a projector,
+a start time (Bus).
 
 ## Deletes, ends and shreds
 **Told of a delete.** A handler has copies of its own to erase. So a delete is given to every handler of the stream, as its

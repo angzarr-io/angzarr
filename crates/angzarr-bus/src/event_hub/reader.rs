@@ -54,6 +54,27 @@ pub(super) struct Through {
     /// The next of these and no more ([`Hub::backfill`](super::Hub::backfill)):
     /// the call tells nobody of its stream, so nothing is owed for it.
     pub(super) only: bool,
+    /// Once they are handled the stream is owed to its end, as the store has it
+    /// ([`Hub::put_back`](super::Hub::put_back)).
+    pub(super) goes_on: bool,
+}
+
+impl Through {
+    /// The event at the handler's position, up to the one at `sequence`.
+    pub(super) fn one(sequence: u64, goes_on: bool) -> Through {
+        Through {
+            head: sequence.saturating_add(1),
+            only: true,
+            goes_on,
+        }
+    }
+
+    /// Whether a turn that ended with the handler at `next`, having handled
+    /// something, says nothing of what the stream is owed: an operator asked for
+    /// that event and no more, or is to ask for the next one.
+    fn owes_nothing(&self, next: u64) -> bool {
+        self.only && !(self.goes_on && next >= self.head)
+    }
 }
 
 /// An instance has the stream until this is ended. Dropped before, by a caller
@@ -244,7 +265,8 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
                 Some(first) if missing => most.min(first - position),
                 _ => most,
             };
-            match self.events.book(stream, position, span, task.told).await? {
+            let goes_to = |end| self.goes_to(stream, task, end);
+            match self.events.book(stream, position, span, goes_to).await? {
                 Read::Book(read, end) => (book, seen) = (read, end),
                 Read::End => {}
             }
@@ -257,6 +279,16 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
         }
         let seen = seen.max(book.next);
         Ok(Read::Book(book, seen))
+    }
+
+    /// How far `stream` goes, which the store has to `end`: as far as the `task` was
+    /// told, unless that was of a save that never landed. Who asks for an event is not
+    /// told that it is handled for that ([`Roots::goes_to`]).
+    fn goes_to(&self, stream: &StreamKey, task: &Task, end: u64) -> u64 {
+        match task.asked {
+            Some(asked) if asked.head > end => task.told,
+            _ => locked(&self.mail).goes_to(stream, task.told, end),
+        }
     }
 
     /// Give the handler `pages`, from its position on, of a stream `seen` to go
@@ -431,7 +463,8 @@ impl<H: Handler, S: EventRead + 'static> Step for Reader<H, S> {
             let task = Task {
                 asked: Some(request),
                 told: head.max(request.head),
-                look,
+                // How far the stream goes, only the store says.
+                look: look || request.goes_on,
                 failures: failures(hold),
                 cancellation,
             };
@@ -439,8 +472,12 @@ impl<H: Handler, S: EventRead + 'static> Step for Reader<H, S> {
             let ended = turn.ended.insert(ended);
             let turned = ended.turned(request.head);
             // One that found its events handled learned nothing of the rest,
-            // nor of what holds it; and for an operator's nothing is owed.
-            let as_it_was = matches!(ended, Ended::At { .. }) && (request.only || answer.is_none());
+            // nor of what holds it; and for an operator's nothing is owed, but
+            // behind an event that he put back.
+            let as_it_was = match ended {
+                Ended::At { next, .. } => answer.is_none() || request.owes_nothing(*next),
+                _ => false,
+            };
             let outcome = (!as_it_was).then(|| ended.outcome());
             Answered {
                 answer: Ok(Called { turned, answer }),

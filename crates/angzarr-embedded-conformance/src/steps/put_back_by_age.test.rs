@@ -38,29 +38,46 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     given(
-        r#"^the (?:projector|policy|reactor) "\w+" (answered UNAVAILABLE|failed INTERNAL) on the (\w+) event of order "([\w-]+)", which left a dead letter, and can handle it now$"#,
+        r#"^the (?:projector|policy|reactor) "\w+" (answered UNAVAILABLE|failed INTERNAL) on the (\w+) event of order "([\w-]+)", which left a dead letter, and (\w+) was recorded behind it$"#,
         |w, c| {
             Box::pin(async move {
                 let why = match c.text(0) {
                     "failed INTERNAL" => internal(UNHANDLED),
                     _ => unavailable(UNHANDLED),
                 };
-                for (order, why) in [(c.text(2), why), (AFTER_IT, unavailable(UNHANDLED))] {
+                let away = unavailable(UNHANDLED);
+                let its = [c.text(1), c.text(3)];
+                for event in its {
+                    w.business("order").sent(&format!("Record{event}"));
+                }
+                for (order, events, why) in
+                    [(c.text(2), &its[..], why), (AFTER_IT, &its[..1], away)]
+                {
                     let order = w.cover("order", order);
                     sticks_on(w, &order, Some(why));
-                    w.record(&order, c.text(1), None).await;
-                    sticks_on(w, &order, None);
+                    for event in events {
+                        w.record(&order, event, None).await;
+                    }
                 }
                 w.dlq.before = w.letters();
                 assert_eq!(w.dlq.before.len(), 2);
             })
         },
     ),
+    given(
+        r#"^the (?:projector|policy|reactor) "\w+" can handle both now$"#,
+        |w, _| {
+            for letter in w.letters() {
+                sticks_on(w, &letter.stream, None);
+            }
+            done()
+        },
+    ),
     when(
         r#"^an hour has passed since that failure, and order "([\w-]+)" records nothing more$"#,
         |w, c| {
             let order = w.cover("order", c.text(0));
-            assert_eq!(w.pages(&order).len(), 1);
+            assert_eq!(w.pages(&order).len(), 2);
             w.hosted().clock.advance(HOUR);
             until("what was due had its turn", || {
                 let after_it = w.cover("order", AFTER_IT);
@@ -70,15 +87,18 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r"^the handler handles (\w+), and the dead letter has left the DLQ$",
+        r"^the handler handles (\w+) and then (\w+), and the dead letter has left the DLQ$",
         |w, c| {
             let (name, before) = (the_handler(w), w.dlq.before[0].clone());
+            until("the handler is at the stream's end", || {
+                w.position(&name, &before.stream) == 2
+            });
             assert_eq!(w.letters(), []);
-            assert_eq!(w.position(&name, &before.stream), 1);
             let handed = handed_on(w, &name, &before.stream);
-            assert!(handed.iter().all(|event| event == c.text(0)), "{handed:?}");
             let tries = usize::try_from(before.failures).expect("few");
-            assert_eq!(handed.len(), tries + 1, "put back once");
+            let (failed, handled) = handed.split_at(tries);
+            assert!(failed.iter().all(|event| event == c.text(0)), "{handed:?}");
+            assert_eq!(handled, [c.text(0), c.text(1)], "each once");
             done()
         },
     ),
@@ -89,7 +109,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             assert_eq!(w.letters(), w.dlq.before[..1]);
             assert_eq!(w.letters()[0].stream, order);
             let handed = handed_on(w, &the_handler(w), &order);
-            assert_eq!(handed, [PLACED], "the one time that it failed");
+            assert_eq!(handed, [PLACED; 2], "each time that it failed");
             done()
         },
     ),

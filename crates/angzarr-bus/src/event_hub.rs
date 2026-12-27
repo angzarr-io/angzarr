@@ -16,7 +16,8 @@
 //! from the handler's position on it, and is owed to the highest head that
 //! anybody told of or a read found. A head says two things only: that the store
 //! must have as much, and when who told of it is answered. The one exception is
-//! an operator's backfill ([`Hub::backfill`]).
+//! an operator's backfill ([`Hub::backfill`]); behind a dead letter that he put back
+//! the stream is owed again ([`Hub::put_back`]).
 //!
 //! A free instance takes the stream waiting longest, one that a caller waits
 //! for before all others, and gives it one turn: the handler's position is
@@ -62,7 +63,8 @@
 //!   the host's curve with no further call. Nothing is written.
 //! - **An event its handler gave up** ([`Handled::Stopped`]) has its dead letter in
 //!   the handler's own write. The stream is let go, with what waited behind the
-//!   event, the position at the event, and the stream's next event has it handed
+//!   event, the position at the event, and the stream's next event, or an
+//!   operator who puts it back ([`Hub::put_back`]), has it handed
 //!   again, before anything after it. The next event is the first told of once
 //!   the dead letter's write has begun ([`Book::mark`]).
 //! - **A handler that is paused on a stream** ([`Handler::paused`]) is not
@@ -444,7 +446,12 @@ impl<H: Handler> Hub<H> {
         head: u64,
         deadline: Deadline,
     ) -> BoxFuture<'static, Result<Called<H::Answer>, CodedError>> {
-        self.ask(stream, Through { head, only: false }, deadline)
+        let request = Through {
+            head,
+            only: false,
+            goes_on: false,
+        };
+        self.ask(stream, request, deadline)
     }
 
     /// [`Hub::call`] for an operator who catches a handler up: it is handed one
@@ -463,8 +470,25 @@ impl<H: Handler> Hub<H> {
         stream: &StreamKey,
         sequence: u64,
     ) -> BoxFuture<'static, Result<Called<H::Answer>, CodedError>> {
-        let head = sequence.saturating_add(1);
-        self.ask(stream, Through { head, only: true }, Deadline::NONE)
+        self.ask(stream, Through::one(sequence, false), Deadline::NONE)
+    }
+
+    /// [`Hub::backfill`] of a dead letter's event, the one at `sequence`: once that is
+    /// handled the stream is owed to its end, as if somebody had told of it. The call
+    /// is answered before that and has no part in it: what follows is handed in turns
+    /// of its own, whether or not the operator stays, and one that fails is a failure
+    /// like any other. A handler that was past the event already has nothing put back,
+    /// and nothing is owed.
+    ///
+    /// # Errors
+    ///
+    /// As of [`Hub::call`].
+    pub fn put_back(
+        &self,
+        stream: &StreamKey,
+        sequence: u64,
+    ) -> BoxFuture<'static, Result<Called<H::Answer>, CodedError>> {
+        self.ask(stream, Through::one(sequence, true), Deadline::NONE)
     }
 
     fn ask(

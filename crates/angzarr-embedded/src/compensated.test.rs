@@ -97,7 +97,8 @@ async fn a_compensated_command_is_not_sent_again_with_its_dead_letter() {
         while let Some(one) = back.next().await {
             one.expect("told of");
         }
-        assert_eq!(world.caught_up(1).await, CatchUpOutcome::CaughtUp);
+        // The compensation's event waited behind it, and follows.
+        live.quiet().await;
         stands_once(&world, &told, &[10, 99]);
     }
 }

@@ -94,6 +94,35 @@ async fn a_commit_whose_caller_left_is_still_handed_over() {
     assert_eq!(head.next_sequence, 1, "stored before it was told");
 }
 
+/// Why (ruling 592): the same with a commit that fails. Nobody had its answer, so its
+/// followers are told of what it was to write, its first event and its head, none of
+/// which is there: they cannot take the head for the stream's.
+#[tokio::test]
+async fn a_commit_that_failed_after_its_caller_left_is_told_of_with_no_event() {
+    let path = database();
+    let store = Arc::new(open_one(&path).await);
+    let s = main_stream("tasks", 1);
+    append(&*store, s, 0, &[page(0, 1)]).await.unwrap();
+    let (mut reached, release) = commits_held(&store).await;
+    let mut follower = store.follow();
+    let writer = Arc::clone(&store);
+    let three = [page(1, 1), page(2, 1), page(3, 1)];
+    let caller = tokio::spawn(async move { append(&*writer, s, 1, &three).await });
+    tokio::time::timeout(HANGS, reached.recv())
+        .await
+        .expect("SQLite is inside the commit");
+    caller.abort();
+    assert!(caller.await.expect_err("the caller left").is_cancelled());
+    // The hook refuses the commit, which SQLite then rolls back.
+    drop(release);
+    let told = tokio::time::timeout(HANGS, follower.next()).await;
+    let [told] = &told.expect("it is told of")[..] else {
+        panic!("one stream");
+    };
+    assert_eq!((told.from, told.head, told.pages.len()), (1, 4, 0));
+    assert_eq!(store.head(s).await.unwrap().next_sequence, 1, "none landed");
+}
+
 /// Why: a host opens one file for its commands and its handlers, as two
 /// stores over the same connections: a commit through one must reach the
 /// follower of the other, or its handlers hear of nothing. A store over
