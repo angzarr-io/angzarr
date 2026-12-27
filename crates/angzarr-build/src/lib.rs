@@ -1491,9 +1491,19 @@ fn reals(fs: &dyn Fs, paths: &[PathBuf]) -> Result<Vec<PathBuf>, BuildError> {
     paths.iter().map(|path| real(fs, path)).collect()
 }
 
-/// The text of the file at `path`.
+/// The text of the file at `path`; a link there to nothing is refused as one
+/// ([`BuildError::DanglingLink`]).
 fn read_text(fs: &dyn Fs, path: &Path) -> Result<String, BuildError> {
-    fs.read_to_string(path).map_err(|e| io(path, &e))
+    fs.read_to_string(path).map_err(|e| {
+        let absent = e.kind() == std::io::ErrorKind::NotFound;
+        match fs.read_link(path) {
+            Ok(target) if absent => BuildError::DanglingLink {
+                path: path.display().to_string(),
+                target: target.display().to_string(),
+            },
+            _ => io(path, &e),
+        }
+    })
 }
 
 /// Whether anything is at `path`; failing to find out is an error, never
@@ -1549,6 +1559,9 @@ pub enum BuildError {
     OutDirNotAbsolute { path: String },
     /// Reading or writing a file under `OUT_DIR`.
     Io { path: String, ext_err_txt: String },
+    /// The file to read at `path` is a symbolic link to `target`, where
+    /// nothing is. Left as it is.
+    DanglingLink { path: String, target: String },
     /// protoc could not run, or refused the protos.
     Protoc { ext_err_txt: String },
     /// prost-build failed.
@@ -1619,6 +1632,7 @@ impl Diagnostic for BuildError {
             BuildError::NoOutDir => code!("no-out-dir"),
             BuildError::OutDirNotAbsolute { .. } => code!("out-dir-not-absolute"),
             BuildError::Io { .. } => code!("io"),
+            BuildError::DanglingLink { .. } => code!("dangling-link"),
             BuildError::Protoc { .. } => code!("protoc"),
             BuildError::Prost { .. } => code!("prost"),
             BuildError::Buf { .. } => code!("buf"),
@@ -1640,6 +1654,10 @@ impl Diagnostic for BuildError {
             BuildError::Io { path, ext_err_txt } => vec![
                 ("path", path.as_str().into()),
                 ("ext_err_txt", ext_err_txt.as_str().into()),
+            ],
+            BuildError::DanglingLink { path, target } => vec![
+                ("path", path.as_str().into()),
+                ("target", target.as_str().into()),
             ],
             BuildError::Protoc { ext_err_txt }
             | BuildError::Prost { ext_err_txt }
@@ -1694,6 +1712,10 @@ fn error_samples() -> Vec<BuildError> {
         BuildError::Io {
             path: s(),
             ext_err_txt: s(),
+        },
+        BuildError::DanglingLink {
+            path: s(),
+            target: s(),
         },
         BuildError::Protoc { ext_err_txt: s() },
         BuildError::Prost { ext_err_txt: s() },

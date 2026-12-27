@@ -7,6 +7,7 @@
 no-out-dir = OUT_DIR is unset: run this from a build script
 out-dir-not-absolute = the output directory is "{ $path }", not an absolute path (Cargo's OUT_DIR is absolute): a relative one would write the generated files into the working directory
 io = { $path }: { $ext_err_txt }
+dangling-link = { $path } is a symbolic link to { $target }, where there is nothing: make its target, or remove the link
 protoc = protoc failed: { $ext_err_txt }
 prost = prost-build failed: { $ext_err_txt }
 no-vendored-options = { $root } is named as angzarr's proto root, but does not hold io/angzarr/v1/options.proto: vendor angzarr's protos there, or take them from angzarr-proto's embedded copy (AngzarrProtos::Embedded)

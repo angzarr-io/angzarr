@@ -199,10 +199,11 @@ fn a_dangling_link_at_a_file_of_the_authors_is_refused_and_left() {
         },
         &seed(),
     );
-    let Err(BuildError::Io { path, .. }) = &refused else {
+    let Err(BuildError::DanglingLink { path, target }) = &refused else {
         panic!("{refused:?}");
     };
     assert_eq!(path, &link.display().to_string());
+    assert_eq!(target, "elsewhere/angzarr.yaml");
     assert!(file_system::Fs::read_link(&real_fs(), &link).is_ok());
     assert!(!crate::disk::exists(root.join("Cargo.toml")));
 }
