@@ -1194,37 +1194,44 @@ async fn an_open_that_is_dropped_leaves_no_backup_that_nothing_needs() {
 
 /// Why (STORE-OPEN-002): SQLite ends a commit that it was sent, though the open
 /// that sent it is dropped. The copy is then the only one of the store as it was.
-/// The commit is held by a reader of a store in no WAL, and is known to have
-/// begun by nobody else being let in.
+/// The commit is held by SQLite's commit hook, which it calls from within a `COMMIT`
+/// of something written, and at no other time. Not by a reader whom nobody else is let
+/// in beside: a store in no WAL refuses one now and then before its commit too, its
+/// rolled-back journal taken for one left by a crash.
 #[tokio::test]
 async fn an_open_that_is_dropped_in_its_commit_leaves_the_backup() {
     use sqlx::Connection;
     let path = database();
-    let mut conn = shipped_to(&path, 12).await;
-    let journal = "PRAGMA journal_mode = DELETE";
-    sqlx::query(journal).execute(&mut conn).await.unwrap();
-    let mut reader = conn.begin().await.unwrap();
-    super::ledger(&mut reader).await.unwrap();
+    shipped_to(&path, 12).await.close().await.unwrap();
     let settings = crate::connect::Settings {
-        busy_timeout: SignedDuration::from_secs(10),
+        connections: 1,
         ..crate::test_database::settings()
     };
     let fs = backs_up_on(&settings);
-    let opened = path.to_path_buf();
-    let open =
-        tokio::spawn(async move { crate::connect::to_write(&opened, &settings).await.map(drop) });
-    let mut other = connected(&path).await;
-    let at_once = "PRAGMA busy_timeout = 0";
-    sqlx::query(at_once).execute(&mut other).await.unwrap();
-    while super::ledger(&mut other).await.is_ok() {
-        assert!(!open.is_finished(), "the reader holds its commit up");
-        tokio::task::yield_now().await;
-    }
+    let connections = crate::connect::file(
+        super::writing_options(&path, true, &settings),
+        settings.backups.of(&path, settings.backer.as_ref()),
+        &settings,
+    );
+    let connections = connections.await.unwrap();
+    let (inside, mut reached) = tokio::sync::mpsc::unbounded_channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let mut conn = connections.taken().await.unwrap();
+    let mut handle = conn.lock_handle().await.unwrap();
+    handle.set_commit_hook(move || inside.send(()).is_ok() && released.recv().is_ok());
+    drop(handle);
+    drop(conn);
+    let open = tokio::spawn(async move {
+        let opened = super::opened_over(connections, &crate::sqlite::MIGRATOR, &settings);
+        opened.await.map(drop)
+    });
+    let committing = tokio::time::timeout(Duration::from_secs(10), reached.recv()).await;
+    committing
+        .expect("no hang")
+        .expect("it is inside its commit");
     open.abort();
     assert!(open.await.unwrap_err().is_cancelled());
-    other.close().await.unwrap();
-    reader.rollback().await.unwrap();
-    conn.close().await.unwrap();
+    release.send(()).unwrap();
     let latest = PINNED.len() as u64;
     assert_eq!(left_beside(&path, fs).await, (latest, 1));
 }

@@ -541,6 +541,16 @@ pub(crate) async fn open_writing(
         settings,
     )
     .await?;
+    opened_over(connections, migrator, settings).await
+}
+
+/// `connections`, just made, their store brought up to date
+/// ([`brought_up_to_date`]).
+async fn opened_over(
+    connections: SqliteConnections,
+    migrator: &Migrator,
+    settings: &Settings,
+) -> Result<SqliteConnections, StoreError> {
     let ready = brought_up_to_date(&connections, migrator, settings).await;
     settled(connections, ready).await
 }

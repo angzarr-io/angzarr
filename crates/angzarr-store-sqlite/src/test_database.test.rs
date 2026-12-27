@@ -3,6 +3,7 @@
 //! and on a panic alike. Every test of this crate that puts a file on disk
 //! takes its path from here.
 
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::Once;
 use std::time::Duration;
@@ -68,17 +69,23 @@ pub(crate) fn read(path: &Path) -> Vec<u8> {
 /// the file itself, its write-ahead log and its rollback journal, each by
 /// name. Not its `-shm`, which holds page numbers and no row, and which
 /// SQLite's locks are on: closing any descriptor of it lets them go.
+///
+/// A store that was let go of may still be closing on its connections'
+/// threads, which moves the log into the database and removes it. So each
+/// file is read in one step, one that is gone holding nothing, and the
+/// database last: what leaves the log is then found there.
 pub(crate) fn holding(path: &Path, marker: &str) -> Vec<String> {
     let mut files = Vec::new();
-    for suffix in ["", "-wal", "-journal"] {
+    for suffix in ["-wal", "-journal", ""] {
         let mut file = path.as_os_str().to_owned();
         file.push(suffix);
         let file = PathBuf::from(file);
-        let held = exists(&file)
-            && read(&file)
-                .windows(marker.len())
-                .any(|bytes| bytes == marker.as_bytes());
-        if held {
+        let bytes = match real().read(&file) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == ErrorKind::NotFound => continue,
+            Err(e) => panic!("read {}: {e}", file.display()),
+        };
+        if bytes.windows(marker.len()).any(|b| b == marker.as_bytes()) {
             files.push(file.file_name().unwrap().to_string_lossy().into_owned());
         }
     }
