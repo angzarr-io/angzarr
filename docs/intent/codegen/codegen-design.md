@@ -51,7 +51,8 @@ that records an event is worked out from the commands and facts that emit it, an
 its events. A policy or a reactor with events of two is refused.
 
 A command, a fact and a refusal stand in the package of their aggregate: together they are its contract. Its state may
-stand elsewhere, so that it can change without a new version of the commands. A fact that any aggregate may take, such
+stand elsewhere, so that it can change without a new version of the commands. So may an event, and any type that a
+message holds: a package may hold types alone. A fact that any aggregate may take, such
 as the scheduler's, names no aggregate. It stands in its sender's package, and each aggregate that takes it lists it
 among its facts. It says nothing of what an aggregate records, so it is answered only with events that a command or fact of
 that aggregate's own emits.
@@ -84,7 +85,9 @@ An aggregate has one more for each event it records, which brings the state up t
 be left empty, but not left out, so an event added later cannot be forgotten.
 
 What a function may answer is a closed choice: the events or refusals declared for that command, or the messages
-declared for that handler. What a handler answers to a refusal, its [compensation](../../prior-art.md#compensating-transaction), is one fact of the aggregate that it follows, or none; no target is named. A fact's function has no way to refuse.
+declared for that handler. Several events are answered as the list that they stand in; a list of any of the aggregate's
+events is no answer. Two inputs of one aggregate that record the same events, and are refused with the same refusals, have
+one type of answer, named after the one that the aggregate takes first; the other's name is another name of it. What a handler answers to a refusal, its [compensation](../../prior-art.md#compensating-transaction), is one fact of the aggregate that it follows, or none; no target is named. A fact's function has no way to refuse.
 Any answer of an aggregate may also end its stream, or be the end alone, and nothing can be added after that; no message
 declares it. The generated Python has no function for it *(planned)*.
 - **In a language that is checked before it runs**, a wrong or a missing answer does not build.
@@ -253,6 +256,7 @@ or the start, says is missing.
 | One event declares that it and another do not conflict | Both declare it | One line for each pair, and no check that two lists agree. The cost: whoever changes the other event does not see the promise. |
 | A sensitive field keeps its own type, and is marked *(planned)* | A wrapper message for each sensitive value | The type still says what the value is. The cost: a library that ignores the mark would send it in the clear, so all pass one shared test. |
 | A clashing name is refused | An underscore after it | The author sees his own names everywhere. The cost: he renames a field that another language would have allowed. |
+| Inputs that record the same share one type of answer | A type for each input | One function answers both. The cost: an event added to one input parts the types, and such a function no longer builds. |
 | A command's id comes from its caller; a fact's from its sender, or from marked fields | A random one when the message is built | Sending again is safe, for a command built anew too. The cost: each caller needs an id to give. |
 | One repository, by kind and then language | One for each language; `src/main/{language}`; language first | A contract change is one commit, and what must stay alike stands side by side. The cost: it is tested with every language's tools, and a folder that moves breaks users of Go, Python and C++. |
 | One version for all | A version for each library | One number to compare. The cost: a mended fault in one library releases them all, and a break in one is a major version for all. |

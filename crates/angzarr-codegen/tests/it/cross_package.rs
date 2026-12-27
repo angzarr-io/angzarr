@@ -224,3 +224,75 @@ fn test_a_command_or_fact_outside_its_aggregates_package_is_refused() {
         );
     }
 }
+
+/// The words of a package of types alone, which a seat's commands, refusals
+/// and events carry.
+const WORDS: (&str, &str) = (
+    "words/v1/words.proto",
+    r#"syntax = "proto3"; package words.v1;
+enum Reason { REASON_UNSPECIFIED = 0; REASON_BUSY = 1; }
+message Said { string text = 1; }
+"#,
+);
+
+/// A seat that refuses with the words' `Reason` and records `event`.
+fn seat(event: &str) -> String {
+    format!(
+        r#"syntax = "proto3"; package seat.v1;
+import "io/angzarr/v1/options.proto"; import "words/v1/words.proto";
+message Seat {{
+  option (io.angzarr.v1.component) = {{component_name: "seat" aggregate: {{aggregate: "seat"}}}};
+  message Takes {{ Open open = 1; }}
+}}
+message Open {{
+  option (io.angzarr.v1.command) = {{}};
+  message Emits {{ {event} opened = 1; }}
+  message Refuses {{ Closed closed = 1; }}
+}}
+message Opened {{}}
+message Closed {{ words.v1.Reason why = 1; optional words.v1.Reason then = 2; }}
+"#
+    )
+}
+
+const SEAT_WIRE: &[(&str, &str)] = &[("seat.v1", "crate::wire"), ("words.v1", "::words::wire")];
+const SEAT_DOMAIN: &[(&str, &str)] = &[
+    ("seat.v1", "crate::domain"),
+    ("words.v1", "::words::domain"),
+];
+
+/// The seat's layer and the words', the seat's event `event`.
+fn seat_layers(event: &str) -> (String, String) {
+    let files = &["seat/v1/seat.proto"];
+    let set = common::descriptors_of(&[WORDS, (files[0], &seat(event))], files);
+    let layers = markup_domain_with(&set, files, SEAT_WIRE, SEAT_DOMAIN).unwrap();
+    let of = |package: &str| {
+        let layer = layers.iter().find(|g| g.package == package).unwrap();
+        squash(&layer.source)
+    };
+    (of("seat.v1"), of("words.v1"))
+}
+
+/// Why: a refusal writes the wire name of each enum it carries into its
+/// diagnostic's args. An enum of another package named bare is a type that the
+/// layer does not hold, and the application does not compile.
+#[test]
+fn test_a_refusals_enum_of_another_package_is_named_at_its_packages_layer() {
+    let (layer, _) = seat_layers("Opened");
+    let arm = "::words::domain::Reason::Busy=>\"BUSY\"";
+    assert_eq!(layer.matches(arm).count(), 2, "{layer}");
+    assert!(!layer.contains("{Reason::Busy"), "{layer}");
+}
+
+/// Why: an aggregate may record an event that another package declares, and its
+/// layer, its adapter and the author's own files name each event bare. Its layer
+/// has to bring that name in, and the event's own layer has to say how it is
+/// written, or neither compiles.
+#[test]
+fn test_an_event_of_another_package_is_named_in_its_aggregates_layer() {
+    let (seat, words) = seat_layers("words.v1.Said");
+    assert!(seat.contains("pubuse::words::domain::Said;"), "{seat}");
+    let written = "impl::angzarr_embedded::markup::DomainMessageforSaid{";
+    assert!(words.contains(written), "{words}");
+    assert!(!seat.contains(written), "{seat}");
+}

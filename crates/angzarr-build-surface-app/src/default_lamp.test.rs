@@ -61,6 +61,24 @@ fn the_default_restore_refuses_a_snapshot() {
     );
 }
 
+/// Why: an aggregate may record an event, and say in its refusal an enum, that
+/// another package declares; the package of types alone writes and reads the event.
+/// Named where it is not, neither would build or be read back.
+#[test]
+fn an_event_and_a_refusals_enum_of_another_package_are_the_lamps() {
+    use crate::alarms::Severity;
+    let registry = Arc::new(registry());
+    let mut lamp = stream::<adapters::Lamp>();
+    let severity = Severity::High;
+
+    let dark = LampDark { severity };
+    assert!(dark.to_string().contains("HIGH"), "{dark}");
+
+    run(&mut lamp, &registry, 1, any(SwitchOn {})).unwrap();
+    let warned = run(&mut lamp, &registry, 2, any(Warn { severity }));
+    assert_eq!(warned, Ok(vec![any(Warned { severity })]));
+}
+
 /// A second implementation of the lamp's interface, written beside the
 /// first: it records a switch on every time, lit or not.
 #[derive(Clone, Debug, Default)]
@@ -79,7 +97,13 @@ impl Lamp for Flickering {
         Ok(Aimed { at: cmd.at.clone() }.into())
     }
 
+    fn warn(&self, _cmd: &Warn, _ctx: &Context) -> Result<WarnEmits<Self>, Failed<LampDark>> {
+        Ok(WarnEmits::none())
+    }
+
     fn apply_switched_on(_state: &mut Self, _event: &SwitchedOn, _page: &PageContext<'_>) {}
+
+    fn apply_warned(_state: &mut Self, _event: &Warned, _page: &PageContext<'_>) {}
 
     fn apply_aimed(_state: &mut Self, _event: &Aimed, _page: &PageContext<'_>) {}
 }

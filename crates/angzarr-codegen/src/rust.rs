@@ -137,7 +137,7 @@ pub(crate) fn markup_package(package: &Package, name: &str, paths: &Paths) -> St
         items.extend(payloads(component));
     }
     for refusal in refusals {
-        items.extend(refusal_diagnostic(refusal));
+        items.extend(refusal_diagnostic(refusal, &at));
     }
     items.extend(package.components.iter().map(choices_of_refusals));
     items.extend(package.components.iter().map(|c| client::items(c, &at)));
@@ -375,6 +375,7 @@ fn declared(file: syn::File) -> impl Iterator<Item = String> {
         syn::Item::Enum(item) => vec![item.ident],
         syn::Item::Struct(item) => vec![item.ident],
         syn::Item::Trait(item) => vec![item.ident],
+        syn::Item::Type(item) => vec![item.ident],
         syn::Item::Use(item) => imported(item.tree),
         _ => Vec::new(),
     });
@@ -407,9 +408,9 @@ pub(crate) fn wiring_layer(policies: &[&Component], items: &[String]) -> String 
     out
 }
 
-/// The facts of other packages that this one's aggregates take, each named here
-/// as its own package's layer names it; nothing where that is this layer's own
-/// path.
+/// The facts of other packages that this one's aggregates take, and the events of
+/// other packages that they record, each named here as its own package's layer
+/// names it; nothing where that is this layer's own path.
 fn taken_from_elsewhere(package: &Package, at: &Layer) -> TokenStream {
     let text = |package: &str| {
         let path = at.paths.domain.get(package);
@@ -421,7 +422,14 @@ fn taken_from_elsewhere(package: &Package, at: &Layer) -> TokenStream {
         .map(|fact| {
             let path = &at.paths.domain[fact.package_name()];
             let name = ident(fact.name());
-            let doc = format!(" `{}`, which any aggregate may take.", fact.full_name());
+            let shared = package.components.iter().any(|c| c.takes(fact));
+            let doc = match shared {
+                true => format!(" `{}`, which any aggregate may take.", fact.full_name()),
+                false => format!(
+                    " `{}`, an event that its package declares.",
+                    fact.full_name()
+                ),
+            };
             quote! {
                 #[doc = #doc]
                 pub use #path::#name;
@@ -432,12 +440,15 @@ fn taken_from_elsewhere(package: &Package, at: &Layer) -> TokenStream {
 
 /// The `DomainMessage` impl of every aggregate's state, and every input,
 /// refusal and event of the package's components this layer holds, of each
-/// state it holds of a component of another package, and of each fact it
+/// state and event it holds of an aggregate of another package, and of each fact it
 /// declares that any aggregate may take, each once.
 fn domain_messages(package: &Package, at: &Layer) -> TokenStream {
     let mut items = TokenStream::new();
-    let mut messages: Vec<&MessageDescriptor> =
-        package.states.iter().chain(&package.shared_facts).collect();
+    let mut messages: Vec<&MessageDescriptor> = package
+        .kept_elsewhere
+        .iter()
+        .chain(&package.shared_facts)
+        .collect();
     for component in &package.components {
         let declared = (component.state.iter())
             .chain(
@@ -856,7 +867,7 @@ fn handler_context(serving: bool) -> TokenStream {
 /// nested `Reason` enum as its `reason` field, the reason's wire name; its
 /// args the fields that are set, each by its proto name (see
 /// [`field_arg`]).
-fn refusal_diagnostic(message: &MessageDescriptor) -> TokenStream {
+fn refusal_diagnostic(message: &MessageDescriptor, at: &Layer) -> TokenStream {
     let name = ident(&message_name(message));
     let code = match refusal_reason(message) {
         Some(e) => {
@@ -873,7 +884,7 @@ fn refusal_diagnostic(message: &MessageDescriptor) -> TokenStream {
             quote!(#key)
         }
     };
-    let args: Vec<TokenStream> = message.fields().filter_map(|f| field_arg(&f)).collect();
+    let args: Vec<TokenStream> = message.fields().filter_map(|f| field_arg(&f, at)).collect();
     let args = if args.is_empty() {
         quote!(Vec::new())
     } else {
@@ -1012,7 +1023,7 @@ fn refusal_choice(input: &crate::model::Input) -> TokenStream {
 /// integer is its number, a string itself, an enum its value's wire
 /// name ([`wire_name`]), bytes their lower-case hex, a bool or a float
 /// its Rust text. A message, list or map field is not an arg (`None`).
-fn field_arg(field: &FieldDescriptor) -> Option<TokenStream> {
+fn field_arg(field: &FieldDescriptor, at: &Layer) -> Option<TokenStream> {
     if field.is_list()
         || field.is_map()
         || field.containing_oneof().is_some_and(|o| !o.is_synthetic())
@@ -1023,7 +1034,7 @@ fn field_arg(field: &FieldDescriptor) -> Option<TokenStream> {
     let value = match field.kind() {
         Kind::Message(_) => return None,
         Kind::Enum(e) => {
-            let ty = ident(&enum_name(&e));
+            let ty = at.domain(e.package_name(), &enum_name(&e));
             let arms = e.values().filter(|v| v.number() != 0).map(|v| {
                 let variant = ident(&camel(wire_name(&e, v.name())));
                 let wire = wire_name(&e, v.name());

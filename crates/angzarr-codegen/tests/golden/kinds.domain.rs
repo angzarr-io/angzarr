@@ -820,6 +820,16 @@ impl<S> PostEmits<S> {
         PostEmits::Then(::std::boxed::Box::new(self), step)
     }
 }
+impl<S> ::core::iter::FromIterator<Posted> for PostEmits<S> {
+    fn from_iter<I: IntoIterator<Item = Posted>>(events: I) -> Self {
+        PostEmits::Each(events.into_iter().map(PostEmits::Posted).collect())
+    }
+}
+impl<S> ::core::iter::FromIterator<PostEmits<S>> for PostEmits<S> {
+    fn from_iter<I: IntoIterator<Item = PostEmits<S>>>(events: I) -> Self {
+        PostEmits::Each(events.into_iter().collect())
+    }
+}
 impl<S> PostEmits<S> {
     /// These events, and then the stream's end: it keeps its events, its
     /// handlers are told, and it takes no other command or fact. It is
@@ -886,6 +896,21 @@ impl<S> OpenEmits<S> {
             ctx: &Context|
         step(state, ctx).map(Into::into));
         OpenEmits::Then(::std::boxed::Box::new(self), step)
+    }
+}
+impl<S> ::core::iter::FromIterator<Posted> for OpenEmits<S> {
+    fn from_iter<I: IntoIterator<Item = Posted>>(events: I) -> Self {
+        OpenEmits::Each(events.into_iter().map(OpenEmits::Posted).collect())
+    }
+}
+impl<S> ::core::iter::FromIterator<Noted> for OpenEmits<S> {
+    fn from_iter<I: IntoIterator<Item = Noted>>(events: I) -> Self {
+        OpenEmits::Each(events.into_iter().map(OpenEmits::Noted).collect())
+    }
+}
+impl<S> ::core::iter::FromIterator<OpenEmits<S>> for OpenEmits<S> {
+    fn from_iter<I: IntoIterator<Item = OpenEmits<S>>>(events: I) -> Self {
+        OpenEmits::Each(events.into_iter().collect())
     }
 }
 impl<S> OpenEmits<S> {
@@ -968,6 +993,31 @@ impl<S> FourEmits<S> {
         FourEmits::Then(::std::boxed::Box::new(self), step)
     }
 }
+impl<S> ::core::iter::FromIterator<Posted> for FourEmits<S> {
+    fn from_iter<I: IntoIterator<Item = Posted>>(events: I) -> Self {
+        FourEmits::Each(events.into_iter().map(FourEmits::Posted).collect())
+    }
+}
+impl<S> ::core::iter::FromIterator<Noted> for FourEmits<S> {
+    fn from_iter<I: IntoIterator<Item = Noted>>(events: I) -> Self {
+        FourEmits::Each(events.into_iter().map(FourEmits::Noted).collect())
+    }
+}
+impl<S> ::core::iter::FromIterator<Cleared> for FourEmits<S> {
+    fn from_iter<I: IntoIterator<Item = Cleared>>(events: I) -> Self {
+        FourEmits::Each(events.into_iter().map(FourEmits::Cleared).collect())
+    }
+}
+impl<S> ::core::iter::FromIterator<Closed> for FourEmits<S> {
+    fn from_iter<I: IntoIterator<Item = Closed>>(events: I) -> Self {
+        FourEmits::Each(events.into_iter().map(FourEmits::Closed).collect())
+    }
+}
+impl<S> ::core::iter::FromIterator<FourEmits<S>> for FourEmits<S> {
+    fn from_iter<I: IntoIterator<Item = FourEmits<S>>>(events: I) -> Self {
+        FourEmits::Each(events.into_iter().collect())
+    }
+}
 impl<S> FourEmits<S> {
     /// These events, and then the stream's end: it keeps its events, its
     /// handlers are told, and it takes no other command or fact. It is
@@ -1030,6 +1080,16 @@ impl<S> MaybeEmits<S> {
         MaybeEmits::Then(::std::boxed::Box::new(self), step)
     }
 }
+impl<S> ::core::iter::FromIterator<Posted> for MaybeEmits<S> {
+    fn from_iter<I: IntoIterator<Item = Posted>>(events: I) -> Self {
+        MaybeEmits::Each(events.into_iter().map(MaybeEmits::Posted).collect())
+    }
+}
+impl<S> ::core::iter::FromIterator<MaybeEmits<S>> for MaybeEmits<S> {
+    fn from_iter<I: IntoIterator<Item = MaybeEmits<S>>>(events: I) -> Self {
+        MaybeEmits::Each(events.into_iter().collect())
+    }
+}
 impl<S> MaybeEmits<S> {
     /// These events, and then the stream's end: it keeps its events, its
     /// handlers are told, and it takes no other command or fact. It is
@@ -1052,68 +1112,8 @@ impl ::angzarr_embedded::markup::Sendable for Maybe {
 impl ::angzarr_embedded::markup::Unrooted for Maybe {
     type Root = LedgerRoot;
 }
-/// What `MaybeBoth`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, `AndEnd` the stream's end after them, and `then` a step deciding more on the state `S` once they are applied, failing as `MaybeBoth` does. All of it is one decision, committed in one write.
-#[derive(Debug)]
-pub enum MaybeBothEmits<S> {
-    Posted(Posted),
-    Noted(Noted),
-    Each(Vec<MaybeBothEmits<S>>),
-    AndEnd(::std::boxed::Box<MaybeBothEmits<S>>),
-    Then(
-        ::std::boxed::Box<MaybeBothEmits<S>>,
-        ::angzarr_embedded::markup::Continuation<S, MaybeBothEmits<S>, Unrefusable>,
-    ),
-}
-impl<S> From<Posted> for MaybeBothEmits<S> {
-    fn from(value: Posted) -> Self {
-        MaybeBothEmits::Posted(value)
-    }
-}
-impl<S> From<Noted> for MaybeBothEmits<S> {
-    fn from(value: Noted) -> Self {
-        MaybeBothEmits::Noted(value)
-    }
-}
-impl<S> MaybeBothEmits<S> {
-    /// No event.
-    pub fn none() -> Self {
-        MaybeBothEmits::Each(Vec::new())
-    }
-    /// These events, then `next`'s.
-    pub fn and(self, next: impl Into<MaybeBothEmits<S>>) -> Self {
-        MaybeBothEmits::Each(vec![self, next.into()])
-    }
-    /// These events, then `step` on the state once they are
-    /// applied: what it records is recorded after them.
-    #[allow(clippy::result_large_err)]
-    pub fn then<O, F>(self, step: F) -> Self
-    where
-        O: Into<MaybeBothEmits<S>>,
-        F: FnOnce(&S, &Context) -> Result<O, Failed<Unrefusable>> + 'static,
-    {
-        let step = ::angzarr_embedded::markup::Continuation::new(move |
-            state: &S,
-            ctx: &Context|
-        step(state, ctx).map(Into::into));
-        MaybeBothEmits::Then(::std::boxed::Box::new(self), step)
-    }
-}
-impl<S> MaybeBothEmits<S> {
-    /// These events, and then the stream's end: it keeps its events, its
-    /// handlers are told, and it takes no other command or fact. It is
-    /// not reopened, and nothing can be added to this answer.
-    pub fn and_end(self) -> ::angzarr_embedded::markup::Ended<MaybeBothEmits<S>> {
-        ::angzarr_embedded::markup::Ended::of(
-            MaybeBothEmits::AndEnd(::std::boxed::Box::new(self)),
-        )
-    }
-}
-impl<S> From<::angzarr_embedded::markup::Ended<MaybeBothEmits<S>>>
-for MaybeBothEmits<S> {
-    fn from(ended: ::angzarr_embedded::markup::Ended<MaybeBothEmits<S>>) -> Self {
-        ended.into_answer()
-    }
-}
+/// What `MaybeBoth` records: the same events as `Open`, by the same type.
+pub type MaybeBothEmits<S> = OpenEmits<S>;
 impl ::angzarr_embedded::markup::Sendable for MaybeBoth {
     const AGGREGATE: &'static str = "ledger";
     const FACT: bool = false;
@@ -1165,6 +1165,21 @@ impl<S> BatchEmits<S> {
             ctx: &Context|
         step(state, ctx).map(Into::into));
         BatchEmits::Then(::std::boxed::Box::new(self), step)
+    }
+}
+impl<S> ::core::iter::FromIterator<Posted> for BatchEmits<S> {
+    fn from_iter<I: IntoIterator<Item = Posted>>(events: I) -> Self {
+        BatchEmits::Each(events.into_iter().map(BatchEmits::Posted).collect())
+    }
+}
+impl<S> ::core::iter::FromIterator<Noted> for BatchEmits<S> {
+    fn from_iter<I: IntoIterator<Item = Noted>>(events: I) -> Self {
+        BatchEmits::Each(events.into_iter().map(BatchEmits::Noted).collect())
+    }
+}
+impl<S> ::core::iter::FromIterator<BatchEmits<S>> for BatchEmits<S> {
+    fn from_iter<I: IntoIterator<Item = BatchEmits<S>>>(events: I) -> Self {
+        BatchEmits::Each(events.into_iter().collect())
     }
 }
 impl<S> BatchEmits<S> {
@@ -1223,6 +1238,11 @@ impl<S> RawEmits<S> {
         RawEmits::Then(::std::boxed::Box::new(self), step)
     }
 }
+impl<S> ::core::iter::FromIterator<RawEmits<S>> for RawEmits<S> {
+    fn from_iter<I: IntoIterator<Item = RawEmits<S>>>(events: I) -> Self {
+        RawEmits::Each(events.into_iter().collect())
+    }
+}
 impl<S> RawEmits<S> {
     /// These events, and then the stream's end: it keeps its events, its
     /// handlers are told, and it takes no other command or fact. It is
@@ -1273,6 +1293,21 @@ impl ArrivedEmits {
         ArrivedEmits::Each(vec![self, next.into()])
     }
 }
+impl ::core::iter::FromIterator<Posted> for ArrivedEmits {
+    fn from_iter<I: IntoIterator<Item = Posted>>(events: I) -> Self {
+        ArrivedEmits::Each(events.into_iter().map(ArrivedEmits::Posted).collect())
+    }
+}
+impl ::core::iter::FromIterator<Noted> for ArrivedEmits {
+    fn from_iter<I: IntoIterator<Item = Noted>>(events: I) -> Self {
+        ArrivedEmits::Each(events.into_iter().map(ArrivedEmits::Noted).collect())
+    }
+}
+impl ::core::iter::FromIterator<ArrivedEmits> for ArrivedEmits {
+    fn from_iter<I: IntoIterator<Item = ArrivedEmits>>(events: I) -> Self {
+        ArrivedEmits::Each(events.into_iter().collect())
+    }
+}
 impl ArrivedEmits {
     /// These events, and then the stream's end: it keeps its events, its
     /// handlers are told, and it takes no other command or fact. It is
@@ -1295,49 +1330,8 @@ impl ::angzarr_embedded::markup::Sendable for Arrived {
 impl ::angzarr_embedded::markup::Unrooted for Arrived {
     type Root = LedgerRoot;
 }
-/// What `Swept` records: exactly the events its `emits` lists, `Each` for several, in order, and `AndEnd` the stream's end after them.
-#[derive(Clone, Debug, PartialEq)]
-pub enum SweptEmits {
-    Posted(Posted),
-    Noted(Noted),
-    Each(Vec<SweptEmits>),
-    AndEnd(::std::boxed::Box<SweptEmits>),
-}
-impl From<Posted> for SweptEmits {
-    fn from(value: Posted) -> Self {
-        SweptEmits::Posted(value)
-    }
-}
-impl From<Noted> for SweptEmits {
-    fn from(value: Noted) -> Self {
-        SweptEmits::Noted(value)
-    }
-}
-impl SweptEmits {
-    /// No event.
-    pub fn none() -> Self {
-        SweptEmits::Each(Vec::new())
-    }
-    /// These events, then `next`'s.
-    pub fn and(self, next: impl Into<SweptEmits>) -> Self {
-        SweptEmits::Each(vec![self, next.into()])
-    }
-}
-impl SweptEmits {
-    /// These events, and then the stream's end: it keeps its events, its
-    /// handlers are told, and it takes no other command or fact. It is
-    /// not reopened, and nothing can be added to this answer.
-    pub fn and_end(self) -> ::angzarr_embedded::markup::Ended<SweptEmits> {
-        ::angzarr_embedded::markup::Ended::of(
-            SweptEmits::AndEnd(::std::boxed::Box::new(self)),
-        )
-    }
-}
-impl From<::angzarr_embedded::markup::Ended<SweptEmits>> for SweptEmits {
-    fn from(ended: ::angzarr_embedded::markup::Ended<SweptEmits>) -> Self {
-        ended.into_answer()
-    }
-}
+/// What `Swept` records: the same events as `Arrived`, by the same type.
+pub type SweptEmits = ArrivedEmits;
 impl ::angzarr_embedded::markup::Sendable for Swept {
     const AGGREGATE: &'static str = "ledger";
     const FACT: bool = true;
@@ -1554,6 +1548,16 @@ impl<S> RunAuditEmits<S> {
             ctx: &Context|
         step(state, ctx).map(Into::into));
         RunAuditEmits::Then(::std::boxed::Box::new(self), step)
+    }
+}
+impl<S> ::core::iter::FromIterator<Audited> for RunAuditEmits<S> {
+    fn from_iter<I: IntoIterator<Item = Audited>>(events: I) -> Self {
+        RunAuditEmits::Each(events.into_iter().map(RunAuditEmits::Audited).collect())
+    }
+}
+impl<S> ::core::iter::FromIterator<RunAuditEmits<S>> for RunAuditEmits<S> {
+    fn from_iter<I: IntoIterator<Item = RunAuditEmits<S>>>(events: I) -> Self {
+        RunAuditEmits::Each(events.into_iter().collect())
     }
 }
 impl<S> RunAuditEmits<S> {

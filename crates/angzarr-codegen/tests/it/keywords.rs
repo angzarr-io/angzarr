@@ -208,7 +208,7 @@ fn beside(
 }
 
 /// Why: what an input may record is a choice of its events, and of several of them
-/// or, for a command, a step more on its state `S`. An event named as one of those
+/// or, for a command, a step more on its state `S`; it is made of a list `I`. An event named as one of those
 /// takes its name there, which does not compile. The author is told which event to
 /// rename, and only where there is such a name.
 #[test]
@@ -218,8 +218,10 @@ fn an_event_named_as_a_part_of_what_is_recorded_is_refused() {
         ("command", "AndEnd"),
         ("command", "Then"),
         ("command", "S"),
+        ("command", "I"),
         ("fact", "Each"),
         ("fact", "AndEnd"),
+        ("fact", "I"),
     ] {
         let refused = ProtoError::MemberTaken {
             declared: format!("beside.v1.{event}"),

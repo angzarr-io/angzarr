@@ -690,6 +690,18 @@ impl<S> PlaceOrderEmits<S> {
         PlaceOrderEmits::Then(::std::boxed::Box::new(self), step)
     }
 }
+impl<S> ::core::iter::FromIterator<OrderPlaced> for PlaceOrderEmits<S> {
+    fn from_iter<I: IntoIterator<Item = OrderPlaced>>(events: I) -> Self {
+        PlaceOrderEmits::Each(
+            events.into_iter().map(PlaceOrderEmits::OrderPlaced).collect(),
+        )
+    }
+}
+impl<S> ::core::iter::FromIterator<PlaceOrderEmits<S>> for PlaceOrderEmits<S> {
+    fn from_iter<I: IntoIterator<Item = PlaceOrderEmits<S>>>(events: I) -> Self {
+        PlaceOrderEmits::Each(events.into_iter().collect())
+    }
+}
 impl<S> PlaceOrderEmits<S> {
     /// These events, and then the stream's end: it keeps its events, its
     /// handlers are told, and it takes no other command or fact. It is

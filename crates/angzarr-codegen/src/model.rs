@@ -182,6 +182,20 @@ impl Component {
         input.message.package_name() == self.marker.package_name()
     }
 
+    /// Whether `message` is a command or a fact it takes.
+    pub fn takes(&self, message: &MessageDescriptor) -> bool {
+        self.inputs.iter().any(|input| input.message == *message)
+    }
+
+    /// An aggregate's events that another package declares.
+    pub fn events_elsewhere(&self) -> impl Iterator<Item = &MessageDescriptor> {
+        let own = self.marker.package_name();
+        let events = self.events.iter();
+        events.filter(move |event| {
+            self.kind == ComponentKind::Aggregate && event.package_name() != own
+        })
+    }
+
     /// Whether its Sends names a delete.
     pub fn deletes(&self) -> bool {
         self.sends.iter().any(|sent| sent == DELETE_STREAM)
@@ -275,10 +289,10 @@ pub(crate) struct Package {
     /// Each component's interface the package's layer declares, with what it is
     /// over, as source, after the component's marker.
     pub interfaces: Vec<(String, String)>,
-    /// The states this package declares of components marked in another
-    /// (decision 14.170): domain types of this layer, which their
-    /// components' layers name at its path.
-    pub states: Vec<MessageDescriptor>,
+    /// The states (decision 14.170) and the events this package declares of
+    /// aggregates marked in another: domain types of this layer, which their
+    /// aggregates' layers name at its path.
+    pub kept_elsewhere: Vec<MessageDescriptor>,
     /// The facts this package declares that any aggregate may take
     /// (component-options.md section 7): domain types of this layer, which the
     /// layers of the aggregates that take them name at its path.
@@ -330,18 +344,23 @@ impl Package {
 
 impl Package {
     /// The facts of other packages that this one's aggregates take
-    /// ([`Component::at_home`]), each once: its layer names them as its own.
+    /// ([`Component::at_home`]) and the events of other packages that they
+    /// record, each once: its layer names them as its own.
     pub(crate) fn taken_from_elsewhere(&self) -> impl Iterator<Item = &MessageDescriptor> {
         let mut seen = BTreeSet::new();
         (self.components.iter())
-            .flat_map(|c| c.inputs.iter().filter(|input| !c.at_home(input)))
-            .map(|input| &input.message)
+            .flat_map(|c| {
+                let taken = c.inputs.iter().filter(|input| !c.at_home(input));
+                taken
+                    .map(|input| &input.message)
+                    .chain(c.events_elsewhere())
+            })
             .filter(move |message| seen.insert(message.full_name().to_string()))
     }
 
     /// Each type of another package a message of this one holds, as the
     /// holding message's full name and the other package, in order; and each
-    /// fact of another package its aggregates take.
+    /// fact or event of another package its aggregates take or record.
     pub(crate) fn foreign(&self) -> Vec<(String, String)> {
         let mut foreign: Vec<(String, String)> = (self.taken_from_elsewhere())
             .map(|m| (m.full_name().to_string(), m.package_name().to_string()))
@@ -571,14 +590,13 @@ fn packages(
             reach.message(&root)?;
         }
         hold(&mut packages, reach);
-        if let Some(state) = (component.state.as_ref())
-            .filter(|state| state.package_name() != component.marker.package_name())
-        {
-            let states = &mut (packages.entry(state.package_name().to_string()))
-                .or_default()
-                .states;
-            if !states.contains(state) {
-                states.push(state.clone());
+        let state = (component.state.iter())
+            .filter(|state| state.package_name() != component.marker.package_name());
+        for kept in state.chain(component.events_elsewhere()) {
+            let package = packages.entry(kept.package_name().to_string());
+            let others = &mut package.or_default().kept_elsewhere;
+            if !others.contains(kept) {
+                others.push(kept.clone());
             }
         }
         packages
