@@ -198,6 +198,26 @@ fn what_a_longer_absence_left_is_put_back_by_its_age() {
     assert_eq!(programs.w.letters(), []);
 }
 
+/// WHY: every order that recorded again while the target was away has events behind
+/// the one that the dead letter is of. Nothing is left for a person only if they are
+/// handled too, and not when that order next records something, which may be never
+/// (ruling 583; docs/intent/bus/bus-design.md, *A target that restarts*: the age
+/// serves "for whatever lasts longer").
+#[test]
+fn what_waited_behind_a_dead_letter_is_handled_after_it_is_put_back() {
+    let mut programs = Programs::new(true);
+    programs.target_stops(0..ORDERS);
+    programs.passes_until("every order's tries are over", |all| {
+        all.w.letters().len() == ORDERS
+    });
+    programs.target_starts();
+    programs.passes_until("every event is handled", |all| {
+        all.handled() == all.recorded
+    });
+    programs.recorded_once();
+    assert_eq!(programs.w.letters(), []);
+}
+
 /// WHY: this is why a platform sets them. With the defaults the tries are over in
 /// less than a second, and each order's dead letter still waits for a person
 /// long after the target is back, holding up what follows it.
