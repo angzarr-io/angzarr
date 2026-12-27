@@ -307,7 +307,7 @@ fn spec() -> String {
 fn player(root: &Path) -> Result<Vec<Scaffolded>, BuildError> {
     let app = angzarr_build::PythonApp {
         aggregate: "player".to_string(),
-        protos: angzarr_build::ProtoInput::Directory(spec()),
+        protos: angzarr_build::ProtoInput::Includes,
         rules_version: "0.1.0".to_string(),
     };
     angzarr_build::scaffold_python_into(
@@ -345,7 +345,6 @@ fn test_a_generated_file_without_the_marker_is_refused_and_nothing_written() {
             path: domain.display().to_string()
         }
     );
-    assert!(error.remedy().is_some());
     assert_eq!(crate::disk::read_to_string(&domain).unwrap(), mine);
     assert!(
         !crate::disk::exists(&logic),

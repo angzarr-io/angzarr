@@ -82,8 +82,8 @@ pub(crate) fn nothing(_: &mut Registry) -> Result<(), Misconfigured> {
     Ok(())
 }
 
-/// Why: the default store path, `angzarr.db`, is relative to the working
-/// directory, which for a test is the crate's own: a test that ran the
+/// Why: the default store path, `angzarr.db`, of a config parsed from text is
+/// the working directory's, which for a test is the crate's own: a test that ran the
 /// fixture's config as it is would create, or migrate in place, a store in
 /// the source tree. The fixture keeps its store in memory, and a test that
 /// wants a file names one under its own `TestDir`.

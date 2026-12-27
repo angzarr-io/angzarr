@@ -36,9 +36,8 @@ use crate::stores::Stores;
 /// `component` entries, by name and kind (one listed and not registered,
 /// [`HostError::NotRegistered`]; one registered and not listed,
 /// [`HostError::NotListed`]), opens its store (SQLite, `store`; a relative
-/// `store.path`, as the default `angzarr.db` is, resolves against `fs`'s
-/// working directory, so a daemon whose working directory is `/` sets it
-/// absolute or brings its own store through [`App::from_config`]) on the
+/// `store.path`, as the default `angzarr.db` is, is in the config's folder,
+/// whatever the working directory is) on the
 /// caller's runtime, and starts the [`App`] on it ([`AppBuilder::start`]:
 /// resuming the policy work the store still owes) before it returns. Every task
 /// it starts (the config's read, its children's supervisors and their output's
@@ -97,7 +96,8 @@ pub async fn run_with_languages(
 
 /// [`run_with_languages`] on `config`, a config already in hand rather
 /// than a file: built in code, or read by the caller
-/// ([`crate::config::parse`]). Its children's sockets go in the directory
+/// ([`crate::config::read`]), its relative paths `fs`'s working directory's
+/// unless it was read from a file. Its children's sockets go in the directory
 /// `config` names (`supervision.socket_dir`), else in `socket_dir`
 /// ([`Host::launcher`]). Its host and the App are given `spawn`, the
 /// host's spawner, and `time`, the host's time, its host's other settings

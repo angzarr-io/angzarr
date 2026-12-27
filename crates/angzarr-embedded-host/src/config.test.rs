@@ -3,6 +3,8 @@ use std::collections::BTreeMap;
 
 use coded_diagnostic::Report;
 
+use std::path::Path;
+
 use super::*;
 
 fn aggregate(name: &str, language: &str) -> ComponentConfig {
@@ -293,4 +295,140 @@ fn the_store_snapshots_setting_is_the_kernels_snapshot_policy() {
             .aggregate("table", n(2))
             .aggregate("seat", n(9))
     );
+}
+
+/// Where a child is, and what starts it, is said of the project the config
+/// describes: a config read from another directory (a tool's, a service
+/// manager's) names the same child. A bare program is `PATH`'s to find.
+#[test]
+fn a_relative_dir_and_program_are_taken_from_the_configs_folder() {
+    let fs = file_system::Rooted::temp().unwrap();
+    let mode = os::Mode::DIR;
+    let folder = std::path::Path::new("/shop");
+    fs.create_dir_all(folder, mode).unwrap();
+    let text = stamped(
+        "component:\n  \
+         - {name: a, kind: aggregate, language: python, dir: children/a}\n  \
+         - {name: b, kind: aggregate, language: python, launch: [./b.sh, ./arg], dir: /else}\n  \
+         - {name: c, kind: aggregate, language: python, launch: [uv, run]}\n  \
+         - {name: d, kind: aggregate, language: python, launch: [/bin/d]}\n",
+    );
+    let path = folder.join("angzarr.yaml");
+    let perms = file_system::Perms::Exact(os::Mode::FILE);
+    fs.write_atomic(&path, text.as_bytes(), perms).unwrap();
+    let config = read(&fs, &path).unwrap();
+    let on_disk = fs.real_path(folder).unwrap();
+    let placed = |rest: &str| on_disk.join(rest);
+    let dirs: Vec<_> = config.components.iter().map(|c| c.dir.clone()).collect();
+    assert_eq!(
+        dirs,
+        [Some(placed("children/a")), Some("/else".into()), None, None]
+    );
+    let programs: Vec<_> = (config.components.iter())
+        .filter_map(|c| c.launch.as_ref())
+        .map(|launch| (std::path::PathBuf::from(&launch[0]), launch.get(1).cloned()))
+        .collect();
+    assert_eq!(
+        programs,
+        [
+            (placed("./b.sh"), Some("./arg".to_string())),
+            ("uv".into(), Some("run".to_string())),
+            ("/bin/d".into(), None),
+        ]
+    );
+}
+
+/// One rule for every path in the file (ruling 632): the store's, named or
+/// left out, and the sockets' directory count from its folder too, so an
+/// application started from another directory finds its events. They are paths
+/// of the host's filesystem, which places them itself: placed on the disk
+/// here, they would be placed twice.
+#[test]
+fn a_relative_store_and_socket_dir_are_taken_from_the_configs_folder() {
+    let fs = file_system::Rooted::temp().unwrap();
+    let folder = std::path::Path::new("/shop");
+    fs.create_dir_all(folder, os::Mode::DIR).unwrap();
+    let path = folder.join("angzarr.yaml");
+    let cases = [
+        ("", "/shop/angzarr.db", None),
+        (
+            "store: {path: data/app.db}\nsupervision: {socket_dir: run}\n",
+            "/shop/data/app.db",
+            Some("/shop/run"),
+        ),
+        (
+            "store: {path: /data/app.db}\nsupervision: {socket_dir: /run}\n",
+            "/data/app.db",
+            Some("/run"),
+        ),
+    ];
+    for (body, store, sockets) in cases {
+        let perms = file_system::Perms::Exact(os::Mode::FILE);
+        fs.write_atomic(&path, stamped(body).as_bytes(), perms)
+            .unwrap();
+        let config = read(&fs, &path).unwrap();
+        assert_eq!(config.store.path, std::path::Path::new(store), "{body}");
+        let named = config.supervision.socket_dir.as_deref();
+        assert_eq!(named, sockets.map(std::path::Path::new), "{body}");
+    }
+}
+
+/// The folder is the one the file was named in, for every path alike: each
+/// file of a mounted Kubernetes ConfigMap is a link through a dated directory
+/// that is replaced, and a store counted from there would be lost with it.
+#[test]
+fn a_linked_configs_paths_are_taken_from_the_links_folder() {
+    let fs = file_system::Rooted::temp().unwrap();
+    let (folder, dated) = (Path::new("/shop"), Path::new("/shop/..2026_12_27"));
+    fs.create_dir_all(dated, os::Mode::DIR).unwrap();
+    let text = stamped(
+        "store: {path: app.db}\nsupervision: {socket_dir: run}\ncomponent:\n  \
+         - {name: a, kind: aggregate, language: python, dir: a, launch: [./a.sh]}\n",
+    );
+    let perms = file_system::Perms::Exact(os::Mode::FILE);
+    let target = dated.join("angzarr.yaml");
+    fs.write_atomic(&target, text.as_bytes(), perms).unwrap();
+    let link = folder.join("angzarr.yaml");
+    let at = fs.real_path(&link).unwrap();
+    std::os::unix::fs::symlink("..2026_12_27/angzarr.yaml", at).unwrap();
+    let config = read(&fs, &link).unwrap();
+    assert_eq!(config.store.path, folder.join("app.db"));
+    assert_eq!(config.supervision.socket_dir, Some(folder.join("run")));
+    let on_disk = fs.real_path(folder).unwrap();
+    let child = &config.components[0];
+    assert_eq!(child.dir, Some(on_disk.join("a")));
+    let program = on_disk.join("./a.sh").display().to_string();
+    assert_eq!(child.launch, Some(vec![program]));
+}
+
+/// A config named by its file name alone is in the filesystem's working
+/// directory: its children, which the system starts, are placed there.
+#[test]
+fn a_config_named_without_a_folder_is_in_the_working_directory() {
+    let dir = test_dir::TestDir::new("angzarr-config-bare");
+    let fs = file_system::Os::new(os::host(), &dir).unwrap();
+    let body = "component:\n  \
+                - {name: a, kind: aggregate, language: python, dir: a, launch: [./a.sh]}\n";
+    let path = Path::new("angzarr.yaml");
+    let perms = file_system::Perms::Exact(os::Mode::FILE);
+    fs.write_atomic(path, stamped(body).as_bytes(), perms)
+        .unwrap();
+    let config = read(&fs, path).unwrap();
+    let store = fs.real_path(&config.store.path).unwrap();
+    assert_eq!(store, dir.join("angzarr.db"));
+    let child = &config.components[0];
+    assert_eq!(child.dir, Some(dir.join("a")));
+    let program = dir.join("./a.sh").display().to_string();
+    assert_eq!(child.launch, Some(vec![program]));
+}
+
+/// The spec's message for a config that does not load names its path alone, so
+/// the reader's error goes beside it: what a user mends.
+#[test]
+fn a_config_that_does_not_load_carries_the_readers_error_beside_it() {
+    use coded_diagnostic::Diagnostic;
+    let refused = parse("schema_version: 7\nbogus: 1\n", "angzarr.yaml").unwrap_err();
+    let related = refused.related();
+    assert_eq!(related.len(), 1, "{refused}");
+    assert!(related[0].to_string().contains("bogus"), "{}", related[0]);
 }

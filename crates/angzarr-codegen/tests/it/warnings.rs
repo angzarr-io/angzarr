@@ -112,7 +112,7 @@ fn an_application_lacking_the_source_of_a_policy_it_lists_is_told() {
                   \n    language: rust\
                   \n";
     let set = common::descriptors(&[HALFWAY]);
-    let linted = angzarr_codegen::lint_app(config, &set, &[HALFWAY]).unwrap();
+    let linted = angzarr_codegen::lint_app("angzarr.yaml", config, &set, &[HALFWAY]).unwrap();
     assert_eq!(
         linted.lints,
         [angzarr_codegen::AppLint::PolicySourceAbsent {
