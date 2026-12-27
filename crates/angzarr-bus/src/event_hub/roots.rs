@@ -13,9 +13,12 @@
 //! its handler stands at an event it was handed ([`Roots::handing`]).
 //!
 //! **A save may be told of that never landed**: its caller left, and nobody knows how
-//! it ended. It is remembered from its first event on ([`Roots::told`]) until the
-//! handler is past it, or the store ends within it, which says that another save has
-//! its place ([`Roots::goes_to`]).
+//! it ended. It is remembered from its first event on ([`Roots::told`]), so that a store
+//! that ends within it shows that it failed ([`Roots::goes_to`]), and is forgotten once
+//! the handler is past where it was to end. Not sooner, though it is known to have
+//! failed or the stream is let go: another that is told of while a turn ends may have
+//! been taken into it, and the stream is owed that one from then on. So it is one more
+//! entry that can stay on a stream at rest, until the stream has grown that far.
 //!
 //! It holds one rule for the messages, [`Answer::Done`]'s: the position past the
 //! event is saved, or the dead letter of an event before it is. So while an instance has a
@@ -79,15 +82,6 @@ impl<T> Root<T> {
     }
 }
 
-/// A save told of whose last events did not come: there was no room for them, or they
-/// may not be stored.
-struct Unseen {
-    /// From its first event to its head.
-    save: Range<u64>,
-    /// The store was read since it was last told of, and has another in its place.
-    failed: bool,
-}
-
 /// See the module.
 pub(super) struct Roots<T> {
     roots: HashMap<StreamKey, Root<T>>,
@@ -96,8 +90,10 @@ pub(super) struct Roots<T> {
     /// One past the last event that the handler was handed of a stream, for as
     /// long as its position is not known to be past it ([`Roots::handing`]).
     handed: HashMap<StreamKey, u64>,
-    /// Of each stream the one that goes furthest.
-    unseen: HashMap<StreamKey, Unseen>,
+    /// Of each stream, the furthest that a save was to go whose last events did not
+    /// come (there was no room for them, or they may not be stored), from its first
+    /// event on.
+    unseen: HashMap<StreamKey, Range<u64>>,
 }
 
 impl<T> Roots<T> {
@@ -143,33 +139,34 @@ impl<T> Roots<T> {
     }
 
     /// `touched` is remembered if the last of the events that it says were written did
-    /// not come, unless one that goes further is.
+    /// not come, unless one that goes further is. Nothing ends within a single event.
     fn claimed(&mut self, stream: &StreamKey, touched: &Touched) {
         let Touched { from, head, .. } = *touched;
         let came = (touched.pages.last()).map_or(from, |page| page.plain_sequence() + 1);
-        if came >= head {
+        if came >= head || head - from < 2 {
             return;
         }
-        let unseen = self.unseen.entry(stream.clone()).or_insert(Unseen {
-            save: from..head,
-            failed: false,
-        });
-        unseen.failed = false;
-        if (unseen.save.end, from) < (head, unseen.save.start) {
-            unseen.save = from..head;
+        let unseen = self.unseen.entry(stream.clone()).or_insert(from..head);
+        if (unseen.end, from) < (head, unseen.start) {
+            *unseen = from..head;
         }
     }
 
     /// How far `stream` goes, which was `told` to go there and which a read found to
-    /// `end`. A save lands whole or not at all, and is told of once it has ended: a
-    /// store that ends within one has another in its place, and goes to `end`. One
-    /// that ends where the save was to begin says nothing yet.
+    /// `end`. Within what is remembered, the store's end is the stream's: the store is
+    /// the authority on what it holds, and only its own commits are told of without
+    /// their events, each once it has ended ([`CommitNotify::follow`]). So all that
+    /// landed of it when it was told of is in a read that begins then. One told of
+    /// after the read began has a turn of its own. What is remembered need be no single
+    /// save: a follower tells of several as one, whose range a true end can lie
+    /// within only if the last of them failed. A store that ends where the range
+    /// begins says no more than one that cannot answer for now.
+    ///
+    /// [`CommitNotify::follow`]: angzarr_ports::CommitNotify::follow
     pub(super) fn goes_to(&mut self, stream: &StreamKey, told: u64, end: u64) -> u64 {
-        let Some(Unseen { save, failed }) = self.unseen.get_mut(stream) else {
-            return told;
-        };
-        *failed = save.start < end && end < save.end && told <= save.end;
-        if !*failed {
+        let within = |save: &Range<u64>| save.start < end && end < save.end;
+        let failed = (self.unseen.get(stream)).is_some_and(|save| within(save) && told <= save.end);
+        if !failed {
             return told;
         }
         let root = self.root(stream);
@@ -218,22 +215,21 @@ impl<T> Roots<T> {
     }
 
     /// The handler stands at `position` of `stream`: nothing that it was handed
-    /// before it is given again, and a save that ends there has all landed.
+    /// before it is given again, and no save up to there is waited for.
     fn stands(&mut self, stream: &StreamKey, position: u64) {
-        self.settled(stream, |unseen| unseen.save.end <= position);
+        if self
+            .unseen
+            .get(stream)
+            .is_some_and(|save| save.end <= position)
+        {
+            self.unseen.remove(stream);
+        }
         if self
             .handed
             .get(stream)
             .is_some_and(|handed| *handed <= position)
         {
             self.handed.remove(stream);
-        }
-    }
-
-    /// The save told of on `stream` is forgotten if it `is` over.
-    fn settled(&mut self, stream: &StreamKey, is: impl FnOnce(&Unseen) -> bool) {
-        if self.unseen.get(stream).is_some_and(is) {
-            self.unseen.remove(stream);
         }
     }
 
@@ -297,17 +293,9 @@ impl<T> Roots<T> {
     /// The turn on `stream` ended so. The tickets to answer now. What no later
     /// turn is to give is dropped: a stream at rest may never have another.
     pub(super) fn end(&mut self, stream: &StreamKey, how: &Ended) -> Vec<T> {
-        match how {
-            Ended::At { next, end } => {
-                self.passed(stream, *next);
-                self.stands(stream, *next);
-                self.settled(stream, |unseen| unseen.failed && *end == Some(*next));
-            }
-            Ended::Stopped { let_go, .. } => {
-                self.settled(stream, |unseen| unseen.save.end <= let_go.end);
-            }
-            Ended::Paused { .. } => self.settled(stream, |_| true),
-            Ended::Away { .. } => {}
+        if let Ended::At { next, .. } = how {
+            self.passed(stream, *next);
+            self.stands(stream, *next);
         }
         let root = self.root(stream);
         let waiting = match how {

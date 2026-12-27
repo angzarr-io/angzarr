@@ -124,9 +124,9 @@ by itself, but the application reports the damage until it is restarted (Store).
 An event that the bus was told of and that the store does not show, with nothing after it, proves no loss. The save may have failed after its
 caller left, or a copy of the store may be behind. The stream waits and is tried again, with no dead
 letter, and is reported as any stream that is held; the store is not reported as damaged. So a loss at the very end of a stream is not
-told from this. The waiting ends with the stream's next save. If the store then ends within what the failed save was to write,
-another save has taken its place: a save lands whole or not at all. The handler has then handled all there is, and nothing is tried
-again.
+told from this. The waiting ends with the stream's next save, once the pause that is running then is over. If the store now ends
+within what the failed save was to write, that save failed: the store knows what it holds, and the bus is told of a save only once it
+has ended. The handler has then handled all there is, and nothing is tried again.
 
 **Messages sent directly.** The messages of one answer have no order among them. If one fails, the others are sent all the same, and
 only that one is tried again. Only a delete goes last, once the others are answered. If a message still fails, the
@@ -207,7 +207,9 @@ further event of the stream. The operator hears of 5 as soon as that is handled.
 of his call: it holds up neither his answer nor the next dead letter, and goes on if he leaves. If 6 then
 fails, it is a dead letter of its own, and 5 still counts as handled. If event 8 came before the replay, it had 5, 6 and
 7 given ahead of it, the dead letter left with that, and a replay finds nothing to put back. A stop or a crash cuts this
-work off like any other (*Stops and crashes*).
+work off like any other (*Stops and crashes*). One more case leaves the rest waiting: a backfill has just handled 5, its operator
+left before 6, and a replay of 5 that was asked for meanwhile finds it handled. A replay that hands nothing starts nothing, so 6 and
+7 then wait for the stream's next event or a backfill.
 
 **Put back by age** (BUS-STUCK-005). A platform may set an age; none is set at first. The dead letter of a transient whose
 last failure is that old is then put back by itself, again and again until it is handled, and what waits behind it follows. That of a permanent

@@ -20,9 +20,11 @@ pub(super) const PAGE: u64 = 64;
 /// committed to, or the process that committed them. The hub rests on it: an
 /// event it was told of, by a commit or by a [`Feed`](super::Feed), shows in a
 /// read that begins afterwards. Where one does not, and nothing later shows
-/// either, no loss is proved: its commit failed once its caller had left, or this is
-/// a copy that lags. Its stream is held until the store has it, or until the store
-/// ends within that commit, another having its place. An event that is
+/// either, no loss is proved: its commit failed once its caller had left, or the store
+/// is not the authority after all but a copy that lags, which nothing here can tell.
+/// Its stream is held until the store has it, or until the store ends past the first
+/// event of what was committed and short of its last: that shows that the commit
+/// failed, and is asked only of the store's own commits, never of a feed's messages. An event that is
 /// absent though a later one is there is lost, and the store damaged.
 pub struct Events<S> {
     store: Arc<S>,
