@@ -11,6 +11,8 @@ lints = { $config } does not fit its protos ({ $count ->
     [one] 1 problem
    *[other] { $count } problems
  })
+options-without-effect = { $path } is kept as it is, so { $options } had no effect
+options-without-effect-fix = the file is yours: make the change in it
 probe-not-listed = { $config } lists no component "{ $component }"
 probe-no-input = component "{ $component }" is of kind { $kind }, which the probe hands an input: name one
 probe-no-input-fix = name the message by its type URL: --command for an aggregate, --event for a policy or a projector

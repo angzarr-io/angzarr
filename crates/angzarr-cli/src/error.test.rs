@@ -1,7 +1,6 @@
 //! The failures agree with their messages, and each ends the program with the
 //! exit a script reads.
 
-use coded_diagnostic::Report;
 use coded_diagnostic::catalog::check;
 
 use super::*;
@@ -55,11 +54,13 @@ fn every_failure_has_a_message_that_uses_exactly_its_args() {
         code!("expose-malformed-fix"),
         code!("language-malformed-fix"),
         code!("probe-no-input-fix"),
+        code!("options-without-effect-fix"),
     ];
     let fixes = fixes.map(|fix| Box::new(Report::new(fix)) as Box<dyn Diagnostic>);
     let samples: Vec<Box<dyn Diagnostic>> = (samples().into_iter())
         .map(|error| Box::new(error) as Box<dyn Diagnostic>)
         .chain(fixes)
+        .chain([Box::new(without_effect(&["options"], "path")) as Box<dyn Diagnostic>])
         .collect();
     assert_eq!(check(EN_US.0, EN_US.1, &samples), Vec::new());
 }

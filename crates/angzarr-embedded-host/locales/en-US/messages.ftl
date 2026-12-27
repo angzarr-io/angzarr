@@ -7,6 +7,8 @@
 # 14.60), never here.
 
 spawn = component "{ $aggregate }": could not start "{ $program }" ({ $kind }: { $ext_err_txt })
+exited-early = component "{ $component }" exited before it reported SERVING (status { $status })
+probe-stopped = the probe of component "{ $component }" was stopped before its { $step } step ended
 describe = component "{ $aggregate }": Describe failed with gRPC code { $grpc_code }: { $cause }
 describe-unreached = component "{ $aggregate }": Describe did not reach its child ({ $ext_err_txt })
 runtime-gone = the host's executor dropped a task of its start before it ended: its runtime shut down while it started

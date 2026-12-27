@@ -22,7 +22,7 @@
 //!     kind: aggregate
 //!     language: python          # launched as `uv run --locked -m player.serve`
 //!     entry: [-m, player.serve]
-//!     dir: aggregates/player
+//!     dir: aggregates/player    # from this file's folder
 //!     inherit_env: false        # `env` alone (true, the default: the
 //!                               # host's environment beneath `env`)
 //!   - name: table-player
@@ -177,6 +177,35 @@ impl HostConfig {
             angzarr_yaml::from_value::<HostConfig>(&doc)
         })
     }
+
+    /// This config, as one read from a file in `folder`: each component's
+    /// relative `dir`, and its `launch`'s program when that is a relative path
+    /// (`./serve.sh`, not `uv`, which is `PATH`'s to find), taken from there. So
+    /// a config names the same children whatever directory reads it.
+    pub fn in_folder(mut self, folder: &std::path::Path) -> HostConfig {
+        for component in &mut self.components {
+            if let Some(dir) = &mut component.dir {
+                // An absolute one stays as it is.
+                *dir = folder.join(&*dir);
+            }
+            let launch = component.launch.iter_mut();
+            for program in launch.filter_map(|launch| launch.first_mut()) {
+                *program = placed(folder, program);
+            }
+        }
+        self
+    }
+}
+
+/// `program` as [`HostConfig::in_folder`] takes it from `folder`: as it is when
+/// it names no directory, and where `folder` is no text a config could hold.
+fn placed(folder: &std::path::Path, program: &str) -> String {
+    let on_path = std::path::Path::new(program).components().count() < 2;
+    let from_folder = folder.join(program).into_os_string().into_string();
+    match from_folder {
+        Ok(placed) if !on_path => placed,
+        _ => program.to_string(),
+    }
 }
 
 /// The text of a config at the [`CURRENT`] version holding `body`, the
@@ -330,7 +359,9 @@ pub struct ComponentConfig {
     #[serde(default)]
     pub upcasts: Option<String>,
     /// The command that starts its child, program first. Overrides the
-    /// language's default (and its `entry`) entirely.
+    /// language's default (and its `entry`) entirely. A program that is a
+    /// relative path is taken from the config file's folder
+    /// ([`HostConfig::in_folder`]); its arguments pass as they are.
     #[serde(default)]
     pub launch: Option<Vec<String>>,
     /// The arguments after the language's default launch command: the
@@ -338,7 +369,8 @@ pub struct ComponentConfig {
     /// Unused when `launch` is given.
     #[serde(default)]
     pub entry: Vec<String>,
-    /// The child's working directory; the application's when absent.
+    /// The child's working directory, a relative one from the config file's
+    /// folder ([`HostConfig::in_folder`]); the application's when absent.
     #[serde(default)]
     pub dir: Option<PathBuf>,
     /// Environment variables set for the child, beside `ANGZARR_SOCKET`,

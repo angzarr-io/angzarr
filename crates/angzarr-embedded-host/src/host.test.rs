@@ -1147,7 +1147,9 @@ fn a_childs_stop_graces_are_waited_on_the_hosts_time() {
     supervisor.supervision.shutdown_grace_ms = 600_000;
     supervisor.supervision.terminate_grace_ms = 600_000;
     let runtime = fake_child::runtime();
-    let mut up = runtime.block_on(supervisor.come_up()).expect("it comes up");
+    let mut up = runtime
+        .block_on(supervisor.come_up(std::future::pending()))
+        .expect("it comes up");
     let time = Arc::new(fake_child::Virtual::new());
     supervisor.time = time.clone();
     let stopping = supervisor.stop_child(&mut up);
@@ -1169,7 +1171,7 @@ fn a_childs_stop_graces_are_waited_on_the_hosts_time() {
 fn a_dropped_child_leaves_no_socket_file() {
     let sockets = for_sockets("angzarr-sockets");
     let up = fake_supervisor(&sockets)
-        .come_up()
+        .come_up(std::future::pending())
         .awaited()
         .expect("the child comes up");
     assert_eq!(files_in(&sockets), 1, "its socket");
@@ -2510,6 +2512,7 @@ fn a_child_not_serving_within_the_start_limit_fails_its_start() {
                 component: "player".to_string(),
                 status: status.to_string(),
                 timeout_ms: START_LIMIT_MS,
+                exited: None,
             }
         );
         assert_eq!(refused.code(), "EMBEDDED_REASON_CHILD_NOT_SERVING");
@@ -2678,6 +2681,10 @@ fn a_child_exiting_before_it_serves_fails_its_start() {
             component: "player".to_string(),
             status: "none".to_string(),
             timeout_ms: START_LIMIT_MS,
+            exited: Some(Report::of(&HostError::ExitedEarly {
+                component: "player".to_string(),
+                status: "3".to_string(),
+            })),
         })
     );
     assert_eq!(files_in(&sockets), 0);

@@ -1,7 +1,5 @@
 //! What a scaffold's arguments say, and how its files are shown.
 
-use std::path::PathBuf;
-
 use angzarr_build::PinDrift;
 use file_system::Rooted;
 use os::Mode;
@@ -50,6 +48,20 @@ fn an_include_is_named_from_the_project_that_reads_it() {
     assert_eq!(seen("shop", "shop"), ".");
     assert_eq!(seen(".", "protos"), "protos");
     assert_eq!(seen("shop", "/protos"), "/protos");
+}
+
+/// A project reached through a link is where the link leads, which is where its
+/// `..` is taken from: a name put together from the words alone leads nowhere.
+#[test]
+fn an_include_of_a_project_behind_a_link_is_named_from_where_it_is() {
+    let fs = Rooted::temp().unwrap();
+    let deep = Path::new("/deep/a/b");
+    fs.create_dir_all(deep, Mode::DIR).unwrap();
+    fs.create_dir_all(Path::new("/protos"), Mode::DIR).unwrap();
+    fs.symlink_dir(deep, Path::new("/link")).unwrap();
+    let seen = |root: &str| seen_from(&fs, Path::new(root), "protos").unwrap();
+    assert_eq!(seen("link"), "../../../protos");
+    assert_eq!(seen("link/new/app"), "../../../../../protos");
 }
 
 /// The project is named after its directory, as cargo names one, also when

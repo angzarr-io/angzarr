@@ -3,13 +3,14 @@
 //! every run (angzarr-build's scaffolds, which say what is written where).
 
 use std::io::{self, Write};
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 use angzarr_build::{
     AppSeed, BuildError, DomainCrate, Existing, Exposure, Includes, Notes, ProtoInput, PythonApp,
     RetrySeed, Scaffolded,
 };
 use cli_support::Failure;
+use coded_diagnostic::Diagnostic;
 use file_system::{Fs, normalize_lexically};
 use presentation::Typed;
 use serde::Serialize;
@@ -99,11 +100,7 @@ impl File {
             Scaffolded::Deleted(path) => ("deleted", path, Notes::default()),
         };
         File {
-            path: path
-                .strip_prefix(".")
-                .unwrap_or(&path)
-                .display()
-                .to_string(),
+            path: shown(&path),
             action,
             lacks: notes.lacks,
             obsolete: notes.obsolete,
@@ -152,7 +149,52 @@ pub(crate) fn app(args: &App, world: &World<'_>) -> Result<Answer<Files>, Failur
         &world.protoc(Includes::embedded(&includes)),
         &seed,
     );
-    Ok(Files::of(done.map_err(CliError::Build)?))
+    let done = done.map_err(CliError::Build)?;
+    let notes = without_effect(args, &done);
+    Ok(Answer {
+        notes,
+        ..Files::of(done)
+    })
+}
+
+/// The options of `args` that are only ever written into a file that `done`
+/// kept, a warning for each file.
+fn without_effect(args: &App, done: &[Scaffolded]) -> Vec<Box<dyn Diagnostic>> {
+    let config = [
+        ("--language", !args.languages.is_empty()),
+        ("--expose", !args.expose.is_empty()),
+        ("--max-retries", args.max_retries.is_some()),
+        ("--max-race-runs", args.max_race_runs.is_some()),
+        ("--in-memory", args.in_memory),
+    ];
+    let manifest = [
+        ("--name", args.name.is_some()),
+        ("--domain-crate", args.domain_crate.is_some()),
+        ("--domain-wire", args.domain_wire.is_some()),
+    ];
+    let mut warnings: Vec<Box<dyn Diagnostic>> = Vec::new();
+    for file in done {
+        let Scaffolded::Kept { path, .. } = file else {
+            continue;
+        };
+        let written_into = match path.file_name().and_then(|name| name.to_str()) {
+            Some("angzarr.yaml") => &config[..],
+            Some("Cargo.toml") => &manifest[..],
+            _ => &[],
+        };
+        let given = written_into.iter().filter(|(_, given)| *given);
+        let options: Vec<&str> = given.map(|(option, _)| *option).collect();
+        if !options.is_empty() {
+            let warning = crate::error::without_effect(&options, &shown(path));
+            warnings.push(Box::new(warning));
+        }
+    }
+    warnings
+}
+
+/// `path` as the line named the project.
+fn shown(path: &Path) -> String {
+    path.strip_prefix(".").unwrap_or(path).display().to_string()
 }
 
 /// `angzarr scaffold rust`: each component's first implementation.
@@ -274,12 +316,12 @@ fn directory_name(fs: &dyn Fs, dir: &Path) -> Result<String, CliError> {
 
 /// `include`, named from the working directory, as it is named from the
 /// project at `root`, where the project's own build reads it: an absolute one
-/// stays as it is.
+/// stays as it is. Both are where their links lead, as the build's `..` is.
 fn seen_from(fs: &dyn Fs, root: &Path, include: &str) -> Result<String, CliError> {
     if Path::new(include).is_absolute() {
         return Ok(include.to_string());
     }
-    let (from, to) = (absolute(fs, root)?, absolute(fs, Path::new(include))?);
+    let (from, to) = (linked(fs, root)?, linked(fs, Path::new(include))?);
     let (from, to): (Vec<_>, Vec<_>) = (from.components().collect(), to.components().collect());
     let shared = from.iter().zip(&to).take_while(|(a, b)| a == b).count();
     let up = from[shared..].iter().map(|_| Component::ParentDir);
@@ -292,8 +334,20 @@ fn seen_from(fs: &dyn Fs, root: &Path, include: &str) -> Result<String, CliError
     })
 }
 
+/// Where the links of `path` lead, as far as it exists: a project's directory
+/// may be yet to make.
+fn linked(fs: &dyn Fs, path: &Path) -> Result<PathBuf, CliError> {
+    let path = absolute(fs, path)?;
+    for there in path.ancestors() {
+        if let (Ok(real), Ok(rest)) = (fs.canonicalize(there), path.strip_prefix(there)) {
+            return Ok(real.join(rest));
+        }
+    }
+    Ok(path)
+}
+
 /// `path` from the root, `fs`'s working directory before a relative one.
-fn absolute(fs: &dyn Fs, path: &Path) -> Result<std::path::PathBuf, CliError> {
+fn absolute(fs: &dyn Fs, path: &Path) -> Result<PathBuf, CliError> {
     let cwd = fs.cwd().map_err(|error| CliError::WorkingDirectory {
         ext_err_txt: error.to_string(),
     });

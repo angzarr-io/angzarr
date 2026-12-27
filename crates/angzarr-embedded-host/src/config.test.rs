@@ -294,3 +294,55 @@ fn the_store_snapshots_setting_is_the_kernels_snapshot_policy() {
             .aggregate("seat", n(9))
     );
 }
+
+/// Where a child is, and what starts it, is said of the project the config
+/// describes: a config read from another directory (a tool's, a service
+/// manager's) names the same child. A bare program is `PATH`'s to find.
+#[test]
+fn a_relative_dir_and_program_are_taken_from_the_configs_folder() {
+    let fs = file_system::Rooted::temp().unwrap();
+    let mode = os::Mode::DIR;
+    let folder = std::path::Path::new("/shop");
+    fs.create_dir_all(folder, mode).unwrap();
+    let text = stamped(
+        "component:\n  \
+         - {name: a, kind: aggregate, language: python, dir: children/a}\n  \
+         - {name: b, kind: aggregate, language: python, launch: [./b.sh, ./arg], dir: /else}\n  \
+         - {name: c, kind: aggregate, language: python, launch: [uv, run]}\n  \
+         - {name: d, kind: aggregate, language: python, launch: [/bin/d]}\n",
+    );
+    let path = folder.join("angzarr.yaml");
+    let perms = file_system::Perms::Exact(os::Mode::FILE);
+    fs.write_atomic(&path, text.as_bytes(), perms).unwrap();
+    let config = read(&fs, &path).unwrap();
+    let on_disk = fs.real_path(folder).unwrap();
+    let placed = |rest: &str| on_disk.join(rest);
+    let dirs: Vec<_> = config.components.iter().map(|c| c.dir.clone()).collect();
+    assert_eq!(
+        dirs,
+        [Some(placed("children/a")), Some("/else".into()), None, None]
+    );
+    let programs: Vec<_> = (config.components.iter())
+        .filter_map(|c| c.launch.as_ref())
+        .map(|launch| (std::path::PathBuf::from(&launch[0]), launch.get(1).cloned()))
+        .collect();
+    assert_eq!(
+        programs,
+        [
+            (placed("./b.sh"), Some("./arg".to_string())),
+            ("uv".into(), Some("run".to_string())),
+            ("/bin/d".into(), None),
+        ]
+    );
+}
+
+/// The spec's message for a config that does not load names its path alone, so
+/// the reader's error goes beside it: what a user mends.
+#[test]
+fn a_config_that_does_not_load_carries_the_readers_error_beside_it() {
+    use coded_diagnostic::Diagnostic;
+    let refused = parse("schema_version: 7\nbogus: 1\n", "angzarr.yaml").unwrap_err();
+    let related = refused.related();
+    assert_eq!(related.len(), 1, "{refused}");
+    assert!(related[0].to_string().contains("bogus"), "{}", related[0]);
+}

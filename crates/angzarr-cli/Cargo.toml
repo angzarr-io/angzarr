@@ -36,8 +36,8 @@ clap = { version = "4.5", features = ["derive"] }
 # The answers' JSON is their types'.
 serde.workspace = true
 # The probe is async, on its caller's runtime: this program's, which it
-# starts for that command alone.
-tokio = { workspace = true, features = ["rt-multi-thread", "net", "process"] }
+# starts for that command alone. Its signals are what ends a probe early.
+tokio = { workspace = true, features = ["macros", "net", "process", "rt-multi-thread", "signal"] }
 
 [dev-dependencies]
 angzarr-project.workspace = true

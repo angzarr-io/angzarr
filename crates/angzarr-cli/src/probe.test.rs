@@ -179,6 +179,21 @@ shutdown  not-run
     assert_eq!(json["steps"][0].get("failure"), None);
 }
 
+/// The exit and the document say one thing: a probe that did not come to a clean
+/// shutdown did not pass, whichever step it stopped at.
+#[test]
+fn a_probe_without_a_clean_shutdown_does_not_pass() {
+    let found = vec![
+        (Step::Launch, Outcome::Passed),
+        (Step::Serving, Outcome::NotRun),
+        (Step::Shutdown, Outcome::NotRun),
+    ];
+    let answer = ran(&args("old-players"), found).answer.unwrap();
+    assert!(!answer.value.passed);
+    let failure = answer.failure.expect("a failure");
+    assert!(failure.cause.to_string().contains("serving"));
+}
+
 /// A child that kept the protocol to its end passes, a step it has no part in
 /// (an upcaster's `handle`) notwithstanding.
 #[test]

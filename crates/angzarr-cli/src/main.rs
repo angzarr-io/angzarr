@@ -62,14 +62,20 @@ fn main() -> ExitCode {
 
 /// The component of `launching` probed: its child launched, its socket in the
 /// runtime directory (`$XDG_RUNTIME_DIR`) or `/tmp`, and what it writes on
-/// this program's stderr, since stdout is the answer's.
+/// this program's stderr, since stdout is the answer's. Told to end, this
+/// program ends the child first, and then says how far it came.
 fn probed(fs: &Arc<dyn Fs>, launching: Launching<'_>) -> Result<Probed, CliError> {
+    let unstarted = |e: std::io::Error| CliError::Runtime {
+        ext_err_txt: e.to_string(),
+    };
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
-        .map_err(|e| CliError::Runtime {
-            ext_err_txt: e.to_string(),
-        })?;
+        .map_err(unstarted)?;
+    let told = {
+        let _in_runtime = runtime.enter();
+        told_to_end().map_err(unstarted)?
+    };
     let sockets = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
     let sockets = runtime_socket_dir(sockets).unwrap_or_else(|| "/tmp".into());
     let spawn = Arc::new(TokioSpawn::new(runtime.handle().clone()));
@@ -80,6 +86,29 @@ fn probed(fs: &Arc<dyn Fs>, launching: Launching<'_>) -> Result<Probed, CliError
         &sockets,
         Arc::new(ToStderr),
         (Arc::clone(fs), spawn, Arc::new(TokioTime::new())),
-        launching.input,
+        (launching.input, told),
     )))
+}
+
+/// Ends when this program is sent SIGTERM or SIGINT, which from now on do not
+/// end it themselves.
+#[cfg(unix)]
+fn told_to_end() -> std::io::Result<impl Future<Output = ()>> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    Ok(async move {
+        tokio::select! {
+            _ = terminate.recv() => {}
+            _ = interrupt.recv() => {}
+        }
+    })
+}
+
+/// Ends at Ctrl-C.
+#[cfg(not(unix))]
+fn told_to_end() -> std::io::Result<impl Future<Output = ()>> {
+    Ok(async {
+        let _ = tokio::signal::ctrl_c().await;
+    })
 }

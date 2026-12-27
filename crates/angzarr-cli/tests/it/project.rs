@@ -88,6 +88,69 @@ fn a_config_that_no_longer_fits_its_protos_is_a_finding() {
     assert!(err.contains("\"purse\""), "{err}");
 }
 
+/// What is wrong with a config that does not load is said in words, of the file
+/// that was named: a message without it leaves its reader to guess.
+#[test]
+fn a_config_that_does_not_load_is_said_with_what_is_wrong_in_it() {
+    let dir = workspace();
+    disk::write(
+        &dir.path().join("junk.yaml"),
+        "schema_version: 7\nbogus: 1\n",
+    );
+    let lint = over_protos(
+        dir.path(),
+        "--format text lint app -I protos --config junk.yaml",
+    );
+    let probe = angzarr(
+        dir.path(),
+        &["--format=text", "probe", "a", "--config", "junk.yaml"],
+    );
+    for mut command in [lint, probe] {
+        let (exit, _, err) = ended(&mut command);
+        assert_eq!(exit, Some(32), "{err}");
+        assert!(err.contains("junk.yaml") && err.contains("bogus"), "{err}");
+    }
+}
+
+/// A line that asks for what the protos do not have is the line's mistake, so
+/// it ends as any refused line does: a script does not try it again.
+#[test]
+fn a_line_that_the_protos_contradict_is_refused() {
+    let dir = workspace();
+    let app = "scaffold app --format text -I protos --dir shop";
+    let python = "scaffold python --format text -I protos --dir wallet --no-lock --component";
+    for line in [
+        format!("{app} --expose nobody=ip"),
+        format!("{app} --expose policy-table-buyin=ip"),
+        format!("{app} --language nobody=python"),
+        format!("{python} nobody"),
+        format!("{python} ../../x"),
+    ] {
+        let (exit, _, err) = ended(&mut over_protos(dir.path(), &line));
+        assert_eq!(exit, Some(48), "{line}: {err}");
+    }
+}
+
+/// A rerun keeps the author's files, so an option that is only written into one
+/// of them changes nothing: said, or its author believes it took.
+#[test]
+fn a_rerun_says_which_options_had_no_effect() {
+    let dir = workspace();
+    scaffolded(dir.path(), "");
+    let line = "scaffold app --format text -I protos --dir shop";
+    let (_, _, err) = ended(&mut over_protos(dir.path(), line));
+    assert_eq!(err, "", "nothing was asked for in vain");
+    let more = format!("{line} --in-memory --expose wallet=ip --name other");
+    let (exit, _, err) = ended(&mut over_protos(dir.path(), &more));
+    assert_eq!(exit, Some(0), "{err}");
+    let said: Vec<&str> = err.lines().filter(|l| l.contains("warning")).collect();
+    assert_eq!(said.len(), 2, "{err}");
+    let config = "shop/angzarr.yaml is kept as it is, so --expose, --in-memory had no effect";
+    assert!(said[0].contains(config), "{err}");
+    let manifest = "shop/Cargo.toml is kept as it is, so --name had no effect";
+    assert!(said[1].contains(manifest), "{err}");
+}
+
 /// protoc's own words reach the user: which proto, and what is wrong with it.
 #[test]
 fn a_proto_that_is_not_there_fails_with_protocs_words() {

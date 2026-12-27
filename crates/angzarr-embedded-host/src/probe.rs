@@ -17,6 +17,7 @@
 //! its component's once it is registered, decision 14.155), and takes no input:
 //! that step is not run for it.
 
+use std::future::Future;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
@@ -176,6 +177,11 @@ const STEPS: [Step; 5] = [
 /// graces). Awaited on the
 /// caller's tokio runtime until the child has ended: it starts no
 /// runtime, no thread and no task of its own.
+///
+/// `stopped` is its caller's word to give up (a signal the program was sent;
+/// `std::future::pending()` for never). It fails the step under way
+/// ([`HostError::ProbeStopped`]), and the child is stopped as after any failure,
+/// never left behind. A child being stopped already is waited for.
 pub async fn probe(
     component: &ComponentConfig,
     languages: &Languages,
@@ -183,8 +189,9 @@ pub async fn probe(
     socket_dir: &Path,
     output: Arc<dyn ChildOutput>,
     (fs, spawn, time): (Arc<dyn Fs>, Arc<dyn Spawn>, Arc<dyn Time>),
-    input: Input,
+    (input, stopped): (Input, impl Future<Output = ()>),
 ) -> Probed {
+    let mut stopped = std::pin::pin!(stopped);
     let mut steps = Vec::new();
     let mut ran = |step: Step, outcome: Result<(), Report>| {
         steps.push((step, outcome.err().map_or(Outcome::Passed, Outcome::Failed)));
@@ -204,7 +211,7 @@ pub async fn probe(
             return not_run_after(steps);
         }
     };
-    let mut up = match supervisor.come_up().await {
+    let mut up = match supervisor.come_up(stopped.as_mut()).await {
         Ok(up) => up,
         Err(refused) => {
             let failed = failed_at(&refused);
@@ -221,7 +228,9 @@ pub async fn probe(
     let call_timeout = Duration::from_millis(supervision.call_timeout_ms.get());
     let handled = match component.kind {
         ComponentKindConfig::Upcaster => {
-            let described = sidecar_described(&component.name, &up, (call_timeout, &*time)).await;
+            let described = sidecar_described(&component.name, &up, (call_timeout, &*time));
+            let described =
+                unless(stopped.as_mut(), (&component.name, "describe"), described).await;
             let refused = described.is_err();
             ran(Step::Describe, described);
             if refused {
@@ -232,7 +241,8 @@ pub async fn probe(
         }
         kind => {
             ran(Step::Describe, Ok(()));
-            Some(handle(kind, &component.name, &up, (call_timeout, time), input).await)
+            let handled = handle(kind, &component.name, &up, (call_timeout, time), input);
+            Some(unless(stopped.as_mut(), (&component.name, "handle"), handled).await)
         }
     };
     match handled {
@@ -248,6 +258,22 @@ pub async fn probe(
     drop(up);
     ran(Step::Shutdown, shut_down(&component.name, exit));
     not_run_after(steps)
+}
+
+/// `work`, the `step` of the probe of `component`, unless `stopped` ends first.
+async fn unless(
+    stopped: impl Future<Output = ()>,
+    (component, step): (&str, &'static str),
+    work: impl Future<Output = Result<(), Report>>,
+) -> Result<(), Report> {
+    tokio::select! {
+        biased;
+        () = stopped => Err(Report::of(&HostError::ProbeStopped {
+            component: component.to_string(),
+            step,
+        })),
+        done = work => done,
+    }
 }
 
 /// The shutdown step's outcome, the child `component` having ended as
@@ -293,8 +319,13 @@ async fn sidecar_described(
 /// The step a refusal of [`Supervisor::come_up`] fails.
 fn failed_at(refused: &HostError) -> Step {
     match refused {
-        HostError::NotServing { .. } => Step::Serving,
+        HostError::NotServing { .. }
+        | HostError::ProbeStopped {
+            step: "serving", ..
+        } => Step::Serving,
         HostError::Describe { .. }
+        | HostError::DescribeUnreached { .. }
+        | HostError::ProbeStopped { .. }
         | HostError::KindMismatch { .. }
         | HostError::Descriptor { .. } => Step::Describe,
         _ => Step::Launch,

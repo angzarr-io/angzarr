@@ -130,18 +130,23 @@ cargo install --locked --git https://github.com/angzarr-io/angzarr --rev <commit
 ```bash
 # An application that builds: manifest, host config (angzarr.yaml), main and components.
 angzarr scaffold app -I protos --dir shop shop/v1/cart.proto shop/v1/stock.proto
-# A component that the protos gained later; --missing adds the functions a file lacks.
+# A component that the protos gained later: its file, which you then declare in main.rs
+# and list in angzarr.yaml. --missing adds the functions that a file lacks.
 angzarr scaffold rust -I protos --src shop/src shop/v1/cart.proto shop/v1/stock.proto
 # The host config against the protos: exit 49 when they disagree.
 angzarr lint app -I protos --config shop/angzarr.yaml shop/v1/cart.proto shop/v1/stock.proto
-# One component's child process, launched and taken through the child protocol.
-angzarr probe cart --config shop/angzarr.yaml --command /shop.v1.AddLine
+
+# With a component in Python: a child process, in a project of its own beside the
+# config, which buf and uv are run for.
+angzarr scaffold app -I protos --dir till --language cart=python shop/v1/cart.proto
+angzarr scaffold python -I protos --dir till/cart --component cart shop/v1/cart.proto
+# That child, launched as the application launches it and taken through the child protocol.
+angzarr probe cart --config till/angzarr.yaml --command /shop.v1.AddLine
 ```
 
-`angzarr scaffold python` writes a Python project that serves one component, and
-runs `buf` and `uv` for it. Files that are yours are written once. The answer is
-text on a terminal and JSON elsewhere (`--format`); a line that is refused exits
-48, a failure 32. `angzarr help <command>` has the rest.
+Files that are yours are written once. The answer is text on a terminal and JSON
+elsewhere (`--format`); a line that is refused exits 48, a failure 32.
+`angzarr help <command>` has the rest.
 
 ## Versions and tags
 

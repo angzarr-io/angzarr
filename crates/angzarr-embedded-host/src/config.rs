@@ -102,16 +102,22 @@ pub(crate) fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>>
 
 /// The config file at `path`, read strictly ([`parse`]) on `fs`, the
 /// host's filesystem: refused as [`HostError::ConfigUnreadable`] when it
-/// cannot be read.
+/// cannot be read. Its children are placed from its folder
+/// ([`HostConfig::in_folder`]).
 pub fn read(fs: &dyn Fs, path: &std::path::Path) -> Result<HostConfig, HostError> {
-    let text = fs
-        .read_to_string(path)
-        .map_err(|e| HostError::ConfigUnreadable {
-            path: path.display().to_string(),
-            kind: format!("{:?}", e.kind()),
-            ext_err_txt: e.to_string(),
-        })?;
-    parse(&text, &path.display().to_string())
+    let unreadable = |e: std::io::Error| HostError::ConfigUnreadable {
+        path: path.display().to_string(),
+        kind: format!("{:?}", e.kind()),
+        ext_err_txt: e.to_string(),
+    };
+    let text = fs.read_to_string(path).map_err(unreadable)?;
+    let config = parse(&text, &path.display().to_string())?;
+    // A child is started by the system, which places a path itself.
+    let on_disk = fs.real_path(path).map_err(unreadable)?;
+    Ok(match on_disk.parent() {
+        Some(folder) => config.in_folder(folder),
+        None => config,
+    })
 }
 
 /// Who may reach each aggregate of `catalog` from outside: as far as the

@@ -45,8 +45,9 @@ pub(crate) fn run(
         input: input(args, component, world.fs)?,
     })?;
     let value = Report::of(&component.name, &probed, catalog);
-    let failed = value.steps.iter().find(|step| step.failure.is_some());
-    let failure = failed.map(|step| {
+    let step_that = |outcome: &str| value.steps.iter().find(|step| step.outcome == outcome);
+    let short = step_that("failed").or_else(|| step_that("not-run"));
+    let failure = short.filter(|_| !value.passed).map(|step| {
         Failure::of(CliError::ProbeFailed {
             component: component.name.clone(),
             step: step.step.to_string(),
@@ -149,12 +150,18 @@ impl Report {
     }
 }
 
-/// A row for each step, a failed one's with why and its code.
+/// A row for each step, a failed one's with why, and what goes with that.
 impl Shown for Report {
     fn text(&self, out: &mut dyn Write) -> io::Result<()> {
         let rows: Vec<Vec<String>> = (self.steps.iter())
             .map(|step| {
-                let why = step.failure.as_ref().map(|line| line.message.clone());
+                let why = step.failure.as_ref().map(|line| {
+                    let beside = line.children.iter().map(|child| child.message.as_str());
+                    let said: Vec<&str> = std::iter::once(line.message.as_str())
+                        .chain(beside)
+                        .collect();
+                    said.join("; ")
+                });
                 vec![
                     step.step.to_string(),
                     step.outcome.to_string(),

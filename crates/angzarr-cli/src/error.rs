@@ -5,7 +5,7 @@ use std::fmt;
 use angzarr_build::BuildError;
 use angzarr_embedded_host::HostError;
 use cli_support::{Exit, ExitClass, Failure};
-use coded_diagnostic::{Arg, Diagnostic, code};
+use coded_diagnostic::{Arg, Diagnostic, Report, Severity, code};
 use presentation::{Catalog, CatalogError};
 
 /// Why a command failed.
@@ -108,8 +108,8 @@ impl Diagnostic for CliError {
     }
 }
 
-/// How each ends the command: what the line or the config forbids is refused
-/// (48), a config that does not fit its protos is a finding (49), and what
+/// How each ends the command: what the line, the config or the protos forbid is
+/// refused (48), a config that does not fit its protos is a finding (49), and what
 /// broke on the way, a child included, failed (32).
 impl ExitClass for CliError {
     fn exit(&self) -> Exit {
@@ -119,6 +119,7 @@ impl ExitClass for CliError {
             | CliError::ProbeNotListed { .. }
             | CliError::ProbeNoInput { .. } => Exit::REFUSED,
             CliError::Lints { .. } => Exit::FATAL_FINDINGS,
+            CliError::Build(error) if asks_in_vain(error) => Exit::REFUSED,
             CliError::Build(_)
             | CliError::Host(_)
             | CliError::PayloadUnreadable { .. }
@@ -128,6 +129,31 @@ impl ExitClass for CliError {
             | CliError::Unwritten { .. } => Exit::FAILED,
         }
     }
+}
+
+/// Whether `error` is of what the line asks for: a component, an exposure, a
+/// language, a crate or an include that its protos or its project do not allow.
+fn asks_in_vain(error: &BuildError) -> bool {
+    use angzarr_codegen::{AppError, CodegenError, UseError};
+    matches!(
+        error,
+        BuildError::OwnRootHoldsAngzarrOptions { .. }
+            | BuildError::Codegen(
+                CodegenError::App(AppError::Refused { .. } | AppError::DomainPath { .. })
+                    | CodegenError::Use(
+                        UseError::PythonNoAggregate { .. } | UseError::PythonUnsendable { .. }
+                    )
+            )
+    )
+}
+
+/// A warning that `options` of the line changed nothing: the file at `path`,
+/// which they are written into, is its author's and was kept.
+pub(crate) fn without_effect(options: &[&str], path: &str) -> Report {
+    Report::new(code!("options-without-effect"))
+        .with_severity(Severity::Warn)
+        .arg("options", options.join(", "))
+        .arg("path", path)
 }
 
 impl From<CliError> for Failure {

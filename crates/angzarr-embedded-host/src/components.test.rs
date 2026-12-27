@@ -1145,6 +1145,7 @@ fn a_sidecar_serving_no_health_is_refused_at_start() {
             component: "table-upcaster".to_string(),
             status: "UNIMPLEMENTED".to_string(),
             timeout_ms: 3_600_000,
+            exited: None,
         })
     );
 }
