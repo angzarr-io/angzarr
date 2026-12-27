@@ -5,7 +5,7 @@
 
 use angzarr_embedded::Timestamp;
 
-use crate::domain::*;
+use crate::domain::surface::v1::*;
 
 /// The balance at which a wallet is rewarded, once.
 pub const REWARD_AT: i64 = 100;

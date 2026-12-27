@@ -24,4 +24,4 @@ event-elsewhere = { $handler } follows { $event }, whose aggregate is generated 
 idle-component = { $component } takes nothing
 never-refused = { $command } refuses nothing: it is never refused, so should this be a fact?
 cycle = the sends and subscriptions form the cycle { $cycle }; a game loop is a legitimate cycle, but check it is meant
-policy-skipped = the policy or reactor { $policy } needs the aggregate { $aggregate }, which no component of this generation owns, and was left out; generate their protos together, or generate it in a crate of its own (angzarr_build::policies)
+policy-skipped = the policy or reactor { $policy } needs the aggregate { $aggregate }, which no component of this generation owns, and was left out; generate their protos together, or generate it in a crate of its own, of policies and reactors alone

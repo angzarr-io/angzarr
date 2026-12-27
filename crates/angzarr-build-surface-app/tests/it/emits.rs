@@ -8,7 +8,7 @@ use crate::compiled::compile;
 /// `Rewarded`, of the list `events`.
 fn answer(events: &str) -> String {
     format!(
-        "use angzarr_build_surface_app::domain::*;\n\
+        "use angzarr_build_surface_app::domain::surface::v1::*;\n\
          use angzarr_build_surface_app::default_wallet::DefaultWallet;\n\
          pub fn answer(events: {events}) -> DepositEmits<DefaultWallet> {{\n    \
              events.into_iter().collect()\n\
@@ -60,7 +60,7 @@ fn a_list_of_ends_is_no_commands_answer() {
 /// each, the author writes it twice.
 #[test]
 fn two_commands_of_the_same_events_and_refusal_have_one_answer() {
-    let shared = "use angzarr_build_surface_app::domain::*;\n\
+    let shared = "use angzarr_build_surface_app::domain::surface::v1::*;\n\
                   pub fn swept<S>(withdrawn: WithdrawEmits<S>) -> SweepEmits<S> { withdrawn }\n";
     assert_eq!(compile(shared), None);
 }

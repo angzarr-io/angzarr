@@ -69,8 +69,6 @@ dependencies = [
  "angzarr-embedded-host",
  "angzarr-project",
  "angzarr-router",
- "file-system",
- "os",
  "prost",
  "tokio",
 ]

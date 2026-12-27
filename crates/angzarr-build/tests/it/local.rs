@@ -41,8 +41,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use angzarr_build::{
-    ANGZARR_BUILD_REV, ANGZARR_EMBEDDED_REV, AppSeed, Existing, Includes, LayerPaths, Protoc,
-    RetrySeed, Scaffolded, app_scaffold_into, scaffold_into, scaffold_with_into,
+    ANGZARR_BUILD_REV, ANGZARR_EMBEDDED_REV, AppSeed, Existing, Includes, Protoc, RetrySeed,
+    Scaffolded, app_scaffold_into, scaffold_into,
 };
 
 use test_dir::TestDir;
@@ -236,24 +236,13 @@ fn assert_scaffold_type_checks(
     components: &[&str],
     includes: &Includes<'_>,
 ) {
-    write_scaffold(app, protos, components, includes, &[], &[]);
+    write_scaffold(app, protos, components, includes);
     assert_type_checks(app);
 }
 
-/// Each package's Rust path, by its proto package.
-type Paths<'a> = &'a [(&'a str, &'a str)];
-
-/// The scaffold of today's protos, written fresh into `app`'s `src` with
-/// the packages' wire and aggregate paths, as `app`'s host config configures it:
-/// the modules the app declares.
-fn write_scaffold(
-    app: &Path,
-    protos: &[&str],
-    components: &[&str],
-    includes: &Includes<'_>,
-    wire: Paths,
-    domain: Paths,
-) {
+/// The scaffold of today's protos, written fresh into `app`'s `src`: the modules
+/// the app declares.
+fn write_scaffold(app: &Path, protos: &[&str], components: &[&str], includes: &Includes<'_>) {
     let src = app.join("src");
     for path in crate::disk::entries(&src).unwrap() {
         let scaffolded = path.file_name().and_then(|name| name.to_str());
@@ -262,7 +251,7 @@ fn write_scaffold(
         }
     }
     let scratch = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-local-scratch"));
-    let written = scaffold_with_into(
+    let written = scaffold_into(
         &real_fs(),
         &src,
         protos,
@@ -272,7 +261,6 @@ fn write_scaffold(
             program: Path::new("protoc"),
         },
         Existing::Complete,
-        &LayerPaths { wire, domain },
     )
     .unwrap();
     assert_eq!(
@@ -321,8 +309,7 @@ fn test_the_blackjack_examples_generated_layer_and_scaffold_type_check() {
 }
 
 /// The blackjack example as `angzarr scaffold app` writes it for an
-/// application of its own in `root`: its protos vendored in `proto` (the
-/// include its build.rs names), then its manifest, host config, build.rs,
+/// application of its own in `root`: its protos vendored in `proto`, then its manifest, host config, build.rs,
 /// main.rs and driver, every component served in process from the store in
 /// memory, and its components, in the one call the command makes.
 fn write_generated_app(root: &Path, protos: &[&str]) {
@@ -378,6 +365,35 @@ fn test_the_blackjack_example_generated_as_an_app_builds_its_main_at_the_pins() 
     );
 }
 
+/// The same with every crate of this repository taken from this tree: what the
+/// generator writes today and what the runtime is today agree, whatever the pins
+/// name. A generator's change that the pins do not hold yet is seen here first.
+#[test]
+#[ignore = "builds angzarr-embedded-host and angzarr-build: slow; `just test-ignored`"]
+fn test_the_blackjack_example_generated_as_an_app_builds_its_main_on_this_tree() {
+    let root = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-local-generated-app"));
+    write_generated_app(&root, BLACKJACK);
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let patches: Vec<String> = ["angzarr-build", "angzarr-embedded", "angzarr-embedded-host"]
+        .into_iter()
+        .chain(["angzarr-proto", "angzarr-router"])
+        .map(|name| {
+            let path = crates.join(name).display().to_string();
+            format!("patch.\"https://github.com/angzarr-io/angzarr\".{name}.path={path:?}")
+        })
+        .collect();
+    let mut args = vec!["build", "--quiet", "--bin", "blackjack"];
+    for patch in &patches {
+        args.extend(["--config", patch]);
+    }
+    let out = cargo(&root, &args);
+    assert!(
+        out.status.success(),
+        "the generated blackjack app builds:\n{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// An aggregate with no events: its decisions return nothing (or a refusal),
 /// and the adapter still builds each decision's `Emit` of no events.
 #[test]
@@ -398,18 +414,6 @@ const SHAPES: &[&str] = &[
     "shapes/catalog/v1/catalog.proto",
     "shapes/order/v1/order.proto",
 ];
-/// Each shapes package's wire types and domain layer, at their paths in
-/// `anchors-app` (its `build.rs` names the same).
-const SHAPES_WIRE: &[(&str, &str)] = &[
-    ("shapes.common.v1", "crate::wire::shapes::common::v1"),
-    ("shapes.catalog.v1", "crate::wire::shapes::catalog::v1"),
-    ("shapes.order.v1", "crate::wire::shapes::order::v1"),
-];
-const SHAPES_DOMAIN: &[(&str, &str)] = &[
-    ("shapes.common.v1", "crate::domain::common"),
-    ("shapes.catalog.v1", "crate::domain::catalog"),
-    ("shapes.order.v1", "crate::domain::order"),
-];
 
 /// `tests/local/anchors-app`: aggregates in a crate whose components are
 /// in two packages, each package's domain layer at its own path. The
@@ -427,8 +431,6 @@ fn test_state_anchors_of_two_packages_type_check_and_snapshot() {
         SHAPES,
         &["default_catalog.rs", "default_order.rs"],
         &Includes::embedded(&[&fixtures()]),
-        SHAPES_WIRE,
-        SHAPES_DOMAIN,
     );
     assert_type_checks(&app);
     let out = cargo(&app, &["test", "--quiet"]);

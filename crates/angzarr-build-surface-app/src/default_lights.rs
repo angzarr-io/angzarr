@@ -5,7 +5,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use crate::domain::*;
+use crate::domain::surface::v1::*;
 
 /// The events the projector saw, by type name and source aggregate.
 #[derive(Clone, Debug, Default)]

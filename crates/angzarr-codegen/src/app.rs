@@ -9,16 +9,15 @@
 //!   judged against it for drift) and the `dev` and `test` profiles of
 //!   this repository's root (the app's own crates at opt-level 0, its
 //!   dependencies at 2, no debug info), the app's to change, and no
-//!   `release` profile, the app's own choice; `src/main.rs` (the generated layer
-//!   included from `OUT_DIR`, [`app_layer`], a module per in-process
+//!   `release` profile, the app's own choice; `src/main.rs` (the generated code,
+//!   included by `angzarr_embedded::include_generated!()`, a module per in-process
 //!   component's implementation, the driver's, and an async `main` running
 //!   the host with the generated `register()`, which registers the
 //!   in-process components the config lists); and `src/driver.rs`, what the
 //!   application does once it is up;
 //! - the CLI's, rewritten on every run from the protos, the host config
 //!   and the manifest as they are on disk: `build.rs` (one call,
-//!   `angzarr_build::app`, or `app_without_domain` when the manifest names
-//!   a [`DomainCrate`]), which writes the generated layer every build.
+//!   `angzarr_build::generate()`), which writes the generated code every build.
 //!
 //! Every component is listed in the config, in-process policies and
 //! projectors too, each by its name from the protos
@@ -94,7 +93,9 @@ pub struct AppSeed {
     /// The application's name, for the prose and, made a crate name, its
     /// package's.
     pub name: String,
-    /// The protos' include directories, as the build script names them.
+    /// The protos' include directories, as the build script names them; none where
+    /// the application's protos are all those below its [`PROTO_DIR`], and its build
+    /// script names neither.
     pub includes: Vec<String>,
     /// The language of each component not in Rust, by its name in the
     /// application (its `component_name`), an aggregate's
@@ -119,14 +120,11 @@ pub struct AppSeed {
     pub domain: Option<DomainCrate>,
 }
 
-/// A domain layer another crate generates (its build script running
-/// angzarr-build's `wire` and `markup_domain`), which an application uses
+/// A domain layer another crate generates, which an application uses
 /// instead of generating its own: the manifest's
 /// `[package.metadata.angzarr.domain]`, `crate` and `wire`. Its generated
-/// layer ([`app_layer`]) names `<path>::domain` as `crate::domain` and
-/// `wire` as `crate::wire`,
-/// and its build script generates the adapters, descriptors and
-/// `register()` alone (`angzarr_build::app_without_domain`). The crate must
+/// code names `<path>::domain` as `crate::domain` and `wire` as `crate::wire`,
+/// and has the adapters, descriptors and `register()` alone beside them. The crate must
 /// be a dependency of the application, and generated from the same protos.
 #[derive(Clone, PartialEq, Eq, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -196,7 +194,7 @@ pub fn app(
         user("Cargo.toml", manifest_text),
         generated(
             "build.rs",
-            crate::headed(".rs", build_script(files, &seed.includes, domain.as_ref())),
+            crate::headed(".rs", build_script(files, seed, domain.as_ref())),
         ),
         user("src/driver.rs", crate::headed(".rs", driver(&seed.name))),
         user(
@@ -207,55 +205,10 @@ pub fn app(
 }
 
 /// The domain layer an application's manifest (`Cargo.toml`) names
-/// ([`DomainCrate`]), if it names one: what `angzarr_build`'s
-/// `app_without_domain` reads to write the application's layer.
+/// ([`DomainCrate`]), if it names one: what `angzarr_build` reads to name it in the
+/// application's generated code.
 pub fn manifest_domain_crate(manifest: &str) -> Result<Option<DomainCrate>, CodegenError> {
     Ok(manifest_domain(manifest)?)
-}
-
-/// The application's generated layer (`angzarr-app.rs` in `OUT_DIR`, which
-/// the user's `src/main.rs` includes): the wire types and the domain layer
-/// of `packages`, or, over a domain crate, its domain layer and wire types
-/// named in their place (neither when there are no packages and no domain
-/// crate: the crate names its own); the adapters (their module carrying
-/// its own allowances) and `register()`.
-pub fn app_layer(packages: &[String], domain: Option<&DomainCrate>) -> String {
-    let include = |suffix: &str| -> String {
-        packages
-            .iter()
-            .map(|p| format!("    include!(concat!(env!(\"OUT_DIR\"), \"/{p}{suffix}\"));\n"))
-            .collect()
-    };
-    let layer = match domain {
-        None if packages.is_empty() => String::new(),
-        None => format!(
-            "pub mod wire {{\n{}}}\npub mod domain {{\n{}}}\n",
-            include(".rs"),
-            include(".domain.rs")
-        ),
-        Some(domain) => {
-            let wire = domain
-                .wire
-                .as_ref()
-                .map(|w| format!("pub use {w} as wire;\n"))
-                .unwrap_or_default();
-            format!("pub use {}::domain;\n{wire}", domain.path)
-        }
-    };
-    crate::headed(
-        ".rs",
-        format!(
-            "// @generated by angzarr-build from angzarr.yaml and the protos. Do not edit:\n\
-             // every build rewrites it.\n\
-             //\n\
-             // The application's generated layer, which src/main.rs includes: the wire\n\
-             // types, the domain layer, the adapters and `register()`.\n\
-             \n\
-             {layer}\
-             include!(concat!(env!(\"OUT_DIR\"), \"/angzarr-adapters.rs\"));\n\
-             include!(concat!(env!(\"OUT_DIR\"), \"/angzarr-register.rs\"));\n"
-        ),
-    )
 }
 
 /// The manifest's `[package.metadata.angzarr.domain]`, if it has one.
@@ -295,7 +248,7 @@ fn manifest_angzarr(text: &str) -> Result<Option<Angzarr>, AppError> {
 
 /// The aggregates a host config serves from a child process: every
 /// `kind: aggregate` component not in Rust, or given a `launch`, by name.
-/// What `angzarr_build::app` leaves out of the adapters and `register()`.
+/// What a build leaves out of the adapters and `register()`.
 pub fn remote_aggregates(config: &str) -> Result<Vec<String>, CodegenError> {
     Ok(read(FILE_NAME, config)?
         .components
@@ -318,7 +271,7 @@ pub fn child_components(config: &str) -> Result<Vec<String>, CodegenError> {
 }
 
 /// The components a host config runs in process, by name: every one in
-/// Rust with no `launch`. What `angzarr_build::app`'s `register()`
+/// Rust with no `launch`. What a build's `register()`
 /// registers, those the protos declare.
 pub fn in_process_components(config: &str) -> Result<Vec<String>, CodegenError> {
     Ok(read(FILE_NAME, config)?
@@ -869,65 +822,44 @@ fn domain_table(domain: &DomainCrate) -> String {
     )
 }
 
-/// The generated build script: one call, `angzarr_build::app`, or over a
-/// domain crate `angzarr_build::app_without_domain`.
-fn build_script(files: &[&str], includes: &[String], domain: Option<&DomainCrate>) -> String {
-    let list = |items: &[String]| -> String {
-        let one = format!(
-            "&[{}]",
-            items
-                .iter()
-                .map(|i| format!("{i:?}"))
-                .collect::<Vec<_>>()
-                .join(", ")
-        );
-        if one.len() <= 70 {
-            return one;
-        }
-        let lines: String = items.iter().map(|i| format!("    {i:?},\n")).collect();
-        format!("&[\n{lines}]")
+/// The generated build script: `angzarr_build::generate()`, or, where the
+/// application's protos are not all that `proto/` holds, the same by a builder that
+/// names each and the directories that they are read from.
+fn build_script(files: &[&str], seed: &AppSeed, domain: Option<&DomainCrate>) -> String {
+    let doc = match domain {
+        None => String::new(),
+        Some(domain) => format!(
+            "\n//! The wire types and the domain layer are {}'s (Cargo.toml's\n\
+             //! [package.metadata.angzarr.domain]).",
+            domain.path
+        ),
     };
-    let files: Vec<String> = files.iter().map(|f| f.to_string()).collect();
-    let (doc, call) = match domain {
-        None => (
-            "//! The application's generated layer, into OUT_DIR (`angzarr-app.rs`,\n\
-             //! which src/main.rs includes): the wire types, the markup domain layer,\n\
-             //! the adapters, the descriptors and `register()`,\n"
-                .to_string(),
-            "app",
-        ),
-        Some(domain) => (
-            format!(
-                "//! The application's generated layer, into OUT_DIR (`angzarr-app.rs`,\n\
-                 //! which src/main.rs includes), over {}'s wire types and domain layer\n\
-                 //! (Cargo.toml's [package.metadata.angzarr.domain]): the adapters, the\n\
-                 //! descriptors and `register()`,\n",
-                domain.path
-            ),
-            "app_without_domain",
-        ),
+    let call = match seed.includes.is_empty() {
+        true => "angzarr_build::generate()".to_string(),
+        false => {
+            let steps = (seed.includes.iter()).filter(|dir| *dir != PROTO_DIR);
+            let steps = steps.map(|dir| format!("\n        .include({dir:?})"));
+            let protos = (files.iter()).map(|file| format!("\n        .proto({file:?})"));
+            let steps: String = steps.chain(protos).collect();
+            format!("angzarr_build::Generation::new(){steps}\n        .generate()")
+        }
     };
     format!(
         "// @generated by `angzarr scaffold app`. Do not edit: every run rewrites it.\n\
          \n\
-         {doc}\
-         //! from the protos and angzarr.yaml; an aggregate angzarr.yaml serves from a\n\
-         //! child process is its command and event sets, and `register()`\n\
-         //! registers the in-process components angzarr.yaml lists. A crate with a\n\
-         //! build script of its own makes this call from it instead of running\n\
-         //! `angzarr scaffold app`, which would rewrite it.\n\
-         \n\
-         const PROTOS: &[&str] = {};\n\
-         const INCLUDES: angzarr_build::Includes<'static> = \
-             angzarr_build::Includes::embedded({});\n\
+         //! The application's generated code, made from its protos and angzarr.yaml at\n\
+         //! every build. A crate with a build script of its own makes this call from it\n\
+         //! instead of running `angzarr scaffold app`, which would rewrite it.{doc}\n\
          \n\
          fn main() -> Result<(), angzarr_build::BuildError> {{\n    \
-             angzarr_build::{call}(\"angzarr.yaml\", PROTOS, &INCLUDES)\n\
-         }}\n",
-        list(&files),
-        list(includes)
+             {call}\n\
+         }}\n"
     )
 }
+
+/// The directory of a crate's own protos, beside its Cargo.toml: what
+/// `angzarr_build::generate()` reads.
+pub const PROTO_DIR: &str = "proto";
 
 /// The user's driver, a stub.
 fn driver(name: &str) -> String {
@@ -950,8 +882,8 @@ fn driver(name: &str) -> String {
 /// (at most 103 bytes), whatever `$TMPDIR` is.
 pub(crate) const SOCKET_FALLBACK: &str = "/tmp";
 
-/// The user's main, written once: the application's generated layer
-/// (`angzarr-app.rs`, [`app_layer`]), a module per in-process component's
+/// The user's main, written once: the application's generated code, included by
+/// `angzarr_embedded::include_generated!()`, a module per in-process component's
 /// implementation (each listed one the protos declare), the driver, and an
 /// async `main`.
 fn main_rs(name: &str, components: &[Component], config: &HostConfig) -> String {
@@ -973,12 +905,11 @@ fn main_rs(name: &str, components: &[Component], config: &HostConfig) -> String 
          //! your own way. The generated layer (the wire types, the domain layer, the\n\
          //! adapters, `register()` over each component's first implementation and\n\
          //! `register_<component>(registry, implementation)` over one you build with\n\
-         //! what it depends on) is `angzarr-app.rs`, which build.rs writes into\n\
-         //! OUT_DIR every build; a host with a main of its own includes it and hands\n\
-         //! a registration of its own to `angzarr_embedded_host::run_with`, or to\n\
-         //! `App::builder`.\n\
+         //! what it depends on) is one file that build.rs writes every build; a host\n\
+         //! with a main of its own includes it as here and hands a registration of its\n\
+         //! own to `angzarr_embedded_host::run_with`, or to `App::builder`.\n\
          \n\
-         include!(concat!(env!(\"OUT_DIR\"), \"/angzarr-app.rs\"));\n\
+         angzarr_embedded::include_generated!();\n\
          \n\
          {modules}\
          \n\

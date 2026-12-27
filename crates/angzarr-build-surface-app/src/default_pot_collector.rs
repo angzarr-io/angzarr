@@ -1,7 +1,7 @@
 //! DefaultPotCollector: the pot's policy ([`crate::default_pot_wallet_policy`])
 //! as a reactor.
 
-use crate::domain::*;
+use crate::domain::surface::v1::*;
 
 #[derive(Clone, Debug, Default)]
 pub struct DefaultPotCollector;

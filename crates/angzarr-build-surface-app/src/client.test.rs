@@ -35,9 +35,9 @@ use hyper_util::rt::TokioIo;
 use tokio::sync::watch;
 use tonic::transport::{Channel, Endpoint, Uri};
 
-use crate::alarms::RecordAlarm;
 use crate::default_balances::{BalancePort, DefaultBalances};
-use crate::domain::*;
+use crate::domain::surface::alarms::v1::RecordAlarm;
+use crate::domain::surface::v1::*;
 
 /// Longer than any call here takes.
 const LIMIT: Duration = Duration::from_secs(3600);

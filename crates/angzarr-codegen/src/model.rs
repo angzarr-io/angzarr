@@ -419,7 +419,9 @@ pub(crate) fn refuse_taken(names: &[(String, String)]) -> Result<(), ProtoError>
 /// emits, and an aggregate none of another package's fact it takes: those are
 /// generated with the files that declare them, here or, for a reference, in
 /// their own generation. A projector's or a reactor's event of its own package is its
-/// layer's, as that package's one layer holds every type of it.
+/// layer's, as that package's one layer holds every type of it. A package that
+/// declares no component has every type that `files` declare of it, since who
+/// uses them may be generated elsewhere, and reads them there.
 pub(crate) fn build_markup(
     descriptor_set: &[u8],
     files: &[&str],
@@ -460,6 +462,13 @@ pub(crate) fn build_markup(
         (packages.entry(fact.package_name().to_string()).or_default())
             .shared_facts
             .push(fact);
+    }
+    for (package, declared) in types_alone(&pool, descriptor_set, files)? {
+        hold(&mut packages, declared.clone());
+        let kept = &mut packages.entry(package).or_default().kept_elsewhere;
+        for message in declared.messages {
+            add(kept, message);
+        }
     }
     for package in packages.values() {
         let names = package.names();
@@ -552,11 +561,44 @@ fn shared_facts(
         .collect())
 }
 
+/// What `files` declare of each package with none of `components`, those of the
+/// whole descriptor set: every message and enum, and what they reach.
+fn types_alone(
+    components: &[Component],
+    descriptor_set: &[u8],
+    files: &[&str],
+) -> Result<BTreeMap<String, Reach>, CodegenError> {
+    let pool = decode(descriptor_set)?;
+    let mut declared: BTreeMap<String, Reach> = BTreeMap::new();
+    for file in files.iter().filter_map(|file| pool.get_file_by_name(file)) {
+        let package = file.package_name();
+        if (components.iter()).any(|c| c.marker.package_name() == package) {
+            continue;
+        }
+        let reach = declared.entry(package.to_string()).or_default();
+        for message in file.messages() {
+            reach.message(&message)?;
+        }
+        for e in file.enums() {
+            reach.enumeration(&e)?;
+        }
+    }
+    Ok(declared)
+}
+
 /// Every marked-up component of every file in the descriptor set, so a
 /// scaffold finds the owners of a policy's aggregates declared outside the
 /// files it scaffolds.
 pub(crate) fn pool_components(descriptor_set: &[u8]) -> Result<Vec<Component>, CodegenError> {
     declare(descriptor_set, None)
+}
+
+/// `message` added to `held`, unless one of its name is there: the descriptors of one
+/// message read from the set twice are not equal.
+fn add(held: &mut Vec<MessageDescriptor>, message: MessageDescriptor) {
+    if !held.iter().any(|m| m.full_name() == message.full_name()) {
+        held.push(message);
+    }
 }
 
 /// Every type `reach` found, held by its own package's layer.
@@ -565,13 +607,15 @@ fn hold(packages: &mut BTreeMap<String, Package>, reach: Reach) {
         let package = packages
             .entry(message.package_name().to_string())
             .or_default();
-        if !package.messages.contains(&message) {
-            package.messages.push(message);
-        }
+        add(&mut package.messages, message);
     }
     for e in reach.enums {
         let package = packages.entry(e.package_name().to_string()).or_default();
-        if !package.enums.contains(&e) {
+        if !package
+            .enums
+            .iter()
+            .any(|held| held.full_name() == e.full_name())
+        {
             package.enums.push(e);
         }
     }
@@ -667,7 +711,7 @@ fn declare(descriptor_set: &[u8], files: Option<&[&str]>) -> Result<Vec<Componen
 }
 
 /// The messages and enums reachable from a component's roots.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Reach {
     seen: BTreeSet<String>,
     messages: Vec<MessageDescriptor>,

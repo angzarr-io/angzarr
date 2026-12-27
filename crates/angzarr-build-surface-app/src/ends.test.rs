@@ -16,7 +16,7 @@ use angzarr_embedded::{
 };
 
 use crate::adapters;
-use crate::domain::*;
+use crate::domain::surface::v1::*;
 use crate::fixtures::*;
 
 pub(crate) const ENDS: [&str; 2] = ["io.angzarr.v1.StreamDeleted", "io.angzarr.v1.StreamEnded"];

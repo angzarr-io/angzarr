@@ -7,7 +7,7 @@
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 
-use crate::domain::*;
+use crate::domain::surface::v1::*;
 
 /// The projector's port: the balances it wrote, how many deposits it was
 /// handed (each try counted), whether to fail with a bug, and how many

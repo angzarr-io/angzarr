@@ -7,25 +7,7 @@
 /// The runtime that this is built on: what its callers name a failure by.
 pub use angzarr_embedded;
 
-/// The wire types, their modules nested as their packages are.
-pub mod packages {
-    include!(concat!(env!("OUT_DIR"), "/angzarr-wire.rs"));
-}
-pub use packages::surface::v1 as wire;
-/// The domain layer of the alarm, a fact that any aggregate may take.
-pub mod alarms {
-    include!(concat!(env!("OUT_DIR"), "/surface.alarms.v1.domain.rs"));
-}
-pub mod domain {
-    include!(concat!(env!("OUT_DIR"), "/surface.v1.domain.rs"));
-}
-include!(concat!(env!("OUT_DIR"), "/angzarr-adapters.rs"));
-/// Each component's generated ComponentDescriptor, by its name: what a
-/// component written by hand registers by.
-pub mod descriptors {
-    include!(concat!(env!("OUT_DIR"), "/angzarr-descriptors.rs"));
-}
-include!(concat!(env!("OUT_DIR"), "/angzarr-register.rs"));
+angzarr_embedded::include_generated!();
 
 /// The carrier that the reactors book with: outside, played in memory.
 pub mod carrier;

@@ -8,7 +8,7 @@
 //! declaration lives). The run-time checks hold it to that descriptor.
 //!
 //! The descriptors here are written as angzarr-build generates them, and
-//! looked up in a table of the shape of its `angzarr-descriptors.rs`.
+//! looked up in a table of the shape of its `descriptors::DESCRIPTORS`.
 
 use crate::Settings;
 use angzarr_router::cpb;

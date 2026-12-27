@@ -1,33 +1,27 @@
-//! Helpers for `build.rs`: angzarr's settings for prost types ([`wire`]),
-//! and the generated domain layer for generated components, each aggregate's
-//! client in it ([`markup_domain`]), adapters ([`adapters`]), descriptors
-//! ([`descriptors`]) and component registration ([`register`]), or a
-//! wiring crate's policies and reactors alone ([`policies`]), written to `OUT_DIR`,
-//! never into the source tree. And the one thing written into
-//! the source tree, once, as the user's: the markup scaffold
-//! ([`scaffold_into`], behind `angzarr scaffold rust`).
+//! What a crate's `build.rs` calls to generate its code from its protos, into
+//! `OUT_DIR` and never into the source tree: [`generate`], or [`Generation`] for another
+//! layout than `proto/`. And the one thing written into the source tree, once, as the
+//! user's: the scaffold ([`scaffold_into`], behind `angzarr scaffold rust`).
 //!
-//! The plain entry points read the build environment themselves (`OUT_DIR`,
-//! `PROTOC`, `CARGO_PKG_VERSION`, `CARGO_MANIFEST_DIR`) and print what they
-//! tell Cargo, so a calling build script needs none of it: a crate whose
-//! lints forbid `std::env` in its own code (a pure core) has a build script
-//! that is one call. Each `_into` is the host's seam: it takes all of that
-//! from its caller ([`Out`], a rules version, a config's path) and returns
-//! what it tells Cargo, reading no environment and printing nothing.
+//! [`generate`] reads the build environment itself (`OUT_DIR`, `PROTOC` and Cargo's
+//! variables) and prints what it tells Cargo, so a calling build script needs none of
+//! it: a crate whose lints forbid `std::env` in its own code (a pure core) has a build
+//! script that is one call. Each `_into` is the host's seam: it takes all of that from
+//! its caller ([`Out`], [`Crate`]) and returns what it tells Cargo, reading no
+//! environment and printing nothing.
 //!
 //! Proto paths are import names, relative to one of the `includes` roots (as a
 //! `.proto` file's own `import` names them), given as [`Includes`]: the
 //! consumer's own roots, and where angzarr's protos come from
 //! ([`AngzarrProtos`]), angzarr-proto's embedded copy or the consumer's own.
-//! What runs protoc outside a build script (the scaffolds, [`lint_app`],
-//! [`component_names_in`]) works in a directory the host gives, with the
+//! What runs protoc outside a build script (the scaffolds, [`lint_app`]) works in a directory the host gives, with the
 //! protoc it names ([`Protoc`]); the crate reads no temporary directory of
 //! its own.
 //!
 //! Every file this crate reads or writes goes through rust-support's
 //! `file_system::Fs` (a dependency for that alone, with `os` for the host's
 //! syscalls and file modes): a function given a path takes the filesystem
-//! the path is on, and the entry points that write to `OUT_DIR` use the
+//! the path is on, and the entry point that writes to `OUT_DIR` uses the
 //! real one, relative paths resolved against the process's working
 //! directory. What opens files itself (protoc, prost-build, buf, uv, and
 //! Cargo reading `rerun-if-changed`) is given where the filesystem puts
@@ -40,6 +34,10 @@ use std::process::Command;
 use coded_diagnostic::{Arg, Diagnostic, catalog, code};
 use file_system::{Fs, Kind, Perms};
 use os::Mode;
+
+mod generation;
+
+pub use generation::{Crate, Generation};
 
 pub use angzarr_codegen::{
     ANGZARR_BUILD_GIT, ANGZARR_BUILD_REV, ANGZARR_EMBEDDED_REV, AppLint, AppSeed, DomainCrate,
@@ -148,6 +146,34 @@ fn tell(told: &mut Told, lines: Told) {
     }
 }
 
+/// Generates everything of the crate that a build script is of, from each `.proto` below
+/// its `proto/`: `build.rs` is this one call, and the crate's root includes the result by
+/// `angzarr_embedded::include_generated!()`.
+///
+/// The crate then has the modules `wire` (the Protobuf types, prost's), `domain` (the
+/// messages, their clients and the interfaces that the business logic is written with)
+/// and, where its protos declare components, `adapters`, `descriptors` and `register()`,
+/// which hands the runtime each `crate::default_<component>::Default<Component>`. With
+/// one package, `domain` is that package's; with several, each is below it as its name
+/// is (`domain::shop::v1`), and so in `wire`.
+///
+/// - **An import of another crate's proto** is found by itself, and its types are that
+///   crate's, where the crate is one of `[dependencies]`, calls this function too, and
+///   has a `links` key in its `Cargo.toml` (any name that no other crate has, such as its
+///   own). Cargo hands on nothing without one.
+/// - **Protos of types alone** are a crate as any other: its users name its types.
+/// - **Protos of policies and reactors alone**, between the aggregates of other crates,
+///   have no types: `domain` holds their interfaces.
+/// - **An application with an `angzarr.yaml`** beside its `Cargo.toml` has registered
+///   what that lists in process, and an aggregate that a child process serves is only
+///   named, as what a policy sends to.
+///
+/// Cargo runs the build script again when a proto is added, changed or removed.
+/// [`Generation`] says what is otherwise in another layout.
+pub fn generate() -> Result<(), BuildError> {
+    Generation::new().generate()
+}
+
 /// The source of the protos importable as `io/angzarr/v1/*`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AngzarrProtos<'a> {
@@ -163,311 +189,6 @@ pub enum AngzarrProtos<'a> {
     Vendored(&'a str),
 }
 
-/// The prost types of `protos`, by package (`<package>.rs` in `OUT_DIR`),
-/// with angzarr's settings: `prost::Name` on every message, ordered maps,
-/// and angzarr's own types taken from angzarr-proto; and `angzarr-wire.rs`,
-/// their modules nested as their packages are ([`wire_into`]).
-pub fn wire(protos: &[&str], includes: &Includes<'_>) -> Result<(), BuildError> {
-    wire_with(protos, includes, &[])
-}
-
-/// [`wire`], each package `extern_paths` names (without a leading dot)
-/// taken from the Rust path beside it, as angzarr's own are from
-/// angzarr-proto: a package `protos` import whose types another crate
-/// already holds is referenced there, never generated again. A package of
-/// one of `protos` is refused ([`BuildError::ExternPackageListed`]).
-pub fn wire_with(
-    protos: &[&str],
-    includes: &Includes<'_>,
-    extern_paths: &[(&str, &str)],
-) -> Result<(), BuildError> {
-    in_build_script(|out| wire_with_into(out, protos, includes, extern_paths))
-}
-
-/// The domain layer of the generated components, by package
-/// (`<package>.domain.rs` in `OUT_DIR`): the domain types, their wire
-/// conversions and `DomainMessage` impls, and each component's command and
-/// event enums with their `Payload` impls (see
-/// `angzarr_codegen::markup_domain`). `wire` names each package's prost
-/// types, which must be built with [`wire`]'s settings (bytes as
-/// `Vec<u8>`, maps as `BTreeMap`): the layer refuses others where it is
-/// compiled, with `angzarr-codegen-wire-bytes` or `angzarr-codegen-wire-map`.
-pub fn markup_domain(
-    protos: &[&str],
-    includes: &Includes<'_>,
-    wire: &[(&str, &str)],
-) -> Result<(), BuildError> {
-    in_build_script(|out| markup_domain_into(out, protos, includes, wire))
-}
-
-/// [`markup_domain`], into `out`.
-pub fn markup_domain_into(
-    out: &Out<'_>,
-    protos: &[&str],
-    includes: &Includes<'_>,
-    wire: &[(&str, &str)],
-) -> Result<Told, BuildError> {
-    markup_domain_with_into(out, protos, includes, wire, &[])
-}
-
-/// [`markup_domain`] across packages: `domain` names the Rust path each
-/// package's layer is included at (`<package>.domain.rs`), so a type of
-/// another package is that package's domain type, never a copy. A package
-/// whose types another holds is generated too, a package of types alone
-/// included, and refused without a path here
-/// (`angzarr-codegen-no-domain-path`).
-///
-/// A projector generated alone, in a crate of its own, reads the aggregates
-/// of its sources from their own crates: its proto imports theirs, so
-/// they are in the descriptor set but not in `protos`, references. Each
-/// reference's package is named here at its crate's public domain layer
-/// (`("orders.v1", "::orders::domain")`), and its prost types are taken
-/// from that crate's public wire module by [`wire_with`]'s extern paths;
-/// nothing of it is generated again. Nothing sends to a projector, so its
-/// crate depends on the aggregates' and none depends on it.
-pub fn markup_domain_with(
-    protos: &[&str],
-    includes: &Includes<'_>,
-    wire: &[(&str, &str)],
-    domain: &[(&str, &str)],
-) -> Result<(), BuildError> {
-    in_build_script(|out| markup_domain_with_into(out, protos, includes, wire, domain))
-}
-
-/// [`markup_domain_with`], into `out`.
-pub fn markup_domain_with_into(
-    out: &Out<'_>,
-    protos: &[&str],
-    includes: &Includes<'_>,
-    wire: &[(&str, &str)],
-    domain: &[(&str, &str)],
-) -> Result<Told, BuildError> {
-    let (bytes, told) = read_set(out, protos, includes)?;
-    let generated = angzarr_codegen::markup_domain_with(&bytes, protos, wire, domain)
-        .map_err(BuildError::Codegen)?;
-    write_domain(out.fs, out.dir, generated)?;
-    Ok(told)
-}
-
-/// The proto3 JSON of the prost types of `protos` (`angzarr-json.rs` in
-/// `OUT_DIR`, see `angzarr_codegen::json`), for the wire crate to
-/// `include!` in a module of its own: `wire` names each package's Rust
-/// path, as [`markup_domain`]'s does. Opt-in: [`wire`] alone generates no
-/// JSON. The wire crate depends on `serde`, and on `prost-types` and
-/// `angzarr-proto` (the well-known types and angzarr's UUID).
-pub fn json(
-    protos: &[&str],
-    includes: &Includes<'_>,
-    wire: &[(&str, &str)],
-) -> Result<(), BuildError> {
-    in_build_script(|out| json_into(out, protos, includes, wire))
-}
-
-/// [`json`], into `out`.
-pub fn json_into(
-    out: &Out<'_>,
-    protos: &[&str],
-    includes: &Includes<'_>,
-    wire: &[(&str, &str)],
-) -> Result<Told, BuildError> {
-    let (bytes, told) = read_set(out, protos, includes)?;
-    let source = angzarr_codegen::json(&bytes, protos, wire).map_err(BuildError::Codegen)?;
-    write(out.fs, &out.dir.join("angzarr-json.rs"), source)?;
-    Ok(told)
-}
-
-/// The generated registration of every component in `protos`
-/// (`angzarr-register.rs` in `OUT_DIR`), for the crate root to `include!`:
-/// per component `register_<component>(registry, implementation)`, its
-/// adapter over the implementation the host builds, and
-/// `register(&mut Registry)`, every one over its first implementation;
-/// each with its generated descriptor, at the crate's version.
-pub fn register(
-    protos: &[&str],
-    includes: &Includes<'_>,
-    remote: &[&str],
-) -> Result<(), BuildError> {
-    in_build_script(|out| register_into(out, protos, includes, remote, &rules_version()))
-}
-
-/// [`register`], into `out`, the `remote` aggregates (served by a child
-/// process) left to the host, its descriptors at `rules_version`.
-pub fn register_into(
-    out: &Out<'_>,
-    protos: &[&str],
-    includes: &Includes<'_>,
-    remote: &[&str],
-    rules_version: &str,
-) -> Result<Told, BuildError> {
-    register_with_into(out, protos, includes, remote, rules_version, &[])
-}
-
-/// [`register`], each component's interface read in its package's domain
-/// layer at the Rust path `domain` names for it, as [`adapters_with`]
-/// reads them: the registration of an application whose layers
-/// [`markup_domain_with`] placed.
-pub fn register_with(
-    protos: &[&str],
-    includes: &Includes<'_>,
-    remote: &[&str],
-    domain: &[(&str, &str)],
-) -> Result<(), BuildError> {
-    in_build_script(|out| {
-        register_with_into(out, protos, includes, remote, &rules_version(), domain)
-    })
-}
-
-/// [`register_with`], into `out`, its descriptors at `rules_version`.
-pub fn register_with_into(
-    out: &Out<'_>,
-    protos: &[&str],
-    includes: &Includes<'_>,
-    remote: &[&str],
-    rules_version: &str,
-    domain: &[(&str, &str)],
-) -> Result<Told, BuildError> {
-    let (bytes, told) = read_set(out, protos, includes)?;
-    let source = angzarr_codegen::register_with(&bytes, protos, remote, rules_version, domain)
-        .map_err(BuildError::Codegen)?;
-    write(out.fs, &out.dir.join("angzarr-register.rs"), source)?;
-    Ok(told)
-}
-
-/// The stand-in of every aggregate in `protos` served by a child process
-/// (`angzarr-stand-ins.rs` in `OUT_DIR`, see `angzarr_codegen::stand_ins`):
-/// its command set and its event set as a hand-written Rust policy names
-/// them, generated from its proto, for the crate root to `include!`.
-pub fn stand_ins(protos: &[&str], includes: &Includes<'_>) -> Result<(), BuildError> {
-    in_build_script(|out| stand_ins_into(out, protos, includes))
-}
-
-/// [`stand_ins`], into `out`.
-pub fn stand_ins_into(
-    out: &Out<'_>,
-    protos: &[&str],
-    includes: &Includes<'_>,
-) -> Result<Told, BuildError> {
-    let (bytes, told) = read_set(out, protos, includes)?;
-    let source = angzarr_codegen::stand_ins(&bytes, protos).map_err(BuildError::Codegen)?;
-    write(out.fs, &out.dir.join("angzarr-stand-ins.rs"), source)?;
-    Ok(told)
-}
-
-/// The generated adapters of every component in `protos`
-/// (`angzarr-adapters.rs` in `OUT_DIR`), the module `adapters` with the
-/// allowances it needs, for the crate root to `include!` (see
-/// `angzarr_codegen::adapters`).
-pub fn adapters(
-    protos: &[&str],
-    includes: &Includes<'_>,
-    remote: &[&str],
-) -> Result<(), BuildError> {
-    in_build_script(|out| adapters_into(out, protos, includes, remote))
-}
-
-/// [`adapters`], into `out`.
-pub fn adapters_into(
-    out: &Out<'_>,
-    protos: &[&str],
-    includes: &Includes<'_>,
-    remote: &[&str],
-) -> Result<Told, BuildError> {
-    adapters_with_into(out, protos, includes, remote, &[])
-}
-
-/// [`adapters`], each component's adapter reading its package's domain
-/// layer at the Rust path `domain` names for it, as [`markup_domain_with`]
-/// places them (see `angzarr_codegen::adapters_with`).
-pub fn adapters_with(
-    protos: &[&str],
-    includes: &Includes<'_>,
-    remote: &[&str],
-    domain: &[(&str, &str)],
-) -> Result<(), BuildError> {
-    in_build_script(|out| adapters_with_into(out, protos, includes, remote, domain))
-}
-
-/// [`adapters_with`], into `out`.
-pub fn adapters_with_into(
-    out: &Out<'_>,
-    protos: &[&str],
-    includes: &Includes<'_>,
-    remote: &[&str],
-    domain: &[(&str, &str)],
-) -> Result<Told, BuildError> {
-    let (bytes, mut told) = read_set(out, protos, includes)?;
-    // A policy or a reactor an end of which no component here owns is left out
-    // (component-options.md §8): Cargo warns of each, never silently.
-    for skipped in angzarr_codegen::skipped(&bytes, protos).map_err(BuildError::Codegen)? {
-        let skipped = English(angzarr_codegen::EN_US.1, &skipped);
-        told.push(format!("cargo:warning={skipped}"));
-    }
-    let source = angzarr_codegen::adapters_with(&bytes, protos, remote, domain)
-        .map_err(BuildError::Codegen)?;
-    write(out.fs, &out.dir.join("angzarr-adapters.rs"), source)?;
-    Ok(told)
-}
-
-/// A wiring crate's whole generated layer (decision 14.153): the policies and
-/// the reactors declared in `protos`, and nothing else, written to `OUT_DIR` as
-/// `angzarr-policies.domain.rs` (the wiring layer, for `crate::domain`:
-/// each one's interface, markers and refusal choices, and the layer's
-/// handler context and `Bug`), `angzarr-adapters.rs` (each one's
-/// adapter) and `angzarr-register.rs` (`register_<component>` and
-/// `register`, each with its generated descriptor at the crate's version);
-/// see `angzarr_codegen::policies`.
-///
-/// An application split into one crate per aggregate generates its
-/// cross-aggregate policies and reactors here, in a crate depending on every
-/// aggregate crate, none of which depends on another. `protos` holds both ends'
-/// proto files and those of the policies and reactors; every aggregate they
-/// declare is a reference, generated by its own crate, whose types are read at its
-/// package's public domain layer, the Rust path `domain` names (`("approvals.v1",
-/// "::approvals::domain")`). No wire path is needed: neither a policy nor a
-/// reactor holds a domain type, so the wiring crate calls neither [`wire`] nor
-/// [`wire_with`].
-///
-/// What an aggregate crate must give it: a `pub` domain layer for each
-/// package (`pub mod domain { include!(..) }`), and nothing else. The policies'
-/// and reactors' files must not be in an aggregate crate's own `protos`: there,
-/// one whose other end that crate does not own is left out with a warning on
-/// every build ([`adapters_with`]). And an aggregate's file that declares a policy
-/// or a reactor of that crate's own must not be in `protos` here, which would
-/// generate it a second time: the files that import it are enough.
-///
-/// It prints no warning: a policy or a reactor following an event that no aggregate of the
-/// descriptor set emits fails the build
-/// (`ANGZARR_REASON_EVENT_SOURCE_UNKNOWN`), as does an end's package with no path in `domain`
-/// (`angzarr-codegen-no-domain-path`).
-pub fn policies(
-    protos: &[&str],
-    includes: &Includes<'_>,
-    domain: &[(&str, &str)],
-) -> Result<(), BuildError> {
-    in_build_script(|out| policies_into(out, protos, includes, domain, &rules_version()))
-}
-
-/// [`policies`], into `out`, its descriptors at `rules_version`.
-pub fn policies_into(
-    out: &Out<'_>,
-    protos: &[&str],
-    includes: &Includes<'_>,
-    domain: &[(&str, &str)],
-    rules_version: &str,
-) -> Result<Told, BuildError> {
-    let (bytes, told) = read_set(out, protos, includes)?;
-    let layer = angzarr_codegen::policies(&bytes, protos, domain, rules_version)
-        .map_err(BuildError::Codegen)?;
-    write(
-        out.fs,
-        &out.dir.join("angzarr-policies.domain.rs"),
-        layer.domain,
-    )?;
-    write(out.fs, &out.dir.join("angzarr-adapters.rs"), layer.adapters)?;
-    write(out.fs, &out.dir.join("angzarr-register.rs"), layer.register)?;
-    Ok(told)
-}
-
 /// A diagnostic in English where a build script shows it: its message in
 /// the catalog `.0`, filled with its args ([`catalog::render`]).
 struct English<'a>(&'static str, &'a dyn Diagnostic);
@@ -478,97 +199,6 @@ impl fmt::Display for English<'_> {
     }
 }
 
-/// Each component's generated `ComponentDescriptor` in `protos`
-/// (`angzarr-descriptors.rs` in `OUT_DIR`, see
-/// `angzarr_codegen::descriptors_rs`), the crate's version
-/// (`CARGO_PKG_VERSION`) its rules version, the `remote` aggregates (served
-/// by a child process) left to their process. Unversioned, the descriptors'
-/// rules version is empty, which the coordinator refuses.
-pub fn descriptors(
-    protos: &[&str],
-    includes: &Includes<'_>,
-    remote: &[&str],
-) -> Result<(), BuildError> {
-    in_build_script(|out| descriptors_into(out, protos, includes, remote, &rules_version()))
-}
-
-/// The build's version: the crate's.
-fn rules_version() -> String {
-    std::env::var("CARGO_PKG_VERSION").unwrap_or_default()
-}
-
-/// [`descriptors`], into `out`, with `rules_version`.
-pub fn descriptors_into(
-    out: &Out<'_>,
-    protos: &[&str],
-    includes: &Includes<'_>,
-    remote: &[&str],
-    rules_version: &str,
-) -> Result<Told, BuildError> {
-    let (bytes, told) = read_set(out, protos, includes)?;
-    let source = angzarr_codegen::descriptors_rs(&bytes, protos, remote, rules_version)
-        .map_err(BuildError::Codegen)?;
-    write(out.fs, &out.dir.join("angzarr-descriptors.rs"), source)?;
-    Ok(told)
-}
-
-/// Every component of `protos` with its name in an application (see
-/// `angzarr_codegen::component_names`): what a build script writes for
-/// hand-written code and its config to name components as the generator
-/// does. protoc works in `OUT_DIR`.
-pub fn component_names(
-    protos: &[&str],
-    includes: &Includes<'_>,
-) -> Result<Vec<angzarr_codegen::ComponentName>, BuildError> {
-    let out = out_dir()?;
-    let program = prost_build::protoc_from_env();
-    let protoc = Protoc {
-        includes: *includes,
-        scratch: &out,
-        program: &program,
-    };
-    component_names_in(&host_fs()?, protos, &protoc)
-}
-
-/// [`component_names`], protoc run as `protoc` says on `fs`.
-pub fn component_names_in(
-    fs: &dyn Fs,
-    protos: &[&str],
-    protoc: &Protoc<'_>,
-) -> Result<Vec<angzarr_codegen::ComponentName>, BuildError> {
-    let bytes = scaffold_descriptors(fs, protos, protoc)?;
-    angzarr_codegen::component_names(&bytes, protos).map_err(BuildError::Codegen)
-}
-
-/// An angzarr-embedded application's whole generated layer, for the
-/// build script `angzarr scaffold app` writes: from its host config
-/// (`config`, relative to the crate) and its protos, the wire types, the
-/// markup domain layer (each package's prost types at `crate::wire`), the
-/// adapters, the components' descriptors and `register()`, which registers
-/// the in-process components the config lists; an aggregate the config serves
-/// from a child process is its command and event sets
-/// (`CommandTarget`, `EventSource`). A host config lists no reactor: each that
-/// the protos declare is left out, with a warning on every build. Cargo reruns
-/// it when the config changes.
-pub fn app(config: &str, protos: &[&str], includes: &Includes<'_>) -> Result<(), BuildError> {
-    let config = manifest_dir().join(config);
-    in_build_script(|out| app_into(out, &config, protos, includes, &rules_version()))
-}
-
-/// [`app`] over a domain crate's domain layer (the manifest's
-/// [`DomainCrate`]): the adapters, the descriptors and `register()`, and
-/// no wire types or domain layer of the application's own; the build
-/// script `angzarr scaffold app` writes for an application whose manifest
-/// names one.
-pub fn app_without_domain(
-    config: &str,
-    protos: &[&str],
-    includes: &Includes<'_>,
-) -> Result<(), BuildError> {
-    let config = manifest_dir().join(config);
-    in_build_script(|out| app_without_domain_into(out, &config, protos, includes, &rules_version()))
-}
-
 /// The crate's directory, as Cargo gives it to the build script.
 fn manifest_dir() -> PathBuf {
     std::env::var_os("CARGO_MANIFEST_DIR")
@@ -576,118 +206,10 @@ fn manifest_dir() -> PathBuf {
         .unwrap_or_default()
 }
 
-/// [`app`], into `out`, the host config at `config`, its descriptors at
-/// `rules_version`; what it tells Cargo names the config too.
-pub fn app_into(
-    out: &Out<'_>,
-    config: &Path,
-    protos: &[&str],
-    includes: &Includes<'_>,
-    rules_version: &str,
-) -> Result<Told, BuildError> {
-    app_layer_into(out, config, protos, includes, (rules_version, true))
-}
-
-/// [`app_without_domain`], into `out`, the host config at `config` and the
-/// manifest beside it (its domain crate), its descriptors at
-/// `rules_version`; what it tells Cargo names both.
-pub fn app_without_domain_into(
-    out: &Out<'_>,
-    config: &Path,
-    protos: &[&str],
-    includes: &Includes<'_>,
-    rules_version: &str,
-) -> Result<Told, BuildError> {
-    app_layer_into(out, config, protos, includes, (rules_version, false))
-}
-
-/// The application's layer into `out`, its descriptors at the rules
-/// version; its own wire types and domain layer too when `domain`.
-fn app_layer_into(
-    out: &Out<'_>,
-    config: &Path,
-    protos: &[&str],
-    includes: &Includes<'_>,
-    (rules_version, domain): (&str, bool),
-) -> Result<Told, BuildError> {
-    let fs = out.fs;
-    let mut told = vec![format!("cargo:rerun-if-changed={}", config.display())];
-    let text = read_text(fs, config)?;
-    let (bytes, read) = read_set(out, protos, includes)?;
-    tell(&mut told, read);
-    let names = angzarr_codegen::component_names(&bytes, protos).map_err(BuildError::Codegen)?;
-    // The config names components; a remote aggregate's command and event
-    // sets are by its stream aggregate, and a policy or projector a child
-    // serves is left to it by its name.
-    let mut remote: Vec<String> = angzarr_codegen::remote_aggregates(&text)
-        .map_err(BuildError::Codegen)?
-        .into_iter()
-        .map(|name| {
-            names
-                .iter()
-                .find(|c| c.name == name && !c.aggregate.is_empty())
-                .map_or(name, |c| c.aggregate.clone())
-        })
-        .collect();
-    remote.extend(angzarr_codegen::child_components(&text).map_err(BuildError::Codegen)?);
-    let remote: Vec<&str> = remote.iter().map(String::as_str).collect();
-    let listed = angzarr_codegen::in_process_components(&text).map_err(BuildError::Codegen)?;
-    let listed: Vec<&str> = listed.iter().map(String::as_str).collect();
-    if domain {
-        let packages = packages(&names);
-        let wire: Vec<(&str, &str)> = packages
-            .iter()
-            .map(|p| (p.as_str(), "crate::wire"))
-            .collect();
-        tell(&mut told, wire_into(out, protos, includes)?);
-        tell(&mut told, markup_domain_into(out, protos, includes, &wire)?);
-    }
-    // A host config lists no reactor, so its adapter would name a first
-    // implementation that the application has no module for.
-    let mut left_out = remote.clone();
-    for reactor in (names.iter()).filter(|c| c.kind == angzarr_codegen::NameKind::Reactor) {
-        left_out.push(&reactor.name);
-        let named = reactor_left_out(&reactor.component);
-        let named = English(EN_US.1, &named);
-        told.push(format!("cargo:warning={named}"));
-    }
-    tell(&mut told, adapters_into(out, protos, includes, &left_out)?);
-    tell(
-        &mut told,
-        descriptors_into(out, protos, includes, &remote, rules_version)?,
-    );
-    let source = angzarr_codegen::register_only(&bytes, protos, &listed, rules_version)
-        .map_err(BuildError::Codegen)?;
-    write(fs, &out.dir.join("angzarr-register.rs"), source)?;
-    let crate_domain = if domain {
-        None
-    } else {
-        let manifest = config.parent().unwrap_or(Path::new("")).join("Cargo.toml");
-        told.push(format!("cargo:rerun-if-changed={}", manifest.display()));
-        let text = read_text(fs, &manifest)?;
-        angzarr_codegen::manifest_domain_crate(&text).map_err(BuildError::Codegen)?
-    };
-    let own = if domain { packages(&names) } else { Vec::new() };
-    let layer = angzarr_codegen::app_layer(&own, crate_domain.as_ref());
-    write(fs, &out.dir.join("angzarr-app.rs"), layer)?;
-    Ok(told)
-}
-
 /// What a build says of `reactor`, which an application of a host config leaves
 /// out.
 fn reactor_left_out(reactor: &str) -> coded_diagnostic::Report {
     coded_diagnostic::Report::new(code!("reactor-left-out")).arg("reactor", reactor)
-}
-
-/// The proto packages of `names`' components, each once, sorted.
-fn packages(names: &[angzarr_codegen::ComponentName]) -> Vec<String> {
-    let mut packages: Vec<String> = names
-        .iter()
-        .filter_map(|c| c.component.rsplit_once('.').map(|(p, _)| p.to_string()))
-        .collect();
-    packages.sort();
-    packages.dedup();
-    packages
 }
 
 /// The startup of an angzarr-embedded application (see
@@ -698,7 +220,8 @@ fn packages(names: &[angzarr_codegen::ComponentName]) -> Vec<String> {
 /// a new `src/main.rs` comes the first implementation of each component it
 /// declares a module for, as [`scaffold_into`] writes it, so the project
 /// builds; an application that has its main is not given them again, since
-/// one that its author deleted cannot be told from a new one. A config with
+/// one that its author deleted cannot be told from a new one. Where `protos` are all
+/// that the project's own `proto/` holds, the build script names none. A config with
 /// lints is refused and nothing is written.
 pub fn app_scaffold_into(
     fs: &dyn Fs,
@@ -717,11 +240,20 @@ pub fn app_scaffold_into(
     let config = on_disk("angzarr.yaml")?;
     let manifest = on_disk("Cargo.toml")?;
     let bytes = scaffold_descriptors(fs, protos, protoc)?;
-    let mut files =
-        angzarr_codegen::app(&bytes, protos, seed, config.as_deref(), manifest.as_deref())
-            .map_err(BuildError::Codegen)?;
+    let mut seed = seed.clone();
+    if seed.includes == [angzarr_codegen::PROTO_DIR] && generation::are_all(fs, root, protos) {
+        seed.includes.clear();
+    }
+    let files = angzarr_codegen::app(
+        &bytes,
+        protos,
+        &seed,
+        config.as_deref(),
+        manifest.as_deref(),
+    );
+    let mut files = files.map_err(BuildError::Codegen)?;
     if !exists(fs, &root.join(MAIN))? {
-        let first = implementations(&bytes, protos, &files).map_err(BuildError::Codegen)?;
+        let first = implementations(&bytes, protos, &files)?;
         files.extend(first);
     }
     // The last written: until it is there, a run that was cut short is one
@@ -740,16 +272,18 @@ fn implementations(
     descriptor_set: &[u8],
     protos: &[&str],
     startup: &[angzarr_codegen::ScaffoldFile],
-) -> Result<Vec<angzarr_codegen::ScaffoldFile>, angzarr_codegen::CodegenError> {
+) -> Result<Vec<angzarr_codegen::ScaffoldFile>, BuildError> {
+    let codegen = BuildError::Codegen;
     let mut in_process = Vec::new();
     for config in (startup.iter()).filter(|f| f.path == angzarr_codegen::HOST_CONFIG) {
-        in_process.extend(angzarr_codegen::in_process_components(&config.source)?);
+        let listed = angzarr_codegen::in_process_components(&config.source);
+        in_process.extend(listed.map_err(codegen)?);
     }
-    let names = angzarr_codegen::component_names(descriptor_set, protos)?;
+    let names = angzarr_codegen::component_names(descriptor_set, protos).map_err(codegen)?;
     let listed = |component: &str| {
         (names.iter()).any(|n| n.component == component && in_process.contains(&n.name))
     };
-    let mut files = angzarr_codegen::scaffold(descriptor_set, protos)?;
+    let mut files = scaffold_files(descriptor_set, protos, &LayerPaths::default())?;
     files.retain(|file| listed(&file.component));
     for file in &mut files {
         file.path = format!("src/{}", file.path);
@@ -812,8 +346,8 @@ pub fn scaffold_into(
 
 /// Where a scaffolded implementation finds each package's generated
 /// types, by package: its wire state at `wire`'s Rust path, its domain
-/// layer at `domain`'s, as [`markup_domain_with`] places them. Empty, each
-/// is the scaffold's default.
+/// layer at `domain`'s. A package not named is where [`generate`] places it in a
+/// crate that has the protos scaffolded and no others.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LayerPaths<'a> {
     /// Each package's prost types.
@@ -834,9 +368,27 @@ pub fn scaffold_with_into(
     layers: &LayerPaths<'_>,
 ) -> Result<Vec<Scaffolded>, BuildError> {
     let bytes = scaffold_descriptors(fs, protos, protoc)?;
-    let files = angzarr_codegen::scaffold_with(&bytes, protos, layers.wire, layers.domain)
-        .map_err(BuildError::Codegen)?;
+    let files = scaffold_files(&bytes, protos, layers)?;
     write_scaffold(fs, src, files, existing)
+}
+
+/// The first implementation of each component of `protos`, its types where `layers`
+/// says, else where [`generate`] places them.
+fn scaffold_files(
+    descriptor_set: &[u8],
+    protos: &[&str],
+    layers: &LayerPaths<'_>,
+) -> Result<Vec<angzarr_codegen::ScaffoldFile>, BuildError> {
+    let (mut wire, mut domain) = generation::located_in_crate(descriptor_set, protos)?;
+    let given = |paths: &[(&str, &str)]| -> Vec<(String, String)> {
+        let owned = |(package, path): &(&str, &str)| (package.to_string(), path.to_string());
+        paths.iter().map(owned).collect()
+    };
+    wire.extend(given(layers.wire));
+    domain.extend(given(layers.domain));
+    let (wire, domain) = (generation::paths(&wire), generation::paths(&domain));
+    angzarr_codegen::scaffold_with(descriptor_set, protos, &wire, &domain)
+        .map_err(BuildError::Codegen)
 }
 
 /// The uv project of one Python aggregate (see
@@ -1192,107 +744,6 @@ fn scratch_dir(fs: &dyn Fs, parent: &Path) -> Result<PathBuf, BuildError> {
         .map_err(|e| io(parent, &e))
 }
 
-/// [`wire`], into `out`; and `angzarr-wire.rs`, the modules nesting them as
-/// their packages do, so prost's `super::` paths resolve, with the
-/// allowances prost's output needs (see `angzarr_codegen::wire_modules`),
-/// for the crate root to `include!`.
-pub fn wire_into(
-    out: &Out<'_>,
-    protos: &[&str],
-    includes: &Includes<'_>,
-) -> Result<Told, BuildError> {
-    wire_with_into(out, protos, includes, &[])
-}
-
-/// [`wire_with`], into `out`, with `angzarr-wire.rs` as [`wire_into`]
-/// writes it. A package of `extern_paths` that is also the package of one
-/// of `protos` is refused before anything is generated: prost would
-/// generate none of its types, and `angzarr-wire.rs` would still nest a
-/// module for it.
-pub fn wire_with_into(
-    out: &Out<'_>,
-    protos: &[&str],
-    includes: &Includes<'_>,
-    extern_paths: &[(&str, &str)],
-) -> Result<Told, BuildError> {
-    let fs = out.fs;
-    let (bytes, told) = read_set(out, protos, includes)?;
-    let roots = with_angzarr(fs, out.dir, includes)?.0;
-    // prost reads the set protoc writes for `protos` alone, with their
-    // source info (its doc comments), and runs no protoc of its own.
-    let set = out.dir.join("prost.descriptors");
-    protoc(fs, out.protoc, &set, protos, &roots, true)?;
-    let prost = |e: std::io::Error| BuildError::Prost {
-        ext_err_txt: e.to_string(),
-    };
-    let mut config = prost_build::Config::new();
-    config
-        .enable_type_names()
-        .btree_map(["."])
-        .extern_path(".io.angzarr.v1", "::angzarr_proto::v1")
-        .skip_protoc_run()
-        .file_descriptor_set_path(real(fs, &set)?)
-        .out_dir(real(fs, out.dir)?);
-    for (package, rust) in extern_paths {
-        config.extern_path(format!(".{package}"), *rust);
-    }
-    let set = config
-        .load_fds(protos, &reals(fs, &roots)?)
-        .map_err(prost)?;
-    if let Some(file) = set
-        .file
-        .iter()
-        .find(|f| protos.contains(&f.name()) && extern_paths.iter().any(|(p, _)| *p == f.package()))
-    {
-        return Err(BuildError::ExternPackageListed {
-            package: file.package().to_string(),
-            proto: file.name().to_string(),
-        });
-    }
-    config.compile_fds(set).map_err(prost)?;
-    let modules = angzarr_codegen::wire_modules(&bytes, protos).map_err(BuildError::Codegen)?;
-    write(fs, &out.dir.join("angzarr-wire.rs"), modules)?;
-    Ok(told)
-}
-
-/// Each package's domain layer, as `<package>.domain.rs` in `out`.
-fn write_domain(
-    fs: &dyn Fs,
-    out: &Path,
-    generated: Vec<angzarr_codegen::Generated>,
-) -> Result<(), BuildError> {
-    for generated in generated {
-        let path = out.join(format!("{}.domain.rs", generated.package));
-        write(fs, &path, generated.source)?;
-    }
-    Ok(())
-}
-
-/// protoc's descriptor set for `protos` and every other proto of their
-/// directories, and the Cargo directives that rerun the build when a file
-/// it read changes: every file of the set, each import included
-/// (`angzarr_codegen::files_read`), but what the build writes under `out`
-/// itself (angzarr's embedded protos and the codegen options), which would
-/// rerun it on every build.
-fn read_set(
-    out: &Out<'_>,
-    protos: &[&str],
-    includes: &Includes<'_>,
-) -> Result<(Vec<u8>, Told), BuildError> {
-    let fs = out.fs;
-    let (includes, options) = with_angzarr(fs, out.dir, includes)?;
-    let inputs = with_siblings(fs, protos, &includes);
-    let inputs: Vec<&str> = inputs.iter().map(String::as_str).collect();
-    let set = out.dir.join("angzarr.descriptors");
-    let bytes = protoc(fs, out.protoc, &set, &inputs, &includes, false)?;
-    let read = angzarr_codegen::files_read(&bytes).map_err(BuildError::Codegen)?;
-    let kept: Vec<PathBuf> = (includes.into_iter())
-        .filter(|include| !include.starts_with(out.dir))
-        .collect();
-    let directives = rerun_directives(fs, &read, &kept, options.as_deref())?;
-    Ok((bytes, directives))
-}
-
 /// `program`'s descriptor set for `protos`, written under `work`.
 fn protoc_set(
     fs: &dyn Fs,
@@ -1583,10 +1034,20 @@ pub enum BuildError {
     /// protoc takes the first match, so it would shadow the copy the build
     /// declares ([`AngzarrProtos`]).
     OwnRootHoldsAngzarrOptions { root: String },
-    /// A package [`wire_with`] is told to take from another crate is the
-    /// package of `proto`, one of the protos it generates: prost would
-    /// generate none of its types, and its module would be empty.
-    ExternPackageListed { package: String, proto: String },
+    /// There is no `.proto` below `path`, or no such directory.
+    NoProtos { path: String },
+    /// The types of `package` are in two crates, `first` and `second`: which of them a
+    /// message holds would be anyone's guess.
+    PackageInTwoCrates {
+        package: String,
+        first: String,
+        second: String,
+    },
+    /// `proto` is imported, and is neither one of the protos generated here nor one
+    /// that a dependency hands out: nobody has its types.
+    ProtoOfNobody { proto: String },
+    /// A component that the build script names is none that the protos declare.
+    NotDeclared { name: String },
     /// The generator refused the protos: answered as the refusal it wraps,
     /// its code (a spec key where the generator's is one, decision 14.157)
     /// and args.
@@ -1643,7 +1104,10 @@ impl Diagnostic for BuildError {
             BuildError::OwnRootHoldsAngzarrOptions { .. } => {
                 code!("own-root-holds-angzarr-options")
             }
-            BuildError::ExternPackageListed { .. } => code!("extern-package-listed"),
+            BuildError::NoProtos { .. } => code!("no-protos"),
+            BuildError::PackageInTwoCrates { .. } => code!("package-in-two-crates"),
+            BuildError::ProtoOfNobody { .. } => code!("proto-of-nobody"),
+            BuildError::NotDeclared { .. } => code!("not-declared"),
             BuildError::Codegen(error) => error.code(),
         }
     }
@@ -1665,18 +1129,25 @@ impl Diagnostic for BuildError {
             | BuildError::Uv { ext_err_txt } => {
                 vec![("ext_err_txt", ext_err_txt.as_str().into())]
             }
-            BuildError::OutDirNotAbsolute { path } | BuildError::GeneratedUnmarked { path } => {
-                vec![("path", path.as_str().into())]
-            }
+            BuildError::OutDirNotAbsolute { path }
+            | BuildError::GeneratedUnmarked { path }
+            | BuildError::NoProtos { path } => vec![("path", path.as_str().into())],
             BuildError::NotInstalled { program } => vec![("program", program.as_str().into())],
             BuildError::NoVendoredOptions { root }
             | BuildError::OwnRootHoldsAngzarrOptions { root } => {
                 vec![("root", root.as_str().into())]
             }
-            BuildError::ExternPackageListed { package, proto } => vec![
+            BuildError::PackageInTwoCrates {
+                package,
+                first,
+                second,
+            } => vec![
                 ("package", package.as_str().into()),
-                ("proto", proto.as_str().into()),
+                ("first", first.as_str().into()),
+                ("second", second.as_str().into()),
             ],
+            BuildError::ProtoOfNobody { proto } => vec![("proto", proto.as_str().into())],
+            BuildError::NotDeclared { name } => vec![("name", name.as_str().into())],
             BuildError::Codegen(error) => error.args(),
         }
     }
@@ -1725,10 +1196,14 @@ fn error_samples() -> Vec<BuildError> {
         BuildError::GeneratedUnmarked { path: s() },
         BuildError::NoVendoredOptions { root: s() },
         BuildError::OwnRootHoldsAngzarrOptions { root: s() },
-        BuildError::ExternPackageListed {
+        BuildError::NoProtos { path: s() },
+        BuildError::PackageInTwoCrates {
             package: s(),
-            proto: s(),
+            first: s(),
+            second: s(),
         },
+        BuildError::ProtoOfNobody { proto: s() },
+        BuildError::NotDeclared { name: s() },
     ]
 }
 

@@ -1,21 +1,14 @@
-//! The wire types, the markup domain layer, the adapters and register(),
-//! generated from the bare fixture proto (an aggregate with no events) into
-//! OUT_DIR.
-
-const PROTOS: &[&str] = &["bare/v1/bare.proto"];
-/// The spec's protos: the directory the `angzarr-project` package names,
-/// which tests/local.rs hands every build here (one pin: the workspace's).
-fn spec_proto() -> String {
-    println!("cargo:rerun-if-env-changed=ANGZARR_SPEC_PROTO");
-    std::env::var("ANGZARR_SPEC_PROTO").expect("ANGZARR_SPEC_PROTO (set by tests/local.rs)")
-}
+//! The crate's generated code, from the generator's fixture of an aggregate with no
+//! events.
 
 fn main() -> Result<(), angzarr_build::BuildError> {
-    let spec = spec_proto();
-    let includes =
-        &angzarr_build::Includes::vendored(&["../../../../angzarr-codegen/tests/fixtures"], &spec);
-    angzarr_build::wire(PROTOS, includes)?;
-    angzarr_build::markup_domain(PROTOS, includes, &[("bare.v1", "crate::wire")])?;
-    angzarr_build::adapters(PROTOS, includes, &[])?;
-    angzarr_build::register(PROTOS, includes, &[])
+    // The spec's protos: the directory the `angzarr-project` package names,
+    // which tests/local.rs hands every build here (one pin: the workspace's).
+    println!("cargo:rerun-if-env-changed=ANGZARR_SPEC_PROTO");
+    let spec = std::env::var("ANGZARR_SPEC_PROTO").expect("ANGZARR_SPEC_PROTO");
+    angzarr_build::Generation::new()
+        .include(spec)
+        .include("../../../../angzarr-codegen/tests/fixtures")
+        .proto("bare/v1/bare.proto")
+        .generate()
 }

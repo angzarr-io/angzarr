@@ -25,7 +25,7 @@ Every crate is `crates/<crate-name>`; the name prefix says the family:
 | router | `angzarr-router`, `angzarr-router-conformance` | the client router every runtime dispatches through |
 | embedded | `angzarr-embedded*`, `angzarr-store-sqlite`, `sqlite-store-opener` | the in-process runtime: a small deterministic event-sourcing kernel inside an application's process, its host, and its server over the coordinator edges |
 | scheduler | `angzarr-scheduler*` | alarms, for an application that wants them, and the test-only application that runs them |
-| build | `angzarr-build`, `angzarr-codegen`, `angzarr-cli`, `angzarr-build-*-app` | build-script helpers, the generator core, the `angzarr` command, and the fixture apps generated and run against the tree |
+| build | `angzarr-build`, `angzarr-codegen`, `angzarr-cli`, `angzarr-build-*-app` | the one call of a build script that generates a crate's code from its protos (`angzarr_build::generate`), the generator core, the `angzarr` command, and the fixture apps generated and run against the tree |
 
 The generic substrate (localizable errors and their rendering, the operating-system
 and filesystem seams, a test's scratch directory) is [rust-support](https://github.com/benjaminabbitt/rust-support),

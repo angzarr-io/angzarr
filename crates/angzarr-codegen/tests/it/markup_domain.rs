@@ -543,15 +543,39 @@ fn test_markup_domain_maps_a_map_field_without_a_type_for_its_entry() {
     assert!(!names.iter().any(|n| n.ends_with("Entry")), "{names:?}");
 }
 
+/// Why: types that several crates use are generated once, in a crate that declares no
+/// component: nothing there reaches them, and each that is missing would be written
+/// again, another type, wherever it is used. The layer has what a message's user needs
+/// and nothing that a handler does, so a crate that imports two layers has one `Bug`.
+// @spec GEN-DECLARE-001
 #[test]
-fn test_markup_domain_without_a_component_generates_nothing() {
-    let generated = markup_domain(
-        &descriptors(&["io/angzarr/v1/options.proto"]),
-        &["io/angzarr/v1/options.proto"],
-        &[],
-    )
-    .unwrap();
-    assert_eq!(generated, Vec::new());
+fn test_a_package_of_types_alone_has_every_type_of_it() {
+    let files = &["words/v1/words.proto"];
+    let source = r#"syntax = "proto3";
+        package words.v1;
+        message Name { string text = 1; Tone tone = 2; }
+        message Place { oneof at { string city = 1; Name named = 2; } }
+        enum Tone { TONE_UNSPECIFIED = 0; TONE_LOUD = 1; }
+        enum Unused { UNUSED_UNSPECIFIED = 0; UNUSED_ONE = 1; }"#;
+    let set = common::descriptors_of(&[(files[0], source)], files);
+    let layers = markup_domain(&set, files, &[("words.v1", "crate::wire")]).unwrap();
+    let packages: Vec<&str> = layers.iter().map(|layer| layer.package.as_str()).collect();
+    assert_eq!(packages, ["words.v1"]);
+    let layer = squash(&layers[0].source);
+    for has in [
+        "pubstructName{",
+        "pubstructPlace{",
+        "pubenumTone{",
+        "pubenumUnused{",
+        "markup::DomainMessageforName{",
+        "markup::DomainMessageforPlace{",
+    ] {
+        assert_eq!(layer.matches(has).count(), 1, "{has}: {layer}");
+    }
+    assert!(
+        !layer.contains("Bug") && !layer.contains("Failed"),
+        "{layer}"
+    );
 }
 
 #[test]
@@ -674,7 +698,7 @@ fn test_every_entry_point_taking_rust_paths_refuses_one_that_does_not_parse() {
             "register_with",
             register_with(&set, &[SHOP], &[], "1.0.0", bad).err(),
         ),
-        ("policies", policies(&set, &[SHOP], bad, "1.0.0").err()),
+        ("policies", policies(&set, &[SHOP], bad, &[], "1.0.0").err()),
     ];
     for (entry, refused) in refusals {
         let refused = refused.unwrap_or_else(|| panic!("{entry}: generated"));

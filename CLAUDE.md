@@ -151,7 +151,8 @@ Nothing is done until tests that execute prove it. Never write a blank `pass` te
   repository does, and type-check or test what this tree generates; beside
   them, `tests/it/local.rs` generates the blackjack example whole, as
   `angzarr scaffold app` writes it, outside the tree, and builds its binary,
-  main.rs included, at `ANGZARR_EMBEDDED_REV` and `ANGZARR_BUILD_REV`. All
+  main.rs included, at `ANGZARR_EMBEDDED_REV` and `ANGZARR_BUILD_REV`, and
+  again with this repository's crates taken from this tree. All
   are `#[ignore]`d (weekly). angzarr-codegen's
   `test_the_generated_project_runs_its_tests_against_the_pinned_client`
   (`tests/it/python.rs`) generates the Python player project, installs

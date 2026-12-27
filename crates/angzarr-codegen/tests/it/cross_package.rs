@@ -296,3 +296,18 @@ fn test_an_event_of_another_package_is_named_in_its_aggregates_layer() {
     assert!(words.contains(written), "{words}");
     assert!(!seat.contains(written), "{seat}");
 }
+
+/// Why: a crate's components are often in one of its packages, whose layer is not at
+/// `crate::domain` where another package has a layer too: the adapters name what they
+/// take bare, so they import that package's layer, or none of them compiles.
+#[test]
+fn test_the_adapters_of_one_package_import_its_layer_where_it_is() {
+    let files = &["buyin/v1/wallet.proto"];
+    let set = descriptors(&["buyin/v1/wallet.proto", "buyin/v1/policies.proto"]);
+    let domain = &[("buyin.v1", "crate::domain::buyin::v1")];
+    let adapters = squash(&adapters_with(&set, files, &[], domain).unwrap());
+    assert!(
+        adapters.contains("usecrate::domain::buyin::v1::*;"),
+        "{adapters}"
+    );
+}

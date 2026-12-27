@@ -181,7 +181,7 @@ fn events(component: &Component) -> Vec<EventDescriptor> {
         .collect()
 }
 
-/// The Rust build layer's descriptors (`angzarr-descriptors.rs`): every
+/// The Rust build layer's descriptors (the module `descriptors`): every
 /// component's in `files` but those a child process serves, which has its
 /// own: `remote` names an aggregate by its stream aggregate, a policy or a
 /// projector by its name in the application.

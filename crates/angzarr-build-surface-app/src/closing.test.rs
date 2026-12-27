@@ -8,7 +8,7 @@ use angzarr_embedded::testing::block_on_ready;
 use angzarr_embedded::v1::{Cover, FactOrigin, FactPage, ReferenceBook, fact_page};
 use angzarr_embedded::{Failure, Kernel, KernelError, Registry, Settings, type_name};
 
-use crate::domain::*;
+use crate::domain::surface::v1::*;
 use crate::fixtures::*;
 
 /// An order that is over once its label is recorded, or a booking for it, or if it

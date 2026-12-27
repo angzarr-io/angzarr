@@ -2445,7 +2445,7 @@ mod wire_settings {
     #[diagnostic::on_unimplemented(
         message = "angzarr-codegen-wire-bytes: a bytes field of the prost types is `{Self}`; the domain layer is generated for `Vec<u8>`",
         label = "not `Vec<u8>`",
-        note = "build the prost types with angzarr_build::wire, or prost-build with its default bytes"
+        note = "build the prost types with angzarr_build::generate, or prost-build with its default bytes"
     )]
     pub trait Bytes {}
     impl Bytes for Vec<u8> {}

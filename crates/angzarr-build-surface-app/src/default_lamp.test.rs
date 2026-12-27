@@ -10,9 +10,9 @@ use angzarr_proto::time::WireTime;
 use std::sync::Arc;
 
 use crate::adapters;
-use crate::domain::*;
+use crate::domain::surface::v1::*;
 use crate::fixtures::*;
-use crate::wire;
+use crate::wire::surface::v1 as wire;
 
 /// An aggregate declaring no state takes no snapshot: every load
 /// replays, and its descriptor registers no state type to snapshot.
@@ -66,7 +66,7 @@ fn the_default_restore_refuses_a_snapshot() {
 /// Named where it is not, neither would build or be read back.
 #[test]
 fn an_event_and_a_refusals_enum_of_another_package_are_the_lamps() {
-    use crate::alarms::Severity;
+    use crate::domain::surface::alarms::v1::Severity;
     let registry = Arc::new(registry());
     let mut lamp = stream::<adapters::Lamp>();
     let severity = Severity::High;

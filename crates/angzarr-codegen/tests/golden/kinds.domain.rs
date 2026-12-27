@@ -2581,7 +2581,7 @@ mod wire_settings {
     #[diagnostic::on_unimplemented(
         message = "angzarr-codegen-wire-bytes: a bytes field of the prost types is `{Self}`; the domain layer is generated for `Vec<u8>`",
         label = "not `Vec<u8>`",
-        note = "build the prost types with angzarr_build::wire, or prost-build with its default bytes"
+        note = "build the prost types with angzarr_build::generate, or prost-build with its default bytes"
     )]
     pub trait Bytes {}
     impl Bytes for Vec<u8> {}
@@ -2589,7 +2589,7 @@ mod wire_settings {
     #[diagnostic::on_unimplemented(
         message = "angzarr-codegen-wire-map: a map field of the prost types is `{Self}`; the domain layer is generated for `BTreeMap`",
         label = "not a `BTreeMap`",
-        note = "build the prost types with angzarr_build::wire, or prost-build with btree_map([\".\"])"
+        note = "build the prost types with angzarr_build::generate, or prost-build with btree_map([\".\"])"
     )]
     pub trait Map {}
     impl<K, V> Map for ::std::collections::BTreeMap<K, V> {}

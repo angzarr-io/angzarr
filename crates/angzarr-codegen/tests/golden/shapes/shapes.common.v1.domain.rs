@@ -23,105 +23,14 @@ impl TryFrom<crate::wire::shapes::common::v1::Money> for Money {
         })
     }
 }
-/// What a command handler fails with.
-pub use ::angzarr_embedded::markup::{Failed, Unrefusable};
-/// A bug: a defect, never a business answer. The other class a
-/// handler fails with besides a typed refusal. A command handler
-/// fails with it as
-/// `Failed::Bug` (`Err(Bug::new("key").arg(..))?`), a fact handler,
-/// a policy and a projector as their `Err`, since what they handle
-/// already happened. A diagnostic key and its args, never text; it
-/// goes out as ANGZARR_REASON_UNHANDLED_HANDLER_ERROR, the key its
-/// `cause`, and the runtime alerts it and dead-letters the input at
-/// once; or, marked `retryable` (a dependency down for now), under
-/// the status the handler picks, retried with capped backoff, then
-/// dead-lettered.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Bug {
-    pub key: &'static str,
-    pub args: Vec<(&'static str, String)>,
-    /// The status it is retried under, when the handler marks it
-    /// retryable; `None`, a bug dead-lettered at once.
-    pub retryable: Option<::angzarr_embedded::markup::RetryableStatus>,
-    /// Whether it says that the author wrote no answer
-    /// ([`Bug::unwritten`]): it fails UNIMPLEMENTED.
-    unwritten: bool,
-}
-impl Bug {
-    /// A bug keyed `key`, with no args yet, not retryable.
-    pub fn new(key: &'static str) -> Bug {
-        Bug {
-            key,
-            args: Vec::new(),
-            retryable: None,
-            unwritten: false,
-        }
+impl ::angzarr_embedded::markup::DomainMessage for Money {
+    type Wire = crate::wire::shapes::common::v1::Money;
+    fn to_wire(&self) -> crate::wire::shapes::common::v1::Money {
+        crate::wire::shapes::common::v1::Money::from(self.clone())
     }
-    /// What a handler fails with on an event of type `event_type`
-    /// that its author wrote no answer to: UNIMPLEMENTED, keyed
-    /// `answer-unwritten`, dead-lettered until the answer is written.
-    pub fn unwritten(event_type: &'static str) -> Bug {
-        let bug = Bug::new("answer-unwritten").arg("event_type", event_type);
-        Bug { unwritten: true, ..bug }
-    }
-    /// This bug with the arg `name` set to `value`.
-    pub fn arg(mut self, name: &'static str, value: impl ToString) -> Bug {
-        self.args.push((name, value.to_string()));
-        self
-    }
-    /// This bug marked retryable under `status`: `Unavailable`,
-    /// resend (the dependency is down for now); `DeadlineExceeded`,
-    /// resend only if the work is idempotent; `ResourceExhausted`,
-    /// wait longer before resending.
-    pub fn retryable(
-        mut self,
-        status: ::angzarr_embedded::markup::RetryableStatus,
-    ) -> Bug {
-        self.retryable = Some(status);
-        self
-    }
-}
-/// Its key and its args, never English.
-impl ::std::fmt::Display for Bug {
-    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
-        ::angzarr_embedded::coded_diagnostic::display(self, f)
-    }
-}
-impl ::std::error::Error for Bug {}
-impl ::angzarr_embedded::coded_diagnostic::Diagnostic for Bug {
-    fn code(&self) -> &str {
-        self.key
-    }
-    fn args(&self) -> Vec<(&str, ::angzarr_embedded::coded_diagnostic::Arg)> {
-        self.args.iter().map(|(name, value)| (*name, value.as_str().into())).collect()
-    }
-}
-/// A command handler's bug, as it fails: `Failed::Bug`, or
-/// `Failed::RetryableBug` under its status when it is retryable.
-impl ::core::convert::From<Bug> for Failed<Unrefusable> {
-    fn from(bug: Bug) -> Self {
-        match bug.retryable {
-            Some(status) => Failed::retryable_bug(status, &bug),
-            None => Failed::bug(&bug),
-        }
-    }
-}
-/// A fact handler's, a projector's, a policy's or a process
-/// manager's failure: the router's `Bug`,
-/// under this bug's key and args, retryable under its status when
-/// it is (a fact or an event is never refused, so a bug is its one
-/// failure).
-impl ::core::convert::From<Bug> for ::angzarr_embedded::markup::Bug {
-    fn from(bug: Bug) -> Self {
-        let args = bug.args.into_iter().map(|(name, value)| (name.to_string(), value));
-        if bug.unwritten {
-            return ::angzarr_embedded::markup::Bug::unimplemented(bug.key, args);
-        }
-        match bug.retryable {
-            Some(status) => {
-                ::angzarr_embedded::markup::Bug::retryable(status, bug.key, args)
-            }
-            None => ::angzarr_embedded::markup::Bug::coded(bug.key, args),
-        }
+    fn from_wire(
+        wire: crate::wire::shapes::common::v1::Money,
+    ) -> Result<Self, ::angzarr_embedded::WireError> {
+        Money::try_from(wire)
     }
 }

@@ -14,7 +14,8 @@ store's commits.
 
 The crates know nothing of the applications that use them. An application names
 only the crates it uses (angzarr-embedded, angzarr-embedded-host and
-angzarr-proto, and angzarr-build for its build script). angzarr-embedded
+angzarr-proto, and angzarr-build for its build script,
+which is one call: `angzarr_build::generate()`). angzarr-embedded
 re-exports at its root the crates that it is built on: `angzarr_proto`,
 `angzarr_ports`, `coded_diagnostic`, `angzarr_router` and `angzarr_bus`, and with
 its `sqlite` feature (off by default, as it brings sqlx and SQLite)

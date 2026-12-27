@@ -1,21 +1,36 @@
 //! An aggregate served by a child process, as a hand-written Rust policy names
-//! it: its stand-in, generated from its proto (`stand_ins`), its command
+//! it: its stand-in, generated from its proto among the adapters, its command
 //! set and its event set. Blackjack's table crate hosts the table and its
 //! two policies in process and the Python player as a child: the player's
 //! stand-in is what those policies take as their target and source.
 
 use crate::common;
 
-use angzarr_codegen::stand_ins;
+use angzarr_codegen::adapters;
 use common::*;
 use test_dir::TestDir;
 
 const PLAYER: &str = "io/angzarr/examples/v1/player.proto";
+/// The buy-in's aggregates, its policies' proto left out.
+const AGGREGATES: &[&str] = &["buyin/v1/wallet.proto", "buyin/v1/buy_in.proto"];
+
+/// The adapters of `files`, every aggregate of theirs in another process.
+fn stand_ins(set: &[u8], files: &[&str]) -> Result<String, angzarr_codegen::CodegenError> {
+    let names = angzarr_codegen::component_names(set, files)?;
+    let remote: Vec<&str> = names.iter().map(|c| c.aggregate.as_str()).collect();
+    adapters(set, files, &remote)
+}
 
 /// Every impl of `ty` in `source`, as `(trait, body)` without spacing.
 fn impls(source: &str, ty: &str) -> Vec<(String, String)> {
     let file = syn::parse_file(source).unwrap_or_else(|e| panic!("{e}:\n{source}"));
-    file.items
+    let adapters = file.items.iter().find_map(|i| match i {
+        syn::Item::Mod(module) if module.ident == "adapters" => module.content.as_ref(),
+        _ => None,
+    });
+    adapters
+        .expect("the module of the adapters")
+        .1
         .iter()
         .filter_map(|i| match i {
             syn::Item::Impl(imp) if text(&imp.self_ty) == ty => Some((
@@ -58,10 +73,10 @@ fn test_a_stand_in_is_its_aggregates_command_and_event_sets_from_its_proto() {
 }
 
 /// Each aggregate of the files gets one, its commands as `Decides` and its
-/// facts as `Ingests`; a policy or a projector gets none.
+/// facts as `Ingests`.
 #[test]
-fn test_every_aggregate_of_the_files_gets_a_stand_in_and_nothing_else_does() {
-    let source = stand_ins(&descriptors(BUYIN), BUYIN).unwrap();
+fn test_every_aggregate_of_the_files_gets_a_stand_in() {
+    let source = stand_ins(&descriptors(BUYIN), AGGREGATES).unwrap();
     let traits =
         |ty: &str| -> Vec<String> { impls(&source, ty).into_iter().map(|(t, _)| t).collect() };
     assert_eq!(
@@ -84,13 +99,9 @@ fn test_every_aggregate_of_the_files_gets_a_stand_in_and_nothing_else_does() {
         ]
     );
     assert!(!impls(&source, "Wallet").is_empty(), "{source}");
-    for policy in ["BuyInWalletPolicy", "WalletTablePolicy"] {
-        assert!(impls(&source, policy).is_empty(), "{policy}:\n{source}");
-        assert!(!source.contains(&format!("struct {policy}")), "{source}");
-    }
 }
 
-/// `app` (a crate root naming `aggregate` and `stand_ins`) compiles, warnings
+/// `app` (a crate root) compiles, warnings
 /// denied, against the markup's traits (a stub of angzarr-embedded's, their
 /// shapes as its `markup`'s).
 fn assert_compiles(app: &str) {
@@ -99,6 +110,8 @@ fn assert_compiles(app: &str) {
     crate::common::write(
         dir.join("stub.rs"),
         "pub mod markup {\n\
+         pub struct Context;\n\
+         pub struct Emit;\n\
          pub trait DomainMessage: Clone + Send + Sync + Sized + 'static {}\n\
          pub trait CommandTarget: 'static { const AGGREGATE: &'static str; fn command_types() -> Vec<String>; }\n\
          pub trait EventSource: 'static { const AGGREGATE: &'static str; fn event_types() -> Vec<String>; }\n\
@@ -147,12 +160,12 @@ fn test_a_stand_in_compiles_and_is_a_policys_target_and_source() {
          #[derive(Clone)] pub struct RecordMoveRefused;\n\
          impl ::angzarr_embedded::markup::DomainMessage for RecordMoveRefused {{}}\n\
          }}\n\
-         pub mod stand_ins {{\n{source}\n}}\n\
+         {source}\n\
          fn target<T: ::angzarr_embedded::markup::Decides<domain::DecideMove>>() -> &'static str {{\n\
          <T as ::angzarr_embedded::markup::CommandTarget>::AGGREGATE\n}}\n\
          fn source<T: ::angzarr_embedded::markup::EventSource>() -> Vec<String> {{ T::event_types() }}\n\
          pub fn check() -> (&'static str, Vec<String>) {{\n\
-         (target::<stand_ins::PlayerAggregate>(), source::<stand_ins::PlayerAggregate>())\n}}\n"
+         (target::<adapters::PlayerAggregate>(), source::<adapters::PlayerAggregate>())\n}}\n"
     ));
 }
 
@@ -161,7 +174,7 @@ fn test_a_stand_in_compiles_and_is_a_policys_target_and_source() {
 /// supertrait is the event set.
 #[test]
 fn test_a_stand_in_takes_a_policys_fact() {
-    let source = stand_ins(&descriptors(BUYIN), BUYIN).unwrap();
+    let source = stand_ins(&descriptors(BUYIN), AGGREGATES).unwrap();
     let messages = [
         "Deposit",
         "Hold",
@@ -185,9 +198,9 @@ fn test_a_stand_in_takes_a_policys_fact() {
     assert_compiles(&format!(
         "#![allow(dead_code)]\n\
          pub mod domain {{\n{domain}}}\n\
-         pub mod stand_ins {{\n{source}\n}}\n\
+         {source}\n\
          fn fact_target<T: ::angzarr_embedded::markup::Ingests<domain::RefundCaptured>>() -> &'static str {{\n\
          <T as ::angzarr_embedded::markup::EventSource>::AGGREGATE\n}}\n\
-         pub fn check() -> &'static str {{ fact_target::<stand_ins::Wallet>() }}\n"
+         pub fn check() -> &'static str {{ fact_target::<adapters::Wallet>() }}\n"
     ));
 }

@@ -8,7 +8,7 @@ use prost::{Message, Name};
 use prost_reflect::{DescriptorPool, DynamicMessage};
 
 use crate::json::{Json, JsonError, JsonMessage, Registered, Registry};
-use crate::wire::json::v1::{
+use crate::wire::{
     Choice, Finished, Known, Output, Plain, Site, Started, Status, Tone, choice, output,
 };
 

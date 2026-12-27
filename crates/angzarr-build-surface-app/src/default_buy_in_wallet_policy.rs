@@ -5,7 +5,7 @@
 
 use angzarr_embedded::v1::Uuid;
 
-use crate::domain::*;
+use crate::domain::surface::v1::*;
 
 /// The short a wallet cannot be: the callback's bug.
 pub const IMPOSSIBLE_SHORT: i64 = 23;

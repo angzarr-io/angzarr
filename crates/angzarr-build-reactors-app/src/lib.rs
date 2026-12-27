@@ -5,17 +5,6 @@
 //! projector only: the host (`src/main.rs`) composes it with the two
 //! aggregates' crates' own.
 
-pub mod wire {
-    include!(concat!(env!("OUT_DIR"), "/reactors.ledger.v1.rs"));
-}
-pub mod domain {
-    include!(concat!(env!("OUT_DIR"), "/reactors.ledger.v1.domain.rs"));
-}
-include!(concat!(env!("OUT_DIR"), "/angzarr-adapters.rs"));
-/// Its generated ComponentDescriptor (decision 14.42).
-pub mod descriptors {
-    include!(concat!(env!("OUT_DIR"), "/angzarr-descriptors.rs"));
-}
-include!(concat!(env!("OUT_DIR"), "/angzarr-register.rs"));
+angzarr_embedded::include_generated!();
 
 pub mod default_ledger_view;

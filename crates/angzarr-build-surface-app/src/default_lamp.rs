@@ -3,7 +3,7 @@
 //! It is aimed at a stream by its `Cover`, angzarr-proto's own type, and
 //! it keeps where and when it was lit, read from the page it folds.
 
-use crate::domain::*;
+use crate::domain::surface::v1::*;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DefaultLamp {

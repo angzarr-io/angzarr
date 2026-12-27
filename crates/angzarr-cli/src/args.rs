@@ -44,7 +44,8 @@ pub(crate) enum Scaffold {
     /// and components. Run again, it rewrites build.rs alone.
     App(App),
     /// The first implementation of each component, in Rust, into a crate's
-    /// sources.
+    /// sources. Name every proto of the crate: with more than one package, they
+    /// decide where its types are.
     Rust(Rust),
     /// A Python project (uv) that serves one component as a child process.
     Python(Python),

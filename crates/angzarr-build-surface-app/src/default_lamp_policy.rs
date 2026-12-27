@@ -1,7 +1,7 @@
 //! DefaultLampPolicy: a lamp aimed is switched on. SwitchOn declares no
 //! refusal, so there is no refusal callback to write.
 
-use crate::domain::*;
+use crate::domain::surface::v1::*;
 
 #[derive(Clone, Debug, Default)]
 pub struct DefaultLampPolicy;

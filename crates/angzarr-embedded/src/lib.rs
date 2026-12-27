@@ -191,6 +191,16 @@ mod sqlite;
 #[path = "reexports.test.rs"]
 mod reexports;
 
+/// The code that the crate's build script generated from its protos
+/// (`angzarr_build::generate`), as modules where this stands, which is the crate's
+/// root: `wire`, `domain`, `adapters` and `descriptors`, and the function `register`.
+#[macro_export]
+macro_rules! include_generated {
+    () => {
+        ::core::include!(::core::concat!(::core::env!("OUT_DIR"), "/angzarr.rs"));
+    };
+}
+
 pub use aggregate::{Aggregate, NotSnapshotted, State};
 /// angzarr-bus, the components on tasks and the hub of event handlers this
 /// crate runs on, re-exported so a dependent names the one it is built on.

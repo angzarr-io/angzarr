@@ -113,6 +113,17 @@ there is nothing to do. Between two Rust components in one program it
 passes the message as the object it is; for that, an application's message types are generated once and shared. The list of a project's components is generated too, and asks for the logic of each. So one that was added
 and not connected does not build, or does not start.
 
+**One call makes all of it** (`angzarr_build::generate()` in Rust), at every build, from every message definition in the
+project's `proto/`; so a file that is added is in no list. What it makes is one file, and one line
+(`angzarr_embedded::include_generated!()`) makes it part of the crate. Another layout, or a component that its author
+wires by hand, is said to a builder.
+
+**A type is generated once**, in the crate that has its definition, a package of types alone as any other. A crate hands
+its definitions, and where their types are, to the crates that depend on it; so an import is found, and its types are the
+other crate's, without a table. In Rust that is the metadata that Cargo hands on for a crate with a `links` key. An import
+that no crate has, and a package that two hand out, are refused. Policies and reactors between the aggregates of other
+crates can be a crate of their own, which then has no types.
+
 **Addressing.** Where an author marked the field that names a message's stream, the generated code takes the root from
 it. If that field is empty, the message is refused. Where none is marked, it asks for a root of the target's aggregate,
 or, for a fact that any aggregate may take, for the aggregate too. A root of another aggregate does not
@@ -257,6 +268,7 @@ or the start, says is missing.
 | A sensitive field keeps its own type, and is marked *(planned)* | A wrapper message for each sensitive value | The type still says what the value is. The cost: a library that ignores the mark would send it in the clear, so all pass one shared test. |
 | A clashing name is refused | An underscore after it | The author sees his own names everywhere. The cost: he renames a field that another language would have allowed. |
 | Inputs that record the same share one type of answer | A type for each input | One function answers both. The cost: an event added to one input parts the types, and such a function no longer builds. |
+| The build reads a folder, and finds other crates' definitions by itself | A list of files, and a table of where each package's types are | Nothing is said twice, or forgotten. The cost: a Rust crate that hands on its definitions needs a `links` key, and the crate that names their types must depend on it directly. |
 | A command's id comes from its caller; a fact's from its sender, or from marked fields | A random one when the message is built | Sending again is safe, for a command built anew too. The cost: each caller needs an id to give. |
 | One repository, by kind and then language | One for each language; `src/main/{language}`; language first | A contract change is one commit, and what must stay alike stands side by side. The cost: it is tested with every language's tools, and a folder that moves breaks users of Go, Python and C++. |
 | One version for all | A version for each library | One number to compare. The cost: a mended fault in one library releases them all, and a break in one is a major version for all. |

@@ -16,7 +16,7 @@ use crate::compiled::{compile, real};
 /// The reaction of `body`, sending through the buy-in policy's marker.
 fn reaction(body: &str) -> String {
     format!(
-        "use angzarr_build_surface_app::domain::*;\n\
+        "use angzarr_build_surface_app::domain::surface::v1::*;\n\
          pub fn react(wallet: WalletRoot) -> Outputs<BuyInWalletPolicySends> {{\n    \
              {body}\n\
          }}\n"
@@ -61,14 +61,14 @@ fn an_undeclared_send_does_not_compile() {
     .expect("an undeclared send is refused");
     assert!(
         undeclared.contains(
-            "`angzarr_build_surface_app::domain::BuyInWalletPolicySends` does not list \
-             `angzarr_build_surface_app::domain::Payout` in its `sends`"
+            "`angzarr_build_surface_app::domain::surface::v1::BuyInWalletPolicySends` does not list \
+             `angzarr_build_surface_app::domain::surface::v1::Payout` in its `sends`"
         ),
         "{undeclared}"
     );
     assert!(
         undeclared.contains(
-            "add `angzarr_build_surface_app::domain::Payout` to the policy's `sends` in its .proto"
+            "add `angzarr_build_surface_app::domain::surface::v1::Payout` to the policy's `sends` in its .proto"
         ),
         "{undeclared}"
     );
@@ -78,7 +78,7 @@ fn an_undeclared_send_does_not_compile() {
 /// reaction.
 fn policy(callback: &str) -> String {
     format!(
-        "use angzarr_build_surface_app::domain::*;\n\
+        "use angzarr_build_surface_app::domain::surface::v1::*;\n\
          pub struct Mine;\n\
          impl BuyInWalletPolicy for Mine {{\n    \
              fn buy_in_started(&self, _: &BuyInStarted, _: &PolicyContext)\n        \
@@ -109,7 +109,7 @@ fn a_policy_whose_command_can_be_refused_does_not_compile_without_its_callback()
 fn reactor(interface: &str, functions: &[&str]) -> String {
     let functions = functions.join("\n    ");
     format!(
-        "use angzarr_build_surface_app::domain::*;\n\
+        "use angzarr_build_surface_app::domain::surface::v1::*;\n\
          pub struct Mine;\n\
          impl {interface} for Mine {{\n    \
              {functions}\n\
@@ -210,7 +210,9 @@ fn scaffolded(own: &Path, protos: &[&str], domain: &[(&str, &str)]) -> Vec<(Stri
 #[test]
 fn a_reactors_scaffold_compiles() {
     let protos = Path::new(env!("CARGO_MANIFEST_DIR")).join("proto");
-    let files = scaffolded(&protos, &["surface/v1/shipping.proto"], &[]);
+    // One proto of a crate of two packages does not show where its own is.
+    let domain = &[("surface.v1", "crate::domain::surface::v1")];
+    let files = scaffolded(&protos, &["surface/v1/shipping.proto"], domain);
     for file in ["default_shipment_booker.rs", "default_label_printer.rs"] {
         let (_, source) = files.iter().find(|(name, _)| name == file).expect(file);
         let source = source.replace("crate::domain", "angzarr_build_surface_app::domain");

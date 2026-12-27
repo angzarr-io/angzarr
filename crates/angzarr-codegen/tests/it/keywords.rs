@@ -4,9 +4,7 @@
 
 use crate::common;
 
-use angzarr_codegen::{
-    CodegenError, Generated, ProtoError, adapters, markup_domain, scaffold, wire_modules,
-};
+use angzarr_codegen::{CodegenError, Generated, ProtoError, adapters, markup_domain, scaffold};
 use common::*;
 
 const KEYWORDS: &str = "keywords/type/v1/keywords.proto";
@@ -42,20 +40,13 @@ fn test_keyword_names_are_escaped_as_prost_escapes_them() {
     scaffold(&set, &[KEYWORDS]).unwrap();
 }
 
-/// Why: prost names a package's module, and the file it writes for it,
-/// by its escaped parts (`keywords.r#type.v1.rs`): the wire modules nest
-/// and include them by the same names, where a bare `pub mod type`
-/// panicked.
+/// Why: prost names a package's module by its escaped parts, and names one package's
+/// types from another by them: the modules that hold them are named the same, where a
+/// bare `pub mod type` is no Rust.
 #[test]
-fn test_wire_modules_name_a_keyword_package_part_as_prost_does() {
-    let source = wire_modules(&descriptors(&[KEYWORDS]), &[KEYWORDS]).unwrap();
-    assert!(
-        flat(&source).contains(
-            "pub mod keywords { pub mod r#type { #[allow(clippy::excessive_nesting)] \
-             pub mod v1 { include!(concat!(env!(\"OUT_DIR\"), \"/keywords.r#type.v1.rs\")); } } }"
-        ),
-        "{source}"
-    );
+fn test_a_package_part_that_is_a_keyword_is_a_module_named_as_prost_names_it() {
+    let nested = angzarr_codegen::module("keywords.type.v1", false);
+    assert_eq!(nested, ["keywords", "r#type", "v1"]);
 }
 
 /// The domain layer of an aggregate whose one command, `Make`, holds `fields`, and

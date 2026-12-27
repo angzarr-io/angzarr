@@ -1,5 +1,6 @@
 //! What a scaffold's arguments say, and how its files are shown.
 
+use angzarr_build::Includes;
 use angzarr_build::PinDrift;
 use file_system::Rooted;
 use os::Mode;

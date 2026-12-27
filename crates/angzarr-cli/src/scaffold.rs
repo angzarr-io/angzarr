@@ -6,8 +6,8 @@ use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 
 use angzarr_build::{
-    AppSeed, BuildError, DomainCrate, Existing, Exposure, Includes, Notes, ProtoInput, PythonApp,
-    RetrySeed, Scaffolded,
+    AppSeed, BuildError, DomainCrate, Existing, Exposure, Notes, ProtoInput, PythonApp, RetrySeed,
+    Scaffolded,
 };
 use cli_support::Failure;
 use coded_diagnostic::Diagnostic;
@@ -139,14 +139,12 @@ pub(crate) fn app(args: &App, world: &World<'_>) -> Result<Answer<Files>, Failur
             wire: args.domain_wire.clone(),
         }),
     };
-    // The build script it writes takes angzarr's protos from angzarr-build, so
-    // an include that holds its own copy is refused here, not in that build.
-    let includes = strs(&args.protos.includes);
+    let imports = Imports::of(world.fs, &args.protos.includes);
     let done = angzarr_build::app_scaffold_into(
         world.fs,
         &args.dir,
         &strs(&args.protos.protos),
-        &world.protoc(Includes::embedded(&includes)),
+        &world.protoc(imports.includes()),
         &seed,
     );
     let done = done.map_err(CliError::Build)?;
