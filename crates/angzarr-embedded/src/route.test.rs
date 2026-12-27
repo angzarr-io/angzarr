@@ -3,28 +3,23 @@ use angzarr_proto::Any;
 use crate::v1::EventPage;
 use coded_diagnostic::code;
 
-/// A fold that fails on a persisted event says why as its cause, a key and
-/// args (decision 14.37: `FoldFailure.cause`, flattened as `cause` and
-/// `cause.<arg>`), never as text: here the kernel's own payload error for
-/// bytes that do not decode as the event's type.
-#[test]
-fn a_fold_that_fails_carries_its_cause_as_a_key_and_args() {
+/// What the account aggregate's handler answers a deposit, `event` being its
+/// stream's one event: it fails.
+#[track_caller]
+fn decided_on(event: Any) -> angzarr_router::error::CodedError {
     use crate::toys::{account, command, cover, registry, Ready};
-    use angzarr_proto::v1::AngzarrReason;
+    use angzarr_router::cpb::CommandHandlerService;
     use angzarr_router::cpb::HandleRequest;
-    use angzarr_router::router::DynCommandHandler;
+    use angzarr_router::Deadline;
 
     let registry = registry();
     let stream = cover("account", 1);
-    let mut corrupt = crate::pack(&account::Deposited { cents: 1 });
-    corrupt.value = vec![0xff, 0xff, 0xff].into();
-    let type_url = corrupt.type_url.clone();
     let request = HandleRequest {
         history: Some(crate::v1::EventBook {
             cover: Some(stream.clone()),
             pages: vec![EventPage {
                 sequence: Some(crate::v1::Sequence::at(0)),
-                body: Some(crate::v1::event_page::Body::Event(corrupt)),
+                body: Some(crate::v1::event_page::Body::Event(event)),
                 meta: None,
             }],
             snapshot: None,
@@ -37,17 +32,46 @@ fn a_fold_that_fails_carries_its_cause_as_a_key_and_args() {
         ..HandleRequest::default()
     };
     let handler = registry.handler("account").expect("registered");
-    let error = DynCommandHandler::handle(handler, &request)
+    CommandHandlerService::handle(handler, &request, Deadline::NONE)
         .ready()
-        .expect_err("the persisted event does not fold");
-    assert_eq!(error.code, AngzarrReason::FoldFailed.as_str_name());
-    let extra = |key: &str| error.extras.get(key).map(String::as_str);
-    assert_eq!(extra("cause"), Some(code!("payload-decode")), "{error:?}");
-    assert_eq!(
-        extra("cause.type_url"),
-        Some(type_url.as_str()),
-        "{error:?}"
-    );
+        .expect_err("the stored event is not read")
+}
+
+/// Why (AGG-STATE-001, C-0293): bytes that are not what their type says are
+/// damage that no resend mends, and no bug of the business logic: answered as
+/// one, an operator would look for a mistake in the code.
+#[test]
+fn a_stored_event_that_does_not_decode_is_lost_data() {
+    let mut damaged = crate::pack(&crate::toys::account::Deposited { cents: 1 });
+    damaged.value = vec![0xff, 0xff, 0xff].into();
+    let type_url = damaged.type_url.clone();
+    let error = decided_on(damaged);
+    assert_eq!(error.key, "ANGZARR_REASON_PAYLOAD_UNDECODABLE");
+    assert_eq!(error.code, angzarr_router::error::Code::DataLoss);
+    let named: Vec<_> = error.args.keys().map(String::as_str).collect();
+    assert_eq!(named, ["ext_err_txt", "kind", "message_type", "type_url"]);
+    assert_eq!(error.args["kind"], "event");
+    assert_eq!(error.args["type_url"], type_url);
+    assert_eq!(error.args["message_type"], crate::type_name(&type_url));
+    assert_ne!(error.args["ext_err_txt"], "", "the decoder's own text");
+}
+
+/// Why (AGG-STATE-001, C-0288): a newer release may have recorded an event
+/// whose type this one does not know. The event is sound, and the same command
+/// is decided once that release runs, so its sender is told that sending it
+/// again may help.
+#[test]
+fn a_stored_event_of_an_unknown_type_may_pass() {
+    let unknown = Any {
+        type_url: "/toy.account.v1.Frozen".to_string(),
+        value: Default::default(),
+    };
+    let error = decided_on(unknown);
+    assert_eq!(error.code, angzarr_router::error::Code::Unavailable);
+    assert_eq!(error.key, "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR");
+    assert_eq!(error.args["cause"], code!("payload-unknown-type"));
+    assert_eq!(error.args["cause.type_url"], "/toy.account.v1.Frozen");
+    assert_eq!(error.args.len(), 2, "{error:?}");
 }
 
 /// A handler's typed refusal goes out as the router's refused answer, its
@@ -78,7 +102,7 @@ fn a_refusal_goes_out_as_its_object_and_reads_back_keyed_by_its_type() {
     assert_eq!(
         read.refusal_object(),
         &object,
-        "what a refused policy's ReactToRefusal is handed"
+        "what a refused policy's HandleRefusal is handed"
     );
 }
 
@@ -155,18 +179,14 @@ fn a_stream_of_distinct_child_codes_leaks_nothing() {
             rejected.args().len(),
         );
         let bug = CodedError {
-            code: format!("CHILD_BROKE_{n}"),
-            extras: [(format!("table_{n}"), n.to_string())].into(),
-            grpc: angzarr_router::error::GrpcCode::Internal,
+            errors: Vec::new(),
+            key: format!("CHILD_BROKE_{n}"),
+            args: [(format!("table_{n}"), n.to_string())].into(),
+            code: angzarr_router::error::Code::Internal,
         };
         let routed = crate::KernelError::Router(bug.clone());
         let routed = (routed.to_string(), routed.code().len(), routed.args().len());
-        let handler_bug = CodedError::bug(
-            &format!("CHILD_BUG_{n}"),
-            [(format!("hand_{n}"), n.to_string())],
-        );
-        let reported = super::report(&handler_bug).to_string();
-        drop((shown, routed, reported));
+        drop((shown, routed));
     };
     // Whatever is built once, on first use, is built before counting.
     answered(0);
@@ -181,30 +201,33 @@ fn a_stream_of_distinct_child_codes_leaks_nothing() {
     );
 }
 
-/// A kept refusal is the handler's value beside the object: two
-/// rejections are equal by their refusal objects alone, kept or not, and a
-/// kept one shows only that it is kept.
+/// A refusal made in this process is its handler's value, packed: it is given
+/// back to the caller as that value, and compared and shown as the refusal it
+/// is, wherever it was made.
 #[test]
-fn a_rejection_is_compared_and_shown_by_its_object_not_its_kept_value() {
-    use std::sync::Arc;
+fn a_rejection_is_compared_and_shown_by_its_object_wherever_it_was_made() {
+    use angzarr_router::error::HandlerError;
 
     let of = |code: &str| {
-        super::Rejected::of(crate::pack(&crate::toys::ToyRefusal {
+        crate::pack(&crate::toys::ToyRefusal {
             code: code.to_string(),
-        }))
+        })
     };
+    let short = crate::toys::Refused::Overdrawn { short: 8 };
+    let HandlerError::Refused(made) = super::rejection(short, of("toy-account-overdrawn")) else {
+        panic!("a refusal");
+    };
+    let made = super::Rejected::of(made.into_packed());
+    let of = |code: &str| super::Rejected::of(of(code));
     let bare = of("toy-account-overdrawn");
-    let kept = of("toy-account-overdrawn")
-        .kept(Some(Arc::new(crate::toys::Refused::Overdrawn { short: 8 })));
-    assert_eq!(bare, kept, "kept or not, the same refusal");
+    assert_eq!(bare, made, "the same refusal");
     assert_ne!(bare, of("toy-account-not-open"));
     assert_eq!(bare.rejection::<crate::toys::Refused>(), None);
     assert_eq!(
-        kept.rejection::<crate::toys::Refused>(),
+        made.rejection::<crate::toys::Refused>(),
         Some(&crate::toys::Refused::Overdrawn { short: 8 })
     );
-    let shown = format!("{kept:?}");
-    assert!(shown.contains("kept: Some(..)"), "{shown}");
+    assert_eq!(format!("{made:?}"), format!("{bare:?}"));
 }
 
 // Decision 14.65: a spec key travels under the status its option
@@ -213,37 +236,30 @@ fn a_rejection_is_compared_and_shown_by_its_object_not_its_kept_value() {
 #[test]
 fn a_spec_key_is_coded_under_its_declared_status() {
     use angzarr_proto::v1::AngzarrReason;
-    use angzarr_router::error::GrpcCode;
+    use angzarr_router::error::Code;
     let coded = super::spec_coded(
-        AngzarrReason::PmNoInstance,
-        [("type_url".to_string(), "/a.B".to_string())],
+        AngzarrReason::StreamEnded,
+        [("stream".to_string(), "a/1".to_string())],
     );
-    assert_eq!(coded.code, "ANGZARR_REASON_PM_NO_INSTANCE");
-    assert_eq!(coded.grpc, GrpcCode::FailedPrecondition);
-    assert_eq!(
-        coded.extras.get("type_url").map(String::as_str),
-        Some("/a.B")
-    );
+    assert_eq!(coded.key, "ANGZARR_REASON_STREAM_ENDED");
+    assert_eq!(coded.code, Code::FailedPrecondition);
+    assert_eq!(coded.args.get("stream").map(String::as_str), Some("a/1"));
     for (grpc, expected) in [
         (
-            super::spec_coded(AngzarrReason::ExpectedSequenceMismatch, []).grpc,
-            GrpcCode::Aborted,
+            super::spec_coded(AngzarrReason::ExpectedSequenceMismatch, []).code,
+            Code::Aborted,
         ),
         (
-            super::spec_coded(AngzarrReason::EditionNotForked, []).grpc,
-            GrpcCode::FailedPrecondition,
+            super::spec_coded(AngzarrReason::HandlerUnavailable, []).code,
+            Code::Unavailable,
         ),
         (
-            super::spec_coded(AngzarrReason::HandlerUnavailable, []).grpc,
-            GrpcCode::Unavailable,
+            super::spec_coded(AngzarrReason::PayloadUndecodable, []).code,
+            Code::DataLoss,
         ),
         (
-            super::spec_coded(AngzarrReason::PayloadUndecodable, []).grpc,
-            GrpcCode::DataLoss,
-        ),
-        (
-            super::spec_coded(AngzarrReason::MissingRulesVersion, []).grpc,
-            GrpcCode::Internal,
+            super::spec_coded(AngzarrReason::MissingRulesVersion, []).code,
+            Code::Internal,
         ),
     ] {
         assert_eq!(grpc, expected);
@@ -251,46 +267,11 @@ fn a_spec_key_is_coded_under_its_declared_status() {
     use super::SpecKey;
     assert_eq!(AngzarrReason::MissingRulesVersion.grpc(), None);
     assert_eq!(
-        AngzarrReason::EditionNotForked.grpc(),
-        Some(GrpcCode::FailedPrecondition)
+        AngzarrReason::StreamEnded.grpc(),
+        Some(Code::FailedPrecondition)
     );
     assert_eq!(
         AngzarrReason::ExpectedSequenceMismatch.key(),
         "ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH"
     );
-}
-
-/// Owner's ruling, 2026-12-14: bad parsing never retries. A handler's
-/// input that does not parse is told by its key, as the code or as the
-/// cause: the router's keys for it and the kernel's own payload decode
-/// failure (decision 14.160: one key, whatever the kind). Any other key, whatever its status, and any other cause, are
-/// not: a handler's own bug stays its bug, run again under
-/// `OnHandlerFailure::Park`.
-#[test]
-fn an_unparseable_input_is_told_by_its_key_as_code_or_cause() {
-    use angzarr_proto::v1::AngzarrReason;
-    use angzarr_router::error::{CodedError, GrpcCode};
-    let keyed = |code: &str, cause: Option<&str>| CodedError {
-        code: code.to_string(),
-        extras: cause
-            .map(|cause| ("cause".to_string(), cause.to_string()))
-            .into_iter()
-            .collect(),
-        grpc: GrpcCode::Internal,
-    };
-    let any = AngzarrReason::PayloadUndecodable.as_str_name();
-    let decode = code!("payload-decode");
-    let bug = AngzarrReason::UnhandledHandlerError.as_str_name();
-    for (error, unparseable) in [
-        (keyed(any, None), true),
-        (keyed(decode, None), true),
-        (keyed(bug, Some(any)), true),
-        (keyed(bug, Some(decode)), true),
-        (keyed(bug, Some("toy-broken")), false),
-        (keyed(bug, None), false),
-        (keyed("toy-broken", Some("toy-cause")), false),
-        (keyed(code!("payload-invalid"), None), false),
-    ] {
-        assert_eq!(super::is_unparseable(&error), unparseable, "{error:?}");
-    }
 }

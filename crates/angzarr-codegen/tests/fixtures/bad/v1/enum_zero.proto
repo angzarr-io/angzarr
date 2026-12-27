@@ -2,27 +2,28 @@ syntax = "proto3";
 package bad.v1;
 import "io/angzarr/v1/options.proto";
 
-message ThingState {
+message Thing {
   option (io.angzarr.v1.component) = {
     component_name: "things"
     aggregate: {aggregate: "things"}
   };
+  message Takes {
+    Poke poke = 1;
+  }
 }
 
 // The command carries the shape the generator refuses: the domain layer
 // reaches it through the component's inputs.
 message Poke {
-  option (io.angzarr.v1.command) = {
-    component: "bad.v1.ThingState"
-    emits: ["bad.v1.Poked"]
-  };
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    Poked poked = 1;
+  }
 
   Mood mood = 1;
 }
 
-message Poked {
-  option (io.angzarr.v1.event) = {component: "bad.v1.ThingState"};
-}
+message Poked {}
 
 enum Mood {
   MOOD_CALM = 0;

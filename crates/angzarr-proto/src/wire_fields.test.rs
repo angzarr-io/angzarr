@@ -1,6 +1,6 @@
-//! The one hand reader of the protobuf wire. Why: the stored-row detector
-//! and the build scripts' descriptor reader both split bytes with it, so a
-//! field misread here is misread by both.
+//! The one hand reader of the protobuf wire. Why: the build scripts'
+//! descriptor reader splits bytes with it, so a field misread here is a
+//! message misread there.
 
 use super::*;
 
@@ -39,6 +39,32 @@ fn each_wire_type_is_read_whole() {
             Some((5, 0, None, u64::MAX)),
         ]
     );
+}
+
+/// A group's fields are its value, up to the end that is its own, and what is
+/// after it is left for the next. One that ends as another, or never, is no
+/// field; one of many groups, each in the other, is read without a stack that a
+/// sender could exhaust.
+#[test]
+fn a_group_is_read_to_its_own_end() {
+    // Field 9, holding field 10, a group of its own, then field 1.
+    let nested = [0x4b, 0x53, 0x08, 1, 0x54, 0x0d, 1, 2, 3, 4, 0x4c, 0x08, 7];
+    assert_eq!(
+        all(&nested),
+        [Some((9, 3, Some(&nested[1..10]), 0)), Some((1, 0, None, 7))]
+    );
+    let cases: [&[u8]; 4] = [
+        &[0x4b, 0x54],
+        &[0x4b, 0x08, 1],
+        &[0x4b, 0x53, 0x4c, 0x54],
+        &[0x4b, 0x0a, 2, 1],
+    ];
+    for bytes in cases {
+        assert_eq!(field(&mut &bytes[..]), None, "{bytes:?}");
+    }
+    let deep = 1_000_000;
+    let deep = [vec![0x4b; deep], vec![0x4c; deep]].concat();
+    assert_eq!(all(&deep).len(), 1);
 }
 
 /// Bytes that start with no field: a varint cut short (tag or value), one

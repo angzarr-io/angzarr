@@ -16,10 +16,31 @@ component:
     language: python
     dir: player
     entry: [angzarr-player]
+  - name: wallet
+    kind: aggregate
+    language: rust
+  - name: buy-in
+    kind: aggregate
+    language: rust
+  - name: policy-table-wallet
+    kind: policy
+    language: rust
   - name: policy-table-player
     kind: policy
     language: rust
   - name: policy-player-table
+    kind: policy
+    language: rust
+  - name: policy-table-buy-in
+    kind: policy
+    language: rust
+  - name: policy-wallet-buy-in
+    kind: policy
+    language: rust
+  - name: policy-buy-in-wallet
+    kind: policy
+    language: rust
+  - name: policy-buy-in-table
     kind: policy
     language: rust
 store:

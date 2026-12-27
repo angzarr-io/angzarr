@@ -1,0 +1,84 @@
+syntax = "proto3";
+
+// Events and refusals declared in the message whose words name them.
+package nested.v1;
+
+import "io/angzarr/v1/options.proto";
+
+message Vault {
+  option (io.angzarr.v1.component) = {
+    component_name: "vault"
+    aggregate: {aggregate: "vault"}
+  };
+  message Takes {
+    HoldFunds hold_funds = 1;
+    TakeFunds take_funds = 2;
+    RecordCount record_count = 3;
+  }
+}
+
+// One refusal, and one event.
+message HoldFunds {
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    Held held = 1;
+  }
+  message Refuses {
+    Short short = 1;
+  }
+  message Held {
+    int64 amount = 1;
+  }
+  message Short {
+    int64 missing = 1;
+  }
+
+  int64 amount = 1;
+}
+
+// Several refusals: a choice of them.
+message TakeFunds {
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    Taken taken = 1;
+  }
+  message Refuses {
+    Empty empty = 1;
+    Locked locked = 2;
+  }
+  message Taken {}
+  message Empty {}
+  message Locked {}
+}
+
+message RecordCount {
+  option (io.angzarr.v1.fact) = {};
+  message Emits {
+    Counted counted = 1;
+  }
+  message Counted {}
+}
+
+message VaultPolicy {
+  option (io.angzarr.v1.component) = {
+    component_name: "policy-vault"
+    policy: {}
+  };
+  message Follows {
+    HoldFunds.Held held = 1;
+  }
+  message Sends {
+    TakeFunds take_funds = 1;
+  }
+}
+
+message VaultBoard {
+  option (io.angzarr.v1.component) = {
+    component_name: "projector-vault-board"
+    projector: {}
+  };
+  message Follows {
+    HoldFunds.Held held = 1;
+    TakeFunds.Taken taken = 2;
+  }
+}

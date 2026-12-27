@@ -1,9 +1,10 @@
 //! angzarr-embedded's host for remote components: an application's aggregates,
 //! policies and projectors written in another language (or another
 //! process) run as child processes speaking gRPC on a Unix socket, in the
-//! HashiCorp go-plugin model, and reach the kernel beside its in-process
-//! ones: an aggregate as an angzarr-router [`CommandHandler`], a policy as a
-//! [`PolicyComponent`], a projector as a [`ProjectorHandler`].
+//! [HashiCorp go-plugin] model, and reach the kernel beside its in-process
+//! ones, each as its service's generated trait, which an in-process one is
+//! too: an aggregate a [`CommandHandlerService`], a policy a
+//! [`PolicyService`], a projector a [`ProjectorService`].
 //!
 //! For each remote `component` entry of a [`HostConfig`], [`Host::start`]:
 //!
@@ -27,9 +28,7 @@
 //!    the rules a Rust registration meets too); an upcaster sidecar is not
 //!    described, and may come up not serving;
 //! 4. hands back, by its kind, a [`RemoteCommandHandler`] over
-//!    `CommandHandlerService`, a [`RemoteProcessManagerHandler`] over
-//!    `ProcessManagerService` (a `kind = "aggregate"` entry whose
-//!    descriptor is a process manager's), a [`RemotePolicyHandler`] over
+//!    `CommandHandlerService`, a [`RemotePolicyHandler`] over
 //!    `PolicyService`, a [`RemoteProjectorHandler`] over
 //!    `ProjectorService` or a [`RemoteUpcaster`] over `UpcasterService`
 //!    (an upcaster sidecar), which
@@ -47,8 +46,8 @@
 //! contract is angzarr-project's `docs/design/child-protocol.md`.
 //!
 //! The host has no runtime and no thread of its own: every task it runs (a
-//! child's supervisor, the copy of a child's output, the App's bus, the
-//! read of a config's file) is handed to the spawner the application gives
+//! child's supervisor, the copy of a child's output, the App's event handlers,
+//! the read of a config's file) is handed to the spawner the application gives
 //! it ([`Launcher::spawn_on`], [`AppBuilder::spawn_on`]), the application's
 //! own or a [`TokioSpawn`] on its tokio runtime. A child's gRPC channel is
 //! tonic's, and the tasks it keeps (its connection's, its request buffer's,
@@ -58,74 +57,81 @@
 //! a host that also launches through `tokio::process`, not with one that
 //! reaps every child itself (`waitpid(-1)`).
 //!
-//! **Delivery on a bus.** An [`App`] hosts the bus its bus-run
-//! projectors, policies and process managers are served on: the host hands
-//! a transport and the subscriptions in one builder call, and the App
-//! builds the bus, serves it on a task handed to the host's spawner and
-//! stops it at shutdown ([`bus`]). Over NATS JetStream, the client the
-//! host's:
+//! Every file it touches is on the filesystem the application gives it
+//! ([`run`], [`Host::launcher`], [`probe`]), required, with no default: the
+//! config it reads, the backup of the store [`run`] opens, its children's
+//! socket files. An [`App`] built from its parts ([`App::builder`]) touches
+//! none. SQLite's database and a child's socket are opened by SQLite, and
+//! by the child and tokio, at the path that filesystem places them at.
 //!
-//! ```ignore
-//! let nats = angzarr_bus_nats::NatsTransport::new(client, Settings::default());
-//! nats.ensure_stream().await?;
-//! let app = App::builder(OneStore::new(store), registry)
-//!     .spawn_on(Arc::new(TokioSpawn::current())) // the host's executor
-//!     .bus_over(nats, subscriptions) // publishes each commit, pulls each feed
-//!     .start()
-//!     .await?; // a subscription the bus refuses fails the start
-//! ```
-//!
-//! [`AppBuilder::bus_from_store`] serves it from the store itself.
+//! **Event handlers.** An [`App`]'s policies, reactors and projectors run beside its
+//! store, on tasks handed to the host's spawner, fed by its commits; [`report`]
+//! is what the host is told of them.
 //!
 //! [`probe`] takes one child through that contract a step at a time,
 //! reporting each as passed or as the keyed failure the host would refuse
 //! it with: the conformance check a client library runs against its own
 //! child shim.
 //!
-//! [`CommandHandler`]: angzarr_router::router::CommandHandler
-//! [`PolicyComponent`]: angzarr_router::router::PolicyComponent
-//! [`ProjectorHandler`]: angzarr_router::router::ProjectorHandler
+//! [`CommandHandlerService`]: angzarr_router::cpb::CommandHandlerService
+//! [`PolicyService`]: angzarr_router::cpb::PolicyService
+//! [`ProjectorService`]: angzarr_router::cpb::ProjectorService
+//!
+//! [HashiCorp go-plugin]: https://github.com/angzarr-io/angzarr/blob/main/docs/prior-art.md#go-plugin
 
+mod answer;
 pub mod app;
-pub mod bus;
+mod builder;
+mod by_age;
 pub mod config;
 pub mod coordinator;
+mod door;
 pub mod error;
-pub mod exposure;
 pub mod host;
+mod open;
 pub mod output;
 pub mod probe;
 pub mod remote;
+pub mod report;
 pub mod rpc;
+pub mod run;
 pub mod spawn;
+mod states;
 pub mod stores;
+pub mod time;
 pub(crate) mod vitals;
-pub mod wait;
 mod wedged;
 #[cfg(not(unix))]
 mod without_unix;
 
+/// Who may reach an application's aggregates from outside
+/// ([`App::exposure`]): the one decision every edge in front of it asks.
+pub use angzarr_coordinator::{Arrival, Exposure, Hidden, Reach};
 /// The host config's schema crate, whose types [`config`] re-exports.
 pub use angzarr_embedded_host_config;
-pub use app::{run, run_with, run_with_languages, App, AppBuilder, Configured, Shutdown};
-pub use bus::BusSubscription;
+pub use answer::coded;
+pub use app::{App, AppBuilder, Shutdown};
 pub use config::{
     ComponentConfig, ComponentKindConfig, Expose, HostConfig, Language, Languages, Launch,
     Placement, StoreConfig, Supervision,
 };
-pub use coordinator::{BearerNotText, RemoteCoordinator};
+pub use coordinator::{RemoteCoordinator, RemoteStreams};
 pub use error::{Embedded, HostError};
-pub use exposure::{Arrival, NotExposed, Unserved};
-pub use host::{runtime_socket_dir, ChildExit, Host, Launcher};
+pub use host::{runtime_socket_dir, ChildExit, Host, Launcher, Observer, SupervisorEvent, Verdict};
 pub use output::{ChildOutput, Route, Stream, ToStderr};
 pub use probe::{probe, Input, Outcome, Probed, Step, PROBE_ROOT};
 pub use remote::{
-    is_retryable, RemoteCommandHandler, RemotePolicyHandler, RemoteProcessManagerHandler,
-    RemoteProjectorHandler, RemoteUpcaster,
+    is_retryable, RemoteCommandHandler, RemotePolicyHandler, RemoteProjectorHandler, RemoteUpcaster,
 };
+pub use run::{run, run_with, run_with_languages, Configured, RunApp};
 pub use spawn::TokioSpawn;
-pub use stores::{OneStore, Stores, ONE_STORE};
-pub use wait::{Draw, TokioWait};
+pub use stores::Stores;
+pub use time::TokioTime;
+/// rust-support's filesystem seam and the operating system's calls it is
+/// made with, whose [`Fs`](file_system::Fs) the host gives ([`run`],
+/// [`Host::launcher`]): re-exported, so an application makes one of the
+/// same crates.
+pub use {file_system, os};
 
 /// This crate's en-US Fluent catalog, its name first: what a dependent
 /// embeds to render this crate's diagnostics. The text of
@@ -140,15 +146,18 @@ pub const EN_US: (&str, &str) = (
 /// catalog parity test.
 pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
     let mut samples = error::diagnostic_samples();
-    samples.extend(exposure::diagnostic_samples());
-    samples.extend(coordinator::diagnostic_samples());
     samples.extend(config::diagnostic_samples());
+    samples.push(Box::new(by_age::PutBackAfterZero));
     samples
 }
 
 #[cfg(test)]
 #[path = "fake_child.test.rs"]
 pub(crate) mod fake_child;
+
+#[cfg(test)]
+#[path = "disk.test.rs"]
+pub(crate) mod disk;
 
 #[cfg(test)]
 #[path = "alone.test.rs"]
@@ -159,12 +168,11 @@ pub(crate) mod alone;
 pub(crate) mod counted;
 
 #[cfg(test)]
-#[path = "followed.test.rs"]
-pub(crate) mod followed;
-
-#[cfg(test)]
 #[path = "clock.test.rs"]
 pub(crate) mod clock;
+#[cfg(test)]
+#[path = "hooks.test.rs"]
+pub(crate) mod hooks;
 
 #[cfg(test)]
 #[path = "served.test.rs"]
@@ -173,6 +181,15 @@ pub(crate) mod served;
 #[cfg(test)]
 #[path = "forwarding.test.rs"]
 mod forwarding;
+
+#[cfg(test)]
+#[path = "seating.test.rs"]
+pub(crate) mod seating;
+
+/// The benchmarks' aggregate, typed: what the state calls' tests count with.
+#[cfg(test)]
+#[path = "../benches/embedded/aggregate.rs"]
+pub(crate) mod tally;
 
 #[cfg(test)]
 #[path = "described.test.rs"]

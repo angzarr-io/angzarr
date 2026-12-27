@@ -23,7 +23,7 @@ pub struct Folded {
     pub state: Option<Any>,
 }
 
-impl Kernel<'_> {
+impl Kernel {
     /// Every stream of `D` in `store` holding events of its own, in every
     /// edition, in the store's order ([`covers`](angzarr_ports::EventStore::covers)), each loaded
     /// as [`Kernel::load`] loads it (its newest usable snapshot, then its
@@ -37,7 +37,7 @@ impl Kernel<'_> {
         let covers = store.covers(D::NAME).await.map_err(KernelError::Store)?;
         let mut folded = Vec::with_capacity(covers.len());
         for cover in covers {
-            let (stream, head) = self.load::<D, S>(store, &cover).await?;
+            let (stream, head) = self.load_stored::<D, S>(store, &cover).await?;
             folded.push(Folded {
                 state: stream.state().snapshot().map(|anchor| pack(&anchor)),
                 cover,

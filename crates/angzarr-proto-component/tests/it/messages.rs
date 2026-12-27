@@ -9,11 +9,10 @@ use angzarr_proto::v1::{
     EventPage, FactOrigin, FactPage, ReferenceBook, RefusedCommand, Sequence, Uuid,
 };
 use angzarr_proto_component::v1::{
-    handle_response, output, upcast_request, upcasted, Accepted, HandleRequest, HandleResponse,
-    NoSequence, Output, ProcessManagerEvent, ProcessManagerReactToRefusalRequest,
-    ProcessManagerRequest, ProcessManagerResponse, ProjectRequest, ProjectResponse, ReactRequest,
-    ReactResponse, RecordRequest, RecordResponse, UpcastPages, UpcastRequest, UpcastResponse,
-    Upcasted,
+    handle_response, output, upcast_request, upcasted, Accepted, HandleRefusalResponse,
+    HandleRequest, HandleResponse, NoSequence, Output, ProjectRequest, ProjectResponse,
+    ReactRequest, ReactResponse, RecordRequest, RecordResponse, UpcastPages, UpcastRequest,
+    UpcastResponse, Upcasted,
 };
 use prost::{Message, Name};
 
@@ -154,16 +153,16 @@ fn react_takes_one_streams_events_and_each_output_names_its_cause() {
     });
     let cause = Some(Sequence::at(4));
     let command = Output {
-        root: Some(root()),
+        cover: Some(cover()),
         body: Some(output::Body::Command(any("/table.v1.SitDown"))),
         cause,
     };
     let fact = Output {
-        root: Some(root()),
+        cover: Some(cover()),
         body: Some(output::Body::Fact(any("/table.v1.Seated"))),
         cause,
     };
-    // root 1, command 2, fact 3, cause 4.
+    // cover 1, command 2, fact 3, cause 4.
     assert_eq!(tags(&command), [ld(1), ld(2), ld(4)]);
     assert_eq!(tags(&fact), [ld(1), ld(3), ld(4)]);
     round_trip(&ReactResponse {
@@ -171,74 +170,42 @@ fn react_takes_one_streams_events_and_each_output_names_its_cause() {
     });
 }
 
-/// Decisions 14.140 and 14.151: a policy's ReactToRefusal is handed core's
-/// RefusedCommand, the trigger, the refused command and the refusal (its
-/// instance, a process manager's stream, unset), and answers React's
-/// shape, outputs.
+/// Decisions 14.140 and 14.151: HandleRefusal is handed core's
+/// RefusedCommand, the trigger, the command and its refusal, and answers its
+/// compensation, one fact, and nothing that anybody keeps (ruling 561).
 #[test]
-fn react_to_refusal_takes_the_trigger_the_refused_command_and_the_refusal() {
-    let request = RefusedCommand {
+fn handle_refusal_takes_a_refusal_and_answers_a_compensation() {
+    let refused = RefusedCommand {
         trigger: Some(events()),
         command: Some(command()),
         refusal: Some(any("/table.v1.AlreadyBet")),
-        instance: Some(Cover::default()),
+    };
+    round_trip(&refused);
+    assert_eq!(tags(&refused), [ld(1), ld(2), ld(3)]);
+    let answer = HandleRefusalResponse {
+        compensation: Some(any("/player.v1.MoveRefused")),
+    };
+    round_trip(&answer);
+    assert_eq!(tags(&answer), [ld(1)]);
+}
+
+/// Ruling 562: a projector is handed the event alone and answers what it
+/// publishes; neither message carries its state.
+#[test]
+fn project_takes_an_event_and_answers_what_it_publishes() {
+    let request = ProjectRequest {
+        events: Some(events()),
     };
     round_trip(&request);
-    assert_eq!(tags(&request), [ld(1), ld(2), ld(3), ld(4)]);
-    round_trip(&ReactResponse {
-        outputs: vec![Output {
-            body: Some(output::Body::Fact(any("/player.v1.MoveRefused"))),
-            cause: Some(Sequence::at(3)),
-            ..Output::default()
-        }],
-    });
+    assert_eq!(tags(&request), [ld(1)]);
+    let published = ProjectResponse {
+        publish: vec![any("/io.cloudevents.v1.CloudEvent")],
+    };
+    assert_eq!(tags(&published), [ld(1)]);
 }
 
-/// Open question Q3 (2026-12-09): a process manager's ReactToRefusal answers in
-/// the same shape as its React (its own events, state and outputs). Each
-/// event carries its own cause (decision 14.141), never a list beside them.
-#[test]
-fn a_process_managers_react_and_react_to_refusal_answer_one_shape() {
-    let react = ProcessManagerRequest {
-        events: Some(events()),
-        history: Some(events()),
-        recorded_at: Some(prost_types::Timestamp::default()),
-    };
-    round_trip(&react);
-    assert_eq!(tags(&react), [ld(1), ld(2), ld(3)]);
-    let translate = ProcessManagerReactToRefusalRequest {
-        refused: Some(RefusedCommand::default()),
-        history: Some(events()),
-        recorded_at: Some(prost_types::Timestamp::default()),
-    };
-    round_trip(&translate);
-    assert_eq!(tags(&translate), [ld(1), ld(2), ld(3)]);
-    let response = ProcessManagerResponse {
-        events: vec![ProcessManagerEvent {
-            event: Some(any("/fulfillment.v1.FulfillmentStarted")),
-            cause: Some(Sequence::at(2)),
-        }],
-        state: Some(any("/fulfillment.v1.FulfillmentState")),
-        outputs: vec![Output::default()],
-        rules_version: "1.4.2".into(),
-    };
-    round_trip(&response);
-    assert_eq!(tags(&response), [ld(1), ld(2), ld(3), ld(4)]);
-    assert_eq!(tags(&response.events[0]), [ld(1), ld(2)]);
-}
-
-#[test]
-fn project_takes_one_streams_run() {
-    round_trip(&ProjectRequest {
-        events: Some(events()),
-    });
-    round_trip(&ProjectResponse {
-        projection: Some(any("/ledger.v1.WalletLedgerProjection")),
-    });
-}
-
-/// Decisions 14.96, 14.97 and 14.123: a stream's pages are answered by
-/// their (sequence, sub), a lone payload by NoSequence; never by position.
+/// Decisions 14.96 and 14.97: a stream's pages are answered by
+/// their sequence, a lone payload by NoSequence; never by position.
 #[test]
 fn an_upcast_is_keyed_by_sequence_or_no_sequence() {
     let pages = UpcastRequest {
@@ -258,15 +225,10 @@ fn an_upcast_is_keyed_by_sequence_or_no_sequence() {
     // aggregate 1, pages 2, lone_payload 3.
     assert_eq!(tags(&pages), [ld(1), ld(2)]);
     assert_eq!(tags(&lone), [ld(1), ld(3)]);
-    let split = Sequence {
-        sequence: 4,
-        sub: 0,
-        sub_count: Some(2),
-    };
     let response = UpcastResponse {
         pages: vec![
             Upcasted {
-                key: Some(upcasted::Key::Sequence(split)),
+                key: Some(upcasted::Key::Sequence(Sequence::at(4))),
                 payload: Some(any("/table.v2.BetPlaced")),
             },
             Upcasted {

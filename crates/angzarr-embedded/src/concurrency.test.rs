@@ -1,5 +1,5 @@
 //! Same-stream concurrency is optimistic (design-by-test; the owner's
-//! ruling of 2026-10-30): two commands to one stream at once both load and
+//! ruling): two commands to one stream at once both load and
 //! both decide; the store takes the first write and refuses the second
 //! (`StoreError::Conflict`). The loser is run again on the new head, under
 //! the race re-run cap (decision 14.84), and what that run comes to
@@ -17,14 +17,18 @@
 //! that only the two of them together can pass, so both have loaded the
 //! same head before either writes. No sleep decides the outcome.
 
+use crate::Settings;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::sync::{Barrier, Mutex};
 
+use angzarr_router::cpb::CommandHandlerService;
 use angzarr_router::cpb::{
     handle_response, Accepted, HandleRequest, HandleResponse, RecordRequest, RecordResponse,
 };
-use angzarr_router::error::{CodedError, GrpcCode};
-use angzarr_router::router::CommandHandler;
+use angzarr_router::error::{Code, CodedError};
+use angzarr_router::send::BoxFuture;
+use angzarr_router::Deadline;
 
 use crate::toys::prelude::*;
 use crate::toys::{at, command, command_id, cover, mismatch_of, Edit};
@@ -34,7 +38,7 @@ use crate::v1::{
 };
 use std::convert::Infallible;
 
-use crate::{Answer, Any, Failure, Handled, Kernel, MemoryDeadLetters, Recovery, Registry};
+use crate::{Answer, Any, Failure, Handled, Kernel, Recovery, Registry};
 
 /// `failure` is the coordinator's stale answer, `expected` against the
 /// head `head`: ABORTED `ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH`, never
@@ -46,10 +50,10 @@ fn assert_stale(failure: &Failure<Infallible>, expected: u64, head: u64) {
         panic!("the coordinator's answer: {failure:?}");
     };
     assert_eq!(
-        coded.code,
+        coded.key,
         AngzarrReason::ExpectedSequenceMismatch.as_str_name()
     );
-    assert_eq!(coded.grpc, GrpcCode::Aborted);
+    assert_eq!(coded.code, Code::Aborted);
     assert_eq!(failure.recovery(), Recovery::Retry);
 }
 
@@ -83,32 +87,34 @@ impl Racing {
     }
 }
 
-impl CommandHandler for &'static Racing {
-    fn name(&self) -> &str {
-        "Till"
-    }
-
-    fn command_types(&self) -> Vec<String> {
-        vec!["toy.till.v1.Ring".to_string()]
-    }
-
-    async fn handle(&self, request: &HandleRequest) -> Result<HandleResponse, CodedError> {
-        if self.dispatched.fetch_add(1, Ordering::SeqCst) < RACERS {
-            self.barrier.wait();
-        }
-        let seen = request.history.as_ref().map_or(0, |e| e.pages.len());
-        self.saw.lock().unwrap().push(seen);
-        Ok(HandleResponse {
-            answer: Some(handle_response::Answer::Accepted(Accepted {
-                events: vec![any("/toy.till.v1.Rung")],
-                state: None,
-            })),
-            rules_version: "till-1".to_string(),
+impl CommandHandlerService for &'static Racing {
+    fn handle<'a>(
+        &'a self,
+        request: &'a HandleRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<HandleResponse, CodedError>> {
+        Box::pin(async move {
+            if self.dispatched.fetch_add(1, Ordering::SeqCst) < RACERS {
+                self.barrier.wait();
+            }
+            let seen = request.history.as_ref().map_or(0, |e| e.pages.len());
+            self.saw.lock().unwrap().push(seen);
+            Ok(HandleResponse {
+                answer: Some(handle_response::Answer::Accepted(Accepted {
+                    events: vec![any("/toy.till.v1.Rung")],
+                    state: None,
+                })),
+                rules_version: "till-1".to_string(),
+            })
         })
     }
 
-    async fn record(&self, _request: &RecordRequest) -> Result<RecordResponse, CodedError> {
-        unreachable!("the till takes no facts")
+    fn record<'a>(
+        &'a self,
+        _request: &'a RecordRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<RecordResponse, CodedError>> {
+        Box::pin(async move { unreachable!("the till takes no facts") })
     }
 }
 
@@ -153,12 +159,11 @@ fn ring(n: u128, expected: Option<u64>) -> CommandBook {
 /// of its own, through one kernel over one store: their results, in the
 /// order given.
 fn race(
-    registry: &Registry,
-    log: &MemoryDeadLetters,
+    registry: &Arc<Registry>,
     store: &MemoryStore,
     books: [CommandBook; 2],
 ) -> Vec<Result<Answer, Failure<Infallible>>> {
-    let kernel = Kernel::new(registry).log_with(log);
+    let kernel = Kernel::new(Settings::new(registry.clone()));
     std::thread::scope(|scope| {
         let racers: Vec<_> = books
             .into_iter()
@@ -169,7 +174,7 @@ fn race(
                     tokio::runtime::Builder::new_current_thread()
                         .build()
                         .unwrap()
-                        .block_on(kernel.handle_any(store, book, &at(k as i64 + 1)))
+                        .block_on(kernel.handle_any(store, book, at(k as i64 + 1)))
                 })
             })
             .collect();
@@ -193,10 +198,9 @@ fn registry_of(racing: &'static Racing) -> Registry {
 #[test]
 fn a_lost_race_without_an_expected_sequence_is_retried_on_the_new_head() {
     let racing: &'static Racing = Box::leak(Box::new(Racing::new()));
-    let registry = registry_of(racing);
-    let log = MemoryDeadLetters::new();
+    let registry = Arc::new(registry_of(racing));
     let store = MemoryStore::new();
-    let results = race(&registry, &log, &store, [ring(1, None), ring(2, None)]);
+    let results = race(&registry, &store, [ring(1, None), ring(2, None)]);
 
     for (k, result) in results.iter().enumerate() {
         assert!(
@@ -216,7 +220,7 @@ fn a_lost_race_without_an_expected_sequence_is_retried_on_the_new_head() {
         [0, 0, 1],
         "both raced on the empty stream; the loser decided again on the winner's event"
     );
-    assert!(log.lines().is_empty(), "{:?}", log.lines());
+    assert_eq!(crate::toys::letters(&store), []);
 }
 
 /// Both commands expected the empty stream (sequence 0): both pass the
@@ -227,15 +231,9 @@ fn a_lost_race_without_an_expected_sequence_is_retried_on_the_new_head() {
 #[test]
 fn a_lost_race_with_an_expected_sequence_is_aborted_on_its_rerun() {
     let racing: &'static Racing = Box::leak(Box::new(Racing::new()));
-    let registry = registry_of(racing);
-    let log = MemoryDeadLetters::new();
+    let registry = Arc::new(registry_of(racing));
     let store = MemoryStore::new();
-    let results = race(
-        &registry,
-        &log,
-        &store,
-        [ring(1, Some(0)), ring(2, Some(0))],
-    );
+    let results = race(&registry, &store, [ring(1, Some(0)), ring(2, Some(0))]);
 
     let applied = results.iter().filter(|r| applied(r)).count();
     let errors: Vec<_> = results.iter().filter_map(|r| r.as_ref().err()).collect();
@@ -247,7 +245,7 @@ fn a_lost_race_with_an_expected_sequence_is_aborted_on_its_rerun() {
         "the loser's re-run is answered before its handler"
     );
     assert_eq!(pages(&store, &cover("till", 1)).len(), 1);
-    assert!(log.lines().is_empty(), "{:?}", log.lines());
+    assert_eq!(crate::toys::letters(&store), []);
 }
 
 /// The check at load: a command expecting sequence 0 of a stream already
@@ -258,18 +256,17 @@ fn an_expected_sequence_already_passed_is_aborted_before_its_handler() {
     let racing: &'static Racing = Box::leak(Box::new(Racing::new()));
     // Past the barrier: no race here, every dispatch passes.
     racing.dispatched.store(RACERS, Ordering::SeqCst);
-    let registry = registry_of(racing);
-    let log = MemoryDeadLetters::new();
+    let registry = Arc::new(registry_of(racing));
     let store = MemoryStore::new();
-    let kernel = Kernel::new(&registry).log_with(&log);
+    let kernel = Kernel::new(Settings::new(registry.clone()));
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap();
-    let first = runtime.block_on(kernel.handle_any(&store, ring(1, None), &at(1)));
+    let first = runtime.block_on(kernel.handle_any(&store, ring(1, None), at(1)));
     assert!(applied(&first), "{:?}", first.err());
 
     let late = runtime
-        .block_on(kernel.handle_any(&store, ring(2, Some(0)), &at(2)))
+        .block_on(kernel.handle_any(&store, ring(2, Some(0)), at(2)))
         .expect_err("aborted");
     assert_stale(&late, 0, 1);
     assert_eq!(
@@ -277,5 +274,5 @@ fn an_expected_sequence_already_passed_is_aborted_before_its_handler() {
         RACERS + 1,
         "answered before its handler"
     );
-    assert!(log.lines().is_empty(), "{:?}", log.lines());
+    assert_eq!(crate::toys::letters(&store), []);
 }

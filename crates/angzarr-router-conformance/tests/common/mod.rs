@@ -1,7 +1,7 @@
 //! Running a harness's features: angzarr-project's handler-contract tier
 //! (`features/handler-contract/`, the router's complete contract, decision
-//! 14.42), against the tier's fixtures (`fixture/`). It runs whole: every
-//! scenario, none held out.
+//! 14.42), against the tier's fixtures (`fixture/`). A harness that holds
+//! a scenario out names it and why.
 
 use std::path::PathBuf;
 

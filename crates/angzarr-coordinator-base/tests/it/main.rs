@@ -3,4 +3,3 @@
 
 mod catalog;
 mod dependencies;
-mod status_table;

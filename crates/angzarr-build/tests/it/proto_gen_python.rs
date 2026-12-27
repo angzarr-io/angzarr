@@ -26,8 +26,7 @@ fn app() -> PythonApp {
 /// A `buf` in `bin` running `script`.
 fn buf(bin: &std::path::Path, script: &str) {
     let path = bin.join("buf");
-    std::fs::write(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
-    std::fs::set_permissions(&path, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    crate::disk::write_executable(&path, format!("#!/bin/sh\n{script}\n")).unwrap();
 }
 
 #[test]
@@ -56,7 +55,7 @@ fn proto_gen_python_heads_and_reroots_what_buf_writes_and_fails_as_buf_does() {
              : > $d/cards_pb2.py",
             );
             proto_gen_python(&real_fs(), &root, &app()).unwrap();
-            let pb2 = std::fs::read_to_string(
+            let pb2 = crate::disk::read_to_string(
                 root.join("src/angzarr_player/_gen/io/angzarr/examples/v1/player_pb2.py"),
             )
             .unwrap();

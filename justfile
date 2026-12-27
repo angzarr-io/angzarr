@@ -2,9 +2,10 @@
 # platform). The git-hook gates (fmt, test, test-staged = the staged crates,
 # test-commit, push-check, mutants-*, lint-deps, secrets-scan-staged) are
 # gates/gates.just, parameterised below for all crates. Core's own recipes
-# (per-crate justfiles) are the `core` module: `just core::check-shared-crates`.
-# Needs protoc on PATH and network access to github.com (the angzarr-project package
-# is a git dependency).
+# (per-crate justfiles) are the `core` module: `just core::check-shared-crates`;
+# the Linux dev image's are `dev-image` (`just dev-image::run <recipe>`).
+# Needs protoc on PATH and network access to github.com (the angzarr-project
+# package is a git dependency).
 
 # Git for Windows' bash by path: a bare `bash` is System32's WSL launcher, which the
 # process search finds first and which fails on a host without a distribution.
@@ -12,6 +13,7 @@ set windows-shell := ["C:/Program Files/Git/bin/bash.exe", "-cu"]
 
 import 'gates/gates.just'
 mod core 'just/core.just'
+mod dev-image 'just/dev-image.just'
 
 # Mutation kill-rate thresholds, percent, by path prefix (longest wins):
 # every crate 90 (angzarr-codegen 100), one prefix for the crates under
@@ -28,7 +30,7 @@ mutation_thresholds := "crates=90 crates/angzarr-codegen=100 tools=90"
 # (.cargo/mutants.<family>.toml; the crates of no family use .cargo/mutants.toml):
 # "<family>=<crate>,<crate> ...". embedded tests the whole workspace against each
 # mutant and carries equivalent-mutant excludes.
-mutation_families := "embedded=angzarr-embedded,angzarr-embedded-catalog-check,angzarr-embedded-conformance,angzarr-embedded-host,angzarr-embedded-host-config,angzarr-embedded-runner,angzarr-embedded-serve,angzarr-store-sql,angzarr-store-sqlite"
+mutation_families := "embedded=angzarr-embedded,angzarr-embedded-catalog-check,angzarr-embedded-conformance,angzarr-embedded-host,angzarr-embedded-host-config,angzarr-embedded-serve,angzarr-store-sql,angzarr-store-sqlite"
 
 # The crates the Windows and macOS CI jobs build and test: the ones that name an
 # operating system or sit on its filesystem.
@@ -48,8 +50,9 @@ staged_tree := "target/staged-tree"
 purge_flavour := "purge angzarr-coordinator-grpc/tls"
 
 # What every test gate runs before it builds a test (gates.just's
-# `_test-setup`): the pinned nats-server angzarr-bus-nats's tests spawn,
-# fetched when they are among those tested and it is not there yet.
+# `_test-setup`): the pinned nats-server that the tests of angzarr-bus-nats
+# and angzarr-embedded-conformance spawn, fetched when either is among those
+# tested and it is not there yet.
 test_setup := "scripts/nats-server.sh --for"
 
 # List the recipes.
@@ -61,7 +64,12 @@ default:
 # code that removes history) and the `purge` feature with every other
 # optional capability (`purge_flavour`; the owner's rule: both are built and
 # released, and CI runs every suite in both).
-check: fmt-check lint lint-purge archlint lint-deps plain-purge router-no-grpc test test-purge selftest
+check: fmt-check lint lint-purge archlint lint-deps _dev-image-check plain-purge router-no-grpc test test-purge selftest
+
+# `check` cannot name a module's recipe as a dependency.
+[no-exit-message]
+_dev-image-check:
+    @just dev-image::check
 
 # The default build refuses every purge and keeps all history: on
 # angzarr-embedded, angzarr-embedded-host and angzarr-store-sqlite built
@@ -80,7 +88,9 @@ plain-purge:
 router-no-grpc:
     @just _run router-no-grpc angzarr-router cargo {{justfile_directory()}}/scripts/router-no-grpc-check.sh
 
-# Build everything, tests included.
+# Build everything, tests included, in the profile the tests run in
+# (`test`, cargo-nextest's), so `test` after it reuses every artifact
+# rather than compiling the workspace again.
 [no-exit-message]
 build:
     #!/usr/bin/env bash
@@ -88,7 +98,7 @@ build:
     terse=(-q --message-format=short)
     [ "${VERBOSE:-}" = 1 ] && terse=()
     exec just _run build workspace cargo \
-        cargo build "${terse[@]}" --release --workspace --all-targets
+        cargo build "${terse[@]}" --profile test --workspace --all-targets
 
 # Lint the Rust, and check the licence lists: the pre-commit clippy gate.
 # The complexity gate is among its lints (Cargo.toml's
@@ -120,13 +130,6 @@ _lint:
     features=()
     for extra in ${GATE_FEATURES:-}; do features+=(--features "$extra"); done
     cargo clippy "${terse[@]}" --workspace --all-targets ${features[@]+"${features[@]}"} -- -D warnings
-    # angzarr-store-postgres's integration tests, behind its `testcontainers`
-    # feature: they need a container engine to run (`just test-postgres`), never
-    # to build, so they are linted here with the rest, its `purge` on in the
-    # purge flavour.
-    postgres=(--features angzarr-store-postgres/testcontainers)
-    [ -n "${GATE_FEATURES:-}" ] && postgres+=(--features angzarr-store-postgres/purge)
-    cargo clippy "${terse[@]}" -p angzarr-store-postgres --all-targets "${postgres[@]}" -- -D warnings
     if [ -z "${GATE_FEATURES:-}" ]; then
         scripts/plain-lint.sh
     fi
@@ -152,17 +155,19 @@ bench *filter:
     cargo bench -p angzarr-embedded-host --bench embedded -- {{filter}} 2>&1 | tee target/logs/bench.log
 
 # Fetch the pinned nats-server (crates/angzarr-bus-nats/nats-server.pin) into
-# target/nats-server/<version>/, checked against its pinned SHA-256: the NATS
-# adapter's tests spawn it. Repo-local, never a system install. Every test gate
-# fetches it itself before testing angzarr-bus-nats (`test_setup`), so this is
-# for a run outside the gates (a bare `cargo test`, the mutation pass).
+# target/nats-server/<version>/, checked against its pinned SHA-256: the tests
+# of angzarr-bus-nats and angzarr-embedded-conformance spawn it. Repo-local,
+# never a system install. Every test gate fetches it itself before testing
+# either (`test_setup`), so this is for a run outside the gates (a bare `cargo
+# test`, the mutation pass).
 nats-server:
     @scripts/nats-server.sh
 
-# Build the crates that must run in a browser for wasm32-unknown-unknown.
+# Build the crates that must run in a browser for wasm32-unknown-unknown:
+# that they compile for it, so in the dev profile, never release's.
 #   rustup target add wasm32-unknown-unknown
 wasm:
-    cargo build --release --target wasm32-unknown-unknown --package angzarr-embedded
+    cargo build --target wasm32-unknown-unknown --package angzarr-embedded
 
 # The gates' own self-tests: a throwaway worktree let go alone
 # (gates/drop-worktree.sh, never a repository-wide prune), and the mutation
@@ -171,7 +176,8 @@ wasm:
 # workspace member's place in the mutation pass (a group, a threshold, its
 # sources), and the pre-push gate's shared mutation lock, and the gates'
 # joining of the machine jobserver (gates/jobserver.sh), and the test gates'
-# fetch of the nats-server before they test angzarr-bus-nats (`test_setup`).
+# fetch of the nats-server before they test a crate that spawns it (`test_setup`),
+# and the dev image's name and pin check (just/dev-image.just; needs versionator).
 [no-exit-message]
 selftest:
     @{{justfile_directory()}}/gates/selftest/drop-worktree.selftest.sh
@@ -187,13 +193,14 @@ selftest:
     @{{justfile_directory()}}/gates/selftest/nats-server-fetch.selftest.sh
     @{{justfile_directory()}}/gates/selftest/nats-server-gate.selftest.sh
     @{{justfile_directory()}}/gates/selftest/jobserver.selftest.sh
+    @{{justfile_directory()}}/gates/selftest/dev-image.selftest.sh
 
 # Wire lefthook's git hooks into the repository's .git/hooks. Worktrees share
 # .git/hooks, so this is once per clone, and again whenever lefthook.yml or
-# gates/lefthook.yml names a hook not installed yet. Needs lefthook (1.13.6)
-# and gitleaks (v8), both by `go install`; cargo-nextest, cargo-deny and
-# cargo-mutants by `cargo install <name> --locked`; jq, flock, setsid, ps
-# and pkill. cargo-local-pins (its README) for the pin hooks, which pass
+# gates/lefthook.yml names a hook not installed yet. Needs lefthook, gitleaks,
+# cargo-nextest and cargo-deny, at the versions of .devcontainer/Containerfile
+# (whose image has them), and jq, flock, setsid, ps and pkill; cargo-mutants,
+# for `mutants-staged` alone, by `cargo install cargo-mutants --locked`. cargo-local-pins (its README) for the pin hooks, which pass
 # without it.
 hooks-install:
     lefthook install
@@ -214,14 +221,28 @@ local-pins-push *lefthook:
 local-pins-checkout flag:
     @if [ "{{flag}}" = 1 ]; then just local-pins --reapply; fi
 
-# Module-level layer rules over the router crates and spool (archlint.toml,
-# tools/archlint).
+# Module-level layer rules over the router crates (archlint.toml,
+# tools/archlint), then CLAUDE.md's one-trait rule: no `pub trait` name
+# declared by more than one crate, over every crate; and that no product code
+# has a clock or a timer of its own (archlint-time.toml), over every crate; and
+# that nothing depends on the scheduler or on the NATS adapter, test-only crates
+# aside (archlint-scheduler.toml, archlint-bus-nats.toml), over every crate.
 archlint:
-    cargo run -q -p archlint -- --package angzarr-router --package angzarr-router-conformance --package spool
+    cargo run -q -p archlint -- --package angzarr-router --package angzarr-router-conformance
+    cargo run -q -p archlint -- --rules archlint-time.toml
+    cargo run -q -p archlint -- --rules archlint-scheduler.toml
+    cargo run -q -p archlint -- --rules archlint-bus-nats.toml
+    cargo metadata -q --no-deps --format-version 1 | jq -r '.packages[].name | "--package", .' | xargs cargo run -q -p archlint -- --duplicate-traits
 
-# The router for the browser (wasm32-unknown-unknown).
+# Not in `lint` or `check` while the tree still violates it.
+# CLAUDE.md's test-seam rule: each `#[cfg(test)]` field of a library struct
+lint-cfg-test-fields:
+    cargo run -q -p archlint -- --cfg-test-fields
+
+# The router for the browser (wasm32-unknown-unknown): that it compiles
+# for it, in the dev profile.
 wasm-router:
-    cargo build --release --target wasm32-unknown-unknown --package angzarr-router
+    cargo build --target wasm32-unknown-unknown --package angzarr-router
 
 # Run the router's wasm32 test (crates/angzarr-router/tests/it/wasm.rs:
 # components that are not Send, hosted and dispatched) under node with
@@ -235,17 +256,6 @@ wasm-router-test:
 [no-exit-message]
 test-pkg +packages: (_require-nextest "test-pkg")
     @just _run test-pkg "{{packages}}" tests just _tests {{packages}}
-
-# angzarr-store-postgres's integration tests (crates/angzarr-store-postgres/
-# tests/it: the ports' conformance suite, its races, its migrations and its
-# connections), each against a Postgres in a container of its own: its
-# `testcontainers` feature, which `test` leaves off so it needs no container
-# engine. Run in both flavours. Needs a Docker-compatible engine testcontainers
-# can reach (`DOCKER_HOST`, or the default socket).
-[no-exit-message]
-test-postgres: (_require-nextest "test-postgres")
-    @just _run test-postgres angzarr-store-postgres tests cargo nextest run -p angzarr-store-postgres --features testcontainers
-    @just _run test-postgres-purge angzarr-store-postgres tests cargo nextest run -p angzarr-store-postgres --features testcontainers,purge
 
 # The tests a feature compiles out (`cfg(not(feature = "X"))` in a crate's
 # tests), which `test`'s build of the whole workspace, its dev-dependencies'
@@ -295,7 +305,8 @@ _tests-ignored:
     exec "$root/gates/jobserver.sh" cargo nextest run --manifest-path "$root/Cargo.toml" --workspace --run-ignored only \
         --no-fail-fast --no-tests=fail "${terse[@]}" -E "not ($excluded)"
 
-# Build the crates that name an operating system, for the host the job runs on.
+# Build the crates that name an operating system, for the host the job runs
+# on, in the profile their tests run in (`test`), as `build` does.
 [no-exit-message]
 build-portable:
     #!/usr/bin/env bash
@@ -303,7 +314,7 @@ build-portable:
     args=()
     for crate in {{portable_crates}}; do args+=(--package "$crate"); done
     exec just _run build-portable "{{portable_crates}}" cargo \
-        cargo build -q --message-format=short --release "${args[@]}" --all-targets
+        cargo build -q --message-format=short --profile test "${args[@]}" --all-targets
 
 # Test them (the Windows and macOS CI jobs; Linux runs the whole workspace).
 [no-exit-message]

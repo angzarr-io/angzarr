@@ -1,91 +1,83 @@
-//! A [`StoreError`] as a keyed [`Coded`].
+//! A [`StoreError`] as a [`CodedError`]: the one table of what a store's
+//! failure answers, the kernel's callers and the edge's clients alike.
 //!
-//! Five of the store's failures are a spec key, the status its option
+//! Three of the store's failures are a spec key, the status its option
 //! declares: the store failing to answer, for contention or its medium, is
 //! `ANGZARR_REASON_STORE_UNAVAILABLE`, its connection lost for good
 //! `ANGZARR_REASON_STORE_LOST`, and its content damaged
 //! `ANGZARR_REASON_STORE_DAMAGED` (each with its `cause`, the adapter's own
-//! code and args; decision 14.164), a write to an edition
-//! stream with no fork `ANGZARR_REASON_EDITION_NOT_FORKED`, and one to a
-//! stream whose edition has ended `ANGZARR_REASON_EDITION_ENDED`. Every other
-//! stays under its own `angzarr-ports-*` code, the args the error gives,
+//! code and args; decision 14.164). Every other
+//! stays under its own code ([`StoreError::code`]), the args the error gives,
 //! under the status the ports' docs give it: a conflict ABORTED (re-read
-//! and run again), a malformed stream or an edition operation naming no
-//! edition INVALID_ARGUMENT, an edition that does not exist NOT_FOUND, one
-//! forked twice ALREADY_EXISTS, a stored event or dead letter that cannot be
+//! and run again), a malformed stream INVALID_ARGUMENT, a stored event or dead letter that cannot be
 //! read DATA_LOSS, a discontinuous append and a store a migration left dirty
 //! INTERNAL, a store a newer build migrated or a backup that would
 //! overwrite FAILED_PRECONDITION, as are a store with migrations pending and
 //! a backup its open cannot create (refused at open), a migration the build cannot run to
 //! INVALID_ARGUMENT, a purge in a build without the `purge` feature
 //! UNIMPLEMENTED (the capability not enabled in this service).
+//!
+//! A cascade (a failure, then each in its wake) is coded under its own
+//! `angzarr-ports-store-cascade`, with the status its first error is coded
+//! under, and each of its errors listed ([`CodedError::errors`]), coded as it is
+//! alone: on gRPC, the status's `DiagnosticList`, in order.
 
 use angzarr_ports::StoreError;
-use angzarr_proto::v1::{reason_args, AngzarrReason, Cover};
+use angzarr_proto::v1::AngzarrReason;
 
-use crate::{flat_args, Code, Coded, Refusal};
-
-/// A stream as the spec's keys name it: `aggregate/root`, the edition apart.
-fn stream_text(stream: &Cover) -> String {
-    let root = stream
-        .root
-        .as_ref()
-        .map(ToString::to_string)
-        .unwrap_or_default();
-    format!("{}/{root}", stream.aggregate)
-}
+use crate::{flat_args, Code, CodedError, DiagnosticToWire, Refusal};
 
 /// The status of a store error that is not a spec key. A race lost (a
-/// stream's length, a handler's position another instance moved) is
-/// ABORTED. What is not listed is a bug or damage (INTERNAL): a
+/// stream's length, a handler's position another
+/// instance moved) is ABORTED. What is not listed is a bug or damage (INTERNAL): a
 /// discontinuous append, a write holding another component's row, a store
 /// a migration left dirty, changed or short of a version.
 fn status(error: &StoreError) -> Code {
     match error {
         StoreError::Conflict { .. } | StoreError::PositionMoved { .. } => Code::Aborted,
         StoreError::MalformedStream { .. }
-        | StoreError::EditionNameRequired
         | StoreError::MigrationUnknown { .. }
         | StoreError::MigrationIrreversible { .. }
         | StoreError::ImportDuplicateRow { .. }
         | StoreError::ImportSnapshotPastHead { .. }
-        | StoreError::ImportUnkeptRow { .. } => Code::InvalidArgument,
-        StoreError::UnknownEdition { .. } | StoreError::EditionNotFound { .. } => Code::NotFound,
-        StoreError::EditionAlreadyForked { .. } => Code::AlreadyExists,
+        | StoreError::ImportPastEnd { .. } => Code::InvalidArgument,
         StoreError::Unreadable { .. }
         | StoreError::DeadLetterUnreadable { .. }
-        | StoreError::WireUnrecognised { .. }
+        | StoreError::WireUnrecognised
         | StoreError::WireUnknownVersion { .. } => Code::DataLoss,
         StoreError::NewerThanBuild { .. }
         | StoreError::BackupExists { .. }
         | StoreError::MigrationsPending { .. }
+        | StoreError::ZeroSetting { .. }
+        | StoreError::MigrationChanged { .. }
         | StoreError::BackupUncreatable { .. }
         | StoreError::ImportTargetNotEmpty
-        | StoreError::WireNewerThanBuild { .. }
-        | StoreError::WireLegacyTransient { .. } => Code::FailedPrecondition,
+        | StoreError::WireNewerThanBuild { .. } => Code::FailedPrecondition,
         StoreError::PurgeNotEnabled => Code::Unimplemented,
+        StoreError::FormatChanged => Code::Unavailable,
         _ => Code::Internal,
     }
 }
 
-impl From<&StoreError> for Coded {
-    fn from(error: &StoreError) -> Coded {
-        match error {
+impl Refusal for StoreError {
+    fn coded(&self) -> CodedError {
+        match self {
+            StoreError::Cascade { errors } => {
+                let code = self.first().coded().code;
+                CodedError::new(code, self.code(), [])
+                    .with_errors(errors.iter().map(StoreError::coded))
+            }
             StoreError::Unavailable { .. } => {
-                Coded::spec(AngzarrReason::StoreUnavailable, cause_args(error))
+                CodedError::spec(AngzarrReason::StoreUnavailable, cause_args(self))
             }
-            StoreError::Lost { .. } => Coded::spec(AngzarrReason::StoreLost, cause_args(error)),
+            StoreError::Lost { .. } => CodedError::spec(AngzarrReason::StoreLost, cause_args(self)),
             StoreError::Damaged { .. } => {
-                Coded::spec(AngzarrReason::StoreDamaged, cause_args(error))
+                CodedError::spec(AngzarrReason::StoreDamaged, cause_args(self))
             }
-            StoreError::EditionNotForked { stream } => {
-                in_edition(AngzarrReason::EditionNotForked, stream)
-            }
-            StoreError::EditionEnded { stream } => in_edition(AngzarrReason::EditionEnded, stream),
             StoreError::SuspensionNotFound { .. } => {
-                Coded::spec(AngzarrReason::SuspensionNotFound, flat_args(error))
+                CodedError::spec(AngzarrReason::SuspensionNotFound, flat_args(self))
             }
-            other => Coded::from_diagnostic(status(other), other),
+            other => CodedError::from_diagnostic(status(other), &other.to_wire()),
         }
     }
 }
@@ -97,33 +89,6 @@ fn cause_args(error: &StoreError) -> Vec<(String, String)> {
     (flat_args(error).into_iter())
         .filter(|(name, _)| name != "class")
         .collect()
-}
-
-/// The spec key `reason` about `stream`, an edition's: args `stream` and
-/// `edition`.
-fn in_edition(reason: AngzarrReason, stream: &Cover) -> Coded {
-    Coded::spec(
-        reason,
-        [
-            (reason_args::STREAM.to_string(), stream_text(stream)),
-            (
-                reason_args::EDITION.to_string(),
-                stream.edition.clone().unwrap_or_default(),
-            ),
-        ],
-    )
-}
-
-impl From<StoreError> for Coded {
-    fn from(error: StoreError) -> Coded {
-        Coded::from(&error)
-    }
-}
-
-impl Refusal for StoreError {
-    fn coded(&self) -> Coded {
-        Coded::from(self)
-    }
 }
 
 #[cfg(test)]

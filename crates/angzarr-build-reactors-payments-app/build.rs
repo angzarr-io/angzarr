@@ -1,7 +1,7 @@
-//! The wire types, the markup domain layer, the adapters, the descriptors
-//! and register() of the payments aggregate, generated from its proto alone
-//! into OUT_DIR. The process manager and the projector naming its events
-//! are not in its protos: each is generated in a crate of its own.
+//! The wire types, the markup domain layer, the adapters, the descriptors and
+//! register() of the payments aggregate, generated from its proto alone into
+//! OUT_DIR. The projector naming its events is not in its protos: it is
+//! generated in a crate of its own.
 
 const PROTOS: &[&str] = &["reactors/payments/v1/payments.proto"];
 const INCLUDES: angzarr_build::Includes<'static> =

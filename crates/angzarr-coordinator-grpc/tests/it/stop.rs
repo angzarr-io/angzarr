@@ -142,7 +142,7 @@ async fn park(channel: Channel) -> Result<String, Status> {
 }
 
 async fn serve(park: Park, listener: Listener) -> Running {
-    Server::builder(support::spawner())
+    Server::builder(support::spawner(), support::time())
         .add_service(park)
         .listen(listener)
         .bind()

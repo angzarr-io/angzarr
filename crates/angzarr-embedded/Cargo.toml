@@ -9,24 +9,29 @@ rust-version = "1.96"
 
 # The kernel operates on angzarr's wire types directly (`angzarr_embedded`), so
 # it depends on angzarr-proto: angzarr's own prost crate for io.angzarr.v1,
-# a git dependency pinned by rev, whose build needs `protoc`. prost and
+# whose build needs `protoc`. prost and
 # prost-types are the versions angzarr-proto generates for, so its messages
-# and the kernel's are the same types. Dependency-freeness was given up for
-# this deliberately: see docs/design/audit.md, *Layering*.
+# and the kernel's are the same types. Deliberate, and no mapping between the
+# two: see docs/embedded/design/audit.md, *Layering*.
 [dependencies]
 coded-diagnostic = { workspace = true }
 angzarr-proto = { path = "../angzarr-proto" }
 prost = "0.14"
 prost-types = "0.14"
+# The admin services' messages (io.angzarr.transport.distributed.v1):
+# the in-process readiness call (`Kernel::catch_up`) takes and answers the
+# spec's own messages (CatchUpRequest's scope,
+# StreamCatchUp), the local fast path standing in
+# for the RPC, so the day a service is served its answer needs no
+# conversion. Its tonic stubs are codegen only, no
+# transport, and build for wasm32-unknown-unknown.
+angzarr-proto-transport-distributed = { path = "../angzarr-proto-transport-distributed" }
 # angzarr's shared storage contract (one async trait set, its errors and
-# codes): angzarr-embedded's store ports are these, pinned with angzarr-proto at the
-# same rev of angzarr core (both crates moved there from angzarr-project), so
-# both share one set of wire types. Its `opentelemetry` feature (this
+# codes): angzarr-embedded's store ports are these, on the same wire types. Its `opentelemetry` feature (this
 # crate's `opentelemetry`, off by default) is the metrics port's
 # OpenTelemetry implementation.
 angzarr-ports = { path = "../angzarr-ports" }
-# angzarr's bus interface (angzarr core's angzarr-bus): the trait a bus
-# hosted on a kernel implements, with projector and policy subscriptions.
+# The components on tasks and the hub of event handlers that run on them.
 angzarr-bus = { path = "../angzarr-bus" }
 # angzarr's shared client router: business dispatch (handlers, typed
 # refusals and the refusal path), implemented once for every runtime. The
@@ -36,15 +41,24 @@ angzarr-bus = { path = "../angzarr-bus" }
 angzarr-router = { path = "../angzarr-router" }
 # angzarr's pipeline rules (`angzarr_coordinator_base::rules`: conflict
 # modes, the race and window caps, an answer's checks against its
-# declarations, the edition-ended skip), stated once for every runtime: the
-# kernel judges by them and answers their verdicts as its own errors.
+# declarations, the unknown edition), stated once for every runtime: the
+# kernel judges by them and answers their verdicts as its own errors. And
+# the one table of what a store's failure answers
+# (`angzarr_coordinator_base::store`), a diagnostic on the wire and back.
 angzarr-coordinator-base = { path = "../angzarr-coordinator-base" }
-# The kernel's log seam (`angzarr_embedded::log`): what it accepts or fails
-# without a dead letter (a stale COMMUTATIVE command accepted at the head,
-# a fact not recorded) is a `tracing` event, for whatever subscriber the
+# The kernel's log seam (`angzarr_embedded::log`): what becomes of each command
+# and fact, and what fails with nobody to be answered, is a `tracing` event, for whatever subscriber the
 # application installs; the router logs through it already. No subscriber,
 # no output; it builds for wasm32-unknown-unknown.
 tracing = { workspace = true }
+# The one-shot channel a call of business logic on a task of its own answers
+# over (`watched`), as angzarr-bus answers its callers': no executor and no
+# macros, and it builds for wasm32-unknown-unknown.
+futures-channel = "0.3.32"
+# `Shared`: the end of a stopped event handler, which whoever asks for it waits
+# for, and finishes where another was dropped at it (`event_handlers`). No
+# executor and no macros; it builds for wasm32-unknown-unknown.
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 # angzarr's shared SQLite store, re-exported (`angzarr_embedded::angzarr_store_sqlite`)
 # so an application pins it through angzarr-embedded, at the rev the kernel
 # is built with. Behind the `sqlite` feature, off by default: it brings
@@ -60,7 +74,7 @@ sqlite = ["dep:angzarr-store-sqlite"]
 # SDK, no exporter; the application installs its provider); the one
 # dependency it adds is `opentelemetry`. OFF by default: the host opts in,
 # and without it the kernel measures through what the host hands it
-# (`Kernel::metrics`), else nothing, so a host that brings its own measures
+# (`Settings::metrics`), else nothing, so a host that brings its own measures
 # (a browser's) links no metrics API.
 opentelemetry = ["angzarr-ports/opentelemetry"]
 # The kernel's test support (`angzarr_embedded::testing`), for an
@@ -74,29 +88,30 @@ test-support = ["angzarr-ports/memory", "angzarr-ports/faulty"]
 # `Purge` and `Kernel::purge` are in it and refuse (`PurgeNotEnabled`), and
 # no code that removes history is compiled in. Reading a tombstone is in
 # every build.
-purge = ["angzarr-ports/purge", "angzarr-bus/purge", "angzarr-store-sqlite?/purge"]
+purge = ["angzarr-ports/purge", "angzarr-store-sqlite?/purge"]
 
 # The kernel's tests run on angzarr-ports' MemoryStore and, on a tokio
 # runtime, on the shared SQLite adapter (sqlite.test.rs); components written
 # by hand on angzarr-embedded as a dependent sees it (`::angzarr_embedded`,
 # hand_written.test.rs); with `sqlite` on, so the re-export is tested, and
-# `test-support`, its fixtures. The bus's tests run its instances
+# `test-support`, its fixtures. Its handlers' tests run them
 # concurrently on tokio, each bounded by tokio's timer (`time`). `purge` is on
 # for the tests so the purge path is compiled, tested and mutated.
+# angzarr-ports' `contract` is for its `put_snapshot`, which puts a snapshot
+# in a test's store.
 [dev-dependencies]
 angzarr-embedded = { path = ".", features = ["sqlite", "test-support", "purge"] }
-angzarr-ports = { path = "../angzarr-ports", features = ["memory", "faulty"] }
-# The bus interface's conformance suite, run against the hosted bus.
-angzarr-bus = { path = "../angzarr-bus", features = ["contract"] }
+angzarr-ports = { path = "../angzarr-ports", features = ["memory", "faulty", "contract"] }
 angzarr-store-sqlite = { path = "../angzarr-store-sqlite" }
-# The crossing's test (`crossing.test.rs`): a store an older build exported
-# (`fixtures/schema-1`), imported and folded by this kernel, its digest
-# compared with the older build's.
-angzarr-store-transfer = { path = "../angzarr-store-transfer" }
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time", "test-util"] }
 # A kernel-on-SQLite test's database file in a directory of its own
 # (`sqlite.test.rs`), removed when its guard drops.
 test-dir.workspace = true
+# The files a test makes and looks for go through rust-support's filesystem
+# seam (CLAUDE.md, Layout): the real `Os` over a `TestDir`, on the host's
+# syscalls (`os`).
+file-system.workspace = true
+os.workspace = true
 
 # The build writes the catalog's source under the crate's name
 # (coded_diagnostic::build): no catalog spells its crate's name.

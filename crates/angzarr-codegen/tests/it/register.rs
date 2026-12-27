@@ -25,10 +25,10 @@ fn test_register_matches_the_golden_file() {
     let actual = buyin_register();
     // `ANGZARR_BLESS=1` rewrites the golden file; review the diff.
     if std::env::var_os("ANGZARR_BLESS").is_some() {
-        std::fs::write(GOLDEN, &actual).unwrap();
+        crate::common::write(GOLDEN, &actual).unwrap();
         return;
     }
-    assert_eq!(actual, std::fs::read_to_string(GOLDEN).unwrap());
+    assert_eq!(actual, crate::common::read_to_string(GOLDEN).unwrap());
 }
 
 /// `function`'s signature and statements in `source`, each as text
@@ -66,10 +66,9 @@ fn registrations(source: &str) -> Vec<String> {
     stmts
 }
 
-/// `register` registers each component once, over its first
-/// implementation built by its `Default` (a factory for an aggregate or a
-/// process manager, a value for a policy), through the component's own
-/// function, so the two never disagree.
+/// `register` registers each component once, over its first implementation
+/// built by its `Default` (a factory for an aggregate, a value for a policy),
+/// through the component's own function, so the two never disagree.
 #[test]
 fn test_register_registers_every_component_once_over_its_first_implementation() {
     assert_eq!(
@@ -78,18 +77,19 @@ fn test_register_registers_every_component_once_over_its_first_implementation() 
             "register_wallet(registry,<crate::default_wallet::DefaultWallet>::default)?;",
             "register_buy_in(registry,<crate::default_buy_in::DefaultBuyIn>::default)?;",
             "register_table(registry,<crate::default_table::DefaultTable>::default)?;",
+            "register_table_buy_in_policy::<crate::default_table_buy_in_policy::DefaultTableBuyInPolicy>(registry,::core::default::Default::default())?;",
+            "register_wallet_buy_in_policy::<crate::default_wallet_buy_in_policy::DefaultWalletBuyInPolicy>(registry,::core::default::Default::default())?;",
             "register_buy_in_wallet_policy::<crate::default_buy_in_wallet_policy::DefaultBuyInWalletPolicy>(registry,::core::default::Default::default())?;",
             "register_wallet_table_policy::<crate::default_wallet_table_policy::DefaultWalletTablePolicy>(registry,::core::default::Default::default())?;",
         ]
     );
 }
 
-/// IoC audit F23: a host hands each component the implementation it
-/// built, with whatever that depends on, rather than taking `Default`. An
-/// aggregate's (and a process manager's) is a factory, since the kernel
-/// builds a fresh state per stream; any implementation of the interface
-/// will do, registered through the generic adapter with the generated
-/// descriptor.
+/// IoC audit F23: a host hands each component the implementation it built, with
+/// whatever that depends on, rather than taking `Default`. An aggregate's is a
+/// factory, since the kernel builds a fresh state per stream; any
+/// implementation of the interface will do, registered through the generic
+/// adapter with the generated descriptor.
 #[test]
 fn test_an_aggregates_function_takes_a_factory_of_any_implementation() {
     let (signature, stmts) = function(&buyin_register(), "register_wallet");
@@ -102,11 +102,6 @@ fn test_an_aggregates_function_takes_a_factory_of_any_implementation() {
         [
             "registry.aggregate::<crate::adapters::Wallet<I>>(::angzarr_embedded::GeneratedDescriptors::descriptor(REGISTER_DESCRIPTORS,\"wallet\")?,move||crate::adapters::Wallet(implementation()))?;"
         ]
-    );
-    let (signature, _) = function(&buyin_register(), "register_buy_in");
-    assert!(
-        signature.contains("implementation:implFn()->I+"),
-        "a process manager's is a factory too: {signature}"
     );
 }
 
@@ -183,6 +178,8 @@ fn test_register_leaves_a_remote_aggregate_to_the_host_and_keeps_its_policies() 
         [
             "register_wallet(registry,<crate::default_wallet::DefaultWallet>::default)?;",
             "register_buy_in(registry,<crate::default_buy_in::DefaultBuyIn>::default)?;",
+            "register_table_buy_in_policy::<crate::default_table_buy_in_policy::DefaultTableBuyInPolicy>(registry,::core::default::Default::default())?;",
+            "register_wallet_buy_in_policy::<crate::default_wallet_buy_in_policy::DefaultWalletBuyInPolicy>(registry,::core::default::Default::default())?;",
             "register_buy_in_wallet_policy::<crate::default_buy_in_wallet_policy::DefaultBuyInWalletPolicy>(registry,::core::default::Default::default())?;",
             "register_wallet_table_policy::<crate::default_wallet_table_policy::DefaultWalletTablePolicy>(registry,::core::default::Default::default())?;",
         ]
@@ -194,37 +191,24 @@ fn test_register_leaves_a_remote_aggregate_to_the_host_and_keeps_its_policies() 
 }
 
 #[test]
-fn test_register_leaves_out_a_policy_whose_aggregate_is_not_in_the_files() {
-    // The blackjack table and its policies, without the wallet:
-    // TableWalletPolicy has no target here, TablePlayerPolicy and
-    // PlayerTablePolicy have the remote player.
+fn test_register_leaves_out_a_policy_with_an_end_not_in_the_files() {
+    // The blackjack table, the player and the policies, without the wallet
+    // and the buy-in: what follows them, or sends to them, is left out.
     const FILES: &[&str] = &[
         "io/angzarr/examples/v1/table.proto",
         "io/angzarr/examples/v1/player.proto",
         "io/angzarr/examples/v1/policies.proto",
     ];
-    let source = register(&descriptors(BLACKJACK), FILES, &["player"], "1.0.0").unwrap();
+    let source = register(&descriptors(BLACKJACK), FILES, &[], "1.0.0").unwrap();
     assert_eq!(
         registrations(&source),
         [
-            "register_table(registry,<crate::default_table::DefaultTable>::default)?;",
+            "register_table_aggregate(registry,<crate::default_table_aggregate::DefaultTableAggregate>::default)?;",
+            "register_player_aggregate(registry,<crate::default_player_aggregate::DefaultPlayerAggregate>::default)?;",
             "register_table_player_policy::<crate::default_table_player_policy::DefaultTablePlayerPolicy>(registry,::core::default::Default::default())?;",
             "register_player_table_policy::<crate::default_player_table_policy::DefaultPlayerTablePolicy>(registry,::core::default::Default::default())?;",
         ]
     );
-}
-
-/// A process manager handling an event of an aggregate no component of
-/// the files owns has no adapter to register (its adapter names each
-/// source by its type): it is left out, as a policy missing an end is,
-/// and the build warns of it.
-#[test]
-fn test_register_leaves_out_a_process_manager_whose_source_is_not_in_the_files() {
-    const FULFILLMENT: &[&str] = &["fulfillment/fulfillment.proto"];
-    let source = register(&descriptors(FULFILLMENT), FULFILLMENT, &[], "1.0.0").unwrap();
-    // Nothing to register: the registry handed in, unused.
-    assert_eq!(registrations(&source), ["let_=registry;"]);
-    assert!(!source.contains("pmg-fulfillment"), "{source}");
 }
 
 /// rustc with warnings denied on `source` as a library, `::angzarr_embedded`
@@ -243,7 +227,7 @@ fn compile_denying_warnings(source: &str) -> Result<(), String> {
             .output()
             .expect("rustc on PATH")
     };
-    std::fs::write(
+    crate::common::write(
         dir.join("stub.rs"),
         "pub struct Registry; pub struct Misconfigured;",
     )
@@ -254,7 +238,7 @@ fn compile_denying_warnings(source: &str) -> Result<(), String> {
         "{}",
         String::from_utf8_lossy(&stub.stderr)
     );
-    std::fs::write(dir.join("register.rs"), source).unwrap();
+    crate::common::write(dir.join("register.rs"), source).unwrap();
     let out = rustc(&[
         "--crate-name=generated",
         "--extern=angzarr_embedded=libangzarr_embedded.rlib",

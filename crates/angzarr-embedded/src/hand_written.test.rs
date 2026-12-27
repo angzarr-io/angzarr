@@ -18,7 +18,17 @@
 //! alone (`EventSource`), an aggregate a child process serves
 //! (`Registry::command_handler`), needs none either: its events set the
 //! policy off as a typed aggregate's do.
+//!
+//! Its event handlers run beside each call
+//! (`::angzarr_embedded::testing::Attended`): every reaction has run when a
+//! call returns, and what a reaction committed is read from the store.
 
+use ::angzarr_embedded::angzarr_proto_transport_distributed::v1::{
+    command_result, Accepted, CommandHandlerCoordinatorService, CommandResult,
+};
+use ::angzarr_embedded::angzarr_router::send::BoxFuture;
+use ::angzarr_embedded::angzarr_router::Deadline;
+use ::angzarr_embedded::Settings;
 use std::convert::Infallible;
 use std::fmt;
 use std::sync::{Arc, Mutex};
@@ -28,20 +38,20 @@ use ::angzarr_embedded::angzarr_proto::v1::{
 };
 use ::angzarr_embedded::angzarr_router::aggregate::AggregateDispatch;
 use ::angzarr_embedded::angzarr_router::cpb;
+use ::angzarr_embedded::angzarr_router::cpb::CommandHandlerService;
 use ::angzarr_embedded::angzarr_router::error::CodedError;
-use ::angzarr_embedded::angzarr_router::router::CommandHandler;
 use ::angzarr_embedded::markup::{
     self, Bug, CommandTarget, Commands, Context, Decides, DomainMessage, EventSource, Failed,
     Ingests, IntoBug as _, Policy, PolicyContext, Routed, TypeName, TypedRefusal, Unrefusable,
 };
+use ::angzarr_embedded::testing::Attended;
 use ::angzarr_embedded::v1::{
     command_page, ClientProvenance, CommandBook, CommandPage, Cover, DeliveryOutcome, EventBook,
-    EventPage, ReferenceBook, StateDescriptor, Uuid,
+    EventPage, StateDescriptor, Uuid,
 };
 use ::angzarr_embedded::{
-    type_name, Aggregate, Answer, Answered, Any, Coordinated, CoordinatorPort, Handled, Kernel,
-    MemoryDeadLetters, OnRetryable, Payload, PayloadError, Registry, Sampled, State, Timestamp,
-    WireError,
+    type_name, Aggregate, Answer, Any, Handled, Kernel, OnRetryable, Payload, PayloadError,
+    Registry, State, Timestamp, WireError,
 };
 use coded_diagnostic::{Arg, Diagnostic, Report};
 
@@ -279,7 +289,7 @@ pub enum CounterCommand {
 }
 
 impl Payload for CounterCommand {
-    fn to_any(&self) -> Any {
+    fn into_any(self) -> Any {
         match self {
             CounterCommand::Bump(command) => markup::pack_message(command),
             CounterCommand::Note(command) => markup::pack_message(command),
@@ -288,10 +298,10 @@ impl Payload for CounterCommand {
 
     fn from_any(any: &Any) -> Result<Self, PayloadError> {
         if let Some(command) = markup::decode_message::<Bump>(any)? {
-            return Ok(CounterCommand::Bump(command));
+            return Ok(CounterCommand::Bump(Arc::unwrap_or_clone(command)));
         }
         if let Some(command) = markup::decode_message::<Note>(any)? {
-            return Ok(CounterCommand::Note(command));
+            return Ok(CounterCommand::Note(Arc::unwrap_or_clone(command)));
         }
         Err(PayloadError::UnknownType {
             type_url: any.type_url.clone(),
@@ -323,7 +333,7 @@ impl From<Noted> for CounterEvent {
 }
 
 impl Payload for CounterEvent {
-    fn to_any(&self) -> Any {
+    fn into_any(self) -> Any {
         match self {
             CounterEvent::Bumped(event) => markup::pack_message(event),
             CounterEvent::Noted(event) => markup::pack_message(event),
@@ -332,10 +342,10 @@ impl Payload for CounterEvent {
 
     fn from_any(any: &Any) -> Result<Self, PayloadError> {
         if let Some(event) = markup::decode_message::<Bumped>(any)? {
-            return Ok(CounterEvent::Bumped(event));
+            return Ok(CounterEvent::Bumped(Arc::unwrap_or_clone(event)));
         }
         if let Some(event) = markup::decode_message::<Noted>(any)? {
-            return Ok(CounterEvent::Noted(event));
+            return Ok(CounterEvent::Noted(Arc::unwrap_or_clone(event)));
         }
         Err(PayloadError::UnknownType {
             type_url: any.type_url.clone(),
@@ -362,7 +372,7 @@ pub enum BumpRefuses {
 impl From<BumpRefuses> for TypedRefusal {
     fn from(choice: BumpRefuses) -> TypedRefusal {
         match choice {
-            BumpRefuses::NotPositive(object) => TypedRefusal::of(&object),
+            BumpRefuses::NotPositive(object) => TypedRefusal::of(object),
         }
     }
 }
@@ -380,7 +390,7 @@ pub struct Counter {
 }
 
 impl Counter {
-    fn bump(&self, command: Bump, _ctx: &Context) -> Result<Bumped, BumpRefuses> {
+    fn bump(&self, command: &Bump, _ctx: &Context) -> Result<Bumped, BumpRefuses> {
         match command.by > 0 {
             true => Ok(Bumped { by: command.by }),
             false => Err(BumpRefuses::NotPositive(NotPositive { by: command.by })),
@@ -388,7 +398,7 @@ impl Counter {
     }
 
     /// A note lists no refusal: it cannot refuse.
-    fn note(&self, _command: Note, _ctx: &Context) -> Result<Noted, Failed<Unrefusable>> {
+    fn note(&self, _command: &Note, _ctx: &Context) -> Result<Noted, Failed<Unrefusable>> {
         Ok(Noted)
     }
 }
@@ -484,46 +494,41 @@ pub struct NoteBumps;
 
 impl Policy for NoteBumps {
     type Sources = Counter;
-    type Target = Counter;
-
-    fn on_event(&self, event: &Any, _: &PolicyContext) -> Result<Option<Commands<Counter>>, Bug> {
+    fn on_event(
+        &self,
+        event: &::angzarr_embedded::markup::Received<'_>,
+        _: &PolicyContext,
+    ) -> Result<Option<Vec<crate::angzarr_router::cpb::Output>>, Bug> {
+        let event = event.any();
         let Some(_bumped) =
             markup::decode_message::<Bumped>(event).map_err(|e| Report::of(&e).into_bug())?
         else {
             return Ok(None);
         };
-        markup::policy_answer::<Counter, Bug>(Ok(Commands::none().to(notes(), Note)))
+        Ok(Some(
+            Commands::<Counter>::none().to(notes(), Note).into_outputs(),
+        ))
     }
 }
 
 impl NoteBumps {
     /// Its descriptor, as its proto declares it.
     fn descriptor() -> ComponentDescriptor {
-        policy_descriptor(
-            "counter-notes",
-            "counter",
-            "counter",
-            TypeName::of::<wire::Note>(),
-        )
+        policy_descriptor("counter-notes", "counter", TypeName::of::<wire::Note>())
     }
 }
 
 /// A policy's descriptor, as angzarr-build generates it: `name`, reading
-/// `source`, sending `sends` to `target`.
-fn policy_descriptor(
-    name: &str,
-    source: &str,
-    target: &str,
-    sends: TypeName,
-) -> ComponentDescriptor {
+/// `source`, sending `sends`.
+fn policy_descriptor(name: &str, source: &str, sends: TypeName) -> ComponentDescriptor {
     ComponentDescriptor {
         name: name.to_string(),
         rules_version: "v1".to_string(),
         kind: Some(component_descriptor::Kind::Policy(
             ::angzarr_embedded::v1::PolicyDescriptor {
                 input_aggregates: vec![source.to_string()],
-                output_aggregate: target.to_string(),
                 sends: vec![sends.full_name()],
+                shared_facts: Vec::new(),
             },
         )),
     }
@@ -552,32 +557,34 @@ pub struct BankBumps;
 
 impl Policy for BankBumps {
     type Sources = Counter;
-    type Target = Bank;
-
-    fn on_event(&self, event: &Any, ctx: &PolicyContext) -> Result<Option<Commands<Bank>>, Bug> {
+    fn on_event(
+        &self,
+        event: &::angzarr_embedded::markup::Received<'_>,
+        ctx: &PolicyContext,
+    ) -> Result<Option<Vec<crate::angzarr_router::cpb::Output>>, Bug> {
+        let event = event.any();
         let Some(bumped) =
             markup::decode_message::<Bumped>(event).map_err(|e| Report::of(&e).into_bug())?
         else {
             return Ok(None);
         };
-        markup::policy_answer::<Bank, Bug>(Ok(Commands::none().to(
-            ctx.source_root().clone(),
-            Deposit {
-                cents: bumped.by * 100,
-            },
-        )))
+        Ok(Some(
+            Commands::<Bank>::none()
+                .to(
+                    ctx.source_root().clone(),
+                    Deposit {
+                        cents: bumped.by * 100,
+                    },
+                )
+                .into_outputs(),
+        ))
     }
 }
 
 impl BankBumps {
     /// Its descriptor, as its proto declares it.
     fn descriptor() -> ComponentDescriptor {
-        policy_descriptor(
-            "counter-bank",
-            "counter",
-            "bank",
-            TypeName::of::<wire::Deposit>(),
-        )
+        policy_descriptor("counter-bank", "counter", TypeName::of::<wire::Deposit>())
     }
 }
 
@@ -588,37 +595,38 @@ struct BankCoordinator {
     delivered: Arc<Mutex<Vec<CommandBook>>>,
 }
 
-impl BankCoordinator {
-    /// The bank's answer for `cover`: one `Deposited`, applied.
-    fn deposited(cover: Option<Cover>) -> Coordinated<'static> {
-        Box::pin(async move {
-            Ok(Answered::Accepted {
-                events: Some(EventBook {
-                    cover,
-                    pages: vec![EventPage {
-                        body: Some(::angzarr_embedded::v1::event_page::Body::Event(Any {
-                            type_url: "/toy.bank.v1.Deposited".to_string(),
-                            value: Default::default(),
-                        })),
-                        ..EventPage::default()
-                    }],
-                    ..EventBook::default()
-                }),
-                delivery: DeliveryOutcome::Applied,
-            })
-        })
+impl CommandHandlerCoordinatorService for BankCoordinator {
+    /// One `Deposited`, applied.
+    fn handle<'a>(
+        &'a self,
+        book: &'a CommandBook,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<CommandResult, CodedError>> {
+        self.delivered.lock().unwrap().push(book.clone());
+        let mut accepted = Accepted {
+            events: Some(EventBook {
+                cover: book.cover.clone(),
+                pages: vec![EventPage {
+                    body: Some(::angzarr_embedded::v1::event_page::Body::Event(Any {
+                        type_url: "/toy.bank.v1.Deposited".to_string(),
+                        value: Default::default(),
+                    })),
+                    ..EventPage::default()
+                }],
+                ..EventBook::default()
+            }),
+            ..Accepted::default()
+        };
+        accepted.set_delivery(DeliveryOutcome::Applied);
+        Box::pin(std::future::ready(Ok(CommandResult {
+            answer: Some(command_result::Answer::Accepted(accepted)),
+        })))
     }
-}
 
-impl CoordinatorPort for BankCoordinator {
-    fn handle(&self, book: CommandBook) -> Coordinated<'_> {
-        let cover = book.cover.clone();
-        self.delivered.lock().unwrap().push(book);
-        BankCoordinator::deposited(cover)
-    }
-
-    fn record(&self, book: ReferenceBook) -> Coordinated<'_> {
-        BankCoordinator::deposited(book.cover)
+    crate::toys::never_called! {
+        record(crate::v1::ReferenceBook) -> Accepted,
+        handle_sync(angzarr_proto_transport_distributed::v1::HandleSyncRequest) -> angzarr_proto_transport_distributed::v1::CommandSyncResult,
+        record_sync(angzarr_proto_transport_distributed::v1::RecordSyncRequest) -> angzarr_proto_transport_distributed::v1::AcceptedSync,
     }
 }
 
@@ -635,7 +643,8 @@ fn notes() -> Uuid {
     Uuid::from_bytes([0x3d; 16])
 }
 
-/// A bump by `by` of the counter at [`root`], as a client sends it.
+/// A bump by `by` of the counter at [`root`], as a client sends it, its id
+/// the amount's.
 fn bump(by: i64) -> CommandBook {
     CommandBook {
         cover: Some(Cover {
@@ -644,53 +653,62 @@ fn bump(by: i64) -> CommandBook {
             edition: None,
         }),
         page: Some(CommandPage {
-            payload: Some(markup::pack_message(&Bump { by })),
+            payload: Some(markup::pack_message(Bump { by })),
             provenance: Some(command_page::Provenance::Client(ClientProvenance {
                 handling: None,
             })),
+            command_id: Some(Uuid::from_bytes([0x70 | by as u8; 16])),
             ..CommandPage::default()
         }),
     }
 }
 
-/// `book` through the kernel and a fresh store, every policy step it
-/// sets off included: each committed step's stream root and event types.
-fn settle(registry: &Registry, book: CommandBook) -> Result<Vec<(Uuid, Vec<String>)>, String> {
-    let store = Mem::default();
-    let log = MemoryDeadLetters::new();
-    let sampled = Sampled {
-        now: Timestamp {
-            seconds: 1,
-            nanos: 0,
-        },
-        command_id: Uuid::from_bytes([0x71; 16]),
-    };
-    let kernel = Kernel::new(registry)
-        .log_with(&log)
-        .on_retryable(OnRetryable {
-            max_retries: 0,
-            ..OnRetryable::default()
-        });
+/// The event types `store` holds on `cover`, in order.
+fn types_on(store: &Mem, cover: &Cover) -> Vec<String> {
+    use ::angzarr_embedded::angzarr_ports::EventStore as _;
+    let stream = ::angzarr_embedded::StreamRef::try_from(cover).expect("a stream");
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .expect("a runtime");
-    let handled = runtime.block_on(kernel.handle::<Counter, _>(&store, book, &sampled));
+    let read = runtime.block_on(store.read(stream, 0, None));
+    (read.expect("the in-memory store reads").pages.iter())
+        .map(|page| {
+            let event = ::angzarr_embedded::angzarr_router::page_event(page).unwrap();
+            type_name(&event.type_url).to_string()
+        })
+        .collect()
+}
+
+/// The counter at `root`.
+fn counter(root: Uuid) -> Cover {
+    Cover {
+        aggregate: "counter".to_string(),
+        root: Some(root),
+        edition: None,
+    }
+}
+
+/// `book` through the kernel and a fresh store, every policy step
+/// it sets off included: the root and event types of each counter stream
+/// (the command's, then the notes') holding events.
+fn settle(registry: &Arc<Registry>, book: CommandBook) -> Result<Vec<(Uuid, Vec<String>)>, String> {
+    let store = Mem::default();
+    let sampled = Timestamp::constant(1, 0);
+    let kernel = Attended::new(Kernel::new(Settings::new(registry.clone()).on_retryable(
+        OnRetryable {
+            max_retries: 0,
+            ..OnRetryable::default()
+        },
+    )));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("a runtime");
+    let handled = runtime.block_on(kernel.handle::<Counter, _>(&store, book, sampled));
     match handled {
-        Ok(Answer::Accepted(Handled::Applied(recorded))) => Ok(recorded
-            .steps()
-            .iter()
-            .map(|book| {
-                let root = book.cover.as_ref().and_then(|c| c.root.clone());
-                let types = book
-                    .pages
-                    .iter()
-                    .map(|p| {
-                        let event = ::angzarr_embedded::angzarr_router::page_event(p).unwrap();
-                        type_name(&event.type_url).to_string()
-                    })
-                    .collect();
-                (root.unwrap_or_default(), types)
-            })
+        Ok(Answer::Accepted(Handled::Applied(_))) => Ok([root(), notes()]
+            .into_iter()
+            .map(|at| (at.clone(), types_on(&store, &counter(at))))
+            .filter(|(_, types)| !types.is_empty())
             .collect()),
         Ok(Answer::Accepted(_)) => Err("not applied".to_string()),
         Ok(Answer::Refused(rejected)) => Err(rejected.code().to_string()),
@@ -715,7 +733,7 @@ fn registry() -> Registry {
 #[test]
 fn a_hand_written_aggregate_and_policy_run_as_marked_up_ones_do() {
     assert_eq!(
-        settle(&registry(), bump(2)),
+        settle(&Arc::new(registry()), bump(2)),
         Ok(vec![
             (root(), vec!["toy.counter.v1.Bumped".to_string()]),
             (notes(), vec!["toy.counter.v1.Noted".to_string()]),
@@ -729,7 +747,7 @@ fn a_hand_written_aggregate_and_policy_run_as_marked_up_ones_do() {
 #[test]
 fn a_hand_written_aggregates_refusal_is_the_callers() {
     assert_eq!(
-        settle(&registry(), bump(0)),
+        settle(&Arc::new(registry()), bump(0)),
         Err("toy.counter.v1.NotPositive".to_string())
     );
 }
@@ -739,20 +757,20 @@ fn a_hand_written_aggregates_refusal_is_the_callers() {
 /// value, never by its code.
 #[test]
 fn a_hand_written_aggregates_refusal_comes_back_typed_as_its_rejection() {
-    let registry = registry();
+    let registry = Arc::new(registry());
     let store = Mem::default();
-    let sampled = Sampled {
-        now: Timestamp {
-            seconds: 1,
-            nanos: 0,
-        },
-        command_id: Uuid::from_bytes([0x71; 16]),
-    };
+    let sampled = Timestamp::constant(1, 0);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .expect("a runtime");
     let answer = runtime
-        .block_on(Kernel::new(&registry).handle::<Counter, _>(&store, bump(0), &sampled))
+        .block_on(
+            Kernel::new(Settings::new(registry.clone())).handle::<Counter, _>(
+                &store,
+                bump(0),
+                sampled,
+            ),
+        )
         .expect("answered");
     let rejected = match answer {
         Answer::Refused(rejected) => rejected,
@@ -763,11 +781,11 @@ fn a_hand_written_aggregates_refusal_comes_back_typed_as_its_rejection() {
         .expect("typed");
     assert_eq!(
         rejection.object::<NotPositive>(),
-        Some(NotPositive { by: 0 })
+        Some(Arc::new(NotPositive { by: 0 }))
     );
     assert_eq!(
         rejected.refusal::<NotPositive>(),
-        Some(NotPositive { by: 0 })
+        Some(Arc::new(NotPositive { by: 0 }))
     );
 }
 
@@ -775,13 +793,13 @@ fn a_hand_written_aggregates_refusal_comes_back_typed_as_its_rejection() {
 /// functions, and a payload of no type of theirs is unknown, by its type.
 #[test]
 fn hand_written_payloads_round_trip() {
-    let packed = CounterCommand::Bump(Bump { by: 4 }).to_any();
+    let packed = CounterCommand::Bump(Bump { by: 4 }).into_any();
     assert_eq!(packed.type_url, "/toy.counter.v1.Bump");
     assert!(matches!(
         CounterCommand::from_any(&packed),
         Ok(CounterCommand::Bump(Bump { by: 4 }))
     ));
-    let other = markup::pack_message(&Noted);
+    let other = markup::pack_message(Noted);
     assert!(matches!(
         CounterCommand::from_any(&other),
         Err(PayloadError::UnknownType { type_url }) if type_url == "/toy.counter.v1.Noted"
@@ -799,8 +817,11 @@ fn a_policy_targets_a_remote_aggregate_by_its_command_set_alone() {
     registry
         .aggregate::<Counter>(Counter::descriptor(), Counter::default)
         .unwrap();
-    registry.remote(Bank::AGGREGATE, bank.clone()).unwrap();
+    registry
+        .remote(Bank::AGGREGATE, angzarr_embedded::Remote::new(bank.clone()))
+        .unwrap();
     registry.policy(BankBumps::descriptor(), BankBumps).unwrap();
+    let registry = Arc::new(registry);
     // Only the counter's step is committed here: the bank's events are its
     // coordinator's.
     assert_eq!(
@@ -817,7 +838,7 @@ fn a_policy_targets_a_remote_aggregate_by_its_command_set_alone() {
     let page = delivered[0].page.clone().unwrap_or_default();
     assert_eq!(
         page.payload,
-        Some(markup::pack_message(&Deposit { cents: 300 }))
+        Some(markup::pack_message(Deposit { cents: 300 }))
     );
     let Some(command_page::Provenance::Produced(produced)) = page.provenance else {
         panic!("a policy's command is produced: {page:?}");
@@ -840,8 +861,8 @@ fn an_aggregate_is_its_own_command_target() {
 /// A typed refusal object reads back as its own type, and as no other.
 #[test]
 fn a_typed_refusal_reads_back_as_its_type() {
-    let refusal = markup::TypedRefusal::of(&TooBig { by: 9 });
-    assert_eq!(refusal.object::<TooBig>(), Some(TooBig { by: 9 }));
+    let refusal = markup::TypedRefusal::of(TooBig { by: 9 });
+    assert_eq!(refusal.object::<TooBig>(), Some(Arc::new(TooBig { by: 9 })));
     assert_eq!(refusal.object::<Bump>(), None);
 }
 
@@ -862,7 +883,7 @@ impl EventSource for Player {
     }
 }
 
-/// The fact a ReactToRefusal callback of the player's policy would answer: one
+/// The fact a HandleRefusal callback of the player's policy would answer: one
 /// the player ingests, written beside its event set as `Decides` is beside
 /// a command set.
 impl Ingests<Noted> for Player {}
@@ -871,30 +892,32 @@ impl Ingests<Noted> for Player {}
 /// one `MoveDecided`.
 struct PlayerChild;
 
-impl CommandHandler for PlayerChild {
-    fn name(&self) -> &str {
-        "Player"
-    }
-
-    fn command_types(&self) -> Vec<String> {
-        vec!["toy.player.v1.Decide".to_string()]
-    }
-
-    async fn handle(&self, _: &cpb::HandleRequest) -> Result<cpb::HandleResponse, CodedError> {
-        Ok(cpb::HandleResponse {
-            answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
-                events: vec![Any {
-                    type_url: format!("/{MOVE_DECIDED}"),
-                    value: Default::default(),
-                }],
-                state: None,
-            })),
-            rules_version: "player-1".to_string(),
+impl CommandHandlerService for PlayerChild {
+    fn handle<'a>(
+        &'a self,
+        _: &'a cpb::HandleRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
+        Box::pin(async move {
+            Ok(cpb::HandleResponse {
+                answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
+                    events: vec![Any {
+                        type_url: format!("/{MOVE_DECIDED}"),
+                        value: Default::default(),
+                    }],
+                    state: None,
+                })),
+                rules_version: "player-1".to_string(),
+            })
         })
     }
 
-    async fn record(&self, _: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
-        unreachable!("the player takes no facts here")
+    fn record<'a>(
+        &'a self,
+        _: &'a cpb::RecordRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
+        Box::pin(async move { unreachable!("the player takes no facts here") })
     }
 }
 
@@ -924,14 +947,19 @@ pub struct PlayerBumps;
 
 impl Policy for PlayerBumps {
     type Sources = Player;
-    type Target = Counter;
-
-    fn on_event(&self, event: &Any, ctx: &PolicyContext) -> Result<Option<Commands<Counter>>, Bug> {
+    fn on_event(
+        &self,
+        event: &::angzarr_embedded::markup::Received<'_>,
+        ctx: &PolicyContext,
+    ) -> Result<Option<Vec<crate::angzarr_router::cpb::Output>>, Bug> {
+        let event = event.any();
         if type_name(&event.type_url) != MOVE_DECIDED {
             return Ok(None);
         }
-        markup::policy_answer::<Counter, Bug>(Ok(
-            Commands::none().to(ctx.source_root().clone(), Bump { by: 1 })
+        Ok(Some(
+            Commands::<Counter>::none()
+                .to(ctx.source_root().clone(), Bump { by: 1 })
+                .into_outputs(),
         ))
     }
 }
@@ -939,12 +967,7 @@ impl Policy for PlayerBumps {
 impl PlayerBumps {
     /// Its descriptor, as its proto declares it.
     fn descriptor() -> ComponentDescriptor {
-        policy_descriptor(
-            "player-bumps",
-            "player",
-            "counter",
-            TypeName::of::<wire::Bump>(),
-        )
+        policy_descriptor("player-bumps", "player", TypeName::of::<wire::Bump>())
     }
 }
 
@@ -964,6 +987,7 @@ fn decide() -> CommandBook {
             provenance: Some(command_page::Provenance::Client(ClientProvenance {
                 handling: None,
             })),
+            command_id: Some(Uuid::from_bytes([0x07; 16])),
             ..CommandPage::default()
         }),
     }
@@ -984,40 +1008,23 @@ fn a_policy_is_sourced_from_a_child_hosted_aggregate_by_its_event_set_alone() {
     registry
         .policy(PlayerBumps::descriptor(), PlayerBumps)
         .unwrap();
+    let registry = Arc::new(registry);
     let store = Mem::default();
-    let log = MemoryDeadLetters::new();
-    let sampled = Sampled {
-        now: Timestamp {
-            seconds: 1,
-            nanos: 0,
-        },
-        command_id: Uuid::from_bytes([0x72; 16]),
-    };
-    let kernel = Kernel::new(&registry).log_with(&log);
+    let sampled = Timestamp::constant(1, 0);
+    let kernel = Attended::new(Kernel::new(Settings::new(registry.clone())));
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .expect("a runtime");
-    let handled = runtime.block_on(kernel.handle_any(&store, decide(), &sampled));
-    let recorded = match handled {
-        Ok(Answer::Accepted(Handled::Applied(recorded))) => recorded,
+    let handled = runtime.block_on(kernel.handle_any(&store, decide(), sampled));
+    match handled {
+        Ok(Answer::Accepted(Handled::Applied(_))) => {}
         Ok(_) => panic!("not applied"),
         Err(failure) => panic!("{failure:?}"),
     };
-    let steps: Vec<(String, Vec<String>)> = recorded
-        .steps()
+    let player = decide().cover.expect("the player's stream");
+    let steps: Vec<(String, Vec<String>)> = [player, counter(root())]
         .iter()
-        .map(|book| {
-            let aggregate = book.cover.as_ref().map(|c| c.aggregate.clone());
-            let types = book
-                .pages
-                .iter()
-                .map(|p| {
-                    let event = ::angzarr_embedded::angzarr_router::page_event(p).unwrap();
-                    type_name(&event.type_url).to_string()
-                })
-                .collect();
-            (aggregate.unwrap_or_default(), types)
-        })
+        .map(|cover| (cover.aggregate.clone(), types_on(&store, cover)))
         .collect();
     assert_eq!(
         steps,
@@ -1029,7 +1036,7 @@ fn a_policy_is_sourced_from_a_child_hosted_aggregate_by_its_event_set_alone() {
             ),
         ]
     );
-    assert!(log.letters().is_empty(), "{:?}", log.letters());
+    assert_eq!(crate::toys::letters(&store), []);
 }
 
 /// An aggregate's event set, as a policy's source reads it, is the aggregate's:
@@ -1049,21 +1056,15 @@ fn an_aggregate_is_its_own_event_source() {
 /// (store-export-import.plan.md, section 5.3.2).
 #[test]
 fn a_digest_of_an_aggregate_with_no_snapshot_form_gives_no_state() {
-    let registry = registry();
+    let registry = Arc::new(registry());
     let store = Mem::default();
-    let sampled = Sampled {
-        now: Timestamp {
-            seconds: 1,
-            nanos: 0,
-        },
-        command_id: Uuid::from_bytes([0x72; 16]),
-    };
+    let sampled = Timestamp::constant(1, 0);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .expect("a runtime");
-    let kernel = Kernel::new(&registry);
+    let kernel = Attended::new(Kernel::new(Settings::new(registry.clone())));
     runtime
-        .block_on(kernel.handle::<Counter, _>(&store, bump(2), &sampled))
+        .block_on(kernel.handle::<Counter, _>(&store, bump(2), sampled))
         .unwrap_or_else(|failure| panic!("{failure:?}"));
     let folded = runtime
         .block_on(kernel.fold_digest::<Counter, _>(&store))
@@ -1080,31 +1081,27 @@ fn a_digest_of_an_aggregate_with_no_snapshot_form_gives_no_state() {
 }
 
 /// A hand-written state that keeps `State`'s defaults offers no snapshot:
-/// its writes store none, though the kernel stores one at every write by
-/// default, and it is registered as its anchor. Its restore refuses one,
+/// its writes store none, though the kernel is told to store one at every
+/// write, and it is registered as its anchor. Its restore refuses one,
 /// naming the anchor: no build of it offered one.
 #[test]
 fn a_state_keeping_the_defaults_writes_no_snapshot_and_restores_none() {
     use ::angzarr_embedded::angzarr_ports::SnapshotStore;
     use ::angzarr_embedded::StreamRef;
 
-    let registry = registry();
+    let registry = Arc::new(registry());
     let store = Mem::default();
-    let sampled = Sampled {
-        now: Timestamp {
-            seconds: 1,
-            nanos: 0,
-        },
-        command_id: Uuid::from_bytes([0x73; 16]),
-    };
+    let sampled = Timestamp::constant(1, 0);
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .expect("a runtime");
-    let kernel = Kernel::new(&registry);
+    let kernel = Kernel::new(Settings::new(registry.clone()).snapshot_policy(
+        ::angzarr_embedded::SnapshotPolicy::every(std::num::NonZeroU64::MIN),
+    ));
     let book = bump(3);
     let cover = book.cover.clone().expect("a cover");
     runtime
-        .block_on(kernel.handle::<Counter, _>(&store, book, &sampled))
+        .block_on(kernel.handle::<Counter, _>(&store, book, sampled))
         .unwrap_or_else(|failure| panic!("{failure:?}"));
     let stream = StreamRef::try_from(&cover).expect("a stream");
     assert_eq!(runtime.block_on(store.read_snapshot(stream)), Ok(None));

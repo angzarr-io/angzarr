@@ -4,11 +4,8 @@
 
 use crate::domain::*;
 
-/// The state the `apply_` methods fold: the anchor's domain type.
 #[derive(Clone, Debug, Default)]
-pub struct DefaultAudit {
-    pub state: AuditState,
-}
+pub struct DefaultAudit;
 
 impl Audit for DefaultAudit {
     /// Audits every root but 2, which it refuses with one of its two

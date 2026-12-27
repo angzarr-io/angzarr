@@ -1,6 +1,6 @@
 //! The escape hatch: a component written by hand on the untyped kernel
 //! traits (an [`Aggregate`](crate::Aggregate) with its router handlers,
-//! angzarr-router's `PolicyComponent` and `ProjectorHandler`) is registered
+//! the generated `PolicyService` and `ProjectorService`) is registered
 //! by its proto component name, so what it declares (its kind, rules
 //! version, commands' `emits` and `refuses`, a policy's sources, output
 //! aggregate and `sends`, a projector's sources) is its generated
@@ -10,12 +10,16 @@
 //! The descriptors here are written as angzarr-build generates them, and
 //! looked up in a table of the shape of its `angzarr-descriptors.rs`.
 
+use crate::Settings;
 use angzarr_router::cpb;
+use angzarr_router::cpb::ProjectorService;
 use angzarr_router::error::CodedError;
 use angzarr_router::policy::PolicyDispatch;
-use angzarr_router::router::ProjectorHandler;
+use angzarr_router::send::BoxFuture;
+use angzarr_router::Deadline;
 use prost::Message;
 use prost::Name as _;
+use std::sync::Arc;
 
 use crate::toys::prelude::*;
 use crate::toys::{
@@ -26,10 +30,7 @@ use crate::v1::{
     component_descriptor, reason_args, AggregateDescriptor, AngzarrReason, CommandDescriptor,
     ComponentDescriptor, EventDescriptor, PolicyDescriptor, ProjectorDescriptor, StateDescriptor,
 };
-use crate::{
-    pack, Answer, Failure, GeneratedDescriptors, Kernel, KernelError, MemoryDeadLetters,
-    Misconfigured, Registry, StepError, Upcaster,
-};
+use crate::{pack, Answer, GeneratedDescriptors, Kernel, Misconfigured, Registry, Upcaster};
 
 /// The rules version angzarr-build writes into the descriptors here: never
 /// the toy fixture's (`Ledger`'s is "v1").
@@ -86,8 +87,8 @@ fn policy_descriptor(name: &str, sends: &[&str]) -> ComponentDescriptor {
         rules_version: GENERATED.to_string(),
         kind: Some(component_descriptor::Kind::Policy(PolicyDescriptor {
             input_aggregates: names(["account"]),
-            output_aggregate: "ledger".to_string(),
             sends: names(sends.iter().copied()),
+            shared_facts: Vec::new(),
         })),
     }
 }
@@ -140,7 +141,7 @@ fn record_command(cents: i64) -> crate::v1::CommandBook {
 }
 
 fn arg(coded: &CodedError, name: &str) -> String {
-    coded.extras.get(name).cloned().unwrap_or_default()
+    coded.args.get(name).cloned().unwrap_or_default()
 }
 
 /// A hand-written component is found by the name its proto gives it, in
@@ -174,15 +175,17 @@ fn a_hand_written_component_is_found_by_its_proto_name() {
 #[test]
 fn a_hand_written_aggregate_answers_under_its_descriptors_rules_version() {
     let table = generated(&[ledger_descriptor(&[&recorded()], &["toy.v1.ToyRefusal"])]);
-    let registry = registry_with_ledger(&table);
+    let registry = Arc::new(registry_with_ledger(&table));
     assert_eq!(
         registry.catalog().rules_version("ledger").as_deref(),
         Some(GENERATED)
     );
     let store = MemoryStore::new();
-    let kernel = Kernel::new(&registry).on_retryable(no_retries());
+    let kernel = crate::testing::Attended::new(Kernel::new(
+        Settings::new(registry.clone()).on_retryable(no_retries()),
+    ));
     let Answer::Accepted(_) = kernel
-        .handle::<Ledger, _>(&store, record_command(5), &at(1))
+        .handle::<Ledger, _>(&store, record_command(5), at(1))
         .ready()
         .unwrap()
     else {
@@ -201,18 +204,17 @@ fn a_hand_written_aggregate_answers_under_its_descriptors_rules_version() {
 #[test]
 fn a_hand_written_aggregates_undeclared_event_is_refused_at_run_time() {
     let table = generated(&[ledger_descriptor(&[], &["toy.v1.ToyRefusal"])]);
-    let registry = registry_with_ledger(&table);
+    let registry = Arc::new(registry_with_ledger(&table));
     let store = MemoryStore::new();
-    let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry)
-        .log_with(&log)
-        .on_retryable(no_retries());
+    let kernel = crate::testing::Attended::new(Kernel::new(
+        Settings::new(registry.clone()).on_retryable(no_retries()),
+    ));
     let failure = kernel
-        .handle::<Ledger, _>(&store, record_command(5), &at(1))
+        .handle::<Ledger, _>(&store, record_command(5), at(1))
         .ready()
         .expect_err("an undeclared event fails the command");
     let coded = coded(&failure);
-    assert_eq!(coded.code, AngzarrReason::UndeclaredEvent.as_str_name());
+    assert_eq!(coded.key, AngzarrReason::UndeclaredEvent.as_str_name());
     assert_eq!(arg(coded, reason_args::EVENT_TYPE), recorded());
     assert!(pages(&store, &cover("ledger", 1)).is_empty());
 }
@@ -224,18 +226,17 @@ fn a_hand_written_aggregates_undeclared_event_is_refused_at_run_time() {
 #[test]
 fn a_hand_written_aggregates_undeclared_refusal_is_refused_at_run_time() {
     let table = generated(&[ledger_descriptor(&[&recorded()], &[])]);
-    let registry = registry_with_ledger(&table);
+    let registry = Arc::new(registry_with_ledger(&table));
     let store = MemoryStore::new();
-    let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry)
-        .log_with(&log)
-        .on_retryable(no_retries());
+    let kernel = crate::testing::Attended::new(Kernel::new(
+        Settings::new(registry.clone()).on_retryable(no_retries()),
+    ));
     let failure = kernel
-        .handle::<Ledger, _>(&store, record_command(LEDGER_LIMIT + 1), &at(1))
+        .handle::<Ledger, _>(&store, record_command(LEDGER_LIMIT + 1), at(1))
         .ready()
         .expect_err("an undeclared refusal fails the command");
     assert_eq!(
-        coded(&failure).code,
+        coded(&failure).key,
         AngzarrReason::UndeclaredRefusal.as_str_name()
     );
     assert!(pages(&store, &cover("ledger", 1)).is_empty());
@@ -268,7 +269,7 @@ fn a_descriptor_of_another_aggregate_is_refused() {
 /// name, target and `sends` are wrong on purpose, so only its descriptor's
 /// can make it run.
 fn hand_built_bookkeeping() -> PolicyDispatch {
-    PolicyDispatch::new("not-its-name", "nowhere")
+    PolicyDispatch::new("not-its-name")
         .sending([record()])
         .on_event(
             "elsewhere",
@@ -317,16 +318,18 @@ fn open() -> crate::v1::CommandBook {
 #[test]
 fn a_hand_written_policy_runs_under_its_descriptors_name_sources_and_target() {
     let table = generated(&[policy_descriptor("bookkeeping", &[&record()])]);
-    let registry = registry_with_policy(&table, "bookkeeping");
+    let registry = Arc::new(registry_with_policy(&table, "bookkeeping"));
     assert_eq!(
         registry.catalog().policy_names().collect::<Vec<_>>(),
         ["bookkeeping"]
     );
     let store = MemoryStore::new();
-    let kernel = Kernel::new(&registry).on_retryable(no_retries());
+    let kernel = crate::testing::Attended::new(Kernel::new(
+        Settings::new(registry.clone()).on_retryable(no_retries()),
+    ));
     for (seconds, book) in [(1, open()), (2, deposit(7))] {
         kernel
-            .handle::<Account, _>(&store, book, &at(seconds))
+            .handle::<Account, _>(&store, book, at(seconds))
             .ready()
             .expect("handled, with its policy step");
     }
@@ -360,30 +363,37 @@ fn a_hand_written_policys_undeclared_output_is_refused_at_run_time() {
         "bookkeeping",
         &["toy.ledger.v1.Reconcile"],
     )]);
-    let registry = registry_with_policy(&table, "bookkeeping");
+    let registry = Arc::new(registry_with_policy(&table, "bookkeeping"));
     let store = MemoryStore::new();
-    let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry)
-        .log_with(&log)
-        .on_retryable(no_retries());
+    let reports = crate::toys::Reports::new();
+    let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())))
+        .told(reports.told());
     kernel
-        .handle::<Account, _>(&store, open(), &at(1))
+        .handle::<Account, _>(&store, open(), at(1))
         .ready()
         .unwrap();
-    let failure = kernel
-        .handle::<Account, _>(&store, deposit(7), &at(2))
-        .ready()
-        .expect_err("the policy's undeclared output fails its step");
-    let coded = match &failure {
-        Failure::Downstream(downstream) => match &downstream.error {
-            StepError::Kernel(KernelError::Router(coded)) => coded,
-            other => panic!("a policy step's bug, not {other:?}"),
-        },
-        other => panic!("a policy step's bug, not {other:?}"),
+    let handled = kernel
+        .handle::<Account, _>(&store, deposit(7), at(2))
+        .ready();
+    assert!(handled.is_ok(), "the call's own answer: {handled:?}");
+    let failed = crate::toys::one_failure(&reports, "bookkeeping");
+    let cause = &failed.cause;
+    assert_eq!(
+        coded_diagnostic::Diagnostic::code(cause),
+        AngzarrReason::UndeclaredOutput.as_str_name(),
+        "the policy step's bug: {failed:?}"
+    );
+    let args = coded_diagnostic::Diagnostic::args(cause);
+    let arg = |name: &str| {
+        (args.iter())
+            .find_map(|(n, value)| match value {
+                coded_diagnostic::Arg::Str(text) if *n == name => Some(text.clone()),
+                _ => None,
+            })
+            .unwrap_or_default()
     };
-    assert_eq!(coded.code, AngzarrReason::UndeclaredOutput.as_str_name());
-    assert_eq!(arg(coded, reason_args::COMPONENT), "bookkeeping");
-    assert_eq!(arg(coded, reason_args::OUTPUT_TYPE), record());
+    assert_eq!(arg(reason_args::COMPONENT), "bookkeeping");
+    assert_eq!(arg(reason_args::OUTPUT_TYPE), record());
     let ledger = crate::v1::Cover {
         aggregate: "ledger".to_string(),
         root: Some(ledger_root()),
@@ -397,21 +407,26 @@ fn a_hand_written_policys_undeclared_output_is_refused_at_run_time() {
 #[derive(Default)]
 struct Counting(std::sync::Mutex<Vec<String>>);
 
-impl ProjectorHandler for &'static Counting {
+impl ProjectorService for &'static Counting {
+    fn project<'a>(
+        &'a self,
+        req: &'a cpb::ProjectRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
+        Box::pin(async move {
+            let aggregate = (req.events.as_ref())
+                .and_then(|book| book.cover.as_ref())
+                .map(|cover| cover.aggregate.clone())
+                .unwrap_or_default();
+            self.0.lock().unwrap().push(aggregate);
+            Ok(cpb::ProjectResponse::default())
+        })
+    }
+}
+
+impl crate::toys::Named for &'static Counting {
     fn name(&self) -> &str {
         "not-its-name"
-    }
-
-    async fn dispatch(
-        &self,
-        req: &cpb::ProjectRequest,
-    ) -> Result<cpb::ProjectResponse, CodedError> {
-        let aggregate = (req.events.as_ref())
-            .and_then(|book| book.cover.as_ref())
-            .map(|cover| cover.aggregate.clone())
-            .unwrap_or_default();
-        self.0.lock().unwrap().push(aggregate);
-        Ok(cpb::ProjectResponse::default())
     }
 }
 
@@ -425,18 +440,21 @@ fn a_hand_written_projector_is_named_and_sourced_by_its_descriptor() {
     registry
         .described_projector(table.descriptor("balances").unwrap(), counting)
         .unwrap();
+    let registry = Arc::new(registry);
     assert_eq!(
         registry.catalog().projector_names().collect::<Vec<_>>(),
         ["balances"]
     );
     let store = MemoryStore::new();
-    let kernel = Kernel::new(&registry).on_retryable(no_retries());
+    let kernel = crate::testing::Attended::new(Kernel::new(
+        Settings::new(registry.clone()).on_retryable(no_retries()),
+    ));
     kernel
-        .handle::<Account, _>(&store, open(), &at(1))
+        .handle::<Account, _>(&store, open(), at(1))
         .ready()
         .unwrap();
     kernel
-        .handle::<Ledger, _>(&store, record_command(5), &at(2))
+        .handle::<Ledger, _>(&store, record_command(5), at(2))
         .ready()
         .unwrap();
     assert_eq!(*counting.0.lock().unwrap(), ["account"]);
@@ -452,10 +470,8 @@ fn a_descriptor_of_another_kind_is_refused() {
         registry
             .described_policy(account_descriptor(), hand_built_bookkeeping())
             .err(),
-        Some(Misconfigured::DescriptorOfAnotherKind {
+        Some(Misconfigured::DescriptorNoKind {
             component: "account".to_string(),
-            kind: "COMPONENT_KIND_AGGREGATE".to_string(),
-            expected: "COMPONENT_KIND_POLICY".to_string(),
         })
     );
     let counting: &'static Counting = Box::leak(Box::default());
@@ -463,10 +479,8 @@ fn a_descriptor_of_another_kind_is_refused() {
         registry
             .described_projector(policy_descriptor("bookkeeping", &[]), counting)
             .err(),
-        Some(Misconfigured::DescriptorOfAnotherKind {
+        Some(Misconfigured::DescriptorNoKind {
             component: "bookkeeping".to_string(),
-            kind: "COMPONENT_KIND_POLICY".to_string(),
-            expected: "COMPONENT_KIND_PROJECTOR".to_string(),
         })
     );
     assert!(registry.catalog().policy_names().next().is_none());

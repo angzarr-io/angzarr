@@ -9,7 +9,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
 
-use super::Returns;
+use angzarr_ports::contract::main_stream;
+use angzarr_ports::{CommitSignal, Follower, Touched};
+
+use super::{HandOver, Returns};
 
 /// How often a caller was woken.
 #[derive(Default)]
@@ -87,7 +90,7 @@ fn a_return_outlives_the_caller_that_drove_it_and_the_next_finishes_it() {
     let returns = Returns::default();
     let gate = Gate::default();
     let done = Arc::new(AtomicUsize::new(0));
-    returns.push(gate.back(&done));
+    returns.push(gate.back(&done), None);
     {
         let first = pin!(std::future::poll_fn(|cx| returns.poll_all(cx)));
         assert!(poll_once(first, &Arc::default()).is_pending());
@@ -106,7 +109,7 @@ fn a_caller_waiting_on_a_return_sleeps_until_the_return_can_go_on() {
     let returns = Returns::default();
     let gate = Gate::default();
     let done = Arc::new(AtomicUsize::new(0));
-    returns.push(gate.back(&done));
+    returns.push(gate.back(&done), None);
     let wakes = Arc::new(Wakes::default());
     assert!(poll_all(&returns, &wakes).is_pending());
     assert_eq!(wakes.count(), 0, "asleep while the return cannot go on");
@@ -126,10 +129,11 @@ fn a_return_is_started_as_it_is_queued() {
     let returns = Returns::default();
     let polled = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&polled);
-    returns.push(std::future::poll_fn(move |_| {
+    let never = std::future::poll_fn(move |_| {
         counted.fetch_add(1, Ordering::SeqCst);
         Poll::<()>::Pending
-    }));
+    });
+    returns.push(never, None);
     assert_eq!(polled.load(Ordering::SeqCst), 1, "started on the spot");
     assert_eq!(returns.pending().len(), 1, "queued, not done");
 }
@@ -141,7 +145,7 @@ fn a_return_done_at_once_is_not_queued() {
     let returns = Returns::default();
     let wakes = Arc::new(Wakes::default());
     assert!(poll_all(&returns, &wakes).is_ready());
-    returns.push(async {});
+    returns.push(async {}, None);
     assert_eq!(returns.pending().len(), 0);
     assert_eq!(wakes.count(), 0, "no caller woken for it");
 }
@@ -156,8 +160,8 @@ fn driving_finishes_what_can_go_on_and_waits_on_nothing() {
     let returns = Returns::default();
     let (open, shut) = (Gate::default(), Gate::default());
     let done = Arc::new(AtomicUsize::new(0));
-    returns.push(open.back(&done));
-    returns.push(shut.back(&done));
+    returns.push(open.back(&done), None);
+    returns.push(shut.back(&done), None);
     open.open();
     assert!(!returns.drive(), "one still on its way");
     assert_eq!(done.load(Ordering::SeqCst), 1, "the one that could, back");
@@ -177,9 +181,71 @@ fn a_return_queued_wakes_the_callers_driving_returns() {
     assert!(poll_all(&returns, &wakes).is_ready());
     assert_eq!(wakes.count(), 0);
     let gate = Gate::default();
-    returns.push(gate.back(&Arc::default()));
+    returns.push(gate.back(&Arc::default()), None);
     assert_eq!(wakes.count(), 1, "woken to drive it");
     gate.open();
+}
+
+/// A hand-over of one stream, and a follower of its signal.
+fn owed() -> (HandOver, Follower) {
+    let signal = CommitSignal::new();
+    let follower = signal.follow();
+    let touched = vec![Touched::at(main_stream("tasks", 1).to_cover(), 1)];
+    (HandOver { signal, touched }, follower)
+}
+
+/// Whether `follower` has been told of anything it has not taken.
+fn told(follower: &mut Follower) -> bool {
+    poll_once(pin!(follower.next()), &Arc::default()).is_ready()
+}
+
+/// Why: a commit whose caller left is told as its connection's thread
+/// answers, and other callers drive that connection's return meanwhile. A
+/// caller's poll that put its own waker in place of the return's would take
+/// the telling with it, and on a store then quiet nobody hears of the
+/// commit. Not told while the return cannot go on either: the commit may
+/// not have ended, and a follower that looks too soon finds nothing.
+#[test]
+fn what_a_return_owes_is_told_when_it_can_go_on_whoever_drove_it() {
+    let returns = Returns::default();
+    let gate = Gate::default();
+    let (owed, mut follower) = owed();
+    returns.push(gate.back(&Arc::default()), Some(owed));
+    assert!(poll_all(&returns, &Arc::default()).is_pending());
+    assert!(!told(&mut follower), "the commit may still be running");
+    gate.open();
+    assert!(told(&mut follower), "told by the wake, no caller driving");
+}
+
+/// Why: a thread that answers before the return first waits on it wakes
+/// nobody: the return is done on the spot, and what it owes would be
+/// dropped with it.
+#[test]
+fn what_a_return_done_at_once_owes_is_told() {
+    let returns = Returns::default();
+    let (owed, mut follower) = owed();
+    returns.push(async {}, Some(owed));
+    assert!(told(&mut follower));
+}
+
+/// Why: an answer can come as a caller polls the return, which then ends
+/// in that poll with its wake never sent.
+#[test]
+fn what_a_return_ended_by_a_callers_poll_owes_is_told() {
+    let returns = Returns::default();
+    let (owed, mut follower) = owed();
+    let mut polls = 0;
+    let unwoken = std::future::poll_fn(move |_| {
+        polls += 1;
+        match polls {
+            1 => Poll::Pending,
+            _ => Poll::Ready(()),
+        }
+    });
+    returns.push(unwoken, Some(owed));
+    assert!(!told(&mut follower));
+    assert!(returns.drive());
+    assert!(told(&mut follower));
 }
 
 /// Why: a call that ran to its end answers at once. Waiting, as it ends,
@@ -196,12 +262,13 @@ async fn a_call_answers_without_waiting_for_any_connection_on_its_way_back() {
     use crate::sqlite::stall::{Point, Then};
 
     let path = crate::test_database::database();
-    let store = Arc::new(crate::test_database::open(&path).await.unwrap());
+    let (store, stall) = crate::test_database::open(&path).await.unwrap().stalled();
+    let store = Arc::new(store);
     let stream = main_stream("tasks", 1);
     append(&*store, stream, 0, &[page(0, 1), page(1, 1)])
         .await
         .unwrap();
-    let held = store.stall.arm(Point::Read, Then::Continue);
+    let held = stall.arm(Point::Read, Then::Continue);
     let reader = Arc::clone(&store);
     let read = tokio::spawn(async move { reader.read(stream, 0, Some(2)).await });
     held.reached.notified().await;
@@ -212,7 +279,7 @@ async fn a_call_answers_without_waiting_for_any_connection_on_its_way_back() {
         .connections()
         .held()
         .returns
-        .push(stuck.back(&done));
+        .push(stuck.back(&done), None);
     held.release.notify_one();
     let answered = tokio::time::timeout(std::time::Duration::from_secs(10), read).await;
     stuck.open();

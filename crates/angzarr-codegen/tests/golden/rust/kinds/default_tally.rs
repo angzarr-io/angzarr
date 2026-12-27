@@ -5,11 +5,8 @@
 
 use crate::domain::*;
 
-/// The projection the methods update.
 #[derive(Clone, Debug, Default)]
-pub struct DefaultTally {
-    pub state: crate::wire::Tally,
-}
+pub struct DefaultTally;
 
 impl Tally for DefaultTally {
     async fn posted(&mut self, _event: &Posted, _ctx: &ProjectionContext) -> Result<(), Bug> {

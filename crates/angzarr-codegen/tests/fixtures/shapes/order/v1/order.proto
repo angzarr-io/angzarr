@@ -1,7 +1,8 @@
 // Every shape the domain layer maps beyond scalars, lists and maps: another
 // package's types, angzarr's UUID (plain, optional, repeated and as an id
 // newtype), Duration, a oneof of each kind of arm, nested messages and a
-// nested enum; and a component anchored on its state.
+// nested enum; and a component that declares its state,
+// so it is snapshotted (decision 14.170).
 syntax = "proto3";
 package shapes.order.v1;
 
@@ -13,12 +14,20 @@ import "io/angzarr/codegen/v1/codegen.proto";
 import "shapes/catalog/v1/catalog.proto";
 import "shapes/common/v1/common.proto";
 
-message OrderState {
+message Order {
   option (io.angzarr.v1.component) = {
     component_name: "orders"
     aggregate: {aggregate: "orders"}
   };
+  message Takes {
+    PlaceOrder place_order = 1;
+  }
+  message Keeps {
+    OrderState order_state = 1;
+  }
+}
 
+message OrderState {
   optional google.protobuf.Timestamp placed_at = 1;
   repeated string skus = 2;
   map<string, uint32> counts = 3;
@@ -26,11 +35,13 @@ message OrderState {
 }
 
 message PlaceOrder {
-  option (io.angzarr.v1.command) = {
-    component: "shapes.order.v1.OrderState"
-    emits: ["shapes.order.v1.OrderPlaced"]
-    refuses: "shapes.order.v1.OrderRefused"
-  };
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    OrderPlaced order_placed = 1;
+  }
+  message Refuses {
+    OrderRefused order_refused = 1;
+  }
 
   repeated shapes.catalog.v1.Item items = 1;
   io.angzarr.v1.UUID order = 2;
@@ -64,8 +75,6 @@ message PlaceOrder {
 }
 
 message OrderPlaced {
-  option (io.angzarr.v1.event) = {component: "shapes.order.v1.OrderState"};
-
   repeated shapes.catalog.v1.Item items = 1;
   optional io.angzarr.v1.UUID customer = 2 [(io.angzarr.codegen.v1.field) = {id_type: "CustomerId"}];
   google.protobuf.Duration wait = 3;
@@ -83,7 +92,6 @@ message Label {
 }
 
 message OrderRefused {
-
   string kind = 1;
   Shipment shipment = 2;
 }

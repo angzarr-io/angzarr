@@ -2,21 +2,22 @@
 //! request's input goes through the gate to the endpoint's `handle_sync`
 //! or `record_sync` with the projectors the request named, and an accepted
 //! answer is `Handle`'s or `Record`'s (the events and the delivery outcome)
-//! plus the projections the endpoint returned. A business refusal is an OK
+//! plus the results of the handlers named. A business refusal is an OK
 //! answer that waits for nothing; a gate's refusal is the status `Handle`
 //! would answer, and nothing is written for it.
 
 use crate::counter;
 use crate::support;
 
-use angzarr_coordinator_grpc::error_info;
-use angzarr_proto::v1::{CommandBook, DeliveryOutcome, Sequence};
+use angzarr_proto::v1::handler_result::Outcome;
+use angzarr_proto::v1::{CommandBook, DeliveryOutcome, HandlerAnswer, Sequence};
+use angzarr_proto_status::from_status;
 use angzarr_proto_transport_distributed::v1::{
     command_sync_result, AcceptedSync, CommandSyncResult, HandleSyncRequest, RecordSyncRequest,
 };
 use counter::{
     bearing, command, command_of, commands, counted, cover, events, from_sequence, presenting,
-    serve, LIMIT_REACHED, OVERFLOW, PROJECTED, READER, WRITER,
+    serve, LIMIT_REACHED, OVERFLOW, READER, WRITER,
 };
 use test_dir::TestDir;
 use tonic::Code;
@@ -30,7 +31,7 @@ fn socket(dir: &TestDir) -> std::path::PathBuf {
 fn sync(book: CommandBook, projectors: &[&str]) -> HandleSyncRequest {
     HandleSyncRequest {
         command: Some(book),
-        projectors: projectors.iter().map(|p| p.to_string()).collect(),
+        handlers: projectors.iter().map(|p| p.to_string()).collect(),
     }
 }
 
@@ -44,8 +45,8 @@ fn accepted(result: CommandSyncResult) -> AcceptedSync {
 
 /// C-0429: the RPC's reason for being. The command is applied as `Handle`
 /// applies it (its events and APPLIED cross the wire), the endpoint was given
-/// the projectors the request named, in order, and each projection it
-/// returned reaches the caller as it was made.
+/// the projectors the request named, in order, and what each answered
+/// reaches the caller as it was made, under its name.
 #[tokio::test]
 async fn handle_sync_answers_the_events_the_delivery_and_the_named_projections() {
     let dir = TestDir::new("sync-ok");
@@ -68,17 +69,14 @@ async fn handle_sync_answers_the_events_the_delivery_and_the_named_projections()
     assert_eq!(book.next_sequence, Some(Sequence::at(1)));
 
     let names: Vec<&str> = answer
-        .projections
+        .results
         .iter()
-        .map(|p| p.projector.as_str())
+        .map(|result| result.handler.as_str())
         .collect();
-    assert_eq!(names, ["totals", "audit"], "one per projector, in order");
-    for projection in &answer.projections {
-        assert_eq!(projection.cover, Some(cover(7)));
-        assert_eq!(projection.next_sequence, Some(Sequence::at(1)));
-        let body = projection.projection.as_ref().expect("a body");
-        assert_eq!(body.type_url, PROJECTED);
-        assert_eq!(body.value, projection.projector.as_bytes());
+    assert_eq!(names, ["totals", "audit"], "one per handler, in order");
+    for result in &answer.results {
+        let done = Outcome::Answered(HandlerAnswer::default());
+        assert_eq!(result.outcome, Some(done), "it is done, and no more");
     }
 
     let seen = events(&channel, WRITER, from_sequence(7, 0)).await.unwrap();
@@ -87,7 +85,7 @@ async fn handle_sync_answers_the_events_the_delivery_and_the_named_projections()
 
 /// Why: the delivery outcome crosses the wire as it is: the same command
 /// sent again is DUPLICATE, writes no page, and still answers its
-/// projections.
+/// results.
 #[tokio::test]
 async fn handle_sync_of_a_duplicate_is_a_duplicate_and_writes_no_page() {
     let dir = TestDir::new("sync-dup");
@@ -111,8 +109,7 @@ async fn handle_sync_of_a_duplicate_is_a_duplicate_and_writes_no_page() {
 
     assert_eq!(first.delivery(), DeliveryOutcome::Applied);
     assert_eq!(second.delivery(), DeliveryOutcome::Duplicate);
-    assert_eq!(second.projections.len(), 1);
-    assert_eq!(second.projections[0].next_sequence, Some(Sequence::at(1)));
+    assert_eq!(second.results.len(), 1);
     let seen = events(&channel, WRITER, from_sequence(7, 0)).await.unwrap();
     assert_eq!(seen[0].pages.len(), 1, "one page for two deliveries");
 }
@@ -136,7 +133,7 @@ async fn handle_sync_without_a_valid_credential_is_unauthenticated_and_writes_no
         .expect_err("refused");
     assert_eq!(malformed.code(), Code::Unauthenticated);
     assert_eq!(
-        error_info(&malformed).expect("keyed").reason,
+        from_status(&malformed).key,
         "angzarr-coordinator-grpc-authorization-not-bearer"
     );
     assert!(
@@ -157,7 +154,7 @@ async fn handle_sync_without_a_valid_credential_is_unauthenticated_and_writes_no
     for status in refused {
         assert_eq!(status.code(), Code::Unauthenticated);
         assert_eq!(
-            error_info(&status).expect("keyed").reason,
+            from_status(&status).key,
             "angzarr-coordinator-unauthenticated"
         );
     }
@@ -185,10 +182,10 @@ async fn handle_sync_of_a_body_the_allowlist_forbids_is_refused_and_writes_nothi
             .await
             .expect_err("refused");
         assert_eq!(status.code(), Code::PermissionDenied);
-        let info = error_info(&status).expect("keyed");
-        assert_eq!(info.reason, "angzarr-coordinator-permission-denied");
+        let info = from_status(&status);
+        assert_eq!(info.key, "angzarr-coordinator-permission-denied");
         assert_eq!(
-            info.metadata.get("operation").map(String::as_str),
+            info.args.get("operation").map(String::as_str),
             Some("handle_sync")
         );
     }
@@ -219,7 +216,7 @@ async fn handle_sync_after_still_valid_goes_false_is_refused() {
 
     assert_eq!(status.code(), Code::Unauthenticated);
     assert_eq!(
-        error_info(&status).expect("keyed").reason,
+        from_status(&status).key,
         "angzarr-coordinator-unauthenticated"
     );
     let seen = events(&channel, READER, from_sequence(7, 0)).await.unwrap();
@@ -238,7 +235,7 @@ async fn handle_sync_with_no_command_is_refused_as_an_empty_book_is() {
         .handle_sync(bearing(
             HandleSyncRequest {
                 command: None,
-                projectors: vec!["totals".to_string()],
+                handlers: vec!["totals".to_string()],
             },
             WRITER,
         ))
@@ -282,7 +279,7 @@ async fn handle_sync_of_a_refused_command_answers_refused_waiting_for_nothing() 
 }
 
 /// C-0990, C-0991: Record answers a fact accepted with its events and the
-/// delivery; RecordSync adds the projections of the projectors it names.
+/// delivery; RecordSync adds the results of the handlers it names.
 #[tokio::test]
 async fn record_and_record_sync_answer_the_fact_accepted() {
     let dir = TestDir::new("record-sync");
@@ -301,7 +298,7 @@ async fn record_and_record_sync_answer_the_fact_accepted() {
         .record_sync(bearing(
             RecordSyncRequest {
                 fact: Some(counted(7, "two")),
-                projectors: vec!["totals".to_string()],
+                handlers: vec!["totals".to_string()],
             },
             WRITER,
         ))
@@ -310,14 +307,9 @@ async fn record_and_record_sync_answer_the_fact_accepted() {
         .into_inner();
     assert_eq!(synced.delivery(), DeliveryOutcome::Applied);
     let names: Vec<&str> = synced
-        .projections
+        .results
         .iter()
-        .map(|p| p.projector.as_str())
+        .map(|result| result.handler.as_str())
         .collect();
     assert_eq!(names, ["totals"]);
-    assert_eq!(
-        synced.projections[0].next_sequence,
-        Some(Sequence::at(2)),
-        "covering the fact's event"
-    );
 }

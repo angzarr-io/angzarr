@@ -5,11 +5,8 @@
 
 use crate::domain::*;
 
-/// The state the `apply_` methods fold: the anchor's domain type.
 #[derive(Clone, Debug, Default)]
-pub struct DefaultAudit {
-    pub state: AuditState,
-}
+pub struct DefaultAudit;
 
 impl Audit for DefaultAudit {
     fn run_audit(

@@ -1,16 +1,15 @@
-//! The stamp's survey, backfill and rewrite on stores built by hand: rows
-//! in the shape angzarr 4d7ef35 wrote (spelled with `wire::v0`), in the
-//! current one, and in neither. The store's behaviour through `open` is
+//! The stamp and its rewrite on stores built by hand: rows in the shape
+//! angzarr 4d7ef35 wrote (spelled with `wire::v0`) and in the current one. The store's behaviour through `open` is
 //! `wire.test.rs`'s.
 
 use angzarr_ports::angzarr_proto::wire::v0;
-use angzarr_ports::contract::{main_stream, page, snapshot};
+use angzarr_ports::contract::{append, main_stream, page, put_snapshot, snapshot};
 use angzarr_ports::{EventStore, SnapshotStore, StoreError, WireVersion};
 use prost::Message;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use sqlx::{ConnectOptions, Row};
 
-use super::{ShapeCounts, STAMPED_FROM};
+use super::STAMPED_FROM;
 use crate::sqlite::MIGRATOR;
 use crate::test_database::{database, open};
 
@@ -41,11 +40,12 @@ async fn raw(path: &std::path::Path) -> SqliteConnection {
         .unwrap()
 }
 
-/// A store at the level before the stamp, holding `pages` as stored bytes
-/// of stream 1 in sequence 0.., and a v0 snapshot.
-async fn before_the_stamp(path: &std::path::Path, pages: &[Vec<u8>], snapshot: bool) {
+/// A store that an earlier release left, holding `pages`, old ones, as stored
+/// bytes of stream 1 in sequence 0.., with a `snapshot` or none, and noting
+/// their format.
+async fn of_an_earlier_release(path: &std::path::Path, pages: &[Vec<u8>], snapshot: bool) {
     let mut conn = raw(path).await;
-    crate::migrations::run_to(&mut conn, None, &MIGRATOR, STAMPED_FROM - 1)
+    crate::migrations::run_to(&mut conn, None, &MIGRATOR, STAMPED_FROM)
         .await
         .unwrap();
     for (n, bytes) in pages.iter().enumerate() {
@@ -78,6 +78,9 @@ async fn before_the_stamp(path: &std::path::Path, pages: &[Vec<u8>], snapshot: b
         .await
         .unwrap();
     }
+    let noted = "UPDATE events SET wire = 0; UPDATE snapshots SET wire = 0; \
+                 UPDATE wire_stamp SET oldest = 0, newest = 0";
+    sqlx::raw_sql(noted).execute(&mut conn).await.unwrap();
 }
 
 fn new_bytes(sequence: u64) -> Vec<u8> {
@@ -85,138 +88,19 @@ fn new_bytes(sequence: u64) -> Vec<u8> {
 }
 
 #[tokio::test]
-async fn detecting_counts_each_shape_and_writes_nothing() {
-    let db = database();
-    before_the_stamp(
-        &db,
-        &[old_page(0).encode_to_vec(), old_page(1).encode_to_vec()],
-        true,
-    )
-    .await;
-    let found = crate::connect::detect_wire_at(&db, &Default::default())
-        .await
-        .unwrap();
-    assert_eq!(
-        found.pages,
-        ShapeCounts {
-            v0: 2,
-            v1: 0,
-            unrecognised: 0
-        }
-    );
-    assert_eq!(found.snapshots.v0, 1);
-    assert_eq!(found.refusal, None);
-    assert_eq!(
-        crate::connect::wire_stamp_at(&db, &Default::default()).await,
-        Ok(None)
-    );
-}
-
-#[tokio::test]
-async fn detecting_names_what_the_open_would_refuse() {
-    let db = database();
-    before_the_stamp(&db, &[old_page(0).encode_to_vec(), vec![0xff, 0xff]], false).await;
-    let found = crate::connect::detect_wire_at(&db, &Default::default())
-        .await
-        .unwrap();
-    assert_eq!(found.pages.unrecognised, 1);
-    assert!(matches!(
-        found.refusal,
-        Some(StoreError::WireUnrecognised { sequence: 1, .. })
-    ));
-}
-
-#[tokio::test]
-async fn a_page_that_says_another_sequence_than_its_row_is_unrecognised() {
-    let db = database();
-    before_the_stamp(&db, &[old_page(5).encode_to_vec()], false).await;
-    let found = crate::connect::detect_wire_at(&db, &Default::default())
-        .await
-        .unwrap();
-    assert_eq!(found.pages.unrecognised, 1);
-}
-
-#[tokio::test]
-async fn an_older_page_after_a_current_one_is_refused() {
-    let db = database();
-    before_the_stamp(&db, &[new_bytes(0), old_page(1).encode_to_vec()], false).await;
-    let found = crate::connect::detect_wire_at(&db, &Default::default())
-        .await
-        .unwrap();
-    assert!(matches!(
-        found.refusal,
-        Some(StoreError::WireUnrecognised { sequence: 1, .. })
-    ));
-    assert!(open(&db).await.is_err());
-}
-
-#[tokio::test]
-async fn a_legacy_store_with_pending_outbox_or_dead_letters_is_refused_untouched() {
-    let db = database();
-    before_the_stamp(&db, &[old_page(0).encode_to_vec()], false).await;
-    {
-        let mut conn = raw(&db).await;
-        sqlx::query(
-            "INSERT INTO outbox (id, origin, message, edition, domain, stream_edition, root, \
-             sequence, place) VALUES (?, 'o', x'00', NULL, 'tasks', '', ?, 0, 0)",
-        )
-        .bind(vec![3u8; 16])
-        .bind(ROOT.to_vec())
-        .execute(&mut conn)
-        .await
-        .unwrap();
-    }
-    let refused = open(&db).await.err();
-    assert_eq!(
-        refused,
-        Some(StoreError::WireLegacyTransient {
-            outbox: 1,
-            dead_letters: 0
-        })
-    );
-    assert_eq!(
-        crate::connect::wire_stamp_at(&db, &Default::default()).await,
-        Ok(None)
-    );
-}
-
-#[tokio::test]
-async fn a_current_store_with_pending_outbox_entries_is_stamped_current() {
-    let db = database();
-    before_the_stamp(&db, &[new_bytes(0)], false).await;
-    {
-        let mut conn = raw(&db).await;
-        sqlx::query(
-            "INSERT INTO outbox (id, origin, message, edition, domain, stream_edition, root, \
-             sequence, place) VALUES (?, 'o', x'00', NULL, 'tasks', '', ?, 0, 0)",
-        )
-        .bind(vec![3u8; 16])
-        .bind(ROOT.to_vec())
-        .execute(&mut conn)
-        .await
-        .unwrap();
-    }
-    let store = open(&db).await.unwrap();
-    let stamp = store.wire_stamp().await.unwrap();
-    assert_eq!(
-        (stamp.oldest, stamp.newest),
-        (WireVersion::V1, WireVersion::V1)
-    );
-    store.close().await.unwrap();
-}
-
-#[tokio::test]
 async fn a_stamp_reads_back_at_its_path_without_opening() {
     let db = database();
     assert_eq!(
-        crate::connect::wire_stamp_at(&db, &Default::default()).await,
+        crate::connect::wire_stamp_at(&crate::test_database::real(), &db, &Default::default())
+            .await,
         Ok(None)
     );
     open(&db).await.unwrap().close().await.unwrap();
-    let stamp = crate::connect::wire_stamp_at(&db, &Default::default())
-        .await
-        .unwrap()
-        .unwrap();
+    let stamp =
+        crate::connect::wire_stamp_at(&crate::test_database::real(), &db, &Default::default())
+            .await
+            .unwrap()
+            .unwrap();
     assert_eq!(
         (stamp.oldest, stamp.newest),
         (WireVersion::V1, WireVersion::V1)
@@ -226,7 +110,7 @@ async fn a_stamp_reads_back_at_its_path_without_opening() {
 #[tokio::test]
 async fn rewriting_makes_every_row_current_and_raises_the_oldest() {
     let db = database();
-    before_the_stamp(
+    of_an_earlier_release(
         &db,
         &[old_page(0).encode_to_vec(), old_page(1).encode_to_vec()],
         true,
@@ -258,13 +142,46 @@ async fn rewriting_makes_every_row_current_and_raises_the_oldest() {
     again.close().await.unwrap();
 }
 
+/// WHY: an older build judges a store that a newer one has written by its stamp
+/// alone, before it reads a row. An event or a snapshot written by the newer one, a
+/// snapshot over another or new, must raise it, or the older build opens the store
+/// and misreads the row.
+#[tokio::test]
+async fn a_newer_builds_row_raises_the_stamps_newest() {
+    let event = "INSERT INTO events (domain, edition, root, sequence, command_id, page, wire) \
+                 SELECT domain, edition, root, 1, NULL, page, 2 FROM events";
+    let new_snapshot = "INSERT INTO snapshots (domain, edition, root, snapshot, wire) \
+                    SELECT domain, 'other', root, snapshot, 2 FROM snapshots";
+    let over_another = "UPDATE snapshots SET wire = 2";
+    for newer in [event, new_snapshot, over_another] {
+        let db = database();
+        let store = open(&db).await.unwrap();
+        let main = main_stream("tasks", 1);
+        append(&store, main, 0, &[page(0, 1)]).await.unwrap();
+        put_snapshot(&store, main, &snapshot(1, "1")).await.unwrap();
+        store.close().await.unwrap();
+        let mut conn = raw(&db).await;
+        sqlx::query(newer).execute(&mut conn).await.unwrap();
+        let real = crate::test_database::real();
+        let stamp = crate::connect::wire_stamp_at(&real, &db, &Default::default()).await;
+        assert_eq!(
+            stamp.unwrap().map(|s| (s.oldest, s.newest)),
+            Some((WireVersion::V1, WireVersion(2))),
+            "{newer}"
+        );
+        assert!(matches!(
+            open(&db).await.err(),
+            Some(StoreError::WireNewerThanBuild { stamped: 2, .. })
+        ));
+    }
+}
+
 #[tokio::test]
 async fn a_current_snapshot_write_stamps_its_row_and_replaces_a_legacy_one() {
     let db = database();
-    before_the_stamp(&db, &[old_page(0).encode_to_vec()], true).await;
+    of_an_earlier_release(&db, &[old_page(0).encode_to_vec()], true).await;
     let store = open(&db).await.unwrap();
-    store
-        .write_snapshot(main_stream("tasks", 1), &snapshot(3, "2"))
+    angzarr_ports::contract::put_snapshot(&store, main_stream("tasks", 1), &snapshot(3, "2"))
         .await
         .unwrap();
     assert_eq!(
@@ -278,10 +195,11 @@ async fn a_current_snapshot_write_stamps_its_row_and_replaces_a_legacy_one() {
         .await
         .unwrap();
     assert_eq!(row.get::<i64, _>(0), 1);
-    let stamp = crate::connect::wire_stamp_at(&db, &Default::default())
-        .await
-        .unwrap()
-        .unwrap();
+    let stamp =
+        crate::connect::wire_stamp_at(&crate::test_database::real(), &db, &Default::default())
+            .await
+            .unwrap()
+            .unwrap();
     assert_eq!(
         (stamp.oldest, stamp.newest),
         (WireVersion::V0, WireVersion::V1)
@@ -313,7 +231,7 @@ async fn a_row_marked_with_an_unknown_version_is_refused_when_read() {
 async fn an_export_gives_a_legacy_page_as_the_current_version_writes_it() {
     use angzarr_ports::{Export, ExportRow};
     let db = database();
-    before_the_stamp(&db, &[old_page(0).encode_to_vec()], true).await;
+    of_an_earlier_release(&db, &[old_page(0).encode_to_vec()], true).await;
     let store = open(&db).await.unwrap();
     let rows = store.export().await.unwrap();
     let pages: Vec<&Vec<u8>> = rows
@@ -324,25 +242,12 @@ async fn an_export_gives_a_legacy_page_as_the_current_version_writes_it() {
         })
         .collect();
     assert_eq!(pages, [&new_bytes(0)]);
+    let current = angzarr_ports::angzarr_proto::v1::Snapshot::from(old_snapshot());
     assert!(rows
         .iter()
         .any(|r| matches!(r, ExportRow::Snapshot { stored, .. }
-        if angzarr_ports::angzarr_proto::wire::shape_of_snapshot(stored)
-            == angzarr_ports::Shape::V1)));
+        if *stored == current.encode_to_vec())));
     store.close().await.unwrap();
-}
-
-/// A snapshot row of stream `root` holding `bytes` as stored.
-async fn put_snapshot(path: &std::path::Path, root: u8, bytes: Vec<u8>) {
-    let mut conn = raw(path).await;
-    sqlx::query(
-        "INSERT INTO snapshots (domain, edition, root, snapshot) VALUES ('tasks', '', ?, ?)",
-    )
-    .bind(vec![root; 16])
-    .bind(bytes)
-    .execute(&mut conn)
-    .await
-    .unwrap();
 }
 
 fn old_snapshot() -> v0::Snapshot {
@@ -356,112 +261,13 @@ fn old_snapshot() -> v0::Snapshot {
     }
 }
 
+/// Why (rulings 415, 423): the letters of a store from before migration 0023
+/// are not carried over, whatever wire package wrote them, so they keep no
+/// such store shut.
 #[tokio::test]
-async fn detecting_counts_current_pages_and_snapshots_and_each_unrecognised_one() {
+async fn a_legacy_store_with_dead_letters_opens_without_them() {
     let db = database();
-    before_the_stamp(
-        &db,
-        &[
-            old_page(0).encode_to_vec(),
-            new_bytes(1),
-            new_bytes(2),
-            vec![0xff],
-            vec![0xfe],
-        ],
-        false,
-    )
-    .await;
-    put_snapshot(&db, 1, old_snapshot().encode_to_vec()).await;
-    put_snapshot(
-        &db,
-        2,
-        angzarr_ports::angzarr_proto::v1::Snapshot::from(old_snapshot()).encode_to_vec(),
-    )
-    .await;
-    put_snapshot(&db, 3, vec![0xff]).await;
-    put_snapshot(&db, 4, vec![0xfe]).await;
-    let found = crate::connect::detect_wire_at(&db, &Default::default())
-        .await
-        .unwrap();
-    assert_eq!(
-        found.pages,
-        ShapeCounts {
-            v0: 1,
-            v1: 2,
-            unrecognised: 2
-        }
-    );
-    assert_eq!(
-        found.snapshots,
-        ShapeCounts {
-            v0: 1,
-            v1: 1,
-            unrecognised: 2
-        }
-    );
-}
-
-/// Every row is counted, but the refusal names the first row at fault, in
-/// the store's order.
-#[tokio::test]
-async fn the_refusal_names_the_first_unrecognised_page_not_a_later_one() {
-    let db = database();
-    before_the_stamp(
-        &db,
-        &[old_page(0).encode_to_vec(), vec![0xff], vec![0xfe]],
-        false,
-    )
-    .await;
-    let found = crate::connect::detect_wire_at(&db, &Default::default())
-        .await
-        .unwrap();
-    assert_eq!(found.pages.unrecognised, 2);
-    assert!(matches!(
-        found.refusal,
-        Some(StoreError::WireUnrecognised { ref table, sequence: 1, .. }) if table == "events"
-    ));
-}
-
-#[tokio::test]
-async fn an_unrecognised_snapshot_refuses_and_the_first_one_is_named() {
-    let db = database();
-    before_the_stamp(&db, &[old_page(0).encode_to_vec()], false).await;
-    put_snapshot(&db, 2, vec![0xfe]).await;
-    put_snapshot(&db, 1, vec![0xff]).await;
-    let found = crate::connect::detect_wire_at(&db, &Default::default())
-        .await
-        .unwrap();
-    let Some(StoreError::WireUnrecognised {
-        table,
-        stream,
-        sequence,
-    }) = found.refusal
-    else {
-        panic!("a snapshot of no shape refuses the store");
-    };
-    assert_eq!((table.as_str(), sequence), ("snapshots", 0));
-    assert_eq!(stream.root.unwrap().value.as_ref(), [1u8; 16]);
-    assert!(open(&db).await.is_err());
-}
-
-#[tokio::test]
-async fn an_unrecognised_snapshot_does_not_replace_a_pages_refusal() {
-    let db = database();
-    before_the_stamp(&db, &[old_page(0).encode_to_vec(), vec![0xff]], false).await;
-    put_snapshot(&db, 1, vec![0xfe]).await;
-    let found = crate::connect::detect_wire_at(&db, &Default::default())
-        .await
-        .unwrap();
-    assert!(matches!(
-        found.refusal,
-        Some(StoreError::WireUnrecognised { ref table, .. }) if table == "events"
-    ));
-}
-
-#[tokio::test]
-async fn a_legacy_store_with_only_dead_letters_is_refused_with_their_count() {
-    let db = database();
-    before_the_stamp(&db, &[old_page(0).encode_to_vec()], false).await;
+    of_an_earlier_release(&db, &[old_page(0).encode_to_vec()], false).await;
     {
         let mut conn = raw(&db).await;
         sqlx::query(
@@ -473,54 +279,97 @@ async fn a_legacy_store_with_only_dead_letters_is_refused_with_their_count() {
         .await
         .unwrap();
     }
-    assert_eq!(
-        open(&db).await.err(),
-        Some(StoreError::WireLegacyTransient {
-            outbox: 0,
-            dead_letters: 1
-        })
-    );
+    let store = open(&db).await.unwrap();
+    let stamp = store.wire_stamp().await.unwrap();
+    assert_eq!(stamp.oldest, WireVersion::V0);
+    assert_eq!(angzarr_ports::contract::every_letter(&store).await, []);
 }
 
-/// The stamp a store gets when it is opened for the first time by a build
-/// with the stamp.
-async fn stamped(db: &std::path::Path) -> (WireVersion, WireVersion) {
-    open(db).await.unwrap().close().await.unwrap();
-    let stamp = crate::connect::wire_stamp_at(db, &Default::default())
-        .await
-        .unwrap()
-        .unwrap();
-    (stamp.oldest, stamp.newest)
-}
-
+/// Why (STORE-OPEN-002, C-1194): a store whose tables something other than
+/// angzarr has changed is not in a form this build knows: a write that relies
+/// on what is gone would damage it, and one refused for it would be taken for a
+/// store that is away and tried for ever. It is refused as it is opened, to
+/// write or to read, whether the open brings it up to date or not. What a host
+/// adds beside angzarr's tables is the host's.
 #[tokio::test]
-async fn a_store_of_both_versions_is_stamped_from_the_oldest_to_the_newest() {
-    // current pages beside a legacy one, no snapshot
+async fn a_store_whose_tables_were_changed_is_refused_and_left_as_it_was() {
+    use crate::connect::{to_read, to_write, Backup, Settings};
+    use crate::test_database::{real, settings};
+    // Both opens would name their backup by the one time of the tests' clock.
+    let settings = Settings {
+        backups: Backup::Skip,
+        ..settings()
+    };
+    let changes = [
+        "ALTER TABLE positions RENAME COLUMN handler TO reader",
+        "ALTER TABLE events ADD COLUMN note TEXT",
+        "DROP TABLE positions",
+        "DROP INDEX events_by_time",
+        "DROP TRIGGER events_wire_newest",
+        "DROP TRIGGER events_wire_newest; \
+         CREATE TRIGGER events_wire_newest AFTER INSERT ON events BEGIN SELECT 1; END",
+        "DROP INDEX events_by_time; CREATE INDEX events_by_time ON events (recorded_at)",
+    ];
+    for change in changes {
+        for current in [true, false] {
+            let db = database();
+            of_an_earlier_release(&db, &[old_page(0).encode_to_vec()], true).await;
+            if current {
+                open(&db).await.unwrap().close().await.unwrap();
+            }
+            let mut conn = raw(&db).await;
+            sqlx::raw_sql(change).execute(&mut conn).await.unwrap();
+            let before = crate::probe::ledger(&mut conn).await.unwrap();
+            let read = to_read(&real(), &db, &settings).await;
+            for refused in [to_write(&db, &settings).await.map(drop), read.map(drop)] {
+                let refused = refused.expect_err(change);
+                assert_eq!(
+                    refused,
+                    StoreError::WireUnrecognised,
+                    "{change}, current: {current}"
+                );
+            }
+            assert_eq!(crate::probe::ledger(&mut conn).await.unwrap(), before);
+        }
+    }
     let db = database();
-    before_the_stamp(&db, &[old_page(0).encode_to_vec(), new_bytes(1)], false).await;
-    assert_eq!(stamped(&db).await, (WireVersion::V0, WireVersion::V1));
-    // a current snapshot as well
+    open(&db).await.unwrap().close().await.unwrap();
+    let mut conn = raw(&db).await;
+    let own = "CREATE TABLE summaries (id INTEGER); CREATE INDEX of_mine ON summaries (id)";
+    sqlx::raw_sql(own).execute(&mut conn).await.unwrap();
+    open(&db).await.unwrap().close().await.unwrap();
+}
+
+/// Why: what a host keeps beside angzarr's tables is the host's, and nothing of
+/// it is asked for: a virtual table whose module only the host's own
+/// connections load would have every open told to try again, for ever.
+#[tokio::test]
+async fn a_hosts_table_that_only_the_host_can_read_keeps_no_store_shut() {
     let db = database();
-    before_the_stamp(&db, &[old_page(0).encode_to_vec(), new_bytes(1)], false).await;
-    put_snapshot(
-        &db,
-        1,
-        angzarr_ports::angzarr_proto::v1::Snapshot::from(old_snapshot()).encode_to_vec(),
-    )
-    .await;
-    assert_eq!(stamped(&db).await, (WireVersion::V0, WireVersion::V1));
-    // a current snapshot alone beside legacy pages
+    open(&db).await.unwrap().close().await.unwrap();
+    let mut conn = raw(&db).await;
+    let own = "PRAGMA writable_schema = ON; \
+               INSERT INTO sqlite_master (type, name, tbl_name, rootpage, sql) VALUES \
+               ('table', 'mine', 'mine', 0, 'CREATE VIRTUAL TABLE mine USING of_the_host(x)'); \
+               PRAGMA writable_schema = OFF";
+    sqlx::raw_sql(own).execute(&mut conn).await.unwrap();
+    drop(conn);
+    let store = open(&db).await.unwrap();
+    store.close().await.unwrap();
+}
+
+/// Why: SQLite keeps an index's and a trigger's text as it was given, and an
+/// open holds each to it, so nothing that a host does to its own file may
+/// change it: a vacuum, a table of its own renamed, a column of it dropped.
+#[tokio::test]
+async fn a_store_opens_whatever_its_host_does_beside_it() {
     let db = database();
-    before_the_stamp(&db, &[old_page(0).encode_to_vec()], false).await;
-    put_snapshot(
-        &db,
-        1,
-        angzarr_ports::angzarr_proto::v1::Snapshot::from(old_snapshot()).encode_to_vec(),
-    )
-    .await;
-    assert_eq!(stamped(&db).await, (WireVersion::V0, WireVersion::V1));
-    // legacy rows alone
-    let db = database();
-    before_the_stamp(&db, &[old_page(0).encode_to_vec()], true).await;
-    assert_eq!(stamped(&db).await, (WireVersion::V0, WireVersion::V0));
+    of_an_earlier_release(&db, &[old_page(0).encode_to_vec()], true).await;
+    open(&db).await.unwrap().close().await.unwrap();
+    let mut conn = raw(&db).await;
+    let own = "CREATE TABLE mine (id INTEGER, note TEXT); ALTER TABLE mine RENAME TO notes; \
+               ALTER TABLE notes RENAME COLUMN note TO said; ALTER TABLE notes DROP COLUMN said; \
+               ANALYZE; VACUUM";
+    sqlx::raw_sql(own).execute(&mut conn).await.unwrap();
+    open(&db).await.unwrap().close().await.unwrap();
 }

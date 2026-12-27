@@ -97,13 +97,6 @@ pub enum MigrationError {
     },
     /// The step left the root something other than a mapping.
     RootNotAMapping,
-    /// `was`, at `at`, is a shape the current version no longer reads,
-    /// and is not translated: the file is edited to write `now` instead.
-    Retired {
-        at: String,
-        was: String,
-        now: String,
-    },
     /// The caller's own error, with the caller's own code: see
     /// [`MigrationError::game`].
     Game(Report),
@@ -147,7 +140,6 @@ impl Diagnostic for MigrationError {
             MigrationError::MapNotASequence { .. } => code!("map-not-a-sequence"),
             MigrationError::Item { .. } => code!("map-item"),
             MigrationError::RootNotAMapping => code!("step-root-not-a-mapping"),
-            MigrationError::Retired { .. } => code!("retired"),
             MigrationError::Game(report) => report.code(),
         }
     }
@@ -179,9 +171,6 @@ impl Diagnostic for MigrationError {
                 ]
             }
             MigrationError::RootNotAMapping => vec![],
-            MigrationError::Retired { at, was, now } => {
-                vec![("at", s(at)), ("was", s(was)), ("now", s(now))]
-            }
             MigrationError::Game(report) => report.args(),
         }
     }
@@ -588,15 +577,6 @@ impl Loader {
         }
     }
 
-    /// Rename `doc`'s legacy stamp, if it has one, to the kind's key, in its
-    /// place.
-    fn rename_legacy(&self, doc: &mut crate::edit::Document) -> Result<(), crate::edit::EditError> {
-        match self.legacy_stamp(doc.value()) {
-            Ok(Some(legacy)) => doc.rename_key(&[], legacy, &self.key),
-            _ => Ok(()),
-        }
-    }
-
     /// `doc`'s stamp, read as this kind reads it: under its key, or under
     /// its legacy key when only that is set. A mapping with neither, and an
     /// empty, comment-only or null document, is the oldest generation:
@@ -747,58 +727,6 @@ impl Loader {
         Ok(Some(write(&self.migrate(source, doc)?, flow_depth)))
     }
 
-    /// [`Loader::upgrade`], keeping the text: the migration is written back
-    /// through [`crate::edit::Document::update_to`], so only the entries it
-    /// changed are rewritten and comments elsewhere stay. When an edit can't
-    /// be made in place, the whole tree is written as [`Loader::upgrade`]
-    /// would, and [`Upgraded::comments_kept`] is false. None if `text` is
-    /// already current.
-    pub fn upgrade_keeping(
-        &self,
-        source: Option<&str>,
-        text: &str,
-        flow_depth: usize,
-    ) -> Result<Option<Upgraded>, LoadError> {
-        let mut doc = match crate::edit::Document::parse(text) {
-            Ok(doc) => doc,
-            Err(e) => return self.fail(source, LoadProblem::Yaml(e)),
-        };
-        if self.is_current(doc.value()) {
-            return Ok(None);
-        }
-        let migrated = self.migrate(source, doc.value().clone())?;
-        // An empty or comment-only file has no entries to edit: its
-        // comments, all it holds, go above the migrated tree.
-        if *doc.value() == Value::Null {
-            let mut text = doc.into_string();
-            if !text.is_empty() && !text.ends_with('\n') {
-                text.push('\n');
-            }
-            text.push_str(&write(&migrated, flow_depth));
-            return Ok(Some(Upgraded {
-                text,
-                comments_kept: true,
-            }));
-        }
-        // The legacy stamp is renamed where it stands, so the update has
-        // only its value left to change. Either edit failing in place (a
-        // root written as a flow mapping has no entry line to rename) writes
-        // the whole tree.
-        let in_place = self
-            .rename_legacy(&mut doc)
-            .and_then(|()| doc.update_to(&migrated, flow_depth));
-        Ok(Some(match in_place {
-            Ok(()) => Upgraded {
-                text: doc.into_string(),
-                comments_kept: true,
-            },
-            Err(_) => Upgraded {
-                text: write(&migrated, flow_depth),
-                comments_kept: false,
-            },
-        }))
-    }
-
     /// Check that every fixture loads to its expected tree. Every failure is
     /// listed, one line each.
     pub fn check_fixtures(&self, fixtures: &[Fixture<'_>]) -> Result<(), Vec<String>> {
@@ -868,17 +796,6 @@ impl Loader {
             );
         }
     }
-}
-
-/// A document's text migrated to the current version, from
-/// [`Loader::upgrade_keeping`].
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Upgraded {
-    /// The migrated text.
-    pub text: String,
-    /// Whether it was edited in place, keeping every comment outside the
-    /// entries the migration changed; false when it was written whole.
-    pub comments_kept: bool,
 }
 
 /// A document at some supported version, and what it must migrate to.
@@ -1114,11 +1031,6 @@ fn migration_samples() -> Vec<MigrationError> {
             error: Box::new(MigrationError::DefaultNotAMapping { key: s("hp") }),
         },
         MigrationError::RootNotAMapping,
-        MigrationError::Retired {
-            at: s("units[0].kind"),
-            was: s("tank"),
-            now: s("vehicle"),
-        },
     ]
 }
 

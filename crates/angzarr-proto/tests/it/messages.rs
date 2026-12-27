@@ -7,13 +7,15 @@ use std::path::{Path, PathBuf};
 
 use angzarr_proto::protos::FILES;
 use angzarr_proto::v1;
+use file_system::{Fs, Kind};
 use prost::{Message, Name};
 
 /// Every `.proto` under `dir`, as an import path relative to `root`.
 fn protos_under(root: &Path, dir: &Path, found: &mut Vec<String>) {
-    for entry in std::fs::read_dir(dir).unwrap() {
-        let path = entry.unwrap().path();
-        if path.is_dir() {
+    let fs = crate::real();
+    for entry in fs.read_dir(dir).unwrap() {
+        let path = dir.join(&entry.name);
+        if fs.metadata(&path).unwrap().kind == Kind::Dir {
             protos_under(root, &path, found);
         } else if path.extension().is_some_and(|e| e == "proto") {
             let relative = path.strip_prefix(root).unwrap();
@@ -28,7 +30,7 @@ fn every_io_angzarr_v1_proto_is_generated_and_embedded() {
     let mut spec = Vec::new();
     protos_under(&root, &root.join("io/angzarr/v1"), &mut spec);
     assert!(
-        spec.len() >= 4 && spec.contains(&"io/angzarr/v1/types.proto".to_string()),
+        spec.len() >= 3 && spec.contains(&"io/angzarr/v1/types.proto".to_string()),
         "found only {spec:?}"
     );
     let embedded: Vec<_> = FILES.iter().map(|f| f.path).collect();
@@ -42,7 +44,10 @@ fn the_coordinators_records_are_angzarr_protos() {
     // Named here, so a message the spec drops or renames fails the build.
     // The component services' messages are angzarr-proto-component's
     // (decision 14.78); these are core's own records and envelopes.
-    assert_eq!(v1::Projection::type_url(), "/io.angzarr.v1.Projection");
+    assert_eq!(
+        v1::HandlerResult::type_url(),
+        "/io.angzarr.v1.HandlerResult"
+    );
     assert_eq!(v1::CommandBook::type_url(), "/io.angzarr.v1.CommandBook");
     assert_eq!(
         v1::ReferenceBook::type_url(),
@@ -105,5 +110,5 @@ fn core_is_messages_only_and_imports_no_other_package() {
             );
         }
     }
-    assert!(core >= 4, "only {core} core files");
+    assert!(core >= 3, "only {core} core files");
 }

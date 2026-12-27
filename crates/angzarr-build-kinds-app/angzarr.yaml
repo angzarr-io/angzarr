@@ -1,7 +1,7 @@
 # The kinds app's config: every component in process, each listed (the
 # generated ones by their component names, the hand-written projector by
 # its own), the store in memory.
-schema_version: 1
+schema_version: 7
 component:
   - name: ledger
     language: rust

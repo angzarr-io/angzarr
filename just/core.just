@@ -17,14 +17,16 @@ default:
 # 14.78): angzarr-proto core's messages (prost only, wasm32),
 # angzarr-proto-component the component contract's messages and its
 # services' tonic stubs, and one crate per transport.
-# Moved from angzarr-project's rust/. They run on the host, not in a
+# angzarr-proto-status beside them is a coded error to and from a gRPC
+# status.
+# They run on the host, not in a
 # toolchain container: protoc, the wasm32-unknown-unknown target,
 # wasm-bindgen-test-runner (`just -f crates/angzarr-ports/justfile tools`)
 # and node. build.rs reads the protos from the angzarr-project cargo package.
 
 # Every shared crate, in dependency order. Each has a justfile with check,
 # fmt, fmt-check, build, lint and test (crates/<crate>/justfile).
-SHARED_CRATES := "angzarr-proto angzarr-proto-component angzarr-proto-transport-embedded angzarr-proto-transport-distributed angzarr-ports angzarr-bus angzarr-coordinator-base angzarr-reads angzarr-coordinator angzarr-coordinator-grpc angzarr-yaml angzarr-store-transfer"
+SHARED_CRATES := "angzarr-proto angzarr-proto-component angzarr-proto-status angzarr-proto-transport-embedded angzarr-proto-transport-distributed angzarr-ports angzarr-bus angzarr-coordinator-base angzarr-reads angzarr-coordinator angzarr-coordinator-grpc angzarr-yaml angzarr-store-transfer"
 
 # Run one recipe of every shared crate's justfile, stopping at the first
 # that fails.

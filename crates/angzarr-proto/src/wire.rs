@@ -20,11 +20,6 @@
 //! two versions' types, and a stored row of a known version is loaded by the
 //! registry's protobuf form ([`decode_page`], [`decode_snapshot`]) with the
 //! store's `wire` column as the version. The next break is `forward[1]`.
-//!
-//! [`shape_of_page`] and [`shape_of_snapshot`] tell a stored blob's version
-//! from its bytes alone, for a store with no stamp: the backfill's detector,
-//! which the registry does not replace (a protobuf message carries no
-//! version of its own).
 
 use std::sync::OnceLock;
 
@@ -53,25 +48,6 @@ impl WireVersion {
             WireVersion::V0 => Some("io.angzarr.v0"),
             WireVersion::V1 => Some("io.angzarr.v1"),
             _ => None,
-        }
-    }
-}
-
-/// What a stored row's bytes say they are.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Shape {
-    V0,
-    V1,
-    Unrecognised,
-}
-
-impl Shape {
-    /// The version this shape is, if it is one.
-    pub fn version(self) -> Option<WireVersion> {
-        match self {
-            Shape::V0 => Some(WireVersion::V0),
-            Shape::V1 => Some(WireVersion::V1),
-            Shape::Unrecognised => None,
         }
     }
 }
@@ -280,65 +256,6 @@ pub fn decode_snapshot(wire: u8, bytes: &[u8]) -> Result<v1::Snapshot, WireError
     form::load(snapshots(), snapshot_decoders(), bytes, u32::from(wire))
         .map(|loaded| loaded.object)
         .map_err(|e| wire_error(e, wire))
-}
-
-const VARINT: u8 = 0;
-const LEN: u8 = 2;
-
-/// The `(field, wire type)` of each top-level field of a message, or `None`
-/// if the bytes are not a well-formed message at that level: one the wire
-/// reader (`wire_fields`) reads no field from, or a field numbered 0 or past
-/// `u32`.
-fn top_level(mut bytes: &[u8]) -> Option<Vec<(u32, u8)>> {
-    let mut fields = Vec::new();
-    while !bytes.is_empty() {
-        let (number, kind, _, _) = crate::wire_fields::field(&mut bytes)?;
-        let field = u32::try_from(number).ok().filter(|f| *f != 0)?;
-        fields.push((field, kind));
-    }
-    Some(fields)
-}
-
-/// The version a stored page's bytes are in. `(3, LEN)` is either (v0's
-/// `payload`, v1's `sequence`); decisive because every persisted page holds
-/// its meta, at 8 in v0 and at 2 in v1.
-pub fn shape_of_page(bytes: &[u8]) -> Shape {
-    const V0_ONLY: [(u32, u8); 2] = [(8, LEN), (9, VARINT)];
-    const V1_ONLY: [(u32, u8); 3] = [(1, LEN), (2, LEN), (4, LEN)];
-    const EITHER: (u32, u8) = (3, LEN);
-    let Some(fields) = top_level(bytes) else {
-        return Shape::Unrecognised;
-    };
-    let any = |set: &[(u32, u8)]| fields.iter().any(|f| set.contains(f));
-    let only = fields
-        .iter()
-        .all(|f| *f == EITHER || V0_ONLY.contains(f) || V1_ONLY.contains(f));
-    match (only, any(&V0_ONLY), any(&V1_ONLY)) {
-        (true, true, false) => Shape::V0,
-        (true, false, true) => Shape::V1,
-        _ => Shape::Unrecognised,
-    }
-}
-
-/// The version a stored snapshot's bytes are in: field 2 is the sequence
-/// varint in v0 and the state message in v1.
-pub fn shape_of_snapshot(bytes: &[u8]) -> Shape {
-    const V0_FIELDS: [(u32, u8); 3] = [(2, VARINT), (3, LEN), (5, LEN)];
-    const V1_FIELDS: [(u32, u8); 3] = [(1, LEN), (2, LEN), (3, LEN)];
-    let Some(fields) = top_level(bytes) else {
-        return Shape::Unrecognised;
-    };
-    let within = |set: &[(u32, u8)]| fields.iter().all(|f| set.contains(f));
-    if fields.contains(&(2, VARINT)) && within(&V0_FIELDS) {
-        Shape::V0
-    } else if (fields.contains(&(2, LEN)) || fields.contains(&(1, LEN))) && within(&V1_FIELDS) {
-        Shape::V1
-    } else if !fields.iter().any(|f| f.0 == 2) && fields.contains(&(3, LEN)) && within(&V0_FIELDS) {
-        // A v0 snapshot at sequence 0: no sequence on the wire.
-        Shape::V0
-    } else {
-        Shape::Unrecognised
-    }
 }
 
 #[cfg(test)]

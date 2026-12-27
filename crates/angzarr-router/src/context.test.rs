@@ -3,6 +3,7 @@
 //! Q1).
 
 use super::*;
+use angzarr_proto::time::WireTime;
 
 fn uuid(byte: u8) -> pb::Uuid {
     pb::Uuid {
@@ -29,11 +30,7 @@ fn produced() -> pb::Produced {
     pb::Produced {
         causation: Some(pb::EventRef {
             stream: Some(cover()),
-            sequence: Some(pb::Sequence {
-                sequence: 3,
-                sub: 1,
-                sub_count: None,
-            }),
+            sequence: Some(pb::Sequence::at(3)),
         }),
         component: "order-fulfillment".to_string(),
         depth: 2,
@@ -84,12 +81,9 @@ fn record(provenance: Option<pb::fact_page::Provenance>) -> cpb::RecordRequest {
 // clock of its own.
 #[test]
 fn the_context_carries_when_the_input_was_accepted() {
-    let accepted = prost_types::Timestamp {
-        seconds: 1_793_188_800,
-        nanos: 5,
-    };
+    let accepted = Timestamp::constant(1_793_188_800, 5);
     let req = cpb::HandleRequest {
-        recorded_at: Some(accepted),
+        recorded_at: Some(WireTime::of(accepted)),
         ..Default::default()
     };
     assert_eq!(command_context(&req).recorded_at, Some(accepted));
@@ -98,7 +92,7 @@ fn the_context_carries_when_the_input_was_accepted() {
         None
     );
     let fact = cpb::RecordRequest {
-        recorded_at: Some(accepted),
+        recorded_at: Some(WireTime::of(accepted)),
         ..Default::default()
     };
     assert_eq!(fact_context(&fact).recorded_at, Some(accepted));
@@ -210,12 +204,9 @@ fn the_context_carries_the_head_and_history() {
 // cause is its id alone, its Handling never persisted.
 #[test]
 fn a_clients_command_is_recorded_as_a_client_cause_without_its_handling() {
-    let at = prost_types::Timestamp {
-        seconds: 3,
-        nanos: 4,
-    };
+    let at = Timestamp::constant(3, 4);
     let mut req = request(Some(client(Some(1))));
-    req.recorded_at = Some(at);
+    req.recorded_at = Some(WireTime::of(at));
     assert_eq!(
         command_context(&req).event_meta("1.4.2"),
         pb::EventMeta {
@@ -224,14 +215,14 @@ fn a_clients_command_is_recorded_as_a_client_cause_without_its_handling() {
                 provenance: Some(pb::command_cause::Provenance::Client(pb::ClientCause {})),
             })),
             correlation_id: Some(uuid(2)),
-            recorded_at: Some(at),
+            recorded_at: Some(WireTime::of(at)),
             rules_version: "1.4.2".to_string(),
         }
     );
 }
 
 // The causation chain lives in the store (decision 14.127): a produced
-// command's cause, its EventRef (with its part), component and depth, is
+// command's cause, its EventRef, component and depth, is
 // copied onto its events.
 #[test]
 fn a_produced_commands_cause_is_copied_onto_its_events() {
@@ -283,7 +274,7 @@ fn the_context_counts_only_history_after_the_latest_tombstone() {
     use angzarr_ports::tombstone;
     let mut req = request(None);
     req.history = Some(pb::EventBook {
-        pages: vec![tombstone::page(4)],
+        pages: vec![tombstone::page(4, Default::default())],
         next_sequence: Some(pb::Sequence::at(5)),
         ..Default::default()
     });
@@ -293,7 +284,7 @@ fn the_context_counts_only_history_after_the_latest_tombstone() {
 
     req.history = Some(pb::EventBook {
         pages: vec![
-            tombstone::page(4),
+            tombstone::page(4, Default::default()),
             pb::EventPage {
                 sequence: Some(pb::Sequence::at(5)),
                 ..Default::default()
@@ -309,7 +300,7 @@ fn the_context_counts_only_history_after_the_latest_tombstone() {
             sequence: Some(pb::Sequence::at(3)),
             ..Default::default()
         }),
-        pages: vec![tombstone::page(4)],
+        pages: vec![tombstone::page(4, Default::default())],
         next_sequence: Some(pb::Sequence::at(5)),
         ..Default::default()
     });
@@ -329,7 +320,7 @@ fn a_snapshot_counts_only_when_newer_than_the_latest_tombstone() {
             sequence: Some(pb::Sequence::at(snapshot_at)),
             ..Default::default()
         }),
-        pages: vec![angzarr_ports::tombstone::page(4)],
+        pages: vec![angzarr_ports::tombstone::page(4, Default::default())],
         next_sequence: Some(pb::Sequence::at(6)),
         ..Default::default()
     };

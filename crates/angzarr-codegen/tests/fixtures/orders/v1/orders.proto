@@ -1,47 +1,70 @@
 syntax = "proto3";
 
 // The descriptor fixture of spec features/codegen/descriptor.feature: the
-// "order" aggregate, the OrderToInventory policy and two projectors, one
-// whose events' owner folds them in the set and one whose event's owner is
-// outside it (named by the entry's aggregate override).
+// "order" aggregate, the OrderToInventory policy and the projector of its
+// placed orders.
 package orders.v1;
 
 import "io/angzarr/v1/options.proto";
+import "orders/v1/events.proto";
 
-message OrderState {
+message Order {
   option (io.angzarr.v1.component) = {
     component_name: "order"
     aggregate: {aggregate: "order"}
   };
+  message Takes {
+    PlaceOrder place_order = 1;
+    RecordOrderShipped record_order_shipped = 2;
+    RecordOrderPacked record_order_packed = 3;
+  }
+  message Keeps {
+    OrderState order_state = 1;
+  }
+}
 
+message OrderState {
   string customer = 1;
 }
 
+message RecordOrderShipped {
+  option (io.angzarr.v1.fact) = {};
+  message Emits {
+    OrderShipped order_shipped = 1;
+  }
+}
+
+message RecordOrderPacked {
+  option (io.angzarr.v1.fact) = {};
+  message Emits {
+    OrderPacked order_packed = 1;
+  }
+}
+
 message PlaceOrder {
-  option (io.angzarr.v1.command) = {
-    component: "orders.v1.OrderState"
-    emits: ["orders.v1.OrderPlaced"]
-  };
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    OrderPlaced order_placed = 1;
+  }
 
   string customer = 1;
 }
 
 // Folded by the order, translated by OrderToInventory, viewed by
 // OrderSummary: its policy's and its projector's source is the order's
-// aggregate, derived from its owner.
+// aggregate, whose command emits it.
 message OrderPlaced {
-  option (io.angzarr.v1.event) = {component: "orders.v1.OrderState"};
-  option (io.angzarr.v1.event) = {component: "orders.v1.OrderToInventoryPolicy"};
-  option (io.angzarr.v1.event) = {component: "orders.v1.OrderSummaryView"};
-
   string customer = 1;
 }
 
 message OrderToInventoryPolicy {
   option (io.angzarr.v1.component) = {
     component_name: "policy-order-inventory"
-    policy: {output_aggregate: "inventory"}
+    policy: {}
   };
+  message Follows {
+    OrderPlaced order_placed = 1;
+  }
 }
 
 message OrderSummaryView {
@@ -49,22 +72,7 @@ message OrderSummaryView {
     component_name: "projector-order-summary-view"
     projector: {}
   };
-}
-
-// An event whose owner is not in the set: the audit aggregate, named by the
-// entry's override.
-message AuditEntry {
-  option (io.angzarr.v1.event) = {
-    component: "orders.v1.AuditTrailView"
-    aggregate: "audit"
-  };
-
-  string note = 1;
-}
-
-message AuditTrailView {
-  option (io.angzarr.v1.component) = {
-    component_name: "projector-audit-trail-view"
-    projector: {}
-  };
+  message Follows {
+    OrderPlaced order_placed = 1;
+  }
 }

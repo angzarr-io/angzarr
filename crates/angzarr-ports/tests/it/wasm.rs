@@ -41,6 +41,10 @@ impl EventStore for RcStore {
     ) -> Result<Vec<EventPage>, StoreError> {
         self.0.find_command(stream, command_id).await
     }
+    async fn probe(&self) -> Result<(), StoreError> {
+        self.0.probe().await
+    }
+
     async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
         self.0.covers(aggregate).await
     }
@@ -50,12 +54,11 @@ impl SnapshotStore for RcStore {
     async fn read_snapshot(&self, stream: StreamRef<'_>) -> Result<Option<Snapshot>, StoreError> {
         self.0.read_snapshot(stream).await
     }
-    async fn write_snapshot(
-        &self,
-        stream: StreamRef<'_>,
-        snapshot: &Snapshot,
-    ) -> Result<(), StoreError> {
-        self.0.write_snapshot(stream, snapshot).await
+}
+
+impl angzarr_ports::Store for RcStore {
+    fn runtime_store(&self) -> &impl angzarr_ports::RuntimeStore {
+        self.0.runtime_store()
     }
 }
 

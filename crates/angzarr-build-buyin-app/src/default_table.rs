@@ -1,5 +1,5 @@
-//! DefaultTable: the scaffold of `TableState`'s implementation, bodies written:
-//! a seat request, naming the wallet that funds it, starts a buy-in; a
+//! DefaultTable: the scaffold of `Table`'s implementation, bodies written:
+//! a seat request, naming the wallet that funds it, starts the buy-in it names; a
 //! captured stake seats the player, unless the table is full.
 
 use crate::domain::*;
@@ -7,7 +7,7 @@ use crate::domain::*;
 /// The state: what every handler reads and the `apply_` functions fold.
 #[derive(Clone, Debug, Default)]
 pub struct DefaultTable {
-    pub state: crate::wire::TableState,
+    pub state: TableState,
 }
 
 impl Table for DefaultTable {
@@ -19,6 +19,7 @@ impl Table for DefaultTable {
         Ok(SeatRequested {
             wallet: cmd.wallet.clone(),
             cents: cmd.cents,
+            buy_in: cmd.buy_in.clone(),
         }
         .into())
     }
@@ -40,6 +41,15 @@ impl Table for DefaultTable {
 
     fn apply_seated(state: &mut Self, _event: &Seated, _page: &PageContext<'_>) {
         state.state.seated += 1;
+    }
+
+    fn snapshot(&self) -> Option<TableState> {
+        Some(self.state.clone())
+    }
+
+    fn restore(&mut self, state: TableState) -> Result<(), Report> {
+        self.state = state;
+        Ok(())
     }
 }
 

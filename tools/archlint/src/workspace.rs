@@ -1,9 +1,12 @@
 //! Reads the workspace through `cargo metadata` and feeds every target and
 //! every manifest dependency to the [`Scanner`].
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
+
+use file_system::Fs;
 
 use serde::Deserialize;
 
@@ -56,6 +59,15 @@ impl Dependency {
             .as_deref()
             .unwrap_or(&self.name)
             .replace('-', "_")
+    }
+
+    /// The crate's own library name, whatever the manifest renames it to: that
+    /// of its package in `packages`, or of its package's name.
+    pub fn lib_name(&self, packages: &[Package]) -> String {
+        packages
+            .iter()
+            .find(|p| p.name == self.name)
+            .map_or_else(|| self.name.replace('-', "_"), Package::lib_name)
     }
 
     pub fn scope(&self) -> Scope {
@@ -119,10 +131,16 @@ pub fn metadata(manifest: &Path) -> Result<Metadata, String> {
 
 /// Builds the model of the workspace packages named in `scope` (all of them
 /// when it is empty): each target's module tree and the edges its manifest
-/// dependencies declare. A workspace package outside `scope` is external, like
-/// a crate from a registry: the rules constrain it by `deny` alone.
-pub fn build_model(meta: &Metadata, scope: &[String]) -> Result<(Model, Vec<String>), String> {
-    let mut scanner = Scanner::new(meta.workspace_root.clone());
+/// dependencies declare, its sources read from `fs`. A dependency is known by
+/// its crate's own name, also where the manifest renames it. A workspace package
+/// outside `scope` is external, like a crate from a registry: the rules constrain
+/// it by `deny` alone.
+pub fn build_model(
+    fs: Arc<dyn Fs>,
+    meta: &Metadata,
+    scope: &[String],
+) -> Result<(Model, Vec<String>), String> {
+    let mut scanner = Scanner::new(fs, meta.workspace_root.clone());
     let analysed: Vec<&Package> = meta
         .packages
         .iter()
@@ -133,13 +151,13 @@ pub fn build_model(meta: &Metadata, scope: &[String]) -> Result<(Model, Vec<Stri
     }
     for package in analysed {
         let lib = package.lib_name();
-        let mut known: BTreeSet<String> = package
+        let mut known: BTreeMap<String, String> = package
             .dependencies
             .iter()
-            .map(Dependency::code_name)
+            .map(|dep| (dep.code_name(), dep.lib_name(&meta.packages)))
             .collect();
-        known.extend(["std", "core", "alloc"].map(String::from));
-        known.insert(lib.clone());
+        let own = ["std", "core", "alloc", &lib];
+        known.extend(own.map(|name| (name.to_string(), name.to_string())));
         let mut seen = BTreeSet::new();
         for target in &package.targets {
             let root = target.root_module(&lib);
@@ -156,7 +174,7 @@ pub fn build_model(meta: &Metadata, scope: &[String]) -> Result<(Model, Vec<Stri
             let via = format!("[{table}] {}", dep.name);
             scanner.add_manifest_edge(
                 &lib,
-                &dep.code_name(),
+                &dep.lib_name(&meta.packages),
                 dep.scope(),
                 &package.manifest_path,
                 &via,

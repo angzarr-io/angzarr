@@ -2,12 +2,10 @@
 
 One Cargo workspace for angzarr's Rust: the shared core (`angzarr-proto*`,
 `-ports`, `-bus`, `-bus-nats`, `-store-remote`, `-coordinator*`, `-reads`,
-`-yaml`, `-sealed`, `-store-transfer`, `-scenario-tags`), the client router (`angzarr-router`),
+`-yaml`, `-store-transfer`, `-scenario-tags`), the client router (`angzarr-router`),
 the in-process runtime (`angzarr-embedded*`, `angzarr-store-sqlite`,
 `sqlite-store-opener`) and the code generator (`angzarr-build`,
-`angzarr-codegen`, and its fixture apps `angzarr-build-*-app`), and `spool`, a
-general point-to-point queue with no angzarr dependency (archlint's
-`spool-is-general`), to move to rust-support. They were five repositories; their
+`angzarr-codegen`, and its fixture apps `angzarr-build-*-app`). They were five repositories; their
 histories are not here. README.md has the crate and licence table. The generic
 substrate (`coded-diagnostic`, `presentation`, `os`, `file-system`, `file-lock`,
 `test-dir`) is rust-support's, not this workspace's.
@@ -45,13 +43,20 @@ runtime is retired and to be brought back (README, "Retired").
   it, and passes `just lint-deps`. Third-party licences must be permissive;
   copyleft fails the gate. Changing `deny.toml` needs a stated reason.
 - **Crates know no application.** Anything specific to one application belongs in
-  that application's repository.
+  that application's repository. Every `pub` item of a core crate has a non-test
+  caller in the workspace or a named consumer.
 - **angzarr is a library; the host is in control (IoC).** A crate never opens its
   own connections or clients, reads env vars, config files or well-known paths,
   starts a runtime or threads, installs global state (subscriber, panic hook,
   signal handler), or binds a socket. It takes them from the host (a NATS client,
   a tonic channel or listener, held-open DB connections, a `Wait`, a meter), and
-  every default is overridable. Opt-in launching (the child host) is allowed.
+  every default is overridable and inert (no waiting, measuring or I/O), but for
+  the App's limit on a call of business logic (`AppBuilder::logic_within`, on at
+  30 seconds, timed on the host's `Time`: without it a hang is silent); anything
+  active (threads, clocks, connections, randomness) is the host's. A host-given
+  capability (time, randomness, files, credentials, connections) has one trait,
+  in angzarr-ports or rust-support, never a crate's own. Opt-in launching (the
+  child host) is allowed.
   Tests build a component the way a host does, passing in what it uses, and
   where a resource is the contract (connections opened, threads started) a test
   counts it: results alone never show a per-call connection.
@@ -63,7 +68,10 @@ runtime is retired and to be brought back (README, "Retired").
   `wasm32-unknown-unknown` (`just wasm`, `just wasm-router`).
 - Only the root `Cargo.toml` profiles apply: `dev` and `test` build the
   workspace's crates at `opt-level` 0 and every dependency at 2, with `debug = 0`
-  (built for build speed); `release` is size-optimised with `panic = "abort"`. The `angzarr-project` rev moves only when the spec itself is bumped,
+  (built for build speed); `release` is size-optimised with `panic = "abort"`.
+  Every non-production build is `dev` or `test` (`build`, `build-portable`,
+  `wasm`, `wasm-router`); angzarr-build's `tests/local` apps, workspaces of
+  their own, repeat the `dev` and `test` profiles. The `angzarr-project` rev moves only when the spec itself is bumped,
   never in passing.
 - The codegen constants `ANGZARR_EMBEDDED_REV` and `ANGZARR_BUILD_REV` name a
   commit already on main: a generated app is an external consumer. Move them in
@@ -127,10 +135,12 @@ Nothing is done until tests that execute prove it. Never write a blank `pass` te
 - **Tests live beside the code**: `foo.rs` includes `foo.test.rs` at its end with
   `#[cfg(test)] #[path = "foo.test.rs"] mod tests;`. No inline `mod tests {}`.
   Shared fixtures are `*.test.rs` too. Always say WHY a test exists (the failure
-  mode or business rule).
+  mode or business rule). No `#[cfg(test)]` field in a non-test struct: a test
+  seam is a production port the test implements, a production observer reports
+  what a test would watch.
 - **One integration-test binary per crate**, `tests/it/main.rs`, a `mod` per subject; a separate target only for `harness = false` or process isolation, its `[[test]]` saying why.
 - Contract tests must break the build: `angzarr-ports` carries the conformance
-  suite every store runs; `angzarr-bus` the bus's; the spec's features run under
+  suite every store runs; the spec's features run under
   cucumber (`angzarr-router-conformance`, `angzarr-embedded-conformance`).
 - The generator's end-to-end apps run in three places. `angzarr-build-buyin-app`,
   `-kinds-app` and `-surface-app` are test-only workspace members (in the
@@ -180,7 +190,8 @@ Nothing is done until tests that execute prove it. Never write a blank `pass` te
   `code!("suffix")` (prefixed by the crate name), named args, and a `Display` that
   is the code and args, never English. A new variant needs a code and an en-US
   message in `locales/en-US/messages.ftl` using exactly its args. Codes are never
-  reused. A third party's error text goes verbatim in the arg `ext_err_txt`. The
+  reused. A third party's error text goes
+  verbatim in the arg `ext_err_txt`; the outermost layer may adapt it to what carries or shows it. The
   catalog check holds the catalogs to the errors.
 - **Docs and code state the current design only.** No "previously", "was X now Y",
   strikethroughs, dated decision notes, kept-for-reference sections, or comments
@@ -189,8 +200,9 @@ Nothing is done until tests that execute prove it. Never write a blank `pass` te
 - Embedded diverges from the distributed system only where it must; prefer a change
   that removes a divergence, and record each remaining one as a tag.
 - Messages are `.proto` files in `angzarr-project`, built with angzarr-build; no
-  hand-written prost message. Extension traits on generated code, not free
-  functions. Use enum names, never integers.
+  hand-written prost message but one, `angzarr_proto::Any`, which carries a
+  message as the object it is and reads and writes by the generated `Any` inside
+  it. Extension traits on generated code, not free functions. Use enum names, never integers.
 - Prototype codebase: fix what you find or report it; propose before large changes.
   Priorities: understanding, then architectural correctness, then speed.
 
@@ -198,14 +210,40 @@ Nothing is done until tests that execute prove it. Never write a blank `pass` te
 
 - Aggregates: commands in, events out, one domain, pure `guard`, `validate`,
   `compute`. Events are lean and past tense; stored as `Any`.
-- Sagas are stateless translators (events from A to facts or commands for B); they
+- Policies are stateless translators (events from A to facts or commands for B); they
   receive sequence numbers, never event books, and make no decisions. Use a
   **fact** (always accepted) between domains and a **command** only when the
-  destination must be able to reject. Process managers key on the correlation id.
+  destination must be able to reject. Work across aggregates is
+  an **integration aggregate**: an ordinary one, fed with facts, usually rooted at the correlation id; it never sends.
 - Projectors turn events into outside output and never query. Aggregates may read
   outside systems and never write them.
-- Names: `agg-{domain}`, `saga-{source}-{target}`, `projector-{source}-{feature}`,
+- Reactors are event handlers that do I/O (decision 14.173): a verdict before each
+  effect unless declared idempotent. Ingesters bring an outside feed in as facts,
+  each with an aggregate root, keeping their own feed position.
+- Names: `agg-{domain}`, `policy-{source}-{target}`, `projector-{source}-{feature}`,
   globally unique; one crate per component.
+
+## Compare with established systems
+
+Before proposing a default, or a mechanism of our own, look up how at least two of these treat the same question, in their
+current documentation, never from memory. Say what they do, with the link, and whether ours is the same.
+
+| System | Compare it for | Documentation |
+|---|---|---|
+| Akka (Persistence, Projections, SDK) | snapshots, one writer, catching up after a restart, rebuilding a view, timers, stopping | https://doc.akka.io |
+| Axon Framework | dead letters that hold a stream, snapshots, changed event types, personal data | https://docs.axoniq.io |
+| Marten, with Wolverine | a parked stream, limits on mass failure, rebuilding beside the old, outbox and inbox | https://martendb.io, https://wolverinefx.net |
+| KurrentDB | expected sequence, repeated appends, subscriptions | https://docs.kurrent.io |
+| NServiceBus | retries, sagas and their timeouts, outbox | https://docs.particular.net/nservicebus |
+| Temporal | outside effects: time limits, heartbeats, idempotency keys, timers | https://docs.temporal.io |
+| Dapr | a sidecar beside the logic: its answers, its stop | https://docs.dapr.io |
+| Cloudstate (archived) | a gRPC protocol between runtime and logic | https://github.com/cloudstateio/cloudstate |
+
+- **A deliberate difference** gets a row in the Decisions table of its design: what we chose, what they do, why, and the cost.
+  One without a reason is a finding: report it.
+- **Licence:** ideas are free, code is not. Never copy code from Akka, KurrentDB, NServiceBus or Axon's commercial modules.
+  Apache Pekko is the fork of Akka under Apache-2.0. For any other, read its licence file first.
+- Search only for the public system: no name, code or detail of ours in a search or request.
 
 ## Commits and releases
 
@@ -213,3 +251,23 @@ Conventional Commits. One workspace version (`VERSION`), one tag `vMAJOR.MINOR.P
 for the whole tree; `proto/vX.Y.Z` publishes the protos to buf; `client/go/vX.Y.Z`
 is the Go client's. No per-crate tags (nothing is published to crates.io; consumers
 pin this repository by full commit hash).
+
+## LID
+- Mode: Full
+- Version: 1.5.0
+
+## Linked-Intent Development (MANDATORY)
+
+**Consult the `linked-intent-dev` skill for ALL code changes**, bug fixes included. Intent flows one way:
+high-level design, part designs, rules, scenarios and failing tests, code. The owner approves at each stop; anything
+that reads two ways goes back to the owner.
+
+- **Requirements are Gherkin rules, not EARS**: one `Rule:` with an ID is one requirement, and code cites it with
+  `// @spec BUS-ORDER-001`. `docs/gherkin-rules.md` says how, and which three stops apply. Read it before the skill.
+- Project intent goes into these documents, never only into an agent's memory.
+
+| What you need | Where to look |
+|---|---|
+| High-level design | `docs/high-level-design.md` |
+| Design of each part | `docs/intent/<part>/<part>-design.md` |
+| Rules and their scenarios | `features/` of `angzarr-project` |

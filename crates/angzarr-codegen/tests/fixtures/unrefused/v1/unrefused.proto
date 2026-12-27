@@ -1,50 +1,56 @@
-// A policy whose target cannot refuse: ReserveStock names no refusal, so
-// the policy needs no refusal callback (C-0861), and its source takes no
-// fact to translate one into.
+// A policy whose target command names no refusal: the policy has no refusal
+// callback (C-0861).
 syntax = "proto3";
 package unrefused.v1;
 import "io/angzarr/v1/options.proto";
 
-message OrderState {
+message Order {
   option (io.angzarr.v1.component) = {
     component_name: "order"
     aggregate: {aggregate: "order"}
   };
+  message Takes {
+    PlaceOrder place_order = 1;
+  }
 }
 
 message PlaceOrder {
-  option (io.angzarr.v1.command) = {
-    component: "unrefused.v1.OrderState"
-    emits: "unrefused.v1.OrderPlaced"
-  };
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    OrderPlaced order_placed = 1;
+  }
 }
 
-message OrderPlaced {
-  option (io.angzarr.v1.event) = {component: "unrefused.v1.OrderState"};
-  option (io.angzarr.v1.event) = {component: "unrefused.v1.OrderToInventoryPolicy"};
-}
+message OrderPlaced {}
 
-message InventoryState {
+message Inventory {
   option (io.angzarr.v1.component) = {
     component_name: "inventory"
     aggregate: {aggregate: "inventory"}
   };
+  message Takes {
+    ReserveStock reserve_stock = 1;
+  }
 }
 
 message ReserveStock {
-  option (io.angzarr.v1.command) = {
-    component: "unrefused.v1.InventoryState"
-    emits: "unrefused.v1.StockReserved"
-  };
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    StockReserved stock_reserved = 1;
+  }
 }
 
-message StockReserved {
-  option (io.angzarr.v1.event) = {component: "unrefused.v1.InventoryState"};
-}
+message StockReserved {}
 
 message OrderToInventoryPolicy {
   option (io.angzarr.v1.component) = {
     component_name: "policy-order-inventory"
-    policy: {output_aggregate: "inventory" sends: "unrefused.v1.ReserveStock"}
+    policy: {}
   };
+  message Follows {
+    OrderPlaced order_placed = 1;
+  }
+  message Sends {
+    ReserveStock reserve_stock = 1;
+  }
 }

@@ -1,7 +1,7 @@
 //! A client's expected sequence, judged by its command's conflict mode
 //! (angzarr-project `docs/design/pipeline.md` §5;
-//! `features/coordinator-contract/concurrency.feature`; the conflict-modes
-//! review, 2026-12-09), on an `order` stream holding OrderCreated,
+//! `features/coordinator-contract/concurrency.feature`),
+//! on an `order` stream holding OrderCreated,
 //! ItemAdded and OrderNoteAdded at 0 to 2 (its head at 3).
 //!
 //! - **STRICT** (unset): anything but the head is ABORTED
@@ -11,7 +11,7 @@
 //!   events from the expected sequence to the head); a lost race widens it.
 //! - **COMMUTATIVE**: decided once at the head, accepted only when every
 //!   (window event, answered event) pair of types is declared commuting;
-//!   otherwise ABORTED `ANGZARR_REASON_CONFLICT_NOT_COMMUTATIVE`.
+//!   otherwise it is the mismatch.
 //! - In every mode an expected sequence ahead of the head, or a window
 //!   longer than the kernel's window cap, is the mismatch.
 //!
@@ -21,11 +21,15 @@
 //! Each race is forced, never timed: business code lands the other write
 //! while it decides, so it lands after the load and before the append.
 
+use crate::Settings;
+use std::sync::Arc;
 use std::sync::Mutex;
 
+use angzarr_router::cpb::CommandHandlerService;
 use angzarr_router::cpb::{self, HandleRequest, HandleResponse, RecordRequest, RecordResponse};
-use angzarr_router::error::{CodedError, GrpcCode};
-use angzarr_router::router::CommandHandler;
+use angzarr_router::error::{Code, CodedError};
+use angzarr_router::send::BoxFuture;
+use angzarr_router::Deadline;
 
 use crate::toys::prelude::*;
 use crate::toys::{at, command, cover, mismatch_of, Edit};
@@ -34,7 +38,7 @@ use crate::v1::{
     ComponentDescriptor, ConflictMode, Cover, EventDescriptor, EventPage, Sequence,
     StateDescriptor,
 };
-use crate::{Answer, Any, Failure, Kernel, KernelError, MemoryDeadLetters, Registry};
+use crate::{Answer, Any, Failure, Kernel, KernelError, Registry};
 
 const ORDER_CREATED: &str = "toy.order.v1.OrderCreated";
 const ITEM_ADDED: &str = "toy.order.v1.ItemAdded";
@@ -66,7 +70,7 @@ struct Seen {
     window: Vec<(u64, String)>,
 }
 
-/// The `order` aggregate, hand-written as the router's `CommandHandler`:
+/// The `order` aggregate, hand-written as the generated `CommandHandlerService`:
 /// AddItem answers ItemAdded, ChangeShippingAddress answers
 /// ShippingAddressChanged, or `refusal` when one is scripted; while it
 /// decides each of its first `races` deliveries, `racing` lands on the
@@ -130,57 +134,62 @@ impl Orders {
     }
 }
 
-impl CommandHandler for &'static Orders {
-    fn name(&self) -> &str {
-        "Order"
-    }
-
-    fn command_types(&self) -> Vec<String> {
-        vec![ADD_ITEM.to_string(), CHANGE_ADDRESS.to_string()]
-    }
-
-    async fn handle(&self, request: &HandleRequest) -> Result<HandleResponse, CodedError> {
-        let head = request.history.as_ref().map_or(0, |e| e.head());
-        let window = (request.window.iter())
-            .map(|page| (page.plain_sequence(), event_type(page)))
-            .collect();
-        let races = {
-            let mut seen = self.seen.lock().unwrap();
-            seen.push(Seen { head, window });
-            seen.len() <= self.races
-        };
-        if races {
-            self.land(self.racing).await;
-        }
-        if let Some(refusal) = self.refusal {
-            return Ok(HandleResponse {
-                answer: Some(cpb::handle_response::Answer::Refused(any(refusal))),
+impl CommandHandlerService for &'static Orders {
+    fn handle<'a>(
+        &'a self,
+        request: &'a HandleRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<HandleResponse, CodedError>> {
+        Box::pin(async move {
+            let head = request.history.as_ref().map_or(0, |e| e.head());
+            let window = (request.window.iter())
+                .map(|page| (page.plain_sequence(), event_type(page)))
+                .collect();
+            let races = {
+                let mut seen = self.seen.lock().unwrap();
+                seen.push(Seen { head, window });
+                seen.len() <= self.races
+            };
+            if races {
+                self.land(self.racing).await;
+            }
+            if let Some(refusal) = self.refusal {
+                return Ok(HandleResponse {
+                    answer: Some(cpb::handle_response::Answer::Refused(any(refusal))),
+                    rules_version: "order-1".to_string(),
+                });
+            }
+            let command = (request.command.as_ref())
+                .and_then(|book| book.page.as_ref())
+                .and_then(|page| page.payload.as_ref())
+                .map(|payload| crate::type_name(&payload.type_url).to_string())
+                .unwrap_or_default();
+            let event = match command.as_str() {
+                CHANGE_ADDRESS => ADDRESS_CHANGED,
+                _ => ITEM_ADDED,
+            };
+            Ok(HandleResponse {
+                answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
+                    events: vec![any(event)],
+                    state: None,
+                })),
                 rules_version: "order-1".to_string(),
-            });
-        }
-        let command = (request.command.as_ref())
-            .and_then(|book| book.page.as_ref())
-            .and_then(|page| page.payload.as_ref())
-            .map(|payload| crate::type_name(&payload.type_url).to_string())
-            .unwrap_or_default();
-        let event = match command.as_str() {
-            CHANGE_ADDRESS => ADDRESS_CHANGED,
-            _ => ITEM_ADDED,
-        };
-        Ok(HandleResponse {
-            answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
-                events: vec![any(event)],
-                state: None,
-            })),
-            rules_version: "order-1".to_string(),
+            })
         })
     }
 
-    async fn record(&self, _: &RecordRequest) -> Result<RecordResponse, CodedError> {
-        Err(CodedError {
-            code: "toy-order-takes-no-fact".to_string(),
-            extras: Default::default(),
-            grpc: GrpcCode::Internal,
+    fn record<'a>(
+        &'a self,
+        _: &'a RecordRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<RecordResponse, CodedError>> {
+        Box::pin(async move {
+            Err(CodedError {
+                errors: Vec::new(),
+                key: "toy-order-takes-no-fact".to_string(),
+                args: Default::default(),
+                code: Code::Internal,
+            })
         })
     }
 }
@@ -293,8 +302,8 @@ fn background_and(more: &[&str]) -> Vec<String> {
 /// runs to completion in the test's one poll.
 struct AtOnce;
 
-impl crate::Wait for AtOnce {
-    fn wait(
+impl crate::Time for AtOnce {
+    fn sleep(
         &self,
         _: std::time::Duration,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
@@ -304,22 +313,31 @@ impl crate::Wait for AtOnce {
     fn draw(&self) -> f64 {
         0.0
     }
+
+    fn now(&self) -> crate::Timestamp {
+        crate::Timestamp::UNIX_EPOCH
+    }
+
+    fn steady(&self) -> std::time::Duration {
+        std::time::Duration::ZERO
+    }
 }
 
 /// `book` handled by a kernel over `registry` and `store`, its window cap
 /// `cap` when given.
 fn handled(
-    registry: &Registry,
+    registry: &Arc<Registry>,
     store: &MemoryStore,
     book: CommandBook,
     cap: Option<u64>,
 ) -> Result<Answer, Failure<std::convert::Infallible>> {
-    let log = MemoryDeadLetters::new();
-    let mut kernel = Kernel::new(registry).log_with(&log).wait_with(&AtOnce);
+    let mut settings = Settings::new(registry.clone()).time_with(Arc::new(AtOnce));
     if let Some(cap) = cap {
-        kernel = kernel.window_cap(cap);
+        settings = settings.window_cap(cap);
     }
-    kernel.handle_any(store, book, &at(10)).ready()
+    Kernel::new(settings)
+        .handle_any(store, book, at(10))
+        .ready()
 }
 
 /// The coded error `failure` answered, if it is the kernel's router-shaped
@@ -329,22 +347,6 @@ fn coded<R>(failure: &Failure<R>) -> &CodedError {
         Failure::Kernel(KernelError::Router(coded)) => coded,
         _ => panic!("a coded kernel failure"),
     }
-}
-
-/// `failure` is ABORTED `ANGZARR_REASON_CONFLICT_NOT_COMMUTATIVE` naming
-/// `window` and `command` as its args.
-#[track_caller]
-fn assert_not_commutative<R>(failure: &Failure<R>, window: &[&str], command: &[&str]) {
-    let coded = coded(failure);
-    assert_eq!(
-        coded.code,
-        AngzarrReason::ConflictNotCommutative.as_str_name()
-    );
-    assert_eq!(coded.grpc, GrpcCode::Aborted);
-    let arg = |name: &str| coded.extras.get(name).cloned().unwrap_or_default();
-    use crate::v1::reason_args;
-    assert_eq!(arg(reason_args::WINDOW_EVENT_TYPES), window.join(", "));
-    assert_eq!(arg(reason_args::COMMAND_EVENT_TYPES), command.join(", "));
 }
 
 // ---------------------------------------------------------------- STRICT
@@ -358,11 +360,15 @@ fn a_strict_command_not_at_the_head_is_aborted_before_business_code() {
     for expected in [1, 2, 4, 7] {
         let store = store_at_three();
         let orders = Orders::new(&store);
-        let registry = registry_of(orders, ConflictMode::Unspecified, ConflictMode::Unspecified);
+        let registry = Arc::new(registry_of(
+            orders,
+            ConflictMode::Unspecified,
+            ConflictMode::Unspecified,
+        ));
         let failure = handled(&registry, &store, expecting(ADD_ITEM, expected), None)
             .expect_err("a status, not an answer");
         assert_eq!(mismatch_of(&failure), Some((expected, 3)), "{expected}");
-        assert_eq!(coded(&failure).grpc, GrpcCode::Aborted);
+        assert_eq!(coded(&failure).code, Code::Aborted);
         assert!(orders.seen().is_empty(), "business code is not invoked");
         assert_eq!(stored(&store), background_and(&[]));
     }
@@ -375,7 +381,11 @@ fn a_strict_command_not_at_the_head_is_aborted_before_business_code() {
 fn a_strict_command_losing_the_race_at_its_write_goes_back_never_re_run() {
     let store = store_at_three();
     let orders = Orders::racing(&store, 1, NOTE_ADDED);
-    let registry = registry_of(orders, ConflictMode::Unspecified, ConflictMode::Unspecified);
+    let registry = Arc::new(registry_of(
+        orders,
+        ConflictMode::Unspecified,
+        ConflictMode::Unspecified,
+    ));
     let failure = handled(&registry, &store, expecting(ADD_ITEM, 3), None).expect_err("a status");
     assert_eq!(mismatch_of(&failure), Some((3, 4)));
     assert_eq!(orders.seen().len(), 1, "business code is invoked once");
@@ -391,11 +401,11 @@ fn a_strict_command_losing_the_race_at_its_write_goes_back_never_re_run() {
 fn an_aggregate_handles_command_behind_the_head_is_handed_the_window() {
     let store = store_at_three();
     let orders = Orders::new(&store);
-    let registry = registry_of(
+    let registry = Arc::new(registry_of(
         orders,
         ConflictMode::AggregateHandles,
         ConflictMode::Unspecified,
-    );
+    ));
     let answer = handled(&registry, &store, expecting(ADD_ITEM, 1), None).unwrap();
     assert!(matches!(answer, Answer::Accepted(_)));
     let window = vec![(1, ITEM_ADDED.to_string()), (2, NOTE_ADDED.to_string())];
@@ -409,11 +419,11 @@ fn an_aggregate_handles_command_behind_the_head_is_handed_the_window() {
 fn an_aggregate_handles_command_at_the_head_is_handed_an_empty_window() {
     let store = store_at_three();
     let orders = Orders::new(&store);
-    let registry = registry_of(
+    let registry = Arc::new(registry_of(
         orders,
         ConflictMode::AggregateHandles,
         ConflictMode::Unspecified,
-    );
+    ));
     handled(&registry, &store, expecting(ADD_ITEM, 3), None).unwrap();
     let window = Vec::new();
     assert_eq!(orders.seen(), vec![Seen { head: 3, window }]);
@@ -426,11 +436,11 @@ fn an_aggregate_handles_command_at_the_head_is_handed_an_empty_window() {
 fn an_aggregate_handles_command_losing_the_race_is_handed_the_widened_window() {
     let store = store_at_three();
     let orders = Orders::racing(&store, 1, NOTE_ADDED);
-    let registry = registry_of(
+    let registry = Arc::new(registry_of(
         orders,
         ConflictMode::AggregateHandles,
         ConflictMode::Unspecified,
-    );
+    ));
     handled(&registry, &store, expecting(ADD_ITEM, 2), None).unwrap();
     let first = vec![(2, NOTE_ADDED.to_string())];
     let widened = vec![(2, NOTE_ADDED.to_string()), (3, NOTE_ADDED.to_string())];
@@ -450,6 +460,71 @@ fn an_aggregate_handles_command_losing_the_race_is_handed_the_widened_window() {
     assert_eq!(stored(&store), background_and(&[NOTE_ADDED, ITEM_ADDED]));
 }
 
+// ---------------------------------------------------------------- produced
+
+/// `payload` to the order stream from an event handler reacting to that
+/// stream's event 0.
+fn produced(payload: &str) -> CommandBook {
+    let trigger = crate::v1::EventRef {
+        stream: Some(order()),
+        sequence: Some(Sequence::at(0)),
+    };
+    let mut book = command(order(), any(payload)).id(1);
+    book.page_mut().provenance = Some(crate::v1::command_page::Provenance::Produced(
+        crate::v1::Produced {
+            causation: Some(trigger),
+            component: "desk".to_string(),
+            depth: 1,
+        },
+    ));
+    book
+}
+
+/// Why (decision 14.220, ruling 448): a handler's command is decided on its
+/// target as it is when it arrives, whatever the command's conflict mode, and
+/// however far the target has gone on since the event that led to it. Were the
+/// event's own sequence taken for one that the handler expects, a target that
+/// anybody else writes to would never take a handler's command.
+#[test]
+fn a_handlers_command_is_decided_on_its_target_as_it_is() {
+    use ConflictMode::{AggregateHandles, Commutative, Unspecified as Strict};
+    for mode in [Strict, AggregateHandles, Commutative] {
+        let store = store_at_three();
+        let orders = Orders::new(&store);
+        let registry = Arc::new(registry_of(orders, mode, ConflictMode::Unspecified));
+        handled(&registry, &store, produced(ADD_ITEM), None).expect("decided");
+        let at_the_head = Seen {
+            head: 3,
+            window: Vec::new(),
+        };
+        assert_eq!(orders.seen(), [at_the_head], "{mode:?}");
+        assert_eq!(stored(&store).len(), 4, "{mode:?}");
+    }
+}
+
+/// Why (AGG-SEQ-002, ruling 448): a handler's command that loses the race at
+/// its write is decided again on the new head, whatever its conflict mode and
+/// whatever came first: an ItemAdded, which it would not commute with. Answered
+/// to the handler instead, it would be a failure that nobody can mend, for no
+/// handler is told that its target moved.
+#[test]
+fn a_handlers_command_that_loses_the_race_is_decided_again() {
+    use ConflictMode::{AggregateHandles, Commutative, Unspecified as Strict};
+    for mode in [Strict, AggregateHandles, Commutative] {
+        let store = store_at_three();
+        let orders = Orders::racing(&store, 1, ITEM_ADDED);
+        let registry = Arc::new(registry_of(orders, mode, ConflictMode::Unspecified));
+        handled(&registry, &store, produced(ADD_ITEM), None).expect("decided");
+        let at = |head| Seen {
+            head,
+            window: Vec::new(),
+        };
+        assert_eq!(orders.seen(), [at(3), at(4)], "{mode:?}");
+        let both = background_and(&[ITEM_ADDED, ITEM_ADDED]);
+        assert_eq!(stored(&store), both, "{mode:?}");
+    }
+}
+
 // ---------------------------------------------------------------- COMMUTATIVE
 
 /// C-1016: a stale COMMUTATIVE command whose answered events are declared
@@ -460,7 +535,11 @@ fn an_aggregate_handles_command_losing_the_race_is_handed_the_widened_window() {
 fn a_stale_commutative_command_whose_pairs_are_declared_is_accepted_at_the_head() {
     let store = store_at_three();
     let orders = Orders::new(&store);
-    let registry = registry_of(orders, ConflictMode::Commutative, ConflictMode::Unspecified);
+    let registry = Arc::new(registry_of(
+        orders,
+        ConflictMode::Commutative,
+        ConflictMode::Unspecified,
+    ));
     let answer = handled(&registry, &store, expecting(ADD_ITEM, 2), None).unwrap();
     assert!(matches!(answer, Answer::Accepted(_)));
     assert_eq!(orders.seen().len(), 1);
@@ -480,7 +559,11 @@ fn a_stale_commutative_command_whose_pairs_are_declared_is_accepted_at_the_head(
 fn a_stale_commutative_commands_acceptance_is_logged_naming_its_pairs() {
     let store = store_at_three();
     let orders = Orders::new(&store);
-    let registry = registry_of(orders, ConflictMode::Commutative, ConflictMode::Unspecified);
+    let registry = Arc::new(registry_of(
+        orders,
+        ConflictMode::Commutative,
+        ConflictMode::Unspecified,
+    ));
     let logged = crate::testing::Logged::new();
     tracing::dispatcher::with_default(&logged.dispatch(), || {
         handled(&registry, &store, expecting(ADD_ITEM, 2), None).unwrap();
@@ -507,7 +590,11 @@ fn a_stale_commutative_commands_acceptance_is_logged_naming_its_pairs() {
 fn a_commutative_command_at_the_head_logs_no_acceptance() {
     let store = store_at_three();
     let orders = Orders::new(&store);
-    let registry = registry_of(orders, ConflictMode::Commutative, ConflictMode::Unspecified);
+    let registry = Arc::new(registry_of(
+        orders,
+        ConflictMode::Commutative,
+        ConflictMode::Unspecified,
+    ));
     let logged = crate::testing::Logged::new();
     tracing::dispatcher::with_default(&logged.dispatch(), || {
         handled(&registry, &store, expecting(ADD_ITEM, 3), None).unwrap();
@@ -522,10 +609,14 @@ fn a_commutative_command_at_the_head_logs_no_acceptance() {
 fn a_stale_commutative_command_with_an_undeclared_pair_is_aborted() {
     let store = store_at_three();
     let orders = Orders::new(&store);
-    let registry = registry_of(orders, ConflictMode::Unspecified, ConflictMode::Commutative);
+    let registry = Arc::new(registry_of(
+        orders,
+        ConflictMode::Unspecified,
+        ConflictMode::Commutative,
+    ));
     let failure =
         handled(&registry, &store, expecting(CHANGE_ADDRESS, 1), None).expect_err("a status");
-    assert_not_commutative(&failure, &[ITEM_ADDED, NOTE_ADDED], &[ADDRESS_CHANGED]);
+    assert_eq!(mismatch_of(&failure), Some((1, 3)), "{failure:?}");
     assert_eq!(orders.seen().len(), 1, "business code is invoked once");
     assert_eq!(stored(&store), background_and(&[]));
 }
@@ -535,7 +626,11 @@ fn a_stale_commutative_command_with_an_undeclared_pair_is_aborted() {
 fn a_commutative_command_at_the_head_has_nothing_to_check() {
     let store = store_at_three();
     let orders = Orders::new(&store);
-    let registry = registry_of(orders, ConflictMode::Unspecified, ConflictMode::Commutative);
+    let registry = Arc::new(registry_of(
+        orders,
+        ConflictMode::Unspecified,
+        ConflictMode::Commutative,
+    ));
     handled(&registry, &store, expecting(CHANGE_ADDRESS, 3), None).unwrap();
     assert_eq!(stored(&store), background_and(&[ADDRESS_CHANGED]));
 }
@@ -547,9 +642,13 @@ fn a_commutative_command_at_the_head_has_nothing_to_check() {
 fn a_commutative_command_losing_the_race_has_its_pairs_checked_again() {
     let store = store_at_three();
     let orders = Orders::racing(&store, 1, ORDER_CANCELLED);
-    let registry = registry_of(orders, ConflictMode::Commutative, ConflictMode::Unspecified);
+    let registry = Arc::new(registry_of(
+        orders,
+        ConflictMode::Commutative,
+        ConflictMode::Unspecified,
+    ));
     let failure = handled(&registry, &store, expecting(ADD_ITEM, 2), None).expect_err("a status");
-    assert_not_commutative(&failure, &[NOTE_ADDED, ORDER_CANCELLED], &[ITEM_ADDED]);
+    assert_eq!(mismatch_of(&failure), Some((2, 4)), "{failure:?}");
     let heads: Vec<u64> = orders.seen().iter().map(|seen| seen.head).collect();
     assert_eq!(heads, vec![3, 4]);
     assert_eq!(stored(&store), background_and(&[ORDER_CANCELLED]));
@@ -564,7 +663,7 @@ fn in_every_mode_an_expected_sequence_ahead_of_the_head_is_the_mismatch() {
     for mode in [ConflictMode::AggregateHandles, ConflictMode::Commutative] {
         let store = store_at_three();
         let orders = Orders::new(&store);
-        let registry = registry_of(orders, mode, ConflictMode::Unspecified);
+        let registry = Arc::new(registry_of(orders, mode, ConflictMode::Unspecified));
         let failure = handled(&registry, &store, expecting(ADD_ITEM, 5), None).expect_err("status");
         assert_eq!(mismatch_of(&failure), Some((5, 3)), "{mode:?}");
         assert!(orders.seen().is_empty(), "{mode:?}");
@@ -578,7 +677,7 @@ fn in_every_mode_a_window_longer_than_the_cap_is_the_mismatch() {
     for mode in [ConflictMode::AggregateHandles, ConflictMode::Commutative] {
         let store = store_at_three();
         let orders = Orders::new(&store);
-        let registry = registry_of(orders, mode, ConflictMode::Unspecified);
+        let registry = Arc::new(registry_of(orders, mode, ConflictMode::Unspecified));
         let failure =
             handled(&registry, &store, expecting(ADD_ITEM, 0), Some(2)).expect_err("a status");
         assert_eq!(mismatch_of(&failure), Some((0, 3)), "{mode:?}");
@@ -593,11 +692,11 @@ fn the_window_cap_is_a_thousand_events_by_default() {
     assert_eq!(crate::DEFAULT_WINDOW_CAP, 1000);
     let store = store_at_three();
     let orders = Orders::new(&store);
-    let registry = registry_of(
+    let registry = Arc::new(registry_of(
         orders,
         ConflictMode::AggregateHandles,
         ConflictMode::Unspecified,
-    );
+    ));
     handled(&registry, &store, expecting(ADD_ITEM, 0), None).unwrap();
     assert_eq!(orders.seen()[0].window.len(), 3);
 }
@@ -608,14 +707,15 @@ fn the_window_cap_is_a_thousand_events_by_default() {
 #[test]
 fn the_kernel_tells_the_window_cap_it_judges_by() {
     let store = store_at_three();
-    let registry = registry_of(
+    let registry = Arc::new(registry_of(
         Orders::new(&store),
         ConflictMode::Unspecified,
         ConflictMode::Unspecified,
-    );
-    let kernel = crate::Kernel::new(&registry);
+    ));
+    let kernel = crate::Kernel::new(Settings::new(registry.clone()));
     assert_eq!(kernel.window_capped_at(), crate::DEFAULT_WINDOW_CAP);
-    assert_eq!(kernel.window_cap(2).window_capped_at(), 2);
+    let capped = crate::Kernel::new(Settings::new(registry).window_cap(2));
+    assert_eq!(capped.window_capped_at(), 2);
 }
 
 // ---------------------------------------------------------------- refusals
@@ -626,7 +726,11 @@ fn the_kernel_tells_the_window_cap_it_judges_by() {
 fn a_declared_refusal_is_answered_refused() {
     let store = store_at_three();
     let orders = Orders::refusing(&store, ORDER_CLOSED);
-    let registry = registry_of(orders, ConflictMode::Unspecified, ConflictMode::Unspecified);
+    let registry = Arc::new(registry_of(
+        orders,
+        ConflictMode::Unspecified,
+        ConflictMode::Unspecified,
+    ));
     let answer = handled(
         &registry,
         &store,
@@ -653,14 +757,18 @@ fn an_undeclared_refusal_is_internal_undeclared_refusal() {
     for (payload, refusal) in [(ADD_ITEM, OUT_OF_STOCK), (CHANGE_ADDRESS, ORDER_CLOSED)] {
         let store = store_at_three();
         let orders = Orders::refusing(&store, refusal);
-        let registry = registry_of(orders, ConflictMode::Unspecified, ConflictMode::Unspecified);
+        let registry = Arc::new(registry_of(
+            orders,
+            ConflictMode::Unspecified,
+            ConflictMode::Unspecified,
+        ));
         let book = command(order(), any(payload)).id(1);
         let failure = handled(&registry, &store, book, None).expect_err("a bug");
         let coded = coded(&failure);
-        assert_eq!(coded.code, AngzarrReason::UndeclaredRefusal.as_str_name());
-        assert_eq!(coded.grpc, GrpcCode::Internal);
+        assert_eq!(coded.key, AngzarrReason::UndeclaredRefusal.as_str_name());
+        assert_eq!(coded.code, Code::Internal);
         use crate::v1::reason_args;
-        let arg = |name: &str| coded.extras.get(name).cloned().unwrap_or_default();
+        let arg = |name: &str| coded.args.get(name).cloned().unwrap_or_default();
         assert_eq!(arg(reason_args::COMMAND_TYPE), payload);
         assert_eq!(arg(reason_args::REFUSAL_TYPE), refusal);
         assert_eq!(stored(&store), background_and(&[]));

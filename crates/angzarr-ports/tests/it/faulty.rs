@@ -6,17 +6,17 @@
 #[cfg(not(all(feature = "contract", feature = "memory", feature = "faulty")))]
 compile_error!("FaultyStore's tests run on MemoryStore: run `just test` (every feature)");
 
+use angzarr_proto::time::SignedDuration;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
-use angzarr_ports::contract::{command, dead_letter, main_stream, page, snapshot};
+use angzarr_ports::contract::{command, fails, main_stream, page, put_snapshot, snapshot};
 use angzarr_ports::faulty::{At, Fault, FaultyStore, WriteRecord, INJECTED};
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::Purge;
 use angzarr_ports::{
-    Cause, DeadLetterAt, DeadLetterKey, DeadLetterStore, EventStore, ListStreams, Mark,
-    PositionKey, PositionStore, Processed, ReadStore, ReadUnit, SnapshotStore, StoreError,
-    StreamRef, Watch, Write,
+    Cause, DeadLetterStore, EventStore, ListStreams, Mark, PositionKey, PositionStore, Processed,
+    ReadStore, ReadUnit, SnapshotStore, StoreError, StreamRef, Watch, Write,
 };
 
 fn stream() -> StreamRef<'static> {
@@ -141,15 +141,21 @@ async fn a_new_script_replaces_the_faults_still_due() {
 async fn a_purge_takes_the_next_fault_and_counts_as_an_attempt() {
     let store = holding(2).await;
     store.fail([Fault::Unavailable, Fault::LandsThenFails]);
-    assert_eq!(store.purge(stream(), 2).await, Err(injected()));
+    assert_eq!(
+        store.purge(stream(), 2, &Default::default()).await,
+        Err(injected())
+    );
     assert_eq!(length(store.inner(), stream()).await, 2);
-    assert_eq!(store.purge(stream(), 2).await, Err(injected()));
+    assert_eq!(
+        store.purge(stream(), 2, &Default::default()).await,
+        Err(injected())
+    );
     assert_eq!(length(store.inner(), stream()).await, 3, "the tombstone");
     assert_eq!(store.attempts(), 2);
 }
 
 /// Why: the wrapper passes the purge port through in every build (the
-/// owner's rule, 2026-12-12: the port is visible where purge is not
+/// owner's rule: the port is visible where purge is not
 /// enabled). There the store underneath refuses and keeps the stream, and
 /// the wrapper answers its refusal unchanged and counts it as an attempt.
 #[cfg(not(feature = "purge"))]
@@ -157,7 +163,7 @@ async fn a_purge_takes_the_next_fault_and_counts_as_an_attempt() {
 async fn a_purge_where_it_is_not_enabled_answers_the_refusal_underneath() {
     let store = holding(2).await;
     assert_eq!(
-        store.purge(stream(), 2).await,
+        store.purge(stream(), 2, &Default::default()).await,
         Err(StoreError::PurgeNotEnabled)
     );
     assert_eq!(length(store.inner(), stream()).await, 2, "nothing removed");
@@ -170,10 +176,10 @@ async fn a_purge_conflict_names_the_purged_stream() {
     let store = holding(2).await;
     store.fail([Fault::Conflict]);
     assert_eq!(
-        store.purge(stream(), 2).await,
+        store.purge(stream(), 2, &Default::default()).await,
         Err(StoreError::conflict(stream(), 2, 3))
     );
-    assert_eq!(store.purge(stream(), 2).await, Ok(2));
+    assert_eq!(store.purge(stream(), 2, &Default::default()).await, Ok(2));
 }
 
 #[tokio::test]
@@ -266,7 +272,10 @@ async fn an_interleaving_at_any_runs_before_the_first_read_or_write() {
         match call {
             At::Read => drop(store.read(stream(), 0, None).await.unwrap()),
             At::Write => append(&store, stream(), 1).await.unwrap(),
-            _ => assert_eq!(store.purge(stream(), 1).await, purged(1)),
+            _ => assert_eq!(
+                store.purge(stream(), 1, &Default::default()).await,
+                purged(1)
+            ),
         }
         assert_eq!(runs.load(Ordering::SeqCst), 1, "{call:?}");
         assert!(store.ran(At::Any));
@@ -324,7 +333,7 @@ async fn an_interleaving_at_one_kind_of_call_waits_out_the_others() {
     append(&store, stream(), 1).await.unwrap();
     store.read(stream(), 0, None).await.unwrap();
     assert_eq!(runs.load(Ordering::SeqCst), 0);
-    store.purge(stream(), 2).await.unwrap();
+    store.purge(stream(), 2, &Default::default()).await.unwrap();
     assert_eq!(runs.load(Ordering::SeqCst), 1);
     assert!(!store.ran(At::UnitRead));
     let mut unit = store.begin_read().await.unwrap();
@@ -367,16 +376,11 @@ async fn every_write_is_recorded_as_it_was_made() {
         expected: 0,
         next: 4,
     }];
-    let letters = [dead_letter(
-        other(),
-        DeadLetterAt::Sequence(3),
-        "balances",
-        1,
-    )];
+    let failure = fails(other(), 4, 1, 1);
     store.fail([Fault::Sound, Fault::Unavailable]);
     let write = Write {
         marks: &positions,
-        dead_letters: &letters,
+        failure: Some(failure.failed()),
         ..Write::append("balances", stream(), 0, &pages)
     };
     store.write(write).await.unwrap();
@@ -391,21 +395,46 @@ async fn every_write_is_recorded_as_it_was_made() {
             WriteRecord {
                 wrote: Some((stream().to_cover(), 2)),
                 positions: vec![("balances".to_string(), other().to_cover(), 4)],
-                letters: vec![(
-                    other().to_cover(),
-                    DeadLetterAt::Sequence(3),
-                    "balances".to_string()
-                )],
+                failure: Some(("balances".to_string(), other().to_cover(), 4)),
+                snapshot: None,
                 landed: true,
             },
             WriteRecord {
                 wrote: None,
                 positions: vec![("balances".to_string(), other().to_cover(), 4)],
-                letters: vec![],
+                failure: None,
+                snapshot: None,
                 landed: false,
             },
         ]
     );
+}
+
+/// Why: a caller's test that its step fails whole when its snapshot cannot
+/// be written needs a store refusing the write that carries it, and a
+/// record of which write that was.
+#[tokio::test]
+async fn a_write_carrying_a_snapshot_fails_whole_as_its_snapshot_write_does() {
+    let store: FaultyStore<MemoryStore> = FaultyStore::default();
+    let refused = StoreError::discontinuous(stream(), 7, 9);
+    store.fail_snapshot_write_with(1, refused.clone());
+    append(&store, stream(), 0).await.unwrap();
+    let (kept, pages) = (snapshot(1, "1.0.0"), [page(1, 6)]);
+    let carrying = Write {
+        events: Some(angzarr_ports::Append {
+            stream: stream(),
+            expected: 1,
+            pages: &pages,
+            snapshot: Some(&kept),
+        }),
+        ..Write::by("ledger")
+    };
+    assert_eq!(store.write(carrying).await, Err(refused));
+    assert_eq!(length(store.inner(), stream()).await, 1, "nothing landed");
+    let made: Vec<_> = (store.writes().into_iter())
+        .map(|w| (w.snapshot, w.landed))
+        .collect();
+    assert_eq!(made, [(None, true), (Some(kept), false)]);
 }
 
 #[tokio::test]
@@ -423,10 +452,7 @@ async fn clones_share_one_store_and_one_script() {
 async fn every_other_port_is_the_inner_stores() {
     let store: FaultyStore<MemoryStore> = FaultyStore::default();
     let pages = [page(0, 6)];
-    let letters = [
-        dead_letter(stream(), DeadLetterAt::Sequence(0), "balances", 2),
-        dead_letter(stream(), DeadLetterAt::Sequence(1), "balances", 3),
-    ];
+    let failure = fails(stream(), 4, 1, 2);
     let key = PositionKey {
         handler: "balances",
         stream: stream(),
@@ -440,13 +466,12 @@ async fn every_other_port_is_the_inner_stores() {
     store
         .write(Write {
             marks: &positions,
-            dead_letters: &letters,
+            failure: Some(failure.failed()),
             ..Write::append(key.handler, stream(), 0, &pages)
         })
         .await
         .unwrap();
-    store
-        .write_snapshot(stream(), &snapshot(0, "1.0.0"))
+    put_snapshot(&store, stream(), &snapshot(0, "1.0.0"))
         .await
         .unwrap();
     assert_ne!(store.change_token().await.unwrap(), token);
@@ -482,156 +507,8 @@ async fn every_other_port_is_the_inner_stores() {
     );
     assert_eq!(unit.head(stream()).await.unwrap().next_sequence, 1);
     drop(unit);
-    assert_eq!(store.dead_letters(stream()).await.unwrap(), letters);
-    let letter_key = DeadLetterKey {
-        stream: stream(),
-        at: DeadLetterAt::Sequence(0),
-        component: "balances",
-    };
-    assert_eq!(
-        store.dead_letter(letter_key).await.unwrap(),
-        Some(letters[0].clone())
-    );
-    assert_eq!(
-        store.dead_lettered("ledger").await.unwrap(),
-        vec![stream().to_cover()]
-    );
-    let totals = DeadLetterKey {
-        at: DeadLetterAt::Sequence(1),
-        ..letter_key
-    };
-    assert_eq!(
-        store
-            .remove_dead_letters(&[letter_key, totals])
-            .await
-            .unwrap(),
-        2
-    );
-    store
-        .write(Write {
-            dead_letters: &letters,
-            ..Write::by("balances")
-        })
-        .await
-        .unwrap();
-    assert_eq!(store.drain_dead_letters(stream()).await.unwrap(), letters);
-    assert_eq!(store.dead_letters(stream()).await.unwrap(), vec![]);
-}
-
-/// The outbox passes through: entries written in a write are pending until
-/// cleared, read and cleared through the faulty store.
-#[tokio::test]
-async fn the_outbox_passes_through() {
-    use angzarr_ports::{Outbox, OutboxEntry};
-    let store = FaultyStore::new(MemoryStore::new());
-    let id = angzarr_ports::Uuid::from_bytes([9; 16]);
-    let entry = OutboxEntry {
-        id,
-        origin: "relay".to_string(),
-        message: angzarr_proto::Any::default(),
-        edition: None,
-        trigger: Default::default(),
-    };
-    let positions = [Mark {
-        stream: stream(),
-        expected: 0,
-        next: 1,
-    }];
-    let write = Write {
-        marks: &positions,
-        outbox: std::slice::from_ref(&entry),
-        ..Write::by("relay")
-    };
-    store.write(write).await.unwrap();
-    assert_eq!(store.pending(10).await.unwrap(), [entry]);
-    assert_eq!(store.clear("relay", &[id]).await.unwrap(), 1);
-    assert!(store.pending(10).await.unwrap().is_empty());
-}
-
-/// `relay`'s entry `id` (a byte), written pending through `store`.
-async fn owed_entry(store: &FaultyStore<MemoryStore>, id: u8) -> angzarr_ports::Uuid {
-    let id = angzarr_ports::Uuid::from_bytes([id; 16]);
-    let entry = angzarr_ports::OutboxEntry {
-        id,
-        origin: "relay".to_string(),
-        message: angzarr_proto::Any::default(),
-        edition: None,
-        trigger: Default::default(),
-    };
-    let write = Write {
-        outbox: std::slice::from_ref(&entry),
-        ..Write::by("relay")
-    };
-    store.write(write).await.unwrap();
-    id
-}
-
-/// The nth outbox clear fails, clearing nothing, and no other: through the
-/// outbox [`EventStore::outbox`] offers (what a coordinator holding the
-/// store as a plain store clears with) and the store's own `Outbox` alike,
-/// counted as one sequence of clears. Guards a caller's handling of a
-/// failed clear left untestable: the entry must stay pending, sent again.
-#[tokio::test]
-async fn the_nth_outbox_clear_fails_and_clears_nothing() {
-    use angzarr_ports::Outbox;
-    let store = FaultyStore::new(MemoryStore::new());
-    let (first, second) = (owed_entry(&store, 1).await, owed_entry(&store, 2).await);
-    store.fail_clear(2);
-    let offered = store
-        .outbox()
-        .expect("the store underneath keeps an outbox");
-    assert_eq!(offered.clear("relay", &[first]).await, Ok(1), "the first");
-    assert_eq!(
-        Outbox::clear(&store, "relay", &[second]).await,
-        Err(injected()),
-        "the second fails"
-    );
-    let pending: Vec<_> = (store.pending(10).await.unwrap().into_iter())
-        .map(|entry| entry.id)
-        .collect();
-    assert_eq!(pending, [second], "it cleared nothing");
-    assert_eq!(
-        offered.clear("relay", &[second]).await,
-        Ok(1),
-        "the next is sound"
-    );
-    assert_eq!(store.attempts(), 2, "a clear is no write's attempt");
-}
-
-/// A store underneath keeping no outbox is offered none through the faulty
-/// store either: the outbox is passed through, never made up.
-#[tokio::test]
-async fn no_outbox_is_offered_over_a_store_that_keeps_none() {
-    let store = FaultyStore::new(Bare(MemoryStore::new()));
-    assert!(store.outbox().is_none());
-}
-
-/// A store keeping no outbox: [`MemoryStore`]'s events, its outbox not
-/// offered.
-struct Bare(MemoryStore);
-
-impl EventStore for Bare {
-    async fn write(&self, write: Write<'_>) -> Result<angzarr_ports::Written, StoreError> {
-        self.0.write(write).await
-    }
-    async fn read(
-        &self,
-        stream: StreamRef<'_>,
-        from: u64,
-        to: Option<u64>,
-    ) -> Result<angzarr_ports::Slice, StoreError> {
-        self.0.read(stream, from, to).await
-    }
-    async fn find_command(
-        &self,
-        stream: StreamRef<'_>,
-        command_id: angzarr_ports::Uuid,
-    ) -> Result<Vec<angzarr_proto::v1::EventPage>, StoreError> {
-        self.0.find_command(stream, command_id).await
-    }
-    async fn covers(&self, aggregate: &str) -> Result<Vec<angzarr_proto::v1::Cover>, StoreError> {
-        self.0.covers(aggregate).await
-    }
+    let letters = store.letters(None, None, None, 9).await.unwrap();
+    assert_eq!(letters, [failure.letter("balances", letters[0].id.0)]);
 }
 
 /// The ports `FaultyStore` implements over its inner store, read from its
@@ -703,6 +580,10 @@ impl EventStore for Locking {
     ) -> Result<Vec<angzarr_proto::v1::EventPage>, StoreError> {
         self.0.find_command(stream, command_id).await
     }
+    async fn probe(&self) -> Result<(), StoreError> {
+        self.0.probe().await
+    }
+
     async fn covers(&self, aggregate: &str) -> Result<Vec<angzarr_proto::v1::Cover>, StoreError> {
         self.0.covers(aggregate).await
     }
@@ -714,8 +595,8 @@ impl EventStore for Locking {
         let _held = angzarr_ports::LockHeld::taken(Some(hook));
         self.0.write(write).await
     }
-    fn lock_wait(&self) -> Option<std::time::Duration> {
-        Some(std::time::Duration::from_secs(1))
+    fn lock_wait(&self) -> Option<SignedDuration> {
+        Some(SignedDuration::from_secs(1))
     }
 }
 
@@ -745,7 +626,7 @@ impl angzarr_ports::WriteLockHook for Told {
 #[tokio::test]
 async fn a_hooked_write_and_the_lock_wait_are_the_store_underneath_s() {
     let store = FaultyStore::new(Locking(MemoryStore::new()));
-    assert_eq!(store.lock_wait(), Some(std::time::Duration::from_secs(1)));
+    assert_eq!(store.lock_wait(), Some(SignedDuration::from_secs(1)));
     let told = Told::default();
     let pages = [page(0, 1)];
     let write = Write::append("ledger", stream(), 0, &pages);
@@ -794,4 +675,31 @@ async fn a_commit_through_the_wrapper_wakes_a_wait_armed_on_it() {
     append(&store, stream(), 0).await.unwrap();
     let woke = tokio::time::timeout(std::time::Duration::from_secs(5), woken).await;
     assert!(woke.is_ok(), "the commit woke the wait");
+}
+
+/// Why: a runtime's recovery from a full disk is tested on this store, so
+/// while its medium refuses, every kind of write must fail and land
+/// nothing, the test write with them; and when it takes writes again, each
+/// lands. A kind left out would let a test pass whose runtime writes past a
+/// full disk. A scripted fault is one write's: a test write is not failed
+/// by it, as a small write may land where a larger one did not.
+#[tokio::test]
+async fn a_medium_that_refuses_fails_every_write_and_the_probe_until_it_takes_them() {
+    let store = holding(1).await;
+    let full = StoreError::unwritable(Cause::new("x-disk-full", []));
+    store.refuse_writes(Some(full.clone()));
+    assert_eq!(append(&store, stream(), 1).await, Err(full.clone()));
+    assert_eq!(store.probe().await, Err(full.clone()));
+    assert_eq!(
+        store.purge(stream(), 1, &Default::default()).await,
+        Err(full)
+    );
+    assert_eq!(length(store.inner(), stream()).await, 1);
+
+    store.refuse_writes(None);
+    assert_eq!(append(&store, stream(), 1).await, Ok(()));
+    store.fail([Fault::Unavailable]);
+    assert_eq!(store.probe().await, Ok(()), "a scripted fault is a write's");
+    assert_eq!(append(&store, stream(), 2).await, Err(injected()));
+    assert_eq!(store.probes(), 2);
 }

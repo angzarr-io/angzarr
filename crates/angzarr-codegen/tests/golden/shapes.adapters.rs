@@ -15,7 +15,7 @@ pub mod adapters {
         use super::*;
         #[allow(unused_imports)]
         use crate::domain::catalog::*;
-        /// `shapes.catalog.v1.CatalogState`, delegating to `crate::domain::catalog::Catalog` on its implementation, `crate::default_catalog::DefaultCatalog` unless another is named.
+        /// `shapes.catalog.v1.Catalog`, delegating to `crate::domain::catalog::Catalog` on its implementation, `crate::default_catalog::DefaultCatalog` unless another is named.
         #[derive(Clone, Debug, Default, PartialEq)]
         pub struct Catalog<
             I: crate::domain::catalog::Catalog = crate::default_catalog::DefaultCatalog,
@@ -32,10 +32,10 @@ pub mod adapters {
         impl<I: crate::domain::catalog::Catalog> Catalog<I> {
             fn list_item(
                 &self,
-                cmd: ListItem,
+                cmd: &ListItem,
                 ctx: &Context,
             ) -> Result<Emit<Self>, Failed<ItemRefused>> {
-                crate::domain::catalog::Catalog::list_item(&self.0, &cmd, ctx)
+                crate::domain::catalog::Catalog::list_item(&self.0, cmd, ctx)
                     .map(Self::list_item_emits)
             }
             /// A decision's events, in order, and its continuation.
@@ -48,6 +48,9 @@ pub mod adapters {
                                 Emit::none(),
                                 |emit, next| emit.and(Self::list_item_emits(next)),
                             )
+                    }
+                    ListItemEmits::AndEnd(events) => {
+                        Self::list_item_emits(*events).and_end().into_answer()
                     }
                     ListItemEmits::Then(first, step) => {
                         Self::list_item_emits(*first)
@@ -106,34 +109,11 @@ pub mod adapters {
         }
         impl<I: crate::domain::catalog::Catalog> ::angzarr_embedded::State
         for Catalog<I> {
-            type Anchor = <<Self as ::angzarr_embedded::markup::Snapshots>::Anchor as ::angzarr_embedded::markup::DomainMessage>::Wire;
-            fn snapshot(&self) -> ::core::option::Option<Self::Anchor> {
-                ::angzarr_embedded::markup::snapshot_wire(self)
-            }
-            fn restore(
-                &mut self,
-                anchor: Self::Anchor,
-            ) -> ::core::result::Result<(), ::angzarr_embedded::markup::Report> {
-                ::angzarr_embedded::markup::restore_wire(self, anchor)
-            }
+            type Anchor = ();
         }
         impl<
             I: crate::domain::catalog::Catalog,
         > ::angzarr_embedded::markup::Decides<ListItem> for Catalog<I> {}
-        /// Its snapshots: the implementation's, as its interface takes them.
-        impl<I: crate::domain::catalog::Catalog> ::angzarr_embedded::markup::Snapshots
-        for Catalog<I> {
-            type Anchor = crate::domain::catalog::CatalogState;
-            fn snapshot(&self) -> Option<crate::domain::catalog::CatalogState> {
-                crate::domain::catalog::Catalog::snapshot(&self.0)
-            }
-            fn restore(
-                &mut self,
-                anchor: crate::domain::catalog::CatalogState,
-            ) -> Result<(), ::angzarr_embedded::markup::Report> {
-                crate::domain::catalog::Catalog::restore(&mut self.0, anchor)
-            }
-        }
     }
     pub use self::shapes_catalog_v1::*;
     /// The adapters of `shapes.order.v1`'s components, reading its layer.
@@ -142,7 +122,7 @@ pub mod adapters {
         use super::*;
         #[allow(unused_imports)]
         use crate::domain::order::*;
-        /// `shapes.order.v1.OrderState`, delegating to `crate::domain::order::Order` on its implementation, `crate::default_order::DefaultOrder` unless another is named.
+        /// `shapes.order.v1.Order`, delegating to `crate::domain::order::Order` on its implementation, `crate::default_order::DefaultOrder` unless another is named.
         #[derive(Clone, Debug, Default, PartialEq)]
         pub struct Order<
             I: crate::domain::order::Order = crate::default_order::DefaultOrder,
@@ -159,10 +139,10 @@ pub mod adapters {
         impl<I: crate::domain::order::Order> Order<I> {
             fn place_order(
                 &self,
-                cmd: PlaceOrder,
+                cmd: &PlaceOrder,
                 ctx: &Context,
             ) -> Result<Emit<Self>, Failed<OrderRefused>> {
-                crate::domain::order::Order::place_order(&self.0, &cmd, ctx)
+                crate::domain::order::Order::place_order(&self.0, cmd, ctx)
                     .map(Self::place_order_emits)
             }
             /// A decision's events, in order, and its continuation.
@@ -175,6 +155,9 @@ pub mod adapters {
                                 Emit::none(),
                                 |emit, next| emit.and(Self::place_order_emits(next)),
                             )
+                    }
+                    PlaceOrderEmits::AndEnd(events) => {
+                        Self::place_order_emits(*events).and_end().into_answer()
                     }
                     PlaceOrderEmits::Then(first, step) => {
                         Self::place_order_emits(*first)

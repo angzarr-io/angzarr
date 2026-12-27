@@ -10,105 +10,116 @@ syntax = "proto3";
 package kinds.v1;
 import "io/angzarr/v1/options.proto";
 
-message LedgerState {
+message Ledger {
   option (io.angzarr.v1.component) = {
     component_name: "ledger"
     aggregate: {aggregate: "ledger"}
   };
+  message Takes {
+    Post post = 1;
+    Open open = 2;
+    Four four = 3;
+    Maybe maybe = 4;
+    MaybeBoth maybe_both = 5;
+    Batch batch = 6;
+    Raw raw = 7;
+    Arrived arrived = 8;
+    Swept swept = 9;
+  }
 }
 
 message Post {
-  option (io.angzarr.v1.command) = {
-    component: "kinds.v1.LedgerState"
-    emits: "kinds.v1.Posted"
-    refuses: "kinds.v1.PostRefused"
-    refuses: "kinds.v1.Unreasoned"
-    refuses: "kinds.v1.Listed"
-    refuses: "kinds.v1.Elsewhere"
-    refuses: "kinds.v1.Mislabeled"
-  };
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    Posted posted = 1;
+  }
+  message Refuses {
+    PostRefused post_refused = 1;
+    Unreasoned unreasoned = 2;
+    Listed listed = 3;
+    Elsewhere elsewhere = 4;
+    Mislabeled mislabeled = 5;
+  }
 }
 
-message Posted {
-  option (io.angzarr.v1.event) = {component: "kinds.v1.LedgerState"};
-  option (io.angzarr.v1.event) = {component: "kinds.v1.LedgerView"};
-  option (io.angzarr.v1.event) = {component: "kinds.v1.Tally"};
-}
+message Posted {}
 
-message Noted {
-  option (io.angzarr.v1.event) = {component: "kinds.v1.LedgerState"};
-  option (io.angzarr.v1.event) = {component: "kinds.v1.LedgerAuditPolicy"};
-  option (io.angzarr.v1.event) = {component: "kinds.v1.Tally"};
-}
+message Noted {}
 
 // Two emits types (every handling a list, decision 14.75).
 message Open {
-  option (io.angzarr.v1.command) = {
-    component: "kinds.v1.LedgerState"
-    emits: ["kinds.v1.Posted", "kinds.v1.Noted"]
-  };
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    Posted posted = 1;
+    Noted noted = 2;
+  }
 }
 
 // Four emits types.
 message Four {
-  option (io.angzarr.v1.command) = {
-    component: "kinds.v1.LedgerState"
-    emits: ["kinds.v1.Posted", "kinds.v1.Noted", "kinds.v1.Cleared", "kinds.v1.Closed"]
-  };
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    Posted posted = 1;
+    Noted noted = 2;
+    Cleared cleared = 3;
+    Closed closed = 4;
+  }
 }
 
-message Cleared {
-  option (io.angzarr.v1.event) = {component: "kinds.v1.LedgerState"};
-}
+message Cleared {}
 
-message Closed {
-  option (io.angzarr.v1.event) = {component: "kinds.v1.LedgerState"};
-}
+message Closed {}
 
 // One emits type.
 message Maybe {
-  option (io.angzarr.v1.command) = {
-    component: "kinds.v1.LedgerState"
-    emits: "kinds.v1.Posted"
-  };
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    Posted posted = 1;
+  }
 }
 
 // Two emits types, or nothing.
 message MaybeBoth {
-  option (io.angzarr.v1.command) = {
-    component: "kinds.v1.LedgerState"
-    emits: ["kinds.v1.Posted", "kinds.v1.Noted"]
-  };
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    Posted posted = 1;
+    Noted noted = 2;
+  }
 }
 
 // Refusing: each step returns the handler's own failure.
 message Batch {
-  option (io.angzarr.v1.command) = {
-    component: "kinds.v1.LedgerState"
-    emits: ["kinds.v1.Posted", "kinds.v1.Noted"]
-    refuses: "kinds.v1.PostRefused"
-  };
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    Posted posted = 1;
+    Noted noted = 2;
+  }
+  message Refuses {
+    PostRefused post_refused = 1;
+  }
 }
 
-// No emits: it answers no event (its emits type has no variant).
+// No Emits: it answers no event (its emits type has no variant).
 message Raw {
-  option (io.angzarr.v1.command) = {component: "kinds.v1.LedgerState"};
+  option (io.angzarr.v1.command) = {};
 }
 
 // A fact of two emits types.
 message Arrived {
-  option (io.angzarr.v1.fact) = {
-    component: "kinds.v1.LedgerState"
-    emits: ["kinds.v1.Posted", "kinds.v1.Noted"]
-  };
+  option (io.angzarr.v1.fact) = {};
+  message Emits {
+    Posted posted = 1;
+    Noted noted = 2;
+  }
 }
 
 // A fact of two emits types, again.
 message Swept {
-  option (io.angzarr.v1.fact) = {
-    component: "kinds.v1.LedgerState"
-    emits: ["kinds.v1.Posted", "kinds.v1.Noted"]
-  };
+  option (io.angzarr.v1.fact) = {};
+  message Emits {
+    Posted posted = 1;
+    Noted noted = 2;
+  }
 }
 
 enum Tone {
@@ -177,27 +188,29 @@ message Mislabeled {
 }
 
 // A second aggregate, a source of the projector.
-message AuditState {
+message Audit {
   option (io.angzarr.v1.component) = {
     component_name: "audit"
     aggregate: {aggregate: "audit"}
   };
+  message Takes {
+    RunAudit run_audit = 1;
+  }
 }
 
 // Refusing two types: a policy translating it is handed their choice.
 message RunAudit {
-  option (io.angzarr.v1.command) = {
-    component: "kinds.v1.AuditState"
-    emits: "kinds.v1.Audited"
-    refuses: "kinds.v1.PostRefused"
-    refuses: "kinds.v1.Unreasoned"
-  };
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    Audited audited = 1;
+  }
+  message Refuses {
+    PostRefused post_refused = 1;
+    Unreasoned unreasoned = 2;
+  }
 }
 
-message Audited {
-  option (io.angzarr.v1.event) = {component: "kinds.v1.AuditState"};
-  option (io.angzarr.v1.event) = {component: "kinds.v1.LedgerView"};
-}
+message Audited {}
 
 // One projector of both aggregates.
 message LedgerView {
@@ -205,7 +218,10 @@ message LedgerView {
     component_name: "projector-ledger-view"
     projector: {}
   };
-  int64 seen = 1;
+  message Follows {
+    Posted posted = 1;
+    Audited audited = 2;
+  }
 }
 
 // A second projector of the ledger, which an application may write by hand
@@ -215,12 +231,23 @@ message Tally {
     component_name: "projector-tally"
     projector: {}
   };
+  message Follows {
+    Posted posted = 1;
+    Noted noted = 2;
+  }
 }
 
 // Each Noted on the ledger audits the same root.
 message LedgerAuditPolicy {
   option (io.angzarr.v1.component) = {
     component_name: "policy-ledger-audit"
-    policy: {output_aggregate: "audit" sends: ["kinds.v1.RunAudit", "kinds.v1.Arrived"]}
+    policy: {}
   };
+  message Follows {
+    Noted noted = 1;
+  }
+  message Sends {
+    RunAudit run_audit = 1;
+    Arrived arrived = 2;
+  }
 }

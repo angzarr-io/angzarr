@@ -7,18 +7,16 @@
 //! is the books (`CommandBook` for a command, `ReferenceBook` for a fact;
 //! decision 14.119) and their pages, each with its provenance oneof (a
 //! client's `ClientProvenance` with its `Handling`, an external fact's
-//! `FactOrigin`, or an event handler's `Produced`), covers, `Sequence`
-//! (`(sequence, sub)`, with `sub_count` on the first part of an upcast
-//! split; decision 14.123), `EventPage` (its body an `event` or a
+//! `FactOrigin`, or an event handler's `Produced`), covers, `Sequence`,
+//! `EventPage` (its body an `event` or a
 //! `meta_event`; decision 14.106) and `EventMeta` (its causation a `command`
 //! or a `fact`, each with its input's id and provenance; decisions 14.102
-//! and 14.127), `EventRef`, snapshots, `DeliveryOutcome`, `Projection`,
-//! dead letters (`AngzarrDeadLetter`, with its `why` oneof; decisions 14.101
-//! and 14.107), `ComponentDescriptor` with its per-kind oneof (decision
+//! and 14.127), `EventRef`, snapshots, `DeliveryOutcome`, `HandlerResult`,
+//! dead letters (`AngzarrDeadLetter`, its first and its latest failure), `ComponentDescriptor` with its per-kind oneof (decision
 //! 14.78) and `ComponentKind`, the `options.proto` option messages and
 //! `ConflictMode` (prost skips the `extend` declarations, so option values
-//! are read from descriptors), the meta-events (`MetaEvent`,
-//! `EditionCreated`, `EditionEnded`) and `EditionSummary`, and core's
+//! are read from descriptors), the meta-events (`MetaEvent`'s
+//! `StreamEnded`, and `StreamDeleted`), and core's
 //! reason keys from `reasons.proto`: one enum, `AngzarrReason` (decision
 //! 14.104), a key travelling as its value's full name, `as_str_name()`,
 //! never its number, with its args and its [`ReasonSurface`] generated from
@@ -26,8 +24,9 @@
 //! aggregate, so [`Any::from_msg`] yields type URLs of the form
 //! `/io.angzarr.v1.EventPage`.
 //!
-//! [`Any`] (`google::protobuf::Any`) is generated here, not taken from
-//! prost-types, so its `value` is a [`bytes::Bytes`]: a payload passes
+//! [`Any`] is this crate's own, not taken from prost-types: its `value` reads
+//! as a [`bytes::Bytes`], and a message made in this process is carried as the
+//! object it is, encoded when its bytes are first read. A payload passes
 //! through undecoded and uncopied. Decoded from a `Bytes` buffer it is a
 //! slice of that buffer, and every clone of a page or book (one per
 //! consumer of a fan-out) shares the payload's one allocation. Every
@@ -54,11 +53,21 @@
 //! through `Display`/`FromStr`, conversions to and from `[u8; 16]` and
 //! [`uuid::Uuid`] (re-exported), and the UUIDv5 derivations
 //! [`ids::compute_root`], [`ids::reaction_id`],
-//! [`ids::external_fact_id`] and [`ids::external_fact_correlation`].
+//! [`ids::external_fact_id`] and [`ids::marked_fact_id`].
 //!
-//! [`split`] splices an upcaster's answer into a stream's pages, a split
-//! event's parts in its place (decision 14.123), for every runtime that
-//! upcasts.
+//! [`CodedError`] is the one coded form of an error: a status, a key, its
+//! args and the errors it lists (decision 14.37). It is here, in the leaf
+//! and without tonic, so a component's trait, its in-process client and its
+//! gRPC client answer the one type; angzarr-proto-status turns it into a
+//! gRPC status and back. [`Deadline`] is the one form of how long a call
+//! may take, which every service's trait takes beside its message.
+//!
+//! [`time`] has the types that angzarr's public interface gives instants and
+//! durations, `jiff`'s [`Timestamp`](time::Timestamp) and
+//! [`SignedDuration`](time::SignedDuration), which can be compared and
+//! calculated with; [`WireTime`](time::WireTime), the one way between them and
+//! the wire's; and [`TimeLimit`](time::TimeLimit), what every method that
+//! takes a duration takes.
 //!
 //! [`MaybeSend`], [`MaybeSync`] and [`BoxFuture`] are the one bound that
 //! differs by target: `Send` (or `Sync`) on every target but `wasm32`, and
@@ -70,12 +79,12 @@
 //! angzarr-embedded re-export it).
 //!
 //! [`protos`] embeds the `.proto` sources themselves, for dependents whose
-//! own protos import angzarr's (the `component`, `command`, `fact` and
-//! `event` options), and [`FILE_DESCRIPTOR_SET`] their compiled descriptors,
+//! own protos import angzarr's (the `component`, `command` and `fact`
+//! options), and [`FILE_DESCRIPTOR_SET`] their compiled descriptors,
 //! for a gRPC reflection server.
 //!
-//! A dependency leaf (beyond prost, only `bytes`, `uuid` without default
-//! features and rust-support's pure `tidemark` registry) that builds for
+//! A dependency leaf (beyond prost, only `bytes`, `uuid` and `jiff` without
+//! default features and rust-support's pure `tidemark` registry) that builds for
 //! `wasm32-unknown-unknown`.
 //!
 //! Module nesting mirrors proto package segments exactly so prost's
@@ -108,12 +117,11 @@ pub mod io {
 }
 
 /// The vendored googleapis types core's protos import: `google.rpc.Code`,
-/// the type of a reason key's `grpc_status` (decision 14.104); and the
-/// well-known `google.protobuf.Any`, generated with a `Bytes` value.
+/// the type of a reason key's `grpc_status` (decision 14.104).
 pub mod google {
-    /// The well-known `Any`: a payload's type URL and its encoded bytes
-    /// (google/protobuf/any.proto).
-    pub mod protobuf {
+    /// The well-known `Any` as it is on the wire (google/protobuf/any.proto),
+    /// with a `Bytes` value: what [`crate::Any`] reads and writes by.
+    pub(crate) mod protobuf {
         include!(concat!(env!("OUT_DIR"), "/google.protobuf.rs"));
     }
 
@@ -138,7 +146,20 @@ pub enum ReasonSurface {
     Readiness,
 }
 
-pub use google::protobuf::Any;
+impl ReasonSurface {
+    /// The status a key of this surface travels with; none for a readiness
+    /// refusal.
+    pub fn status(self) -> Option<google::rpc::Code> {
+        match self {
+            ReasonSurface::GrpcStatus(code) => Some(code),
+            ReasonSurface::Readiness => None,
+        }
+    }
+}
+
+pub use any::Any;
+pub use coded_error::{CodedError, FoldAt, PayloadKind, RetryableStatus};
+pub use deadline::Deadline;
 pub use io::angzarr::v1;
 pub use send::{BoxFuture, MaybeSend, MaybeSync, Spawn};
 
@@ -173,12 +194,17 @@ pub fn reason_key_args(key: &str) -> Option<&'static [&'static str]> {
 }
 
 mod any;
+mod coded_error;
+mod deadline;
 mod diagnostic;
+mod edition;
 pub mod ids;
+#[doc(hidden)]
+pub mod payload;
 pub mod protos;
 mod send;
 mod sequence;
-pub mod split;
+pub mod time;
 pub mod wire;
 mod wire_fields;
 

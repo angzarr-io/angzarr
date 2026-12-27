@@ -3,7 +3,7 @@
 //! The version type is `angzarr-proto`'s, where the decoders and the
 //! old-to-new mapping live.
 
-pub use angzarr_proto::wire::{Shape, WireVersion};
+pub use angzarr_proto::wire::WireVersion;
 
 /// A store's stamp: every row is of a version in `oldest..=newest`.
 /// `oldest` is a lower bound (a purge does not recompute it); `newest` is

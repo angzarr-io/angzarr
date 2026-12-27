@@ -3,16 +3,17 @@
 //! and apply in order; a `then` step decides on the state after the events
 //! before it and refuses the whole decision; replay and resume build from
 //! the registry's factory; its events carry the app's version; it
-//! snapshots as its anchor's wire type; and a COMMUTATIVE command is
+//! declares its anchor its state and snapshots as its wire type; and a COMMUTATIVE command is
 //! accepted stale.
 
+use angzarr_embedded::WireError;
 use angzarr_embedded::coded_diagnostic::Diagnostic as _;
 use angzarr_embedded::markup::DomainMessage;
 use angzarr_embedded::testing::Ready as _;
 use angzarr_embedded::{
-    Aggregate, Answer, CommandBookExt as _, Envelope, MemoryDeadLetters, Payload, State, Stream,
-    type_name,
+    Aggregate, Answer, CommandBookExt as _, Envelope, Payload, State, Stream, type_name,
 };
+use angzarr_proto::time::{SignedDuration, Timestamp, WireTime};
 
 use super::*;
 use crate::adapters;
@@ -92,19 +93,20 @@ mod payloads {
             <adapters::Wallet as Aggregate>::Command::type_urls(),
             WalletCommand::type_urls()
         );
-        assert_eq!(command.to_any().type_url, "/surface.v1.Open");
-        assert_eq!(event.to_any().type_url, "/surface.v1.Closed");
+        assert_eq!(command.into_any().type_url, "/surface.v1.Open");
+        assert_eq!(event.into_any().type_url, "/surface.v1.Closed");
     }
 }
 
 mod emits {
     use super::*;
+    use std::sync::Arc;
 
     /// Two events joined by `and` are recorded and applied in their
     /// order.
     #[test]
     fn events_joined_by_and_are_recorded_and_applied_in_order() {
-        let registry = registry();
+        let registry = Arc::new(registry());
         let mut wallet = stream::<adapters::Wallet>();
 
         let events = run(&mut wallet, &registry, 1, any(Open { bonus: 5 }));
@@ -127,7 +129,7 @@ mod emits {
     /// the command.
     #[test]
     fn any_number_of_events_are_recorded_and_applied_in_order() {
-        let registry = registry();
+        let registry = Arc::new(registry());
         let mut wallet = opened(&registry, 25);
 
         let events = run(&mut wallet, &registry, 2, any(Sweep { chunk: 10 }));
@@ -146,7 +148,7 @@ mod emits {
     /// One event, or `none()`: no event, and nothing committed.
     #[test]
     fn none_records_and_commits_nothing() {
-        let registry = registry();
+        let registry = Arc::new(registry());
         let mut wallet = opened(&registry, 0);
 
         let first = run(&mut wallet, &registry, 2, any(Close {}));
@@ -161,13 +163,14 @@ mod emits {
 
 mod continuation {
     use super::*;
+    use std::sync::Arc;
 
     /// The `then` step runs on the wallet with the deposit applied: 120
     /// deposited is at the reward's threshold only once it is in the
     /// balance, and both events are one command's.
     #[test]
     fn a_step_sees_the_state_after_the_events_before_it() {
-        let registry = registry();
+        let registry = Arc::new(registry());
         let mut wallet = opened(&registry, 0);
 
         let events = run(&mut wallet, &registry, 2, any(Deposit { cents: 120 }));
@@ -200,7 +203,7 @@ mod continuation {
     /// handler returned is not committed either.
     #[test]
     fn a_refusal_in_a_step_refuses_the_whole_decision() {
-        let registry = registry();
+        let registry = Arc::new(registry());
         let mut wallet = opened(&registry, 5);
         let before = wallet.state().0.clone();
 
@@ -215,16 +218,23 @@ mod continuation {
 
 mod construction {
     use super::*;
+    use std::sync::Arc;
 
     /// Replay starts from the registered factory, not `Default`: the
     /// rebuilt wallet's implementation carries the factory's
     /// configuration, and its handlers and steps decide under it.
     #[test]
     fn replay_starts_from_the_registered_factory() {
-        let mut original = opened(&registry(), 0);
-        run(&mut original, &registry(), 2, any(Deposit { cents: 50 })).unwrap();
+        let mut original = opened(&Arc::new(registry()), 0);
+        run(
+            &mut original,
+            &Arc::new(registry()),
+            2,
+            any(Deposit { cents: 50 }),
+        )
+        .unwrap();
         let pages: Vec<_> = original.events().iter().map(Envelope::page).collect();
-        let registry = configured(WalletConfig { limit: 60 });
+        let registry = Arc::new(configured(WalletConfig { limit: 60 }));
 
         let mut rebuilt =
             Stream::<adapters::Wallet>::replay(original.cover().clone(), &pages, &registry)
@@ -242,7 +252,7 @@ mod construction {
     /// snapshot holds, survives.
     #[test]
     fn a_resumed_aggregate_keeps_its_factorys_configuration() {
-        let registry = configured(WalletConfig { limit: 60 });
+        let registry = Arc::new(configured(WalletConfig { limit: 60 }));
         let mut wallet = Stream::<adapters::Wallet>::replay(
             stream::<adapters::Wallet>().cover().clone(),
             &[],
@@ -274,13 +284,14 @@ mod construction {
 
 mod registration {
     use super::*;
+    use std::sync::Arc;
 
     /// A generated aggregate's rules version is its crate's build version
     /// (`CARGO_PKG_VERSION`, the version angzarr-build writes into its
     /// descriptor), and its events are recorded under it.
     #[test]
     fn its_events_carry_its_crates_build_version() {
-        let registry = registry();
+        let registry = Arc::new(registry());
         assert_eq!(
             registry.catalog().rules_version("wallet").as_deref(),
             Some(env!("CARGO_PKG_VERSION"))
@@ -295,14 +306,15 @@ mod registration {
 
 mod snapshot {
     use super::*;
+    use std::sync::Arc;
 
-    /// An implementation overriding its interface's `snapshot` and
-    /// `restore` offers its state as its anchor's wire type, the state
+    /// An implementation of its interface's `snapshot` and `restore`
+    /// offers its state as its declared state's wire type, the state
     /// type it registers, and a stream resumed from it holds the same
     /// state.
     #[test]
     fn an_overriding_implementation_offers_its_anchor_and_resumes_from_it() {
-        let registry = registry();
+        let registry = Arc::new(registry());
         let mut wallet = opened(&registry, 0);
         run(&mut wallet, &registry, 2, any(Deposit { cents: 120 })).unwrap();
 
@@ -349,7 +361,8 @@ mod snapshot {
                 rewarded: false,
                 balance: Some(wire::Balance {
                     cents: 4,
-                    last_moved_at: Some(at(1)),
+                    last_moved_at: Some(WireTime::of(at(1))),
+                    ..wire::Balance::default()
                 }),
             }
         );
@@ -368,17 +381,73 @@ mod snapshot {
         State::restore(&mut wallet, seven).unwrap();
         assert_eq!(wallet.0, holding(7, 1));
     }
+
+    /// Why (ruling 543): a field that holds an instant or a duration is jiff's,
+    /// however it holds it: `optional`, a list or a map. One that does not exist is
+    /// refused naming its field in each, never skipped or moved to another; one
+    /// before 1970 is the same instant on the way back, though the two types write
+    /// its fraction differently.
+    #[test]
+    fn a_time_is_jiffs_in_every_shape_of_a_field() {
+        let before = Timestamp::new(-1, -500_000_000).expect("an instant");
+        let half = SignedDuration::from_millis(-500);
+        let balance = Balance {
+            cents: 4,
+            last_moved_at: Some(before),
+            statements: vec![at(1), before],
+            cooling_off: [("card".to_string(), half)].into(),
+        };
+        let sent = wire::Balance::from(balance.clone());
+        let written = prost_types::Timestamp {
+            seconds: -2,
+            nanos: 500_000_000,
+        };
+        assert_eq!(sent.last_moved_at, Some(written));
+        assert_eq!(Balance::try_from(sent.clone()), Ok(balance));
+
+        let none = prost_types::Timestamp {
+            seconds: 1,
+            nanos: 2_000_000_000,
+        };
+        let mixed = prost_types::Duration {
+            seconds: 1,
+            nanos: -1,
+        };
+        let faults = [
+            wire::Balance {
+                last_moved_at: Some(none),
+                ..sent.clone()
+            },
+            wire::Balance {
+                statements: vec![written, none],
+                ..sent.clone()
+            },
+            wire::Balance {
+                cooling_off: [("card".to_string(), mixed)].into(),
+                ..sent
+            },
+        ];
+        let fields = ["last_moved_at", "statements", "cooling_off"];
+        for (fault, field) in faults.into_iter().zip(fields) {
+            let refused = WireError::NotATime {
+                message: "surface.v1.Balance",
+                field,
+            };
+            assert_eq!(Balance::try_from(fault), Err(refused));
+        }
+    }
 }
 
 mod refusals {
     use super::*;
+    use std::sync::Arc;
 
     /// `?` on the wallet's own refusal inside an interface method refuses
     /// the command with it (the generated `Failed` takes it by `From`),
     /// as returning it does; nothing is committed or applied.
     #[test]
     fn the_aggregates_own_refusal_refuses_by_question_mark() {
-        let registry = registry();
+        let registry = Arc::new(registry());
         let mut wallet = opened(&registry, 5);
         let before = wallet.state().0.clone();
 
@@ -405,6 +474,7 @@ mod refusals {
 
 mod conflict {
     use super::*;
+    use std::sync::Arc;
 
     /// The proto's conflict declarations reach the kernel (decision
     /// 14.122): Note is COMMUTATIVE and Noted commutes with Noted, so a
@@ -412,17 +482,17 @@ mod conflict {
     /// ABORTED.
     #[test]
     fn a_commutative_command_is_accepted_at_the_head_when_stale() {
-        let registry = registry();
-        let (store, log) = (Mem::new(), MemoryDeadLetters::new());
+        let registry = Arc::new(registry());
+        let store = Mem::new();
         let open = send("wallet", 1, any(Open { bonus: 0 }), None);
-        handle::<adapters::Wallet>(&store, &registry, &log, 1, open).unwrap();
+        handle::<adapters::Wallet>(&store, &registry, 1, open).unwrap();
         let cover = send("wallet", 1, any(Note {}), None).cover.unwrap();
         let opened = pages(&store, &cover).unwrap_or_default().len() as u64;
         let note = send("wallet", 2, any(Note {}), None);
-        handle::<adapters::Wallet>(&store, &registry, &log, 2, note).unwrap();
+        handle::<adapters::Wallet>(&store, &registry, 2, note).unwrap();
         // Read before the second note: its window holds that note alone.
         let stale = send("wallet", 3, any(Note {}), None).at(opened);
-        let answer = handle::<adapters::Wallet>(&store, &registry, &log, 3, stale);
+        let answer = handle::<adapters::Wallet>(&store, &registry, 3, stale);
         assert!(matches!(answer, Ok(Answer::Accepted(_))), "{answer:?}");
         use angzarr_embedded::GeneratedDescriptors as _;
         let descriptor = crate::descriptors::DESCRIPTORS

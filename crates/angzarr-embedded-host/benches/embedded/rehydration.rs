@@ -3,16 +3,23 @@
 //! already warm), and a projector's catch-up from nothing over N events
 //! after a restart, and its restart once caught up.
 
+use angzarr_embedded::Settings;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use angzarr_embedded::angzarr_bus::DurablePositions;
+use angzarr_embedded::angzarr_proto_transport_distributed::v1::{
+    catch_up_request::Scope, CatchUpBehind,
+};
+use angzarr_embedded::angzarr_router::cpb::ProjectorService;
 use angzarr_embedded::angzarr_router::cpb::{ProjectRequest, ProjectResponse};
 use angzarr_embedded::angzarr_router::error::CodedError;
-use angzarr_embedded::angzarr_router::router::ProjectorHandler;
-use angzarr_embedded::{CatchUp, Kernel, Registry};
+use angzarr_embedded::angzarr_router::send::BoxFuture;
+use angzarr_embedded::angzarr_router::Deadline;
+use angzarr_embedded::testing::Attended;
+use angzarr_embedded::v1::{component_descriptor, ComponentDescriptor, ProjectorDescriptor};
+use angzarr_embedded::Kernel;
 use angzarr_store_sqlite::SqliteStore;
 use criterion::{BenchmarkId, Criterion, Throughput};
 use test_dir::TestDir;
@@ -109,8 +116,8 @@ async fn load_once(
     cold: bool,
     statements: &mut u64,
 ) -> Duration {
-    let registry = aggregate::registry();
-    let kernel = Kernel::new(&registry);
+    let registry = Arc::new(aggregate::registry());
+    let kernel = Kernel::new(Settings::new(registry.clone()));
     let start = Instant::now();
     let opened;
     let store = if cold {
@@ -138,22 +145,43 @@ async fn load_once(
 #[derive(Clone, Default)]
 struct Counting(Arc<AtomicU64>);
 
-impl ProjectorHandler for Counting {
-    fn name(&self) -> &str {
-        "counting"
-    }
-
-    async fn dispatch(&self, request: &ProjectRequest) -> Result<ProjectResponse, CodedError> {
-        let pages = request.events.as_ref().map_or(0, |book| book.pages.len());
-        self.0.fetch_add(pages as u64, Ordering::Relaxed);
-        Ok(ProjectResponse::default())
+impl ProjectorService for Counting {
+    fn project<'a>(
+        &'a self,
+        request: &'a ProjectRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<ProjectResponse, CodedError>> {
+        Box::pin(async move {
+            let pages = request.events.as_ref().map_or(0, |book| book.pages.len());
+            self.0.fetch_add(pages as u64, Ordering::Relaxed);
+            Ok(ProjectResponse::default())
+        })
     }
 }
 
-/// One catch-up step of a fresh `CatchUp` over a store opened now, kept in
-/// the store (`stored`) or in memory; the events it was handed.
-async fn catch_up_once(path: &Path, registry: &Registry, stored: bool) -> (Duration, u64, u64) {
+/// [`Counting`]'s name.
+const COUNTING: &str = "projector-tally-counting";
+
+/// One catch-up of every stream behind, by a projector's handler started over
+/// a store opened now, its positions the store's; the round trips it took and
+/// the events it was handed.
+async fn catch_up_once(path: &Path) -> (Duration, u64, u64) {
     let counting = Counting::default();
+    let mut registry = aggregate::registry();
+    registry
+        .described_projector(
+            ComponentDescriptor {
+                name: COUNTING.to_string(),
+                rules_version: "1".to_string(),
+                kind: Some(component_descriptor::Kind::Projector(ProjectorDescriptor {
+                    input_aggregates: vec![aggregate::AGGREGATE.to_string()],
+                })),
+            },
+            counting.clone(),
+        )
+        .expect("registers");
+    let kernel = Attended::new(Kernel::new(Settings::new(Arc::new(registry))));
+    let behind = Scope::Behind(CatchUpBehind { aggregate: None });
     let start = Instant::now();
     let store = Arc::new(
         angzarr_store_sqlite::connect::to_write(path, &Default::default())
@@ -161,23 +189,10 @@ async fn catch_up_once(path: &Path, registry: &Registry, stored: bool) -> (Durat
             .map(SqliteStore::over)
             .expect("opens"),
     );
-    let mut catch_up = match stored {
-        true => CatchUp::tracked(
-            &[aggregate::AGGREGATE],
-            counting.clone(),
-            Arc::new(DurablePositions::owning(Arc::clone(&store))),
-        ),
-        false => CatchUp::new(&[aggregate::AGGREGATE], counting.clone()),
-    }
-    .expect("a source is named");
-    let caught = catch_up
-        .step(&*store, registry.catalog())
-        .await
-        .expect("steps");
-    let took = start.elapsed();
-    assert!(caught.failures().is_empty());
+    let caught = kernel.catch_up(&store, COUNTING, behind).await;
+    caught.expect("catches up");
     (
-        took,
+        start.elapsed(),
         store.round_trips(),
         counting.0.load(Ordering::Relaxed),
     )
@@ -185,7 +200,6 @@ async fn catch_up_once(path: &Path, registry: &Registry, stored: bool) -> (Durat
 
 fn catch_up(c: &mut Criterion) {
     let mut group = group(c, "projector_catch_up");
-    let registry = aggregate::registry();
     for events in [1000u32, 10_000] {
         group.throughput(Throughput::Elements(u64::from(events)));
         let name = "from-nothing";
@@ -195,8 +209,7 @@ fn catch_up(c: &mut Criterion) {
             b.iter_custom(|iters| {
                 let mut total = Duration::ZERO;
                 for _ in 0..iters {
-                    let (took, sent, handed) =
-                        runtime().block_on(catch_up_once(&path, &registry, false));
+                    let (took, sent, handed) = runtime().block_on(catch_up_once(&path));
                     assert_eq!(handed, u64::from(events));
                     total += took;
                     statements += sent;
@@ -210,7 +223,7 @@ fn catch_up(c: &mut Criterion) {
             statements,
             steps,
         );
-        restart_once_caught_up(&mut group, &registry, events);
+        restart_once_caught_up(&mut group, events);
     }
     group.finish();
 }
@@ -219,7 +232,6 @@ fn catch_up(c: &mut Criterion) {
 /// the store: nothing is owed, so what remains is what a restart costs.
 fn restart_once_caught_up(
     group: &mut criterion::BenchmarkGroup<'_, criterion::measurement::WallTime>,
-    registry: &Registry,
     events: u32,
 ) {
     let name = "restart-caught-up";
@@ -227,12 +239,12 @@ fn restart_once_caught_up(
     group.bench_with_input(BenchmarkId::new(name, events), &events, |b, _| {
         let (_dir, path) = seeded(events);
         let path = path.as_path();
-        let (_, _, handed) = runtime().block_on(catch_up_once(path, registry, true));
+        let (_, _, handed) = runtime().block_on(catch_up_once(path));
         assert_eq!(handed, u64::from(events), "the first stored run catches up");
         b.iter_custom(|iters| {
             let mut total = Duration::ZERO;
             for _ in 0..iters {
-                let (took, sent, handed) = runtime().block_on(catch_up_once(path, registry, true));
+                let (took, sent, handed) = runtime().block_on(catch_up_once(path));
                 assert_eq!(handed, 0, "nothing is owed");
                 total += took;
                 statements += sent;

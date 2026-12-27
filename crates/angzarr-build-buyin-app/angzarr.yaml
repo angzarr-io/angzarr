@@ -1,8 +1,7 @@
 # The buy-in app's config, as `angzarr_embedded_host::run` reads it: every
 # component in process (the generated register()), each listed, and the
-# store in memory, so a run leaves nothing behind. The process manager is
-# listed by its component name (decision 14.50: pmg- and its aggregate).
-schema_version: 1
+# store in memory, so a run leaves nothing behind.
+schema_version: 7
 component:
   - name: wallet
     language: rust
@@ -10,9 +9,15 @@ component:
   - name: table
     language: rust
     kind: aggregate
-  - name: pmg-buyin
+  - name: buyin
     language: rust
     kind: aggregate
+  - name: policy-table-buyin
+    language: rust
+    kind: policy
+  - name: policy-wallet-buyin
+    language: rust
+    kind: policy
   - name: policy-buyin-wallet
     language: rust
     kind: policy

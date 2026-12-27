@@ -2,6 +2,7 @@
 //! of a cluster sets (replicas, storage, the duplicate window) reaches the
 //! server, through a JetStream context the host built.
 
+use angzarr_proto::time::SignedDuration;
 use std::time::Duration;
 
 use angzarr_bus_nats::{NatsTransport, Settings, StorageType};
@@ -22,7 +23,7 @@ async fn the_stream_takes_the_hosts_storage_and_duplicate_window_over_its_contex
     let context = jetstream::new(client);
     let settings = Settings {
         storage: StorageType::Memory,
-        duplicate_window: Duration::from_secs(7),
+        duplicate_window: SignedDuration::from_secs(7),
         replicas: 1,
         ..Settings::default()
     };
@@ -33,4 +34,28 @@ async fn the_stream_takes_the_hosts_storage_and_duplicate_window_over_its_contex
     assert_eq!(config.storage, StorageType::Memory);
     assert_eq!(config.duplicate_window, Duration::from_secs(7));
     assert_eq!(config.num_replicas, 1);
+}
+
+/// Why: the stream is live mail, not the log, so the host bounds it. A limit
+/// that never reached the server would leave it to fill the disk, and one that
+/// dropped the oldest message at the limit would drop unread events in silence.
+#[tokio::test]
+async fn the_stream_is_bounded_as_the_host_says_and_drops_nothing_to_make_room() {
+    let server = NatsServer::start();
+    let client = async_nats::connect(server.url()).await.expect("connected");
+    let settings = Settings {
+        max_age: SignedDuration::from_secs(601),
+        max_bytes: 1_000_001,
+        max_messages: 1_001,
+        ..Settings::default()
+    };
+    let transport = NatsTransport::new(client.clone(), settings.clone());
+    transport.ensure_stream().await.expect("the stream");
+    let context = jetstream::new(client);
+    let stream = context.get_stream(&settings.stream).await.expect("made");
+    let config = &stream.cached_info().config;
+    assert_eq!(config.max_age, Duration::from_secs(601));
+    assert_eq!(config.max_bytes, settings.max_bytes);
+    assert_eq!(config.max_messages, settings.max_messages);
+    assert_eq!(config.discard, jetstream::stream::DiscardPolicy::New);
 }

@@ -8,7 +8,7 @@ use angzarr_codegen::{
 use angzarr_proto::v1::ComponentDescriptor;
 use prost::Message as _;
 
-use crate::spec::protos::{Protos, compile, full, package};
+use crate::spec::protos::{Component, DELETE, Input, Protos, compile, full, package, package_of};
 
 /// The version every scenario's build is at.
 pub const VERSION: &str = "1.4.2+build.7";
@@ -16,7 +16,7 @@ pub const VERSION: &str = "1.4.2+build.7";
 #[derive(Debug, Default, cucumber::World)]
 pub struct Generator {
     pub protos: Protos,
-    /// Each component by the name a scenario gives it, its anchor's full name.
+    /// Each component by the name a scenario gives it, its marker's full name.
     pub names: std::collections::BTreeMap<String, String>,
     /// What linting or generating came to.
     pub outcome: Option<Result<Generated, CodegenError>>,
@@ -30,10 +30,14 @@ pub struct Generator {
     pub warnings: Vec<Warning>,
     /// The Rust handler interfaces generated of the protos.
     pub layers: Option<Result<Layers, CodegenError>>,
-    /// The message and field a scenario marked `(root)` last.
+    /// The events that no command and no fact emits, the scenario says.
+    pub unemitted: Vec<String>,
+    /// The message and field a scenario marked last.
     pub marked: Option<(String, String)>,
     /// The input whose handler a scenario checked last, by short name.
     pub handler: Option<String>,
+    /// What a scenario's author wrote no function for, in its words.
+    pub unwritten: Option<String>,
 }
 
 /// The Rust layers a scenario's protos generate: the domain layer of every
@@ -51,10 +55,10 @@ pub struct Generated {
     pub descriptors: Vec<Descriptor>,
 }
 
-/// `order-to-inventory` as `OrderToInventory`, the anchor message a
+/// `order-to-inventory` as `OrderToInventory`, the marker a
 /// scenario's component name stands for; a name that is a message's
 /// already is one.
-pub fn anchor_of(name: &str) -> String {
+pub fn marker_of(name: &str) -> String {
     name.split('-')
         .map(|word| {
             let mut chars = word.chars();
@@ -66,7 +70,7 @@ pub fn anchor_of(name: &str) -> String {
         .collect()
 }
 
-/// `OrderState` as `order-state`, `order-to-inventory` as itself: the
+/// `OrderAggregate` as `order-aggregate`, `order-to-inventory` as itself: the
 /// `component_name` a scenario's name stands for.
 pub fn component_name_of(name: &str) -> String {
     let mut out = String::new();
@@ -85,42 +89,29 @@ pub fn component_name_of(name: &str) -> String {
 
 impl Generator {
     /// A component `name` of `kind` in the package of `aggregate`, declared
-    /// by its anchor message, named as the scenario's name stands for. A
-    /// process manager's anchor is its state, `<Name>State`, so that its
-    /// generated interface is the name the scenario gives it (`Fulfillment`)
-    /// and no domain type takes that name too.
-    pub fn component(
-        &mut self,
-        name: &str,
-        kind: &str,
-        aggregate: &str,
-    ) -> &mut crate::spec::protos::Component {
-        let mut anchor = anchor_of(name);
-        if kind == "PROCESS_MANAGER" && !anchor.ends_with("State") {
-            anchor.push_str("State");
-        }
-        let full = format!("{}.{anchor}", package(aggregate));
+    /// by its marker, named as the scenario's name stands for.
+    pub fn component(&mut self, name: &str, kind: &str, aggregate: &str) -> &mut Component {
+        let full = format!("{}.{}", package(aggregate), marker_of(name));
         self.declare(name, &full, kind)
     }
 
-    /// A component `name` of `kind` anchored on the message `full`.
-    pub fn declare(
-        &mut self,
-        name: &str,
-        full: &str,
-        kind: &str,
-    ) -> &mut crate::spec::protos::Component {
+    /// The aggregate component `name` owning `aggregate`, in its package.
+    pub fn aggregate(&mut self, name: &str, aggregate: &str) -> &mut Component {
+        let component = self.component(name, "AGGREGATE", aggregate);
+        component.aggregate = Some(aggregate.to_string());
+        component
+    }
+
+    /// A component `name` of `kind` whose marker is the message `full`.
+    pub fn declare(&mut self, name: &str, full: &str, kind: &str) -> &mut Component {
         self.names.insert(name.to_string(), full.to_string());
         self.last_component = Some(name.to_string());
-        let component_name = component_name_of(name);
         let message = self.protos.message(full);
-        message
-            .component
-            .get_or_insert_with(|| crate::spec::protos::Component {
-                kind: kind.to_string(),
-                component_name: Some(component_name),
-                ..Default::default()
-            })
+        message.component.get_or_insert_with(|| Component {
+            kind: kind.to_string(),
+            component_name: component_name_of(name.rsplit_once('.').map_or(name, |(_, n)| n)),
+            ..Default::default()
+        })
     }
 
     /// The full name of the component a scenario names.
@@ -128,113 +119,118 @@ impl Generator {
         self.names.get(name).cloned().unwrap_or_else(|| full(name))
     }
 
-    /// The `ComponentOptions` of the component the scenario calls `name`.
-    pub fn component_named(&mut self, name: &str) -> &mut crate::spec::protos::Component {
-        let anchor = self.named(name);
-        self.protos
-            .message(&anchor)
-            .component
-            .as_mut()
-            .expect("a component")
+    /// The component the scenario calls `name`.
+    pub fn component_named(&mut self, name: &str) -> &mut Component {
+        let marker = self.named(name);
+        (self.protos.message(&marker).component.as_mut()).expect("a component")
     }
 
-    /// The input `name` (`order.ShipOrder`) for the component `component`.
-    pub fn input(&mut self, name: &str, component: &str) -> &mut crate::spec::protos::Input {
-        let component = self.named(component);
+    /// The component declared last.
+    pub fn last(&self) -> String {
+        self.last_component.clone().expect("a component")
+    }
+
+    /// The command or fact `name` (`order.ShipOrder`), a command until the
+    /// scenario says otherwise, which the component `component` takes.
+    pub fn input(&mut self, name: &str, component: &str) -> &mut Input {
+        let takes = &mut self.component_named(component).takes;
+        if !takes.contains(&full(name)) {
+            takes.push(full(name));
+        }
+        self.untaken(name)
+    }
+
+    /// The command or fact `name`, which nothing is said to take.
+    pub fn untaken(&mut self, name: &str) -> &mut Input {
         self.last_input = Some(full(name));
         let message = self.protos.message(&full(name));
-        message
-            .input
-            .get_or_insert_with(|| crate::spec::protos::Input {
-                component,
-                ..Default::default()
-            })
+        message.input.get_or_insert_with(Input::default)
     }
 
-    /// The event `name` (`order.OrderPlaced`) consumed by `component`.
-    /// Its owner is the aggregate or process manager of its package's
-    /// aggregate, which folds it unless a scenario said otherwise: the
-    /// scenarios that name only the consumer leave the folding implied.
-    pub fn consumed(&mut self, event: &str, component: &str) {
+    /// `component` emits the event `event`: a fact of its own, named after
+    /// the event, does.
+    pub fn emits(&mut self, component: &str, event: &str) {
+        let marker = self.named(component);
         let event = full(event);
-        let consumer = self.named(component);
-        let folded = self.protos.messages.get(&event).is_some_and(|m| {
-            m.events.iter().any(|(named, _)| {
-                self.protos
-                    .messages
-                    .get(named)
-                    .and_then(|c| c.component.as_ref())
-                    .is_some_and(|c| c.kind == "AGGREGATE" || c.kind == "PROCESS_MANAGER")
+        let short = event.rsplit_once('.').expect("a full name").1;
+        let fact = format!("{}.Record{short}", package_of(&marker));
+        let last = self.last_input.clone();
+        let input = self.input(&fact, component);
+        input.fact = true;
+        input.emits = vec![event];
+        self.last_input = last;
+    }
+
+    /// What a scenario leaves implied, declared: the aggregate of a followed
+    /// event that nothing emits, unless the scenario says that nothing does,
+    /// and of a sent message that nothing declares, a command of it.
+    fn settled(&mut self) {
+        let words = |of: fn(&Component) -> &Vec<String>, protos: &Protos| -> Vec<String> {
+            (protos.iter())
+                .filter_map(|(_, m)| m.component.as_ref())
+                .flat_map(|c| of(c).clone())
+                .collect()
+        };
+        for event in words(|c| &c.follows, &self.protos) {
+            if !self.emitted(&event) && !self.unemitted.contains(&event) {
+                let owner = self.implied_owner(&event);
+                self.emits(&owner, &event);
+            }
+        }
+        for sent in words(|c| &c.sends, &self.protos) {
+            let declared = self.emitted(&sent) || self.protos.get(&sent).is_some();
+            if sent != DELETE && !declared {
+                let owner = self.implied_owner(&sent);
+                self.input(&sent, &owner);
+            }
+        }
+    }
+
+    /// Whether a command or a fact emits `event`.
+    fn emitted(&self, event: &String) -> bool {
+        (self.protos.iter())
+            .filter_map(|(_, m)| m.input.as_ref())
+            .any(|input| input.emits.contains(event))
+    }
+
+    /// The scenario's name of the aggregate named by `message`'s package,
+    /// declared when no component owns it; the component last declared stays
+    /// the last.
+    fn implied_owner(&mut self, message: &str) -> String {
+        let package_name = package_of(message).to_string();
+        let owner = (self.protos.iter())
+            .find(|(_, m)| {
+                (m.component.as_ref())
+                    .and_then(|c| c.aggregate.as_deref())
+                    .is_some_and(|aggregate| package(aggregate) == package_name)
             })
-        });
-        let event_package = event.rsplit_once('.').map(|(p, _)| p.to_string());
-        let owner = self.protos.messages.iter().find_map(|(name, m)| {
-            let c = m.component.as_ref()?;
-            let owns = matches!(c.kind.as_str(), "AGGREGATE" | "PROCESS_MANAGER")
-                && c.aggregate.as_deref().map(package) == event_package;
-            owns.then(|| name.clone())
-        });
-        // With no owner in the scenario, the owner is outside the set: the
-        // entry names its package's aggregate, as the override does.
-        let outside = (!folded && owner.is_none())
-            .then(|| event_package.clone())
-            .flatten();
-        let message = self.protos.message(&event);
-        if !folded && let Some(owner) = owner {
-            message.events.push((owner, None));
+            .map(|(full, _)| full.to_string());
+        if let Some(owner) = owner {
+            return owner;
         }
-        message.events.push((consumer, outside));
-    }
-
-    /// The aggregate of `event` (`order.OrderPlaced`), owned: the aggregate
-    /// of its package's aggregate, declared here when the scenario declares
-    /// none (the scenarios naming only a policy's events leave its source
-    /// implied, as they leave its destination, [`Generator::sends`]).
-    pub fn sourced(&mut self, event: &str) {
-        self.implied_owner(&full(event), &["AGGREGATE", "PROCESS_MANAGER"]);
-    }
-
-    /// The component `name` sends `sends`. Its destination is the
-    /// aggregate of its package's aggregate, declared here taking it as a
-    /// command when the scenario declares no aggregate of that aggregate (the
-    /// scenarios naming only the sender leave the destination implied).
-    pub fn sends(&mut self, name: &str, sends: &str) {
-        let sends = full(sends);
-        if let Some(owner) = self.implied_owner(&sends, &["AGGREGATE"]) {
-            self.input(&sends, &owner);
-        }
-        self.component_named(name).sends.push(sends);
-    }
-
-    /// The aggregate of the aggregate named by `message`'s package, declared
-    /// (and its anchor answered) when no component of one of `kinds` owns
-    /// that aggregate; the component last declared stays the last.
-    fn implied_owner(&mut self, message: &str, kinds: &[&str]) -> Option<String> {
-        let package_of = message
-            .rsplit_once('.')
-            .map(|(p, _)| p.to_string())
-            .expect("a full name");
-        let owned = self.protos.messages.values().any(|m| {
-            m.component.as_ref().is_some_and(|c| {
-                kinds.contains(&c.kind.as_str())
-                    && c.aggregate.as_deref().map(package) == Some(package_of.clone())
-            })
-        });
-        if owned {
-            return None;
-        }
-        let owner = format!("{}State", anchor_of(&package_of));
+        let owner = format!("{}Aggregate", marker_of(&package_name));
         let last = self.last_component.clone();
-        self.component(&owner, "AGGREGATE", &package_of).aggregate = Some(package_of.clone());
+        self.aggregate(&owner, &package_name);
         self.last_component = last;
-        Some(owner)
+        owner
+    }
+
+    /// The protos the scenario declares, compiled: the descriptor set, and
+    /// the files generated.
+    fn compiled(&mut self) -> (Vec<u8>, Vec<String>) {
+        self.settled();
+        let files = self.protos.files();
+        let names = self.protos.generated(&files);
+        (
+            compile(&files),
+            names.into_iter().map(str::to_string).collect(),
+        )
     }
 
     /// The protos compiled and generated from: the descriptors.
     pub fn generate(&mut self) {
-        let files = self.protos.files();
-        let set = compile(&files);
-        let names: Vec<&str> = files.keys().map(String::as_str).collect();
+        let (set, names) = self.compiled();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
         let version = self.version.clone().unwrap_or_else(|| VERSION.to_string());
         self.outcome =
             Some(descriptors(&set, &names, &version).map(|descriptors| Generated { descriptors }));
@@ -244,14 +240,8 @@ impl Generator {
     /// declarations' rules, an error refusing them, and their warnings
     /// ([`warnings`]).
     pub fn lint_protos(&mut self) {
-        let files = self.protos.files();
-        let set = compile(&files);
-        // Linted: the scenario's files and the framework's it imports.
-        let names: Vec<&str> = files
-            .keys()
-            .map(String::as_str)
-            .chain(self.protos.imports.iter().map(String::as_str))
-            .collect();
+        let (set, names) = self.compiled();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
         let version = self.version.clone().unwrap_or_else(|| VERSION.to_string());
         let outcome = warnings(&set, &names).map(|found| {
             self.warnings = found;
@@ -267,13 +257,9 @@ impl Generator {
     /// The handler interfaces generated of the protos, as `angzarr-cli`
     /// scaffolds them.
     pub fn generate_interfaces(&mut self) {
-        let files = self.protos.files();
-        let set = compile(&files);
-        let names: Vec<&str> = files.keys().map(String::as_str).collect();
-        let packages: Vec<String> = files
-            .keys()
-            .map(|f| f.trim_end_matches(".proto").to_string())
-            .collect();
+        let (set, names) = self.compiled();
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        let packages = self.protos.packages();
         let wire: Vec<(&str, &str)> = packages
             .iter()
             .map(|p| (p.as_str(), "crate::wire"))
@@ -335,7 +321,7 @@ impl Generator {
 
     /// The descriptor of the component the scenario declared last, decoded.
     pub fn descriptor(&self) -> ComponentDescriptor {
-        let subject = self.named(&self.last_component.clone().expect("a component"));
+        let subject = self.named(&self.last());
         let all = &self.generated().descriptors;
         let found = all
             .iter()

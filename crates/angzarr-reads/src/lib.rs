@@ -1,10 +1,9 @@
 //! The coordinators' read engine, transport-free. [`Reads`] answers the
-//! four reads of the query service (GetEvents, GetEventBook,
-//! GetCorrelatedEvents, ListStreams) over the store's read ports alone
-//! ([`ReadPorts`]: `EventRead`, `ReadByCorrelation`, `ListStreams`,
-//! `EditionKnown`, with `ReadUntilTime` optional), in core's messages: a
-//! frontend maps its transport's request onto [`Query`] and [`Select`], and
-//! the answer onto its transport.
+//! reads of the query service (GetEvents, GetEventBook, ListStreams) over
+//! the store's read ports alone ([`ReadPorts`]: `EventRead`, `ListStreams`,
+//! with `ReadUntilTime` optional), in core's messages: a frontend maps its
+//! transport's request onto [`Query`] and [`Select`], and the answer onto its
+//! transport.
 //!
 //! **No command code.** This crate links angzarr-coordinator-base, ports,
 //! proto and diagnostic, and nothing above them: no pipeline, no edge, no
@@ -13,13 +12,13 @@
 //! store handle that can only read serves every read.
 //!
 //! - [`Select`]: all, a range, a set of sequences, as of a sequence or a
-//!   time, and an optional correlation.
-//! - Cover validation, before any store call: a malformed cover or
-//!   correlation is [`Invalid`], INVALID_ARGUMENT.
-//! - An unknown edition is NOT_FOUND (`EditionKnown`), asked before any read.
+//!   time.
+//! - Cover validation, before any store call: a malformed cover is
+//!   [`Invalid`], INVALID_ARGUMENT.
+//! - A cover that names an edition is refused so too: none is known.
 //! - [`Limits`]: GetEvents answers books of bounded size; GetEventBook is
 //!   one book, or RESOURCE_EXHAUSTED.
-//! - An optional [`Upcast`](angzarr_coordinator_base::Upcast) port: every
+//! - An optional [`UpcastPages`](angzarr_coordinator_base::UpcastPages): every
 //!   page answered is upcast first. No snapshots: this engine never
 //!   returns one, so every answer carries every page from the start of the
 //!   selection.
@@ -63,7 +62,7 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
         .collect()
 }
 
-/// The base vocabulary (`Coded`, `Refusal`, `Upcast`), as this crate uses it.
+/// The base vocabulary (`CodedError`, `Refusal`, `UpcastPages`), as this crate uses it.
 pub use angzarr_coordinator_base;
 /// The ports, as this crate uses them.
 pub use angzarr_ports;

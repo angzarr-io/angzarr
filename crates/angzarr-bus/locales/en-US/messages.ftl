@@ -2,4 +2,4 @@
 # crate's name, which the build prefixes (coded_diagnostic::build); the
 # variables are its args.
 
-marks-unread = the marks of subscription { $subscription } cannot be read, so it has not started; they are read again until they can be: { $ext_err_txt }
+predecessor-missing = the store does not hold event { $sequence } of { $stream }, which the handler is to be handed next

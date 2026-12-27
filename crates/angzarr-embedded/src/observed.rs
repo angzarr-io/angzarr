@@ -5,77 +5,99 @@
 //!
 //! | Outcome | Condition |
 //! |---|---|
-//! | a write fails in the unwritable class | UNWRITABLE set |
-//! | a write commits, or is refused for a race the store is sure of | UNWRITABLE cleared |
+//! | a write fails in the unwritable class | UNWRITABLE set, and alerted |
+//! | a write of work lands, or a test write does ([`EventStore::probe`]) | UNWRITABLE cleared, for its store |
 //! | a read fails in the unwritable class | STORE_UNREADABLE set |
 //! | a read is answered | STORE_UNREADABLE cleared |
-//! | any call meets the store lost ([`StoreError::Lost`]) | STORE_LOST set (liveness) |
-//! | any call meets damage ([`StoreError::Damaged`]) | STORE_DAMAGED set, and alerted ([`crate::log::store_damaged`]) |
+//! | any call meets the store lost ([`StoreError::Lost`]), or changed by a newer release ([`StoreError::FormatChanged`]) | STORE_LOST set (liveness), and alerted |
+//! | any call meets damage ([`StoreError::Damaged`]), or a handler an event that is absent though a later one is there ([`EventHandler`](crate::EventHandler)) | STORE_DAMAGED set, and alerted |
 //! | watched writes answer contention past the wedge bound, none of this process's holding the lock | STORE_LOCKED set ([`WriteWatch`]) |
 //! | a watched write commits | STORE_LOCKED cleared |
 //!
-//! Each condition set carries the failure that set or last kept it, as a
-//! wire `Diagnostic`. Contention (the transient class) sets nothing by
-//! itself: it passes, and counting each one would flap readiness under
-//! load; only a run of it lasting past the wedge bound does. STORE_LOST and
+//! Every error a failure holds is judged (a cascade's each, in its order),
+//! and each condition is set for its store by name, and carries the failure that set or last kept it,
+//! whole, as a wire `Diagnostic`. Contention (the transient class) sets nothing by
+//! itself: it passes, and counting each one would raise an alert at every busy
+//! moment; only a run of it lasting past the wedge bound does. STORE_LOST and
 //! STORE_DAMAGED are never cleared here: only a restart (and, for damage,
 //! an operator's repair) mends them.
 //!
-//! Watched ([`Observed::watched`]), each write is made with the runtime's
-//! [`WriteWatch`] as its write lock hook ([`EventStore::write_hooked`]), so
+//! **What clears UNWRITABLE** (decision 14.200) is a write that reached the
+//! medium, and nothing else. Not a race lost (a conflict, a position
+//! moved, an entry no longer pending): the store refuses
+//! it on what it read, before it writes a byte. Nor a write that may have
+//! changed nothing (an append of no page, a clear of no entry, a feed's
+//! cursor kept again), which a store answers well on a full disk. So that
+//! a runtime whose handlers pause, and that is sent no work, still finds its
+//! disk has room, it tests it ([`Observed::recover`]).
+//!
+//! Each write is made with the store's
+//! [`WriteWatch`] (the runtime's, [`Observed::watched`]) as its write lock hook ([`EventStore::write_hooked`]), so
 //! a write holding the lock past the wedge bound sets WRITER_WEDGED; and
 //! the watch is told each write's outcome, so writes answering contention
 //! past the bound, none of this process's holding the lock, set
 //! STORE_LOCKED, which a write that commits clears.
 //!
-//! The ports a bus is served on pass through, observed as the base ports
-//! are, so the bus's own writes and reads set and clear the conditions as
-//! a call's do: the relay's side of the outbox ([`Outbox`]: `pending` a
-//! read, `clear` a write), a one-moment read ([`ReadStore::begin_read`]
-//! and every read made in the unit it begins, [`ObservedReads`]), the
-//! change token ([`Watch`]) and the change feed ([`Changes`]), each a
-//! read; the commit push ([`CommitNotify`]) passes through as it is. Each
-//! is where the store underneath has it, a shared store (an `Arc`, as a
-//! bus is served on) included: angzarr-ports' `Arc<T>` forwards them.
+//! The ports beside the base ones pass through, observed as the base ports
+//! are, so their writes and reads set and clear the conditions as
+//! a call's do: a one-moment read ([`ReadStore::begin_read`]
+//! and every read made in the unit it begins, [`ObservedReads`]), and the
+//! change token ([`Watch`]), each a read; the commit push ([`CommitNotify`]) passes through as it is. Each
+//! is where the store underneath has it, a shared store (an `Arc`, as
+//! handlers hold it) included: angzarr-ports' `Arc<T>` forwards them.
 //!
-//! The outbox, the letter reads and the runtime state a store hands out
-//! (`EventStore::outbox`, `letter_reads`, `runtime_store`) are the inner
+//! The runtime state a store hands out (`runtime_store`) is the inner
 //! store's, unobserved.
 
 use std::sync::Arc;
 
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::{
-    ChangeCursor, ChangeToken, Changed, Changes, CommitNotify, CommitWait, EventStore, Head,
-    ListStreams, Outbox, OutboxEntry, PositionKey, PositionStore, Processed, ReadStore, ReadUnit,
-    Slice, SnapshotStore, StoreError, StreamRef, Unavailability, Uuid, Watch, Write, Written,
+    ChangeToken, CommitNotify, CommitWait, DeadLetterStore, EventStore, Follower, Head, Letter,
+    LetterId, ListStreams, PositionKey, PositionStore, Processed, ReadStore, ReadUnit,
+    SignedDuration, Slice, SnapshotStore, StoreError, StreamRef, Timestamp, Unavailability, Uuid,
+    Watch, Write, Written,
 };
-use angzarr_proto::v1::{Cover, EventPage, RuntimeCondition, Snapshot};
+use angzarr_proto::v1::{Cover, EventMeta, EventPage, RuntimeCondition, Snapshot};
 
-use crate::diagnostic::DiagnosticToWire;
+use crate::log::{store_in_trouble, InTrouble};
+use crate::medium::Landed;
 use crate::WriteWatch;
+use angzarr_coordinator_base::DiagnosticToWire;
 
 /// `store`, its calls' outcomes setting and clearing `conditions`.
 pub struct Observed<S> {
     store: S,
     conditions: RuntimeConditions,
-    watch: Option<Arc<WriteWatch>>,
+    watch: Arc<WriteWatch>,
 }
 
-impl<S> Observed<S> {
-    /// `store`, observed for `conditions`.
+impl<S: EventStore> Observed<S> {
+    /// `store`, observed for `conditions`: the one store of its runtime,
+    /// this its one handle, named by its own name, until it is given the store's
+    /// watch ([`Observed::watched`]).
     pub fn new(store: S, conditions: RuntimeConditions) -> Observed<S> {
+        let watch = WriteWatch::new(conditions.clone(), store.name());
         Observed {
             store,
             conditions,
-            watch: None,
+            watch,
         }
     }
+}
 
-    /// Each write made with `watch` as its write lock hook.
+impl<S> Observed<S> {
+    /// `watch` the store's, whose conditions are set under the watch's name for it
+    /// ([`EventStore::name`]), shared by every handle on it: each write made
+    /// with it as its write lock hook, and told it.
     pub fn watched(mut self, watch: Arc<WriteWatch>) -> Observed<S> {
-        self.watch = Some(watch);
+        self.watch = watch;
         self
+    }
+
+    /// The store's watch.
+    pub(crate) fn watch(&self) -> &WriteWatch {
+        &self.watch
     }
 
     /// The store observed.
@@ -83,27 +105,22 @@ impl<S> Observed<S> {
         &self.store
     }
 
-    /// `outcome`, a write's, seen: a commit, or a refusal the store is
-    /// sure of, clears UNWRITABLE (another writer committed meanwhile);
-    /// the medium refusing sets it. The watch, if any, is told it.
-    fn wrote<T>(&self, outcome: Result<T, StoreError>) -> Result<T, StoreError> {
-        if let Some(watch) = &self.watch {
-            match &outcome {
-                Ok(_) => watch.committed(),
-                Err(
-                    error @ StoreError::Unavailable {
-                        class: Unavailability::Transient,
-                        ..
-                    },
-                ) => watch.contended(error),
-                Err(_) => watch.answered(),
-            }
-        }
+    /// `outcome`, a write's, seen: answered well, it says `landed` of the
+    /// medium, which clears UNWRITABLE where the write reached it; failed,
+    /// the medium refusing sets it. The watch is told it.
+    fn landed<T>(&self, outcome: Result<T, StoreError>, landed: Landed) -> Result<T, StoreError> {
         match &outcome {
-            Ok(_) | Err(StoreError::Conflict { .. } | StoreError::PositionMoved { .. }) => {
-                self.conditions.clear(RuntimeCondition::Unwritable);
+            Ok(_) => {
+                self.watch.committed();
+                self.watch.landed(landed);
             }
-            Err(error) => self.failed(error, RuntimeCondition::Unwritable),
+            Err(error) => {
+                match contended(error) {
+                    true => self.watch.contended(error),
+                    false => self.watch.answered(),
+                }
+                self.failed(error, RuntimeCondition::Unwritable);
+            }
         }
         outcome
     }
@@ -112,42 +129,133 @@ impl<S> Observed<S> {
     /// medium refusing sets it.
     fn answered<T>(&self, outcome: Result<T, StoreError>) -> Result<T, StoreError> {
         match &outcome {
-            Ok(_) => self.conditions.clear(RuntimeCondition::StoreUnreadable),
-            Err(error) => self.failed(error, RuntimeCondition::StoreUnreadable),
+            Ok(_) => {
+                let unreadable = RuntimeCondition::StoreUnreadable;
+                self.conditions.clear(unreadable, self.watch.store());
+            }
+            Err(error) => {
+                self.failed(error, RuntimeCondition::StoreUnreadable);
+            }
         }
         outcome
     }
 
-    /// `error` seen: the medium refusing sets `unwritable` (UNWRITABLE on a
-    /// write, STORE_UNREADABLE on a read), a lost store STORE_LOST, damage
-    /// STORE_DAMAGED and an alert; anything else nothing.
+    /// `error` seen, every error it holds ([`StoreError::errors`]): the
+    /// medium refusing sets `unwritable` (UNWRITABLE on a write,
+    /// STORE_UNREADABLE on a read), a lost store STORE_LOST, damage
+    /// STORE_DAMAGED; anything else nothing. Each but STORE_UNREADABLE is
+    /// alerted. Each condition
+    /// set carries the whole error, a cascade reported whole.
     fn failed(&self, error: &StoreError, unwritable: RuntimeCondition) {
-        let condition = match error {
-            StoreError::Unavailable {
-                class: Unavailability::Unwritable,
-                ..
-            } => unwritable,
-            StoreError::Lost { .. } => RuntimeCondition::StoreLost,
-            StoreError::Damaged { .. } => {
-                crate::log::store_damaged(error);
-                RuntimeCondition::StoreDamaged
+        let mut set = Vec::new();
+        for condition in error
+            .errors()
+            .iter()
+            .filter_map(|each| condition_of(each, unwritable))
+        {
+            if set.contains(&condition) {
+                continue;
             }
-            _ => return,
+            self.set(condition, error);
+            set.push(condition);
+        }
+    }
+
+    /// `condition` set for this store with `error`: UNWRITABLE through the watch;
+    /// a store lost is tested no more, since only a restart mends it.
+    fn set(&self, condition: RuntimeCondition, error: &StoreError) {
+        let store = self.watch.store();
+        match condition {
+            RuntimeCondition::Unwritable => return self.watch.refused(error),
+            RuntimeCondition::StoreDamaged => return damaged(&self.conditions, store, error),
+            RuntimeCondition::StoreLost => {
+                store_in_trouble(store, InTrouble::Lost, error.code(), error);
+                self.watch.medium().gone();
+            }
+            _ => {}
+        }
+        (self.conditions).set(condition, store, Some(error.to_wire()));
+    }
+}
+
+/// The damage `error` was met in the store named `store`: STORE_DAMAGED set, and
+/// alerted.
+pub(crate) fn damaged(conditions: &RuntimeConditions, store: &str, error: &StoreError) {
+    store_in_trouble(store, InTrouble::Damaged, error.code(), error);
+    let damaged = RuntimeCondition::StoreDamaged;
+    conditions.set(damaged, store, Some(error.to_wire()));
+}
+
+/// The condition `error`, one error alone, sets: `unwritable` for the
+/// medium refusing, STORE_LOST, STORE_DAMAGED; none for anything else.
+fn condition_of(error: &StoreError, unwritable: RuntimeCondition) -> Option<RuntimeCondition> {
+    match error {
+        StoreError::Unavailable {
+            class: Unavailability::Unwritable,
+            ..
+        } => Some(unwritable),
+        StoreError::Lost { .. } | StoreError::FormatChanged => Some(RuntimeCondition::StoreLost),
+        StoreError::Damaged { .. } => Some(RuntimeCondition::StoreDamaged),
+        _ => None,
+    }
+}
+
+/// Whether `error` holds contention, any error of it: a run of it is what
+/// the watch judges STORE_LOCKED by.
+fn contended(error: &StoreError) -> bool {
+    error.errors().iter().any(|each| {
+        matches!(
+            each,
+            StoreError::Unavailable {
+                class: Unavailability::Transient,
+                ..
+            }
+        )
+    })
+}
+
+/// What `write` says of the medium once it lands: [`Landed::Work`] where it
+/// holds what no store can land without changing a row.
+fn work(write: &Write<'_>) -> Landed {
+    let changes = write.events.is_some_and(|events| !events.pages.is_empty())
+        || write.marks.iter().any(|mark| mark.next != mark.expected)
+        || write.failure.is_some();
+    match changes {
+        true => Landed::Work,
+        false => Landed::Nothing,
+    }
+}
+
+impl<S: angzarr_ports::Purge> angzarr_ports::Purge for Observed<S> {
+    async fn purge(
+        &self,
+        stream: StreamRef<'_>,
+        expected: u64,
+        meta: &EventMeta,
+    ) -> Result<u64, StoreError> {
+        let purged = self.store.purge(stream, expected, meta).await;
+        let landed = match &purged {
+            Ok(1..) => Landed::Work,
+            _ => Landed::Nothing,
         };
-        self.conditions.set(condition, Some(error.to_wire()));
+        self.landed(purged, landed)
+    }
+}
+
+impl<S: angzarr_ports::Store> angzarr_ports::Store for Observed<S> {
+    fn runtime_store(&self) -> &impl angzarr_ports::RuntimeStore {
+        self.store.runtime_store()
     }
 }
 
 impl<S: EventStore> EventStore for Observed<S> {
     async fn write(&self, write: Write<'_>) -> Result<Written, StoreError> {
-        let written = match &self.watch {
-            Some(watch) => self.store.write_hooked(write, &**watch).await,
-            None => self.store.write(write).await,
-        };
-        self.wrote(written)
+        let landed = work(&write);
+        let written = self.store.write_hooked(write, &*self.watch).await;
+        self.landed(written, landed)
     }
 
-    fn lock_wait(&self) -> Option<std::time::Duration> {
+    fn lock_wait(&self) -> Option<SignedDuration> {
         self.store.lock_wait()
     }
 
@@ -172,38 +280,29 @@ impl<S: EventStore> EventStore for Observed<S> {
         self.answered(self.store.find_command(stream, command_id).await)
     }
 
+    async fn probe(&self) -> Result<(), StoreError> {
+        self.landed(self.store.probe().await, Landed::Test)
+    }
+
     async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
         self.answered(self.store.covers(aggregate).await)
     }
 
-    async fn health(&self) -> Result<(), StoreError> {
-        self.answered(self.store.health().await)
+    fn name(&self) -> &str {
+        self.watch.store()
     }
 
-    fn outbox(&self) -> Option<&dyn angzarr_ports::DynOutbox> {
-        self.store.outbox()
-    }
-
-    fn letter_reads(&self) -> Option<&dyn angzarr_ports::DynLetterReads> {
-        self.store.letter_reads()
-    }
-
-    fn runtime_store(&self) -> Option<&dyn angzarr_ports::DynRuntimeStore> {
-        self.store.runtime_store()
+    fn identity(
+        &self,
+    ) -> impl std::future::Future<Output = Result<Option<angzarr_proto::uuid::Uuid>, StoreError>>
+           + angzarr_ports::MaybeSend {
+        self.store.identity()
     }
 }
 
 impl<S: SnapshotStore> SnapshotStore for Observed<S> {
     async fn read_snapshot(&self, stream: StreamRef<'_>) -> Result<Option<Snapshot>, StoreError> {
         self.answered(self.store.read_snapshot(stream).await)
-    }
-
-    async fn write_snapshot(
-        &self,
-        stream: StreamRef<'_>,
-        snapshot: &Snapshot,
-    ) -> Result<(), StoreError> {
-        self.wrote(self.store.write_snapshot(stream, snapshot).await)
     }
 }
 
@@ -225,13 +324,22 @@ impl<S: Processed> Processed for Observed<S> {
     }
 }
 
-impl<S: Outbox> Outbox for Observed<S> {
-    async fn pending(&self, limit: usize) -> Result<Vec<OutboxEntry>, StoreError> {
-        self.answered(self.store.pending(limit).await)
+impl<S: DeadLetterStore> DeadLetterStore for Observed<S> {
+    async fn letters(
+        &self,
+        handler: Option<&str>,
+        stream: Option<StreamRef<'_>>,
+        after: Option<LetterId>,
+        limit: usize,
+    ) -> Result<Vec<Letter>, StoreError> {
+        self.answered(self.store.letters(handler, stream, after, limit).await)
     }
 
-    async fn clear(&self, owner: &str, ids: &[Uuid]) -> Result<u64, StoreError> {
-        self.wrote(self.store.clear(owner, ids).await)
+    async fn next_passing(
+        &self,
+        after: Option<(Timestamp, LetterId)>,
+    ) -> Result<Option<(Timestamp, LetterId)>, StoreError> {
+        self.answered(self.store.next_passing(after).await)
     }
 }
 
@@ -293,19 +401,9 @@ impl<S: CommitNotify> CommitNotify for Observed<S> {
     fn next_commit(&self) -> CommitWait {
         self.store.next_commit()
     }
-}
 
-impl<S: Changes> Changes for Observed<S> {
-    async fn changes_cursor(&self) -> Result<ChangeCursor, StoreError> {
-        self.answered(self.store.changes_cursor().await)
-    }
-
-    async fn changed_since(
-        &self,
-        since: &ChangeCursor,
-        limit: usize,
-    ) -> Result<Changed, StoreError> {
-        self.answered(self.store.changed_since(since, limit).await)
+    fn follow(&self) -> Follower {
+        self.store.follow()
     }
 }
 

@@ -1,6 +1,8 @@
 //! The host's way to make a store's connections ([`SqliteConnections`])
 //! as the store's guarantees want them: every connection made now and held
-//! until the host closes them, none ever made again. A store never calls
+//! until the host closes them, none ever made again, and with them the
+//! way to open one more for as long as a test write of the file takes
+//! (`EventStore::probe`). A store never calls
 //! anything here; a host calls it (or sqlite-store-opener does for it),
 //! holds what it gives, and hands it to [`SqliteStore::over`].
 //!
@@ -13,18 +15,19 @@
 use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::sync::atomic::{AtomicU64, Ordering};
-#[cfg(test)]
 use std::sync::Arc;
 use std::time::Duration;
 
-use angzarr_ports::{AppliedMigration, StoreError, WireStamp};
+use angzarr_ports::{AppliedMigration, SignedDuration, StoreError, Time, TimeLimit, WireStamp};
+use file_system::Fs;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection, SqlitePool, SqlitePoolOptions};
-use sqlx::{ConnectOptions, Connection, Database, Sqlite, TransactionManager};
+use sqlx::{ConnectOptions, Connection, Database, Sqlite};
+use sqlx_core::transaction::TransactionManager;
 
 use crate::connections::{Backups, SqliteConnections};
 use crate::error::unavailable;
 use crate::sqlite::{opening, BUSY_TIMEOUT, MIGRATOR};
-use crate::{Integrity, WireDetected};
+use crate::Integrity;
 
 /// How many connections a store on a file holds for its calls, unless the
 /// host says ([`Settings::connections`]): they run side by side on them
@@ -52,13 +55,16 @@ pub const WAL_ATTEMPTS: usize = 20;
 /// store's guarantees were written for.
 #[derive(Clone, Debug)]
 pub struct Settings {
-    /// Connections for the store's calls ([`CONNECTIONS`]).
+    /// Connections for the store's calls ([`CONNECTIONS`]). Zero is refused
+    /// at open ([`StoreError::ZeroSetting`]).
     pub connections: u32,
-    /// Read-only connections for its read units ([`READERS`]).
+    /// Read-only connections for its read units ([`READERS`]). Zero is refused
+    /// as zero connections are.
     pub readers: u32,
     /// SQLite's busy timeout on every connection, and how long a call
-    /// waits for one of a pool's connections ([`BUSY_TIMEOUT`]).
-    pub busy_timeout: Duration,
+    /// waits for one of a pool's connections ([`BUSY_TIMEOUT`]). Zero, as a
+    /// negative one is, is refused as zero connections are.
+    pub busy_timeout: SignedDuration,
     /// Tries at moving a file into WAL ([`WAL_ATTEMPTS`]).
     pub wal_attempts: usize,
     /// The journal mode a file is kept in ([`Journal::Wal`]).
@@ -69,10 +75,41 @@ pub struct Settings {
     /// Where the backup before a migration or an undo is written
     /// ([`Backup::Beside`]).
     pub backups: Backup,
+    /// What that backup is taken with: the host's time, which names it,
+    /// and its filesystem, which makes it. None until given: a store with
+    /// a migration to apply is then migrated with no backup taken.
+    pub backer: Option<Backer>,
     /// What every connection to a file is made from: the host's pragmas
     /// on it (`synchronous`, `cache_size`, `mmap_size`, ...). The file, the
-    /// busy timeout, read-only and creating the file are set over it.
+    /// busy timeout, read-only, creating the file and, on a connection that
+    /// writes, `secure_delete` (always on) are set over it.
     pub options: SqliteConnectOptions,
+}
+
+impl Settings {
+    /// The busy timeout, as sqlx takes it.
+    pub(crate) fn waits(&self) -> Duration {
+        TimeLimit::from(self.busy_timeout).into()
+    }
+
+    /// The busy timeout ([`Settings::waits`]) that a store's connections are made
+    /// with. Refused at zero: no connection would be waited for as long as it
+    /// takes to make it.
+    fn waiting(&self) -> Result<Duration, StoreError> {
+        let wait = self.waits();
+        nonzero("busy_timeout", wait.is_zero())?;
+        Ok(wait)
+    }
+}
+
+/// `setting`, refused where it is `zero`.
+fn nonzero(setting: &str, zero: bool) -> Result<(), StoreError> {
+    match zero {
+        true => Err(StoreError::ZeroSetting {
+            setting: setting.to_string(),
+        }),
+        false => Ok(()),
+    }
 }
 
 impl Default for Settings {
@@ -85,6 +122,7 @@ impl Default for Settings {
             journal: Journal::Wal,
             migrate: Migrate::Apply,
             backups: Backup::Beside,
+            backer: None,
             options: SqliteConnectOptions::new(),
         }
     }
@@ -111,8 +149,7 @@ pub enum Migrate {
     /// default).
     Apply,
     /// Refused: a store with any pending is not opened
-    /// (`angzarr-store-sqlite-migrations-pending`, its level and the
-    /// build's), and is left as it was; the host migrates it when it
+    /// ([`StoreError::MigrationsPending`]), and is left as it was; the host migrates it when it
     /// chooses, opening it with [`Migrate::Apply`].
     Refuse,
 }
@@ -122,7 +159,7 @@ pub enum Migrate {
 /// level>-<UTC time>`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Backup {
-    /// Beside the store's file (the owner's ruling, 2026-10-31).
+    /// Beside the store's file (the owner's ruling).
     Beside,
     /// In this directory: the host's own place for backups.
     Into(PathBuf),
@@ -132,14 +169,48 @@ pub enum Backup {
 
 impl Backup {
     /// Where a store's connections write the backups of the store at
-    /// `path`.
-    pub(crate) fn of(&self, path: &Path) -> Backups {
+    /// `path`, taken by `backer`.
+    pub(crate) fn of(&self, path: &Path, backer: Option<&Backer>) -> Backups {
+        let backer = backer.cloned();
         match self {
-            Backup::Beside => Backups::At(path.to_path_buf()),
-            Backup::Into(dir) => Backups::At(dir.join(path.file_name().unwrap_or_default())),
+            Backup::Beside => Backups::At(path.to_path_buf(), backer),
+            Backup::Into(dir) => {
+                Backups::At(dir.join(path.file_name().unwrap_or_default()), backer)
+            }
             Backup::Skip => Backups::Skip,
         }
     }
+}
+
+/// What a store takes the backup before a migration with, the host's:
+/// its time, whose now names the backup, and its filesystem, on which the
+/// backup's file is made (SQLite then writes it where the filesystem says
+/// it is, [`Fs::real_path`]).
+#[derive(Clone)]
+pub struct Backer {
+    /// The host's time.
+    pub time: Arc<dyn Time>,
+    /// The host's filesystem.
+    pub fs: Arc<dyn Fs>,
+}
+
+impl std::fmt::Debug for Backer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Backer").finish_non_exhaustive()
+    }
+}
+
+/// Where a backup the host asks for goes ([`Backup::backup`]): `path`, on
+/// `fs`, the host's filesystem, which makes the file (SQLite then writes it
+/// where that filesystem says it is, [`Fs::real_path`]).
+///
+/// [`Backup::backup`]: angzarr_ports::Backup::backup
+#[derive(Clone, Debug)]
+pub struct BackupTarget {
+    /// The host's filesystem.
+    pub fs: Arc<dyn Fs>,
+    /// The backup's file, as `fs` names it.
+    pub path: PathBuf,
 }
 
 /// The database at `path`, created if absent, in WAL mode (unless
@@ -159,14 +230,17 @@ impl Backup {
 /// A store holding anything, with migrations pending, is first backed
 /// up as `settings` say (beside it by default), under the lock and
 /// before anything is applied: for `state.db`, to `state.db.pre-<applied
-/// level>-<UTC time>` (the owner's ruling, 2026-10-31). A store with
+/// level>-<UTC time>` (the owner's ruling). A store with
 /// nothing pending, and a new one, take no backup. Settings that refuse
 /// migrations ([`Migrate::Refuse`]) refuse a store with any pending
-/// (`angzarr-store-sqlite-migrations-pending`), untouched.
+/// ([`StoreError::MigrationsPending`]), untouched.
+///
+/// Refused, no file made: a setting of zero with which a store would never
+/// answer ([`StoreError::ZeroSetting`]).
 ///
 /// Refused, and left as it was: a store a newer build migrated
 /// (`angzarr-ports-store-newer-than-build`), one a migration failed in
-/// (`-migration-failed`), changed in (`-migration-changed`) or that has
+/// (`-migration-failed`), changed in ([`StoreError::MigrationChanged`]) or that has
 /// a migration this build no longer has (`-migration-missing`); and a
 /// file too damaged to open, one SQLite finds malformed or no database
 /// at all (`angzarr-store-sqlite-damaged-file`), its one problem
@@ -175,11 +249,14 @@ pub async fn to_write(path: &Path, settings: &Settings) -> Result<SqliteConnecti
     crate::migrations::open_writing(path, &MIGRATOR, true, settings).await
 }
 
-/// The database at `path`, every connection to it read-only and made as
-/// `settings` say, or `None` if there is no file there. Every write of a store over them fails
-/// (`angzarr-store-sqlite-unavailable`).
+/// The database at `path` on `fs`, the host's filesystem, every connection
+/// to it read-only and made as `settings` say, or `None` if there is no
+/// file there. Every write of a store over them fails
+/// (`angzarr-store-sqlite-unavailable`). SQLite opens the file where `fs`
+/// places it ([`placed`]), and a backup is named beside it there, on the
+/// backer's own filesystem ([`Settings::backer`]).
 ///
-/// Reading migrates too (the owner, 2026-10-31): a store with
+/// Reading migrates too (the owner's ruling): a store with
 /// migrations pending is backed up and migrated first, as
 /// [`to_write`] does, on connections of its own, and refused,
 /// untouched, as `to_write` refuses. A store a writer is still making is
@@ -206,10 +283,16 @@ pub async fn to_write(path: &Path, settings: &Settings) -> Result<SqliteConnecti
 /// refused as damage (`angzarr-store-sqlite-damaged-file`), its one
 /// problem SQLite's message, told from every other failure to open.
 pub async fn to_read(
+    fs: &dyn Fs,
     path: &Path,
     settings: &Settings,
 ) -> Result<Option<SqliteConnections>, StoreError> {
-    crate::migrations::open_reading(path, &MIGRATOR, settings).await
+    let Some(real) = found(fs, path)? else {
+        return Ok(None);
+    };
+    crate::migrations::open_reading(&real, &MIGRATOR, settings)
+        .await
+        .map(Some)
 }
 
 /// A database held only in memory, migrated: its one connection, waited
@@ -229,36 +312,55 @@ pub async fn reading(path: &Path, settings: &Settings) -> Result<SqliteConnectio
         .map_err(opening)
 }
 
-/// The ledger of the store at `path` ([`crate::probe::ledger`]), or `None`
-/// if there is no file there: read on a connection [`reading`] makes and
+/// Where the database at `path` is on disk, for SQLite to open: where `fs`,
+/// the host's filesystem, places it ([`Fs::real_path`]). A path it cannot
+/// place is refused as unavailable (`angzarr-store-sqlite-driver-failed`).
+pub fn placed(fs: &dyn Fs, path: &Path) -> Result<PathBuf, StoreError> {
+    fs.real_path(path)
+        .map_err(|error| unavailable(sqlx::Error::Io(error)))
+}
+
+/// [`placed`], or `None` when `fs` has nothing at `path`; when that cannot
+/// be told, SQLite's open finds out.
+fn found(fs: &dyn Fs, path: &Path) -> Result<Option<PathBuf>, StoreError> {
+    match fs.exists(path) {
+        Ok(false) => Ok(None),
+        _ => placed(fs, path).map(Some),
+    }
+}
+
+/// The ledger of the store at `path` on `fs`, the host's filesystem
+/// ([`crate::probe::ledger`]), or `None` if there is no file there: read on a connection [`reading`] makes and
 /// closes, so nothing is migrated. For a host that judges a store before
 /// an open migrates it.
 pub async fn ledger_at(
+    fs: &dyn Fs,
     path: &Path,
     settings: &Settings,
 ) -> Result<Option<Vec<AppliedMigration>>, StoreError> {
-    if matches!(path.try_exists(), Ok(false)) {
+    let Some(real) = found(fs, path)? else {
         return Ok(None);
-    }
-    let mut conn = reading(path, settings).await?;
+    };
+    let mut conn = reading(&real, settings).await?;
     let ledger = crate::probe::ledger(&mut conn).await;
     conn.close().await.map_err(unavailable)?;
     ledger.map(Some)
 }
 
-/// Whether the database at `path` is sound ([`crate::probe::integrity`]),
+/// Whether the database at `path` on `fs` is sound ([`crate::probe::integrity`]),
 /// or `None` if there is no file there: read as [`ledger_at`] reads, so
 /// nothing is migrated or backed up, whatever its level. A file too
 /// damaged to open fails as an open does (`angzarr-store-sqlite-damaged-file`),
 /// not as a check that could not run.
 pub async fn integrity_at(
+    fs: &dyn Fs,
     path: &Path,
     settings: &Settings,
 ) -> Result<Option<Integrity>, StoreError> {
-    if matches!(path.try_exists(), Ok(false)) {
+    let Some(real) = found(fs, path)? else {
         return Ok(None);
-    }
-    let mut conn = reading(path, settings).await?;
+    };
+    let mut conn = reading(&real, settings).await?;
     let integrity = match opened(&mut conn).await {
         Ok(()) => crate::probe::integrity(&mut conn).await,
         Err(error) => Err(error),
@@ -284,41 +386,35 @@ async fn opened(conn: &mut SqliteConnection) -> Result<(), StoreError> {
         .map_err(opening)
 }
 
-/// The wire stamp of the store at `path` ([`crate::probe::wire_stamp`]),
+/// The wire stamp of the store at `path` on `fs` ([`crate::probe::wire_stamp`]),
 /// read as [`ledger_at`] reads: `None` if there is no file there, or the
 /// store predates the stamp.
 pub async fn wire_stamp_at(
+    fs: &dyn Fs,
     path: &Path,
     settings: &Settings,
 ) -> Result<Option<WireStamp>, StoreError> {
-    if matches!(path.try_exists(), Ok(false)) {
+    let Some(real) = found(fs, path)? else {
         return Ok(None);
-    }
-    let mut conn = reading(path, settings).await?;
+    };
+    let mut conn = reading(&real, settings).await?;
     let stamp = crate::probe::wire_stamp(&mut conn).await;
     conn.close().await.map_err(unavailable)?;
     stamp
 }
 
-/// What opening the store at `path` would stamp or refuse
-/// ([`crate::probe::detect_wire`]), read as [`ledger_at`] reads and
-/// written nowhere, so it can be run over many stores first.
-pub async fn detect_wire_at(path: &Path, settings: &Settings) -> Result<WireDetected, StoreError> {
-    let mut conn = reading(path, settings).await?;
-    let detected = crate::probe::detect_wire(&mut conn).await;
-    conn.close().await.map_err(unavailable)?;
-    detected
-}
-
 /// Every connection to the file `options` opens, made now: the calls'
 /// pool, the read units' read-only pool, and the watch's one, sized and
-/// waited for as `settings` say; backups written as `backups` says.
+/// waited for as `settings` say; backups written as `backups` says. Refused
+/// before any is made: settings that are zero where a store needs one.
 pub(crate) async fn file(
     options: SqliteConnectOptions,
     backups: Backups,
     settings: &Settings,
 ) -> Result<SqliteConnections, StoreError> {
-    let wait = settings.busy_timeout;
+    let wait = settings.waiting()?;
+    nonzero("connections", settings.connections == 0)?;
+    nonzero("readers", settings.readers == 0)?;
     #[cfg(test)]
     let opened = Arc::new(AtomicU64::new(0));
     let make = |max, options| {
@@ -332,8 +428,8 @@ pub(crate) async fn file(
     };
     let calls = make(settings.connections, options.clone()).await?;
     let reads = make(settings.readers, options.clone().read_only(true)).await?;
-    let watch = make(1, options).await?;
-    let connections = SqliteConnections::on_file(calls, reads, watch, backups);
+    let watch = make(1, options.clone()).await?;
+    let connections = SqliteConnections::on_file(calls, reads, watch, backups).probed(options);
     #[cfg(test)]
     let connections = connections.counted(opened);
     Ok(connections)
@@ -349,7 +445,7 @@ pub(crate) async fn memory(
     let opened = Arc::new(AtomicU64::new(0));
     let only = held(
         1,
-        settings.busy_timeout,
+        settings.waiting()?,
         options,
         #[cfg(test)]
         Arc::clone(&opened),
@@ -374,7 +470,7 @@ const NO_VFS: &str = "angzarr-store-sqlite-connects-once";
 /// each is taken and held until all `max` are, so none is left to a later
 /// call (or to sqlx's task keeping `min_connections`, which may make some
 /// of them at the same time), then given back, each in this call
-/// (sqlx-core 0.8.6's `PoolConnection::return_to_pool`, the drop's work
+/// (sqlx-core 0.9.1's `PoolConnection::return_to_pool`, the drop's work
 /// run here instead of on a task of the caller's runtime, which a caller
 /// whose runtime ends with the open would drop). Its connections made,
 /// the pool is set to connect through [`NO_VFS`] from then on.
@@ -411,20 +507,20 @@ async fn held(
 /// whatever ends the call. A `Transaction` dropped uncommitted (an error
 /// returned with `?`, a panic unwinding, the call's future dropped between
 /// `BEGIN` and `COMMIT`) queues its `ROLLBACK` on the connection's driver
-/// thread as it drops (sqlx-core 0.8.6, `src/transaction.rs`, `impl Drop
+/// thread as it drops (sqlx-core 0.9.1, `src/transaction.rs`, `impl Drop
 /// for Transaction`: `start_rollback` while it is open), and the
 /// connection goes back to the pool only once its return has run, in
-/// order, behind that: sqlx-core 0.8.6, `src/pool/connection.rs`,
+/// order, behind that: sqlx-core 0.9.1, `src/pool/connection.rs`,
 /// `Floating::return_to_pool` runs `after_release` and then a ping (to
 /// "flush anything time-sensitive like transaction rollbacks") before it
 /// releases the connection to the next caller. A future dropped inside
-/// `begin_with` itself, after its `BEGIN` ran and before the `Transaction`
-/// exists (it awaits a check that the `BEGIN` took), leaves a transaction
-/// nobody owns: the store queues a `ROLLBACK` behind it as it lets the
-/// connection go ([`crate::returns`]), and the ping, behind that, answers
-/// only once it has run. `after_release` here rolls back, and waits for,
-/// whatever is open as the connection comes back, so a rollback that fails
-/// has the pool close the connection (`close_hard`), and closing a
+/// `begin_with` itself is covered by sqlx: the `Transaction` exists, open,
+/// before its `BEGIN` is sent (sqlx-core 0.9.1, `Transaction::begin`), and
+/// a `BEGIN` whose answer is never read is rolled back by the connection's
+/// thread (sqlx-sqlite 0.9.1, `Command::Begin`). `after_release` here
+/// rolls back, and waits for, whatever is open as the connection comes
+/// back (a transaction a host's code began by hand), so a rollback that
+/// fails has the pool close the connection (`close_hard`), and closing a
 /// connection ends its transaction; the pool does not replace it (see
 /// [`held`]). A connection that comes back outside any transaction, every
 /// call that ran to its end, goes back on the ping alone: the rollback

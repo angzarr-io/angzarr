@@ -8,12 +8,12 @@
 //! component's function, and the others', itself; nothing generated builds
 //! a dependency for it.
 //!
-//! An aggregate's and a process manager's implementation is handed over as
-//! a factory (`impl Fn() -> I`), since the kernel builds a fresh state per
-//! stream; a policy's and a projector's as the value itself, since one
-//! instance serves them all. Each is registered with its generated
-//! descriptor (the proto is the only declaration), from a table private to
-//! the file, so the file needs nothing else included.
+//! An aggregate's implementation is handed over as a factory (`impl Fn() ->
+//! I`), since the kernel builds a fresh state per stream; a policy's and a
+//! projector's as the value itself, since one instance serves them all. Each is
+//! registered with its generated descriptor (the proto is the only
+//! declaration), from a table private to the file, so the file needs nothing
+//! else included.
 
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
@@ -74,7 +74,7 @@ pub fn register_only(
     registration(descriptor_set, files, rules_version, &kept, &[])
 }
 
-/// The registration of the policies declared in `files` alone, each with
+/// The registration of the policies and reactors declared in `files` alone, each with
 /// its generated descriptor at `rules_version`, its interface in the wiring
 /// layer, `crate::domain` (decision 14.153, [`crate::policies`]).
 pub(crate) fn policies(
@@ -90,8 +90,8 @@ pub(crate) fn policies(
 }
 
 /// Which components of `files` a registration registers: those its
-/// generation generates ([`application`], or every policy in a generation
-/// of policies alone) that `keep` keeps.
+/// generation generates ([`application`], or every policy and reactor in a
+/// generation of policies alone) that `keep` keeps.
 struct Kept<'a> {
     keep: &'a dyn Fn(&Component) -> bool,
     generation: Generation,
@@ -114,15 +114,11 @@ fn registration(
             .into_iter()
             .unzip();
     let generated = match generation {
-        Generation::Ordinary => {
-            application(&components, &crate::model::pool_components(descriptor_set)?)
-        }
-        Generation::PoliciesAlone => (components.iter())
-            .filter(|c| c.kind == ComponentKind::Policy)
-            .collect(),
+        Generation::Ordinary => application(&components),
+        Generation::PoliciesAlone => components.iter().filter(|c| c.is_wired()).collect(),
     };
     let kept: Vec<&Component> = generated.into_iter().filter(|c| keep(c)).collect();
-    crate::scaffold::one_policy_of_each_name(&kept)?;
+    crate::scaffold::one_component_of_each_name(&kept)?;
     let table = (!kept.is_empty()).then(|| {
         let table = format_ident!("{TABLE}");
         let entries = descriptors
@@ -142,10 +138,10 @@ fn registration(
     let registers = kept
         .iter()
         .map(|c| {
-            let layer = home(c, &components, *generation)?.path(domain);
-            Ok(one(c, layer, rules_version))
+            let layer = home(c, &components, *generation).path(domain);
+            one(c, layer, rules_version)
         })
-        .collect::<Result<Vec<_>, CodegenError>>()?;
+        .collect::<Vec<_>>();
     let source = file(quote! {
         #first
         #(#registers)*
@@ -169,17 +165,17 @@ fn everything(kept: &[&Component], rules_version: &str) -> TokenStream {
         let default = format_ident!("{}", component.default_impl());
         let first = quote!(crate::#module::#default);
         match component.kind {
-            ComponentKind::Aggregate | ComponentKind::ProcessManager => {
+            ComponentKind::Aggregate => {
                 quote!(#function(registry, <#first>::default)?;)
             }
-            ComponentKind::Policy | ComponentKind::Projector => {
+            ComponentKind::Policy | ComponentKind::Projector | ComponentKind::Reactor => {
                 quote!(#function::<#first>(registry, ::core::default::Default::default())?;)
             }
         }
     });
     // Every aggregate remote leaves the body empty: the registry is still
     // taken, for one signature, and bound so the build warns of nothing.
-    let unused = kept.is_empty().then(|| quote!(let _ = registry;));
+    let unused = (kept.is_empty()).then(|| quote!(let _ = registry;));
     let doc = [
         format!(" Registers every component of the project with {RUNTIME}, which dispatches"),
         " each through angzarr-router, over its first implementation".to_string(),
@@ -200,7 +196,7 @@ fn everything(kept: &[&Component], rules_version: &str) -> TokenStream {
     }
 }
 
-/// `register_<component>`, its name the component's stem in snake case.
+/// `register_<component>`, its name the component's in snake case.
 fn function(component: &Component) -> syn::Ident {
     format_ident!("register_{}", snake(&component.name))
 }
@@ -216,33 +212,37 @@ fn one(component: &Component, layer: &str, rules_version: &str) -> TokenStream {
     let table = format_ident!("{TABLE}");
     let component_name = &component.component_name;
     let descriptor = quote!(#root::GeneratedDescriptors::descriptor(#table, #component_name)?);
-    let anchor = component.anchor.full_name();
+    let marker = component.marker.full_name();
     let adapter = quote!(crate::adapters::#name);
     let interface = quote!(#layer::#name).to_string().replace(' ', "");
     let (parameter, registration, built) = match component.kind {
-        ComponentKind::Aggregate | ComponentKind::ProcessManager => (
+        ComponentKind::Aggregate => (
             quote!(implementation: impl Fn() -> I + ::core::marker::Send + ::core::marker::Sync + 'static),
-            match component.kind {
-                ComponentKind::Aggregate => quote!(
+            quote!(
                     registry.aggregate::<#adapter<I>>(#descriptor, move || #adapter(implementation()))?;
-                ),
-                _ => quote!(
-                    registry.process_manager::<#adapter<I>>(#descriptor, move || #adapter(implementation()))?;
-                ),
-            },
+            ),
             [
                 format!(" adapter over an implementation of `{interface}`, which"),
                 " `implementation` builds for each stream, with whatever it depends on."
                     .to_string(),
             ],
         ),
-        ComponentKind::Policy | ComponentKind::Projector => (
+        kind => (
             quote!(implementation: I),
-            match component.kind {
+            match kind {
                 ComponentKind::Policy => {
                     quote!(registry.policy(#descriptor, #adapter(implementation))?;)
                 }
-                _ => quote!(registry.projector(#descriptor, #adapter(implementation))?;),
+                ComponentKind::Projector => {
+                    quote!(registry.projector(#descriptor, #adapter(implementation))?;)
+                }
+                ComponentKind::Reactor if component.idempotent => {
+                    quote!(registry.idempotent_reactor(#descriptor, #adapter(implementation))?;)
+                }
+                ComponentKind::Reactor => {
+                    quote!(registry.reactor(#descriptor, #adapter(implementation))?;)
+                }
+                ComponentKind::Aggregate => unreachable!("an aggregate's is above"),
             },
             [
                 format!(" adapter over `implementation`, an implementation of `{interface}`,"),
@@ -252,7 +252,7 @@ fn one(component: &Component, layer: &str, rules_version: &str) -> TokenStream {
     };
     let [over, built] = built;
     let doc = [
-        format!(" Registers `{component_name}` (`{anchor}`) with {RUNTIME}: its"),
+        format!(" Registers `{component_name}` (`{marker}`) with {RUNTIME}: its"),
         over,
         built,
         format!(" Its descriptor is the generated one, at {rules_version:?}. Refused as the"),

@@ -115,15 +115,16 @@ pub enum HostError {
     /// `ANGZARR_REASON_EXPOSED_NOT_AGGREGATE`.
     NotExposable { aggregate: String, kind: String },
     /// The child's descriptor fails the coordinator's validation
-    /// (decision 14.42, C-0687; `angzarr_embedded::validate_descriptor`):
-    /// answered as `cause`, its key and args.
+    /// (decision 14.42, C-0687; `angzarr_embedded::validate_descriptor`), or is
+    /// of another component than its entry names: answered as `cause`, its key
+    /// and args.
     Descriptor {
         aggregate: String,
         cause: angzarr_embedded::Misconfigured,
     },
     /// A restarted child described another component than its first
     /// child did: another name or kind, or a policy or projector of other
-    /// inputs or another output aggregate. It is not published; the host
+    /// inputs. It is not published; the host
     /// takes such a change only when it starts (decision 14.157). The kinds
     /// are `ComponentKind` names: the one `registered` (the first child's)
     /// and the one `described`. Another kind is
@@ -204,8 +205,7 @@ pub enum HostError {
 }
 
 /// `kind`'s `ComponentKind` name, a `component_kind` arg's value: a
-/// `component` entry's `aggregate` is `COMPONENT_KIND_AGGREGATE`, whose
-/// kind the config does not tell from a process manager's.
+/// `component` entry's `aggregate` is `COMPONENT_KIND_AGGREGATE`.
 pub(crate) fn component_kind(kind: crate::config::ComponentKindConfig) -> &'static str {
     use crate::config::ComponentKindConfig as Config;
     use angzarr_proto::v1::ComponentKind;
@@ -298,7 +298,7 @@ impl Diagnostic for HostError {
             | HostError::NotRegistered { aggregate: d, kind }
             | HostError::NotListed { aggregate: d, kind } => kinded(d, kind),
             HostError::UpcastsUnregistered { aggregate, .. } => {
-                vec![(core_args::AGGREGATE, aggregate.as_str().into())]
+                vec![component(aggregate)]
             }
             HostError::NoLaunch {
                 aggregate: d,
@@ -473,7 +473,7 @@ fn component_samples() -> Vec<HostError> {
         },
         HostError::Descriptor {
             aggregate: d(),
-            cause: angzarr_embedded::Misconfigured::PolicyNoOutputAggregate {
+            cause: angzarr_embedded::Misconfigured::MissingRulesVersion {
                 component: "TableWalletPolicy".to_string(),
             },
         },
@@ -485,7 +485,7 @@ fn component_samples() -> Vec<HostError> {
         HostError::DescriptorChanged {
             aggregate: d(),
             registered: "COMPONENT_KIND_AGGREGATE".to_string(),
-            described: "COMPONENT_KIND_PROCESS_MANAGER".to_string(),
+            described: "COMPONENT_KIND_POLICY".to_string(),
         },
         HostError::ExitStatus {
             component: d(),
@@ -539,8 +539,8 @@ fn host_samples() -> Vec<HostError> {
             ),
         },
         HostError::Register {
-            cause: Report::of(&angzarr_embedded::Misconfigured::AlreadyRegistered {
-                aggregate: "player".to_string(),
+            cause: Report::of(&angzarr_embedded::Misconfigured::DuplicateComponent {
+                component: "player".to_string(),
             }),
         },
         HostError::Store {

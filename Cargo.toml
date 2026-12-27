@@ -9,7 +9,6 @@ members = [
     "crates/angzarr-build-buyin-app",
     "crates/angzarr-build-kinds-app",
     "crates/angzarr-build-reactors-app",
-    "crates/angzarr-build-reactors-fulfillment-app",
     "crates/angzarr-build-reactors-orders-app",
     "crates/angzarr-build-reactors-payments-app",
     "crates/angzarr-build-surface-app",
@@ -27,22 +26,22 @@ members = [
     "crates/angzarr-embedded-conformance",
     "crates/angzarr-embedded-host",
     "crates/angzarr-embedded-host-config",
-    "crates/angzarr-embedded-runner",
     "crates/angzarr-embedded-serve",
     "crates/angzarr-ports",
     "crates/angzarr-proto",
     "crates/angzarr-proto-component",
+    "crates/angzarr-proto-status",
     "crates/angzarr-proto-transport-distributed",
     "crates/angzarr-proto-transport-embedded",
     "crates/angzarr-reads",
     "crates/angzarr-router",
     "crates/angzarr-router-conformance",
     "crates/angzarr-scenario-tags",
-    "crates/angzarr-sealed",
-    "crates/spool",
+    "crates/angzarr-scheduler",
+    "crates/angzarr-scheduler-app",
+    "crates/angzarr-scheduler-shop-app",
     "crates/angzarr-store-remote",
     "crates/angzarr-store-sql",
-    "crates/angzarr-store-postgres",
     "crates/angzarr-store-sqlite",
     "crates/angzarr-store-transfer",
     "crates/angzarr-yaml",
@@ -71,22 +70,20 @@ angzarr-embedded-host-config = { path = "crates/angzarr-embedded-host-config" }
 # The spec (proto/ and features/) as a cargo package, by git revision: Cargo.lock
 # is its one pin, and a local checkout overrides it through `[patch]`
 # (`cargo local-pins`), as for any other dependency.
-angzarr-project = { git = "https://github.com/angzarr-io/angzarr-project", rev = "86f62b8c5d7c32f951b7d05d5d9054d45aaf4eb8" }
+angzarr-project = { git = "https://github.com/angzarr-io/angzarr-project", rev = "3fd2f44fa64c295d7da1c30f7abb0450054b4c51" }
 # rust-support (github.com/benjaminabbitt/rust-support), the generic substrate: localizable
 # errors, their rendering at the driving edge, a test's scratch directory, and the
 # platform seams (os, file-system) the SQLite store's opener opens files through. One
 # commit of one repository, pinned by full hash.
-coded-diagnostic = { git = "https://github.com/benjaminabbitt/rust-support", rev = "94eb7829017212b5370f196383f00c56279ab7c3" }
-presentation = { git = "https://github.com/benjaminabbitt/rust-support", rev = "94eb7829017212b5370f196383f00c56279ab7c3" }
-test-dir = { git = "https://github.com/benjaminabbitt/rust-support", rev = "94eb7829017212b5370f196383f00c56279ab7c3" }
-os = { git = "https://github.com/benjaminabbitt/rust-support", rev = "94eb7829017212b5370f196383f00c56279ab7c3" }
-file-system = { git = "https://github.com/benjaminabbitt/rust-support", rev = "94eb7829017212b5370f196383f00c56279ab7c3" }
-# The advisory lock spool's Maildir takes its sequence and its claims under.
-file-lock = { git = "https://github.com/benjaminabbitt/rust-support", rev = "94eb7829017212b5370f196383f00c56279ab7c3" }
+coded-diagnostic = { git = "https://github.com/benjaminabbitt/rust-support", rev = "b0581c82042d8f7442bb191257454423dc3fc94f" }
+presentation = { git = "https://github.com/benjaminabbitt/rust-support", rev = "b0581c82042d8f7442bb191257454423dc3fc94f" }
+test-dir = { git = "https://github.com/benjaminabbitt/rust-support", rev = "b0581c82042d8f7442bb191257454423dc3fc94f" }
+os = { git = "https://github.com/benjaminabbitt/rust-support", rev = "b0581c82042d8f7442bb191257454423dc3fc94f" }
+file-system = { git = "https://github.com/benjaminabbitt/rust-support", rev = "b0581c82042d8f7442bb191257454423dc3fc94f" }
 # The suite's versioned-document registry (pure) and its protobuf form, for the
 # wire's version steps (tidemark, rust-support).
-tidemark = { git = "https://github.com/benjaminabbitt/rust-support", rev = "94eb7829017212b5370f196383f00c56279ab7c3" }
-tidemark-prost = { git = "https://github.com/benjaminabbitt/rust-support", rev = "94eb7829017212b5370f196383f00c56279ab7c3" }
+tidemark = { git = "https://github.com/benjaminabbitt/rust-support", rev = "b0581c82042d8f7442bb191257454423dc3fc94f" }
+tidemark-prost = { git = "https://github.com/benjaminabbitt/rust-support", rev = "b0581c82042d8f7442bb191257454423dc3fc94f" }
 
 # Third-party: one entry each, no conflicts.
 serde = { version = "1", features = ["derive"] }
@@ -97,6 +94,10 @@ prost = "0.14"
 prost-types = "0.14"
 prost-reflect = "0.16.5"
 prost-build = "0.14"
+# Instants and durations: `Timestamp` and `SignedDuration`, angzarr's public
+# time types (rulings 542 to 544). No time zones and no clock of its own: the
+# host's `Time` is the only one.
+jiff = { version = "1", default-features = false }
 tracing = "0.1"
 # The metrics API only (no SDK, no exporter): the default implementation of
 # angzarr-ports' metrics port. Applications install their own provider.

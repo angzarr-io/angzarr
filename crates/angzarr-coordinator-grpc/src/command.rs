@@ -1,12 +1,14 @@
-//! `CommandHandlerCoordinatorService` through the gate: commands by
-//! `Handle`, `HandleAsync` and `HandleSync`, each OK whenever the business
-//! answered, accepted or refused (decision 14.124); facts by `Record` and
-//! `RecordSync`, answered accepted (a fact is never refused). Every input
-//! RPC takes either provenance (decision 14.121; command-handling.md §10).
+//! `CommandHandlerCoordinatorService` through the gate: commands by `Handle`
+//! and `HandleSync`, each OK whenever the business answered, accepted or
+//! refused (decision 14.124); facts by `Record` and `RecordSync`, answered
+//! accepted (a fact is never refused). Every input RPC takes either provenance
+//! (decision 14.121; command-handling.md §10).
 
 use angzarr_coordinator::{Commands, Gate, Served, Synced};
 use angzarr_coordinator_base::{Answer, Answered};
+use angzarr_proto::payload;
 use angzarr_proto::v1::{CommandBook, ReferenceBook};
+use angzarr_proto_status::call;
 use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_server::CommandHandlerCoordinatorService;
 use angzarr_proto_transport_distributed::v1::{
     command_result, command_sync_result, Accepted, AcceptedSync, CommandResult, CommandSyncResult,
@@ -30,8 +32,20 @@ fn accepted_sync(synced: Synced) -> AcceptedSync {
     AcceptedSync {
         events: synced.answered.events,
         delivery: synced.answered.delivery.into(),
-        projections: synced.projections,
+        results: synced.results,
     }
+}
+
+/// `answer`, a refusal encoded: it is an object until it leaves the program,
+/// and tonic would encode it in the connection's own task, where a panic ends
+/// every call on the connection. Here it is a crash of the one command. The
+/// events of an accepted one were encoded as they were decided.
+async fn encoded<T>(answer: Answer<T>) -> Result<Response<Answer<T>>, Status> {
+    call::answered(async {
+        payload::encode(answer.refused());
+        Ok(answer)
+    })
+    .await
 }
 
 /// The business's answer to a command as `Handle` answers it.
@@ -73,20 +87,10 @@ where
             .handle(request.into_inner())
             .await
             .map_err(|failure| status_of(&failure))?;
-        Ok(Response::new(command_result(answer)))
+        Ok(encoded(answer).await?.map(command_result))
     }
 
-    async fn handle_async(&self, request: Request<CommandBook>) -> Result<Response<()>, Status> {
-        let presented = Presented::of(&request)?;
-        let session = self.session(&presented).await?;
-        session
-            .handle_async(request.into_inner())
-            .await
-            .map_err(|failure| status_of(&failure))?;
-        Ok(Response::new(()))
-    }
-
-    /// As `handle`, waiting for the named projectors: an absent command is
+    /// As `handle`, waiting for the named handlers: an absent command is
     /// the empty book, refused by the gate as `Handle` refuses it.
     async fn handle_sync(
         &self,
@@ -94,15 +98,12 @@ where
     ) -> Result<Response<CommandSyncResult>, Status> {
         let presented = Presented::of(&request)?;
         let session = self.session(&presented).await?;
-        let HandleSyncRequest {
-            command,
-            projectors,
-        } = request.into_inner();
+        let HandleSyncRequest { command, handlers } = request.into_inner();
         let answer = session
-            .handle_sync(command.unwrap_or_default(), projectors)
+            .handle_sync(command.unwrap_or_default(), handlers)
             .await
             .map_err(|failure| status_of(&failure))?;
-        Ok(Response::new(command_sync_result(answer)))
+        Ok(encoded(answer).await?.map(command_sync_result))
     }
 
     async fn record(&self, request: Request<ReferenceBook>) -> Result<Response<Accepted>, Status> {
@@ -115,7 +116,7 @@ where
         Ok(Response::new(accepted(answered)))
     }
 
-    /// As `record`, waiting for the named projectors: an absent fact is the
+    /// As `record`, waiting for the named handlers: an absent fact is the
     /// empty book, refused by the gate as `Record` refuses it.
     async fn record_sync(
         &self,
@@ -123,9 +124,9 @@ where
     ) -> Result<Response<AcceptedSync>, Status> {
         let presented = Presented::of(&request)?;
         let session = self.session(&presented).await?;
-        let RecordSyncRequest { fact, projectors } = request.into_inner();
+        let RecordSyncRequest { fact, handlers } = request.into_inner();
         let synced = session
-            .record_sync(fact.unwrap_or_default(), projectors)
+            .record_sync(fact.unwrap_or_default(), handlers)
             .await
             .map_err(|failure| status_of(&failure))?;
         Ok(Response::new(accepted_sync(synced)))

@@ -1,28 +1,23 @@
 //! The policy's one refusal callback on the generated surface: its
 //! interface method called on the implementation, and a refused hold
 //! flowing back to the buy-in through the generated registration; and its
-//! reaction's `Bug`, marked retryable, retried to the kernel's cap, inline
-//! and on a bus, a plain one dead-lettered at once.
+//! reaction's `Bug`, marked retryable, retried to the kernel's cap, on the
+//! running handlers and served, a plain one dead-lettered at
+//! once.
 
+use angzarr_embedded::Settings;
 use std::convert::Infallible;
-use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
-use angzarr_embedded::angzarr_bus::{self, Bus as _};
-use angzarr_embedded::angzarr_router::cpb::Output;
-use angzarr_embedded::angzarr_router::policy::fact;
+use angzarr_embedded::angzarr_bus;
 use angzarr_embedded::coded_diagnostic::Diagnostic as _;
-use angzarr_embedded::testing::block_on_ready;
-use angzarr_embedded::v1::AngzarrDeadLetter;
+use angzarr_embedded::testing::Attended;
 use angzarr_embedded::v1::{
     CommandBook, CommandPage, Cover, EventMeta, EventRef, Produced, Sequence, Uuid, command_page,
 };
-use angzarr_embedded::{
-    Answer, Any, Bus, BusPolicy, DeadLetterStore as _, Failure, GeneratedDescriptors as _, Host,
-    Kernel, MemoryDeadLetters, Registry, StreamRef,
-};
+use angzarr_embedded::{Answer, Any, Failure, Kernel, Letter, Registry};
 
 use super::*;
 use crate::adapters;
@@ -72,27 +67,24 @@ fn hold_refused(cents: i64, refusal: Any) -> Refused {
 }
 
 /// The callback's answer to `refused`, its command and refusal read as
-/// the generated choices the policy declares, as the outputs it sends.
-fn answer(refused: &Refused) -> Result<Vec<Output>, Bug> {
+/// the generated choices the policy declares: its compensation.
+fn answer(refused: &Refused) -> Result<Option<HoldLost>, Bug> {
     let (command, refusal) = BuyInWalletPolicyRefusal::read(refused)?;
-    let outputs = DefaultBuyInWalletPolicy.refused(command, refusal, refused)?;
-    Ok(outputs.into_outputs().expect("every root derived"))
+    DefaultBuyInWalletPolicy.refused(command, refusal, refused)
 }
 
-/// The buy-in's `HoldLost` of `short`, sent back to the trigger's buy-in.
-fn lost(short: i64) -> Vec<Output> {
-    let buy_in = Uuid::from_bytes([0x0c; 16]);
-    vec![fact(Some(buy_in), any(HoldLost { short }))]
+/// The buy-in's `HoldLost` of `short`.
+fn lost(short: i64) -> Option<HoldLost> {
+    Some(HoldLost { short })
 }
 
 /// The refusal callback is handed the refused command and its typed
 /// refusal, each as the generated choice the policy declares, read from
-/// the answer, and answers outputs (decision 14.140): here the source's
-/// own fact, the buy-in's `HoldLost`, sent to the trigger's buy-in, which
-/// its sends lists; run by the generated registration, a hold the wallet
+/// the answer, and answers its compensation (C-1078): the buy-in's fact
+/// `HoldLost`, naming no target; run by the generated registration, a hold the wallet
 /// refuses comes back to the buy-in as that fact, which it records.
 #[test]
-fn the_refused_callback_answers_the_sources_own_fact() {
+fn the_refused_callback_compensates_with_the_sources_own_fact() {
     let refused = hold_refused(30, any(InsufficientFunds { short: 20 }));
     assert_eq!(
         BuyInWalletPolicyRefusal::read(&refused),
@@ -108,6 +100,7 @@ fn the_refused_callback_answers_the_sources_own_fact() {
 
     let mut registry = Registry::new();
     crate::register(&mut registry).unwrap();
+    let registry = Arc::new(registry);
     let store = Mem::new();
     accept::<adapters::Wallet>(&store, &registry, 1, any(Open { bonus: 10 }), root()).unwrap();
     let buy_in = Uuid::from_bytes([0x0c; 16]);
@@ -117,8 +110,7 @@ fn the_refused_callback_answers_the_sources_own_fact() {
     };
     let mut book = send("buyin", 2, any(start), Some(buy_in.clone()));
     book.cover.as_mut().unwrap().root = Some(buy_in.clone());
-    let log = MemoryDeadLetters::new();
-    let started = handle::<adapters::BuyIn>(&store, &registry, &log, 2, book);
+    let started = handle::<adapters::BuyIn>(&store, &registry, 2, book);
     assert!(matches!(started, Ok(Answer::Accepted(_))), "{started:?}");
     let cover = Cover {
         aggregate: "buyin".to_string(),
@@ -130,8 +122,8 @@ fn the_refused_callback_answers_the_sources_own_fact() {
     assert_eq!(recorded, Some(any(BuyInFailed { short: 20 })));
 }
 
-/// The callback answers outputs over what its sends lists: a refusal it
-/// has an answer for is answered; one it has none for is its error, a
+/// The callback answers a fact: a refusal it
+/// has an answer for is compensated; one it has none for is its error, a
 /// `Bug`, as there is no declining.
 #[test]
 fn a_callback_answers_or_fails() {
@@ -187,7 +179,7 @@ impl BuyInWalletPolicy for HalfHold {
         _command: BuyInWalletPolicyCommand,
         _refusal: BuyInWalletPolicyRefusal,
         _ctx: &Refused,
-    ) -> Result<Outputs<BuyInWalletPolicyRefusalSends>, Bug> {
+    ) -> Result<Option<HoldLost>, Bug> {
         Err(Bug::new("surface-half-hold-refused"))
     }
 }
@@ -203,6 +195,7 @@ fn a_second_implementation_sends_what_the_proto_declares() {
     crate::register_wallet(&mut registry, crate::default_wallet::DefaultWallet::default).unwrap();
     crate::register_buy_in(&mut registry, crate::default_buy_in::DefaultBuyIn::default).unwrap();
     crate::register_buy_in_wallet_policy(&mut registry, HalfHold).unwrap();
+    let registry = Arc::new(registry);
     let store = Mem::new();
     accept::<adapters::Wallet>(&store, &registry, 1, any(Open { bonus: 10 }), root()).unwrap();
     let buy_in = Uuid::from_bytes([0x0c; 16]);
@@ -221,9 +214,8 @@ fn a_second_implementation_sends_what_the_proto_declares() {
     assert_eq!(recorded, Some(any(Held { cents: 4 })));
 }
 
-/// A policy that answers a refused hold with nothing: its refusal callback
-/// may answer no output (decision 14.140), and nothing is sent to the
-/// source unless it answers it.
+/// A policy that compensates a refused hold with nothing, as its refusal
+/// callback may.
 struct Shrugs;
 
 impl BuyInWalletPolicy for Shrugs {
@@ -240,12 +232,12 @@ impl BuyInWalletPolicy for Shrugs {
         _command: BuyInWalletPolicyCommand,
         _refusal: BuyInWalletPolicyRefusal,
         _ctx: &Refused,
-    ) -> Result<Outputs<BuyInWalletPolicyRefusalSends>, Bug> {
-        Ok(Outputs::new())
+    ) -> Result<Option<HoldLost>, Bug> {
+        Ok(None)
     }
 }
 
-/// A refusal answered with no output is answered: the buy-in records only
+/// A refusal compensated with nothing is answered: the buy-in records only
 /// its start, nothing is dead-lettered, and the call is accepted.
 #[test]
 fn a_refusal_answered_with_nothing_sends_nothing() {
@@ -253,6 +245,7 @@ fn a_refusal_answered_with_nothing_sends_nothing() {
     crate::register_wallet(&mut registry, crate::default_wallet::DefaultWallet::default).unwrap();
     crate::register_buy_in(&mut registry, crate::default_buy_in::DefaultBuyIn::default).unwrap();
     crate::register_buy_in_wallet_policy(&mut registry, Shrugs).unwrap();
+    let registry = Arc::new(registry);
     let store = Mem::new();
     accept::<adapters::Wallet>(&store, &registry, 1, any(Open { bonus: 10 }), root()).unwrap();
     let buy_in = Uuid::from_bytes([0x0c; 16]);
@@ -262,10 +255,9 @@ fn a_refusal_answered_with_nothing_sends_nothing() {
     };
     let mut book = send("buyin", 2, any(start), Some(buy_in.clone()));
     book.cover.as_mut().unwrap().root = Some(buy_in.clone());
-    let log = MemoryDeadLetters::new();
-    let started = handle::<adapters::BuyIn>(&store, &registry, &log, 2, book);
+    let started = handle::<adapters::BuyIn>(&store, &registry, 2, book);
     assert!(matches!(started, Ok(Answer::Accepted(_))), "{started:?}");
-    assert!(log.letters().is_empty(), "{:?}", log.letters());
+    assert_eq!(letters(&store), []);
     let cover = Cover {
         aggregate: "buyin".to_string(),
         root: Some(buy_in),
@@ -338,7 +330,7 @@ impl BuyInWalletPolicy for Flaky {
         command: BuyInWalletPolicyCommand,
         refusal: BuyInWalletPolicyRefusal,
         ctx: &Refused,
-    ) -> Result<Outputs<BuyInWalletPolicyRefusalSends>, Bug> {
+    ) -> Result<Option<HoldLost>, Bug> {
         DefaultBuyInWalletPolicy.refused(command, refusal, ctx)
     }
 }
@@ -384,27 +376,38 @@ fn held(store: &Mem) -> bool {
     events.any(|event| *event == any(Held { cents: 8 }))
 }
 
+/// What [`started_retrying`] came to: what the start answered, the bus's
+/// reports, its dead letters, the waits and the store.
+struct Started {
+    answered: Result<Answer, Failure<Infallible>>,
+    failed: Vec<angzarr_bus::Failed>,
+    letters: Vec<Letter>,
+    waited: Vec<Duration>,
+    store: Mem,
+}
+
 /// A wallet opened with 10, then a buy-in of 8 started on it through a
-/// kernel retrying as [`two_retries`], `policy` inline: what the start
-/// answered, its dead letters, the waits and the store.
-fn started_retrying(
-    policy: &Flaky,
-) -> (
-    Result<Answer, Failure<Infallible>>,
-    Vec<AngzarrDeadLetter>,
-    Vec<Duration>,
-    Mem,
-) {
-    let registry = wallet_and_buy_in(Some(policy.clone()));
+/// kernel retrying as [`two_retries`], `policy` registered, its handlers
+/// running.
+fn started_retrying(policy: &Flaky) -> Started {
+    let registry = Arc::new(wallet_and_buy_in(Some(policy.clone())));
     let store = Mem::new();
     accept::<adapters::Wallet>(&store, &registry, 1, any(Open { bonus: 10 }), root()).unwrap();
-    let (log, waits) = (MemoryDeadLetters::new(), Waits::default());
-    let kernel = Kernel::new(&registry)
-        .log_with(&log)
-        .on_retryable(two_retries())
-        .wait_with(&waits);
-    let answered = block_on(kernel.handle::<adapters::BuyIn, _>(&store, start(), &sampled(2)));
-    (answered, log.letters(), waits.waited(), store)
+    let (waits, reports) = (Arc::new(Waits::default()), Reports::new());
+    let kernel = Attended::new(Kernel::new(
+        Settings::new(registry.clone())
+            .on_retryable(two_retries())
+            .time_with(waits.clone()),
+    ))
+    .told(reports.told());
+    let answered = block_on(kernel.handle::<adapters::BuyIn, _>(&store, start(), now(2)));
+    Started {
+        answered,
+        failed: reports.failed(),
+        letters: letters(&store),
+        waited: waits.waited(),
+        store,
+    }
 }
 
 /// Why: a policy whose downstream is down for now marks its bug retryable
@@ -412,9 +415,15 @@ fn started_retrying(
 /// again after each backoff rather than dead-lettering a reaction a retry
 /// would have sent: two failed reactions, then the hold lands, no letter.
 #[test]
-fn a_retryable_bug_is_retried_inline_until_the_policy_recovers() {
+fn a_retryable_bug_is_retried_until_the_policy_recovers() {
     let policy = Flaky::down_for(2);
-    let (answered, letters, waited, store) = started_retrying(&policy);
+    let Started {
+        answered,
+        letters,
+        waited,
+        store,
+        ..
+    } = started_retrying(&policy);
     assert!(matches!(answered, Ok(Answer::Accepted(_))), "{answered:?}");
     assert_eq!(policy.tries(), 3, "a reaction and two retries");
     assert_eq!(
@@ -426,143 +435,49 @@ fn a_retryable_bug_is_retried_inline_until_the_policy_recovers() {
 }
 
 /// Why: a retryable bug is retried to the cap, never forever: then the
-/// step fails, and nothing is sent.
+/// step fails, reported to the host and dead-lettered (never the caller's,
+/// decision 14.171),
+/// and nothing is sent.
 #[test]
-fn a_retryable_bug_fails_the_step_inline_at_the_cap() {
+fn a_retryable_bug_fails_the_step_at_the_cap() {
     let policy = Flaky::down_for(u32::MAX);
-    let (answered, _, waited, store) = started_retrying(&policy);
-    assert!(
-        matches!(answered, Err(Failure::Downstream { .. })),
-        "{answered:?}"
-    );
+    let Started {
+        answered,
+        failed,
+        letters,
+        waited,
+        store,
+        ..
+    } = started_retrying(&policy);
+    assert!(matches!(answered, Ok(Answer::Accepted(_))), "{answered:?}");
+    let outcomes: Vec<_> = failed.iter().map(|failed| failed.outcome).collect();
+    let given_up = angzarr_bus::Outcome::DeadLettered;
+    let tried = angzarr_bus::Outcome::Tried;
+    assert_eq!(outcomes, [tried, tried, tried, given_up], "given up once");
+    assert_eq!(letters[0].failures, 3, "{letters:?}");
     assert_eq!(policy.tries(), 3, "a reaction and two retries");
-    assert_eq!(waited.len(), 2, "{waited:?}");
+    assert!(
+        waited.starts_with(&[10, 20].map(Duration::from_millis)),
+        "{waited:?}"
+    );
     assert!(!held(&store), "nothing sent");
 }
 
-/// Why: a plain `Bug` keeps its meaning, a defect, under `OnHandlerFailure`:
+/// Why: a plain `Bug` keeps its meaning, a defect:
 /// with retrying on it is still reacted once, never waited on, and its
 /// trigger dead-lettered.
 #[test]
 fn a_plain_bug_is_dead_lettered_at_once_with_retrying_on() {
     let policy = Flaky::broken();
-    let (answered, letters, waited, store) = started_retrying(&policy);
-    assert!(
-        matches!(answered, Err(Failure::Downstream { .. })),
-        "{answered:?}"
-    );
-    assert_eq!(policy.tries(), 1, "reacted once");
-    assert!(waited.is_empty(), "{waited:?}");
-    assert_eq!(letters.len(), 1, "{letters:?}");
-    assert_eq!(letters[0].retry_count, 0);
-    assert!(!held(&store));
-}
-
-/// A wallet opened with 10 and a buy-in of 8 started on it with no
-/// policy, then `policy` served on a bus over `store`, retrying as
-/// [`two_retries`], until it is at the buy-in's head: what the bus served
-/// and its backoffs.
-fn served_retrying(policy: &Flaky, store: &Mem) -> (angzarr_bus::Served, Vec<Duration>) {
-    let registry = wallet_and_buy_in(None);
-    accept::<adapters::Wallet>(store, &registry, 1, any(Open { bonus: 10 }), root()).unwrap();
-    accept::<adapters::BuyIn>(
+    let Started {
+        answered,
+        letters,
         store,
-        &registry,
-        2,
-        start().page.unwrap().payload.unwrap(),
-        buy_in(),
-    )
-    .unwrap();
-    let waits = Waits::default();
-    // SKIP, so a dead-lettered trigger is passed and the drain reaches the
-    // head; under PARK (the default) the parked stream waits for its
-    // letter's operator.
-    let kernel = Kernel::new(&registry)
-        .on_retryable(two_retries())
-        .on_handler_failure(angzarr_embedded::OnHandlerFailure::Skip)
-        .wait_with(&waits);
-    let clock = || at(50);
-    let every = Duration::from_secs(3600);
-    let host = Host::new(
-        store,
-        &kernel,
-        &clock,
-        &waits,
-        every,
-        angzarr_bus::Following::FullScan,
-    );
-    let mut bus = Bus::new(host);
-    let descriptor = crate::descriptors::DESCRIPTORS
-        .descriptor("policy-buyin-wallet")
-        .unwrap();
-    let served = BusPolicy::new(descriptor, adapters::BuyInWalletPolicy(policy.clone())).unwrap();
-    bus.subscribe(angzarr_bus::Subscription::policy(NonZeroUsize::MIN, served))
-        .unwrap();
-    let scope = angzarr_bus::Scope::aggregate("buyin");
-    let served = block_on(async {
-        let subscriptions = [("policy-buyin-wallet", &scope)];
-        let (stop, watching) = angzarr_bus::drain_to_heads(store, &subscriptions)
-            .await
-            .unwrap();
-        bus.serve(stop, watching).await.unwrap()
-    });
-    // The backoffs alone: the transport's polls wait `every`.
-    let waited = waits.waited().into_iter().filter(|w| *w < every);
-    (served, waited.collect())
-}
-
-/// The buy-in's dead letters, as the store keeps them.
-fn kept_letters(store: &Mem) -> Vec<AngzarrDeadLetter> {
-    let cover = Cover {
-        aggregate: "buyin".to_string(),
-        root: Some(buy_in()),
-        edition: None,
-    };
-    let stream = StreamRef::try_from(&cover).unwrap();
-    block_on_ready(store.dead_letters(stream))
-        .unwrap()
-        .into_iter()
-        .map(|kept| kept.letter)
-        .collect()
-}
-
-/// Why: a served policy's retryable bug holds its trigger and the bus
-/// reacts again on the kernel's backoff; at the cap it is dead-lettered,
-/// its letter kept at the trigger, and nothing is sent.
-#[test]
-fn a_retryable_bug_is_held_on_the_bus_then_dead_lettered_at_the_cap() {
-    let policy = Flaky::down_for(u32::MAX);
-    let store = Mem::new();
-    let (served, waited) = served_retrying(&policy, &store);
-    assert_eq!(policy.tries(), 3, "a reaction and two retries");
-    assert!(!served.failures().is_empty(), "{:?}", served.failures());
-    assert!(!waited.is_empty(), "held on a backoff");
-    let letters = kept_letters(&store);
-    assert_eq!(letters.len(), 1, "{letters:?}");
-    assert!(!held(&store), "nothing sent");
-}
-
-/// Why: a served policy that recovers before the cap sends what it
-/// answers the held trigger with, nothing dead-lettered.
-#[test]
-fn a_retryable_bug_is_held_on_the_bus_until_the_policy_recovers() {
-    let policy = Flaky::down_for(1);
-    let store = Mem::new();
-    served_retrying(&policy, &store);
-    assert_eq!(policy.tries(), 2, "a reaction and a retry");
-    assert!(held(&store), "the hold landed");
-    assert!(kept_letters(&store).is_empty());
-}
-
-/// Why: on the bus too, a plain `Bug` is dead-lettered at once, reacted
-/// once, never held for a retry.
-#[test]
-fn a_plain_bug_is_dead_lettered_at_once_on_the_bus() {
-    let policy = Flaky::broken();
-    let store = Mem::new();
-    let (_, waited) = served_retrying(&policy, &store);
+        ..
+    } = started_retrying(&policy);
+    assert!(matches!(answered, Ok(Answer::Accepted(_))), "{answered:?}");
     assert_eq!(policy.tries(), 1, "reacted once");
-    assert!(waited.is_empty(), "{waited:?}");
-    assert_eq!(kept_letters(&store).len(), 1);
+    assert_eq!(letters.len(), 1, "{letters:?}");
+    assert_eq!(letters[0].failures, 1);
     assert!(!held(&store));
 }

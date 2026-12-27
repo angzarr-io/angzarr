@@ -1,35 +1,40 @@
 syntax = "proto3";
 
-// A projector naming no component_name or input_aggregates: its name is its
-// anchor's in kebab case, its sources its events' aggregates.
+// Projectors, their sources their events' aggregates.
 package pyshop.v1;
 
 import "io/angzarr/v1/options.proto";
 
-message PageState {
+message Page {
   option (io.angzarr.v1.component) = {
     component_name: "pages"
     aggregate: {aggregate: "pages"}
   };
+  message Takes {
+    ViewPage view_page = 1;
+  }
+  message Keeps {
+    PageState page_state = 1;
+  }
+}
 
+message PageState {
+  int64 views = 1;
+  map<string, PathViews> paths = 2;
+}
+
+message PathViews {
   int64 views = 1;
 }
 
 message ViewPage {
-  option (io.angzarr.v1.command) = {
-    component: "pyshop.v1.PageState"
-    emits: "pyshop.v1.PageViewed"
-  };
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    PageViewed page_viewed = 1;
+  }
 }
 
 message PageViewed {
-  option (io.angzarr.v1.event) = {component: "pyshop.v1.PageState"};
-  option (io.angzarr.v1.event) = {component: "pyshop.v1.HTTPServerView"};
-  // PageCounter's one source is its input_aggregate: the entry leaves it
-  // unset.
-  option (io.angzarr.v1.event) = {component: "pyshop.v1.PageCounter"};
-  option (io.angzarr.v1.event) = {component: "pyshop.v1.PagesTallyPolicy"};
-
   string path = 1;
 }
 
@@ -38,40 +43,54 @@ message HTTPServerView {
     component_name: "projector-http-server-view"
     projector: {}
   };
-
-  int64 views = 1;
+  message Follows {
+    PageViewed page_viewed = 1;
+  }
 }
 
-// A projector reading the one aggregate its input_aggregate names.
+// A second projector of the one aggregate.
 message PageCounter {
   option (io.angzarr.v1.component) = {
     component_name: "projector-page-counter"
     projector: {}
   };
-
-  int64 views = 1;
+  message Follows {
+    PageViewed page_viewed = 1;
+  }
 }
 
 // An aggregate taking facts only, and a policy sending it nothing it can
 // type: its reactions' commands are any object.
-message TallyState {
+message Tally {
   option (io.angzarr.v1.component) = {
     component_name: "tally"
     aggregate: {aggregate: "tally"}
   };
+  message Takes {
+    Tallied tallied = 1;
+  }
+  message Keeps {
+    TallyState tally_state = 1;
+  }
+}
 
+message TallyState {
   int64 count = 1;
 }
 
 message Tallied {
-  option (io.angzarr.v1.fact) = {
-    component: "pyshop.v1.TallyState"
-  };
+  option (io.angzarr.v1.fact) = {};
 }
 
 message PagesTallyPolicy {
   option (io.angzarr.v1.component) = {
     component_name: "policy-pages-tally"
-    policy: {output_aggregate: "tally" sends: "pyshop.v1.Tallied"}
+    policy: {}
   };
+  message Follows {
+    PageViewed page_viewed = 1;
+  }
+  message Sends {
+    Tallied tallied = 1;
+  }
 }

@@ -1,21 +1,8 @@
 # Changing the gates
 
-These gates were the shared gates repository (`~/workspace/gates`), brought
-into angzarr-embedded at its `8c131cf` with their history, as taskloom and ctxloom-rs
-brought in their own copies. They are angzarr-embedded's own now: change them here,
-and nothing here reaches the other repositories, nor anything there this
-one. Carry a fix across by hand when more than one needs it.
-
-## Moving a branch off the `.gates` link
-
-A branch made before the gates came in has its justfile import
-`.gates/gates.just` and its lefthook.yml extend `.gates/lefthook.yml`.
-Rebasing it on main takes main's justfile, lefthook.yml and .gitignore;
-then delete the checkout's `.gates` link (`rm .gates`), which nothing reads
-any more and which .gitignore no longer hides. A branch's own change to the
-`gates-link` or `gates-check` recipes or the `gates_dir` variable is to be
-dropped in the rebase: they are gone, and `hooks-install` no longer depends
-on `gates-link`.
+These gates are this repository's own. Nothing here reaches another repository
+that has gates like them, nor anything there this one: carry a fix across by hand
+when more than one needs it.
 
 ## A new hook needs `lefthook install`
 
@@ -43,12 +30,11 @@ init.defaultBranch, main and master that is a branch.
 
 ## The mutation verdict is a recipe
 
-Carried from ctxloom (its rulings 99/105): the verdict is the private recipe
+The verdict is the private recipe
 `_mutants-verdict <gate> <out> <rc> [thresholds]` in `gates.just`, inline jq
-over cargo-mutants' `outcomes.json` (`outcomes[]` and `total_mutants`; the
-count found no longer comes from `mutants.json`) and its exit code, with no
-log read. Besides what it failed before, it fails a run that found mutants
-and judged none of them at all (every one unviable; owner rulings 120, 124:
+over cargo-mutants' `outcomes.json` (`outcomes[]` and `total_mutants`) and its exit code, with no
+log read. It also fails a run that found mutants
+and judged none of them at all (every one unviable:
 the whole run's rule, so a tier all unviable beside one that judged passes,
 its row saying "none judged"). The mutation recipes pass no feature to
 cargo mutants: a crate whose tests need a feature of its own turns it on

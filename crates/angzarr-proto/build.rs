@@ -6,8 +6,8 @@
 //! Core's package only (decision 14.64): every `.proto` under
 //! `io/angzarr/v1/` is compiled, found by walking the directory, so a file
 //! the spec adds is generated with no edit here: the books and pages, the
-//! meta-events and dead letters of `types.proto`, the options, the reason
-//! keys and the edition summary (`meta.proto`). With them the vendored
+//! meta-events and dead letters of `types.proto`, the options and the reason
+//! keys. With them the vendored
 //! `google/rpc/code.proto` (decision 14.104), which `reasons.proto` imports
 //! for a key's status. Core imports nothing of angzarr's other packages and
 //! no sererr, and declares no service, so this crate has no tonic and no
@@ -59,7 +59,7 @@ const PACKAGE: &str = "io/angzarr/v1";
 /// The vendored `google.rpc.Code`, under the proto root (decision 14.104).
 const GOOGLE_RPC_CODE: &str = "google/rpc/code.proto";
 
-/// The well-known `Any`, every payload's envelope, generated here.
+/// The well-known `Any`, every payload's envelope.
 const GOOGLE_PROTOBUF_ANY: &str = ".google.protobuf.Any";
 
 /// `Any`'s file, among protoc's own includes.
@@ -78,9 +78,9 @@ fn main() {
 
     let mut config = prost_build::Config::new();
     config
-        // `google.protobuf.Any` is this crate's own (`compile_any`); the
-        // other well-known types stay prost-types'.
-        .extern_path(GOOGLE_PROTOBUF_ANY, "crate::google::protobuf::Any")
+        // `google.protobuf.Any` is this crate's own (src/any.rs); the other
+        // well-known types stay prost-types'.
+        .extern_path(GOOGLE_PROTOBUF_ANY, "crate::Any")
         .enable_type_names()
         // For a reflection server: the files and their imports, encoded.
         .file_descriptor_set_path(out.join("file_descriptor_set.bin"))
@@ -93,11 +93,7 @@ fn main() {
         // differently from one encode to the next), and a downstream
         // message may hold a `Diagnostic` under angzarr-build's rule that
         // every map is a `BTreeMap`.
-        .btree_map(["."])
-        // A dead letter's rejected_refusal (decision 14.151) holds a whole
-        // book, command and refusal inline: boxed, so the payload oneof is
-        // as small as its other arms (clippy's large_enum_variant).
-        .boxed(".io.angzarr.v1.AngzarrDeadLetter.payload.rejected_refusal");
+        .btree_map(["."]);
     // `Eq` and `Hash` need no configuration: prost-build 0.14 derives them
     // on every message without float fields (directly or nested), which
     // covers the key types (`Uuid`, `Cover`, `EventRef`, `FactOrigin`,
@@ -119,8 +115,9 @@ fn main() {
     reasons::reason_keys(&root, &out, &set, PACKAGE, &["AngzarrReason"]);
 }
 
-/// Generates `google.protobuf.Any` itself, into
-/// `$OUT_DIR/google.protobuf.rs`, so its `value` is a `bytes::Bytes` like
+/// Generates the wire's `google.protobuf.Any`, which the crate's own `Any`
+/// (src/any.rs) reads and writes by, into
+/// `$OUT_DIR/google.protobuf.rs`, its `value` a `bytes::Bytes` like
 /// every other `bytes` field here, not prost-types' `Vec<u8>`: an event's
 /// payload decoded from a `Bytes` buffer is a refcounted slice of it, and
 /// a page cloned for each of N consumers shares one payload allocation.

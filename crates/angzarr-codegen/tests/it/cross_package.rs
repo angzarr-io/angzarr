@@ -6,8 +6,8 @@
 use crate::common;
 
 use angzarr_codegen::{
-    CodegenError, MarkupError, ScaffoldConfig, UseError, adapters_with, markup_domain_with,
-    register_with, scaffold_with,
+    CodegenError, MarkupError, UseError, adapters_with, markup_domain_with, register_with,
+    scaffold_with,
 };
 use common::{descriptors, squash};
 
@@ -26,20 +26,6 @@ const WIRING_DOMAIN: &[(&str, &str)] = &[
     ("wiring.approvals.v1", "crate::domain::approvals"),
     ("wiring.scheduler.v1", "crate::domain::scheduler"),
     ("wiring.policies.v1", "crate::domain::policies"),
-];
-
-/// Orders, and a process manager of another package handling its event.
-const CROSSPM: &[&str] = &[
-    "crosspm/orders/v1/orders.proto",
-    "crosspm/shipping/v1/shipping.proto",
-];
-const CROSSPM_WIRE: &[(&str, &str)] = &[
-    ("crosspm.orders.v1", "crate::wire::orders"),
-    ("crosspm.shipping.v1", "crate::wire::shipping"),
-];
-const CROSSPM_DOMAIN: &[(&str, &str)] = &[
-    ("crosspm.orders.v1", "crate::domain::orders"),
-    ("crosspm.shipping.v1", "crate::domain::shipping"),
 ];
 
 /// The layer of `package` among `files`' layers, squashed.
@@ -77,29 +63,12 @@ fn test_a_policys_adapter_names_its_sources_event_at_its_packages_layer() {
         squash(&adapters_with(&descriptors(WIRING), WIRING, &[], WIRING_DOMAIN).unwrap());
     for named in [
         "event:&crate::domain::approvals::ApprovalRequested,",
-        "decode_message::<crate::domain::approvals::ApprovalRequested>",
+        "read::<crate::domain::approvals::ApprovalRequested>",
         "event:&crate::domain::scheduler::Fired,",
-        "decode_message::<crate::domain::scheduler::Fired>",
+        "read::<crate::domain::scheduler::Fired>",
     ] {
         assert!(adapters.contains(named), "{named} in {adapters}");
     }
-}
-
-/// A process manager handling another package's event names it at that
-/// package's layer, in its interface and in its adapter.
-#[test]
-fn test_a_process_managers_handled_event_is_named_at_its_packages_layer() {
-    let shipping = layer(CROSSPM, CROSSPM_WIRE, CROSSPM_DOMAIN, "crosspm.shipping.v1");
-    assert!(
-        shipping.contains("event:&crate::domain::orders::OrderPlaced,"),
-        "{shipping}"
-    );
-    let adapters =
-        squash(&adapters_with(&descriptors(CROSSPM), CROSSPM, &[], CROSSPM_DOMAIN).unwrap());
-    assert!(
-        adapters.contains("decode_message::<crate::domain::orders::OrderPlaced>"),
-        "{adapters}"
-    );
 }
 
 /// A depot, and its policy declared in a package with no domain types.
@@ -138,14 +107,8 @@ fn test_a_policys_interface_adapter_and_registration_agree_on_its_layer() {
         register.contains("pubfnregister_route_policy<I:crate::domain::depot::RoutePolicy>"),
         "{register}"
     );
-    let scaffold = scaffold_with(
-        &set,
-        SPLIT,
-        &[("split.v1", "crate::wire")],
-        SPLIT_DOMAIN,
-        &ScaffoldConfig::default(),
-    )
-    .unwrap();
+    let scaffold =
+        scaffold_with(&set, SPLIT, &[("split.v1", "crate::wire")], SPLIT_DOMAIN).unwrap();
     let implementation = scaffold
         .iter()
         .find(|f| f.path == "default_route_policy.rs")
@@ -179,16 +142,16 @@ fn test_a_policys_adapter_reads_its_targets_layer() {
     );
 }
 
-/// A policy's adapter names its ends by their domain layers: its source's
-/// `<Aggregate>Event` and its target's `<Aggregate>Output`, each at its
+/// A policy's adapter names its source by its domain layer: its
+/// `<Aggregate>Event`, at its
 /// package's layer, so it needs no other adapter (decision 14.153).
 #[test]
-fn test_a_policys_adapter_names_its_ends_by_their_domain_layers() {
+fn test_a_policys_adapter_names_its_source_by_its_domain_layer() {
     let adapters =
         squash(&adapters_with(&descriptors(WIRING), WIRING, &[], WIRING_DOMAIN).unwrap());
     for ends in [
-        "typeSources=crate::domain::approvals::ApprovalsEvent;typeTarget=SchedulerOutput;",
-        "typeSources=crate::domain::scheduler::SchedulerEvent;typeTarget=ApprovalsOutput;",
+        "typeSources=crate::domain::approvals::ApprovalsEvent;",
+        "typeSources=crate::domain::scheduler::SchedulerEvent;",
     ] {
         assert!(adapters.contains(ends), "{ends} in {adapters}");
     }
@@ -227,7 +190,7 @@ fn test_an_ordinary_generation_refuses_two_policies_of_one_name() {
     );
     // The scaffold would write both implementations to one file.
     assert_eq!(
-        scaffold_with(&set, TWIN, &wire, &domain, &ScaffoldConfig::default()).unwrap_err(),
+        scaffold_with(&set, TWIN, &wire, &domain).unwrap_err(),
         taken
     );
 }
@@ -239,12 +202,13 @@ fn test_an_ordinary_generation_refuses_two_policies_of_one_name() {
 /// 14.154).
 #[test]
 fn test_a_command_or_fact_outside_its_aggregates_package_is_refused() {
-    for (input, message, kind) in [
-        ("command", "homeless.ledger.v1.HoldFunds", "command"),
-        ("fact", "homeless.ledger.v1.FundsDeposited", "fact"),
+    for (marker, input, message) in [
+        ("wallet", "command", "homeless.ledger.v1.HoldFunds"),
+        ("purse", "fact", "homeless.ledger.v1.FundsDeposited"),
     ] {
+        let marker = format!("homeless/wallet/v1/{marker}.proto");
         let input = format!("homeless/ledger/v1/{input}.proto");
-        let files = ["homeless/wallet/v1/wallet.proto", input.as_str()];
+        let files = [marker.as_str(), input.as_str()];
         let set = descriptors(&files);
         let domain = [
             ("homeless.wallet.v1", "crate::domain::wallet"),
@@ -252,9 +216,8 @@ fn test_a_command_or_fact_outside_its_aggregates_package_is_refused() {
         ];
         assert_eq!(
             adapters_with(&set, &files, &[], &domain).unwrap_err(),
-            CodegenError::Markup(MarkupError::ForeignInput {
+            CodegenError::Markup(MarkupError::OutsidePackage {
                 message: message.to_string(),
-                kind: kind.to_string(),
                 package: "homeless.ledger.v1".to_string(),
                 aggregate_package: "homeless.wallet.v1".to_string(),
             })

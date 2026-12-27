@@ -1,0 +1,18 @@
+# The bus stays open to others than NATS (ruling 532), checked by `just archlint`
+# over every crate and tool of the workspace: how a bus carries is its own, and each
+# meets angzarr at the ports of angzarr-bus and at
+# `CommandHandlerCoordinatorService`. So no crate knows the NATS adapter, in code or
+# in a manifest, dev-dependencies included, whatever name the manifest gives it: an
+# application wires it in. Excepted is the crate that runs the specification's
+# scenarios, over a real server where they ask for one. A file of its own, as
+# archlint.toml's rules hold for the router's crates alone.
+
+[[rule]]
+name = "the-nats-adapter-is-one-bus-of-many"
+why = "a bus is an application's choice: nothing else of angzarr's depends on angzarr-bus-nats"
+from = ["**"]
+except = [
+    "angzarr_bus_nats::**",
+    "angzarr_embedded_conformance::**",
+]
+deny = ["angzarr_bus_nats::**"]

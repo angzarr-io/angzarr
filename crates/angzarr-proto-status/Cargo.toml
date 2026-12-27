@@ -1,0 +1,25 @@
+[package]
+name = "angzarr-proto-status"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0 OR BSD-3-Clause"
+description = "A coded error (angzarr-proto's CodedError) to and from a gRPC status: its code, its key as the message, a google.rpc.ErrorInfo and an io.angzarr.v1.DiagnosticList as the details"
+repository = "https://github.com/angzarr-io/angzarr"
+publish = false
+
+# Beside angzarr-proto, not in it: that crate, and angzarr-router above it,
+# link no tonic (the owner's ruling R10, `just router-no-grpc`).
+[dependencies]
+# CodedError, the DiagnosticList detail, and `Any`.
+angzarr-proto = { path = "../angzarr-proto" }
+# `Time`, the host's clock and timer, which a client's deadline is kept on.
+angzarr-ports = { path = "../angzarr-ports" }
+# The details' encoding.
+prost = "0.14"
+# `Status`: tonic's codegen only, so no transport or runtime is chosen for
+# the caller.
+tonic = { version = "0.14", default-features = false, features = ["codegen"] }
+
+# The shared crates' lints: the workspace's (the root Cargo.toml).
+[lints]
+workspace = true

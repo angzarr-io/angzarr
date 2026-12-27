@@ -1,13 +1,11 @@
-//! DefaultWallet: the scaffold of `WalletState`'s implementation, bodies written.
+//! DefaultWallet: the scaffold of `Wallet`'s implementation, bodies written.
 
 use crate::domain::*;
 
 /// The state: what every handler reads and the `apply_` functions fold.
 #[derive(Clone, Debug, Default)]
 pub struct DefaultWallet {
-    pub state: crate::wire::WalletState,
-    /// The buy-in refusals it recorded.
-    pub refusals: u32,
+    pub state: WalletState,
 }
 
 impl Wallet for DefaultWallet {
@@ -31,15 +29,11 @@ impl Wallet for DefaultWallet {
             }
             .into());
         }
-        Ok(Held { cents: cmd.cents }.into())
-    }
-
-    fn record_buy_in_refused(
-        &self,
-        fact: &RecordBuyInRefused,
-        _ctx: &Context,
-    ) -> Result<RecordBuyInRefusedEmits, Bug> {
-        Ok(BuyInRefusalRecorded { short: fact.short }.into())
+        Ok(Held {
+            cents: cmd.cents,
+            buy_in: cmd.buy_in.clone(),
+        }
+        .into())
     }
 
     fn capture_held(&self, fact: &CaptureHeld, _ctx: &Context) -> Result<CaptureHeldEmits, Bug> {
@@ -58,14 +52,6 @@ impl Wallet for DefaultWallet {
         Ok(Refunded { cents: fact.cents }.into())
     }
 
-    fn apply_buy_in_refusal_recorded(
-        state: &mut Self,
-        _event: &BuyInRefusalRecorded,
-        _page: &PageContext<'_>,
-    ) {
-        state.refusals += 1;
-    }
-
     fn apply_deposited(state: &mut Self, event: &Deposited, _page: &PageContext<'_>) {
         state.state.balance += event.cents;
     }
@@ -82,6 +68,15 @@ impl Wallet for DefaultWallet {
     fn apply_refunded(state: &mut Self, event: &Refunded, _page: &PageContext<'_>) {
         state.state.balance += event.cents;
     }
+
+    fn snapshot(&self) -> Option<WalletState> {
+        Some(self.state.clone())
+    }
+
+    fn restore(&mut self, state: WalletState) -> Result<(), Report> {
+        self.state = state;
+        Ok(())
+    }
 }
 
 impl DefaultWallet {
@@ -91,9 +86,5 @@ impl DefaultWallet {
 
     pub fn held(&self) -> i64 {
         self.state.held
-    }
-
-    pub fn refusals(&self) -> u32 {
-        self.refusals
     }
 }

@@ -423,8 +423,9 @@ _require-nextest gate:
         exit 1
     fi
 
-# Mutation-test what a push would add, by hand: no git hook runs mutation (the
-# weekly `mutants-all` holds every crate to its threshold). It reads git's
+# Mutation-test what a push would add, for the owner's own use, not for agents
+# or routine work: mutation runs weekly in CI (`mutants-all` holds every crate
+# to its threshold), and no git hook runs it. It reads git's
 # pre-push refs on stdin, as `push-check` does; for the current branch against
 # origin:
 #
@@ -453,6 +454,7 @@ _require-nextest gate:
 #
 # A pushed commit is judged by its own tree's recipes, so a commit from before
 # this recipe existed cannot be: merge or rebase it first.
+# Mutation-test a push (the owner's own use; mutation runs weekly in CI).
 [positional-arguments]
 [no-exit-message]
 mutants-push remote *lefthook:
@@ -666,15 +668,16 @@ _cherenkov-judge gate files:
     fi
     just --justfile "$root/justfile" _mutants-verdict "$gate" "$out" "$rc"
 
-# Mutation-test what the commit will contain, by hand: `cargo mutants
-# --in-diff` over the staged diff, in the STAGED tree (`_staged-tree`), judged
-# by `mutation_thresholds` as `mutants-push` is. No hook runs it; it is the
-# quick check of a change's tests before committing, its mutants.out kept in
-# target/logs/mutants-staged/.
+# Mutation-test what the commit will contain, for the owner's own use, not for
+# agents or routine work: mutation runs weekly in CI (`mutants-all`), and no
+# hook runs it. `cargo mutants --in-diff` over the staged diff, in the STAGED
+# tree (`_staged-tree`), judged by `mutation_thresholds` as `mutants-push` is,
+# its mutants.out kept in target/logs/mutants-staged/.
 #
 # Red tests fail it, as they do `mutants-push`, on every branch: when the
 # staged tree's tests fail unmutated (cargo-mutants' baseline, exit 4), no
 # mutant can be judged.
+# Mutation-test the staged diff (the owner's own use; mutation runs weekly in CI).
 [no-exit-message]
 mutants-staged:
     #!/usr/bin/env bash
@@ -686,8 +689,8 @@ mutants-staged:
     fi
     exec just --justfile '{{gates_root}}/justfile' _staged-tree _mutants-affected
 
-# The full pass, the weekly CI run (.github/workflows/mutation.yml) or by
-# hand; slow, minutes per crate. No git hook runs mutation: this weekly pass
+# The full pass, the weekly CI run (.github/workflows/mutation.yml); slow,
+# minutes per crate. No git hook runs mutation: this weekly pass
 # is what holds every crate to `mutation_thresholds`. HEAD's tree checked out
 # alone (`_commit-tree`, so no uncommitted edit counts), Cherenkov over every
 # `.rs` source file (not `*.test.rs`) of every crate under crates/ and

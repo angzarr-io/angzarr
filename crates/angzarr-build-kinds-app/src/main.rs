@@ -10,7 +10,7 @@ use angzarr_build_kinds_app::domain::*;
 use angzarr_embedded::coded_diagnostic::{Arg, Diagnostic};
 use angzarr_embedded::markup::DomainMessage;
 use angzarr_embedded::v1::{CommandBook, Cover, Uuid};
-use angzarr_embedded::{Answer, CommandBookExt, Sampled, Timestamp, pack};
+use angzarr_embedded::{Answer, CommandBookExt, Timestamp, pack};
 use angzarr_embedded_host::App;
 
 fn line(diagnostic: &dyn Diagnostic) -> String {
@@ -22,6 +22,7 @@ fn line(diagnostic: &dyn Diagnostic) -> String {
             Arg::Uint(n) => format!("{name}={n}"),
             Arg::Str(s) => format!("{name}={s}"),
             Arg::Nested(_) => format!("{name}=.."),
+            Arg::List(errors) => format!("{name}=[{}]", errors.len()),
         })
         .collect();
     format!("{} {}", diagnostic.code(), args.join(" "))
@@ -37,24 +38,16 @@ async fn handle<C: DomainMessage>(app: &App, n: u8, aggregate: &str, command: C)
     };
     let book = CommandBook::command(cover, pack(&command.to_wire()))
         .with_id(Uuid::from_bytes([0xc0 | n; 16]));
-    let sampled = Sampled {
-        now: Timestamp {
-            seconds: i64::from(n),
-            nanos: 0,
-        },
-        command_id: Uuid::from_bytes([0x70 | n; 16]),
-    };
-    app.handle(book, &sampled)
-        .await
-        .expect("the command is answered")
+    app.handle(book).await.expect("the command is answered")
 }
 
 /// `command` to `aggregate`'s stream at root `n`, the `n`th command, which
-/// must be handled.
+/// must be handled, and everything its events set off done.
 async fn send<C: DomainMessage>(app: &App, n: u8, aggregate: &str, command: C) {
     let Answer::Accepted(_) = handle(app, n, aggregate, command).await else {
         panic!("the command is handled");
     };
+    app.quiet().await;
 }
 
 /// Where the host puts its children's sockets, as the generated `main.rs`
@@ -64,10 +57,18 @@ fn socket_dir() -> std::path::PathBuf {
     angzarr_embedded_host::runtime_socket_dir(runtime).unwrap_or_else(|| "/tmp".into())
 }
 
+/// The filesystem the application's files are on: the operating system's, a
+/// relative path the working directory's.
+fn files() -> std::sync::Arc<dyn angzarr_embedded_host::file_system::Fs> {
+    use angzarr_embedded_host::{file_system::Os, os};
+    let cwd = std::env::current_dir().expect("a working directory");
+    std::sync::Arc::new(Os::new(os::host(), &cwd).expect("an absolute working directory"))
+}
+
 #[tokio::main]
 async fn main() {
     let ctx = Context::new(Timestamp::default());
-    let Err(Failed::Rejected(rejection)) = DefaultLedger::default().post(&Post {}, &ctx) else {
+    let Err(Failed::Rejected(rejection)) = DefaultLedger.post(&Post {}, &ctx) else {
         panic!("post refuses");
     };
     println!("{}", line(&*rejection));
@@ -97,7 +98,9 @@ async fn main() {
     let app = angzarr_embedded_host::run(
         config,
         socket_dir(),
+        files(),
         std::sync::Arc::new(angzarr_embedded_host::TokioSpawn::current()),
+        angzarr_embedded_host::TokioTime::new(),
         angzarr_build_kinds_app::register_all,
     )
     .await
@@ -126,7 +129,9 @@ async fn main() {
     let app = angzarr_embedded_host::run(
         config,
         socket_dir(),
+        files(),
         std::sync::Arc::new(angzarr_embedded_host::TokioSpawn::current()),
+        angzarr_embedded_host::TokioTime::new(),
         angzarr_build_kinds_app::register_swapped,
     )
     .await

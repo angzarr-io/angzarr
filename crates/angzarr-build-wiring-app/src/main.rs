@@ -7,7 +7,7 @@
 use angzarr_build_wiring_approvals_app::domain::RequestApproval;
 use angzarr_embedded::markup::DomainMessage;
 use angzarr_embedded::v1::{CommandBook, Cover, Uuid, event_page};
-use angzarr_embedded::{CommandBookExt, Sampled, Timestamp, pack, type_name};
+use angzarr_embedded::{CommandBookExt, pack, type_name};
 use angzarr_embedded_host::App;
 
 fn cover(aggregate: &str, n: u8) -> Cover {
@@ -23,16 +23,8 @@ fn cover(aggregate: &str, n: u8) -> Cover {
 async fn send<C: DomainMessage>(app: &App, n: u8, aggregate: &str, command: C) {
     let book = CommandBook::command(cover(aggregate, n), pack(&command.to_wire()))
         .with_id(Uuid::from_bytes([0xc0 | n; 16]));
-    let sampled = Sampled {
-        now: Timestamp {
-            seconds: i64::from(n),
-            nanos: 0,
-        },
-        command_id: Uuid::from_bytes([0x70 | n; 16]),
-    };
-    app.handle(book, &sampled)
-        .await
-        .expect("the command is handled");
+    app.handle(book).await.expect("the command is handled");
+    app.quiet().await;
 }
 
 /// The events of `aggregate`'s stream at root `n`, by type, as one line.
@@ -58,13 +50,23 @@ fn socket_dir() -> std::path::PathBuf {
     angzarr_embedded_host::runtime_socket_dir(runtime).unwrap_or_else(|| "/tmp".into())
 }
 
+/// The filesystem the application's files are on: the operating system's, a
+/// relative path the working directory's.
+fn files() -> std::sync::Arc<dyn angzarr_embedded_host::file_system::Fs> {
+    use angzarr_embedded_host::{file_system::Os, os};
+    let cwd = std::env::current_dir().expect("a working directory");
+    std::sync::Arc::new(Os::new(os::host(), &cwd).expect("an absolute working directory"))
+}
+
 #[tokio::main]
 async fn main() {
     let config = concat!(env!("CARGO_MANIFEST_DIR"), "/angzarr.yaml");
     let app = angzarr_embedded_host::run(
         config,
         socket_dir(),
+        files(),
         std::sync::Arc::new(angzarr_embedded_host::TokioSpawn::current()),
+        angzarr_embedded_host::TokioTime::new(),
         |registry| {
             angzarr_build_wiring_approvals_app::register(registry)?;
             angzarr_build_wiring_scheduler_app::register(registry)?;
@@ -85,4 +87,9 @@ async fn main() {
     send(&app, 2, "approvals", RequestApproval { slot: 0 }).await;
     println!("{}", stream(&app, "approvals", 2).await);
     println!("{}", stream(&app, "scheduler", 2).await);
+
+    // The last slot fires and is recorded, and the reactor renews it at no
+    // slot: refused, and recorded back on the approval by its callback.
+    send(&app, 3, "approvals", RequestApproval { slot: 9 }).await;
+    println!("{}", stream(&app, "approvals", 3).await);
 }

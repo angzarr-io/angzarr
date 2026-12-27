@@ -5,23 +5,29 @@ syntax = "proto3";
 package surface.v1;
 
 import "io/angzarr/v1/options.proto";
+import "surface/alarms/v1/alarms.proto";
 
-message BuyInState {
+message BuyIn {
   option (io.angzarr.v1.component) = {
     component_name: "buyin"
     aggregate: {aggregate: "buyin"}
   };
-
-  bool started = 1;
-  bool failed = 2;
+  message Takes {
+    StartBuyIn start_buy_in = 1;
+    HoldLost hold_lost = 2;
+    BuyInExpired buy_in_expired = 3;
+    surface.alarms.v1.RecordAlarm record_alarm = 4;
+  }
 }
 
 message StartBuyIn {
-  option (io.angzarr.v1.command) = {
-    component: "surface.v1.BuyInState"
-    emits: "surface.v1.BuyInStarted"
-    refuses: "surface.v1.AlreadyStarted"
-  };
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    BuyInStarted buy_in_started = 1;
+  }
+  message Refuses {
+    AlreadyStarted already_started = 1;
+  }
 
   bytes wallet = 1;
   int64 cents = 2;
@@ -31,32 +37,27 @@ message AlreadyStarted {}
 
 // The wallet refused the hold: short by `short`.
 message HoldLost {
-  option (io.angzarr.v1.fact) = {
-    component: "surface.v1.BuyInState"
-    emits: "surface.v1.BuyInFailed"
-  };
+  option (io.angzarr.v1.fact) = {};
+  message Emits {
+    BuyInFailed buy_in_failed = 1;
+  }
 
   int64 short = 1;
 }
 
 // The buy-in ran out of time.
 message BuyInExpired {
-  option (io.angzarr.v1.fact) = {
-    component: "surface.v1.BuyInState"
-    emits: "surface.v1.BuyInFailed"
-  };
+  option (io.angzarr.v1.fact) = {};
+  message Emits {
+    BuyInFailed buy_in_failed = 1;
+  }
 }
 
 message BuyInStarted {
-  option (io.angzarr.v1.event) = {component: "surface.v1.BuyInState"};
-  option (io.angzarr.v1.event) = {component: "surface.v1.BuyInWalletPolicy"};
-
   bytes wallet = 1;
   int64 cents = 2;
 }
 
 message BuyInFailed {
-  option (io.angzarr.v1.event) = {component: "surface.v1.BuyInState"};
-
   int64 short = 1;
 }

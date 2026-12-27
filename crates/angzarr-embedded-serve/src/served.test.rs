@@ -1,107 +1,124 @@
 //! [`ServedApp`] as the edge's command half: an application of one
-//! aggregate, `table` (a hand-written router `CommandHandler`), on a
+//! aggregate, `table` (a hand-written router `CommandHandlerService`), on a
 //! memory store.
 
-use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use angzarr_coordinator::angzarr_coordinator_base::{Answer, Code};
-use angzarr_coordinator::{Commands, Reach, Served};
-use angzarr_embedded::angzarr_ports::{is_ended, EventStore as _, StreamRef, Write};
+use angzarr_coordinator::{Commands, Exposure, Reach, Served};
 use angzarr_embedded::angzarr_router::cpb;
+use angzarr_embedded::angzarr_router::cpb::{CommandHandlerService, ProjectorService};
 use angzarr_embedded::angzarr_router::error::CodedError;
-use angzarr_embedded::angzarr_router::router::{CommandHandler, ProjectorHandler};
-use angzarr_embedded::testing::{MemoryStore, Samples};
+use angzarr_embedded::angzarr_router::send::BoxFuture;
+use angzarr_embedded::angzarr_router::Deadline;
+use angzarr_embedded::testing::MemoryStore;
 use angzarr_embedded::v1::{
-    command_page, component_descriptor, event_page, fact_page, meta_event, AggregateDescriptor,
+    command_page, component_descriptor, event_page, fact_page, AggregateDescriptor,
     ClientProvenance, CommandBook, CommandDescriptor, CommandPage, ComponentDescriptor, Cover,
-    DeliveryOutcome, EditionCreated, EventDescriptor, EventPage, FactDescriptor, FactOrigin,
-    FactPage, MetaEvent, ProjectorDescriptor, ReferenceBook, Sequence, StateDescriptor, Uuid,
+    DeliveryOutcome, EventBook, EventDescriptor, EventPage, FactDescriptor, FactOrigin, FactPage,
+    ProjectorDescriptor, ReferenceBook, StateDescriptor, Uuid,
 };
-use angzarr_embedded::{Any, Failure, KernelError, Malformed, Registry, StepError};
-use angzarr_embedded_host::{App, Arrival, Expose, OneStore, TokioSpawn};
+use angzarr_embedded::{Any, CommandHandlerCoordinatorService, Misconfigured, Registry};
+use angzarr_embedded_host::{App, TokioSpawn};
 
-use super::{exposed, failed, reach_of, ServedApp};
+use super::ServedApp;
 
 const AGGREGATE: &str = "table";
-const SEAT: &str = "test.table.v1.Seat";
+pub(crate) const SEAT: &str = "test.table.v1.Seat";
+/// The command the table accepts and records nothing of.
+pub(crate) const WAIT: &str = "test.table.v1.Wait";
 const SEATED: &str = "test.table.v1.Seated";
 const GREETED: &str = "test.table.v1.Greeted";
-const OVERFILL: &str = "test.table.v1.Overfill";
-const TABLE_FULL: &str = "test.table.v1.TableFull";
-const ARRIVE: &str = "test.table.v1.Arrive";
-const ARRIVED: &str = "test.table.v1.Arrived";
+pub(crate) const OVERFILL: &str = "test.table.v1.Overfill";
+pub(crate) const TABLE_FULL: &str = "test.table.v1.TableFull";
+pub(crate) const ARRIVE: &str = "test.table.v1.Arrive";
+pub(crate) const ARRIVED: &str = "test.table.v1.Arrived";
 /// The table's one projector.
-const SUMMARY: &str = "table-summary";
+pub(crate) const SUMMARY: &str = "table-summary";
 
-fn any(type_name: &str) -> Any {
+pub(crate) fn any(type_name: &str) -> Any {
     Any {
         type_url: format!("type.googleapis.com/{type_name}"),
         value: Default::default(),
     }
 }
 
-/// The table: `Seat` is one `Seated`, anything else refused `TableFull`;
+/// The table: `Seat` is one `Seated`, `Wait` nothing, anything else refused `TableFull`;
 /// a fact is one `Arrived`.
-struct Table;
+pub(crate) struct Table;
 
-impl CommandHandler for Table {
-    fn name(&self) -> &str {
-        "Table"
-    }
-
-    fn command_types(&self) -> Vec<String> {
-        vec![SEAT.to_string(), OVERFILL.to_string(), ARRIVE.to_string()]
-    }
-
-    async fn handle(&self, req: &cpb::HandleRequest) -> Result<cpb::HandleResponse, CodedError> {
-        let seat = (req.command.as_ref())
-            .and_then(|book| book.page.as_ref())
-            .and_then(|page| page.payload.as_ref())
-            .is_some_and(|any| any.type_url.ends_with(SEAT));
-        let answer = match seat {
-            true => cpb::handle_response::Answer::Accepted(cpb::Accepted {
-                events: vec![any(SEATED)],
-                state: None,
-            }),
-            false => cpb::handle_response::Answer::Refused(any(TABLE_FULL)),
-        };
-        Ok(cpb::HandleResponse {
-            answer: Some(answer),
-            rules_version: "table-1".to_string(),
+impl CommandHandlerService for Table {
+    fn handle<'a>(
+        &'a self,
+        req: &'a cpb::HandleRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
+        Box::pin(async move {
+            let sent = (req.command.as_ref())
+                .and_then(|book| book.page.as_ref())
+                .and_then(|page| page.payload.as_ref())
+                .and_then(|any| any.type_url.rsplit('/').next());
+            let accepted = |events| {
+                cpb::handle_response::Answer::Accepted(cpb::Accepted {
+                    events,
+                    state: None,
+                })
+            };
+            let answer = match sent {
+                Some(SEAT) => accepted(vec![any(SEATED)]),
+                Some(WAIT) => accepted(Vec::new()),
+                _ => cpb::handle_response::Answer::Refused(any(TABLE_FULL)),
+            };
+            Ok(cpb::HandleResponse {
+                answer: Some(answer),
+                rules_version: "table-1".to_string(),
+            })
         })
     }
 
-    async fn record(&self, _: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
-        Ok(cpb::RecordResponse {
-            accepted: Some(cpb::Accepted {
-                events: vec![any(ARRIVED)],
-                state: None,
-            }),
-            rules_version: "table-1".to_string(),
+    fn record<'a>(
+        &'a self,
+        _: &'a cpb::RecordRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
+        Box::pin(async move {
+            Ok(cpb::RecordResponse {
+                accepted: Some(cpb::Accepted {
+                    events: vec![any(ARRIVED)],
+                    state: None,
+                }),
+                rules_version: "table-1".to_string(),
+            })
         })
     }
 }
 
 /// The table's summary: a projector of `table` that projects nothing.
-struct Summary;
+pub(crate) struct Summary;
 
-impl ProjectorHandler for Summary {
-    fn name(&self) -> &str {
-        SUMMARY
-    }
-
-    async fn dispatch(&self, _: &cpb::ProjectRequest) -> Result<cpb::ProjectResponse, CodedError> {
-        Ok(cpb::ProjectResponse::default())
+impl ProjectorService for Summary {
+    fn project<'a>(
+        &'a self,
+        _: &'a cpb::ProjectRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
+        Box::pin(async move { Ok(cpb::ProjectResponse::default()) })
     }
 }
 
-fn descriptor() -> ComponentDescriptor {
+impl Summary {
+    fn name(&self) -> &str {
+        SUMMARY
+    }
+}
+
+/// The table's descriptor, as the aggregate and the component `aggregate`.
+pub(crate) fn descriptor_of(aggregate: &str) -> ComponentDescriptor {
     ComponentDescriptor {
-        name: "Table".to_string(),
+        name: aggregate.to_string(),
         rules_version: "table-1".to_string(),
         kind: Some(component_descriptor::Kind::Aggregate(AggregateDescriptor {
-            aggregate: AGGREGATE.to_string(),
+            aggregate: aggregate.to_string(),
             state: Some(StateDescriptor {
                 type_name: "test.table.v1.State".to_string(),
             }),
@@ -114,13 +131,17 @@ fn descriptor() -> ComponentDescriptor {
                     ..CommandDescriptor::default()
                 },
                 CommandDescriptor {
+                    type_name: WAIT.to_string(),
+                    ..CommandDescriptor::default()
+                },
+                CommandDescriptor {
                     type_name: SEAT.to_string(),
                     emits: vec![SEATED.to_string()],
                     ..CommandDescriptor::default()
                 },
             ],
             // Its events, its current types: what an upcaster's chain
-            // ends in (decision 14.155), a split's second part among them.
+            // ends in (decision 14.155).
             events: [SEATED, GREETED, ARRIVED]
                 .map(|type_name| EventDescriptor {
                     type_name: type_name.to_string(),
@@ -131,33 +152,54 @@ fn descriptor() -> ComponentDescriptor {
                 type_name: ARRIVE.to_string(),
                 emits: vec![ARRIVED.to_string()],
                 root: None,
+                id_parts: Vec::new(),
             }],
         })),
     }
 }
 
 /// The summary projector's descriptor, as its proto would generate it:
-/// its name its own, of the table.
-fn summary_descriptor() -> ComponentDescriptor {
+/// its name its own, of `aggregates`.
+pub(crate) fn summary_descriptor(aggregates: &[&str]) -> ComponentDescriptor {
     ComponentDescriptor {
         name: Summary.name().to_string(),
         rules_version: "v1".to_string(),
         kind: Some(component_descriptor::Kind::Projector(ProjectorDescriptor {
-            input_aggregates: vec![AGGREGATE.to_string()],
+            input_aggregates: aggregates.iter().map(|a| a.to_string()).collect(),
         })),
     }
 }
 
-pub(crate) type TableApp = App<OneStore<MemoryStore>>;
+pub(crate) type TableApp = App<Arc<MemoryStore>>;
 
 /// The table and its projector, registered.
 pub(crate) fn table_registry() -> Registry {
+    tables(&[AGGREGATE])
+}
+
+/// The table under each of `aggregates`' names, and its projector of them
+/// all, registered.
+pub(crate) fn tables(aggregates: &[&str]) -> Registry {
     let mut registry = Registry::new();
+    let own: Vec<_> = aggregates.iter().map(|named| (*named, *named)).collect();
+    register(&mut registry, &own).expect("registers");
     registry
-        .command_handler(AGGREGATE, Table, descriptor())
-        .and_then(|registry| registry.described_projector(summary_descriptor(), Summary))
-        .expect("registers");
-    registry
+}
+
+/// `owners`, each a component and the aggregate it owns, a table of its own, and
+/// their projector of them all, registered in `registry`.
+pub(crate) fn register(
+    registry: &mut Registry,
+    owners: &[(&str, &str)],
+) -> Result<(), Misconfigured> {
+    for (component, aggregate) in owners {
+        let mut owner = descriptor_of(aggregate);
+        owner.name = component.to_string();
+        registry.command_handler(aggregate, Table, owner)?;
+    }
+    let aggregates: Vec<_> = owners.iter().map(|(_, aggregate)| *aggregate).collect();
+    registry.described_projector(summary_descriptor(&aggregates), Summary)?;
+    Ok(())
 }
 
 /// The table on `store`, exposed to loopback, with its projector.
@@ -168,23 +210,17 @@ pub(crate) async fn table_app(store: MemoryStore) -> Arc<TableApp> {
 /// The application of `registry` on `store`, the table exposed to
 /// loopback.
 pub(crate) async fn app_on(store: MemoryStore, registry: Registry) -> Arc<TableApp> {
-    let app = App::builder(OneStore::new(store), registry)
-        .spawn_on(Arc::new(TokioSpawn::current()))
-        .exposed([(AGGREGATE.to_string(), Expose::Loopback)].into())
-        .start()
-        .await
-        .expect("the app starts");
+    let app = App::builder(
+        Arc::new(store),
+        registry,
+        angzarr_embedded_host::TokioTime::new(),
+    )
+    .spawn_on(Arc::new(TokioSpawn::current()))
+    .exposed(Exposure::new([(AGGREGATE, Reach::Loopback)]))
+    .start()
+    .await
+    .expect("the app starts");
     Arc::new(app)
-}
-
-/// `app` served, sampled from `Samples` at 1_700_000_000; the samples.
-pub(crate) fn served(
-    app: Arc<TableApp>,
-) -> (ServedApp<OneStore<MemoryStore>>, Arc<Mutex<Samples>>) {
-    let samples = Arc::new(Mutex::new(Samples::starting_at(1_700_000_000)));
-    let taken = Arc::clone(&samples);
-    let served = ServedApp::new(app, move || taken.lock().unwrap().next_sample());
-    (served, samples)
 }
 
 pub(crate) fn cover(n: u8) -> Cover {
@@ -209,7 +245,7 @@ pub(crate) fn command(n: u8, type_name: &str) -> CommandBook {
     }
 }
 
-fn fact(n: u8) -> ReferenceBook {
+pub(crate) fn fact(n: u8) -> ReferenceBook {
     ReferenceBook {
         cover: Some(cover(n)),
         page: Some(FactPage {
@@ -241,7 +277,7 @@ fn types(pages: &[EventPage]) -> Vec<String> {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_command_is_handled_by_the_app_accepted_or_refused() {
     let app = table_app(MemoryStore::new()).await;
-    let (served, _) = served(Arc::clone(&app));
+    let served = ServedApp::new(Arc::clone(&app));
 
     let accepted = served.handle(command(1, SEAT)).await.expect("handled");
     let Answer::Accepted(answered) = accepted else {
@@ -266,7 +302,7 @@ async fn a_command_is_handled_by_the_app_accepted_or_refused() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_fact_is_recorded_by_the_app() {
     let app = table_app(MemoryStore::new()).await;
-    let (served, _) = served(Arc::clone(&app));
+    let served = ServedApp::new(Arc::clone(&app));
     let answered = served.record(fact(3)).await.expect("recorded");
     assert_eq!(answered.delivery, DeliveryOutcome::Applied);
     let events = answered.events.expect("the stream's events");
@@ -276,144 +312,59 @@ async fn a_fact_is_recorded_by_the_app() {
     assert_eq!(app.events(&cover(3)).await.unwrap().len(), 1);
 }
 
-/// Why: the edge refuses an aggregate not exposed to where a request
-/// arrived as it refuses one nobody serves, so the reach is the App's
-/// exposure, configured once; and a refused aggregate is answered exactly
-/// as the App answers one it hides (the kernel's unknown aggregate).
+/// Why: who may reach an aggregate is configured once, so the edge asks the
+/// App's own exposure; and an aggregate it refuses is answered exactly as
+/// the App answers one that is not registered (the kernel's unknown
+/// aggregate).
 #[tokio::test(flavor = "multi_thread")]
-async fn each_aggregate_is_served_at_its_exposure_and_refused_as_the_app_refuses() {
+async fn the_edge_asks_the_apps_exposure_and_refuses_as_the_app_does() {
     let app = table_app(MemoryStore::new()).await;
-    let (served, _) = served(Arc::clone(&app));
-    assert_eq!(served.reach(AGGREGATE), Reach::Loopback);
-    assert_eq!(served.reach("elsewhere"), Reach::None);
+    let served = ServedApp::new(Arc::clone(&app));
+    assert_eq!(served.exposure(), app.exposure());
     assert_eq!(
-        exposed(&app),
-        BTreeMap::from([(AGGREGATE.to_string(), Reach::Loopback)])
+        app.exposure(),
+        &Exposure::new([(AGGREGATE, Reach::Loopback)])
     );
-    for (expose, reach) in [
-        (Expose::None, Reach::None),
-        (Expose::Loopback, Reach::Loopback),
-        (Expose::Ip, Reach::Ip),
-    ] {
-        assert_eq!(reach_of(expose), reach);
-    }
 
-    let mut hidden = command(4, SEAT);
-    hidden.cover.as_mut().unwrap().aggregate = "elsewhere".to_string();
-    let sampled = Samples::starting_at(0).next_sample();
-    let unserved = app.serve(hidden, Arrival::Ip, &sampled).await.unwrap_err();
-    assert_eq!(
-        served.unknown_aggregate("elsewhere"),
-        failed(unserved.answer())
-    );
-    let kernel = KernelError::Malformed(Malformed::UnknownAggregate {
-        aggregate: "elsewhere".to_string(),
-    });
-    assert_eq!(served.unknown_aggregate("elsewhere"), crate::coded(&kernel));
+    let mut elsewhere = command(4, SEAT);
+    elsewhere.cover.as_mut().unwrap().aggregate = "elsewhere".to_string();
+    let app: &dyn CommandHandlerCoordinatorService = &*app;
+    let unknown = app.handle(&elsewhere, Deadline::NONE).await.unwrap_err();
+    assert_eq!(served.unknown_aggregate("elsewhere"), unknown);
 }
 
-/// Why: a failure downstream of the input (a policy step's) keeps its own
-/// code, under the status its recovery names.
-#[test]
-fn a_downstream_failure_is_its_own_code_under_its_recovery() {
-    let failure = Failure::Downstream(Box::new(angzarr_embedded::Downstream {
-        path: Vec::new(),
-        error: StepError::Kernel(KernelError::UnregisteredAggregate {
-            aggregate: "player".to_string(),
-        }),
-        dead_letters: Vec::new(),
-    }));
-    let answered = failed(&failure);
-    assert_eq!(answered.code, Code::Internal);
-    assert_eq!(
-        answered.key,
-        angzarr_embedded::coded_diagnostic::Diagnostic::code(&failure)
-    );
-}
-
-/// Stream `root` of the table forked into `edition`.
-fn fork(store: &MemoryStore, root: u8, edition: &'static str) -> StreamRef<'static> {
-    use angzarr_embedded::testing::Ready as _;
-    let forked = StreamRef {
-        aggregate: AGGREGATE,
-        root: angzarr_embedded::angzarr_ports::Uuid::from_bytes([root; 16]),
-        edition: Some(edition),
-    };
-    let created = EventPage {
-        sequence: Some(Sequence::at(0)),
-        body: Some(event_page::Body::MetaEvent(MetaEvent {
-            kind: Some(meta_event::Kind::Created(EditionCreated { parent: None })),
-        })),
-        meta: None,
-    };
-    store
-        .write(Write::append(AGGREGATE, forked, 0, &[created]))
-        .ready()
-        .expect("forked");
-    forked
-}
-
-/// The `EditionEnded` pages of `stream`.
-fn ended(store: &MemoryStore, stream: StreamRef<'_>) -> Vec<EventPage> {
-    use angzarr_embedded::angzarr_ports::EventRead;
-    use angzarr_embedded::testing::Ready as _;
-    let read = EventRead::read(store, stream, 0, None)
-        .ready()
-        .expect("read");
-    read.pages.into_iter().filter(is_ended).collect()
-}
-
-/// Why: EndEdition through the edge is the App's (decision 14.129): every
-/// forked stream of the edition ended once, stamped with a sample taken
-/// for that call; again, none, and no failure. An unknown edition is
-/// NOT_FOUND (C-1055) and an empty name the caller's to fix.
+/// Why: a decision may record nothing (a command already met), and its
+/// caller is answered as for any other: applied, with the stream it
+/// addressed, empty.
 #[tokio::test(flavor = "multi_thread")]
-async fn end_edition_is_the_apps_sampled_afresh_each_call() {
-    let store = MemoryStore::new();
-    let (one, two) = (fork(&store, 1, "what-if"), fork(&store, 2, "what-if"));
-    let other = fork(&store, 3, "elsewhere");
-    let (served, samples) = served(table_app(store.clone()).await);
-
-    served
-        .end_edition("what-if".to_string())
-        .await
-        .expect("ended");
-    for stream in [one, two] {
-        let pages = ended(&store, stream);
-        assert_eq!(pages.len(), 1, "{stream:?}");
-        let meta = pages[0].meta.clone().unwrap_or_default();
-        assert_eq!(meta.recorded_at.map(|t| t.seconds), Some(1_700_000_001));
-        assert_eq!(meta.correlation_id, Some(Samples::command_id(1)));
-    }
-    assert!(ended(&store, other).is_empty(), "another edition untouched");
-    served
-        .end_edition("what-if".to_string())
-        .await
-        .expect("again");
-    assert_eq!(ended(&store, one).len(), 1, "never ended twice");
-
-    let unknown = served.end_edition("never".to_string()).await;
-    assert_eq!(unknown.map_err(|c| c.code), Err(Code::NotFound));
-    let empty = served.end_edition(String::new()).await;
-    assert_eq!(empty.map_err(|c| c.code), Err(Code::InvalidArgument));
-    let taken = samples.lock().unwrap().next_sample();
-    assert_eq!(taken.now.seconds, 1_700_000_005, "one sample per call");
+async fn a_decision_with_no_events_answers_the_addressed_stream_empty() {
+    let served = ServedApp::new(table_app(MemoryStore::new()).await);
+    let answered = served.handle(command(5, WAIT)).await.expect("handled");
+    let Answer::Accepted(answered) = answered else {
+        panic!("accepted: {answered:?}")
+    };
+    assert_eq!(answered.delivery, DeliveryOutcome::Applied);
+    let empty = EventBook {
+        cover: Some(cover(5)),
+        ..EventBook::default()
+    };
+    assert_eq!(answered.events, Some(empty));
 }
 
-/// The projectors `projections` name, in order.
-fn projectors(projections: &[angzarr_embedded::v1::Projection]) -> Vec<&str> {
-    projections.iter().map(|p| p.projector.as_str()).collect()
+/// The projectors `results` name, in order.
+fn projectors(results: &[angzarr_embedded::v1::HandlerResult]) -> Vec<&str> {
+    results.iter().map(|one| one.handler.as_str()).collect()
 }
 
 /// Why: HandleSync is served (decision 14.121): handled as Handle, and
 /// answered once each named projector has projected the events, one
-/// projection per name (a name listed twice waited for once); a refused
+/// result per name (a name listed twice waited for once); a refused
 /// command waits for nothing; naming none is INVALID_ARGUMENT
-/// ANGZARR_REASON_SYNC_NO_PROJECTORS before anything runs (14.107).
+/// ANGZARR_REASON_SYNC_NO_HANDLERS before anything runs (14.107).
 #[tokio::test(flavor = "multi_thread")]
-async fn handle_sync_answers_the_named_projectors_projections() {
+async fn handle_sync_answers_the_named_projectors_results() {
     let app = table_app(MemoryStore::new()).await;
-    let (served, _) = served(Arc::clone(&app));
+    let served = ServedApp::new(Arc::clone(&app));
     let twice = vec![SUMMARY.to_string(), SUMMARY.to_string()];
 
     let answer = served.handle_sync(command(1, SEAT), twice.clone()).await;
@@ -423,7 +374,7 @@ async fn handle_sync_answers_the_named_projectors_projections() {
     assert_eq!(synced.answered.delivery, DeliveryOutcome::Applied);
     let events = synced.answered.events.expect("the stream's events");
     assert_eq!(types(&events.pages), [any(SEATED).type_url]);
-    assert_eq!(projectors(&synced.projections), [SUMMARY]);
+    assert_eq!(projectors(&synced.results), [SUMMARY]);
 
     let refused = served.handle_sync(command(2, OVERFILL), twice).await;
     assert_eq!(refused.expect("answered"), Answer::Refused(any(TABLE_FULL)));
@@ -431,16 +382,16 @@ async fn handle_sync_answers_the_named_projectors_projections() {
     let none = served.handle_sync(command(3, SEAT), Vec::new()).await;
     let none = none.expect_err("no projector named");
     assert_eq!(none.code, Code::InvalidArgument);
-    assert_eq!(none.key, "ANGZARR_REASON_SYNC_NO_PROJECTORS");
+    assert_eq!(none.key, "ANGZARR_REASON_SYNC_NO_HANDLERS");
     assert!(app.events(&cover(3)).await.unwrap().is_empty());
 }
 
 /// Why: RecordSync is served: recorded as Record, and answered with the
-/// named projectors' projections.
+/// named projectors' results.
 #[tokio::test(flavor = "multi_thread")]
-async fn record_sync_answers_the_named_projectors_projections() {
+async fn record_sync_answers_the_named_projectors_results() {
     let app = table_app(MemoryStore::new()).await;
-    let (served, _) = served(Arc::clone(&app));
+    let served = ServedApp::new(Arc::clone(&app));
     let synced = served
         .record_sync(fact(4), vec![SUMMARY.to_string()])
         .await
@@ -448,5 +399,5 @@ async fn record_sync_answers_the_named_projectors_projections() {
     assert_eq!(synced.answered.delivery, DeliveryOutcome::Applied);
     let events = synced.answered.events.expect("the stream's events");
     assert_eq!(types(&events.pages), [any(ARRIVED).type_url]);
-    assert_eq!(projectors(&synced.projections), [SUMMARY]);
+    assert_eq!(projectors(&synced.results), [SUMMARY]);
 }

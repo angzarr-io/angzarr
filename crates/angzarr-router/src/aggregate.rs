@@ -1,6 +1,4 @@
-//! AggregateDispatch — an aggregate's input → events table. A process manager
-//! is an event handler, not an aggregate that takes inputs (decision 14.118):
-//! it is [`crate::process_manager::ProcessManagerDispatch`].
+//! AggregateDispatch — an aggregate's input → events table.
 //!
 //! One call per input, pure: [`AggregateDispatch::handle`] runs a command's
 //! handler and [`AggregateDispatch::record`] a fact's. The runtime (the
@@ -8,9 +6,9 @@
 //! writes around it, and admits the input first.
 //!
 //! The router never sees a meta-event and has no edition-lifecycle outcome
-//! (owner ruling, 2026-10-28): forking, refusing an input to an unforked or
-//! ended stream, and purging are the runtime's, decided before it calls the
-//! router.
+//! (owner ruling): purging is the runtime's. The runtime refuses an
+//! input that names an edition before it calls the router, and the router
+//! refuses it as well (ruling 417), whoever called it.
 //!
 //! `CommandHandlerService` has two verbs (decision 14.121): `Handle` runs
 //! a command handler and `Record` a fact handler, the payload's type URL
@@ -39,7 +37,7 @@
 
 use std::collections::HashMap;
 
-use angzarr_proto::Any;
+use angzarr_proto::{payload, Any};
 
 use crate::cpb;
 use crate::error::{
@@ -58,6 +56,9 @@ pub type StepFn<S> = Box<dyn FnOnce(&S, &CommandContext) -> Result<Emit<S>, Hand
 /// docs/design/command-handling.md §9): events, applied in order, and
 /// optionally a continuation run on the state with them folded in, which
 /// returns an `Emit` of its own, and so on.
+///
+/// A [`StreamEnded`](crate::pb::StreamEnded), packed, as the last event ends the
+/// stream (decision 14.177). It needs no declaration, and is never folded.
 ///
 /// All of it is **one decision**: a refusal from the handler or any step
 /// refuses it all, a bug fails it all, and what is accepted is every step's
@@ -372,6 +373,7 @@ impl<S> AggregateDispatch<S> {
     /// the typed refusal. Either carries the rules version. Every outcome
     /// with no business answer is the error, a bug.
     pub fn handle(&self, req: &cpb::HandleRequest) -> Result<cpb::HandleResponse, CodedError> {
+        crate::known_edition([req.command.as_ref().and_then(|b| b.cover.as_ref())])?;
         let unsent = Any::default();
         let payload = req
             .command
@@ -399,6 +401,7 @@ impl<S> AggregateDispatch<S> {
     /// fact's handling fails only with a bug, so a refused fact cannot be
     /// expressed.
     pub fn record(&self, req: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
+        crate::known_edition([req.fact.as_ref().and_then(|b| b.cover.as_ref())])?;
         let unsent = Any::default();
         let payload = req
             .fact
@@ -442,7 +445,12 @@ impl<S> AggregateDispatch<S> {
         let mut answered = Vec::new();
         let mut step: Step<'_, S> = Box::new(|state| thunk(any, state, ctx));
         loop {
-            let emit = match call_command(|| step(&state))? {
+            let decided = call_command(|| {
+                let emit = step(&state)?;
+                payload::encode(&emit.events);
+                Ok(emit)
+            });
+            let emit = match decided? {
                 Ok(emit) => emit,
                 Err(refusal) => return Ok((Err(refusal), state)),
             };

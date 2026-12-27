@@ -11,8 +11,10 @@
 //!   amounts, for the chain. Its state is a plain Rust type whose snapshot
 //!   form is a prost message, as a generated aggregate state's is.
 
+use crate::Settings;
 use std::convert::Infallible;
 use std::fmt;
+use std::sync::Arc;
 
 pub use angzarr_ports::memory::MemoryStore;
 
@@ -24,10 +26,25 @@ use crate::v1::{
 };
 use crate::{
     ids, pack, Aggregate, Any, Decoder, Misconfigured, Payload, PayloadError, Policy, Registry,
-    Sampled, State, Timestamp, Upcaster,
+    State, Timestamp, Upcaster,
 };
 use crate::{EventStore, ListStreams, PositionKey, PositionStore, Store, StreamRef};
+use angzarr_proto_transport_distributed::v1 as wire;
 use coded_diagnostic::{Arg, Diagnostic, Report};
+
+/// The output to `to` of the type named `type_name`, the `place`th of an answer
+/// of that type there, as its id is derived.
+pub(crate) fn placed<'a>(to: &'a Cover, type_name: &'a str, place: u32) -> ids::Placed<'a> {
+    ids::Placed {
+        aggregate: &to.aggregate,
+        root: to.root.as_ref().expect("a rooted stream"),
+        type_name,
+        place,
+    }
+}
+
+/// The full name of the ledger's command `Record`.
+pub(crate) const RECORD: &str = "toy.ledger.cmd.v1.Record";
 
 /// The router-shaped error a kernel `failure` is: a coded key and its
 /// args.
@@ -38,6 +55,44 @@ pub(crate) fn coded<R: fmt::Debug>(
     match failure {
         crate::Failure::Kernel(crate::KernelError::Router(coded)) => coded,
         other => panic!("the router's error, not {other:?}"),
+    }
+}
+
+/// The calls of a service its test never makes: each named with its request
+/// and its answer, and a panic if it is made.
+macro_rules! never_called {
+    ($($call:ident($request:ty) -> $answer:ty),+ $(,)?) => {
+        $(fn $call<'a>(
+            &'a self,
+            _: &'a $request,
+            _: $crate::angzarr_router::Deadline,
+        ) -> $crate::angzarr_router::send::BoxFuture<
+            'a,
+            Result<$answer, $crate::angzarr_router::error::CodedError>,
+        > {
+            unreachable!("the test never calls {}", stringify!($call))
+        })+
+    };
+}
+pub(crate) use never_called;
+
+/// A coordinator elsewhere that is never called: registering an aggregate
+/// as its only routes to it.
+pub(crate) struct Elsewhere;
+
+impl wire::CommandHandlerCoordinatorService for Elsewhere {
+    never_called! {
+        handle(CommandBook) -> wire::CommandResult,
+        record(ReferenceBook) -> wire::Accepted,
+        handle_sync(wire::HandleSyncRequest) -> wire::CommandSyncResult,
+        record_sync(wire::RecordSyncRequest) -> wire::AcceptedSync,
+    }
+}
+
+impl wire::StreamAdminService for Elsewhere {
+    never_called! {
+        end_stream(wire::EndStreamRequest) -> wire::EndStreamResponse,
+        delete_stream(crate::v1::DeleteStreamRequest) -> wire::DeleteStreamResponse,
     }
 }
 
@@ -56,7 +111,7 @@ macro_rules! named {
     };
 }
 
-/// A hand-written `PolicyComponent`'s `sends`: the full names of the
+/// A hand-written policy's `sends` ([`Named`]): the full names of the
 /// given messages, built once.
 macro_rules! sends {
     ($($ty:ty),* $(,)?) => {{
@@ -68,7 +123,7 @@ macro_rules! sends {
 }
 pub(crate) use sends;
 
-/// A hand-written `PolicyComponent`'s `input_aggregates`, built once.
+/// A hand-written policy's `input_aggregates` ([`Named`]), built once.
 macro_rules! sources {
     ($($aggregate:literal),* $(,)?) => {{
         static SOURCES: ::std::sync::OnceLock<Vec<String>> = ::std::sync::OnceLock::new();
@@ -104,24 +159,14 @@ pub fn correlation(n: u128) -> Uuid {
     tagged(0x43, n)
 }
 
-/// The command id the application minted at `seconds` (a UUIDv7's
-/// stand-in: the kernel never inspects a version).
-pub fn minted(seconds: i64) -> Uuid {
-    tagged(0x07, seconds as u128)
-}
-
 /// The instant `seconds` after the epoch.
 pub fn instant(seconds: i64) -> Timestamp {
-    Timestamp { seconds, nanos: 0 }
+    Timestamp::constant(seconds, 0)
 }
 
-/// What the application sampled at `seconds`: that instant and the command
-/// id it minted then.
-pub fn at(seconds: i64) -> Sampled {
-    Sampled {
-        now: instant(seconds),
-        command_id: minted(seconds),
-    }
+/// When a call at `seconds` is handled.
+pub fn at(seconds: i64) -> Timestamp {
+    instant(seconds)
 }
 
 // ---------------------------------------------------------------- books
@@ -143,7 +188,15 @@ pub fn cover_in(aggregate: &str, n: u128, edition: &str) -> Cover {
     }
 }
 
-/// A client's command to `cover`, with no ids and no expected sequence.
+/// An id that no other command of these tests has.
+pub fn another_id() -> Uuid {
+    static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let last = LAST.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    tagged(0x07, u128::from(last))
+}
+
+/// A client's command to `cover`, under an id of its own, with no correlation
+/// and no expected sequence.
 pub fn command(cover: Cover, payload: Any) -> CommandBook {
     CommandBook {
         cover: Some(cover),
@@ -152,6 +205,7 @@ pub fn command(cover: Cover, payload: Any) -> CommandBook {
             provenance: Some(command_page::Provenance::Client(ClientProvenance {
                 handling: None,
             })),
+            command_id: Some(another_id()),
             ..CommandPage::default()
         }),
     }
@@ -286,19 +340,28 @@ pub trait Declared: Aggregate {
 }
 
 /// What a test policy's proto would declare: its name and what it sends
-/// (its sources and target are its `Policy` types').
+/// (its sources are its `Policy` types').
 pub trait DeclaredPolicy: Policy {
     const NAME: &'static str;
     const SENDS: &'static [crate::markup::TypeName];
 }
 
 /// A policy's descriptor: `name`, reading `inputs`, sending `sends` (full
-/// names) to `output`.
+/// names).
 pub fn policy_descriptor<S: AsRef<str>>(
     name: &str,
     inputs: &[S],
-    output: &str,
     sends: &[S],
+) -> crate::v1::ComponentDescriptor {
+    sharing_descriptor(name, inputs, (sends, &[]))
+}
+
+/// [`policy_descriptor`], `shared` those of its `sends` that any aggregate may
+/// take.
+pub fn sharing_descriptor<S: AsRef<str>>(
+    name: &str,
+    inputs: &[S],
+    (sends, shared): (&[S], &[S]),
 ) -> crate::v1::ComponentDescriptor {
     let strings = |all: &[S]| all.iter().map(|s| s.as_ref().to_string()).collect();
     crate::v1::ComponentDescriptor {
@@ -307,8 +370,8 @@ pub fn policy_descriptor<S: AsRef<str>>(
         kind: Some(crate::v1::component_descriptor::Kind::Policy(
             crate::v1::PolicyDescriptor {
                 input_aggregates: strings(inputs),
-                output_aggregate: output.to_string(),
                 sends: strings(sends),
+                shared_facts: strings(shared),
             },
         )),
     }
@@ -332,47 +395,71 @@ pub fn projector_descriptor<S: AsRef<str>>(
 
 /// The descriptor test policy `P` stands in for.
 pub fn declared_policy<P: DeclaredPolicy>() -> crate::v1::ComponentDescriptor {
-    use crate::policy::{CommandTarget, EventSources};
+    use crate::policy::EventSources;
     let inputs: Vec<&str> = <P::Sources as EventSources>::sources()
         .into_iter()
         .map(|(aggregate, _)| aggregate)
         .collect();
     let sends: Vec<String> = P::SENDS.iter().map(|t| t.full_name()).collect();
     let sends: Vec<&str> = sends.iter().map(String::as_str).collect();
-    policy_descriptor(
-        P::NAME,
-        &inputs,
-        <P::Target as CommandTarget>::AGGREGATE,
-        &sends,
-    )
+    policy_descriptor(P::NAME, &inputs, &sends)
 }
 
-/// The descriptor a policy built as angzarr-router's `PolicyComponent`
-/// stands in for, its outputs going to `output`.
-pub fn component_descriptor(
-    policy: &impl crate::angzarr_router::router::PolicyComponent,
-    output: &str,
-) -> crate::v1::ComponentDescriptor {
-    policy_descriptor(
-        policy.name(),
-        policy.input_aggregates(),
-        output,
-        policy.sends(),
-    )
+/// What a hand-written test projector or policy is declared as: what its
+/// descriptor would say, were there a proto to generate it from. Its
+/// service says none of it.
+pub trait Named {
+    fn name(&self) -> &str;
+
+    fn input_aggregates(&self) -> &[String] {
+        &[]
+    }
+
+    fn sends(&self) -> &[String] {
+        &[]
+    }
 }
 
-/// A test policy on a bus, as its descriptor declares it.
-pub fn bus_policy<P: DeclaredPolicy>(policy: P) -> crate::BusPolicy {
-    crate::BusPolicy::new(declared_policy::<P>(), policy).unwrap()
+impl Named for crate::angzarr_router::policy::PolicyDispatch {
+    fn name(&self) -> &str {
+        self.name()
+    }
+
+    fn input_aggregates(&self) -> &[String] {
+        self.input_aggregates()
+    }
+
+    fn sends(&self) -> &[String] {
+        self.sends()
+    }
 }
 
-/// A policy built as angzarr-router's `PolicyComponent` on a bus, its
-/// outputs going to `output`.
-pub fn bus_component(
-    policy: impl crate::angzarr_router::router::PolicyComponent + 'static,
-    output: &str,
-) -> crate::BusPolicy {
-    crate::BusPolicy::described(component_descriptor(&policy, output), policy).unwrap()
+impl<P> Named for crate::angzarr_router::projector::ProjectorDispatch<P> {
+    fn name(&self) -> &str {
+        self.name()
+    }
+}
+
+/// The descriptor a hand-written policy stands in for.
+pub fn component_descriptor(policy: &impl Named) -> crate::v1::ComponentDescriptor {
+    policy_descriptor(policy.name(), policy.input_aggregates(), policy.sends())
+}
+
+/// The toys' registry with test policy `P` registered as its descriptor
+/// declares it: what runs it from.
+pub fn serving<P: DeclaredPolicy>(policy: P) -> Registry {
+    let mut served = registry();
+    served.policy(declared_policy::<P>(), policy).unwrap();
+    served
+}
+
+/// The toys' registry with `policy`, a hand-written one, registered.
+pub fn serving_component(
+    policy: impl crate::angzarr_router::cpb::PolicyService + Named + 'static,
+) -> Registry {
+    let mut served = registry();
+    (served.described_policy(component_descriptor(&policy), policy)).unwrap();
+    served
 }
 
 /// Registering a test component with the descriptor its fixture traits
@@ -390,20 +477,17 @@ pub trait Declares {
         table: crate::angzarr_router::policy::PolicyDispatch,
     ) -> Result<&mut Registry, Misconfigured>;
 
-    /// A policy built as angzarr-router's `PolicyComponent`, its outputs
-    /// going to `output`.
+    /// A hand-written policy.
     fn component_policy(
         &mut self,
-        policy: impl crate::angzarr_router::router::PolicyComponent + 'static,
-        output: &str,
+        policy: impl crate::angzarr_router::cpb::PolicyService + Named + 'static,
     ) -> Result<&mut Registry, Misconfigured>;
 
-    /// A projector built as angzarr-router's `ProjectorHandler`, of
-    /// `sources`.
+    /// A hand-written projector, of `sources`.
     fn handler_projector(
         &mut self,
         sources: &[&str],
-        projector: impl crate::angzarr_router::router::ProjectorHandler + 'static,
+        projector: impl crate::angzarr_router::cpb::ProjectorService + Named + 'static,
     ) -> Result<&mut Registry, Misconfigured>;
 }
 
@@ -419,25 +503,22 @@ impl Declares for Registry {
         &mut self,
         table: crate::angzarr_router::policy::PolicyDispatch,
     ) -> Result<&mut Registry, Misconfigured> {
-        let output = table.output_aggregate().to_string();
-        self.component_policy(table, &output)
+        self.component_policy(table)
     }
 
     fn component_policy(
         &mut self,
-        policy: impl crate::angzarr_router::router::PolicyComponent + 'static,
-        output: &str,
+        policy: impl crate::angzarr_router::cpb::PolicyService + Named + 'static,
     ) -> Result<&mut Registry, Misconfigured> {
-        self.described_policy(component_descriptor(&policy, output), policy)
+        self.described_policy(component_descriptor(&policy), policy)
     }
 
     fn handler_projector(
         &mut self,
         sources: &[&str],
-        projector: impl crate::angzarr_router::router::ProjectorHandler + 'static,
+        projector: impl crate::angzarr_router::cpb::ProjectorService + Named + 'static,
     ) -> Result<&mut Registry, Misconfigured> {
-        let descriptor = projector_descriptor(projector.name(), sources);
-        self.described_projector(descriptor, projector)
+        self.described_projector(projector_descriptor(projector.name(), sources), projector)
     }
 }
 
@@ -573,7 +654,7 @@ pub fn handlers<D: Toy>() -> impl FnOnce(AggregateDispatch<D::State>) -> Aggrega
                 let ctx = toy_ctx::<D>(cctx);
                 let events = D::ingest(state, &fact, &ctx);
                 Ok(angzarr_router::aggregate::FactEmit::of(
-                    events.iter().map(Payload::to_any),
+                    events.into_iter().map(Payload::into_any),
                 ))
             });
         }
@@ -591,7 +672,7 @@ fn decided<D: Toy>(
     let cmd = D::Command::from_any(any).expect("the router routed it by type");
     let ctx = toy_ctx::<D>(cctx);
     match D::decide(&cmd, state, &ctx) {
-        Ok(events) => Ok(Emit::of(events.iter().map(Payload::to_any))),
+        Ok(events) => Ok(Emit::of(events.into_iter().map(Payload::into_any))),
         Err(rejection) => {
             let refusal = toy_refusal(&rejection);
             Err(crate::rejection(rejection, refusal))
@@ -643,10 +724,9 @@ pub fn registry() -> Registry {
     registry
 }
 
-/// The account and the ledger, the ledger answering every record as `how`
-/// (a handler's fault, a retryable failure, its own ABORTED): what a
-/// policy's or a process manager's command meets at a ledger that cannot
-/// take it.
+/// The account and the ledger, the ledger answering every record as `how` (a
+/// handler's fault, a retryable failure, its own ABORTED): what a policy's
+/// command meets at a ledger that cannot take it.
 pub fn failing_ledger(how: fn() -> angzarr_router::error::HandlerError) -> Registry {
     let mut registry = Registry::new();
     register::<Account>(&mut registry, Upcaster::new("account-upcaster", "account")).unwrap();
@@ -663,8 +743,8 @@ pub fn failing_ledger(how: fn() -> angzarr_router::error::HandlerError) -> Regis
 }
 
 /// [`failing_ledger`], but the ledger answers `how` to its first record
-/// alone and decides every later one as the toy does: of two steps relayed
-/// to it, the first fails on its own, before any write, and only the
+/// alone and decides every later one as the toy does: of two messages
+/// sent to it, the first fails on its own, before any write, and only the
 /// second reaches the store.
 pub fn ledger_failing_first(how: fn() -> angzarr_router::error::HandlerError) -> Registry {
     let account = Upcaster::new("account-upcaster", "account");
@@ -947,11 +1027,11 @@ pub enum AccountEvent {
 }
 
 impl Payload for AccountCmd {
-    fn to_any(&self) -> Any {
+    fn into_any(self) -> Any {
         match self {
             AccountCmd::Open => pack(&account::cmd::Open {}),
-            AccountCmd::Deposit(cents) => pack(&account::cmd::Deposit { cents: *cents }),
-            AccountCmd::Withdraw(cents) => pack(&account::cmd::Withdraw { cents: *cents }),
+            AccountCmd::Deposit(cents) => pack(&account::cmd::Deposit { cents }),
+            AccountCmd::Withdraw(cents) => pack(&account::cmd::Withdraw { cents }),
             AccountCmd::Sweep => pack(&account::cmd::Sweep {}),
         }
     }
@@ -974,11 +1054,9 @@ fn account_commands() -> Decoder<AccountCmd> {
 }
 
 impl Payload for AccountFact {
-    fn to_any(&self) -> Any {
+    fn into_any(self) -> Any {
         match self {
-            AccountFact::PaymentReceived(cents) => {
-                pack(&account::fact::PaymentReceived { cents: *cents })
-            }
+            AccountFact::PaymentReceived(cents) => pack(&account::fact::PaymentReceived { cents }),
         }
     }
 
@@ -996,12 +1074,12 @@ fn account_facts() -> Decoder<AccountFact> {
 }
 
 impl Payload for AccountEvent {
-    fn to_any(&self) -> Any {
+    fn into_any(self) -> Any {
         match self {
             AccountEvent::Opened => pack(&account::Opened {}),
-            AccountEvent::Deposited(cents) => pack(&account::Deposited { cents: *cents }),
-            AccountEvent::Withdrew(cents) => pack(&account::Withdrew { cents: *cents }),
-            AccountEvent::Received(r) => pack(r),
+            AccountEvent::Deposited(cents) => pack(&account::Deposited { cents }),
+            AccountEvent::Withdrew(cents) => pack(&account::Withdrew { cents }),
+            AccountEvent::Received(r) => pack(&r),
         }
     }
 
@@ -1140,7 +1218,7 @@ impl Toy for Account {
     /// A payment is recorded whether or not the account is open (never
     /// refused), with what the context says about it. A payment of a
     /// negative amount is a provider bug this toy does not handle: it
-    /// panics, standing in for a fact handler's bug.
+    /// panics, standing in for a fact handler's crash.
     fn ingest(s: &AccountState, fact: &AccountFact, ctx: &ToyCtx<'_, Self>) -> Vec<AccountEvent> {
         let AccountFact::PaymentReceived(cents) = *fact;
         assert!(cents >= 0, "toy ingest bug: a negative payment");
@@ -1161,7 +1239,7 @@ impl Toy for Account {
         vec![AccountEvent::Received(account::Received {
             cents,
             external_id,
-            recorded_seconds: ctx.recorded_at.seconds,
+            recorded_seconds: ctx.recorded_at.as_second(),
             rules_version: ctx.rules_version.to_string(),
             matched: s.open,
         })]
@@ -1301,13 +1379,13 @@ pub fn set(item: &str, count: i64) -> Any {
 }
 
 impl Payload for ShelfCmd {
-    fn to_any(&self) -> Any {
+    fn into_any(self) -> Any {
         match self {
-            ShelfCmd::Set(set) => pack(set),
+            ShelfCmd::Set(set) => pack(&set),
             ShelfCmd::Columns(columns) => pack(&shelf::Columns {
                 columns: columns.clone(),
             }),
-            ShelfCmd::Cooldown(days) => pack(&shelf::Cooldown { days: *days }),
+            ShelfCmd::Cooldown(days) => pack(&shelf::Cooldown { days }),
             ShelfCmd::Note(note) => pack(&shelf::Note { note: note.clone() }),
         }
     }
@@ -1340,13 +1418,13 @@ fn shelf_events() -> Decoder<ShelfEvent> {
 }
 
 impl Payload for ShelfEvent {
-    fn to_any(&self) -> Any {
+    fn into_any(self) -> Any {
         match self {
-            ShelfEvent::WasSet(set) => pack(set),
+            ShelfEvent::WasSet(set) => pack(&set),
             ShelfEvent::ColumnsSet(columns) => pack(&shelf::ColumnsSet {
                 columns: columns.clone(),
             }),
-            ShelfEvent::CooldownSet(days) => pack(&shelf::CooldownSet { days: *days }),
+            ShelfEvent::CooldownSet(days) => pack(&shelf::CooldownSet { days }),
             ShelfEvent::Noted(note) => pack(&shelf::Noted { note: note.clone() }),
         }
     }
@@ -1532,8 +1610,8 @@ impl Diagnostic for TooLarge {
 }
 
 impl Payload for ledger::Record {
-    fn to_any(&self) -> Any {
-        pack(self)
+    fn into_any(self) -> Any {
+        pack(&self)
     }
 
     fn from_any(any: &Any) -> Result<Self, PayloadError> {
@@ -1546,8 +1624,8 @@ impl Payload for ledger::Record {
 }
 
 impl Payload for ledger::Recorded {
-    fn to_any(&self) -> Any {
-        pack(self)
+    fn into_any(self) -> Any {
+        pack(&self)
     }
 
     fn from_any(any: &Any) -> Result<Self, PayloadError> {
@@ -1610,13 +1688,12 @@ pub struct Bookkeeping;
 
 impl Policy for Bookkeeping {
     type Sources = Account;
-    type Target = Ledger;
-
     fn on_event(
         &self,
-        event: &Any,
+        event: &crate::markup::Received<'_>,
         ctx: &PolicyContext,
-    ) -> Result<Option<Commands<Ledger>>, crate::markup::Bug> {
+    ) -> Result<Option<Vec<crate::angzarr_router::cpb::Output>>, crate::markup::Bug> {
+        let event = event.any();
         let cents = match AccountEvent::from_any(event) {
             Ok(AccountEvent::Deposited(cents)) => cents,
             Ok(_) => 0,
@@ -1626,7 +1703,11 @@ impl Policy for Bookkeeping {
             source_sequence: trigger_sequence(ctx),
             cents,
         };
-        Ok(Some(Commands::none().send(ledger_root(), &record)))
+        Ok(Some(
+            Commands::<Ledger>::none()
+                .send(ledger_root(), record)
+                .into_outputs(),
+        ))
     }
 }
 
@@ -1643,21 +1724,19 @@ pub struct TwoLedgers;
 
 impl Policy for TwoLedgers {
     type Sources = Account;
-    type Target = Ledger;
-
     fn on_event(
         &self,
-        _: &Any,
+        _: &crate::markup::Received<'_>,
         ctx: &PolicyContext,
-    ) -> Result<Option<Commands<Ledger>>, crate::markup::Bug> {
+    ) -> Result<Option<Vec<crate::angzarr_router::cpb::Output>>, crate::markup::Bug> {
         let record = ledger::Record {
             source_sequence: trigger_sequence(ctx),
             cents: 0,
         };
-        let commands = Commands::none()
-            .send(two_ledgers_root(0), &record)
-            .send(two_ledgers_root(1), &record);
-        Ok(Some(commands))
+        let commands = Commands::<Ledger>::none()
+            .send(two_ledgers_root(0), record.clone())
+            .send(two_ledgers_root(1), record);
+        Ok(Some(commands.into_outputs()))
     }
 }
 
@@ -1690,34 +1769,58 @@ pub fn trigger_sequence(ctx: &PolicyContext) -> u64 {
 
 // ---------------------------------------------------------------- running
 
-/// Handle `book` through the kernel over `store`, with the registry's
-/// policies and no projections, logging dead letters to nowhere the test reads.
+/// Handle `book` through the kernel over `store`, its reactions run
+/// beside it ([`crate::testing::Attended`]).
 pub fn handle<D: Aggregate>(
-    store: &impl Store,
-    registry: &Registry,
+    store: &impl Fed,
+    registry: &Arc<Registry>,
     book: CommandBook,
-    sampled: &Sampled,
+    sampled: Timestamp,
 ) -> Result<crate::Answer, crate::Failure<Infallible>> {
-    let log = crate::MemoryDeadLetters::new();
-    let kernel = crate::Kernel::new(registry)
-        .log_with(&log)
-        .on_retryable(no_retries());
+    let kernel = crate::Kernel::new(Settings::new(registry.clone()).on_retryable(no_retries()));
+    let kernel = crate::testing::Attended::new(kernel);
     kernel.handle::<D, _>(store, book, sampled).ready()
+}
+
+/// The kernel that [`handle`] runs, a snapshot stored at each write.
+pub fn snapshotting(registry: &Arc<Registry>) -> crate::testing::Attended {
+    let settings =
+        (Settings::new(registry.clone()).on_retryable(no_retries())).snapshot_policy(each_write());
+    crate::testing::Attended::new(crate::Kernel::new(settings))
+}
+
+/// A snapshot at each write, of every aggregate.
+pub fn each_write() -> crate::SnapshotPolicy {
+    crate::SnapshotPolicy::every(std::num::NonZeroU64::MIN)
 }
 
 /// Record `book` through the kernel over `store`, as [`handle`] handles a
 /// command.
 pub fn record<D: Aggregate>(
-    store: &impl Store,
-    registry: &Registry,
+    store: &impl Fed,
+    registry: &Arc<Registry>,
     book: ReferenceBook,
-    sampled: &Sampled,
+    sampled: Timestamp,
 ) -> Result<crate::Handled, crate::Failure<Infallible>> {
-    let log = crate::MemoryDeadLetters::new();
-    let kernel = crate::Kernel::new(registry)
-        .log_with(&log)
-        .on_retryable(no_retries());
+    let kernel = crate::Kernel::new(Settings::new(registry.clone()).on_retryable(no_retries()));
+    let kernel = crate::testing::Attended::new(kernel);
     kernel.record::<D, _>(store, book, sampled).ready()
+}
+
+/// A store event handlers run over ([`crate::testing::Attended`]).
+pub trait Fed:
+    Store + angzarr_ports::Purge + angzarr_ports::Processed + crate::CommitNotify + Clone + 'static
+{
+}
+
+impl<S> Fed for S where
+    S: Store
+        + angzarr_ports::Purge
+        + angzarr_ports::Processed
+        + crate::CommitNotify
+        + Clone
+        + 'static
+{
 }
 
 /// What an accepted command came to. Panics on a refusal.
@@ -1763,40 +1866,15 @@ pub fn slice(store: &impl EventStore, stream: &Cover) -> crate::Slice {
     store.read(sref(stream), 0, None).ready().unwrap()
 }
 
-/// The fork of `stream`, an edition stream, off its main stream's head:
-/// its `EditionCreated` meta-event, the page an explicit fork writes
-/// (decision 14.107).
-pub fn fork_page(sequence: u64) -> EventPage {
+/// A framework meta-event page at `sequence`: no business event.
+pub fn meta_event_page(sequence: u64) -> EventPage {
     EventPage {
         sequence: Some(Sequence::at(sequence)),
         body: Some(crate::v1::event_page::Body::MetaEvent(
-            crate::v1::MetaEvent {
-                kind: Some(crate::v1::meta_event::Kind::Created(
-                    crate::v1::EditionCreated { parent: None },
-                )),
-            },
+            crate::v1::MetaEvent::default(),
         )),
         meta: None,
     }
-}
-
-/// Fork edition stream `stream` off its main stream's head, as an
-/// application does through its store: its fork page written at that head.
-pub fn fork(store: &impl Store, stream: &Cover) {
-    let main = Cover {
-        edition: None,
-        ..stream.clone()
-    };
-    let head = slice(store, &main).next_sequence;
-    store
-        .write(crate::Write::append(
-            sref(stream).aggregate,
-            sref(stream),
-            head,
-            &[fork_page(head)],
-        ))
-        .ready()
-        .expect("the fork is written");
 }
 
 /// The expected sequence and the actual head of `failure`, if it is the
@@ -1807,10 +1885,10 @@ pub fn mismatch_of<R>(failure: &crate::Failure<R>) -> Option<(u64, u64)> {
     let crate::Failure::Kernel(crate::KernelError::Router(coded)) = failure else {
         return None;
     };
-    if coded.code != AngzarrReason::ExpectedSequenceMismatch.as_str_name() {
+    if coded.key != AngzarrReason::ExpectedSequenceMismatch.as_str_name() {
         return None;
     }
-    let arg = |name: &str| coded.extras.get(name)?.parse().ok();
+    let arg = |name: &str| coded.args.get(name)?.parse().ok();
     Some((arg(reason_args::EXPECTED)?, arg(reason_args::ACTUAL)?))
 }
 
@@ -1829,18 +1907,43 @@ pub fn position(store: &impl PositionStore, handler: &str, stream: &Cover) -> u6
         .unwrap()
 }
 
+/// Every dead letter `store` keeps.
+pub fn letters(store: &impl crate::DeadLetterStore) -> Vec<crate::Letter> {
+    let every = store.letters(None, None, None, usize::MAX);
+    every.ready().unwrap()
+}
+
 /// `handler` caught up on every stream it is behind on, as an operator
 /// triggers it (decision 14.166): a start catches nothing up, and a test
 /// that wants a handler's owed work run asks for it. Each stream's answer.
-pub fn triggered<S: Store + angzarr_ports::ListStreams + angzarr_ports::Processed>(
-    kernel: &crate::Kernel<'_>,
+pub fn triggered<S: crate::testing::Managed>(
+    kernel: &crate::Kernel,
     store: &S,
     handler: &str,
-    sampled: &Sampled,
-) -> Vec<crate::StreamCaughtUp> {
-    let scope = crate::CatchUpScope::Behind(None);
-    let caught = kernel.catch_up(store, handler, scope, sampled).ready();
+) -> Vec<StreamCatchUp> {
+    let scope = every_behind();
+    let kernel = crate::testing::Attended::new(kernel.clone());
+    let caught = kernel.catch_up(store, handler, scope).ready();
     caught.expect("the catch-up is answered")
+}
+
+/// Account 1's command `n`: its opening for 1, a deposit after.
+pub fn nth(n: u128) -> crate::v1::CommandBook {
+    let payload = match n {
+        1 => AccountCmd::Open,
+        _ => AccountCmd::Deposit(n as i64),
+    };
+    command(cover("account", 1), payload.into_any()).id(n)
+}
+
+/// CatchUp's scope of every stream behind, of every source aggregate.
+pub fn every_behind() -> Scope {
+    Scope::Behind(CatchUpBehind { aggregate: None })
+}
+
+/// A position or a head on the admin wire: plain sequence `n`.
+pub fn seq(n: u64) -> Option<crate::v1::Sequence> {
+    Some(crate::v1::Sequence::at(n))
 }
 
 /// `stream` as stored, a book of its pages.
@@ -1865,21 +1968,19 @@ pub fn payloads<E: Payload>(books: &[crate::v1::EventBook]) -> Vec<E> {
 
 /// An open account `n` holding `cents`, through the kernel: commands 1 and
 /// 2 (open, then deposit) at seconds 10 and 11.
-pub fn opened(store: &impl Store, registry: &Registry, n: u128, cents: i64) {
-    handle::<Account>(
-        store,
-        registry,
-        command(cover("account", n), AccountCmd::Open.to_any()).id(1),
-        &at(10),
-    )
-    .unwrap();
-    handle::<Account>(
-        store,
-        registry,
-        command(cover("account", n), AccountCmd::Deposit(cents).to_any()).id(2),
-        &at(11),
-    )
-    .unwrap();
+pub fn opened(store: &impl Fed, registry: &Arc<Registry>, n: u128, cents: i64) {
+    let kernel = crate::Kernel::new(Settings::new(registry.clone()).on_retryable(no_retries()));
+    opened_by(&crate::testing::Attended::new(kernel), store, n, cents);
+}
+
+/// [`opened`], through `kernel`.
+pub fn opened_by(kernel: &crate::testing::Attended, store: &impl Fed, n: u128, cents: i64) {
+    for (id, cmd) in [(1, AccountCmd::Open), (2, AccountCmd::Deposit(cents))] {
+        let book = command(cover("account", n), cmd.into_any()).id(id);
+        let sampled = at(9 + id as i64);
+        let handled = kernel.handle::<Account, _>(store, book, sampled);
+        handled.ready().unwrap();
+    }
 }
 
 /// Every policy and projector `registry` holds for `stream`'s aggregate,
@@ -1894,7 +1995,9 @@ pub fn caught_up(store: &impl Store, registry: &Registry, stream: &Cover) {
     let projectors = (registry.projectors().iter())
         .filter(|projector| projector.sources.contains(&stream.aggregate))
         .map(|projector| projector.name.as_str());
-    let policies = registry.policies(&stream.aggregate).map(|p| p.name());
+    let policies = (registry.all_policies())
+        .filter(|p| p.sources().contains(&stream.aggregate))
+        .map(|p| p.name());
     for reader in policies.chain(projectors) {
         crate::testing::mark(store, reader, sref(stream), head)
             .ready()
@@ -1920,8 +2023,8 @@ pub fn wire(code: &str, args: &[(&str, &str)]) -> crate::v1::Diagnostic {
 }
 
 /// A letter's why: the reason `code` with `args` (decision 14.101).
-pub fn reason(code: &str, args: &[(&str, &str)]) -> crate::v1::angzarr_dead_letter::Why {
-    crate::v1::angzarr_dead_letter::Why::Reason(wire(code, args))
+pub fn reason(code: &str, args: &[(&str, &str)]) -> crate::Why {
+    crate::Why::Reason(wire(code, args))
 }
 
 /// Account deposits → the ledger, but a deposit of 13 cents cannot happen:
@@ -1930,13 +2033,12 @@ pub struct Unlucky;
 
 impl crate::Policy for Unlucky {
     type Sources = Account;
-    type Target = Ledger;
-
     fn on_event(
         &self,
-        event: &crate::Any,
+        event: &crate::markup::Received<'_>,
         ctx: &crate::markup::PolicyContext,
-    ) -> Result<Option<crate::markup::Commands<Ledger>>, crate::markup::Bug> {
+    ) -> Result<Option<Vec<crate::angzarr_router::cpb::Output>>, crate::markup::Bug> {
+        let event = event.any();
         let Ok(crate::toys::AccountEvent::Deposited(cents)) =
             crate::toys::AccountEvent::from_any(event)
         else {
@@ -1951,7 +2053,9 @@ impl crate::Policy for Unlucky {
             cents,
         };
         Ok(Some(
-            crate::markup::Commands::none().send(ledger_root(), &record),
+            crate::markup::Commands::<Ledger>::none()
+                .send(ledger_root(), record)
+                .into_outputs(),
         ))
     }
 }
@@ -1962,78 +2066,138 @@ impl crate::toys::DeclaredPolicy for Unlucky {
         &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];
 }
 
-/// Account deposits → the ledger, reading each deposit as a generated
-/// adapter reads its trigger: here its bytes do not decode, so it answers
-/// the payload's decode failure as the adapter does (`Report::of` the
-/// [`crate::PayloadError`], into a [`crate::markup::Bug`]).
-pub struct Undecodable;
+/// The failures each call of a [`crate::testing::Attended`] reported, kept in the
+/// order reported ([`Reports::told`] is its observer): where a test reads
+/// a reaction's failure, its cause and the status a caller of the step
+/// would have been answered, since a call's answer is its own decision
+/// alone.
+pub struct Reports {
+    kept: Kept,
+    told: crate::Telling,
+}
 
-impl crate::Policy for Undecodable {
-    type Sources = Account;
-    type Target = Ledger;
+type Kept = std::sync::Arc<std::sync::Mutex<Vec<angzarr_bus::Failed>>>;
 
-    fn on_event(
-        &self,
-        event: &crate::Any,
-        _ctx: &crate::markup::PolicyContext,
-    ) -> Result<Option<crate::markup::Commands<Ledger>>, crate::markup::Bug> {
-        let Ok(crate::toys::AccountEvent::Deposited(_)) =
-            crate::toys::AccountEvent::from_any(event)
-        else {
-            return Ok(None);
+impl Reports {
+    /// Nothing reported yet.
+    pub fn new() -> Reports {
+        let kept = Kept::default();
+        let keeping = std::sync::Arc::clone(&kept);
+        let told = move |report: &angzarr_bus::Report<'_>| {
+            let angzarr_bus::Report::Failed(failed) = report else {
+                return;
+            };
+            let mut kept = keeping
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            kept.push((*failed).clone());
         };
-        let garbled = crate::Any {
-            type_url: event.type_url.clone(),
-            value: vec![0xff_u8].into(),
-        };
-        match crate::toys::AccountEvent::from_any(&garbled) {
-            Err(error) => Err(crate::markup::IntoBug::into_bug(crate::markup::Report::of(
-                &error,
-            ))),
-            Ok(decoded) => panic!("garbled bytes decoded: {decoded:?}"),
+        Reports {
+            kept,
+            told: std::sync::Arc::new(told),
         }
+    }
+
+    /// The observer a [`crate::testing::Attended`] is told its reports by: each
+    /// failure kept.
+    pub fn told(&self) -> crate::Telling {
+        self.told.clone()
+    }
+
+    /// What became of every event that failed, in order.
+    pub fn failed(&self) -> Vec<angzarr_bus::Failed> {
+        self.that(|failed| failed.outcome != angzarr_bus::Outcome::Tried)
+    }
+
+    /// What became of those that failed at handler `name`, in order.
+    pub fn of(&self, name: &str) -> Vec<angzarr_bus::Failed> {
+        let mut failed = self.failed();
+        failed.retain(|failed| failed.subscription == name);
+        failed
+    }
+
+    /// Every try that failed, in order.
+    pub fn tried(&self) -> Vec<angzarr_bus::Failed> {
+        self.that(|failed| failed.outcome == angzarr_bus::Outcome::Tried)
+    }
+
+    fn that(&self, wanted: impl Fn(&angzarr_bus::Failed) -> bool) -> Vec<angzarr_bus::Failed> {
+        let mut failed = self.locked().clone();
+        failed.retain(wanted);
+        failed
+    }
+
+    fn locked(&self) -> std::sync::MutexGuard<'_, Vec<angzarr_bus::Failed>> {
+        self.kept
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 }
 
-impl crate::toys::DeclaredPolicy for Undecodable {
-    const NAME: &'static str = "undecodable";
-    const SENDS: &'static [crate::markup::TypeName] =
-        &[crate::markup::TypeName::of::<crate::toys::ledger::Record>()];
+/// The one failure the calls reported of handler `name`
+/// ([`Reports`]): where a reaction's failure is read, its cause and the
+/// status a caller of the step would have been answered.
+#[track_caller]
+pub fn one_failure(reports: &Reports, name: &str) -> angzarr_bus::Failed {
+    let failed = reports.of(name);
+    assert_eq!(
+        failed.len(),
+        1,
+        "one failure of {name}: {:?}",
+        reports.failed()
+    );
+    failed.into_iter().next().unwrap()
 }
 
-/// The one letter of `letters`.
-pub fn one_letter(letters: Vec<crate::v1::AngzarrDeadLetter>) -> crate::v1::AngzarrDeadLetter {
+/// The one dead letter `store` keeps.
+#[track_caller]
+pub fn one_letter(store: &impl crate::DeadLetterStore) -> crate::Letter {
+    let letters = letters(store);
     assert_eq!(letters.len(), 1, "one dead letter: {letters:?}");
     letters.into_iter().next().unwrap()
 }
 
-/// `letter` names the kind of the component that dead-lettered it,
-/// `kind`; its why is `why` (decision 14.101) and its `retry_count`
-/// `retries`, and its line leads with the why's key.
-pub fn assert_letter(
-    letter: &crate::v1::AngzarrDeadLetter,
-    kind: crate::v1::ComponentKind,
-    why: &crate::v1::angzarr_dead_letter::Why,
-    retries: u32,
-) {
-    use crate::v1::angzarr_dead_letter::Why;
-    assert_eq!(letter.source_component_kind(), kind, "{letter:?}");
-    assert_eq!(letter.why.as_ref(), Some(why), "{letter:?}");
-    assert_eq!(letter.retry_count, retries, "{letter:?}");
-    let key = match why {
-        Why::Reason(reason) => reason.code.clone(),
-        Why::Refusal(refusal) => crate::type_name(&refusal.type_url).to_string(),
-        Why::Transport(transport) => crate::type_name(&transport.type_url).to_string(),
+/// Why `result`'s handler did not handle a synchronous call's events, by arg:
+/// its own error, UNAVAILABLE, that names it.
+#[track_caller]
+pub fn why_failed(result: &crate::v1::HandlerResult) -> std::collections::BTreeMap<String, String> {
+    let Some(crate::v1::handler_result::Outcome::Failed(failed)) = &result.outcome else {
+        panic!("an error of its own: {result:?}");
     };
-    let line = crate::dead_letter_line(letter);
-    assert!(
-        line.contains(&format!(": {key} ")) || line.ends_with(&format!(": {key}")),
-        "the line leads with the key: {line}"
-    );
+    assert_eq!(failed.code, "ANGZARR_REASON_SYNC_HANDLER_FAILED");
+    let args: std::collections::BTreeMap<_, _> = failed.flat_args().into_iter().collect();
+    assert_eq!(args["handler"], result.handler);
+    args
+}
+
+/// The key of the reason `letter`'s event last failed for.
+#[track_caller]
+pub fn last_code(letter: &crate::Letter) -> &str {
+    match &letter.latest.why {
+        crate::Why::Reason(reason) => &reason.code,
+        other => panic!("a reason: {other:?}"),
+    }
+}
+
+/// `letter` is `handler`'s of the event `sequence` of `stream`, for `why`, the
+/// last time it failed.
+#[track_caller]
+pub fn assert_letter(
+    letter: &crate::Letter,
+    (handler, stream, sequence): (&str, &Cover, u64),
+    why: &crate::Why,
+) {
+    assert_eq!(letter.handler, handler, "{letter:?}");
+    assert_eq!(&letter.stream, stream, "{letter:?}");
+    assert_eq!(letter.event.plain_sequence(), sequence, "{letter:?}");
+    assert_eq!(&letter.latest.why, why, "{letter:?}");
 }
 
 /// What every kernel test over a store uses: the store, the helpers that
 /// read it, and the ports' traits, so their methods are in scope.
+pub use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
+pub use angzarr_proto_transport_distributed::v1::{CatchUpBehind, CatchUpOutcome, StreamCatchUp};
+
 pub mod prelude {
     pub use super::Declares as _;
     pub use super::{pages, position, slice, sref, streams, MemoryStore, Ready};
@@ -2142,4 +2306,46 @@ pub fn contended(logged: &crate::testing::Logged) -> Vec<Contended> {
             outcome: field(event, crate::log::OUTCOME),
         })
         .collect()
+}
+
+/// A host's clock a test sets, in whole seconds; its waits complete at
+/// once, its every jitter draw 0.5.
+#[derive(Default)]
+pub struct Clock(std::sync::atomic::AtomicI64);
+
+impl Clock {
+    /// A clock at `seconds`.
+    pub fn at(seconds: i64) -> Clock {
+        let clock = Clock::default();
+        clock.set(seconds);
+        clock
+    }
+
+    /// The clock at `seconds`.
+    pub fn set(&self, seconds: i64) {
+        self.0.store(seconds, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl crate::Time for Clock {
+    fn sleep(
+        &self,
+        _: std::time::Duration,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
+        Box::pin(std::future::ready(()))
+    }
+
+    fn draw(&self) -> f64 {
+        0.5
+    }
+
+    fn now(&self) -> crate::Timestamp {
+        let seconds = self.0.load(std::sync::atomic::Ordering::SeqCst);
+        let seconds = u64::try_from(seconds).unwrap_or_default();
+        crate::Timestamp::UNIX_EPOCH + std::time::Duration::from_secs(seconds)
+    }
+
+    fn steady(&self) -> std::time::Duration {
+        std::time::Duration::ZERO
+    }
 }

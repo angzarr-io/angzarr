@@ -6,6 +6,7 @@ mod ingest {
     use crate::toys::prelude::*;
     use crate::v1::ReferenceBook;
     use crate::{ids, Payload};
+    use std::sync::Arc;
 
     use crate::toys::{
         account, at, command, cover, fact, handle, opened, payloads, record, refused, registry,
@@ -15,18 +16,18 @@ mod ingest {
     fn payment(cents: i64, external_id: &str) -> ReferenceBook {
         fact(
             cover("account", 1),
-            AccountFact::PaymentReceived(cents).to_any(),
+            AccountFact::PaymentReceived(cents).into_any(),
             external_id,
         )
     }
 
     #[test]
     fn ingest_gets_a_read_only_context() {
-        let registry = registry();
+        let registry = Arc::new(registry());
         let store = MemoryStore::new();
         opened(&store, &registry, 1, 0);
 
-        let handled = record::<Account>(&store, &registry, payment(70, "pi_7"), &at(40)).unwrap();
+        let handled = record::<Account>(&store, &registry, payment(70, "pi_7"), at(40)).unwrap();
         assert_eq!(
             payloads::<AccountEvent>(&handled.books()),
             [AccountEvent::Received(account::Received {
@@ -53,11 +54,11 @@ mod ingest {
 
     #[test]
     fn a_fact_is_never_refused() {
-        let registry = registry();
+        let registry = Arc::new(registry());
         let store = MemoryStore::new();
 
         // The account was never opened: a Deposit command would be refused.
-        let handled = record::<Account>(&store, &registry, payment(70, "pi_8"), &at(40)).unwrap();
+        let handled = record::<Account>(&store, &registry, payment(70, "pi_8"), at(40)).unwrap();
         let [AccountEvent::Received(received)] = &payloads::<AccountEvent>(&handled.books())[..]
         else {
             panic!("one event");
@@ -66,8 +67,8 @@ mod ingest {
         let answer = handle::<Account>(
             &store,
             &registry,
-            command(cover("account", 1), AccountCmd::Deposit(70).to_any()),
-            &at(41),
+            command(cover("account", 1), AccountCmd::Deposit(70).into_any()),
+            at(41),
         )
         .unwrap();
         refused(answer); // where the command is refused
@@ -75,10 +76,10 @@ mod ingest {
 
     #[test]
     fn a_fact_is_stamped_at_the_head() {
-        let registry = registry();
+        let registry = Arc::new(registry());
         let store = MemoryStore::new();
         opened(&store, &registry, 1, 0);
-        let handled = record::<Account>(&store, &registry, payment(1, "pi_9"), &at(40)).unwrap();
+        let handled = record::<Account>(&store, &registry, payment(1, "pi_9"), at(40)).unwrap();
         assert_eq!(handled.books()[0].pages[0].plain_sequence(), 2);
     }
 }
@@ -88,14 +89,16 @@ mod tx {
     //! accessor into its event, reached as a policy's target so it has a
     //! causation too.
     use crate::toys::prelude::*;
+    use crate::Settings;
+    use std::sync::Arc;
 
     use std::convert::Infallible;
 
     use crate::toys::{Toy, ToyCtx};
     use crate::v1::Uuid;
     use crate::{
-        ids, pack, Aggregate, Decoder, Kernel, MemoryDeadLetters, Payload, PayloadError, Policy,
-        Registry, State, Upcaster,
+        ids, pack, Aggregate, Decoder, Kernel, Payload, PayloadError, Policy, Registry, State,
+        Upcaster,
     };
 
     use crate::toys::{
@@ -192,7 +195,7 @@ mod tx {
     }
 
     impl Payload for ProbeEvent {
-        fn to_any(&self) -> crate::Any {
+        fn into_any(self) -> crate::Any {
             match self {
                 ProbeEvent::Bumped => pack(&Bumped {}),
                 ProbeEvent::Probed(p) => pack(p.as_ref()),
@@ -215,8 +218,8 @@ mod tx {
     }
 
     impl Payload for Probe {
-        fn to_any(&self) -> crate::Any {
-            pack(self)
+        fn into_any(self) -> crate::Any {
+            pack(&self)
         }
 
         fn from_any(any: &crate::Any) -> Result<Self, PayloadError> {
@@ -263,7 +266,7 @@ mod tx {
                 rules_version: ctx.rules_version.to_string(),
                 aggregate: ctx.stream.aggregate.clone(),
                 root: (ctx.stream.root.as_ref()).map_or_else(Vec::new, |root| root.value.to_vec()),
-                recorded_seconds: ctx.recorded_at.seconds,
+                recorded_seconds: ctx.recorded_at.as_second(),
                 command_id: ctx.command_id.value.to_vec(),
                 correlation_id: ctx.correlation_id.value.to_vec(),
                 causation: None,
@@ -292,15 +295,15 @@ mod tx {
 
     impl Policy for Probing {
         type Sources = Account;
-        type Target = ProbeAggregate;
-
         fn on_event(
             &self,
-            _: &crate::Any,
+            _: &crate::markup::Received<'_>,
             _: &crate::markup::PolicyContext,
-        ) -> Result<Option<crate::markup::Commands<ProbeAggregate>>, crate::markup::Bug> {
+        ) -> Result<Option<Vec<crate::angzarr_router::cpb::Output>>, crate::markup::Bug> {
             Ok(Some(
-                crate::markup::Commands::none().send(probe_root(), &Probe {}),
+                crate::markup::Commands::<ProbeAggregate>::none()
+                    .send(probe_root(), Probe {})
+                    .into_outputs(),
             ))
         }
     }
@@ -344,40 +347,61 @@ mod tx {
             .collect()
     }
 
+    /// The probe stream's events as `store` holds them, one book.
+    fn probe_book(store: &MemoryStore) -> Vec<crate::v1::EventBook> {
+        vec![crate::v1::EventBook {
+            cover: Some(probe_cover()),
+            pages: pages(store, &probe_cover()),
+            ..crate::v1::EventBook::default()
+        }]
+    }
+
+    /// A policy's step decides on the bus (decision 14.171), at the
+    /// host's instant the bus sampled for it: decide reads the rules
+    /// version, the stream, that instant and the ids the reaction derives.
     #[test]
     fn decide_reads_the_rules_version_the_stream_the_instant_and_the_ids() {
-        let plain = registry();
+        let plain = Arc::new(registry());
         let mut registry = registry();
         registry.declared_policy(Probing).unwrap();
-        let log = MemoryDeadLetters::new();
-        let kernel = Kernel::new(&registry).log_with(&log);
+        let registry = Arc::new(registry);
+        let clock = Arc::new(crate::toys::Clock::at(50));
+        let kernel = crate::testing::Attended::new(Kernel::new(
+            Settings::new(registry.clone()).time_with(clock.clone()),
+        ));
         let store = MemoryStore::new();
         opened(&store, &plain, 1, 0);
         crate::toys::caught_up(&store, &registry, &cover("account", 1));
-        let book = command(cover("account", 1), AccountCmd::Deposit(5).to_any())
+        let book = command(cover("account", 1), AccountCmd::Deposit(5).into_any())
             .id(3)
             .correlated(6);
-        let handled = crate::toys::accepted(
-            kernel
-                .handle::<Account, _>(&store, book, &at(50))
-                .ready()
-                .unwrap(),
-        );
+        kernel
+            .handle::<Account, _>(&store, book, at(50))
+            .ready()
+            .unwrap();
         let trigger = crate::v1::EventRef {
             stream: Some(cover("account", 1)),
             sequence: Some(crate::v1::Sequence::at(2)),
         };
         assert_eq!(
-            probes(&handled.books()),
+            probes(&probe_book(&store)),
             [Probed {
                 rules_version: "p7".to_string(),
                 aggregate: "probe".to_string(),
                 root: probe_root().value.to_vec(),
                 recorded_seconds: 50,
-                command_id: ids::reaction_id(&trigger, "probing", 0)
-                    .unwrap()
-                    .value
-                    .to_vec(),
+                command_id: ids::reaction_id(
+                    &trigger,
+                    "probing",
+                    crate::toys::placed(
+                        &probe_cover(),
+                        <Probe as prost::Name>::full_name().as_str(),
+                        0
+                    ),
+                )
+                .unwrap()
+                .value
+                .to_vec(),
                 correlation_id: crate::toys::correlation(6).value.to_vec(),
                 causation: None,
                 first: 0,
@@ -392,14 +416,13 @@ mod tx {
         );
 
         // Again: the probe stream is at 2 now, and decide sees its state.
-        let book = command(cover("account", 1), AccountCmd::Deposit(5).to_any()).id(4);
-        let handled = crate::toys::accepted(
-            kernel
-                .handle::<Account, _>(&store, book, &at(51))
-                .ready()
-                .unwrap(),
-        );
-        let probed = &probes(&handled.books())[0];
+        let book = command(cover("account", 1), AccountCmd::Deposit(5).into_any()).id(4);
+        clock.set(51);
+        kernel
+            .handle::<Account, _>(&store, book, at(51))
+            .ready()
+            .unwrap();
+        let probed = &probes(&probe_book(&store))[1];
         assert_eq!((probed.first, probed.next), (2, 3));
         assert_eq!((probed.bumps_committed, probed.bumps_seen), (1, 2));
         assert_eq!(
@@ -419,8 +442,13 @@ mod tx {
 
     /// What the probe saw deciding `book`, a client's command, at
     /// `seconds`.
-    fn probed(store: &MemoryStore, registry: &Registry, book: CommandBook, seconds: i64) -> Probed {
-        let answer = handle::<ProbeAggregate>(store, registry, book, &at(seconds)).unwrap();
+    fn probed(
+        store: &MemoryStore,
+        registry: &Arc<Registry>,
+        book: CommandBook,
+        seconds: i64,
+    ) -> Probed {
+        let answer = handle::<ProbeAggregate>(store, registry, book, at(seconds)).unwrap();
         probes(&accepted(answer).books()).remove(0)
     }
 
@@ -428,9 +456,9 @@ mod tx {
     /// correlation, as a client sent them, reach the handler.
     #[test]
     fn the_stream_command_id_and_correlation_reach_the_handler() {
-        let registry = registry();
+        let registry = Arc::new(registry());
         let store = MemoryStore::new();
-        let book = command(probe_cover(), Probe {}.to_any())
+        let book = command(probe_cover(), Probe {}.into_any())
             .id(2)
             .correlated(12);
         let seen = probed(&store, &registry, book, 5);
@@ -447,9 +475,9 @@ mod tx {
     /// the command with.
     #[test]
     fn a_handler_receives_the_context() {
-        let registry = registry();
+        let registry = Arc::new(registry());
         let store = MemoryStore::new();
-        let probe = |id: u128| command(probe_cover(), Probe {}.to_any()).id(id);
+        let probe = |id: u128| command(probe_cover(), Probe {}.into_any()).id(id);
         let context = |seen: Probed| (seen.first, seen.had_prior_events, seen.expected_sequence);
         assert_eq!(
             context(probed(&store, &registry, probe(1), 1)),
@@ -474,20 +502,19 @@ mod tx {
 
     impl Policy for ProbeToLedger {
         type Sources = ProbeAggregate;
-        type Target = crate::toys::Ledger;
-
         fn on_event(
             &self,
-            _: &crate::Any,
+            _: &crate::markup::Received<'_>,
             ctx: &crate::markup::PolicyContext,
-        ) -> Result<Option<crate::markup::Commands<crate::toys::Ledger>>, crate::markup::Bug>
-        {
+        ) -> Result<Option<Vec<crate::angzarr_router::cpb::Output>>, crate::markup::Bug> {
             let record = crate::toys::ledger::Record {
                 source_sequence: crate::toys::trigger_sequence(ctx),
                 cents: self.0,
             };
             Ok(Some(
-                crate::markup::Commands::none().send(crate::toys::ledger_root(), &record),
+                crate::markup::Commands::<crate::toys::Ledger>::none()
+                    .send(crate::toys::ledger_root(), record)
+                    .into_outputs(),
             ))
         }
     }
@@ -515,21 +542,20 @@ mod tx {
     }
 
     /// A chain two steps deep, each step committed, settles; a step two
-    /// deep that fails answers the path to it, and the steps before it
-    /// stand.
+    /// deep that fails is reported at the step that failed, and the steps
+    /// before it stand.
     #[test]
-    fn a_two_deep_chain_keeps_the_path_to_the_step_running() {
-        let plain = registry();
-        let registry = two_deep(1);
-        let log = MemoryDeadLetters::new();
+    fn a_two_deep_chain_reports_a_failure_at_the_step_that_failed() {
+        let plain = Arc::new(registry());
+        let registry = Arc::new(two_deep(1));
         let store = MemoryStore::new();
         opened(&store, &plain, 1, 0);
         crate::toys::caught_up(&store, &registry, &cover("account", 1));
-        let deposit = || command(cover("account", 1), AccountCmd::Deposit(5).to_any()).id(3);
+        let deposit = || command(cover("account", 1), AccountCmd::Deposit(5).into_any()).id(3);
 
-        let kernel = Kernel::new(&registry).log_with(&log);
+        let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
         kernel
-            .handle::<Account, _>(&store, deposit(), &at(50))
+            .handle::<Account, _>(&store, deposit(), at(50))
             .ready()
             .unwrap();
         let probe = crate::v1::Cover {
@@ -555,30 +581,32 @@ mod tx {
 
         // Too large for the ledger, which refuses it, and the policy does
         // not translate: its bug, two deep.
-        let registry = two_deep(crate::toys::LEDGER_LIMIT + 1);
+        let registry = Arc::new(two_deep(crate::toys::LEDGER_LIMIT + 1));
         let store = MemoryStore::new();
         opened(&store, &plain, 1, 0);
         crate::toys::caught_up(&store, &registry, &cover("account", 1));
-        let refusing = Kernel::new(&registry).log_with(&log);
-        let failure = refusing
-            .handle::<Account, _>(&store, deposit(), &at(50))
-            .ready()
-            .err()
-            .unwrap();
-        assert!(matches!(
-            &failure,
-            crate::Failure::Downstream(downstream) if matches!(
-                &**downstream,
-                crate::Downstream {
-                    path,
-                    error: crate::StepError::PolicyFailed(report),
-                    ..
-                } if coded_diagnostic::Diagnostic::code(report) == "ANGZARR_REASON_NO_REFUSAL_HANDLER" && path.len() == 2
-                && path[0].stream.aggregate == "probe"
-                && path[1].stream.aggregate == "ledger"
-                && path[1].cause.sequence == Some(crate::v1::Sequence::at(0))
-            )
-        ));
+        let reports = crate::toys::Reports::new();
+        let refusing = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())))
+            .told(reports.told());
+        let handled = refusing
+            .handle::<Account, _>(&store, deposit(), at(50))
+            .ready();
+        assert!(handled.is_ok(), "the call's own answer: {handled:?}");
+        let failed = reports.failed();
+        let at: Vec<_> = (failed.iter())
+            .map(|f| (f.subscription.as_str(), f.stream.clone(), f.sequence))
+            .collect();
+        let probe = probe_cover();
+        assert_eq!(
+            at,
+            [("probe-to-ledger", probe, Some(0))],
+            "two deep: at the probe's first event, where its handler stops"
+        );
+        assert!(
+            (failed.iter()).all(|f| coded_diagnostic::Diagnostic::code(&f.cause)
+                == "ANGZARR_REASON_NO_REFUSAL_HANDLER"),
+            "{failed:?}"
+        );
         assert_eq!(
             streams(&store).len(),
             2,
@@ -595,6 +623,7 @@ mod applier {
     //! replayed.
     use std::cell::RefCell;
     use std::convert::Infallible;
+    use std::sync::Arc;
 
     use crate::angzarr_router::aggregate::Emit;
     use crate::toys::prelude::*;
@@ -632,8 +661,8 @@ mod applier {
     }
 
     impl Payload for Issue {
-        fn to_any(&self) -> crate::Any {
-            pack(self)
+        fn into_any(self) -> crate::Any {
+            pack(&self)
         }
 
         fn from_any(any: &crate::Any) -> Result<Self, PayloadError> {
@@ -646,8 +675,8 @@ mod applier {
     }
 
     impl Payload for Issued {
-        fn to_any(&self) -> crate::Any {
-            pack(self)
+        fn into_any(self) -> crate::Any {
+            pack(&self)
         }
 
         fn from_any(any: &crate::Any) -> Result<Self, PayloadError> {
@@ -709,7 +738,7 @@ mod applier {
                 Upcaster::new("u", "badge"),
                 |table| {
                     table.on_command("toy.badge.cmd.v1.Issue", |_, _, _| {
-                        Ok(Emit::of([Issued {}.to_any()]).then(|seen: &Seen, _| {
+                        Ok(Emit::of([Issued {}.into_any()]).then(|seen: &Seen, _| {
                             DECIDED.with(|decided| decided.borrow_mut().push(seen.clone()));
                             Ok(Emit::none())
                         }))
@@ -726,15 +755,15 @@ mod applier {
     /// step decides on is the state replayed.
     #[test]
     fn an_applier_reads_where_each_event_sits() {
-        let registry = registry();
+        let registry = Arc::new(registry());
         let store = MemoryStore::new();
         let badge = cover("badge", 1);
-        let issue = |id: u128| command(badge.clone(), Issue {}.to_any()).id(id);
+        let issue = |id: u128| command(badge.clone(), Issue {}.into_any()).id(id);
         for id in 1..=2 {
-            accepted(handle::<Badge>(&store, &registry, issue(id), &at(id as i64)).unwrap());
+            accepted(handle::<Badge>(&store, &registry, issue(id), at(id as i64)).unwrap());
         }
         DECIDED.with(|decided| decided.borrow_mut().clear());
-        accepted(handle::<Badge>(&store, &registry, issue(3), &at(3)).unwrap());
+        accepted(handle::<Badge>(&store, &registry, issue(3), at(3)).unwrap());
         let stored = pages(&store, &badge);
         let decided = DECIDED.with(|decided| decided.take());
         assert_eq!(decided.len(), 1, "one continuation ran");

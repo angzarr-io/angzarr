@@ -1,105 +1,51 @@
-//! The behind diagnostic and the triggered catch-up, in process
-//! (angzarr-project's `docs/design/readiness-admin.md` §5 and §6; decision
-//! 14.166): ReadinessAdminService's ListBehindStreams and CatchUp as this
-//! runtime answers them for the event handlers its registry runs, an
-//! internal API its host calls in process (decision 14.167).
+//! The triggered catch-up, in process (angzarr-project's
+//! `docs/design/readiness-admin.md` §6; decision 14.166):
+//! ReadinessAdminService's CatchUp as this runtime answers it for the event
+//! handlers its registry runs, an internal API its host calls in process
+//! (decision 14.167). It answers the service's own messages
+//! (`StreamCatchUp`) and takes its request's scope (`CatchUpRequest.scope`),
+//! the local fast path standing in for the RPC.
 //!
-//! Neither runs on its own. An event handler catches a stream up when an
-//! event of it arrives: [`Kernel::handle`]'s chain reads the written
-//! stream from each handler's position before it hands the new event, and
-//! a bus's fill does the same for a served one. These two are for
-//! inspection, and for a stream no new event arrives on: work a crash left
-//! owed, a lost publish, a handler added over existing history.
+//! It never runs on its own. An event handler catches a stream up when an
+//! event of it arrives: the stream is read from the handler's position
+//! before the new event is handed. This one is for a stream no new event
+//! arrives on: work a crash left owed, a lost publish, a handler added over
+//! existing history.
 //!
-//! - **The diagnostic** ([`Kernel::behind_streams`]) lists each source
-//!   aggregate's streams with their heads ([`ListStreams`], answered
-//!   without reading an event) and the handler's positions
-//!   ([`Processed`], one read), and answers each stream whose head is past
-//!   the position. Its cost is per stream, never per event.
-//! - **The catch-up** ([`Kernel::catch_up`]) hands one named stream, or
-//!   every stream the diagnostic finds behind as it starts, from the
-//!   handler's position, as an arriving event's catch-up hands it: the
-//!   same steps, positions, dead letters and failure setting. A stream
-//!   ends [`CatchUpOutcome::CaughtUp`] at its head (or past it),
-//!   [`CatchUpOutcome::Level`] when nothing was owed,
-//!   [`CatchUpOutcome::Held`] at a failure that holds its position (the
-//!   next stream goes on), or [`CatchUpOutcome::Halted`] when the handler
-//!   is halted, which ends the call. This runtime keeps no operator
-//!   suspension, so it never answers SUSPENDED.
+//! [`Kernel::catch_up`] hands one named stream, or every stream the handler
+//! is behind on as the call starts, from the handler's position, through the
+//! running handler ([`EventHandlers`](crate::EventHandlers)), as an arriving
+//! event's catch-up hands it: the same steps, positions, dead letters and
+//! retries. A handler that is not running is answered
+//! [`CatchUpError::ComponentNotFound`]. It answers a [`CatchUp`], which gives
+//! each stream's end as it comes ([`CatchUp::next`]): [`CatchUpOutcome::CaughtUp`]
+//! at the head read as the stream began (or past it), [`CatchUpOutcome::Level`]
+//! when nothing was owed, [`CatchUpOutcome::Failed`] at an event that failed,
+//! [`CatchUpOutcome::Suspended`] where the handler is; and the next stream goes
+//! on. Where what the handler needs is away, the call fails
+//! ([`CatchUpError::Away`]), and what is done stays done.
+//!
+//! It asks for one event at a time, so a caller that leaves, dropping the
+//! [`CatchUp`], ends the call after the event in hand. It is an operator's act:
+//! one line of the log says what it came to (`crate::log::ACTS`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
+use std::ops::Deref;
 
-use angzarr_ports::{ListStreams, Processed};
-use angzarr_proto::v1::{reason_args as args, AngzarrReason, ComponentKind};
-use angzarr_router::error::GrpcCode;
+use angzarr_bus::event_hub::{StreamKey, Turned};
+use angzarr_ports::{EventRead, Processed, StreamRef};
+use angzarr_proto::v1::{reason_args as args, AngzarrReason, ComponentKind, Sequence};
+use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
+use angzarr_proto_transport_distributed::v1::{CatchUpBehind, CatchUpOutcome, StreamCatchUp};
+use angzarr_router::error::{Code, CodedError};
 use coded_diagnostic::{Arg, Diagnostic};
 
 use super::*;
+use crate::error::cover_text;
+use crate::event_handlers::Runs;
 
-/// One stream of a handler's sources whose head is past the handler's
-/// position in it: ListBehindStreams' `BehindStream`.
-#[derive(Clone, PartialEq, Debug)]
-pub struct BehindStream {
-    pub cover: Cover,
-    /// The handler's position, the next sequence it is to be handed;
-    /// `None` where it holds none, owed the stream from sequence 0.
-    pub position: Option<u64>,
-    /// The stream's head, as the store's listing answered it.
-    pub next_sequence: u64,
-}
-
-impl BehindStream {
-    /// How many events the handler is behind on the stream.
-    pub fn behind(&self) -> u64 {
-        self.next_sequence
-            .saturating_sub(self.position.unwrap_or_default())
-    }
-}
-
-/// What a catch-up hands: CatchUpRequest's `scope`.
-#[derive(Clone, PartialEq, Debug)]
-pub enum CatchUpScope {
-    /// One stream of an aggregate the handler reads.
-    Stream(Cover),
-    /// Every stream the diagnostic answers as the call starts, of one
-    /// source aggregate (`Some`) or of every one.
-    Behind(Option<String>),
-}
-
-/// How one stream's catch-up ended: CatchUpOutcome.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum CatchUpOutcome {
-    /// Every event to the head read at the stream's start was handed; the
-    /// position is at that head or past it.
-    CaughtUp,
-    /// Nothing was owed: the handler was level with the stream's head.
-    Level,
-    /// Stopped at a failure, the stream held there.
-    Held,
-    /// The handler is halted: nothing more is handed, and the call ends.
-    Halted,
-}
-
-/// One stream's catch-up, as it ended: CatchUp's `StreamCatchUp`.
-#[derive(Clone, PartialEq, Debug)]
-pub struct StreamCaughtUp {
-    pub cover: Cover,
-    /// The handler's position as the stream's catch-up started; `None`:
-    /// it held none.
-    pub from_position: Option<u64>,
-    /// Its position as it ended.
-    pub position: u64,
-    pub outcome: CatchUpOutcome,
-    /// Letters written for events the catch-up moved past.
-    pub dead_lettered: u32,
-    /// This answer is the `done`-th of `total`, the streams found behind
-    /// as the call started (1 of 1 for a named stream).
-    pub done: u64,
-    pub total: u64,
-}
-
-/// Why a diagnostic or a catch-up was refused, under the spec's keys
+/// Why a catch-up was refused, under the spec's keys
 /// (readiness-admin.md §1).
 #[derive(Clone, PartialEq, Debug)]
 pub enum CatchUpError {
@@ -118,22 +64,35 @@ pub enum CatchUpError {
     /// A request field missing or malformed (`field`, its name):
     /// INVALID_ARGUMENT `ANGZARR_REASON_CATCH_UP_REQUEST_INVALID`.
     RequestInvalid { field: &'static str },
-    /// The store did not answer: UNAVAILABLE
-    /// `ANGZARR_REASON_STORE_UNAVAILABLE`, its error the `cause`.
+    /// The store failed the call, its error the `cause`, answered under
+    /// the key the cause's class has on every call: a store lost for good
+    /// UNAVAILABLE `ANGZARR_REASON_STORE_LOST`, a damaged one DATA_LOSS
+    /// `ANGZARR_REASON_STORE_DAMAGED`, any other UNAVAILABLE
+    /// `ANGZARR_REASON_STORE_UNAVAILABLE`.
     StoreUnavailable { cause: StoreError },
+    /// What the handler needs is away, for this, or its process stops
+    /// (`ANGZARR_REASON_COMPONENT_STOPPED`): that error's own key, args and
+    /// status.
+    Away(CodedError),
 }
 
 impl CatchUpError {
     /// The status the spec answers it under (readiness-admin.md §1), for
     /// a host serving the call over the wire.
-    pub fn status(&self) -> GrpcCode {
+    pub fn status(&self) -> Code {
         match self {
-            CatchUpError::ComponentNotFound { .. } => GrpcCode::NotFound,
+            CatchUpError::ComponentNotFound { .. } => Code::NotFound,
             CatchUpError::NotEventHandler { .. } | CatchUpError::ScopeUnread { .. } => {
-                GrpcCode::FailedPrecondition
+                Code::FailedPrecondition
             }
-            CatchUpError::RequestInvalid { .. } => GrpcCode::InvalidArgument,
-            CatchUpError::StoreUnavailable { .. } => GrpcCode::Unavailable,
+            CatchUpError::RequestInvalid { .. } => Code::InvalidArgument,
+            CatchUpError::StoreUnavailable { cause }
+                if matches!(cause.first(), StoreError::Damaged { .. }) =>
+            {
+                Code::DataLoss
+            }
+            CatchUpError::StoreUnavailable { .. } => Code::Unavailable,
+            CatchUpError::Away(error) => error.code,
         }
     }
 }
@@ -153,7 +112,13 @@ impl Diagnostic for CatchUpError {
             CatchUpError::NotEventHandler { .. } => AngzarrReason::ComponentNotEventHandler,
             CatchUpError::ScopeUnread { .. } => AngzarrReason::CatchUpScopeUnread,
             CatchUpError::RequestInvalid { .. } => AngzarrReason::CatchUpRequestInvalid,
-            CatchUpError::StoreUnavailable { .. } => AngzarrReason::StoreUnavailable,
+            CatchUpError::StoreUnavailable { cause } => match cause.first() {
+                StoreError::Lost { .. } => AngzarrReason::StoreLost,
+                StoreError::Damaged { .. } => AngzarrReason::StoreDamaged,
+                StoreError::FormatChanged => AngzarrReason::StoreFormatChanged,
+                _ => AngzarrReason::StoreUnavailable,
+            },
+            CatchUpError::Away(error) => return &error.key,
         };
         reason.as_str_name()
     }
@@ -178,7 +143,13 @@ impl Diagnostic for CatchUpError {
                 (args::AGGREGATE, aggregate.as_str().into()),
             ],
             CatchUpError::RequestInvalid { field } => vec![(args::FIELD, (*field).into())],
+            CatchUpError::StoreUnavailable {
+                cause: StoreError::FormatChanged,
+            } => Vec::new(),
             CatchUpError::StoreUnavailable { cause } => vec![(args::CAUSE, Arg::nested(cause))],
+            CatchUpError::Away(error) => (error.args.iter())
+                .map(|(name, value)| (name.as_str(), value.as_str().into()))
+                .collect(),
         }
     }
 }
@@ -202,7 +173,14 @@ pub(crate) fn catch_up_samples() -> Vec<CatchUpError> {
         CatchUpError::StoreUnavailable {
             cause: StoreError::PurgeNotEnabled,
         },
+        CatchUpError::Away(stopped("order-summary")),
     ]
+}
+
+/// The runtime stops, and with it `component`.
+pub(crate) fn stopped(component: &str) -> CodedError {
+    let component = (args::COMPONENT.to_string(), component.to_string());
+    CodedError::spec(AngzarrReason::ComponentStopped, [component])
 }
 
 /// The store's failure, as the call answers it.
@@ -222,106 +200,111 @@ fn key(cover: &Cover) -> Key {
     )
 }
 
-/// The registry's event handler a call names.
-#[derive(Clone, Copy)]
-pub(super) enum Handler<'r> {
-    Projector(&'r ProjectorEntry),
-    /// A policy or a process manager: its steps run as a chain's.
-    Stepped,
-}
-
-/// Where one stream's run left its handler.
-struct Ran {
-    from: u64,
-    head: u64,
-    lettered: u32,
-}
-
-impl<'k> Kernel<'k> {
-    /// ListBehindStreams: each stream of `component`'s sources (only
-    /// `aggregate`'s, when named) whose head is past its position, in the
-    /// store's listing order. Lists the streams with their heads and reads
-    /// the handler's positions once; no event is read.
-    pub async fn behind_streams<S: ListStreams + Processed>(
+impl Kernel {
+    /// The streams of `component`'s sources (only `aggregate`'s, when named)
+    /// whose head is past its position, in the store's order: a deleted one
+    /// too, for the handler is owed the mark that the delete left. Reads each
+    /// stream's head and the handler's positions once; no event is read.
+    async fn behind<S: EventRead + Processed>(
         &self,
         store: &S,
         component: &str,
         aggregate: Option<&str>,
-    ) -> Result<Vec<BehindStream>, CatchUpError> {
-        self.handler_named(component)?;
+    ) -> Result<Vec<Cover>, CatchUpError> {
         let sources = self.sources_read(component, aggregate)?;
         let processed = store.processed(component).await.map_err(unavailable)?;
         let positions: BTreeMap<Key, u64> = (processed.iter())
             .map(|(cover, position)| (key(cover), *position))
             .collect();
+        let at = |cover: &Cover| positions.get(&key(cover)).copied().unwrap_or_default();
         let mut behind = Vec::new();
         for source in &sources {
-            let listed = store.list_streams(Some(source)).await;
-            for (cover, head) in listed.map_err(unavailable)? {
-                let position = positions.get(&key(&cover)).copied();
-                if head > position.unwrap_or_default() {
-                    behind.push(BehindStream {
-                        cover,
-                        position,
-                        next_sequence: head,
-                    });
+            for cover in store.covers(source).await.map_err(unavailable)? {
+                let stream = StreamRef::try_from(&cover).map_err(unavailable)?;
+                let head = store.head(stream).await.map_err(unavailable)?;
+                if head.next_sequence > at(&cover) {
+                    behind.push(cover);
                 }
             }
         }
         Ok(behind)
     }
 
-    /// CatchUp: `component` handed `scope`'s streams, each from its
-    /// position to its head, in turn, at `sampled` (see the module). One
-    /// answer per stream, in the order they ended; a stream that halts the
-    /// handler is the last.
-    pub async fn catch_up<S: Store + ListStreams + Processed>(
+    /// CatchUp: `component` handed `scope`'s streams in `store`, each from its
+    /// position to its head, in turn (see the module). Every refusal is
+    /// answered here, before anything is handed.
+    ///
+    /// `scope` is one stream ([`Scope::Stream`]) or every stream that it is
+    /// behind on ([`Scope::Behind`]); the type is at
+    /// [`angzarr_proto_transport_distributed::v1::catch_up_request`](crate::angzarr_proto_transport_distributed::v1::catch_up_request).
+    /// `None`, which a request without one brings, is refused
+    /// ([`CatchUpError::RequestInvalid`]).
+    pub async fn catch_up<P>(
+        &self,
+        store: P,
+        component: &str,
+        scope: impl Into<Option<Scope>>,
+    ) -> Result<CatchUp<P>, CatchUpError>
+    where
+        P: Deref,
+        P::Target: Store + Processed + Sized,
+    {
+        let scope = scope.into();
+        let mut act = log::Act::asked(log::CATCH_UP, asked_for(component, scope.as_ref()));
+        match self.streams_of(&*store, component, scope).await {
+            Ok(streams) => {
+                act.of(streams.len());
+                Ok(CatchUp {
+                    kernel: self.clone(),
+                    store,
+                    component: component.to_string(),
+                    total: streams.len() as u64,
+                    streams: streams.into(),
+                    act,
+                })
+            }
+            Err(refused) => {
+                act.failed(refused.code().as_ref());
+                Err(refused)
+            }
+        }
+    }
+
+    /// The streams `scope` names, or that `component` is behind on. A scope is
+    /// asked for: with none, the call names nothing.
+    async fn streams_of<S>(
         &self,
         store: &S,
         component: &str,
-        scope: CatchUpScope,
-        sampled: &Sampled,
-    ) -> Result<Vec<StreamCaughtUp>, CatchUpError> {
-        let handler = self.handler_named(component)?;
-        let streams: Vec<Cover> = match scope {
-            CatchUpScope::Stream(cover) => {
+        scope: Option<Scope>,
+    ) -> Result<Vec<Cover>, CatchUpError>
+    where
+        S: EventRead + Processed,
+    {
+        self.handler_named(component)?;
+        match scope.ok_or(CatchUpError::RequestInvalid { field: "scope" })? {
+            Scope::Stream(cover) => {
                 valid_stream(&cover)?;
                 self.sources_read(component, Some(&cover.aggregate))?;
-                vec![cover]
+                Ok(vec![cover])
             }
-            CatchUpScope::Behind(aggregate) => {
-                let behind = self.behind_streams(store, component, aggregate.as_deref());
-                (behind.await?.into_iter()).map(|b| b.cover).collect()
-            }
-        };
-        let total = streams.len() as u64;
-        let mut answers = Vec::with_capacity(streams.len());
-        for (done, cover) in streams.into_iter().enumerate() {
-            let answer = self.caught_up_on(store, (component, handler), cover, sampled);
-            let mut answer = answer.await?;
-            (answer.done, answer.total) = (done as u64 + 1, total);
-            let halted = answer.outcome == CatchUpOutcome::Halted;
-            answers.push(answer);
-            if halted {
-                break;
+            Scope::Behind(CatchUpBehind { aggregate }) => {
+                self.behind(store, component, aggregate.as_deref()).await
             }
         }
-        Ok(answers)
     }
 
-    /// The event handler the registry runs as `component`.
-    pub(super) fn handler_named(&self, component: &str) -> Result<Handler<'_>, CatchUpError> {
+    /// Refused unless the registry runs an event handler as `component`.
+    pub(crate) fn handler_named(&self, component: &str) -> Result<(), CatchUpError> {
         if component.is_empty() {
             return Err(CatchUpError::RequestInvalid { field: "component" });
         }
         let named = || component.to_string();
-        let projector = (self.registry.projectors().iter()).find(|entry| entry.name == component);
-        match (self.registry.kind_of(component), projector) {
-            (Some(ComponentKind::Projector), Some(entry)) => Ok(Handler::Projector(entry)),
-            (Some(ComponentKind::Policy | ComponentKind::ProcessManager), _) => {
-                Ok(Handler::Stepped)
+        match self.registry().kind_of(component) {
+            Some(ComponentKind::Projector | ComponentKind::Policy | ComponentKind::Reactor) => {
+                Ok(())
             }
-            (Some(ComponentKind::Aggregate), _) => {
+            Some(ComponentKind::Aggregate) => {
                 Err(CatchUpError::NotEventHandler { component: named() })
             }
             _ => Err(CatchUpError::ComponentNotFound { component: named() }),
@@ -330,12 +313,12 @@ impl<'k> Kernel<'k> {
 
     /// The source aggregates `component` reads, only `aggregate` when
     /// named; refused for one it does not read.
-    fn sources_read(
+    pub(crate) fn sources_read(
         &self,
         component: &str,
         aggregate: Option<&str>,
     ) -> Result<Vec<String>, CatchUpError> {
-        let sources = self.registry.sources_of(component);
+        let sources = self.registry().sources_of(component);
         let Some(aggregate) = aggregate else {
             return Ok(sources);
         };
@@ -347,127 +330,170 @@ impl<'k> Kernel<'k> {
             }),
         }
     }
+}
 
-    /// `handler` (named `name`) caught up on `cover`'s stream: its
-    /// answer, numbered by the caller.
-    async fn caught_up_on<S: Store>(
-        &self,
-        store: &S,
-        (name, handler): (&str, Handler<'_>),
-        cover: Cover,
-        sampled: &Sampled,
-    ) -> Result<StreamCaughtUp, CatchUpError> {
-        let letters = CallLetters::new(self.dead_letters, Some(sampled.now));
-        let mut port = self.port(store, &letters);
-        let from = port.position(name, &cover).await.map_err(unavailable)?;
-        let head = port.head(&cover).await.map_err(unavailable)?;
-        let ran = Ran {
-            from,
-            head,
-            lettered: 0,
-        };
-        let ran = match handler {
-            Handler::Projector(entry) => {
-                let owed = (&mut port, &letters);
-                self.project_owed(owed, entry, &cover, ran).await
-            }
-            Handler::Stepped => {
-                let owed = (&mut port, &letters);
-                Ok(self.step_owed(owed, name, &cover, ran, sampled).await)
-            }
-        }?;
-        let _unkept = port.write_letters(None).await;
-        let position = port.position(name, &cover).await.map_err(unavailable)?;
-        let outcome = match () {
-            () if self.memory.is_halted(name) => CatchUpOutcome::Halted,
-            () if ran.from >= ran.head => CatchUpOutcome::Level,
-            () if position >= ran.head => CatchUpOutcome::CaughtUp,
-            () => CatchUpOutcome::Held,
-        };
-        Ok(StreamCaughtUp {
-            cover,
-            from_position: (ran.from > 0).then_some(ran.from),
-            position,
-            outcome,
-            dead_lettered: ran.lettered,
-            done: 0,
-            total: 0,
-        })
-    }
-
-    /// Projector `entry` handed `cover`'s stream from its position, as a
-    /// commit's catch-up hands it, unless the stream is parked or the
-    /// projector halted. Its failure is in the outcome, never the call's.
-    async fn project_owed<S: Store>(
-        &self,
-        (port, letters): (&mut StorePort<'_, S>, &CallLetters<'_>),
-        entry: &ProjectorEntry,
-        cover: &Cover,
-        mut ran: Ran,
-    ) -> Result<Ran, CatchUpError> {
-        if ran.from >= ran.head || self.projector_stopped(port, entry, (cover, ran.from)).await {
-            return Ok(ran);
-        }
-        let read = port.read_from(cover, ran.from).await.map_err(unavailable)?;
-        let raised = letters.count();
-        let mut via = Via::Inline;
-        let pages = read.pages;
-        let _failed =
-            (self.caught_up(port, entry, (cover, ran.from), pages, letters, &mut via)).await;
-        ran.lettered = letters.count().saturating_sub(raised) as u32;
-        Ok(ran)
-    }
-
-    /// Policy or process manager `name`'s steps on `cover`'s stream from
-    /// its position, as a chain settles a written stream; what they write
-    /// settled in turn, then projected. A step's failure is in the
-    /// outcome, never the call's.
-    async fn step_owed<S: Store>(
-        &self,
-        (port, letters): (&mut StorePort<'_, S>, &CallLetters<'_>),
-        name: &str,
-        cover: &Cover,
-        mut ran: Ran,
-        sampled: &Sampled,
-    ) -> Ran {
-        if ran.from >= ran.head {
-            return ran;
-        }
-        let raised = letters.count();
-        let mut run = Run::new(self, sampled, letters);
-        let mut settled = run.settle_stream(port, cover, &[], Some(name)).await;
-        if settled.is_ok() {
-            settled = run.settle_managers(port, cover, &[], Some(name)).await;
-        }
-        if settled.is_ok() {
-            settled = run.settle(port).await;
-        }
-        ran.lettered = letters.count().saturating_sub(raised) as u32;
-        // A step's failure, the store's in a step included, holds its
-        // position: the stream's outcome says so ([`CatchUpOutcome::Held`]).
-        let _held = settled;
-        // What the steps wrote, projected as a chain projects it: a
-        // projector's failure is its own, dead-lettered or held, never
-        // this handler's outcome.
-        let projected =
-            self.finish::<Infallible, S>(Handled::Applied(run.recorded), port, letters, None);
-        let _projected = projected.await;
-        ran
+/// How a turn of a handler ended, for an operator's call.
+///
+/// # Errors
+///
+/// What the handler needs is away: no event's failure.
+pub(crate) fn ended(turned: Turned) -> Result<Turned, CodedError> {
+    match turned {
+        Turned::Away(error) => Err(error),
+        turned => Ok(turned),
     }
 }
 
-/// A named stream's cover checked: an aggregate, and a root of 16 bytes.
-fn valid_stream(cover: &Cover) -> Result<(), CatchUpError> {
+/// A catch-up asked for ([`Kernel::catch_up`]), stream by stream. No task runs
+/// it: a stream is caught up while [`CatchUp::next`] is polled. Dropped, it ends
+/// after the event in hand, and what was handed stays handled.
+#[must_use = "a stream is caught up only while `next` is polled"]
+pub struct CatchUp<P> {
+    kernel: Kernel,
+    store: P,
+    component: String,
+    /// What is left, the first the one in hand.
+    streams: VecDeque<Cover>,
+    total: u64,
+    act: log::Act,
+}
+
+impl<P> CatchUp<P>
+where
+    P: Deref,
+    P::Target: Store + Processed + Sized,
+{
+    /// The next stream's end, once it has ended; none, once each has. An error
+    /// is the call's, and ends it.
+    pub async fn next(&mut self) -> Option<Result<StreamCatchUp, CatchUpError>> {
+        let Some(cover) = self.streams.front().cloned() else {
+            self.act.end();
+            return None;
+        };
+        let answer = self.caught_up_on(cover).await;
+        self.streams.pop_front();
+        match &answer {
+            Ok(one) => self.act.one(word(one.outcome())),
+            Err(error) => {
+                self.act.failed(error.code().as_ref());
+                self.streams.clear();
+            }
+        }
+        Some(answer)
+    }
+
+    /// The handler caught up on `cover`'s stream, to the head it has now: how
+    /// it ended.
+    async fn caught_up_on(&self, cover: Cover) -> Result<StreamCatchUp, CatchUpError> {
+        let mut port = self.kernel.port(&*self.store);
+        let name = &self.component;
+        let from = port.position(name, &cover).await.map_err(unavailable)?;
+        let head = port.head(&cover).await.map_err(unavailable)?;
+        let Some(runs) = self.kernel.memory().on_tasks(name) else {
+            // The registry has it, or the call was refused.
+            return Err(CatchUpError::Away(stopped(name)));
+        };
+        let stream = StreamKey::try_from(&cover).map_err(unavailable)?;
+        let turned = self.handed(&*runs, &stream, (from, head)).await?;
+        let position = port.position(name, &cover).await.map_err(unavailable)?;
+        let outcome = match &turned {
+            None => CatchUpOutcome::Level,
+            Some(_) if position >= head => CatchUpOutcome::CaughtUp,
+            Some(Turned::Paused) => CatchUpOutcome::Suspended,
+            Some(_) => CatchUpOutcome::Failed,
+        };
+        Ok(StreamCatchUp {
+            cover: Some(cover),
+            from_position: (from > 0).then(|| Sequence::at(from)),
+            position: Some(Sequence::at(position)),
+            outcome: outcome.into(),
+            dead_lettered: matches!(turned, Some(Turned::Stopped(_))).into(),
+            done: self.total + 1 - self.streams.len() as u64,
+            total: self.total,
+        })
+    }
+
+    /// The running handler `runs` asked for `stream`'s events from `from` on,
+    /// below `head`, one at a time, and no more: its turns on the stream are the
+    /// ones an event of it brings, so it is handed nothing beside them. How the
+    /// last turn ended; none, there was none to hand.
+    async fn handed(
+        &self,
+        runs: &dyn Runs,
+        stream: &StreamKey,
+        (from, head): (u64, u64),
+    ) -> Result<Option<Turned>, CatchUpError> {
+        let (mut at, mut last) = (from, None);
+        while at < head {
+            let Some(asked) = runs.backfill(stream, at) else {
+                return Err(CatchUpError::Away(stopped(&self.component)));
+            };
+            let turned = asked.await.and_then(|called| ended(called.turned));
+            let turned = turned.map_err(CatchUpError::Away)?;
+            let Turned::To { next } = turned else {
+                return Ok(Some(turned));
+            };
+            (at, last) = (next, Some(turned));
+        }
+        Ok(last)
+    }
+}
+
+/// What the log calls `outcome`.
+fn word(outcome: CatchUpOutcome) -> &'static str {
+    match outcome {
+        CatchUpOutcome::Unspecified => "unspecified",
+        CatchUpOutcome::CaughtUp => "caught_up",
+        CatchUpOutcome::Level => "level",
+        CatchUpOutcome::Failed => "failed",
+        CatchUpOutcome::Suspended => "suspended",
+    }
+}
+
+/// What the log says a catch-up of `component` on `scope` was asked for.
+fn asked_for(component: &str, scope: Option<&Scope>) -> String {
+    match scope {
+        None => format!("{component} on nothing named"),
+        Some(Scope::Stream(cover)) => format!("{component} on {}", cover_text(cover)),
+        Some(Scope::Behind(CatchUpBehind { aggregate: None })) => {
+            format!("{component} on every stream behind")
+        }
+        Some(Scope::Behind(CatchUpBehind {
+            aggregate: Some(aggregate),
+        })) => format!("{component} on every stream of {aggregate} behind"),
+    }
+}
+
+/// A catch-up refused before a kernel was asked, `cause` the store's that could
+/// not be opened: logged as every act is.
+pub fn catch_up_unopened(
+    component: &str,
+    scope: Option<&Scope>,
+    cause: StoreError,
+) -> CatchUpError {
+    let refused = unavailable(cause);
+    log::Act::asked(log::CATCH_UP, asked_for(component, scope)).failed(refused.code().as_ref());
+    refused
+}
+
+/// A named stream's cover checked: an aggregate, a root of 16 bytes, and no
+/// edition ([`Cover::unknown_edition`]).
+pub(crate) fn valid_stream(cover: &Cover) -> Result<(), CatchUpError> {
     if cover.aggregate.is_empty() {
         return Err(CatchUpError::RequestInvalid {
             field: "stream.aggregate",
         });
     }
-    match cover.root.as_ref().map(|root| root.value.len()) {
-        Some(16) => Ok(()),
-        _ => Err(CatchUpError::RequestInvalid {
+    if cover.root.as_ref().map(|root| root.value.len()) != Some(16) {
+        return Err(CatchUpError::RequestInvalid {
             field: "stream.root",
+        });
+    }
+    match cover.unknown_edition() {
+        Some(_) => Err(CatchUpError::RequestInvalid {
+            field: "stream.edition",
         }),
+        None => Ok(()),
     }
 }
 

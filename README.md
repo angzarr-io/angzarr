@@ -1,37 +1,44 @@
 # ⍼ Angzarr
 
-A polyglot CQRS/Event Sourcing framework in Rust.
+An event-sourcing framework: an application's business logic, and everything around it done for you.
 
 ## What It Is
 
-Angzarr handles the infrastructure complexity of event-sourced systems—event persistence, snapshot optimization, saga coordination, projection management—so you can focus on business logic. Your domain code runs as external gRPC services in any language; the framework handles everything else.
+You write the rules of your domain: what a command does, which events follow, what happens because of them. angzarr loads the state, stores the events, hands them on in order, tries again what failed, and shows what it could not do. The business logic is written against interfaces generated from message definitions, and does not know where it runs.
 
-**[Full Documentation →](https://angzarr.io/)**
+- **Now**: Rust, inside your application's own program, with SQLite as its store. Aggregates, policies, projectors and upcasters can also run as child processes, reached over gRPC.
+- **Planned**: other languages, and components spread over machines, each beside a coordinator of its own.
+
+Start with the [high-level design](docs/high-level-design.md). [What we give up](docs/what-we-give-up.md) says early whether angzarr fits, and [Prior art](docs/prior-art.md) which known patterns it uses.
 
 ## This Repository
 
-One Cargo workspace holds angzarr's Rust. Five repositories became one, so a
-change that crosses them (a core port, the router that dispatches through it,
-the embedded kernel that hosts it) is one commit and no crate pins another.
+One Cargo workspace holds angzarr's Rust, so a change that crosses crates (a
+port, the router that dispatches through it, the kernel that hosts it) is one
+commit.
 
 Every crate is `crates/<crate-name>`; the name prefix says the family:
 
 | Family | Crates | What it is |
 |--------|--------|------------|
-| core | `angzarr-proto*`, `-ports`, `-bus`, `-bus-nats`, `-store-remote`, `-coordination`, `-coordinator*`, `-reads`, `-yaml`, `-sealed`, `-store-transfer`, `-scenario-tags` | the wire contract, the storage and bus ports and their adapters (NATS JetStream, a remote store over gRPC), the pipeline rules every runtime judges by, the coordinators' building blocks, shared libraries, and the spec tiers' scenario tags (test-only) |
+| core | `angzarr-proto*`, `-ports`, `-bus`, `-bus-nats`, `-store-remote`, `-coordinator*`, `-reads`, `-yaml`, `-store-transfer`, `-scenario-tags` | the wire contract, the storage and bus ports and their adapters (NATS, a remote store over gRPC), the pipeline rules every runtime judges by, the coordinators' building blocks, shared libraries, and the spec tiers' scenario tags (test-only) |
 | router | `angzarr-router`, `angzarr-router-conformance` | the client router every runtime dispatches through |
 | embedded | `angzarr-embedded*`, `angzarr-store-sqlite`, `sqlite-store-opener` | the in-process runtime: a small deterministic event-sourcing kernel inside an application's process, its host, and its server over the coordinator edges |
+| scheduler | `angzarr-scheduler*` | alarms, for an application that wants them, and the test-only application that runs them |
 | build | `angzarr-build`, `angzarr-codegen`, `angzarr-build-*-app` | build-script helpers, the generator core, and the fixture apps generated and run against the tree |
 
 The generic substrate (localizable errors and their rendering, the operating-system
 and filesystem seams, a test's scratch directory) is [rust-support](https://github.com/benjaminabbitt/rust-support),
 a git dependency pinned by full commit in the root `Cargo.toml`.
 
-`tools/archlint` checks module-level layering of the router crates. The spec
-(protos and features) is the `angzarr-project` cargo package, a git dependency
-pinned by full commit. `docs/` holds the families' design notes. The
-families' own former repositories are archived; their history is not carried
-here.
+`tools/archlint` checks architecture rules (`just archlint`): the layers of the
+router's crates (`archlint.toml`), that nothing depends on the scheduler
+(`archlint-scheduler.toml`) or on the NATS adapter (`archlint-bus-nats.toml`), the
+test-only crates that run them aside, and that no crate reads a clock or starts a
+timer of its own (`archlint-time.toml`). The specification (protos and features) is the
+`angzarr-project` cargo package, a git dependency pinned by full commit. `docs/`
+holds the design: the pages of [docs/intent](docs/intent), and the notes on
+[the embedded crates](docs/embedded/README.md) and [the router](docs/router/README.md).
 
 ### Crates and licences
 
@@ -49,24 +56,24 @@ fields, the `LICENSE-*` files and this table to it.
 | `angzarr-reads` | the coordinators' read engine |
 | `angzarr-store-sqlite` | SQLite adapter of the storage ports |
 | `angzarr-store-sql` | the SQL stores' schema identifiers, statements and row decoding, shared by the SQLite and Postgres adapters |
-| `angzarr-store-postgres` | Postgres adapter of the storage ports, the distributed runtime's event store |
 | `sqlite-store-opener` | places and opens a project's SQLite event store under a caller-chosen file name |
 | `angzarr-embedded` | the in-process runtime (kernel) |
 | `angzarr-embedded-serve` | serves an embedded kernel over the coordinator edges |
 | `angzarr-embedded-host` | hosts remote components as child processes |
 | `angzarr-embedded-host-config` | the schema and loader of angzarr.yaml |
-| `angzarr-embedded-runner` | a use case's report of a command: its typed refusal, or why it was not decided |
+| `angzarr-scheduler` | alarms for an application: the scheduler aggregate, its list, its clock and its delivery |
+| `angzarr-scheduler-app` | test-only: an application with alarms, the policy that sets them and the tests that run it |
+| `angzarr-scheduler-shop-app` | test-only: the aggregates of that application, which take the scheduler's fact |
 | `angzarr-embedded-catalog-check` | test-only: error codes against Fluent catalogs |
 | `angzarr-embedded-conformance` | test-only: the coordinator-contract tier on the kernel |
 | `angzarr-scenario-tags` | test-only: the scenario tags of a spec tier, and the check that each still holds |
 | `angzarr-ports` | the shared storage contract and its conformance suite |
-| `angzarr-bus` | the bus interface and its conformance kit |
-| `angzarr-sealed` | a Sealed protobuf message and its HPKE seal/open and data-key wrap helpers |
+| `angzarr-bus` | components on tasks, and the hub that hands events to event handlers |
 | `angzarr-yaml` | a strict YAML subset |
 | `angzarr-store-transfer` | a store carried across a proto generation |
-| `spool` | a general point-to-point queue: keyed entries claimed oldest-first per ordering key, settled once, under a guarantee fixed per queue; a Maildir backing and an in-memory one |
 | `angzarr-proto` | prost types of the wire contract |
 | `angzarr-proto-component` | the component contract's tonic stubs |
+| `angzarr-proto-status` | a coded error to and from a gRPC status |
 | `angzarr-proto-transport-embedded` | the local-process transport's constants and keys |
 | `angzarr-proto-transport-distributed` | the distributed transport's stubs and envelopes |
 | `angzarr-router` | the shared client router |
@@ -81,11 +88,10 @@ fields, the `LICENSE-*` files and this table to it.
 | `angzarr-build-wiring-app` | test-only: the wiring fixture's policies, generated alone in a wiring crate, and run |
 | `angzarr-build-reactors-orders-app` | test-only: the reactors fixture's orders aggregate, a crate of its own |
 | `angzarr-build-reactors-payments-app` | test-only: the reactors fixture's payments aggregate, a crate of its own |
-| `angzarr-build-reactors-fulfillment-app` | test-only: the reactors fixture's process manager, generated alone in a crate of its own |
-| `angzarr-build-reactors-app` | test-only: the reactors fixture's projector, generated alone in a crate of its own, and the app of four crates, run |
+| `angzarr-build-reactors-app` | test-only: the reactors fixture's projector, generated alone in a crate of its own, and the app of three crates, run |
 | `archlint` | module-level architecture rules for a workspace |
-| `angzarr-store-remote` | the broker-free Subscribe client: the bus's push Transport over Subscribe, EventRead over GetEvents and ListStreams |
-| `angzarr-bus-nats` | the NATS JetStream adapter of the bus transport port (native only) |
+| `angzarr-store-remote` | the broker-free Subscribe client: a feed of the bus's hub over Subscribe, EventRead over GetEvents and ListStreams |
+| `angzarr-bus-nats` | the NATS adapter: the command bus, and over JetStream the publish side and an event hub's feed (native only) |
 <!-- END licences.sh -->
 
 ## Building
@@ -106,6 +112,11 @@ checks need the `wasm32-unknown-unknown` target; the router's wasm32 test
 (`just wasm-router-test`) and core's per-crate checks
 (`just core::check-shared-crates`) also need wasm-bindgen-test-runner and node.
 
+All of these tools, at the versions CI uses, are in the Linux dev image
+(`.devcontainer/Containerfile`), which a dev container opens. With podman (or
+docker, by `CONTAINER_ENGINE=docker`), git, just and versionator alone on the
+machine, `just dev-image::run <recipe>` builds it and runs a recipe in it.
+
 ## Versions and tags
 
 The workspace has one version, `VERSION`, and one tag for the whole tree,
@@ -115,67 +126,35 @@ naming several crates from the one source. Besides it, `proto/vX.Y.Z` publishes
 the protos to the Buf registry and `client/go/vX.Y.Z` is the Go client's module
 tag. A crate that is later published gets `<crate>-vX.Y.Z` for it alone.
 
-## Retired: the distributed runtime
+## The distributed runtime
 
-The distributed coordinator runtime (the root `angzarr` crate, its
-coordinator binaries and images, the helm chart, the gRPC gateway and its
-acceptance features) was retired on 2026-11-02 and is to be brought back.
-The router is the distributed runtime meanwhile. The last commit holding all
-of it is tagged **`distributed-runtime-final`**
-(`9745c402cefdaa317bca417934b0dc46f623973f`,
-[tree](https://github.com/angzarr-io/angzarr-legacy/tree/distributed-runtime-final), in the archived repository, which keeps the history this one dropped).
-It holds `src/`, `build.rs`, `tests/` and `migrations/` (the crate),
-`crates/trivial-delegation` and `xtask/`, `deploy/` (helm chart, OpenTofu,
-kind), `gateway/` (the Go grpc-gateway), `features/`, the coordinator image
-builds (`Containerfile`, `skaffold.yaml`, `build.json`,
-`justfile.container`) and their release workflows.
+Components spread over machines, each beside a coordinator of its own, are
+planned ([Where it runs](docs/high-level-design.md#where-it-runs)). Parts of it
+are here already: the coordinators' gRPC server (`angzarr-coordinator-grpc`), the
+NATS adapter (`angzarr-bus-nats`) and the client that reads another program's
+store (`angzarr-store-remote`). An earlier runtime, on another design, is kept in
+the archive under the tag
+[`distributed-runtime-final`](https://github.com/angzarr-io/angzarr-legacy/tree/distributed-runtime-final).
 
-It did not build at that commit: its `build.rs` reads the spec's protos
-from `angzarr-project/proto/angzarr_client/proto/angzarr/v1/`, which no
-longer exists. To restore it:
+## Other languages
 
-```bash
-git fetch https://github.com/angzarr-io/angzarr-legacy distributed-runtime-final
-git checkout FETCH_HEAD -- \
-    src build.rs tests migrations crates/trivial-delegation xtask \
-    deploy gateway features kind-config.yaml artifacthub-repo.yml \
-    Containerfile skaffold.yaml build.json justfile.container \
-    bacon.toml config.example.yaml mutants.toml .cargo/mutants.toml \
-    .github/workflows/release.yml .github/workflows/cleanup-images.yml \
-    scripts/configure_skaffold.py scripts/generate-identicons.mjs \
-    scripts/install-opentofu.sh scripts/manage_secrets.py \
-    scripts/reset_event_store.py scripts/sync_version.py \
-    scripts/wait-for-grpc-health.py
-```
-
-then merge by hand what the retirement edited rather than deleted:
-`Cargo.toml` (the root `[package]`, its features, bins and profiles),
-`justfile`, `.cargo/config.toml`, `lefthook.yml`, `.versionator.yaml`,
-`renovate.json`, `.github/workflows/ci.yml`, `.gitignore` and
-`.dockerignore` (`git diff distributed-runtime-final HEAD -- <file>`), and
-point `build.rs` at the spec's current protos.
-
-## Supported Languages
-
-Client libraries are provided for the top TIOBE languages:
-
-| Language | Client | Examples |
-|----------|--------|----------|
-| C++ | [angzarr-client-cpp](https://github.com/angzarr-io/angzarr-client-cpp) | [angzarr-examples-cpp](https://github.com/angzarr-io/angzarr-examples-cpp) |
-| C# | [angzarr-client-csharp](https://github.com/angzarr-io/angzarr-client-csharp) | [angzarr-examples-csharp](https://github.com/angzarr-io/angzarr-examples-csharp) |
-| Go | [angzarr-client-go](https://github.com/angzarr-io/angzarr-client-go) | [angzarr-examples-go](https://github.com/angzarr-io/angzarr-examples-go) |
-| Java | [angzarr-client-java](https://github.com/angzarr-io/angzarr-client-java) | [angzarr-examples-java](https://github.com/angzarr-io/angzarr-examples-java) |
-| Python | [angzarr-client-python](https://github.com/angzarr-io/angzarr-client-python) | [angzarr-examples-python](https://github.com/angzarr-io/angzarr-examples-python) |
-| Rust | [angzarr-client-rust](https://github.com/angzarr-io/angzarr-client-rust) | [angzarr-examples-rust](https://github.com/angzarr-io/angzarr-examples-rust) |
-
-**Client libraries are optional.** Any language with gRPC support can integrate directly using the [proto definitions](proto/)—the libraries just reduce boilerplate.
+Business logic in other languages is planned. The contract that a component in any
+language meets is the specification's gRPC services, and its handler-contract
+features are what every language's router is held to. Client libraries exist for
+[C++](https://github.com/angzarr-io/angzarr-client-cpp),
+[C#](https://github.com/angzarr-io/angzarr-client-csharp),
+[Go](https://github.com/angzarr-io/angzarr-client-go),
+[Java](https://github.com/angzarr-io/angzarr-client-java),
+[Python](https://github.com/angzarr-io/angzarr-client-python) and
+[Rust](https://github.com/angzarr-io/angzarr-client-rust); each says for itself
+which version of the contract it speaks.
 
 ## Documentation
 
 - **[Introduction](https://angzarr.io/)** — Problem statement, when Angzarr fits
 - **[Architecture](https://angzarr.io/architecture)** — Core concepts, binaries, data flow
 - **[Getting Started](https://angzarr.io/getting-started)** — Installation, first domain
-- **[Components](https://angzarr.io/components)** — Aggregates, sagas, projectors, process managers
+- **[Components](https://angzarr.io/components)** — Aggregates, policies, projectors, reactors
 - **[Client SDKs](https://angzarr.io/sdks)** — Language-specific client libraries
 - **[Technical Pitch](https://angzarr.io/pitch)** — Detailed rationale and architecture
 

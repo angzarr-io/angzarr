@@ -1,13 +1,13 @@
 //! An upcaster's description and what the kernel does with it (decision
 //! 14.155; docs/design/upcasting.md §8): each rule states the type it casts
-//! from and the types it casts to; the kernel checks the rules against the
+//! from and the type it casts to; the kernel checks the rules against the
 //! component's current types, sends its upcaster only the payloads a rule
 //! takes, and holds each answer to the types the rules produce.
 //!
 //! - An in-process [`Upcaster`](super::Upcaster) describes itself from the
 //!   rules registered with it ([`Upcaster::descriptor`](super::Upcaster::descriptor)),
 //!   checked when it is registered, refused there for the first problem
-//!   ([`Routes::refusal`]), and held from that moment. Its component
+//!   ([`Checked::refusal`]), and held from that moment. Its component
 //!   described again ([`Description::replace`](super::Description::replace))
 //!   is checked against its rules the same way, and refused for that
 //!   problem, the old descriptor kept.
@@ -20,76 +20,45 @@
 //!   Its description is checked again whenever the component is described
 //!   again ([`Description::replace`](super::Description::replace)).
 //!
-//! The current types are an aggregate's events, commands and facts, and a
-//! process manager's own events, as its registered descriptor lists them.
+//! The current types are an aggregate's events, commands and facts, as its
+//! registered descriptor lists them.
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-use angzarr_proto::v1::{component_descriptor, ComponentDescriptor, ComponentKind, UpcastRule};
+use angzarr_coordinator_base::Routes;
+use angzarr_proto::v1::{component_descriptor, ComponentDescriptor, UpcastRule};
 use coded_diagnostic::Report;
 
 use super::error::{UpcastError, UpcasterUndescribed};
 use super::misconfigured::Misconfigured;
 
-/// The rules an upcaster is described by, as the kernel routes by them.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Routes {
-    rules: Vec<UpcastRule>,
-}
-
-impl Routes {
-    pub(crate) fn of(rules: Vec<UpcastRule>) -> Routes {
-        Routes { rules }
-    }
-
-    /// The first rule taking the type `name`.
-    fn rule(&self, name: &str) -> Option<&UpcastRule> {
-        self.rules.iter().find(|rule| rule.from_type == name)
-    }
-
-    /// Whether a rule takes the type `name` (a full name): only such a
-    /// payload is sent to the upcaster.
-    pub(crate) fn takes(&self, name: &str) -> bool {
-        self.rule(name).is_some()
-    }
-
-    /// The types `from`'s chain ends in: each type reached from it through
-    /// the rules that no rule takes. An answer to a payload of `from` of any
-    /// other type (`from` itself among them) is the upcaster's rule bug.
-    pub(crate) fn ends(&self, from: &str) -> BTreeSet<String> {
-        let mut ends = BTreeSet::new();
-        let mut seen = BTreeSet::from([from.to_string()]);
-        let mut next: Vec<&str> = self.rule(from).map_or(Vec::new(), to_types);
-        while let Some(at) = next.pop() {
-            match self.rule(at) {
-                None => {
-                    ends.insert(at.to_string());
-                }
-                Some(rule) if seen.insert(at.to_string()) => next.extend(to_types(rule)),
-                Some(_) => {}
-            }
-        }
-        ends
-    }
-
+/// What decision 14.155 checks of an upcaster's rules.
+pub(crate) trait Checked {
     /// Every problem 14.155 refuses in these rules, for `component`, whose
     /// current types are `current` (full names), each once, in rule order:
     /// a rule taking a current type, two rules taking one type, and a chain
-    /// not ending in current types (a rule producing nothing, a produced
+    /// not ending in a current type (a rule producing nothing, a produced
     /// type neither current nor taken by a rule, a cycle).
-    pub(crate) fn problems(
-        &self,
-        component: &str,
-        current: &BTreeSet<String>,
-    ) -> Vec<Misconfigured> {
+    fn problems(&self, component: &str, current: &BTreeSet<String>) -> Vec<Misconfigured>;
+
+    /// The first of [`Checked::problems`] for `component`: what refuses
+    /// these rules, an in-process upcaster's when it is registered and a
+    /// sidecar's when it is described. `None` when they pass.
+    fn refusal(&self, component: &Component<'_>) -> Option<Misconfigured> {
+        (self.problems(component.name, component.current).into_iter()).next()
+    }
+}
+
+impl Checked for Routes {
+    fn problems(&self, component: &str, current: &BTreeSet<String>) -> Vec<Misconfigured> {
         let mut problems = Vec::new();
         let mut push = |problem: Misconfigured| {
             if !problems.contains(&problem) {
                 problems.push(problem);
             }
         };
-        for (n, rule) in self.rules.iter().enumerate() {
+        for (n, rule) in self.rules().iter().enumerate() {
             let from_type = rule.from_type.clone();
             if current.contains(&rule.from_type) {
                 push(Misconfigured::UpcastFromCurrentType {
@@ -97,7 +66,7 @@ impl Routes {
                     from_type: from_type.clone(),
                 });
             }
-            if self.rules[..n]
+            if self.rules()[..n]
                 .iter()
                 .any(|r| r.from_type == rule.from_type)
             {
@@ -106,7 +75,7 @@ impl Routes {
                     from_type: from_type.clone(),
                 });
             }
-            if let Some(to_type) = self.dead_end(rule, current) {
+            if let Some(to_type) = dead_end(self, rule, current) {
                 push(Misconfigured::UpcastChainNotCurrent {
                     component: component.to_string(),
                     from_type,
@@ -116,60 +85,25 @@ impl Routes {
         }
         problems
     }
-
-    /// The first of [`Routes::problems`] for `component`: what refuses
-    /// these rules, an in-process upcaster's when it is registered and a
-    /// sidecar's when it is described. `None` when they pass.
-    pub(crate) fn refusal(&self, component: &Component<'_>) -> Option<Misconfigured> {
-        (self.problems(component.name, component.current).into_iter()).next()
-    }
-
-    /// Where the chain from `start` does not end in `current`: the empty
-    /// type for a rule producing nothing, a produced type neither current
-    /// nor taken by a rule, or the type a cycle comes back to; a current
-    /// type ends a chain. `None` when
-    /// every chain from it ends in current types.
-    fn dead_end(&self, start: &UpcastRule, current: &BTreeSet<String>) -> Option<String> {
-        let mut path = vec![start.from_type.as_str()];
-        self.walk(start, current, &mut path)
-    }
-
-    /// [`Routes::dead_end`] from `rule`, `path` the types passed to reach it.
-    fn walk<'r>(
-        &'r self,
-        rule: &'r UpcastRule,
-        current: &BTreeSet<String>,
-        path: &mut Vec<&'r str>,
-    ) -> Option<String> {
-        if rule.to_types.is_empty() {
-            return Some(String::new());
-        }
-        for to_type in to_types(rule) {
-            // A current type ends its chain, whatever rule (refused
-            // itself) takes it.
-            if current.contains(to_type) {
-                continue;
-            }
-            if path.contains(&to_type) {
-                return Some(to_type.to_string());
-            }
-            let Some(next) = self.rule(to_type) else {
-                return Some(to_type.to_string());
-            };
-            path.push(to_type);
-            let found = self.walk(next, current, path);
-            path.pop();
-            if found.is_some() {
-                return found;
-            }
-        }
-        None
-    }
 }
 
-/// `rule`'s produced types.
-fn to_types(rule: &UpcastRule) -> Vec<&str> {
-    rule.to_types.iter().map(String::as_str).collect()
+/// Where the chain from `start` does not end in `current`: the empty
+/// type for a rule producing nothing, a produced type neither current
+/// nor taken by a rule, or the type a cycle comes back to; a current
+/// type ends a chain. `None` when it ends in one.
+fn dead_end(routes: &Routes, start: &UpcastRule, current: &BTreeSet<String>) -> Option<String> {
+    let mut path = vec![start.from_type.as_str()];
+    let mut to_type = start.to_type.as_str();
+    // A current type ends its chain, whatever rule (refused itself) takes it.
+    while !current.contains(to_type) {
+        let next = routes.rule(to_type).filter(|_| !path.contains(&to_type));
+        let Some(next) = next else {
+            return Some(to_type.to_string());
+        };
+        path.push(to_type);
+        to_type = &next.to_type;
+    }
+    None
 }
 
 /// What the kernel holds of an aggregate's upcaster.
@@ -258,7 +192,7 @@ impl Held {
         let Some(descriptor) = &sidecar.descriptor else {
             return;
         };
-        match checked(descriptor, aggregate, component) {
+        match checked(descriptor, component) {
             Ok(routes) => {
                 sidecar.routes = Some(Arc::new(routes));
                 sidecar.refusal = None;
@@ -282,13 +216,12 @@ pub(crate) struct Component<'c> {
 }
 
 /// `descriptor`, a sidecar's answer to `Describe`, checked as 14.155
-/// checks it for `aggregate`'s `component`, in order: a rules version; the
-/// upcaster arm; an aggregate; its component's and aggregate's; then its
-/// rules ([`Routes::problems`], the first refused). Its rules when it
+/// checks it for `component`, in order: a rules version; the upcaster arm;
+/// its component's name, which both the descriptor and the arm give; then its
+/// rules ([`Checked::problems`], the first refused). Its rules when it
 /// passes.
 pub(crate) fn checked(
     descriptor: &ComponentDescriptor,
-    aggregate: &str,
     component: &Component<'_>,
 ) -> Result<Routes, Misconfigured> {
     let name = || descriptor.name.clone();
@@ -298,19 +231,13 @@ pub(crate) fn checked(
     let Some(component_descriptor::Kind::Upcaster(upcaster)) = &descriptor.kind else {
         return Err(Misconfigured::DescriptorNoKind { component: name() });
     };
-    if upcaster.aggregate.is_empty() {
-        return Err(Misconfigured::DescriptorNoAggregate {
-            component: name(),
-            kind: ComponentKind::Upcaster.as_str_name().to_string(),
-        });
-    }
-    if descriptor.name != component.name || upcaster.aggregate != aggregate {
-        return Err(Misconfigured::UpcasterNotItsComponent {
-            component: component.name.to_string(),
-            aggregate: aggregate.to_string(),
-            described_component: descriptor.name.clone(),
-            described_aggregate: upcaster.aggregate.clone(),
-        });
+    for described in [&descriptor.name, &upcaster.component] {
+        if described != component.name {
+            return Err(Misconfigured::UpcasterNotItsComponent {
+                component: component.name.to_string(),
+                described_component: described.clone(),
+            });
+        }
     }
     let routes = Routes::of(upcaster.rules.clone());
     routes.refusal(component).map_or(Ok(routes), Err)

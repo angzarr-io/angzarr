@@ -3,7 +3,7 @@ name = "angzarr-reads"
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0 OR BSD-3-Clause"
-description = "The coordinators' read engine, transport-free: GetEvents, GetEventBook, correlated reads and ListStreams over the store's read ports, with no command-side code"
+description = "The coordinators' read engine, transport-free: GetEvents, GetEventBook and ListStreams over the store's read ports, with no command-side code"
 repository = "https://github.com/angzarr-io/angzarr"
 publish = false
 
@@ -13,12 +13,12 @@ publish = false
 # tests/it/dependencies.rs pins the closure; this crate's, its direct
 # dependencies).
 [dependencies]
-# The vocabulary: Coded, Refusal, Code, the Upcast port and its driver.
+# The vocabulary: CodedError, Refusal, Code, and UpcastPages, what every page read is upcast through.
 angzarr-coordinator-base = { path = "../angzarr-coordinator-base" }
 # Every error is a Diagnostic; the catalog's parity test is its.
 coded-diagnostic = { workspace = true }
-# The store's read ports (EventRead, ReadByCorrelation, ListStreams,
-# EditionKnown, ReadUntilTime's dyn twin).
+# The store's read ports (EventRead, ListStreams,
+# ReadUntilTime's dyn twin).
 angzarr-ports = { path = "../angzarr-ports" }
 # The wire types (Cover, EventBook, EventPage, UUID).
 angzarr-proto = { path = "../angzarr-proto" }

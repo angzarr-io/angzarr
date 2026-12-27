@@ -6,25 +6,32 @@ package homonym.orders.v1;
 
 import "io/angzarr/v1/options.proto";
 
-message OrderState {
+message Order {
   option (io.angzarr.v1.component) = {
     component_name: "orders"
     aggregate: {aggregate: "orders"}
   };
+  message Takes {
+    Create create = 1;
+  }
+  message Keeps {
+    OrderState order_state = 1;
+  }
+}
+
+message OrderState {
   string id = 1;
 }
 
 message Create {
-  option (io.angzarr.v1.command) = {
-    component: "homonym.orders.v1.OrderState"
-    emits: ["homonym.orders.v1.Created"]
-  };
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    Created created = 1;
+  }
+
   string id = 1;
 }
 
 message Created {
-  option (io.angzarr.v1.event) = {component: "homonym.orders.v1.OrderState"};
-  option (io.angzarr.v1.event) = {component: "homonym.ledger.v1.LedgerView"};
-  option (io.angzarr.v1.event) = {component: "homonym.ledger.v1.CreatedPolicy"};
   string id = 1;
 }

@@ -1,23 +1,21 @@
 //! `GetEvents` over a real Unix socket: what a poller that has only a
 //! socket path and a token sees, selection by selection, what a caller
 //! beyond an aggregate's reach sees (nothing, as of a stream that is not
-//! there), and what a read by correlation answers a caller of the streams it
-//! does not own (none).
+//! there).
 
 use crate::counter;
 use crate::support;
 
 use angzarr_coordinator::{Arrival, Reach};
-use angzarr_coordinator_grpc::error_info;
-use angzarr_ports::{EventRead, EventStore, StreamRef, Write};
-use angzarr_proto::v1::{event_page, Cover, EventBook, EventMeta, EventPage, Sequence};
-use angzarr_proto::Any;
+use angzarr_ports::EventRead;
+use angzarr_proto::v1::{EventBook, EventPage, Sequence};
+use angzarr_proto_status::from_status;
 use angzarr_proto_transport_distributed::v1::{
     query, temporal_query, Query, SequenceSet, TemporalQuery,
 };
 use counter::{
     bearing, commands, counted, cover, events, from_sequence, serve, serve_declared, Harness,
-    AGGREGATE, COUNTED, NOT_EIGHT, SEVEN, WRITER,
+    AGGREGATE, WRITER,
 };
 use test_dir::TestDir;
 use tonic::transport::Channel;
@@ -84,7 +82,6 @@ async fn the_selections_reach_the_engine_as_asked() {
     let with = |selection| Query {
         cover: Some(cover(1)),
         selection,
-        correlation_id: None,
     };
 
     let set = with(Some(query::Selection::Sequences(SequenceSet {
@@ -107,6 +104,55 @@ async fn the_selections_reach_the_engine_as_asked() {
         sequences(&events(&channel, WRITER, all).await.unwrap()),
         vec![0, 1, 2, 3]
     );
+}
+
+/// Why: a caller that asks for a stream as of a point in time and leaves the
+/// point out has made a mistake. The whole stream in answer would pass for the
+/// state at the point it believes it named.
+#[tokio::test]
+async fn a_temporal_query_with_no_point_is_refused() {
+    let (_dir, _harness, channel) = seeded("events-no-point", 2).await;
+    let no_point = Query {
+        cover: Some(cover(1)),
+        selection: Some(query::Selection::Temporal(TemporalQuery {
+            point_in_time: None,
+        })),
+    };
+    let status = events(&channel, WRITER, no_point).await.unwrap_err();
+    assert_eq!(status.code(), Code::InvalidArgument);
+    assert_eq!(
+        from_status(&status).key,
+        "angzarr-coordinator-grpc-temporal-query-no-point"
+    );
+}
+
+/// Why (ruling 543): an instant that does not exist, or that is past the last that
+/// can be held, is its sender's mistake. Answered as of the nearest one, it would
+/// pass for what was asked. One before 1970 is an instant.
+#[tokio::test]
+async fn a_query_as_of_an_instant_that_is_none_is_refused_naming_its_field() {
+    let (_dir, _harness, channel) = seeded("events-no-instant", 2).await;
+    let as_of = |seconds, nanos| Query {
+        cover: Some(cover(1)),
+        selection: Some(query::Selection::Temporal(TemporalQuery {
+            point_in_time: Some(temporal_query::PointInTime::AsOfTime(
+                prost_types::Timestamp { seconds, nanos },
+            )),
+        })),
+    };
+    for (seconds, nanos) in [(1, 2_000_000_000), (1, -1), (253_402_300_799, 0)] {
+        let asked = events(&channel, WRITER, as_of(seconds, nanos)).await;
+        let status = asked.unwrap_err();
+        assert_eq!(status.code(), Code::InvalidArgument);
+        let refused = from_status(&status);
+        assert_eq!(
+            refused.key,
+            "angzarr-coordinator-grpc-temporal-query-not-a-time"
+        );
+        assert_eq!(refused.args["field"], "as_of_time");
+    }
+    let before = events(&channel, WRITER, as_of(-2, 500_000_000)).await;
+    assert_eq!(sequences(&before.unwrap()), [] as [u64; 0]);
 }
 
 /// Why: an aggregate the caller may not reach is indistinguishable from a
@@ -151,9 +197,8 @@ async fn an_aggregate_beyond_the_arrival_reach_is_hidden_exactly_as_an_absent_on
         "the ErrorInfo too"
     );
     assert_eq!(
-        error_info(&from_hidden)
-            .unwrap()
-            .metadata
+        from_status(&from_hidden)
+            .args
             .get("aggregate")
             .map(String::as_str),
         Some(AGGREGATE)
@@ -181,127 +226,5 @@ async fn a_malformed_root_is_invalid_argument_with_its_key() {
     let status = events(&channel, WRITER, bad).await.unwrap_err();
 
     assert_eq!(status.code(), Code::InvalidArgument);
-    assert_eq!(
-        error_info(&status).unwrap().reason,
-        "angzarr-reads-bad-root"
-    );
-}
-
-/// One page of `correlation` appended to stream `n`, as any writer's
-/// commit lands it: what a root-less query by that correlation finds.
-async fn correlated(store: &angzarr_ports::memory::MemoryStore, n: u8, correlation: [u8; 16]) {
-    let root = angzarr_proto::uuid::Uuid::from_bytes([n; 16]);
-    let stream = StreamRef::main(AGGREGATE, root);
-    let head = EventRead::read(store, stream, 0, None)
-        .await
-        .expect("read")
-        .next_sequence;
-    let page = EventPage {
-        body: Some(event_page::Body::Event(Any {
-            type_url: COUNTED.to_string(),
-            value: vec![n].into(),
-        })),
-        meta: Some(EventMeta {
-            correlation_id: Some(angzarr_proto::v1::Uuid {
-                value: correlation.to_vec().into(),
-            }),
-            ..EventMeta::default()
-        }),
-        sequence: Some(Sequence::at(head)),
-    };
-    let pages = [page];
-    EventStore::write(store, Write::append(AGGREGATE, stream, head, &pages))
-        .await
-        .expect("appended");
-}
-
-/// Why: a read by correlation answers every stream holding a page of it,
-/// and the gate's `owns` is, for a correlation read, a filter: "a stream
-/// not owned is dropped, never errored" (angzarr_coordinator::Gate::owns).
-/// Streams 7 and 8 both hold a page of one correlation; the caller owns
-/// every stream but 8. Its query names the aggregate and the correlation
-/// and no root, so it names no stream, and the gate, asked of that cover,
-/// refuses nothing. The failure mode: stream 8 answered to a caller that
-/// does not own it, because only the root-less cover was asked of the gate
-/// and no stream the read found.
-#[tokio::test]
-async fn a_root_less_read_by_correlation_answers_no_stream_the_caller_does_not_own() {
-    let (_dir, harness, channel) = seeded("events-root-less-owned", 0).await;
-    let correlation = [0xc0; 16];
-    correlated(&harness.store, 7, correlation).await;
-    correlated(&harness.store, 8, correlation).await;
-    let query = Query {
-        cover: Some(Cover {
-            aggregate: AGGREGATE.to_string(),
-            root: None,
-            edition: None,
-        }),
-        selection: None,
-        correlation_id: Some(angzarr_proto::v1::Uuid {
-            value: correlation.to_vec().into(),
-        }),
-    };
-
-    let books = events(&channel, NOT_EIGHT, query)
-        .await
-        .expect("a correlation read is answered, not refused");
-
-    let answered: Vec<Cover> = books.iter().filter_map(|book| book.cover.clone()).collect();
-    assert_eq!(
-        answered,
-        [cover(7)],
-        "stream 7 answered; stream 8, which the caller does not own, dropped"
-    );
-}
-
-/// A query of the aggregate by `correlation`, naming no root.
-fn root_less(correlation: [u8; 16]) -> Query {
-    Query {
-        cover: Some(Cover {
-            aggregate: AGGREGATE.to_string(),
-            root: None,
-            edition: None,
-        }),
-        selection: None,
-        correlation_id: Some(angzarr_proto::v1::Uuid {
-            value: correlation.to_vec().into(),
-        }),
-    }
-}
-
-/// Why: a root-less read by correlation names no stream, so the gate is
-/// asked of the streams it finds, one by one, and never of the root-less
-/// cover. A caller that owns only stream 7 owns no root-less cover; the
-/// failure mode is refusing it the whole read (PERMISSION_DENIED) instead
-/// of answering the one stream of the correlation it owns.
-#[tokio::test]
-async fn a_root_less_read_by_correlation_answers_the_one_stream_owned_by_a_caller_owning_one() {
-    let (_dir, harness, channel) = seeded("events-root-less-seven", 0).await;
-    let correlation = [0xc1; 16];
-    correlated(&harness.store, 7, correlation).await;
-    correlated(&harness.store, 8, correlation).await;
-
-    let books = events(&channel, SEVEN, root_less(correlation))
-        .await
-        .expect("a correlation read is answered, not refused");
-
-    let answered: Vec<Cover> = books.iter().filter_map(|book| book.cover.clone()).collect();
-    assert_eq!(answered, [cover(7)]);
-}
-
-/// Why: a correlation read whose every stream the caller does not own is
-/// a filter that left nothing, answered as a correlation no stream holds
-/// (no book), never as a refusal that would tell the caller the streams
-/// exist.
-#[tokio::test]
-async fn a_root_less_read_by_correlation_of_streams_none_owned_answers_no_book() {
-    let (_dir, harness, channel) = seeded("events-root-less-none", 0).await;
-    let correlation = [0xc2; 16];
-    correlated(&harness.store, 8, correlation).await;
-
-    let books = events(&channel, SEVEN, root_less(correlation))
-        .await
-        .expect("a correlation read is answered, not refused");
-
-    assert_eq!(books, Vec::<EventBook>::new());
+    assert_eq!(from_status(&status).key, "angzarr-reads-bad-root");
 }

@@ -1,6 +1,7 @@
 //! Test support: a minimal executor, so no test needs a runtime (every
 //! future here completes without waiting on anything outside it).
 
+use angzarr_proto::time::Timestamp;
 use std::future::Future;
 use std::pin::pin;
 use std::task::{Context, Poll, Waker};
@@ -20,17 +21,15 @@ pub fn block_on<T>(future: impl Future<Output = T>) -> T {
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use angzarr_coordinator_base::{Input, Key, Upcast, UpcastError, Upcasted};
+use angzarr_coordinator_base::{CodedError, UpcastPages};
 use angzarr_ports::contract;
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{
-    BoxFuture, Cause, EditionKnown, EventRead, EventStore, ListStreams, ReadByCorrelation,
-    ReadUntilTime, Slice, StoreError, StreamRef,
+    BoxFuture, Cause, EventRead, EventStore, ListStreams, ReadUntilTime, Slice, StoreError,
+    StreamRef,
 };
-use angzarr_proto::v1::{Cover, EventBook, EventPage, Uuid};
+use angzarr_proto::v1::{event_page::Body, AngzarrReason, Cover, EventBook, EventPage, Uuid};
 use angzarr_proto::Any;
-use coded_diagnostic::Report;
-use prost_types::Timestamp;
 
 use crate::Reads;
 
@@ -51,15 +50,14 @@ pub fn cover_in(aggregate: &str, n: u8, edition: &str) -> Cover {
     }
 }
 
-/// The wire Uuid of 16 bytes of `n` (stream `n`'s root, correlation `n`'s id).
+/// The wire Uuid of 16 bytes of `n` (stream `n`'s root).
 pub fn uuid(n: u8) -> Uuid {
     Uuid {
         value: vec![n; 16].into(),
     }
 }
 
-/// `pages` pages (sequences 0 on, recorded at second `sequence`, correlation
-/// 0xC0) written to `stream`.
+/// `pages` pages (sequences 0 on, recorded at second `sequence`) written to `stream`.
 pub async fn seed(store: &MemoryStore, stream: StreamRef<'_>, pages: u64) {
     let pages: Vec<EventPage> = (0..pages).map(|s| contract::page(s, 1)).collect();
     contract::append(store, stream, 0, &pages).await.unwrap();
@@ -79,7 +77,6 @@ type Meanwhile = Box<dyn FnOnce(&MemoryStore) + Send>;
 pub struct Shared {
     pub store: MemoryStore,
     calls: AtomicUsize,
-    editions_asked: Mutex<Vec<String>>,
     failing: Mutex<Option<StoreError>>,
     after_read: Mutex<Option<Meanwhile>>,
 }
@@ -101,7 +98,6 @@ impl Handle {
         Handle(Arc::new(Shared {
             store: MemoryStore::new(),
             calls: AtomicUsize::new(0),
-            editions_asked: Mutex::new(Vec::new()),
             failing: Mutex::new(None),
             after_read: Mutex::new(None),
         }))
@@ -109,14 +105,9 @@ impl Handle {
 }
 
 impl Shared {
-    /// Store calls so far, edition questions apart.
+    /// Store calls so far.
     pub fn calls(&self) -> usize {
         self.calls.load(Ordering::SeqCst)
-    }
-
-    /// The editions asked about, in order.
-    pub fn editions_asked(&self) -> Vec<String> {
-        self.editions_asked.lock().unwrap().clone()
     }
 
     /// The next stream read fails with `error`.
@@ -165,30 +156,10 @@ impl EventRead for Handle {
     }
 }
 
-impl ReadByCorrelation for Handle {
-    async fn read_by_correlation(
-        &self,
-        aggregate: Option<&str>,
-        edition: Option<&str>,
-        correlation_id: angzarr_proto::uuid::Uuid,
-    ) -> Result<Vec<EventBook>, StoreError> {
-        self.call();
-        ReadByCorrelation::read_by_correlation(&self.store, aggregate, edition, correlation_id)
-            .await
-    }
-}
-
 impl ListStreams for Handle {
     async fn list_streams(&self, aggregate: Option<&str>) -> Result<Vec<(Cover, u64)>, StoreError> {
         self.call();
         ListStreams::list_streams(&self.store, aggregate).await
-    }
-}
-
-impl EditionKnown for Handle {
-    async fn edition_known(&self, name: &str) -> Result<bool, StoreError> {
-        self.editions_asked.lock().unwrap().push(name.to_string());
-        EditionKnown::edition_known(&self.store, name).await
     }
 }
 
@@ -202,7 +173,7 @@ impl ReadUntilTime for Clock {
     async fn read_until_time(
         &self,
         stream: StreamRef<'_>,
-        until: &Timestamp,
+        until: Timestamp,
     ) -> Result<Slice, StoreError> {
         self.asked.fetch_add(1, Ordering::SeqCst);
         ReadUntilTime::read_until_time(&self.store, stream, until).await
@@ -225,33 +196,25 @@ impl Upcaster {
     }
 }
 
-impl Upcast for Upcaster {
-    fn upcast<'a>(
+impl UpcastPages for Upcaster {
+    fn upcast_pages<'a>(
         &'a self,
         aggregate: &'a str,
-        input: Input<'a>,
-    ) -> BoxFuture<'a, Result<Vec<Upcasted>, UpcastError>> {
+        mut pages: Vec<EventPage>,
+    ) -> BoxFuture<'a, Result<Vec<EventPage>, CodedError>> {
         self.asked.lock().unwrap().push(aggregate.to_string());
-        let answer = if self.down {
-            Err(UpcastError::Unavailable {
-                cause: Report::new("annals-upcaster-io").arg("errno", 111u64),
-            })
-        } else {
-            let Input::Pages(pages) = input else {
-                panic!("a read upcasts pages")
-            };
-            Ok(pages
-                .iter()
-                .map(|page| Upcasted {
-                    key: Key::Sequence(page.sequence.unwrap_or_default()),
-                    payload: Any {
-                        type_url: format!("/up.{aggregate}"),
-                        value: vec![page.plain_sequence() as u8].into(),
-                    },
-                })
-                .collect())
-        };
-        Box::pin(std::future::ready(answer))
+        if self.down {
+            let named = [("aggregate".to_string(), aggregate.to_string())];
+            let down = CodedError::spec(AngzarrReason::UpcasterUnavailable, named);
+            return Box::pin(std::future::ready(Err(down)));
+        }
+        for page in &mut pages {
+            page.body = Some(Body::Event(Any {
+                type_url: format!("/up.{aggregate}"),
+                value: vec![page.plain_sequence() as u8].into(),
+            }));
+        }
+        Box::pin(std::future::ready(Ok(pages)))
     }
 }
 

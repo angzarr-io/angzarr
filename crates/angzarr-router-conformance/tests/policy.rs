@@ -8,8 +8,9 @@
 mod common;
 
 use angzarr_router::cpb;
+use angzarr_router::cpb::PolicyService;
 use angzarr_router::error::CodedError;
-use angzarr_router::router::PolicyComponent;
+use angzarr_router::Deadline;
 use angzarr_router_conformance as conf;
 use cucumber::writer::Stats as _;
 use cucumber::{given, then, when, World};
@@ -20,33 +21,21 @@ struct PolicyWorld {
     result: Option<Result<cpb::ReactResponse, CodedError>>,
     /// The trigger sequences the policy handler saw.
     seen: conf::SequenceSink,
-    /// The aggregate the policy delivers to.
-    target: String,
 }
 
 impl PolicyWorld {
-    /// Reacts through the kernel-facing [`PolicyComponent`], awaiting its
+    /// Reacts through the kernel-facing [`PolicyService`], awaiting its
     /// answer.
     async fn react(&mut self, req: cpb::ReactRequest) {
-        let policy = conf::order_policy(&self.target, self.seen.clone());
-        self.result = Some(PolicyComponent::react(&policy, &req).await);
-    }
-
-    fn outputs(&self) -> &[cpb::Output] {
-        &self
-            .result
-            .as_ref()
-            .expect("a trigger was dispatched")
-            .as_ref()
-            .expect("expected a successful reaction")
-            .outputs
+        let policy = conf::order_policy(self.seen.clone());
+        self.result = Some(PolicyService::react(&policy, &req, Deadline::NONE).await);
     }
 }
 
 #[given(regex = r#"^an order policy delivering to "([^"]*)"$"#)]
-async fn an_order_policy(w: &mut PolicyWorld, target: String) {
-    // Each dispatch builds a fresh policy, delivering to it.
-    w.target = target;
+async fn an_order_policy(_w: &mut PolicyWorld, _target: String) {
+    // Each dispatch builds a fresh policy; where its outputs go is their
+    // types', never the policy's to say (decision 14.180).
 }
 
 #[when(
@@ -57,57 +46,9 @@ async fn increased_at(w: &mut PolicyWorld, seq: u64) {
         .await;
 }
 
-#[when("a Reserve event is dispatched")]
-async fn reserve_event(w: &mut PolicyWorld) {
-    w.react(conf::policy_event_source("test.counter.Reserve", 0))
-        .await;
-}
-
-#[then(
-    regex = r"^the policy emits one output, a Reserve in the command arm with the root business code named, naming sequence (\d+) as its cause$"
-)]
-async fn emits_one_reserve(w: &mut PolicyWorld, cause: u64) {
-    let outputs = w.outputs();
-    assert_eq!(outputs.len(), 1, "exactly one output");
-    let output = &outputs[0];
-    assert_eq!(
-        output.root.as_ref().map(|r| r.value.to_vec()),
-        Some(conf::root_of(conf::RESERVE_ROOT)),
-        "the root business code named"
-    );
-    match &output.body {
-        Some(cpb::output::Body::Command(any)) => assert_eq!(
-            angzarr_router::type_name_from_url(&any.type_url),
-            "test.counter.Reserve"
-        ),
-        other => panic!("expected the command arm, got {other:?}"),
-    }
-    assert_eq!(
-        output.cause,
-        Some(angzarr_router::pb::Sequence::at(cause)),
-        "the output names the handed event that caused it"
-    );
-}
-
-#[then("the output carries no aggregate, no edition, no command id and no correlation")]
-async fn no_coordinator_fields(w: &mut PolicyWorld) {
-    // An Output is a root, a payload in its arm and its cause, and nothing
-    // else (decision 14.78): there is no field to carry them in.
-    let cpb::Output {
-        root: _,
-        body: _,
-        cause: _,
-    } = &w.outputs()[0];
-}
-
 #[then(regex = r"^the policy handler saw source sequence (\d+)$")]
 async fn handler_saw_sequence(w: &mut PolicyWorld, seq: u64) {
     assert_eq!(*w.seen.lock().unwrap(), vec![seq]);
-}
-
-#[then("the policy emits no commands")]
-async fn emits_no_commands(w: &mut PolicyWorld) {
-    assert!(w.outputs().is_empty(), "no outputs");
 }
 
 #[tokio::main]

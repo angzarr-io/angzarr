@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Fetch the pinned nats-server (crates/angzarr-bus-nats/nats-server.pin) into
 # target/nats-server/<version>/nats-server, its archive checked against the
-# pinned SHA-256: the NATS adapter's tests spawn it. Repo-local, never a
-# system install. Nothing is fetched when the pinned binary is there already,
-# here or in a directory above (where the tests look too): a scratch tree
+# pinned SHA-256: the tests of the NATS adapter and of
+# angzarr-embedded-conformance spawn it. Repo-local, never a system install.
+# Nothing is fetched when the pinned binary is there already, here or in a
+# directory above (where the tests look too): a scratch tree
 # under the checkout (the hooks' staged tree, under target/) uses the
 # checkout's, and one that has none fetches into the outermost checkout above
 # it holding the pin, so the throwaway tree never holds the only copy.
@@ -12,7 +13,7 @@
 #   scripts/nats-server.sh --for PACKAGE... the test gates' setup (the
 #                                           justfile's `test_setup`): fetch it
 #                                           when the packages tested include
-#                                           angzarr-bus-nats or are
+#                                           either of the two or are
 #                                           `--workspace`, saying nothing when
 #                                           it is there
 #
@@ -27,14 +28,14 @@ quiet=
 if [ "${1:-}" = --for ]; then
   shift
   case " $* " in
-    *" --workspace "* | *" angzarr-bus-nats "*) quiet=1 ;;
+    *" --workspace "* | *" angzarr-bus-nats "* | *" angzarr-embedded-conformance "*) quiet=1 ;;
     *) exit 0 ;;
   esac
 fi
 
 die() {
   if [ -n "$quiet" ]; then
-    echo "nats-server $version could not be fetched: $1 (angzarr-bus-nats's tests spawn it; see scripts/nats-server.sh)" >&2
+    echo "nats-server $version could not be fetched: $1 (the tests spawn it; see scripts/nats-server.sh)" >&2
   else
     echo "FAIL nats-server: $version could not be fetched: $1" >&2
   fi

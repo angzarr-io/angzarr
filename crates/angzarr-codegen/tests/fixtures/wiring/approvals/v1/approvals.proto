@@ -8,32 +8,42 @@ package wiring.approvals.v1;
 
 import "io/angzarr/v1/options.proto";
 
-message ApprovalsState {
+message Approvals {
   option (io.angzarr.v1.component) = {
     component_name: "approvals"
     aggregate: {aggregate: "approvals"}
   };
+  message Takes {
+    RequestApproval request_approval = 1;
+    RecordFired record_fired = 2;
+    RecordScheduleRefused record_schedule_refused = 3;
+  }
+  message Keeps {
+    ApprovalsState approvals_state = 1;
+  }
+}
 
+message ApprovalsState {
   int32 slot = 1;
   bool fired = 2;
   string refused = 3;
 }
 
 message RequestApproval {
-  option (io.angzarr.v1.command) = {
-    component: "wiring.approvals.v1.ApprovalsState"
-    emits: ["wiring.approvals.v1.ApprovalRequested"]
-  };
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    ApprovalRequested approval_requested = 1;
+  }
 
   int32 slot = 1;
 }
 
 // What the scheduler's Fired becomes on approvals: a fact, never refused.
 message RecordFired {
-  option (io.angzarr.v1.fact) = {
-    component: "wiring.approvals.v1.ApprovalsState"
-    emits: ["wiring.approvals.v1.FireRecorded"]
-  };
+  option (io.angzarr.v1.fact) = {};
+  message Emits {
+    FireRecorded fire_recorded = 1;
+  }
 
   int32 slot = 1;
 }
@@ -41,10 +51,10 @@ message RecordFired {
 // The compensation a refused Schedule is answered with, back on the
 // approval that asked for it: a fact of the policy's source.
 message RecordScheduleRefused {
-  option (io.angzarr.v1.fact) = {
-    component: "wiring.approvals.v1.ApprovalsState"
-    emits: ["wiring.approvals.v1.ScheduleRefusalRecorded"]
-  };
+  option (io.angzarr.v1.fact) = {};
+  message Emits {
+    ScheduleRefusalRecorded schedule_refusal_recorded = 1;
+  }
 
   string reason = 1;
 }
@@ -52,20 +62,13 @@ message RecordScheduleRefused {
 // Folded by approvals, and translated into the scheduler's Schedule by
 // ApprovalsSchedulerPolicy, which another crate generates.
 message ApprovalRequested {
-  option (io.angzarr.v1.event) = {component: "wiring.approvals.v1.ApprovalsState"};
-  option (io.angzarr.v1.event) = {component: "wiring.policies.v1.ApprovalsSchedulerPolicy"};
-
   int32 slot = 1;
 }
 
 message FireRecorded {
-  option (io.angzarr.v1.event) = {component: "wiring.approvals.v1.ApprovalsState"};
-
   int32 slot = 1;
 }
 
 message ScheduleRefusalRecorded {
-  option (io.angzarr.v1.event) = {component: "wiring.approvals.v1.ApprovalsState"};
-
   string reason = 1;
 }

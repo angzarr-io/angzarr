@@ -10,7 +10,7 @@ use angzarr_ports::contract::{append, main_stream, page};
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{tombstone, EventStore};
 
-/// Why: the owner's rule (2026-12-12) is that a history-destroying
+/// Why: the owner's rule is that a history-destroying
 /// operation is visible in every build, refusing where it is not enabled:
 /// a caller written against the port compiles in either flavour, and a
 /// store that dropped its implementation from one flavour fails here.
@@ -30,7 +30,12 @@ async fn a_build_of_any_flavour_reads_a_stream_that_holds_a_tombstone() {
         &store,
         s,
         0,
-        &[page(0, 1), page(1, 2), tombstone::page(2), page(3, 3)],
+        &[
+            page(0, 1),
+            page(1, 2),
+            tombstone::page(2, Default::default()),
+            page(3, 3),
+        ],
     )
     .await
     .unwrap();

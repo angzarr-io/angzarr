@@ -1,184 +1,55 @@
-//! A bus's handlers through the kernel ([`super::super::bus`]): a served
-//! projector's item, retried and dead-lettered as an inline projector's;
-//! and a served policy's step through the transactional outbox, as the
-//! distributed coordinator takes one (angzarr-project's
-//! `docs/design/policies.md` §5): the stamped outputs written to the outbox
-//! with the policy's position past the trigger in one write, then relayed
-//! (each a step in its target), each cleared once its step is done. A
-//! served process manager's step is an inline one's, its events, position
-//! and outbox entries written in one write.
-
-use angzarr_ports::{tombstone, Outbox, OutboxEntry};
-
-use angzarr_bus::Answer as BusAnswer;
+//! A policy's or a reactor's step on one saved event: reacted to, and each
+//! message it answers sent as a step of its own in its target
+//! ([`Run::deliver`]). A handler's hub runs it
+//! ([`EventHandler`](crate::EventHandler)), and saves its position past the
+//! event once every message is answered.
 
 use super::*;
-use crate::registry::ProcessManagerEntry;
-use crate::store::{step_mark, Stepped};
+use crate::Timestamp;
 
-impl<'k> Kernel<'k> {
-    /// One policy a bus serves (`policy`, never one of the registry's) on
-    /// one event of `source` (`page`, as stored): upcast, reacted to, its
-    /// outputs checked and stamped ([`Run::orders`]) and written to the
-    /// outbox with the policy's position past the event, in one write; then
-    /// relayed, and what they wrote settled (the targets' inline policies
-    /// and the inline projectors), as after [`Kernel::handle`]. A framework
-    /// meta-event is never a trigger: its position is written alone. Every
-    /// step's instant is `now`. Failed before the write, the position is
-    /// where the failure left it (past the event when its bug is
-    /// dead-lettered and the kernel moves past bugs); failed in the relay,
-    /// the position is past the event and an entry not done stays pending
-    /// ([`Kernel::relay_served`]), and of its outputs' failures a store
-    /// failure is answered whatever failed before it, else the first
-    /// ([`keep_failure`]). A write another instance covered (it
-    /// moved the position past the event: [`StoreError::covers_mark`]) is
-    /// the step done, with nothing of its own written or relayed.
-    pub(crate) async fn react_served<S: Store + Outbox>(
+impl Kernel {
+    /// `policy` on one event of `source` (`page`, as stored): upcast, reacted
+    /// to, its outputs checked and stamped ([`Run::orders`]) and sent
+    /// ([`Run::deliver`]). The stream's delete and its end are triggers as any
+    /// event ([`angzarr_router::page_event`]). The step is at `now`, its calls tried as `tries`
+    /// says; `again`, where the event may have been handled before.
+    ///
+    /// # Errors
+    ///
+    /// The event is not handled, and nothing says that any message was sent:
+    /// it is handed again, the same messages are sent under the same ids, and
+    /// a target that has one answers it as it did. A stop between a target's
+    /// answer and the position's write comes to the same.
+    pub(crate) async fn react_served<S: Store + Purge>(
         &self,
         store: &S,
         policy: &PolicyEntry,
-        (source, recorded): (&Cover, u64),
-        page: &EventPage,
-        now: prost_types::Timestamp,
-    ) -> Result<Recorded, Failure<Infallible>> {
-        let sampled = sampled(now);
-        let letters = CallLetters::new(self.dead_letters, Some(sampled.now));
-        let mut port = self.port(store, &letters);
-        let run = Run::new(self, &sampled, &letters);
-        let marked = (source, recorded, page);
-        let reacted = (self.react_outboxed(&mut port, run, policy, marked)).await;
-        // What the step raised and did not keep yet (its policy's bug with
-        // the position held, its answer refused) has no caller left: kept
-        // in the store, placed at the trigger, as an inline step's is. A
-        // store failure keeping it is the step's answer over its own
-        // failure: a lost letter is never hidden behind the failure it
-        // records.
-        let kept = port
-            .write_letters(Some((source, page.plain_sequence())))
-            .await;
-        let reacted = match kept {
-            Ok(()) => reacted,
-            Err(e) => Err(keep_failure(
-                reacted.err(),
-                Failure::Kernel(KernelError::Store(e)),
-            )),
-        };
-        match lettered(reacted.map(Handled::Applied), letters.take())? {
-            Handled::Applied(recorded) => Ok(recorded),
-            Handled::Duplicate(..) => unreachable!("a served policy answers what it recorded"),
+        (source, page): (&Cover, &EventPage),
+        (now, tries, again): (Timestamp, &Attempts<'_>, bool),
+    ) -> Result<Reacted, Ended> {
+        if angzarr_router::page_event(page).is_none() {
+            return Ok(Reacted::Sent);
         }
-    }
-
-    /// [`Kernel::react_served`] on `port`, in `run`, on `page` of `source`:
-    /// its position and its outputs' entries in one write
-    /// ([`StorePort::write_managed`], appending nothing), its outputs then
-    /// relayed as a process manager's are ([`Run::relay_entries`]).
-    async fn react_outboxed<S: Store>(
-        &self,
-        port: &mut StorePort<'_, S>,
-        mut run: Run<'_>,
-        policy: &PolicyEntry,
-        (source, recorded, page): (&Cover, u64, &EventPage),
-    ) -> Result<Recorded, Failure<Infallible>> {
-        let next = page.plain_sequence() + 1;
-        let position = [Advance {
-            handler: policy.name(),
-            stream: source,
-            held: recorded,
-            next,
-        }];
-        let store_failed = |e| Failure::Kernel(KernelError::Store(e));
-        // A stream no mark can name fails the step before it is run.
-        position[0].mark().map_err(store_failed)?;
-        let owner = policy.name();
-        if angzarr_router::page_event(page).is_none() || tombstone::is(page) {
-            // Landed or covered, the step is done.
-            let marked = port.write_managed(owner, (source, 0, &[]), Some(&position[0]), &[]);
-            marked.await.map_err(store_failed)?;
-            return Ok(Recorded::default());
-        }
-        let book = (self.upcast_trigger(source, page).await).map_err(Failure::Kernel)?;
-        let orders = (run.orders(port, policy, &book, &position).await)
-            .map_err(|error| downstream((Vec::new(), error)))?;
-        let entries: Vec<OutboxEntry> = (orders.iter())
-            .map(|order| process_manager::entry(owner, order))
-            .collect();
-        let wrote = port.write_managed(owner, (source, 0, &[]), Some(&position[0]), &entries);
-        match wrote.await.map_err(store_failed)? {
-            Stepped::Landed => {}
-            // Another instance served the trigger (its outputs its own, in
-            // the outbox): nothing of this step's is owed, and none of its
-            // outputs is relayed.
-            Stepped::Covered => return Ok(Recorded::default()),
-        }
-        let policy = OutboxOwner::Policy(policy);
-        let relayed = run.relay_entries(port, policy, &book, orders, &entries, &[]);
-        let relayed = relayed.await;
-        self.settled(run, port, relayed).await
-    }
-
-    /// Relay every entry `owner`, a policy or a process manager a bus
-    /// serves, left owed in the outbox (written with its position, not yet
-    /// delivered: a crash, or a step that failed and may be run again),
-    /// each as its step relays one, its trigger upcast as the step's was
-    /// ([`Run::relay_owed_of`]), at `now`, then settle what they wrote. An
-    /// entry whose trigger does not upcast stays owed, unrelayed
-    /// (upcasting.md §5: what needs the upcaster stays queued). Only a
-    /// store failure is answered, the relay's reads', one inside a relayed
-    /// step or one keeping its dead letters, whatever failed before it, and
-    /// an upcaster that could not be reached ([`Self::settled_on_open`]);
-    /// the entry stays owed unless its step gave up at the retry cap. A
-    /// step's own failure is the kernel's, dead-lettered or left owed, and
-    /// answered `Ok`.
-    pub(crate) async fn relay_served<S: Store>(
-        &self,
-        store: &S,
-        owner: OutboxOwner<'_>,
-        now: prost_types::Timestamp,
-    ) -> Result<(), KernelError> {
-        let sampled = sampled(now);
-        let letters = CallLetters::new(self.dead_letters, Some(sampled.now));
-        let mut port = self.port(store, &letters);
-        let mut run = Run::new(self, &sampled, &letters);
-        let relayed = run.relay_owed_of(&mut port, owner).await;
-        self.settled_on_open(run, &mut port, relayed).await
-    }
-
-    /// What opening a subscription answers of `relayed`, the owed work it
-    /// relayed in `run`, once settled ([`Self::settled`]): a store failure,
-    /// a relayed step's or one keeping the dead letters the steps raised,
-    /// whatever failed before it (owner's rulings, 2026-12-12, "store wins
-    /// everywhere"); and an upcaster that could not be reached, UNAVAILABLE
-    /// `ANGZARR_REASON_UPCASTER_UNAVAILABLE`, what needed it left owed
-    /// (upcasting.md §5), once the letters are kept. A step's own failure
-    /// is the kernel's, dead-lettered or left owed, and answered `Ok`.
-    async fn settled_on_open<S: Store>(
-        &self,
-        run: Run<'_>,
-        port: &mut StorePort<'_, S>,
-        relayed: Result<(), Failed>,
-    ) -> Result<(), KernelError> {
-        let failed = match self.settled(run, port, relayed).await {
-            Err(Failure::Downstream(downstream)) => Some(downstream.error),
-            _ => None,
+        let mut port = self.port(store);
+        let event = tries.trying(|| self.upcast_trigger(source, page)).await?;
+        let turn = Turn {
+            policy,
+            event: &event,
+            tries,
+            again,
+            compensates: false,
         };
-        let unreached = match failed {
-            Some(StepError::Kernel(error @ KernelError::Store(_))) => return Err(error),
-            Some(StepError::Kernel(
-                error @ KernelError::Upcast {
-                    error: crate::UpcastError::Unavailable { .. },
-                    ..
-                },
-            )) => Some(error),
-            _ => None,
-        };
-        port.write_letters(None).await.map_err(KernelError::Store)?;
-        unreached.map_or(Ok(()), Err)
+        let mut run = Run::new(self, now);
+        let calls = self.memory().hearers(policy.name(), source, page);
+        run.hearers = Hearers::of(calls, (policy.name(), page.plain_sequence()));
+        let due = run.orders(turn).await?;
+        let reacted = run.deliver(&mut port, turn, due).await?;
+        run.tell_untaken(turn);
+        Ok(reacted)
     }
 
     /// `page` of `source` as its aggregate's upcaster has it now, as the book
-    /// a policy is handed: the event, or its split's parts (decision
-    /// 14.123).
+    /// a policy is handed.
     async fn upcast_trigger(
         &self,
         source: &Cover,
@@ -189,7 +60,7 @@ impl<'k> Kernel<'k> {
             pages,
             ..EventBook::default()
         };
-        (self.registry.catalog())
+        (self.registry().catalog())
             .upcast_pages(&source.aggregate, vec![page.clone()])
             .await
             .map(book)
@@ -198,218 +69,43 @@ impl<'k> Kernel<'k> {
                 error,
             })
     }
-
-    /// Settle what `run`'s relayed steps wrote, run the inline projectors
-    /// over it, and answer it, or the relay's failure.
-    async fn settled<S: Store>(
-        &self,
-        mut run: Run<'_>,
-        port: &mut StorePort<'_, S>,
-        relayed: Result<(), Failed>,
-    ) -> Result<Recorded, Failure<Infallible>> {
-        let letters = run.letters;
-        let settled = match relayed {
-            Ok(()) => run.settle(port).await,
-            failed => failed,
-        };
-        let recorded = run.recorded;
-        settled.map_err(downstream)?;
-        match self
-            .finish(Handled::Applied(recorded), port, letters, None)
-            .await?
-        {
-            Handled::Applied(recorded) => Ok(recorded),
-            Handled::Duplicate(..) => unreachable!("a relay answers what it recorded"),
-        }
-    }
-
-    /// A projector a bus serves (`name`, `handler`) handed `book` once,
-    /// its failure classed as an inline projector's is, by the one
-    /// classifier ([`project_once`]: a panic or its own ABORTED is its
-    /// bug): a retryable one held (the bus retries it, on its delay), but
-    /// on its `last` attempt dead-lettered at its cap (`attempt` its
-    /// retries so far); any other dead-lettered at once. Its letter is
-    /// kept in the store, placed at `at`, stamped `now`. Failed, the
-    /// failure as the bus settles it: passed, its letter kept and its
-    /// failure setting SKIP, or the run not decoding (decision 14.163);
-    /// else held. Under PARK and HALT the letter kept holds the stream
-    /// there, and the bus holds it, handing nothing more while the letter
-    /// stands ([`Kernel::stopped`]). A store lost for good keeping the
-    /// letter is [`Answer::Lost`]: the bus ends its serve on it (decision
-    /// 14.164).
-    pub(crate) async fn project_served<S: Store>(
-        &self,
-        store: &S,
-        (name, handler): (&str, &dyn DynProjectorHandler),
-        book: &EventBook,
-        (at, attempt, last): (Option<(&Cover, u64)>, u32, bool),
-        now: prost_types::Timestamp,
-    ) -> Result<(), BusAnswer> {
-        let request = cpb::ProjectRequest {
-            events: Some(book.clone()),
-        };
-        let (error, retryable) = match project_once(name, handler, &request).await {
-            Ok(()) => return Ok(()),
-            Err(failed) => failed,
-        };
-        let error = KernelError::Router(error);
-        let failure = Report::of(&error);
-        if retryable && !last {
-            return Err(BusAnswer::Held(failure));
-        }
-        let letters = CallLetters::new(self.dead_letters, Some(now));
-        let payload = Payload::RejectedEvents(book.clone());
-        let component = Component::projector(name);
-        match retryable {
-            true => write_at_cap(&letters, payload, component, Cause::Kernel(&error), attempt),
-            false => dead_letter::write(&letters, payload, component, Cause::Kernel(&error)),
-        }
-        let mut port = self.port(store, &letters);
-        let passes = self.projector_passes(name, &failure);
-        if let (false, Some((stream, _))) = (passes, at) {
-            let halts = self.halts_of(name);
-            alert_halt(halts, self.registry, &mut port, (name, stream)).await;
-        }
-        match port.write_letters(at).await {
-            Ok(()) if passes => Err(BusAnswer::Passed(failure)),
-            Ok(()) => Err(BusAnswer::Held(failure)),
-            Err(error) => Err(store_failed(error)),
-        }
-    }
-
-    /// One process manager a bus serves (`manager`, never one of the
-    /// registry's) on one event of `source` (`page`, as stored, the
-    /// position held at `recorded`): its step as an inline one's
-    /// ([`Run::run_manager`]: upcast, its instance read, its answer checked
-    /// and written with its position past the event and its outputs in the
-    /// outbox, in one write, then each output sent and its entry cleared),
-    /// then what it wrote settled, as after [`Kernel::handle`]. A framework
-    /// meta-event is never a trigger: its position is written alone. A
-    /// write another instance covered is the step done.
-    pub(crate) async fn manage_served<S: Store + Outbox>(
-        &self,
-        store: &S,
-        manager: &ProcessManagerEntry,
-        (source, recorded): (&Cover, u64),
-        page: &EventPage,
-        now: prost_types::Timestamp,
-    ) -> Result<Recorded, Failure<Infallible>> {
-        let sampled = sampled(now);
-        let letters = CallLetters::new(self.dead_letters, Some(sampled.now));
-        let mut port = self.port(store, &letters);
-        let mut run = Run::new(self, &sampled, &letters);
-        if angzarr_router::page_event(page).is_none() {
-            let position = Advance {
-                handler: &manager.name,
-                stream: source,
-                held: recorded,
-                next: page.plain_sequence() + 1,
-            };
-            // Landed or covered, the step is done.
-            let marked = step_mark(store, &position).await;
-            return marked
-                .map(|_| Recorded::default())
-                .map_err(|e| Failure::Kernel(KernelError::Store(e)));
-        }
-        let stepped = match run.parts(source, page, &[]).await {
-            Ok(parts) => {
-                let step = run.run_manager(&mut port, manager, source, (recorded, &parts), &[]);
-                step.await
-            }
-            Err(failed) => Err(failed),
-        };
-        self.settled(run, &mut port, stepped).await
-    }
-
-    /// Keep the dead letter of `component`'s (a subscription's) delivery at
-    /// `sequence` of `stream`, waiting on `missing`, which no source has
-    /// ([`KernelError::PredecessorMissing`]), placed at the delivery.
-    pub(crate) async fn missing_served<S: Store>(
-        &self,
-        store: &S,
-        component: Component<'_>,
-        (stream, sequence, missing): (&Cover, u64, u64),
-        now: prost_types::Timestamp,
-    ) -> Result<(), StoreError> {
-        let letters = CallLetters::new(self.dead_letters, Some(now));
-        let error = KernelError::PredecessorMissing {
-            stream: Box::new(stream.clone()),
-            sequence,
-            missing,
-        };
-        let payload = Payload::RejectedEvents(EventBook {
-            cover: Some(stream.clone()),
-            ..EventBook::default()
-        });
-        dead_letter::write(&letters, payload, component, Cause::Kernel(&error));
-        let mut port = self.port(store, &letters);
-        port.write_letters(Some((stream, sequence))).await
-    }
 }
 
-impl Run<'_> {
-    /// `delivered`, refused with `rejected`: its policy's ReactToRefusal
-    /// answers as React does (decision 14.140), its outputs checked and
-    /// stamped ([`Run::react_to_refusal`]), which replace the refused
-    /// command's outbox `entry` in one write, and are relayed in turn.
-    /// ReactToRefusal's failure is the policy's bug, the refused command
-    /// dead-lettered and its entry cleared. Of the failures, a store failure
-    /// whatever failed before it, else the first ([`keep_failure`]); the
-    /// entry is done either way.
-    pub(super) async fn translated<S: Store>(
-        &mut self,
-        port: &mut StorePort<'_, S>,
-        policy: &PolicyEntry,
-        event: &EventBook,
-        entry: &OutboxEntry,
-        (rejected, delivered): (&Rejected, &Identified),
-    ) -> Option<StepError> {
-        let store = |e| Some(StepError::Kernel(KernelError::Store(e)));
-        let refused = (rejected.refusal_object(), delivered);
-        let orders = match self.react_to_refusal(policy, event, refused).await {
-            Ok(orders) => orders,
-            Err(failed) => {
-                let trigger = trigger_of(delivered);
-                let at = process_manager::placed_at(&trigger);
-                let cleared = port.clear_entry(policy.name(), &entry.id, at);
-                return cleared.await.map_or_else(store, |()| Some(failed));
-            }
-        };
-        let replacing: Vec<OutboxEntry> = orders
-            .iter()
-            .map(|order| process_manager::entry(policy.name(), order))
-            .collect();
-        let swap = port.replace_entry(policy.name(), &entry.id, &replacing);
-        if let Err(e) = swap.await {
-            return store(e);
-        }
-        let policy = OutboxOwner::Policy(policy);
-        let relayed = self.relay_entries(port, policy, event, orders, &replacing, &[]);
-        Box::pin(relayed).await.err().map(|(_, error)| error)
-    }
-}
+#[cfg(test)]
+#[path = "served.test.rs"]
+mod tests;
 
-/// The trigger `delivered`, a policy's reaction, answers.
-fn trigger_of(delivered: &Identified) -> EventRef {
-    delivered.causation().cloned().unwrap_or_default()
-}
+// What a policy sends, answered within its event's step.
+#[cfg(test)]
+#[path = "direct.test.rs"]
+mod direct_tests;
 
-/// What a served step samples: `now`, and no minted id (no command of its
-/// own is identified by one).
-fn sampled(now: prost_types::Timestamp) -> Sampled {
-    Sampled {
-        now,
-        command_id: angzarr_proto::v1::Uuid::default(),
-    }
-}
+// A delete that a policy sends.
+#[cfg(test)]
+#[path = "answered_deletes.test.rs"]
+mod answered_deletes_tests;
 
-/// What a bus is answered for a step that failed on `error`, a store
-/// failure: [`BusAnswer::Lost`] for a store lost for good (decision
-/// 14.164), its serve to end on it; held, as the kernel's store failure,
-/// for any other.
-pub(crate) fn store_failed(error: StoreError) -> BusAnswer {
-    match error {
-        StoreError::Lost { cause } => BusAnswer::Lost(cause),
-        error => BusAnswer::Held(Report::of(&KernelError::Store(error))),
-    }
-}
+// A few tries, and then the event is left until its stream is looked at again.
+#[cfg(test)]
+#[path = "tries.test.rs"]
+mod tries_tests;
+
+// The one log line of each command and fact that arrives.
+#[cfg(test)]
+#[path = "arrivals.test.rs"]
+mod arrivals_tests;
+
+// A fact that any aggregate may take.
+#[cfg(test)]
+#[path = "shared_facts.test.rs"]
+mod shared_facts_tests;
+
+// What a caller who waits for a policy or a reactor is told.
+#[cfg(test)]
+#[path = "waited.test.rs"]
+mod waited_tests;
+
+// A command whose refusal was compensated, its event handled again.
+#[cfg(test)]
+#[path = "compensated.test.rs"]
+mod compensated_tests;

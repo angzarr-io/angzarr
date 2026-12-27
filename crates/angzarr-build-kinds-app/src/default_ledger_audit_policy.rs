@@ -18,17 +18,15 @@ impl LedgerAuditPolicy for DefaultLedgerAuditPolicy {
         Ok(Outputs::new().send_to(audit, RunAudit {}))
     }
 
-    /// A refused RunAudit is the ledger's Arrived, to the ledger it came
-    /// from; the refusal, the choice of RunAudit's two types, is printed as
+    /// A refused RunAudit is compensated with the ledger's Arrived; the refusal, the choice of RunAudit's two types, is printed as
     /// it is handed over.
     fn refused(
         &self,
         _command: LedgerAuditPolicyCommand,
         refusal: LedgerAuditPolicyRefusal,
-        ctx: &Refused,
-    ) -> Result<Outputs<LedgerAuditPolicyRefusalSends>, Bug> {
+        _ctx: &Refused,
+    ) -> Result<Option<Arrived>, Bug> {
         println!("audit refused: {refusal:?}");
-        let ledger = LedgerRoot::of(ctx.source_root());
-        Ok(Outputs::new().send_to(ledger, Arrived {}))
+        Ok(Some(Arrived {}))
     }
 }

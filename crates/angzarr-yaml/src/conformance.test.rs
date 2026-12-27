@@ -31,7 +31,15 @@ use super::*;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use file_system::{Fs, Kind};
+
 const SUITE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/yaml-test-suite");
+/// The real filesystem the suite's files are read from (they are this
+/// crate's own, under `SUITE`).
+fn fs() -> file_system::Os {
+    file_system::Os::new(os::host(), Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap()
+}
+
 const UNSUPPORTED: &str = include_str!("../testdata/yaml-test-suite-unsupported.txt");
 
 /// How a case came out.
@@ -69,24 +77,26 @@ impl Outcome {
 /// Every case directory: one holding an `in.yaml`, named by its path under
 /// the suite (`2G84/00`).
 fn cases() -> Vec<String> {
-    fn walk(dir: &Path, root: &Path, out: &mut Vec<String>) {
-        let mut entries: Vec<PathBuf> = std::fs::read_dir(dir)
+    fn walk(fs: &dyn Fs, dir: &Path, root: &Path, out: &mut Vec<String>) {
+        let entries: Vec<PathBuf> = fs
+            .read_dir(dir)
             .unwrap_or_else(|e| panic!("{}: {e}", dir.display()))
-            .map(|e| e.unwrap().path())
-            .filter(|p| p.is_dir())
+            .into_iter()
+            .filter(|e| e.kind == Kind::Dir)
+            .map(|e| dir.join(e.name))
             .collect();
-        entries.sort();
         for p in entries {
-            if p.join("in.yaml").is_file() {
+            let case = fs.metadata(&p.join("in.yaml"));
+            if case.is_ok_and(|meta| meta.kind == Kind::File) {
                 let id = p.strip_prefix(root).unwrap().to_string_lossy();
                 out.push(id.replace('\\', "/"));
             }
-            walk(&p, root, out);
+            walk(fs, &p, root, out);
         }
     }
     let root = Path::new(SUITE);
     let mut out = Vec::new();
-    walk(root, root, &mut out);
+    walk(&fs(), root, root, &mut out);
     out
 }
 
@@ -231,11 +241,13 @@ fn without_markers(src: &str) -> Option<String> {
 
 fn outcome(id: &str) -> Outcome {
     let dir = Path::new(SUITE).join(id);
+    let fs = fs();
     let read = |name: &str| {
-        std::fs::read_to_string(dir.join(name)).unwrap_or_else(|e| panic!("{id}/{name}: {e}"))
+        fs.read_to_string(&dir.join(name))
+            .unwrap_or_else(|e| panic!("{id}/{name}: {e}"))
     };
     let src = read("in.yaml");
-    if dir.join("error").exists() {
+    if fs.exists(&dir.join("error")).unwrap() {
         let src = without_markers(&src)
             .or_else(|| without_marker_before_text(&src))
             .unwrap_or(src);

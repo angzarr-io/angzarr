@@ -21,7 +21,10 @@
 //!   creates it, finding no store where there is no file.
 //! - Both migrate a store older than the build, backing it up first, as the
 //!   opener's [`Settings`] say (by default: migrate, the backup beside the
-//!   store), or refuse it untouched when they say so; both refuse,
+//!   store, taken with the host's backer, [`Settings::backer`]: its time
+//!   names it and its filesystem, where SQLite has the store, makes it;
+//!   given none, such a store is migrated with no backup), or refuse it
+//!   untouched when they say so; both refuse,
 //!   untouched, a store newer than the build or one a migration failed or
 //!   changed in. This crate writes no SQL and takes no backup of its own.
 //! - A store written before the embedded store existed (an earlier event
@@ -129,7 +132,7 @@ impl Opener {
                 })?;
         }
         let real = self.real(path)?;
-        refuse_if_predates_embedded(&real, path, &self.settings).await?;
+        refuse_if_predates_embedded(&*self.fs, path, &self.settings).await?;
         let held = connect::to_write(&real, &self.settings)
             .await
             .map_err(OpenError::Store)?;
@@ -140,9 +143,9 @@ impl Opener {
     /// migrated if need be); `None` if there is no file there, and nothing
     /// is made.
     pub async fn open_existing(&self, path: &Path) -> Result<Option<SqliteConnections>, OpenError> {
-        let real = self.real(path)?;
-        refuse_if_predates_embedded(&real, path, &self.settings).await?;
-        match connect::to_read(&real, &self.settings)
+        self.real(path)?;
+        refuse_if_predates_embedded(&*self.fs, path, &self.settings).await?;
+        match connect::to_read(&*self.fs, path, &self.settings)
             .await
             .map_err(OpenError::Store)?
         {
@@ -203,13 +206,15 @@ impl Opener {
     /// level. A file too damaged to open is damage, not a failure to check.
     /// Async: a caller with no runtime of its own runs it on one.
     pub async fn check(&self, path: &Path) -> Result<Checked, OpenError> {
-        let real = self.real(path)?;
+        // Placed first: a path the filesystem cannot place is keyed
+        // `Unplaced`, never as the store's error.
+        self.real(path)?;
         let damaged_file = SqlError::DamagedFile {
             errno: 0,
             detail: String::new(),
         }
         .code();
-        let integrity = match connect::integrity_at(&real, &self.settings).await {
+        let integrity = match connect::integrity_at(&*self.fs, path, &self.settings).await {
             Ok(Some(integrity)) => integrity,
             Ok(None) => return Ok(Checked::Absent),
             Err(StoreError::Damaged { cause }) if cause.code == damaged_file => {
@@ -243,16 +248,16 @@ fn restrict_failed(path: &Path, error: &io::Error) -> OpenError {
     }
 }
 
-/// The store at `real` (`path` as the caller names it), refused if it is an
+/// The store at `path` on `fs`, refused if it is an
 /// earlier event store's, naming its backup: its ledger, read without
 /// opening it, holds only the first migration, which that store's first is
 /// blob-identical to.
 async fn refuse_if_predates_embedded(
-    real: &Path,
+    fs: &dyn Fs,
     path: &Path,
     settings: &Settings,
 ) -> Result<(), OpenError> {
-    let ledger = connect::ledger_at(real, settings)
+    let ledger = connect::ledger_at(fs, path, settings)
         .await
         .map_err(OpenError::Store)?;
     let predates = ledger.is_some_and(|ledger| ledger.iter().map(|r| r.version).eq([1]));
@@ -268,18 +273,12 @@ async fn refuse_if_predates_embedded(
 }
 
 /// angzarr-ports' cause as coded-diagnostic's report: its code, and its
-/// args with each cause nested.
+/// args as angzarr-ports converts them (each cause nested, a list of
+/// errors a list).
 fn ported(cause: &angzarr_ports::Cause) -> Report {
-    cause
-        .args
-        .iter()
-        .fold(Report::new(cause.code), |report, (name, arg)| match arg {
-            angzarr_ports::Arg::Uint(n) => report.arg(*name, *n),
-            angzarr_ports::Arg::Str(s) => report.arg(*name, s.as_str()),
-            angzarr_ports::Arg::Cause(c) => {
-                report.arg(*name, coded_diagnostic::Arg::Nested(Box::new(ported(c))))
-            }
-        })
+    (cause.args.iter()).fold(Report::new(cause.code), |report, (name, arg)| {
+        report.arg(*name, coded_diagnostic::Arg::from(arg.clone()))
+    })
 }
 
 #[cfg(test)]

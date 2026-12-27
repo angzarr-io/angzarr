@@ -1,6 +1,7 @@
 # cargo-mutants (https://mutants.rs) and Cherenkov, for the embedded family:
-# `just mutants-push` and `just mutants-staged` (by hand; no git hook runs
-# mutation) and `just mutants-all` (the full pass, weekly in CI).
+# `just mutants-all` (the full pass, weekly in CI; no git hook runs mutation),
+# and `just mutants-push` and `just mutants-staged` (the owner's own use, not
+# for agents or routine work).
 #
 # Test code is not mutated: a test is what judges a mutant, so a mutant in
 # one measures the measure. The glob names every test file, whatever cfg
@@ -39,13 +40,6 @@ exclude_re = [
     # outright (cargo-mutants, named at the arm's start) is not excluded: a
     # conflict would then meet the retryable-store arm.
     'crates/angzarr-embedded/src/handle\.rs:\d+:77: delete match arm Failure::Kernel\(KernelError::Store\(StoreError::Conflict\s*\{\s*\.\.\s*\}\s*\)\) in (\w+::)*failure_class$',
-    # trigger_of only places the letters a relayed refusal's failing
-    # ReactToRefusal raised: its one letter, rejected_refusal, names its own
-    # place (the trigger's stream, the refused command's id), so a default
-    # trigger places it alike (served.rs's translated; the bus test
-    # a_relayed_refusal_its_callback_fails_on_is_dead_lettered_in_the_store_and_cleared
-    # reaches it, and passes under the mutant).
-    'crates/angzarr-embedded/src/served\.rs:\d+:\d+: replace (\w+::)*trigger_of -> EventRef with Default::default\(\)$',
     # angzarr-store-sql
     # instant_column's saturation picks its end by the sign of a nanosecond
     # count no i64 holds: it is never 0 there (0 converts), so `< 0` and
@@ -58,9 +52,8 @@ exclude_re = [
     # with that error, only later. No test can tell the two apart.
     'crates/angzarr-store-sqlite/src/sqlite\.rs:\d+:\d+: replace match guard busy\(&error\) with true in into_wal$',
     'crates/angzarr-store-sqlite/src/sqlite\.rs:\d+:\d+: replace busy -> bool with true$',
-    # purge's "nothing past the last tombstone or fork" test. `from` is one
-    # past the edition's first own row or the last tombstone, each a row of
-    # the stream, and `actual` is the stream's next sequence, past every
+    # purge's "nothing past the last tombstone" test. `from` is one
+    # past the last tombstone, a row of the stream, or 0, and `actual` is the stream's next sequence, past every
     # row: `actual` is never below `from`, so `<=` and `==` choose alike.
     'crates/angzarr-store-sqlite/src/sqlite\.rs:\d+:\d+: replace <= with == in <impl angzarr_ports::Purge for SqliteStore>::purge$',
     # angzarr-embedded-host

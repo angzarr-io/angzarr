@@ -28,14 +28,19 @@
 //! still run to its end. Nothing here reads a clock: the host's timer is
 //! the only one.
 //!
+//! The watch also holds whether its store's medium takes writes
+//! ([`Medium`]), told by the same store: `UNWRITABLE` holds for the store
+//! while its medium refuses them (decision 14.200).
+//!
+//! An operator is alerted of each ([`crate::log`]): of a write that hangs once,
+//! as it is found out, and of a medium at each write that it refuses.
+//!
 //! Every store has a watch of its own, its writes' alone, made of the
-//! runtime's [`WriteWatches`] by the store's name (the owner's ruling of
-//! 2026-12-16): WRITER_WEDGED holds while a write of any store is wedged,
-//! its failure [`WriterWedged`] naming the store, and STORE_LOCKED while
-//! any store is locked by another process; one store's writes never clear
-//! another's.
+//! runtime's [`WriteWatches`] by the store's name (the owner's
+//! ruling): each condition is set and cleared for that store alone, so one
+//! store's writes never clear another's.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -44,11 +49,13 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use angzarr_ports::runtime_readiness::RuntimeConditions;
-use angzarr_ports::{StoreError, WriteLockHook};
+use angzarr_ports::{SignedDuration, StoreError, Time, TimeLimit, WriteLockHook};
 use angzarr_proto::v1::{Diagnostic, RuntimeCondition};
 
-use crate::diagnostic::DiagnosticToWire;
-use crate::Wait;
+use crate::log::{store_in_trouble, InTrouble};
+use crate::medium::{Landed, Medium};
+use angzarr_coordinator_base::DiagnosticToWire;
+use coded_diagnostic::Diagnostic as _;
 
 /// The default `wedged_write_factor`: three lock waits.
 pub const DEFAULT_WEDGED_WRITE_FACTOR: u32 = 3;
@@ -58,8 +65,9 @@ pub const DEFAULT_WEDGED_WRITE_FACTOR: u32 = 3;
 pub const LEAST_WEDGED_WRITE_FACTOR: u32 = 2;
 
 /// The wedge bound: `factor` times the store's `lock_wait`.
-pub fn wedge_bound(lock_wait: Duration, factor: u32) -> Duration {
-    lock_wait.saturating_mul(factor)
+pub fn wedge_bound(lock_wait: impl Into<TimeLimit>, factor: u32) -> SignedDuration {
+    let lock_wait = Duration::from(lock_wait.into());
+    TimeLimit::from(lock_wait.saturating_mul(factor)).into()
 }
 
 /// What a [`WriteWatch`] holds.
@@ -130,31 +138,25 @@ impl coded_diagnostic::Diagnostic for WriterWedged {
     }
 }
 
-/// Which of a runtime's stores are wedged and which locked, by name.
-#[derive(Default)]
-struct Judged {
-    wedged: BTreeSet<String>,
-    /// Each locked store's last contention, as the wire carries it.
-    locked: BTreeMap<String, Diagnostic>,
-}
-
 /// A runtime's watches of its stores' writes, one per store
-/// ([`WriteWatches::watch_of`]), setting and clearing `WRITER_WEDGED` and
-/// `STORE_LOCKED` on its conditions: each holds while any store's watch
-/// says so, `WRITER_WEDGED`'s failure naming a wedged store
-/// ([`WriterWedged`]), `STORE_LOCKED`'s a locked store's last contention.
+/// ([`WriteWatches::watch_of`]), setting and clearing `WRITER_WEDGED`,
+/// `STORE_LOCKED` and `UNWRITABLE` on its conditions, each for the store that it is
+/// of: `WRITER_WEDGED`'s failure [`WriterWedged`], `STORE_LOCKED`'s the store's last
+/// contention, `UNWRITABLE`'s the last refusal by its medium.
 pub struct WriteWatches {
     conditions: RuntimeConditions,
-    judged: Mutex<Judged>,
+    /// Held from finding how a store stands until its condition says so, so that
+    /// what is said last is what is so. Locked before what a store's watch holds,
+    /// never after.
+    judging: Mutex<()>,
 }
 
 impl WriteWatches {
-    /// The watches of a runtime whose conditions are `conditions`: no
-    /// store wedged or locked.
+    /// The watches of a runtime whose conditions are `conditions`.
     pub fn new(conditions: RuntimeConditions) -> Arc<WriteWatches> {
         Arc::new(WriteWatches {
             conditions,
-            judged: Mutex::default(),
+            judging: Mutex::default(),
         })
     }
 
@@ -165,61 +167,24 @@ impl WriteWatches {
             watches: Arc::clone(self),
             store: store.into(),
             held: Mutex::default(),
+            medium: Medium::default(),
         })
     }
 
-    fn judged(&self) -> MutexGuard<'_, Judged> {
-        self.judged.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    /// `store` wedged (or no longer): `WRITER_WEDGED` set naming the
-    /// first store wedged, by name, or cleared once none is.
-    fn wedged(&self, store: &str, wedged: bool) {
-        let mut judged = self.judged();
-        match wedged {
-            true => judged.wedged.insert(store.to_string()),
-            false => judged.wedged.remove(store),
-        };
-        match judged.wedged.first() {
-            Some(first) => {
-                let failure = WriterWedged {
-                    store: first.clone(),
-                };
-                (self.conditions).set(RuntimeCondition::WriterWedged, Some(failure.to_wire()));
-            }
-            None => self.conditions.clear(RuntimeCondition::WriterWedged),
-        }
-    }
-
-    /// `store` locked by another process, `last` its last contention, or
-    /// no longer (`None`): `STORE_LOCKED` set with the contention just
-    /// seen, or a store still locked, or cleared once none is.
-    fn locked(&self, store: &str, last: Option<Diagnostic>) {
-        let mut judged = self.judged();
-        let failure = match last {
-            Some(last) => {
-                judged.locked.insert(store.to_string(), last.clone());
-                Some(last)
-            }
-            None => {
-                judged.locked.remove(store);
-                judged.locked.values().next().cloned()
-            }
-        };
-        match failure {
-            Some(failure) => (self.conditions).set(RuntimeCondition::StoreLocked, Some(failure)),
-            None => self.conditions.clear(RuntimeCondition::StoreLocked),
-        }
+    fn judging(&self) -> MutexGuard<'_, ()> {
+        self.judging.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
 /// A runtime's watch of one store's writes holding its write lock: the
 /// hook the store is written with, told each write's outcome, judging
-/// that store wedged or locked for its runtime's [`WriteWatches`].
+/// that store wedged, locked or unwritable for its runtime's
+/// [`WriteWatches`].
 pub struct WriteWatch {
     watches: Arc<WriteWatches>,
     store: String,
     held: Mutex<Held>,
+    medium: Medium,
 }
 
 impl WriteWatch {
@@ -235,6 +200,29 @@ impl WriteWatch {
         &self.store
     }
 
+    /// Whether its store's medium takes writes.
+    pub(crate) fn medium(&self) -> &Medium {
+        &self.medium
+    }
+
+    /// Its store's medium refused a write, `error`: `UNWRITABLE` set, and
+    /// alerted.
+    pub(crate) fn refused(&self, error: &StoreError) {
+        self.medium.refused(|| {
+            let (unwritable, refusal) = (RuntimeCondition::Unwritable, error.to_wire());
+            (self.watches.conditions).set(unwritable, &self.store, Some(refusal));
+        });
+        store_in_trouble(&self.store, InTrouble::Unwritable, error.code(), error);
+    }
+
+    /// A write of its store's was answered well, saying `landed` of the
+    /// medium: `UNWRITABLE` cleared for this store if it takes writes.
+    pub(crate) fn landed(&self, landed: Landed) {
+        let unwritable = RuntimeCondition::Unwritable;
+        let takes_writes = || self.watches.conditions.clear(unwritable, &self.store);
+        self.medium.landed(landed, takes_writes);
+    }
+
     fn held(&self) -> MutexGuard<'_, Held> {
         self.held.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -243,18 +231,45 @@ impl WriteWatch {
     /// tick before this one as well has held the lock past the bound, and
     /// sets `WRITER_WEDGED`, naming its store; contention lasting since the tick before this
     /// one as well, with no write of this process holding the lock, sets
-    /// `STORE_LOCKED`, the last contention its failure.
+    /// `STORE_LOCKED`, the last contention its failure. Each is alerted as it
+    /// begins.
     pub fn tick(&self) {
-        let (wedged, locked) = {
-            let mut held = self.held();
-            held.ticks += 1;
-            (held.wedged(), held.locked().cloned())
+        self.held().ticks += 1;
+        let failure = WriterWedged {
+            store: self.store.clone(),
         };
-        if wedged {
-            self.watches.wedged(&self.store, true);
+        let wedged = || self.held().wedged().then(|| failure.to_wire());
+        if (self.found(RuntimeCondition::WriterWedged, wedged)).is_some() {
+            store_in_trouble(&self.store, InTrouble::Wedged, failure.code(), &failure);
         }
-        if let Some(last) = locked {
-            self.watches.locked(&self.store, Some(last));
+        let locked = || self.held().locked().cloned();
+        if let Some(last) = self.found(RuntimeCondition::StoreLocked, locked) {
+            store_in_trouble(&self.store, InTrouble::Locked, &last.code, &last);
+        }
+    }
+
+    /// `condition` set for its store with its `failure`, asked while nothing else
+    /// is judged, so that nothing changes before it is said. That failure, if it did
+    /// not hold before.
+    fn found(
+        &self,
+        condition: RuntimeCondition,
+        failure: impl FnOnce() -> Option<Diagnostic>,
+    ) -> Option<Diagnostic> {
+        let _judging = self.watches.judging();
+        let failure = failure()?;
+        let conditions = &self.watches.conditions;
+        let before = conditions.holds_for(condition, &self.store);
+        conditions.set(condition, &self.store, Some(failure.clone()));
+        (!before).then_some(failure)
+    }
+
+    /// `condition` cleared for its store, if it is `over`, asked as in
+    /// [`Self::found`].
+    fn cleared(&self, condition: RuntimeCondition, over: impl FnOnce() -> bool) {
+        let _judging = self.watches.judging();
+        if over() {
+            self.watches.conditions.clear(condition, &self.store);
         }
     }
 
@@ -279,7 +294,7 @@ impl WriteWatch {
     /// broken, and `STORE_LOCKED` cleared.
     pub(crate) fn committed(&self) {
         self.answered();
-        self.watches.locked(&self.store, None);
+        self.cleared(RuntimeCondition::StoreLocked, || true);
     }
 
     /// A write of this process was answered other than by contention: the
@@ -288,17 +303,23 @@ impl WriteWatch {
         self.held().contended = None;
     }
 
-    /// Ticks once every `bound` on `wait`, the host's timer, while a write
+    /// Ticks once every `bound` on `wait`, the host's time, while a write
     /// holds the lock or contention lasts, until `stop` resolves; yielding
     /// between ticks.
-    pub async fn watch(&self, wait: &dyn Wait, bound: Duration, stop: impl Future<Output = ()>) {
+    pub async fn watch(
+        &self,
+        wait: &dyn Time,
+        bound: impl Into<TimeLimit>,
+        stop: impl Future<Output = ()>,
+    ) {
+        let bound = Duration::from(bound.into());
         let mut stop = std::pin::pin!(stop);
         loop {
             let held = std::future::poll_fn(|cx| self.held_or_stopped(cx, stop.as_mut())).await;
             if !held {
                 return;
             }
-            let mut waited = wait.wait(bound);
+            let mut waited = wait.sleep(bound);
             let stopped = std::future::poll_fn(|cx| {
                 if stop.as_mut().poll(cx).is_ready() {
                     return Poll::Ready(true);
@@ -310,7 +331,7 @@ impl WriteWatch {
                 return;
             }
             self.tick();
-            Yielded(false).await;
+            Yielded::default().await;
         }
     }
 
@@ -351,20 +372,15 @@ impl WriteLockHook for WriteWatch {
     }
 
     fn released(&self, taken: u64) {
-        let wedged = {
-            let mut held = self.held();
-            held.in_flight.remove(&taken);
-            held.wedged()
-        };
-        if !wedged {
-            self.watches.wedged(&self.store, false);
-        }
+        self.held().in_flight.remove(&taken);
+        self.cleared(RuntimeCondition::WriterWedged, || !self.held().wedged());
     }
 }
 
 /// Pending once, waking itself: its task yields to the others on its
 /// thread, whatever runs it.
-struct Yielded(bool);
+#[derive(Default)]
+pub(crate) struct Yielded(bool);
 
 impl Future for Yielded {
     type Output = ();

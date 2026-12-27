@@ -9,15 +9,17 @@
 //! stands in for FULL against NORMAL: it bounds from above what skipping
 //! fsync at commit buys.
 
+use angzarr_embedded::Settings;
 use std::convert::Infallible;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
-use angzarr_embedded::{Answer, Failure, Kernel, Registry, SnapshotPolicy};
-use angzarr_embedded_host::{App, OneStore};
+use angzarr_embedded::{Answer, Failure, Kernel, SnapshotPolicy};
+use angzarr_embedded_host::App;
 use angzarr_store_sqlite::SqliteStore;
+use file_system::Fs;
 use test_dir::{OnPanic, TestDir};
 
 use crate::aggregate::{self, Tally};
@@ -58,7 +60,9 @@ impl Backing {
             Backing::Disk => disk_base(),
             Backing::Tmpfs => ram_base(),
         };
-        std::fs::create_dir_all(&base).expect("the bench base directory is made");
+        real()
+            .create_dir_all(&base, os::Mode::DIR)
+            .expect("the bench base directory is made");
         TestDir::under(&base, "angzarr-bench", OnPanic::Remove)
     }
 }
@@ -103,7 +107,7 @@ impl Snapshots {
 
     pub fn policy(self) -> SnapshotPolicy {
         match self {
-            Snapshots::EveryWrite => SnapshotPolicy::every_write(),
+            Snapshots::EveryWrite => SnapshotPolicy::every(std::num::NonZeroU64::MIN),
             // Never: the interval is never reached.
             Snapshots::Never => SnapshotPolicy::every(std::num::NonZeroU64::MAX),
         }
@@ -129,15 +133,14 @@ impl Via {
 /// A store at `path` and the way commands are sent to it, each boxed: the
 /// two differ in size by more than an enum should carry.
 pub enum Entry {
-    App(Box<App<OneStore<SqliteStore>>>),
+    App(Box<App<Arc<SqliteStore>>>),
     Kernel(Box<Direct>),
 }
 
 /// Commands sent through the kernel to the store directly.
 pub struct Direct {
     store: SqliteStore,
-    registry: Registry,
-    snapshots: SnapshotPolicy,
+    kernel: Kernel,
 }
 
 impl Entry {
@@ -148,19 +151,24 @@ impl Entry {
             .expect("the store opens");
         match via {
             Via::App => Entry::App(Box::new(
-                App::builder(OneStore::new(store), aggregate::registry())
-                    .spawn_on(std::sync::Arc::new(
-                        angzarr_embedded_host::TokioSpawn::current(),
-                    ))
-                    .snapshot_policy(snapshots)
-                    .start()
-                    .await
-                    .expect("the app starts"),
+                App::builder(
+                    Arc::new(store),
+                    aggregate::registry(),
+                    angzarr_embedded_host::TokioTime::new(),
+                )
+                .spawn_on(std::sync::Arc::new(
+                    angzarr_embedded_host::TokioSpawn::current(),
+                ))
+                .snapshot_policy(snapshots)
+                .start()
+                .await
+                .expect("the app starts"),
             )),
             Via::Kernel => Entry::Kernel(Box::new(Direct {
                 store,
-                registry: aggregate::registry(),
-                snapshots,
+                kernel: Kernel::new(
+                    Settings::new(aggregate::registry()).snapshot_policy(snapshots),
+                ),
             })),
         }
     }
@@ -174,13 +182,12 @@ impl Entry {
 
     pub async fn send(&self, root: u128, times: u32) -> Result<Answer, Failure<Infallible>> {
         let book = aggregate::add(root, next_id(), times);
-        let sampled = aggregate::sampled();
         match self {
-            Entry::App(app) => app.handle(book, &sampled).await,
+            Entry::App(app) => app.handle(book).await,
             Entry::Kernel(direct) => {
-                Kernel::new(&direct.registry)
-                    .snapshot_policy(&direct.snapshots)
-                    .handle::<Tally, _>(&direct.store, book, &sampled)
+                direct
+                    .kernel
+                    .handle::<Tally, _>(&direct.store, book, aggregate::NOW)
                     .await
             }
         }
@@ -204,4 +211,12 @@ pub fn report_statements(cell: &str, statements: u64, commands: u64) {
     }
     let per = statements as f64 / commands.max(1) as f64;
     println!("STATEMENTS {cell}: {per:.2} per command ({statements} over {commands})");
+}
+
+/// The real filesystem the benchmarks' files are reached through
+/// (rust-support's seam, CLAUDE.md, Layout): their databases are on the
+/// disk or tmpfs being measured. A relative path is the crate's.
+pub fn real() -> file_system::Os {
+    file_system::Os::new(os::host(), std::path::Path::new(env!("CARGO_MANIFEST_DIR")))
+        .expect("the manifest directory is absolute")
 }

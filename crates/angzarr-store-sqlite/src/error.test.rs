@@ -112,7 +112,7 @@ fn damage_shows_the_first_problem_and_counts_the_rest() {
 /// A failure reaches the ports as angzarr-ports' `StoreError`, this crate's
 /// code its `Cause`; SQLite's primary result code is its `errno` and its
 /// text, verbatim, its `ext_err_txt`, never wrapped in English of
-/// angzarr's (the owner's ruling, 2026-10-29).
+/// angzarr's (the owner's ruling).
 #[test]
 fn a_failure_reaches_the_ports_with_the_drivers_code_and_text() {
     let locked = SqlError::Unavailable {
@@ -180,9 +180,11 @@ fn every_cause_has_this_crates_code_once() {
             code!("damaged-file"),
             code!("no-data-version"),
             code!("connection-lost"),
+            code!("another-store"),
             code!("bad-root"),
-            code!("bad-dead-letter-place"),
-            code!("bad-replay-outcome"),
+            code!("bad-identity"),
+            code!("bad-installed-on"),
+            code!("bad-column"),
         ]
     );
     assert_eq!(
@@ -337,16 +339,18 @@ fn class_of(error: &StoreError) -> &'static str {
         } => "unwritable",
         StoreError::Lost { .. } => "lost",
         StoreError::Damaged { .. } => "damaged",
+        StoreError::TooLarge { .. } => "too large",
         other => panic!("not a failure to answer: {other:?}"),
     }
 }
 
 /// Decision 14.164's table for the reference adapter (`health.md` §5): a
 /// store's failure is classed by SQLite's whole extended result code, so a
-/// runtime drains for a full disk, restarts for a moved file or a failed
-/// fsync, alerts for damage, and does nothing for contention. A class read
+/// runtime pauses its handlers for a full disk, restarts for a moved file or a failed
+/// fsync, alerts for damage, tries a write too large no more, and does nothing
+/// for contention. A class read
 /// from the primary byte alone would restart for nothing (a failed fsync is
-/// an IOERR) and drain for a truncated file.
+/// an IOERR) and wait for room with a truncated file.
 #[test]
 fn a_failure_is_classed_by_sqlites_extended_result_code() {
     let table: &[(u64, &str)] = &[
@@ -369,11 +373,13 @@ fn a_failure_is_classed_by_sqlites_extended_result_code() {
         (11, "damaged"),     // SQLITE_CORRUPT
         (267, "damaged"),    // SQLITE_CORRUPT_VTAB
         (26, "damaged"),     // SQLITE_NOTADB
+        (18, "too large"),   // SQLITE_TOOBIG
     ];
     for (code, expected) in table {
         let error = unavailable(Coded(*code));
         let (StoreError::Unavailable { cause, .. }
         | StoreError::Lost { cause }
+        | StoreError::TooLarge { cause }
         | StoreError::Damaged { cause }) = &error
         else {
             panic!("{code}: {error:?}");

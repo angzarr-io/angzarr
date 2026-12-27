@@ -5,9 +5,9 @@
 use std::path::Path;
 
 use angzarr_build::{
-    BuildError, Existing, Includes, LayerPaths, Out, Protoc, ScaffoldConfig, Scaffolded,
-    adapters_into, adapters_with_into, json_into, markup_domain_into, markup_domain_with_into,
-    register_with_into, scaffold_with_into, wire_into, wire_with_into,
+    BuildError, Existing, Includes, LayerPaths, Out, Protoc, Scaffolded, adapters_into,
+    adapters_with_into, json_into, markup_domain_into, markup_domain_with_into, register_with_into,
+    scaffold_with_into, wire_into, wire_with_into,
 };
 
 use test_dir::TestDir;
@@ -51,7 +51,7 @@ fn test_wire_into_writes_prost_types_by_package() {
         &Includes::embedded(&[&fixtures()]),
     )
     .unwrap();
-    let source = std::fs::read_to_string(out.join("shop.v1.rs")).expect("shop.v1.rs");
+    let source = crate::disk::read_to_string(out.join("shop.v1.rs")).expect("shop.v1.rs");
     let file = syn::parse_file(&source).unwrap();
     assert!(
         file.items
@@ -74,7 +74,7 @@ fn test_wire_into_keeps_a_messages_comment_as_its_doc() {
         &Includes::embedded(&[&fixtures()]),
     )
     .unwrap();
-    let source = std::fs::read_to_string(out.join("kinds.v1.rs")).expect("kinds.v1.rs");
+    let source = crate::disk::read_to_string(out.join("kinds.v1.rs")).expect("kinds.v1.rs");
     assert!(
         source.contains("/// Two emits types (every handling a list, decision 14.75)."),
         "{source}"
@@ -109,11 +109,11 @@ fn test_markup_domain_with_into_writes_a_layer_per_package_each_at_its_path() {
     .unwrap();
     for package in packages {
         assert!(
-            out.join(format!("{package}.domain.rs")).exists(),
+            crate::disk::exists(out.join(format!("{package}.domain.rs"))),
             "{package}"
         );
     }
-    let order = std::fs::read_to_string(out.join("shapes.order.v1.domain.rs")).unwrap();
+    let order = crate::disk::read_to_string(out.join("shapes.order.v1.domain.rs")).unwrap();
     assert!(order.contains("Vec<crate::catalog::Item>"), "{order}");
 }
 
@@ -126,7 +126,7 @@ fn test_adapters_with_into_reads_each_packages_layer_at_its_path() {
         ("shapes.catalog.v1", "crate::catalog"),
         ("shapes.order.v1", "crate::order"),
     ];
-    let read = || std::fs::read_to_string(out.join("angzarr-adapters.rs")).unwrap();
+    let read = || crate::disk::read_to_string(out.join("angzarr-adapters.rs")).unwrap();
     adapters_with_into(
         &into(&real_fs(), &out),
         SHAPES,
@@ -173,7 +173,7 @@ fn test_register_with_into_reads_each_packages_interface_at_its_path() {
         &domain,
     )
     .unwrap();
-    let source = std::fs::read_to_string(out.join("angzarr-register.rs")).unwrap();
+    let source = crate::disk::read_to_string(out.join("angzarr-register.rs")).unwrap();
     assert!(
         source.contains("pub fn register_order<I: crate::order::Order>("),
         "{source}"
@@ -207,14 +207,13 @@ fn test_scaffold_with_into_imports_each_packages_layer_at_its_path() {
             wire: &[],
             domain: &domain,
         },
-        &ScaffoldConfig::default(),
     )
     .unwrap();
     assert!(
         done.contains(&Scaffolded::Created(src.join("default_order.rs"))),
         "{done:?}"
     );
-    let order = std::fs::read_to_string(src.join("default_order.rs")).unwrap();
+    let order = crate::disk::read_to_string(src.join("default_order.rs")).unwrap();
     assert!(order.contains("use crate::order::*;\n"), "{order}");
 }
 
@@ -230,7 +229,7 @@ fn test_json_into_writes_the_json_of_the_wire_types() {
     )
     .unwrap();
     assert!(
-        !out.join("angzarr-json.rs").exists(),
+        !crate::disk::exists(out.join("angzarr-json.rs")),
         "wire alone writes no JSON"
     );
     json_into(
@@ -240,7 +239,7 @@ fn test_json_into_writes_the_json_of_the_wire_types() {
         &[("json.v1", "crate::wire")],
     )
     .unwrap();
-    let source = std::fs::read_to_string(out.join("angzarr-json.rs")).unwrap();
+    let source = crate::disk::read_to_string(out.join("angzarr-json.rs")).unwrap();
     assert!(
         source.contains("impl JsonMessage for crate::wire::Plain"),
         "{source}"
@@ -385,7 +384,7 @@ fn test_every_error_displays_as_its_code_and_args() {
 fn test_protoc_works_in_the_scratch_directory_the_host_gives() {
     let dir = out_dir();
     let not_a_dir = dir.join("a-file");
-    std::fs::write(&not_a_dir, "").unwrap();
+    crate::disk::write(&not_a_dir, "").unwrap();
     let error = angzarr_build::component_names_in(
         &real_fs(),
         &["buyin/v1/wallet.proto"],
@@ -429,14 +428,16 @@ fn test_component_names_are_the_protos_with_their_application_names() {
     assert_eq!(
         names,
         [
-            s("buyin.v1.WalletState", "wallet"),
-            s("buyin.v1.BuyInState", "pmg-buyin"),
-            s("buyin.v1.TableState", "table"),
+            s("buyin.v1.Wallet", "wallet"),
+            s("buyin.v1.BuyIn", "buyin"),
+            s("buyin.v1.Table", "table"),
+            s("buyin.v1.TableBuyInPolicy", "policy-table-buyin"),
+            s("buyin.v1.WalletBuyInPolicy", "policy-wallet-buyin"),
             s("buyin.v1.BuyInWalletPolicy", "policy-buyin-wallet"),
             s("buyin.v1.WalletTablePolicy", "policy-wallet-table"),
         ]
     );
-    assert_eq!(std::fs::read_dir(&scratch).unwrap().count(), 0);
+    assert_eq!(crate::disk::entries(&scratch).unwrap().len(), 0);
 }
 
 #[test]
@@ -450,7 +451,7 @@ fn test_descriptors_into_writes_each_components_descriptor_with_the_version() {
         "2.0.0",
     )
     .unwrap();
-    let source = std::fs::read_to_string(out.join("angzarr-descriptors.rs"))
+    let source = crate::disk::read_to_string(out.join("angzarr-descriptors.rs"))
         .expect("angzarr-descriptors.rs");
     let file = syn::parse_file(&source).unwrap();
     assert!(
@@ -474,7 +475,7 @@ fn test_stand_ins_into_writes_the_remote_aggregates_stand_in() {
         &Includes::embedded(&[&fixtures()]),
     )
     .unwrap();
-    let source = std::fs::read_to_string(out.join("angzarr-stand-ins.rs")).unwrap();
+    let source = crate::disk::read_to_string(out.join("angzarr-stand-ins.rs")).unwrap();
     assert!(source.contains("impl CommandTarget for Wallet"), "{source}");
     assert!(source.contains("impl Decides<Hold> for Wallet"), "{source}");
 }
@@ -496,8 +497,8 @@ fn consumer_root(dir: &Path) -> String {
         .find(|f| f.path == OPTIONS)
         .expect("angzarr-proto embeds the options");
     let path = dir.join(OPTIONS);
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(
+    crate::disk::create_dir_all(path.parent().unwrap()).unwrap();
+    crate::disk::write(
         &path,
         format!("{}\nmessage {CONSUMER_MARK} {{}}\n", embedded.contents),
     )
@@ -514,7 +515,7 @@ fn test_wire_into_embedded_writes_the_embedded_options() {
         &Includes::embedded(&[&fixtures()]),
     )
     .unwrap();
-    assert!(out.join(EMBEDDED_OPTIONS).exists());
+    assert!(crate::disk::exists(out.join(EMBEDDED_OPTIONS)));
 }
 
 #[test]
@@ -554,16 +555,16 @@ fn test_an_own_root_holding_angzarrs_options_is_refused_vendored() {
 fn test_wire_into_vendored_does_not_resolve_a_stale_embedded_copy() {
     let out = out_dir();
     let stale = out.join("angzarr-proto/io/angzarr/v1/stale.proto");
-    std::fs::create_dir_all(stale.parent().unwrap()).unwrap();
-    std::fs::write(
+    crate::disk::create_dir_all(stale.parent().unwrap()).unwrap();
+    crate::disk::write(
         &stale,
         "syntax = \"proto3\";\npackage io.angzarr.v1;\nmessage Stale {}\n",
     )
     .unwrap();
     let own = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-stale-own"));
     let probe = Path::new(&*own.display().to_string()).join("probe/v1/probe.proto");
-    std::fs::create_dir_all(probe.parent().unwrap()).unwrap();
-    std::fs::write(
+    crate::disk::create_dir_all(probe.parent().unwrap()).unwrap();
+    crate::disk::write(
         &probe,
         "syntax = \"proto3\";\npackage probe.v1;\n\
          import \"io/angzarr/v1/stale.proto\";\nmessage Probe {}\n",
@@ -591,13 +592,13 @@ fn test_wire_into_vendored_reads_the_consumer_copy_and_writes_no_second_copy() {
         &Includes::vendored(&[&fixtures()], &root),
     )
     .unwrap();
-    let set = std::fs::read(out.join("angzarr.descriptors")).unwrap();
+    let set = crate::disk::read(out.join("angzarr.descriptors")).unwrap();
     assert!(
         String::from_utf8_lossy(&set).contains(CONSUMER_MARK),
         "the consumer's copy is the one protoc read"
     );
     assert!(
-        !out.join(EMBEDDED_OPTIONS).exists(),
+        !crate::disk::exists(out.join(EMBEDDED_OPTIONS)),
         "angzarr-proto's embedded options are not written beside the consumer's"
     );
 }
@@ -623,8 +624,8 @@ fn test_markup_domain_into_vendored_still_imports_the_codegen_options() {
     let root = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-consumer-codegen-root"));
     let root = consumer_root(&root);
     let probe = Path::new(&root).join("probe/v1/probe.proto");
-    std::fs::create_dir_all(probe.parent().unwrap()).unwrap();
-    std::fs::write(
+    crate::disk::create_dir_all(probe.parent().unwrap()).unwrap();
+    crate::disk::write(
         &probe,
         "syntax = \"proto3\";\npackage probe.v1;\n\
          import \"io/angzarr/v1/options.proto\";\n\
@@ -639,7 +640,7 @@ fn test_markup_domain_into_vendored_still_imports_the_codegen_options() {
         &[],
     )
     .unwrap();
-    let set = std::fs::read(out.join("angzarr.descriptors")).unwrap();
+    let set = crate::disk::read(out.join("angzarr.descriptors")).unwrap();
     assert!(String::from_utf8_lossy(&set).contains("io/angzarr/codegen/v1/codegen.proto"));
 }
 
@@ -649,8 +650,8 @@ fn test_markup_domain_into_vendored_still_imports_the_codegen_options() {
 fn importing_root(dir: &Path) -> String {
     let write = |name: &str, source: &str| {
         let path = dir.join(name);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(&path, source).unwrap();
+        crate::disk::create_dir_all(path.parent().unwrap()).unwrap();
+        crate::disk::write(&path, source).unwrap();
     };
     write(
         BETA,
@@ -685,13 +686,13 @@ fn test_wire_with_into_takes_an_imported_package_from_its_extern_path() {
         &[("beta.v1", "::some_crate::b")],
     )
     .unwrap();
-    let alpha = std::fs::read_to_string(out.join("alpha.v1.rs")).expect("alpha.v1.rs");
+    let alpha = crate::disk::read_to_string(out.join("alpha.v1.rs")).expect("alpha.v1.rs");
     assert!(alpha.contains("::some_crate::b::Shared"), "{alpha}");
     assert!(
-        !out.join("beta.v1.rs").exists(),
+        !crate::disk::exists(out.join("beta.v1.rs")),
         "no copy of the mapped package"
     );
-    let wire = std::fs::read_to_string(out.join("angzarr-wire.rs")).unwrap();
+    let wire = crate::disk::read_to_string(out.join("angzarr-wire.rs")).unwrap();
     assert!(!wire.contains("beta"), "{wire}");
     assert!(wire.contains("alpha.v1.rs"), "{wire}");
 }
@@ -720,7 +721,7 @@ fn test_wire_with_into_refuses_a_mapped_package_it_is_asked_to_generate() {
         }
     );
     assert!(
-        !out.join("angzarr-wire.rs").exists(),
+        !crate::disk::exists(out.join("angzarr-wire.rs")),
         "nothing is generated"
     );
 }

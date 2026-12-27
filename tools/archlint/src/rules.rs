@@ -5,6 +5,7 @@
 //! name  = "core-is-the-bottom"
 //! why   = "the engine core never reaches up into the C ABI layer"
 //! from  = ["angzarr_router::**"]          # modules the rule constrains
+//! except = ["angzarr_router::ffi"]        # optional: of those, the ones it does not
 //! scope = "all"                           # all | lib | test (default all)
 //! allow = []                              # optional: the ONLY workspace targets permitted
 //! deny  = ["angzarr_router_ffi::**", "std::ffi::**"]  # targets never permitted
@@ -17,7 +18,8 @@
 //!
 //! `allow` constrains edges into the workspace (workspace modules); edges to
 //! external crates are constrained only by `deny`. An edge from a module to
-//! itself is never a violation.
+//! itself is never a violation. A file with no rule, and a denied pattern that
+//! no path can match, are refused.
 
 use std::path::Path;
 
@@ -38,6 +40,8 @@ pub struct Rule {
     pub name: String,
     pub why: String,
     pub from: Vec<String>,
+    #[serde(default)]
+    pub except: Vec<String>,
     #[serde(default)]
     pub scope: ScopeSel,
     pub allow: Option<Vec<String>>,
@@ -74,6 +78,9 @@ pub struct Violation<'a> {
 
 pub fn parse(text: &str) -> Result<RulesFile, String> {
     let file: RulesFile = toml::from_str(text).map_err(|e| e.to_string())?;
+    if file.rules.is_empty() {
+        return Err("holds no rule".to_owned());
+    }
     for rule in &file.rules {
         if rule.allow.is_none() && rule.deny.is_empty() {
             return Err(format!(
@@ -84,21 +91,41 @@ pub fn parse(text: &str) -> Result<RulesFile, String> {
         if rule.from.is_empty() {
             return Err(format!("rule `{}` has an empty `from`", rule.name));
         }
+        if let Some(never) = rule.deny.iter().find(|pattern| !can_match(pattern)) {
+            return Err(format!(
+                "rule `{}` denies `{never}`, which no path can match",
+                rule.name
+            ));
+        }
     }
     Ok(file)
 }
 
-pub fn load(path: &Path) -> Result<RulesFile, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+/// Whether `pattern` is one that some path could match: names and wildcards
+/// between `::`. Whether what it names exists is not known here: archlint knows
+/// no external crate's contents, so a rules file's own test shows each of its
+/// denied names refusing something.
+fn can_match(pattern: &str) -> bool {
+    let written = |c: char| c.is_alphanumeric() || "_-#*".contains(c);
+    let segments = split(pattern);
+    !segments.is_empty() && segments.iter().all(|segment| segment.chars().all(written))
+}
+
+/// The rules file at `path`, read from `fs`.
+pub fn load(fs: &dyn file_system::Fs, path: &Path) -> Result<RulesFile, String> {
+    let text = fs
+        .read_to_string(path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
     parse(&text).map_err(|e| format!("{}: {e}", path.display()))
 }
 
-/// `from` patterns that match no module in the model: a rule that constrains
-/// nothing is a stale rule, reported as an error.
+/// `from` and `except` patterns that match no module in the model: a rule that
+/// constrains nothing, or excepts nothing, is a stale rule, reported as an
+/// error.
 pub fn unmatched_from<'a>(file: &'a RulesFile, model: &Model) -> Vec<(&'a str, &'a str)> {
     let mut out = Vec::new();
     for rule in &file.rules {
-        for pattern in &rule.from {
+        for pattern in rule.from.iter().chain(&rule.except) {
             if !model.modules.keys().any(|m| matches(pattern, m)) {
                 out.push((rule.name.as_str(), pattern.as_str()));
             }
@@ -123,7 +150,8 @@ pub fn check<'a>(file: &'a RulesFile, model: &'a Model) -> Vec<Violation<'a>> {
 }
 
 fn breaks(rule: &Rule, edge: &Edge, model: &Model) -> bool {
-    if !rule.scope.covers(edge.scope) || !rule.from.iter().any(|p| matches(p, &edge.from)) {
+    let names = |patterns: &[String]| patterns.iter().any(|p| matches(p, &edge.from));
+    if !rule.scope.covers(edge.scope) || !names(&rule.from) || names(&rule.except) {
         return false;
     }
     let hit = |p: &String| matches(&expand_self(p, &edge.from), &edge.to);

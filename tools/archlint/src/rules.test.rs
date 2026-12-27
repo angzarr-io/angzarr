@@ -94,9 +94,30 @@ fn parse_reads_scope_allow_and_deny() {
     );
 }
 
+/// Why: a rule over the whole workspace has one module that may do what it
+/// denies (the clock is read somewhere), and naming every other would let a new
+/// module go unseen.
+#[test]
+fn a_rule_leaves_out_the_modules_it_excepts() {
+    let f = parse(
+        "[[rule]]\nname='r'\nwhy='w'\nfrom=['**']\nexcept=['core_crate::time']\ndeny=['clock']\n",
+    )
+    .unwrap();
+    let m = model(vec![
+        edge("core_crate::time", "clock", Scope::Lib),
+        edge("core_crate::a", "clock", Scope::Lib),
+    ]);
+    let broken = check(&f, &m);
+    assert_eq!(broken.len(), 1);
+    assert_eq!(broken[0].edge.from, "core_crate::a");
+    let gone = model(vec![edge("core_crate::a", "clock", Scope::Lib)]);
+    assert_eq!(unmatched_from(&f, &gone), vec![("r", "core_crate::time")]);
+}
+
 #[test]
 fn load_reports_the_file_on_error() {
-    let err = load(std::path::Path::new("/nonexistent/archlint.toml")).unwrap_err();
+    let fs = file_system::Rooted::temp().unwrap();
+    let err = load(&fs, std::path::Path::new("/nonexistent/archlint.toml")).unwrap_err();
     assert!(err.starts_with("/nonexistent/archlint.toml:"), "{err}");
 }
 
@@ -218,4 +239,37 @@ fn self_patterns_stand_for_the_source_module() {
         names(&f, &m),
         vec![("r".to_string(), "core_crate::a::secret".to_string())]
     );
+}
+
+/// Why: a rules file emptied, by a bad merge or a wrong path, would hold the
+/// workspace to nothing and pass.
+#[test]
+fn a_file_with_no_rule_is_refused() {
+    for empty in ["", "# only a comment\n"] {
+        let err = parse(empty).unwrap_err();
+        assert!(err.contains("no rule"), "{err}");
+    }
+}
+
+/// Why: a denied pattern that no path can match denies nothing, and says
+/// nothing of it.
+#[test]
+fn a_denied_pattern_that_no_path_can_match_is_refused() {
+    let denying = |pattern: &str| {
+        parse(&format!(
+            "[[rule]]\nname='r'\nwhy='w'\nfrom=['a']\ndeny=['{pattern}']\n"
+        ))
+    };
+    for never in ["", "std:time", "std::time::Instant::now()", "std.time"] {
+        let err = denying(never).unwrap_err();
+        assert!(err.contains(&format!("`{never}`")), "{err}");
+    }
+    for may in [
+        "std::ffi::**",
+        "std::thread::sleep*",
+        "a::test#it",
+        "a::bin#my-tool",
+    ] {
+        assert!(denying(may).is_ok(), "{may}");
+    }
 }

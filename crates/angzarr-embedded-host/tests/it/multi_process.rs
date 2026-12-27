@@ -5,45 +5,42 @@
 //!
 //! Each "process" here is built as a host builds one: its own SQLite
 //! connections to the one database file (`connect::to_write`, a pool of its
-//! own), its own registry and its own `App`, and, where it serves a bus,
-//! its own `Bus` over that App's store and kernel, or the App's own
-//! (`AppBuilder::bus_from_store`). Nothing is shared between the two but
-//! the file.
+//! own), its own registry and its own `App`, its event handlers running
+//! beside that App's store, fed by that App's commits alone. Nothing is
+//! shared between the two but the file.
 //!
 //! Every race is forced, never timed: business code of one process stops
 //! at a gate ([`Gate`]) at the point the race needs, the other process
 //! runs to completion while it waits, and only then is the gate opened.
-//! Both run on one thread (`tokio::join!` in one task), so the order is the
+//! Both run on one thread (a current-thread runtime), so the order is the
 //! test's, every run.
 
 use std::future::Future;
-use std::num::NonZeroUsize;
-use std::pin::Pin;
+use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use angzarr_embedded::angzarr_bus::{
-    drain_to_heads, Bus as _, Credit, Following, Scope, Served, Subscription,
-};
 use angzarr_embedded::angzarr_router::cpb;
+use angzarr_embedded::angzarr_router::cpb::{
+    CommandHandlerService, PolicyService, ProjectorService,
+};
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::pb::RefusedCommand;
 use angzarr_embedded::angzarr_router::policy::{command, PolicyDispatch};
-use angzarr_embedded::angzarr_router::router::{
-    CommandHandler, DynProjectorHandler, PolicyComponent, ProcessManagerHandler, ProjectorHandler,
-};
+use angzarr_embedded::angzarr_router::send::BoxFuture;
+use angzarr_embedded::angzarr_router::Deadline;
+use angzarr_embedded::testing::to_end;
 use angzarr_embedded::v1::{
     command_page, component_descriptor, event_meta, AggregateDescriptor, ClientProvenance,
     CommandBook, CommandDescriptor, CommandPage, ComponentDescriptor, Cover, EventPage, EventRef,
-    PolicyDescriptor, ProcessManagerDescriptor, ProjectorDescriptor, Sequence, StateDescriptor,
-    Uuid,
+    PolicyDescriptor, ProjectorDescriptor, Sequence, StateDescriptor, Uuid,
 };
 use angzarr_embedded::{
-    ids, Answer, Any, Bus, BusPolicy, CatchUpScope, Handled, Host, Outbox, PositionKey,
-    PositionStore, Registry, Sampled, StreamRef, Timestamp, Wait,
+    ids, Answer, Any, DeadLetterStore, Handled, PositionKey, PositionStore, Registry, StreamRef,
+    Time,
 };
-use angzarr_embedded_host::{App, BusSubscription, OneStore};
+use angzarr_embedded_host::App;
 use angzarr_store_sqlite::{connect, SqliteStore};
 use test_dir::TestDir;
 use tokio::sync::oneshot;
@@ -52,16 +49,11 @@ const SEAT: &str = "test.table.v1.Seat";
 const SEATED: &str = "test.table.v1.Seated";
 const SIT_DOWN: &str = "test.player.v1.SitDown";
 const SAT_DOWN: &str = "test.player.v1.SatDown";
-const NOTED: &str = "test.seating.v1.Noted";
 
 /// The policy from the table to the player.
 const POLICY: &str = "saga-table-player";
-/// The process manager of the table, sitting the player down.
-const MANAGER: &str = "pm-seating";
 /// The projector of the table.
 const PROJECTOR: &str = "projector-table-seen";
-
-type BoxFuture<'a> = Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
 
 // ------------------------------------------------------------ the gate
 
@@ -194,34 +186,33 @@ impl OneEvent {
     }
 }
 
-impl CommandHandler for OneEvent {
-    fn name(&self) -> &str {
-        self.name
-    }
-
-    fn command_types(&self) -> Vec<String> {
-        vec![self.command.to_string()]
-    }
-
-    async fn handle(
-        &self,
-        request: &cpb::HandleRequest,
-    ) -> Result<cpb::HandleResponse, CodedError> {
-        let history = request.history.clone().unwrap_or_default();
-        let sequences = history.pages.iter().map(EventPage::plain_sequence);
-        self.decided_on.lock().unwrap().push(sequences.collect());
-        self.gate.pass().await;
-        Ok(cpb::HandleResponse {
-            answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
-                events: vec![any(self.event)],
-                state: None,
-            })),
-            rules_version: "1".to_string(),
+impl CommandHandlerService for OneEvent {
+    fn handle<'a>(
+        &'a self,
+        request: &'a cpb::HandleRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
+        Box::pin(async move {
+            let history = request.history.clone().unwrap_or_default();
+            let sequences = history.pages.iter().map(EventPage::plain_sequence);
+            self.decided_on.lock().unwrap().push(sequences.collect());
+            self.gate.pass().await;
+            Ok(cpb::HandleResponse {
+                answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
+                    events: vec![any(self.event)],
+                    state: None,
+                })),
+                rules_version: "1".to_string(),
+            })
         })
     }
 
-    async fn record(&self, _: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
-        unreachable!("it takes no facts")
+    fn record<'a>(
+        &'a self,
+        _: &'a cpb::RecordRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
+        Box::pin(async move { unreachable!("it takes no facts") })
     }
 }
 
@@ -250,12 +241,13 @@ struct Seating {
 
 impl Seating {
     fn new(gate: Gate) -> Seating {
-        let inner = PolicyDispatch::new(POLICY, "player")
-            .sending([SIT_DOWN])
-            .on_event("table", SEATED, |_, page| {
-                let root = page.cover.and_then(|c| c.root.clone());
-                Ok(vec![command(root, any(SIT_DOWN))])
-            });
+        let inner =
+            PolicyDispatch::new(POLICY)
+                .sending([SIT_DOWN])
+                .on_event("table", SEATED, |_, page| {
+                    let root = page.cover.and_then(|c| c.root.clone());
+                    Ok(vec![command(root, any(SIT_DOWN))])
+                });
         Seating {
             inner: Arc::new(inner),
             gate,
@@ -269,115 +261,43 @@ impl Seating {
             rules_version: "1".to_string(),
             kind: Some(component_descriptor::Kind::Policy(PolicyDescriptor {
                 input_aggregates: vec!["table".to_string()],
-                output_aggregate: "player".to_string(),
                 sends: vec![SIT_DOWN.to_string()],
+                shared_facts: Vec::new(),
             })),
         }
     }
 
-    fn on_bus(&self) -> BusPolicy {
-        BusPolicy::described(Seating::descriptor(), self.clone()).unwrap()
+    /// The table and `player`, and this policy registered beside them, its
+    /// relay sending to `player`.
+    fn beside(&self, player: &OneEvent) -> Registry {
+        let mut registry = registry(OneEvent::table(), player.clone());
+        (registry.described_policy(Seating::descriptor(), self.clone())).unwrap();
+        registry
     }
 }
 
-impl PolicyComponent for Seating {
-    fn name(&self) -> &str {
-        PolicyComponent::name(&*self.inner)
+impl PolicyService for Seating {
+    fn react<'a>(
+        &'a self,
+        request: &'a cpb::ReactRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ReactResponse, CodedError>> {
+        Box::pin(async move {
+            self.reacted.fetch_add(1, Ordering::SeqCst);
+            let answer = PolicyService::react(&*self.inner, request, Deadline::NONE).await;
+            self.gate.pass().await;
+            answer
+        })
     }
 
-    fn input_aggregates(&self) -> &[String] {
-        PolicyComponent::input_aggregates(&*self.inner)
-    }
-
-    fn sends(&self) -> &[String] {
-        PolicyComponent::sends(&*self.inner)
-    }
-
-    async fn react(&self, request: &cpb::ReactRequest) -> Result<cpb::ReactResponse, CodedError> {
-        self.reacted.fetch_add(1, Ordering::SeqCst);
-        let answer = PolicyComponent::react(&*self.inner, request).await;
-        self.gate.pass().await;
-        answer
-    }
-
-    async fn react_to_refusal(
-        &self,
-        request: &RefusedCommand,
-    ) -> Result<cpb::ReactResponse, CodedError> {
-        PolicyComponent::react_to_refusal(&*self.inner, request).await
-    }
-}
-
-/// A process manager of the table: each Seated it is handed noted on its
-/// own stream and the player sat down; behind a gate, counting its
-/// reactions.
-#[derive(Clone, Default)]
-struct Usher {
-    gate: Gate,
-    reacted: Arc<AtomicUsize>,
-}
-
-impl Usher {
-    fn descriptor() -> ComponentDescriptor {
-        ComponentDescriptor {
-            name: MANAGER.to_string(),
-            rules_version: "1".to_string(),
-            kind: Some(component_descriptor::Kind::ProcessManager(
-                ProcessManagerDescriptor {
-                    aggregate: "seating".to_string(),
-                    state: Some(StateDescriptor {
-                        type_name: "test.seating.v1.State".to_string(),
-                    }),
-                    input_aggregates: vec!["table".to_string()],
-                    starting_types: vec![SEATED.to_string()],
-                    sends: vec![SIT_DOWN.to_string()],
-                    events: vec![NOTED.to_string()],
-                },
-            )),
-        }
-    }
-
-    fn on_bus(&self) -> BusPolicy {
-        BusPolicy::process_manager(Usher::descriptor(), self.clone()).unwrap()
-    }
-}
-
-impl ProcessManagerHandler for Usher {
-    fn name(&self) -> &str {
-        MANAGER
-    }
-
-    async fn react(
-        &self,
-        request: &cpb::ProcessManagerRequest,
-    ) -> Result<cpb::ProcessManagerResponse, CodedError> {
-        self.reacted.fetch_add(1, Ordering::SeqCst);
-        let mut response = cpb::ProcessManagerResponse {
-            rules_version: "1".to_string(),
-            ..cpb::ProcessManagerResponse::default()
-        };
-        let events = request.events.clone().unwrap_or_default();
-        let root = events.cover.as_ref().and_then(|c| c.root.clone());
-        for page in &events.pages {
-            response.events.push(cpb::ProcessManagerEvent {
-                event: Some(any(NOTED)),
-                cause: page.sequence,
-            });
-            let output = command(root.clone(), any(SIT_DOWN));
-            response.outputs.push(cpb::Output {
-                cause: page.sequence,
-                ..output
-            });
-        }
-        self.gate.pass().await;
-        Ok(response)
-    }
-
-    async fn react_to_refusal(
-        &self,
-        _: &cpb::ProcessManagerReactToRefusalRequest,
-    ) -> Result<cpb::ProcessManagerResponse, CodedError> {
-        Ok(cpb::ProcessManagerResponse::default())
+    fn handle_refusal<'a>(
+        &'a self,
+        request: &'a RefusedCommand,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::HandleRefusalResponse, CodedError>> {
+        Box::pin(async move {
+            PolicyService::handle_refusal(&*self.inner, request, Deadline::NONE).await
+        })
     }
 }
 
@@ -386,6 +306,9 @@ impl ProcessManagerHandler for Usher {
 #[derive(Clone, Default)]
 struct Seen {
     gate: Gate,
+    /// Whether it ends its whole process at an event it is handed, by
+    /// [`ENDED`].
+    ends: bool,
     handed: Arc<Mutex<Vec<u64>>>,
 }
 
@@ -394,47 +317,39 @@ impl Seen {
         self.handed.lock().unwrap().clone()
     }
 
-    fn on_bus(&self) -> Box<dyn DynProjectorHandler> {
-        Box::new(self.clone())
+    /// The table and the player, and this projector registered beside
+    /// them.
+    fn registered(&self) -> Registry {
+        let mut registry = registry(OneEvent::table(), OneEvent::player());
+        let descriptor = ComponentDescriptor {
+            name: PROJECTOR.to_string(),
+            rules_version: "1".to_string(),
+            kind: Some(component_descriptor::Kind::Projector(ProjectorDescriptor {
+                input_aggregates: vec!["table".to_string()],
+            })),
+        };
+        (registry.described_projector(descriptor, self.clone())).unwrap();
+        registry
     }
 }
 
-impl ProjectorHandler for Seen {
-    fn name(&self) -> &str {
-        PROJECTOR
-    }
-
-    async fn dispatch(
-        &self,
-        request: &cpb::ProjectRequest,
-    ) -> Result<cpb::ProjectResponse, CodedError> {
-        let pages = request.events.clone().unwrap_or_default().pages;
-        let sequences = pages.iter().map(EventPage::plain_sequence);
-        self.handed.lock().unwrap().extend(sequences);
-        self.gate.pass().await;
-        Ok(cpb::ProjectResponse::default())
-    }
-}
-
-/// A projector of the table telling the test the sequence of each event
-/// it is handed, as it is handed it.
-struct Told(tokio::sync::mpsc::UnboundedSender<u64>);
-
-impl ProjectorHandler for Told {
-    fn name(&self) -> &str {
-        PROJECTOR
-    }
-
-    async fn dispatch(
-        &self,
-        request: &cpb::ProjectRequest,
-    ) -> Result<cpb::ProjectResponse, CodedError> {
-        for page in &request.events.clone().unwrap_or_default().pages {
-            self.0
-                .send(page.plain_sequence())
-                .expect("the test listens");
-        }
-        Ok(cpb::ProjectResponse::default())
+impl ProjectorService for Seen {
+    fn project<'a>(
+        &'a self,
+        request: &'a cpb::ProjectRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
+        Box::pin(async move {
+            let pages = request.events.clone().unwrap_or_default().pages;
+            let sequences = pages.iter().map(EventPage::plain_sequence);
+            self.handed.lock().unwrap().extend(sequences);
+            self.gate.pass().await;
+            if self.ends {
+                println!("ended at {:?}", self.handed());
+                std::process::exit(ENDED);
+            }
+            Ok(cpb::ProjectResponse::default())
+        })
     }
 }
 
@@ -444,75 +359,21 @@ impl ProjectorHandler for Told {
 /// is the race's consequence, not the clock's.
 struct AtOnce;
 
-impl Wait for AtOnce {
-    fn wait(&self, _: Duration) -> BoxFuture<'_> {
+impl Time for AtOnce {
+    fn sleep(&self, _: Duration) -> BoxFuture<'_, ()> {
         Box::pin(std::future::ready(()))
     }
 
     fn draw(&self) -> f64 {
         0.0
     }
-}
 
-/// The bus's poll timer, which never fires: a drain serves what the store
-/// holds when it starts and stops ([`drain`]), so nothing is polled for.
-struct Never;
-
-impl Wait for Never {
-    fn wait(&self, _: Duration) -> BoxFuture<'_> {
-        Box::pin(std::future::pending())
+    fn now(&self) -> angzarr_embedded::Timestamp {
+        angzarr_embedded::Timestamp::UNIX_EPOCH
     }
 
-    fn draw(&self) -> f64 {
-        0.0
-    }
-}
-
-/// The bus's poll, fired by the test alone: each [`Ticks::tick`] lets one
-/// wait end, whichever is waited on first from then; and each wait begun
-/// is told to the test (the receiver [`Ticks::new`] hands it), so it knows
-/// how far the bus has gone. A wait is begun by the bus's feed only (the
-/// process takes no command, and nothing of it fails), as each of its
-/// calls begins and after each poll.
-#[derive(Clone)]
-struct Ticks {
-    permits: Arc<tokio::sync::Semaphore>,
-    begun: tokio::sync::mpsc::UnboundedSender<()>,
-}
-
-impl Ticks {
-    /// Ticks none have been given of, and the test's end of the waits begun.
-    fn new() -> (Ticks, tokio::sync::mpsc::UnboundedReceiver<()>) {
-        let (begun, told) = tokio::sync::mpsc::unbounded_channel();
-        let permits = Arc::new(tokio::sync::Semaphore::new(0));
-        (Ticks { permits, begun }, told)
-    }
-
-    /// One poll more.
-    fn tick(&self) {
-        self.permits.add_permits(1);
-    }
-}
-
-impl Wait for Ticks {
-    fn wait(&self, _: Duration) -> BoxFuture<'_> {
-        self.begun.send(()).expect("the test listens");
-        Box::pin(async move {
-            let permit = self.permits.acquire().await.expect("never closed");
-            permit.forget();
-        })
-    }
-
-    fn draw(&self) -> f64 {
-        0.0
-    }
-}
-
-/// The instant a bus's steps are stamped with.
-fn clock() -> Timestamp {
-    Timestamp {
-        seconds: 50,
-        nanos: 0,
+    fn steady(&self) -> Duration {
+        Duration::ZERO
     }
 }
 
@@ -524,110 +385,23 @@ fn shared_file() -> TestDir {
 
 /// One process: its own connections to `dir`'s database, and its App on
 /// `registry`, its kernel's backoff waited at once.
-async fn process(dir: &TestDir, registry: Registry) -> App<OneStore<SqliteStore>> {
+async fn process(dir: &Path, registry: Registry) -> App<Arc<SqliteStore>> {
     let path = dir.join("state.db");
     let connections = connect::to_write(&path, &Default::default())
         .await
         .expect("the process opens the shared file");
-    App::builder(OneStore::new(SqliteStore::over(connections)), registry)
+    App::builder(Arc::new(SqliteStore::over(connections)), registry, AtOnce)
+        // Every wait on its time is over at once, a limit's too.
+        .logic_without_limit()
         .spawn_on(Arc::new(angzarr_embedded_host::TokioSpawn::current()))
-        .wait_with(Arc::new(AtOnce))
         .start()
         .await
         .expect("the process's app starts")
 }
 
-/// A process serving a bus from the store, as a host serves one
-/// (`AppBuilder::bus_from_store`): its own connections to `dir`'s
-/// database, its App on `registry` with `subscription` on its bus, polled
-/// as `ticks` say.
-async fn serving(
-    dir: &TestDir,
-    registry: Registry,
-    subscription: BusSubscription,
-    ticks: Ticks,
-) -> App<OneStore<SqliteStore>> {
-    let path = dir.join("state.db");
-    let connections = connect::to_write(&path, &Default::default())
-        .await
-        .expect("the process opens the shared file");
-    App::builder(OneStore::new(SqliteStore::over(connections)), registry)
-        .spawn_on(Arc::new(angzarr_embedded_host::TokioSpawn::current()))
-        .wait_with(Arc::new(ticks))
-        .bus_from_store(Duration::from_secs(3600), [subscription])
-        .start()
-        .await
-        .expect("the serving process's app starts")
-}
-
-/// `app`'s bus, a host's own over the App's store and kernel, serving
-/// `subscription` (named `name`), drained: everything the store held for
-/// it when the drain began is served, and then it stops. What it served.
-async fn drain(app: &App<OneStore<SqliteStore>>, (name, subscription): Named) -> Served {
-    let store = app.stores().get();
-    let kernel = app.kernel();
-    let clock: &angzarr_embedded::Clock = &clock;
-    let host = Host::new(
-        store,
-        &kernel,
-        clock,
-        &Never,
-        Duration::from_secs(3600),
-        Following::FullScan,
-    );
-    let mut bus = Bus::new(host);
-    bus.subscribe(subscription).expect("the bus takes it");
-    let table = Scope::aggregate("table");
-    let (stop, watching) = drain_to_heads(store, &[(name, &table)])
-        .await
-        .expect("the heads are read");
-    let served = bus.serve(stop, watching);
-    tokio::time::timeout(Duration::from_secs(30), served)
-        .await
-        .expect("the drain ends")
-        .expect("the bus served")
-}
-
-/// `future`, within a test's patience: a guard against a hang, never a
-/// wait for something to happen.
-async fn within<F: Future>(future: F) -> F::Output {
-    let patience = Duration::from_secs(30);
-    tokio::time::timeout(patience, future)
-        .await
-        .expect("within the test's patience")
-}
-
-fn one() -> NonZeroUsize {
-    NonZeroUsize::MIN
-}
-
-/// A subscription, and its name.
-type Named = (
-    &'static str,
-    Subscription<Box<dyn DynProjectorHandler>, BusPolicy>,
-);
-
-fn policy(policy: BusPolicy) -> Named {
-    let name = if policy.name() == POLICY {
-        POLICY
-    } else {
-        MANAGER
-    };
-    (name, Subscription::policy(one(), policy))
-}
-
-fn projector(seen: &Seen) -> Named {
-    let scope = Scope::aggregate("table");
-    (
-        PROJECTOR,
-        Subscription::projector(scope, Credit::new(one()), seen.on_bus()),
-    )
-}
-
-/// Command `n` to `aggregate`'s stream, as a client sends it, and its
-/// instant.
-fn send(aggregate: &str, type_name: &str, n: u8) -> (CommandBook, Sampled) {
-    let book = CommandBook {
+/// Command `n` to `aggregate`'s stream, as a client sends it.
+fn send(aggregate: &str, type_name: &str, n: u8) -> CommandBook {
+    CommandBook {
         cover: Some(cover(aggregate)),
         page: Some(CommandPage {
             payload: Some(any(type_name)),
@@ -637,21 +411,13 @@ fn send(aggregate: &str, type_name: &str, n: u8) -> (CommandBook, Sampled) {
             command_id: Some(Uuid::from_bytes([n; 16])),
             ..CommandPage::default()
         }),
-    };
-    let sampled = Sampled {
-        now: Timestamp {
-            seconds: i64::from(n),
-            nanos: 0,
-        },
-        command_id: Uuid::from_bytes([0x70 | n; 16]),
-    };
-    (book, sampled)
+    }
 }
 
 /// Seat `n` at the table, through `app`: applied.
-async fn seat(app: &App<OneStore<SqliteStore>>, n: u8) {
-    let (book, sampled) = send("table", SEAT, n);
-    let answer = app.handle(book, &sampled).await.expect("handled");
+async fn seat(app: &App<Arc<SqliteStore>>, n: u8) {
+    let book = send("table", SEAT, n);
+    let answer = app.handle(book).await.expect("handled");
     assert!(
         matches!(answer, Answer::Accepted(Handled::Applied(_))),
         "seat {n} applied: {answer:?}"
@@ -661,7 +427,7 @@ async fn seat(app: &App<OneStore<SqliteStore>>, n: u8) {
 // ------------------------------------------------------------ the reads
 
 /// `stream`'s pages, as `app`'s store holds them.
-async fn pages(app: &App<OneStore<SqliteStore>>, stream: &Cover) -> Vec<EventPage> {
+async fn pages(app: &App<Arc<SqliteStore>>, stream: &Cover) -> Vec<EventPage> {
     app.events(stream).await.expect("the stream is read")
 }
 
@@ -675,35 +441,30 @@ fn causes(pages: &[EventPage]) -> Vec<Uuid> {
 }
 
 /// `handler`'s position on the table stream.
-async fn position(app: &App<OneStore<SqliteStore>>, handler: &str) -> u64 {
+async fn position(app: &App<Arc<SqliteStore>>, handler: &str) -> u64 {
     let table = cover("table");
     let key = PositionKey {
         handler,
         stream: StreamRef::try_from(&table).unwrap(),
     };
-    app.stores().get().position(key).await.expect("read")
+    app.store().position(key).await.expect("read")
 }
 
-/// Every outbox entry not yet cleared.
-async fn pending(app: &App<OneStore<SqliteStore>>) -> usize {
-    let pending = Outbox::pending(app.stores().get(), usize::MAX).await;
-    pending.expect("the outbox is read").len()
-}
-
-/// The id `component` derives for its first output to the table's event
-/// at `sequence`.
+/// The id `component` derives for the `SitDown` it sends the player for the
+/// table's event at `sequence`.
 fn derived(component: &str, sequence: u64) -> Uuid {
     let trigger = EventRef {
         stream: Some(cover("table")),
         sequence: Some(Sequence::at(sequence)),
     };
-    ids::reaction_id(&trigger, component, 0).expect("a well-formed trigger")
-}
-
-/// What a drain served, with no failure.
-fn clean(served: &Served) -> u64 {
-    assert!(served.failures().is_empty(), "{:?}", served.failures());
-    served.handled()
+    let player = cover("player");
+    let sit_down = ids::Placed {
+        aggregate: &player.aggregate,
+        root: player.root.as_ref().expect("a root"),
+        type_name: SIT_DOWN,
+        place: 0,
+    };
+    ids::reaction_id(&trigger, component, sit_down).expect("a well-formed trigger")
 }
 
 // ------------------------------------------------------- a. aggregates
@@ -724,12 +485,8 @@ async fn a_command_that_loses_the_race_to_another_process_lands_once_on_the_new_
     let a = process(&dir, registry(table_a.clone(), OneEvent::player())).await;
     let b = process(&dir, registry(table_b.clone(), OneEvent::player())).await;
 
-    let ((book_a, sampled_a), (book_b, sampled_b)) =
-        (send("table", SEAT, 1), send("table", SEAT, 2));
-    let (answer_a, answer_b) = tokio::join!(
-        a.handle(book_a, &sampled_a),
-        held.while_held(b.handle(book_b, &sampled_b)),
-    );
+    let (book_a, book_b) = (send("table", SEAT, 1), send("table", SEAT, 2));
+    let (answer_a, answer_b) = tokio::join!(a.handle(book_a), held.while_held(b.handle(book_b)),);
     for answer in [answer_a, answer_b] {
         let answer = answer.expect("handled");
         assert!(
@@ -766,10 +523,10 @@ async fn one_command_through_both_processes_is_applied_once() {
     let a = process(&dir, registry(table_a.clone(), OneEvent::player())).await;
     let b = process(&dir, registry(OneEvent::table(), OneEvent::player())).await;
 
-    let (book, sampled) = send("table", SEAT, 1);
+    let book = send("table", SEAT, 1);
     let (answer_a, answer_b) = tokio::join!(
-        a.handle(book.clone(), &sampled),
-        held.while_held(b.handle(book.clone(), &sampled)),
+        a.handle(book.clone()),
+        held.while_held(b.handle(book.clone())),
     );
     let answer_b = answer_b.expect("handled");
     assert!(
@@ -786,326 +543,179 @@ async fn one_command_through_both_processes_is_applied_once() {
     assert_eq!(table_a.calls().len(), 1, "no business code run again");
 }
 
-// ------------------------------------------------------ b. bus policies
+// ---------------------------------------------------------- b. policies
 
-/// Why: the same bus policy runs in both processes. A reacts to the
-/// Seated and stops before its write; B serves the event whole (reacts,
-/// writes its output to the outbox with the position, relays it, clears
-/// it). A's write, conditional on the position it read, finds it moved
-/// past the event: the step is done, nothing of A's lands in the outbox
-/// to be relayed twice. The failure mode: two SitDowns, a position moved
-/// back, or an entry left owed.
+/// Why: the same policy runs in both processes, and each may react to one
+/// event. A commits a Seated, its policy reacts and stops before its write;
+/// B, caught up, serves the event whole (reacts, sends its output, moves the
+/// position). A then sends the same output under the same id, a duplicate,
+/// and its position write, conditional
+/// on the position it read, finds it moved past the event: the step is done.
+/// The failure mode: two SitDowns, or a position moved back.
 #[tokio::test]
-async fn a_bus_policy_in_two_processes_lands_its_command_once_when_one_loses_the_write() {
+async fn a_policy_in_two_processes_lands_its_command_once_when_one_loses_the_write() {
     let dir = shared_file();
-    let a = process(&dir, registry(OneEvent::table(), OneEvent::player())).await;
-    let b = process(&dir, registry(OneEvent::table(), OneEvent::player())).await;
-    seat(&a, 1).await;
     let (gate, held) = Gate::armed();
     let (seating_a, seating_b) = (Seating::new(gate), Seating::new(Gate::default()));
+    let a = process(&dir, seating_a.beside(&OneEvent::player())).await;
+    let b = process(&dir, seating_b.beside(&OneEvent::player())).await;
 
-    let (served_a, served_b) = tokio::join!(
-        drain(&a, policy(seating_a.on_bus())),
-        held.while_held(drain(&b, policy(seating_b.on_bus()))),
-    );
-    assert_eq!(clean(&served_b), 1);
-    assert_eq!(clean(&served_a), 1, "A's covered step is done, not failed");
+    seat(&a, 1).await;
+    held.while_held(caught_up(&b, POLICY)).await;
+    a.quiet().await;
     assert_eq!(seating_a.reacted.load(Ordering::SeqCst), 1);
     assert_eq!(seating_b.reacted.load(Ordering::SeqCst), 1);
 
     let player = pages(&a, &cover("player")).await;
     assert_eq!(causes(&player), [derived(POLICY, 0)], "landed once");
     assert_eq!(position(&a, POLICY).await, 1);
-    assert_eq!(pending(&a).await, 0, "the outbox drained");
 }
 
-/// Why: a policy's outputs wait in the outbox between its write and their
-/// relay, and the outbox has no claim: a second process serving the
-/// policy relays what it finds pending. A writes its SitDown to the
-/// outbox with its position and stops inside the player's handler; B opens
-/// the policy, relays A's pending entry (the player sat down) and clears
-/// it. A's append to the player then loses the race, its re-run finds the
-/// command's id on the stream (the id derived from the trigger, the same
-/// in both): a duplicate. The failure mode: the command applied twice, or
-/// the entry left owed or failed.
+/// Why: nothing says that a process is sending a policy's output, so a second
+/// one sends it too. A sends its SitDown and stops inside the player's
+/// handler; B, caught up, sends its own (the player sat down). A's append to
+/// the player then loses the race, its re-run finds the command's id on the
+/// stream (the id derived from the trigger, the same in both): a duplicate.
+/// The failure mode: the command applied twice, or the event held.
 #[tokio::test]
-async fn a_pending_outbox_entry_relayed_by_both_processes_lands_once() {
+async fn a_message_both_processes_send_lands_once() {
     let dir = shared_file();
     let (gate, held) = Gate::armed();
-    let player_a = OneEvent::player().gated(gate);
-    let player_b = OneEvent::player();
-    let a = process(&dir, registry(OneEvent::table(), player_a.clone())).await;
-    let b = process(&dir, registry(OneEvent::table(), player_b.clone())).await;
-    seat(&a, 1).await;
+    let (player_a, player_b) = (OneEvent::player().gated(gate), OneEvent::player());
     let (seating_a, seating_b) = (Seating::new(Gate::default()), Seating::new(Gate::default()));
+    let a = process(&dir, seating_a.beside(&player_a)).await;
 
-    let (served_a, served_b) = tokio::join!(
-        drain(&a, policy(seating_a.on_bus())),
-        held.while_held(drain(&b, policy(seating_b.on_bus()))),
-    );
-    assert_eq!(clean(&served_b), 0, "B owed no event, only A's entry");
-    assert_eq!(clean(&served_a), 1);
-    assert_eq!(
-        seating_b.reacted.load(Ordering::SeqCst),
-        0,
-        "B relayed only"
-    );
-    assert_eq!(player_b.calls().len(), 1, "B relayed A's entry");
+    seat(&a, 1).await;
+    let b = process(&dir, seating_b.beside(&player_b)).await;
+    held.while_held(caught_up(&b, POLICY)).await;
+    a.quiet().await;
+    assert_eq!(player_b.calls().len(), 1, "B sent its own");
     assert_eq!(player_a.calls().len(), 1, "A's re-run found it applied");
 
     let player = pages(&a, &cover("player")).await;
     assert_eq!(causes(&player), [derived(POLICY, 0)], "landed once");
     assert_eq!(position(&a, POLICY).await, 1);
-    assert_eq!(pending(&a).await, 0, "the outbox drained");
 }
 
-// --------------------------------------------------- c. process managers
+// -------------------------------------------------------- c. projectors
 
-/// The manager's instance stream for the table's first event: keyed by
-/// its correlation.
-async fn instance(app: &App<OneStore<SqliteStore>>) -> Cover {
-    let table = pages(app, &cover("table")).await;
-    let meta = table[0].meta.clone().unwrap_or_default();
-    Cover {
-        aggregate: "seating".to_string(),
-        root: Some(meta.correlation_id.expect("a correlation")),
-        edition: None,
-    }
-}
-
-/// Why: the same process manager runs in both processes. A reacts and
-/// stops before its one write (its Noted on its instance, its position
-/// past the trigger, its SitDown in the outbox); B serves the event whole.
-/// A's write finds its instance's stream and its position both moved: the
-/// step is done with nothing of A's written. The failure mode: the
-/// manager's event recorded twice (a re-run on its new head deciding
-/// again), the command landed twice, or the position moved back.
+/// Why: the same projector runs in both processes. A is handed the first of
+/// two Seateds and stops; B is handed both and moves the mark to 2. A's mark
+/// write for the first (0 to 1), conditional on what it read, is covered by
+/// B's: the mark is never moved back. The failure mode: the mark moved back
+/// to 1, and B's second event handed again.
 #[tokio::test]
-async fn a_process_manager_in_two_processes_steps_once_when_one_loses_the_write() {
+async fn a_projector_in_two_processes_never_moves_its_mark_back() {
     let dir = shared_file();
-    let a = process(&dir, registry(OneEvent::table(), OneEvent::player())).await;
-    let b = process(&dir, registry(OneEvent::table(), OneEvent::player())).await;
-    seat(&a, 1).await;
-    let (gate, held) = Gate::armed();
-    let usher_a = Usher {
-        gate,
-        ..Usher::default()
-    };
-    let usher_b = Usher::default();
-
-    let (served_a, served_b) = tokio::join!(
-        drain(&a, policy(usher_a.on_bus())),
-        held.while_held(drain(&b, policy(usher_b.on_bus()))),
-    );
-    assert_eq!(clean(&served_b), 1);
-    assert_eq!(clean(&served_a), 1, "A's covered step is done, not failed");
-    assert_eq!(
-        usher_a.reacted.load(Ordering::SeqCst),
-        1,
-        "A's lost race ends covered, not run again on the new head"
-    );
-    assert_eq!(usher_b.reacted.load(Ordering::SeqCst), 1);
-
-    let noted = pages(&a, &instance(&a).await).await;
-    assert_eq!(noted.len(), 1, "the manager stepped once: {noted:?}");
-    let player = pages(&a, &cover("player")).await;
-    assert_eq!(player.len(), 1, "landed once: {player:?}");
-    assert_eq!(position(&a, MANAGER).await, 1);
-    assert_eq!(pending(&a).await, 0, "the outbox drained");
-}
-
-/// Why: a process manager's outputs wait in the outbox too, and a second
-/// process serving it sends what it finds owed. A writes its step and
-/// stops inside the player's handler, sending its SitDown; B opens the
-/// manager and sends A's owed SitDown; A's append then loses the race and
-/// its re-run finds the command applied. The failure mode: the command
-/// applied twice, or the entry left owed.
-#[tokio::test]
-async fn a_process_managers_owed_output_sent_by_both_processes_lands_once() {
-    let dir = shared_file();
-    let (gate, held) = Gate::armed();
-    let player_a = OneEvent::player().gated(gate);
-    let player_b = OneEvent::player();
-    let a = process(&dir, registry(OneEvent::table(), player_a.clone())).await;
-    let b = process(&dir, registry(OneEvent::table(), player_b.clone())).await;
-    seat(&a, 1).await;
-    let (usher_a, usher_b) = (Usher::default(), Usher::default());
-
-    let (served_a, served_b) = tokio::join!(
-        drain(&a, policy(usher_a.on_bus())),
-        held.while_held(drain(&b, policy(usher_b.on_bus()))),
-    );
-    assert_eq!(clean(&served_b), 0, "B owed no event, only A's output");
-    assert_eq!(clean(&served_a), 1);
-    assert_eq!(usher_b.reacted.load(Ordering::SeqCst), 0, "B sent only");
-    assert_eq!(player_b.calls().len(), 1, "B sent A's output");
-    assert_eq!(player_a.calls().len(), 1, "A's re-run found it applied");
-
-    assert_eq!(pages(&a, &instance(&a).await).await.len(), 1);
-    assert_eq!(pages(&a, &cover("player")).await.len(), 1, "landed once");
-    assert_eq!(position(&a, MANAGER).await, 1);
-    assert_eq!(pending(&a).await, 0, "the outbox drained");
-}
-
-// ---------------------------------------------------- d. bus projectors
-
-/// Why: the same bus projector runs in both processes; each holds its
-/// lanes' marks in memory. A is handed the first of two Seateds and stops;
-/// B serves both and moves the mark to 2. A's mark write for the first
-/// (0 to 1), conditional on what it read, is covered by B's: the mark is
-/// never moved back, and A is handed what its lane holds next. Every event
-/// is handed at least once. The failure mode: the mark moved back to 1
-/// (B's second event handed again by every later serve), or an event never
-/// handed.
-#[tokio::test]
-async fn a_bus_projector_in_two_processes_never_moves_its_mark_back() {
-    let dir = shared_file();
-    let a = process(&dir, registry(OneEvent::table(), OneEvent::player())).await;
-    let b = process(&dir, registry(OneEvent::table(), OneEvent::player())).await;
-    seat(&a, 1).await;
-    seat(&b, 2).await;
     let (gate, held) = Gate::armed();
     let seen_a = Seen {
         gate,
         ..Seen::default()
     };
     let seen_b = Seen::default();
+    let a = process(&dir, seen_a.registered()).await;
+    let b = process(&dir, seen_b.registered()).await;
 
-    let (served_a, (served_b, mark_between)) = tokio::join!(
-        drain(&a, projector(&seen_a)),
-        held.while_held(async {
-            let served = drain(&b, projector(&seen_b)).await;
-            (served, position(&b, PROJECTOR).await)
-        }),
-    );
-    assert_eq!(clean(&served_b), 2);
+    seat(&a, 1).await;
+    let mark_between = held
+        .while_held(async {
+            seat(&b, 2).await;
+            b.quiet().await;
+            position(&b, PROJECTOR).await
+        })
+        .await;
     assert_eq!(mark_between, 2, "B moved the mark past both");
-    clean(&served_a);
+    a.quiet().await;
     assert_eq!(seen_b.handed(), [0, 1]);
-    assert_eq!(seen_a.handed().first(), Some(&0));
+    assert_eq!(seen_a.handed(), [0]);
     assert_eq!(position(&a, PROJECTOR).await, 2, "never moved back");
 }
 
-/// Why: the App's bus from a SQLite store follows the store's change feed,
-/// which the database keeps and every process reads alike; and what
-/// another process commits rings no wait of this one's (its commits go
-/// over other connections), so the poll finds it. B's bus has opened its
-/// feed and polled once, finding nothing; A then commits on the shared
-/// file, and B's next poll delivers it. The failure mode: a commit of
-/// another process's never delivered by a bus that follows the feed (a
-/// feed that does not span processes, or a poll that does not read it).
+/// Why: every reader of a stream records its position and is handed every
+/// event at least once: B's Seated, committed by the other process, is
+/// handed to A's projector before A's own next commit on the stream, in
+/// stream order; and what B commits after is handed by A's catch-up, from
+/// the projector's mark, nothing below it again.
 #[tokio::test]
-async fn a_bus_from_the_store_delivers_what_another_process_commits() {
-    let dir = shared_file();
-    let a = process(&dir, registry(OneEvent::table(), OneEvent::player())).await;
-    let (told, mut handed) = tokio::sync::mpsc::unbounded_channel();
-    let projector: Box<dyn DynProjectorHandler> = Box::new(Told(told));
-    let subscription =
-        Subscription::projector(Scope::aggregate("table"), Credit::new(one()), projector);
-    let (ticks, mut begun) = Ticks::new();
-    let b = serving(
-        &dir,
-        registry(OneEvent::table(), OneEvent::player()),
-        subscription,
-        ticks.clone(),
-    )
-    .await;
-    // B's feed began its first wait, then, given one poll, its second: it
-    // has read the store and polled, and waits for the next poll.
-    ticks.tick();
-    for _ in 0..2 {
-        within(begun.recv()).await.expect("B's feed waits");
-    }
-
-    seat(&a, 1).await;
-    ticks.tick();
-    let sequence = within(handed.recv()).await.expect("B's projector is told");
-
-    assert_eq!(sequence, 0, "A's Seated, delivered by B's bus");
-    let stopped = b.shutdown().await;
-    assert!(stopped.bus.expect("B's bus").is_ok());
-}
-
-// ------------------------------------------------- e. inline components
-
-/// Why: a policy registered inline runs in the process that committed its
-/// trigger, and another process's catch-up runs what the store owes it:
-/// two processes may react to one event. A commits a Seated and its inline
-/// step reacts and stops before relaying; B catches up, steps the same event
-/// (the player sat down, the position past it). A's SitDown, its id
-/// derived from the trigger as B's was, is then found on the player's
-/// stream (a duplicate, after its append loses the race), and its
-/// position write, conditional on what it read, is covered. The failure
-/// mode: the command landed twice, or A's call failed for B's work.
-#[tokio::test]
-async fn an_inline_policy_in_two_processes_lands_its_command_once() {
-    let dir = shared_file();
-    let (gate, held) = Gate::armed();
-    let (seating_a, seating_b) = (Seating::new(gate), Seating::new(Gate::default()));
-    let mut registry_a = registry(OneEvent::table(), OneEvent::player());
-    registry_a
-        .described_policy(Seating::descriptor(), seating_a.clone())
-        .unwrap();
-    let mut registry_b = registry(OneEvent::table(), OneEvent::player());
-    registry_b
-        .described_policy(Seating::descriptor(), seating_b.clone())
-        .unwrap();
-    let a = process(&dir, registry_a).await;
-    let b = process(&dir, registry_b).await;
-
-    let (book, sampled) = send("table", SEAT, 1);
-    let (_, resume_at) = send("table", SEAT, 9);
-    let (answer_a, resumed_b) = tokio::join!(
-        a.handle(book, &sampled),
-        held.while_held(b.catch_up(&(), POLICY, CatchUpScope::Behind(None), &resume_at)),
-    );
-    let answer_a = answer_a.expect("A's call is answered, not failed");
-    assert!(
-        matches!(answer_a, Answer::Accepted(Handled::Applied(_))),
-        "{answer_a:?}"
-    );
-    resumed_b.expect("B's catch-up stepped the event");
-    assert_eq!(seating_a.reacted.load(Ordering::SeqCst), 1);
-    assert_eq!(seating_b.reacted.load(Ordering::SeqCst), 1);
-
-    let player = pages(&a, &cover("player")).await;
-    assert_eq!(causes(&player), [derived(POLICY, 0)], "landed once");
-    assert_eq!(position(&a, POLICY).await, 1);
-}
-
-/// Why: every reader of a stream records its position and is handed
-/// every event at least once, an inline
-/// projector too: B's Seated, committed by the other process, is handed
-/// to A's projector before A's own next commit on the stream, in stream
-/// order; and what B commits after is handed by A's catch-up, from the
-/// projector's mark, nothing below it again.
-#[tokio::test]
-async fn an_inline_projector_is_handed_the_other_processs_commits_from_its_mark() {
+async fn a_projector_is_handed_the_other_processs_commits_from_its_mark() {
     let dir = shared_file();
     let seen = Seen::default();
-    let mut registry_a = registry(OneEvent::table(), OneEvent::player());
-    let descriptor = ComponentDescriptor {
-        name: PROJECTOR.to_string(),
-        rules_version: "1".to_string(),
-        kind: Some(component_descriptor::Kind::Projector(ProjectorDescriptor {
-            input_aggregates: vec!["table".to_string()],
-        })),
-    };
-    registry_a
-        .described_projector(descriptor, seen.clone())
-        .unwrap();
-    let a = process(&dir, registry_a).await;
+    let a = process(&dir, seen.registered()).await;
     let b = process(&dir, registry(OneEvent::table(), OneEvent::player())).await;
 
     seat(&b, 1).await;
     seat(&a, 2).await;
+    a.quiet().await;
     assert_eq!(seen.handed(), [0, 1], "B's event first, then A's own");
 
     seat(&b, 3).await;
-    let (_, resume_at) = send("table", SEAT, 9);
-    let behind = CatchUpScope::Behind(None);
-    let caught = a.catch_up(&(), PROJECTOR, behind, &resume_at).await;
-    caught.expect("A caught up");
+    caught_up(&a, PROJECTOR).await;
     assert_eq!(seen.handed(), [0, 1, 2], "B's next by A's catch-up, once");
     assert_eq!(position(&a, PROJECTOR).await, 3);
+}
+
+/// `handler` of `app` caught up on every stream it is behind on, as an
+/// operator asks it.
+async fn caught_up(app: &App<Arc<SqliteStore>>, handler: &str) {
+    use angzarr_proto_transport_distributed::v1::{catch_up_request::Scope, CatchUpBehind};
+    let behind = Scope::Behind(CatchUpBehind { aggregate: None });
+    let caught = to_end(app.catch_up(&(), handler, behind)).await;
+    caught.expect("caught up");
+}
+
+/// What a process whose projector ends it exits with.
+const ENDED: i32 = 86;
+/// Set, in the process [`the_process_a_projector_ends`] runs itself in, to the
+/// directory of the shared file.
+const ENDS_IN: &str = "ANGZARR_TEST_ENDS_IN";
+/// Set, there, to the number of the command it handles.
+const ENDS_AT: &str = "ANGZARR_TEST_ENDS_AT";
+
+/// The body of the process
+/// [`an_event_that_ends_the_process_is_handed_first_until_a_corrected_release`]
+/// starts, and only
+/// there: a projector that ends it runs beside command `n`.
+async fn the_process_a_projector_ends(dir: &Path, n: u8) {
+    let seen = Seen {
+        ends: true,
+        ..Seen::default()
+    };
+    let app = process(dir, seen.registered()).await;
+    seat(&app, n).await;
+    app.quiet().await;
+    panic!("the projector ended the process");
+}
+
+/// C-1715: nothing can count a failure that ends the process counting it, so
+/// no letter is written of it, and the event is neither passed over nor lost:
+/// each process is handed it first, and a corrected one handles it, and what
+/// came after it, once each, in order.
+#[tokio::test]
+async fn an_event_that_ends_the_process_is_handed_first_until_a_corrected_release() {
+    const NAME: &str =
+        "multi_process::an_event_that_ends_the_process_is_handed_first_until_a_corrected_release";
+    if let Some(dir) = std::env::var_os(ENDS_IN) {
+        let n = std::env::var(ENDS_AT).expect("its command").parse();
+        return the_process_a_projector_ends(Path::new(&dir), n.expect("a number")).await;
+    }
+    let dir = shared_file();
+    for n in [1, 2] {
+        let ran = std::process::Command::new(std::env::current_exe().expect("this binary"))
+            .args([NAME, "--exact", "--nocapture"])
+            .env(ENDS_IN, dir.join(""))
+            .env(ENDS_AT, n.to_string())
+            .output()
+            .expect("it runs");
+        let out = String::from_utf8_lossy(&ran.stdout);
+        assert_eq!(ran.status.code(), Some(ENDED), "{ran:?}");
+        assert!(out.contains("ended at [0]"), "process {n}: {out}");
+    }
+
+    let seen = Seen::default();
+    let corrected = process(&dir, seen.registered()).await;
+    let letters = corrected.store().letters(None, None, None, 10).await;
+    assert_eq!(letters, Ok(vec![]));
+    seat(&corrected, 3).await;
+    corrected.quiet().await;
+    assert_eq!(seen.handed(), [0, 1, 2]);
 }

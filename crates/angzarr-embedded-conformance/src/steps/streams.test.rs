@@ -2,11 +2,11 @@
 //! an aggregate handling a command on a stream, the ids it carried, the events
 //! it recorded, and a trigger dead-lettered for a policy's bug.
 
-use angzarr_embedded::v1::angzarr_dead_letter::Payload;
-use angzarr_embedded::v1::{AngzarrDeadLetter, Cover, EventPage};
+use angzarr_embedded::v1::{Cover, EventPage};
 
 use crate::tests::bind::{done, then, Binding, Captures as _};
 use crate::tests::business::{recorded, Delivered};
+use crate::tests::messages::keyed;
 use crate::tests::outcomes::reason_of;
 use crate::tests::policy::bare;
 use crate::tests::world::{root, Coordinator};
@@ -21,8 +21,13 @@ fn stream(delivered: &Delivered) -> Cover {
     delivered.cover().unwrap_or_default()
 }
 
-/// The deliveries to `aggregate` of `command`.
+/// The deliveries to `aggregate` of `command`, by its business code here or
+/// as its coordinator elsewhere was handed them.
 fn deliveries(w: &mut Coordinator, aggregate: &str, command: &str) -> Vec<Delivered> {
+    if let Some(remote) = w.remotes.get(aggregate) {
+        let handed = remote.delivered().into_iter().map(Delivered::from);
+        return handed.filter(|d| input(d) == command).collect();
+    }
     w.business(aggregate)
         .delivered()
         .into_iter()
@@ -42,7 +47,7 @@ fn delivery_on(w: &mut Coordinator, aggregate: &str, command: &str, name: &str) 
 }
 
 /// A delivery's correlation id.
-fn correlation(delivered: &Delivered) -> Option<angzarr_embedded::v1::Uuid> {
+pub(crate) fn correlation(delivered: &Delivered) -> Option<angzarr_embedded::v1::Uuid> {
     match delivered.input()? {
         angzarr_embedded::Input::Command(book) => book.page?.correlation_id,
         angzarr_embedded::Input::Fact(book) => book.page?.correlation_id,
@@ -59,44 +64,9 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^the (\w+) command carries correlation_id "([^"]+)"$"#,
+        r#"^"([\w-]+)"'s coordinator refuses it as a command it does not take, and "(\w+)"'s position does not pass the \w+ event$"#,
         |w, c| {
-            command_carries(w, c.arg(0), c.arg(1));
-            done()
-        },
-    ),
-    then(
-        r#"^the events (?:it records|"(\w+)" records) carry correlation_id "([^"]+)"$"#,
-        |w, c| {
-            events_carry(w, c.arg(0), c.arg(1));
-            done()
-        },
-    ),
-    then(
-        r#"^the (\w+) events carry correlation_id "([^"]+)"$"#,
-        |w, c| {
-            input_events_carry(w, c.arg(0), c.arg(1));
-            done()
-        },
-    ),
-    then(
-        r#"^nothing is appended to stream "([\w-]+)" root "([^"]+)"$"#,
-        |w, c| {
-            nothing_appended(w, c.arg(0), c.arg(1));
-            done()
-        },
-    ),
-    then(
-        r#"^the (?:\w+ command|policy's answer) (?:is refused|fails) INTERNAL with reason (\w+)((?:,.*)?)$"#,
-        |w, c| {
-            policy_bug(w, c.arg(0), c.arg(1));
-            done()
-        },
-    ),
-    then(
-        r"^(?:it|the \w+ trigger) is dead-lettered(?: with (?:reason (\w+)|(that reason)))?(?: as rejected_events)?(?: with (that reason|the destination's reason))?(?:, retry_count 0)?,? and an alert is raised$",
-        |w, c| {
-            trigger_dead_lettered(w, c.arg(0), c.arg(1), c.arg(2));
+            refused_there(w, c.arg(0), c.arg(1));
             done()
         },
     ),
@@ -108,35 +78,80 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^(nothing is (?:delivered|sent), )?no root is filled in(?: for it)?, and nothing is appended to any "([\w-]+)" stream$"#,
+        r#"^nothing is sent, and the \w+ event is dead-lettered with INTERNAL (\w+), naming (?:aggregate "([\w-]+)" and )?command_type (\w+), and an alert is raised$"#,
         |w, c| {
-            no_root_filled(w, c.arg(0), c.arg(1));
+            let mut args = vec![("command_type", c.text(2))];
+            if !c.text(1).is_empty() {
+                args.push(("aggregate", c.text(1)));
+            }
+            answer_refused(w, c.text(0), &args);
             done()
         },
     ),
     then(
-        r"^nothing is (?:delivered|sent) to any other aggregate$",
+        r"^nothing of the answer is sent or recorded, the ReserveStock commands included$",
         |w, _| {
-            nothing_elsewhere(w);
+            nothing_delivered(w);
             done()
         },
     ),
-    then(r#"^"([\w-]+)" handles two (\w+) commands$"#, |w, c| {
-        handles_two(w, c.arg(0), c.arg(1));
-        done()
-    }),
     then(
-        r#"^one names the (\w+) event of (\w+) "([\w-]+)" as its causation and the other the (\w+) event of (\w+) "([\w-]+)"$"#,
+        r#"^a dead letter holds the \w+ event, (?:INTERNAL (\w+) naming (?:(component|aggregate) "([\w-]+)")(?: and (?:(output_type|command_type) (\w+)|an empty output_type))?|the dead letter naming the fault), and an alert is raised$"#,
         |w, c| {
-            caused_one_each(
-                w,
-                c.arg(0),
-                c.arg(1),
-                c.arg(2),
-                c.arg(3),
-                c.arg(4),
-                c.arg(5),
-            );
+            let last = match c.text(3) {
+                "" => ("output_type", ""),
+                name => (name, c.text(4)),
+            };
+            match c.text(0) {
+                "" => {
+                    let delete = "angzarr-embedded-malformed-delete";
+                    let field = malformed(w);
+                    answer_refused(w, delete, &[("field", field)]);
+                }
+                reason if faulted(w, "without declaring") => {
+                    let delete = ("output_type", "DeleteStreamRequest");
+                    answer_refused(w, reason, &[(c.text(1), c.text(2)), delete]);
+                }
+                reason => answer_refused(w, reason, &[(c.text(1), c.text(2)), last]),
+            }
+            done()
+        },
+    ),
+    then(
+        r#"^the handler's position on order "([\w-]+)" (passes|does not pass) the (\w+) event(, and nothing is dead-lettered)?$"#,
+        |w, c| {
+            let name = w.policies.last().expect("a policy").name.clone();
+            let at = sequence_of(w, c.text(0), c.text(2));
+            let position = w.position(&name, &w.cover("order", c.text(0)));
+            assert_eq!(position > at, c.text(1) == "passes", "at {position}");
+            if !c.text(3).is_empty() {
+                assert_eq!(w.letters(), []);
+            }
+            done()
+        },
+    ),
+    then(
+        r#"^"([\w-]+)" (?:"([\w-]+)"|root compute_root\("inventory", "([^"]+)"\)) is given that message once, and what it records for it carries that correlation$"#,
+        |w, c| {
+            let target = match c.text(2) {
+                "" => w.cover(c.text(0), c.text(1)),
+                sku => keyed(sku),
+            };
+            given_once(w, &target);
+            done()
+        },
+    ),
+    then(
+        r"^the message's provenance is produced, naming the \w+ event at sequence (\d+) and the handler$",
+        |w, c| {
+            let def = w.policies.last().expect("a policy");
+            let (name, to) = (def.name.clone(), def.output.clone());
+            let message = the_message(w, &to);
+            let produced = message.produced().expect("produced");
+            assert_eq!(produced.component, name);
+            let cause = produced.causation.expect("a causation");
+            assert_eq!(cause.stream, Some(w.order()));
+            assert_eq!(cause.sequence.map(|at| at.sequence), Some(c.arg(0)));
             done()
         },
     ),
@@ -155,92 +170,29 @@ fn aggregate_handles(
     }
 }
 
-fn command_carries(w: &mut Coordinator, command: String, correlated: String) {
-    let aggregates: Vec<String> = w.aggregates.keys().cloned().collect();
-    let all: Vec<_> = aggregates
-        .iter()
-        .flat_map(|d| deliveries(w, d, &command))
-        .collect();
-    assert!(!all.is_empty(), "{command} delivered");
-    assert!(
-        all.iter()
-            .all(|d| correlation(d) == Some(root(&correlated))),
-        "{all:?}"
-    );
-}
-
 /// Every event persisted on any stream of `aggregate` since the first when.
 fn persisted_in(w: &Coordinator, aggregate: &str) -> Vec<EventPage> {
     let covers = w.store_covers(aggregate);
     covers.iter().flat_map(|cover| w.persisted(cover)).collect()
 }
 
-fn assert_correlated(pages: &[EventPage], correlated: &str) {
-    assert!(!pages.is_empty(), "events recorded");
-    for page in pages {
-        let meta = page.meta.as_ref().expect("stamped");
-        assert_eq!(meta.correlation_id, Some(root(correlated)), "{page:?}");
-    }
-}
-
-fn events_carry(w: &mut Coordinator, component: String, correlated: String) {
-    let aggregate = match component.is_empty() {
-        true => w.policies.last().expect("a policy").output.clone(),
-        false => w.aggregate_of(&component),
-    };
-    assert_correlated(&persisted_in(w, &aggregate), &correlated);
-}
-
-fn input_events_carry(w: &mut Coordinator, input: String, correlated: String) {
-    let event = recorded(&input).to_string();
-    let aggregates: Vec<String> = w.aggregates.keys().cloned().collect();
-    let pages: Vec<EventPage> = aggregates
-        .iter()
-        .flat_map(|d| persisted_in(w, d))
-        .filter(|p| {
-            angzarr_embedded::angzarr_router::page_event(p).is_some_and(|a| bare(a) == event)
-        })
-        .collect();
-    assert_correlated(&pages, &correlated);
-}
-
-fn nothing_appended(w: &mut Coordinator, aggregate: String, name: String) {
-    let cover = w.cover(&aggregate, &name);
-    assert!(w.persisted(&cover).is_empty(), "{:?}", w.persisted(&cover));
-}
-
-/// Every dead letter the log was told of with the reason `reason`.
-fn letters_of(w: &Coordinator, reason: &str) -> Vec<AngzarrDeadLetter> {
-    w.log
-        .letters()
-        .into_iter()
-        .filter(|l| reason_of(l).is_some_and(|r| r.code == reason))
-        .collect()
-}
-
 /// The reason key the chain's failing step answered: what "that reason"
-/// names.
+/// names. A reaction's failure is no caller's answer (decision 14.171):
+/// the bus reports it, as its step answered it.
 pub(crate) fn chain_reason(w: &Coordinator) -> String {
-    let (_, result) = w.handled.last().expect("an input was handled");
-    let Err(angzarr_embedded::Failure::Downstream(downstream)) = result else {
-        panic!("a failure down the chain, not {result:?}");
-    };
-    let answer = crate::tests::answer::Answered::of_step(&downstream.error);
+    let answer = crate::tests::answer::Answered::of_failed(&w.last_failed());
     answer.reason().expect("a reason").to_string()
 }
 
 /// A stream as a reason's `stream` arg names it (decision 14.65):
-/// `aggregate/root`, then `@edition` outside the main timeline.
+/// `aggregate/root`.
 pub(crate) fn text(cover: &Cover) -> String {
     let root = cover
         .root
         .as_ref()
         .map(ToString::to_string)
         .unwrap_or_default();
-    match &cover.edition {
-        Some(edition) => format!("{}/{root}@{edition}", cover.aggregate),
-        None => format!("{}/{root}", cover.aggregate),
-    }
+    format!("{}/{root}", cover.aggregate)
 }
 
 /// Whether `value` is the arg a scenario names: a type by its bare name.
@@ -248,76 +200,26 @@ fn names(value: &str, wanted: &str) -> bool {
     value == wanted || value.rsplit(['.', '/']).next() == Some(wanted)
 }
 
-fn policy_bug(w: &mut Coordinator, reason: String, naming: String) {
-    let letters = letters_of(w, &reason);
-    assert_eq!(
-        letters.len(),
-        1,
-        "one dead letter of {reason}: {:?}",
-        w.log.letters()
-    );
-    let args: std::collections::BTreeMap<String, String> = reason_of(&letters[0])
-        .expect("a reason")
-        .flat_args()
-        .into_iter()
-        .collect();
-    let mut wanted = crate::tests::outcomes::named(&naming);
-    let word = |after: &str| {
-        let at = naming.find(after)? + after.len();
-        naming[at..]
-            .split([',', ' '])
-            .find(|w| !w.is_empty())
-            .map(str::to_string)
+/// The trigger `name` stands at: its position
+/// is at the event that caused its output, which is dead-lettered.
+fn held_at_trigger(w: &Coordinator, name: &str) {
+    let trigger = w.order();
+    assert_eq!(w.position(name, &trigger), 0, "held at the trigger");
+    let letters = w.letters();
+    let [letter] = &letters[..] else {
+        panic!("one letter: {letters:?}");
     };
-    if let Some(command_type) = word("command type ").or_else(|| word("command_type ")) {
-        wanted.insert("command_type".to_string(), command_type);
-    }
-    if let Some(output_type) = word("output_type ") {
-        wanted.insert("output_type".to_string(), output_type);
-    }
-    if let Some(field) = word("with field ") {
-        wanted.insert("field".to_string(), field);
-    }
-    // `stream order "order-1"`: the stream as the arg names it.
-    if let Some(aggregate) = word("stream ").filter(|w| wanted.contains_key(w)) {
-        let root = wanted.remove(&aggregate).unwrap_or_default();
-        wanted.insert("stream".to_string(), text(&w.cover(&aggregate, &root)));
-    }
-    if naming.contains("the trigger's stream") {
-        let Some(Payload::RejectedEvents(trigger)) = &letters[0].payload else {
-            panic!("the trigger dead-lettered: {:?}", letters[0]);
-        };
-        let cover = trigger.cover.clone().expect("the trigger's stream");
-        wanted.insert("stream".to_string(), text(&cover));
-    }
-    for (name, value) in wanted {
-        let given = args
-            .get(&name)
-            .unwrap_or_else(|| panic!("no {name} in {args:?}"));
-        assert!(names(given, &value), "{name}: {given} is not {value}");
-    }
+    assert_eq!((letter.handler.as_str(), &letter.stream), (name, &trigger));
+    assert_eq!(letter.event.plain_sequence(), 0);
 }
 
-fn trigger_dead_lettered(w: &mut Coordinator, reason: String, that: String, after: String) {
-    // "That reason", "the destination's": the one the chain failed with.
-    let reason = match (that + &after).is_empty() {
-        true => reason,
-        false => chain_reason(w),
-    };
-    let letters = match reason.is_empty() {
-        true => w.log.letters(),
-        false => letters_of(w, &reason),
-    };
-    assert!(!letters.is_empty(), "dead-lettered");
-    assert!(!w.alerts().is_empty(), "alerted");
-    if !reason.is_empty() {
-        assert!(
-            letters
-                .iter()
-                .all(|l| matches!(l.payload, Some(Payload::RejectedEvents(_)))),
-            "{letters:?}"
-        );
-    }
+/// `aggregate`'s coordinator, elsewhere, was handed the command and
+/// answered it as one it does not take.
+fn refused_there(w: &mut Coordinator, aggregate: String, name: String) {
+    let handed = w.remotes[&aggregate].delivered();
+    assert_eq!(handed.len(), 1, "{handed:?}");
+    assert_eq!(chain_reason(w), "ANGZARR_REASON_UNKNOWN_COMMAND_TYPE");
+    held_at_trigger(w, &name);
 }
 
 /// No aggregate but the source was delivered anything, and the source none
@@ -326,6 +228,9 @@ fn trigger_dead_lettered(w: &mut Coordinator, reason: String, that: String, afte
 fn nothing_delivered(w: &mut Coordinator) {
     if w.subscribed.is_some() {
         return crate::tests::subscriptions::refused_delivered_nothing(w);
+    }
+    if w.reactors.declared() {
+        return crate::tests::reactors::sent_nothing(w);
     }
     let def = w.policies.last().expect("a policy");
     let source = def.inputs[0].clone();
@@ -367,63 +272,96 @@ fn nothing_delivered(w: &mut Coordinator) {
     }
 }
 
-fn no_root_filled(w: &mut Coordinator, delivered: String, aggregate: String) {
-    if !delivered.is_empty() {
-        nothing_delivered(w);
-    }
-    assert!(w.business(&aggregate).delivered().is_empty());
-    assert!(persisted_in(w, &aggregate).is_empty());
+/// The one letter of an answer refused before any of it was sent: the
+/// trigger's, tried once, with INTERNAL `reason` and `args`.
+/// Whether the scenario's fault says `words`.
+fn faulted(w: &Coordinator, words: &str) -> bool {
+    w.row
+        .get("fault")
+        .is_some_and(|fault| fault.contains(words))
 }
 
-fn nothing_elsewhere(w: &mut Coordinator) {
-    let source = w.policies.last().expect("a policy").inputs[0].clone();
-    let output = w.policies.last().expect("a policy").output.clone();
-    for (name, remote) in &w.remotes {
-        if *name != output {
-            assert!(remote.delivered().is_empty(), "{name}");
-        }
-    }
-    let locals: Vec<String> = w
-        .aggregates
-        .keys()
-        .filter(|d| **d != source)
-        .cloned()
-        .collect();
-    for aggregate in locals {
-        if !w.remotes.contains_key(&aggregate) {
-            assert!(w.business(&aggregate).delivered().is_empty(), "{aggregate}");
-        }
-    }
-}
-
-fn handles_two(w: &mut Coordinator, aggregate: String, command: String) {
-    let handled = deliveries(w, &aggregate, &command);
-    assert_eq!(handled.len(), 2, "{handled:?}");
-}
-
-/// Each output names its own trigger (C-0994): of the two commands the
-/// policy's destination handled, one was caused by the first stream's
-/// event, the other by the second's, whichever source it came from.
-fn caused_one_each(
-    w: &mut Coordinator,
-    first: String,
-    first_aggregate: String,
-    first_root: String,
-    second: String,
-    second_aggregate: String,
-    second_root: String,
-) {
-    let def = w.policies.last().expect("a policy");
-    let destination = def.output.clone();
-    let mut causes: Vec<Cover> = (w.business(&destination).delivered().iter())
-        .filter_map(Delivered::causation)
-        .filter_map(|cause| cause.stream)
-        .collect();
-    causes.sort_by_key(|cover| cover.aggregate.clone());
-    let mut wanted = [
-        w.cover(&first_aggregate, &first_root),
-        w.cover(&second_aggregate, &second_root),
+/// The field of a delete that the scenario's fault has wrong.
+fn malformed(w: &Coordinator) -> &'static str {
+    let fields = [
+        ("addressed to", "cover"),
+        (
+            "a delete of order \"order-2\" that states",
+            "expected_sequence",
+        ),
+        ("to be waited for", "handlers"),
     ];
-    wanted.sort_by_key(|cover| cover.aggregate.clone());
-    assert_eq!(causes, wanted, "caused by {first} and {second}");
+    let mut fields = fields.into_iter();
+    let wrong = fields.find(|(words, _)| faulted(w, words));
+    wrong.expect("a field of a delete").1
+}
+
+fn answer_refused(w: &mut Coordinator, reason: &str, args: &[(&str, &str)]) {
+    let letters = w.letters();
+    let [letter] = &letters[..] else {
+        panic!("one letter: {letters:?}");
+    };
+    assert_eq!(letter.stream, w.order());
+    assert_eq!(letter.failures, 1, "never retried: {letter:?}");
+    let why = reason_of(letter).expect("a reason");
+    assert_eq!(why.code, reason, "{letter:?}");
+    let held: std::collections::BTreeMap<String, String> = why.flat_args().into_iter().collect();
+    for (name, wanted) in args {
+        let value = held
+            .get(*name)
+            .unwrap_or_else(|| panic!("{name}: {held:?}"));
+        assert!(names(value, wanted), "{name}: {held:?}");
+    }
+    assert_eq!(
+        w.last_failed().status,
+        Some(angzarr_embedded::angzarr_proto::google::rpc::Code::Internal)
+    );
+    assert!(!w.alerts().is_empty(), "alerted");
+    nothing_delivered(w);
+}
+
+/// Where order `order` holds its `event`.
+pub(crate) fn sequence_of(w: &Coordinator, order: &str, event: &str) -> u64 {
+    let pages = w.pages(&w.cover("order", order));
+    let holds = |page: &&EventPage| {
+        angzarr_embedded::angzarr_router::page_event(page).is_some_and(|any| bare(any) == event)
+    };
+    let page = pages.iter().find(holds).expect("the event recorded");
+    page.plain_sequence()
+}
+
+/// The one message `aggregate` was handed because of an event.
+fn the_message(w: &mut Coordinator, aggregate: &str) -> Delivered {
+    let delivered = w.business(aggregate).delivered();
+    let sent: Vec<Delivered> = (delivered.into_iter())
+        .filter(|delivered| delivered.causation().is_some())
+        .collect();
+    let [one] = &sent[..] else {
+        panic!("one message: {sent:?}");
+    };
+    one.clone()
+}
+
+/// The stream `cover` was handed the one message, in the trigger's
+/// correlation, and recorded one event for it in that correlation.
+fn given_once(w: &mut Coordinator, cover: &Cover) {
+    let message = the_message(w, &cover.aggregate);
+    assert_eq!(message.cover(), Some(cover.clone()));
+    let trigger = w.persisted(&w.order());
+    let correlated = trigger[0]
+        .meta
+        .as_ref()
+        .map(|meta| meta.correlation_id.clone());
+    assert_eq!(correlation(&message), correlated.clone().flatten());
+    let event = recorded(&input(&message)).to_string();
+    let of_message: Vec<EventPage> = (w.persisted(cover).into_iter())
+        .filter(|page| {
+            angzarr_embedded::angzarr_router::page_event(page).is_some_and(|any| bare(any) == event)
+        })
+        .collect();
+    let [page] = &of_message[..] else {
+        panic!("one event: {of_message:?}");
+    };
+    let kept = page.meta.as_ref().map(|meta| meta.correlation_id.clone());
+    assert_eq!(kept, correlated);
 }

@@ -1,82 +1,79 @@
-//! What every SQL backend shares, held without a database: how a stream's
-//! key is stored and read back, and the decoders' faults, each answered as
-//! the backend's own error.
+//! What every SQL store shares, held without a database: how a stream's key is
+//! stored and read back, and a stored value that is none a store writes,
+//! answered as the store's own error.
 
 use angzarr_ports::angzarr_proto::v1::Cover;
-use angzarr_ports::{Arg, Cause, DeadLetterAt, Mark, ReplayOutcome, StoreError, StreamRef, Uuid};
-use sea_query::{InsertStatement, PostgresQueryBuilder, Query, SelectStatement};
+use angzarr_ports::{Arg, Cause, StoreError, StreamRef, Uuid};
+use sea_query::{Cond, Condition, SimpleExpr};
 
-use crate::statements::{stream_key, StoredKey};
+use crate::statements::stream_key;
 use crate::{rows, Dialect};
 
-/// A backend whose faults are named for these tests, so each decoder is
-/// seen to answer the backend's error and not one of its own.
+/// A store whose errors are named for these tests, so each decoder is
+/// seen to answer the store's error and not one of its own.
 struct Probe;
 
+fn length(length: usize) -> [(&'static str, Arg); 1] {
+    [("length", Arg::Uint(length as u64))]
+}
+
 impl Dialect for Probe {
-    type Builder = PostgresQueryBuilder;
+    const RANDOM_IDENTITY: &'static str = "random()";
+    const PAYLOAD_FORMAT: Option<&'static str> = None;
+
+    fn next_id() -> SimpleExpr {
+        SimpleExpr::cust("DEFAULT")
+    }
+
+    fn page_holds(_: Vec<u8>) -> Condition {
+        Cond::all()
+    }
+
+    fn unavailable(_: sqlx::Error) -> StoreError {
+        StoreError::ImportTargetNotEmpty
+    }
 
     fn unbuildable(_: sea_query::error::Error) -> StoreError {
         StoreError::ImportTargetNotEmpty
     }
 
-    fn bad_root(length: usize) -> StoreError {
-        StoreError::Damaged {
-            cause: Cause::new("probe-bad-root", [("length", Arg::Uint(length as u64))]),
-        }
+    fn bad_root(found: usize) -> StoreError {
+        let cause = Cause::new("probe-bad-root", length(found));
+        StoreError::Damaged { cause }
+    }
+
+    fn bad_identity(found: Option<usize>) -> StoreError {
+        let cause = Cause::new("probe-bad-identity", length(found.unwrap_or(0)));
+        StoreError::Damaged { cause }
     }
 
     fn undecodable(detail: String) -> Cause {
         Cause::new("probe-undecodable", [("ext_err_txt", Arg::Str(detail))])
     }
 
-    fn bad_dead_letter_place(kind: u64, length: usize) -> Cause {
-        Cause::new(
-            "probe-bad-place",
-            [
-                ("kind", Arg::Uint(kind)),
-                ("length", Arg::Uint(length as u64)),
-            ],
-        )
-    }
-
-    fn bad_replay_outcome(outcome: String) -> Cause {
-        Cause::new("probe-bad-outcome", [("outcome", Arg::Str(outcome))])
-    }
-
-    fn put_position(_: &str, _: Mark<'_>) -> Result<InsertStatement, StoreError> {
-        Ok(Query::insert())
-    }
-
-    fn streams_after(_: Option<&str>, _: Option<&StoredKey>, _: u64) -> SelectStatement {
-        Query::select()
+    fn bad_column(column: &str) -> Cause {
+        let column = Arg::Str(column.to_string());
+        Cause::new("probe-bad-column", [("column", column)])
     }
 }
 
 const ROOT: [u8; 16] = [7; 16];
 
 /// Main is stored as `''` and read back as no edition; an edition as its
-/// name, both ways: the key holds no NULL on any backend, so one statement
+/// name, both ways: the key holds no NULL on any database, so one statement
 /// matches main on each.
 #[test]
 fn main_is_stored_as_the_empty_edition_and_read_back_as_none() {
-    let main = Cover {
-        aggregate: "a".to_string(),
-        root: Some(Uuid::from_bytes(ROOT).into()),
-        edition: None,
-    };
-    assert_eq!(Probe::edition(&main), "");
-    assert_eq!(Probe::cover_edition(String::new()), None);
-    let what_if = Cover {
-        edition: Some("what-if".to_string()),
-        ..main.clone()
-    };
-    assert_eq!(Probe::edition(&what_if), "what-if");
-    assert_eq!(
-        Probe::cover_edition("what-if".to_string()),
-        Some("what-if".to_string())
-    );
-    assert_eq!(rows::cover::<Probe>("a", String::new(), &ROOT), Ok(main));
+    let root = Uuid::from_bytes(ROOT);
+    for stream in [
+        StreamRef::main("a", root),
+        StreamRef::in_edition("a", "what-if", root),
+    ] {
+        let (aggregate, edition, bytes) = stream_key(stream);
+        assert_eq!(edition, stream.edition.unwrap_or(""));
+        let read = rows::cover::<Probe>(&aggregate, edition, &bytes);
+        assert_eq!(read, Ok(stream.to_cover()));
+    }
 }
 
 /// A stream's stored key is its aggregate, its edition (`''` for main) and
@@ -84,70 +81,58 @@ fn main_is_stored_as_the_empty_edition_and_read_back_as_none() {
 #[test]
 fn a_streams_key_is_aggregate_edition_and_root_bytes() {
     let root = Uuid::from_bytes(ROOT);
-    assert_eq!(
-        stream_key(StreamRef::main("a", root)),
-        ("a".to_string(), String::new(), ROOT.to_vec())
-    );
-    assert_eq!(
-        stream_key(StreamRef::in_edition("a", "e", root)),
-        ("a".to_string(), "e".to_string(), ROOT.to_vec())
-    );
+    let key = |edition: &str| ("a".to_string(), edition.to_string(), ROOT.to_vec());
+    assert_eq!(stream_key(StreamRef::main("a", root)), key(""));
+    assert_eq!(stream_key(StreamRef::in_edition("a", "e", root)), key("e"));
 }
 
-/// A stored root that is not sixteen bytes is the backend's damage, not a
+/// A stored root that is not sixteen bytes is the store's damage, not a
 /// root made up.
 #[test]
-fn a_root_not_sixteen_bytes_is_the_backends_damage() {
-    assert_eq!(
-        rows::stream_root::<Probe>(&[1, 2, 3]),
-        Err(Probe::bad_root(3))
-    );
-    assert_eq!(
-        rows::suspension::<Probe>("a".into(), &[1], String::new()),
-        Err(Probe::bad_root(1))
-    );
+fn a_root_not_sixteen_bytes_is_the_stores_damage() {
+    let read = rows::stream_root::<Probe>(&[1, 2, 3]);
+    assert_eq!(read, Err(Probe::bad_root(3)));
+    let read = rows::suspension::<Probe>("a".into(), String::new(), &[1], "c".into());
+    assert_eq!(read, Err(Probe::bad_root(1)));
 }
 
-/// A dead letter's place is stored as its kind and bytes, a sequence's
-/// eight big-endian so bytewise order is the place's, and read back as it
-/// was; a stored place of neither shape is the backend's fault.
+/// A dead letter whose stored value is none that a store writes is unreadable
+/// and names the column: an operator is told which value to repair, and no
+/// failure is made up in its place.
 #[test]
-fn a_dead_letters_place_reads_back_as_stored_and_a_bad_one_is_refused() {
-    let cover = Cover::default();
-    for at in [
-        DeadLetterAt::Sequence(0),
-        DeadLetterAt::Sequence(258),
-        DeadLetterAt::Command(Uuid::from_bytes(ROOT)),
-    ] {
-        let (kind, bytes) = rows::place(at);
-        assert_eq!(rows::letter_place::<Probe>(&cover, kind, &bytes), Ok(at));
-    }
-    assert!(rows::place(DeadLetterAt::Sequence(1)).1 < rows::place(DeadLetterAt::Sequence(256)).1);
-    assert_eq!(
-        rows::letter_place::<Probe>(&cover, 0, &[1, 2]),
-        Err(StoreError::dead_letter_unreadable(
-            cover.clone(),
-            Probe::bad_dead_letter_place(0, 2)
-        ))
-    );
-}
-
-/// A replay's stored outcome that names none is the backend's fault; bytes
-/// that do not decode are its undecodable.
-#[test]
-fn a_replay_naming_no_outcome_or_not_decoding_is_the_backends_fault() {
-    let cover = Cover::default();
-    assert_eq!(
-        rows::replay::<Probe>(&cover, &[], "NOT_AN_OUTCOME", None, (None, None)),
-        Err(StoreError::dead_letter_unreadable(
-            cover.clone(),
-            Probe::bad_replay_outcome("NOT_AN_OUTCOME".to_string())
-        ))
-    );
-    let named = ReplayOutcome::ALL[0].name();
-    let refused = rows::replay::<Probe>(&cover, &[0xff], named, None, (None, None));
-    let Err(StoreError::DeadLetterUnreadable { reason, .. }) = refused else {
-        panic!("undecodable bytes are unreadable: {refused:?}");
+fn a_dead_letter_with_a_bad_value_is_unreadable_naming_its_column() {
+    let failed = || (Vec::new(), "reason".to_string(), Vec::new());
+    let row = rows::LetterRow {
+        id: 1,
+        handler: "summary".to_string(),
+        handler_kind: 99,
+        event: Vec::new(),
+        failures: 1,
+        first: failed(),
+        latest: failed(),
+        counts: false,
+        passing_at: None,
     };
-    assert_eq!(reason.code, "probe-undecodable");
+    assert_eq!(
+        row.letter::<Probe>(Cover::default()),
+        Err(StoreError::dead_letter_unreadable(
+            Cover::default(),
+            Probe::bad_column("handler_kind")
+        ))
+    );
+}
+
+/// Bytes that do not decode are unreadable, naming the event, in the store's
+/// own words.
+#[test]
+fn a_page_that_does_not_decode_is_unreadable_in_the_stores_words() {
+    let current = i64::from(angzarr_ports::WireVersion::CURRENT.0);
+    let read = rows::page::<Probe>(&Cover::default(), 4, current, &[0xff]);
+    let Err(StoreError::Unreadable {
+        sequence, reason, ..
+    }) = read
+    else {
+        panic!("unreadable: {read:?}");
+    };
+    assert_eq!((sequence, reason.code), (4, "probe-undecodable"));
 }

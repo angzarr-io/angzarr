@@ -1,7 +1,7 @@
 //! A runtime's own health, served (decision 14.164): the named statuses
 //! `angzarr-liveness` and `angzarr-readiness`, and the overall `""`, follow
 //! the runtime's conditions from before the server serves to its shutdown;
-//! ReadinessAdminService gets and watches the same conditions.
+//! ReadinessAdminService gets the same conditions.
 
 use crate::support;
 
@@ -10,9 +10,7 @@ use angzarr_ports::runtime_readiness::{RuntimeConditions, LIVENESS_SERVICE, READ
 use angzarr_proto::v1::{Diagnostic, RuntimeCondition};
 use angzarr_proto_transport_distributed::v1::readiness_admin_service_client::ReadinessAdminServiceClient;
 use angzarr_proto_transport_distributed::v1::readiness_admin_service_server::ReadinessAdminServiceServer;
-use angzarr_proto_transport_distributed::v1::{
-    GetRuntimeReadinessRequest, WatchRuntimeReadinessRequest,
-};
+use angzarr_proto_transport_distributed::v1::GetRuntimeReadinessRequest;
 use tonic::transport::Channel;
 use tonic_health::pb::health_check_response::ServingStatus;
 use tonic_health::pb::health_client::HealthClient;
@@ -31,7 +29,7 @@ fn full() -> Diagnostic {
 /// A server of `conditions`' runtime, its readiness admin served, bound on
 /// a loopback port; and a channel to it.
 async fn served(conditions: &RuntimeConditions) -> (Running, Channel) {
-    let running = Server::builder(support::spawner())
+    let running = Server::builder(support::spawner(), support::time())
         .runtime(conditions.clone())
         .add_service(ReadinessAdminServiceServer::new(RuntimeReadiness::new(
             conditions.clone(),
@@ -93,46 +91,37 @@ async fn a_starting_runtime_is_alive_not_ready_and_serves_all_three_once_started
     let (mut watch, first) = watched(&channel, "").await;
     assert_eq!(first, NOT_SERVING);
 
-    conditions.clear(RuntimeCondition::Starting);
+    conditions.clear(RuntimeCondition::Starting, "");
     assert_eq!(watch.message().await.unwrap().unwrap().status, SERVING);
     assert_eq!(statuses(&channel).await, [SERVING, SERVING, SERVING]);
     drop(watch);
     running.shutdown().await.unwrap();
 }
 
-/// C-1187, C-1191: a store that cannot be written drains the runtime and
-/// never restarts it (readiness and `""` down, liveness up); a store lost
-/// for good takes liveness down too, and only it of the two.
+/// C-2294: a store in trouble never makes the runtime unready. A full one
+/// takes no status down; one lost until a restart takes liveness down, and
+/// the overall `""` with it, so a supervisor restarts the runtime.
 #[tokio::test]
-async fn unwritable_drains_and_a_lost_store_takes_liveness_down() {
+async fn a_full_store_takes_nothing_down_and_a_lost_one_only_liveness() {
     let conditions = RuntimeConditions::new();
     let (running, channel) = served(&conditions).await;
-    let (mut readiness, first) = watched(&channel, READINESS_SERVICE).await;
-    assert_eq!(first, SERVING);
 
-    conditions.set(RuntimeCondition::Unwritable, Some(full()));
-    assert_eq!(
-        readiness.message().await.unwrap().unwrap().status,
-        NOT_SERVING
-    );
-    assert_eq!(
-        statuses(&channel).await,
-        [SERVING, NOT_SERVING, NOT_SERVING]
-    );
+    conditions.set(RuntimeCondition::Unwritable, "orders", Some(full()));
+    assert_eq!(statuses(&channel).await, [SERVING, SERVING, SERVING]);
 
     let (mut liveness, first) = watched(&channel, LIVENESS_SERVICE).await;
     assert_eq!(first, SERVING);
-    conditions.clear(RuntimeCondition::Unwritable);
-    conditions.set(RuntimeCondition::StoreLost, Some(full()));
+    conditions.clear(RuntimeCondition::Unwritable, "orders");
+    conditions.set(RuntimeCondition::StoreLost, "orders", Some(full()));
     assert_eq!(
         liveness.message().await.unwrap().unwrap().status,
         NOT_SERVING
     );
     assert_eq!(
         statuses(&channel).await,
-        [NOT_SERVING, NOT_SERVING, NOT_SERVING]
+        [NOT_SERVING, SERVING, NOT_SERVING]
     );
-    drop((readiness, liveness));
+    drop(liveness);
     running.shutdown().await.unwrap();
 }
 
@@ -173,32 +162,21 @@ async fn shutdown_drains_first_and_keeps_liveness_serving_through_it() {
     stopping.await.unwrap().unwrap();
 }
 
-/// C-1200 (`readiness-admin.md` §4): GetRuntimeReadiness answers the
-/// runtime's readiness now; WatchRuntimeReadiness sends it now, then at
-/// each change, with the failure that set a condition.
+/// `readiness-admin.md` §4: GetRuntimeReadiness answers the
+/// runtime's readiness now, with the failure that set a condition.
 #[tokio::test]
-async fn the_runtime_readiness_is_got_and_watched_through_the_readiness_admin() {
+async fn the_runtime_readiness_is_got_through_the_readiness_admin() {
     let conditions = RuntimeConditions::new();
     let (running, channel) = served(&conditions).await;
     let mut admin = ReadinessAdminServiceClient::new(channel.clone());
-    let mut watch = admin
-        .watch_runtime_readiness(WatchRuntimeReadinessRequest {})
-        .await
-        .unwrap()
-        .into_inner();
-    let first = watch.message().await.unwrap().unwrap();
+    let get = GetRuntimeReadinessRequest {};
+    let first = admin.get_runtime_readiness(get).await.unwrap().into_inner();
     assert!(first.conditions.is_empty(), "{first:?}");
 
-    conditions.set(RuntimeCondition::Unwritable, Some(full()));
-    let next = watch.message().await.unwrap().unwrap();
+    conditions.set(RuntimeCondition::Unwritable, "orders", Some(full()));
+    let next = admin.get_runtime_readiness(get).await.unwrap().into_inner();
     assert_eq!(next.conditions, vec![RuntimeCondition::Unwritable as i32]);
     assert_eq!(next.failures[0].cause, Some(full()));
-    let got = admin
-        .get_runtime_readiness(GetRuntimeReadinessRequest {})
-        .await
-        .unwrap()
-        .into_inner();
-    assert_eq!(got, next);
-    drop(watch);
+
     running.shutdown().await.unwrap();
 }

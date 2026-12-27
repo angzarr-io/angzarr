@@ -1,6 +1,4 @@
-use std::collections::BTreeMap;
-
-use angzarr_coordinator_base::{Code, Coded, Refusal};
+use angzarr_coordinator_base::{Code, CodedError, Refusal};
 use angzarr_proto::v1::{Cover, EventBook};
 
 use super::*;
@@ -12,13 +10,13 @@ use crate::{Reach, Unimplemented};
 #[derive(Clone, Debug, PartialEq)]
 enum Failure {
     UnknownAggregate(String),
-    Coded(Coded),
+    Coded(CodedError),
 }
 
 impl Refusal for Failure {
-    fn coded(&self) -> Coded {
+    fn coded(&self) -> CodedError {
         match self {
-            Failure::UnknownAggregate(aggregate) => Coded::new(
+            Failure::UnknownAggregate(aggregate) => CodedError::new(
                 Code::NotFound,
                 "unknown-aggregate",
                 [("aggregate".to_string(), aggregate.clone())],
@@ -28,18 +26,18 @@ impl Refusal for Failure {
     }
 }
 
-impl From<Coded> for Failure {
-    fn from(coded: Coded) -> Failure {
+impl From<CodedError> for Failure {
+    fn from(coded: CodedError) -> Failure {
         Failure::Coded(coded)
     }
 }
 
 /// An endpoint serving what its map says; it implements `handle` alone.
-struct Endpoint(BTreeMap<String, Reach>);
+struct Endpoint(Exposure);
 
 impl Served for Endpoint {
-    fn reach(&self, aggregate: &str) -> Reach {
-        self.0.reach(aggregate)
+    fn exposure(&self) -> &Exposure {
+        &self.0
     }
 }
 
@@ -61,7 +59,7 @@ impl Commands for Endpoint {
 }
 
 fn endpoint() -> Endpoint {
-    Endpoint([("table".to_string(), Reach::Loopback)].into())
+    Endpoint(Exposure::new([("table", Reach::Loopback)]))
 }
 
 fn cover(aggregate: &str) -> Option<Cover> {
@@ -93,10 +91,6 @@ fn the_defaults_are_unimplemented_with_their_operation() {
     let endpoint = endpoint();
     let expect = |operation| Failure::Coded(Unimplemented { operation }.coded());
     assert_eq!(
-        block_on(endpoint.handle_async(book("table"))),
-        Err(expect("handle_async"))
-    );
-    assert_eq!(
         block_on(endpoint.handle_sync(book("table"), vec!["p".to_string()])),
         Err(expect("handle_sync"))
     );
@@ -108,10 +102,6 @@ fn the_defaults_are_unimplemented_with_their_operation() {
         block_on(endpoint.record_sync(fact("table"), vec!["p".to_string()])),
         Err(expect("record_sync"))
     );
-    assert_eq!(
-        block_on(endpoint.end_edition("what-if".to_string())),
-        Err(expect("end_edition"))
-    );
     let answer = block_on(endpoint.handle(book("table"))).unwrap();
     assert_eq!(
         answer
@@ -122,9 +112,9 @@ fn the_defaults_are_unimplemented_with_their_operation() {
     );
 }
 
-/// C-0588: a coordinator with no command half answers every input, and
-/// `EndEdition`, UNIMPLEMENTED `DISTRIBUTED_REASON_COMMANDS_NOT_SERVED`
-/// with the aggregate (none for `EndEdition`).
+/// C-0588: a coordinator with no command half answers every input
+/// UNIMPLEMENTED `DISTRIBUTED_REASON_COMMANDS_NOT_SERVED` with the
+/// aggregate.
 #[test]
 fn no_commands_answers_every_input_commands_not_served() {
     let none = NoCommands;
@@ -136,10 +126,6 @@ fn no_commands_answers_every_input_commands_not_served() {
         Some("table")
     );
     assert_eq!(
-        block_on(none.handle_async(book("table"))).unwrap_err(),
-        coded
-    );
-    assert_eq!(
         block_on(none.handle_sync(book("table"), Vec::new())).unwrap_err(),
         coded
     );
@@ -148,9 +134,6 @@ fn no_commands_answers_every_input_commands_not_served() {
         block_on(none.record_sync(fact("table"), Vec::new())).unwrap_err(),
         coded
     );
-    let ended = block_on(none.end_edition("what-if".to_string())).unwrap_err();
-    assert_eq!(ended.key, COMMANDS_NOT_SERVED);
-    assert_eq!(ended.args.get("aggregate").map(String::as_str), Some(""));
     assert_eq!(none.unknown_aggregate("table"), coded);
-    assert_eq!(none.reach("table"), Reach::None);
+    assert_eq!(none.exposure(), &Exposure::default());
 }

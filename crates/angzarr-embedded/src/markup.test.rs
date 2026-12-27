@@ -7,13 +7,15 @@
 //! idempotence test helpers, on the hand-written counter
 //! (`hand_written.test.rs`).
 
+use crate::WireTime;
 use std::future::Future;
 use std::pin::pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::task::{Context, Poll, Wake, Waker};
 
-use angzarr_router::router::ProjectorHandler as _;
+use angzarr_router::cpb::ProjectorService as _;
+use angzarr_router::Deadline;
 
 use super::{
     decode_message, pack_message, projecting, AsyncProjector, CommandContext, Failed,
@@ -34,7 +36,7 @@ struct Gated {
 impl AsyncProjector for Gated {
     fn project<'a>(
         &'a mut self,
-        _: &'a angzarr_proto::Any,
+        _: &'a crate::markup::Received<'a>,
         _: &'a ProjectionContext,
     ) -> Option<Projecting<'a>> {
         let (open, projected) = (self.open.clone(), self.projected.clone());
@@ -65,7 +67,7 @@ fn gated() -> (Projected<Gated>, Arc<AtomicBool>, Arc<AtomicUsize>) {
         open: Arc::clone(&open),
         projected: Arc::clone(&projected),
     };
-    (Projected::new("gated", projector), open, projected)
+    (Projected::new(projector), open, projected)
 }
 
 /// One account event, as a dispatch hands it.
@@ -75,7 +77,7 @@ fn request() -> crate::angzarr_router::cpb::ProjectRequest {
             cover: Some(crate::toys::cover("account", 1)),
             pages: vec![EventPage {
                 sequence: Some(crate::v1::Sequence::at(0)),
-                body: Some(event_page::Body::Event(AccountEvent::Opened.to_any())),
+                body: Some(event_page::Body::Event(AccountEvent::Opened.into_any())),
                 meta: None,
             }],
             ..EventBook::default()
@@ -92,11 +94,11 @@ fn a_dispatch_dropped_mid_run_gives_the_instance_back() {
     let request = request();
     let noop = &mut Context::from_waker(Waker::noop());
     {
-        let first = pin!(handler.dispatch(&request));
+        let first = pin!(handler.project(&request, Deadline::NONE));
         assert!(first.poll(noop).is_pending(), "the gate is shut");
     }
     open.store(true, Ordering::SeqCst);
-    let second = pin!(handler.dispatch(&request));
+    let second = pin!(handler.project(&request, Deadline::NONE));
     let ran = second.poll(noop);
     assert!(
         matches!(ran, Poll::Ready(Ok(_))),
@@ -113,11 +115,11 @@ fn a_dispatch_waiting_for_the_instance_sleeps_until_it_is_back() {
     let (handler, open, projected) = gated();
     let request = request();
     let noop = &mut Context::from_waker(Waker::noop());
-    let mut first = pin!(handler.dispatch(&request));
+    let mut first = pin!(handler.project(&request, Deadline::NONE));
     assert!(first.as_mut().poll(noop).is_pending(), "the gate is shut");
     let wakes = Arc::new(Wakes::default());
     let waker = Waker::from(Arc::clone(&wakes));
-    let mut second = pin!(handler.dispatch(&request));
+    let mut second = pin!(handler.project(&request, Deadline::NONE));
     assert!(second
         .as_mut()
         .poll(&mut Context::from_waker(&waker))
@@ -155,7 +157,7 @@ fn full_meta() -> crate::v1::EventMeta {
             },
         )),
         correlation_id: Some(correlation(8)),
-        recorded_at: Some(instant(1_700_000_000)),
+        recorded_at: Some(WireTime::of(instant(1_700_000_000))),
         rules_version: "1.4.2+build.7".to_string(),
     }
 }
@@ -253,7 +255,7 @@ struct Witness(Arc<std::sync::Mutex<Vec<crate::v1::EventMeta>>>);
 impl AsyncProjector for Witness {
     fn project<'a>(
         &'a mut self,
-        _: &'a angzarr_proto::Any,
+        _: &'a crate::markup::Received<'a>,
         ctx: &'a ProjectionContext,
     ) -> Option<Projecting<'a>> {
         self.0.lock().unwrap().push(ctx.meta().clone());
@@ -265,11 +267,11 @@ impl AsyncProjector for Witness {
 #[test]
 fn a_projector_is_handed_each_events_whole_metadata() {
     let seen = Arc::default();
-    let witness = Projected::new("witness", Witness(Arc::clone(&seen)));
+    let witness = Projected::new(Witness(Arc::clone(&seen)));
     let mut request = request();
     let book = request.events.as_mut().unwrap();
     book.pages[0].meta = Some(full_meta());
-    crate::testing::block_on_ready(witness.dispatch(&request)).unwrap();
+    crate::testing::block_on_ready(witness.project(&request, Deadline::NONE)).unwrap();
     assert_eq!(*seen.lock().unwrap(), [full_meta()]);
 }
 
@@ -282,7 +284,7 @@ struct Failing {
 impl AsyncProjector for Failing {
     fn project<'a>(
         &'a mut self,
-        _: &'a angzarr_proto::Any,
+        _: &'a crate::markup::Received<'a>,
         _: &'a ProjectionContext,
     ) -> Option<Projecting<'a>> {
         if self.retryable {
@@ -296,8 +298,9 @@ impl AsyncProjector for Failing {
 
 /// `projector`'s answer to one event, on the port.
 fn failed_with(projector: Failing) -> angzarr_router::error::CodedError {
-    let port = Projected::new("failing", projector);
-    crate::testing::block_on_ready(port.dispatch(&request())).expect_err("the run fails")
+    let port = Projected::new(projector);
+    crate::testing::block_on_ready(port.project(&request(), Deadline::NONE))
+        .expect_err("the run fails")
 }
 
 /// Why: a projector's retryable bug must reach the kernel under its
@@ -306,10 +309,10 @@ fn failed_with(projector: Failing) -> angzarr_router::error::CodedError {
 #[test]
 fn a_projectors_retryable_bug_answers_its_status() {
     let error = failed_with(Failing { retryable: true });
-    assert_eq!(error.grpc, angzarr_router::error::GrpcCode::Unavailable);
-    assert_eq!(error.code, "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR");
+    assert_eq!(error.code, angzarr_router::error::Code::Unavailable);
+    assert_eq!(error.key, "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR");
     assert_eq!(
-        error.extras.get("cause").map(String::as_str),
+        error.args.get("cause").map(String::as_str),
         Some("toy-view-down")
     );
 }
@@ -319,9 +322,9 @@ fn a_projectors_retryable_bug_answers_its_status() {
 #[test]
 fn a_projectors_report_answers_a_bug_with_its_cause() {
     let error = failed_with(Failing { retryable: false });
-    assert_eq!(error.grpc, angzarr_router::error::GrpcCode::Internal);
-    assert_eq!(error.code, "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR");
-    let cause = |name: &str| error.extras.get(name).map(String::as_str);
+    assert_eq!(error.code, angzarr_router::error::Code::Internal);
+    assert_eq!(error.key, "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR");
+    let cause = |name: &str| error.args.get(name).map(String::as_str);
     assert_eq!(cause("cause"), Some("toy-ledger-negative-total"));
     assert_eq!(cause("cause.total"), Some("-4"));
 }
@@ -384,7 +387,7 @@ fn a_marked_payload_that_does_not_decode_is_its_error() {
         "{:?}",
         error.args()
     );
-    let other = decode_message::<Refusal>(&AccountEvent::Opened.to_any());
+    let other = decode_message::<Refusal>(&AccountEvent::Opened.into_any());
     assert!(matches!(other, Ok(None)), "{other:?}");
     let empty = crate::pack(&ToyRefusal::default());
     let invalid = decode_message::<Refusal>(&empty);
@@ -404,80 +407,28 @@ fn a_typed_refusal_is_keyed_by_its_type() {
     let object = Refusal {
         code: "toy-account-not-open".to_string(),
     };
-    let typed = TypedRefusal::of(&object);
+    let typed = TypedRefusal::of(object.clone());
     assert_eq!(typed.code(), "toy.v1.ToyRefusal");
     assert!(typed.args().is_empty(), "{:?}", typed.args());
     assert_eq!(typed.to_string(), "toy.v1.ToyRefusal");
-    assert_eq!(typed.object::<Refusal>(), Some(object.clone()));
-    assert_eq!(typed.packed(), &pack_message(&object));
+    assert_eq!(typed.object::<Refusal>(), Some(Arc::new(object.clone())));
+    assert_eq!(typed.packed(), &pack_message(object));
 }
 
-/// A process manager's handler answers through the markup as a policy's
-/// does: its `Managed` handled (`Some`) and packed, or its error as a
-/// report keyed by the error's own code, which is what the dead letter's
-/// cause names; its refusal callback's the same, never declining.
-#[test]
-fn a_process_managers_answer_is_its_reaction_or_its_reported_bug() {
-    use super::{managed_answer, managed_refusal_answer, Managed, Unsendable};
-    use crate::toys::ledger::Recorded;
-    let recorded = Recorded {
-        source_sequence: 3,
-        cents: 0,
-    };
-    let answered = Managed::<Recorded, Unsendable>::new().record(recorded.clone());
-    let broke = || Report::of(&NegativeTotal { total: -1 });
-    let reaction = managed_answer::<_, _, Report>(Ok(answered))
-        .unwrap()
-        .expect("handled");
-    assert_eq!(reaction.events, vec![crate::pack(&recorded)]);
-    let failed = managed_answer::<Recorded, Unsendable, _>(Err(broke()));
-    let failed = failed.err().map(|bug| bug.to_string()).unwrap_or_default();
-    assert!(
-        failed.contains("cause=toy-ledger-negative-total"),
-        "{failed}"
-    );
-    let refusal =
-        managed_refusal_answer::<_, Unsendable, Report>(Ok(Managed::<Recorded, _>::new()));
-    assert_eq!(refusal.unwrap(), Default::default(), "an answer of nothing");
-    let failed = managed_refusal_answer::<Recorded, Unsendable, _>(Err(broke()));
-    assert!(failed.is_err());
-}
-
-/// Why: a refusal callback's bug, a policy's or a process manager's, and a
-/// process manager's reaction's reach the kernel as the handler marked
-/// them, a retryable one under its status, never flattened into a fatal
+/// Why: a policy's bug reaches the kernel as the handler marked it, a retryable one under its status, never flattened into a fatal
 /// report.
 #[test]
-fn a_refusal_callbacks_and_a_managed_reactions_bug_keep_their_status() {
-    use super::{managed_answer, managed_refusal_answer, refusal_answer, Bug, Managed, Unsendable};
-    use crate::toys::ledger::Recorded;
+fn a_policys_bug_keeps_its_status() {
+    use super::{policy_answer, Bug, Unsendable};
     use angzarr_router::error::HandlerError;
     let down = || Bug::retryable(RetryableStatus::Unavailable, "toy-view-down", []);
     let grpc = |bug: Option<Bug>| match bug.map(HandlerError::from) {
-        Some(HandlerError::Coded(coded)) => Some(coded.grpc),
+        Some(HandlerError::Coded(coded)) => Some(coded.code),
         _ => None,
     };
-    let unavailable = Some(angzarr_router::error::GrpcCode::Unavailable);
-    let refusal = refusal_answer::<Unsendable, _>(Err(down()));
-    assert_eq!(
-        grpc(refusal.err()),
-        unavailable,
-        "a policy's refusal callback's"
-    );
-    let reaction = managed_answer::<Recorded, Unsendable, _>(Err(down()));
-    assert_eq!(
-        grpc(reaction.err()),
-        unavailable,
-        "a process manager's reaction's"
-    );
-    let managed = managed_refusal_answer::<Recorded, Unsendable, _>(Err(down()));
-    assert_eq!(grpc(managed.err()), unavailable, "its refusal callback's");
-    let answered = managed_refusal_answer::<Recorded, Unsendable, Bug>(Ok(Managed::new()));
-    assert_eq!(
-        answered,
-        Ok(Default::default()),
-        "an answer is still its reaction"
-    );
+    let unavailable = Some(angzarr_router::error::Code::Unavailable);
+    let answer = policy_answer::<Unsendable, _>(Err(down()));
+    assert_eq!(grpc(answer.err()), unavailable);
 }
 
 /// The client library's step idempotence test helpers (C-0853, C-0878;
@@ -560,7 +511,7 @@ mod step_helpers {
             CounterEvent::Bumped(Bumped {
                 by: 10 - counter.total,
             })
-            .to_any()
+            .into_any()
         });
         Ok(FactEmit::of(bump))
     }
@@ -569,7 +520,7 @@ mod step_helpers {
     /// idempotent.
     fn fact_always_one(_: &Counter, _: &CommandContext) -> Result<FactEmit<Counter>, Bug> {
         Ok(FactEmit::of([
-            CounterEvent::Bumped(Bumped { by: 1 }).to_any()
+            CounterEvent::Bumped(Bumped { by: 1 }).into_any()
         ]))
     }
 

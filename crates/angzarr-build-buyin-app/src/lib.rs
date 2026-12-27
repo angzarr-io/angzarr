@@ -20,11 +20,7 @@ include!(concat!(env!("OUT_DIR"), "/angzarr-register.rs"));
 pub mod default_buy_in;
 pub mod default_buy_in_wallet_policy;
 pub mod default_table;
+pub mod default_table_buy_in_policy;
 pub mod default_wallet;
+pub mod default_wallet_buy_in_policy;
 pub mod default_wallet_table_policy;
-
-// What the tests share: the registry, books, and the timer and runner a
-// retry test drives the kernel or a bus with.
-#[cfg(test)]
-#[path = "fixtures.test.rs"]
-mod fixtures;

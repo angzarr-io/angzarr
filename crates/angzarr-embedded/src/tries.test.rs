@@ -1,0 +1,516 @@
+//! A handler that fails on an event is tried a few times, and then the event
+//! waits with its stream, for that handler alone, until something has the
+//! stream looked at again: nothing tries it by itself.
+//!
+//! The clock is tokio's, stopped: a wait of an hour is one in which whatever
+//! would try again by itself has tried many times over.
+
+use super::direct_tests::{
+    closes, does, message, notes, noting, three, Does, Fails, Live, Rule, World, HOUR, POLICY,
+};
+use crate::angzarr_router::error::Code;
+use crate::toys::cover;
+use crate::StoreError;
+use angzarr_ports::faulty::Fault;
+use angzarr_ports::Cause;
+use angzarr_proto_transport_distributed::v1::CatchUpOutcome;
+
+const UNHANDLED: &str = "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR";
+const AWAY: Fails = Fails::With(Code::Unavailable, "test-away");
+
+/// All that comes by itself has come.
+async fn left_alone(live: &Live) {
+    live.quiet().await;
+    tokio::time::sleep(HOUR).await;
+}
+
+/// Why (C-1485, C-2256, ruling 436a): a failure that may pass is given three
+/// calls and no more, a crash as an answer. Tried for ever, a handler that
+/// cannot do its event would cost its host without end; and its other streams
+/// must not wait for it.
+#[tokio::test(start_paused = true)]
+async fn an_event_is_tried_three_times_and_again_with_the_next() {
+    for (fails, last) in [(AWAY, "test-away"), (Fails::Panics, UNHANDLED)] {
+        let world = World::usual([noting().failing([fails; 3])]);
+        let live = world.started().await;
+        world.records("order", 1, 10).await;
+        left_alone(&live).await;
+        assert_eq!(world.asked(POLICY), [10, 10, 10], "{fails:?}");
+        assert_eq!(world.stands_at(1), 0, "{fails:?}");
+        assert_eq!(world.letter(), (0, last.to_string(), 3), "{fails:?}");
+        assert_eq!(world.alerts(), 1, "{fails:?}: once");
+        assert_eq!(world.reports.tried().len(), 3, "{fails:?}: each is logged");
+
+        world.records("order", 2, 20).await;
+        left_alone(&live).await;
+        assert_eq!(world.stands_at(2), 1, "{fails:?}: another stream");
+
+        world.records("order", 1, 11).await;
+        left_alone(&live).await;
+        let asked = world.asked(POLICY);
+        assert_eq!(asked[4..], [10, 11], "{fails:?}: in order, each once");
+        assert_eq!(world.recorded("stock", 7), [20, 10, 11], "{fails:?}");
+        assert_eq!(world.stands_at(1), 2, "{fails:?}");
+        assert_eq!(world.letters(), [], "{fails:?}: gone with its event");
+        assert_eq!(world.alerts(), 1, "{fails:?}");
+    }
+}
+
+/// Why (C-2256): how many calls a failure is given is the application's to
+/// say.
+#[tokio::test(start_paused = true)]
+async fn an_application_that_wants_five_tries_has_five() {
+    let world = World::trying(4, [noting().failing([AWAY; 5])]);
+    let live = world.started().await;
+    world.records("order", 1, 10).await;
+    left_alone(&live).await;
+    assert_eq!(world.asked(POLICY).len(), 5);
+    assert_eq!(world.letter(), (0, "test-away".to_string(), 5));
+}
+
+/// Why (C-1158, C-1165): a failure that will not pass is called once for each
+/// time its stream is looked at, and never the event behind it. It is the one
+/// letter, which counts on, and a person is told each time.
+#[tokio::test(start_paused = true)]
+async fn a_failure_that_will_not_pass_is_called_once_for_each_look() {
+    let wrong = Fails::With(Code::Internal, "test-wrong");
+    let world = World::usual([noting().failing([wrong; 2])]);
+    let live = world.started().await;
+    for (value, asked, times) in [(10, vec![10], 1), (11, vec![10, 10], 2)] {
+        world.records("order", 1, value).await;
+        left_alone(&live).await;
+        assert_eq!(world.asked(POLICY), asked);
+        assert_eq!(world.letter(), (0, "test-wrong".to_string(), times));
+        assert_eq!(world.alerts(), times as usize);
+    }
+    assert_eq!(world.stands_at(1), 0);
+    let mended = world.caught_up(1).await;
+    assert_eq!(mended, CatchUpOutcome::CaughtUp, "mended, and asked to");
+    assert_eq!(world.asked(POLICY)[2..], [10, 11]);
+    assert_eq!(world.letters(), []);
+}
+
+/// Why (C-1477, ruling 423): a start hands nothing: a process that ends at an
+/// event would otherwise end at every start.
+#[tokio::test(start_paused = true)]
+async fn a_start_tries_no_failed_event() {
+    for fails in [
+        vec![AWAY; 3],
+        vec![Fails::With(Code::Internal, "test-wrong")],
+    ] {
+        let world = World::usual([noting().failing(fails.clone())]);
+        let live = world.started().await;
+        world.records("order", 1, 10).await;
+        left_alone(&live).await;
+        live.crash().await;
+
+        let live = world.started().await;
+        left_alone(&live).await;
+        assert_eq!(world.asked(POLICY).len(), fails.len(), "{fails:?}");
+        world.records("order", 1, 11).await;
+        left_alone(&live).await;
+        assert_eq!(world.asked(POLICY)[fails.len()..], [10, 11], "{fails:?}");
+        assert_eq!(world.stands_at(1), 2, "{fails:?}");
+    }
+}
+
+/// Why (C-1166, C-2289, C-0981): a message its target cannot take is sent
+/// three times under one id, and the handler asked nothing meanwhile, a
+/// reactor's verdict neither: it would run an effect in the world again. Then
+/// it is the event that waits. The other messages are there, once.
+#[tokio::test(start_paused = true)]
+async fn a_message_is_sent_three_times_and_then_its_event_waits() {
+    let full = |key| Does::Fails(Code::Unavailable, key);
+    for (reactor, how, last) in [
+        (false, Does::Away, UNHANDLED),
+        (true, Does::Away, UNHANDLED),
+        (false, Does::Panics, UNHANDLED),
+        (
+            false,
+            full("ANGZARR_REASON_COMPONENT_BUSY"),
+            "ANGZARR_REASON_COMPONENT_BUSY",
+        ),
+        (
+            false,
+            full("ANGZARR_REASON_COMPONENT_STOPPED"),
+            "ANGZARR_REASON_COMPONENT_STOPPED",
+        ),
+    ] {
+        let rule = if reactor { three().reactor() } else { three() };
+        let verdicts = std::sync::Arc::clone(&rule.verdicts);
+        let world = World::usual([rule]);
+        let eighth = cover("stock", 8);
+        world.desk.answers(&eighth, [how; 3]);
+        let live = world.started().await;
+        world.records("order", 1, 10).await;
+        left_alone(&live).await;
+        let reached = world.desk.reached(&eighth);
+        assert_eq!(reached.len(), 3, "reactor: {reactor}");
+        assert!(reached.iter().all(|one| one.id == reached[0].id));
+        assert_eq!(world.asked(POLICY), [10], "reactor: {reactor}");
+        assert_eq!(*verdicts.lock().unwrap(), u32::from(reactor));
+        assert_eq!(world.stands_at(1), 0);
+        assert_eq!(
+            world.letter(),
+            (0, last.to_string(), 3),
+            "reactor: {reactor}"
+        );
+        assert_eq!(world.alerts(), 1);
+
+        world.records("order", 1, 11).await;
+        left_alone(&live).await;
+        for n in [7, 8, 9] {
+            assert_eq!(world.recorded("stock", n), [10, 11], "stock {n}");
+        }
+        assert_eq!(world.desk.reached(&eighth)[3].id, reached[0].id);
+        assert_eq!(world.stands_at(1), 2);
+    }
+}
+
+/// Why (C-1526, ruling 436e): a target that fails for good is not sent the
+/// message again by itself, and its event is not passed over: what it led to
+/// was never recorded.
+#[tokio::test(start_paused = true)]
+async fn a_target_that_fails_for_good_is_sent_the_message_once() {
+    let wrong = Does::Fails(Code::Internal, "test-wrong");
+    for message in [does, notes] {
+        let to_stock = move |value, _: &crate::v1::Cover| vec![message("stock", 7, value)];
+        let world = World::usual([Rule::new((POLICY, "order"), to_stock)]);
+        let stock = cover("stock", 7);
+        world.desk.answers(&stock, [wrong]);
+        let live = world.started().await;
+        world.records("order", 1, 10).await;
+        left_alone(&live).await;
+        assert_eq!(world.desk.reached(&stock).len(), 1);
+        assert_eq!(world.stands_at(1), 0, "not past it");
+        assert_eq!(world.letter(), (0, "test-wrong".to_string(), 1));
+        assert_eq!(world.alerts(), 1);
+
+        world.records("order", 1, 11).await;
+        left_alone(&live).await;
+        assert_eq!(world.recorded("stock", 7), [10, 11]);
+    }
+}
+
+/// Why (C-1526): a write larger than the store takes is refused every
+/// time, and says nothing of the store, which takes others: it is the failure
+/// of the one whose write it is, the handler's or its target's, at once.
+#[tokio::test(start_paused = true)]
+async fn a_write_larger_than_the_store_takes_fails_its_event_at_once() {
+    // The order's own write lands; then the stock's, and the position's.
+    for landing in [1, 2] {
+        let world = World::usual([noting()]);
+        let live = world.started().await;
+        let before = std::iter::repeat_n(Fault::Sound, landing);
+        world.store.fail(before.chain([Fault::Error(too_large())]));
+        world.records("order", 1, 10).await;
+        left_alone(&live).await;
+        assert_eq!(world.asked(POLICY), [10], "{landing}");
+        let reason = "ANGZARR_REASON_WRITE_TOO_LARGE".to_string();
+        assert_eq!(world.letter(), (0, reason, 1), "{landing}");
+        assert_eq!((world.stands_at(1), world.alerts()), (0, 1), "{landing}");
+
+        world.records("order", 1, 11).await;
+        left_alone(&live).await;
+        assert_eq!(world.recorded("stock", 7), [10, 11], "{landing}: each once");
+        assert_eq!(world.letters(), [], "{landing}");
+    }
+}
+
+/// Why (BUS-AWAY-001: the target of a message is not something that every event
+/// needs; C-1526): one damaged stream, which no wait mends, would hold a stream
+/// of every handler that sends to it, for ever and without a letter. It is that
+/// target's failure, at once, and the handler's other streams go on.
+#[tokio::test(start_paused = true)]
+async fn a_damaged_target_stream_is_the_targets_failure() {
+    let unreadable = StoreError::Unreadable {
+        stream: Box::new(cover("stock", 7)),
+        sequence: 0,
+        reason: Cause::new("test-unreadable", []),
+    };
+    for (reads, error) in [(true, unreadable), (true, damaged()), (false, damaged())] {
+        let world = World::usual([noting()]);
+        let live = world.started().await;
+        match reads {
+            // After the order's own.
+            true => world.store.fail_read_with(2, error.clone()),
+            false => (world.store).fail([Fault::Sound, Fault::Error(error.clone())]),
+        }
+        world.records("order", 1, 10).await;
+        left_alone(&live).await;
+        assert_eq!(world.stands_at(1), 0, "{error:?}: not past it");
+        let (sequence, _, failures) = world.letter();
+        assert_eq!((sequence, failures), (0, 1), "{error:?}");
+        assert_eq!(world.alerts(), 1, "{error:?}");
+        world.records("order", 2, 20).await;
+        left_alone(&live).await;
+        assert_eq!(world.stands_at(2), 1, "{error:?}: another stream");
+    }
+}
+
+/// Why (C-1192, BUS-AWAY-001): damage that the handler's own write meets is not
+/// its event's, and a store that is away or lost is so for every stream,
+/// whoever met it: a letter for each event would bury the ones that did fail.
+/// The stream waits, and goes on by itself.
+#[tokio::test(start_paused = true)]
+async fn the_handlers_own_damage_and_a_store_that_is_away_are_no_failure() {
+    let lost = StoreError::Lost {
+        cause: Cause::new("test-lost", []),
+    };
+    let own = vec![Fault::Sound, Fault::Sound, Fault::Error(damaged())];
+    let targets = vec![Fault::Sound, Fault::Error(lost)];
+    // The last is of its own stream, which an event that nobody was told of is
+    // read from.
+    for (writes, missed) in [(own, None), (targets, None), (vec![], Some(9))] {
+        let world = World::usual([noting()]);
+        if let Some(value) = missed {
+            world.records("order", 1, value).await;
+        }
+        let live = world.started().await;
+        world.store.fail(writes);
+        if missed.is_some() {
+            world.store.fail_read_with(2, damaged());
+        }
+        world.records("order", 1, 10).await;
+        left_alone(&live).await;
+        let writes = world.store.writes();
+        assert!(writes.iter().all(|write| write.failure.is_none()));
+        let events: Vec<u64> = missed.into_iter().chain([10]).collect();
+        assert_eq!(world.stands_at(1), events.len() as u64, "by itself");
+        assert_eq!(world.recorded("stock", 7), events);
+    }
+}
+
+/// Why: a letter that the store takes no more than its event cannot be kept, and
+/// nothing can then say that the stream waits but the alerts: with none, the
+/// event would be forgotten.
+#[tokio::test(start_paused = true)]
+async fn a_letter_too_large_to_keep_is_alerted_for_as_long_as_it_is() {
+    let world = World::usual([noting()]);
+    let live = world.started().await;
+    let refused = std::iter::repeat_n(Fault::Error(too_large()), 1000);
+    (world.store).fail(std::iter::once(Fault::Sound).chain(refused));
+    world.records("order", 1, 10).await;
+    tokio::time::sleep(HOUR).await;
+    assert_eq!(world.letters(), []);
+    assert!(world.alerts() > 10, "{}", world.alerts());
+    world.store.fail([]);
+    left_alone(&live).await;
+    assert_eq!(world.stands_at(1), 1);
+}
+
+/// What the store refuses for its size.
+fn too_large() -> StoreError {
+    StoreError::TooLarge {
+        cause: Cause::new("test-too-large", []),
+    }
+}
+
+/// The store says that what it holds is damaged.
+fn damaged() -> StoreError {
+    StoreError::Damaged {
+        cause: Cause::new("test-damaged", []),
+    }
+}
+
+/// Why (C-1521): what the refusal callback fails on is the event's failure,
+/// whose other messages are recorded once all the same. A letter of the refusal
+/// alone would have the event pass without them.
+#[tokio::test(start_paused = true)]
+async fn a_failed_refusal_callback_leaves_a_letter_of_its_event() {
+    let bare = || Some(crate::Any::default());
+    let panics = || panic!("the callback panics");
+    type Callback = fn() -> Option<crate::Any>;
+    let callbacks: [(Callback, u32, bool); 4] = [
+        (bare, 1, false),
+        (panics, 3, false),
+        (bare, 1, true),
+        (panics, 3, true),
+    ];
+    for (callback, times, reactor) in callbacks {
+        let to = |value, _: &crate::v1::Cover| {
+            vec![
+                notes("stock", 7, value),
+                does("stock", 8, value),
+                notes("stock", 9, value),
+            ]
+        };
+        let rule = Rule::new((POLICY, "order"), to);
+        let rule = rule.refused(move |_| callback());
+        let rule = if reactor { rule.reactor() } else { rule };
+        let world = World::usual([rule]);
+        world.desk.answers(&cover("stock", 8), [Does::Refuses; 3]);
+        let live = world.started().await;
+        world.records("order", 1, 10).await;
+        left_alone(&live).await;
+        assert_eq!(world.asked(POLICY), [10], "asked for the event once");
+        let (sequence, _, failures) = world.letter();
+        assert_eq!((sequence, failures), (0, times));
+        assert_eq!((world.stands_at(1), world.alerts()), (0, 1));
+        for (n, values) in [(7, vec![10]), (8, vec![]), (9, vec![10])] {
+            assert_eq!(world.recorded("stock", n), values, "stock {n}");
+        }
+        let refused = world.desk.reached(&cover("stock", 8));
+        assert_eq!(refused.len(), 1, "a refusal is an answer: not sent again");
+    }
+}
+
+/// Why (C-1521): the letter is of the event, so that once the callback is
+/// mended the event is handed again whole, the refusal with it. What its targets
+/// had taken before must not be recorded a second time.
+#[tokio::test(start_paused = true)]
+async fn a_mended_refusal_callback_is_told_again_and_nothing_is_recorded_twice() {
+    for reactor in [false, true] {
+        let to =
+            |value, _: &crate::v1::Cover| vec![does("stock", 7, value), notes("stock", 8, value)];
+        let told = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let heard = std::sync::Arc::clone(&told);
+        let rule = Rule::new((POLICY, "order"), to).refused(move |refused| {
+            heard.lock().unwrap().push(refused.refusal.is_some());
+            None
+        });
+        let rule = rule.failing_told([Fails::With(Code::Internal, "test-broken")]);
+        let rule = if reactor { rule.reactor() } else { rule };
+        let world = World::usual([rule]);
+        world.desk.answers(&cover("stock", 7), [Does::Refuses; 2]);
+        let live = world.started().await;
+        world.records("order", 1, 10).await;
+        left_alone(&live).await;
+        assert_eq!(world.letter(), (0, "test-broken".to_string(), 1));
+        assert_eq!((world.stands_at(1), world.alerts()), (0, 1));
+        assert_eq!(world.recorded("stock", 8), [10]);
+
+        assert_eq!(world.caught_up(1).await, CatchUpOutcome::CaughtUp);
+        assert_eq!(world.asked(POLICY), [10, 10]);
+        assert_eq!(*told.lock().unwrap(), [true, true], "of the refusal, again");
+        assert_eq!(world.recorded("stock", 7), []);
+        assert_eq!(world.recorded("stock", 8), [10], "once");
+        assert_eq!((world.stands_at(1), world.letters()), (1, vec![]));
+    }
+}
+
+/// Why (C-0981): a target whose command lists no refusal can only fail on it.
+/// Its own key, meant as a refusal, must reach a person as it was given: taken
+/// for a refusal, the command would be lost.
+#[tokio::test(start_paused = true)]
+async fn a_key_of_the_targets_own_is_the_reason_of_its_senders_letter() {
+    let rule = Rule::new((POLICY, "order"), |value, _| {
+        vec![closes("stock", 7, value)]
+    });
+    let world = World::usual([rule.refused(|_| panic!("a failure is no refusal"))]);
+    let stock = cover("stock", 7);
+    let closed = Does::Fails(Code::FailedPrecondition, "ACCOUNT_CLOSED");
+    world.desk.answers(&stock, [closed; 9]);
+    let live = world.started().await;
+    world.records("order", 1, 10).await;
+    left_alone(&live).await;
+    assert_eq!(world.desk.reached(&stock).len(), 1, "not sent again");
+    assert_eq!(world.letter(), (0, "ACCOUNT_CLOSED".to_string(), 1));
+    assert_eq!((world.stands_at(1), world.alerts()), (0, 1));
+}
+
+/// Why (C-2288, C-1190): while the store does not answer, or takes no write,
+/// no event has failed: a letter for each would bury the ones that did. A
+/// person is told once the few quick tries are spent, and it goes on by itself.
+#[tokio::test(start_paused = true)]
+async fn while_the_store_is_away_no_event_has_failed() {
+    let world = World::usual([noting()]);
+    let live = world.started().await;
+    // The order's own write lands, and none after it until the store is back.
+    let away = std::iter::repeat_n(Fault::Unavailable, 1000);
+    world.store.fail(std::iter::once(Fault::Sound).chain(away));
+    world.records("order", 1, 10).await;
+    tokio::time::sleep(HOUR).await;
+    assert_eq!(world.letters(), []);
+    assert_eq!(world.stands_at(1), 0);
+    let alerted = alerted(&world);
+    assert_eq!(world.reports.tried().len(), 3 * alerted.len());
+    assert!(alerted.iter().all(|alert| *alert), "{alerted:?}");
+
+    world.store.fail([]);
+    left_alone(&live).await;
+    assert_eq!(world.recorded("stock", 7), [10], "with no event more");
+    assert_eq!(world.stands_at(1), 1);
+}
+
+/// Why (C-2288): a stream that cannot be read is not tried again where it
+/// failed, so its first holds are its quick tries. An alert at each would have
+/// a person called for one read that failed.
+#[tokio::test(start_paused = true)]
+async fn a_stream_that_cannot_be_read_is_alerted_after_a_few_holds() {
+    let world = World::usual([noting()]);
+    // Nobody is told of the first, which is then to be read.
+    world.records("order", 1, 9).await;
+    let live = world.started().await;
+    for nth in 2..=20 {
+        (world.store).fail_read_with(nth, StoreError::transient(Cause::new("test-away", [])));
+    }
+    world.records("order", 1, 10).await;
+    left_alone(&live).await;
+    assert_eq!(alerted(&world)[..4], [false, false, true, true]);
+    assert_eq!(world.stands_at(1), 2);
+}
+
+/// Whether a person was told, at each time that the stream was held.
+fn alerted(world: &World) -> Vec<bool> {
+    use angzarr_bus::Outcome::Held;
+    let failed = world.reports.failed().into_iter();
+    let holds = failed.filter_map(|one| match one.outcome {
+        Held { alert } => Some(alert),
+        _ => None,
+    });
+    holds.collect()
+}
+
+/// Why (C-1485, C-1166): a component elsewhere that sent a command here tries
+/// it again itself and keeps the letter, which is the one alert. Tried and told
+/// of here too, its event's calls and alerts would be multiplied.
+#[tokio::test(start_paused = true)]
+async fn a_crash_on_a_components_command_is_its_senders_to_try_and_to_tell() {
+    use crate::v1::{command_page::Provenance, CommandBook, EventRef, Produced, Sequence};
+    use crate::CommandBookExt as _;
+    let world = World::usual([noting()]);
+    let order = cover("order", 1);
+    world.desk.answers(&order, [Does::Panics; 3]);
+    let mut book = CommandBook::command(order.clone(), message("order", "Do", 10));
+    let page = book.page.as_mut().expect("its page");
+    page.command_id = Some(crate::toys::command_id(1));
+    page.provenance = Some(Provenance::Produced(Produced {
+        causation: Some(EventRef {
+            stream: Some(cover("stock", 1)),
+            sequence: Some(Sequence::at(0)),
+        }),
+        component: "elsewhere".to_string(),
+        depth: 1,
+    }));
+    let logged = crate::testing::Logged::new();
+    let failed = logged
+        .during(world.sent(book))
+        .await
+        .expect_err("it crashes");
+    assert_eq!(failed.recovery(), crate::Recovery::Retry);
+    assert_eq!(world.desk.reached(&order).len(), 1);
+    assert_eq!(logged.of(crate::log::HANDLER), []);
+}
+
+/// Why (C-1714): a client whose command meets a crash is told that sending it
+/// again may help, and a person is told once for each call, not once for each
+/// try. There is nothing to keep: the client has its command still.
+#[tokio::test(start_paused = true)]
+async fn a_crash_on_a_clients_command_is_alerted_once_a_call() {
+    let world = World::usual([noting()]);
+    let order = cover("order", 1);
+    world.desk.answers(&order, [Does::Panics; 6]);
+    let logged = crate::testing::Logged::new();
+    for calls in 1..=2 {
+        let sent = world.sends(&order, 10);
+        let failed = logged.during(sent).await.expect_err("it crashes");
+        assert_eq!(failed.recovery(), crate::Recovery::Retry);
+        assert_eq!(world.desk.reached(&order).len(), 3 * calls);
+        let alerts = logged.of(crate::log::HANDLER);
+        assert_eq!(alerts.len(), calls);
+        assert_eq!(alerts[calls - 1].field("component"), Some("order"));
+    }
+    assert_eq!(world.letters(), []);
+    assert_eq!(world.recorded("order", 1), []);
+}

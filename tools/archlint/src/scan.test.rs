@@ -13,8 +13,9 @@ fn files(entries: &[(&str, &str)]) -> BTreeMap<PathBuf, String> {
         .collect()
 }
 
-fn known(names: &[&str]) -> BTreeSet<String> {
-    names.iter().map(|s| s.to_string()).collect()
+fn known(names: &[&str]) -> BTreeMap<String, String> {
+    let own = |name: &&str| (name.to_string(), name.to_string());
+    names.iter().map(own).collect()
 }
 
 /// Scans one library crate `app` (src/lib.rs) whose code may name `deps`.
@@ -22,7 +23,7 @@ fn scan_lib(entries: &[(&str, &str)], deps: &[&str]) -> (Model, Vec<String>) {
     let mut s = Scanner::in_memory(PathBuf::from(WS), files(entries));
     s.add_workspace_crate("app");
     let mut k = known(deps);
-    k.insert("app".into());
+    k.extend(known(&["app"]));
     s.add_target("app", &Path::new(WS).join("src/lib.rs"), Scope::Lib, &k)
         .unwrap();
     s.finish()
@@ -281,6 +282,21 @@ fn paths_inside_macro_arguments_are_references() {
     assert!(has(&m, "app", "app::a", Scope::Lib));
 }
 
+/// Why: `tokio::select!` holds arms, not expressions, and a wait on tokio's own
+/// timer stood in one unseen.
+#[test]
+fn paths_inside_a_macro_of_another_syntax_are_references() {
+    let (m, _) = scan_lib(
+        &[(
+            "src/lib.rs",
+            "use std::thread as t; async fn f() { m! { _ = g() => {} _ = tokio::time::sleep(s) => { t::sleep(s) } } }",
+        )],
+        &["std", "tokio"],
+    );
+    assert!(has(&m, "app", "tokio::time::sleep", Scope::Lib));
+    assert!(has(&m, "app", "std::thread::sleep", Scope::Lib));
+}
+
 #[test]
 fn cross_crate_paths_walk_into_workspace_crates() {
     let mut s = Scanner::in_memory(
@@ -344,7 +360,8 @@ fn manifest_edges_are_kept_with_relative_manifest_paths() {
 
 #[test]
 fn relative_normalises_dot_segments() {
-    let s = Scanner::new(PathBuf::from("/ws"));
+    let fs = std::sync::Arc::new(file_system::Rooted::temp().unwrap());
+    let s = Scanner::new(fs, PathBuf::from("/ws"));
     assert_eq!(
         s.relative(Path::new("/ws/crates/a/../b/./c")),
         PathBuf::from("crates/b/c")
@@ -626,4 +643,149 @@ fn mid_path_aliases_count_toward_the_depth_bound() {
         mid_path_alias_chain(ALIAS_DEPTH - 2).edges
     );
     assert!(!reaches(&mid_path_alias_chain(ALIAS_DEPTH - 1)));
+}
+
+/// Library code that reads a clock or waits by itself, in each spelling that
+/// Rust has for it.
+const TIMES_ITSELF: &[&str] = &[
+    "fn f() { std::time::Instant::now(); }",
+    "use std::time; fn f() { time::SystemTime::now(); }",
+    "use std::time::*; fn f() { Instant::now(); }",
+    "use std::*; fn f() { time::Instant::now(); }",
+    "fn f() { use std::time::SystemTime; SystemTime::now(); }",
+    "type Clock = std::time::SystemTime; fn f() { Clock::now(); }",
+    "use std::time::SystemTime; fn f() { <SystemTime>::now(); }",
+    "use std::time::UNIX_EPOCH; fn f() { UNIX_EPOCH.elapsed(); }",
+    "fn f() { std::thread::sleep(SPAN); }",
+    "use std::thread; fn f() { thread::sleep(SPAN); }",
+    "use std::thread::*; fn f() { sleep(SPAN); }",
+    "use std::thread::sleep as nap; fn f() { nap(SPAN); }",
+    "fn f() { use std::thread as t; t::sleep(SPAN); }",
+    "fn f() { std::thread::park_timeout(SPAN); }",
+    "use std::sync::Condvar; fn f(c: &Condvar) { c.wait_timeout(HELD, SPAN); }",
+    "use std::sync::*; fn f(c: &Condvar) { c.wait_timeout(HELD, SPAN); }",
+    "fn f(r: &std::sync::mpsc::Receiver<()>) { r.recv_timeout(SPAN); }",
+    "async fn f() { tokio::time::sleep(SPAN).await; }",
+    "async fn f() { tokio::select! { _ = tokio::time::sleep(SPAN) => {} } }",
+    "fn f() { uuid::Uuid::now_v7(); }",
+    "use uuid::Uuid as Id; fn f() { Id::now_v1(NODE); }",
+    "use uuid::Uuid; fn f() { <Uuid>::now_v6(NODE); }",
+    "fn f() { <uuid::Uuid>::now_v7(); }",
+    "type Id = uuid::Uuid; fn f() { Id::now_v7(); }",
+    "fn f() { type Id = uuid::Uuid; Id::now_v7(); }",
+    "use uuid as u; fn f() { u::Uuid::now_v7(); }",
+    "fn f() { use uuid as u; u::Uuid::now_v7(); }",
+    "extern crate uuid as u; fn f() { u::Uuid::now_v7(); }",
+    "fn f() { extern crate uuid as u; u::Uuid::now_v7(); }",
+    "use uuid::Timestamp; fn f() { Timestamp::now(CONTEXT); }",
+    "fn f() { uuid::timestamp::Timestamp::now(CONTEXT); }",
+    "use uuid::timestamp::*; fn f() { Timestamp::now(CONTEXT); }",
+    "use uuid::v1::Timestamp; fn f() { Timestamp::now(CONTEXT); }",
+    "extern crate std as s; fn f() { s::time::Instant::now(); }",
+    "fn f() { extern crate std as s; s::thread::sleep(SPAN); }",
+    "fn f() { uuid::Timestamp::now(CONTEXT); }",
+    "fn f() { uuid::v1::Timestamp::now(CONTEXT); }",
+    "use uuid::v1::*; fn f() { Timestamp::now(CONTEXT); }",
+    "use uuid::NonNilUuid; fn f() { NonNilUuid::now_v7(); }",
+    "use uuid::Uuid; mod a { use super::*; fn f() { Uuid::now_v7(); } }",
+    "mod a { pub use uuid::Uuid; } mod b { use crate::a::*; fn f() { Uuid::now_v7(); } }",
+    "mod a { pub use uuid::Uuid as Id; } mod b { pub use crate::a::*; } use b::*; fn f() { Id::now_v7(); }",
+];
+
+/// Library code that waits for nothing: spans, threads, channels, and an id made
+/// from a time that it was given.
+const TIMES_NOTHING: &[&str] = &[
+    "use std::time::Duration; const SPAN: Duration = Duration::from_secs(1);",
+    "fn f() { std::thread::spawn(f); }",
+    "use std::sync::{Arc, Mutex}; fn f(m: &Mutex<()>) { m.lock(); }",
+    "use tokio::sync::mpsc; async fn f(r: &mut mpsc::Receiver<()>) { r.recv().await; }",
+    "use uuid::Uuid; fn f() { Uuid::new_v5(&SPACE, NAME); }",
+    "use uuid::{NoContext, Timestamp, Uuid}; fn f(s: u64) { Uuid::new_v7(Timestamp::from_unix(NoContext, s, 0)); }",
+    "fn f(at: uuid::Timestamp) -> uuid::Uuid { uuid::Uuid::new_v7(at) }",
+    "use uuid::timestamp::Timestamp; fn f(at: Timestamp) { at.to_unix(); }",
+];
+
+/// The rules of the workspace's own `archlint-time.toml`, without the modules
+/// that they except, which no planted source holds.
+fn time_rules() -> crate::rules::RulesFile {
+    let mut file = crate::rules::parse(include_str!("../../../archlint-time.toml")).unwrap();
+    for rule in &mut file.rules {
+        rule.except.clear();
+    }
+    file
+}
+
+/// Why (rulings 494 and 495): one clock of angzarr's own is time that no host
+/// can move, and a check that a glob or an alias gets past does not hold.
+#[test]
+fn code_that_times_itself_is_refused_however_it_is_spelled() {
+    let rules = time_rules();
+    let broken = |line: &str| {
+        let (model, _) = scan_lib(&[("src/lib.rs", line)], &["std", "tokio", "uuid"]);
+        crate::rules::check(&rules, &model).len()
+    };
+    let past: Vec<&&str> = (TIMES_ITSELF.iter())
+        .filter(|line| broken(line) == 0)
+        .collect();
+    assert!(past.is_empty(), "let through: {past:#?}");
+    for line in TIMES_NOTHING {
+        assert_eq!(broken(line), 0, "{line}");
+    }
+}
+
+/// Why (ruling 493): an application adds the scheduler, or leaves it out. A crate
+/// of angzarr's that named it, by a path or in its manifest alone, would bring it
+/// to every application.
+#[test]
+fn a_crate_that_names_the_scheduler_is_refused() {
+    let rules = include_str!("../../../archlint-scheduler.toml");
+    let rules = crate::rules::parse(rules).unwrap();
+    let broken = |line: &str| {
+        let (model, _) = scan_lib(&[("src/lib.rs", line)], &["std", "angzarr_scheduler"]);
+        crate::rules::check(&rules, &model).len()
+    };
+    assert_eq!(broken("use angzarr_scheduler::register;"), 1);
+    assert_eq!(broken("fn f() { angzarr_scheduler::scheduler_of(&t); }"), 1);
+    assert_eq!(broken("mod angzarr_scheduler {} use std::fmt;"), 0);
+}
+
+/// Why: an alias made inside a function holds in that function alone. Taken for
+/// the module's, it would lay one item's path on another's, and refuse code for
+/// what stands elsewhere.
+#[test]
+fn an_alias_made_inside_an_item_is_that_items_own() {
+    let lib = "fn f() { use uuid as u; u::Uuid::nil(); } fn g() { u::elsewhere(); }";
+    let (model, _) = scan_lib(&[("src/lib.rs", lib)], &["uuid"]);
+    assert!(has(&model, "app", "uuid::Uuid::nil", Scope::Lib));
+    let laid = |edge: &crate::model::Edge| edge.to.contains("elsewhere");
+    assert!(!model.edges.iter().any(laid), "{:?}", model.edges);
+}
+
+/// Why: modules that import each other's names whole are ordinary (a prelude, a
+/// test beside its module), as are several enums' variants, and the scan of them
+/// must end: at the name if one of them has it, and at nothing if none has.
+#[test]
+fn modules_that_glob_each_other_are_looked_through_once() {
+    let lib = "mod a { pub use super::*; } mod b { pub use super::*; pub use uuid::Uuid; } \
+               mod c { use {super::*, A::*, B::*, C::*, D::*, E::*}; fn f() { Uuid::nil(); Gone::x(); } } pub use a::*; pub use b::*;";
+    let (model, _) = scan_lib(&[("src/lib.rs", lib)], &["uuid"]);
+    assert!(has(&model, "app::c", "uuid::Uuid::nil", Scope::Lib));
+    let gone = |edge: &crate::model::Edge| edge.via.starts_with("Gone");
+    assert!(!model.edges.iter().any(gone), "{:?}", model.edges);
+}
+
+/// Why: archlint knows no crate's contents, so a name misspelled in the rules
+/// would deny nothing and say nothing. Every name denied is shown to refuse one
+/// of the lines above.
+#[test]
+fn every_name_that_the_time_rules_deny_refuses_something() {
+    let scanned = TIMES_ITSELF.iter().flat_map(|line| {
+        let (model, _) = scan_lib(&[("src/lib.rs", line)], &["std", "tokio", "uuid"]);
+        model.edges
+    });
+    let edges: Vec<_> = scanned.collect();
+    for denied in time_rules().rules.iter().flat_map(|rule| &rule.deny) {
+        let refuses = |edge: &crate::model::Edge| crate::rules::matches(denied, &edge.to);
+        assert!(edges.iter().any(refuses), "{denied}");
+    }
 }

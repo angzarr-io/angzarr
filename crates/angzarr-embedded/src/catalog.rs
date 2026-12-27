@@ -5,14 +5,13 @@
 //!
 //! The pipeline's business-blind steps ([`check`](super::check), the
 //! coordinator's) look an aggregate up here by `cover.aggregate` and see only
-//! what angzarr's coordinator sees: the state's `StateDescriptor` (its
-//! type's name), the rules version, a process manager's starting types,
-//! and what its payloads are upcast through. A policy and a projector are
-//! listed by their descriptors too: their names and the aggregates they read.
-//! Every entry is made from a `ComponentDescriptor`, generated for a Rust
-//! component (from its markup or its `Aggregate`) or answered by a child to
-//! `Describe`, and is held to the same rules either way; the handlers
-//! behind them are the [`Registry`]'s.
+//! what angzarr's coordinator sees: the state's `StateDescriptor` (its type's
+//! name), the rules version, and what its payloads are upcast through. A policy
+//! and a projector are listed by their descriptors too: their names and the
+//! aggregates they read. Every entry is made from a `ComponentDescriptor`,
+//! generated for a Rust component (from its markup or its `Aggregate`) or
+//! answered by a child to `Describe`, and is held to the same rules either way;
+//! the handlers behind them are the [`Registry`]'s.
 //!
 //! [`Registry`]: super::Registry
 //! [`Registry::catalog`]: super::Registry::catalog
@@ -20,22 +19,23 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::sync::{Arc, RwLock, RwLockReadGuard};
+use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
+use angzarr_coordinator_base::Routes;
 use angzarr_proto::v1::EventPage;
 use angzarr_proto::Any;
+use angzarr_router::cpb::UpcasterService;
 
 use angzarr_proto::v1::{
     component_descriptor, CommandDescriptor, ComponentDescriptor, ComponentKind, ConflictMode,
-    EventDescriptor, FactDescriptor, PolicyDescriptor, ProjectorDescriptor, RootField, Snapshot,
-    StateDescriptor,
+    EventDescriptor, FactDescriptor, RootField, Snapshot, StateDescriptor,
 };
 
 use super::error::UpcastError;
-use super::misconfigured::{kind_of, validate_descriptor, Misconfigured};
+use super::misconfigured::{validate_descriptor, Misconfigured};
 use super::payload::type_name;
-use super::upcast::{UpcastPort, Upcaster};
-use super::upcast_rules::{self, Held, Routes, UpcasterDescription, UpcasterReadiness};
+use super::upcast::Upcaster;
+use super::upcast_rules::{self, Checked as _, Held, UpcasterDescription, UpcasterReadiness};
 
 /// What an aggregate's descriptor tells the kernel: replaced whole, under
 /// its lock, when the aggregate is described again ([`Description::replace`]).
@@ -43,31 +43,24 @@ struct Described {
     /// The component's name in its application (`ComponentDescriptor.name`):
     /// what a check of its answers names it by.
     name: String,
-    /// The state's descriptor.
-    state: StateDescriptor,
+    /// The state's descriptor, if it declares one: none is never
+    /// snapshotted (decision 14.170).
+    state: Option<StateDescriptor>,
     /// The registered rules version.
     rules_version: String,
-    /// A process manager's starting event types, by full name, as its
-    /// descriptor lists them (`ComponentDescriptor.starting_types`): what
-    /// marks the listing a process manager's. `None` for an aggregate.
-    starting: Option<BTreeSet<String>>,
     /// An aggregate's commands, by full name, as its descriptor lists
     /// them: each one's conflict mode and the refusals it declares.
     commands: BTreeMap<String, CommandDescriptor>,
     /// An aggregate's facts, by full name, as its descriptor lists them:
     /// each one's emits.
     facts: BTreeMap<String, FactDescriptor>,
-    /// A process manager's own events, by full name (its descriptor's
-    /// `events`, the events it folds): all it may record on its own
-    /// stream. `None` for an aggregate, whose inputs each declare theirs.
-    events: Option<BTreeSet<String>>,
     /// An aggregate's pairs of event types declared commuting, by full
     /// name, each pair both ways: a pair commutes when either event's
     /// `commutes_with` names the other (pipeline.md §5).
     commuting: BTreeSet<(String, String)>,
     /// Its current types, by full name, as its descriptor lists them: an
-    /// aggregate's events, commands and facts; a process manager's own
-    /// events. What an upcaster's chain must end in (decision 14.155).
+    /// aggregate's events, commands and facts. What an upcaster's chain must
+    /// end in (decision 14.155).
     current: BTreeSet<String>,
 }
 
@@ -78,7 +71,7 @@ struct Listed {
     shared: ListedShared,
     /// What its payloads are upcast through (decision 14.39): an in-process
     /// [`Upcaster`], or a sidecar. `None`: nothing is upcast.
-    upcast: Option<Arc<dyn UpcastPort>>,
+    upcast: Option<Arc<dyn UpcasterService>>,
 }
 
 impl Listed {
@@ -170,8 +163,10 @@ impl Described {
 #[derive(Clone)]
 pub struct Description {
     aggregate: String,
-    kind: ComponentKind,
     shared: ListedShared,
+    /// What the registered ingesters send: a new descriptor taking one of
+    /// it is refused.
+    ingesters: IngesterSends,
 }
 
 impl fmt::Debug for Description {
@@ -184,8 +179,7 @@ impl fmt::Debug for Description {
 
 impl Description {
     /// List `descriptor` as the aggregate's in place of the one it was
-    /// registered by: its state, its rules version and a process manager's
-    /// starting types, all at once. Refused, the old
+    /// registered by: its state and its rules version, at once. Refused, the old
     /// one kept, as registering an aggregate refuses a descriptor, and, with
     /// an in-process upcaster, for the first problem decision 14.155 finds
     /// in its rules against the new current types, as
@@ -193,9 +187,17 @@ impl Description {
     /// sidecar's description is checked again against it (decision 14.155,
     /// C-1118): a sidecar whose chain no longer ends in its current types
     /// counts as unreachable, its refusal logged and its readiness
-    /// ([`Catalog::upcaster_readiness`]) the refusal.
+    /// ([`Catalog::upcaster_readiness`]) the refusal. Refused too for a
+    /// command it takes that an ingester registered beside it sends
+    /// ([`Misconfigured::IngesterSendsCommand`], C-1301), as registering
+    /// the aggregate would be.
     pub fn replace(&self, descriptor: ComponentDescriptor) -> Result<(), Misconfigured> {
-        let described = described(&self.aggregate, self.kind, descriptor)?;
+        let component = self.shared.described().name.clone();
+        let described = described(&component, &self.aggregate, descriptor)?;
+        // Held until the new one is listed: an ingester registered
+        // meanwhile is checked against it.
+        let sending = self.ingesters.read();
+        sent_and_taken(&sending, |sent| described.commands.contains_key(sent))?;
         let mut listed = self
             .shared
             .described
@@ -215,71 +217,44 @@ impl Description {
     }
 }
 
-/// What `descriptor` says of `aggregate`, a handler of `kind`, refused as
-/// [`validate_descriptor`] refuses it, and when it describes another kind
-/// or another aggregate than the one it lists again.
+/// What `descriptor` says of `aggregate`, the one that `component` is
+/// registered for, refused as [`validate_descriptor`] refuses it, and when it
+/// describes another kind, another aggregate or another component.
 fn described(
+    component: &str,
     aggregate: &str,
-    kind: ComponentKind,
     descriptor: ComponentDescriptor,
 ) -> Result<Described, Misconfigured> {
     validate_descriptor(&descriptor)?;
     use component_descriptor::Kind;
-    let mut commands = BTreeMap::new();
-    let mut facts = BTreeMap::new();
-    let mut commuting = BTreeSet::new();
-    let mut events = None;
-    let current: BTreeSet<String>;
-    let (named, state, starting) = match descriptor.kind {
-        Some(Kind::Aggregate(a)) if kind == ComponentKind::Aggregate => {
-            current = (a.events.iter().map(|event| event.type_name.clone()))
-                .chain(a.commands.iter().map(|command| command.type_name.clone()))
-                .chain(a.facts.iter().map(|fact| fact.type_name.clone()))
-                .collect();
-            commands = (a.commands.into_iter())
-                .map(|command| (command.type_name.clone(), command))
-                .collect();
-            facts = (a.facts.into_iter())
-                .map(|fact| (fact.type_name.clone(), fact))
-                .collect();
-            commuting = commuting_pairs(&a.events);
-            (a.aggregate, a.state, None)
-        }
-        Some(Kind::ProcessManager(pm)) if kind == ComponentKind::ProcessManager => {
-            current = pm.events.iter().cloned().collect();
-            events = Some(pm.events.into_iter().collect());
-            (
-                pm.aggregate,
-                pm.state,
-                // A listed type URL counts by the name it ends in.
-                Some(
-                    (pm.starting_types.iter())
-                        .map(|t| type_name(t).to_string())
-                        .collect(),
-                ),
-            )
-        }
-        _ => {
-            return Err(Misconfigured::DescriptorNoKind {
-                component: descriptor.name,
-            })
-        }
+    let Some(Kind::Aggregate(aggregates)) = descriptor.kind else {
+        return Err(Misconfigured::DescriptorNoKind {
+            component: descriptor.name,
+        });
     };
-    if named != aggregate {
+    if aggregates.aggregate != aggregate || descriptor.name != component {
         return Err(Misconfigured::DescriptorNotItsComponent {
-            component: aggregate.to_string(),
-            kind: kind.as_str_name().to_string(),
+            component: component.to_string(),
+            kind: ComponentKind::Aggregate.as_str_name().to_string(),
         });
     }
+    let current = (aggregates.events.iter().map(|event| &event.type_name))
+        .chain(aggregates.commands.iter().map(|command| &command.type_name))
+        .chain(aggregates.facts.iter().map(|fact| &fact.type_name))
+        .cloned()
+        .collect();
     Ok(Described {
         name: descriptor.name,
-        state: state.unwrap_or_default(),
+        // A state of no type is none.
+        state: aggregates.state.filter(|s| !s.type_name.is_empty()),
         rules_version: descriptor.rules_version,
-        starting,
-        commands,
-        facts,
-        events,
-        commuting,
+        commuting: commuting_pairs(&aggregates.events),
+        commands: (aggregates.commands.into_iter())
+            .map(|command| (command.type_name.clone(), command))
+            .collect(),
+        facts: (aggregates.facts.into_iter())
+            .map(|fact| (fact.type_name.clone(), fact))
+            .collect(),
         current,
     })
 }
@@ -297,74 +272,18 @@ fn commuting_pairs(events: &[EventDescriptor]) -> BTreeSet<(String, String)> {
     pairs
 }
 
-/// The aggregate an aggregate's descriptor (an aggregate's or a process
-/// manager's) names; `None` for another kind.
+/// The aggregate an aggregate's descriptor names; `None` for another kind.
 pub(crate) fn aggregate_of(descriptor: &ComponentDescriptor) -> Option<&str> {
     use component_descriptor::Kind;
     match &descriptor.kind {
         Some(Kind::Aggregate(a)) => Some(&a.aggregate),
-        Some(Kind::ProcessManager(pm)) => Some(&pm.aggregate),
         _ => None,
     }
 }
 
-/// types.proto's default snapshot compatibility rule: strip ONE leading
-/// "v" or "V" from each version; if both then parse as SemVer 2.0.0, their
-/// major and minor numbers are equal (patch, pre-release and build
-/// metadata ignored); otherwise the versions, as recorded, are equal.
-pub(crate) fn compatible(snapshot: &str, registered: &str) -> bool {
-    let stripped = |v: &str| v.strip_prefix(['v', 'V']).unwrap_or(v).to_string();
-    match (
-        major_minor(&stripped(snapshot)),
-        major_minor(&stripped(registered)),
-    ) {
-        (Some(a), Some(b)) => a == b,
-        _ => snapshot == registered,
-    }
-}
-
-/// `version`'s major and minor numbers, if it is a SemVer 2.0.0 version:
-/// `MAJOR.MINOR.PATCH`, each a number with no leading zero, then an
-/// optional `-` pre-release and an optional `+` build, each of
-/// dot-separated non-empty `[0-9A-Za-z-]` identifiers (a numeric
-/// pre-release identifier with no leading zero).
-fn major_minor(version: &str) -> Option<(u64, u64)> {
-    let (rest, build) = match version.split_once('+') {
-        Some((rest, build)) => (rest, Some(build)),
-        None => (version, None),
-    };
-    let (core, pre) = match rest.split_once('-') {
-        Some((core, pre)) => (core, Some(pre)),
-        None => (rest, None),
-    };
-    let identifier =
-        |id: &str| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
-    let numeric = |n: &str| {
-        !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) && (n == "0" || !n.starts_with('0'))
-    };
-    if let Some(build) = build {
-        if !build.split('.').all(identifier) {
-            return None;
-        }
-    }
-    if let Some(pre) = pre {
-        let valid =
-            |id: &str| identifier(id) && (!id.bytes().all(|b| b.is_ascii_digit()) || numeric(id));
-        if !pre.split('.').all(valid) {
-            return None;
-        }
-    }
-    let mut parts = core.split('.');
-    let (major, minor, patch) = (parts.next()?, parts.next()?, parts.next()?);
-    if parts.next().is_some() || ![major, minor, patch].into_iter().all(numeric) {
-        return None;
-    }
-    Some((major.parse().ok()?, minor.parse().ok()?))
-}
-
 /// Every component an application runs, by name, as its descriptor
 /// describes it: its aggregates (handled here, or by a coordinator elsewhere),
-/// its policies and its projectors.
+/// its readers (policies, reactors and projectors).
 #[derive(Default)]
 pub struct Catalog {
     aggregates: BTreeMap<String, Listed>,
@@ -372,23 +291,75 @@ pub struct Catalog {
     /// ([`Registry::remote`](super::Registry::remote)): never one of
     /// `aggregates`.
     remotes: BTreeSet<String>,
-    /// The policies' descriptors, in registration order.
-    policies: Vec<ComponentDescriptor>,
-    /// The projectors' descriptors, in registration order.
-    projectors: Vec<ComponentDescriptor>,
+    /// The readers listed here (policies, reactors (decision 14.173) and
+    /// projectors), in registration order.
+    readers: Vec<Reader>,
+    /// What the registered ingesters send.
+    ingesters: IngesterSends,
+}
+
+/// A reader listed here: its name, its kind and the aggregates whose
+/// events it reads.
+struct Reader {
+    name: String,
+    kind: ComponentKind,
+    sources: Vec<String>,
+}
+
+/// What each registered ingester sends (C-1301), by its name, in
+/// registration order: shared by the [`Catalog`] and every
+/// [`Description`] it answers, so an aggregate taking a command one sends
+/// is refused whichever comes first: the ingester, the aggregate, or the
+/// aggregate described again. Its lock is taken before any aggregate's.
+#[derive(Clone, Default)]
+struct IngesterSends(Arc<RwLock<Vec<Sending>>>);
+
+/// One ingester's name and the full names it sends.
+type Sending = (String, Vec<String>);
+
+impl IngesterSends {
+    fn read(&self) -> RwLockReadGuard<'_, Vec<Sending>> {
+        self.0
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn write(&self) -> RwLockWriteGuard<'_, Vec<Sending>> {
+        self.0
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+}
+
+/// Refused when one of `ingesters` sends a command `takes` says an
+/// aggregate takes ([`Misconfigured::IngesterSendsCommand`], naming the
+/// first such ingester and its command).
+fn sent_and_taken(
+    ingesters: &[Sending],
+    takes: impl Fn(&str) -> bool,
+) -> Result<(), Misconfigured> {
+    for (ingester, sends) in ingesters {
+        if let Some(command) = sends.iter().find(|sent| takes(sent)) {
+            return Err(Misconfigured::IngesterSendsCommand {
+                component: ingester.clone(),
+                output_type: command.clone(),
+            });
+        }
+    }
+    Ok(())
 }
 
 /// An aggregate's upcaster, and the rules its payloads are routed by.
-type Routed<'c> = (&'c dyn UpcastPort, Arc<Routes>);
+type Routed<'c> = (&'c dyn UpcasterService, Arc<Routes>);
 
 impl Catalog {
     /// List the aggregate `descriptor` names by its descriptor, its current
     /// types the descriptor's and `current` (full names: a typed
     /// aggregate's Rust types'), its payloads upcast through the in-process
     /// `upcaster`, if any. Refused when the aggregate is taken (here or
-    /// remote), as [`validate_descriptor`] refuses the descriptor, and for
+    /// remote) or another component has its component's name, as [`validate_descriptor`] refuses the descriptor, and for
     /// the first problem decision 14.155 finds in the upcaster's rules
-    /// ([`Routes::refusal`]); refused, nothing is listed.
+    /// ([`Checked::refusal`](upcast_rules::Checked::refusal)); refused, nothing is listed.
     pub(crate) fn list_aggregate(
         &mut self,
         descriptor: ComponentDescriptor,
@@ -396,14 +367,15 @@ impl Catalog {
         upcaster: Option<Upcaster>,
     ) -> Result<Description, Misconfigured> {
         validate_descriptor(&descriptor)?;
-        let kind = kind_of(&descriptor);
         let aggregate = aggregate_of(&descriptor)
             .ok_or_else(|| Misconfigured::DescriptorNoKind {
                 component: descriptor.name.clone(),
             })?
             .to_string();
         self.free(&aggregate)?;
-        let mut described = described(&aggregate, kind, descriptor)?;
+        self.unnamed(&descriptor.name)?;
+        let component = descriptor.name.clone();
+        let mut described = described(&component, &aggregate, descriptor)?;
         described.current.extend(current);
         let shared = ListedShared {
             described: Arc::new(RwLock::new(described)),
@@ -419,15 +391,15 @@ impl Catalog {
         self.aggregates.insert(aggregate.clone(), listed);
         Ok(Description {
             aggregate,
-            kind,
             shared,
+            ingesters: self.ingesters.clone(),
         })
     }
 
     /// Upcast `aggregate`'s payloads through `upcaster`, in process, routed
     /// by its rules as registered (decision 14.155); refused for an
     /// aggregate not listed here, and for the first problem 14.155 finds in
-    /// the rules ([`Routes::refusal`]), the upcaster it had kept.
+    /// the rules ([`Checked::refusal`](upcast_rules::Checked::refusal)), the upcaster it had kept.
     pub(crate) fn upcast_with(
         &mut self,
         aggregate: &str,
@@ -444,7 +416,7 @@ impl Catalog {
         &mut self,
         aggregate: &str,
         name: &str,
-        port: Arc<dyn UpcastPort>,
+        port: Arc<dyn UpcasterService>,
     ) -> Result<UpcasterDescription, Misconfigured> {
         let listed = self.listed_mut(aggregate)?;
         listed.upcast = Some(port);
@@ -470,19 +442,14 @@ impl Catalog {
     }
 
     /// List `aggregate` as a coordinator elsewhere's. Refused when the name is
-    /// taken, and when a reader here reads its events: a policy or projector
-    /// listed here, or `manager`, a process manager reading them (the
-    /// registry holds its sources).
-    pub(crate) fn list_remote(
-        &mut self,
-        aggregate: &str,
-        manager: Option<&str>,
-    ) -> Result<(), Misconfigured> {
+    /// taken, and when a reader here reads its events: a policy, reactor or
+    /// projector listed here.
+    pub(crate) fn list_remote(&mut self, aggregate: &str) -> Result<(), Misconfigured> {
         self.free(aggregate)?;
-        let listed = (self.policies.iter().chain(&self.projectors))
-            .find(|reader| reads(reader, aggregate))
+        let listed = (self.readers.iter())
+            .find(|reader| reader.sources.iter().any(|s| s == aggregate))
             .map(|reader| reader.name.as_str());
-        if let Some(reader) = listed.or(manager) {
+        if let Some(reader) = listed {
             return Err(Misconfigured::RemoteSource {
                 aggregate: aggregate.to_string(),
                 component: reader.to_string(),
@@ -492,89 +459,86 @@ impl Catalog {
         Ok(())
     }
 
-    /// List the policy `declared`, of the events of `sources`, at least
-    /// one. Refused for no source, a name listed already and a remote
-    /// source.
-    pub(crate) fn list_policy(
+    /// List reader `name`, a policy, reactor or projector of `kind`, of
+    /// the events of `sources`. Refused for a remote source; its
+    /// registration has refused a name taken and no source.
+    pub(crate) fn list_reader(
         &mut self,
+        name: &str,
+        kind: ComponentKind,
         sources: &[String],
-        declared: crate::policy::Declared<'_>,
     ) -> Result<(), Misconfigured> {
-        let name = declared.name;
-        if sources.is_empty() {
-            return Err(Misconfigured::NoInputAggregate {
-                component: name.to_string(),
-                kind: ComponentKind::Policy.as_str_name().to_string(),
-            });
-        }
-        let read: Vec<&str> = sources.iter().map(String::as_str).collect();
-        self.reader(name, &read, &self.policies)?;
-        self.policies.push(ComponentDescriptor {
-            name: name.to_string(),
-            kind: Some(component_descriptor::Kind::Policy(PolicyDescriptor {
-                input_aggregates: sources.to_vec(),
-                output_aggregate: declared.output_aggregate.to_string(),
-                sends: declared.sends.to_vec(),
-            })),
-            ..ComponentDescriptor::default()
-        });
-        Ok(())
-    }
-
-    /// List projector `name`, of the events of `sources`, at least one.
-    /// Refused for no source, a name listed already and a remote source.
-    pub(crate) fn list_projector(
-        &mut self,
-        name: &str,
-        sources: &[&str],
-    ) -> Result<(), Misconfigured> {
-        if sources.is_empty() {
-            return Err(Misconfigured::NoInputAggregate {
-                component: name.to_string(),
-                kind: ComponentKind::Projector.as_str_name().to_string(),
-            });
-        }
-        self.reader(name, sources, &self.projectors)?;
-        self.projectors.push(ComponentDescriptor {
-            name: name.to_string(),
-            kind: Some(component_descriptor::Kind::Projector(ProjectorDescriptor {
-                input_aggregates: sources.iter().map(|s| s.to_string()).collect(),
-            })),
-            ..ComponentDescriptor::default()
-        });
-        Ok(())
-    }
-
-    /// Refused when `listed` holds a reader (a policy, a projector) named
-    /// `name`, or one of `sources` is remote.
-    fn reader(
-        &self,
-        name: &str,
-        sources: &[&str],
-        listed: &[ComponentDescriptor],
-    ) -> Result<(), Misconfigured> {
-        if listed.iter().any(|reader| reader.name == name) {
-            return Err(Misconfigured::ComponentRegistered {
-                component: name.to_string(),
-            });
-        }
-        if let Some(remote) = sources.iter().find(|s| self.remotes.contains(**s)) {
+        if let Some(remote) = sources.iter().find(|s| self.remotes.contains(*s)) {
             return Err(Misconfigured::RemoteSource {
-                aggregate: remote.to_string(),
+                aggregate: remote.clone(),
                 component: name.to_string(),
             });
         }
+        self.readers.push(Reader {
+            name: name.to_string(),
+            kind,
+            sources: sources.to_vec(),
+        });
+        Ok(())
+    }
+
+    /// Refused when an ingester listed here sends a command the aggregate
+    /// `descriptor` declares it takes ([`Misconfigured::IngesterSendsCommand`],
+    /// naming the ingester and the command): what an aggregate registered
+    /// after the ingester is refused for.
+    pub(crate) fn no_ingester_sends(
+        &self,
+        descriptor: &ComponentDescriptor,
+    ) -> Result<(), Misconfigured> {
+        let Some(component_descriptor::Kind::Aggregate(aggregate)) = &descriptor.kind else {
+            return Ok(());
+        };
+        let takes = |sent: &str| (aggregate.commands.iter()).any(|c| c.type_name == sent);
+        sent_and_taken(&self.ingesters.read(), takes)
+    }
+
+    /// List ingester `name` as sending `sends`; refused, nothing listed,
+    /// when an aggregate listed here takes one of them as a command
+    /// ([`Misconfigured::IngesterSendsCommand`], naming the ingester and
+    /// the command): an ingester records facts only.
+    pub(crate) fn list_ingester(&self, name: &str, sends: &[String]) -> Result<(), Misconfigured> {
+        let mut sending = self.ingesters.write();
+        let ingester = [(name.to_string(), sends.to_vec())];
+        sent_and_taken(&ingester, |sent| self.takes_command(sent))?;
+        sending.extend(ingester);
         Ok(())
     }
 
     /// Refused when `aggregate` is handled somewhere already: here or remote.
     fn free(&self, aggregate: &str) -> Result<(), Misconfigured> {
         match self.is_here(aggregate) || self.is_remote(aggregate) {
-            true => Err(Misconfigured::AlreadyRegistered {
-                aggregate: aggregate.to_string(),
+            true => Err(Misconfigured::DuplicateComponent {
+                component: aggregate.to_string(),
             }),
             false => Ok(()),
         }
+    }
+
+    /// Refused when a component here is named `name`: an aggregate's, a reader or
+    /// an ingester. Its platform knows each by its name, and a reader's
+    /// position is keyed by it, so two readers of one name would share one
+    /// position, each skipping the events the other handled.
+    pub(crate) fn unnamed(&self, name: &str) -> Result<(), Misconfigured> {
+        let ingests = |(ingester, _): &Sending| ingester == name;
+        match self.owns_as(name)
+            || self.reader_kind(name).is_some()
+            || self.ingesters.read().iter().any(ingests)
+        {
+            true => Err(Misconfigured::DuplicateComponent {
+                component: name.to_string(),
+            }),
+            false => Ok(()),
+        }
+    }
+
+    /// Whether a component named `name` owns an aggregate here.
+    pub(crate) fn owns_as(&self, name: &str) -> bool {
+        (self.aggregates.values()).any(|listed| listed.described().name == name)
     }
 
     /// Whether `aggregate` is handled here.
@@ -587,23 +551,30 @@ impl Catalog {
         self.remotes.contains(aggregate)
     }
 
-    /// `aggregate`'s kind: a process manager's or an aggregate's, as
-    /// listed here; `UNSPECIFIED` for an aggregate handled elsewhere (its
-    /// descriptor is its coordinator's) or not registered.
+    /// `aggregate`'s kind: an aggregate's when it is listed here; `UNSPECIFIED`
+    /// for an aggregate handled elsewhere (its descriptor is its coordinator's)
+    /// or not registered.
     pub fn kind(&self, aggregate: &str) -> ComponentKind {
-        match self.aggregates.get(aggregate) {
-            Some(listed) if listed.described().starting.is_some() => ComponentKind::ProcessManager,
-            Some(_) => ComponentKind::Aggregate,
-            None => ComponentKind::Unspecified,
+        match self.aggregates.contains_key(aggregate) {
+            true => ComponentKind::Aggregate,
+            false => ComponentKind::Unspecified,
         }
     }
 
-    /// `aggregate`'s state descriptor, if registered: what [`check`](super::check)
-    /// reads capabilities from.
+    /// `aggregate`'s state descriptor, if it is registered and declares
+    /// one: what [`check`](super::check) reads capabilities from. `None`
+    /// for one declaring none, which is never snapshotted (decision
+    /// 14.170).
     pub fn state(&self, aggregate: &str) -> Option<StateDescriptor> {
         self.aggregates
             .get(aggregate)
-            .map(|listed| listed.described().state.clone())
+            .and_then(|listed| listed.described().state.clone())
+    }
+
+    /// Whether `aggregate` is registered and declares its state, and so is
+    /// snapshotted (decision 14.170): [`Catalog::state`] without the copy.
+    pub(crate) fn snapshotted(&self, aggregate: &str) -> bool {
+        (self.aggregates.get(aggregate)).is_some_and(|listed| listed.described().state.is_some())
     }
 
     /// `aggregate`'s registered rules version: what its events are stamped
@@ -640,8 +611,7 @@ impl Catalog {
 
     /// The first of `events` (full names) that `aggregate`'s descriptor
     /// does not let `input` (a full name; a fact's when `fact`) record,
-    /// with the component's name (decision 14.146): a process manager's
-    /// own events bound every input of it; an aggregate's input is bound by
+    /// with the component's name (decision 14.146): an input is bound by
     /// its own emits, empty meaning none, and an input it does not list
     /// emits none. `None` when every event is declared.
     pub(crate) fn undeclared_event<'e>(
@@ -653,14 +623,9 @@ impl Catalog {
     ) -> Option<(String, String)> {
         let listed = self.aggregates.get(aggregate)?;
         let described = listed.described();
-        let emits: &[String] = match (fact, &described.events) {
-            (_, Some(own)) => {
-                return (events.into_iter())
-                    .find(|event| !own.contains(*event))
-                    .map(|event| (described.name.clone(), event.to_string()));
-            }
-            (true, None) => described.facts.get(input).map_or(&[], |f| &f.emits),
-            (false, None) => described.commands.get(input).map_or(&[], |c| &c.emits),
+        let emits: &[String] = match fact {
+            true => described.facts.get(input).map_or(&[], |f| &f.emits),
+            false => described.commands.get(input).map_or(&[], |c| &c.emits),
         };
         (events.into_iter())
             .find(|event| !emits.iter().any(|e| e == event))
@@ -688,6 +653,20 @@ impl Catalog {
         })
     }
 
+    /// Whether `aggregate`, one handled here, declares `input`, a full name,
+    /// among its facts: what a compensation to it may be (policies.md §3).
+    pub(crate) fn takes_fact(&self, aggregate: &str, input: &str) -> bool {
+        (self.aggregates.get(aggregate))
+            .is_some_and(|listed| listed.described().facts.contains_key(input))
+    }
+
+    /// Whether an aggregate handled here declares `input`, a full name,
+    /// among its commands: what an ingester's sends may never name
+    /// (decision 14.173).
+    pub(crate) fn takes_command(&self, input: &str) -> bool {
+        (self.aggregates.values()).any(|listed| listed.described().commands.contains_key(input))
+    }
+
     /// The `(root)` field `aggregate`'s input type `input` (a full name)
     /// marks, as its descriptor lists it (decision 14.150): `None` when it
     /// marks none, or is no input the descriptor lists.
@@ -697,6 +676,16 @@ impl Catalog {
             Some(command) => command.root,
             None => described.facts.get(input)?.root,
         }
+    }
+
+    /// The fields that `aggregate`'s fact `fact` (a full name) marks as the
+    /// parts of its id, as its descriptor lists them: none for a type that marks
+    /// none, or is no fact the descriptor lists.
+    // @spec AGG-REPEAT-002
+    pub(crate) fn id_parts(&self, aggregate: &str, fact: &str) -> Vec<u32> {
+        (self.aggregates.get(aggregate))
+            .and_then(|listed| Some(listed.described().facts.get(fact)?.id_parts.clone()))
+            .unwrap_or_default()
     }
 
     /// `pages` of an `aggregate` stream, read from the store, upcast through
@@ -728,7 +717,7 @@ impl Catalog {
         match self.routed(aggregate)? {
             None => Ok(pages),
             Some((port, routes)) => {
-                super::upcast::upcast_pages(port, &routes, aggregate, pages).await
+                Ok(angzarr_coordinator_base::upcast_pages(port, &routes, aggregate, pages).await?)
             }
         }
     }
@@ -743,9 +732,10 @@ impl Catalog {
     ) -> Result<Any, UpcastError> {
         match self.routed(aggregate)? {
             None => Ok(payload.clone()),
-            Some((port, routes)) => {
-                super::upcast::upcast_input(port, &routes, aggregate, payload).await
-            }
+            Some((port, routes)) => Ok(angzarr_coordinator_base::upcast_input(
+                port, &routes, aggregate, payload,
+            )
+            .await?),
         }
     }
 
@@ -790,7 +780,7 @@ impl Catalog {
             Held::InProcess(routes) => Some(routes.problems(&described.name, &described.current)),
             Held::Sidecar(sidecar) => {
                 let descriptor = sidecar.descriptor.as_ref()?;
-                let refused = upcast_rules::checked(descriptor, aggregate, &component).err();
+                let refused = upcast_rules::checked(descriptor, &component).err();
                 Some(refused.into_iter().collect())
             }
         }
@@ -798,34 +788,50 @@ impl Catalog {
 
     /// Whether a load may start from `snapshot` of an `aggregate` stream
     /// (docs/design/snapshots.md §3): its state's type, by the name its
-    /// type URL ends in, is the registered state's (decision 14.101), and its rules version passes the default
-    /// compatibility rule against the registered one ([`compatible`]). A
+    /// type URL ends in, is the registered state's (decision 14.101), and its rules version is the very one
+    /// registered: any other build may work the state out differently
+    /// (ruling 249), so versions are never compared. A
     /// snapshot that fails is not offered: the stream is replayed from its
-    /// events, never migrated.
+    /// events, never migrated. None of an aggregate declaring no state is
+    /// usable (decision 14.170).
     pub fn snapshot_usable(&self, aggregate: &str, snapshot: &Snapshot) -> bool {
         let Some(listed) = self.aggregates.get(aggregate) else {
             return false;
         };
         let described = listed.described();
-        compatible(&snapshot.rules_version, &described.rules_version)
+        snapshot.rules_version == described.rules_version
             && snapshot
                 .state
                 .as_ref()
-                .is_some_and(|s| type_name(&s.type_url) == described.state.type_name)
+                .zip(described.state.as_ref())
+                .is_some_and(|(s, registered)| type_name(&s.type_url) == registered.type_name)
     }
 
     /// The registered policies' names, in registration order: what a
     /// host holds its config's in-process policies to.
     pub fn policy_names(&self) -> impl Iterator<Item = &str> {
-        self.policies.iter().map(|policy| policy.name.as_str())
+        self.reader_names(ComponentKind::Policy)
     }
 
     /// The registered projectors' names, in registration order: what a
     /// host holds its config's in-process projectors to.
     pub fn projector_names(&self) -> impl Iterator<Item = &str> {
-        self.projectors
-            .iter()
-            .map(|projector| projector.name.as_str())
+        self.reader_names(ComponentKind::Projector)
+    }
+
+    /// The names of the readers of `kind`, in registration order.
+    fn reader_names(&self, kind: ComponentKind) -> impl Iterator<Item = &str> {
+        (self.readers.iter())
+            .filter(move |reader| reader.kind == kind)
+            .map(|reader| reader.name.as_str())
+    }
+
+    /// The kind of the reader listed as `name`: a policy, a reactor or a
+    /// projector; `None` for a name no reader is listed as.
+    pub(crate) fn reader_kind(&self, name: &str) -> Option<ComponentKind> {
+        (self.readers.iter())
+            .find(|reader| reader.name == name)
+            .map(|reader| reader.kind)
     }
 
     /// The aggregates handled here, in name order.
@@ -838,27 +844,21 @@ impl Catalog {
         self.remotes.iter().map(String::as_str)
     }
 
-    /// `aggregate`'s name as a component of an application, what a host's
-    /// `component` entry lists it by (decision 14.50's default
-    /// `component_name`): an aggregate's is its aggregate, a process
-    /// manager's `pmg-` and its aggregate. `None` for an aggregate not handled
-    /// here.
+    /// The name of the component that owns `aggregate`, its descriptor's
+    /// (decision 14.87): what a host's `component` entry lists it by. `None`
+    /// for an aggregate not handled here.
     pub fn component_name(&self, aggregate: &str) -> Option<String> {
-        match self.kind(aggregate) {
-            ComponentKind::ProcessManager => Some(format!("pmg-{aggregate}")),
-            ComponentKind::Unspecified => None,
-            _ => Some(aggregate.to_string()),
-        }
+        (self.aggregates.get(aggregate)).map(|listed| listed.described().name.clone())
     }
 }
 
 /// `upcaster` as `listed`'s, in process: described by its rules as
 /// registered, checked against its current types (decision 14.155).
-/// Refused for the first problem in them ([`Routes::refusal`]), `listed`
+/// Refused for the first problem in them ([`Checked::refusal`](upcast_rules::Checked::refusal)), `listed`
 /// left as it was: an upcaster installed with a rule taking a current type,
 /// or a chain not ending in one, would fail every read of the type.
 fn in_process(listed: &mut Listed, upcaster: Upcaster) -> Result<(), Misconfigured> {
-    let routes = Routes::of(upcaster.descriptor().rules);
+    let routes = Routes::of(upcaster.rules());
     if let Some(refusal) = routes.refusal(&listed.described().component()) {
         return Err(refusal);
     }
@@ -888,19 +888,6 @@ impl angzarr_coordinator_base::rules::Declarations for Declares<'_> {
 
     fn commute(&self, aggregate: &str, a: &str, b: &str) -> bool {
         self.0.commute(aggregate, a, b)
-    }
-}
-
-/// Whether reader `descriptor` (a policy's or a projector's) reads
-/// `aggregate`'s events.
-fn reads(descriptor: &ComponentDescriptor, aggregate: &str) -> bool {
-    use component_descriptor::Kind;
-    match &descriptor.kind {
-        Some(Kind::Policy(policy)) => policy.input_aggregates.iter().any(|d| d == aggregate),
-        Some(Kind::Projector(projector)) => {
-            projector.input_aggregates.iter().any(|d| d == aggregate)
-        }
-        _ => false,
     }
 }
 

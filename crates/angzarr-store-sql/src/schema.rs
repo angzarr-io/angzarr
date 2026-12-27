@@ -1,9 +1,8 @@
-//! The tables and columns every SQL backend's schema holds, as sea-query
-//! identifiers: every shared statement names them through these, never as
-//! strings. Each backend's migrations create them; a backend's own tables
-//! (its change feed, its catalog) are its own identifiers. The column
-//! `domain` holds a stream's aggregate (`Cover.aggregate`): the name is the
-//! stored schema's, which the spec does not dictate.
+//! The tables and columns that every SQL store has, as sea-query identifiers:
+//! every statement names them through these, never as strings. Each store's
+//! migrations create the tables, but for sqlx's ledger of migrations, which is
+//! read. The column `domain` holds a stream's aggregate (`Cover.aggregate`): the
+//! name is the stored schema's, which the spec does not dictate.
 
 use sea_query::Iden;
 
@@ -19,7 +18,7 @@ pub enum Events {
     CorrelationId,
     RecordedAt,
     Wire,
-    Parent,
+    PayloadFormat,
 }
 
 #[derive(Iden, Clone, Copy)]
@@ -30,6 +29,7 @@ pub enum Snapshots {
     Root,
     Snapshot,
     Wire,
+    PayloadFormat,
 }
 
 #[derive(Iden, Clone, Copy)]
@@ -42,58 +42,50 @@ pub enum Positions {
     Next,
 }
 
-#[derive(Iden, Clone, Copy)]
-pub enum Outbox {
-    Table,
-    Id,
-    Origin,
-    Message,
-    Edition,
-    Domain,
-    StreamEdition,
-    Root,
-    Sequence,
-    Place,
-    Trigger,
-}
-
-/// Dead letters: `id` the store's row number, the rest the letter's key
-/// and its bytes.
-#[derive(Iden, Clone, Copy)]
+/// Dead letters: one of a handler and a stream at
+/// most, `id` the store's row number.
+#[derive(Iden, Clone, Copy, PartialEq)]
 pub enum DeadLetters {
     Table,
     Id,
+    Handler,
+    HandlerKind,
     Domain,
     Edition,
     Root,
-    AtKind,
-    At,
-    Component,
-    Letter,
+    Event,
+    Failures,
+    FirstAt,
+    FirstWhyKind,
+    FirstWhy,
+    LatestAt,
+    LatestWhyKind,
+    LatestWhy,
+    Counts,
+    PassingAt,
+    PayloadFormat,
 }
 
-/// Each replay of a dead letter, `n` its place among the letter's.
-#[derive(Iden, Clone, Copy)]
-pub enum DeadLetterReplays {
-    Table,
-    Letter,
-    N,
-    ReplayedAt,
-    Outcome,
-    OutcomeAt,
-    WhyKind,
-    Why,
-}
-
-/// The runtime's operational state: a row per record, its kind first. A
-/// suspension's row: `''` for every handler, an empty root for every root.
+/// The runtime's operational state: a row
+/// per record, its kind first. A suspension's row: edition `''` for main, root
+/// `x''` and edition `''` for the whole aggregate, and domain `''` too for the
+/// whole handler.
 #[derive(Iden, Clone, Copy)]
 pub enum RuntimeState {
     Table,
     Kind,
     Domain,
+    Edition,
     Root,
     Component,
+    Since,
+}
+
+/// The store's identity, one row.
+#[derive(Iden, Clone, Copy)]
+pub enum StoreIdentity {
+    Table,
+    Identity,
 }
 
 /// An import's mark, a row while its rows land.
@@ -123,16 +115,6 @@ pub enum SqlxMigrations {
     Success,
     Checksum,
     ExecutionTime,
-}
-
-/// The timeline a stream reads in its edition, a common table expression
-/// of the reads (`statements::chain`): each edition back to main, with the
-/// sequence its rows are read below.
-#[derive(Iden, Clone, Copy)]
-pub enum Chain {
-    Table,
-    Edition,
-    Upto,
 }
 
 /// A table whose rows are keyed by stream.

@@ -1,8 +1,7 @@
-//! The state cache (decision 14.166; angzarr-project's `pipeline.md` §4):
-//! the latest state of the aggregate and process manager streams a
-//! runtime handled lately, held in memory in snapshot form, so the next
-//! step on a stream reads only the events after it, never the stream from
-//! its start, and never the store's snapshot.
+//! The state cache (decision 14.166; angzarr-project's `pipeline.md` §4): the
+//! latest state of the aggregate streams a runtime handled lately, held in
+//! memory in snapshot form, so the next step on a stream reads only the events
+//! after it, never the stream from its start, and never the store's snapshot.
 //!
 //! - **What it holds.** A stream's state as a [`Snapshot`] (state, the
 //!   sequence of the last event folded in, the rules version), the form
@@ -66,6 +65,9 @@ type Key = (Arc<str>, String, Vec<u8>, Option<String>);
 /// One stream's state, as last used.
 struct Entry {
     snapshot: Snapshot,
+    /// The sequence of the stream's snapshot in the store, if it has one:
+    /// what the snapshot policy counts from.
+    stored: Option<u64>,
     bytes: usize,
     used: u64,
 }
@@ -120,22 +122,24 @@ impl StateCache {
         self.locked().entries.len()
     }
 
-    /// `stream`'s state, if held: used now.
-    pub(crate) fn get(&self, stream: &Cover) -> Option<Snapshot> {
+    /// `stream`'s state, if held, and the sequence of its stored snapshot, if
+    /// it has one: used now.
+    pub(crate) fn get(&self, stream: &Cover) -> Option<(Snapshot, Option<u64>)> {
         let key = self.key(stream);
         let mut lru = self.locked();
         let used = lru.tick();
         let entry = lru.entries.get_mut(&key)?;
         let was = std::mem::replace(&mut entry.used, used);
-        let snapshot = entry.snapshot.clone();
+        let held = (entry.snapshot.clone(), entry.stored);
         lru.order.remove(&was);
         lru.order.insert(used, key);
-        Some(snapshot)
+        Some(held)
     }
 
-    /// `snapshot` held as `stream`'s state, over any it held, unless one
-    /// it holds is later; the least recently used dropped until it fits.
-    pub(crate) fn put(&self, stream: &Cover, snapshot: &Snapshot) {
+    /// `snapshot` held as `stream`'s state, its stored one at `stored`, over
+    /// any it held, unless one it holds is later; the least recently used
+    /// dropped until it fits.
+    pub(crate) fn put(&self, stream: &Cover, snapshot: &Snapshot, stored: Option<u64>) {
         let key = self.key(stream);
         let bytes = snapshot.encoded_len() + key_bytes(&key);
         let mut lru = self.locked();
@@ -159,6 +163,7 @@ impl StateCache {
         lru.order.insert(used, key.clone());
         let entry = Entry {
             snapshot: snapshot.clone(),
+            stored,
             bytes,
             used,
         };

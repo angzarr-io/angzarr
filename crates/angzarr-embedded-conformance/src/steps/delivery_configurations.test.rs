@@ -1,0 +1,117 @@
+//! delivery_configurations.feature (decision 14.171), its Background's
+//! projectors and policy as sync_modes.feature's steps register them, here
+//! the registry's for every call: every event handler running in process.
+//! Over a broker is not bound here (the tags say why).
+
+use angzarr_embedded::v1::EventBook;
+
+use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
+use crate::tests::policy::locked;
+use crate::tests::projecting::event_names;
+use crate::tests::world::Coordinator;
+
+/// The policy the feature's Background registers.
+const POLICY: &str = "OrderFulfillment";
+
+/// What a scenario of the feature keeps between its steps.
+#[derive(Debug, Default)]
+pub(crate) struct Configured {
+    /// The Background's projectors are the registry's, every call's.
+    pub(crate) registered: bool,
+}
+
+/// This module's steps, bound.
+pub(crate) const STEPS: &[Binding<Coordinator>] = &[
+    given(
+        r#"^an "order" aggregate that accepts CreateOrder$"#,
+        |w, _| {
+            w.business("order").sent("CreateOrder");
+            done()
+        },
+    ),
+    given(
+        r#"^an "inventory" aggregate whose ReserveStock names the refusal OutOfStock$"#,
+        |w, _| {
+            w.business("inventory")
+                .declare_refusal("ReserveStock", "OutOfStock");
+            done()
+        },
+    ),
+    given(
+        r"^the application's components were registered once, unchanged$",
+        |w, _| {
+            registered_once(w);
+            done()
+        },
+    ),
+    given(
+        r"^the application's event bus is <event bus>, and its handlers run <handler runs>$",
+        |w, _| {
+            w.holds_for("event bus", "the in-process bus");
+            w.holds_for("handler runs", "beside the store");
+            w.configured.registered = true;
+            done()
+        },
+    ),
+    when(r"^a CreateOrder command is handled$", |w, _| {
+        Box::pin(async move { create(w, "order-1").await })
+    }),
+    then(
+        r#"^"(\w+)" is handed the OrderCreated event once, as the same request in every configuration$"#,
+        |w, c| {
+            same_request(w, &c.arg::<String>(0));
+            done()
+        },
+    ),
+];
+
+/// The components are the world's, registered into each call's registry
+/// from the same definitions whatever the configuration: nothing is
+/// registered per configuration.
+fn registered_once(w: &mut Coordinator) {
+    w.configured.registered = true;
+    let registry = w.registry();
+    for name in ["OrderSummary", "OrderAudit", "StockLevels", POLICY] {
+        assert!(registry.kind_of(name).is_some(), "{name} registered");
+    }
+}
+
+/// A CreateOrder command for order `order`, handled.
+async fn create(w: &mut Coordinator, order: &str) {
+    w.begin();
+    let cover = w.cover("order", order);
+    let book = w.command(&cover, "CreateOrder");
+    w.handle(book).await;
+}
+
+/// The books handler `name` was handed: a projector's, or the policy's
+/// triggers.
+fn handed(w: &Coordinator, name: &str) -> Vec<EventBook> {
+    if let Some(projected) = w.projectors.get(name) {
+        return projected.books.lock().unwrap().clone();
+    }
+    let def = (w.policies.iter()).find(|def| def.name == name);
+    let def = def.unwrap_or_else(|| panic!("a handler {name}"));
+    locked(&def.script).sources.clone()
+}
+
+/// The books of `books` holding an event of type `event` (a bare name).
+fn holding<'b>(books: &'b [EventBook], event: &str) -> Vec<&'b EventBook> {
+    (books.iter())
+        .filter(|book| event_names(book).iter().any(|name| name == event))
+        .collect()
+}
+
+/// `name` handed the OrderCreated event once, its request the stored
+/// event alone, on its stream: what every configuration hands, whatever
+/// carried the event (C-1265).
+fn same_request(w: &mut Coordinator, name: &str) {
+    let books = handed(w, name);
+    let [book] = holding(&books, "OrderCreated")[..] else {
+        panic!("{name} handed OrderCreated once: {books:?}");
+    };
+    let order = w.cover("order", "order-1");
+    let stored = w.pages(&order);
+    assert_eq!(book.cover, Some(order), "{name}: the event's stream");
+    assert_eq!(book.pages, stored, "{name}: the event as stored");
+}

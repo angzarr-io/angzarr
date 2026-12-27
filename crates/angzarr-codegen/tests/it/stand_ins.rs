@@ -30,7 +30,7 @@ fn impls(source: &str, ty: &str) -> Vec<(String, String)> {
 #[test]
 fn test_a_stand_in_is_its_aggregates_command_and_event_sets_from_its_proto() {
     let source = stand_ins(&descriptors(BLACKJACK), &[PLAYER]).unwrap();
-    let found = impls(&source, "Player");
+    let found = impls(&source, "PlayerAggregate");
     let traits: Vec<&str> = found.iter().map(|(t, _)| t.as_str()).collect();
     assert_eq!(
         traits,
@@ -57,10 +57,8 @@ fn test_a_stand_in_is_its_aggregates_command_and_event_sets_from_its_proto() {
     );
 }
 
-/// Each aggregate of the files gets one, its commands as `Decides` and
-/// its facts as `Ingests`; a process manager, which takes no input
-/// (decision 14.118), gets its event set alone; a policy or a projector
-/// gets none.
+/// Each aggregate of the files gets one, its commands as `Decides` and its
+/// facts as `Ingests`; a policy or a projector gets none.
 #[test]
 fn test_every_aggregate_of_the_files_gets_a_stand_in_and_nothing_else_does() {
     let source = stand_ins(&descriptors(BUYIN), BUYIN).unwrap();
@@ -75,7 +73,16 @@ fn test_every_aggregate_of_the_files_gets_a_stand_in_and_nothing_else_does() {
             "EventSource"
         ]
     );
-    assert_eq!(traits("BuyIn"), ["EventSource"], "{source}");
+    assert_eq!(
+        traits("BuyIn"),
+        [
+            "CommandTarget",
+            "EventSource",
+            "Ingests<RecordSeatRequested>",
+            "Ingests<RecordHeld>",
+            "Ingests<RecordHoldRefused>"
+        ]
+    );
     assert!(!impls(&source, "Wallet").is_empty(), "{source}");
     for policy in ["BuyInWalletPolicy", "WalletTablePolicy"] {
         assert!(impls(&source, policy).is_empty(), "{policy}:\n{source}");
@@ -89,7 +96,7 @@ fn test_every_aggregate_of_the_files_gets_a_stand_in_and_nothing_else_does() {
 fn assert_compiles(app: &str) {
     use std::process::Command;
     let dir = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-stand-ins"));
-    std::fs::write(
+    crate::common::write(
         dir.join("stub.rs"),
         "pub mod markup {\n\
          pub trait DomainMessage: Clone + Send + Sync + Sized + 'static {}\n\
@@ -100,7 +107,7 @@ fn assert_compiles(app: &str) {
          }\n",
     )
     .unwrap();
-    std::fs::write(dir.join("app.rs"), app).unwrap();
+    crate::common::write(dir.join("app.rs"), app).unwrap();
     let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".to_string());
     let run = |args: &[&str]| {
         Command::new(&rustc)
@@ -145,7 +152,7 @@ fn test_a_stand_in_compiles_and_is_a_policys_target_and_source() {
          <T as ::angzarr_embedded::markup::CommandTarget>::AGGREGATE\n}}\n\
          fn source<T: ::angzarr_embedded::markup::EventSource>() -> Vec<String> {{ T::event_types() }}\n\
          pub fn check() -> (&'static str, Vec<String>) {{\n\
-         (target::<stand_ins::Player>(), source::<stand_ins::Player>())\n}}\n"
+         (target::<stand_ins::PlayerAggregate>(), source::<stand_ins::PlayerAggregate>())\n}}\n"
     ));
 }
 
@@ -158,7 +165,9 @@ fn test_a_stand_in_takes_a_policys_fact() {
     let messages = [
         "Deposit",
         "Hold",
-        "RecordBuyInRefused",
+        "RecordSeatRequested",
+        "RecordHeld",
+        "RecordHoldRefused",
         "CaptureHeld",
         "RefundCaptured",
         "JoinTable",

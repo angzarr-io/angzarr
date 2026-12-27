@@ -1,4 +1,17 @@
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use file_system::{Fs, Perms, Rooted};
+
 use super::*;
+
+/// `text` at `path` on `fs`, its directories made first.
+fn write(fs: &Rooted, path: &Path, text: &str) {
+    let dir = path.parent().expect("a file in a directory");
+    fs.create_dir_all(dir, os::Mode::DIR).unwrap();
+    fs.write_atomic(path, text.as_bytes(), Perms::Exact(os::Mode::FILE))
+        .unwrap();
+}
 
 fn target(name: &str, kind: &str, src: &str) -> Target {
     Target {
@@ -80,15 +93,20 @@ fn dependency_code_name_and_scope() {
 
 #[test]
 fn build_model_scans_targets_and_manifest_edges() {
-    let dir = std::env::temp_dir().join(format!("archlint-ws-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("core/src")).unwrap();
-    std::fs::create_dir_all(dir.join("ffi/src")).unwrap();
-    std::fs::create_dir_all(dir.join("ffi/tests")).unwrap();
-    std::fs::write(dir.join("core/src/lib.rs"), "pub mod error;").unwrap();
-    std::fs::write(dir.join("core/src/error.rs"), "").unwrap();
-    std::fs::write(dir.join("ffi/src/lib.rs"), "use core_crate::error::E;").unwrap();
-    std::fs::write(dir.join("ffi/tests/abi.rs"), "use ffi::X; use helper::Y;").unwrap();
+    let fs = Rooted::temp().unwrap();
+    let dir = PathBuf::from("/ws");
+    write(&fs, &dir.join("core/src/lib.rs"), "pub mod error;");
+    write(&fs, &dir.join("core/src/error.rs"), "");
+    write(
+        &fs,
+        &dir.join("ffi/src/lib.rs"),
+        "use core_crate::error::E;",
+    );
+    write(
+        &fs,
+        &dir.join("ffi/tests/abi.rs"),
+        "use ffi::X; use helper::Y;",
+    );
     let meta = Metadata {
         workspace_root: dir.clone(),
         packages: vec![
@@ -128,8 +146,7 @@ fn build_model_scans_targets_and_manifest_edges() {
             },
         ],
     };
-    let (m, warnings) = build_model(&meta, &[]).unwrap();
-    std::fs::remove_dir_all(&dir).unwrap();
+    let (m, warnings) = build_model(Arc::new(fs), &meta, &[]).unwrap();
     assert!(warnings.is_empty(), "{warnings:?}");
     let e: Vec<(String, String, Scope)> = m
         .edges
@@ -185,12 +202,10 @@ fn metadata_reads_the_workspace() {
 
 #[test]
 fn a_package_outside_the_scope_is_external() {
-    let dir = std::env::temp_dir().join(format!("archlint-scope-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("mine/src")).unwrap();
-    std::fs::create_dir_all(dir.join("other/src")).unwrap();
-    std::fs::write(dir.join("mine/src/lib.rs"), "use other::Thing;").unwrap();
-    std::fs::write(dir.join("other/src/lib.rs"), "pub struct Thing;").unwrap();
+    let fs = Rooted::temp().unwrap();
+    let dir = PathBuf::from("/ws");
+    write(&fs, &dir.join("mine/src/lib.rs"), "use other::Thing;");
+    write(&fs, &dir.join("other/src/lib.rs"), "pub struct Thing;");
     let package = |name: &str, deps: Vec<Dependency>| Package {
         name: name.into(),
         manifest_path: dir.join(name).join("Cargo.toml"),
@@ -208,8 +223,7 @@ fn a_package_outside_the_scope_is_external() {
             package("other", vec![]),
         ],
     };
-    let (m, _) = build_model(&meta, &["mine".to_string()]).unwrap();
-    std::fs::remove_dir_all(&dir).unwrap();
+    let (m, _) = build_model(Arc::new(fs), &meta, &["mine".to_string()]).unwrap();
     assert_eq!(
         m.workspace_crates.iter().collect::<Vec<_>>(),
         ["mine"],
@@ -219,4 +233,95 @@ fn a_package_outside_the_scope_is_external() {
         !m.modules.keys().any(|k| k.starts_with("other")),
         "the out-of-scope package is not scanned"
     );
+}
+
+/// Each way that a manifest may name the crate `{crate}`, `{at}` being where it is:
+/// under its own name or another, in every table.
+const NAMING_IT: [&str; 7] = [
+    "[dependencies]\n{crate} = { {at} }",
+    "[dependencies]\nother = { package = \"{crate}\", {at} }",
+    "[dependencies]\nother = { package = \"{crate}\", optional = true, {at} }",
+    "[dev-dependencies]\nother = { package = \"{crate}\", {at} }",
+    "[build-dependencies]\nother = { package = \"{crate}\", {at} }",
+    "[target.'cfg(windows)'.dependencies]\nother = { package = \"{crate}\", {at} }",
+    "[dependencies]\nother.workspace = true",
+];
+
+/// The model of a workspace on the disk, as cargo reads it: the crate
+/// `on`, and `core`, whose manifest has `entry` and whose code is `code`.
+fn planted(on: &str, entry: &str, code: &str) -> Model {
+    const PACKAGE: &str = "version = \"0.1.0\"\nedition = \"2021\"\n";
+    let dir = test_dir::TestDir::new("archlint-manifests");
+    let fs = file_system::Os::new(os::host(), &dir).unwrap();
+    let write = |path: &str, text: &str| {
+        let path = dir.join(path);
+        let parent = path.parent().expect("a file in a directory");
+        fs.create_dir_all(parent, os::Mode::DIR).unwrap();
+        fs.write_atomic(&path, text.as_bytes(), Perms::Exact(os::Mode::FILE))
+            .unwrap();
+    };
+    let of = |name: &str| format!("[package]\nname = \"{name}\"\n{PACKAGE}");
+    let entry = (entry.replace("{crate}", on)).replace("{at}", &format!("path = \"../{on}\""));
+    write(
+        "Cargo.toml",
+        &format!(
+            "[workspace]\nresolver = \"2\"\nmembers = [\"core\", \"{on}\"]\n\
+             [workspace.dependencies]\n\
+             other = {{ package = \"{on}\", path = \"{on}\" }}\n"
+        ),
+    );
+    write(&format!("{on}/Cargo.toml"), &of(on));
+    write(&format!("{on}/src/lib.rs"), "pub const EN_US: &str = \"\";");
+    write("core/Cargo.toml", &format!("{}{entry}\n", of("core")));
+    write("core/src/lib.rs", code);
+    let meta = metadata(&dir.join("Cargo.toml")).unwrap();
+    build_model(Arc::new(fs), &meta, &[]).unwrap().0
+}
+
+/// That `rules` refuse each manifest of `core`'s that names the crate `on`, and pass
+/// one that does not.
+fn assert_refused(rules: &str, on: &str) {
+    let rules = crate::rules::parse(rules).unwrap();
+    let broken = |entry: &str| {
+        let model = planted(on, entry, "");
+        let found = crate::rules::check(&rules, &model);
+        let edges = found
+            .iter()
+            .map(|v| (v.edge.from.clone(), v.edge.to.clone()));
+        edges.collect::<Vec<_>>()
+    };
+    let edge = [("core".to_string(), on.replace('-', "_"))];
+    for entry in NAMING_IT {
+        assert_eq!(broken(entry), edge, "{entry}");
+    }
+    assert_eq!(broken(""), []);
+}
+
+/// Why (ruling 493): a crate of angzarr's that depends on the scheduler brings it
+/// to every application, whatever the manifest calls it: a check of the name
+/// alone is passed by a rename.
+#[test]
+fn a_manifest_that_names_the_scheduler_is_refused_under_any_name() {
+    let rules = include_str!("../../../archlint-scheduler.toml");
+    assert_refused(rules, "angzarr-scheduler");
+}
+
+/// Why (ruling 532): how a bus carries is its own. A crate of angzarr's that knew the
+/// NATS adapter, in its tests too, would be written against one bus, and every
+/// other would have to be like it.
+#[test]
+fn a_manifest_that_names_the_nats_adapter_is_refused_under_any_name() {
+    let rules = include_str!("../../../archlint-bus-nats.toml");
+    assert_refused(rules, "angzarr-bus-nats");
+}
+
+/// Why: a rule names a crate's module by the crate's own name. Code that reaches
+/// it by the manifest's other name is the same use of it.
+#[test]
+fn code_that_uses_a_renamed_crate_is_known_by_the_crates_own_name() {
+    let code = "use other::EN_US; pub fn f() { ::other::register(); }";
+    let model = planted("angzarr-scheduler", NAMING_IT[1], code);
+    let to: Vec<&str> = model.edges.iter().map(|edge| &*edge.to).collect();
+    // The item is in the crate's root module, so the edge is to that.
+    assert_eq!(to, ["angzarr_scheduler"; 3]);
 }

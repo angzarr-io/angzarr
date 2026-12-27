@@ -18,7 +18,7 @@ pub enum Record {
     Snapshot(SnapshotRecord),
     /// A handler's position on a stream, above 0.
     Position(PositionRecord),
-    /// A dead letter about a stream.
+    /// A dead letter on a stream.
     DeadLetter(DeadLetterRecord),
     /// A suspension in place: the runtime's operational state.
     Suspension(SuspensionRecord),
@@ -69,41 +69,46 @@ pub struct PositionRecord {
     pub next: Count,
 }
 
-/// A dead letter (`AngzarrDeadLetter`), its stream and where on it, its
-/// store-assigned id, and its replays, oldest first, absent with none.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DeadLetterRecord {
-    pub cover: Value,
-    pub at: At,
-    pub letter: Value,
-    pub id: Count,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub replays: Vec<ReplayRecord>,
-}
-
-/// One replay of a dead letter (`DeadLetterReplay`): when it was requested
-/// (a `Timestamp`), its outcome by name (`REPLAY_OUTCOME_APPLIED`), when
-/// the outcome left pending, and why: at most one of `reason` (a
-/// `Diagnostic`), `refusal` and `transport` (each an `Any`, expanded).
+/// A dead letter: its stream, its store-assigned id, the handler that failed
+/// and its kind (a `ComponentKind` by name), the event it failed on
+/// (`EventPage`), how many tries failed, why the first and the latest did,
+/// whether it counts towards suspending its whole handler, and whether the latest
+/// failure can pass by itself.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct ReplayRecord {
-    pub replayed_at: Value,
-    pub outcome: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub outcome_at: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub refusal: Option<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub transport: Option<Value>,
+pub struct DeadLetterRecord {
+    pub cover: Value,
+    pub id: Count,
+    pub handler: String,
+    pub handler_kind: String,
+    pub event: Value,
+    pub failures: u32,
+    pub first: FailureRecord,
+    pub latest: FailureRecord,
+    pub counts: bool,
+    pub passes: bool,
 }
 
-/// A suspension: its aggregate, its root (a `UUID` in proto3 JSON) unless
-/// it holds every stream of the aggregate, and its component unless it
-/// holds every event handler.
+/// When a try failed (`Timestamp`) and why.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FailureRecord {
+    pub at: Value,
+    pub why: WhyRecord,
+}
+
+/// Why a try failed: `{"reason": Diagnostic}` or `{"transport": Any}`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WhyRecord {
+    Reason(Value),
+    Transport(Value),
+}
+
+/// A suspension: its aggregate, its stream's root (a `UUID` in proto3 JSON)
+/// and edition (absent for main) unless it holds every stream of the
+/// aggregate, its component, and since when it is in place (`Timestamp`). A
+/// whole handler's names no aggregate: it is empty.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SuspensionRecord {
@@ -111,16 +116,9 @@ pub struct SuspensionRecord {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub component: Option<String>,
-}
-
-/// Where on its stream a dead letter is: `{"sequence": "N"}` or
-/// `{"commandId": UUID}` (a `UUID` in proto3 JSON).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub enum At {
-    Sequence(Count),
-    CommandId(Value),
+    pub edition: Option<String>,
+    pub component: String,
+    pub since: Value,
 }
 
 /// The last line: how many records lie between the header and it, and

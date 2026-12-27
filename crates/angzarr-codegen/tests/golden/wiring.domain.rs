@@ -23,11 +23,6 @@ pub use ::angzarr_embedded::markup::ProjectionContext;
 /// correlation, when it was recorded, rules version), the same at
 /// decide time and on replay.
 pub use ::angzarr_embedded::markup::PageContext;
-/// What a process manager rolls back with (decision 14.74): each
-/// step it completes paired, in code, with the undo that reverses
-/// it, and the rollback built from them, `Compensated`: the
-/// events it records and the undos it sends, in one write.
-pub use ::angzarr_embedded::markup::{Compensated, Compensation};
 /// What a command handler fails with, one of three:
 /// `Failed::Rejected`, one of the command's typed refusals, an OK
 /// answer the caller reads from the response body;
@@ -45,22 +40,22 @@ pub use ::angzarr_embedded::markup::{Compensated, Compensation};
 /// `command_id`); `ResourceExhausted` means wait longer before
 /// resending (a quota or a capacity limit was hit).
 pub use ::angzarr_embedded::markup::{Failed, RetryableStatus, Unrefusable};
-/// Why an aggregate's or a process manager's `restore` refuses a
-/// snapshot: a diagnostic key and its args, never text.
+/// Why an aggregate's `restore` refuses a snapshot: a diagnostic key
+/// and its args, never text.
 pub use ::angzarr_embedded::markup::Report;
 /// What a policy's reaction returns, built by value: `send` for an
-/// input naming its own stream by its `(root)` field, `send_to` with
+/// input naming its own stream by its `(root)` field; `send_to` with
 /// a root of its aggregate (`AggregateRoot`: `of` a UUID, or
-/// `natural` from a key) for one naming none. Each compiles only for
-/// what the policy's `sends` lists. A process manager's handler
-/// returns `Managed`: its own events (`record`) beside the same
-/// outputs.
-pub use ::angzarr_embedded::markup::{AggregateRoot, Managed, Outputs};
+/// `natural` from a key) for one naming none; `send_to_any` with a
+/// root of any aggregate for a fact that any may take; `delete` with
+/// the root of the stream to delete. Each compiles only for what the
+/// policy's `sends` lists.
+pub use ::angzarr_embedded::markup::{AggregateRoot, Outputs};
 /// A bug: a defect, never a business answer. The other class a
 /// handler fails with besides a typed refusal. A command handler
 /// fails with it as
 /// `Failed::Bug` (`Err(Bug::new("key").arg(..))?`), a fact handler,
-/// a policy, a process manager and a projector as their `Err`, since what they handle
+/// a policy and a projector as their `Err`, since what they handle
 /// already happened. A diagnostic key and its args, never text; it
 /// goes out as ANGZARR_REASON_UNHANDLED_HANDLER_ERROR, the key its
 /// `cause`, and the runtime alerts it and dead-letters the input at
@@ -74,6 +69,9 @@ pub struct Bug {
     /// The status it is retried under, when the handler marks it
     /// retryable; `None`, a bug dead-lettered at once.
     pub retryable: Option<::angzarr_embedded::markup::RetryableStatus>,
+    /// Whether it says that the author wrote no answer
+    /// ([`Bug::unwritten`]): it fails UNIMPLEMENTED.
+    unwritten: bool,
 }
 impl Bug {
     /// A bug keyed `key`, with no args yet, not retryable.
@@ -82,7 +80,15 @@ impl Bug {
             key,
             args: Vec::new(),
             retryable: None,
+            unwritten: false,
         }
+    }
+    /// What a handler fails with on an event of type `event_type`
+    /// that its author wrote no answer to: UNIMPLEMENTED, keyed
+    /// `answer-unwritten`, dead-lettered until the answer is written.
+    pub fn unwritten(event_type: &'static str) -> Bug {
+        let bug = Bug::new("answer-unwritten").arg("event_type", event_type);
+        Bug { unwritten: true, ..bug }
     }
     /// This bug with the arg `name` set to `value`.
     pub fn arg(mut self, name: &'static str, value: impl ToString) -> Bug {
@@ -134,6 +140,9 @@ impl ::core::convert::From<Bug> for Failed<Unrefusable> {
 impl ::core::convert::From<Bug> for ::angzarr_embedded::markup::Bug {
     fn from(bug: Bug) -> Self {
         let args = bug.args.into_iter().map(|(name, value)| (name.to_string(), value));
+        if bug.unwritten {
+            return ::angzarr_embedded::markup::Bug::unimplemented(bug.key, args);
+        }
         match bug.retryable {
             Some(status) => {
                 ::angzarr_embedded::markup::Bug::retryable(status, bug.key, args)
@@ -143,21 +152,15 @@ impl ::core::convert::From<Bug> for ::angzarr_embedded::markup::Bug {
     }
 }
 
-/// What ApprovalsSchedulerPolicy sends, as its `sends` in the proto declares: the marker its reactions' `Outputs` carry.
+/// What ApprovalsSchedulerPolicy sends, as its `sends` in the proto declares: the marker its `Outputs` carry.
 pub enum ApprovalsSchedulerPolicySends {}
 impl ::angzarr_embedded::markup::Sends<::ws::domain::Schedule>
 for ApprovalsSchedulerPolicySends {}
+impl ::angzarr_embedded::markup::Sends<::wa::domain::RecordScheduleRefused>
+for ApprovalsSchedulerPolicySends {}
 impl ::angzarr_embedded::markup::Sends<::angzarr_embedded::markup::Unsendable>
 for ApprovalsSchedulerPolicySends {}
-/// What ApprovalsSchedulerPolicy's refusal callback answers, as its `sends` in the proto declares: the marker its `Outputs` carry.
-pub enum ApprovalsSchedulerPolicyRefusalSends {}
-impl ::angzarr_embedded::markup::Sends<::ws::domain::Schedule>
-for ApprovalsSchedulerPolicyRefusalSends {}
-impl ::angzarr_embedded::markup::Sends<::wa::domain::RecordScheduleRefused>
-for ApprovalsSchedulerPolicyRefusalSends {}
-impl ::angzarr_embedded::markup::Sends<::angzarr_embedded::markup::Unsendable>
-for ApprovalsSchedulerPolicyRefusalSends {}
-/// A command ApprovalsSchedulerPolicy sends that can refuse: what its refusal callback is handed refused.
+/// A command ApprovalsSchedulerPolicy sends that can be refused: what its refusal callback is handed.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ApprovalsSchedulerPolicyCommand {
     Schedule(::ws::domain::Schedule),
@@ -168,7 +171,7 @@ impl From<::ws::domain::Schedule> for ApprovalsSchedulerPolicyCommand {
     }
 }
 impl ::angzarr_embedded::Payload for ApprovalsSchedulerPolicyCommand {
-    fn to_any(&self) -> ::angzarr_embedded::Any {
+    fn into_any(self) -> ::angzarr_embedded::Any {
         match self {
             ApprovalsSchedulerPolicyCommand::Schedule(value) => {
                 ::angzarr_embedded::markup::pack_message(value)
@@ -181,7 +184,11 @@ impl ::angzarr_embedded::Payload for ApprovalsSchedulerPolicyCommand {
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<
             ::ws::domain::Schedule,
         >(any)? {
-            return Ok(ApprovalsSchedulerPolicyCommand::Schedule(value));
+            return Ok(
+                ApprovalsSchedulerPolicyCommand::Schedule(
+                    ::std::sync::Arc::unwrap_or_clone(value),
+                ),
+            );
         }
         Err(::angzarr_embedded::PayloadError::UnknownType {
             type_url: any.type_url.clone(),
@@ -191,48 +198,16 @@ impl ::angzarr_embedded::Payload for ApprovalsSchedulerPolicyCommand {
         [::angzarr_embedded::markup::type_url_of::<::ws::domain::Schedule>()].to_vec()
     }
 }
-/// A typed refusal of a command ApprovalsSchedulerPolicy sends: what its one refusal callback is handed.
+/// Why a command ApprovalsSchedulerPolicy sent was refused: what its one refusal callback is handed.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ApprovalsSchedulerPolicyRefusal {
     ScheduleRefused(::ws::domain::ScheduleRefused),
 }
-impl From<::ws::domain::ScheduleRefused> for ApprovalsSchedulerPolicyRefusal {
-    fn from(value: ::ws::domain::ScheduleRefused) -> Self {
-        ApprovalsSchedulerPolicyRefusal::ScheduleRefused(value)
-    }
-}
-impl ::angzarr_embedded::Payload for ApprovalsSchedulerPolicyRefusal {
-    fn to_any(&self) -> ::angzarr_embedded::Any {
-        match self {
-            ApprovalsSchedulerPolicyRefusal::ScheduleRefused(value) => {
-                ::angzarr_embedded::markup::pack_message(value)
-            }
-        }
-    }
-    fn from_any(
-        any: &::angzarr_embedded::Any,
-    ) -> Result<Self, ::angzarr_embedded::PayloadError> {
-        if let Some(value) = ::angzarr_embedded::markup::decode_message::<
-            ::ws::domain::ScheduleRefused,
-        >(any)? {
-            return Ok(ApprovalsSchedulerPolicyRefusal::ScheduleRefused(value));
-        }
-        Err(::angzarr_embedded::PayloadError::UnknownType {
-            type_url: any.type_url.clone(),
-        })
-    }
-    fn type_urls() -> Vec<String> {
-        [::angzarr_embedded::markup::type_url_of::<::ws::domain::ScheduleRefused>()]
-            .to_vec()
-    }
-}
 impl ApprovalsSchedulerPolicyRefusal {
-    /// The command refused and the refusal it was refused with,
-    /// read from the answer the policy's refusal callback is
-    /// handed. A bug when the answer holds neither as the policy's:
-    /// the kernel hands the callback only a typed refusal of a
-    /// command the policy sent, and refuses an output it does not
-    /// send.
+    /// The refused command and its refusal, read from what the
+    /// policy's refusal callback is handed. A bug when it holds
+    /// neither as the policy's: the kernel hands the callback only
+    /// a refusal of a command the policy sent.
     pub fn read(
         refused: &Refused,
     ) -> Result<
@@ -244,9 +219,19 @@ impl ApprovalsSchedulerPolicyRefusal {
                 refused.command_payload(),
             )
             .map_err(|_| Bug::new("refused-command-unknown"))?;
-        let refusal = ApprovalsSchedulerPolicyRefusal::from_any(refused.refusal_object())
-            .map_err(|_| Bug::new("refusal-unknown"))?;
-        Ok((command, refusal))
+        if let Some(value) = ::angzarr_embedded::markup::decode_message::<
+            ::ws::domain::ScheduleRefused,
+        >(refused.refusal_object())
+            .map_err(|_| Bug::new("refusal-unknown"))?
+        {
+            return Ok((
+                command,
+                ApprovalsSchedulerPolicyRefusal::ScheduleRefused(
+                    ::std::sync::Arc::unwrap_or_clone(value),
+                ),
+            ));
+        }
+        Err(Bug::new("refusal-unknown"))
     }
 }
 
@@ -262,16 +247,23 @@ impl ApprovalsSchedulerPolicyRefusal {
 /// `Outputs`: what it sends its target, a command or a fact the target
 /// declares, each sent in the arm the target declares and to the root its type
 /// allows: `send` for a type naming its stream by its `(root)` field, `send_to`
-/// with a root of the target's aggregate for one naming none. `Outputs` take
-/// only what its `sends` lists: anything else does not compile. Or its `Bug`: a
-/// defect, since a policy reacts to events the application's own aggregates
-/// recorded, dead-lettered at once, or, marked `retryable` (a dependency down
-/// for now), reacted to again with capped backoff first. Its one `refused`
-/// callback, required when a command it sends can refuse, takes the command
-/// refused, a choice of exactly those commands, and the refusal, a choice of
-/// exactly their refusal messages (a missing arm does not compile), and answers
-/// as a reaction does, its `Outputs` of what its `sends` lists, or its `Bug`:
-/// it cannot decline.
+/// with a root of the target's aggregate for one naming none, `send_to_any`
+/// with a root of any aggregate for a fact that any may take, `delete` with the
+/// root of a stream to delete. `Outputs` take only what its `sends` lists:
+/// anything else does not compile. Or its `Bug`: a defect, since a policy
+/// reacts to events the application's own aggregates recorded, dead-lettered at
+/// once, or, marked `retryable` (a dependency down for now), reacted to again
+/// with capped backoff first. Its one `refused` callback, required when a
+/// command it sends can be refused, takes the refused command, a choice of
+/// exactly those commands, and its refusal, a choice of exactly those there can
+/// be (a missing arm does not compile), and answers its compensation: a fact of
+/// the aggregate it follows that its `sends` lists, or nothing. It names no
+/// target: the fact goes to the stream whose event caused the command. Or it
+/// answers its `Bug`: it cannot decline.
+///
+/// `stream_deleted` and `stream_ended` answer the delete and the end of a
+/// stream it follows. Until it is written, each fails as unimplemented, and
+/// leaves a dead letter: with nothing to do, say so in one line.
 #[allow(clippy::result_large_err)]
 pub trait ApprovalsSchedulerPolicy: Sized + ::core::marker::Send + ::core::marker::Sync + 'static {
     fn approval_requested(
@@ -285,10 +277,26 @@ pub trait ApprovalsSchedulerPolicy: Sized + ::core::marker::Send + ::core::marke
         command: ApprovalsSchedulerPolicyCommand,
         refusal: ApprovalsSchedulerPolicyRefusal,
         ctx: &Refused,
-    ) -> Result<Outputs<ApprovalsSchedulerPolicyRefusalSends>, Bug>;
+    ) -> Result<Option<::wa::domain::RecordScheduleRefused>, Bug>;
+
+    fn stream_deleted(
+        &self,
+        ctx: &PolicyContext,
+    ) -> Result<Outputs<ApprovalsSchedulerPolicySends>, Bug> {
+        let _ = ctx;
+        Err(Bug::unwritten("io.angzarr.v1.StreamDeleted"))
+    }
+
+    fn stream_ended(
+        &self,
+        ctx: &PolicyContext,
+    ) -> Result<Outputs<ApprovalsSchedulerPolicySends>, Bug> {
+        let _ = ctx;
+        Err(Bug::unwritten("io.angzarr.v1.StreamEnded"))
+    }
 }
 
-/// What SchedulerApprovalsPolicy sends, as its `sends` in the proto declares: the marker its reactions' `Outputs` carry.
+/// What SchedulerApprovalsPolicy sends, as its `sends` in the proto declares: the marker its `Outputs` carry.
 pub enum SchedulerApprovalsPolicySends {}
 impl ::angzarr_embedded::markup::Sends<::wa::domain::RecordFired>
 for SchedulerApprovalsPolicySends {}
@@ -307,16 +315,23 @@ for SchedulerApprovalsPolicySends {}
 /// `Outputs`: what it sends its target, a command or a fact the target
 /// declares, each sent in the arm the target declares and to the root its type
 /// allows: `send` for a type naming its stream by its `(root)` field, `send_to`
-/// with a root of the target's aggregate for one naming none. `Outputs` take
-/// only what its `sends` lists: anything else does not compile. Or its `Bug`: a
-/// defect, since a policy reacts to events the application's own aggregates
-/// recorded, dead-lettered at once, or, marked `retryable` (a dependency down
-/// for now), reacted to again with capped backoff first. Its one `refused`
-/// callback, required when a command it sends can refuse, takes the command
-/// refused, a choice of exactly those commands, and the refusal, a choice of
-/// exactly their refusal messages (a missing arm does not compile), and answers
-/// as a reaction does, its `Outputs` of what its `sends` lists, or its `Bug`:
-/// it cannot decline.
+/// with a root of the target's aggregate for one naming none, `send_to_any`
+/// with a root of any aggregate for a fact that any may take, `delete` with the
+/// root of a stream to delete. `Outputs` take only what its `sends` lists:
+/// anything else does not compile. Or its `Bug`: a defect, since a policy
+/// reacts to events the application's own aggregates recorded, dead-lettered at
+/// once, or, marked `retryable` (a dependency down for now), reacted to again
+/// with capped backoff first. Its one `refused` callback, required when a
+/// command it sends can be refused, takes the refused command, a choice of
+/// exactly those commands, and its refusal, a choice of exactly those there can
+/// be (a missing arm does not compile), and answers its compensation: a fact of
+/// the aggregate it follows that its `sends` lists, or nothing. It names no
+/// target: the fact goes to the stream whose event caused the command. Or it
+/// answers its `Bug`: it cannot decline.
+///
+/// `stream_deleted` and `stream_ended` answer the delete and the end of a
+/// stream it follows. Until it is written, each fails as unimplemented, and
+/// leaves a dead letter: with nothing to do, say so in one line.
 #[allow(clippy::result_large_err)]
 pub trait SchedulerApprovalsPolicy: Sized + ::core::marker::Send + ::core::marker::Sync + 'static {
     fn fired(
@@ -324,4 +339,20 @@ pub trait SchedulerApprovalsPolicy: Sized + ::core::marker::Send + ::core::marke
         event: &::ws::domain::Fired,
         ctx: &PolicyContext,
     ) -> Result<Outputs<SchedulerApprovalsPolicySends>, Bug>;
+
+    fn stream_deleted(
+        &self,
+        ctx: &PolicyContext,
+    ) -> Result<Outputs<SchedulerApprovalsPolicySends>, Bug> {
+        let _ = ctx;
+        Err(Bug::unwritten("io.angzarr.v1.StreamDeleted"))
+    }
+
+    fn stream_ended(
+        &self,
+        ctx: &PolicyContext,
+    ) -> Result<Outputs<SchedulerApprovalsPolicySends>, Bug> {
+        let _ = ctx;
+        Err(Bug::unwritten("io.angzarr.v1.StreamEnded"))
+    }
 }

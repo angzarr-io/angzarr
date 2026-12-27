@@ -11,12 +11,13 @@
 # (`--lib`: no test target, so no dev-dependency) in a build where X is off.
 #
 # The crates are linted in GROUPS, one clippy run each: one build, so one set
-# of unified features. Every such crate is in the one group below, on its own
-# default features but angzarr-embedded-host's, whose `opentelemetry` turns
-# angzarr-embedded's on (so `--no-default-features`, with
-# `angzarr-coordinator-grpc/default` putting that crate's back), and with
-# angzarr-ports' `contract` and `memory`, which hold such bodies. A crate whose
-# X another crate's build needs on goes in another group.
+# of unified features. The first has every such crate but one on its own
+# default features, but angzarr-embedded-host's, whose `opentelemetry` turns
+# angzarr-embedded's on (so `--no-default-features`), and with
+# angzarr-ports' `contract` and `memory`, which hold such bodies.
+# angzarr-coordinator-grpc is by itself, on its defaults: its tests depend on it,
+# so cargo takes `angzarr-coordinator-grpc/default` for that dependency's. A crate
+# whose X another crate's build needs on goes in another group too.
 #
 # The bodies, and the check that every one is linted, are
 # scripts/feature-off.sh's (`sites bodies`, `units lib`, `guard`): it reads the
@@ -32,9 +33,10 @@ cd "$root"
 
 # "<crates>|<cargo arguments>": clippy runs once per group. Off here:
 # `purge` everywhere, angzarr-embedded's `opentelemetry` and
-# angzarr-coordinator-grpc's `tls`.
+# angzarr-coordinator-grpc's `tls` and `subscribe`.
 groups=(
-    "angzarr-ports angzarr-store-sqlite angzarr-store-postgres angzarr-embedded angzarr-embedded-host angzarr-coordinator-grpc|--no-default-features --features angzarr-ports/contract,angzarr-ports/memory,angzarr-coordinator-grpc/default"
+    "angzarr-ports angzarr-store-sqlite angzarr-embedded angzarr-embedded-host|--no-default-features --features angzarr-ports/contract,angzarr-ports/memory"
+    "angzarr-coordinator-grpc|"
 )
 
 format=json-diagnostic-short

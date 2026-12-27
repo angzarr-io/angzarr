@@ -7,17 +7,14 @@
 //!
 //! - [`Edge`]: an [`angzarr_coordinator::Coordinator`] (commands, reads and
 //!   gate) served. With the `commands` feature it is a
-//!   `CommandHandlerCoordinatorService` (`Handle`, `HandleAsync`,
+//!   `CommandHandlerCoordinatorService` (`Handle` and
 //!   `HandleSync` for commands, `Record` and `RecordSync` for facts, each
 //!   input of either provenance, through the gate; a business refusal is an
-//!   OK answer carrying the typed refusal, never a status) and an
-//!   `EditionAdminService` (`EndEdition`, for a principal whose allowlist
-//!   names it, anyone else refused PERMISSION_DENIED; `ForkStream` and
-//!   `ListEditions` are UNIMPLEMENTED, keyed); with `reads`, an
+//!   OK answer carrying the typed refusal, never a status); with `reads`, an
 //!   `EventQueryService` (`GetEvents`, and `ListStreams` with its aggregate
 //!   filter, each stream one the caller may list, a caller that may not
-//!   list refused PERMISSION_DENIED; the other RPCs are UNIMPLEMENTED,
-//!   keyed). On every request the arrival is
+//!   list refused PERMISSION_DENIED; `GetEventBook` and a query from a
+//!   time are UNIMPLEMENTED, keyed). On every request the arrival is
 //!   the one its listener declared ([`arrival_of`]) and the credential is
 //!   the `authorization` bearer ([`bearer`]), handed to the gate's
 //!   `identify`; a refused request is the status the gate's contract names
@@ -29,45 +26,55 @@
 //!   adds the services.
 //! - With `subscribe` (off by default; it needs `reads`), an
 //!   `EventStreamService`: `Subscribe` to one stream (`StreamFrom`) or to
-//!   every stream of one aggregate (`AggregateFrom`, each listed stream
-//!   from its cursor, any other from its start) in every edition, an
-//!   edition stream its own pages under its edition's cover, or, with
-//!   `OneEdition`, on that one timeline, each stream as the edition reads
-//!   it (decision 14.142), served by
-//!   [`Server::add_event_stream`] for a read half that [`Follows`]. The
-//!   gate is asked as for a subscribe read (`ReadOp::Subscribe`); each
-//!   stream's pages from its resume point (inclusive; a position is the
-//!   stored event's plain sequence, so a split's parts travel whole) are
-//!   delivered through the GetEvents read path (catch-up), then every page
-//!   committed after (live), with no gap and no duplicate: the subscription
-//!   keeps the next sequence it owes each stream, reads from it, and drops
-//!   what it has delivered. An aggregate subscription lists its aggregate's
-//!   streams at every read, so a stream that starts later, or is forked
-//!   later into an edition it reads, is read from its start. It goes live on the store's commit push
-//!   (`angzarr_ports::CommitNotify`, armed before every read) and polls the
-//!   store's change token as the fallback for commits the push cannot see
-//!   (another process's), every [`Follow::poll`]. The gate's `still_valid`
-//!   is asked again every [`Follow::revalidate_every`] wakes, and a revoked
-//!   caller's stream ends UNAUTHENTICATED. A subscription the caller may
-//!   not have (the operation, or a stream it names) is refused
-//!   PERMISSION_DENIED at the call; a stream beyond the arrival's reach is
-//!   an absent one that never grows (the call accepted, nothing of it
-//!   delivered, the stream open until the caller leaves or is revoked); an
-//!   aggregate subscription is sent only the streams the caller may follow. Each subscriber's server-side
-//!   buffer holds at most [`Follow::buffer`] books; when it is full the
-//!   subscription reads no further until the subscriber takes one
-//!   (backpressure; a commit push is a flag, never queued). A buffer that
-//!   stays full for [`Follow::patience`] drops the subscriber: its stream
-//!   ends RESOURCE_EXHAUSTED `DISTRIBUTED_REASON_SUBSCRIBER_TOO_SLOW`
-//!   after the books it holds, and it resubscribes from its cursors
-//!   losing nothing (C-0956; EventStoreDB drops a slow subscriber the
-//!   same way). The system over one subscriber: no writer and no other
-//!   subscriber ever waits for a slow one. The stream's last item (that
-//!   drop, a revocation, a failed read) has a slot of its own, so it never
-//!   waits on the subscriber either. A connection closed under it (its age cap) ends the
-//!   stream; the subscriber resumes from the last sequence it received + 1.
-//!   Each subscription's served half is a task handed to the spawner the
-//!   [`Edge`] was given. `CorrelationFrom` is UNIMPLEMENTED.
+//!   every stream of one aggregate (`AggregateFrom`), served by
+//!   [`Server::add_event_stream`] for a read half that [`Follows`].
+//!   - **It is live only.** A subscriber is told first that it is connected,
+//!     then sent what commits once its call is answered, and nothing older:
+//!     connecting asks the store for nothing, and no request names a place to begin at. History is `GetEvents`'. A
+//!     subscriber that was away finds a stream's events past its own position
+//!     when that stream is next written, and reads what it missed of it; one
+//!     never written again, a purge missed among them, is management's
+//!     backfill's to bring.
+//!   - The store tells of each commit which streams it wrote, with the events
+//!     (`angzarr_ports::CommitNotify::follow`); each subscription sends those
+//!     alone under their stream's cover, upcast and cut as GetEvents answers
+//!     them, and reads only those that the store dropped on the way. A commit of another process is not told of: the
+//!     store is served by the process that writes it.
+//!   - An event that cannot be upcast is told of without it: a book of its
+//!     stream's cover and `next_sequence`, with no pages. The subscriber's own
+//!     read of the stream fails, and holds that stream; the subscription goes
+//!     on. A store that cannot be read ends it with why.
+//!   - The gate is asked as for a subscribe read (`ReadOp::Subscribe`). Its
+//!     `still_valid` is asked again before each book is sent, and besides every
+//!     [`Follow::revalidate`], whatever the subscription waits for, and a
+//!     revoked caller's stream ends UNAUTHENTICATED. A subscription the caller
+//!     may not have (the operation, or the stream it names) is refused
+//!     PERMISSION_DENIED at the call; a stream beyond the arrival's reach is
+//!     an absent one that never grows (the call accepted, nothing of it
+//!     delivered, the stream open until the caller leaves or is revoked); an
+//!     aggregate subscription is sent only the streams the caller may follow,
+//!     asked again before each book, and one to a stream the caller may follow
+//!     no longer ends PERMISSION_DENIED.
+//!   - The server's stop ends every subscription, UNAVAILABLE
+//!     `ANGZARR_REASON_COMPONENT_STOPPED` naming its aggregate, as a call is
+//!     then refused, after what the subscriber was sent before. A stop
+//!     with no grace waits until each has read that, so one that does not read
+//!     holds it up; one with a grace cuts it off.
+//!   - Each subscriber's server-side buffer holds at most [`Follow::buffer`]
+//!     books, bounded in number and not in size (one is up to 3 MiB, or a
+//!     single larger event), beside one read of up to 1000 events; when it is
+//!     full the subscription goes no further until the subscriber takes one
+//!     (backpressure; what the store tells meanwhile is one entry for each
+//!     stream written, however many commits, and its events up to a limit). A buffer that stays full for
+//!     [`Follow::patience`] drops the subscriber: its stream ends
+//!     RESOURCE_EXHAUSTED `DISTRIBUTED_REASON_SUBSCRIBER_TOO_SLOW` after the
+//!     books it holds (C-0956; EventStoreDB drops a slow subscriber the same
+//!     way). The system over one subscriber: no writer and no other subscriber
+//!     ever waits for a slow one. The stream's last item (that drop, a
+//!     revocation, a failed read) has a slot of its own, so it never waits on
+//!     the subscriber either.
+//!   - Each subscription's served half is a task handed to the spawner the
+//!     [`Edge`] was given.
 //! - [`Server`]: the builder, given the host's spawner. Each listener is
 //!   served on a task handed to it; within that task tonic serves each
 //!   connection (and does each TLS handshake) on a task it starts on tokio
@@ -81,10 +88,11 @@
 //!   takes liveness down last; [`Running::health`] lets the composition set
 //!   any other name's status while it runs.
 //! - [`RuntimeReadiness`]: `ReadinessAdminService`'s `GetRuntimeReadiness`
-//!   and `WatchRuntimeReadiness` over the same conditions, for the host to
-//!   add as a service; a component's readiness is UNIMPLEMENTED there. [`Server::bind`] gives a
+//!   over the same conditions, for the host to add as a service; a
+//!   component's readiness and a catch-up are UNIMPLEMENTED there. [`Server::bind`] gives a
 //!   [`Running`] server, its [`Bound`] endpoints reported, stopped by
-//!   [`Running::shutdown`] (graceful, unbounded), by
+//!   [`Running::shutdown`] (graceful, unbounded: it waits for a client that
+//!   does not read what it is sent), by
 //!   [`Running::shutdown_within`] (graceful for a grace, then every
 //!   connection still open is ended) or by dropping it (every connection
 //!   ended at once). No connection's task outlives a stop, so nothing a
@@ -126,13 +134,11 @@
 //!   SETTINGS; a stream beyond it is REFUSED_STREAM). Against tonic's own
 //!   defaults, what changes is: a handshake timeout, keepalive pings, a
 //!   connection age, and a stream limit where tonic advertises none. Each is tonic's own knob.
-//! - [`status`]: a [`Coded`](angzarr_coordinator_base::Coded) or any
-//!   [`Refusal`](angzarr_coordinator_base::Refusal) as a `tonic::Status`:
-//!   its code, its key as the message, and a `google.rpc.ErrorInfo` with
-//!   the key as reason and the args as metadata (a business refusal is
-//!   never a status: it is an OK answer's refused arm, decision 14.124);
-//!   [`unauthenticated`] for a
-//!   credential that is malformed.
+//! - [`status_of`]: any [`Refusal`](angzarr_coordinator_base::Refusal) as
+//!   a `tonic::Status` (angzarr-proto-status's `to_status`): its code, its
+//!   key as the message, and a `google.rpc.ErrorInfo` with the key as reason
+//!   and the args as metadata (a business refusal is never a status: it is
+//!   an OK answer's refused arm, decision 14.124).
 //! - [`bearer`]: the bearer credential read from a request's metadata,
 //!   opaque and redacted ([`Bearer`]).
 //!
@@ -141,11 +147,13 @@
 
 mod arrival;
 mod bearer;
-mod cursor;
 mod deadline;
 mod edge;
 mod error;
 mod limits;
+#[cfg(test)]
+#[path = "on_tokio.test.rs"]
+mod on_tokio;
 mod runtime;
 mod server;
 mod severance;
@@ -154,28 +162,30 @@ mod status;
 mod uds;
 
 #[cfg(feature = "commands")]
-mod admin;
-#[cfg(feature = "commands")]
 mod command;
 #[cfg(feature = "reads")]
 mod query;
 #[cfg(feature = "subscribe")]
 mod subscribe;
 
+/// The read half [`Edge`] serves the query service over.
+#[cfg(feature = "reads")]
+pub use angzarr_coordinator::{Queries, ServedReads};
 pub use arrival::{arrival_for_bind, arrival_of, Arrival, DeclareArrival, Reach};
 pub use bearer::{bearer, AuthorizationError, Bearer};
 pub use edge::Edge;
 pub use error::ListenError;
-#[cfg(feature = "reads")]
-pub use query::{Queries, ServedReads};
 pub use runtime::RuntimeReadiness;
 pub use server::{Bound, BoundEndpoint, Health, HealthStatus, Listener, Running, Server};
-pub use status::{
-    error_info, status, status_of, tonic_code, unauthenticated, ErrorInfo, ERROR_DOMAIN,
-    ERROR_INFO_TYPE_URL,
-};
+pub use status::status_of;
 #[cfg(feature = "subscribe")]
 pub use subscribe::{Follow, Follows};
+
+/// The `tracing` target of a listener that ended: at error, naming the
+/// listener (`listener`), whether the server was still running
+/// (`early`) and tonic's text (`ext_err_txt`, empty for a listener whose
+/// connections ended).
+pub const LISTENER: &str = "angzarr_coordinator_grpc::listener";
 
 /// This crate's en-US Fluent catalog, its name first: what a runtime that
 /// shows these errors embeds to render them (`locales/en-US/messages.ftl`,
@@ -202,10 +212,14 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
     let authorization = bearer::samples()
         .into_iter()
         .map(|e| Box::new(e) as Box<dyn coded_diagnostic::Diagnostic>);
-    let cursor = cursor::samples()
-        .into_iter()
-        .map(|e| Box::new(e) as Box<dyn coded_diagnostic::Diagnostic>);
-    listen.chain(authorization).chain(cursor).collect()
+    let samples = listen.chain(authorization);
+    #[cfg(feature = "reads")]
+    let samples = samples.chain(
+        query::samples()
+            .into_iter()
+            .map(|e| Box::new(e) as Box<dyn coded_diagnostic::Diagnostic>),
+    );
+    samples.collect()
 }
 
 /// The coordinators' shared vocabulary, as this crate uses it.

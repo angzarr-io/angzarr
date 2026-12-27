@@ -60,7 +60,7 @@ fn shared<T: Send + Sync + ?Sized>(value: &T) -> &T {
 }
 
 /// Why: off wasm32 angzarr hands the host's spawner tasks from whichever
-/// thread starts them (a supervisor, a child's output copy, a bus's serve),
+/// thread starts them (a supervisor, a child's output copy, an event handler),
 /// and a multi-threaded executor runs a task on whichever worker is free.
 /// So the spawner is shared across threads, and a task spawned on one
 /// thread runs on another. A `Spawn` that asked less could not be shared

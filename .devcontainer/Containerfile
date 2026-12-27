@@ -1,36 +1,214 @@
-# Root devcontainer for angzarr core development
-# Uses custom base image from ghcr.io/angzarr-io
-# ARG is set by skaffold's requires.alias
+# angzarr's one Linux dev image, ghcr.io/angzarr-io/angzarr-dev: every tool
+# the gates, the git hooks and CI's Linux jobs call, and no other. The dev
+# container (devcontainer.json) builds this file; `just dev-image::build`
+# builds and tags it, and .github/workflows/dev-image.yml publishes it.
+#
+# THE place where a tool's version is written: each is an `ARG <TOOL>_VERSION`
+# beside the sha256 of its amd64 and arm64 release. The workflows' other
+# machines read the versions from here (scripts/tool-versions.sh). Written
+# elsewhere, and read from there: Rust, its components and targets
+# (rust-toolchain.toml, copied in) and nats-server (its .pin file; the tests
+# fetch it into target/). wasm-bindgen follows Cargo.lock, which
+# `just dev-image::check` holds this file to.
+#
+# A new tool or version: change it here, merge, then name the digest the
+# workflow published where the jobs name it.
 
-ARG RUST_IMAGE
-FROM ${RUST_IMAGE}
+# Debian 13, for its gdb (16; Cherenkov needs 14 or later).
+FROM docker.io/library/debian:trixie-slim@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979 AS system
 
-# Add docker CLI for testcontainers support, mold linker, and build dependencies
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    docker.io \
-    libsasl2-dev \
-    mold \
-    cmake \
-    libcurl4-openssl-dev \
-    sudo \
+# The packages come from snapshot.debian.org as of the day the base image was
+# built, which its sources file names in a comment: so the base's digest fixes
+# their versions too, and Debian's signatures are their checksums. (An old
+# snapshot's index is past its Valid-Until date.)
+#
+# clang: .cargo/config.toml links with it on x86-64; gcc: the C of ring and
+# SQLite, and the link on arm64. procps: ps and pkill (gates/gates.just).
+# python3: gates/harnessless.py and angzarr-codegen's tests. gdb, with libc's
+# symbols: Cherenkov.
+RUN sed -i -E '/^URIs:/d; s|^# (http://snapshot\.debian\.org/.*)$|URIs: \1|' /etc/apt/sources.list.d/debian.sources \
+    && printf 'Acquire::Check-Valid-Until "false";\nAcquire::Retries "5";\n' > /etc/apt/apt.conf.d/snapshot \
+    && apt-get update -q \
+    && apt-get install -y -q --no-install-recommends \
+        ca-certificates clang curl gcc gdb git jq libc6-dbg libc6-dev procps python3 \
     && rm -rf /var/lib/apt/lists/*
 
-# Create non-root user (matches devcontainer.json remoteUser)
-ARG USERNAME=vscode
-ARG USER_UID=1000
-ARG USER_GID=$USER_UID
-RUN groupadd --gid $USER_GID $USERNAME \
-    && useradd --uid $USER_UID --gid $USER_GID -m $USERNAME \
-    && echo $USERNAME ALL=\(root\) NOPASSWD:ALL > /etc/sudoers.d/$USERNAME \
-    && chmod 0440 /etc/sudoers.d/$USERNAME \
-    && usermod -aG docker $USERNAME
+# ---- The released tools, each laid out under /out as it goes to /usr/local.
+FROM system AS tools
+ARG TARGETARCH
+WORKDIR /work
+RUN mkdir -p /out/bin /out/include
 
-# Mark as devcontainer for justfile detection
-ENV DEVCONTAINER=true
+# fetch <file> amd64 <url> <sha256> arm64 <url> <sha256>: the one for the
+# image's architecture, refused when its checksum is another.
+COPY <<'EOF' /usr/local/bin/fetch
+#!/bin/bash
+set -euo pipefail
+file=$1; shift
+while [ $# -ge 3 ]; do
+    if [ "$1" = "$TARGETARCH" ]; then
+        curl -fsSL --retry 5 --retry-all-errors -o "$file" "$2"
+        echo "$3  $file" | sha256sum -c -
+        exit 0
+    fi
+    shift 3
+done
+echo "no $file for the architecture '$TARGETARCH'" >&2
+exit 1
+EOF
+RUN chmod +x /usr/local/bin/fetch
 
-# Configure testcontainers to use the mounted docker socket
-ENV DOCKER_HOST=unix:///var/run/docker.sock
-ENV TESTCONTAINERS_RYUK_DISABLED=true
+ARG JUST_VERSION=1.40.0
+RUN fetch just.tar.gz \
+        amd64 https://github.com/casey/just/releases/download/${JUST_VERSION}/just-${JUST_VERSION}-x86_64-unknown-linux-musl.tar.gz \
+            181b91d0ceebe8a57723fb648ed2ce1a44d849438ce2e658339df4f8db5f1263 \
+        arm64 https://github.com/casey/just/releases/download/${JUST_VERSION}/just-${JUST_VERSION}-aarch64-unknown-linux-musl.tar.gz \
+            d065d0df1a1f99529869fba8a5b3e0a25c1795b9007099b00dfabe29c7c1f7b6 \
+    && tar -xzf just.tar.gz -C /out/bin just
 
-# Switch to non-root user
-USER $USERNAME
+ARG NEXTEST_VERSION=0.9.146
+RUN fetch nextest.tar.gz \
+        amd64 https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-${NEXTEST_VERSION}/cargo-nextest-${NEXTEST_VERSION}-x86_64-unknown-linux-gnu.tar.gz \
+            682c21b777c333e96fd532e114d3a5a894e0729ab88d94c0a9f20f8419695428 \
+        arm64 https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-${NEXTEST_VERSION}/cargo-nextest-${NEXTEST_VERSION}-aarch64-unknown-linux-gnu.tar.gz \
+            b2e33d7c72de7ade0ff7b3a948ac37516b24f8a836b7a8870c1f634a94be9de9 \
+    && tar -xzf nextest.tar.gz -C /out/bin cargo-nextest
+
+ARG CARGO_DENY_VERSION=0.20.2
+RUN fetch deny.tar.gz \
+        amd64 https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl.tar.gz \
+            9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f \
+        arm64 https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/cargo-deny-${CARGO_DENY_VERSION}-aarch64-unknown-linux-musl.tar.gz \
+            995c82be0defc7a025cae49a2aa2644ce8245c9a3318fc4103907c6a285e8c7d \
+    && tar -xzf deny.tar.gz --strip-components=1 -C /out/bin --wildcards '*/cargo-deny'
+
+# .cargo/config.toml links with -fuse-ld=mold, for which clang runs ld.mold.
+ARG MOLD_VERSION=2.42.1
+RUN fetch mold.tar.gz \
+        amd64 https://github.com/rui314/mold/releases/download/v${MOLD_VERSION}/mold-${MOLD_VERSION}-x86_64-linux.tar.gz \
+            6ff270c9bf07d2bec5c98aa324eb7c4daf6a1a4d815c05ff1708049616047855 \
+        arm64 https://github.com/rui314/mold/releases/download/v${MOLD_VERSION}/mold-${MOLD_VERSION}-aarch64-linux.tar.gz \
+            16b025652d3d7456689e6025a77e1903bb2a15e7630877c26cc133f5df95b9c6 \
+    && tar -xzf mold.tar.gz --strip-components=2 -C /out/bin --wildcards '*/bin/mold' '*/bin/ld.mold'
+
+# protoc 3.21.12, with the well-known types it imports. (Its zip keeps no
+# modes that python's unzipping restores.)
+ARG PROTOC_VERSION=21.12
+RUN fetch protoc.zip \
+        amd64 https://github.com/protocolbuffers/protobuf/releases/download/v${PROTOC_VERSION}/protoc-${PROTOC_VERSION}-linux-x86_64.zip \
+            3a4c1e5f2516c639d3079b1586e703fc7bcfa2136d58bda24d1d54f949c315e8 \
+        arm64 https://github.com/protocolbuffers/protobuf/releases/download/v${PROTOC_VERSION}/protoc-${PROTOC_VERSION}-linux-aarch_64.zip \
+            2dd17f75d66a682640b136e31848da9fb2eefe68d55303baf8b32617374f6711 \
+    && python3 -I -m zipfile -e protoc.zip protoc \
+    && install -m 755 protoc/bin/protoc /out/bin/ \
+    && cp -r protoc/include/google /out/include/
+
+# node runs the wasm32 tests: the runtime alone, without npm.
+ARG NODE_VERSION=22.24.0
+RUN fetch node.tar.gz \
+        amd64 https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.gz \
+            041b90ba23e6cdf953295aa9eb437e4eba1e161eb492d52b63c1860ae428a463 \
+        arm64 https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-arm64.tar.gz \
+            c43161714546e5d65752727747aa2cec49248b03429bc26d406a8c1b097cee85 \
+    && tar -xzf node.tar.gz --strip-components=2 -C /out/bin --wildcards '*/bin/node'
+
+ARG WASM_BINDGEN_VERSION=0.2.129
+RUN fetch wasm-bindgen.tar.gz \
+        amd64 https://github.com/wasm-bindgen/wasm-bindgen/releases/download/${WASM_BINDGEN_VERSION}/wasm-bindgen-${WASM_BINDGEN_VERSION}-x86_64-unknown-linux-musl.tar.gz \
+            82d12bb940e2d4e72e0d5605387fc1b8ca179044e012b620f0ce4e7440e8320e \
+        arm64 https://github.com/wasm-bindgen/wasm-bindgen/releases/download/${WASM_BINDGEN_VERSION}/wasm-bindgen-${WASM_BINDGEN_VERSION}-aarch64-unknown-linux-musl.tar.gz \
+            2ed4351c35dd9440308bbb02767d47ea278efe851a52465300f3c94f5b6c2a87 \
+    && tar -xzf wasm-bindgen.tar.gz --strip-components=1 -C /out/bin --wildcards '*/wasm-bindgen-test-runner'
+
+# The hooks: lefthook runs them, gitleaks scans the staged change.
+ARG LEFTHOOK_VERSION=1.13.6
+RUN fetch lefthook.gz \
+        amd64 https://github.com/evilmartians/lefthook/releases/download/v${LEFTHOOK_VERSION}/lefthook_${LEFTHOOK_VERSION}_Linux_x86_64.gz \
+            c2406f881fd0ee1ddc5e1400d809d7d02ba6c908bb0118139689d925691e884e \
+        arm64 https://github.com/evilmartians/lefthook/releases/download/v${LEFTHOOK_VERSION}/lefthook_${LEFTHOOK_VERSION}_Linux_arm64.gz \
+            1c18ad2bb8f9c2be9c0a525ba69ddc3c4eb3b4b7e82969c5f1fb976c5261b91a \
+    && gunzip lefthook.gz && install -m 755 lefthook /out/bin/
+
+ARG GITLEAKS_VERSION=8.30.1
+RUN fetch gitleaks.tar.gz \
+        amd64 https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz \
+            551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb \
+        arm64 https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_arm64.tar.gz \
+            e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080 \
+    && tar -xzf gitleaks.tar.gz -C /out/bin gitleaks
+
+# `just dev-image::name`, and the release (doc/versionator.md).
+ARG VERSIONATOR_VERSION=0.3.0
+RUN fetch versionator.tar.gz \
+        amd64 https://github.com/benjaminabbitt/versionator/releases/download/v${VERSIONATOR_VERSION}/versionator_${VERSIONATOR_VERSION}_linux_amd64.tar.gz \
+            0769878350b0a3f552c71b116f50fcdbcf6056cbce43b77f7c99aaa9bf1ef61b \
+        arm64 https://github.com/benjaminabbitt/versionator/releases/download/v${VERSIONATOR_VERSION}/versionator_${VERSIONATOR_VERSION}_linux_arm64.tar.gz \
+            22dc2908702864188486e4086511cb3bbd76f2602ef79c2a2daef32bb082090b \
+    && tar -xzf versionator.tar.gz -C /out/bin versionator
+
+# uv, and the Python the generated Python project is tested on (`just
+# test-ignored`): 3.11, the floor of the projects the generator writes and of
+# the client they pin. uv holds that Python's sha256 itself.
+ARG UV_VERSION=0.13.1
+ARG PYTHON_VERSION=3.11.17
+RUN fetch uv.tar.gz \
+        amd64 https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-x86_64-unknown-linux-gnu.tar.gz \
+            eadd9d27c134ab5ac1ffd4473b97a741407f3ea238288f03121fc4deddf90220 \
+        arm64 https://github.com/astral-sh/uv/releases/download/${UV_VERSION}/uv-aarch64-unknown-linux-gnu.tar.gz \
+            9041c73c99fdc5892cf128140beb354eca9231d502068cc36e6cb53a8e59ad14 \
+    && tar -xzf uv.tar.gz --strip-components=1 -C /out/bin --wildcards '*/uv' \
+    && UV_PYTHON_INSTALL_DIR=/out/share/uv/python /out/bin/uv python install --no-bin ${PYTHON_VERSION}
+
+# Outside /out: it installs Rust below and is not kept.
+ARG RUSTUP_INIT_VERSION=1.29.4
+RUN fetch /rustup-init \
+        amd64 https://static.rust-lang.org/rustup/archive/${RUSTUP_INIT_VERSION}/x86_64-unknown-linux-gnu/rustup-init \
+            dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13 \
+        arm64 https://static.rust-lang.org/rustup/archive/${RUSTUP_INIT_VERSION}/aarch64-unknown-linux-gnu/rustup-init \
+            62688ed6e38d7331725d3d7d6029811188350be85d74f07f6edf22929a8a9125 \
+    && chmod +x /rustup-init
+
+# ---- Rust, as rust-toolchain.toml says, for whatever uid runs the image.
+FROM system AS rust
+COPY --from=tools /out/ /usr/local/
+ENV LANG=C.UTF-8 \
+    RUSTUP_HOME=/usr/local/rustup \
+    CARGO_HOME=/usr/local/cargo \
+    UV_PYTHON_INSTALL_DIR=/usr/local/share/uv/python \
+    PATH=/usr/local/cargo/bin:$PATH
+COPY rust-toolchain.toml /tmp/toolchain/
+RUN --mount=type=bind,from=tools,source=/rustup-init,target=/tmp/rustup-init \
+    cd /tmp/toolchain \
+    && /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain none \
+    && rustup toolchain install \
+    && rustup default "$(rustup show active-toolchain | cut -d' ' -f1)" \
+    && rm -rf /tmp/toolchain \
+    && chmod -R a+rwX "$RUSTUP_HOME" "$CARGO_HOME"
+
+# ---- Cherenkov (the weekly mutation pass): it has no release, so it is the
+# one tool compiled here, from its commit and its own lock. x86-64 only, as
+# Cherenkov is: the arm64 image has none.
+FROM rust AS cherenkov
+ARG TARGETARCH
+ARG CHERENKOV_REV=7fb8aaecd0e4684d2928c622a4d35bb38ba6c234
+ARG CARGO_BUILD_JOBS=4
+RUN mkdir -p /out/bin \
+    && if [ "$TARGETARCH" = amd64 ]; then \
+        cargo install --locked --root /out --no-track \
+            --git https://github.com/benjaminabbitt/cherenkov --rev "$CHERENKOV_REV" cherenkov; \
+    fi
+
+# ---- The image.
+FROM rust
+COPY --from=cherenkov /out/bin/ /usr/local/bin/
+
+# devcontainer.json's remoteUser. CI and `just dev-image::run` give a uid of
+# their own.
+RUN useradd --uid 1000 --user-group --create-home --shell /bin/bash vscode
+
+# Each tool starts, or the build fails.
+RUN just --version && cargo nextest --version && cargo deny --version && mold --version && ld.mold --version \
+    && protoc --version && node --version && wasm-bindgen-test-runner --version && lefthook version \
+    && gitleaks version && versionator help > /dev/null && uv --version && uv python find --no-python-downloads 3.11 \
+    && rustc --version && cargo clippy --version && cargo fmt --version \
+    && { [ "$(uname -m)" != x86_64 ] || cherenkov --version; }

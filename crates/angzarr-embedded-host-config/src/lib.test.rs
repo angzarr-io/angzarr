@@ -19,9 +19,6 @@ fn aggregate(name: &str, language: &str) -> ComponentConfig {
         env: BTreeMap::new(),
         inherit_env: true,
         expose: Expose::None,
-        scaffold: ComponentScaffold::default(),
-        on_handler_failure: None,
-        park_bound: None,
     }
 }
 
@@ -66,59 +63,27 @@ fn refused_at(body: &str) -> (String, String) {
 }
 
 /// The file is `angzarr.yaml`, of kind `angzarr-host-config`, stamped
-/// `schema_version`, at version 7 (owner rulings, 2026-10-31: one reader,
-/// `schema_version` an unsigned integer; 2026-11-01: supervision's health
-/// keys, then its reset window; then a component's scaffold and the
-/// store's snapshots; then the handlers' failure setting, decision
-/// 14.163, then each event handler's own), reading every older version
-/// down to 0, a file with no stamp.
+/// `schema_version`, at version 7, the one version it reads.
 #[test]
 fn the_file_is_angzarr_yaml_stamped_schema_version_at_version_7() {
     assert_eq!(FILE_NAME, "angzarr.yaml");
     let loader = loader();
     assert_eq!(loader.kind(), "angzarr-host-config");
     assert_eq!(loader.key(), "schema_version");
-    assert_eq!((loader.oldest(), loader.current()), (0, 7));
+    assert_eq!((loader.oldest(), loader.current()), (7, 7));
     assert_eq!(CURRENT, 7);
     assert_eq!(loader.legacy_key(), None);
-}
-
-/// The fixture named `name`.
-fn fixture(name: &str) -> &'static Fixture<'static> {
-    FIXTURES
-        .iter()
-        .find(|f| f.name == name)
-        .unwrap_or_else(|| panic!("no fixture {name}"))
-}
-
-/// Every fixture loads to what it must: the current ones to themselves,
-/// an older one to its expected current text. There is one of every
-/// version the loader reads.
-#[test]
-fn the_fixtures_load() {
-    loader().assert_fixtures(FIXTURES);
-    let versions: std::collections::BTreeSet<u32> = FIXTURES
-        .iter()
-        .map(|f| {
-            let doc = angzarr_yaml::parse(f.input).unwrap();
-            loader().version_of(&doc).unwrap()
-        })
-        .collect();
-    assert_eq!(versions, [0, 1, 2, 3, 4, 5, 6, 7].into());
 }
 
 /// A current file loads, every key read as its comment says.
 #[test]
 fn a_current_file_loads() {
-    let documented = fixture("fixtures/v7-documented.yaml");
-    let config = HostConfig::from_yaml(documented.input, documented.name).unwrap();
+    let documented = include_str!("../fixtures/v7-documented.yaml");
+    let config = HostConfig::from_yaml(documented, FILE_NAME).unwrap();
     let mut table = aggregate("table", "rust");
     table.expose = Expose::Loopback;
-    table.scaffold = ComponentScaffold { snapshots: true };
     let mut policy = aggregate("policy-table-player", "rust");
     policy.kind = ComponentKindConfig::Policy;
-    policy.on_handler_failure = Some(OnFailure::Halt);
-    policy.park_bound = NonZeroU32::new(10);
     let mut player = aggregate("player", "python");
     player.entry = strings(&["-m", "player.serve"]);
     player.dir = Some(PathBuf::from("aggregates/player"));
@@ -138,7 +103,7 @@ fn a_current_file_loads() {
         HostConfig {
             components: vec![table, policy, player, table_player, upcaster, dealer],
             supervision: Supervision {
-                handshake_timeout_ms: 10_000,
+                handshake_timeout_ms: ms(10_000),
                 health_check_interval_ms: ms(1_000),
                 health_check_deadline_ms: ms(500),
                 unhealthy_grace_ms: 10_000,
@@ -155,7 +120,7 @@ fn a_current_file_loads() {
             },
             store: StoreConfig {
                 snapshots: SnapshotsConfig {
-                    every: NonZeroU64::MIN,
+                    every: NonZeroU64::new(50).unwrap(),
                     aggregate: BTreeMap::from([(
                         "table".to_string(),
                         AggregateSnapshots {
@@ -166,10 +131,6 @@ fn a_current_file_loads() {
                 wedged_write_factor: 4,
                 ..StoreConfig::default()
             },
-            handlers: HandlersConfig {
-                on_handler_failure: OnFailure::Park,
-                park_bound: NonZeroU32::new(100).unwrap(),
-            },
             retry: RetryConfig::default(),
         }
     );
@@ -178,35 +139,28 @@ fn a_current_file_loads() {
 /// The least a file holds is its stamp: every mapping has its defaults.
 #[test]
 fn a_file_of_only_its_stamp_is_every_default() {
-    let minimal = fixture("fixtures/v7-minimal.yaml");
+    let minimal = include_str!("../fixtures/v7-minimal.yaml");
     assert_eq!(
-        HostConfig::from_yaml(minimal.input, minimal.name),
+        HostConfig::from_yaml(minimal, FILE_NAME),
         Ok(HostConfig::default())
     );
     assert_eq!(stamped(""), "schema_version: 7\n");
     assert_eq!(read(""), Ok(HostConfig::default()));
 }
 
-/// The defaults: those of the kernel's retry, an event handler's failure
-/// parking its stream with a park bound of 100, `angzarr.db` on disk, and the host's supervision times.
+/// The defaults: those of the kernel's retry, `angzarr.db` on disk, and the host's supervision times.
 #[test]
 fn the_defaults_are_the_kernels_and_the_hosts() {
     assert_eq!(
         RetryConfig::default(),
         RetryConfig {
-            max_retries: 3,
-            max_race_runs: 10,
+            max_retries: 2,
+            max_race_runs: NonZeroU32::new(10).unwrap(),
             initial_backoff_ms: 100,
             multiplier: 2.0,
             max_backoff_ms: 5_000,
             jitter: 0.2,
-        }
-    );
-    assert_eq!(
-        HandlersConfig::default(),
-        HandlersConfig {
-            on_handler_failure: OnFailure::Park,
-            park_bound: NonZeroU32::new(100).unwrap(),
+            suspend_after: NonZeroU32::new(128).unwrap(),
         }
     );
     assert_eq!(
@@ -215,7 +169,7 @@ fn the_defaults_are_the_kernels_and_the_hosts() {
             path: PathBuf::from("angzarr.db"),
             in_memory: false,
             snapshots: SnapshotsConfig {
-                every: NonZeroU64::MIN,
+                every: NonZeroU64::new(100).unwrap(),
                 aggregate: BTreeMap::new(),
             },
             wedged_write_factor: 3,
@@ -224,12 +178,12 @@ fn the_defaults_are_the_kernels_and_the_hosts() {
     assert_eq!(
         Supervision::default(),
         Supervision {
-            handshake_timeout_ms: 30_000,
+            handshake_timeout_ms: ms(30_000),
             initial_backoff_ms: ms(1_000),
             max_backoff_ms: ms(120_000),
             shutdown_grace_ms: 5_000,
             terminate_grace_ms: 2_000,
-            call_timeout_ms: 30_000,
+            call_timeout_ms: ms(30_000),
             health_check_interval_ms: ms(5_000),
             health_check_deadline_ms: ms(2_000),
             unhealthy_grace_ms: 15_000,
@@ -244,7 +198,7 @@ fn the_defaults_are_the_kernels_and_the_hosts() {
     );
 }
 
-/// The owner's ruling of 2026-12-16 (decision 14.164, C-1202 and C-1205;
+/// The owner's ruling (decision 14.164, C-1202 and C-1205;
 /// `health.md` §8): a child is restarted only past its liveness failure
 /// threshold, 3 by default, and its restarts wait on gRPC's connection
 /// backoff, 1 s first, 1.6 times the last, jittered by a fifth, at most
@@ -342,16 +296,23 @@ fn a_newer_file_is_refused_with_the_readers_code() {
     assert_eq!(problem.code(), "angzarr-yaml-too-new");
 }
 
-/// A file with no stamp is the oldest generation, version 0 (the
-/// config-versioning rule), which has version 1's shape: it loads through
-/// every step, as the same file stamped does, every key it leaves out its
-/// default, the supervision's health keys among them. An empty or
-/// comment-only file is this case: every default.
+/// A file of an older version is refused, naming its version and the one
+/// this build reads, and nothing of it is read: guards an old key taken for
+/// another meaning, or left out without a word.
 #[test]
-fn a_file_with_no_stamp_loads_through_every_step() {
+fn an_older_file_is_refused_naming_the_version_it_has() {
+    for found in 0..CURRENT {
+        let problem = refused(&format!("schema_version: {found}\ncomponent: []\n"));
+        assert_eq!(problem, LoadProblem::TooOld { found, oldest: 7 });
+        assert_eq!(problem.code(), "angzarr-yaml-too-old");
+    }
+}
+
+/// A file with no stamp is read as the current version, an empty or
+/// comment-only one as every default.
+#[test]
+fn a_file_with_no_stamp_is_read_as_the_current_version() {
     let body = "component:\n  - name: table\n    kind: aggregate\n    language: rust\n";
-    let doc = angzarr_yaml::parse(body).unwrap();
-    assert_eq!(loader().version_of(&doc), Ok(0));
     let stamped_config = read(body).unwrap();
     assert_eq!(stamped_config.components, [aggregate("table", "rust")]);
     assert_eq!(HostConfig::from_yaml(body, FILE_NAME), Ok(stamped_config));
@@ -384,7 +345,7 @@ fn a_stamp_that_is_not_an_unsigned_integer_is_refused() {
 #[test]
 fn malformed_yaml_is_refused() {
     assert!(matches!(
-        refused("schema_version: 1\ncomponent: [a, b\n"),
+        refused("schema_version: 7\ncomponent: [a, b\n"),
         LoadProblem::Yaml(_)
     ));
 }
@@ -406,12 +367,8 @@ fn an_unknown_key_is_refused_with_its_key_path() {
     );
     assert_eq!(
         refused_at("aggregate:\n  - name: x\n"),
-        (unknown.clone(), "aggregate".to_string()),
+        (unknown, "aggregate".to_string()),
         "the old [[aggregate]] tables are refused, not read as none"
-    );
-    assert_eq!(
-        refused_at("handlers:\n  on_failure: park\n"),
-        (unknown, "handlers.on_failure".to_string())
     );
 }
 
@@ -455,6 +412,16 @@ fn a_value_of_the_wrong_type_is_refused_at_its_key() {
         refused_at("store:\n  in_memory: yes\n").1,
         "store.in_memory".to_string()
     );
+}
+
+/// Why (ruling 538): a limit of zero gives every call, or every child as it starts,
+/// up almost at once, so it can only be a mistake: refused at its key.
+#[test]
+fn a_limit_of_zero_is_refused_at_its_key() {
+    for limit in ["call_timeout_ms", "handshake_timeout_ms"] {
+        let key = format!("supervision.{limit}");
+        assert_eq!(refused_at(&format!("supervision:\n  {limit}: 0\n")).1, key);
+    }
 }
 
 /// A component's `kind` names what it is: `aggregate`, `policy`, `projector`
@@ -527,127 +494,25 @@ fn exposures_widen_from_none_to_loopback_to_ip() {
     assert!(Expose::Loopback < Expose::Ip);
 }
 
-/// `handlers.on_handler_failure` is `skip`, `park` (the default, when the
-/// key or the mapping is left out) or `halt`, every event handler's
-/// failure setting (decision 14.163); anything else is refused at its key.
-#[test]
-fn the_handlers_mapping_sets_what_a_handlers_failure_does() {
-    let mode = |body: &str| read(body).map(|c| c.handlers.on_handler_failure);
-    for (text, want) in [
-        ("skip", OnFailure::Skip),
-        ("park", OnFailure::Park),
-        ("halt", OnFailure::Halt),
-    ] {
-        let body = format!("handlers:\n  on_handler_failure: {text}\n");
-        assert_eq!(mode(&body), Ok(want), "{text}");
-    }
-    assert_eq!(mode("handlers: {}\n"), Ok(OnFailure::Park));
-    assert_eq!(mode(""), Ok(OnFailure::Park));
-    for bad in ["sometimes", "Park", "move_past"] {
-        assert_eq!(
-            refused_at(&format!("handlers:\n  on_handler_failure: {bad}\n")).1,
-            "handlers.on_handler_failure".to_string(),
-            "{bad}"
-        );
-    }
-}
-
-/// A park bound of 0 would halt a handler at every failure, which is
-/// HALT's to say (decision 14.163, C-1164): it is refused when the config
-/// is loaded, at its key, so no handler starts under it. One is the least.
-#[test]
-fn a_park_bound_of_zero_is_refused_at_its_key() {
-    let bound = |body: &str| read(body).map(|c| c.handlers.park_bound.get());
-    assert_eq!(bound("handlers:\n  park_bound: 1\n"), Ok(1));
-    assert_eq!(bound(""), Ok(100));
-    assert_eq!(
-        refused_at("handlers:\n  park_bound: 0\n").1,
-        "handlers.park_bound".to_string()
-    );
-}
-
-/// Every event handler has its own failure setting (decision 14.163): a
-/// `component` entry's `on_handler_failure` and `park_bound`, each unset
-/// unless given (the `handlers` mapping's then), a mode outside the
-/// closed set and a bound of 0 refused at the entry's key, as C-1164 has
-/// it for one handler's. Guards a handler's own setting dropped, or its
-/// bound of 0 let through to halt it at every failure.
-#[test]
-fn a_component_entry_sets_its_handlers_own_failure_setting() {
-    let entry = |keys: &str| {
-        format!("component:\n  - name: summary\n    kind: projector\n    language: rust\n{keys}")
-    };
-    let own = |keys: &str| {
-        read(&entry(keys)).map(|c| {
-            (
-                c.components[0].on_handler_failure,
-                c.components[0].park_bound,
-            )
-        })
-    };
-    assert_eq!(own(""), Ok((None, None)));
-    assert_eq!(
-        own("    on_handler_failure: halt\n    park_bound: 2\n"),
-        Ok((Some(OnFailure::Halt), NonZeroU32::new(2)))
-    );
-    assert_eq!(
-        refused_at(&entry("    park_bound: 0\n")).1,
-        "component[0].park_bound".to_string()
-    );
-    assert_eq!(
-        refused_at(&entry("    on_handler_failure: stay\n")).1,
-        "component[0].on_handler_failure".to_string()
-    );
-}
-
-/// A version-6 file loads as version 7 with no handler given its own
-/// failure setting: every one follows `handlers`, as a version-6 file's
-/// did. Guards the 6-to-7 step inventing a setting.
-#[test]
-fn a_version_6_file_loads_with_no_handler_given_its_own_setting() {
-    let v6 = fixture("fixtures/v6-documented.yaml");
-    let old = HostConfig::from_yaml(v6.input, v6.name).unwrap();
-    assert!(old
-        .components
-        .iter()
-        .all(|c| c.on_handler_failure.is_none() && c.park_bound.is_none()));
-    assert_eq!(old.handlers, HandlersConfig::default());
-}
-
-/// A version-5 file's `policy.on_bug` loads as version 6's
-/// `handlers.on_handler_failure`: the policy's bug setting became every
-/// event handler's failure setting (decision 14.163), `move_past` as
-/// `skip` and `stay` as `park`, so a file written before keeps its
-/// meaning rather than being refused for a key it could not have known.
-#[test]
-fn a_version_5_files_policy_bug_setting_loads_as_the_failure_setting() {
-    let v5 = |on_bug: &str| {
-        let text = format!("schema_version: 5\npolicy:\n  on_bug: {on_bug}\n");
-        HostConfig::from_yaml(&text, FILE_NAME).map(|c| c.handlers.on_handler_failure)
-    };
-    assert_eq!(v5("move_past"), Ok(OnFailure::Skip));
-    assert_eq!(v5("stay"), Ok(OnFailure::Park));
-    let none = HostConfig::from_yaml("schema_version: 5\n", FILE_NAME);
-    assert_eq!(none.map(|c| c.handlers), Ok(HandlersConfig::default()));
-}
-
-/// `retry` sets the cap, the backoff and the jitter, each with the
-/// kernel's default when left out.
+/// `retry` sets the cap, the backoff, the jitter and how many stopped streams
+/// suspend a handler, each with the kernel's default when left out; a handler
+/// suspended at none would never run.
 #[test]
 fn the_retry_mapping_sets_the_cap_the_backoff_and_the_jitter() {
     let retry = |body: &str| read(body).map(|c| c.retry);
     assert_eq!(
         retry(
             "retry:\n  max_retries: 5\n  max_race_runs: 4\n  initial_backoff_ms: 50\n  \
-             multiplier: 3.0\n  max_backoff_ms: 1000\n  jitter: 0.5\n"
+             multiplier: 3.0\n  max_backoff_ms: 1000\n  jitter: 0.5\n  suspend_after: 3\n"
         ),
         Ok(RetryConfig {
             max_retries: 5,
-            max_race_runs: 4,
+            max_race_runs: NonZeroU32::new(4).unwrap(),
             initial_backoff_ms: 50,
             multiplier: 3.0,
             max_backoff_ms: 1_000,
             jitter: 0.5,
+            suspend_after: NonZeroU32::new(3).unwrap(),
         })
     );
     assert_eq!(
@@ -658,6 +523,8 @@ fn the_retry_mapping_sets_the_cap_the_backoff_and_the_jitter() {
         })
     );
     assert_eq!(retry(""), Ok(RetryConfig::default()));
+    let (_, none) = refused_at("retry:\n  suspend_after: 0\n");
+    assert!(none.starts_with("retry.suspend_after"), "{none}");
 }
 
 /// `store` names the SQLite file, or none on disk.
@@ -678,68 +545,15 @@ fn the_store_mapping_names_the_file_or_memory() {
     );
 }
 
-/// A version-1 file loads as version 2: the health keys version 2 adds
-/// are left out, so each is its default, and every other key reads as it
-/// did.
-#[test]
-fn a_version_1_file_loads_with_the_health_keys_defaulted() {
-    let v1 = fixture("fixtures/v1-documented.yaml");
-    let v2 = fixture("fixtures/v2-documented.yaml");
-    let old = HostConfig::from_yaml(v1.input, v1.name).unwrap();
-    let new = HostConfig::from_yaml(v2.input, v2.name).unwrap();
-    assert_eq!(new.supervision.unhealthy_reset_ms, 600_000);
-    assert_eq!(
-        old.supervision,
-        Supervision {
-            health_check_interval_ms: ms(5_000),
-            health_check_deadline_ms: ms(2_000),
-            unhealthy_grace_ms: 15_000,
-            unhealthy_restart_limit: 3,
-            ..new.supervision.clone()
-        }
-    );
-    assert_eq!(
-        (old.components, old.store, old.handlers, old.retry),
-        (new.components, new.store, new.handlers, new.retry)
-    );
-}
-
-/// A version-2 file loads as version 3: the reset window version 3 adds is
-/// left out, so it is its default (decision 14.67), and every other key
-/// reads as it did.
-#[test]
-fn a_version_2_file_loads_with_the_reset_window_defaulted() {
-    let v2 = fixture("fixtures/v2-documented.yaml");
-    let v3 = fixture("fixtures/v3-documented.yaml");
-    let old = HostConfig::from_yaml(v2.input, v2.name).unwrap();
-    let new = HostConfig::from_yaml(v3.input, v3.name).unwrap();
-    assert_eq!(
-        old.supervision,
-        Supervision {
-            unhealthy_reset_ms: 600_000,
-            ..new.supervision.clone()
-        }
-    );
-    assert_eq!(
-        (old.components, old.store, old.handlers, old.retry),
-        (new.components, new.store, new.handlers, new.retry)
-    );
-    assert_eq!(
-        HostConfig::from_yaml("schema_version: 2\n", "v2.yaml")
-            .map(|c| c.supervision.unhealthy_reset_ms),
-        Ok(600_000)
-    );
-}
-
 /// `store.snapshots` is the snapshot role's storage policy: a snapshot at
-/// every write by default, every N events for every aggregate, or an aggregate's
+/// every 100 events by default, every N events for every aggregate, or an aggregate's
 /// own N; N is at least 1, and a key it does not know is refused.
 #[test]
 fn the_store_snapshots_mapping_sets_each_aggregates_frequency() {
     assert_eq!(
         read("").map(|c| c.store.snapshots),
         Ok(SnapshotsConfig {
-            every: NonZeroU64::MIN,
+            every: NonZeroU64::new(100).unwrap(),
             aggregate: BTreeMap::new(),
         })
     );
@@ -777,111 +591,15 @@ fn the_store_snapshots_mapping_sets_each_aggregates_frequency() {
     }
 }
 
-/// A component's `scaffold.snapshots` says whether the scaffold writes its
-/// implementation taking snapshots: false by default; a key it does not
-/// know is refused.
+/// Whether a component is snapshotted is its proto's declared state
+/// (decision 14.170), never the host config's: a component entry naming
+/// `scaffold` is refused at it, an unknown key, not read and ignored.
 #[test]
-fn a_components_scaffold_says_whether_it_takes_snapshots() {
+fn a_component_entry_has_no_scaffold() {
     let entry = "component:\n  - name: table\n    kind: aggregate\n    language: rust\n";
-    assert_eq!(
-        read(entry).map(|c| c.components[0].scaffold),
-        Ok(ComponentScaffold { snapshots: false })
-    );
-    assert_eq!(
-        read(&format!("{entry}    scaffold:\n      snapshots: true\n"))
-            .map(|c| c.components[0].scaffold),
-        Ok(ComponentScaffold { snapshots: true })
-    );
-    let (_, path) = refused_at(&format!("{entry}    scaffold:\n      snapshot: true\n"));
-    assert!(path.starts_with("component[0].scaffold"), "{path}");
-}
-
-/// A version-3 file loads as version 4: the scaffold and the snapshots
-/// version 4 adds are left out, so each is its default, and every other
-/// key reads as it did.
-#[test]
-fn a_version_3_file_loads_with_the_scaffold_and_the_snapshots_defaulted() {
-    let v3 = fixture("fixtures/v3-documented.yaml");
-    let v4 = fixture("fixtures/v4-documented.yaml");
-    let old = HostConfig::from_yaml(v3.input, v3.name).unwrap();
-    let new = HostConfig::from_yaml(v4.input, v4.name).unwrap();
-    assert_eq!(old.store.snapshots, SnapshotsConfig::default());
-    assert!(old.components.iter().all(|c| !c.scaffold.snapshots));
-    let mut components = new.components.clone();
-    components[0].scaffold = ComponentScaffold::default();
-    assert_eq!(old.components, components);
-    assert_eq!(
-        (old.supervision, old.handlers, old.retry, old.store.path),
-        (new.supervision, new.handlers, new.retry, new.store.path)
-    );
-}
-
-/// A version-4 file loads as version 5 with its children inheriting the
-/// host's environment, as version 4's did, and the start's polling and
-/// backoff at their defaults: the step writes no key, and every other key
-/// reads as it did.
-#[test]
-fn a_version_4_file_loads_with_its_children_inheriting_the_hosts_environment() {
-    let v4 = fixture("fixtures/v4-documented.yaml");
-    let v5 = fixture("fixtures/v5-documented.yaml");
-    let old = HostConfig::from_yaml(v4.input, v4.name).unwrap();
-    let new = HostConfig::from_yaml(v5.input, v5.name).unwrap();
-    assert!(old.components.iter().all(|c| c.inherit_env));
-    let mut components = new.components.clone();
-    components.iter_mut().for_each(|c| c.inherit_env = true);
-    assert_eq!(old.components, components);
-    assert_eq!(
-        old.supervision,
-        Supervision {
-            start_poll_ms: ms(20),
-            restart_backoff_multiplier: Multiplier::default(),
-            ..new.supervision.clone()
-        }
-    );
-    assert_eq!(
-        (old.handlers, old.retry, old.store),
-        (new.handlers, new.retry, new.store)
-    );
-}
-
-/// The refusal of a version-4 `body`: the 4-to-5 step's own error.
-fn refused_at_step_4(body: &str) -> angzarr_yaml::versioned::MigrationError {
-    match refused(&format!("schema_version: 4\n{body}")) {
-        LoadProblem::Step { from: 4, error } => *error,
-        other => panic!("not the 4-to-5 step's refusal: {other:?}"),
-    }
-}
-
-/// An aggregate was `domain` before version 5, as a component's `kind`
-/// and as `store.snapshots`' key. angzarr is pre-release, so nothing
-/// translates the old word (no migration, no alias): a version-4 file
-/// still naming it is refused, and the refusal names where it is, the old
-/// word and the one to write, so the file's owner knows the edit to make.
-/// A generic unknown-key or unknown-variant refusal would say neither.
-#[test]
-fn a_version_4_file_naming_domain_is_refused_naming_aggregate() {
-    use angzarr_yaml::versioned::MigrationError;
-    let retired = |at: &str| MigrationError::Retired {
-        at: at.to_string(),
-        was: "domain".to_string(),
-        now: "aggregate".to_string(),
-    };
-    let kind = "component:\n  - name: player\n    kind: aggregate\n    language: python\n  - name: table\n    kind: domain\n    language: python\n";
-    let error = refused_at_step_4(kind);
-    assert_eq!(error, retired("component[1].kind"));
-    assert_eq!(error.code(), "angzarr-yaml-retired");
-    assert_eq!(
-        refused_at_step_4("store:\n  snapshots:\n    domain:\n      player:\n        every: 10\n"),
-        retired("store.snapshots.domain")
-    );
-    assert!(
-        HostConfig::from_yaml(
-            &format!("schema_version: 4\n{}", kind.replace("domain", "aggregate")),
-            FILE_NAME
-        )
-        .is_ok(),
-        "the same file saying aggregate loads"
-    );
+    assert!(read(entry).is_ok());
+    let (_, path) = refused_at(&format!("{entry}    scaffold:\n      snapshots: true\n"));
+    assert!(path.starts_with("component[0]"), "{path}");
 }
 
 /// A component's `inherit_env` is a boolean, true when left out (owner

@@ -37,7 +37,7 @@ use file_system::Fs;
 /// Why a scenario is not run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Tag {
-    /// The tag: its kind's prefix and the reason (`divergence_no_outbox`).
+    /// The tag: its kind's prefix and the reason (`divergence_live_only`).
     pub name: &'static str,
     /// Why, in a line.
     pub why: &'static str,

@@ -31,8 +31,8 @@ fn cost(stream: &Cover, snapshot: &Snapshot) -> usize {
 fn a_state_put_is_got_and_counted() {
     let cache = StateCache::new(10_000);
     let (one, two) = (cover("account", 1), cover("account", 2));
-    cache.put(&one, &state(3, 10));
-    assert_eq!(cache.get(&one), Some(state(3, 10)));
+    cache.put(&one, &state(3, 10), None);
+    assert_eq!(cache.get(&one), Some((state(3, 10), None)));
     assert_eq!(cache.get(&two), None);
     assert_eq!((cache.held(), cache.used()), (1, cost(&one, &state(3, 10))));
 }
@@ -49,10 +49,10 @@ fn past_its_budget_the_least_recently_used_goes_first() {
     );
     let each = cost(&one, &state(0, 100));
     let cache = StateCache::new(2 * each);
-    cache.put(&one, &state(0, 100));
-    cache.put(&two, &state(0, 100));
+    cache.put(&one, &state(0, 100), None);
+    cache.put(&two, &state(0, 100), None);
     assert!(cache.get(&one).is_some(), "one used since two");
-    cache.put(&three, &state(0, 100));
+    cache.put(&three, &state(0, 100), None);
     let held: Vec<bool> = [&one, &two, &three]
         .iter()
         .map(|stream| cache.get(stream).is_some())
@@ -67,11 +67,11 @@ fn past_its_budget_the_least_recently_used_goes_first() {
 fn a_state_larger_than_the_budget_is_not_kept() {
     let (one, two) = (cover("account", 1), cover("account", 2));
     let cache = StateCache::new(cost(&one, &state(0, 100)));
-    cache.put(&one, &state(0, 100));
-    cache.put(&two, &state(0, 1_000));
+    cache.put(&one, &state(0, 100), None);
+    cache.put(&two, &state(0, 1_000), None);
     assert_eq!((cache.get(&one).is_some(), cache.get(&two)), (true, None));
     let none = StateCache::new(0);
-    none.put(&one, &state(0, 1));
+    none.put(&one, &state(0, 1), None);
     assert_eq!((none.held(), none.used()), (0, 0));
 }
 
@@ -82,10 +82,10 @@ fn a_state_larger_than_the_budget_is_not_kept() {
 fn a_later_state_replaces_an_earlier_and_never_the_reverse() {
     let one = cover("account", 1);
     let cache = StateCache::new(10_000);
-    cache.put(&one, &state(1, 10));
-    cache.put(&one, &state(4, 20));
-    cache.put(&one, &state(2, 30));
-    assert_eq!(cache.get(&one), Some(state(4, 20)));
+    cache.put(&one, &state(1, 10), None);
+    cache.put(&one, &state(4, 20), None);
+    cache.put(&one, &state(2, 30), None);
+    assert_eq!(cache.get(&one), Some((state(4, 20), None)));
     assert_eq!(cache.used(), cost(&one, &state(4, 20)));
     cache.forget(&one);
     assert_eq!((cache.get(&one), cache.used()), (None, 0));
@@ -98,9 +98,9 @@ fn each_stores_streams_are_its_own_within_one_budget() {
     let one = cover("account", 1);
     let cache = StateCache::new(10_000);
     let (a, b) = (cache.for_store("a"), cache.for_store("b"));
-    a.put(&one, &state(1, 10));
+    a.put(&one, &state(1, 10), None);
     assert_eq!(b.get(&one), None);
-    b.put(&one, &state(2, 10));
-    assert_eq!(a.get(&one), Some(state(1, 10)));
+    b.put(&one, &state(2, 10), None);
+    assert_eq!(a.get(&one), Some((state(1, 10), None)));
     assert_eq!(cache.held(), 2);
 }

@@ -7,17 +7,23 @@ syntax = "proto3";
 package wiring.policies.v1;
 
 import "io/angzarr/v1/options.proto";
+import "wiring/approvals/v1/approvals.proto";
+import "wiring/scheduler/v1/scheduler.proto";
 
 // An approval requested schedules its slot; a refused Schedule is recorded
 // back on the approval, a compensation crossing to the source's crate.
 message ApprovalsSchedulerPolicy {
   option (io.angzarr.v1.component) = {
     component_name: "policy-approvals-scheduler"
-    policy: {
-      output_aggregate: "scheduler"
-      sends: ["wiring.scheduler.v1.Schedule", "wiring.approvals.v1.RecordScheduleRefused"]
-    }
+    policy: {}
   };
+  message Follows {
+    wiring.approvals.v1.ApprovalRequested approval_requested = 1;
+  }
+  message Sends {
+    wiring.scheduler.v1.Schedule schedule = 1;
+    wiring.approvals.v1.RecordScheduleRefused record_schedule_refused = 2;
+  }
 }
 
 // A slot fired is recorded on the approval that asked for it: a fact, so
@@ -25,6 +31,12 @@ message ApprovalsSchedulerPolicy {
 message SchedulerApprovalsPolicy {
   option (io.angzarr.v1.component) = {
     component_name: "policy-scheduler-approvals"
-    policy: {output_aggregate: "approvals", sends: ["wiring.approvals.v1.RecordFired"]}
+    policy: {}
   };
+  message Follows {
+    wiring.scheduler.v1.Fired fired = 1;
+  }
+  message Sends {
+    wiring.approvals.v1.RecordFired record_fired = 1;
+  }
 }

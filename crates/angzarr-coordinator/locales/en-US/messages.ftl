@@ -13,4 +13,3 @@ denied-type-not-allowed = the principal may not send "{ $type_url }"
 denied-body-kind-not-allowed = the principal may not send a body of kind { $kind }
 denied-not-owner = the principal does not own a stream the request names in "{ $aggregate }"
 denied-selection-not-allowed = the principal may not use the read operation { $operation }
-denied-admin-not-allowed = the principal may not do the administration operation { $operation }

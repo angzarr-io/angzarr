@@ -103,7 +103,6 @@ fn test_markup_domain_implements_domain_message_for_every_anchor_input_event_and
         [
             "BuyInFailed",
             "BuyInHeld",
-            "BuyInRefusalRecorded",
             "BuyInStarted",
             "BuyInState",
             "CaptureHeld",
@@ -115,7 +114,9 @@ fn test_markup_domain_implements_domain_message_for_every_anchor_input_event_and
             "Hold",
             "InsufficientFunds",
             "JoinTable",
-            "RecordBuyInRefused",
+            "RecordHeld",
+            "RecordHoldRefused",
+            "RecordSeatRequested",
             "RefundCaptured",
             "Refunded",
             "SeatPlayer",
@@ -164,7 +165,12 @@ fn test_markup_domain_implements_payload_for_every_command_and_event_enum() {
         .map(|(_, ty)| ty)
         .collect();
     payloads.sort();
-    let mut expected = enums.clone();
+    // A policy's refusal choice is no payload: nothing sends one. Its `read`
+    // tells the arms.
+    let mut expected: Vec<String> = (enums.iter())
+        .filter(|name| !name.ends_with("Refusal"))
+        .cloned()
+        .collect();
     expected.sort();
     assert!(!expected.is_empty(), "the buy-in names its enums");
     assert_eq!(payloads, expected);
@@ -271,15 +277,11 @@ fn items(file: &syn::File) -> Vec<String> {
         .collect()
 }
 
-/// Each aggregate has its command and event choices, each input's emits
-/// enum and its root type; each policy, when a command it sends can
-/// refuse, its choices of that command and its refusal (decision 14.126).
-/// What a policy sends is no choice: its `Outputs` hold it (the owner's
-/// ruling "R9 generated API"). An aggregate has no refusal choice of its
-/// own: no policy is handed one. A process manager takes no input
-/// (decision 14.118): its event choice, and, as a policy's, the choices of
-/// what it sends that can refuse; no root type, its instance being its
-/// trigger's correlation.
+/// Each aggregate has its command and event choices, each input's emits enum
+/// and its root type; each policy sending a command its choices of that command
+/// and how it comes back (decision 14.126). What a policy sends is no choice:
+/// its `Outputs` hold it (the owner's ruling "R9 generated API"). An aggregate
+/// has no refusal choice of its own: no policy is handed one.
 #[test]
 fn test_markup_domain_has_each_components_command_event_and_refusal_enums() {
     let names = items(&buyin());
@@ -288,9 +290,12 @@ fn test_markup_domain_has_each_components_command_event_and_refusal_enums() {
         "WalletEvent",
         "BuyInEvent",
         "BuyInCommand",
-        "BuyInRefusal",
+        "BuyInFact",
+        "BuyInRoot",
+        "BuyInWalletPolicyCommand",
+        "BuyInWalletPolicyRefusal",
         "DepositEmits",
-        "RecordBuyInRefusedEmits",
+        "CaptureHeldEmits",
         "WalletRoot",
         "TableRoot",
         "WalletTablePolicyCommand",
@@ -301,10 +306,10 @@ fn test_markup_domain_has_each_components_command_event_and_refusal_enums() {
     for name in [
         "WalletStateRefusal",
         "BuyInStateRefusal",
-        "BuyInRoot",
         "BuyInOutput",
-        "BuyInFact",
-        "BuyInWalletPolicyCommand",
+        "BuyInRefusal",
+        "TableBuyInPolicyCommand",
+        "TableBuyInPolicyRefusal",
         "BuyInWalletPolicyOutput",
         "WalletTablePolicyOutput",
     ] {
@@ -450,19 +455,20 @@ fn test_markup_domain_message_fields_are_required_and_optional_scalars_stay_opti
     );
 }
 
-/// A component addressing another stream holds angzarr's own `Cover`
-/// (the spec's scheduler does: ArmAlarm.target), so the generator maps it
-/// as it maps `UUID`: angzarr-proto's type on both sides, no wire or
+/// A component addressing another stream holds angzarr's own `Cover`, and
+/// one naming an event there its `Sequence` (the spec's scheduler does:
+/// ArmAlarm.target, RecordAlarmDue.armed_at_sequence), so the generator maps
+/// them as it maps `UUID`: angzarr-proto's type on both sides, no wire or
 /// domain path for `io.angzarr.v1` asked of the app, and no domain copy.
 #[test]
-fn test_markup_domain_holds_angzarrs_cover_as_its_own_type() {
+fn test_markup_domain_holds_angzarrs_cover_and_sequence_as_their_own_types() {
     const ADDRESSED: &str = "addressed/v1/addressed.proto";
     let generated = markup_domain(
         &descriptors(&[ADDRESSED]),
         &[ADDRESSED],
         &[("addressed.v1", "::addressed_proto::v1")],
     )
-    .expect("a Cover field generates");
+    .expect("a Cover and a Sequence field generate");
     let packages: Vec<&str> = generated.iter().map(|g| g.package.as_str()).collect();
     assert_eq!(
         packages,
@@ -476,6 +482,7 @@ fn test_markup_domain_holds_angzarrs_cover_as_its_own_type() {
             ("target", "::angzarr_embedded::v1::Cover"),
             ("previous", "Option<::angzarr_embedded::v1::Cover>"),
             ("copies", "Vec<::angzarr_embedded::v1::Cover>"),
+            ("at_sequence", "::angzarr_embedded::v1::Sequence"),
         ])
     );
     assert_eq!(
@@ -548,34 +555,12 @@ fn test_markup_domain_without_a_component_generates_nothing() {
 }
 
 #[test]
-fn test_markup_domain_refuses_a_command_naming_an_unknown_component() {
+fn test_markup_domain_refuses_an_aggregate_taking_a_message_that_is_no_input() {
     assert_eq!(
-        refusal("bad/v1/unknown_component.proto"),
-        CodegenError::Markup(MarkupError::UnknownComponent {
-            message: "bad.v1.Poke".to_string(),
-            component: "bad.v1.Nowhere".to_string(),
-        })
-    );
-}
-
-#[test]
-fn test_markup_domain_refuses_a_command_naming_a_message_that_is_no_component() {
-    assert_eq!(
-        refusal("bad/v1/not_a_component.proto"),
-        CodegenError::Markup(MarkupError::UnknownComponent {
-            message: "bad.v1.Poke".to_string(),
-            component: "bad.v1.Plain".to_string(),
-        })
-    );
-}
-
-#[test]
-fn test_markup_domain_refuses_a_command_emitting_a_message_the_set_lacks() {
-    assert_eq!(
-        refusal("bad/v1/unknown_emit.proto"),
-        CodegenError::Markup(MarkupError::UnknownEmit {
-            command: "bad.v1.Poke".to_string(),
-            event: "bad.v1.Prodded".to_string(),
+        refusal("bad/v1/takes_no_input.proto"),
+        CodegenError::Markup(MarkupError::Misplaced {
+            message: "bad.v1.Thing".to_string(),
+            type_name: "bad.v1.Plain".to_string(),
         })
     );
 }
@@ -664,10 +649,9 @@ fn test_markup_domain_refuses_a_package_without_a_wire_path() {
 /// Rust paths refuses it, naming the package and the text it was given.
 #[test]
 fn test_every_entry_point_taking_rust_paths_refuses_one_that_does_not_parse() {
-    use angzarr_codegen::{ScaffoldConfig, adapters_with, policies, register_with, scaffold_with};
+    use angzarr_codegen::{adapters_with, policies, register_with, scaffold_with};
     let set = descriptors(&[SHOP]);
     let bad: &[(&str, &str)] = &[("shop.v1", "::shop-proto::v1")];
-    let config = ScaffoldConfig::default();
     let refusals = [
         ("markup_domain", markup_domain(&set, &[SHOP], bad).err()),
         (
@@ -676,11 +660,11 @@ fn test_every_entry_point_taking_rust_paths_refuses_one_that_does_not_parse() {
         ),
         (
             "scaffold_with's wire",
-            scaffold_with(&set, &[SHOP], bad, &[], &config).err(),
+            scaffold_with(&set, &[SHOP], bad, &[]).err(),
         ),
         (
             "scaffold_with's domain",
-            scaffold_with(&set, &[SHOP], &[], bad, &config).err(),
+            scaffold_with(&set, &[SHOP], &[], bad).err(),
         ),
         (
             "adapters_with",
@@ -812,48 +796,6 @@ fn test_a_policys_interface_is_its_targets_layers() {
     );
 }
 
-/// Each aggregate's `<Component>Output` is a `CommandTarget` (decision 14.74:
-/// the destination a process manager's compensation step names): its
-/// aggregate and its commands, never its facts; an aggregate taking facts alone
-/// has none, typed as the list it returns.
-#[test]
-fn test_each_output_is_a_command_target_of_its_commands() {
-    const VIEWS: &str = "pyshop/v1/views.proto";
-    let generated = markup_domain(
-        &descriptors(&[VIEWS]),
-        &[VIEWS],
-        &[("pyshop.v1", "crate::wire")],
-    )
-    .unwrap()
-    .remove(0)
-    .source;
-    let file = syn::parse_file(&generated).unwrap();
-    let target = impls(&file)
-        .into_iter()
-        .find(|(t, ty)| t.ends_with("CommandTarget") && ty == "TallyOutput")
-        .map(|(_, ty)| ty);
-    assert_eq!(target.as_deref(), Some("TallyOutput"), "{generated}");
-    let flat: String = generated.split_whitespace().collect();
-    assert!(
-        flat.contains(
-            "constAGGREGATE:&'staticstr=\"tally\";fncommand_types()->Vec<String>{vec![]}"
-        ),
-        "{generated}"
-    );
-    let buyin: String = markup_domain(&descriptors(BUYIN), BUYIN, BUYIN_WIRE)
-        .unwrap()
-        .remove(0)
-        .source
-        .split_whitespace()
-        .collect();
-    assert!(
-        buyin.contains(
-            "fncommand_types()->Vec<String>{vec![\"buyin.v1.Deposit\".to_string(),\"buyin.v1.Hold\".to_string()]}"
-        ),
-        "{buyin}"
-    );
-}
-
 /// The runtime types a layer re-exports for the handlers it serves, by the
 /// name each `pub use` gives them.
 fn handler_reexports(source: &str) -> Vec<String> {
@@ -903,14 +845,12 @@ fn test_a_types_only_layer_reexports_no_handler_context() {
             .unwrap_or_else(|| panic!("no layer {package}: {layers:#?}"));
         handler_reexports(&found.source)
     };
-    const HANDLERS: [&str; 9] = [
+    const HANDLERS: [&str; 7] = [
         "Context",
         "PolicyContext",
         "CommandContext",
         "Refused",
         "ProjectionContext",
-        "Compensation",
-        "Compensated",
         "Report",
         "RetryableStatus",
     ];
@@ -927,11 +867,11 @@ fn test_a_types_only_layer_reexports_no_handler_context() {
     }
 }
 
-/// Each aggregate's and process manager's `<Component>Event` is a
-/// `markup::EventSource`, its aggregate and the full names of its events,
-/// as its adapter's is: what a policy's adapter names as its source, so a
-/// policy generated in another crate reads its source through the source's
-/// domain layer alone, never its adapters (decision 14.153).
+/// Each aggregate's `<Component>Event` is a `markup::EventSource`, its
+/// aggregate and the full names of its events, as its adapter's is: what a
+/// policy's adapter names as its source, so a policy generated in another crate
+/// reads its source through the source's domain layer alone, never its adapters
+/// (decision 14.153).
 #[test]
 fn test_each_aggregates_event_choice_is_its_event_source() {
     let file = buyin();

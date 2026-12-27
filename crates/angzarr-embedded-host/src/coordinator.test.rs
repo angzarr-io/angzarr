@@ -1,16 +1,27 @@
 //! [`RemoteCoordinator`] against a real coordinator: core's gRPC server in
 //! front of an `App` ([`crate::served`]), over loopback TCP.
 
-use angzarr_embedded::angzarr_router::error::GrpcCode;
+use angzarr_embedded::angzarr_router::error::{Code, CodedError};
+use angzarr_embedded::ids;
 use angzarr_embedded::v1::{
     command_page, fact_page, AngzarrReason, ClientProvenance, CommandBook, CommandPage,
     DeliveryOutcome, EventBook, EventRef, FactOrigin, FactPage, Produced, ReferenceBook, Sequence,
     Uuid,
 };
-use angzarr_embedded::{ids, Answered, CoordinatorPort};
 use angzarr_proto::v1::reason_args as args;
+use angzarr_proto_transport_distributed::v1::{
+    command_result, Accepted, CommandHandlerCoordinatorService, CommandResult,
+};
+use angzarr_router::Deadline;
 
-use super::{BearerNotText, RemoteCoordinator};
+use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_client::CommandHandlerCoordinatorServiceClient;
+use angzarr_proto_transport_distributed::BearerInterceptor;
+use std::sync::Arc;
+use tonic::service::Interceptor;
+use tonic::transport::Channel;
+use tonic::{Request, Status};
+
+use super::RemoteCoordinator;
 use crate::served::{
     any, cover, nowhere, serve, table_full, Coordinated, AGGREGATE, ARRIVE, ARRIVED, OVERFILL,
     SEAT, SEATED, TOKEN,
@@ -48,19 +59,38 @@ fn fact(n: u8, type_url: &str, origin: &str) -> ReferenceBook {
     }
 }
 
-/// The port to `served`, presenting the gate's token.
-async fn port(served: &Coordinated) -> RemoteCoordinator {
-    RemoteCoordinator::new(served.channel().await)
-        .presenting(TOKEN)
-        .expect("a visible-ASCII token")
+/// The port to `served`, presenting the gate's token as a bearer.
+async fn port(served: &Coordinated) -> impl CommandHandlerCoordinatorService {
+    intercepted(served.channel().await, bearer())
+}
+
+/// The coordinator of [`AGGREGATE`] on `channel`, every call through
+/// `interceptor`.
+fn intercepted(
+    channel: Channel,
+    interceptor: impl Interceptor + Clone + Send + Sync + 'static,
+) -> impl CommandHandlerCoordinatorService {
+    let client = CommandHandlerCoordinatorServiceClient::with_interceptor(channel, interceptor);
+    RemoteCoordinator::new(AGGREGATE, client, Arc::new(crate::TokioTime::new()))
+}
+
+/// The gate's token, as a bearer interceptor.
+fn bearer() -> BearerInterceptor {
+    BearerInterceptor::new(TOKEN).expect("a visible-ASCII token")
 }
 
 /// An accepted answer's events and delivery. Panics on a refusal.
-fn accepted(answered: Answered) -> (Option<EventBook>, DeliveryOutcome) {
-    match answered {
-        Answered::Accepted { events, delivery } => (events, delivery),
-        Answered::Refused(refusal) => panic!("accepted, not refused {refusal:?}"),
+fn accepted(answered: CommandResult) -> (Option<EventBook>, DeliveryOutcome) {
+    match answered.answer {
+        Some(command_result::Answer::Accepted(accepted)) => recorded(accepted),
+        answer => panic!("accepted, not {answer:?}"),
     }
+}
+
+/// A recorded fact's events and delivery.
+fn recorded(accepted: Accepted) -> (Option<EventBook>, DeliveryOutcome) {
+    let delivery = accepted.delivery();
+    (accepted.events, delivery)
 }
 
 /// The payloads of `events`, in order.
@@ -82,7 +112,11 @@ async fn a_command_handled_there_answers_the_events_it_persisted_applied() {
     let served = serve().await;
     let port = port(&served).await;
 
-    let (events, delivery) = accepted(port.handle(command(1, SEAT, 1)).await.expect("applied"));
+    let (events, delivery) = accepted(
+        port.handle(&command(1, SEAT, 1), Deadline::NONE)
+            .await
+            .expect("applied"),
+    );
 
     assert_eq!(delivery, DeliveryOutcome::Applied);
     assert_eq!(payloads(&events), [any(SEATED).type_url]);
@@ -104,8 +138,8 @@ async fn a_fact_recorded_there_is_recorded_on_the_owners_stream() {
     let served = serve().await;
     let port = port(&served).await;
 
-    let (events, delivery) = accepted(
-        port.record(fact(2, ARRIVE, "arrival-1"))
+    let (events, delivery) = recorded(
+        port.record(&fact(2, ARRIVE, "arrival-1"), Deadline::NONE)
             .await
             .expect("recorded"),
     );
@@ -123,10 +157,17 @@ async fn a_fact_recorded_there_is_recorded_on_the_owners_stream() {
 async fn a_retry_of_the_same_command_answers_duplicate_with_the_streams_events() {
     let served = serve().await;
     let port = port(&served).await;
-    let (first, _) = accepted(port.handle(command(3, SEAT, 3)).await.expect("applied"));
+    let (first, _) = accepted(
+        port.handle(&command(3, SEAT, 3), Deadline::NONE)
+            .await
+            .expect("applied"),
+    );
 
-    let (retried, delivery) =
-        accepted(port.handle(command(3, SEAT, 3)).await.expect("a duplicate"));
+    let (retried, delivery) = accepted(
+        port.handle(&command(3, SEAT, 3), Deadline::NONE)
+            .await
+            .expect("a duplicate"),
+    );
 
     assert_eq!(delivery, DeliveryOutcome::Duplicate);
     assert_eq!(payloads(&retried), payloads(&first), "the stream's events");
@@ -134,7 +175,7 @@ async fn a_retry_of_the_same_command_answers_duplicate_with_the_streams_events()
 }
 
 /// WHY: the kernel treats a remote aggregate's refusal as it treats a local
-/// handler's, and a refused policy's ReactToRefusal needs the typed object. So
+/// handler's, and a refused policy's HandleRefusal needs the typed object. So
 /// the answer that comes back must be the refused answer carrying the
 /// typed object whole, as the handler answered it on the other side
 /// (decision 14.124: OK, never a status); and nothing is written there.
@@ -144,33 +185,34 @@ async fn a_typed_refusal_comes_back_as_the_refused_answer() {
     let port = port(&served).await;
 
     let refused = port
-        .handle(command(4, OVERFILL, 4))
+        .handle(&command(4, OVERFILL, 4), Deadline::NONE)
         .await
         .expect("refused is an answer");
 
-    assert_eq!(refused, Answered::Refused(table_full()));
+    assert_eq!(
+        refused.answer,
+        Some(command_result::Answer::Refused(table_full()))
+    );
     assert!(served.events(&cover(4)).await.is_empty(), "nothing written");
 }
 
 /// WHY: a coordinator that is down (restarting, not yet up) must read as a
-/// RETRYABLE failure naming the book's aggregate, so the kernel's retry and a
+/// RETRYABLE failure naming what the client was made for, so the kernel's retry and a
 /// runner's outage handling take it; never a bug or a refusal.
 #[tokio::test]
 async fn an_unreachable_coordinator_is_a_retryable_error() {
-    let port = RemoteCoordinator::new(nowhere())
-        .presenting(TOKEN)
-        .expect("a visible-ASCII token");
+    let port = intercepted(nowhere(), bearer());
 
     let failed = port
-        .handle(command(5, SEAT, 5))
+        .handle(&command(5, SEAT, 5), Deadline::NONE)
         .await
         .expect_err("unreachable");
 
     assert!(crate::is_retryable(&failed), "{failed:?}");
-    assert_eq!(failed.code, AngzarrReason::HandlerUnavailable.as_str_name());
-    assert_eq!(failed.grpc, GrpcCode::Unavailable);
+    assert_eq!(failed.key, AngzarrReason::HandlerUnavailable.as_str_name());
+    assert_eq!(failed.code, Code::Unavailable);
     assert_eq!(
-        failed.extras.get(args::AGGREGATE).map(String::as_str),
+        failed.args.get(args::AGGREGATE).map(String::as_str),
         Some(AGGREGATE)
     );
 }
@@ -181,33 +223,42 @@ async fn an_unreachable_coordinator_is_a_retryable_error() {
 #[tokio::test]
 async fn without_the_bearer_the_gate_refuses_and_nothing_is_written() {
     let served = serve().await;
-    let port = RemoteCoordinator::new(served.channel().await);
+    let port = intercepted(served.channel().await, Ok);
 
     let refused = port
-        .handle(command(6, SEAT, 6))
+        .handle(&command(6, SEAT, 6), Deadline::NONE)
         .await
         .expect_err("unauthenticated");
 
     assert_eq!(
-        refused.code,
+        refused.key,
         angzarr_coordinator::Unauthenticated.coded().key
     );
     assert!(served.events(&cover(6)).await.is_empty());
 }
 
-/// WHY: an `authorization` header carries visible ASCII only. A secret it
-/// cannot carry is refused when the port is built, under the spec's key
-/// (decision 14.157), never sent mangled or dropped silently.
+/// WHY: the port knows nothing of credentials: what the server's gate
+/// identifies is whatever the host's own interceptor adds to each call, so
+/// a host may present its credential however it likes, and the gate
+/// admits it.
 #[tokio::test]
-async fn a_secret_a_header_cannot_carry_is_refused_when_the_port_is_built() {
-    let built = RemoteCoordinator::new(nowhere()).presenting("line\nbreak");
+async fn the_gate_identifies_the_credential_the_hosts_interceptor_adds() {
+    let served = serve().await;
+    let present = |mut request: Request<()>| -> Result<Request<()>, Status> {
+        let value = format!("Bearer {TOKEN}").parse().expect("visible ASCII");
+        request.metadata_mut().insert("authorization", value);
+        Ok(request)
+    };
+    let port = intercepted(served.channel().await, present);
 
-    assert_eq!(built.err(), Some(BearerNotText));
-    assert_eq!(
-        coded_diagnostic::Diagnostic::code(&BearerNotText),
-        "ANGZARR_REASON_BEARER_NOT_TEXT"
+    let (events, _) = accepted(
+        port.handle(&command(20, SEAT, 20), Deadline::NONE)
+            .await
+            .expect("admitted"),
     );
-    assert!(coded_diagnostic::Diagnostic::args(&BearerNotText).is_empty());
+
+    assert_eq!(payloads(&events), [any(SEATED).type_url]);
+    assert_eq!(served.events(&cover(20)).await.len(), 1);
 }
 
 /// WHY: a policy step into a remote aggregate goes by `Handle` too, with its
@@ -223,7 +274,17 @@ async fn a_policys_produced_command_is_handled_by_handle() {
         sequence: Some(Sequence::at(0)),
     };
     let component = "saga-hall-table";
-    let id = ids::reaction_id(&cause, component, 0).expect("a well-formed cause");
+    let id = ids::reaction_id(
+        &cause,
+        component,
+        ids::Placed {
+            aggregate: &cover(7).aggregate,
+            root: cover(7).root.as_ref().expect("a root"),
+            type_name: angzarr_embedded::type_name(SEAT),
+            place: 0,
+        },
+    )
+    .expect("a well-formed cause");
     let book = CommandBook {
         cover: Some(cover(7)),
         page: Some(CommandPage {
@@ -238,9 +299,59 @@ async fn a_policys_produced_command_is_handled_by_handle() {
         }),
     };
 
-    let (events, delivery) = accepted(port.handle(book).await.expect("handled"));
+    let (events, delivery) = accepted(port.handle(&book, Deadline::NONE).await.expect("handled"));
 
     assert_eq!(delivery, DeliveryOutcome::Applied);
     assert_eq!(payloads(&events), [any(SEATED).type_url]);
     assert_eq!(served.events(&cover(7)).await.len(), 1);
+}
+
+/// WHY: a coordinator elsewhere serves every call of its service, and what
+/// is forwarded by any of them has to arrive: one left out answered
+/// UNIMPLEMENTED for a call the server has.
+#[tokio::test]
+async fn every_call_of_the_service_reaches_the_owner() {
+    use angzarr_proto_transport_distributed::v1::{HandleSyncRequest, RecordSyncRequest};
+    let served = serve().await;
+    let port = port(&served).await;
+    let seat = HandleSyncRequest {
+        command: Some(command(21, SEAT, 21)),
+        handlers: Vec::new(),
+    };
+    let arrive = RecordSyncRequest {
+        fact: Some(fact(22, ARRIVE, "arrival-22")),
+        handlers: Vec::new(),
+    };
+    let answers = [
+        port.handle_sync(&seat, Deadline::NONE).await.map(drop),
+        port.record_sync(&arrive, Deadline::NONE).await.map(drop),
+    ];
+    for answer in answers {
+        let missing = answer.as_ref().err().and_then(CodedError::missing_call);
+        assert_eq!(missing, None, "the server's own answer: {answer:?}");
+    }
+}
+
+/// WHY (Q12): the caller's own deadline is no outage of the owner's. Read as
+/// one it would be retried, and the caller could not tell the two apart.
+#[tokio::test]
+async fn a_deadline_passed_waiting_for_the_owner_is_the_deadline() {
+    // It accepts the connection and never answers.
+    let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = silent.local_addr().unwrap();
+    let channel = tonic::transport::Endpoint::from_shared(format!("http://{addr}"))
+        .unwrap()
+        .connect_lazy();
+    let port = intercepted(channel, bearer());
+    let within = Deadline::within(std::time::Duration::from_millis(100));
+
+    // Bounded, so a client that drops the deadline fails rather than hangs.
+    let bound = std::time::Duration::from_secs(30);
+    let passed = tokio::time::timeout(bound, port.handle(&command(24, SEAT, 24), within))
+        .await
+        .expect("answered by its deadline")
+        .expect_err("never answered");
+
+    assert_eq!(passed.key, AngzarrReason::DeadlinePassed.as_str_name());
+    assert_eq!(passed.code, Code::DeadlineExceeded);
 }

@@ -26,13 +26,11 @@ pub enum Denied {
     NotOwner { aggregate: String },
     /// The principal may not use this read operation.
     SelectionNotAllowed { operation: &'static str },
-    /// The principal may not do this administration operation.
-    AdminNotAllowed { operation: &'static str },
 }
 
 impl Denied {
     /// How the caller of `operation` is answered (decision 14.143; the
-    /// owner's ruling 2026-12-10, PERMISSION_DENIED everywhere): a caller
+    /// owner's ruling, PERMISSION_DENIED everywhere): a caller
     /// not allowed the request, its operation, its body or type, or a
     /// stream it names, is [`PermissionDenied`] naming the operation and
     /// nothing of why (the owner accepts that a caller can then learn by
@@ -46,14 +44,13 @@ impl Denied {
             Denied::TypeNotAllowed { .. }
             | Denied::BodyKindNotAllowed { .. }
             | Denied::NotOwner { .. }
-            | Denied::SelectionNotAllowed { .. }
-            | Denied::AdminNotAllowed { .. } => Some(PermissionDenied { operation }),
+            | Denied::SelectionNotAllowed { .. } => Some(PermissionDenied { operation }),
         }
     }
 
     /// The audit log's reason, one stable word: `not_exposed`,
-    /// `type_not_allowed`, `body_kind_not_allowed`, `not_owner`,
-    /// `selection_not_allowed` or `admin_not_allowed`.
+    /// `type_not_allowed`, `body_kind_not_allowed`, `not_owner` or
+    /// `selection_not_allowed`.
     pub fn reason(&self) -> &'static str {
         match self {
             Denied::NotExposed(_) => "not_exposed",
@@ -61,7 +58,6 @@ impl Denied {
             Denied::BodyKindNotAllowed { .. } => "body_kind_not_allowed",
             Denied::NotOwner { .. } => "not_owner",
             Denied::SelectionNotAllowed { .. } => "selection_not_allowed",
-            Denied::AdminNotAllowed { .. } => "admin_not_allowed",
         }
     }
 }
@@ -80,7 +76,6 @@ impl Diagnostic for Denied {
             Denied::BodyKindNotAllowed { .. } => code!("denied-body-kind-not-allowed"),
             Denied::NotOwner { .. } => code!("denied-not-owner"),
             Denied::SelectionNotAllowed { .. } => code!("denied-selection-not-allowed"),
-            Denied::AdminNotAllowed { .. } => code!("denied-admin-not-allowed"),
         }
     }
 
@@ -94,7 +89,7 @@ impl Diagnostic for Denied {
             Denied::TypeNotAllowed { type_url } => vec![("type_url", type_url.as_str().into())],
             Denied::BodyKindNotAllowed { kind } => vec![("kind", (*kind).into())],
             Denied::NotOwner { aggregate } => vec![("aggregate", aggregate.as_str().into())],
-            Denied::SelectionNotAllowed { operation } | Denied::AdminNotAllowed { operation } => {
+            Denied::SelectionNotAllowed { operation } => {
                 vec![("operation", (*operation).into())]
             }
         }
@@ -120,9 +115,6 @@ pub(crate) fn samples() -> Vec<Box<dyn Diagnostic>> {
         },
         Denied::SelectionNotAllowed {
             operation: "subscribe",
-        },
-        Denied::AdminNotAllowed {
-            operation: "end_edition",
         },
     ];
     variants

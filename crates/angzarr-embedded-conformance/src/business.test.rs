@@ -1,5 +1,5 @@
 //! The business process behind an aggregate, as the coordinator sees it: a
-//! scripted angzarr-router `CommandHandler`, registered with
+//! scripted `CommandHandlerService`, registered with
 //! `Registry::command_handler` as a child's would be. It keeps every
 //! `HandleRequest` and `RecordRequest` it is delivered and answers each as
 //! its script says: by default as a well-behaved client library would, one
@@ -7,20 +7,27 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
+use std::task::Poll;
+use std::time::Duration;
 
+use angzarr_embedded::angzarr_router::cpb::CommandHandlerService;
 use angzarr_embedded::angzarr_router::cpb::{
     handle_response, Accepted, HandleRequest, HandleResponse, RecordRequest, RecordResponse,
 };
-use angzarr_embedded::angzarr_router::error::{CodedError, GrpcCode};
-use angzarr_embedded::angzarr_router::router::CommandHandler;
+use angzarr_embedded::angzarr_router::error::{Code, CodedError};
+use angzarr_embedded::angzarr_router::send::BoxFuture;
+use angzarr_embedded::angzarr_router::Deadline;
 use angzarr_embedded::testing::MemoryStore;
 use angzarr_embedded::v1::{
     command_page, event_page, fact_page, CommandDescriptor, ConflictMode, Cover, EventBook,
-    EventDescriptor, EventPage, EventRef, FactDescriptor, Produced, RootField, RootKind, Sequence,
-    Uuid,
+    EventDescriptor, EventMeta, EventPage, EventRef, FactDescriptor, Produced, RootField, Sequence,
 };
-use angzarr_embedded::{Any, EventStore, Input, StreamRef, Timestamp, Write};
+use angzarr_embedded::{Any, EventStore, Input, Purge as _, StreamRef, Timestamp, WireTime, Write};
 
+use angzarr_embedded::v1::RootKind;
+
+use crate::tests::clock::ManualClock;
+use crate::tests::hold::Hold;
 use crate::tests::policy::{bare, locked};
 
 /// Another write that lands while a delivery is decided: after the
@@ -34,6 +41,29 @@ pub(crate) enum Race {
     SameStreamEvent(String),
     /// On another root of the same aggregate.
     OtherRoot,
+    /// This stream is deleted.
+    Deletes(Cover),
+}
+
+/// `stream` of `store` deleted by somebody else, and heard of by whoever follows
+/// the store, for each has a turn meanwhile.
+pub(crate) async fn deleted_meanwhile(store: &MemoryStore, stream: &Cover) {
+    let at = StreamRef::try_from(stream).expect("a stream");
+    let read = store.read(at, 0, None).await.expect("read");
+    let meta = EventMeta::default();
+    let purged = store.purge(at, read.next_sequence, &meta);
+    purged.await.expect("deleted");
+    for _ in 0..10 {
+        let mut yielded = false;
+        std::future::poll_fn(|cx| match std::mem::replace(&mut yielded, true) {
+            true => Poll::Ready(()),
+            false => {
+                cx.waker().wake_by_ref();
+                Poll::Pending
+            }
+        })
+        .await;
+    }
 }
 
 /// How business code turns an input down: a command's typed refusal, an OK
@@ -60,6 +90,22 @@ pub(crate) enum Delivered {
     Record(RecordRequest),
 }
 
+/// An input as a coordinator elsewhere was handed it, no history with it.
+impl From<Input> for Delivered {
+    fn from(input: Input) -> Delivered {
+        match input {
+            Input::Command(book) => Delivered::Handle(HandleRequest {
+                command: Some(book),
+                ..HandleRequest::default()
+            }),
+            Input::Fact(book) => Delivered::Record(RecordRequest {
+                fact: Some(book),
+                ..RecordRequest::default()
+            }),
+        }
+    }
+}
+
 impl Delivered {
     /// The stream's history handed with it.
     pub(crate) fn history(&self) -> Option<&EventBook> {
@@ -70,10 +116,10 @@ impl Delivered {
     }
 
     /// When the coordinator accepted it.
-    pub(crate) fn recorded_at(&self) -> Option<&Timestamp> {
+    pub(crate) fn recorded_at(&self) -> Option<Timestamp> {
         match self {
-            Delivered::Handle(request) => request.recorded_at.as_ref(),
-            Delivered::Record(request) => request.recorded_at.as_ref(),
+            Delivered::Handle(request) => request.recorded_at.and_then(|at| at.time()),
+            Delivered::Record(request) => request.recorded_at.and_then(|at| at.time()),
         }
     }
 
@@ -119,14 +165,6 @@ impl Delivered {
         self.produced()?.causation
     }
 
-    /// The input's id: a command's command id, a fact's fact id.
-    pub(crate) fn id(&self) -> Option<Uuid> {
-        match self.input()? {
-            Input::Command(book) => book.page?.command_id,
-            Input::Fact(book) => book.page?.fact_id,
-        }
-    }
-
     /// The command handed, for a command.
     pub(crate) fn command(&self) -> Option<&HandleRequest> {
         match self {
@@ -152,15 +190,18 @@ pub(crate) struct Answer {
     /// Never answered: business code is still deciding when its caller
     /// gives the call up.
     pub(crate) stall: bool,
+    /// Never answered: business code crashes, its process living on.
+    pub(crate) crashes: bool,
 }
 
 /// The router's refusal of a command of a type no handler takes:
 /// `ANGZARR_REASON_UNKNOWN_COMMAND_TYPE`, INTERNAL, naming `type_url`.
 pub(crate) fn unknown_command_type(type_url: &str) -> CodedError {
     CodedError {
-        code: "ANGZARR_REASON_UNKNOWN_COMMAND_TYPE".to_string(),
-        extras: BTreeMap::from([("type_url".to_string(), type_url.to_string())]),
-        grpc: GrpcCode::Internal,
+        errors: Vec::new(),
+        key: "ANGZARR_REASON_UNKNOWN_COMMAND_TYPE".to_string(),
+        args: BTreeMap::from([("type_url".to_string(), type_url.to_string())]),
+        code: Code::Internal,
     }
 }
 
@@ -201,9 +242,6 @@ pub(crate) struct Business {
     store: MemoryStore,
     /// The fact types it has a handler for.
     facts: Mutex<BTreeSet<String>>,
-    /// Whether it has a handler for every fact, as a process manager here
-    /// does.
-    every_fact: Mutex<bool>,
     script: Mutex<Script>,
     /// The command types sent to it, by bare name: what its descriptor
     /// lists.
@@ -229,12 +267,19 @@ pub(crate) struct Business {
     /// Each input's `(root)` field its descriptor lists, by bare name
     /// (decision 14.150).
     roots: Mutex<BTreeMap<String, RootField>>,
+    /// The fields that a fact, by its bare name, marks as the parts of its id.
+    id_parts: Mutex<BTreeMap<String, Vec<u32>>>,
     seen: Mutex<Vec<Delivered>>,
     /// The deliveries made before the scenario's first when.
     before: Mutex<usize>,
-    /// The state returned with each answer, in order.
-    returned: Mutex<Vec<(usize, Any)>>,
     rules: Mutex<Vec<Rule>>,
+    /// The roots whose messages it hangs on, every one where none is named, and
+    /// where.
+    hangs: Mutex<Option<(Vec<angzarr_embedded::v1::Uuid>, Arc<Hold>)>>,
+    /// How long it is about each message, on whose clock.
+    takes: Mutex<Option<(Arc<ManualClock>, Duration)>>,
+    /// The root whose messages do not reach it, and how that fails.
+    away: Mutex<Option<(angzarr_embedded::v1::Uuid, CodedError)>>,
 }
 
 impl Business {
@@ -250,7 +295,6 @@ impl Business {
             state_type: state_type.to_string(),
             store: store.clone(),
             facts: Mutex::default(),
-            every_fact: Mutex::default(),
             script: Mutex::default(),
             commands: Mutex::default(),
             conflicts: Mutex::default(),
@@ -260,10 +304,13 @@ impl Business {
             sent_facts: Mutex::default(),
             emits: Mutex::default(),
             roots: Mutex::default(),
+            id_parts: Mutex::default(),
             seen: Mutex::default(),
             before: Mutex::default(),
-            returned: Mutex::default(),
             rules: Mutex::default(),
+            hangs: Mutex::default(),
+            takes: Mutex::default(),
+            away: Mutex::default(),
         }
     }
 
@@ -272,12 +319,44 @@ impl Business {
         locked(&self.rules).push(rule);
     }
 
-    /// Inputs of `rule`'s type refused as `rule` says alone: the rules
-    /// they had are gone.
-    pub(crate) fn replace_rule(&self, rule: Rule) {
-        let mut rules = locked(&self.rules);
-        rules.retain(|r| r.input != rule.input);
-        rules.push(rule);
+    /// No input refused by a rule any more.
+    pub(crate) fn no_rules(&self) {
+        locked(&self.rules).clear();
+    }
+
+    /// The messages of the root that `away` names, if any, do not reach it, and
+    /// fail so.
+    pub(crate) fn turns_away(&self, away: Option<(angzarr_embedded::v1::Uuid, CodedError)>) {
+        *locked(&self.away) = away;
+    }
+
+    /// It hangs on every message of `roots`, of any root where none is named,
+    /// until a step lets go of what is returned.
+    pub(crate) fn hangs_on(&self, roots: Vec<angzarr_embedded::v1::Uuid>) -> Arc<Hold> {
+        let hold = Arc::<Hold>::default();
+        *locked(&self.hangs) = Some((roots, Arc::clone(&hold)));
+        hold
+    }
+
+    /// It answers each message once `span` has passed on `clock`.
+    pub(crate) fn takes(&self, clock: &Arc<ManualClock>, span: Duration) {
+        *locked(&self.takes) = Some((Arc::clone(clock), span));
+    }
+
+    /// Where it hangs on `delivered`, if it does.
+    fn hangs(&self, delivered: &Delivered) -> Option<Arc<Hold>> {
+        let hangs = locked(&self.hangs);
+        let (roots, hold) = hangs.as_ref()?;
+        let to = delivered.cover()?.root?;
+        (roots.is_empty() || roots.contains(&to)).then(|| Arc::clone(hold))
+    }
+
+    /// How `delivered` fails, its root being away.
+    fn turned_away(&self, delivered: &Delivered) -> Option<CodedError> {
+        let away = locked(&self.away);
+        let (root, error) = away.as_ref()?;
+        let to = delivered.cover()?.root;
+        (to.as_ref() == Some(root)).then(|| error.clone())
     }
 
     /// A command of the type `name` (a bare name) sent to it.
@@ -298,16 +377,6 @@ impl Business {
         } else {
             self.sent(name);
         }
-    }
-
-    /// Its input `input` (a bare name) marks field `number` `(root)`, of
-    /// `kind`.
-    pub(crate) fn declare_root(&self, input: &str, number: u32, kind: RootKind) {
-        let root = RootField {
-            number,
-            kind: kind.into(),
-        };
-        locked(&self.roots).insert(input.to_string(), root);
     }
 
     /// Its input `input`'s descriptor lists `events` as its emits (bare
@@ -335,11 +404,21 @@ impl Business {
             .filter_map(|answer| answer.events.clone())
             .flatten()
             .collect();
-        events.insert(recorded(name).to_string());
+        let bare = name.rsplit('.').next().unwrap_or(name);
+        events.insert(recorded(bare).to_string());
         events
             .iter()
             .map(|e| format!("{}{e}", self.package))
             .collect()
+    }
+
+    /// The full name of `name` in this aggregate's package, or the full name that
+    /// `name` is: a message that aggregates of several packages take.
+    fn full_name(&self, name: &str) -> String {
+        match name.contains('.') {
+            true => name.to_string(),
+            false => format!("{}{name}", self.package),
+        }
     }
 
     /// Its facts as its descriptor lists them: each it has a handler for
@@ -350,9 +429,13 @@ impl Business {
         names
             .into_iter()
             .map(|name| FactDescriptor {
-                type_name: format!("{}{name}", self.package),
+                type_name: self.full_name(&name),
                 emits: self.emits_of(&name),
                 root: locked(&self.roots).get(&name).copied(),
+                id_parts: locked(&self.id_parts)
+                    .get(&name)
+                    .cloned()
+                    .unwrap_or_default(),
             })
             .collect()
     }
@@ -370,6 +453,22 @@ impl Business {
             event.to_string(),
             others.iter().map(|o| o.to_string()).collect(),
         );
+    }
+
+    /// Its fact `fact` (a bare name) marks the fields `numbers` as the parts of
+    /// its id.
+    pub(crate) fn mark_id_parts(&self, fact: &str, numbers: &[u32]) {
+        locked(&self.id_parts).insert(fact.to_string(), numbers.to_vec());
+    }
+
+    /// Its input `input` (a bare name) marks field `number` `(root)`, of
+    /// `kind`.
+    pub(crate) fn declare_root(&self, input: &str, number: u32, kind: RootKind) {
+        let root = RootField {
+            number,
+            kind: kind.into(),
+        };
+        locked(&self.roots).insert(input.to_string(), root);
     }
 
     /// Its command `command`'s descriptor lists the typed refusal
@@ -462,7 +561,8 @@ impl Business {
         *locked(&self.rules_version) = version.to_string();
     }
 
-    /// Its handler for the fact `name` (a bare name: `ShipmentDispatched`).
+    /// Its handler for the fact `name` (a bare name: `RecordShipmentDispatch`;
+    /// the full name of a fact that is not its package's own).
     pub(crate) fn declare_fact(&self, name: &str) {
         locked(&self.facts).insert(name.to_string());
     }
@@ -485,12 +585,6 @@ impl Business {
         script.nth.insert(n, answer);
     }
 
-    /// The next delivery is never answered ([`Answer::stall`]).
-    pub(crate) fn stall_next(&self) {
-        let next = locked(&self.seen).len() + 1;
-        self.nth(next, |answer| answer.stall = true);
-    }
-
     /// The scenario's first when begins: what was delivered before it was
     /// the givens'.
     pub(crate) fn begin(&self) {
@@ -503,17 +597,6 @@ impl Business {
         locked(&self.seen)[before..].to_vec()
     }
 
-    /// The state returned with each answer since the first when, in order.
-    pub(crate) fn returned(&self) -> Vec<Any> {
-        let before = *locked(&self.before);
-        let returned = locked(&self.returned);
-        returned
-            .iter()
-            .filter(|(n, _)| *n > before)
-            .map(|(_, s)| s.clone())
-            .collect()
-    }
-
     /// The answer for the delivery just kept as the `n`th.
     fn answer(&self, n: usize) -> Answer {
         let script = locked(&self.script);
@@ -524,19 +607,21 @@ impl Business {
             .unwrap_or_else(|| script.every.clone())
     }
 
-    /// The type URL of `name` in this aggregate's package.
+    /// The type URL of `name` in this aggregate's package, or of the full
+    /// name `name` is.
     pub(crate) fn type_url(&self, name: &str) -> String {
-        format!("/{}{name}", self.package)
+        format!("/{}", self.full_name(name))
     }
 
     /// Another write on `stream`'s aggregate while a delivery is decided.
     async fn land(&self, stream: &Cover, race: Race) {
         let event = match &race {
+            Race::Deletes(stream) => return deleted_meanwhile(&self.store, stream).await,
             Race::SameStreamEvent(event) => event.clone(),
             Race::SameStream | Race::OtherRoot => "OrderNoteAdded".to_string(),
         };
         let stream = match race {
-            Race::SameStream | Race::SameStreamEvent(_) => stream.clone(),
+            Race::SameStream | Race::SameStreamEvent(_) | Race::Deletes(_) => stream.clone(),
             Race::OtherRoot => Cover {
                 root: Some(angzarr_embedded::v1::Uuid::from_bytes([0xee; 16])),
                 ..stream.clone()
@@ -564,7 +649,7 @@ impl Business {
     }
 
     /// What `delivered`'s handler records: the events `answer` names, else
-    /// one named for its input.
+    /// one named for its input, holding what the input holds.
     fn events(&self, delivered: &Delivered, answer: &Answer) -> Result<Vec<Any>, Refusal> {
         let is_fact = delivered.is_fact();
         let input = delivered.payload().unwrap_or_default();
@@ -575,24 +660,29 @@ impl Business {
         {
             return Err(refusal);
         }
-        let declared = locked(&self.facts).contains(&name);
+        let full = angzarr_embedded::type_name(&input.type_url);
+        let facts = locked(&self.facts).clone();
+        let declared = facts.contains(&name) || facts.contains(full);
         if !is_fact && declared {
             // Its handler for the type is a fact handler: the router finds
             // no command handler for it.
             return Err(unknown_command_type(&input.type_url).into());
         }
         // A payload with no type URL is of no type a handler is for.
-        let handled = !input.type_url.is_empty() && (*locked(&self.every_fact) || declared);
+        let handled = !input.type_url.is_empty() && declared;
         if is_fact && !handled {
             return Err(Refusal::Error(CodedError {
-                code: "ANGZARR_REASON_NO_FACT_HANDLER".to_string(),
-                extras: BTreeMap::from([("type_url".to_string(), input.type_url.clone())]),
-                grpc: GrpcCode::Internal,
+                errors: Vec::new(),
+                key: "ANGZARR_REASON_NO_FACT_HANDLER".to_string(),
+                args: BTreeMap::from([("type_url".to_string(), input.type_url.clone())]),
+                code: Code::Internal,
             }));
         }
-        let names = match &answer.events {
-            Some(names) => names.clone(),
-            None => vec![recorded(&name).to_string()],
+        let Some(names) = &answer.events else {
+            return Ok(vec![Any {
+                type_url: self.type_url(recorded(&name)),
+                value: input.value,
+            }]);
         };
         Ok(names
             .iter()
@@ -605,8 +695,14 @@ impl Business {
 }
 
 /// The event an input of `name` records: `Record<Event>` records its
-/// event, `AddItem` records `ItemAdded`; a fact records itself.
+/// event, `AddItem` records `ItemAdded`, and a fact the scenarios name in
+/// the imperative records the past-tense event they name for it
+/// (`RecordPaymentCapture` records `PaymentCaptured`); any other fact
+/// records itself.
 pub(crate) fn recorded(name: &str) -> &str {
+    if name == "RecordPaymentCapture" {
+        return "PaymentCaptured";
+    }
     if let Some(event) = name.strip_prefix("Record") {
         return event;
     }
@@ -641,7 +737,7 @@ struct Decided {
     rules_version: String,
 }
 
-/// A [`Business`] as the router's `CommandHandler`; its kind is its
+/// A [`Business`] as the generated `CommandHandlerService`; its kind is its
 /// descriptor's.
 #[derive(Clone)]
 pub(crate) struct Process {
@@ -657,9 +753,20 @@ impl Process {
             seen.push(delivered.clone());
             seen.len()
         };
+        if let Some(away) = business.turned_away(&delivered) {
+            return Err(away.into());
+        }
         let answer = business.answer(n);
+        assert!(!answer.crashes, "business code crashes here");
         if answer.stall {
             std::future::pending::<()>().await;
+        }
+        let takes = locked(&business.takes).clone();
+        if let Some((clock, span)) = takes {
+            angzarr_embedded::Time::sleep(&*clock, span).await;
+        }
+        if let Some(hold) = business.hangs(&delivered) {
+            hold.block();
         }
         let stream = (delivered.history())
             .and_then(|events| events.cover.clone())
@@ -678,7 +785,6 @@ impl Process {
                 .unwrap_or_else(|| business.state_type.clone()),
             value: n.to_be_bytes().to_vec().into(),
         };
-        locked(&business.returned).push((n, state.clone()));
         Ok(Decided {
             events,
             state,
@@ -689,51 +795,55 @@ impl Process {
     }
 }
 
-impl CommandHandler for Process {
-    fn name(&self) -> &str {
-        "business"
-    }
-
-    fn command_types(&self) -> Vec<String> {
-        Vec::new()
-    }
-
-    async fn handle(&self, delivered: &HandleRequest) -> Result<HandleResponse, CodedError> {
-        // A refusal reports the version its delivery's answer names.
-        let rules_version = || {
-            let n = locked(&self.business.seen).len();
-            (self.business.answer(n).rules_version)
-                .unwrap_or_else(|| locked(&self.business.rules_version).clone())
-        };
-        match self.decide(Delivered::Handle(delivered.clone())).await {
-            Ok(decided) => Ok(HandleResponse {
-                answer: Some(handle_response::Answer::Accepted(Accepted {
-                    events: decided.events,
-                    state: Some(decided.state),
-                })),
-                rules_version: decided.rules_version,
-            }),
-            Err(Refusal::Typed(object)) => Ok(HandleResponse {
-                answer: Some(handle_response::Answer::Refused(object)),
-                rules_version: rules_version(),
-            }),
-            Err(Refusal::Error(error)) => Err(error),
-        }
+impl CommandHandlerService for Process {
+    fn handle<'a>(
+        &'a self,
+        delivered: &'a HandleRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<HandleResponse, CodedError>> {
+        Box::pin(async move {
+            // A refusal reports the version its delivery's answer names.
+            let rules_version = || {
+                let n = locked(&self.business.seen).len();
+                (self.business.answer(n).rules_version)
+                    .unwrap_or_else(|| locked(&self.business.rules_version).clone())
+            };
+            match self.decide(Delivered::Handle(delivered.clone())).await {
+                Ok(decided) => Ok(HandleResponse {
+                    answer: Some(handle_response::Answer::Accepted(Accepted {
+                        events: decided.events,
+                        state: Some(decided.state),
+                    })),
+                    rules_version: decided.rules_version,
+                }),
+                Err(Refusal::Typed(object)) => Ok(HandleResponse {
+                    answer: Some(handle_response::Answer::Refused(object)),
+                    rules_version: rules_version(),
+                }),
+                Err(Refusal::Error(error)) => Err(error),
+            }
+        })
     }
 
     /// A fact is never refused ([`applies`]): it is recorded, or the call
     /// fails.
-    async fn record(&self, delivered: &RecordRequest) -> Result<RecordResponse, CodedError> {
-        match self.decide(Delivered::Record(delivered.clone())).await {
-            Ok(decided) => Ok(RecordResponse {
-                accepted: Some(Accepted {
-                    events: decided.events,
-                    state: Some(decided.state),
+    fn record<'a>(
+        &'a self,
+        delivered: &'a RecordRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<RecordResponse, CodedError>> {
+        Box::pin(async move {
+            match self.decide(Delivered::Record(delivered.clone())).await {
+                Ok(decided) => Ok(RecordResponse {
+                    accepted: Some(Accepted {
+                        events: decided.events,
+                        state: Some(decided.state),
+                    }),
+                    rules_version: decided.rules_version,
                 }),
-                rules_version: decided.rules_version,
-            }),
-            Err(Refusal::Typed(object)) => unreachable!("a fact refused with {object:?}"),
-            Err(Refusal::Error(error)) => Err(error),
-        }
+                Err(Refusal::Typed(object)) => unreachable!("a fact refused with {object:?}"),
+                Err(Refusal::Error(error)) => Err(error),
+            }
+        })
     }
 }

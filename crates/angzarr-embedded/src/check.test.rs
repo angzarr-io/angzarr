@@ -5,14 +5,15 @@
 use angzarr_proto::v1::event_meta::Causation;
 
 use super::*;
-use crate::pack;
 use crate::toys::{
-    account, at, command, command_id, correlation, cover, fact, instant, minted, origin, registry,
+    account, command, command_id, correlation, cover, cover_in, fact, instant, origin, registry,
     Edit, EditFact,
 };
 use crate::v1::{
     command_cause, fact_cause, ClientCause, CommandCause, EventMeta, FactCause, Sequence,
 };
+use crate::Timestamp;
+use crate::{pack, WireTime};
 
 /// What the kernel stamps `id`'s events with when its handler is handed it
 /// at `recorded_at`, under `rules_version`: the router's context of the
@@ -24,12 +25,12 @@ fn stamped(id: &Identified, recorded_at: Timestamp, rules_version: &str) -> Even
     let context = match id.to_input() {
         Input::Command(book) => command_context(&cpb::HandleRequest {
             command: Some(book),
-            recorded_at: Some(recorded_at),
+            recorded_at: Some(WireTime::of(recorded_at)),
             ..Default::default()
         }),
         Input::Fact(book) => fact_context(&cpb::RecordRequest {
             fact: Some(book),
-            recorded_at: Some(recorded_at),
+            recorded_at: Some(WireTime::of(recorded_at)),
             ..Default::default()
         }),
     };
@@ -63,6 +64,12 @@ fn edit<B>(mut book: B, f: &dyn Fn(&mut B)) -> B {
     book
 }
 
+fn unknown_edition(edition: &str) -> Malformed {
+    Malformed::UnknownEdition {
+        edition: edition.to_string(),
+    }
+}
+
 /// Each case's input is refused, naming its first malformation.
 fn assert_refused(cases: Vec<(&str, Input, Malformed)>) {
     let registry = registry();
@@ -71,14 +78,13 @@ fn assert_refused(cases: Vec<(&str, Input, Malformed)>) {
     }
 }
 
-fn identified(input: impl Into<Input>, seconds: i64) -> Identified {
-    check(input, registry().catalog())
-        .unwrap()
-        .identify(&at(seconds))
+fn identified(input: impl Into<Input>) -> Identified {
+    check(input, registry().catalog()).unwrap().identify()
 }
 
 /// The cover: present, its aggregate known, its root 16 bytes, its edition
-/// unset or named.
+/// unset (C-2291: a name nobody knows, dropped or taken for main, would let a
+/// trial act as the real thing).
 #[test]
 fn a_malformed_cover_is_refused() {
     assert_refused(vec![
@@ -110,19 +116,22 @@ fn a_malformed_cover_is_refused() {
             Malformed::BadRoot { len: 15 },
         ),
         (
-            "a set empty edition: main is unset, never \"\"",
-            command(
-                Cover {
-                    edition: Some(String::new()),
-                    ..cover("account", 1)
-                },
-                deposit(1),
-            )
-            .into(),
-            Malformed::EmptyEdition,
+            "a command naming an edition: none is known",
+            command(cover_in("account", 1, "what-if"), deposit(1)).into(),
+            unknown_edition("what-if"),
         ),
         (
-            "no root and an empty edition: the first is the answer",
+            "a fact naming an edition: none is known",
+            fact(cover_in("account", 1, "what-if"), payment(1), "pi_1").into(),
+            unknown_edition("what-if"),
+        ),
+        (
+            "a set empty edition: main is unset, never \"\"",
+            command(cover_in("account", 1, ""), deposit(1)).into(),
+            unknown_edition(""),
+        ),
+        (
+            "no root and an edition: the first is the answer",
             command(
                 Cover {
                     root: None,
@@ -196,6 +205,17 @@ fn a_malformed_page_is_refused() {
     ]);
 }
 
+/// Why (C-1719): only the sender knows whether a second command is meant as a
+/// second one. Given an id by the kernel, one that is sent again after an answer
+/// that was lost would be decided twice.
+#[test]
+fn a_command_without_an_id_is_refused() {
+    let page = |id: Option<Uuid>| edit(ok(), &|b| b.page_mut().command_id = id.clone());
+    let refused = check(page(None), registry().catalog()).expect_err("it has none");
+    assert_eq!(refused.code(), "angzarr-embedded-malformed-no-command-id");
+    assert!(check(page(Some(command_id(1))), registry().catalog()).is_ok());
+}
+
 /// An external fact is identified by its external id: it is named, and a
 /// sent fact id is its derivation (identity-and-streams.md §6.4).
 #[test]
@@ -220,7 +240,7 @@ fn a_malformed_external_fact_is_refused() {
 
 #[test]
 fn a_checked_command_has_non_optional_accessors() {
-    let checked = check(ok().expecting(4), registry().catalog()).unwrap();
+    let checked = check(ok().id(4).expecting(4), registry().catalog()).unwrap();
     assert_eq!(checked.cover(), &cover("account", 1));
     assert_eq!(checked.aggregate(), "account");
     assert_eq!(Some(checked.root()), cover("account", 1).root.as_ref());
@@ -229,7 +249,7 @@ fn a_checked_command_has_non_optional_accessors() {
     assert_eq!(checked.arm(), Arm::Command);
     assert_eq!(checked.body().source(), None);
     assert_eq!(checked.expected_sequence(), Some(4), "as sent");
-    assert_eq!(checked.command_id(), None, "assigned at identify");
+    assert_eq!(checked.command_id(), &command_id(4));
     assert_eq!(checked.correlation_id(), None);
     assert!(!checked.is_reaction());
     let unexpecting = check(ok(), registry().catalog()).unwrap();
@@ -248,16 +268,12 @@ fn a_checked_fact_carries_its_source_in_its_body_and_no_expected_sequence() {
 }
 
 #[test]
-fn a_client_command_without_ids_gets_the_minted_one_as_both() {
-    let id = identified(command(cover("account", 1), deposit(5)), 30);
-    assert_eq!(
-        id.command_id(),
-        &minted(30),
-        "the application's UUIDv7, from Sampled"
-    );
+fn a_client_command_without_a_correlation_is_its_own() {
+    let id = identified(command(cover("account", 1), deposit(5)).id(30));
+    assert_eq!(id.command_id(), &command_id(30));
     assert_eq!(
         id.correlation_id(),
-        &minted(30),
+        &command_id(30),
         "an absent correlation is the command id"
     );
     assert_eq!(id.causation(), None);
@@ -269,14 +285,11 @@ fn a_client_command_without_ids_gets_the_minted_one_as_both() {
 
 #[test]
 fn a_client_command_keeps_the_ids_it_sent() {
-    let id = identified(
-        command(cover("account", 1), deposit(5)).id(7).correlated(8),
-        30,
-    );
+    let id = identified(command(cover("account", 1), deposit(5)).id(7).correlated(8));
     assert_eq!(id.command_id(), &command_id(7), "reused verbatim on retry");
     assert_eq!(id.correlation_id(), &correlation(8));
 
-    let id = identified(command(cover("account", 1), deposit(5)).id(7), 31);
+    let id = identified(command(cover("account", 1), deposit(5)).id(7));
     assert_eq!(
         id.correlation_id(),
         &command_id(7),
@@ -289,24 +302,16 @@ fn a_client_command_keeps_the_ids_it_sent() {
 /// (identity-and-streams.md §6.4).
 #[test]
 fn an_external_fact_is_identified_by_its_external_id() {
-    let id = identified(fact(cover("account", 1), payment(70), "pi_1234"), 30);
+    let id = identified(fact(cover("account", 1), payment(70), "pi_1234"));
     let derived = "917f26ae-ea2e-58af-86de-77013a69617e"
         .parse()
         .expect("types.proto's worked example");
     assert_eq!(id.command_id(), &derived, "UUIDv5 of the external id");
     assert_eq!(id.command_id(), &ids::external_fact_id("pi_1234"));
-    assert_eq!(
-        id.correlation_id(),
-        &ids::external_fact_correlation("pi_1234"),
-        "and, unsupplied, its correlation"
-    );
-    assert_ne!(id.command_id(), &minted(30), "nothing minted for a fact");
+    assert_eq!(id.correlation_id(), &derived, "and, unsupplied, its own");
     assert_eq!(id.depth(), 0, "an outside system's fact starts a chain");
 
-    let id = identified(
-        fact(cover("account", 1), payment(70), "pi_1234").correlated(3),
-        30,
-    );
+    let id = identified(fact(cover("account", 1), payment(70), "pi_1234").correlated(3));
     assert_eq!(id.command_id(), &derived);
     assert_eq!(id.correlation_id(), &correlation(3), "a sent one is kept");
 }
@@ -316,10 +321,7 @@ fn an_external_fact_is_identified_by_its_external_id() {
 /// decision 14.127), an external fact with its origin.
 #[test]
 fn every_event_of_an_input_carries_it_as_causation_by_its_arm() {
-    let id = identified(
-        command(cover("account", 1), deposit(5)).id(7).expecting(2),
-        30,
-    );
+    let id = identified(command(cover("account", 1), deposit(5)).id(7).expecting(2));
     assert_eq!(
         stamped(&id, instant(31), "v2"),
         EventMeta {
@@ -328,12 +330,12 @@ fn every_event_of_an_input_carries_it_as_causation_by_its_arm() {
                 provenance: Some(command_cause::Provenance::Client(ClientCause {})),
             })),
             correlation_id: Some(command_id(7)),
-            recorded_at: Some(instant(31)),
+            recorded_at: Some(WireTime::of(instant(31))),
             rules_version: "v2".to_string(),
         }
     );
 
-    let id = identified(fact(cover("account", 1), payment(70), "pi_9"), 30);
+    let id = identified(fact(cover("account", 1), payment(70), "pi_9"));
     assert_eq!(
         stamped(&id, instant(31), "v2").causation,
         Some(Causation::Fact(FactCause {
@@ -359,10 +361,10 @@ fn an_identified_input_checks_again_and_identifies_the_same() {
         produced_fact(cover("account", 1), payment(1)).into(),
     ];
     for input in inputs {
-        let first = check(input, registry.catalog()).unwrap().identify(&at(40));
+        let first = check(input, registry.catalog()).unwrap().identify();
         let again = check(first.to_input(), registry.catalog())
             .expect("its ids are well formed, a fact's the derived one")
-            .identify(&at(41));
+            .identify();
         // Its correlation, filled in when unset, is set in the input: so
         // the re-read's is the sender's, which only a remote coordinator's
         // input tells apart (`to_remote_input`).
@@ -380,23 +382,20 @@ fn an_identified_input_checks_again_and_identifies_the_same() {
 /// fixed here.
 #[test]
 fn a_remote_input_leaves_an_unsent_correlation_unset() {
-    let id = identified(command(cover("account", 1), deposit(5)).id(2), 40);
+    let id = identified(command(cover("account", 1), deposit(5)).id(2));
     let Input::Command(book) = id.to_remote_input() else {
         panic!("a command stays a command");
     };
     let page = book.page.unwrap();
     assert_eq!(page.command_id, Some(command_id(2)), "fixed here");
     assert_eq!(page.correlation_id, None, "the remote's default");
-    let sent = identified(
-        command(cover("account", 1), deposit(5)).id(2).correlated(3),
-        40,
-    );
+    let sent = identified(command(cover("account", 1), deposit(5)).id(2).correlated(3));
     let Input::Command(book) = sent.to_remote_input() else {
         panic!("a command stays a command");
     };
     assert_eq!(book.page.unwrap().correlation_id, Some(correlation(3)));
 
-    let fact = identified(ok_fact(), 40);
+    let fact = identified(ok_fact());
     let Input::Fact(book) = fact.to_remote_input() else {
         panic!("a fact stays a fact");
     };
@@ -407,34 +406,15 @@ fn a_remote_input_leaves_an_unsent_correlation_unset() {
 
 #[test]
 fn with_payload_keeps_the_arm_identity_and_handling() {
-    let id = identified(
-        command(cover("account", 1), deposit(5)).id(2).expecting(6),
-        40,
-    );
+    let id = identified(command(cover("account", 1), deposit(5)).id(2).expecting(6));
     let upcast = id.with_payload(deposit(9));
     assert_eq!(upcast.payload(), &deposit(9));
     assert_eq!(upcast.command_id(), id.command_id());
     assert_eq!(upcast.expected_sequence(), Some(6));
-    let fact = identified(fact(cover("account", 1), payment(1), "pi_3"), 40);
+    let fact = identified(fact(cover("account", 1), payment(1), "pi_3"));
     let upcast = fact.with_payload(payment(2));
     assert_eq!(upcast.arm(), Arm::Fact);
     assert_eq!(upcast.body().source(), fact.body().source());
-}
-
-#[test]
-fn recorded_at_is_raised_to_the_streams_last_never_lowered() {
-    use crate::{not_before, Timestamp};
-    let later = Timestamp {
-        seconds: 40,
-        nanos: 5,
-    };
-    assert_eq!(not_before(None, instant(30)), instant(30));
-    assert_eq!(
-        not_before(Some(&later), instant(40)),
-        later,
-        "a clock step backwards never makes a later event look older"
-    );
-    assert_eq!(not_before(Some(&instant(20)), instant(30)), instant(30));
 }
 
 // ---------------------------------------------------------------- produced
@@ -460,7 +440,9 @@ fn provenance() -> Produced {
 /// The id bookkeeping's coordinator derives for its first output to
 /// [`trigger`].
 fn stamp() -> Uuid {
-    ids::reaction_id(&trigger(), "bookkeeping", 0).unwrap()
+    let to = ledger();
+    let output = crate::toys::placed(&to, crate::toys::RECORD, 0);
+    ids::reaction_id(&trigger(), "bookkeeping", output).unwrap()
 }
 
 /// Bookkeeping's command to `cover`, stamped as its coordinator stamps it.
@@ -517,7 +499,7 @@ fn a_produced_command_is_identified_by_its_stamp() {
         None,
         "a produced one names none"
     );
-    let id = checked.identify(&at(50));
+    let id = checked.identify();
     assert_eq!(id.command_id(), &stamp(), "its stamp, never the minted one");
     assert_eq!(id.correlation_id(), &correlation(8));
     assert_eq!(id.causation(), Some(&trigger()));
@@ -543,7 +525,7 @@ fn a_produced_command_is_identified_by_its_stamp() {
 /// sender's, recorded in its events' causation (types.proto FactCause).
 #[test]
 fn a_produced_fact_records_its_provenance_as_its_cause() {
-    let id = identified(produced_fact(cover("account", 1), payment(1)), 50);
+    let id = identified(produced_fact(cover("account", 1), payment(1)));
     assert_eq!(id.arm(), Arm::Fact);
     assert_eq!(id.body().source(), None, "no outside origin");
     assert_eq!(id.produced(), Some(&provenance()));
@@ -597,17 +579,6 @@ fn a_malformed_produced_input_is_refused() {
             Malformed::BadCause(ids::UuidError::MissingCause),
         ),
         (
-            "a cause in an empty edition",
-            produced(&|p| {
-                p.causation.as_mut().unwrap().stream = Some(Cover {
-                    edition: Some(String::new()),
-                    ..cover("account", 1)
-                })
-            })
-            .into(),
-            Malformed::BadCause(ids::UuidError::EmptyEdition),
-        ),
-        (
             "no sending component",
             produced(&|p| p.component.clear()).into(),
             Malformed::BadCause(ids::UuidError::EmptyComponent),
@@ -626,12 +597,9 @@ fn a_malformed_produced_input_is_refused() {
 /// A produced input with no correlation is in its own: its id's.
 #[test]
 fn a_produced_input_without_a_correlation_is_its_ids() {
-    let id = identified(
-        edit(produced_command(ledger(), record()), &|b| {
-            b.page_mut().correlation_id = None
-        }),
-        50,
-    );
+    let id = identified(edit(produced_command(ledger(), record()), &|b| {
+        b.page_mut().correlation_id = None
+    }));
     assert_eq!(id.correlation_id(), &stamp());
 }
 

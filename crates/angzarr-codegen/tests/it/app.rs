@@ -14,21 +14,25 @@ use crate::common;
 
 use angzarr_codegen::{
     ANGZARR_BUILD_GIT, ANGZARR_BUILD_REV, ANGZARR_EMBEDDED_GIT, ANGZARR_EMBEDDED_REV, AppError,
-    AppLint, AppSeed, CodegenError, DomainCrate, Exposure, Owner, RetrySeed, ScaffoldFile, Warning,
-    app, app_layer, child_components, in_process_components, lint_app, remote_aggregates,
+    AppLint, AppSeed, CodegenError, DomainCrate, Exposure, Owner, RetrySeed, ScaffoldFile, app,
+    app_layer, child_components, in_process_components, lint_app, remote_aggregates,
 };
 use coded_diagnostic::Diagnostic;
 use common::*;
 
 const GOLDEN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden/app");
 
-/// The blackjack example: the table aggregate, the player aggregate, and
-/// the policies between them (and one to the wallet, outside the app).
+/// The blackjack example: its aggregates and the policies between them.
 const BLACKJACK: &[&str] = &[
     "io/angzarr/examples/v1/table.proto",
     "io/angzarr/examples/v1/player.proto",
     "io/angzarr/examples/v1/policies.proto",
+    "io/angzarr/examples/v1/wallet.proto",
+    "io/angzarr/examples/v1/buy_in.proto",
 ];
+/// The example's table, player and policies alone, what a config listing no
+/// other component of it is judged against.
+const TABLE_AND_PLAYER: &[&str] = &[BLACKJACK[0], BLACKJACK[1], BLACKJACK[2]];
 const SHOP: &[&str] = &["shop/v1/shop.proto"];
 
 fn seed(name: &str) -> AppSeed {
@@ -45,8 +49,8 @@ fn seed(name: &str) -> AppSeed {
 }
 
 /// What blackjack's e2e and examples-rust's `remote_player` hand-write:
-/// the table and its policies in process, the player a Python child, the
-/// store in memory.
+/// the player a Python child, every other component in process, the store in
+/// memory.
 fn blackjack() -> AppSeed {
     AppSeed {
         languages: vec![("player".to_string(), "python".to_string())],
@@ -69,7 +73,7 @@ fn paths(files: &[ScaffoldFile]) -> Vec<&str> {
 }
 
 fn golden(app: &str, path: &str) -> String {
-    std::fs::read_to_string(format!("{GOLDEN}/{app}/{path}")).unwrap()
+    crate::common::read_to_string(format!("{GOLDEN}/{app}/{path}")).unwrap()
 }
 
 /// Every file of `files` is `app`'s golden (rewritten under
@@ -95,8 +99,8 @@ fn assert_golden(app: &str, files: &[ScaffoldFile]) {
         assert_eq!(f.owner, owner, "{}", f.path);
         if std::env::var_os("ANGZARR_BLESS").is_some() {
             let path = format!("{GOLDEN}/{app}/{}", f.path);
-            std::fs::create_dir_all(std::path::Path::new(&path).parent().unwrap()).unwrap();
-            std::fs::write(&path, &f.source).unwrap();
+            crate::common::create_dir_all(std::path::Path::new(&path).parent().unwrap()).unwrap();
+            crate::common::write(&path, &f.source).unwrap();
             continue;
         }
         assert_eq!(f.source, golden(app, &f.path), "{}", f.path);
@@ -179,6 +183,38 @@ fn a_generated_manifest_depends_on_angzarr_proto_at_the_embedded_rev() {
         "\nangzarr-proto = {{ git = \"{ANGZARR_EMBEDDED_GIT}\", rev = \"{ANGZARR_EMBEDDED_REV}\" }}\n"
     );
     assert!(manifest.contains(&line), "{manifest}");
+}
+
+/// The owner's ruling: a generated app is a workspace of its own, which
+/// reads none of this repository's profiles, so its manifest carries the
+/// same `dev` and `test` profiles as the root `Cargo.toml` (its own crate
+/// unoptimised, every dependency at opt-level 2, built once and reused),
+/// and no `release` profile, which is the app's own choice. Guards a
+/// generated manifest that drifts from the root's profiles or sets release.
+#[test]
+fn a_generated_manifest_carries_the_roots_dev_and_test_profiles_and_no_release() {
+    let files = app(&descriptors(SHOP), SHOP, &seed("shop"), None, None).unwrap();
+    let manifest: toml::Table = file(&files, "Cargo.toml").source.parse().unwrap();
+    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.toml");
+    let root: toml::Table = crate::common::read_to_string(root)
+        .unwrap()
+        .parse()
+        .unwrap();
+    let profiles = |table: &toml::Table| table.get("profile").and_then(|p| p.as_table()).cloned();
+    let (generated, root) = (
+        profiles(&manifest).expect("profiles"),
+        profiles(&root).unwrap(),
+    );
+    for name in ["dev", "test"] {
+        assert_eq!(generated.get(name), root.get(name), "the {name} profile");
+    }
+    let dependencies = |profile: &str| generated[profile]["package"]["*"]["opt-level"].clone();
+    assert_eq!(dependencies("dev"), toml::Value::Integer(2));
+    assert_eq!(dependencies("test"), toml::Value::Integer(2));
+    assert!(
+        !generated.contains_key("release"),
+        "release is the app's own"
+    );
 }
 
 #[test]
@@ -286,10 +322,9 @@ fn settings(toml: &str) -> Vec<&str> {
 #[test]
 fn the_generated_blackjack_config_is_the_one_its_e2e_hand_writes() {
     let files = app(&descriptors(BLACKJACK), BLACKJACK, &blackjack(), None, None).unwrap();
-    // What the e2e hand-wrote, now with every component listed, each with
-    // its kind (the owner's config rulings): the table, the player a
-    // Python child, the two policies between them in process; the wallet
-    // policy's target is not in the application, so it is not listed.
+    // What the e2e hand-wrote, with every component listed, each with its
+    // kind (the owner's config rulings): the player a Python child, the
+    // rest in process.
     let hand = "schema_version: 7\
                 \ncomponent:\
                 \n  - name: table\
@@ -300,10 +335,31 @@ fn the_generated_blackjack_config_is_the_one_its_e2e_hand_writes() {
                 \n    language: python\
                 \n    dir: player\
                 \n    entry: [angzarr-player]\
+                \n  - name: wallet\
+                \n    kind: aggregate\
+                \n    language: rust\
+                \n  - name: buy-in\
+                \n    kind: aggregate\
+                \n    language: rust\
+                \n  - name: policy-table-wallet\
+                \n    kind: policy\
+                \n    language: rust\
                 \n  - name: policy-table-player\
                 \n    kind: policy\
                 \n    language: rust\
                 \n  - name: policy-player-table\
+                \n    kind: policy\
+                \n    language: rust\
+                \n  - name: policy-table-buy-in\
+                \n    kind: policy\
+                \n    language: rust\
+                \n  - name: policy-wallet-buy-in\
+                \n    kind: policy\
+                \n    language: rust\
+                \n  - name: policy-buy-in-wallet\
+                \n    kind: policy\
+                \n    language: rust\
+                \n  - name: policy-buy-in-table\
                 \n    kind: policy\
                 \n    language: rust\
                 \nstore:\
@@ -366,7 +422,7 @@ fn the_seeded_header_names_build_rs_alone_as_rewritten_and_main_says_how_to_repl
     }
 }
 
-/// The owner's ruling (2026-12-12): the library reads no environment and
+/// The owner's ruling: the library reads no environment and
 /// knows no default socket directory, so the generated main, the host
 /// binary, chooses one and hands it to `run`: the runtime directory when
 /// it fits a socket's path, else `/tmp`. Never `$TMPDIR` or
@@ -379,7 +435,7 @@ fn the_generated_main_gives_the_host_a_short_socket_directory() {
     for chosen in [
         "std::env::var_os(\"XDG_RUNTIME_DIR\")",
         "angzarr_embedded_host::runtime_socket_dir(runtime).unwrap_or_else(|| \"/tmp\".into())",
-        "angzarr_embedded_host::run(\"angzarr.yaml\", socket_dir(), spawn, register)",
+        "\"angzarr.yaml\",\n        socket_dir(),\n",
     ] {
         assert!(main.contains(chosen), "{chosen}:\n{main}");
     }
@@ -388,7 +444,7 @@ fn the_generated_main_gives_the_host_a_short_socket_directory() {
     }
 }
 
-/// The owner's ruling (2026-12-12): angzarr is a library and starts no
+/// The owner's ruling: angzarr is a library and starts no
 /// runtime, thread or task of its own; every task it starts is handed to
 /// the spawner the host gives it. The generated main is the host binary:
 /// its `#[tokio::main]` runtime is the host's executor, and it hands `run`
@@ -399,11 +455,49 @@ fn the_generated_main_hands_the_host_its_runtimes_spawner() {
     let main = &file(&files, "src/main.rs").source;
     for handed in [
         "#[tokio::main]",
-        "let spawn = std::sync::Arc::new(angzarr_embedded_host::TokioSpawn::current());",
-        "angzarr_embedded_host::run(\"angzarr.yaml\", socket_dir(), spawn, register)",
+        "std::sync::Arc::new(angzarr_embedded_host::TokioSpawn::current()),",
+        "angzarr_embedded_host::TokioTime::new(),",
+        "files(),",
     ] {
         assert!(main.contains(handed), "{handed}:\n{main}");
     }
+}
+
+/// The generated main shuts the application down once its driver
+/// returns, whether the driver succeeded or not, and awaits it: the
+/// store `run` opened is closed then, its write-ahead log checkpointed,
+/// and the children stopped in order. A main that only drops the App
+/// leaves the WAL unmerged and the store's close unawaited.
+#[test]
+fn the_generated_main_shuts_the_application_down_after_its_driver() {
+    let files = app(&descriptors(BLACKJACK), BLACKJACK, &blackjack(), None, None).unwrap();
+    let main = &file(&files, "src/main.rs").source;
+    let driven = main.find("let driven = driver::drive(&app).await;");
+    let stopped = main.find("let stopped = app.shutdown(STOP_WITHIN).await;");
+    let answered = main.find("driven?;");
+    assert!(
+        driven.is_some() && driven < stopped && stopped < answered,
+        "driven, then shut down, then answered:\n{main}"
+    );
+    assert!(main.contains("stopped.stores?;"), "{main}");
+}
+
+/// The generated main's own code, from its first function on, is the
+/// buy-in app's `src/main.rs` to the letter: that app is a member of this
+/// workspace, compiled and run by its tests, so a change of the host's
+/// interface that the template does not follow breaks the build here, not
+/// an application's first one. (The generated application itself is built
+/// only at a commit already on main, by an ignored test.)
+#[test]
+fn the_generated_main_is_code_this_workspace_compiles_and_runs() {
+    let of = |main: &str| {
+        let from = main.find("/// Where the host puts").expect("socket_dir");
+        main[from..].to_string()
+    };
+    let files = app(&descriptors(BLACKJACK), BLACKJACK, &blackjack(), None, None).unwrap();
+    let generated = of(&file(&files, "src/main.rs").source);
+    let compiled = of(include_str!("../../../angzarr-build-buyin-app/src/main.rs"));
+    assert_eq!(generated, compiled);
 }
 
 #[test]
@@ -411,17 +505,15 @@ fn main_declares_only_the_in_process_components_implementations() {
     let files = app(&descriptors(BLACKJACK), BLACKJACK, &blackjack(), None, None).unwrap();
     let main = &file(&files, "src/main.rs").source;
     for module in [
-        "pub mod default_table;",
+        "pub mod default_table_aggregate;",
         "pub mod default_table_player_policy;",
         "pub mod default_player_table_policy;",
     ] {
         assert!(main.contains(module), "{module}:\n{main}");
     }
-    // The player is the Python child's; the wallet policy's target is
-    // outside the application.
-    for absent in ["pub mod player_state", "pub mod table_wallet_policy"] {
-        assert!(!main.contains(absent), "{absent}:\n{main}");
-    }
+    // The player is the Python child's.
+    let absent = "pub mod default_player_aggregate";
+    assert!(!main.contains(absent), "{absent}:\n{main}");
 }
 
 #[test]
@@ -430,7 +522,7 @@ fn expose_and_the_retry_settings_seeded_are_emitted_and_the_unseeded_are_not() {
         expose: vec![("table".to_string(), Exposure::Loopback)],
         retry: RetrySeed {
             max_retries: Some(5),
-            max_race_runs: Some(0),
+            max_race_runs: std::num::NonZeroU32::new(4),
         },
         ..blackjack()
     };
@@ -443,7 +535,7 @@ fn expose_and_the_retry_settings_seeded_are_emitted_and_the_unseeded_are_not() {
         "{config}"
     );
     assert!(
-        config.contains("\nretry:\n  max_retries: 5\n  max_race_runs: 0\n"),
+        config.contains("\nretry:\n  max_retries: 5\n  max_race_runs: 4\n"),
         "{config}"
     );
     let ip = AppSeed {
@@ -470,7 +562,7 @@ fn expose_and_the_retry_settings_seeded_are_emitted_and_the_unseeded_are_not() {
 fn an_existing_config_is_the_input_the_generated_files_follow_not_the_seed() {
     // The user moved the table to a Go child of their own and kept the
     // player in Rust; the seed still says the player is Python.
-    let mine = "schema_version: 1\
+    let mine = "schema_version: 7\
                 \ncomponent:\
                 \n  - name: table\
                 \n    kind: aggregate\
@@ -482,7 +574,7 @@ fn an_existing_config_is_the_input_the_generated_files_follow_not_the_seed() {
                 \n";
     let files = app(
         &descriptors(BLACKJACK),
-        BLACKJACK,
+        TABLE_AND_PLAYER,
         &blackjack(),
         Some(mine),
         None,
@@ -492,8 +584,8 @@ fn an_existing_config_is_the_input_the_generated_files_follow_not_the_seed() {
     assert_eq!(config.owner, Owner::User);
     assert_eq!(config.source, mine, "the config on disk is passed through");
     let main = &file(&files, "src/main.rs").source;
-    assert!(main.contains("pub mod default_player;"), "{main}");
-    assert!(!main.contains("pub mod default_table;"), "{main}");
+    assert!(main.contains("pub mod default_player_aggregate;"), "{main}");
+    assert!(!main.contains("pub mod default_table_aggregate;"), "{main}");
 }
 
 #[test]
@@ -525,27 +617,8 @@ fn a_seed_naming_a_component_the_protos_lack_is_refused() {
 }
 
 #[test]
-fn a_seed_exposing_a_process_manager_is_refused() {
-    // A process manager's name is pmg- and its aggregate (decision 14.50).
-    let buyin = AppSeed {
-        expose: vec![("pmg-buyin".to_string(), Exposure::Loopback)],
-        ..seed("buyin")
-    };
-    assert_eq!(
-        app(&descriptors(BUYIN), BUYIN, &buyin, None, None),
-        Err(CodegenError::App(AppError::Refused {
-            first: AppLint::NotExposable {
-                name: "pmg-buyin".to_string(),
-                kind: "COMPONENT_KIND_PROCESS_MANAGER".to_string(),
-            },
-            more: Vec::new(),
-        }))
-    );
-}
-
-#[test]
 fn an_existing_config_with_lints_is_refused() {
-    let mine = "schema_version: 1\
+    let mine = "schema_version: 7\
                 \ncomponent:\
                 \n  - name: dealer\
                 \n    kind: aggregate\
@@ -583,7 +656,7 @@ fn the_generated_configs_have_no_lints() {
 
 #[test]
 fn lint_app_flags_an_unknown_component_a_duplicate_and_an_unlisted_aggregate() {
-    let config = "schema_version: 1\
+    let config = "schema_version: 7\
                   \ncomponent:\
                   \n  - name: table\
                   \n    kind: aggregate\
@@ -596,7 +669,7 @@ fn lint_app_flags_an_unknown_component_a_duplicate_and_an_unlisted_aggregate() {
                   \n    language: rust\
                   \n";
     assert_eq!(
-        lints(config, BLACKJACK),
+        lints(config, TABLE_AND_PLAYER),
         [
             AppLint::DuplicateComponent {
                 name: "table".to_string()
@@ -615,7 +688,7 @@ fn lint_app_flags_an_unknown_component_a_duplicate_and_an_unlisted_aggregate() {
 
 #[test]
 fn lint_app_flags_a_policy_component_the_protos_do_not_declare() {
-    let config = "schema_version: 1\
+    let config = "schema_version: 7\
                   \ncomponent:\
                   \n  - name: table\
                   \n    kind: aggregate\
@@ -628,7 +701,7 @@ fn lint_app_flags_a_policy_component_the_protos_do_not_declare() {
                   \n    language: python\
                   \n";
     assert_eq!(
-        lints(config, BLACKJACK),
+        lints(config, TABLE_AND_PLAYER),
         [AppLint::UnknownComponent {
             name: "dealer-table-policy".to_string(),
             kind: "policy".to_string(),
@@ -641,7 +714,7 @@ fn lint_app_flags_a_policy_whose_source_aggregate_is_not_in_the_app() {
     // The table alone, and the player-to-table policy listed: it reads the
     // player, which nothing of the application owns. A policy of the
     // protos the config does not list is not registered, and no lint.
-    let config = "schema_version: 1\
+    let config = "schema_version: 7\
                   \ncomponent:\
                   \n  - name: table\
                   \n    kind: aggregate\
@@ -658,7 +731,7 @@ fn lint_app_flags_a_policy_whose_source_aggregate_is_not_in_the_app() {
             aggregate: "player".to_string(),
         }]
     );
-    let table = "schema_version: 1\
+    let table = "schema_version: 7\
                  \ncomponent:\
                  \n  - name: table\
                  \n    kind: aggregate\
@@ -671,7 +744,7 @@ fn lint_app_flags_a_policy_whose_source_aggregate_is_not_in_the_app() {
 fn lint_app_flags_a_remote_policy_whose_source_aggregate_is_not_in_the_app() {
     // A Python child serving the player-to-table policy, by its name from
     // the protos, beside the table alone.
-    let config = "schema_version: 1\
+    let config = "schema_version: 7\
                   \ncomponent:\
                   \n  - name: table\
                   \n    kind: aggregate\
@@ -692,11 +765,10 @@ fn lint_app_flags_a_remote_policy_whose_source_aggregate_is_not_in_the_app() {
 }
 
 #[test]
-fn lint_app_flags_a_policy_whose_target_is_not_in_the_app_unless_declared_remote() {
-    const WALLET: &str = "io/angzarr/examples/v1/wallet.proto";
-    let files = [BLACKJACK[0], BLACKJACK[1], BLACKJACK[2], WALLET];
-    let set = descriptors(&files);
-    let base = "schema_version: 1\
+fn lint_app_flags_a_policys_target_that_is_not_in_the_app_as_unlisted() {
+    let files = &BLACKJACK[..4];
+    let set = descriptors(BLACKJACK);
+    let base = "schema_version: 7\
                 \ncomponent:\
                 \n  - name: table\
                 \n    kind: aggregate\
@@ -709,28 +781,22 @@ fn lint_app_flags_a_policy_whose_target_is_not_in_the_app_unless_declared_remote
                 \n    language: rust\
                 \n";
     assert_eq!(
-        lint_app(base, &set, &files).unwrap().lints,
-        [
-            AppLint::PolicyTargetAbsent {
-                policy: "policy-table-wallet".to_string(),
-                aggregate: "wallet".to_string(),
-            },
-            AppLint::UnlistedAggregate {
-                aggregate: "wallet".to_string(),
-                kind: "COMPONENT_KIND_AGGREGATE".to_string(),
-            },
-        ]
+        lint_app(base, &set, files).unwrap().lints,
+        [AppLint::UnlistedAggregate {
+            aggregate: "wallet".to_string(),
+            kind: "COMPONENT_KIND_AGGREGATE".to_string(),
+        },]
     );
     // The wallet declared remote, a child of its own: no lint.
     let remote = format!(
         "{base}  - name: wallet\n    kind: aggregate\n    language: go\n    launch: [./bin/wallet]\n"
     );
-    assert_eq!(lint_app(&remote, &set, &files).unwrap().lints, []);
+    assert_eq!(lint_app(&remote, &set, files).unwrap().lints, []);
 }
 
 #[test]
 fn lint_app_flags_exposing_anything_but_an_aggregate() {
-    let config = "schema_version: 1\
+    let config = "schema_version: 7\
                   \ncomponent:\
                   \n  - name: table\
                   \n    kind: aggregate\
@@ -749,7 +815,7 @@ fn lint_app_flags_exposing_anything_but_an_aggregate() {
                   \n    expose: ip\
                   \n";
     assert_eq!(
-        lints(config, BLACKJACK),
+        lints(config, TABLE_AND_PLAYER),
         [
             AppLint::NotExposable {
                 name: "policy-table-player".to_string(),
@@ -762,31 +828,11 @@ fn lint_app_flags_exposing_anything_but_an_aggregate() {
         ],
         "an exposed aggregate is fine; a projector is not checked against the protos"
     );
-    let buyin = "schema_version: 1\
-                 \ncomponent:\
-                 \n  - name: wallet\
-                 \n    kind: aggregate\
-                 \n    language: rust\
-                 \n  - name: table\
-                 \n    kind: aggregate\
-                 \n    language: rust\
-                 \n  - name: pmg-buyin\
-                 \n    kind: aggregate\
-                 \n    language: rust\
-                 \n    expose: loopback\
-                 \n";
-    assert_eq!(
-        lint_app(buyin, &descriptors(BUYIN), BUYIN).unwrap().lints,
-        [AppLint::NotExposable {
-            name: "pmg-buyin".to_string(),
-            kind: "COMPONENT_KIND_PROCESS_MANAGER".to_string(),
-        }]
-    );
 }
 
 #[test]
 fn lint_app_flags_a_language_with_no_launch_and_an_empty_launch() {
-    let config = "schema_version: 1\
+    let config = "schema_version: 7\
                   \ncomponent:\
                   \n  - name: table\
                   \n    kind: aggregate\
@@ -796,13 +842,13 @@ fn lint_app_flags_a_language_with_no_launch_and_an_empty_launch() {
                   \n    language: cobol\
                   \n";
     assert_eq!(
-        lints(config, BLACKJACK),
+        lints(config, TABLE_AND_PLAYER),
         [AppLint::UnknownLanguage {
             name: "player".to_string(),
             language: "cobol".to_string(),
         }]
     );
-    let empty = "schema_version: 1\
+    let empty = "schema_version: 7\
                  \ncomponent:\
                  \n  - name: table\
                  \n    kind: aggregate\
@@ -813,7 +859,7 @@ fn lint_app_flags_a_language_with_no_launch_and_an_empty_launch() {
                  \n    launch: []\
                  \n";
     assert_eq!(
-        lints(empty, BLACKJACK),
+        lints(empty, TABLE_AND_PLAYER),
         [AppLint::EmptyLaunch {
             name: "player".to_string()
         }]
@@ -827,7 +873,7 @@ fn lint_app_refuses_what_is_not_the_hosts_config() {
     for (config, key_path) in [
         // An unknown key, of a component and of a table.
         (
-            "schema_version: 1\
+            "schema_version: 7\
              \ncomponent:\
              \n  - name: player\
              \n    kind: aggregate\
@@ -837,7 +883,7 @@ fn lint_app_refuses_what_is_not_the_hosts_config() {
             "component[0].lanuch",
         ),
         (
-            "schema_version: 1\
+            "schema_version: 7\
              \nretry:\
              \n  max_race_runz: 0\
              \n",
@@ -845,7 +891,7 @@ fn lint_app_refuses_what_is_not_the_hosts_config() {
         ),
         // A value outside a closed set.
         (
-            "schema_version: 1\
+            "schema_version: 7\
              \ncomponent:\
              \n  - name: table\
              \n    kind: saga\
@@ -854,7 +900,7 @@ fn lint_app_refuses_what_is_not_the_hosts_config() {
             "component[0].kind",
         ),
         (
-            "schema_version: 1\
+            "schema_version: 7\
              \ncomponent:\
              \n  - name: table\
              \n    kind: aggregate\
@@ -865,14 +911,14 @@ fn lint_app_refuses_what_is_not_the_hosts_config() {
         ),
         (
             "schema_version: 7\
-             \nhandlers:\
-             \n  on_handler_failure: ignore\
+             \nretry:\
+             \n  max_race_runs: 0\
              \n",
-            "handlers.on_handler_failure",
+            "retry.max_race_runs",
         ),
         // A component with no kind (the owner's ruling: kind is required).
         (
-            "schema_version: 1\
+            "schema_version: 7\
              \ncomponent:\
              \n  - name: table\
              \n    language: rust\
@@ -881,14 +927,14 @@ fn lint_app_refuses_what_is_not_the_hosts_config() {
         ),
         // A key of the wrong type.
         (
-            "schema_version: 1\
+            "schema_version: 7\
              \nstore:\
              \n  in_memory: yes\
              \n",
             "store.in_memory",
         ),
         (
-            "schema_version: 1\
+            "schema_version: 7\
              \nsupervision:\
              \n  call_timeout_ms: -1\
              \n",
@@ -918,27 +964,25 @@ fn lint_app_refuses_what_is_not_the_hosts_config() {
     }
 }
 
-/// A config with no stamp is the oldest generation, version 0, which has
-/// version 1's shape: it reads through every step, and lints as the
-/// stamped one does; so does the same file stamped any older version.
+/// A config with no stamp is read as the current version, so it lints as the
+/// stamped one does; one of an older version does not load, so the lint
+/// refuses it as `angzarr run` would.
 #[test]
-fn an_unstamped_or_older_config_lints_as_the_current_one() {
+fn an_unstamped_config_lints_as_the_current_one_and_an_older_is_refused() {
     let stamped = golden("blackjack", "angzarr.yaml");
     assert!(stamped.contains("\nschema_version: 7\n"), "{stamped}");
-    for older in ["1", "2", "3", "4", "5", "6"] {
-        let config = stamped.replace(
-            "\nschema_version: 7\n",
-            &format!("\nschema_version: {older}\n"),
-        );
-        assert_eq!(lints(&config, BLACKJACK), [], "version {older}");
-    }
     let unstamped = stamped.replace("\nschema_version: 7\n", "\n");
     assert_eq!(lints(&unstamped, BLACKJACK), []);
+    let older = stamped.replace("\nschema_version: 7\n", "\nschema_version: 6\n");
+    assert!(matches!(
+        lint_app(&older, &descriptors(BLACKJACK), BLACKJACK),
+        Err(CodegenError::App(AppError::Config { .. }))
+    ));
 }
 
 #[test]
 fn remote_aggregates_are_the_aggregates_not_in_rust_or_given_a_launch() {
-    let config = "schema_version: 1\
+    let config = "schema_version: 7\
                   \ncomponent:\
                   \n  - name: table\
                   \n    kind: aggregate\
@@ -964,7 +1008,7 @@ fn remote_aggregates_are_the_aggregates_not_in_rust_or_given_a_launch() {
 /// or upcaster not in Rust, or given a `launch`, by name.
 #[test]
 fn child_components_are_the_others_not_in_rust_or_given_a_launch() {
-    let config = "schema_version: 1\
+    let config = "schema_version: 7\
                   \ncomponent:\
                   \n  - name: player\
                   \n    kind: aggregate\
@@ -990,7 +1034,7 @@ fn child_components_are_the_others_not_in_rust_or_given_a_launch() {
 /// `launch`, an aggregate included, by name and in the config's order.
 #[test]
 fn in_process_components_are_those_in_rust_with_no_launch() {
-    let config = "schema_version: 1\
+    let config = "schema_version: 7\
                   \ncomponent:\
                   \n  - name: table\
                   \n    kind: aggregate\
@@ -1202,21 +1246,21 @@ fn a_seed_puts_a_projector_in_its_language() {
 /// Python project is its aggregate's, as `scaffold python --aggregate` names it.
 #[test]
 fn a_seed_names_an_aggregate_by_its_component_name_or_its_aggregate() {
-    const BUYIN: &[&str] = &[
-        "buyin/v1/wallet.proto",
-        "buyin/v1/buy_in.proto",
-        "buyin/v1/policies.proto",
-    ];
-    for name in ["pmg-buyin", "buyin"] {
+    const THING: &[&str] = &["bad/v1/component_name_ok.proto"];
+    for name in ["a1-b", "things"] {
         let seeded = AppSeed {
             languages: vec![language(name, "python")],
-            ..seed("buyin")
+            ..seed("things")
         };
-        let files = app(&descriptors(BUYIN), BUYIN, &seeded, None, None).unwrap();
+        let files = app(&descriptors(THING), THING, &seeded, None, None).unwrap();
         assert_eq!(
-            entry(&file(&files, "angzarr.yaml").source, "pmg-buyin"),
-            "  - name: pmg-buyin\n    kind: aggregate\n    language: python\n    \
-             dir: buyin\n    entry: [angzarr-buyin]",
+            entry(&file(&files, "angzarr.yaml").source, "a1-b"),
+            "  - name: a1-b
+    kind: aggregate
+    language: python
+    \
+             dir: things
+    entry: [angzarr-things]",
             "{name}"
         );
     }
@@ -1239,23 +1283,6 @@ fn a_seed_in_a_language_with_no_launch_is_refused() {
             },
             more: Vec::new(),
         }))
-    );
-}
-
-/// The protos' declaration warnings come with the lints and fail nothing: a
-/// process manager with a starting input (buy-in's) draws no warning that
-/// nothing starts it.
-#[test]
-fn a_process_manager_with_a_starting_input_is_not_warned_of() {
-    let buyin = "schema_version: 1\ncomponent:\n  - name: pmg-buyin\n    kind: aggregate\n    language: rust\n";
-    let linted = lint_app(buyin, &descriptors(BUYIN), BUYIN).unwrap();
-    assert!(
-        linted
-            .warnings
-            .iter()
-            .all(|w| !matches!(w, Warning::NoStartingInput { .. })),
-        "{:?}",
-        linted.warnings
     );
 }
 
@@ -1297,39 +1324,10 @@ fn a_manifests_domain_crate_is_read_from_its_metadata() {
     );
 }
 
-/// The host config names the components whose scaffold takes snapshots,
-/// each by its entry's `scaffold.snapshots`, in the config's order; one
-/// setting none is the default, every component taking none; a config that
-/// does not load is refused as the config's.
+/// The host config an application's root holds is `angzarr.yaml`: what the
+/// CLI writes and lints.
 #[test]
-fn a_host_configs_scaffold_settings_are_the_scaffolds_configuration() {
-    let config = "schema_version: 4\ncomponent:\n\
-                  - {name: carts, kind: aggregate, language: rust, scaffold: {snapshots: true}}\n\
-                  - {name: pmg-checkout, kind: aggregate, language: rust, scaffold: {snapshots: true}}\n\
-                  - {name: stock, kind: aggregate, language: rust}\n\
-                  - {name: ledger, kind: aggregate, language: rust, scaffold: {snapshots: false}}\n";
-    assert_eq!(
-        angzarr_codegen::host_scaffold(config).unwrap(),
-        angzarr_codegen::ScaffoldConfig {
-            snapshots: vec!["carts".to_string(), "pmg-checkout".to_string()],
-        }
-    );
-    assert_eq!(
-        angzarr_codegen::host_scaffold("schema_version: 4\n").unwrap(),
-        angzarr_codegen::ScaffoldConfig::default()
-    );
-    let unknown = "schema_version: 4\ncomponent:\n\
-                   - {name: carts, kind: aggregate, language: rust, scaffold: {snapshot: true}}\n";
-    assert!(
-        matches!(
-            angzarr_codegen::host_scaffold(unknown),
-            Err(angzarr_codegen::CodegenError::App(
-                angzarr_codegen::AppError::Config { .. }
-            ))
-        ),
-        "{:?}",
-        angzarr_codegen::host_scaffold(unknown)
-    );
+fn the_host_config_is_angzarr_yaml() {
     assert_eq!(angzarr_codegen::HOST_CONFIG, "angzarr.yaml");
 }
 
@@ -1341,9 +1339,9 @@ fn the_default_manifest_pins_angzarr_build_in_its_own_repository() {
     let files = app(&descriptors(SHOP), SHOP, &seed("shop"), None, None).unwrap();
     let manifest = &file(&files, "Cargo.toml").source;
     let expected = format!(
-        "angzarr-build = {{ git = \"{ANGZARR_BUILD_GIT}\", rev = \"{ANGZARR_BUILD_REV}\" }}\n"
+        "\n[build-dependencies]\nangzarr-build = {{ git = \"{ANGZARR_BUILD_GIT}\", rev = \"{ANGZARR_BUILD_REV}\" }}\n"
     );
-    assert!(manifest.ends_with(&expected), "{manifest}");
+    assert!(manifest.contains(&expected), "{manifest}");
 }
 
 /// A pin is a full commit hash, never a branch or an abbreviation.

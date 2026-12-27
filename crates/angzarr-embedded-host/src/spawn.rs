@@ -1,9 +1,9 @@
 //! [`TokioSpawn`]: the host's [`Spawn`] on its tokio runtime, beside
-//! [`TokioWait`](crate::TokioWait), its timer; and how this crate awaits
+//! [`TokioTime`](crate::TokioTime), its time; and how this crate awaits
 //! the end of a task it handed the host (`spawned`).
 //!
 //! Every task this crate runs (a child's supervisor, the copy of a child's
-//! output, the App's bus, the read of a config's file) is handed to the
+//! output, the App's event handlers, the read of a config's file) is handed to the
 //! [`Spawn`] the host gives it, never to `tokio::spawn`: the host decides
 //! where its tasks run, and can count them. Those tasks use tokio's
 //! process, timer and socket drivers, so the spawner runs them within a
@@ -47,6 +47,41 @@ impl Spawn for TokioSpawn {
     }
 }
 
+/// `work` awaited, each poll of it, when business code `may_block`, on a
+/// multi-threaded runtime's worker made with the worker's other tasks
+/// handed on (`tokio::task::block_in_place`). The kernel runs business
+/// code (an aggregate's decide, a policy) synchronously as it is polled,
+/// and business code may block; a task the worker held next (in its slot
+/// that no other worker takes) would wait out the block, so commands for
+/// other streams, which share nothing, would not run at once. On a
+/// current-thread runtime, which has no other worker to hand on to, or
+/// when business code never blocks, it is polled as is.
+pub(crate) async fn off_worker<F: Future>(may_block: bool, work: F) -> F::Output {
+    let threaded = may_block
+        && tokio::runtime::Handle::try_current()
+            .is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
+    let mut work = std::pin::pin!(work);
+    std::future::poll_fn(|cx| match threaded {
+        true => tokio::task::block_in_place(|| work.as_mut().poll(cx)),
+        false => work.as_mut().poll(cx),
+    })
+    .await
+}
+
+/// The host's spawner, for tasks whose steps may block the thread they are
+/// polled on ([`off_worker`]): an event handler's.
+pub(crate) struct OffWorker {
+    pub(crate) spawn: std::sync::Arc<dyn Spawn>,
+    pub(crate) may_block: bool,
+}
+
+impl Spawn for OffWorker {
+    fn spawn(&self, task: BoxFuture<'static, ()>) {
+        let work = off_worker(self.may_block, task);
+        self.spawn.spawn(Box::pin(work));
+    }
+}
+
 /// How a task handed to the host's spawner ended: its output, or the
 /// panic that ended it.
 type Ended<T> = std::thread::Result<T>;
@@ -83,9 +118,10 @@ pub(crate) struct Joined<T>(oneshot::Receiver<Ended<T>>);
 
 impl<T> Joined<T> {
     /// The task's output once it ends; its panic resumed here; `None` when
-    /// the host's executor dropped it first (its runtime shutting down).
-    pub(crate) async fn ended(self) -> Option<T> {
-        match self.0.await {
+    /// the host's executor dropped it first (its runtime shutting down). Asked
+    /// once it has ended, never again.
+    pub(crate) async fn ended(&mut self) -> Option<T> {
+        match (&mut self.0).await {
             Ok(Ok(output)) => Some(output),
             Ok(Err(panic)) => std::panic::resume_unwind(panic),
             Err(_) => None,

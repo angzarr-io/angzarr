@@ -16,7 +16,7 @@ use tonic::body::Body;
 use tonic::codegen::{http, Service};
 
 use super::{grpc_timeout, shorter, Deadline, GRPC_TIMEOUT};
-use crate::status::error_info;
+use angzarr_proto_status::from_status;
 
 /// A deadline short enough to be forced at once.
 const SHORT: Duration = Duration::from_millis(100);
@@ -101,9 +101,9 @@ fn passed_at(response: &http::Response<Body>) -> SystemTime {
     let status = tonic::Status::from_header_map(response.headers()).expect("a status");
     assert_eq!(status.code(), tonic::Code::DeadlineExceeded, "{status:?}");
     assert_eq!(status.message(), key);
-    let info = error_info(&status).expect("keyed");
-    assert_eq!(info.reason, key);
-    let deadline = &info.metadata[reason_args::DEADLINE];
+    let info = from_status(&status);
+    assert_eq!(info.key, key);
+    let deadline = &info.args[reason_args::DEADLINE];
     assert!(deadline.ends_with('Z'), "{deadline} is in UTC");
     let at: prost_types::Timestamp = deadline.parse().expect("RFC 3339");
     SystemTime::try_from(at).expect("an instant")
@@ -116,7 +116,7 @@ fn passed_at(response: &http::Response<Body>) -> SystemTime {
 #[tokio::test]
 async fn a_call_past_its_callers_own_deadline_is_answered_that_it_passed() {
     let sent = SystemTime::now();
-    let response = answer(Deadline::new(Hung, None), call(Some("100m"))).await;
+    let response = answer(Deadline::new(Hung, None, tokio_time()), call(Some("100m"))).await;
     let answered = SystemTime::now();
     let fell = passed_at(&response);
     assert!(
@@ -133,7 +133,11 @@ async fn a_call_past_its_callers_own_deadline_is_answered_that_it_passed() {
 async fn the_shorter_of_the_callers_deadline_and_the_request_timeout_is_kept() {
     for (limit, header) in [(LONG, "100m"), (SHORT, "1H")] {
         let sent = SystemTime::now();
-        let response = answer(Deadline::new(Hung, Some(limit)), call(Some(header))).await;
+        let response = answer(
+            Deadline::new(Hung, Some(limit), tokio_time()),
+            call(Some(header)),
+        )
+        .await;
         let answered = SystemTime::now();
         let fell = passed_at(&response);
         assert!(
@@ -143,12 +147,106 @@ async fn the_shorter_of_the_callers_deadline_and_the_request_timeout_is_kept() {
     }
 }
 
+/// The host's time on tokio's timer ([`OnTokio`](crate::on_tokio::OnTokio)).
+fn tokio_time() -> std::sync::Arc<dyn angzarr_ports::Time> {
+    std::sync::Arc::new(crate::on_tokio::OnTokio::new())
+}
+
+/// The host's time standing at an instant, every wait on it already over.
+struct Passed(angzarr_ports::Timestamp);
+
+impl angzarr_ports::Time for Passed {
+    fn sleep(&self, _after: Duration) -> BoxFuture<'_, ()> {
+        Box::pin(std::future::ready(()))
+    }
+
+    fn now(&self) -> angzarr_ports::Timestamp {
+        self.0
+    }
+
+    fn steady(&self) -> Duration {
+        Duration::ZERO
+    }
+
+    fn draw(&self) -> f64 {
+        0.5
+    }
+}
+
+/// Why: a library waits only on its host's time. A call's deadline is
+/// kept on the host's clock and timer: the instant it fell is the host's
+/// now plus the time it had, and a host whose time has passed it cuts the
+/// call at once, however long the deadline (never on tokio's own timer).
+#[tokio::test]
+async fn a_calls_deadline_is_kept_on_the_hosts_time() {
+    let instant = |at: SystemTime| {
+        let since = at.duration_since(SystemTime::UNIX_EPOCH);
+        angzarr_ports::Timestamp::UNIX_EPOCH + since.expect("past 1970")
+    };
+    let arrived = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000);
+    let time = std::sync::Arc::new(Passed(instant(arrived)));
+    let response = answer(Deadline::new(Hung, Some(LONG), time), call(None)).await;
+    assert_eq!(passed_at(&response), arrived + LONG);
+}
+
+/// Why: a request timeout past the last instant there is is a deadline like any
+/// other, kept, and its answer names that instant.
+#[tokio::test]
+async fn a_deadline_past_the_last_instant_falls_there() {
+    let time = std::sync::Arc::new(Leaps::default());
+    let service = Deadline::new(Hung, Some(Duration::MAX), time.clone());
+    let last = angzarr_ports::Timestamp::MAX;
+    let fell = passed_at(&answer(service, call(None)).await);
+    let since = fell.duration_since(SystemTime::UNIX_EPOCH).unwrap();
+    assert_eq!(angzarr_ports::Timestamp::UNIX_EPOCH + since, last);
+    assert_eq!(*time.slept.lock().unwrap(), [Duration::MAX]);
+}
+
+/// The host's time whose clock is set an hour forward after each reading,
+/// while none passes; each sleep is noted, and over at once.
+#[derive(Default)]
+struct Leaps {
+    read: std::sync::atomic::AtomicU32,
+    slept: std::sync::Mutex<Vec<Duration>>,
+}
+
+impl angzarr_ports::Time for Leaps {
+    fn sleep(&self, after: Duration) -> BoxFuture<'_, ()> {
+        self.slept.lock().unwrap().push(after);
+        Box::pin(std::future::ready(()))
+    }
+
+    fn now(&self) -> angzarr_ports::Timestamp {
+        let read = self.read.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        angzarr_ports::Timestamp::UNIX_EPOCH + LONG * read
+    }
+
+    fn steady(&self) -> Duration {
+        Duration::ZERO
+    }
+
+    fn draw(&self) -> f64 {
+        0.5
+    }
+}
+
+/// Why: a call has the time its caller gave it. The computer's clock set
+/// forward between the call's arrival and its first poll is no time that
+/// passed: read so, the call would be cut at once.
+#[tokio::test]
+async fn a_clock_set_forward_takes_no_time_from_a_call() {
+    let time = std::sync::Arc::new(Leaps::default());
+    let service = Deadline::new(Hung, Some(LONG), time.clone());
+    passed_at(&answer(service, call(None)).await);
+    assert_eq!(*time.slept.lock().unwrap(), [LONG]);
+}
+
 /// Why: a deadline only ever answers a call its handler has not; an answer
 /// given in time is the caller's, whatever deadline it had, or none.
 #[tokio::test]
 async fn a_call_answered_in_time_is_its_handlers_answer() {
     for (limit, header) in [(Some(LONG), Some("1H")), (None, None)] {
-        let response = answer(Deadline::new(Answers, limit), call(header)).await;
+        let response = answer(Deadline::new(Answers, limit, tokio_time()), call(header)).await;
         assert_eq!(response.headers()[MARK], "yes", "{limit:?}, {header:?}");
     }
 }

@@ -4,8 +4,9 @@
 
 use std::fmt;
 
-use angzarr_coordinator_base::{Code, Coded, Refusal};
+use angzarr_coordinator_base::{Code, CodedError, DiagnosticToWire, Refusal};
 use angzarr_ports::StoreError;
+use angzarr_proto::v1::Cover;
 use coded_diagnostic::{code, Arg, Diagnostic};
 
 /// A request this crate refuses, whatever the store holds.
@@ -13,16 +14,13 @@ use coded_diagnostic::{code, Arg, Diagnostic};
 pub enum Invalid {
     /// The cover names no aggregate.
     NoAggregate,
-    /// The cover's root is unset or not 16 bytes.
+    /// The cover's root is not 16 bytes.
     BadRoot,
-    /// An edition is named and its name is empty.
-    EmptyEdition,
-    /// A correlation id is unset where one is required, or not 16 bytes.
-    BadCorrelation,
-    /// A query of an aggregate names neither a root nor a correlation.
+    /// The cover names an edition: none is known, the empty name's included,
+    /// and the main timeline is the unset one.
+    UnknownEdition { edition: String },
+    /// The request names no stream: the cover has no root.
     NoTarget,
-    /// A unary read was asked for one book and `streams` streams answer.
-    ManyStreams { streams: u64 },
     /// A unary read needs more than one book.
     TooLarge {
         books: u64,
@@ -33,6 +31,17 @@ pub enum Invalid {
 }
 
 impl Invalid {
+    /// `cover` names no edition; else it is refused ([`Cover::unknown_edition`]),
+    /// a read's as an input's.
+    pub fn known_edition(cover: &Cover) -> Result<(), Invalid> {
+        match cover.unknown_edition() {
+            Some(edition) => Err(Invalid::UnknownEdition {
+                edition: edition.to_string(),
+            }),
+            None => Ok(()),
+        }
+    }
+
     /// The status this refusal travels with.
     pub fn status(&self) -> Code {
         match self {
@@ -53,22 +62,16 @@ impl Diagnostic for Invalid {
         match self {
             Invalid::NoAggregate => code!("no-aggregate"),
             Invalid::BadRoot => code!("bad-root"),
-            Invalid::EmptyEdition => code!("empty-edition"),
-            Invalid::BadCorrelation => code!("bad-correlation"),
+            Invalid::UnknownEdition { .. } => code!("unknown-edition"),
             Invalid::NoTarget => code!("no-target"),
-            Invalid::ManyStreams { .. } => code!("many-streams"),
             Invalid::TooLarge { .. } => code!("too-large"),
         }
     }
 
     fn args(&self) -> Vec<(&str, Arg)> {
         match self {
-            Invalid::NoAggregate
-            | Invalid::BadRoot
-            | Invalid::EmptyEdition
-            | Invalid::BadCorrelation
-            | Invalid::NoTarget => Vec::new(),
-            Invalid::ManyStreams { streams } => vec![("streams", Arg::Uint(*streams))],
+            Invalid::NoAggregate | Invalid::BadRoot | Invalid::NoTarget => Vec::new(),
+            Invalid::UnknownEdition { edition } => vec![("edition", edition.as_str().into())],
             Invalid::TooLarge {
                 books,
                 pages,
@@ -91,11 +94,11 @@ impl std::error::Error for Invalid {}
 pub enum ReadError {
     /// The request is refused.
     Invalid(Invalid),
-    /// The store failed, or names the edition unknown.
+    /// The store failed.
     Store(StoreError),
-    /// The upcaster failed, as [`angzarr_coordinator_base::upcast_pages`]
+    /// The upcaster failed, as [`angzarr_coordinator_base::UpcastPages`]
     /// answers it.
-    Upcast(Coded),
+    Upcast(CodedError),
 }
 
 impl From<Invalid> for ReadError {
@@ -110,17 +113,19 @@ impl From<StoreError> for ReadError {
     }
 }
 
-impl From<Coded> for ReadError {
-    fn from(coded: Coded) -> ReadError {
+impl From<CodedError> for ReadError {
+    fn from(coded: CodedError) -> ReadError {
         ReadError::Upcast(coded)
     }
 }
 
 impl Refusal for ReadError {
-    fn coded(&self) -> Coded {
+    fn coded(&self) -> CodedError {
         match self {
-            ReadError::Invalid(invalid) => Coded::from_diagnostic(invalid.status(), invalid),
-            ReadError::Store(error) => Coded::from(error),
+            ReadError::Invalid(invalid) => {
+                CodedError::from_diagnostic(invalid.status(), &invalid.to_wire())
+            }
+            ReadError::Store(error) => error.coded(),
             ReadError::Upcast(coded) => coded.clone(),
         }
     }
@@ -161,10 +166,10 @@ pub(crate) fn samples() -> Vec<Invalid> {
     vec![
         Invalid::NoAggregate,
         Invalid::BadRoot,
-        Invalid::EmptyEdition,
-        Invalid::BadCorrelation,
+        Invalid::UnknownEdition {
+            edition: "what-if".to_string(),
+        },
         Invalid::NoTarget,
-        Invalid::ManyStreams { streams: 2 },
         Invalid::TooLarge {
             books: 3,
             pages: 2500,

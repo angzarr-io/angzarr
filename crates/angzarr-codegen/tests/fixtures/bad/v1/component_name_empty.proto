@@ -3,8 +3,9 @@ package bad.v1;
 import "io/angzarr/v1/options.proto";
 
 // No component_name: it is required, with no default (decision 14.87).
-message ThingState {
+message Thing {
   option (io.angzarr.v1.component) = {
+    component_name: ""
     aggregate: {aggregate: "things"}
   };
 }

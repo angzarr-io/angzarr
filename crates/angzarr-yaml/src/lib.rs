@@ -83,8 +83,7 @@
 //! [`decode`] turns a [`Value`] into any serde type, strictly: scalars parsed
 //! only as the type asks, unknown keys refused (under an untagged enum or
 //! `#[serde(flatten)]`, only as strictly as the types under them), every
-//! failure a key path and a code. [`write_back`] is the family's one
-//! `--write-upgrades` helper.
+//! failure a key path and a code.
 //! [`versioned`] loads documents stamped with a root `schema_version` (or a
 //! key the kind names), running registered migrations up to the version the
 //! code reads. [`edit`] changes
@@ -95,7 +94,6 @@ pub mod decode;
 pub mod edit;
 mod error;
 pub mod versioned;
-pub mod write_back;
 
 use std::borrow::Cow;
 use std::iter::Peekable;
@@ -1498,7 +1496,6 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
     samples.extend(versioned::diagnostic_samples());
     samples.extend(edit::diagnostic_samples());
     samples.extend(decode::diagnostic_samples());
-    samples.extend(write_back::diagnostic_samples());
     samples
 }
 

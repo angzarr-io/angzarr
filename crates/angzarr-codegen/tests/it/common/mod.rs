@@ -8,8 +8,40 @@ use quote::ToTokens;
 
 use test_dir::TestDir;
 
-/// The toy buy-in project: a wallet aggregate, a buy-in process manager,
-/// and a policy each way between them.
+use file_system::{Fs, Perms};
+use os::Mode;
+
+/// The real filesystem the tests' files are reached through
+/// (rust-support's seam, CLAUDE.md, Layout): a TestDir's, the fixtures and
+/// what protoc writes are on the disk. A relative path is the crate's, as
+/// cargo runs a test in it.
+pub fn real() -> file_system::Os {
+    file_system::Os::new(os::host(), Path::new(env!("CARGO_MANIFEST_DIR")))
+        .expect("the manifest directory is absolute")
+}
+
+/// `bytes` written whole at `path` ([`real`]).
+pub fn write(path: impl AsRef<Path>, bytes: impl AsRef<[u8]>) -> std::io::Result<()> {
+    real().write_atomic(path.as_ref(), bytes.as_ref(), Perms::Exact(Mode::FILE))
+}
+
+/// The text at `path` ([`real`]).
+pub fn read_to_string(path: impl AsRef<Path>) -> std::io::Result<String> {
+    real().read_to_string(path.as_ref())
+}
+
+/// The bytes at `path` ([`real`]).
+pub fn read(path: impl AsRef<Path>) -> std::io::Result<Vec<u8>> {
+    real().read(path.as_ref())
+}
+
+/// The directory `path` and its missing parents ([`real`]).
+pub fn create_dir_all(path: impl AsRef<Path>) -> std::io::Result<()> {
+    real().create_dir_all(path.as_ref(), Mode::DIR)
+}
+
+/// The toy buy-in project: a table, a wallet and the buy-in that joins
+/// them, an integration aggregate fed and followed by policies.
 pub const BUYIN: &[&str] = &[
     "buyin/v1/wallet.proto",
     "buyin/v1/buy_in.proto",
@@ -28,17 +60,33 @@ pub fn spec() -> PathBuf {
 /// first, so its options (the ones the generator reads) are the spec's,
 /// then angzarr-proto's for what the spec does not hold.
 pub fn descriptors(files: &[&str]) -> Vec<u8> {
+    descriptors_of(&[], files)
+}
+
+/// [`descriptors`], reading each of `sources`, a file's name and its text, in
+/// place of a fixture.
+pub fn descriptors_of(sources: &[(&str, &str)], files: &[&str]) -> Vec<u8> {
     let dir = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-scaffold-test"));
-    let angzarr = angzarr_proto::protos::write_include_dir(&dir.join("angzarr")).unwrap();
+    // The real filesystem over the test's directory: protoc reads it.
+    let fs = file_system::Os::new(os::host(), &dir).expect("the real filesystem");
+    let angzarr = angzarr_proto::protos::write_include_dir(&fs, &dir.join("angzarr"))
+        .expect("angzarr's protos");
     let (codegen, source) = angzarr_codegen::CODEGEN_PROTO;
-    std::fs::create_dir_all(angzarr.join(codegen).parent().unwrap()).unwrap();
-    std::fs::write(angzarr.join(codegen), source).unwrap();
+    create_dir_all(angzarr.join(codegen).parent().unwrap()).unwrap();
+    write(angzarr.join(codegen), source).unwrap();
+    let own = dir.join("own");
+    create_dir_all(&own).unwrap();
+    for (file, source) in sources {
+        create_dir_all(own.join(file).parent().unwrap()).unwrap();
+        write(own.join(file), source).unwrap();
+    }
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
     let out: PathBuf = dir.join("set.bin");
     let protoc = std::env::var("PROTOC").unwrap_or_else(|_| "protoc".to_string());
     let status = Command::new(protoc)
         .arg("--include_imports")
         .arg(format!("--descriptor_set_out={}", out.display()))
+        .arg(format!("-I{}", own.display()))
         .arg(format!("-I{}", fixtures.display()))
         .arg(format!("-I{}", spec().display()))
         .arg(format!("-I{}", angzarr.display()))
@@ -46,7 +94,7 @@ pub fn descriptors(files: &[&str]) -> Vec<u8> {
         .status()
         .expect("protoc on PATH");
     assert!(status.success(), "protoc failed on {files:?}");
-    std::fs::read(&out).unwrap()
+    read(&out).unwrap()
 }
 
 /// The generated `ComponentDescriptor` of the component named `name` in
@@ -87,7 +135,6 @@ pub const DECLARATIONS: &[&str] = &[
     "const SOURCES",
     "const PROJECTS",
     "CommandDescriptor",
-    "ProcessManager for",
 ];
 
 /// Tokens as text without spacing.

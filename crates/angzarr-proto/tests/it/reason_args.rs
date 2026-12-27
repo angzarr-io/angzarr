@@ -11,8 +11,11 @@ use std::path::PathBuf;
 use angzarr_proto::google::rpc::Code;
 use angzarr_proto::v1::{reason_args, AngzarrReason};
 use angzarr_proto::{reason_key_args, ReasonSurface, FILE_DESCRIPTOR_SET, REASONS_EN_US};
+use file_system::{Fs, Perms};
+use os::Mode;
 use prost::Message;
 use prost_types::{EnumDescriptorProto, EnumValueDescriptorProto, FileDescriptorProto};
+use test_dir::TestDir;
 
 #[path = "../../build_reasons.rs"]
 mod build_reasons;
@@ -58,17 +61,10 @@ fn a_keys_args_are_its_options() {
         AngzarrReason::UndeclaredRefusal.args(),
         &[reason_args::COMMAND_TYPE, reason_args::REFUSAL_TYPE]
     );
-    // Decision 14.122's three ABORTED keys name what was stale.
+    // Decision 14.122: a stale command names what was expected and found.
     assert_eq!(
         AngzarrReason::ExpectedSequenceMismatch.args(),
         &[reason_args::EXPECTED, reason_args::ACTUAL]
-    );
-    assert_eq!(
-        AngzarrReason::ConflictNotCommutative.args(),
-        &[
-            reason_args::WINDOW_EVENT_TYPES,
-            reason_args::COMMAND_EVENT_TYPES
-        ]
     );
     // Decision 14.156: a busy or stopped component names it, and a passed
     // deadline names the instant it fell, whichever runtime answers.
@@ -97,12 +93,9 @@ fn the_misconfiguration_keys_are_internal_with_the_decisions_args() {
     use reason_args::*;
     use AngzarrReason as R;
     let pinned: &[(AngzarrReason, &[&str])] = &[
-        (R::UndoTargetsCommand, &[STEP, COMMAND_TYPE]),
         (R::ComponentNotDeclared, &[COMPONENT]),
         (R::DescriptorUndecodable, &[COMPONENT, EXT_ERR_TXT]),
         (R::DescriptorNotItsComponent, &[COMPONENT, COMPONENT_KIND]),
-        (R::PositionsNotAtomic, &[COMPONENT]),
-        (R::StoreNoOutbox, &[COMPONENT]),
         (R::AggregateNotRegistered, &[AGGREGATE]),
         (R::NoExecutor, &[]),
         (R::ConfigInvalid, &[PATH, CAUSE]),
@@ -116,16 +109,12 @@ fn the_misconfiguration_keys_are_internal_with_the_decisions_args() {
         (R::ListenerSocketNoDirectory, &[PATH]),
         (R::BearerNotText, &[]),
         (R::InputAggregateAbsent, &[COMPONENT, AGGREGATE]),
-        (R::OutputAggregateAbsent, &[COMPONENT, AGGREGATE]),
         (R::TypeReferenceUnresolved, &[MESSAGE, TYPE_NAME]),
         (R::RootFieldUnusable, &[MESSAGE, FIELD]),
         (R::ComponentNameInvalid, &[MESSAGE, COMPONENT_NAME]),
         (R::EventHandlerNoEvent, &[COMPONENT, COMPONENT_KIND]),
-        (R::OverrideOnOwnedEvent, &[EVENT_TYPE, COMPONENT, AGGREGATE]),
         (R::EventFoldedTwice, &[EVENT_TYPE, FIRST, SECOND]),
         (R::EventSourceUnknown, &[COMPONENT, EVENT_TYPE]),
-        (R::StartingTypeNotHandled, &[COMPONENT, STARTING_TYPE]),
-        (R::InputForProcessManager, &[MESSAGE, COMPONENT, INPUT_KIND]),
         (R::CommandAndFact, &[MESSAGE]),
         (
             R::OutsideAggregatePackage,
@@ -133,8 +122,6 @@ fn the_misconfiguration_keys_are_internal_with_the_decisions_args() {
         ),
         (R::SendsNotInput, &[COMPONENT, OUTPUT_TYPE]),
         (R::CommutingNotOwnEvent, &[EVENT_TYPE, OTHER_TYPE]),
-        (R::CommutingOneSided, &[EVENT_TYPE, OTHER_TYPE, DECLARATION]),
-        (R::CommutingOnProcessManager, &[EVENT_TYPE, COMPONENT]),
         (R::GeneratedNameTaken, &[NAME, FIRST, SECOND]),
         (R::NameReserved, &[MESSAGE, NAME]),
         (R::FlattenFieldUnusable, &[MESSAGE, FIELD]),
@@ -143,9 +130,9 @@ fn the_misconfiguration_keys_are_internal_with_the_decisions_args() {
         (R::StateNameWithoutSuffix, &[MESSAGE, SUGGESTED_NAME]),
         (R::HandlerKindMismatch, &[MESSAGE, INPUT_KIND, HANDLER_KIND]),
     ];
-    assert_eq!(pinned.len(), 42, "the decision's forty-two core keys");
+    assert_eq!(pinned.len(), 33, "the thirty-three core keys");
     for (n, (key, args)) in pinned.iter().enumerate() {
-        assert_eq!(*key as i32, 56 + i32::try_from(n).unwrap(), "{key:?}");
+        assert_eq!(*key as i32, 46 + i32::try_from(n).unwrap(), "{key:?}");
         assert_eq!(key.args(), *args, "{key:?}");
         assert_eq!(
             key.surface(),
@@ -158,7 +145,7 @@ fn the_misconfiguration_keys_are_internal_with_the_decisions_args() {
 #[test]
 fn a_key_with_no_args_and_unspecified_have_none() {
     assert!(AngzarrReason::HandlerPanicked.args().is_empty());
-    assert!(AngzarrReason::SyncNoProjectors.args().is_empty());
+    assert!(AngzarrReason::SyncNoHandlers.args().is_empty());
     assert!(AngzarrReason::Unspecified.args().is_empty());
 }
 
@@ -195,15 +182,12 @@ fn every_declared_name_has_its_constant() {
         reason_args::ATTEMPTS,
         reason_args::CAP,
         reason_args::CAUSE,
-        reason_args::COMMAND_EVENT_TYPES,
         reason_args::COMMAND_TYPE,
         reason_args::COMPONENT,
         reason_args::COMPONENT_KIND,
         reason_args::AGGREGATE,
         reason_args::DEADLINE,
-        reason_args::DESCRIBED_AGGREGATE,
         reason_args::DESCRIBED_COMPONENT,
-        reason_args::EDITION,
         reason_args::EVENT_TYPE,
         reason_args::EXPECTED,
         reason_args::EXT_ERR_TXT,
@@ -217,7 +201,7 @@ fn every_declared_name_has_its_constant() {
         reason_args::LAST_SEQUENCE,
         reason_args::MESSAGE_TYPE,
         reason_args::OUTPUT_TYPE,
-        reason_args::PROJECTOR,
+        reason_args::HANDLER,
         reason_args::REFUSAL_TYPE,
         reason_args::REFUSED,
         reason_args::REGISTERED,
@@ -226,17 +210,14 @@ fn every_declared_name_has_its_constant() {
         reason_args::STATE_TYPE,
         reason_args::STATE_TYPE_URL,
         reason_args::STREAM,
-        reason_args::SUB_COUNT,
         reason_args::TO_TYPE,
         reason_args::TYPE_URL,
         reason_args::UPCAST_TYPE_URL,
         reason_args::UPCASTER,
-        reason_args::WINDOW_EVENT_TYPES,
         // Decision 14.157's misconfigurations.
         reason_args::ADDRESS,
         reason_args::AGGREGATE_PACKAGE,
         reason_args::COMPONENT_NAME,
-        reason_args::DECLARATION,
         reason_args::ENUM_NAME,
         reason_args::FIRST,
         reason_args::HANDLER_KIND,
@@ -247,14 +228,16 @@ fn every_declared_name_has_its_constant() {
         reason_args::PACKAGE,
         reason_args::PATH,
         reason_args::SECOND,
-        reason_args::STARTING_TYPE,
-        reason_args::STEP,
         reason_args::SUGGESTED_NAME,
         reason_args::TYPE_NAME,
         reason_args::VALUE,
-        // Decision 14.160's payload kind, and 14.163's suspension root.
+        // Decision 14.160's payload kind.
         reason_args::KIND,
-        reason_args::ROOT,
+        // Which check refused an import.
+        reason_args::CHECK,
+        // Decision 14.173: the verdict an invalid one answered.
+        reason_args::VERDICT,
+        reason_args::TABLES,
     ];
     assert_eq!(names, constants.into_iter().collect::<BTreeSet<_>>());
 }
@@ -262,7 +245,9 @@ fn every_declared_name_has_its_constant() {
 #[test]
 fn the_catalog_is_the_specs_file() {
     let path = PathBuf::from(env!("ANGZARR_PROTO_ROOT")).join("io/angzarr/v1/reasons.en-US.ftl");
-    let file = std::fs::read_to_string(&path).expect("read the spec's catalog");
+    let file = crate::real()
+        .read_to_string(&path)
+        .expect("read the spec's catalog");
     assert_eq!(REASONS_EN_US, ("angzarr-reasons", file.as_str()));
 }
 
@@ -323,27 +308,8 @@ fn a_keys_surface_is_its_options() {
             AngzarrReason::ExpectedSequenceMismatch,
             status(Code::Aborted),
         ),
-        (AngzarrReason::ConflictNotCommutative, status(Code::Aborted)),
-        (
-            AngzarrReason::EditionEnded,
-            status(Code::FailedPrecondition),
-        ),
-        (
-            AngzarrReason::DeadLetterStoreUnavailable,
-            status(Code::Unavailable),
-        ),
-        (
-            AngzarrReason::EditionNotForked,
-            status(Code::FailedPrecondition),
-        ),
-        (
-            AngzarrReason::SyncProjectionFailed,
-            status(Code::Unavailable),
-        ),
-        (
-            AngzarrReason::SyncNoProjectors,
-            status(Code::InvalidArgument),
-        ),
+        (AngzarrReason::SyncHandlerFailed, status(Code::Unavailable)),
+        (AngzarrReason::SyncNoHandlers, status(Code::InvalidArgument)),
         (
             AngzarrReason::MissingRulesVersion,
             Some(ReasonSurface::Readiness),
@@ -386,23 +352,15 @@ fn every_live_key_declares_a_surface_and_none_is_ok() {
 #[test]
 fn a_key_of_one_stream_names_it_first() {
     for key in [
-        AngzarrReason::PmNoInstance,
+        AngzarrReason::StreamEnded,
         AngzarrReason::RetryCapExhausted,
-        AngzarrReason::EditionEnded,
-        AngzarrReason::SplitIncomplete,
         AngzarrReason::HandlerUnavailable,
         AngzarrReason::RulesVersionMismatch,
-        AngzarrReason::EditionNotForked,
-        AngzarrReason::PolicyTargetsItsTrigger,
         AngzarrReason::StateTypeMismatch,
-        AngzarrReason::SyncProjectionFailed,
+        AngzarrReason::SyncHandlerFailed,
     ] {
         assert_eq!(key.args().first(), Some(&reason_args::STREAM), "{key:?}");
     }
-    assert_eq!(
-        AngzarrReason::EditionNotForked.args(),
-        &[reason_args::STREAM, reason_args::EDITION]
-    );
 }
 
 /// The vendored `google/rpc/code.proto`, as the real set holds it: every
@@ -535,19 +493,22 @@ fn a_set_without_reasons_proto_fails_the_build() {
 fn a_packages_reason_keys_are_its_args_and_its_catalog_copied() {
     // What build.rs runs for a package with keys: its reasons.proto's args
     // to reason_args.rs, and the catalog beside it copied out unchanged.
-    let scratch = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("reason_keys");
+    let scratch = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-reason-keys"));
+    let fs = crate::real();
     let package = "io/angzarr/v1";
     let (root, out) = (scratch.join("proto"), scratch.join("out"));
-    std::fs::create_dir_all(root.join(package)).unwrap();
-    std::fs::create_dir_all(&out).unwrap();
-    std::fs::write(root.join(package).join("reasons.en-US.ftl"), "KEY = text\n").unwrap();
+    fs.create_dir_all(&root.join(package), Mode::DIR).unwrap();
+    fs.create_dir_all(&out, Mode::DIR).unwrap();
+    let catalog = root.join(package).join("reasons.en-US.ftl");
+    fs.write_atomic(&catalog, b"KEY = text\n", Perms::Exact(Mode::FILE))
+        .unwrap();
     build_reasons::reason_keys(&root, &out, FILE_DESCRIPTOR_SET, package, ENUMS);
     assert_eq!(
-        std::fs::read_to_string(out.join("reason_args.rs")).unwrap(),
+        fs.read_to_string(&out.join("reason_args.rs")).unwrap(),
         build_reasons::generate(FILE_DESCRIPTOR_SET, CORE, ENUMS)
     );
     assert_eq!(
-        std::fs::read_to_string(out.join("reasons.en-US.ftl")).unwrap(),
+        fs.read_to_string(&out.join("reasons.en-US.ftl")).unwrap(),
         "KEY = text\n"
     );
 }
@@ -555,8 +516,7 @@ fn a_packages_reason_keys_are_its_args_and_its_catalog_copied() {
 #[test]
 #[should_panic(expected = "before decision 14.64?")]
 fn a_package_without_its_catalog_fails_the_build() {
-    let scratch = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("reason_keys_missing");
-    std::fs::create_dir_all(&scratch).unwrap();
+    let scratch = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-reason-keys-missing"));
     build_reasons::reason_keys(
         &scratch,
         &scratch,

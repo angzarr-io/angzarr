@@ -1,7 +1,7 @@
 //! DefaultBuyInWalletPolicy: a started buy-in holds its stake on the wallet it
 //! names, the hold's root its wallet field; its one refusal callback answers
-//! a refused hold with the buy-in's `HoldLost`, sent back to the buy-in it
-//! came from, or fails with its bug.
+//! a refused hold with the buy-in's `HoldLost`, its compensation, or fails with
+//! its bug.
 
 use angzarr_embedded::v1::Uuid;
 
@@ -30,8 +30,7 @@ impl BuyInWalletPolicy for DefaultBuyInWalletPolicy {
         }))
     }
 
-    /// Insufficient funds is the buy-in's `HoldLost`, to the trigger's
-    /// buy-in (a compensation its sends lists), but a short of
+    /// Insufficient funds is compensated with the buy-in's `HoldLost`, but a short of
     /// [`IMPOSSIBLE_SHORT`], which cannot happen: the callback's bug,
     /// naming the refused command by the id its book carries. A closed
     /// wallet has no fact of the buy-in's: its bug, as there is no
@@ -41,7 +40,7 @@ impl BuyInWalletPolicy for DefaultBuyInWalletPolicy {
         command: BuyInWalletPolicyCommand,
         refusal: BuyInWalletPolicyRefusal,
         ctx: &Refused,
-    ) -> Result<Outputs<BuyInWalletPolicyRefusalSends>, Bug> {
+    ) -> Result<Option<HoldLost>, Bug> {
         let BuyInWalletPolicyCommand::Hold(_) = command;
         match refusal {
             BuyInWalletPolicyRefusal::InsufficientFunds(InsufficientFunds { short })
@@ -54,8 +53,7 @@ impl BuyInWalletPolicy for DefaultBuyInWalletPolicy {
                     .arg("command", id.unwrap_or_default()))
             }
             BuyInWalletPolicyRefusal::InsufficientFunds(InsufficientFunds { short }) => {
-                let buy_in = BuyInRoot::of(ctx.source_root());
-                Ok(Outputs::new().send_to(buy_in, HoldLost { short }))
+                Ok(Some(HoldLost { short }))
             }
             BuyInWalletPolicyRefusal::WalletClosed(_) => Err(Bug::new("surface-untranslated")),
         }

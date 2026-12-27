@@ -1,10 +1,10 @@
-//! DefaultApprovals: the scaffold of `ApprovalsState`'s implementation,
+//! DefaultApprovals: the scaffold of `Approvals`'s implementation,
 //! bodies written: an approval records its slot, and what the scheduler
 //! answered, its slot fired or its schedule refused.
 
 use crate::domain::*;
 
-/// The state the `apply_` methods fold: the anchor's domain type.
+/// The state the `apply_` methods fold: its domain type.
 #[derive(Clone, Debug, Default)]
 pub struct DefaultApprovals {
     pub state: ApprovalsState,
@@ -52,5 +52,14 @@ impl Approvals for DefaultApprovals {
         _page: &PageContext<'_>,
     ) {
         state.state.refused = event.reason.clone();
+    }
+
+    fn snapshot(&self) -> Option<ApprovalsState> {
+        Some(self.state.clone())
+    }
+
+    fn restore(&mut self, state: ApprovalsState) -> Result<(), Report> {
+        self.state = state;
+        Ok(())
     }
 }

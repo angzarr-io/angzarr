@@ -2,44 +2,58 @@
 //! state: one function holds them for the lint, the descriptors and the
 //! generators alike, and each rule refuses only what it names.
 
-use angzarr_codegen::{CodegenError, MarkupError, Warning, descriptors, warnings};
+use angzarr_proto::v1::{ComponentDescriptor, component_descriptor::Kind};
 use prost::Message as _;
 
+use angzarr_codegen::{
+    CodegenError, MarkupError, Warning, descriptors, markup_domain_with, warnings,
+};
+
 // The tier's own builder of protos.
-use crate::spec::protos::{Component, Input, Protos, compile};
+use crate::spec::protos::{Component, Field, Input, Protos, compile};
 
 const VERSION: &str = "1.0.0";
 
-fn aggregate(aggregate: &str) -> Component {
+fn component(kind: &str, name: &str) -> Component {
     Component {
-        kind: "AGGREGATE".to_string(),
-        component_name: Some(format!("{aggregate}-state")),
-        aggregate: Some(aggregate.to_string()),
+        kind: kind.to_string(),
+        component_name: name.to_string(),
         ..Default::default()
     }
 }
 
-fn policy(name: &str, output: &str) -> Component {
+/// A policy `name` following `events`.
+fn policy(name: &str, events: &[&str]) -> Component {
     Component {
-        kind: "POLICY".to_string(),
-        component_name: Some(name.to_string()),
-        output_aggregate: Some(output.to_string()),
-        ..Default::default()
+        follows: events.iter().map(|e| e.to_string()).collect(),
+        ..component("POLICY", name)
     }
 }
 
-fn input(component: &str) -> Input {
-    Input {
-        component: component.to_string(),
+/// The aggregate `name`, declared in its own package by `<name>.Aggregate`,
+/// taking one fact that emits `events`.
+fn owns(p: &mut Protos, name: &str, events: &[&str]) {
+    let fact = format!("{name}.Record");
+    p.message(&fact).input = Some(Input {
+        fact: true,
+        emits: events.iter().map(|e| e.to_string()).collect(),
         ..Default::default()
-    }
+    });
+    p.message(&format!("{name}.Aggregate")).component = Some(Component {
+        aggregate: Some(name.to_string()),
+        takes: vec![fact],
+        ..component("AGGREGATE", name)
+    });
 }
 
 /// The set of `protos`, compiled; the file names, `imports` after.
 fn set(protos: &Protos) -> (Vec<u8>, Vec<String>) {
     let files = protos.files();
-    let names = files.keys().cloned().collect();
-    (compile(&files), names)
+    let names = protos.generated(&files);
+    (
+        compile(&files),
+        names.into_iter().map(str::to_string).collect(),
+    )
 }
 
 fn lint(protos: &Protos) -> Result<Vec<Warning>, CodegenError> {
@@ -54,22 +68,21 @@ fn describe(protos: &Protos) -> Result<usize, CodegenError> {
     descriptors(&set, &names, VERSION).map(|d| d.len())
 }
 
-/// An order aggregate: its aggregate folding `OrderPlaced` and `OrderShipped`.
+/// An order aggregate, whose fact emits `OrderPlaced` and `OrderShipped`.
 fn orders() -> Protos {
     let mut p = Protos::default();
-    p.message("order.OrderState").component = Some(aggregate("order"));
-    for event in ["order.OrderPlaced", "order.OrderShipped"] {
-        p.message(event)
-            .events
-            .push(("order.OrderState".to_string(), None));
-    }
+    owns(
+        &mut p,
+        "order",
+        &["order.OrderPlaced", "order.OrderShipped"],
+    );
     p
 }
 
 #[test]
 fn a_policy_naming_no_event_is_refused_by_the_descriptors_as_by_the_lint() {
     let mut p = orders();
-    p.message("policies.Idle").component = Some(policy("idle", "order"));
+    p.message("policies.Idle").component = Some(policy("idle", &[]));
     let refused = CodegenError::Markup(MarkupError::NoEvent {
         component: "policies.Idle".to_string(),
         kind: "COMPONENT_KIND_POLICY".to_string(),
@@ -81,21 +94,17 @@ fn a_policy_naming_no_event_is_refused_by_the_descriptors_as_by_the_lint() {
 #[test]
 fn a_policy_naming_an_event_is_not_refused() {
     let mut p = orders();
-    p.message("policies.Ship").component = Some(policy("ship", "order"));
-    p.message("order.OrderPlaced")
-        .events
-        .push(("policies.Ship".to_string(), None));
+    p.message("policies.Ship").component = Some(policy("ship", &["order.OrderPlaced"]));
     assert_eq!(describe(&p), Ok(2));
     assert_eq!(lint(&p).map(|w| w.len()), Ok(0));
 }
 
+/// An event that nothing emits is refused where its file is generated, and a
+/// reference where it is not: its aggregate is another generation's.
 #[test]
-fn an_event_naming_a_policy_with_no_owner_and_no_aggregate_has_no_source() {
+fn an_event_that_nothing_emits_is_refused_only_where_its_file_is_generated() {
     let mut p = Protos::default();
-    p.message("policies.Ship").component = Some(policy("ship", "order"));
-    p.message("order.OrderPlaced")
-        .events
-        .push(("policies.Ship".to_string(), None));
+    p.message("policies.Ship").component = Some(policy("ship", &["order.OrderPlaced"]));
     assert_eq!(
         describe(&p),
         Err(CodegenError::Markup(MarkupError::EventWithoutSource {
@@ -103,311 +112,104 @@ fn an_event_naming_a_policy_with_no_owner_and_no_aggregate_has_no_source() {
             event: "order.OrderPlaced".to_string(),
         }))
     );
-    // With the entry's aggregate, the event needs no owner in the set.
-    let mut p = Protos::default();
-    p.message("policies.Ship").component = Some(policy("ship", "order"));
-    p.message("order.OrderPlaced")
-        .events
-        .push(("policies.Ship".to_string(), Some("order".to_string())));
+    p.elsewhere.insert("order".to_string());
     assert_eq!(describe(&p), Ok(1));
+    assert_eq!(
+        lint(&p),
+        Ok(vec![Warning::EventElsewhere {
+            handler: "policies.Ship".to_string(),
+            event: "order.OrderPlaced".to_string(),
+        }])
+    );
 }
 
+/// One event may be emitted by several inputs of its one aggregate.
 #[test]
-fn an_aggregate_folding_its_event_twice_is_one_consumer() {
+fn an_event_two_inputs_of_one_aggregate_emit_is_its_one_event() {
     let mut p = orders();
-    p.message("order.OrderPlaced")
-        .events
-        .push(("order.OrderState".to_string(), None));
+    p.message("order.Again").input = Some(Input {
+        emits: vec!["order.OrderPlaced".to_string()],
+        refuses: vec!["order.Closed".to_string()],
+        ..Default::default()
+    });
+    let order = p.message("order.Aggregate").component.as_mut();
+    order.unwrap().takes.push("order.Again".to_string());
     assert_eq!(describe(&p), Ok(1));
 }
 
-/// One component folds an event: a second aggregate naming it would split
+/// One component folds an event: a second aggregate emitting it would split
 /// its stream's history between two states.
 #[test]
-fn an_event_two_aggregates_fold_names_the_first_two() {
+fn an_event_two_aggregates_emit_names_the_first_two() {
     let mut p = orders();
-    p.message("audit.AuditState").component = Some(aggregate("audit"));
-    p.message("order.OrderPlaced")
-        .events
-        .push(("audit.AuditState".to_string(), None));
-    assert_eq!(
-        describe(&p),
-        Err(CodegenError::Markup(MarkupError::EventFoldedTwice {
-            event: "order.OrderPlaced".to_string(),
-            first: "order.OrderState".to_string(),
-            second: "audit.AuditState".to_string(),
-        }))
-    );
-}
-
-/// The process manager `pm.PmState`, owning `pm`, starting from `starting`.
-fn pm(starting: &[&str]) -> Component {
-    Component {
-        kind: "PROCESS_MANAGER".to_string(),
-        component_name: Some("pm".to_string()),
-        aggregate: Some("pm".to_string()),
-        starting_types: starting.iter().map(ToString::to_string).collect(),
-        ..Default::default()
-    }
-}
-
-/// The process manager arm of the descriptor of `pm.PmState` in `p`.
-fn pm_arm(p: &Protos) -> angzarr_proto::v1::ProcessManagerDescriptor {
-    let (set, names) = set(p);
-    let names: Vec<&str> = names.iter().map(String::as_str).collect();
-    let all = descriptors(&set, &names, VERSION).unwrap();
-    let found = all.iter().find(|d| d.component == "pm.PmState").unwrap();
-    let decoded = angzarr_proto::v1::ComponentDescriptor::decode(found.encoded.as_slice()).unwrap();
-    let Some(angzarr_proto::v1::component_descriptor::Kind::ProcessManager(arm)) = decoded.kind
+    owns(&mut p, "audit", &["order.OrderPlaced"]);
+    let Err(CodegenError::Markup(MarkupError::EventFoldedTwice {
+        event,
+        first,
+        second,
+    })) = describe(&p)
     else {
-        panic!("{decoded:?}");
+        panic!("not refused");
     };
-    arm
-}
-
-/// A process manager's entry for an event an aggregate folds handles it
-/// (decision 14.118): the event is a trigger, never folded twice, and its
-/// aggregate is a source of the manager's.
-#[test]
-fn a_process_manager_naming_an_aggregates_event_handles_it() {
-    let mut p = orders();
-    p.message("pm.PmState").component = Some(pm(&[]));
-    p.message("order.OrderPlaced")
-        .events
-        .push(("pm.PmState".to_string(), None));
-    let arm = pm_arm(&p);
-    assert_eq!(arm.input_aggregates, ["order"]);
-    assert!(arm.events.is_empty(), "{:?}", arm.events);
-}
-
-/// An entry with an override handles the event of an owner outside the
-/// set: the override names its source, and the manager folds nothing of it
-/// (component-options.md section 4).
-#[test]
-fn a_process_manager_entry_with_an_override_handles_the_event() {
-    let mut p = Protos::default();
-    p.message("pm.PmState").component = Some(pm(&[]));
-    p.message("remote.Shipped")
-        .events
-        .push(("pm.PmState".to_string(), Some("remote".to_string())));
-    let arm = pm_arm(&p);
-    assert_eq!(arm.input_aggregates, ["remote"]);
-    assert!(arm.events.is_empty(), "{:?}", arm.events);
-}
-
-/// A process manager's entry for an event no aggregate folds, with no
-/// override, folds it: its own event, in its descriptor's events, and no
-/// source of its.
-#[test]
-fn a_process_manager_folds_an_event_no_aggregate_folds() {
-    let mut p = orders();
-    p.message("pm.PmState").component = Some(pm(&[]));
-    p.message("order.OrderPlaced")
-        .events
-        .push(("pm.PmState".to_string(), None));
-    p.message("pm.Tracked")
-        .events
-        .push(("pm.PmState".to_string(), None));
-    let arm = pm_arm(&p);
-    assert_eq!(arm.events, ["pm.Tracked"]);
-    assert_eq!(arm.input_aggregates, ["order"]);
-}
-
-/// Two process managers each naming as its own an event no aggregate folds
-/// would both fold it: refused as an aggregate's event folded twice is.
-#[test]
-fn an_unowned_event_two_process_managers_name_is_folded_twice() {
-    let mut p = orders();
-    p.message("pm.PmState").component = Some(pm(&[]));
-    p.message("other.OtherState").component = Some(Component {
-        component_name: Some("other".to_string()),
-        aggregate: Some("other".to_string()),
-        ..pm(&[])
-    });
-    for manager in ["pm.PmState", "other.OtherState"] {
-        p.message("order.OrderPlaced")
-            .events
-            .push((manager.to_string(), None));
-        p.message("pm.Tracked")
-            .events
-            .push((manager.to_string(), None));
-    }
-    assert_eq!(
-        describe(&p),
-        Err(CodegenError::Markup(MarkupError::EventFoldedTwice {
-            event: "pm.Tracked".to_string(),
-            first: "pm.PmState".to_string(),
-            second: "other.OtherState".to_string(),
-        }))
-    );
-}
-
-#[test]
-fn an_override_is_refused_on_the_folding_entry_too() {
-    let mut p = Protos::default();
-    p.message("order.OrderState").component = Some(aggregate("order"));
-    p.message("order.OrderPlaced")
-        .events
-        .push(("order.OrderState".to_string(), Some("order".to_string())));
-    assert_eq!(
-        describe(&p),
-        Err(CodegenError::Markup(MarkupError::OverrideOnOwned {
-            event: "order.OrderPlaced".to_string(),
-            component: "order.OrderState".to_string(),
-            aggregate: "order".to_string(),
-        }))
-    );
+    assert_eq!(event, "order.OrderPlaced");
+    let mut both = [first, second];
+    both.sort();
+    assert_eq!(both, ["audit.Aggregate", "order.Aggregate"]);
 }
 
 #[test]
 fn a_policy_of_two_events_of_one_aggregate_has_one_source() {
     let mut p = orders();
-    p.message("policies.Ship").component = Some(policy("ship", "order"));
-    for event in ["order.OrderPlaced", "order.OrderShipped"] {
-        p.message(event)
-            .events
-            .push(("policies.Ship".to_string(), None));
-    }
+    let both = ["order.OrderPlaced", "order.OrderShipped"];
+    p.message("policies.Ship").component = Some(policy("ship", &both));
     assert_eq!(describe(&p), Ok(2));
 }
 
-/// A policy's events may come from several aggregates, each a source
-/// (decision 14.118): three aggregates are three sources, in order.
+/// A delete and an end of a stream reach every handler, named or not
+/// (event-receivers.md section 2.2): one that names a delete beside its
+/// events follows no second aggregate by it, and one that names nothing else
+/// follows none.
 #[test]
-fn a_policy_of_three_aggregates_has_each_as_a_source() {
+fn a_named_delete_is_no_event_of_an_aggregate() {
+    const DELETED: &str = "io.angzarr.v1.StreamDeleted";
     let mut p = orders();
-    for (name, event) in [("pay", "pay.Paid"), ("stock", "stock.Held")] {
-        p.message(&format!("{name}.State")).component = Some(aggregate(name));
-        p.message(event)
-            .events
-            .push((format!("{name}.State"), None));
-    }
-    p.message("policies.Ship").component = Some(policy("ship", "order"));
-    for event in ["order.OrderPlaced", "pay.Paid", "stock.Held"] {
-        p.message(event)
-            .events
-            .push(("policies.Ship".to_string(), None));
-    }
-    let (set, names) = set(&p);
-    let names: Vec<&str> = names.iter().map(String::as_str).collect();
-    let made = descriptors(&set, &names, VERSION).unwrap();
-    let ship = made
-        .iter()
-        .find(|d| d.component == "policies.Ship")
-        .unwrap();
-    let decoded = angzarr_proto::v1::ComponentDescriptor::decode(ship.encoded.as_slice()).unwrap();
-    let Some(angzarr_proto::v1::component_descriptor::Kind::Policy(policy)) = decoded.kind else {
-        panic!("{decoded:?}");
-    };
-    assert_eq!(policy.input_aggregates, ["order", "pay", "stock"]);
-}
-
-/// A process manager handling the order's `OrderPlaced` and folding its
-/// own `Tracked`, listing `starting`.
-fn manager(starting: &[&str]) -> Protos {
-    let mut p = orders();
-    p.message("pm.PmState").component = Some(pm(starting));
-    p.message("order.OrderPlaced")
-        .events
-        .push(("pm.PmState".to_string(), None));
-    p.message("pm.Tracked")
-        .events
-        .push(("pm.PmState".to_string(), None));
-    p
-}
-
-/// A process manager starts from an event it handles (decision 14.118).
-#[test]
-fn a_starting_type_is_an_event_the_process_manager_handles() {
-    assert_eq!(describe(&manager(&["order.OrderPlaced"])), Ok(2));
-}
-
-/// Its own event is no trigger: it starts nothing, so it is refused as a
-/// starting type, as a type it never names is (C-1040).
-#[test]
-fn the_first_starting_type_it_does_not_handle_is_refused() {
-    for unhandled in ["pm.Tracked", "pm.Nothing"] {
-        let p = manager(&["order.OrderPlaced", unhandled, "pm.Other"]);
-        assert_eq!(
-            describe(&p),
-            Err(CodegenError::Markup(MarkupError::StartingTypeNotHandled {
-                component: "pm.PmState".to_string(),
-                starting_type: unhandled.to_string(),
-            }))
-        );
-    }
-}
-
-/// No policy sends a process manager anything: it takes events only
-/// (decision 14.118), so a command a policy's sends lists that names one
-/// is refused, naming the command and the manager.
-#[test]
-fn a_policy_sending_a_command_to_a_process_manager_is_refused() {
-    let mut p = manager(&["order.OrderPlaced"]);
-    p.message("pm.Nudge").input = Some(input("pm.PmState"));
-    p.message("policies.Nudge").component = Some(Component {
-        sends: vec!["pm.Nudge".to_string()],
-        ..policy("nudge", "pm")
-    });
-    p.message("order.OrderPlaced")
-        .events
-        .push(("policies.Nudge".to_string(), None));
-    assert_eq!(
+    let follows = ["order.OrderPlaced", DELETED];
+    p.message("policies.Ship").component = Some(policy("ship", &follows));
+    assert_eq!(describe(&p), Ok(2));
+    p.message("policies.Ship").component = Some(policy("ship", &[DELETED]));
+    assert!(matches!(
         describe(&p),
-        Err(CodegenError::Markup(MarkupError::InputToProcessManager {
-            message: "pm.Nudge".to_string(),
-            component: "pm.PmState".to_string(),
-            kind: "command".to_string(),
-        }))
-    );
+        Err(CodegenError::Markup(MarkupError::NoEvent { .. }))
+    ));
 }
 
 /// An order policy sending `Hold` to the wallet aggregate, which refuses with
-/// `Insufficient` when `refuses`; the order aggregate takes `facts`.
-fn translating(facts: &[&str], refuses: bool) -> Protos {
+/// `Insufficient` when `refuses`, and `more`.
+fn translating(refuses: bool, more: &[&str]) -> Protos {
     let mut p = orders();
-    p.message("wallet.WalletState").component = Some(aggregate("wallet"));
-    p.message("wallet.Held")
-        .events
-        .push(("wallet.WalletState".to_string(), None));
-    let mut hold = input("wallet.WalletState");
-    if refuses {
-        hold.refuses = vec!["wallet.Insufficient".to_string()];
-        p.message("wallet.Insufficient");
-    }
-    p.message("wallet.Hold").input = Some(hold);
-    for fact in facts {
-        p.message(fact).input = Some(Input {
-            fact: true,
-            ..input("order.OrderState")
-        });
-    }
-    p.message("policies.ToWallet").component = Some(Component {
-        sends: vec!["wallet.Hold".to_string()],
-        ..policy("to-wallet", "wallet")
+    owns(&mut p, "wallet", &["wallet.Held"]);
+    let refusals = refuses.then(|| "wallet.Insufficient".to_string());
+    p.message("wallet.Hold").input = Some(Input {
+        refuses: refusals.into_iter().collect(),
+        ..Default::default()
     });
-    p.message("order.OrderPlaced")
-        .events
-        .push(("policies.ToWallet".to_string(), None));
+    let wallet = p.message("wallet.Aggregate").component.as_mut();
+    wallet.unwrap().takes.push("wallet.Hold".to_string());
+    let sends = ["wallet.Hold"].iter().chain(more);
+    p.message("policies.ToWallet").component = Some(Component {
+        sends: sends.map(|s| s.to_string()).collect(),
+        ..policy("to-wallet", &["order.OrderPlaced"])
+    });
     p
 }
 
-#[test]
-fn a_source_with_a_fact_translates_a_refusal() {
-    assert_eq!(describe(&translating(&["order.StockGone"], true)), Ok(3));
-}
-
-#[test]
-fn a_target_command_that_cannot_refuse_needs_no_fact() {
-    assert_eq!(describe(&translating(&[], false)), Ok(3));
-}
-
-/// A refusal callback answers outputs, possibly none (decision 14.140;
+/// A refusal callback may answer no compensation (decision 14.140;
 /// C-0799 retired): a source that takes no fact is no bar to a policy
-/// sending a command that can refuse.
+/// sending a command, one that can refuse or one that cannot.
 #[test]
-fn a_command_that_can_refuse_needs_no_fact_of_the_source() {
-    assert_eq!(describe(&translating(&[], true)), Ok(3));
+fn a_sent_command_needs_no_fact_of_the_source() {
+    assert_eq!(describe(&translating(true, &[])), Ok(3));
+    assert_eq!(describe(&translating(false, &[])), Ok(3));
 }
 
 /// A policy's sends may list its source's fact, a compensation its refusal
@@ -415,12 +217,243 @@ fn a_command_that_can_refuse_needs_no_fact_of_the_source() {
 /// inputs.
 #[test]
 fn a_policys_sends_may_list_its_sources_fact() {
-    let mut p = translating(&["order.StockGone"], true);
-    p.message("policies.ToWallet")
-        .component
-        .as_mut()
-        .unwrap()
-        .sends
-        .push("order.StockGone".to_string());
-    assert_eq!(describe(&p), Ok(3));
+    assert_eq!(describe(&translating(true, &["order.Record"])), Ok(3));
+}
+
+/// An event is no input: sending one is refused, whoever emits it.
+#[test]
+fn a_policys_sends_may_not_list_an_event() {
+    assert_eq!(
+        describe(&translating(true, &["wallet.Held"])),
+        Err(CodegenError::Markup(MarkupError::SendsNotInput {
+            component: "policies.ToWallet".to_string(),
+            sends: "wallet.Held".to_string(),
+        }))
+    );
+}
+
+/// An `(id_part)` counts in a fact's id alone: on a command it would do
+/// nothing where it stands, so it is refused, naming the field (C-2271); on a
+/// fact its field number reaches the descriptor, ascending, which is what the
+/// receiver hashes.
+#[test]
+fn an_id_part_marks_a_fact_alone() {
+    let mut p = orders();
+    let part = |name: &str, number: u32| Field {
+        number,
+        name: name.to_string(),
+        ty: "string".to_string(),
+        id_part: true,
+        ..Default::default()
+    };
+    p.message("order.Record").fields = vec![part("room", 2), part("night", 1)];
+    let (set, names) = set(&p);
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let described = descriptors(&set, &names, VERSION).unwrap();
+    let descriptor = ComponentDescriptor::decode(described[0].encoded.as_slice()).unwrap();
+    let Some(Kind::Aggregate(order)) = descriptor.kind else {
+        panic!("the order is an aggregate");
+    };
+    assert_eq!(order.facts[0].id_parts, [1, 2]);
+
+    p.message("order.OrderPlaced").fields = vec![part("night", 1)];
+    assert_eq!(
+        lint(&p),
+        Err(CodegenError::Markup(MarkupError::IdPartOnNonFact {
+            message: "order.OrderPlaced".to_string(),
+            field: "night".to_string(),
+        }))
+    );
+}
+
+/// Why (identity-and-streams.md section 3.3): the bytes of a list do not say
+/// where one element ends, so two facts would share an id and the second be lost;
+/// a map has no order, so one fact would be recorded twice. Neither is a part, nor
+/// is a message that holds one, however deep; a message that holds itself is
+/// looked at once. An Any may hold any message, one with a map among them, so it is
+/// no part either. The author is told which field.
+#[test]
+fn a_list_or_a_map_is_no_part_of_an_id_nor_is_a_message_that_holds_one() {
+    let field = |name: &str, number: u32, ty: &str| Field {
+        number,
+        name: name.to_string(),
+        ty: ty.to_string(),
+        ..Default::default()
+    };
+    let list = |name: &str, number: u32, ty: &str| Field {
+        repeated: true,
+        ..field(name, number, ty)
+    };
+    for (ty, repeated, fits) in [
+        ("string", false, true),
+        ("bytes", false, true),
+        ("string", true, false),
+        ("order.Shop", true, false),
+        ("map<string, int64>", false, false),
+        ("order.Shop", false, true),
+        ("order.Shelves", false, false),
+        ("order.Counts", false, false),
+        ("order.Street", false, false),
+        ("order.Itself", false, true),
+        ("order.ItselfAndList", false, false),
+        ("google.protobuf.Any", false, false),
+        ("order.Sealed", false, false),
+    ] {
+        let mut p = orders();
+        p.message("order.Shop").fields = vec![field("name", 1, "string")];
+        p.message("order.Shelves").fields = vec![list("names", 1, "string")];
+        p.message("order.Counts").fields = vec![field("by_name", 1, "map<string, int64>")];
+        p.message("order.Street").fields = vec![
+            field("shop", 1, "order.Shop"),
+            field("shelves", 2, "order.Shelves"),
+        ];
+        p.message("order.Sealed").fields = vec![field("held", 1, "google.protobuf.Any")];
+        p.message("order.Itself").fields =
+            vec![field("name", 1, "string"), field("next", 2, "order.Itself")];
+        p.message("order.ItselfAndList").fields = vec![
+            field("next", 1, "order.ItselfAndList"),
+            list("names", 2, "string"),
+        ];
+        p.message("order.Record").fields = vec![Field {
+            id_part: true,
+            repeated,
+            ..field("place", 1, ty)
+        }];
+        let refused = || {
+            CodegenError::Markup(MarkupError::IdPartFieldType {
+                message: "order.Record".to_string(),
+                field: "place".to_string(),
+            })
+        };
+        let answer = |count| if fits { Ok(count) } else { Err(refused()) };
+        assert_eq!(describe(&p), answer(1), "{ty}, repeated {repeated}");
+        assert_eq!(lint(&p).err(), answer(0).err(), "{ty}, repeated {repeated}");
+    }
+}
+
+/// Why: a fact that no aggregate here takes is another build's to take, by the
+/// descriptor that this one writes, so its marks are judged where it is declared.
+#[test]
+fn a_list_is_no_part_of_the_id_of_a_fact_that_nobody_here_takes() {
+    let mut p = orders();
+    p.message("feed.Seen").input = Some(Input {
+        fact: true,
+        ..Default::default()
+    });
+    p.message("feed.Seen").fields = vec![Field {
+        number: 1,
+        name: "shelves".to_string(),
+        ty: "string".to_string(),
+        repeated: true,
+        id_part: true,
+        ..Default::default()
+    }];
+    let refused = MarkupError::IdPartFieldType {
+        message: "feed.Seen".to_string(),
+        field: "shelves".to_string(),
+    };
+    assert_eq!(lint(&p), Err(CodegenError::Markup(refused)));
+}
+
+/// An aggregate's name is an address's first part: one that is no identifier
+/// (a `:` parts an address) is refused, naming its declaration (C-2270).
+#[test]
+fn an_aggregate_name_that_is_no_identifier_is_refused() {
+    for (name, fits) in [
+        ("order_1", true),
+        ("Order-1", true),
+        ("1order", false),
+        ("or:der", false),
+        ("", false),
+    ] {
+        let mut p = orders();
+        let order = p.message("order.Aggregate").component.as_mut().unwrap();
+        order.aggregate = Some(name.to_string());
+        let refused = CodegenError::Markup(MarkupError::AggregateName {
+            component: "order.Aggregate".to_string(),
+            aggregate: name.to_string(),
+        });
+        assert_eq!(
+            describe(&p),
+            if fits { Ok(1) } else { Err(refused) },
+            "{name}"
+        );
+    }
+}
+
+/// Keeps has one field (component-options.md section 2): two of one type are
+/// two states as two of two types are.
+#[test]
+fn a_second_field_in_keeps_is_refused_whatever_its_type() {
+    for second in ["order.Row", "order.Other"] {
+        let mut p = orders();
+        let order = p.message("order.Aggregate").component.as_mut().unwrap();
+        order.keeps = vec!["order.Row".to_string(), second.to_string()];
+        let refused = MarkupError::Misplaced {
+            message: "order.Aggregate".to_string(),
+            type_name: second.to_string(),
+        };
+        assert_eq!(describe(&p), Err(CodegenError::Markup(refused)));
+    }
+}
+
+/// An ingester is a kind of the spec's that this generator writes nothing
+/// for: one in a file that is only imported is another generation's affair,
+/// and must not stop this one.
+#[test]
+fn an_ingester_in_a_file_not_generated_is_passed_over() {
+    let mut p = orders();
+    p.message("feed.Rates").component = Some(component("INGESTER", "rates"));
+    assert!(matches!(
+        describe(&p),
+        Err(CodegenError::Markup(MarkupError::UnsupportedKind { component, .. })) if component == "feed.Rates"
+    ));
+    p.elsewhere.insert("feed.markers".to_string());
+    assert_eq!(describe(&p), Ok(1));
+    assert_eq!(lint(&p), Ok(vec![]));
+}
+
+/// A fact that its own package's aggregate takes is that aggregate's, not one
+/// that any may take (component-options.md section 7): another aggregate that
+/// takes it too records none of its own events by it, and its layer gives a
+/// sender no second way to address it.
+#[test]
+fn a_fact_taken_at_home_is_not_shared_by_another_taker() {
+    let mut p = orders();
+    owns(&mut p, "wallet", &["wallet.Opened"]);
+    p.message("order.Note").input = Some(Input {
+        fact: true,
+        ..Default::default()
+    });
+    for taker in ["order.Aggregate", "wallet.Aggregate"] {
+        let taker = p.message(taker).component.as_mut().unwrap();
+        taker.takes.push("order.Note".to_string());
+    }
+    let (set, names) = set(&p);
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let described = descriptors(&set, &names, VERSION).unwrap();
+    let wallet = (described.iter())
+        .map(|d| ComponentDescriptor::decode(d.encoded.as_slice()).unwrap())
+        .find_map(|d| match d.kind {
+            Some(Kind::Aggregate(a)) if a.aggregate == "wallet" => Some(a),
+            _ => None,
+        })
+        .unwrap();
+    let note = wallet.facts.iter().find(|f| f.type_name == "order.Note");
+    assert_eq!(note.unwrap().emits, Vec::<String>::new());
+
+    let wire = [
+        ("order", "crate::wire::order"),
+        ("wallet", "crate::wire::wallet"),
+    ];
+    let domain = [
+        ("order", "crate::domain::order"),
+        ("wallet", "crate::domain::wallet"),
+    ];
+    let layers = markup_domain_with(&set, &names, &wire, &domain).unwrap();
+    let sendable = |package: &str| {
+        let layer = layers.iter().find(|l| l.package == package).unwrap();
+        layer.source.matches("Sendable for Note").count()
+    };
+    assert_eq!((sendable("order"), sendable("wallet")), (1, 0));
 }

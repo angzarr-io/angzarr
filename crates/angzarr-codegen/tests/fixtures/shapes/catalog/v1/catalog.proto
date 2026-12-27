@@ -1,4 +1,4 @@
-// A component whose state is its anchor, and a type another package's
+// A component that declares no state, and a type another package's
 // component holds (shapes.order.v1 holds its Item).
 syntax = "proto3";
 package shapes.catalog.v1;
@@ -8,14 +8,19 @@ import "io/angzarr/v1/types.proto";
 import "io/angzarr/codegen/v1/codegen.proto";
 import "shapes/common/v1/common.proto";
 
-message CatalogState {
+message Catalog {
   option (io.angzarr.v1.component) = {
     component_name: "catalog"
     aggregate: {aggregate: "catalog"}
   };
+  message Takes {
+    ListItem list_item = 1;
+  }
+}
 
+message Stock {
   repeated Item items = 1;
-  map<string, uint32> stock = 2;
+  map<string, uint32> counts = 2;
 }
 
 message Item {
@@ -25,25 +30,25 @@ message Item {
 }
 
 message ListItem {
-  option (io.angzarr.v1.command) = {
-    component: "shapes.catalog.v1.CatalogState"
-    emits: ["shapes.catalog.v1.ItemListed"]
-    refuses: "shapes.catalog.v1.ItemRefused"
-  };
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    ItemListed item_listed = 1;
+  }
+  message Refuses {
+    ItemRefused item_refused = 1;
+  }
 
   Item item = 1;
   io.angzarr.v1.UUID listing = 2 [(io.angzarr.codegen.v1.field) = {id_type: "ListingId"}];
 }
 
 message ItemListed {
-  option (io.angzarr.v1.event) = {component: "shapes.catalog.v1.CatalogState"};
-
   Item item = 1;
   io.angzarr.v1.UUID listing = 2 [(io.angzarr.codegen.v1.field) = {id_type: "ListingId"}];
+  Stock stock = 3;
 }
 
 message ItemRefused {
-
   string kind = 1;
   // A oneof's arms are not the refusal's args: only `kind` is.
   oneof clash {

@@ -63,9 +63,9 @@ fn generate() {
     );
     let app = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-into-seam"));
     let config = app.join("angzarr.yaml");
-    std::fs::write(
+    crate::disk::write(
         &config,
-        "schema_version: 1\
+        "schema_version: 7\
          \ncomponent:\
          \n  - name: wallet\
          \n    kind: aggregate\
@@ -86,7 +86,7 @@ fn generate() {
     let told = app_into(&out, &config, &buyin, &includes, VERSION).unwrap();
     let config_named = format!("cargo:rerun-if-changed={}", config.display());
     assert!(told.contains(&config_named), "{told:?}");
-    let descriptors = std::fs::read_to_string(app.join("angzarr-descriptors.rs")).unwrap();
+    let descriptors = crate::disk::read_to_string(app.join("angzarr-descriptors.rs")).unwrap();
     assert!(!descriptors.contains(ENV_VERSION), "{descriptors}");
     assert!(descriptors.contains(VERSION), "{descriptors}");
 }

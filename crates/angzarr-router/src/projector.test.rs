@@ -2,8 +2,9 @@
 //! dispatch (engine.go ProjectorDispatch.Dispatch + features/projector.go):
 //! one instance folds every declared page (C-0086), undeclared aggregates fold
 //! nothing but still finish (C-0032), unhandled event types are skipped
-//! (C-0031). The answer is the projection payload alone (decision 14.78).
+//! (C-0031). The answer is what the finisher publishes, and no state (ruling 562).
 
+use angzarr_proto::time::{Timestamp, WireTime};
 use std::sync::{Arc, Mutex};
 
 use angzarr_proto::Any;
@@ -54,7 +55,7 @@ fn book(aggregate: &str, pages: Vec<pb::EventPage>) -> cpb::ProjectRequest {
     project(run(aggregate, pages))
 }
 
-/// A projection payload carrying `count`, as the counting finishers answer.
+/// A published payload carrying `count`, as the counting finishers answer.
 fn counted(count: usize) -> Any {
     Any {
         type_url: type_url("test.Count"),
@@ -64,7 +65,9 @@ fn counted(count: usize) -> Any {
 
 /// The count a counting finisher answered.
 fn count(answer: &cpb::ProjectResponse) -> u64 {
-    let payload = answer.projection.as_ref().expect("a projection");
+    let [payload] = &answer.publish[..] else {
+        panic!("one payload published: {answer:?}");
+    };
     String::from_utf8(payload.value.to_vec())
         .unwrap()
         .parse()
@@ -76,11 +79,12 @@ fn count(answer: &cpb::ProjectResponse) -> u64 {
 /// aggregate.
 fn counting_projector(aggregates: Option<&[&str]>) -> ProjectorDispatch<Folded> {
     let mut d = ProjectorDispatch::new("write-model", Folded::default)
-        .on_event(&cover_full_name(), fold_cover);
+        .on_event(&cover_full_name(), fold_cover)
+        .on_event(&tombstone_name(), |_, _, _| Ok(()));
     if let Some(ds) = aggregates {
         d = d.for_aggregates(ds.iter().copied());
     }
-    d.finish(|p, _events| Ok(counted(p.entries.len())))
+    d.finish(|p, _events| Ok(vec![counted(p.entries.len())]))
 }
 
 fn cover_pages(aggregate: &str, n: usize) -> Vec<pb::EventPage> {
@@ -140,7 +144,7 @@ fn a_meta_event_page_is_skipped() {
 #[test]
 fn undeclared_aggregate_folds_nothing_but_finishes() {
     // for_aggregates("order") with a run in "inventory": no page folds
-    // (C-0032), but Finish still runs and answers its projection.
+    // (C-0032), but Finish still runs.
     let proj = counting_projector(Some(&["order"]))
         .dispatch(&book("inventory", cover_pages("inventory", 3)))
         .expect("dispatch");
@@ -196,19 +200,19 @@ fn a_run_with_no_cover_is_read_with_an_empty_cover() {
     assert_eq!(count(&proj), 0, "no run");
 }
 
-// Decision 14.78: without a finisher there is no payload to answer; the
-// coordinator builds the Projection record itself.
+// Without a finisher nothing is published: the answer says only that the run
+// is done.
 #[test]
-fn no_finish_answers_no_projection() {
+fn no_finish_publishes_nothing() {
     let proj = ProjectorDispatch::new("write-model", Folded::default)
         .on_event(&cover_full_name(), fold_cover)
         .dispatch(&book("order", cover_pages("order", 3)))
         .expect("dispatch");
-    assert_eq!(proj, cpb::ProjectResponse { projection: None });
+    assert_eq!(proj, cpb::ProjectResponse::default());
 }
 
 #[test]
-fn finish_answers_its_payload_seeing_the_run() {
+fn finish_publishes_seeing_the_run() {
     let proj = ProjectorDispatch::new("write-model", Folded::default)
         .on_event(&cover_full_name(), fold_cover)
         .finish(|p, events| {
@@ -216,21 +220,23 @@ fn finish_answers_its_payload_seeing_the_run() {
                 events.cover.as_ref().map(|c| c.aggregate.as_str()),
                 Some("order")
             );
-            Ok(cover_any(&p.entries.join(",")))
+            Ok(vec![cover_any(&p.entries.join(","))])
         })
         .dispatch(&book("order", cover_pages("order", 2)))
         .expect("dispatch");
-    assert_eq!(proj.projection, Some(cover_any("order,order")));
+    assert_eq!(proj.publish, [cover_any("order,order")]);
 }
 
 #[test]
 fn accessors_report_name_and_registered_types() {
     let d = counting_projector(None);
     assert_eq!(d.name(), "write-model");
-    assert_eq!(d.event_types(), vec![cover_full_name()]);
+    let deleted = "io.angzarr.v1.StreamDeleted".to_string();
+    let types: std::collections::BTreeSet<String> = d.event_types().into_iter().collect();
+    assert_eq!(types, [cover_full_name(), deleted].into());
 }
 
-// Owner ruling 2026-10-19: any fold of accepted events that fails is a
+// Owner ruling: any fold of accepted events that fails is a
 // handler bug, named by its page and the projection type. Decision 14.37:
 // it is ANGZARR_REASON_FOLD_FAILED, the fold's own failure its cause as a
 // key and args (none for an unclassified error, whose text stays in the
@@ -284,7 +290,7 @@ fn a_failing_fold_is_a_handler_bug_naming_its_page() {
             "/test.Board",
         );
         let caused: Vec<(&str, &str)> = err
-            .extras
+            .args
             .iter()
             .filter(|(k, _)| k.as_str() == "cause" || k.starts_with("cause."))
             .map(|(k, v)| (k.as_str(), v.as_str()))
@@ -293,10 +299,33 @@ fn a_failing_fold_is_a_handler_bug_naming_its_page() {
     }
 }
 
-// A projector handler that panics is caught: a failing fold whose cause is
-// ANGZARR_REASON_HANDLER_PANICKED (decision 14.37).
+// C-1485, C-1138: what a projector's handler says may pass leaves the router
+// under the status it gave, as any handler's does: ANGZARR_REASON_FOLD_FAILED
+// is INTERNAL, which is never tried again.
 #[test]
-fn a_panicking_fold_handler_is_a_fold_failure_caused_by_handler_panicked() {
+fn a_fold_failure_that_may_pass_keeps_its_status() {
+    use crate::error::{CodedError, RetryableStatus};
+    for status in [
+        RetryableStatus::Unavailable,
+        RetryableStatus::DeadlineExceeded,
+        RetryableStatus::ResourceExhausted,
+    ] {
+        let failure = move || CodedError::retryable_bug(status, "board-away", []);
+        let err = ProjectorDispatch::new("write-model", Folded::default)
+            .on_event(&cover_full_name(), move |_p, _any, _ctx| {
+                Err(failure().into())
+            })
+            .dispatch(&book("order", cover_pages("order", 1)))
+            .expect_err("the handler failed");
+        assert_eq!(err, failure());
+    }
+}
+
+// A projector handler that panics has crashed, as any handler that does: it is
+// UNAVAILABLE, for the event to be tried again (C-1485), and never
+// ANGZARR_REASON_FOLD_FAILED, which would not be.
+#[test]
+fn a_panicking_fold_handler_is_a_crash() {
     let err = ProjectorDispatch::new("write-model", Folded::default)
         .with_projection_type("test.Board")
         .on_event(&cover_full_name(), |_p, _any, _ctx| {
@@ -304,11 +333,7 @@ fn a_panicking_fold_handler_is_a_fold_failure_caused_by_handler_panicked() {
         })
         .dispatch(&book("order", cover_pages("order", 1)))
         .expect_err("the handler panicked");
-    assert_eq!(err.code, "ANGZARR_REASON_FOLD_FAILED");
-    assert_eq!(
-        err.extras.get("cause").map(String::as_str),
-        Some("ANGZARR_REASON_HANDLER_PANICKED")
-    );
+    assert_eq!(err, crate::error::CodedError::panicked());
 }
 
 #[test]
@@ -317,7 +342,7 @@ fn a_finish_failure_is_not_a_fold_failure() {
         .finish(|_p, _events| Err(HandlerError::Other("boom".to_string())))
         .dispatch(&book("order", cover_pages("order", 1)))
         .expect_err("finish failed");
-    assert_eq!(err.code, AngzarrReason::UnhandledHandlerError.as_str_name());
+    assert_eq!(err.key, AngzarrReason::UnhandledHandlerError.as_str_name());
 }
 
 // Each fold sees its page's place: the run's cover (root) and the page's
@@ -334,7 +359,7 @@ fn folds_observe_the_run_cover_and_page_sequence() {
                     .and_then(|c| c.root.clone())
                     .map(|r| r.value.to_vec()),
                 ctx.sequence.sequence,
-                ctx.meta.and_then(|m| m.recorded_at),
+                ctx.recorded_at(),
             ));
             Ok(())
         },
@@ -342,12 +367,9 @@ fn folds_observe_the_run_cover_and_page_sequence() {
     let mut events = run("order", cover_pages("order", 2));
     events.cover.as_mut().unwrap().root = Some(uuid_of(9));
     events.pages[0].sequence = Some(pb::Sequence::at(4));
-    let recorded_at = prost_types::Timestamp {
-        seconds: 1_700_000_000,
-        nanos: 0,
-    };
+    let recorded_at = Timestamp::constant(1_700_000_000, 0);
     events.pages[0].meta = Some(pb::EventMeta {
-        recorded_at: Some(recorded_at),
+        recorded_at: Some(WireTime::of(recorded_at)),
         ..Default::default()
     });
     d.dispatch(&project(events)).expect("dispatch");
@@ -367,7 +389,10 @@ fn folds_observe_the_run_cover_and_page_sequence() {
 /// A run of `before` events, a tombstone, then `after` events, numbered.
 fn purged_run(before: usize, after: usize) -> Vec<pb::EventPage> {
     let mut pages = cover_pages("order", before);
-    pages.push(angzarr_ports::tombstone::page(before as u64));
+    pages.push(angzarr_ports::tombstone::page(
+        before as u64,
+        Default::default(),
+    ));
     pages.extend(cover_pages("order", after));
     for (seq, page) in pages.iter_mut().enumerate() {
         page.sequence = Some(pb::Sequence::at(seq as u64));
@@ -375,11 +400,10 @@ fn purged_run(before: usize, after: usize) -> Vec<pb::EventPage> {
     pages
 }
 
-/// The tombstone's registered type name: how a projector that keeps state
-/// outside its projection opts into being handed it.
+/// The tombstone's registered type name.
 fn tombstone_name() -> String {
     use prost::Name;
-    angzarr_ports::tombstone::StreamClosed::full_name()
+    angzarr_ports::tombstone::StreamDeleted::full_name()
 }
 
 #[test]
@@ -393,7 +417,7 @@ fn a_tombstone_resets_the_projection_before_what_follows_folds() {
 #[test]
 fn the_latest_of_several_tombstones_resets() {
     let mut pages = purged_run(2, 1);
-    pages.push(angzarr_ports::tombstone::page(4));
+    pages.push(angzarr_ports::tombstone::page(4, Default::default()));
     pages.extend(cover_pages("order", 3));
     let proj = counting_projector(None)
         .dispatch(&book("order", pages))
@@ -430,12 +454,37 @@ fn a_projector_with_a_tombstone_handler_is_handed_it_after_the_reset() {
     assert_eq!(count(&proj), 2);
 }
 
+/// Ruling 421: a stream's delete or its end that a projector has no handler
+/// for is never passed over: it fails, once, so that the event is kept as a
+/// dead letter until a handler is written.
 #[test]
-fn a_projector_with_no_tombstone_handler_skips_it_without_a_handler_warning() {
-    let proj = counting_projector(None)
-        .dispatch(&book("order", purged_run(0, 2)))
-        .expect("dispatch");
-    assert_eq!(count(&proj), 2);
+fn a_projector_with_no_handler_for_an_end_fails_unimplemented() {
+    use prost::Name;
+    let ended = pb::EventPage {
+        body: Some(pb::event_page::Body::MetaEvent(pb::MetaEvent {
+            kind: Some(pb::meta_event::Kind::Ended(pb::StreamEnded {})),
+        })),
+        ..Default::default()
+    };
+    let ends = [
+        (
+            tombstone_name(),
+            angzarr_ports::tombstone::page(3, Default::default()),
+        ),
+        (pb::StreamEnded::full_name(), ended),
+    ];
+    for (name, page) in ends {
+        let unwritten = ProjectorDispatch::new("write-model", Folded::default)
+            .on_event(&cover_full_name(), fold_cover);
+        let failed = unwritten
+            .dispatch(&book("order", vec![page.clone()]))
+            .expect_err("nothing answers it");
+        assert_eq!(failed.code, crate::error::Code::Unimplemented);
+        assert_eq!(failed.key, "angzarr-router-answer-unwritten");
+        assert_eq!(failed.args.get("event_type"), Some(&name));
+        let written = unwritten.on_event(&name, |_, _, _| Ok(()));
+        assert!(written.dispatch(&book("order", vec![page])).is_ok());
+    }
 }
 
 // An incoming type matches by the fully-qualified name after the last `/`,

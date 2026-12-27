@@ -10,6 +10,8 @@ mod handle;
 mod handle_sync;
 mod health;
 mod limits;
+#[path = "../../src/on_tokio.test.rs"]
+mod on_tokio;
 mod runtime_health;
 mod stop;
 mod subscribe;

@@ -9,8 +9,10 @@
 //! The status message IS the key; a wrapped cause is flattened into the
 //! args as `cause` and `cause.<arg>`; no constructor takes or carries text.
 
+use std::collections::BTreeMap;
+
 use super::*;
-use angzarr_proto::v1 as pb;
+use angzarr_proto::v1::{self as pb, reason_args};
 
 fn arg(name: &str, value: &str) -> (String, String) {
     (name.to_string(), value.to_string())
@@ -35,11 +37,11 @@ fn every_constructor() -> Vec<(&'static str, CodedError)> {
     vec![
         (
             "internal",
-            CodedError::keyed(AngzarrReason::NoHandlersRegistered, []),
+            CodedError::spec(AngzarrReason::NoHandlersRegistered, []),
         ),
         (
             "internal with args",
-            CodedError::keyed(
+            CodedError::spec(
                 AngzarrReason::DuplicateComponent,
                 [
                     arg(reason_args::REGISTERED, "order"),
@@ -49,7 +51,7 @@ fn every_constructor() -> Vec<(&'static str, CodedError)> {
         ),
         (
             "unimplemented",
-            CodedError::keyed(AngzarrReason::NoComponentOfKind, []),
+            CodedError::spec(AngzarrReason::NoComponentOfKind, []),
         ),
         (
             "unknown_type",
@@ -100,26 +102,6 @@ fn every_constructor() -> Vec<(&'static str, CodedError)> {
 
 // --- decision 14.37: a key and args, never English ------------------------------
 
-#[test]
-fn every_constructors_status_message_is_its_code() {
-    let wrong: Vec<String> = every_constructor()
-        .into_iter()
-        .filter(|(_, err)| err.status_message() != err.code || err.code.is_empty())
-        .map(|(name, err)| {
-            format!(
-                "{name}: status message {:?}, code {:?}",
-                err.status_message(),
-                err.code
-            )
-        })
-        .collect();
-    assert!(
-        wrong.is_empty(),
-        "the gRPC status message IS the reason key (decision 14.37):\n{}",
-        wrong.join("\n")
-    );
-}
-
 /// Every arg the router answers a spec key with is one the key declares
 /// on its `(io.angzarr.v1.reason)` option (decision 14.60), a flattened
 /// `cause.<arg>` counting as `cause`; a handler's own code (not a spec key)
@@ -128,16 +110,16 @@ fn every_constructors_status_message_is_its_code() {
 fn every_spec_keys_args_are_the_ones_it_declares() {
     let mut checked = 0;
     for (name, err) in every_constructor() {
-        let Some(declared) = angzarr_proto::reason_key_args(&err.code) else {
+        let Some(declared) = angzarr_proto::reason_key_args(&err.key) else {
             continue;
         };
         checked += 1;
-        for arg in err.extras.keys() {
+        for arg in err.args.keys() {
             let base = arg.split_once('.').map_or(arg.as_str(), |(base, _)| base);
             assert!(
                 declared.contains(&base),
                 "{name}: {} answers {arg}, which it does not declare ({declared:?})",
-                err.code
+                err.key
             );
         }
     }
@@ -162,16 +144,16 @@ fn shown_value(value: &str) -> String {
 }
 
 // In process too, an error shows as its code then its args, ` name=value`
-// each (owner's clarification of 2026-10-29), a value quoted where it
+// each (owner's clarification), a value quoted where it
 // would not parse back.
 #[test]
 fn every_error_displays_as_its_code_then_its_args() {
     let wrong: Vec<String> = every_constructor()
         .into_iter()
         .filter_map(|(name, err)| {
-            let expected: String = std::iter::once(err.code.clone())
+            let expected: String = std::iter::once(err.key.clone())
                 .chain(
-                    err.extras
+                    err.args
                         .iter()
                         .map(|(k, v)| format!(" {k}={}", shown_value(v))),
                 )
@@ -188,26 +170,17 @@ fn every_error_displays_as_its_code_then_its_args() {
     );
 }
 
-#[test]
-fn a_bug_displays_its_cause_flattened() {
-    let err = CodedError::bug("LEDGER_OFFLINE", [arg("ledger", "main")]);
-    assert_eq!(
-        err.to_string(),
-        "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR cause=LEDGER_OFFLINE cause.ledger=main"
-    );
-}
-
 // A handler's unclassified error is a bug with no cause: what escaped stays
 // in the handler's own log (C-0669).
 #[test]
 fn an_unclassified_handler_errors_text_never_leaves_the_handler() {
     let err = map_handler_error(HandlerError::Other("connection reset".to_string()));
-    assert_eq!(err.grpc, GrpcCode::Internal);
-    assert_eq!(err.code, AngzarrReason::UnhandledHandlerError.as_str_name());
+    assert_eq!(err.code, Code::Internal);
+    assert_eq!(err.key, AngzarrReason::UnhandledHandlerError.as_str_name());
     assert!(
-        !err.extras.contains_key(reason_args::CAUSE),
+        !err.args.contains_key(reason_args::CAUSE),
         "no cause: {:?}",
-        err.extras
+        err.args
     );
     let carried = format!("{err:?}");
     assert!(
@@ -217,14 +190,15 @@ fn an_unclassified_handler_errors_text_never_leaves_the_handler() {
 }
 
 // A panic's cause is ANGZARR_REASON_HANDLER_PANICKED; its message stays in the handler's
-// log (decision 14.37).
+// log (decision 14.37). It is UNAVAILABLE: a crash may pass, so the sender is
+// told that the same message sent again may help (C-0786).
 #[test]
 fn a_panic_is_unhandled_handler_error_caused_by_handler_panicked() {
     let err = CodedError::panicked();
-    assert_eq!(err.grpc, GrpcCode::Internal);
-    assert_eq!(err.code, AngzarrReason::UnhandledHandlerError.as_str_name());
+    assert_eq!(err.code, Code::Unavailable);
+    assert_eq!(err.key, AngzarrReason::UnhandledHandlerError.as_str_name());
     assert_eq!(
-        err.extras,
+        err.args,
         [arg("cause", "ANGZARR_REASON_HANDLER_PANICKED")].into(),
         "the panic's cause"
     );
@@ -292,9 +266,9 @@ fn a_commands_refusal_is_its_answer_and_its_bugs_are_statuses() {
     assert_eq!(panicked, CodedError::panicked());
 }
 
-// Where nothing may refuse (a fact, a policy, a process manager, a
-// projector), a refusal is the bug it is: UNHANDLED_HANDLER_ERROR, its
-// cause the refusal's key, the object dropped (C-0875).
+// Where nothing may refuse (a fact, a policy, a projector), a refusal is the
+// bug it is: UNHANDLED_HANDLER_ERROR, its cause the refusal's key, the object
+// dropped (C-0875).
 #[test]
 fn a_refusal_where_nothing_may_refuse_is_a_bug_caused_by_its_key() {
     let expected = CodedError::bug("test.wallet.InsufficientFunds", []);
@@ -306,67 +280,6 @@ fn a_refusal_where_nothing_may_refuse_is_a_bug_caused_by_its_key() {
         map_handler_error(HandlerError::Refused(Refusal::new(typed_refusal()))),
         expected
     );
-}
-
-// Decision 14.160: a payload that does not decode is one key, DATA_LOSS for
-// every kind (the bytes are not what their type says, so no resend mends
-// them), naming where it sat, its type URL, the type it was decoded as,
-// and prost's own text as ext_err_txt.
-#[test]
-fn undecodable_bytes_name_the_kind_type_and_decoders_text() {
-    let err = CodedError::undecodable(
-        PayloadKind::Fact,
-        "/io.angzarr.v1.EventBook",
-        "io.angzarr.v1.EventBook",
-        &decode_error().to_string(),
-    );
-    assert_eq!(err.grpc, GrpcCode::DataLoss);
-    assert_eq!(err.code, AngzarrReason::PayloadUndecodable.as_str_name());
-    assert_eq!(
-        err.extras,
-        [
-            arg("kind", "fact"),
-            arg("type_url", "/io.angzarr.v1.EventBook"),
-            arg("message_type", "io.angzarr.v1.EventBook"),
-            arg("ext_err_txt", &decode_error().to_string()),
-        ]
-        .into()
-    );
-}
-
-// The `kind` arg names where the payload sat, never the key (decision
-// 14.160): each kind its own spelling.
-#[test]
-fn each_payload_kind_has_its_arg_value() {
-    let kinds = [
-        (PayloadKind::Event, "event"),
-        (PayloadKind::Snapshot, "snapshot"),
-        (PayloadKind::Command, "command"),
-        (PayloadKind::Fact, "fact"),
-    ];
-    for (kind, value) in kinds {
-        assert_eq!(kind.as_str(), value);
-    }
-}
-
-// Decision 14.37: the fold's own failure is its `cause`, flattened; the
-// `fold_message` text entry is gone.
-#[test]
-fn a_fold_failures_own_failure_is_its_cause_not_text() {
-    let cause = pb::Diagnostic::with_text_args("BAD_VARINT", [arg("offset", "3")]);
-    let err = CodedError::fold_failed(
-        AngzarrReason::FoldFailed,
-        FoldAt::Page {
-            sequence: 7,
-            type_url: "/test.Evt",
-        },
-        "/test.State",
-        Some(&cause),
-    );
-    let extra = |key: &str| err.extras.get(key).map(String::as_str);
-    assert_eq!(extra("cause"), Some("BAD_VARINT"), "{:?}", err.extras);
-    assert_eq!(extra("cause.offset"), Some("3"), "{:?}", err.extras);
-    assert_eq!(extra("fold_message"), None, "no fold text");
 }
 
 /// The keys reasons.proto says are "Raised by the router" (decision
@@ -397,8 +310,8 @@ fn router_reasons() -> Vec<AngzarrReason> {
 /// until the router answers it.
 fn answer(reason: AngzarrReason) -> String {
     match reason {
-        AngzarrReason::HandlerPanicked => CodedError::panicked().extras[reason_args::CAUSE].clone(),
-        _ => answered(reason).code,
+        AngzarrReason::HandlerPanicked => CodedError::panicked().args[reason_args::CAUSE].clone(),
+        _ => answered(reason).key,
     }
 }
 
@@ -424,64 +337,36 @@ fn answered(reason: AngzarrReason) -> CodedError {
         AngzarrReason::UnknownCommandType | AngzarrReason::NoFactHandler => {
             CodedError::unknown_type(reason, "/a.Sent")
         }
-        AngzarrReason::NoComponentOfKind => CodedError::keyed(reason, []),
+        AngzarrReason::NoComponentOfKind => CodedError::spec(reason, []),
         AngzarrReason::NoRefusalHandler
         | AngzarrReason::NoHandlersRegistered
-        | AngzarrReason::DuplicateComponent => CodedError::keyed(reason, []),
+        | AngzarrReason::DuplicateComponent => CodedError::spec(reason, []),
         other => unreachable!("{other:?} is not raised by the router"),
     }
 }
 
+/// The status `reason`'s option declares.
+fn status_of(reason: AngzarrReason) -> Option<Code> {
+    reason
+        .surface()
+        .and_then(angzarr_proto::ReasonSurface::status)
+}
+
 // Decision 14.65: each key travels under the status its (reason) option
-// declares, generated into angzarr-proto, never one typed here.
+// declares, generated into angzarr-proto, never one typed here; but for the
+// key that is only ever a cause.
 #[test]
 fn every_router_key_travels_under_its_declared_status() {
     for reason in ROUTER_KEYS {
-        let declared = GrpcCode::of_surface(reason.surface());
+        let declared = status_of(reason);
         assert!(declared.is_some(), "{reason:?} travels as a status");
-        let carrier = match reason {
-            // A cause only: it travels as the bug it is the cause of.
-            AngzarrReason::HandlerPanicked => AngzarrReason::UnhandledHandlerError,
-            _ => reason,
+        let travels = match reason {
+            // A cause only, under the status a crash has (reason-keys.md
+            // section 8.2).
+            AngzarrReason::HandlerPanicked => Some(Code::Unavailable),
+            _ => declared,
         };
-        assert_eq!(
-            Some(answered(reason).grpc),
-            GrpcCode::of_surface(carrier.surface()),
-            "{reason:?}"
-        );
-    }
-}
-
-#[test]
-fn a_status_is_its_wire_number_and_readiness_is_none() {
-    use angzarr_proto::google::rpc::Code;
-    use angzarr_proto::ReasonSurface;
-    for (status, code) in [
-        (Code::InvalidArgument, GrpcCode::InvalidArgument),
-        (Code::FailedPrecondition, GrpcCode::FailedPrecondition),
-        (Code::Aborted, GrpcCode::Aborted),
-        (Code::Unimplemented, GrpcCode::Unimplemented),
-        (Code::Internal, GrpcCode::Internal),
-        (Code::Unavailable, GrpcCode::Unavailable),
-        (Code::DataLoss, GrpcCode::DataLoss),
-    ] {
-        assert_eq!(
-            GrpcCode::of_surface(Some(ReasonSurface::GrpcStatus(status))),
-            Some(code)
-        );
-    }
-    assert_eq!(GrpcCode::of_surface(Some(ReasonSurface::Readiness)), None);
-    assert_eq!(GrpcCode::of_surface(None), None);
-    assert_eq!(
-        GrpcCode::of_surface(Some(ReasonSurface::GrpcStatus(Code::Ok))),
-        None,
-        "OK is no status the router emits"
-    );
-    for n in 2..=15 {
-        assert_eq!(GrpcCode::from_wire(n).map(|c| c as i32), Some(n));
-    }
-    for n in [0, 1, 16, 100, -1] {
-        assert_eq!(GrpcCode::from_wire(n), None, "{n}");
+        assert_eq!(Some(answered(reason).code), travels, "{reason:?}");
     }
 }
 
@@ -497,8 +382,8 @@ fn the_router_answers_exactly_the_router_raised_keys() {
     let unanswered: Vec<String> = every_constructor()
         .into_iter()
         .flat_map(|(name, err)| {
-            let keys = std::iter::once(err.code.clone())
-                .chain(err.extras.get(reason_args::CAUSE).cloned());
+            let keys =
+                std::iter::once(err.key.clone()).chain(err.args.get(reason_args::CAUSE).cloned());
             keys.map(move |key| (name, key)).collect::<Vec<_>>()
         })
         .filter(|(_, key)| key.starts_with("ANGZARR_REASON_"))
@@ -533,65 +418,24 @@ fn every_router_reason_is_a_prefixed_screaming_snake_key_listed_once() {
 
 // --- the mapping table ------------------------------------------------------------
 
-// Owner ruling 2026-10-19: a fold failing on an accepted event is a
-// handler bug, named by the event and the state it folded into; decision
-// 14.37 gives it its own key.
-#[test]
-fn fold_failed_is_internal_naming_the_event_and_state() {
-    let err = CodedError::fold_failed(
-        AngzarrReason::FoldFailed,
-        FoldAt::Page {
-            sequence: 7,
-            type_url: "/test.Evt",
-        },
-        "/test.State",
-        None,
-    );
-    assert_eq!(err.grpc, GrpcCode::Internal);
-    assert_eq!(err.code, "ANGZARR_REASON_FOLD_FAILED");
-    let extra = |key: &str| err.extras.get(key).map(String::as_str);
-    assert_eq!(extra(reason_args::SEQUENCE), Some("7"));
-    assert_eq!(extra(reason_args::TYPE_URL), Some("/test.Evt"));
-    assert_eq!(extra(reason_args::STATE_TYPE_URL), Some("/test.State"));
-    assert_eq!(extra(reason_args::FIRST_SEQUENCE), None);
-    assert_eq!(extra(reason_args::CAUSE), None, "no cause, no key");
-}
-
-#[test]
-fn an_unlocated_fold_failure_names_the_batchs_range() {
-    let err = CodedError::fold_failed(
-        AngzarrReason::FoldFailedEmitted,
-        FoldAt::Range { first: 3, last: 5 },
-        "",
-        None,
-    );
-    assert_eq!(err.grpc, GrpcCode::Internal);
-    assert_eq!(err.code, "ANGZARR_REASON_FOLD_FAILED_EMITTED");
-    let extra = |key: &str| err.extras.get(key).map(String::as_str);
-    assert_eq!(extra(reason_args::FIRST_SEQUENCE), Some("3"));
-    assert_eq!(extra(reason_args::LAST_SEQUENCE), Some("5"));
-    assert_eq!(extra(reason_args::SEQUENCE), None);
-    assert_eq!(extra(reason_args::STATE_TYPE_URL), Some(""));
-}
-
 // A request the router hosts no component for: a misroute or a stale
 // deployment, not a malformed payload (C-0670).
 #[test]
 fn no_component_for_the_request_is_unimplemented() {
-    let err = CodedError::keyed(AngzarrReason::NoComponentOfKind, []);
+    let err = CodedError::spec(AngzarrReason::NoComponentOfKind, []);
     assert_eq!(
-        err.grpc,
-        GrpcCode::Unimplemented,
+        err.code,
+        Code::Unimplemented,
         "misrouted request / stale deployment, not a malformed payload"
     );
-    assert_eq!(err.code, "ANGZARR_REASON_NO_COMPONENT_OF_KIND");
+    assert_eq!(err.key, "ANGZARR_REASON_NO_COMPONENT_OF_KIND");
 }
 
 // The router's own errors on malformed input are bugs (owner ruling on
-// decision 14.37, 2026-10-29): INTERNAL, never a policy's OnRefused.
+// decision 14.37): INTERNAL, never a policy's OnRefused.
 #[test]
 fn the_routers_own_malformed_input_is_a_bug() {
-    crate::test_support::assert_bug(&CodedError::keyed(AngzarrReason::NoRefusalHandler, []));
+    crate::test_support::assert_bug(&CodedError::spec(AngzarrReason::NoRefusalHandler, []));
     crate::test_support::assert_bug(&CodedError::unknown_type(
         AngzarrReason::UnknownCommandType,
         "/a.B",
@@ -610,83 +454,7 @@ fn coded_handler_error_passes_through_unchanged() {
     assert_eq!(mapped, original);
 }
 
-// Decision 14.37: a handler's bug goes out as ANGZARR_REASON_UNHANDLED_HANDLER_ERROR
-// (INTERNAL), the handler's own code and args its cause, flattened as
-// `cause=<code>` and `cause.<arg>=<value>`.
-#[test]
-fn a_bug_is_unhandled_handler_error_with_the_handlers_code_as_its_cause() {
-    let err = CodedError::bug("LEDGER_INVARIANT_BROKEN", [arg("balance", "-1")]);
-    assert_eq!(err.grpc, GrpcCode::Internal);
-    assert_eq!(err.code, AngzarrReason::UnhandledHandlerError.as_str_name());
-    assert_eq!(
-        err.extras,
-        [
-            arg("cause", "LEDGER_INVARIANT_BROKEN"),
-            arg("cause.balance", "-1"),
-        ]
-        .into()
-    );
-    assert_eq!(reason_args::CAUSE, "cause");
-}
-
-// --- the statuses a handler picks (owner ruling, 2026-10-29) ---------------------
-
-// The statuses a handler may pick for a retryable bug, and their wire codes.
-const RETRYABLE_STATUSES: [(RetryableStatus, GrpcCode); 3] = [
-    (RetryableStatus::Unavailable, GrpcCode::Unavailable),
-    (
-        RetryableStatus::DeadlineExceeded,
-        GrpcCode::DeadlineExceeded,
-    ),
-    (
-        RetryableStatus::ResourceExhausted,
-        GrpcCode::ResourceExhausted,
-    ),
-];
-
-// The wire numbers are google.rpc.Code's.
-#[test]
-fn deadline_exceeded_and_resource_exhausted_carry_their_wire_numbers() {
-    assert_eq!(GrpcCode::DeadlineExceeded as i32, 4);
-    assert_eq!(GrpcCode::ResourceExhausted as i32, 8);
-}
-
-#[test]
-fn a_bug_stays_internal_with_its_cause() {
-    let err = CodedError::bug("LEDGER_OFFLINE", [arg("ledger", "main")]);
-    assert_eq!(err.grpc, GrpcCode::Internal);
-    assert_eq!(err.code, AngzarrReason::UnhandledHandlerError.as_str_name());
-    assert_eq!(
-        err.extras,
-        [arg("cause", "LEDGER_OFFLINE"), arg("cause.ledger", "main")].into()
-    );
-}
-
-// Decision 14.37 (owner's rulings, 2026-10-29, latest): a bug the handler
-// marks retryable (its ledger service is down) goes out under the status
-// the handler PICKS, under ANGZARR_REASON_UNHANDLED_HANDLER_ERROR with its own code and
-// args as the cause. Never OnRefused.
-#[test]
-fn a_retryable_bug_goes_out_under_the_status_the_handler_picks() {
-    for (status, grpc) in RETRYABLE_STATUSES {
-        let err = CodedError::retryable_bug(status, "LEDGER_OFFLINE", [arg("ledger", "main")]);
-        assert_eq!(err.grpc, grpc, "{status:?}: the status the handler picked");
-        assert_eq!(
-            err.code,
-            AngzarrReason::UnhandledHandlerError.as_str_name(),
-            "{status:?}"
-        );
-        assert_eq!(
-            err.status_message(),
-            AngzarrReason::UnhandledHandlerError.as_str_name()
-        );
-        assert_eq!(
-            err.extras,
-            [arg("cause", "LEDGER_OFFLINE"), arg("cause.ledger", "main")].into(),
-            "{status:?}"
-        );
-    }
-}
+// --- the statuses a handler picks (owner ruling) ---------------------
 
 // A handler's retryable bug crosses the handler boundary unchanged: the
 // router neither reclasses it nor folds it into a fatal bug.
@@ -701,37 +469,11 @@ fn a_handlers_retryable_bug_keeps_its_status_through_the_boundary() {
         .into())
     })
     .expect_err("the handler failed");
-    assert_eq!(err.grpc, GrpcCode::ResourceExhausted);
-    assert_eq!(err.code, AngzarrReason::UnhandledHandlerError.as_str_name());
+    assert_eq!(err.code, Code::ResourceExhausted);
+    assert_eq!(err.key, AngzarrReason::UnhandledHandlerError.as_str_name());
     assert_eq!(
-        err.extras.get("cause").map(String::as_str),
+        err.args.get("cause").map(String::as_str),
         Some("LEDGER_OFFLINE")
-    );
-}
-
-// A value that would not parse back is quoted (decision 14.37's display
-// rule, owner ruling 2026-10-29): one empty, or holding whitespace, `=`,
-// `"` or `\`, is written double-quoted, its `"` and `\` escaped with a
-// backslash; any other value stays bare.
-#[test]
-fn a_value_that_would_not_parse_back_is_quoted() {
-    let err = CodedError::bug(
-        "STORE_DOWN",
-        [
-            arg("ext_err_txt", "database is locked"),
-            arg("empty", ""),
-            arg("pair", "k=v"),
-            arg("said", "say \"hi\""),
-            arg("path", "C:\\dir"),
-            arg("tab", "a\tb"),
-            arg("bare", "account/7-x_y.z"),
-        ],
-    );
-    assert_eq!(
-        err.to_string(),
-        "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR cause=STORE_DOWN cause.bare=account/7-x_y.z \
-         cause.empty=\"\" cause.ext_err_txt=\"database is locked\" cause.pair=\"k=v\" \
-         cause.path=\"C:\\\\dir\" cause.said=\"say \\\"hi\\\"\" cause.tab=\"a\tb\""
     );
 }
 
@@ -753,6 +495,19 @@ fn an_unclassified_bug_lowers_to_other_and_a_classified_one_to_its_bug_error() {
         HandlerError::from(retry),
         HandlerError::Coded(e) if e == CodedError::retryable_bug(RetryableStatus::Unavailable, "LEDGER_OFFLINE", [])
     ));
+}
+
+/// Why (ruling 421): the answer to an event that nobody has written yet is told
+/// apart from a handler's failure by its status, under the handler's own key.
+#[test]
+fn an_unwritten_answer_is_unimplemented_under_its_own_key() {
+    let bug = Bug::unimplemented("answer-unwritten", [arg("event_type", "x.v1.Gone")]);
+    let HandlerError::Coded(coded) = HandlerError::from(bug) else {
+        panic!("coded");
+    };
+    assert_eq!(coded.code, Code::Unimplemented);
+    assert_eq!(coded.key, "answer-unwritten");
+    assert_eq!(coded.args["event_type"], "x.v1.Gone");
 }
 
 #[test]
@@ -782,10 +537,10 @@ fn from_error_makes_a_bug_of_any_error_and_a_refusal_needs_that_deliberate_call(
     // C-0875: a refusal becomes the bug it is, its cause the refusal's
     // key, its fully-qualified type; the object is dropped.
     let bug = HandlerError::from(Bug::from_error(Refusal::new(typed_refusal()))).into_coded();
-    assert_eq!(bug.grpc, GrpcCode::Internal);
-    assert_eq!(bug.code, AngzarrReason::UnhandledHandlerError.as_str_name());
+    assert_eq!(bug.code, Code::Internal);
+    assert_eq!(bug.key, AngzarrReason::UnhandledHandlerError.as_str_name());
     assert_eq!(
-        bug.extras,
+        bug.args,
         [arg("cause", "test.wallet.InsufficientFunds")].into()
     );
 }
@@ -823,22 +578,23 @@ impl HandlerError {
 #[test]
 fn a_handlers_own_invalid_argument_or_aborted_is_its_bug() {
     for (grpc, status) in [
-        (GrpcCode::InvalidArgument, "INVALID_ARGUMENT"),
-        (GrpcCode::Aborted, "ABORTED"),
+        (Code::InvalidArgument, "INVALID_ARGUMENT"),
+        (Code::Aborted, "ABORTED"),
     ] {
         let own = CodedError {
-            code: "ITEM_REJECTED".to_string(),
-            extras: BTreeMap::from([arg("item", "apple")]),
-            grpc,
+            key: "ITEM_REJECTED".to_string(),
+            args: BTreeMap::from([arg("item", "apple")]),
+            errors: Vec::new(),
+            code: grpc,
         };
         let mapped = map_handler_error(HandlerError::Coded(own));
-        assert_eq!(mapped.grpc, GrpcCode::Internal, "{status}");
+        assert_eq!(mapped.code, Code::Internal, "{status}");
         assert_eq!(
-            mapped.code,
+            mapped.key,
             AngzarrReason::UnhandledHandlerError.as_str_name()
         );
         assert_eq!(
-            mapped.extras,
+            mapped.args,
             BTreeMap::from([
                 arg("cause", "ITEM_REJECTED"),
                 arg("cause.item", "apple"),
@@ -855,9 +611,10 @@ fn a_handlers_own_invalid_argument_or_aborted_is_its_bug() {
 #[test]
 fn the_routers_own_invalid_argument_and_other_statuses_pass_as_answered() {
     let routers = CodedError {
-        code: AngzarrReason::NotItsStream.as_str_name().to_string(),
-        extras: BTreeMap::new(),
-        grpc: GrpcCode::InvalidArgument,
+        key: AngzarrReason::NotItsStream.as_str_name().to_string(),
+        args: BTreeMap::new(),
+        errors: Vec::new(),
+        code: Code::InvalidArgument,
     };
     assert_eq!(
         map_handler_error(HandlerError::Coded(routers.clone())),
@@ -868,4 +625,18 @@ fn the_routers_own_invalid_argument_and_other_statuses_pass_as_answered() {
         map_handler_error(HandlerError::Coded(retryable.clone())),
         retryable
     );
+}
+
+/// Why: a handler's own ABORTED becomes its bug; the errors it listed are
+/// still the bug's, not dropped on the way.
+#[test]
+fn a_handlers_own_status_taken_as_its_bug_keeps_its_listed_errors() {
+    let own = CodedError::new(Code::Aborted, "toy-moved", []).with_errors([CodedError::new(
+        Code::Aborted,
+        "first",
+        [],
+    )]);
+    let bug = own_status(own);
+    assert_eq!(bug.key, AngzarrReason::UnhandledHandlerError.as_str_name());
+    assert_eq!(bug.errors.len(), 1, "{bug:?}");
 }

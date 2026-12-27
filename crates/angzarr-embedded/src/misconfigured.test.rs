@@ -3,8 +3,8 @@
 
 use angzarr_proto::v1::component_descriptor::Kind;
 use angzarr_proto::v1::{
-    AggregateDescriptor, ComponentDescriptor, ComponentKind, PolicyDescriptor,
-    ProcessManagerDescriptor, ProjectorDescriptor, StateDescriptor, UpcastRule, UpcasterDescriptor,
+    AggregateDescriptor, ComponentDescriptor, ComponentKind, PolicyDescriptor, ProjectorDescriptor,
+    StateDescriptor, UpcastRule, UpcasterDescriptor,
 };
 use coded_diagnostic::Diagnostic;
 
@@ -32,19 +32,9 @@ fn aggregate() -> AggregateDescriptor {
     }
 }
 
-fn process_manager() -> ProcessManagerDescriptor {
-    ProcessManagerDescriptor {
-        aggregate: "order".to_string(),
-        state: state(),
-        starting_types: vec!["toy.Start".to_string()],
-        ..ProcessManagerDescriptor::default()
-    }
-}
-
 fn policy() -> PolicyDescriptor {
     PolicyDescriptor {
         input_aggregates: vec!["cart".to_string()],
-        output_aggregate: "inventory".to_string(),
         ..PolicyDescriptor::default()
     }
 }
@@ -58,10 +48,10 @@ fn projector() -> ProjectorDescriptor {
 /// A well-formed upcaster sidecar's description (decision 14.155).
 fn upcaster() -> UpcasterDescriptor {
     UpcasterDescriptor {
-        aggregate: "toy".to_string(),
+        component: "toy".to_string(),
         rules: vec![UpcastRule {
             from_type: "toy.ThingV1".to_string(),
-            to_types: vec!["toy.Thing".to_string()],
+            to_type: "toy.Thing".to_string(),
         }],
     }
 }
@@ -77,7 +67,6 @@ fn refused(descriptor: ComponentDescriptor) -> String {
 fn a_well_formed_descriptor_of_each_kind_passes() {
     for kind in [
         Kind::Aggregate(aggregate()),
-        Kind::ProcessManager(process_manager()),
         Kind::Policy(policy()),
         Kind::Projector(projector()),
     ] {
@@ -93,10 +82,6 @@ fn a_well_formed_descriptor_of_each_kind_passes() {
 fn the_kind_is_the_oneofs_arm() {
     for (kind, tag) in [
         (Kind::Aggregate(aggregate()), ComponentKind::Aggregate),
-        (
-            Kind::ProcessManager(process_manager()),
-            ComponentKind::ProcessManager,
-        ),
         (Kind::Policy(policy()), ComponentKind::Policy),
         (Kind::Projector(projector()), ComponentKind::Projector),
         (Kind::Upcaster(upcaster()), ComponentKind::Upcaster),
@@ -142,39 +127,11 @@ fn each_rule_refuses_under_its_key() {
             "ANGZARR_REASON_DESCRIPTOR_NO_AGGREGATE",
         ),
         (
-            named(Kind::ProcessManager(ProcessManagerDescriptor {
-                aggregate: String::new(),
-                ..process_manager()
-            })),
-            "ANGZARR_REASON_DESCRIPTOR_NO_AGGREGATE",
-        ),
-        (
-            named(Kind::Aggregate(AggregateDescriptor {
-                state: None,
-                ..aggregate()
-            })),
-            "ANGZARR_REASON_MISSING_STATE_TYPE",
-        ),
-        (
-            named(Kind::ProcessManager(ProcessManagerDescriptor {
-                state: Some(StateDescriptor::default()),
-                ..process_manager()
-            })),
-            "ANGZARR_REASON_MISSING_STATE_TYPE",
-        ),
-        (
             named(Kind::Policy(PolicyDescriptor {
                 input_aggregates: Vec::new(),
                 ..policy()
             })),
             "ANGZARR_REASON_NO_INPUT_AGGREGATE",
-        ),
-        (
-            named(Kind::Policy(PolicyDescriptor {
-                output_aggregate: String::new(),
-                ..policy()
-            })),
-            "ANGZARR_REASON_POLICY_NO_OUTPUT_AGGREGATE",
         ),
         (
             named(Kind::Projector(ProjectorDescriptor {
@@ -209,20 +166,14 @@ fn a_refusal_names_the_component_and_its_kind() {
 /// variant once: a policy's positions kept in memory, a hand-written
 /// component's name no descriptor declares, a descriptor that does not
 /// decode, one of another kind (naming the component alone), one of
-/// another component of its kind, and an application with no executor.
+/// another component of its kind, a policy of an aggregate that is nowhere,
+/// and an application with no executor.
 #[test]
 fn each_misconfiguration_is_refused_under_its_spec_key_and_args() {
     use super::Misconfigured as M;
     use angzarr_proto::v1::AngzarrReason as R;
     let s = |text: &str| text.to_string();
     let cases = [
-        (
-            M::EphemeralPolicy {
-                component: s("bookkeeping"),
-            },
-            R::PositionsNotAtomic,
-            vec!["bookkeeping"],
-        ),
         (
             M::UnknownComponent {
                 component: s("ledgr"),
@@ -239,10 +190,8 @@ fn each_misconfiguration_is_refused_under_its_spec_key_and_args() {
             vec!["ledger", "invalid wire type"],
         ),
         (
-            M::DescriptorOfAnotherKind {
+            M::DescriptorNoKind {
                 component: s("account"),
-                kind: s("COMPONENT_KIND_AGGREGATE"),
-                expected: s("COMPONENT_KIND_POLICY"),
             },
             R::DescriptorNoKind,
             vec!["account"],
@@ -254,6 +203,14 @@ fn each_misconfiguration_is_refused_under_its_spec_key_and_args() {
             },
             R::DescriptorNotItsComponent,
             vec!["ledger", "COMPONENT_KIND_AGGREGATE"],
+        ),
+        (
+            M::InputAggregateAbsent {
+                component: s("ShippingToOrder"),
+                aggregate: s("shipping"),
+            },
+            R::InputAggregateAbsent,
+            vec!["ShippingToOrder", "shipping"],
         ),
         (M::NoSpawner, R::NoExecutor, vec![]),
     ];
@@ -270,24 +227,4 @@ fn each_misconfiguration_is_refused_under_its_spec_key_and_args() {
         let given: Vec<&str> = args.iter().map(|(_, value)| value.as_str()).collect();
         assert_eq!(given, values, "{refusal:?}");
     }
-}
-
-/// Decision 14.164 (`health.md` §5): a store refusing its open at start is
-/// no call's answer, so the spec keys no reason for it. It is coded under
-/// angzarr-embedded's own code, the store's refusal nested whole as its
-/// `cause`, so the operator reads which refusal it was.
-#[test]
-fn a_store_refused_at_start_is_coded_as_embeddeds_own_with_its_cause() {
-    use angzarr_ports::StoreError;
-    let refusal = super::Misconfigured::StoreRefused {
-        cause: StoreError::MigrationsPending { pending: 2 },
-    };
-    assert_eq!(refusal.code(), "angzarr-embedded-store-refused");
-    let args = refusal.args();
-    let names: Vec<&str> = args.iter().map(|(name, _)| *name).collect();
-    assert_eq!(names, ["cause"]);
-    let coded_diagnostic::Arg::Nested(cause) = &args[0].1 else {
-        panic!("not nested: {:?}", args[0].1);
-    };
-    assert_eq!(cause.code(), "angzarr-ports-store-migrations-pending");
 }

@@ -7,12 +7,12 @@
 
 use std::sync::{Arc, Mutex};
 
-use angzarr_proto::Any;
+use angzarr_proto::{payload, Any};
 use prost::Message;
 
 use crate::aggregate::{AggregateDispatch, Continues, Emit, FactEmit, InputArm, NotIdempotent};
 use crate::cpb;
-use crate::error::{AngzarrReason, Bug, BugExt, GrpcCode, HandlerError, Refusal, RetryableStatus};
+use crate::error::{AngzarrReason, Bug, BugExt, Code, HandlerError, Refusal, RetryableStatus};
 use crate::pb;
 use crate::test_support::*;
 use crate::type_url;
@@ -113,14 +113,14 @@ fn a_type_sent_to_the_other_verb_is_refused_naming_the_type() {
     let err = d
         .handle(&command_for(typed("test.Seen", "x")))
         .expect_err("no command handler");
-    assert_eq!(err.code, AngzarrReason::UnknownCommandType.as_str_name());
-    assert_eq!(err.extras.get("type_url"), Some(&type_url("test.Seen")));
+    assert_eq!(err.key, AngzarrReason::UnknownCommandType.as_str_name());
+    assert_eq!(err.args.get("type_url"), Some(&type_url("test.Seen")));
     assert_bug(&err);
     let err = d
         .record(&fact_for(typed("test.Bump", "x")))
         .expect_err("no fact handler");
-    assert_eq!(err.code, AngzarrReason::NoFactHandler.as_str_name());
-    assert_eq!(err.extras.get("type_url"), Some(&type_url("test.Bump")));
+    assert_eq!(err.key, AngzarrReason::NoFactHandler.as_str_name());
+    assert_eq!(err.args.get("type_url"), Some(&type_url("test.Bump")));
     assert_bug(&err);
 }
 
@@ -134,16 +134,16 @@ fn a_delivery_with_no_payload_is_an_input_of_no_type() {
         request(pb::CommandPage::default()),
     ] {
         let err = d.handle(&req).expect_err("no type");
-        assert_eq!(err.code, AngzarrReason::UnknownCommandType.as_str_name());
-        assert_eq!(err.extras.get("type_url"), Some(&String::new()));
+        assert_eq!(err.key, AngzarrReason::UnknownCommandType.as_str_name());
+        assert_eq!(err.args.get("type_url"), Some(&String::new()));
     }
     for req in [
         cpb::RecordRequest::default(),
         record(pb::FactPage::default()),
     ] {
         let err = d.record(&req).expect_err("no type");
-        assert_eq!(err.code, AngzarrReason::NoFactHandler.as_str_name());
-        assert_eq!(err.extras.get("type_url"), Some(&String::new()));
+        assert_eq!(err.key, AngzarrReason::NoFactHandler.as_str_name());
+        assert_eq!(err.args.get("type_url"), Some(&String::new()));
     }
 }
 
@@ -159,7 +159,7 @@ fn an_unknown_input_is_refused_before_the_history_is_folded() {
         ..Default::default()
     });
     let err = d.handle(&req).expect_err("unknown");
-    assert_eq!(err.code, AngzarrReason::UnknownCommandType.as_str_name());
+    assert_eq!(err.key, AngzarrReason::UnknownCommandType.as_str_name());
     let mut req = command_for(typed("test.Bump", "x"));
     req.history = Some(pb::EventBook {
         pages: vec![event_page(corrupt_cover_any())],
@@ -167,7 +167,7 @@ fn an_unknown_input_is_refused_before_the_history_is_folded() {
         ..Default::default()
     });
     let err = d.handle(&req).expect_err("the history does not fold");
-    assert_eq!(err.code, AngzarrReason::FoldFailed.as_str_name());
+    assert_eq!(err.key, AngzarrReason::FoldFailed.as_str_name());
 }
 
 // --- Emit: one decision, no step cap (decision 14.104) ----------------------------
@@ -249,6 +249,24 @@ fn a_refusal_in_any_step_refuses_the_whole_decision() {
     assert_eq!(refused(&resp), &cover_any("no"));
 }
 
+// Why: an event is encoded when its bytes are first read, which is after the
+// call. A panic there is still the handler's crash, and never its caller's.
+#[test]
+fn an_event_that_cannot_be_encoded_is_a_panic_of_the_step_that_made_it() {
+    fn unwritable() -> Any {
+        payload::made(type_url("test.Bumped"), (), None, |()| panic!("unwritable"))
+    }
+    let mut dispatches = vec![chained(Applied::default(), || Emit::of([unwritable()]))];
+    dispatches.push(chained(Applied::default(), || {
+        Emit::of([cover_any("a")]).then(|_state, _ctx| Ok(Emit::of([unwritable()])))
+    }));
+    for dispatch in dispatches {
+        let command = command_for(typed("test.Bump", ""));
+        let crash = dispatch.handle(&command).expect_err("a crash");
+        assert_eq!(crash.args["cause"], "ANGZARR_REASON_HANDLER_PANICKED");
+    }
+}
+
 // C-0967: a bug in any step fails the whole decision: a status, no answer.
 #[test]
 fn a_bug_in_any_step_fails_the_whole_decision() {
@@ -259,7 +277,7 @@ fn a_bug_in_any_step_fails_the_whole_decision() {
         failing
             .handle(&command_for(typed("test.Bump", "")))
             .expect_err("a bug")
-            .code,
+            .key,
         AngzarrReason::UnhandledHandlerError.as_str_name()
     );
     let panicking = chained(Applied::default(), || {
@@ -269,7 +287,7 @@ fn a_bug_in_any_step_fails_the_whole_decision() {
         .handle(&command_for(typed("test.Bump", "")))
         .expect_err("a bug");
     assert_eq!(
-        err.extras.get("cause").map(String::as_str),
+        err.args.get("cause").map(String::as_str),
         Some("ANGZARR_REASON_HANDLER_PANICKED")
     );
 }
@@ -282,8 +300,8 @@ fn a_steps_event_that_does_not_fold_is_fold_failed_emitted_at_its_sequence() {
     let err = d
         .handle(&over(command_for(typed("test.Bump", "")), &["h", "i"]))
         .expect_err("does not fold");
-    assert_eq!(err.code, AngzarrReason::FoldFailedEmitted.as_str_name());
-    assert_eq!(err.extras.get("sequence").map(String::as_str), Some("3"));
+    assert_eq!(err.key, AngzarrReason::FoldFailedEmitted.as_str_name());
+    assert_eq!(err.args.get("sequence").map(String::as_str), Some("3"));
 }
 
 // There is no step cap: a long chain is answered whole.
@@ -340,10 +358,10 @@ fn a_facts_unclassified_bug_is_the_unhandled_handler_error_with_no_cause() {
     let err = fact_failing(|| Bug::new("ledger exploded"))
         .record(&seen())
         .expect_err("a bug");
-    assert_eq!(err.code, AngzarrReason::UnhandledHandlerError.as_str_name());
-    assert_eq!(err.grpc, GrpcCode::Internal);
+    assert_eq!(err.key, AngzarrReason::UnhandledHandlerError.as_str_name());
+    assert_eq!(err.code, Code::Internal);
     assert!(
-        err.extras.is_empty(),
+        err.args.is_empty(),
         "no cause, and the text stays in the log: {err:?}"
     );
 }
@@ -358,14 +376,14 @@ fn a_facts_classified_bug_carries_its_cause_and_a_retryable_one_its_status() {
     })
     .record(&seen())
     .expect_err("a bug");
-    assert_eq!(err.code, AngzarrReason::UnhandledHandlerError.as_str_name());
-    assert_eq!(err.grpc, GrpcCode::Internal);
+    assert_eq!(err.key, AngzarrReason::UnhandledHandlerError.as_str_name());
+    assert_eq!(err.code, Code::Internal);
     assert_eq!(
-        err.extras.get("cause").map(String::as_str),
+        err.args.get("cause").map(String::as_str),
         Some("LEDGER_OFFLINE")
     );
     assert_eq!(
-        err.extras.get("cause.ledger").map(String::as_str),
+        err.args.get("cause.ledger").map(String::as_str),
         Some("main")
     );
     let err = fact_failing(|| {
@@ -377,9 +395,9 @@ fn a_facts_classified_bug_carries_its_cause_and_a_retryable_one_its_status() {
     })
     .record(&seen())
     .expect_err("a retryable bug");
-    assert_eq!(err.grpc, GrpcCode::Unavailable, "a bug's own status");
+    assert_eq!(err.code, Code::Unavailable, "a bug's own status");
     assert_eq!(
-        err.extras.get("cause").map(String::as_str),
+        err.args.get("cause").map(String::as_str),
         Some("LEDGER_OFFLINE")
     );
 }
@@ -397,8 +415,8 @@ fn a_facts_undecodable_payload_keeps_its_router_key_through_from_error() {
     })
     .record(&seen())
     .expect_err("a bug");
-    assert_eq!(err.code, AngzarrReason::PayloadUndecodable.as_str_name());
-    assert_eq!(err.grpc, GrpcCode::DataLoss);
+    assert_eq!(err.key, AngzarrReason::PayloadUndecodable.as_str_name());
+    assert_eq!(err.code, Code::DataLoss);
 }
 
 // C-0964: a command's typed refusal is the business's OK answer, in the
@@ -444,9 +462,9 @@ fn a_bug_in_a_fact_step_fails_the_whole_decision() {
     })
     .record(&seen())
     .expect_err("the decision fails");
-    assert_eq!(err.code, AngzarrReason::UnhandledHandlerError.as_str_name());
-    assert_eq!(err.grpc, GrpcCode::Internal);
-    assert!(err.extras.is_empty(), "no cause on the wire: {err:?}");
+    assert_eq!(err.key, AngzarrReason::UnhandledHandlerError.as_str_name());
+    assert_eq!(err.code, Code::Internal);
+    assert!(err.args.is_empty(), "no cause on the wire: {err:?}");
     let err = fact_with_steps(|| {
         FactEmit::of([cover_any("a")]).then(|_s, _c| {
             Err(Bug::retryable(
@@ -458,7 +476,7 @@ fn a_bug_in_a_fact_step_fails_the_whole_decision() {
     })
     .record(&seen())
     .expect_err("the decision fails");
-    assert_eq!(err.grpc, GrpcCode::Unavailable);
+    assert_eq!(err.code, Code::Unavailable);
 }
 
 #[test]
@@ -507,7 +525,7 @@ fn a_fact_steps_idempotence_is_checked_like_a_commands() {
     let failing = |_s: &Notes, _c: &crate::context::CommandContext| Err(Bug::new("boom"));
     assert!(matches!(
         notes().check_fact_step_idempotent(&Notes::default(), &ctx, failing),
-        Err(NotIdempotent::Failed(err)) if err.code == AngzarrReason::UnhandledHandlerError.as_str_name()
+        Err(NotIdempotent::Failed(err)) if err.key == AngzarrReason::UnhandledHandlerError.as_str_name()
     ));
 }
 
@@ -673,13 +691,13 @@ fn a_failing_step_or_fold_fails_the_check() {
     };
     assert!(matches!(
         notes().check_step_idempotent(&Notes::default(), &ctx, failing),
-        Err(NotIdempotent::Failed(err)) if err.code == AngzarrReason::UnhandledHandlerError.as_str_name()
+        Err(NotIdempotent::Failed(err)) if err.key == AngzarrReason::UnhandledHandlerError.as_str_name()
     ));
     let unfoldable =
         |_state: &Notes, _ctx: &crate::context::CommandContext| Ok(Emit::of([corrupt_cover_any()]));
     assert!(matches!(
         notes().check_step_idempotent(&Notes::default(), &ctx, unfoldable),
-        Err(NotIdempotent::Failed(err)) if err.code == AngzarrReason::FoldFailedEmitted.as_str_name()
+        Err(NotIdempotent::Failed(err)) if err.key == AngzarrReason::FoldFailedEmitted.as_str_name()
     ));
     // The second run fails: the state its first run produced breaks it.
     let second_fails = |state: &Notes, _ctx: &crate::context::CommandContext| {
@@ -721,4 +739,46 @@ fn the_helper_folds_the_first_runs_events_at_the_contexts_head() {
         .check_step_idempotent(&Notes::default(), &ctx, once)
         .expect("idempotent");
     assert_eq!(*seen.lock().unwrap(), vec![7, 8]);
+}
+
+/// Why (C-1334): an aggregate ends its stream with the last event of its answer.
+/// The end is not its state's to fold: handed on, an aggregate would have to know
+/// an event that it never declared. It is answered in its place, and it counts.
+#[test]
+fn an_end_among_the_answered_events_is_not_folded() {
+    let ended = || Any::from_msg(&pb::StreamEnded {}).expect("packed");
+    let pages = Arc::new(Mutex::new(Vec::new()));
+    let folded = Arc::clone(&pages);
+    let batched = fresh_rebuilder().with_fold(move |_: &mut TestState, pages, _| {
+        let events = pages
+            .iter()
+            .filter(|page| crate::stream_event(page).is_some());
+        folded
+            .lock()
+            .unwrap()
+            .extend(events.map(|page| page.plain_sequence()));
+        Ok(())
+    });
+    let applied = Applied::default();
+    for rebuilder in [recording(applied.clone()), batched] {
+        let resp = AggregateDispatch::new("bumps", "bumps", rebuilder)
+            .on_command("test.Bump", move |_, _state: &TestState, _| {
+                let end = Emit::of([ended()]).then(|_, _| Ok(Emit::of([cover_any("c")])));
+                Ok(Emit::of([cover_any("a")]).then(move |_, _| Ok(end)))
+            })
+            .handle(&command_for(typed("test.Bump", "a")))
+            .expect("handled");
+        let types: Vec<_> = accepted(&resp)
+            .events
+            .iter()
+            .map(|one| &one.type_url)
+            .collect();
+        assert_eq!(types.len(), 3);
+        assert_eq!(types[1], &ended().type_url);
+    }
+    let applied: Vec<_> = applied.lock().unwrap().iter().map(|one| one.1).collect();
+    assert_eq!(
+        (applied, &*pages.lock().unwrap()),
+        (vec![0, 2], &vec![0, 2])
+    );
 }

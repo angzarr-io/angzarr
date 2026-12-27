@@ -1,11 +1,9 @@
 //! DefaultApprovalsSchedulerPolicy: an approval requested schedules its
 //! slot on the scheduler's stream of the approval's root; a refused
-//! Schedule is recorded back on the approval, a compensation to the other
-//! crate's aggregate.
+//! Schedule is recorded back on the approval, its compensation a fact of the
+//! other crate's aggregate.
 
-use angzarr_build_wiring_approvals_app::domain::{
-    ApprovalRequested, ApprovalsRoot, RecordScheduleRefused,
-};
+use angzarr_build_wiring_approvals_app::domain::{ApprovalRequested, RecordScheduleRefused};
 use angzarr_build_wiring_scheduler_app::domain::{Schedule, SchedulerRoot};
 
 use crate::domain::*;
@@ -27,15 +25,11 @@ impl ApprovalsSchedulerPolicy for DefaultApprovalsSchedulerPolicy {
         &self,
         _command: ApprovalsSchedulerPolicyCommand,
         refusal: ApprovalsSchedulerPolicyRefusal,
-        ctx: &Refused,
-    ) -> Result<Outputs<ApprovalsSchedulerPolicyRefusalSends>, Bug> {
+        _ctx: &Refused,
+    ) -> Result<Option<RecordScheduleRefused>, Bug> {
         let ApprovalsSchedulerPolicyRefusal::ScheduleRefused(refused) = refusal;
-        let approval = ApprovalsRoot::of(ctx.source_root());
-        Ok(Outputs::new().send_to(
-            approval,
-            RecordScheduleRefused {
-                reason: refused.reason,
-            },
-        ))
+        Ok(Some(RecordScheduleRefused {
+            reason: refused.reason,
+        }))
     }
 }

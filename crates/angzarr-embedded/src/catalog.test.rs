@@ -2,6 +2,8 @@
 //! descriptor; every registration fallible the one way, a refused one
 //! listing and keeping nothing.
 
+use crate::angzarr_router::send::BoxFuture;
+use crate::angzarr_router::Deadline;
 use crate::toys::Declares as _;
 use angzarr_router::policy::PolicyDispatch;
 use coded_diagnostic::Diagnostic;
@@ -14,29 +16,19 @@ use crate::{Misconfigured, Registry, Upcaster};
 /// A projector that projects nothing, named `name`.
 struct Named(&'static str);
 
-impl angzarr_router::router::ProjectorHandler for Named {
-    fn name(&self) -> &str {
-        self.0
-    }
-
-    async fn dispatch(
-        &self,
-        _: &ProjectRequest,
-    ) -> Result<ProjectResponse, angzarr_router::error::CodedError> {
-        Ok(ProjectResponse::default())
+impl angzarr_router::cpb::ProjectorService for Named {
+    fn project<'a>(
+        &'a self,
+        _: &'a ProjectRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<ProjectResponse, angzarr_router::error::CodedError>> {
+        Box::pin(async move { Ok(ProjectResponse::default()) })
     }
 }
 
-/// A coordinator elsewhere that is never called.
-struct Elsewhere;
-
-impl crate::CoordinatorPort for Elsewhere {
-    fn handle(&self, _: crate::v1::CommandBook) -> crate::Coordinated<'_> {
-        unreachable!("never called")
-    }
-
-    fn record(&self, _: crate::v1::ReferenceBook) -> crate::Coordinated<'_> {
-        unreachable!("never called")
+impl crate::toys::Named for Named {
+    fn name(&self) -> &str {
+        self.0
     }
 }
 
@@ -47,27 +39,25 @@ fn a_policy_or_projector_registered_twice_is_refused() {
     let mut registry = Registry::new();
     registry
         .dispatch_policy(
-            PolicyDispatch::new("audit", "y").on_event("x", "x.v1.Noted", |_, _| Ok(vec![])),
+            PolicyDispatch::new("audit").on_event("x", "x.v1.Noted", |_, _| Ok(vec![])),
         )
         .unwrap()
         .handler_projector(&["x"], Named("view"))
         .unwrap();
-    let twice = || Misconfigured::ComponentRegistered {
+    let twice = || Misconfigured::DuplicateComponent {
         component: "audit".to_string(),
     };
     assert_eq!(
         registry
-            .dispatch_policy(PolicyDispatch::new("audit", "y").on_event(
-                "z",
-                "z.v1.Noted",
-                |_, _| Ok(vec![])
-            ))
+            .dispatch_policy(
+                PolicyDispatch::new("audit").on_event("z", "z.v1.Noted", |_, _| Ok(vec![]))
+            )
             .err(),
         Some(twice())
     );
     assert_eq!(
         registry.handler_projector(&["z"], Named("view")).err(),
-        Some(Misconfigured::ComponentRegistered {
+        Some(Misconfigured::DuplicateComponent {
             component: "view".to_string()
         })
     );
@@ -79,7 +69,13 @@ fn a_policy_or_projector_registered_twice_is_refused() {
         registry.catalog().projector_names().collect::<Vec<_>>(),
         ["view"]
     );
-    assert_eq!(registry.policies("z").count(), 0, "nothing kept");
+    assert_eq!(
+        (registry.all_policies())
+            .filter(|p| p.sources().iter().any(|s| s == "z"))
+            .count(),
+        0,
+        "nothing kept"
+    );
     assert_eq!(registry.projectors().len(), 1);
     assert_eq!(twice().code(), "ANGZARR_REASON_DUPLICATE_COMPONENT");
 }
@@ -137,7 +133,9 @@ fn an_upcaster_for_an_aggregate_not_registered_is_refused() {
 #[test]
 fn a_remote_aggregate_is_listed_apart_and_keeps_its_readers_out() {
     let mut registry = registry();
-    registry.remote("bank", Elsewhere).unwrap();
+    registry
+        .remote("bank", crate::Remote::new(crate::toys::Elsewhere))
+        .unwrap();
     let catalog = registry.catalog();
     assert_eq!(catalog.remotes().collect::<Vec<_>>(), ["bank"]);
     assert!(!catalog.aggregates().any(|d| d == "bank"));
@@ -152,7 +150,7 @@ fn a_remote_aggregate_is_listed_apart_and_keeps_its_readers_out() {
     });
     assert_eq!(
         registry
-            .dispatch_policy(PolicyDispatch::new("till", "account").on_event(
+            .dispatch_policy(PolicyDispatch::new("till").on_event(
                 "bank",
                 "bank.v1.Rang",
                 |_, _| Ok(vec![])
@@ -171,21 +169,24 @@ fn a_remote_aggregate_is_listed_apart_and_keeps_its_readers_out() {
     assert_eq!(registry.all_policies().count(), 0);
     assert!(registry.projectors().is_empty());
     assert_eq!(
-        registry.remote("account", Elsewhere).err(),
-        Some(Misconfigured::AlreadyRegistered {
-            aggregate: "account".to_string()
+        registry
+            .remote("account", crate::Remote::new(crate::toys::Elsewhere))
+            .err(),
+        Some(Misconfigured::DuplicateComponent {
+            component: "account".to_string()
         })
     );
     assert_eq!(
-        registry.remote("bank", Elsewhere).err(),
-        Some(Misconfigured::AlreadyRegistered {
-            aggregate: "bank".to_string()
+        registry
+            .remote("bank", crate::Remote::new(crate::toys::Elsewhere))
+            .err(),
+        Some(Misconfigured::DuplicateComponent {
+            component: "bank".to_string()
         })
     );
 }
 
-/// Decision 14.65 (the owner's ruling on decision 21 of the 2026-10-31
-/// run): every misconfiguration, a Rust registration's or a child's
+/// Decision 14.65 (the owner's ruling): every misconfiguration, a Rust registration's or a child's
 /// descriptor's, is refused under a spec key, its args exactly the key's.
 #[test]
 fn every_misconfiguration_is_a_spec_key_with_its_declared_args() {
@@ -202,10 +203,9 @@ fn every_misconfiguration_is_a_spec_key_with_its_declared_args() {
             "ANGZARR_REASON_DESCRIPTOR_NO_KIND",
             "ANGZARR_REASON_DUPLICATE_COMPONENT",
             "ANGZARR_REASON_MISSING_RULES_VERSION",
-            "ANGZARR_REASON_MISSING_STATE_TYPE",
             "ANGZARR_REASON_NO_INPUT_AGGREGATE",
-            "ANGZARR_REASON_POLICY_NO_OUTPUT_AGGREGATE",
             "ANGZARR_REASON_REMOTE_SOURCE",
+            "ANGZARR_REASON_UNDECLARED_OUTPUT",
             "ANGZARR_REASON_UPCASTER_NOT_ITS_COMPONENT",
             "ANGZARR_REASON_UPCASTER_OTHER_AGGREGATE",
             "ANGZARR_REASON_UPCASTER_UNKNOWN_AGGREGATE",
@@ -224,28 +224,28 @@ fn every_misconfiguration_is_a_spec_key_with_its_declared_args() {
     }
 }
 
-/// A policy is listed by its descriptor (decision 14.126): its sources, its
-/// one output aggregate and what it sends, so what the catalog says of it is
-/// what the kernel holds its outputs to.
+/// A policy is registered as its descriptor declares it (decision 14.126):
+/// listed by name as a policy, and held to its sources and
+/// what it sends, so its outputs are held to what it
+/// declares.
 #[test]
-fn a_policy_is_listed_with_its_output_aggregate_and_sends() {
+fn a_policy_is_registered_with_its_sources_and_sends() {
     let mut registry = Registry::new();
     registry
         .dispatch_policy(
-            PolicyDispatch::new("audit", "y")
+            PolicyDispatch::new("audit")
                 .on_event("x", "x.v1.Noted", |_, _| Ok(vec![]))
                 .on_event("w", "w.v1.Noted", |_, _| Ok(vec![]))
                 .sending(["y.v1.Note"]),
         )
         .unwrap();
-    let listed = &registry.catalog().policies;
-    assert_eq!(listed.len(), 1);
-    let Some(crate::v1::component_descriptor::Kind::Policy(policy)) = &listed[0].kind else {
-        panic!("a policy: {listed:?}");
-    };
-    assert_eq!(policy.input_aggregates, ["x", "w"]);
-    assert_eq!(policy.output_aggregate, "y");
-    assert_eq!(policy.sends, ["y.v1.Note"]);
+    let listed: Vec<&str> = registry.catalog().policy_names().collect();
+    assert_eq!(listed, ["audit"]);
+    assert_eq!(registry.kind_of("audit"), Some(ComponentKind::Policy));
+    let entry = registry.all_policies().next().expect("one policy");
+    assert_eq!(entry.sources(), ["x", "w"]);
+    let declared = entry.declared();
+    assert_eq!(declared.sends, ["y.v1.Note"]);
 }
 
 /// A policy naming no event reads no aggregate: there is no wildcard
@@ -255,9 +255,7 @@ fn a_policy_is_listed_with_its_output_aggregate_and_sends() {
 fn a_policy_naming_no_event_has_no_input_aggregate_and_is_refused() {
     let mut registry = Registry::new();
     assert_eq!(
-        registry
-            .dispatch_policy(PolicyDispatch::new("idle", "y"))
-            .err(),
+        registry.dispatch_policy(PolicyDispatch::new("idle")).err(),
         Some(Misconfigured::NoInputAggregate {
             component: "idle".to_string(),
             kind: ComponentKind::Policy.as_str_name().to_string(),

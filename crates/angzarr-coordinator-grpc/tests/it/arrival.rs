@@ -5,6 +5,7 @@ use crate::support;
 
 use std::net::SocketAddr;
 
+use angzarr_coordinator::Exposure;
 use angzarr_coordinator_grpc::{
     Arrival, BoundEndpoint, DeclareArrival, ListenError, Listener, Reach, Server,
 };
@@ -12,6 +13,20 @@ use test_dir::TestDir;
 
 fn local() -> SocketAddr {
     "127.0.0.1:0".parse().unwrap()
+}
+
+/// The aggregates a call that arrived from `arrival` reaches, of one served
+/// to nobody, one to this machine and one to the network.
+fn reached_from(arrival: Arrival) -> Vec<&'static str> {
+    let exposure = Exposure::new([
+        ("hidden", Reach::None),
+        ("inside", Reach::Loopback),
+        ("public", Reach::Ip),
+    ]);
+    ["hidden", "inside", "public"]
+        .into_iter()
+        .filter(|aggregate| exposure.admits(aggregate, arrival).is_ok())
+        .collect()
 }
 
 fn tcp_addr(running: &angzarr_coordinator_grpc::Running, index: usize) -> SocketAddr {
@@ -22,7 +37,7 @@ fn tcp_addr(running: &angzarr_coordinator_grpc::Running, index: usize) -> Socket
 }
 
 async fn serve(listener: Listener) -> Result<angzarr_coordinator_grpc::Running, ListenError> {
-    Server::builder(support::spawner())
+    Server::builder(support::spawner(), support::time())
         .add_service(support::Probe)
         .listen(listener)
         .bind()
@@ -44,9 +59,7 @@ async fn a_loopback_bind_declared_loopback_serves_loopback_reach() {
         let arrival = support::arrival(support::tcp(addr).await).await;
         assert_eq!(arrival, "loopback");
         // What it reaches: loopback and ip aggregates, not the unexposed.
-        assert!(Arrival::Loopback.admitted_by(Reach::Loopback));
-        assert!(Arrival::Loopback.admitted_by(Reach::Ip));
-        assert!(!Arrival::Loopback.admitted_by(Reach::None));
+        assert_eq!(reached_from(Arrival::Loopback), ["inside", "public"]);
     }
 }
 
@@ -70,7 +83,7 @@ async fn declaring_loopback_on_a_non_loopback_bind_is_refused_at_bind() {
 async fn a_refused_declaration_binds_nothing() {
     let dir = TestDir::new("grpc-refuse");
     let socket = support::socket_in(&dir, "a.sock");
-    let error = Server::builder(support::spawner())
+    let error = Server::builder(support::spawner(), support::time())
         .listen(Listener::uds(&socket))
         .listen(Listener::tcp("0.0.0.0:0".parse().unwrap()).declare(Arrival::Loopback))
         .bind()
@@ -92,9 +105,7 @@ async fn a_bridge_listener_declared_ip_reaches_only_ip_reach_aggregates() {
     assert_eq!(running.bound().endpoints()[0].arrival(), Arrival::Ip);
     let arrival = support::arrival(support::tcp(tcp_addr(&running, 0)).await).await;
     assert_eq!(arrival, "ip");
-    assert!(Arrival::Ip.admitted_by(Reach::Ip));
-    assert!(!Arrival::Ip.admitted_by(Reach::Loopback));
-    assert!(!Arrival::Ip.admitted_by(Reach::None));
+    assert_eq!(reached_from(Arrival::Ip), ["public"]);
 }
 
 /// A wide bind with nothing declared is ip: reached here through the
@@ -121,7 +132,7 @@ async fn each_listener_of_a_server_declares_its_own_arrival() {
         support::socket_in(&dir, "a.sock"),
         support::socket_in(&dir, "b.sock"),
     );
-    let running = Server::builder(support::spawner())
+    let running = Server::builder(support::spawner(), support::time())
         .add_service(support::Probe)
         .listen(Listener::uds(&a))
         .listen(Listener::uds(&b).declare(Arrival::Ip))

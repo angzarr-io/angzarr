@@ -1,8 +1,9 @@
 //! Router: the one component of one business process (owner ruling: one
 //! coordinator, one component, one business process). A component is one
-//! aggregate, policy, process manager or projector. It upcasts nothing: the
-//! coordinator upcasts every payload and event through the component's
-//! upcaster sidecar before the router sees it (decision 14.39).
+//! aggregate, policy or projector. A reactor and an ingester (decision 14.173)
+//! are handed to the runtime that runs them. It upcasts nothing: the
+//! coordinator upcasts every payload and event through the component's upcaster
+//! sidecar before the router sees it (decision 14.39).
 //!
 //! [`RouterBuilder`] takes the component and validates the configuration at
 //! build time: no component is ANGZARR_REASON_NO_HANDLERS_REGISTERED (C-0060); a second
@@ -13,521 +14,101 @@
 //!
 //! - `Handle`, a command, and `Record`, a fact (decision 14.121), to the
 //!   aggregate, once the coordinator has admitted it (decision 14.42);
-//! - `React`, one stream's book of events, and `ReactToRefusal`, one refusal of
-//!   a command it sent, to the policy or the process manager;
+//! - `React`, one stream's book of events, and `HandleRefusal`, one refusal of
+//!   a command it sent, to the policy;
 //! - `Project`, one stream's run, to the projector.
 //!
-//! The component may be registered boxed (`Box<dyn DynCommandHandler>` and so
-//! on). Transport (gRPC servers), health and readiness stay with the host.
+//! A component is its service's generated trait
+//! ([`cpb::CommandHandlerService`] and so on), which its dispatcher here
+//! implements and which one written by hand, or reached in another process,
+//! implements as well; a boxed one is one too. Transport (gRPC servers), health and readiness stay with the host.
 
-use std::future::Future;
+use std::future::ready;
 
 use crate::aggregate::AggregateDispatch;
 use crate::cpb;
 use crate::error::{AngzarrReason, CodedError};
 use crate::pb;
 use crate::policy::PolicyDispatch;
-use crate::process_manager::ProcessManagerDispatch;
 use crate::projector::ProjectorDispatch;
-use crate::send::{BoxFuture, MaybeSend, MaybeSync};
+use crate::send::BoxFuture;
+use crate::Deadline;
 use angzarr_proto::v1::reason_args;
 
-/// An aggregate as the router sees it, whatever its state type.
-///
-/// Kernel-facing (owner ruling 2026-10-30): the coordinator awaits
-/// [`handle`](Self::handle) and [`record`](Self::record). [`AggregateDispatch`]
-/// implements it by running the business code's synchronous functions and
-/// answering at once (a ready future); a hand-written aggregate (one in
-/// another process, say) awaits its I/O. Business code is never async. Hold
-/// one boxed as `Box<dyn DynCommandHandler>`, its object-safe twin.
-pub trait CommandHandler: MaybeSend + MaybeSync {
-    /// The component's name.
-    fn name(&self) -> &str;
-    /// The fully-qualified command types it handles.
-    fn command_types(&self) -> Vec<String>;
-    /// `CommandHandlerService.Handle`: a command, answered accepted or
-    /// refused (decisions 14.121 and 14.124).
-    fn handle(
-        &self,
-        req: &cpb::HandleRequest,
-    ) -> impl Future<Output = Result<cpb::HandleResponse, CodedError>> + MaybeSend;
-    /// `CommandHandlerService.Record`: a fact, answered accepted only.
-    fn record(
-        &self,
-        req: &cpb::RecordRequest,
-    ) -> impl Future<Output = Result<cpb::RecordResponse, CodedError>> + MaybeSend;
-}
-
-/// [`CommandHandler`], object-safe: its futures boxed. Every
-/// `CommandHandler` is one, and `dyn DynCommandHandler` (boxed, too) is a
-/// `CommandHandler` again, so a router or a coordinator holds any aggregate
-/// as `Box<dyn DynCommandHandler>`.
-pub trait DynCommandHandler: MaybeSend + MaybeSync {
-    /// [`CommandHandler::name`].
-    fn name(&self) -> &str;
-    /// [`CommandHandler::command_types`].
-    fn command_types(&self) -> Vec<String>;
-    /// [`CommandHandler::handle`], boxed.
+/// [`AggregateDispatch`]'s answers, ready: the business code's functions
+/// are synchronous. An aggregate written by hand (one in another process,
+/// say) awaits its I/O.
+impl<S> cpb::CommandHandlerService for AggregateDispatch<S> {
     fn handle<'a>(
         &'a self,
         req: &'a cpb::HandleRequest,
-    ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>>;
-    /// [`CommandHandler::record`], boxed.
-    fn record<'a>(
-        &'a self,
-        req: &'a cpb::RecordRequest,
-    ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>>;
-}
-
-impl<T: CommandHandler> DynCommandHandler for T {
-    fn name(&self) -> &str {
-        CommandHandler::name(self)
-    }
-    fn command_types(&self) -> Vec<String> {
-        CommandHandler::command_types(self)
-    }
-    fn handle<'a>(
-        &'a self,
-        req: &'a cpb::HandleRequest,
+        _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
-        Box::pin(CommandHandler::handle(self, req))
+        Box::pin(ready(AggregateDispatch::handle(self, req)))
     }
+
     fn record<'a>(
         &'a self,
         req: &'a cpb::RecordRequest,
+        _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
-        Box::pin(CommandHandler::record(self, req))
+        Box::pin(ready(AggregateDispatch::record(self, req)))
     }
 }
 
-impl CommandHandler for dyn DynCommandHandler + '_ {
-    fn name(&self) -> &str {
-        DynCommandHandler::name(self)
-    }
-    fn command_types(&self) -> Vec<String> {
-        DynCommandHandler::command_types(self)
-    }
-    async fn handle(&self, req: &cpb::HandleRequest) -> Result<cpb::HandleResponse, CodedError> {
-        DynCommandHandler::handle(self, req).await
-    }
-    async fn record(&self, req: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
-        DynCommandHandler::record(self, req).await
-    }
-}
-
-impl<T: CommandHandler + ?Sized> CommandHandler for Box<T> {
-    fn name(&self) -> &str {
-        (**self).name()
-    }
-    fn command_types(&self) -> Vec<String> {
-        (**self).command_types()
-    }
-    fn handle(
-        &self,
-        req: &cpb::HandleRequest,
-    ) -> impl Future<Output = Result<cpb::HandleResponse, CodedError>> + MaybeSend {
-        (**self).handle(req)
-    }
-    fn record(
-        &self,
-        req: &cpb::RecordRequest,
-    ) -> impl Future<Output = Result<cpb::RecordResponse, CodedError>> + MaybeSend {
-        (**self).record(req)
-    }
-}
-
-impl<S> CommandHandler for AggregateDispatch<S> {
-    fn name(&self) -> &str {
-        AggregateDispatch::name(self)
-    }
-    fn command_types(&self) -> Vec<String> {
-        AggregateDispatch::command_types(self)
-    }
-    /// [`AggregateDispatch::handle`]'s answer, ready.
-    fn handle(
-        &self,
-        req: &cpb::HandleRequest,
-    ) -> impl Future<Output = Result<cpb::HandleResponse, CodedError>> + MaybeSend {
-        std::future::ready(AggregateDispatch::handle(self, req))
-    }
-    /// [`AggregateDispatch::record`]'s answer, ready.
-    fn record(
-        &self,
-        req: &cpb::RecordRequest,
-    ) -> impl Future<Output = Result<cpb::RecordResponse, CodedError>> + MaybeSend {
-        std::future::ready(AggregateDispatch::record(self, req))
-    }
-}
-
-/// A process manager as the router sees it, whatever its state type
-/// (decision 14.118): an event handler with its own state, answering its
-/// events, its state and its outputs.
-///
-/// Kernel-facing, as [`CommandHandler`] is: its calls are awaited, a
-/// [`ProcessManagerDispatch`] answering at once. Held boxed as
-/// `Box<dyn DynProcessManagerHandler>`.
-pub trait ProcessManagerHandler: MaybeSend + MaybeSync {
-    /// The component's name.
-    fn name(&self) -> &str;
-    /// `ProcessManagerService.React`: one source stream's book of events.
-    fn react(
-        &self,
-        req: &cpb::ProcessManagerRequest,
-    ) -> impl Future<Output = Result<cpb::ProcessManagerResponse, CodedError>> + MaybeSend;
-    /// `ProcessManagerService.ReactToRefusal`: one refusal of a command it sent.
-    fn react_to_refusal(
-        &self,
-        req: &cpb::ProcessManagerReactToRefusalRequest,
-    ) -> impl Future<Output = Result<cpb::ProcessManagerResponse, CodedError>> + MaybeSend;
-}
-
-/// [`ProcessManagerHandler`], object-safe: its futures boxed. Every
-/// `ProcessManagerHandler` is one, and `dyn DynProcessManagerHandler` is a
-/// `ProcessManagerHandler` again.
-pub trait DynProcessManagerHandler: MaybeSend + MaybeSync {
-    /// [`ProcessManagerHandler::name`].
-    fn name(&self) -> &str;
-    /// [`ProcessManagerHandler::react`], boxed.
-    fn react<'a>(
-        &'a self,
-        req: &'a cpb::ProcessManagerRequest,
-    ) -> BoxFuture<'a, Result<cpb::ProcessManagerResponse, CodedError>>;
-    /// [`ProcessManagerHandler::react_to_refusal`], boxed.
-    fn react_to_refusal<'a>(
-        &'a self,
-        req: &'a cpb::ProcessManagerReactToRefusalRequest,
-    ) -> BoxFuture<'a, Result<cpb::ProcessManagerResponse, CodedError>>;
-}
-
-impl<T: ProcessManagerHandler> DynProcessManagerHandler for T {
-    fn name(&self) -> &str {
-        ProcessManagerHandler::name(self)
-    }
-    fn react<'a>(
-        &'a self,
-        req: &'a cpb::ProcessManagerRequest,
-    ) -> BoxFuture<'a, Result<cpb::ProcessManagerResponse, CodedError>> {
-        Box::pin(ProcessManagerHandler::react(self, req))
-    }
-    fn react_to_refusal<'a>(
-        &'a self,
-        req: &'a cpb::ProcessManagerReactToRefusalRequest,
-    ) -> BoxFuture<'a, Result<cpb::ProcessManagerResponse, CodedError>> {
-        Box::pin(ProcessManagerHandler::react_to_refusal(self, req))
-    }
-}
-
-impl ProcessManagerHandler for dyn DynProcessManagerHandler + '_ {
-    fn name(&self) -> &str {
-        DynProcessManagerHandler::name(self)
-    }
-    async fn react(
-        &self,
-        req: &cpb::ProcessManagerRequest,
-    ) -> Result<cpb::ProcessManagerResponse, CodedError> {
-        DynProcessManagerHandler::react(self, req).await
-    }
-    async fn react_to_refusal(
-        &self,
-        req: &cpb::ProcessManagerReactToRefusalRequest,
-    ) -> Result<cpb::ProcessManagerResponse, CodedError> {
-        DynProcessManagerHandler::react_to_refusal(self, req).await
-    }
-}
-
-impl<T: ProcessManagerHandler + ?Sized> ProcessManagerHandler for Box<T> {
-    fn name(&self) -> &str {
-        (**self).name()
-    }
-    fn react(
-        &self,
-        req: &cpb::ProcessManagerRequest,
-    ) -> impl Future<Output = Result<cpb::ProcessManagerResponse, CodedError>> + MaybeSend {
-        (**self).react(req)
-    }
-    fn react_to_refusal(
-        &self,
-        req: &cpb::ProcessManagerReactToRefusalRequest,
-    ) -> impl Future<Output = Result<cpb::ProcessManagerResponse, CodedError>> + MaybeSend {
-        (**self).react_to_refusal(req)
-    }
-}
-
-impl<S> ProcessManagerHandler for ProcessManagerDispatch<S> {
-    fn name(&self) -> &str {
-        ProcessManagerDispatch::name(self)
-    }
-    /// [`ProcessManagerDispatch::react`]'s answer, ready.
-    fn react(
-        &self,
-        req: &cpb::ProcessManagerRequest,
-    ) -> impl Future<Output = Result<cpb::ProcessManagerResponse, CodedError>> + MaybeSend {
-        std::future::ready(ProcessManagerDispatch::react(self, req))
-    }
-    /// [`ProcessManagerDispatch::react_to_refusal`]'s answer, ready.
-    fn react_to_refusal(
-        &self,
-        req: &cpb::ProcessManagerReactToRefusalRequest,
-    ) -> impl Future<Output = Result<cpb::ProcessManagerResponse, CodedError>> + MaybeSend {
-        std::future::ready(ProcessManagerDispatch::react_to_refusal(self, req))
-    }
-}
-
-/// A policy as a runtime holds it (decisions 14.41, 14.42, 14.78): a
-/// [`PolicyDispatch`], or one written by hand (a policy in another process,
-/// behind its `PolicyService`). It answers its reactions and its refusals'
-/// translations; the runtime addresses, stamps and checks its outputs and
-/// delivers its refusal facts. It carries no descriptor (nor does any
-/// component): descriptors are generated by angzarr-cli.
-///
-/// Kernel-facing, as [`CommandHandler`] is: its calls are awaited, a
-/// [`PolicyDispatch`] answering at once. Held boxed as
-/// `Box<dyn DynPolicyComponent>`.
-pub trait PolicyComponent: MaybeSend + MaybeSync {
-    /// The component's name.
-    fn name(&self) -> &str;
-    /// The aggregates whose events it reacts to (decision 14.118): its
-    /// descriptor's `input_aggregates`. A refusal's fact goes to the stream of
-    /// the event that caused the refused command, whichever it is.
-    fn input_aggregates(&self) -> &[String];
-    /// The full names of the commands and facts it sends, its descriptor's
-    /// `sends` (decision 14.126): the runtime refuses any other output as
-    /// its bug, ANGZARR_REASON_UNDECLARED_OUTPUT.
-    fn sends(&self) -> &[String];
-    /// `PolicyService.React`: the outputs for one stream's book of events.
-    fn react(
-        &self,
-        req: &cpb::ReactRequest,
-    ) -> impl Future<Output = Result<cpb::ReactResponse, CodedError>> + MaybeSend;
-    /// `PolicyService.ReactToRefusal`: one refusal of a command it sent, as a
-    /// fact of its own source.
-    fn react_to_refusal(
-        &self,
-        req: &crate::pb::RefusedCommand,
-    ) -> impl Future<Output = Result<cpb::ReactResponse, CodedError>> + MaybeSend;
-}
-
-/// [`PolicyComponent`], object-safe: its futures boxed. Every
-/// `PolicyComponent` is one, and `dyn DynPolicyComponent` is a
-/// `PolicyComponent` again.
-pub trait DynPolicyComponent: MaybeSend + MaybeSync {
-    /// [`PolicyComponent::name`].
-    fn name(&self) -> &str;
-    /// [`PolicyComponent::input_aggregates`].
-    fn input_aggregates(&self) -> &[String];
-    /// [`PolicyComponent::sends`].
-    fn sends(&self) -> &[String];
-    /// [`PolicyComponent::react`], boxed.
+impl cpb::PolicyService for PolicyDispatch {
     fn react<'a>(
         &'a self,
         req: &'a cpb::ReactRequest,
-    ) -> BoxFuture<'a, Result<cpb::ReactResponse, CodedError>>;
-    /// [`PolicyComponent::react_to_refusal`], boxed.
-    fn react_to_refusal<'a>(
-        &'a self,
-        req: &'a crate::pb::RefusedCommand,
-    ) -> BoxFuture<'a, Result<cpb::ReactResponse, CodedError>>;
-}
-
-impl<T: PolicyComponent> DynPolicyComponent for T {
-    fn name(&self) -> &str {
-        PolicyComponent::name(self)
-    }
-    fn input_aggregates(&self) -> &[String] {
-        PolicyComponent::input_aggregates(self)
-    }
-    fn sends(&self) -> &[String] {
-        PolicyComponent::sends(self)
-    }
-    fn react<'a>(
-        &'a self,
-        req: &'a cpb::ReactRequest,
+        _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::ReactResponse, CodedError>> {
-        Box::pin(PolicyComponent::react(self, req))
+        Box::pin(ready(PolicyDispatch::react(self, req)))
     }
-    fn react_to_refusal<'a>(
+
+    fn handle_refusal<'a>(
         &'a self,
-        req: &'a crate::pb::RefusedCommand,
-    ) -> BoxFuture<'a, Result<cpb::ReactResponse, CodedError>> {
-        Box::pin(PolicyComponent::react_to_refusal(self, req))
+        req: &'a pb::RefusedCommand,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::HandleRefusalResponse, CodedError>> {
+        Box::pin(ready(PolicyDispatch::handle_refusal(self, req)))
     }
 }
 
-impl PolicyComponent for dyn DynPolicyComponent + '_ {
-    fn name(&self) -> &str {
-        DynPolicyComponent::name(self)
-    }
-    fn input_aggregates(&self) -> &[String] {
-        DynPolicyComponent::input_aggregates(self)
-    }
-    fn sends(&self) -> &[String] {
-        DynPolicyComponent::sends(self)
-    }
-    async fn react(&self, req: &cpb::ReactRequest) -> Result<cpb::ReactResponse, CodedError> {
-        DynPolicyComponent::react(self, req).await
-    }
-    async fn react_to_refusal(
-        &self,
-        req: &crate::pb::RefusedCommand,
-    ) -> Result<cpb::ReactResponse, CodedError> {
-        DynPolicyComponent::react_to_refusal(self, req).await
-    }
-}
-
-impl<T: PolicyComponent + ?Sized> PolicyComponent for Box<T> {
-    fn name(&self) -> &str {
-        (**self).name()
-    }
-    fn input_aggregates(&self) -> &[String] {
-        (**self).input_aggregates()
-    }
-    fn sends(&self) -> &[String] {
-        (**self).sends()
-    }
-    fn react(
-        &self,
-        req: &cpb::ReactRequest,
-    ) -> impl Future<Output = Result<cpb::ReactResponse, CodedError>> + MaybeSend {
-        (**self).react(req)
-    }
-    fn react_to_refusal(
-        &self,
-        req: &crate::pb::RefusedCommand,
-    ) -> impl Future<Output = Result<cpb::ReactResponse, CodedError>> + MaybeSend {
-        (**self).react_to_refusal(req)
-    }
-}
-
-impl PolicyComponent for PolicyDispatch {
-    fn name(&self) -> &str {
-        PolicyDispatch::name(self)
-    }
-    fn input_aggregates(&self) -> &[String] {
-        PolicyDispatch::input_aggregates(self)
-    }
-    fn sends(&self) -> &[String] {
-        PolicyDispatch::sends(self)
-    }
-    /// [`PolicyDispatch::react`]'s answer, ready.
-    fn react(
-        &self,
-        req: &cpb::ReactRequest,
-    ) -> impl Future<Output = Result<cpb::ReactResponse, CodedError>> + MaybeSend {
-        std::future::ready(PolicyDispatch::react(self, req))
-    }
-    /// [`PolicyDispatch::react_to_refusal`]'s answer, ready.
-    fn react_to_refusal(
-        &self,
-        req: &crate::pb::RefusedCommand,
-    ) -> impl Future<Output = Result<cpb::ReactResponse, CodedError>> + MaybeSend {
-        std::future::ready(PolicyDispatch::react_to_refusal(self, req))
-    }
-}
-
-/// A projector as the router sees it, whatever its projection type.
-///
-/// Kernel-facing, as [`CommandHandler`] is: its dispatch is awaited, a
-/// [`ProjectorDispatch`] answering at once. Held boxed as
-/// `Box<dyn DynProjectorHandler>`.
-pub trait ProjectorHandler: MaybeSend + MaybeSync {
-    /// The component's name.
-    fn name(&self) -> &str;
-    /// `ProjectorService.Project`: one stream's run (decision 14.78).
-    fn dispatch(
-        &self,
-        req: &cpb::ProjectRequest,
-    ) -> impl Future<Output = Result<cpb::ProjectResponse, CodedError>> + MaybeSend;
-}
-
-/// [`ProjectorHandler`], object-safe: its future boxed. Every
-/// `ProjectorHandler` is one, and `dyn DynProjectorHandler` is a
-/// `ProjectorHandler` again.
-pub trait DynProjectorHandler: MaybeSend + MaybeSync {
-    /// [`ProjectorHandler::name`].
-    fn name(&self) -> &str;
-    /// [`ProjectorHandler::dispatch`], boxed.
-    fn dispatch<'a>(
+/// A projector: the runtime keeps its position, so it implements none of
+/// the calls about its own (ruling 194).
+impl<P> cpb::ProjectorService for ProjectorDispatch<P> {
+    fn project<'a>(
         &'a self,
         req: &'a cpb::ProjectRequest,
-    ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>>;
-}
-
-impl<T: ProjectorHandler> DynProjectorHandler for T {
-    fn name(&self) -> &str {
-        ProjectorHandler::name(self)
-    }
-    fn dispatch<'a>(
-        &'a self,
-        req: &'a cpb::ProjectRequest,
+        _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
-        Box::pin(ProjectorHandler::dispatch(self, req))
+        Box::pin(ready(ProjectorDispatch::dispatch(self, req)))
     }
 }
 
-impl ProjectorHandler for dyn DynProjectorHandler + '_ {
-    fn name(&self) -> &str {
-        DynProjectorHandler::name(self)
-    }
-    async fn dispatch(
-        &self,
-        req: &cpb::ProjectRequest,
-    ) -> Result<cpb::ProjectResponse, CodedError> {
-        DynProjectorHandler::dispatch(self, req).await
-    }
+/// The one component a router hosts: its name and its service.
+struct Component {
+    name: String,
+    service: Service,
 }
 
-impl<T: ProjectorHandler + ?Sized> ProjectorHandler for Box<T> {
-    fn name(&self) -> &str {
-        (**self).name()
-    }
-    fn dispatch(
-        &self,
-        req: &cpb::ProjectRequest,
-    ) -> impl Future<Output = Result<cpb::ProjectResponse, CodedError>> + MaybeSend {
-        (**self).dispatch(req)
-    }
-}
-
-impl<P> ProjectorHandler for ProjectorDispatch<P> {
-    fn name(&self) -> &str {
-        ProjectorDispatch::name(self)
-    }
-    /// [`ProjectorDispatch::dispatch`]'s answer, ready.
-    fn dispatch(
-        &self,
-        req: &cpb::ProjectRequest,
-    ) -> impl Future<Output = Result<cpb::ProjectResponse, CodedError>> + MaybeSend {
-        std::future::ready(ProjectorDispatch::dispatch(self, req))
-    }
-}
-
-/// The one component a router hosts.
-enum Component {
-    Aggregate(Box<dyn DynCommandHandler>),
+/// The service of a component of each kind.
+enum Service {
+    Aggregate(Box<dyn cpb::CommandHandlerService>),
     Policy(PolicyDispatch),
-    ProcessManager(Box<dyn DynProcessManagerHandler>),
-    Projector(Box<dyn DynProjectorHandler>),
+    Projector(Box<dyn cpb::ProjectorService>),
 }
 
 impl Component {
-    fn name(&self) -> &str {
-        match self {
-            Component::Aggregate(c) => DynCommandHandler::name(&**c),
-            Component::Policy(c) => c.name(),
-            Component::ProcessManager(c) => DynProcessManagerHandler::name(&**c),
-            Component::Projector(c) => DynProjectorHandler::name(&**c),
-        }
-    }
-
     /// The refusal of a second component, `refused`, beside this one
     /// (ANGZARR_REASON_DUPLICATE_COMPONENT, C-0580 and C-0670): a
     /// misconfiguration, INTERNAL, naming this component as `registered`
     /// and the refused one's name as `refused` (decisions 14.87 and 14.88).
     fn refuse_another(&self, refused: &str) -> CodedError {
-        CodedError::keyed(
+        CodedError::spec(
             AngzarrReason::DuplicateComponent,
             [
-                (reason_args::REGISTERED.to_string(), self.name().to_string()),
+                (reason_args::REGISTERED.to_string(), self.name.clone()),
                 (reason_args::REFUSED.to_string(), refused.to_string()),
             ],
         )
@@ -549,32 +130,32 @@ impl RouterBuilder {
         RouterBuilder::default()
     }
 
-    /// Hosts an aggregate (command handler).
-    pub fn aggregate(mut self, aggregate: impl CommandHandler + 'static) -> Self {
-        self.components
-            .push(Component::Aggregate(Box::new(aggregate)));
+    fn component(mut self, name: String, service: Service) -> Self {
+        self.components.push(Component { name, service });
         self
+    }
+
+    /// Hosts the aggregate (command handler) `name`.
+    pub fn aggregate(
+        self,
+        name: impl Into<String>,
+        aggregate: impl cpb::CommandHandlerService + 'static,
+    ) -> Self {
+        self.component(name.into(), Service::Aggregate(Box::new(aggregate)))
     }
 
     /// Hosts a policy.
-    pub fn policy(mut self, policy: PolicyDispatch) -> Self {
-        self.components.push(Component::Policy(policy));
-        self
+    pub fn policy(self, policy: PolicyDispatch) -> Self {
+        self.component(policy.name().to_string(), Service::Policy(policy))
     }
 
-    /// Hosts a process manager: an event handler with its own state
-    /// (decision 14.118).
-    pub fn process_manager(mut self, pm: impl ProcessManagerHandler + 'static) -> Self {
-        self.components
-            .push(Component::ProcessManager(Box::new(pm)));
-        self
-    }
-
-    /// Hosts a projector.
-    pub fn projector(mut self, projector: impl ProjectorHandler + 'static) -> Self {
-        self.components
-            .push(Component::Projector(Box::new(projector)));
-        self
+    /// Hosts the projector `name`.
+    pub fn projector(
+        self,
+        name: impl Into<String>,
+        projector: impl cpb::ProjectorService + 'static,
+    ) -> Self {
+        self.component(name.into(), Service::Projector(Box::new(projector)))
     }
 
     /// The component's descriptor (types.proto, ComponentDescriptor), as
@@ -589,11 +170,11 @@ impl RouterBuilder {
     /// Validates the configuration and builds the router.
     pub fn build(mut self) -> Result<Router, CodedError> {
         if self.components.is_empty() {
-            return Err(CodedError::keyed(AngzarrReason::NoHandlersRegistered, []));
+            return Err(CodedError::spec(AngzarrReason::NoHandlersRegistered, []));
         }
         let component = self.components.remove(0);
         if let Some(second) = self.components.first() {
-            return Err(component.refuse_another(second.name()));
+            return Err(component.refuse_another(&second.name));
         }
         Ok(Router {
             component,
@@ -610,7 +191,7 @@ pub struct Router {
 }
 
 fn wrong_kind() -> CodedError {
-    CodedError::keyed(AngzarrReason::NoComponentOfKind, [])
+    CodedError::spec(AngzarrReason::NoComponentOfKind, [])
 }
 
 impl Router {
@@ -635,8 +216,8 @@ impl Router {
         &self,
         req: &cpb::HandleRequest,
     ) -> Result<cpb::HandleResponse, CodedError> {
-        match &self.component {
-            Component::Aggregate(aggregate) => DynCommandHandler::handle(&**aggregate, req).await,
+        match &self.component.service {
+            Service::Aggregate(aggregate) => aggregate.handle(req, Deadline::NONE).await,
             _ => Err(wrong_kind()),
         }
     }
@@ -646,8 +227,8 @@ impl Router {
         &self,
         req: &cpb::RecordRequest,
     ) -> Result<cpb::RecordResponse, CodedError> {
-        match &self.component {
-            Component::Aggregate(aggregate) => DynCommandHandler::record(&**aggregate, req).await,
+        match &self.component.service {
+            Service::Aggregate(aggregate) => aggregate.record(req, Deadline::NONE).await,
             _ => Err(wrong_kind()),
         }
     }
@@ -659,46 +240,20 @@ impl Router {
         &self,
         req: &cpb::ReactRequest,
     ) -> Result<cpb::ReactResponse, CodedError> {
-        match &self.component {
-            Component::Policy(policy) => PolicyComponent::react(policy, req).await,
+        match &self.component.service {
+            Service::Policy(policy) => policy.react(req),
             _ => Err(wrong_kind()),
         }
     }
 
-    /// `PolicyService.ReactToRefusal`: the policy's one refusal callback on a
+    /// `PolicyService.HandleRefusal`: the policy's one refusal callback on a
     /// refusal of a command it sent (decision 14.89).
-    pub async fn dispatch_react_to_refusal(
+    pub async fn dispatch_handle_refusal(
         &self,
         req: &crate::pb::RefusedCommand,
-    ) -> Result<cpb::ReactResponse, CodedError> {
-        match &self.component {
-            Component::Policy(policy) => PolicyComponent::react_to_refusal(policy, req).await,
-            _ => Err(wrong_kind()),
-        }
-    }
-
-    /// `ProcessManagerService.React`: the process manager's answer to one
-    /// stream's book of events (decision 14.118).
-    pub async fn dispatch_pm_react(
-        &self,
-        req: &cpb::ProcessManagerRequest,
-    ) -> Result<cpb::ProcessManagerResponse, CodedError> {
-        match &self.component {
-            Component::ProcessManager(pm) => DynProcessManagerHandler::react(&**pm, req).await,
-            _ => Err(wrong_kind()),
-        }
-    }
-
-    /// `ProcessManagerService.ReactToRefusal`: the process manager's one refusal
-    /// callback, answered as React is (the owner's ruling Q3, 2026-12-09).
-    pub async fn dispatch_pm_react_to_refusal(
-        &self,
-        req: &cpb::ProcessManagerReactToRefusalRequest,
-    ) -> Result<cpb::ProcessManagerResponse, CodedError> {
-        match &self.component {
-            Component::ProcessManager(pm) => {
-                DynProcessManagerHandler::react_to_refusal(&**pm, req).await
-            }
+    ) -> Result<cpb::HandleRefusalResponse, CodedError> {
+        match &self.component.service {
+            Service::Policy(policy) => policy.handle_refusal(req),
             _ => Err(wrong_kind()),
         }
     }
@@ -708,10 +263,8 @@ impl Router {
         &self,
         req: &cpb::ProjectRequest,
     ) -> Result<cpb::ProjectResponse, CodedError> {
-        match &self.component {
-            Component::Projector(projector) => {
-                DynProjectorHandler::dispatch(&**projector, req).await
-            }
+        match &self.component.service {
+            Service::Projector(projector) => projector.project(req, Deadline::NONE).await,
             _ => Err(wrong_kind()),
         }
     }

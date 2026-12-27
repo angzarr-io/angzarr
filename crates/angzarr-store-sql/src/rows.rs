@@ -1,13 +1,14 @@
-//! Stored values read back: what a backend's rows decode to, each failure
-//! as its backend's error ([`Dialect`]'s faults).
+//! Stored values read back: what a store's rows decode to, a value that is none
+//! that a store writes being the store's own error ([`Dialect`]).
 
-use angzarr_ports::angzarr_proto::v1::angzarr_dead_letter::Why;
-use angzarr_ports::angzarr_proto::v1::{AngzarrDeadLetter, Cover, Diagnostic, EventPage, Snapshot};
+use angzarr_ports::angzarr_proto::v1::{ComponentKind, Cover, Diagnostic, EventPage, Snapshot};
 use angzarr_ports::angzarr_proto::wire::{self, WireError, WireVersion};
 use angzarr_ports::angzarr_proto::Any;
-use angzarr_ports::{DeadLetter, DeadLetterAt, Replay, ReplayOutcome, StoreError, Suspension};
+use angzarr_ports::{
+    Letter, LetterFailure, LetterId, StoreError, StoredInstant as _, SuspendedStream, Suspension,
+    Timestamp, Why,
+};
 use prost::Message;
-use prost_types::Timestamp;
 
 use crate::Dialect;
 
@@ -85,7 +86,7 @@ pub fn cover<D: Dialect>(
     Ok(Cover {
         aggregate: aggregate.to_string(),
         root: Some(stream_root::<D>(root)?.into()),
-        edition: D::cover_edition(edition),
+        edition: Some(edition).filter(|edition| !edition.is_empty()),
     })
 }
 
@@ -95,118 +96,113 @@ pub fn stream_root<D: Dialect>(root: &[u8]) -> Result<angzarr_ports::Uuid, Store
     Ok(angzarr_ports::Uuid::from_bytes(root))
 }
 
-/// A dead letter's place as stored: its kind (0 a sequence, 1 a command
-/// id) and its bytes, a sequence's eight big-endian, so bytewise order is
-/// the place's order.
-pub fn place(at: DeadLetterAt) -> (i64, Vec<u8>) {
-    match at {
-        DeadLetterAt::Sequence(sequence) => (0, sequence.to_be_bytes().to_vec()),
-        DeadLetterAt::Command(id) => (1, id.as_bytes().to_vec()),
+/// A dead letter's row on its stream, as its columns hold it.
+pub struct LetterRow {
+    pub id: i64,
+    pub handler: String,
+    pub handler_kind: i64,
+    pub event: Vec<u8>,
+    pub failures: i64,
+    /// Of its first failure and its latest: when, why's kind and why.
+    pub first: (Vec<u8>, String, Vec<u8>),
+    pub latest: (Vec<u8>, String, Vec<u8>),
+    pub counts: bool,
+    pub passing_at: Option<i64>,
+}
+
+impl LetterRow {
+    /// The dead letter on `cover` it holds, decoded, and its event's own bytes.
+    pub fn letter<D: Dialect>(self, cover: Cover) -> Result<(Letter, Vec<u8>), StoreError> {
+        match self.decoded(&cover) {
+            Ok(letter) => Ok((letter, self.event)),
+            Err(column) => Err(StoreError::dead_letter_unreadable(
+                cover,
+                D::bad_column(column),
+            )),
+        }
+    }
+
+    /// The dead letter, or the column whose value is none that a store writes.
+    fn decoded(&self, cover: &Cover) -> Result<Letter, &'static str> {
+        let kind = i32::try_from(self.handler_kind).ok();
+        let kind = kind.and_then(|kind| ComponentKind::try_from(kind).ok());
+        let event = EventPage::decode(self.event.as_slice()).ok();
+        Ok(Letter {
+            id: LetterId(self.id.try_into().map_err(|_| "id")?),
+            handler: self.handler.clone(),
+            handler_kind: (kind.filter(|kind| *kind != ComponentKind::Unspecified))
+                .ok_or("handler_kind")?,
+            stream: cover.clone(),
+            event: (event.filter(|event| event.sequence.is_some())).ok_or("event")?,
+            failures: self.failures.try_into().map_err(|_| "failures")?,
+            first: failure(&self.first, ["first_at", "first_why_kind", "first_why"])?,
+            latest: failure(&self.latest, ["latest_at", "latest_why_kind", "latest_why"])?,
+            counts: self.counts,
+            passes: self.passing_at.is_some(),
+        })
     }
 }
 
-/// A dead letter's stored row about `cover`, decoded: its place's kind and
-/// bytes, and the letter's bytes.
-pub fn dead_letter<D: Dialect>(
-    cover: &Cover,
-    kind: i64,
-    at: &[u8],
-    letter: &[u8],
-) -> Result<DeadLetter, StoreError> {
-    let unreadable = |reason| StoreError::dead_letter_unreadable(cover.clone(), reason);
-    Ok(DeadLetter {
-        stream: cover.clone(),
-        at: letter_place::<D>(cover, kind, at)?,
-        letter: AngzarrDeadLetter::decode(letter).map_err(|e| unreadable(undecodable::<D>(e)))?,
-    })
+/// `at` as `dead_letters.passing_at` holds it: nanoseconds since the epoch,
+/// none for one before it, and for one past the last that it counts, that one.
+pub fn nanos(at: Timestamp) -> i64 {
+    i64::try_from(at.as_nanosecond().max(0)).unwrap_or(i64::MAX)
 }
 
-/// A dead letter's stored place about `cover`, its kind and bytes, as
-/// the ports place it ([`place`]'s inverse).
-pub fn letter_place<D: Dialect>(
-    cover: &Cover,
-    kind: i64,
-    at: &[u8],
-) -> Result<DeadLetterAt, StoreError> {
-    match (kind, at.len()) {
-        (0, 8) => Ok(DeadLetterAt::Sequence(u64::from_be_bytes(
-            at.try_into().unwrap_or_default(),
-        ))),
-        (1, 16) => Ok(DeadLetterAt::Command(stream_root::<D>(at)?)),
-        (kind, length) => Err(StoreError::dead_letter_unreadable(
-            cover.clone(),
-            D::bad_dead_letter_place(kind.unsigned_abs(), length),
-        )),
-    }
+/// The instant that [`nanos`] stored.
+pub fn instant(nanos: i64) -> Timestamp {
+    Timestamp::from_nanosecond(nanos.max(0).into()).unwrap_or(Timestamp::MAX)
 }
 
-/// A message that does not decode, as `D`'s cause, with prost's text.
-pub fn undecodable<D: Dialect>(error: prost::DecodeError) -> angzarr_ports::Cause {
-    D::undecodable(error.to_string())
+/// The instant that `at`, Protobuf's bytes, holds: one that does not exist is
+/// the nearest, so that what stands beside it is read.
+fn instant_of(at: &[u8]) -> Result<Timestamp, prost::DecodeError> {
+    Ok(prost_types::Timestamp::decode(at)?.nearest())
 }
 
-/// A replay's why as its columns hold it: its kind (`reason`, `refusal`
-/// or `transport`) and its encoded message, both none for none.
-pub fn stored_why(why: Option<&Why>) -> (Option<&'static str>, Option<Vec<u8>>) {
-    match why {
-        None => (None, None),
-        Some(Why::Reason(reason)) => (Some("reason"), Some(reason.encode_to_vec())),
-        Some(Why::Refusal(any)) => (Some("refusal"), Some(any.encode_to_vec())),
-        Some(Why::Transport(any)) => (Some("transport"), Some(any.encode_to_vec())),
-    }
-}
-
-/// A replay's stored columns about the letter on `cover`, decoded: when
-/// requested, its outcome's name, when decided, its why's kind and bytes.
-/// One that does not decode is [`StoreError::DeadLetterUnreadable`].
-pub fn replay<D: Dialect>(
-    cover: &Cover,
-    replayed_at: &[u8],
-    outcome: &str,
-    outcome_at: Option<Vec<u8>>,
-    why: (Option<String>, Option<Vec<u8>>),
-) -> Result<Replay, StoreError> {
-    let unreadable = |reason| StoreError::dead_letter_unreadable(cover.clone(), reason);
-    let time = |bytes: &[u8]| Timestamp::decode(bytes).map_err(|e| unreadable(undecodable::<D>(e)));
-    let named = ReplayOutcome::named(outcome)
-        .ok_or_else(|| unreadable(D::bad_replay_outcome(outcome.to_string())))?;
-    let why = match why {
-        (Some(kind), Some(bytes)) => Some(match kind.as_str() {
-            "reason" => Why::Reason(
-                Diagnostic::decode(bytes.as_slice())
-                    .map_err(|e| unreadable(undecodable::<D>(e)))?,
-            ),
-            "refusal" => Why::Refusal(
-                Any::decode(bytes.as_slice()).map_err(|e| unreadable(undecodable::<D>(e)))?,
-            ),
-            _ => Why::Transport(
-                Any::decode(bytes.as_slice()).map_err(|e| unreadable(undecodable::<D>(e)))?,
-            ),
-        }),
-        _ => None,
+/// A stored failure, decoded, or the one of its columns that is damaged.
+fn failure(
+    (at, kind, why): &(Vec<u8>, String, Vec<u8>),
+    [at_column, kind_column, why_column]: [&'static str; 3],
+) -> Result<LetterFailure, &'static str> {
+    let why = match kind.as_str() {
+        "transport" => Any::decode(why.as_slice()).map(Why::Transport),
+        "reason" => Diagnostic::decode(why.as_slice()).map(Why::Reason),
+        _ => return Err(kind_column),
     };
-    Ok(Replay {
-        replayed_at: time(replayed_at)?,
-        outcome: named,
-        outcome_at: outcome_at.as_deref().map(time).transpose()?,
-        why,
+    Ok(LetterFailure {
+        at: instant_of(at).map_err(|_| at_column)?,
+        why: why.map_err(|_| why_column)?,
     })
 }
 
-/// A suspension's stored row: its aggregate, its root's bytes (none for
-/// every root, else sixteen) and its component (`''` for every handler).
-/// A root of another length is [`Dialect::bad_root`].
+/// A suspension's stored row: its aggregate, its stream's edition (`''` for
+/// main) and root (sixteen bytes), or neither for the whole aggregate, nor an
+/// aggregate for the whole handler, and its component. A root of another
+/// length, or none in an edition, is [`bad_root`].
 pub fn suspension<D: Dialect>(
     aggregate: String,
+    edition: String,
     root: &[u8],
     component: String,
 ) -> Result<Suspension, StoreError> {
+    let stream = match (edition.as_str(), root) {
+        ("", []) => None,
+        _ => Some(SuspendedStream {
+            root: stream_root::<D>(root)?,
+            edition: Some(edition).filter(|e| !e.is_empty()),
+        }),
+    };
     Ok(Suspension {
         aggregate,
-        root: match root {
-            [] => None,
-            root => Some(stream_root::<D>(root)?),
-        },
-        component: Some(component).filter(|c| !c.is_empty()),
+        stream,
+        component,
+    })
+}
+
+/// Since when a suspension is in place, as its column holds it.
+pub fn since<D: Dialect>(at: &[u8]) -> Result<Timestamp, StoreError> {
+    instant_of(at).map_err(|error| StoreError::Damaged {
+        cause: D::undecodable(error.to_string()),
     })
 }

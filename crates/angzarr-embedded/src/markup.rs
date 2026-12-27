@@ -1,13 +1,12 @@
 //! What angzarr-codegen's generated adapters name: the runtime under a
-//! generated aggregate or process manager, policy and projector, each
-//! adapter implementing the kernel's traits ([`Aggregate`], [`Routed`],
-//! [`Policy`], [`AsyncProjector`]) over these functions. A hand-written
-//! component (the escape hatch, [`GeneratedDescriptors`](super::GeneratedDescriptors))
-//! uses the same functions.
+//! generated aggregate, policy, reactor and projector, each adapter implementing the
+//! kernel's traits ([`Aggregate`], [`Routed`], [`Policy`], [`AsyncProjector`])
+//! over these functions. A hand-written component (the escape hatch,
+//! [`GeneratedDescriptors`](super::GeneratedDescriptors)) uses the same
+//! functions.
 //!
 //! - [`Context`]: an aggregate handler's third argument, what it may read
-//!   besides itself and its input: one context, an aggregate's and a
-//!   process manager's alike, and its stream's root ([`Context::root`]).
+//!   besides itself and its input: one context, and its stream's root ([`Context::root`]).
 //!   Whether an input is on the stream its `(root)` field names is the
 //!   kernel's check, from its descriptor (decision 14.150).
 //! - [`PageContext`]: an applier's optional third argument, where its event
@@ -33,27 +32,24 @@
 //!   answer, never a status), a fatal bug, or a retryable bug (under the
 //!   status it picks).
 //! - [`Refused`]: a refusal of a command a policy sent, as its ONE
-//!   ReactToRefusal callback reads it (decision 14.89).
-//! - [`Compensation`]: a process manager's rollback (angzarr decision
-//!   14.74): each step paired in code with its undo, the failed event and
-//!   the completed steps' undos to send, newest first ([`Compensated`]), a
-//!   step completed late undone at once, and an undo that is a command
-//!   refused at registration
-//!   ([`UndoTargetsCommand`]; decision 14.83).
+//!   HandleRefusal callback reads it (decision 14.89).
 //! - [`Routed`]: a generated aggregate's handlers, registered on
 //!   angzarr-router's table.
 //! - [`Policy`], [`Commands`] and [`PolicyContext`]: a policy, its output
 //!   and its handler's context. [`Decides`] and [`Ingests`] say what an
 //!   aggregate takes, for the checks on a policy.
+//! - [`ReactorContext`] and [`Verdict`]: what a reactor's functions read, and
+//!   its answer before each act. Its adapter is angzarr-router's
+//!   `ReactorService`.
 //! - [`AsyncProjector`] and [`ProjectionContext`]: a projector, its
 //!   failure a [`Bug`] ([`IntoBug`]), fatal or retryable.
 //! - [`assert_step_idempotent`]: the test helper for a continuation step,
 //!   which must be idempotent on its own result (there is no step cap).
 //! - [`TypeName`]: a message's package and name, as the generated
 //!   constants list them.
-//! - [`Snapshots`]: a generated aggregate's or process manager's anchor,
-//!   as its domain type, and its opt-in to snapshots: overriding
-//!   [`Snapshots::snapshot`] and [`Snapshots::restore`].
+//! - [`Snapshots`]: a generated aggregate's state,
+//!   as its domain type, and its snapshots, [`Snapshots::snapshot`] and
+//!   [`Snapshots::restore`], written for a declared state.
 //! - The functions the generated adapters call, each stable and public,
 //!   so anything they write can be written by hand
 //!   (`src/hand_written.test.rs` registers an aggregate and a policy
@@ -61,28 +57,31 @@
 //!   [`type_url_of`], [`decode_message`]); running an aggregate's handler as
 //!   one decision ([`run_command`], [`run_fact`];
 //!   an AGGREGATE_HANDLES command's handler through [`windowed`]);
-//!   a policy's answers ([`policy_answer`], [`refusal_answer`]); a
-//!   process manager's ([`managed_answer`], [`managed_refusal_answer`]); a
-//!   projector's run ([`projecting`]); a state's descriptor
+//!   a policy's answers ([`policy_answer`]); a projector's run ([`projecting`]); a state's descriptor
 //!   ([`state_descriptor`]); and its snapshot as its anchor's wire type
 //!   ([`snapshot_wire`], [`restore_wire`]).
+//! - [`Client`], [`Call`], [`required`] and [`Refusals`]: what a generated
+//!   client of an aggregate calls with, over the coordinator of another program
+//!   or of this one, and reads the answer by.
 //!
-//! Every component here assumes nothing about distribution: the same
-//! generated aggregate, process manager, policy or projector runs in
-//! angzarr-embedded's process or as its own service, with no change to its code.
+//! Every component here assumes nothing about distribution: the same generated
+//! aggregate, policy or projector runs in angzarr-embedded's process or as its
+//! own service, with no change to its code.
 //!
 //! Its types are tested on their own (`markup.test.rs`) and under
 //! components written by hand (`hand_written.test.rs`); generated
 //! components on them, in angzarr-build's local test apps.
 
+use crate::{Timestamp, WireTime};
+use angzarr_ports::StoredInstant;
 use std::fmt;
+use std::sync::Arc;
 
 use angzarr_proto::v1::event_meta::Causation;
-use angzarr_proto::v1::{Cover, EventBook, EventMeta, EventRef, FactOrigin, Uuid};
-use angzarr_proto::Any;
+use angzarr_proto::v1::{Cover, EventBook, EventMeta, EventRef, FactOrigin, StreamEnded, Uuid};
+use angzarr_proto::{payload, Any};
 use angzarr_router::cpb;
 use angzarr_router::error::{HandlerError, PayloadKind};
-use prost_types::Timestamp;
 
 use super::aggregate::Aggregate;
 use super::error::PayloadError;
@@ -124,14 +123,12 @@ pub use angzarr_router::error::RetryableStatus;
 /// `Result<FactEmit<Self>, Bug>` as well.
 pub use angzarr_router::aggregate::FactEmit;
 
-/// A fact handler's, a projector's, a policy's and a process manager's
-/// failure: see [`FactEmit`], [`Projecting`], [`Policy::on_event`] and
-/// [`ProcessManager::on_event`].
+/// A fact handler's, a projector's and a policy's failure: see
+/// [`FactEmit`], [`Projecting`] and [`Policy::on_event`].
 pub use angzarr_router::error::{Bug, BugExt};
 
 /// What a handler, or a continuation step, reads besides the instance and
-/// its input, all read-only: the ONE handler context of every aggregate, an
-/// aggregate's and a process manager's alike.
+/// its input, all read-only: the ONE handler context of every aggregate.
 ///
 /// - [`Context::command`]: angzarr-router's whole
 ///   [`CommandContext`](angzarr_router::aggregate::CommandContext), as the
@@ -139,8 +136,7 @@ pub use angzarr_router::error::{Bug, BugExt};
 ///   edition), `next_sequence`, `had_prior_events` (events since the stream's
 ///   latest tombstone), `arm` (a command's
 ///   expected sequence as sent, or a fact's origin), the input's identity:
-///   `command_id` (a client's, the one the application minted, a policy's
-///   derived one, or, for a fact, the one derived from its origin; a
+///   `command_id` (a client's, a policy's derived one, or, for a fact, the one derived from its origin; a
 ///   refusal callback's output's is derived from the refused command's)
 ///   and `correlation_id`, and,
 ///   for a policy's input, its `causation`, the event the policy reacted
@@ -208,6 +204,14 @@ pub trait DomainMessage: Clone + Send + Sync + Sized + 'static {
 
     /// The aggregate value a decoded message holds, or why it holds none.
     fn from_wire(wire: Self::Wire) -> Result<Self, WireError>;
+
+    /// The aggregate and the root that its `(root)` field names, if its type
+    /// marks one and it says one: what the coordinator checks a message by
+    /// that it need not encode. Generated code's alone.
+    #[doc(hidden)]
+    fn its_root(&self) -> Option<(&'static str, Uuid)> {
+        None
+    }
 }
 
 /// A continuation step: a pure `&self` method of the aggregate (or a
@@ -220,7 +224,7 @@ type Step<A> = Box<dyn FnOnce(&A, &Context) -> Result<Emit<A>, Failed<TypedRefus
 /// continuation step to run on the instance after them.
 ///
 /// ```text
-/// fn deposit(&self, cmd: Deposit, ctx: &Context) -> Result<Emit<Self>, Refused> {
+/// fn deposit(&self, cmd: &Deposit, ctx: &Context) -> Result<Emit<Self>, Refused> {
 ///     Ok(Emit::of(Deposited { .. }).then(Self::settle))
 /// }
 ///
@@ -236,12 +240,54 @@ type Step<A> = Box<dyn FnOnce(&A, &Context) -> Result<Emit<A>, Failed<TypedRefus
 /// no step cap: a step that always continues never ends, so a step must be
 /// idempotent on its own result ([`assert_step_idempotent`]).
 ///
+/// [`Emit::and_end`] ends the stream after them.
+///
 /// A continuation is the only way a later event is decided from the state
 /// after an earlier one. Applying an event never sets off processing: an
 /// applier only assigns state.
 pub struct Emit<A: Aggregate> {
     events: Vec<A::Event>,
+    /// The stream ends after `events`.
+    ends: bool,
     next: Option<Step<A>>,
+}
+
+/// An answer that ends its stream, after which nothing is added to it: what a
+/// generated `and_end()`, and [`Emit::and_end`], makes of the answer `E`. It is
+/// that answer again by [`Into`], as a handler returns it:
+///
+/// ```
+/// # use angzarr_embedded::markup::{Emit, Ended};
+/// # use angzarr_embedded::Aggregate;
+/// # fn answered<A: Aggregate>(retired: Emit<A>) -> Ended<Emit<A>> {
+/// retired.and_end()
+/// # }
+/// ```
+///
+/// ```compile_fail
+/// # use angzarr_embedded::markup::{Emit, Ended};
+/// # use angzarr_embedded::Aggregate;
+/// # fn answered<A: Aggregate>(retired: Emit<A>, more: Emit<A>) -> Emit<A> {
+/// retired.and_end().and(more)
+/// # }
+/// ```
+///
+/// An event added to the answer that it is again is the handler's bug,
+/// `ANGZARR_REASON_TERMINAL_EVENT_NOT_LAST`, and nothing is recorded.
+#[derive(Clone, Debug, PartialEq)]
+#[must_use = "an end that is not answered ends nothing"]
+pub struct Ended<E>(E);
+
+impl<E> Ended<E> {
+    /// `answer`, which says itself that it ends the stream.
+    pub fn of(answer: E) -> Ended<E> {
+        Ended(answer)
+    }
+
+    /// The answer.
+    pub fn into_answer(self) -> E {
+        self.0
+    }
 }
 
 impl<A: Aggregate> Emit<A> {
@@ -274,15 +320,24 @@ impl<A: Aggregate> Emit<A> {
     /// These events, then `next`'s, applied after them, its continuation
     /// after this one's.
     pub fn and(self, next: Emit<A>) -> Emit<A> {
-        if self.next.is_none() {
+        if self.next.is_none() && !self.ends {
             let mut events = self.events;
             events.extend(next.events);
-            return Emit {
-                events,
-                next: next.next,
-            };
+            return Emit { events, ..next };
         }
         self.push(Box::new(move |_, _| Ok(next)))
+    }
+
+    // @spec AGG-OVER-001
+    /// These events, and then the stream's end: it keeps its events, its
+    /// handlers are told, and it takes no other command or fact. It is not
+    /// reopened.
+    pub fn and_end(self) -> Ended<Emit<A>> {
+        let end = Emit {
+            ends: true,
+            ..Emit::none()
+        };
+        Ended(self.and(end))
     }
 
     /// `step` after this emit's continuation, if it has one, else as it.
@@ -294,8 +349,8 @@ impl<A: Aggregate> Emit<A> {
             }
         };
         Emit {
-            events: self.events,
             next: Some(next),
+            ..self
         }
     }
 }
@@ -307,6 +362,7 @@ where
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Emit")
             .field("events", &self.events)
+            .field("ends", &self.ends)
             .field("then", &self.next.is_some())
             .finish()
     }
@@ -319,7 +375,8 @@ where
 ///   in order;
 /// - `Option<T>`: one or none;
 /// - `Vec<T>`: any number of one type;
-/// - an [`Emit`]: events and a continuation.
+/// - an [`Emit`]: events and a continuation;
+/// - one [`Ended`]: these, and then the stream's end.
 ///
 /// A variable list of different types is not a shape (deferred).
 pub trait Emits<A: Aggregate> {
@@ -333,9 +390,19 @@ impl<A: Aggregate> Emits<A> for Emit<A> {
     }
 }
 
+impl<A: Aggregate> Emits<A> for Ended<Emit<A>> {
+    fn into_emit(self) -> Emit<A> {
+        self.0
+    }
+}
+
 /// These events, with no continuation.
 fn emitted<A: Aggregate>(events: Vec<A::Event>) -> Emit<A> {
-    Emit { events, next: None }
+    Emit {
+        events,
+        ends: false,
+        next: None,
+    }
 }
 
 impl<A: Aggregate, T: DomainMessage + Into<A::Event>> Emits<A> for T {
@@ -404,7 +471,7 @@ pub trait Decides<C: DomainMessage>: CommandTarget {}
 
 /// That `A` ingests fact `F`: generated for each fact of its adapter, or,
 /// for a child-hosted aggregate's event set ([`EventSource`]), beside it.
-/// What a policy's ReactToRefusal callback is checked against: it must return a
+/// What a policy's HandleRefusal callback is checked against: it must return a
 /// fact its source ingests; and what a policy's fact for its target is
 /// ([`Commands::fact`]).
 pub trait Ingests<F: DomainMessage>: EventSource {}
@@ -424,10 +491,15 @@ pub struct TypedRefusal {
 
 impl TypedRefusal {
     /// `object`, packed.
-    pub fn of<T: DomainMessage>(object: &T) -> TypedRefusal {
+    pub fn of<T: DomainMessage>(object: T) -> TypedRefusal {
         TypedRefusal {
             object: pack_message(object),
         }
+    }
+
+    /// `object`, packed already.
+    pub(crate) fn packing(object: Any) -> TypedRefusal {
+        TypedRefusal { object }
     }
 
     /// The object's full type name: its `refusal_type`.
@@ -441,7 +513,7 @@ impl TypedRefusal {
     }
 
     /// The object, as `T`, if it is one.
-    pub fn object<T: DomainMessage>(&self) -> Option<T> {
+    pub fn object<T: DomainMessage>(&self) -> Option<Arc<T>> {
         decode_message(&self.object).ok().flatten()
     }
 }
@@ -501,18 +573,18 @@ impl coded_diagnostic::Diagnostic for Unrefusable {
 /// - [`Failed::Rejected`]: the aggregate said no, with one of its command's
 ///   typed refusals. It is the business's answer, an OK answer in the
 ///   response's refused arm, never a status (decision 14.124), and it
-///   reaches the issuing policy's or process manager's ReactToRefusal.
+///   reaches the issuing policy's HandleRefusal.
 /// - [`Failed::Bug`]: a defect, never a business answer: the report of
 ///   the bug value (a policy's `Err` is the same), its code and args. It
 ///   goes out as INTERNAL ANGZARR_REASON_UNHANDLED_HANDLER_ERROR, the code
-///   as its `cause` and each arg as `cause.<arg>`, and the input is
-///   dead-lettered at once.
+///   as its `cause` and each arg as `cause.<arg>`, and the input is never
+///   tried again.
 /// - [`Failed::RetryableBug`]: a defect outside the handler that may
 ///   clear (a dependency that is down), under the [`RetryableStatus`] the
 ///   handler picks. It goes out under that status as
 ///   ANGZARR_REASON_UNHANDLED_HANDLER_ERROR, its cause as a fatal bug's
 ///   (angzarr-router's `Bug::retryable_bug`); the kernel retries it with
-///   capped backoff, then dead-letters it with its `retry_count`. Never a
+///   capped backoff first. Never a
 ///   policy's refusal path.
 ///
 /// A handler or step that only refuses keeps returning `X` as is: it
@@ -525,13 +597,13 @@ impl coded_diagnostic::Diagnostic for Unrefusable {
 /// `result_large_err` bound.
 ///
 /// ```text
-/// fn gauge(&self, cmd: Gauge, ctx: &Context) -> Result<Gauged, Failed<Unrefusable>> {
+/// fn gauge(&self, cmd: &Gauge, ctx: &Context) -> Result<Gauged, Failed<Unrefusable>> {
 ///     if broken { return Err(Failed::bug(&MeterBroke { seat })); }
 ///     if offline { return Err(Failed::retryable_bug(RetryableStatus::Unavailable, &MeterOffline { seat })); }
 ///     ..
 /// }
 ///
-/// fn hold(&self, cmd: Hold, ctx: &Context) -> Result<Held, Failed<InsufficientFunds>> {
+/// fn hold(&self, cmd: &Hold, ctx: &Context) -> Result<Held, Failed<InsufficientFunds>> {
 ///     if broken { return Err(Failed::bug(&WalletBroke {})); }
 ///     Err(Failed::rejected(InsufficientFunds { short }))
 /// }
@@ -624,45 +696,34 @@ impl<A: Aggregate, X: Into<TypedRefusal>> Fails<A> for Failed<X> {
 /// a generated policy's adapter implements (answering refusals) and a hand-written policy
 /// implements as it is. Policies should not fail for business reasons:
 /// they react to events the application's own aggregates created, so an `Err`
-/// is a [`Bug`], dead-lettered as
-/// [`StepError::PolicyFailed`](super::StepError::PolicyFailed), or, marked
-/// retryable ([`Bug::retryable`]), retried with capped backoff first.
+/// is a [`Bug`], its event dead-lettered at once, or, marked retryable
+/// ([`Bug::retryable`]), after its few tries.
 pub use super::policy::{no_refusal_handler, CommandTarget, EventSource, Policy, Refused};
-
-/// A typed process manager: the kernel's one
-/// [`ProcessManager`](super::ProcessManager) trait, which a generated
-/// process manager's adapter implements, and what its handlers answer the
-/// router, its own events packed and its outputs ([`Managed::into_reaction`]).
-pub use super::managed::ProcessManager;
-pub use angzarr_router::process_manager::Reaction;
-
-/// A process manager's compensation (angzarr decision 14.74): its steps,
-/// each paired in code with its undo, and the rollback built from them.
-pub use super::compensation::{Compensated, Compensation, UndoTargetsCommand};
+pub use super::reactor::{ReactorContext, Verdict};
 
 /// One output of a policy's answer as the router carries it (decision
-/// 14.78): a root, and a payload in the arm its type declares. What a
-/// refusal callback answers a list of ([`refusal_answer`]).
+/// 14.78): a root, and a payload in the arm its type declares.
 pub use angzarr_router::cpb::Output;
+
+/// What a generated client of an aggregate calls with: see
+/// [`client`](super::client).
+pub use super::client::{required, Call, Client, Refusals};
 
 /// What a generated policy's reaction answers, and what generated code
 /// implements for it: see [`outputs`](super::outputs).
 pub use super::outputs::{
-    natural_root, AggregateRoot, Continuation, Managed, Outputs, Rooted, Sendable, Sends,
-    UnderivedRoot, Unrooted, Unsendable,
+    natural_root, uuid_root, AggregateRoot, Continuation, Outputs, RootError, Rooted, Sendable,
+    Sends, SharedFact, Unrooted, Unsendable,
 };
 
 /// What a policy's reaction to an event returns as its `Ok` (its `Err`
-/// is a [`Bug`]: dead-lettered as
-/// [`StepError::PolicyFailed`](super::StepError::PolicyFailed), or retried
-/// first when it is retryable): what it
+/// is a [`Bug`]: tried again first when it is retryable): what it
 /// sends its target `T` ([`CommandTarget`]: an aggregate here, or a remote
 /// one's command set), each with the root of the stream it is for, in
 /// order: commands of types `T` decides ([`Decides`],
 /// [`Commands::to`]), and facts of types it ingests ([`Ingests`],
 /// [`Commands::fact`]), which it records and never refuses (angzarr
-/// decision 14.69). For a process manager the root is the trigger's
-/// correlation ([`PolicyContext::correlation_id`]) by convention.
+/// decision 14.69).
 pub struct Commands<T: CommandTarget> {
     orders: Vec<(Uuid, Any)>,
     /// Whether each of `orders` is a fact, by its index.
@@ -686,7 +747,7 @@ impl<T: CommandTarget> Commands<T> {
         C: DomainMessage,
         T: Decides<C>,
     {
-        self.then(root, pack_message(&command), false)
+        self.then(root, pack_message(command), false)
     }
 
     /// These outputs and `fact`, a fact of a type `T` declares one, for
@@ -696,13 +757,7 @@ impl<T: CommandTarget> Commands<T> {
         F: DomainMessage,
         T: Ingests<F>,
     {
-        self.then(root, pack_message(&fact), true)
-    }
-
-    /// These outputs and `payload`, already held to the policy's `sends`
-    /// ([`Outputs`](super::outputs::Outputs)), for `root`.
-    pub(crate) fn sent(self, root: Uuid, payload: Any, fact: bool) -> Commands<T> {
-        self.then(root, payload, fact)
+        self.then(root, pack_message(fact), true)
     }
 
     /// These outputs and `payload` for `root`, a fact or a command.
@@ -728,15 +783,13 @@ impl<T: CommandTarget> Commands<T> {
         self.facts.get(index).copied().unwrap_or(false)
     }
 
-    /// Each output as the router's `Output` (decision 14.78): its stream's
-    /// root and its payload in the arm of its kind, in order.
-    pub(crate) fn into_outputs(self) -> Vec<cpb::Output> {
-        self.orders
-            .into_iter()
-            .zip(self.facts)
-            .map(|((root, payload), fact)| match fact {
-                true => angzarr_router::policy::fact(Some(root), payload),
-                false => angzarr_router::policy::command(Some(root), payload),
+    /// Each output as a reaction answers it
+    /// ([`Policy::on_event`](super::Policy::on_event)): the Cover of `T`'s
+    /// stream at its root and its payload in the arm of its kind, in order.
+    pub fn into_outputs(self) -> Vec<cpb::Output> {
+        (self.orders.into_iter().zip(self.facts))
+            .map(|((root, payload), fact)| {
+                super::outputs::output(T::AGGREGATE, root, payload, fact)
             })
             .collect()
     }
@@ -746,8 +799,8 @@ impl<T: Aggregate> Commands<T> {
     /// These commands and `command`, one of `T`'s, for the stream of `T` at
     /// `root`: a hand-written policy's way to send one of an aggregate's
     /// command payload.
-    pub fn send(self, root: Uuid, command: &<T as Aggregate>::Command) -> Commands<T> {
-        self.then(root, command.to_any(), false)
+    pub fn send(self, root: Uuid, command: <T as Aggregate>::Command) -> Commands<T> {
+        self.then(root, command.into_any(), false)
     }
 }
 
@@ -771,7 +824,7 @@ impl PolicyContext {
     pub fn new(trigger: EventRef, correlation_id: Uuid, recorded_at: Timestamp) -> Self {
         let meta = EventMeta {
             correlation_id: Some(correlation_id),
-            recorded_at: Some(recorded_at),
+            recorded_at: Some(WireTime::of(recorded_at)),
             ..EventMeta::default()
         };
         PolicyContext::of(trigger, meta)
@@ -807,14 +860,14 @@ impl PolicyContext {
         &self.source_root
     }
 
-    /// The event's correlation: the root of a process manager's instance.
+    /// The event's correlation.
     pub fn correlation_id(&self) -> &Uuid {
         &self.correlation_id
     }
 
     /// When the event was recorded.
     pub fn recorded_at(&self) -> Timestamp {
-        self.meta.recorded_at.unwrap_or_default()
+        recorded_at(&self.meta)
     }
 
     /// The event's whole metadata, as delivered.
@@ -824,7 +877,7 @@ impl PolicyContext {
 
     /// The id of the command (or fact) that produced the event: its cause.
     pub fn command_id(&self) -> Option<&Uuid> {
-        command_id_of(&self.meta)
+        self.meta.causation.as_ref()?.input_id()
     }
 
     /// The fact the event records, for a fact's event.
@@ -835,16 +888,6 @@ impl PolicyContext {
     /// The full version of the build that decided the event.
     pub fn rules_version(&self) -> &str {
         &self.meta.rules_version
-    }
-}
-
-/// The producing input's id `meta` names as the event's cause, a command
-/// or a fact (decision 14.102); an event cause names none (decision 14.136).
-fn command_id_of(meta: &EventMeta) -> Option<&Uuid> {
-    match &meta.causation {
-        Some(Causation::Command(cause)) => cause.command_id.as_ref(),
-        Some(Causation::Fact(cause)) => cause.fact_id.as_ref(),
-        Some(Causation::Event(_)) | None => None,
     }
 }
 
@@ -864,44 +907,47 @@ fn fact_origin_of(meta: &EventMeta) -> Option<&FactOrigin> {
 /// aggregates, one instance per process, each event it marks handed to its
 /// handler for the event's type. It reaches the kernel as any projector
 /// does, on the projector port ([`Projected`]): registered with
-/// [`Registry::projector`](super::Registry::projector), run after commit
-/// and awaited before the call returns, a failure the caller's error,
-/// [`Failure::Projection`](super::Failure::Projection), carrying what was
-/// committed (the events stay committed), and a bug, dead-lettered at
-/// once, or a retryable one retried with capped backoff first; or
-/// caught up from the store by a [`CatchUp`](super::CatchUp). Projectors run on the async
+/// [`Registry::projector`](super::Registry::projector), run apart
+/// from the call that committed the events: an event it has a bug on is
+/// dead-lettered at once, one it fails on retryably after its few tries. Projectors run on the async
 /// command path, the only one (async everywhere), so there is no guard
 /// against blocking on a synchronous one. Several
 /// projectors on one aggregate each receive every committed event of it they
 /// mark; one's failure does not stop the others.
+///
+/// It works on one event at a time, whatever streams its events are of: its
+/// handlers may change it. While one of them blocks, every stream that it reads
+/// waits, and where the application limits a call
+/// ([`Settings::logic_within`](super::Settings::logic_within)) an event that has
+/// waited so long has a dead letter of its own. A projector that has to go on
+/// with the other streams is a `ProjectorService` that takes several calls at
+/// once.
 ///
 /// Its name and the aggregates whose events it projects (at least one, each
 /// stream's events in their order; [`ProjectionContext::stream`] says which
 /// stream an event is from) are its generated descriptor's, never its
 /// Rust's (ruling R9).
 pub trait AsyncProjector: Send + 'static {
-    /// Project `event` (an event of one of its sources, packed), from its
-    /// handler for the event's type; `None` for a type it
-    /// does not mark. Generated.
+    /// Project `event` (an event of one of its sources, as it is received:
+    /// typed when the kernel holds it), from its handler for the event's
+    /// type; `None` for a type it does not mark. Generated.
     fn project<'a>(
         &'a mut self,
-        event: &'a Any,
+        event: &'a Received<'a>,
         ctx: &'a ProjectionContext,
     ) -> Option<Projecting<'a>>;
 }
 
-/// A generated projector ([`AsyncProjector`]) on the projector port,
-/// angzarr-router's `ProjectorHandler`: its ONE instance, handed a book,
+/// A generated projector ([`AsyncProjector`]) as its `ProjectorService`:
+/// its ONE instance, handed a book,
 /// runs its handler for each page it marks, in order, with
 /// the page's [`ProjectionContext`]. A failure is its [`Bug`], answered
 /// as a remote projector's is (angzarr-router's `map_handler_error`): a
 /// coded bug INTERNAL, its code and args the cause, dead-lettered at once;
 /// a retryable one ([`Bug::retryable`]) under its status, retried with
 /// capped backoff, then dead-lettered.
-/// [`Registry::projector`](super::Registry::projector) registers one, and
-/// [`CatchUp`](super::CatchUp) catches one up.
+/// [`Registry::projector`](super::Registry::projector) registers one.
 pub struct Projected<P> {
-    name: String,
     held: std::sync::Mutex<Held<P>>,
 }
 
@@ -913,10 +959,9 @@ struct Held<P> {
 }
 
 impl<P: AsyncProjector> Projected<P> {
-    /// `projector` on the port, under `name`, its descriptor's.
-    pub fn new(name: impl Into<String>, projector: P) -> Projected<P> {
+    /// `projector`, served.
+    pub fn new(projector: P) -> Projected<P> {
         Projected {
-            name: name.into(),
             held: std::sync::Mutex::new(Held {
                 instance: Some(projector),
                 waiting: Vec::new(),
@@ -925,12 +970,20 @@ impl<P: AsyncProjector> Projected<P> {
     }
 }
 
-impl<P: AsyncProjector> angzarr_router::router::ProjectorHandler for Projected<P> {
-    fn name(&self) -> &str {
-        &self.name
+impl<P: AsyncProjector> cpb::ProjectorService for Projected<P> {
+    fn project<'a>(
+        &'a self,
+        request: &'a cpb::ProjectRequest,
+        _deadline: angzarr_router::Deadline,
+    ) -> angzarr_ports::BoxFuture<'a, Result<cpb::ProjectResponse, angzarr_router::error::CodedError>>
+    {
+        Box::pin(self.projected(request))
     }
+}
 
-    async fn dispatch(
+impl<P: AsyncProjector> Projected<P> {
+    /// `request`'s book through the one instance.
+    async fn projected(
         &self,
         request: &cpb::ProjectRequest,
     ) -> Result<cpb::ProjectResponse, angzarr_router::error::CodedError> {
@@ -940,7 +993,7 @@ impl<P: AsyncProjector> angzarr_router::router::ProjectorHandler for Projected<P
         let ran = project_book(taken.instance(), events).await;
         drop(taken);
         ran.map_err(|bug| angzarr_router::error::map_handler_error(bug.into()))?;
-        Ok(cpb::ProjectResponse { projection: None })
+        Ok(cpb::ProjectResponse::default())
     }
 }
 
@@ -1015,7 +1068,8 @@ async fn project_book<P: AsyncProjector>(projector: &mut P, book: &EventBook) ->
         let Some(payload) = angzarr_router::page_event(page) else {
             continue;
         };
-        let run = projector.project(payload, &ctx);
+        let event = Received::packed(payload);
+        let run = projector.project(&event, &ctx);
         if let Some(run) = run {
             run.await?;
         }
@@ -1028,6 +1082,13 @@ async fn project_book<P: AsyncProjector>(projector: &mut P, book: &EventBook) ->
 /// retryable ([`Bug::retryable`]), retried to the cap.
 pub type Projecting<'a> =
     std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), Bug>> + Send + 'a>>;
+
+/// When the event that `meta` is of was recorded; a context built by hand may
+/// say nothing of it, which is the epoch.
+fn recorded_at(meta: &EventMeta) -> Timestamp {
+    let recorded = meta.recorded_at.as_ref();
+    recorded.map(StoredInstant::nearest).unwrap_or_default()
+}
 
 /// What a projector's handler reads besides the event: everything the
 /// router delivers with it, none withheld (decision 14.61): the stream it
@@ -1045,7 +1106,7 @@ impl ProjectionContext {
     /// instant ([`ProjectionContext::of`] takes the whole of it).
     pub fn new(stream: Cover, sequence: u64, recorded_at: Timestamp) -> Self {
         let meta = EventMeta {
-            recorded_at: Some(recorded_at),
+            recorded_at: Some(WireTime::of(recorded_at)),
             ..EventMeta::default()
         };
         ProjectionContext::of(stream, sequence, meta)
@@ -1073,7 +1134,7 @@ impl ProjectionContext {
 
     /// When the event was recorded.
     pub fn recorded_at(&self) -> Timestamp {
-        self.meta.recorded_at.unwrap_or_default()
+        recorded_at(&self.meta)
     }
 
     /// The event's whole metadata, as delivered.
@@ -1083,7 +1144,7 @@ impl ProjectionContext {
 
     /// The id of the command (or fact) that produced the event: its cause.
     pub fn command_id(&self) -> Option<&Uuid> {
-        command_id_of(&self.meta)
+        self.meta.causation.as_ref()?.input_id()
     }
 
     /// The event's correlation.
@@ -1198,11 +1259,20 @@ fn decided<A: Aggregate>(working: &mut A::State, event: &A::Event, ctx: &Context
 // What the generated adapters call, and a hand-written aggregate, policy or
 // projector calls the same way: stable, public API.
 
-/// `value` packed as its wire message: an `Any` whose type URL is its
-/// wire message's (`/package.Name`). What a hand-written payload enum's
-/// [`Payload::to_any`](super::Payload::to_any) does for a domain type.
-pub fn pack_message<T: DomainMessage>(value: &T) -> Any {
-    super::payload::pack(&value.to_wire())
+/// `value` as the `Any` of its wire message, under its type URL
+/// (`/package.Name`): the object itself, encoded when its bytes are first read,
+/// and read in this process as it is ([`decode_message`]). What a hand-written
+/// payload enum's [`Payload::into_any`](super::Payload::into_any) does for a
+/// domain type, and a fact handler for each event of its `FactEmit`.
+pub fn pack_message<T: DomainMessage>(value: T) -> Any {
+    let stream = value.its_root().map(|(aggregate, root)| Cover {
+        aggregate: aggregate.to_string(),
+        root: Some(root),
+        edition: None,
+    });
+    payload::made(type_url_of::<T>(), value, stream, |value| {
+        prost::Message::encode_to_vec(&value.to_wire()).into()
+    })
 }
 
 /// `T`'s type URL, its wire message's: `/package.Name`. What a
@@ -1212,29 +1282,60 @@ pub fn type_url_of<T: DomainMessage>() -> String {
     format!("/{}", <T::Wire as prost::Name>::full_name())
 }
 
-/// `any` as a `T`, if it is one: `Ok(None)` for a payload of another
+/// An event as its handler receives it (a policy's, a projector's): its payload
+/// packed. One made in this process is read as the object it is; one that came
+/// as bytes is decoded once for all the handlers it is handed to.
+#[derive(Clone, Debug)]
+pub struct Received<'a> {
+    any: &'a Any,
+}
+
+impl<'a> Received<'a> {
+    /// `any`, received.
+    pub fn packed(any: &'a Any) -> Received<'a> {
+        Received { any }
+    }
+
+    /// Its payload, packed.
+    pub fn any(&self) -> &'a Any {
+        self.any
+    }
+
+    /// Its type URL.
+    pub fn type_url(&self) -> &str {
+        &self.any.type_url
+    }
+
+    /// The event as a `T`, as [`decode_message`] reads it.
+    pub fn read<T: DomainMessage>(&self) -> Result<Option<Arc<T>>, PayloadError> {
+        decode_message(self.any)
+    }
+}
+
+/// `any` as a `T`, if it is one, shared: the object it was made from, else what
+/// its bytes decode to. `Ok(None)` for a payload of another
 /// type, so a caller tries each of its types in turn; a payload of `T`'s
 /// type whose bytes do not decode is [`PayloadError::Decode`], and one
 /// that decodes but is not a valid `T` ([`DomainMessage::from_wire`]
 /// refused it) is [`PayloadError::Invalid`]. What a hand-written payload
 /// enum's [`Payload::from_any`](super::Payload::from_any), a policy's
 /// `on_event` and a projector's `project` decode with.
-pub fn decode_message<T: DomainMessage>(any: &Any) -> Result<Option<T>, PayloadError> {
+pub fn decode_message<T: DomainMessage>(any: &Any) -> Result<Option<Arc<T>>, PayloadError> {
     if super::payload::type_name(&any.type_url) != <T::Wire as prost::Name>::full_name() {
         return Ok(None);
     }
-    let wire = <T::Wire as prost::Message>::decode(any.value.clone()).map_err(|error| {
-        PayloadError::Decode {
+    let decode = |bytes: prost::bytes::Bytes| {
+        let wire = <T::Wire as prost::Message>::decode(bytes);
+        let wire = wire.map_err(|error| PayloadError::Decode {
             type_url: any.type_url.clone(),
             error,
-        }
-    })?;
-    T::from_wire(wire)
-        .map(Some)
-        .map_err(|error| PayloadError::Invalid {
+        })?;
+        T::from_wire(wire).map_err(|error| PayloadError::Invalid {
             type_url: any.type_url.clone(),
             reason: Report::of(&error),
         })
+    };
+    payload::read(any, decode).map(Some)
 }
 
 /// A generated aggregate's handlers, as angzarr-router dispatches them: what
@@ -1260,7 +1361,7 @@ fn context_of(cctx: &CommandContext) -> Context {
 /// malformed input, never a refusal (decision 14.160). Bytes that do not
 /// decode carry prost's text as `ext_err_txt`; a payload of another type,
 /// or not a valid `T`, its type and the reason it is not one.
-fn input<T: DomainMessage>(kind: PayloadKind, any: &Any) -> Result<T, HandlerError> {
+fn input<T: DomainMessage>(kind: PayloadKind, any: &Any) -> Result<Arc<T>, HandlerError> {
     input_coded(kind, any).map_err(HandlerError::Coded)
 }
 
@@ -1269,7 +1370,7 @@ fn input<T: DomainMessage>(kind: PayloadKind, any: &Any) -> Result<T, HandlerErr
 fn input_coded<T: DomainMessage>(
     kind: PayloadKind,
     any: &Any,
-) -> Result<T, angzarr_router::error::CodedError> {
+) -> Result<Arc<T>, angzarr_router::error::CodedError> {
     match decode_message::<T>(any) {
         Ok(Some(value)) => Ok(value),
         Ok(None) => Err(unreadable(kind, any, None)),
@@ -1282,7 +1383,7 @@ fn input_coded<T: DomainMessage>(
 /// ANGZARR_REASON_PAYLOAD_UNDECODABLE: bytes that do not decode carry
 /// prost's text as `ext_err_txt`, a payload not valid as its type the
 /// reason, and one of another type nothing.
-fn unreadable(
+pub(crate) fn unreadable(
     kind: PayloadKind,
     any: &Any,
     error: Option<PayloadError>,
@@ -1304,8 +1405,10 @@ fn routed<A>(emit: Emit<A>) -> angzarr_router::aggregate::Emit<A>
 where
     A: Aggregate<State = A>,
 {
-    let Emit { events, next } = emit;
-    let emitted = angzarr_router::aggregate::Emit::of(events.iter().map(|event| event.to_any()));
+    let Emit { events, ends, next } = emit;
+    let events = events.into_iter().map(super::Payload::into_any);
+    let events = events.chain(ends.then(|| super::pack(&StreamEnded {})));
+    let emitted = angzarr_router::aggregate::Emit::of(events);
     match next {
         None => emitted,
         Some(step) => emitted.then(move |state: &A, cctx: &CommandContext| {
@@ -1317,22 +1420,20 @@ where
 }
 
 /// A generated handler's failure, as the router carries it (decision
-/// 14.124): a typed refusal (the business's answer, its object packed,
-/// and the refusal kept for an in-process caller), a fatal bug
+/// 14.124): a typed refusal (the business's answer, its object packed), a fatal bug
 /// (`ANGZARR_REASON_UNHANDLED_HANDLER_ERROR`, its code the cause), or a
 /// retryable bug under the status it picked.
 fn handler_error(failed: Failed<TypedRefusal>) -> HandlerError {
     use angzarr_router::error::CodedError;
     match failed {
         Failed::Rejected(rejection) => {
-            let object = rejection.object.clone();
-            super::route::rejection(*rejection, object)
+            HandlerError::Refused(angzarr_router::error::Refusal::new(rejection.object))
         }
         Failed::Bug(report) => super::route::bug(&report),
         Failed::RetryableBug { status, report } => HandlerError::Coded(CodedError::retryable_bug(
             status,
             coded_diagnostic::Diagnostic::code(&report),
-            super::route::flat_args(&report),
+            angzarr_coordinator_base::flat_args(&report),
         )),
     }
 }
@@ -1354,7 +1455,7 @@ pub fn run_command<A, C, O, E>(
     any: &Any,
     state: &A,
     cctx: &CommandContext,
-    handler: impl FnOnce(&A, C, &Context) -> Result<O, E>,
+    handler: impl FnOnce(&A, &C, &Context) -> Result<O, E>,
 ) -> Result<angzarr_router::aggregate::Emit<A>, HandlerError>
 where
     A: Aggregate<State = A>,
@@ -1364,7 +1465,7 @@ where
 {
     let ctx = context_of(cctx);
     let command = input::<C>(PayloadKind::Command, any)?;
-    decide(state, command, &ctx, handler)
+    decide(state, &*command, &ctx, handler)
 }
 
 /// An AGGREGATE_HANDLES command's window (decision 14.122, C-1048): the
@@ -1426,8 +1527,8 @@ impl<O> Resolved<O> {
 /// router's ANGZARR_REASON_PAYLOAD_UNDECODABLE, kind `event`.
 pub fn windowed<A, C, O, E>(
     cctx: &CommandContext,
-    handler: impl FnOnce(&A, C, WindowOf<A>, &Context) -> Result<Resolved<O>, E>,
-) -> Result<impl FnOnce(&A, C, &Context) -> Result<O, E>, HandlerError>
+    handler: impl FnOnce(&A, &C, WindowOf<A>, &Context) -> Result<Resolved<O>, E>,
+) -> Result<impl FnOnce(&A, &C, &Context) -> Result<O, E>, HandlerError>
 where
     A: Aggregate,
 {
@@ -1444,7 +1545,7 @@ where
         .collect::<Result<Vec<_>, _>>()
         .map_err(HandlerError::Coded)?;
     let window = Window::of(events);
-    Ok(move |state: &A, command: C, ctx: &Context| {
+    Ok(move |state: &A, command: &C, ctx: &Context| {
         handler(state, command, window, ctx).map(|resolved| resolved.answer)
     })
 }
@@ -1452,9 +1553,9 @@ where
 /// `handler`'s decision on `command`, as the router's `Emit`.
 fn decide<A, C, O, E>(
     state: &A,
-    command: C,
+    command: &C,
     ctx: &Context,
-    handler: impl FnOnce(&A, C, &Context) -> Result<O, E>,
+    handler: impl FnOnce(&A, &C, &Context) -> Result<O, E>,
 ) -> Result<angzarr_router::aggregate::Emit<A>, HandlerError>
 where
     A: Aggregate<State = A>,
@@ -1485,7 +1586,7 @@ where
 /// # fn commanding<A: Aggregate<State = A>, F: DomainMessage>(
 /// #     any: &Any, state: &A, cctx: &CommandContext,
 /// # ) {
-/// let _ = run_fact::<A, F>(any, state, cctx, |_: &A, _: F, _: &Context| {
+/// let _ = run_fact::<A, F>(any, state, cctx, |_: &A, _: &F, _: &Context| {
 ///     Ok::<Emit<A>, angzarr_embedded::angzarr_router::error::Bug>(unimplemented!())
 /// });
 /// # }
@@ -1494,7 +1595,7 @@ pub fn run_fact<A, F>(
     any: &Any,
     state: &A,
     cctx: &CommandContext,
-    handler: impl FnOnce(&A, F, &Context) -> Result<FactEmit<A>, Bug>,
+    handler: impl FnOnce(&A, &F, &Context) -> Result<FactEmit<A>, Bug>,
 ) -> Result<FactEmit<A>, Bug>
 where
     A: Aggregate<State = A>,
@@ -1502,56 +1603,19 @@ where
 {
     let ctx = context_of(cctx);
     let fact = input_coded::<F>(PayloadKind::Fact, any).bug()?;
-    handler(state, fact, &ctx)
+    handler(state, &fact, &ctx)
 }
 
-/// A ReactToRefusal callback's answer as [`Policy::on_refused`] returns it
-/// (decision 14.140): its outputs, each in the arm its type declares with
-/// the root of its stream, possibly none; or its error as a [`Bug`]
-/// ([`IntoBug`]), retried first when it is retryable, or a root it could
-/// not derive as a bug of its report,
-/// whose code and args are the dead letter's `cause`. The kernel addresses
-/// each to the aggregate its type's declaration names and checks it
-/// against the policy's `sends`.
-pub fn refusal_answer<M, E: IntoBug>(
+/// A policy's event handler's answer as [`Policy::on_event`] returns it:
+/// its outputs, as handled (`Some`); or its error as a [`Bug`]
+/// ([`IntoBug`]), retried first when it is retryable, or a root
+/// field that names no stream ([`RootError`]).
+pub fn policy_answer<M, E: IntoBug>(
     answer: Result<Outputs<M>, E>,
-) -> Result<Vec<cpb::Output>, Bug> {
-    (answer.map_err(IntoBug::into_bug)?.into_outputs()).map_err(IntoBug::into_bug)
-}
-
-/// A process manager's event handler's answer as
-/// [`ProcessManager::on_event`](super::ProcessManager::on_event) returns
-/// it: its events and outputs, as handled (`Some`); or its error as a
-/// [`Bug`] ([`IntoBug`]), retried first when it is retryable, or a root it
-/// could not derive as a bug of its report, whose code and args are the
-/// dead letter's `cause`.
-pub fn managed_answer<E: super::Payload, M, X: IntoBug>(
-    answer: Result<Managed<E, M>, X>,
-) -> Result<Option<Reaction>, Bug> {
-    let managed = answer.map_err(IntoBug::into_bug)?;
-    managed.into_reaction().map(Some).map_err(IntoBug::into_bug)
-}
-
-/// A process manager's refusal callback's answer as
-/// [`ProcessManager::on_refused`](super::ProcessManager::on_refused)
-/// returns it: its events and outputs, possibly none (the owner's ruling
-/// Q3); or its error as a [`Bug`] ([`IntoBug`]), retried first when it is
-/// retryable, or a root it could not derive as a bug of its report.
-pub fn managed_refusal_answer<E: super::Payload, M, X: IntoBug>(
-    answer: Result<Managed<E, M>, X>,
-) -> Result<Reaction, Bug> {
-    (answer.map_err(IntoBug::into_bug)?.into_reaction()).map_err(IntoBug::into_bug)
-}
-
-/// A policy's event handler's answer as
-/// [`Policy::on_event`] returns it: its commands
-/// for the target `T`, as handled (`Some`); or its error as a [`Bug`]
-/// ([`IntoBug`]), whose code and args are the dead letter's `cause`, and
-/// whose status, when it is retryable, the kernel retries it under.
-pub fn policy_answer<T: CommandTarget, E: IntoBug>(
-    answer: Result<Commands<T>, E>,
-) -> Result<Option<Commands<T>>, Bug> {
-    answer.map(Some).map_err(IntoBug::into_bug)
+) -> Result<Option<Vec<cpb::Output>>, Bug> {
+    (answer.map_err(IntoBug::into_bug)?.into_outputs())
+        .map(Some)
+        .map_err(IntoBug::into_bug)
 }
 
 /// A projector handler's run, boxed as [`AsyncProjector::project`]
@@ -1565,12 +1629,11 @@ where
     Box::pin(async move { run.await.map_err(IntoBug::into_bug) })
 }
 
-/// What a projector handler's run, a policy's or a process manager's
-/// reaction or refusal callback may fail with, as the [`Bug`] the kernel
-/// answers it by: a [`Report`], a bug under its code and args,
-/// dead-lettered at once (a payload that does not decode); or a [`Bug`] as
-/// it is, retryable when its handler marked it so. A generated domain
-/// layer's `Bug` implements it too.
+/// What a projector handler's run, a policy's reaction or refusal callback may
+/// fail with, as the [`Bug`] the kernel answers it by: a [`Report`], a bug
+/// under its code and args, dead-lettered at once (a payload that does not
+/// decode); or a [`Bug`] as it is, retryable when its handler marked it so. A
+/// generated domain layer's `Bug` implements it too.
 pub trait IntoBug {
     /// This failure as a bug.
     fn into_bug(self) -> Bug;
@@ -1580,7 +1643,7 @@ impl IntoBug for Report {
     fn into_bug(self) -> Bug {
         Bug::coded(
             coded_diagnostic::Diagnostic::code(&self),
-            super::route::flat_args(&self),
+            angzarr_coordinator_base::flat_args(&self),
         )
     }
 }
@@ -1600,9 +1663,8 @@ pub fn state_descriptor<S: prost::Name>() -> angzarr_proto::v1::StateDescriptor 
 }
 
 /// A message's protobuf package and name, as constants: what the generated
-/// lists of a policy's events and sends, a projector's events and a
-/// process manager's starting types hold, written by the generator or read
-/// off a wire message's [`prost::Name`].
+/// lists of a policy's events and sends and a projector's events hold, written
+/// by the generator or read off a wire message's [`prost::Name`].
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub struct TypeName {
     pub package: &'static str,
@@ -1633,12 +1695,11 @@ impl TypeName {
     }
 }
 
-/// A generated aggregate's or process manager's anchor, as its domain
-/// type, and whether it takes snapshots: every generated aggregate's and
-/// process manager's adapter implements it, and writes its
-/// [`State`](super::State) from it, the anchor's wire type its registered
-/// state type. An implementation that keeps both defaults takes no
-/// snapshots, and every load replays from the start:
+/// A generated aggregate's state, as its domain type, and whether it takes
+/// snapshots: every generated aggregate's adapter implements it, and writes its
+/// [`State`](super::State) from it. A component declaring no state (decision
+/// 14.170) keeps both defaults, takes no snapshots, and every load replays from
+/// the start:
 ///
 /// ```text
 /// impl Snapshots for Lamp {
@@ -1646,9 +1707,10 @@ impl TypeName {
 /// }
 /// ```
 ///
-/// One that overrides both opts in: it offers its state with every answer,
-/// which the kernel stores as the aggregate's storage policy says, and
-/// resumes a fresh instance from one (docs/design/snapshots.md):
+/// One declaring its state implements both through its interface: it
+/// offers its state with every answer, which the kernel stores as the
+/// aggregate's storage policy says, and resumes a fresh instance from one
+/// (docs/design/snapshots.md):
 ///
 /// ```text
 /// impl Snapshots for Wallet {
@@ -1665,13 +1727,14 @@ impl TypeName {
 /// }
 /// ```
 #[diagnostic::on_unimplemented(
-    message = "`{Self}` names no anchor: a generated aggregate or process manager implements `Snapshots`",
+    message = "`{Self}` names no anchor: a generated aggregate implements `Snapshots`",
     note = "`impl Snapshots for {Self} {{ type Anchor = ..; }}` names it and takes no snapshots; \
-            overriding `snapshot` and `restore` opts in"
+            a declared state implements `snapshot` and `restore`"
 )]
 pub trait Snapshots {
-    /// The component's anchor, as its domain type: its wire type is the
-    /// state type the component registers, and what a snapshot holds.
+    /// The component's state, as its domain type: its wire type is the
+    /// state type a component declaring it registers, and what a snapshot
+    /// holds.
     type Anchor: DomainMessage;
 
     /// The state as its anchor, offered with every answer; `None` offers

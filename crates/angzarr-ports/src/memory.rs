@@ -1,7 +1,5 @@
-//! A real backend in memory: every port and every opt-in capability but
-//! the runtime's operational state ([`crate::RuntimeStore`], which it
-//! neither keeps nor offers, and refuses to import), held to the
-//! conformance suite (ruling 13). Not a test toy: tests, games and
+//! A real backend in memory: every port and every opt-in capability, held to
+//! the conformance suite (ruling 13). Not a test toy: tests, games and
 //! anything else that needs no durability use it as their store. It keeps
 //! nothing past the process.
 //!
@@ -10,8 +8,9 @@
 //! for the operation itself (never across an `.await`).
 //!
 //! - **A write** is checked whole, then lands under the lock at once: its
-//!   stream's pages against the expected length, its positions, its
-//!   outbox entries and its dead letters, all or none.
+//!   stream's pages against the expected length and its snapshot, its
+//!   positions, the event it failed on and the
+//!   suspension that failure is one too many for, all or none.
 //! - **Push** ([`CommitNotify`]): every commit of anything, through any
 //!   clone, notifies the clones' one [`CommitSignal`] once it has landed.
 //! - **Read units** read one moment: the store's data is copy-on-write
@@ -22,57 +21,29 @@
 //! - **No operation costs a stream's history**: a read copies the pages it
 //!   answers, a head or an append's check reads the stream's length, and
 //!   the dedup lookup is an index of each stream's commands.
-//! - **Editions** are per-stream forks (14.32), and this is their
-//!   reference backend: for what-if and AI experimentation, in games and
-//!   elsewhere, create a stream in an edition, run steps there, read both
-//!   timelines side by side, end the edition, and main is unchanged byte
-//!   for byte. An edition stream keeps only its own rows (its fork
-//!   and after); a read lays them over its parent's timeline below its
-//!   fork sequence, the parent main or an edition read the same way
-//!   (decision 14.142).
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use angzarr_proto::uuid::Uuid;
-use angzarr_proto::v1::event_meta::Causation;
-use angzarr_proto::v1::{
-    Cover, EditionSummary, EventBook, EventMeta, EventPage, EventRef, Sequence, Snapshot,
-};
+use angzarr_proto::v1::{event_page, Cover, EventMeta, EventPage, Snapshot};
+use prost::bytes::Bytes;
 use prost::Message;
-use prost_types::Timestamp;
 
-use crate::changes::{ChangeCursor, Changed, Changes, StreamChange};
+use crate::admission::{self, Facts, Halt, Landing, Need};
 use crate::error::StoreError;
 use crate::migrate::{plan_run, plan_undo, AppliedMigration, Backup, Migration, Migrations};
-use crate::notify::{CommitNotify, CommitSignal, CommitWait};
+use crate::notify::{CommitNotify, CommitSignal, CommitWait, Follower, Touched};
+use crate::runtime_store::{RuntimeStore, Suspended, Suspension};
 use crate::store::{
-    edition_ended, is_ended, is_fork, parent_of, Append, ChangeToken, DeadLetter, DeadLetterAt,
-    DeadLetterKey, DeadLetterStore, Editions, EventStore, Export, ExportRow, Import, ImportRow,
-    Imported, KeptLetter, LetterId, ListStreams, Outbox, OutboxEntry, PositionStore, Processed,
-    ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime, Replay, SnapshotStore, Watch, Write,
-    Written,
+    ChangeToken, DeadLetterStore, EventStore, Export, ExportRow, FailedEvent, Import, ImportRow,
+    Imported, Letter, LetterId, ListStreams, PositionStore, Processed, ReadStore, ReadUnit,
+    ReadUntilTime, SnapshotStore, Watch, Write, Written,
 };
 use crate::stream::{cover, key, Key, PositionKey, Slice, StreamRef};
-#[cfg(feature = "purge")]
+use crate::time::{StoredInstant as _, Timestamp};
 use crate::tombstone;
-
-fn main_key(k: &Key) -> Key {
-    (k.0.clone(), None, k.2)
-}
-
-/// A dead letter's place: its stream, where on it, its component.
-type LetterPlace = (Key, DeadLetterAt, String);
-
-fn letter_place(letter: DeadLetterKey<'_>) -> LetterPlace {
-    (key(letter.stream), letter.at, letter.component.to_string())
-}
-
-/// Whether a write of `owner`'s removing `ids` removes `kept`: one of the
-/// ids, and `owner`'s letter.
-fn removed_by(kept: &KeptLetter, owner: &str, ids: &[LetterId]) -> bool {
-    ids.contains(&kept.id) && kept.letter.letter.source_component == owner
-}
 
 /// A position's place: the stream, then the handler.
 type PositionPlace = (Key, String);
@@ -84,7 +55,7 @@ fn place(position: PositionKey<'_>) -> PositionPlace {
 /// The most pages a log's chunk grows to.
 const CHUNK: usize = 64;
 
-/// One stream's own pages, append-only, in chunks. A chunk is shared by
+/// One stream's pages, append-only, in chunks. A chunk is shared by
 /// every moment holding it (a read unit, a backup) and is never changed
 /// while shared: a page lands in the last chunk only while no other moment
 /// holds it, else in a new one. So keeping a moment costs a write no copy
@@ -124,17 +95,8 @@ impl Log {
         pages.get(at - start)?.as_ref()
     }
 
-    fn first(&self) -> Option<&EventPage> {
-        self.get(0)
-    }
-
-    /// Whether the stream has ended: its last page is its `EditionEnded`,
-    /// or a purge's tombstone right after it (a purge keeps the end, and an
-    /// ended stream takes nothing else; decision 14.144).
-    fn is_ended(&self) -> bool {
-        let back = |n: usize| self.len.checked_sub(n).and_then(|at| self.get(at));
-        back(1).is_some_and(is_ended)
-            || (back(1).is_some_and(closes) && back(2).is_some_and(is_ended))
+    fn last(&self) -> Option<&EventPage> {
+        self.len.checked_sub(1).and_then(|at| self.get(at))
     }
 
     /// The pages at positions `from..to`, borrowed.
@@ -179,10 +141,9 @@ impl Log {
     /// tombstone and the log holds one).
     fn has_events_after_tombstone(&self) -> bool {
         let from = self.last_tombstone().map_or(0, |at| at + 1);
-        self.range(from, self.len).any(|page| !kept(page))
+        self.range(from, self.len).next().is_some()
     }
 
-    #[cfg(feature = "purge")]
     /// The position of the last tombstone, if any.
     fn last_tombstone(&self) -> Option<usize> {
         self.chunks.iter().rev().find_map(|(start, pages)| {
@@ -205,7 +166,7 @@ impl Log {
             }
             let pages = Arc::make_mut(pages);
             for (offset, page) in pages.iter_mut().enumerate() {
-                if *start + offset >= from && page.as_ref().is_some_and(|p| !kept(p)) {
+                if *start + offset >= from && page.is_some() {
                     *page = None;
                     removed += 1;
                 }
@@ -215,225 +176,193 @@ impl Log {
     }
 }
 
-/// Whether `page` is a purge's tombstone.
-#[cfg(feature = "purge")]
-fn closes(page: &EventPage) -> bool {
-    tombstone::is(page)
-}
-
-/// Whether `page` is a purge's tombstone: never, with no purge.
-#[cfg(not(feature = "purge"))]
-fn closes(_page: &EventPage) -> bool {
-    false
-}
-
-/// Whether a purge keeps `page`: an edition stream's fork, what makes the
-/// edition, and its end, what keeps it ended (decision 14.144).
-#[cfg(feature = "purge")]
-fn kept(page: &EventPage) -> bool {
-    is_fork(page) || is_ended(page)
-}
-
-/// One layer of a stream as it reads: `key`'s own log, its first page at
-/// sequence `base`, read up to (not including) sequence `to`.
-#[derive(Clone)]
-struct Layer<'d> {
-    key: Key,
-    log: &'d Log,
-    base: usize,
-    to: usize,
-}
-
-impl<'d> Layer<'d> {
-    /// Its pages at sequences `from..to`, clipped to the layer.
-    fn range(&self, from: usize, to: usize) -> impl Iterator<Item = &'d EventPage> {
-        let (from, to) = (from.max(self.base), to.min(self.to));
-        let (from, to) = (from - self.base, to.max(from) - self.base);
-        self.log.range(from, to)
-    }
-}
-
-/// A stream as it reads, borrowed (decision 14.142): its layers, oldest
-/// first, each holding the sequences from the one before's `to` up to its
-/// own. Main's stream is its own log; an edition stream with rows is its
-/// parent's timeline below its fork, then its own log, the parent read the
-/// same way back to main; one with none is main's.
-#[derive(Clone)]
-struct View<'d> {
-    layers: Vec<Layer<'d>>,
-}
-
-impl<'d> View<'d> {
-    fn len(&self) -> usize {
-        self.layers.last().map_or(0, |layer| layer.to)
-    }
-
-    fn get(&self, at: usize) -> Option<&'d EventPage> {
-        let layer = self.layers.iter().find(|layer| at < layer.to)?;
-        layer.log.get(at.checked_sub(layer.base)?)
-    }
-
-    fn last(&self) -> Option<&'d EventPage> {
-        self.len().checked_sub(1).and_then(|at| self.get(at))
-    }
-
-    /// The pages at positions `from..to` (`to` at most the length).
-    fn range(&self, from: usize, to: usize) -> impl Iterator<Item = &'d EventPage> + '_ {
-        self.layers
-            .iter()
-            .flat_map(move |layer| layer.range(from, to))
-    }
-
-    fn iter(&self) -> impl Iterator<Item = &'d EventPage> + '_ {
-        self.range(0, self.len())
-    }
-
-    /// The timeline cut at `fork`: what a stream forked from it at `fork`
-    /// reads below its fork.
-    fn below(mut self, fork: usize) -> View<'d> {
-        for layer in &mut self.layers {
-            layer.to = layer.to.min(fork);
-        }
-        self.layers.retain(|layer| layer.to > layer.base);
-        self
-    }
-}
-
 /// The store's data. Each collection is copy-on-write behind its own
 /// `Arc`, and so is each stream's log: while a read unit holds the data, a
 /// write copies only the collections it changes, and of those only the
 /// stream it appends to (never its pages: see [`Log`]).
 #[derive(Clone, Default)]
 struct Data {
-    /// Each stream's OWN rows: main's whole log, an edition stream's from
-    /// its fork on. Only a stream holding a row has a log here.
+    /// Each stream's log. Only a stream holding a row has one here.
     streams: Arc<BTreeMap<Key, Arc<Log>>>,
     snapshots: Arc<BTreeMap<Key, Snapshot>>,
+    /// Each above 0: one never written reads as 0.
     positions: Arc<BTreeMap<PositionPlace, u64>>,
-    /// Pending outbox entries, oldest write first (which keeps each
-    /// stream's order; the contract promises none across streams).
-    outbox: Arc<Vec<OutboxEntry>>,
-    /// Dead letters by their key, ordered as [`DeadLetterKey`] orders
-    /// them: by stream, then place, then component; each with its id and
-    /// its replays.
-    dead_letters: Arc<BTreeMap<LetterPlace, KeptLetter>>,
-    /// The last letter id given: the next letter kept takes the one after,
-    /// so no id is ever given twice, a removed letter's included.
+    /// Each handler's dead letter on each stream, keyed as its position there
+    /// is.
+    dead_letters: Arc<BTreeMap<PositionPlace, Letter>>,
+    /// Each suspension in place, and since when.
+    suspensions: Arc<BTreeMap<Suspension, Timestamp>>,
+    /// The last dead letter id given: the next dead letter kept takes the one after,
+    /// so no id is ever given twice, a removed dead letter's included.
     last_letter: u64,
     /// Commits of anything: the change token.
     commits: u64,
 }
 
 impl Data {
-    fn own(&self, k: &Key) -> &Log {
+    fn log(&self, k: &Key) -> &Log {
         self.streams.get(k).map_or(&EMPTY, |log| log.as_ref())
     }
 
-    /// The stream as it reads: main's own log, or an edition stream's own
-    /// rows over its parent's timeline below its fork sequence (decision
-    /// 14.142), main's version while it has none.
-    fn view(&self, k: &Key) -> View<'_> {
-        let own = self.own(k);
-        if k.1.is_none() {
-            let to = own.len();
-            return View {
-                layers: vec![Layer {
-                    key: k.clone(),
-                    log: own,
-                    base: 0,
-                    to,
-                }],
+    /// `write`'s marks and its failure, where its owner keeps them: a position
+    /// moved takes the dead letter with it. Whether the failure suspended the owner.
+    fn land_step(&mut self, write: &Write<'_>) -> bool {
+        let place = |stream| (key(stream), write.owner.to_string());
+        for mark in write.marks {
+            let at = place(mark.stream);
+            if mark.moves() && self.dead_letters.contains_key(&at) {
+                Arc::make_mut(&mut self.dead_letters).remove(&at);
+            }
+            let positions = Arc::make_mut(&mut self.positions);
+            match mark.next {
+                0 => positions.remove(&at),
+                next => positions.insert(at, next),
             };
         }
-        let Some(first) = own.first() else {
-            return self.view(&main_key(k));
+        let Some(failure) = write.failure else {
+            return false;
         };
-        let parent = self.view(&(k.0.clone(), parent_of(first).map(str::to_string), k.2));
-        let fork = (first.plain_sequence() as usize).min(parent.len());
-        let mut view = parent.below(fork);
-        view.layers.push(Layer {
-            key: k.clone(),
-            log: own,
-            base: fork,
-            to: fork + own.len(),
-        });
-        view
+        self.land_failure(place(failure.stream), failure);
+        failure.counts.is_some_and(|limit| {
+            let since = failure.latest.at;
+            self.suspend_at(limit, write.owner, since)
+        })
     }
 
-    /// The streams of edition `name` holding rows.
-    fn edition_streams<'d>(&'d self, name: &'d str) -> impl Iterator<Item = &'d Key> + 'd {
-        self.streams
-            .iter()
-            .filter(move |(k, own)| k.1.as_deref() == Some(name) && !own.is_empty())
-            .map(|(k, _)| k)
+    /// Suspend `handler` whole, since `since`, if as many as `limit` of its
+    /// dead letters count; whether it did.
+    fn suspend_at(&mut self, limit: NonZeroU32, handler: &str, since: Timestamp) -> bool {
+        let letters = self.dead_letters.values();
+        let counting = letters.filter(|letter| letter.counts && letter.handler == handler);
+        counting.count() as u64 >= u64::from(limit.get())
+            && self.suspend(&Suspension::of_handler(handler), since)
     }
 
-    /// Whether edition `name` exists: a fork of it remains.
-    fn edition_exists(&self, name: &str) -> bool {
-        self.edition_streams(name).next().is_some()
+    /// Put `suspension` in place since `since`; false, and as it was, if it is
+    /// already.
+    fn suspend(&mut self, suspension: &Suspension, since: Timestamp) -> bool {
+        if self.suspensions.contains_key(suspension) {
+            return false;
+        }
+        Arc::make_mut(&mut self.suspensions).insert(suspension.clone(), since);
+        true
     }
 
-    /// The dead letters about stream `k`, in key order.
-    fn letters_of<'d>(&'d self, k: &'d Key) -> impl Iterator<Item = &'d KeptLetter> + 'd {
-        self.dead_letters
-            .iter()
-            .filter(move |((stream, ..), _)| stream == k)
-            .map(|(_, kept)| kept)
+    /// Lift `suspension`; false if it is not in place. A whole handler's
+    /// dead letters count no more once it is lifted.
+    fn resume(&mut self, suspension: &Suspension) -> bool {
+        if !self.suspensions.contains_key(suspension) {
+            return false;
+        }
+        Arc::make_mut(&mut self.suspensions).remove(suspension);
+        if suspension.is_of_handler() {
+            let letters = Arc::make_mut(&mut self.dead_letters).values_mut();
+            for letter in letters.filter(|letter| letter.handler == suspension.component) {
+                letter.counts = false;
+            }
+        }
+        true
     }
 
-    /// The kept letter of id `id`.
-    fn letter_of_id(&self, id: LetterId) -> Option<(&LetterPlace, &KeptLetter)> {
-        self.dead_letters.iter().find(|(_, kept)| kept.id == id)
-    }
-
-    /// Keep `letter` under `place` unless a letter is kept there already
-    /// (keep-first, decision 14.162): a new one takes the next id.
-    fn keep_letter(&mut self, place: LetterPlace, letter: DeadLetter) {
-        if self.dead_letters.contains_key(&place) {
+    /// `failure`, counted on the dead letter at `at`, or its first.
+    fn land_failure(&mut self, at: PositionPlace, failure: FailedEvent<'_>) {
+        let letters = Arc::make_mut(&mut self.dead_letters);
+        let tries = failure.tries.get();
+        if let Some(letter) = letters.get_mut(&at) {
+            letter.failures = letter.failures.saturating_add(tries);
+            letter.latest = failure.latest.clone();
+            letter.counts |= failure.counts.is_some();
+            letter.passes = failure.passes;
             return;
         }
         self.last_letter += 1;
-        let kept = KeptLetter {
+        let letter = Letter {
             id: LetterId(self.last_letter),
-            letter,
-            replays: Vec::new(),
+            handler: at.1.clone(),
+            handler_kind: failure.handler_kind,
+            stream: failure.stream.to_cover(),
+            event: as_bytes(failure.event),
+            failures: tries,
+            first: failure.first.clone(),
+            latest: failure.latest.clone(),
+            counts: failure.counts.is_some(),
+            passes: failure.passes,
         };
-        Arc::make_mut(&mut self.dead_letters).insert(place, kept);
+        letters.insert(at, letter);
     }
 
-    /// Whether `owner`'s letters of `ids` include one kept: what a write
-    /// removing them removes.
-    fn removes_any(&self, owner: &str, ids: &[LetterId]) -> bool {
-        (self.dead_letters.values()).any(|kept| removed_by(kept, owner, ids))
+    /// Where `write`'s owner is on `stream` once `marks`, its own, are made.
+    fn standing(&self, write: &Write<'_>, marks: usize, stream: StreamRef<'_>) -> u64 {
+        let before = write.marks[..marks].iter();
+        let moved = before.rev().find(|moved| moved.stream == stream);
+        let kept = || self.positions.get(&(key(stream), write.owner.to_string()));
+        moved.map_or_else(|| kept().copied().unwrap_or_default(), |moved| moved.next)
+    }
+
+    /// The fact of `write` the admission rule needs next, added to `facts`.
+    fn learn(&self, write: &Write<'_>, need: Need<'_>, facts: &mut Facts) {
+        match need {
+            Need::Length(stream) => {
+                facts.length = Some(self.log(&key(stream)).len() as u64);
+            }
+            Need::Position(mark) => {
+                let at = self.standing(write, facts.positions.len(), mark.stream);
+                facts.positions.push(at);
+            }
+            Need::Standing(failure) => {
+                facts.standing = Some(self.standing(write, write.marks.len(), failure.stream));
+            }
+            Need::Purged(failure) => {
+                let latest = self.log(&key(failure.stream)).last_tombstone();
+                facts.purged = Some(latest.unwrap_or_default() as u64);
+            }
+        }
+    }
+
+    /// Whether `write` may land, whole ([`crate::admission`]).
+    fn admitted<'a>(&self, write: &Write<'a>) -> Result<Landing<'a>, StoreError> {
+        let mut facts = Facts::default();
+        loop {
+            let judged = admission::lands(write, &facts)
+                .and_then(|landing| landing.moves(&facts).map(|()| landing));
+            match judged {
+                Ok(landing) => return Ok(landing),
+                Err(Halt::Needs(need)) => self.learn(write, need, &mut facts),
+                Err(Halt::Refused(refused)) => return Err(refused),
+            }
+        }
     }
 
     /// Every row, as [`Export`] orders it: each stream holding any row,
-    /// in key order, then the pending outbox.
+    /// in key order, then each suspension in its order.
     fn export(&self) -> Vec<ExportRow> {
         let mut streams: BTreeSet<&Key> = self
             .streams
             .iter()
-            .filter(|(_, own)| !own.is_empty())
+            .filter(|(_, log)| !log.is_empty())
             .map(|(k, _)| k)
             .collect();
         streams.extend(self.snapshots.keys());
-        // A stream holding only positions at 0 is listed, and gives no row.
         streams.extend(self.positions.keys().map(|(k, _)| k));
-        streams.extend(self.dead_letters.keys().map(|(k, ..)| k));
-        let mut rows: Vec<ExportRow> = streams
-            .into_iter()
+        streams.extend(self.dead_letters.keys().map(|(k, _)| k));
+        let suspensions = (self.suspensions.iter()).map(|(suspension, since)| {
+            ExportRow::Suspension(Suspended {
+                suspension: suspension.clone(),
+                since: *since,
+            })
+        });
+        (streams.into_iter())
             .flat_map(|k| self.export_stream(k))
-            .collect();
-        rows.extend(self.outbox.iter().cloned().map(ExportRow::Outbox));
-        rows
+            .chain(suspensions)
+            .collect()
     }
 
-    /// Stream `k`'s rows: its own pages, its snapshot, the positions on
-    /// it by handler, the letters about it in key order.
+    /// Stream `k`'s rows: its pages, its snapshot, the positions on
+    /// it by handler, the dead letters on it by handler.
     fn export_stream(&self, k: &Key) -> Vec<ExportRow> {
         let stream = cover(k);
         let mut rows: Vec<ExportRow> = self
-            .own(k)
+            .log(k)
             .iter()
             .map(|page| ExportRow::Page {
                 stream: stream.clone(),
@@ -445,119 +374,82 @@ impl Data {
             stream: stream.clone(),
             stored: snapshot.encode_to_vec(),
         }));
+        rows.extend(self.positions.iter().filter(|((on, _), _)| on == k).map(
+            |((_, handler), next)| ExportRow::Position {
+                stream: stream.clone(),
+                handler: handler.clone(),
+                next: *next,
+            },
+        ));
         rows.extend(
-            self.positions
-                .iter()
-                .filter(|((on, _), next)| on == k && **next > 0)
-                .map(|((_, handler), next)| ExportRow::Position {
-                    stream: stream.clone(),
-                    handler: handler.clone(),
-                    next: *next,
+            (self.dead_letters.iter())
+                .filter(|((on, _), _)| on == k)
+                .map(|(_, letter)| ExportRow::DeadLetter {
+                    letter: Box::new(letter.clone()),
+                    stored: letter.event.encode_to_vec(),
                 }),
         );
-        rows.extend(self.letters_of(k).map(|kept| ExportRow::DeadLetter {
-            stream: stream.clone(),
-            at: kept.letter.at,
-            component: kept.letter.letter.source_component.clone(),
-            stored: kept.letter.letter.encode_to_vec(),
-            id: kept.id,
-            replays: kept.replays.clone(),
-        }));
         rows
     }
 
     /// Remove every row of stream `k` a purge removes: its events (and
-    /// so its command ids), its snapshot and the dead letters about it,
-    /// never the positions on it (decision 14.68).
+    /// so its command ids), its snapshot, and the
+    /// dead letters on it, never the positions on it (decision 14.68).
     ///
-    /// Each collection is changed only if it holds a row of `k`, so a purge
+    /// A stream that is deleted already keeps all of it. Each collection is
+    /// changed only if it holds a row of `k`, so a purge
     /// copies no collection it leaves as it was.
     #[cfg(feature = "purge")]
-    fn purge(&mut self, k: &Key) -> u64 {
+    fn purge(&mut self, k: &Key, meta: &EventMeta) -> u64 {
+        let held = self.streams.get(k).filter(|log| !log.is_empty());
+        if held.is_some_and(|log| !log.has_events_after_tombstone()) {
+            return 0;
+        }
         if self.snapshots.contains_key(k) {
             Arc::make_mut(&mut self.snapshots).remove(k);
         }
-        if self.letters_of(k).next().is_some() {
-            Arc::make_mut(&mut self.dead_letters).retain(|(stream, ..), _| stream != k);
+        if self.dead_letters.keys().any(|(on, _)| on == k) {
+            Arc::make_mut(&mut self.dead_letters).retain(|(on, _), _| on != k);
         }
-        let Some(log) = self.streams.get(k) else {
+        // The stream is kept: its events after the last tombstone are
+        // deleted and a tombstone follows them, at the next sequence.
+        let Some(log) = self.streams.get(k).filter(|log| !log.is_empty()) else {
             return 0;
         };
-        // A stream is kept, main's or an edition's: its events after the
-        // last tombstone are deleted (an edition's fork and its end stay:
-        // they make the edition and keep it ended) and a tombstone follows
-        // them, if any were,
-        // at the next sequence as the stream reads.
-        if !log.has_events_after_tombstone() {
-            return 0;
-        }
-        let head = self.view(k).len() as u64;
+        let head = log.len() as u64;
         let streams = Arc::make_mut(&mut self.streams);
         let log = Arc::make_mut(streams.get_mut(k).expect("held above"));
         let removed = log.empty_after_tombstone();
-        log.push(tombstone::page(head));
+        log.push(tombstone::page(head, meta.clone()));
         removed
     }
 }
 
-/// Refuse an append to a stream of `length` that does not expect that
-/// length, or whose pages do not run on from it.
-fn check_append(
-    stream: StreamRef<'_>,
-    length: u64,
-    expected: u64,
-    pages: &[EventPage],
-) -> Result<(), StoreError> {
-    if expected != length {
-        return Err(StoreError::conflict(stream, expected, length));
-    }
-    check_run(stream, expected, pages)
-}
-
-/// Refuse pages whose sequences do not run on from `expected`.
-fn check_run(stream: StreamRef<'_>, expected: u64, pages: &[EventPage]) -> Result<(), StoreError> {
-    for (due, page) in (expected..).zip(pages) {
-        if page.sequence != Some(Sequence::at(due)) {
-            return Err(StoreError::discontinuous(
-                stream,
-                due,
-                page.plain_sequence(),
-            ));
-        }
-    }
-    Ok(())
-}
-
-/// `view`, the whole of a stream, as a slice of `from <= sequence < to`:
+/// `log`, the whole of a stream, as a slice of `from <= sequence < to`:
 /// only the pages in it are copied.
-fn slice(view: &View<'_>, from: u64, to: Option<u64>) -> Slice {
-    let len = view.len() as u64;
+fn slice(log: &Log, from: u64, to: Option<u64>) -> Slice {
+    let len = log.len() as u64;
     let start = from.min(len) as usize;
     let end = to.unwrap_or(len).clamp(from.min(len), len) as usize;
     Slice {
         next_sequence: len,
-        last_recorded_at: last_recorded_at(view),
-        pages: view.range(start, end).cloned().collect(),
+        last_recorded_at: last_recorded_at(log),
+        pages: log.range(start, end).cloned().collect(),
     }
 }
 
-fn last_recorded_at(view: &View<'_>) -> Option<Timestamp> {
-    view.last()
+fn last_recorded_at(log: &Log) -> Option<Timestamp> {
+    log.last()
         .and_then(|p| p.meta.as_ref())
         .and_then(|m| m.recorded_at)
+        .map(|at| at.nearest())
 }
 
-/// The command (or fact) that caused `page`: its causation's command or
-/// fact arm (decision 14.102), when it names a well-formed id. An event
-/// cause names no input id: a process manager is deduplicated by its
-/// position on the source stream (decision 14.136).
+/// The input that caused `page` (decision 14.102), when it names a well-formed
+/// id.
 fn cause(page: &EventPage) -> Option<Uuid> {
-    let id = match page.meta.as_ref()?.causation.as_ref()? {
-        Causation::Command(cause) => cause.command_id.as_ref(),
-        Causation::Fact(cause) => cause.fact_id.as_ref(),
-        Causation::Event(_) => None,
-    };
-    Uuid::try_from(id?).ok()
+    let causation = page.meta.as_ref()?.causation.as_ref()?;
+    Uuid::try_from(causation.input_id()?).ok()
 }
 
 fn covers_of(streams: &BTreeMap<Key, Arc<Log>>, aggregate: &str) -> Vec<Cover> {
@@ -568,103 +460,21 @@ fn covers_of(streams: &BTreeMap<Key, Arc<Log>>, aggregate: &str) -> Vec<Cover> {
         .collect()
 }
 
-/// Where each command's pages are on each stream's OWN log, by position,
+/// Where each command's pages are on each stream's log, by position,
 /// in order: the dedup lookup's index. It covers exactly the pages of
 /// [`Data::streams`] whose [`cause`] is known, and changes with them under
 /// the store's lock. No read unit holds it (a unit looks up no command), so
 /// it is never shared and never copied but by a backup.
 type Commands = BTreeMap<Key, BTreeMap<Uuid, Vec<usize>>>;
 
-/// The positions on `k`'s own log of command `id`'s pages.
-fn positions_of<'c>(commands: &'c Commands, k: &Key, id: Uuid) -> &'c [usize] {
-    commands
-        .get(k)
-        .and_then(|by_id| by_id.get(&id))
-        .map_or(&[], Vec::as_slice)
-}
-
-/// The pages of `view` caused by `id`, in order: each layer's, as far as
-/// the stream reads it.
-fn find_in(commands: &Commands, view: &View<'_>, id: Uuid) -> Vec<EventPage> {
-    view.layers
-        .iter()
-        .flat_map(|layer| {
-            positions_of(commands, &layer.key, id)
-                .iter()
-                .take_while(|at| layer.base + **at < layer.to)
-                .filter_map(|at| layer.log.get(*at))
-        })
-        .cloned()
-        .collect()
-}
-
-/// What a write's stream part lands: its own rows to add.
-struct Landing<'a> {
-    key: Key,
-    pages: &'a [EventPage],
-}
-
-/// Check a write's stream part against `data`, as 14.32's rules have it
-/// (with 14.107's explicit forks): what lands (if anything), and the
-/// stream's length after.
-fn check_events<'a>(
-    data: &Data,
-    events: Append<'a>,
-) -> Result<(Option<Landing<'a>>, u64), StoreError> {
-    let Append {
-        stream,
-        expected,
-        pages,
-    } = events;
-    let k = key(stream);
-    let length = data.view(&k).len() as u64;
-    let landing = |key| Some(Landing { key, pages });
-    if stream.edition.is_none() {
-        if pages.iter().any(is_fork) {
-            return Err(StoreError::EditionNameRequired);
-        }
-        check_append(stream, length, expected, pages)?;
-        return Ok((landing(k), length + pages.len() as u64));
+/// `page` as a store has it: its event's bytes, and no object beside them, so
+/// that what is read back is decoded here as from any other store.
+fn as_bytes(page: &EventPage) -> EventPage {
+    let mut page = page.clone();
+    if let Some(event_page::Body::Event(event)) = &mut page.body {
+        event.value = Bytes::from(std::mem::take(&mut event.value)).into();
     }
-    if pages.iter().skip(1).any(is_fork) {
-        return Err(StoreError::edition_already_forked(stream));
-    }
-    if !data.own(&k).is_empty() {
-        if pages.first().is_some_and(is_fork) {
-            return Err(StoreError::edition_already_forked(stream));
-        }
-        if !pages.is_empty() && data.own(&k).is_ended() {
-            return Err(StoreError::edition_ended(stream));
-        }
-        check_append(stream, length, expected, pages)?;
-        return Ok((landing(k), length + pages.len() as u64));
-    }
-    // A stream with no row in the edition: only its fork lands first.
-    match pages.first() {
-        None => {
-            check_append(stream, length, expected, pages)?;
-            Ok((None, length))
-        }
-        Some(first) if is_fork(first) => {
-            // 14.36: the fork is where it says, at or below its parent's
-            // head; a parent edition must hold the stream (decision 14.142).
-            let parent = parent_of(first);
-            let parent_key = (k.0.clone(), parent.map(str::to_string), k.2);
-            if let (Some(edition), true) = (parent, data.own(&parent_key).is_empty()) {
-                return Err(StoreError::edition_not_forked(StreamRef {
-                    edition: Some(edition),
-                    ..stream
-                }));
-            }
-            let length = data.view(&parent_key).len() as u64;
-            if expected > length {
-                return Err(StoreError::conflict(stream, expected, length));
-            }
-            check_run(stream, expected, pages)?;
-            Ok((landing(k), expected + pages.len() as u64))
-        }
-        Some(_) => Err(StoreError::edition_not_forked(stream)),
-    }
+    page
 }
 
 /// What the store's lock guards: the data, and the index of its commands.
@@ -672,134 +482,50 @@ fn check_events<'a>(
 struct State {
     data: Arc<Data>,
     commands: Commands,
-    /// The streams recently written or purged, for [`Changes`].
-    changes: ChangeLog,
-}
-
-/// How many touches of streams a store keeps for [`Changes`]; a cursor
-/// older than that is an overflow.
-const CHANGES_KEPT: usize = 65_536;
-
-/// The streams touched, oldest first, bounded.
-#[derive(Clone)]
-struct ChangeLog {
-    /// Which store's feed this is: a cursor of another's is an overflow.
-    /// Each store has its own, a backup's copy included ([`feed_identity`]).
-    identity: u64,
-    /// The position of the first entry kept.
-    oldest: u64,
-    /// Each touch: the stream, and whether it was a purge.
-    entries: std::collections::VecDeque<(Cover, bool)>,
-}
-
-/// A feed identity no other store in the process has: a new store's, or a
-/// backup's copy's.
-fn feed_identity() -> u64 {
-    static STORES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    STORES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-}
-
-impl Default for ChangeLog {
-    fn default() -> Self {
-        ChangeLog {
-            identity: feed_identity(),
-            oldest: 0,
-            entries: std::collections::VecDeque::new(),
-        }
-    }
-}
-
-impl ChangeLog {
-    /// The position after the last entry.
-    fn head(&self) -> u64 {
-        self.oldest + self.entries.len() as u64
-    }
-
-    fn cursor(&self, position: u64) -> ChangeCursor {
-        ChangeCursor::at(self.identity, position)
-    }
-
-    fn record(&mut self, stream: Cover, purged: bool) {
-        self.entries.push_back((stream, purged));
-        if self.entries.len() > CHANGES_KEPT {
-            self.entries.pop_front();
-            self.oldest += 1;
-        }
-    }
-
-    /// The streams touched by the `limit` entries after `since` (each once,
-    /// in the order first touched, purged if any touch was) and the cursor
-    /// after them; `None` if `since` is not this feed's, or is older than
-    /// what it keeps.
-    fn since(
-        &self,
-        since: &ChangeCursor,
-        limit: usize,
-    ) -> Option<(Vec<(Cover, bool)>, ChangeCursor)> {
-        let (identity, position) = since.parts()?;
-        if identity != self.identity || position < self.oldest || position > self.head() {
-            return None;
-        }
-        let skip = usize::try_from(position - self.oldest).unwrap_or(usize::MAX);
-        let taken = self.entries.iter().skip(skip).take(limit.max(1));
-        let mut streams: Vec<(Cover, bool)> = Vec::new();
-        let mut at: std::collections::BTreeMap<Vec<u8>, usize> = std::collections::BTreeMap::new();
-        let mut counted = 0;
-        for (stream, purged) in taken {
-            counted += 1;
-            match at.entry(stream.encode_to_vec()) {
-                std::collections::btree_map::Entry::Occupied(seen) => {
-                    streams[*seen.get()].1 |= *purged
-                }
-                std::collections::btree_map::Entry::Vacant(vacant) => {
-                    vacant.insert(streams.len());
-                    streams.push((stream.clone(), *purged));
-                }
-            }
-        }
-        Some((streams, self.cursor(position + counted)))
-    }
+    /// The streams the commit under way hands to the store's followers, each
+    /// with the events it wrote: taken as it ends
+    /// ([`MemoryStore::committed`]).
+    touched: Vec<Touched>,
 }
 
 impl State {
-    /// Land `pages` on `k`'s own log, and index their commands.
+    /// Land `pages` on `k`'s log, and index their commands.
     fn land(&mut self, k: Key, pages: &[EventPage]) {
+        self.touched.push(Touched::wrote(cover(&k), pages));
         let data = Arc::make_mut(&mut self.data);
         let log = Arc::make_mut(
             Arc::make_mut(&mut data.streams)
                 .entry(k.clone())
                 .or_default(),
         );
-        self.changes.record(cover(&k), false);
         let by_id = self.commands.entry(k).or_default();
         for page in pages {
             if let Some(id) = cause(page) {
                 by_id.entry(id).or_default().push(log.len());
             }
-            log.push(page.clone());
+            log.push(as_bytes(page));
         }
     }
 
-    /// Land an import's stream `k`: its own log from `base` (main's 0, an
-    /// edition stream's fork), each page at its sequence and a hole where
-    /// a purge left one; its commands indexed; one touch of the feed.
-    fn land_imported(&mut self, k: Key, base: u64, pages: &[EventPage]) {
+    /// Land an import's stream `k`: each page at its sequence and a hole
+    /// where a purge left one; its commands indexed; one touch.
+    fn land_imported(&mut self, k: Key, pages: &[EventPage]) {
+        self.touched.push(Touched::wrote(cover(&k), pages));
         let data = Arc::make_mut(&mut self.data);
         let log = Arc::make_mut(
             Arc::make_mut(&mut data.streams)
                 .entry(k.clone())
                 .or_default(),
         );
-        self.changes.record(cover(&k), false);
         let by_id = self.commands.entry(k).or_default();
         for page in pages {
-            while (log.len() as u64) + base < page.plain_sequence() {
+            while (log.len() as u64) < page.plain_sequence() {
                 log.push_slot(None);
             }
             if let Some(id) = cause(page) {
                 by_id.entry(id).or_default().push(log.len());
             }
-            log.push(page.clone());
+            log.push(as_bytes(page));
         }
     }
 
@@ -808,25 +534,43 @@ impl State {
         let data = &self.data;
         data.streams.values().any(|log| !log.is_empty())
             || !data.snapshots.is_empty()
-            || data.positions.values().any(|next| *next > 0)
-            || !data.outbox.is_empty()
+            || !data.positions.is_empty()
             || !data.dead_letters.is_empty()
+            || !data.suspensions.is_empty()
     }
 
     /// Purge stream `k` (see `Data::purge`), its commands with it.
     #[cfg(feature = "purge")]
-    fn purge(&mut self, k: &Key) -> u64 {
-        self.commands.remove(k);
-        let removed = Arc::make_mut(&mut self.data).purge(k);
+    fn purge(&mut self, k: &Key, meta: &EventMeta) -> u64 {
+        let removed = Arc::make_mut(&mut self.data).purge(k, meta);
+        // What is left of the stream is its tombstones.
+        let mut by_id: BTreeMap<Uuid, Vec<usize>> = BTreeMap::new();
+        for page in self.data.log(k).iter() {
+            if let Some(id) = cause(page) {
+                by_id
+                    .entry(id)
+                    .or_default()
+                    .push(page.plain_sequence() as usize);
+            }
+        }
+        self.commands.insert(k.clone(), by_id);
         // A purge that removed no event lands nothing a follower reads.
         if removed > 0 {
-            self.changes.record(cover(k), true);
+            let tombstone = self.data.log(k).last().cloned();
+            self.touched
+                .push(Touched::wrote(cover(k), tombstone.as_slice()));
         }
         removed
     }
 
+    /// The pages of `k` caused by `id`, in order.
     fn find_command(&self, k: &Key, id: Uuid) -> Vec<EventPage> {
-        find_in(&self.commands, &self.data.view(k), id)
+        let log = self.data.log(k);
+        let at = self.commands.get(k).and_then(|by_id| by_id.get(&id));
+        at.into_iter()
+            .flatten()
+            .filter_map(|at| log.get(*at).cloned())
+            .collect()
     }
 }
 
@@ -842,6 +586,16 @@ impl MemoryStore {
     /// A new, empty store.
     pub fn new() -> MemoryStore {
         MemoryStore::default()
+    }
+
+    /// The commit `state` holds ends: counted, and the streams it touched
+    /// handed to the followers with their events, once the lock is let go.
+    /// Every commit ends here.
+    fn committed(&self, mut state: MutexGuard<'_, State>) {
+        Arc::make_mut(&mut state.data).commits += 1;
+        let touched = std::mem::take(&mut state.touched);
+        drop(state);
+        self.signal.wrote(&touched);
     }
 
     /// The store's state, for one operation: every read is made under the
@@ -862,99 +616,45 @@ impl MemoryStore {
     }
 }
 
-impl EventStore for MemoryStore {
-    /// It keeps an outbox ([`Outbox`]), and offers it.
-    fn outbox(&self) -> Option<&dyn crate::DynOutbox> {
-        Some(self)
-    }
+/// What a [`MemoryStore`] is named in the runtime's readiness
+/// ([`EventStore::name`]).
+pub const MEMORY_STORE: &str = "memory";
 
-    /// It keeps dead letters ([`DeadLetterStore`]), and offers their reads.
-    fn letter_reads(&self) -> Option<&dyn crate::DynLetterReads> {
-        Some(self)
+impl EventStore for MemoryStore {
+    /// [`MEMORY_STORE`]: it has no file to be found by.
+    fn name(&self) -> &str {
+        MEMORY_STORE
     }
 
     async fn write(&self, write: Write<'_>) -> Result<Written, StoreError> {
-        write.foreign_row()?;
         let mut state = self.lock();
-        // Check it all first: a refusal lands nothing.
-        let (landing, next_sequence) = match write.events {
-            Some(events) => {
-                let (landing, length) = check_events(&state.data, events)?;
-                (landing, Some(length))
-            }
-            None => (None, None),
-        };
-        let landing_key = landing.as_ref().map(|l| l.key.clone());
-        for mark in write.marks {
-            let k = key(mark.stream);
-            let at = (k.clone(), write.owner.to_string());
-            let actual = state.data.positions.get(&at).copied().unwrap_or(0);
-            if actual != mark.expected {
-                return Err(StoreError::position_moved(
-                    write.owner,
-                    mark.stream,
-                    mark.expected,
-                    actual,
-                ));
-            }
-            if let Some(name) = mark.stream.edition {
-                let has_rows = !state.data.own(&k).is_empty() || landing_key.as_ref() == Some(&k);
-                if !has_rows && !state.data.edition_exists(name) {
-                    return Err(StoreError::EditionNotFound {
-                        name: name.to_string(),
-                    });
-                }
-            }
-        }
-        let letters = write
-            .dead_letters
-            .iter()
-            .map(|letter| Ok((letter_place(letter.key()?), letter.clone())))
-            .collect::<Result<Vec<_>, StoreError>>()?;
-        let lands_pages = landing.as_ref().is_some_and(|l| !l.pages.is_empty());
-        if !lands_pages
+        // Judge it all first: a refusal lands nothing.
+        let next_sequence = state.data.admitted(&write)?.next_sequence();
+        let landing = write.events.filter(|events| !events.pages.is_empty());
+        let snapshot = (write.events).and_then(|e| Some((key(e.stream), e.snapshot?.clone())));
+        if landing.is_none()
+            && snapshot.is_none()
             && write.marks.is_empty()
-            && write.outbox.is_empty()
-            && write.cleared.is_empty()
-            && letters.is_empty()
-            && !state.data.removes_any(write.owner, write.removed_letters)
+            && write.failure.is_none()
         {
-            return Ok(Written { next_sequence });
+            return Ok(Written {
+                next_sequence,
+                suspended: false,
+            });
         }
-        if let Some(Landing { key: k, pages }) = landing {
-            if !pages.is_empty() {
-                state.land(k, pages);
-            }
+        if let Some(events) = landing {
+            state.land(key(events.stream), events.pages);
         }
         let data = Arc::make_mut(&mut state.data);
-        if !write.marks.is_empty() {
-            let positions = Arc::make_mut(&mut data.positions);
-            for mark in write.marks {
-                positions.insert((key(mark.stream), write.owner.to_string()), mark.next);
-            }
+        if let Some((k, snapshot)) = snapshot {
+            Arc::make_mut(&mut data.snapshots).insert(k, snapshot);
         }
-        if data.removes_any(write.owner, write.removed_letters) {
-            let (owner, ids) = (write.owner, write.removed_letters);
-            Arc::make_mut(&mut data.dead_letters).retain(|_, kept| !removed_by(kept, owner, ids));
-        }
-        // Keep-first (decision 14.162): a letter under a key already kept
-        // leaves the kept one unchanged.
-        for (place, letter) in letters {
-            data.keep_letter(place, letter);
-        }
-        let cleared =
-            |kept: &OutboxEntry| kept.origin == write.owner && write.cleared.contains(&kept.id);
-        if data.outbox.iter().any(cleared) {
-            Arc::make_mut(&mut data.outbox).retain(|kept| !cleared(kept));
-        }
-        for entry in write.outbox {
-            if !data.outbox.iter().any(|kept| kept.id == entry.id) {
-                Arc::make_mut(&mut data.outbox).push(entry.clone());
-            }
-        }
-        data.commits += 1;
-        self.signal.notify();
-        Ok(Written { next_sequence })
+        let suspended = data.land_step(&write);
+        self.committed(state);
+        Ok(Written {
+            next_sequence,
+            suspended,
+        })
     }
 
     async fn read(
@@ -963,7 +663,7 @@ impl EventStore for MemoryStore {
         from: u64,
         to: Option<u64>,
     ) -> Result<Slice, StoreError> {
-        Ok(slice(&self.lock().data.view(&key(stream)), from, to))
+        Ok(slice(self.lock().data.log(&key(stream)), from, to))
     }
 
     async fn find_command(
@@ -974,8 +674,60 @@ impl EventStore for MemoryStore {
         Ok(self.lock().find_command(&key(stream), command_id))
     }
 
+    /// Landed: a store in memory has no medium to refuse a write.
+    async fn probe(&self) -> Result<(), StoreError> {
+        Ok(())
+    }
+
     async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
         Ok(covers_of(&self.lock().data.streams, aggregate))
+    }
+}
+
+impl crate::Store for MemoryStore {
+    fn runtime_store(&self) -> &impl crate::RuntimeStore {
+        self
+    }
+}
+
+impl RuntimeStore for MemoryStore {
+    async fn suspend(&self, suspended: &Suspended) -> Result<(), StoreError> {
+        let mut state = self.lock();
+        if Arc::make_mut(&mut state.data).suspend(&suspended.suspension, suspended.since) {
+            self.committed(state);
+        }
+        Ok(())
+    }
+
+    async fn resume_suspension(&self, suspension: &Suspension) -> Result<(), StoreError> {
+        let mut state = self.lock();
+        if !Arc::make_mut(&mut state.data).resume(suspension) {
+            return Err(suspension.not_found());
+        }
+        self.committed(state);
+        Ok(())
+    }
+
+    async fn suspensions(&self, component: &str) -> Result<Vec<Suspended>, StoreError> {
+        let state = self.lock();
+        let of = |(held, _): &(&Suspension, &Timestamp)| held.component == component;
+        let of = state.data.suspensions.iter().filter(of);
+        Ok(of
+            .map(|(suspension, since)| Suspended {
+                suspension: suspension.clone(),
+                since: *since,
+            })
+            .collect())
+    }
+
+    async fn is_suspended(
+        &self,
+        component: &str,
+        stream: StreamRef<'_>,
+    ) -> Result<bool, StoreError> {
+        let state = self.lock();
+        let mut held = state.data.suspensions.keys();
+        Ok(held.any(|suspension| suspension.covers(component, stream)))
     }
 }
 
@@ -983,30 +735,17 @@ impl SnapshotStore for MemoryStore {
     async fn read_snapshot(&self, stream: StreamRef<'_>) -> Result<Option<Snapshot>, StoreError> {
         Ok(self.lock().data.snapshots.get(&key(stream)).cloned())
     }
-
-    async fn write_snapshot(
-        &self,
-        stream: StreamRef<'_>,
-        snapshot: &Snapshot,
-    ) -> Result<(), StoreError> {
-        let mut state = self.lock();
-        let data = Arc::make_mut(&mut state.data);
-        Arc::make_mut(&mut data.snapshots).insert(key(stream), snapshot.clone());
-        data.commits += 1;
-        self.signal.notify();
-        Ok(())
-    }
 }
 
 impl PositionStore for MemoryStore {
     async fn position(&self, key: PositionKey<'_>) -> Result<u64, StoreError> {
-        Ok(self
-            .lock()
+        let state = self.lock();
+        Ok(state
             .data
             .positions
             .get(&place(key))
             .copied()
-            .unwrap_or(0))
+            .unwrap_or_default())
     }
 }
 
@@ -1014,16 +753,20 @@ impl PositionStore for MemoryStore {
 impl crate::Purge for MemoryStore {
     /// Under the store's lock, so the head checked is the head purged
     /// (14.43).
-    async fn purge(&self, stream: StreamRef<'_>, expected: u64) -> Result<u64, StoreError> {
+    async fn purge(
+        &self,
+        stream: StreamRef<'_>,
+        expected: u64,
+        meta: &EventMeta,
+    ) -> Result<u64, StoreError> {
         let k = key(stream);
         let mut state = self.lock();
-        let head = state.data.view(&k).len() as u64;
+        let head = state.data.log(&k).len() as u64;
         if head != expected {
             return Err(StoreError::conflict(stream, expected, head));
         }
-        let deleted = state.purge(&k);
-        Arc::make_mut(&mut state.data).commits += 1;
-        self.signal.notify();
+        let deleted = state.purge(&k, meta);
+        self.committed(state);
         Ok(deleted)
     }
 }
@@ -1033,58 +776,13 @@ impl crate::Purge for MemoryStore {
 /// removes history is not compiled in.
 #[cfg(not(feature = "purge"))]
 impl crate::Purge for MemoryStore {
-    async fn purge(&self, _stream: StreamRef<'_>, _expected: u64) -> Result<u64, StoreError> {
+    async fn purge(
+        &self,
+        _stream: StreamRef<'_>,
+        _expected: u64,
+        _meta: &EventMeta,
+    ) -> Result<u64, StoreError> {
         Err(StoreError::PurgeNotEnabled)
-    }
-}
-
-impl Editions for MemoryStore {
-    async fn list_editions(&self) -> Result<Vec<EditionSummary>, StoreError> {
-        let state = self.lock();
-        let data = &state.data;
-        let mut editions: BTreeMap<String, EditionSummary> = BTreeMap::new();
-        for (k, own) in data.streams.iter() {
-            let (Some(name), Some(first)) = (&k.1, own.first()) else {
-                continue;
-            };
-            let summary = editions
-                .entry(name.clone())
-                .or_insert_with(|| EditionSummary {
-                    name: name.clone(),
-                    ..EditionSummary::default()
-                });
-            summary.forks.push(EventRef {
-                stream: Some(cover(k)),
-                sequence: first.sequence,
-            });
-        }
-        Ok(editions.into_values().collect())
-    }
-
-    /// Under the store's lock, so every stream is ended in one commit.
-    async fn end_edition(&self, name: &str, meta: &EventMeta) -> Result<u64, StoreError> {
-        if name.is_empty() {
-            return Err(StoreError::EditionNameRequired);
-        }
-        let mut state = self.lock();
-        let streams: Vec<Key> = state.data.edition_streams(name).cloned().collect();
-        if streams.is_empty() {
-            return Err(StoreError::EditionNotFound {
-                name: name.to_string(),
-            });
-        }
-        let open: Vec<Key> = (streams.into_iter())
-            .filter(|k| !state.data.own(k).is_ended())
-            .collect();
-        for k in &open {
-            let head = state.data.view(k).len() as u64;
-            state.land(k.clone(), &[edition_ended(head, meta)]);
-        }
-        if !open.is_empty() {
-            Arc::make_mut(&mut state.data).commits += 1;
-            self.signal.notify();
-        }
-        Ok(open.len() as u64)
     }
 }
 
@@ -1092,18 +790,6 @@ impl Editions for MemoryStore {
 /// begin, held, so nothing written after is seen through it.
 pub struct MemoryRead {
     data: Arc<Data>,
-}
-
-impl MemoryRead {
-    /// The stream's key, refusing one in an edition that does not exist.
-    fn known(&self, stream: StreamRef<'_>) -> Result<Key, StoreError> {
-        match stream.edition {
-            Some(name) if !self.data.edition_exists(name) => {
-                Err(StoreError::unknown_edition(stream))
-            }
-            _ => Ok(key(stream)),
-        }
-    }
 }
 
 impl ReadStore for MemoryStore {
@@ -1125,16 +811,14 @@ impl ReadUnit for MemoryRead {
         from: u64,
         to: Option<u64>,
     ) -> Result<Slice, StoreError> {
-        let k = self.known(stream)?;
-        Ok(slice(&self.data.view(&k), from, to))
+        Ok(slice(self.data.log(&key(stream)), from, to))
     }
 
     async fn read_snapshot(
         &mut self,
         stream: StreamRef<'_>,
     ) -> Result<Option<Snapshot>, StoreError> {
-        let k = self.known(stream)?;
-        Ok(self.data.snapshots.get(&k).cloned())
+        Ok(self.data.snapshots.get(&key(stream)).cloned())
     }
 }
 
@@ -1144,39 +828,9 @@ impl CommitNotify for MemoryStore {
     fn next_commit(&self) -> CommitWait {
         self.signal.wait()
     }
-}
 
-impl Changes for MemoryStore {
-    /// The streams written or purged, kept for the last 65,536 touches.
-    async fn changes_cursor(&self) -> Result<ChangeCursor, StoreError> {
-        let state = self.lock();
-        Ok(state.changes.cursor(state.changes.head()))
-    }
-
-    async fn changed_since(
-        &self,
-        since: &ChangeCursor,
-        limit: usize,
-    ) -> Result<Changed, StoreError> {
-        let state = self.lock();
-        let Some((touched, next)) = state.changes.since(since, limit) else {
-            return Ok(Changed::Overflow {
-                next: state.changes.cursor(state.changes.head()),
-            });
-        };
-        let changes = (touched.into_iter())
-            .map(|(stream, purged)| {
-                let head = StreamRef::try_from(&stream)
-                    .map(|sref| state.data.view(&key(sref)).len() as u64)
-                    .unwrap_or_default();
-                StreamChange {
-                    stream,
-                    head,
-                    purged,
-                }
-            })
-            .collect();
-        Ok(Changed::Streams { changes, next })
+    fn follow(&self) -> Follower {
+        self.signal.follow()
     }
 }
 
@@ -1255,11 +909,7 @@ impl Backup for MemoryStore {
         // The data is copy-on-write: the copy shares it until either side
         // writes, and then neither sees the other's write. The index of
         // commands is never shared: the copy gets its own.
-        let mut copy = self.lock().clone();
-        // Its feed keeps the touches under an identity of its own, so a
-        // cursor of this store is an overflow on it, never a part of what
-        // changed (the `changes` module).
-        copy.changes.identity = feed_identity();
+        let copy = self.lock().clone();
         // A store of its own: its commits are not this one's to push.
         *slot = Some(MemoryStore {
             state: Arc::new(Mutex::new(copy)),
@@ -1273,61 +923,21 @@ impl ReadUntilTime for MemoryStore {
     async fn read_until_time(
         &self,
         stream: StreamRef<'_>,
-        until: &Timestamp,
+        until: Timestamp,
     ) -> Result<Slice, StoreError> {
         let state = self.lock();
-        let view = state.data.view(&key(stream));
+        let log = state.data.log(&key(stream));
         let by = |p: &EventPage| {
             p.meta
                 .as_ref()
                 .and_then(|m| m.recorded_at)
-                .is_some_and(|at| (at.seconds, at.nanos) <= (until.seconds, until.nanos))
+                .is_some_and(|at| at.nearest() <= until)
         };
         Ok(Slice {
-            next_sequence: view.len() as u64,
-            last_recorded_at: last_recorded_at(&view),
-            pages: view.iter().take_while(|p| by(p)).cloned().collect(),
+            next_sequence: log.len() as u64,
+            last_recorded_at: last_recorded_at(log),
+            pages: log.iter().take_while(|p| by(p)).cloned().collect(),
         })
-    }
-}
-
-impl ReadByCorrelation for MemoryStore {
-    async fn read_by_correlation(
-        &self,
-        aggregate: Option<&str>,
-        edition: Option<&str>,
-        correlation_id: Uuid,
-    ) -> Result<Vec<EventBook>, StoreError> {
-        let state = self.lock();
-        let data = &state.data;
-        let of = |p: &EventPage| {
-            p.meta
-                .as_ref()
-                .and_then(|m| m.correlation_id.as_ref())
-                .is_some_and(|c| Uuid::try_from(c).ok() == Some(correlation_id))
-        };
-        // The timeline's streams: main's, or in an edition every stream as
-        // it reads there (its own rows over its ancestors', or main's version).
-        let streams: BTreeSet<Key> = data
-            .streams
-            .iter()
-            .filter(|(k, own)| !own.is_empty() && aggregate.is_none_or(|d| k.0 == d))
-            .filter(|(k, _)| k.1.is_none() || k.1.as_deref() == edition)
-            .map(|(k, _)| (k.0.clone(), edition.map(str::to_string), k.2))
-            .collect();
-        Ok(streams
-            .into_iter()
-            .filter_map(|k| {
-                let view = data.view(&k);
-                let mine: Vec<EventPage> = view.iter().filter(|p| of(p)).cloned().collect();
-                (!mine.is_empty()).then(|| EventBook {
-                    cover: Some(cover(&k)),
-                    pages: mine,
-                    next_sequence: Some(Sequence::at(view.len() as u64)),
-                    ..EventBook::default()
-                })
-            })
-            .collect())
     }
 }
 
@@ -1338,8 +948,9 @@ impl ListStreams for MemoryStore {
         Ok(data
             .streams
             .iter()
-            .filter(|(k, log)| !log.is_empty() && aggregate.is_none_or(|d| k.0 == d))
-            .map(|(k, _)| (cover(k), data.view(k).len() as u64))
+            .filter(|(k, _)| aggregate.is_none_or(|d| k.0 == d))
+            .filter(|(_, log)| log.last().is_some_and(|last| !tombstone::is(last)))
+            .map(|(k, log)| (cover(k), log.len() as u64))
             .collect())
     }
 }
@@ -1351,165 +962,52 @@ impl Processed for MemoryStore {
             .data
             .positions
             .iter()
-            .filter(|((_, of), next)| of == handler && **next > 0)
+            .filter(|((_, of), _)| of == handler)
             .map(|((k, _), next)| (cover(k), *next))
             .collect())
     }
 }
 
 impl DeadLetterStore for MemoryStore {
-    async fn dead_letters(&self, stream: StreamRef<'_>) -> Result<Vec<DeadLetter>, StoreError> {
-        let k = key(stream);
-        let state = self.lock();
-        Ok(state
-            .data
-            .letters_of(&k)
-            .map(|kept| kept.letter.clone())
-            .collect())
-    }
-
-    async fn dead_letter(&self, key: DeadLetterKey<'_>) -> Result<Option<DeadLetter>, StoreError> {
-        Ok(self
-            .lock()
-            .data
-            .dead_letters
-            .get(&letter_place(key))
-            .map(|kept| kept.letter.clone()))
-    }
-
-    async fn dead_lettered(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
-        let state = self.lock();
-        let data = &state.data;
-        let streams: BTreeSet<&Key> = data
-            .dead_letters
-            .keys()
-            .map(|(k, ..)| k)
-            .filter(|k| k.0 == aggregate)
-            .collect();
-        Ok(streams.into_iter().map(cover).collect())
-    }
-
-    async fn drain_dead_letters(
+    async fn letters(
         &self,
-        stream: StreamRef<'_>,
-    ) -> Result<Vec<DeadLetter>, StoreError> {
-        let k = key(stream);
-        let mut state = self.lock();
-        let drained: Vec<DeadLetter> = (state.data.letters_of(&k))
-            .map(|kept| kept.letter.clone())
-            .collect();
-        if drained.is_empty() {
-            return Ok(drained);
-        }
-        let data = Arc::make_mut(&mut state.data);
-        Arc::make_mut(&mut data.dead_letters).retain(|(s, ..), _| *s != k);
-        data.commits += 1;
-        self.signal.notify();
-        Ok(drained)
-    }
-
-    async fn remove_dead_letters(&self, keys: &[DeadLetterKey<'_>]) -> Result<u64, StoreError> {
-        let places: BTreeSet<LetterPlace> = keys.iter().map(|k| letter_place(*k)).collect();
-        let mut state = self.lock();
-        let held = places
-            .iter()
-            .filter(|p| state.data.dead_letters.contains_key(*p))
-            .count();
-        if held == 0 {
-            return Ok(0);
-        }
-        let data = Arc::make_mut(&mut state.data);
-        let letters = Arc::make_mut(&mut data.dead_letters);
-        for place in &places {
-            letters.remove(place);
-        }
-        data.commits += 1;
-        self.signal.notify();
-        Ok(held as u64)
-    }
-
-    /// One moment: the unreplayed letters counted under the lock.
-    async fn letter_counts(&self) -> Result<crate::LetterCounts, StoreError> {
-        let state = self.lock();
-        let letters = (state.data.dead_letters.values()).filter(|kept| !kept.replayed());
-        Ok(crate::LetterCounts::tally(
-            letters.map(|kept| &kept.letter.letter),
-        ))
-    }
-
-    async fn kept_letters(
-        &self,
+        handler: Option<&str>,
+        stream: Option<StreamRef<'_>>,
         after: Option<LetterId>,
         limit: usize,
-    ) -> Result<Vec<KeptLetter>, StoreError> {
+    ) -> Result<Vec<Letter>, StoreError> {
+        let on = stream.map(key);
         let state = self.lock();
-        let mut kept: Vec<&KeptLetter> = (state.data.dead_letters.values())
-            .filter(|kept| after.is_none_or(|after| kept.id > after))
+        let mut kept: Vec<&Letter> = (state.data.dead_letters.iter())
+            .filter(|((k, _), _)| on.as_ref().is_none_or(|on| on == k))
+            .map(|(_, letter)| letter)
+            .filter(|letter| handler.is_none_or(|handler| letter.handler == handler))
+            .filter(|letter| after.is_none_or(|after| letter.id > after))
             .collect();
-        kept.sort_by_key(|kept| kept.id);
+        kept.sort_by_key(|letter| letter.id);
         Ok(kept.into_iter().take(limit).cloned().collect())
     }
 
-    async fn kept_letter(&self, id: LetterId) -> Result<Option<KeptLetter>, StoreError> {
+    async fn next_passing(
+        &self,
+        after: Option<(Timestamp, LetterId)>,
+    ) -> Result<Option<(Timestamp, LetterId)>, StoreError> {
         let state = self.lock();
-        Ok(state.data.letter_of_id(id).map(|(_, kept)| kept.clone()))
-    }
-
-    async fn record_replay(&self, id: LetterId, replay: &Replay) -> Result<bool, StoreError> {
-        let mut state = self.lock();
-        let Some((place, _)) = state.data.letter_of_id(id) else {
-            return Ok(false);
-        };
-        let place = place.clone();
-        let data = Arc::make_mut(&mut state.data);
-        let letters = Arc::make_mut(&mut data.dead_letters);
-        if let Some(kept) = letters.get_mut(&place) {
-            kept.replays.push(replay.clone());
-        }
-        data.commits += 1;
-        self.signal.notify();
-        Ok(true)
-    }
-}
-
-impl Outbox for MemoryStore {
-    async fn pending(&self, limit: usize) -> Result<Vec<OutboxEntry>, StoreError> {
-        Ok(self
-            .lock()
-            .data
-            .outbox
-            .iter()
-            .take(limit)
-            .cloned()
-            .collect())
-    }
-
-    async fn clear(&self, owner: &str, ids: &[Uuid]) -> Result<u64, StoreError> {
-        let mut state = self.lock();
-        let before = state.data.outbox.len();
-        let cleared = |p: &OutboxEntry| p.origin == owner && ids.contains(&p.id);
-        if !state.data.outbox.iter().any(cleared) {
-            return Ok(0);
-        }
-        let data = Arc::make_mut(&mut state.data);
-        Arc::make_mut(&mut data.outbox).retain(|p| !cleared(p));
-        data.commits += 1;
-        self.signal.notify();
-        Ok((before - data.outbox.len()) as u64)
+        let letters = state.data.dead_letters.values();
+        let passing = letters.filter(|letter| letter.passes);
+        let passing =
+            passing.map(|letter| (letter.latest.at.max(Timestamp::UNIX_EPOCH), letter.id));
+        Ok(passing
+            .filter(|next| after.is_none_or(|after| *next > after))
+            .min())
     }
 }
 
 impl Import for MemoryStore {
     /// The rows judged whole ([`crate::import::plan`]), then landed under
-    /// the store's lock at once: one commit. It keeps no runtime state, so
-    /// a suspension is refused ([`StoreError::ImportUnkeptRow`]).
+    /// the store's lock at once: one commit.
     async fn import(&self, rows: &[ImportRow]) -> Result<Imported, StoreError> {
         let plan = crate::import::plan(rows)?;
-        if !plan.suspensions.is_empty() {
-            return Err(StoreError::ImportUnkeptRow {
-                kind: "suspension".to_string(),
-            });
-        }
         let mut state = self.lock();
         if state.holds_any_row() {
             return Err(StoreError::ImportTargetNotEmpty);
@@ -1519,11 +1017,7 @@ impl Import for MemoryStore {
         }
         for planned in &plan.streams {
             let k = key(StreamRef::try_from(&planned.stream)?);
-            let base = match k.1 {
-                None => 0,
-                Some(_) => planned.pages[0].plain_sequence(),
-            };
-            state.land_imported(k, base, &planned.pages);
+            state.land_imported(k, &planned.pages);
         }
         let data = Arc::make_mut(&mut state.data);
         let snapshots = Arc::make_mut(&mut data.snapshots);
@@ -1532,16 +1026,20 @@ impl Import for MemoryStore {
         }
         let positions = Arc::make_mut(&mut data.positions);
         for (stream, handler, next) in &plan.positions {
-            positions.insert((key(StreamRef::try_from(stream)?), handler.clone()), *next);
+            let at = (key(StreamRef::try_from(stream)?), handler.clone());
+            positions.insert(at, *next);
         }
         let letters = Arc::make_mut(&mut data.dead_letters);
-        for kept in &plan.dead_letters {
-            letters.insert(letter_place(kept.letter.key()?), kept.clone());
+        for letter in &plan.dead_letters {
+            let stream = StreamRef::try_from(&letter.stream)?;
+            letters.insert((key(stream), letter.handler.clone()), letter.clone());
         }
-        let imported = (plan.dead_letters.iter()).map(|kept| kept.id.0).max();
+        for suspended in &plan.suspensions {
+            data.suspend(&suspended.suspension, suspended.since);
+        }
+        let imported = (plan.dead_letters.iter()).map(|letter| letter.id.0).max();
         data.last_letter = imported.unwrap_or_default();
-        data.commits += 1;
-        self.signal.notify();
+        self.committed(state);
         Ok(plan.imported)
     }
 }

@@ -6,8 +6,6 @@
 //! - `unsupported_*`: angzarr-cli has no surface of the kind.
 //! - `unbound*`: angzarr-cli may well satisfy it, but no step binding
 //!   drives it yet.
-//! - `pending_*`: a generated shape the embedded runtime or a client does
-//!   not take yet; the generator emits it with the runtime's rework.
 //!
 //! No kind promises a pass. The tagged scenarios run on their own after the
 //! rest ([`angzarr_scenario_tags::stale`]): one that passes fails the run,
@@ -37,31 +35,60 @@ const UNBOUND_HANDWRITTEN: Tag = Tag {
     why: "a hand-written attribute contradicting the option: no entry point reads a user's markup against the protos",
 };
 
-/// A client's answer, accepted or one of a per-command refusal union
-/// (decision 14.124). angzarr-codegen generates the component side only
-/// (wire types, domain layers, adapters, register(), the Python dispatch,
-/// JSON and descriptors): no generated code sends a command or reads its
-/// answer, so there is no client answer to shape. The scenario's handler
-/// half (a command's `<Command>Refuses` choice) is generated and held by
-/// tests/it/refusals.rs.
-const PENDING_CLIENT_ANSWER: Tag = Tag {
-    name: "pending_client_answer",
-    why: "the generator emits no client surface (no generated code sends a command or reads its answer); the handler's per-command refusal choice is generated",
+/// What the spec marks `@parked`: wanted, and built by nobody now.
+const PARKED: Tag = Tag {
+    name: "unsupported_parked",
+    why: "the spec parks it (@parked): nothing is built for it until its revival condition holds",
+};
+
+/// Files left as they were by a refused generation: angzarr-codegen writes
+/// none, it answers text or an error. angzarr-build writes them, once all is
+/// generated; its tests hold it.
+const UNBOUND_FILES: Tag = Tag {
+    name: "unbound_files_written",
+    why: "angzarr-codegen writes no file: angzarr-build does, and its tests hold that a refused generation writes none",
 };
 
 /// Every tagged scenario, by ID or outline row, in the tier's file order.
 const TAGGED: &[(&str, Tag)] = &[
     // component_options.feature
-    ("C-1047", PENDING_CLIENT_ANSWER),
-    ("C-0876", UNBOUND_BUILT),
+    ("C-2140", UNBOUND_FILES),
     ("C-0877", UNBOUND_HANDWRITTEN),
+    ("C-2143", UNBOUND_BUILT),
+    ("C-2141#7", PARKED),
+    ("C-2141#8", PARKED),
+    ("C-2141#9", PARKED),
+    ("C-2141#10", PARKED),
+    ("C-2141#11", PARKED),
+    ("C-2141#12", PARKED),
+    ("C-2141#13", PARKED),
+    // Built and run by angzarr-build-surface-app: a policy's rows in its
+    // ends.test.rs, a reactor's in its default_shipment_booker.test.rs
+    // (a_delete_or_an_end_that_no_author_answered_is_its_dead_letter).
+    ("C-2144#1", UNBOUND_BUILT),
+    ("C-2144#2", UNBOUND_BUILT),
+    ("C-2144#3", UNBOUND_BUILT),
+    ("C-2144#4", UNBOUND_BUILT),
+    ("C-2144#5", UNBOUND_BUILT),
+    ("C-2144#6", UNBOUND_BUILT),
+    // The rows of the generated client in its client.test.rs
+    // (an_empty_field_that_names_the_stream_is_refused_before_anything_is_sent).
+    ("C-2145#1", UNBOUND_BUILT),
+    ("C-2145#2", UNBOUND_BUILT),
+    ("C-2145#3", UNBOUND_BUILT),
+    ("C-2145#4", UNBOUND_BUILT),
+    // Built and run by angzarr-build-surface-app: its
+    // default_alarm_policy.test.rs
+    // (an_alarm_goes_to_each_aggregate_that_its_policy_names).
+    ("C-2146", UNBOUND_BUILT),
+    ("C-2147", UNBOUND_BUILT),
     // descriptor.feature
     ("C-0565", UNBOUND_BUILT),
 ];
 
-/// The codegen tier's tags, of the four kinds.
+/// The codegen tier's tags, of the three kinds.
 pub const TIER: Tier = Tier {
     name: "codegen",
-    kinds: &["divergence_", "unsupported_", "unbound", "pending_"],
+    kinds: &["divergence_", "unsupported_", "unbound"],
     tagged: TAGGED,
 };

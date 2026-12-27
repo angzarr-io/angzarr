@@ -1,20 +1,19 @@
 //! The edge's own refusals: a call to an operation the endpoint does not
-//! implement (answered as a `Coded`), an operation the caller is not
+//! implement (answered as a `CodedError`), an operation the caller is not
 //! allowed (PERMISSION_DENIED), a credential that is not (or no longer)
 //! good (UNAUTHENTICATED), and an input whose page has no provenance arm
 //! (INVALID_ARGUMENT).
 
 use std::fmt;
 
-use angzarr_coordinator_base::{Code, Coded};
+use angzarr_coordinator_base::{Code, CodedError, DiagnosticToWire};
 use angzarr_proto::v1::{CommandBook, ReferenceBook};
 use coded_diagnostic::{code, Arg, Diagnostic};
 
 use crate::BodyKind;
 
-/// The endpoint does not implement `operation` (`handle_async`,
-/// `handle_sync`, `record`, `record_sync`, `end_edition`): UNIMPLEMENTED,
-/// keyed, with the operation.
+/// The endpoint does not implement `operation` (`handle_sync`, `record`,
+/// `record_sync`): UNIMPLEMENTED, keyed, with the operation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Unimplemented {
     pub operation: &'static str,
@@ -22,8 +21,8 @@ pub struct Unimplemented {
 
 impl Unimplemented {
     /// This refusal as the coordinator answers it.
-    pub fn coded(&self) -> Coded {
-        Coded::from_diagnostic(Code::Unimplemented, self)
+    pub fn coded(&self) -> CodedError {
+        CodedError::from_diagnostic(Code::Unimplemented, &self.to_wire())
     }
 }
 
@@ -45,8 +44,8 @@ impl Diagnostic for Unimplemented {
 
 impl std::error::Error for Unimplemented {}
 
-/// The caller is not allowed `operation` (an administration such as
-/// `end_edition`, or a read such as `list_streams`): PERMISSION_DENIED,
+/// The caller is not allowed `operation` (a read such as
+/// `list_streams`): PERMISSION_DENIED,
 /// keyed, with the operation (decision 14.143). The gate's real reason
 /// goes to the audit sink; the caller learns only that the call is not
 /// theirs.
@@ -57,8 +56,8 @@ pub struct PermissionDenied {
 
 impl PermissionDenied {
     /// This refusal as the coordinator answers it: PERMISSION_DENIED.
-    pub fn coded(&self) -> Coded {
-        Coded::from_diagnostic(Code::PermissionDenied, self)
+    pub fn coded(&self) -> CodedError {
+        CodedError::from_diagnostic(Code::PermissionDenied, &self.to_wire())
     }
 }
 
@@ -88,8 +87,8 @@ pub struct Unauthenticated;
 
 impl Unauthenticated {
     /// This refusal as the coordinator answers it: UNAUTHENTICATED.
-    pub fn coded(&self) -> Coded {
-        Coded::from_diagnostic(Code::Unauthenticated, self)
+    pub fn coded(&self) -> CodedError {
+        CodedError::from_diagnostic(Code::Unauthenticated, &self.to_wire())
     }
 }
 
@@ -124,8 +123,8 @@ pub struct NoProvenance {
 
 impl NoProvenance {
     /// This refusal as the coordinator answers it: INVALID_ARGUMENT.
-    pub fn coded(&self) -> Coded {
-        Coded::from_diagnostic(Code::InvalidArgument, self)
+    pub fn coded(&self) -> CodedError {
+        CodedError::from_diagnostic(Code::InvalidArgument, &self.to_wire())
     }
 
     /// `book` refused when its page has no provenance arm.
@@ -172,11 +171,11 @@ impl std::error::Error for NoProvenance {}
 pub(crate) fn samples() -> Vec<Box<dyn Diagnostic>> {
     vec![
         Box::new(Unimplemented {
-            operation: "handle_async",
+            operation: "handle_sync",
         }),
         Box::new(Unauthenticated),
         Box::new(PermissionDenied {
-            operation: "end_edition",
+            operation: "list_streams",
         }),
         Box::new(NoProvenance {
             input: BodyKind::Fact,

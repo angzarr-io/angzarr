@@ -1,36 +1,35 @@
-//! An inline projector's own failure under its failure setting (decision
-//! 14.163): SKIP moves its position past the run it dead-lettered; PARK,
-//! the default, holds that stream at the run, its later events waiting
-//! while its other streams flow; HALT, or a park past the bound, stops it
-//! on every stream. A run that does not decode moves past under every
-//! setting. And a retryable failure not retried is held in the runtime's
-//! memory, with no letter (decision 14.165).
+//! A projector's own failure keeps that stream at the event, whose letter says
+//! so, its later events behind it while its other streams flow, and the
+//! stream's next event has it tried again.
 
-use std::num::NonZeroU32;
+use crate::angzarr_router::send::BoxFuture;
+use crate::angzarr_router::Deadline;
+use crate::Settings;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
-
-use coded_diagnostic::Diagnostic as _;
 
 use crate::angzarr_router::cpb;
 use crate::angzarr_router::error::{CodedError, RetryableStatus};
+use crate::angzarr_router::projector::ProjectorDispatch;
+use crate::payload::type_name;
 use crate::toys::prelude::*;
 
 use crate::toys::{
-    at, command, cover, no_retries, opened, registry, Account, AccountCmd, Edit as _,
+    assert_letter, at, command, cover, letters, no_retries, one_letter, opened, reason, registry,
+    Account, AccountCmd, AccountEvent, Edit as _,
 };
 use crate::v1::{CommandBook, Cover};
-use crate::{Kernel, MemoryDeadLetters, OnHandlerFailure, Payload as _, Registry};
+use crate::{Kernel, OnRetryable, Payload as _, Registry};
 
 /// How [`Fails`] fails a book of a stream it is told to.
 #[derive(Clone, Copy)]
 enum How {
-    /// Its bug: dead-lettered at once.
+    /// Its bug, never tried again by itself.
     Bug,
-    /// A retryable failure: with retrying off, neither retried nor
-    /// dead-lettered.
+    /// A failure that may pass, tried again as often as the kernel says.
     Retryable,
-    /// Its input does not decode.
-    Undecodable,
+    /// It answers a message to publish, which nothing here does.
+    Publishes,
 }
 
 /// A projector failing every book of the streams it is told to, as
@@ -65,37 +64,46 @@ impl Fails {
     }
 }
 
-impl crate::angzarr_router::router::ProjectorHandler for Fails {
+impl crate::angzarr_router::cpb::ProjectorService for Fails {
+    fn project<'a>(
+        &'a self,
+        request: &'a cpb::ProjectRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
+        Box::pin(async move {
+            let book = request.events.clone().unwrap_or_default();
+            let stream = book.cover.clone().unwrap_or_default();
+            if self.failing.lock().unwrap().contains(&stream) {
+                return match self.how {
+                    How::Bug => Err(CodedError::bug("toy-view-down", [])),
+                    How::Retryable => Err(CodedError::retryable_bug(
+                        RetryableStatus::Unavailable,
+                        "toy-view-away",
+                        [],
+                    )),
+                    How::Publishes => Ok(cpb::ProjectResponse {
+                        publish: vec![AccountEvent::Deposited(1).into_any()],
+                    }),
+                };
+            }
+            let mut seen = self.seen.lock().unwrap();
+            for page in &book.pages {
+                seen.push((stream.clone(), page.plain_sequence()));
+            }
+            Ok(cpb::ProjectResponse::default())
+        })
+    }
+}
+
+impl crate::toys::Named for Fails {
     fn name(&self) -> &str {
         "summary"
-    }
-
-    async fn dispatch(
-        &self,
-        request: &cpb::ProjectRequest,
-    ) -> Result<cpb::ProjectResponse, CodedError> {
-        let book = request.events.clone().unwrap_or_default();
-        let stream = book.cover.clone().unwrap_or_default();
-        if self.failing.lock().unwrap().contains(&stream) {
-            return Err(match self.how {
-                How::Bug => CodedError::bug("toy-view-down", []),
-                How::Retryable => {
-                    CodedError::retryable_bug(RetryableStatus::Unavailable, "toy-view-away", [])
-                }
-                How::Undecodable => CodedError::bug(crate::PayloadError::DECODE, []),
-            });
-        }
-        let mut seen = self.seen.lock().unwrap();
-        for page in &book.pages {
-            seen.push((stream.clone(), page.plain_sequence()));
-        }
-        Ok(cpb::ProjectResponse::default())
     }
 }
 
 /// Account `n`'s deposit of `cents`, its command id `id`.
 fn deposit(n: u128, cents: i64, id: u128) -> CommandBook {
-    command(cover("account", n), AccountCmd::Deposit(cents).to_any()).id(id)
+    command(cover("account", n), AccountCmd::Deposit(cents).into_any()).id(id)
 }
 
 /// The registry with `projector` registered for the accounts.
@@ -109,30 +117,44 @@ fn with(projector: &Fails) -> Registry {
 
 /// Accounts 1 and 2 opened (sequences 0 and 1, before the projector is
 /// watched) and handed a deposit each (sequence 2), then account 1 a
-/// second (sequence 3), through a kernel doing `setting`: the projector
+/// second (sequence 3), through one kernel: the projector
 /// fails every book of account 1, each run from its position.
-fn after_account_1_fails(setting: OnHandlerFailure, how: How) -> (Fails, MemoryStore, usize) {
+fn after_account_1_fails(how: How) -> (Fails, MemoryStore) {
     let projector = Fails::on(&[cover("account", 1)], how);
-    let registry = with(&projector);
-    let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry)
-        .log_with(&log)
-        .on_retryable(no_retries())
-        .on_handler_failure(setting);
+    let registry = Arc::new(with(&projector));
+    let kernel = crate::testing::Attended::new(Kernel::new(
+        Settings::new(registry.clone()).on_retryable(no_retries()),
+    ));
     let store = MemoryStore::new();
-    let plain = registry_without();
+    let plain = Arc::new(registry_without());
     opened(&store, &plain, 1, 0);
     opened(&store, &plain, 2, 0);
     let _first = kernel
-        .handle::<Account, _>(&store, deposit(1, 5, 3), &at(20))
+        .handle::<Account, _>(&store, deposit(1, 5, 3), at(20))
         .ready();
     let _other = kernel
-        .handle::<Account, _>(&store, deposit(2, 5, 3), &at(21))
+        .handle::<Account, _>(&store, deposit(2, 5, 3), at(21))
         .ready();
     let _second = kernel
-        .handle::<Account, _>(&store, deposit(1, 6, 4), &at(22))
+        .handle::<Account, _>(&store, deposit(1, 6, 4), at(22))
         .ready();
-    (projector, store, log.letters().len())
+    (projector, store)
+}
+
+/// Why (review finding 6): nothing here publishes for a projector. A message it
+/// answers would be dropped without a word, and its event counted as handled.
+/// It is the projector's error, naming what it answered.
+#[test]
+fn a_projector_that_answers_a_message_to_publish_has_failed() {
+    let (_, store) = after_account_1_fails(How::Publishes);
+    let letter = one_letter(&store);
+    assert_eq!(
+        (&*letter.handler, &letter.stream),
+        ("summary", &cover("account", 1))
+    );
+    let said = format!("{:?}", letter.latest);
+    assert!(said.contains("ANGZARR_REASON_UNDECLARED_OUTPUT"), "{said}");
+    assert!(said.contains("Deposited"), "{said}");
 }
 
 /// The registry with no projector: what opens the accounts before the
@@ -141,144 +163,52 @@ fn registry_without() -> Registry {
     registry()
 }
 
-/// Decision 14.163, PARK (the default): a projector's bug on one stream
-/// is dead-lettered, its position stays at the run it failed, and the
-/// stream's later event waits behind it, while its other streams flow.
-/// Guards a projector that moves past every failure (C-1158).
+/// C-1158 (ruling 422): a projector's bug on one stream keeps it at the event
+/// it failed on, one letter counting both times it was looked at, and the
+/// stream's later events wait behind it while its other streams flow. Guards
+/// a projector that moves past a failure, and a second letter of one event.
 #[test]
-fn under_park_a_projectors_failure_parks_its_stream() {
-    let (projector, store, letters) = after_account_1_fails(OnHandlerFailure::Park, How::Bug);
-    assert_eq!(
-        letters, 1,
-        "dead-lettered once, the later event never handed"
+fn a_projectors_failure_keeps_its_stream_alone() {
+    let (projector, store) = after_account_1_fails(How::Bug);
+    let account = cover("account", 1);
+    let letter = one_letter(&store);
+    assert_letter(
+        &letter,
+        ("summary", &account, 0),
+        &reason(
+            "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR",
+            &[("cause", "toy-view-down")],
+        ),
     );
-    assert_eq!(
-        position(&store, "summary", &cover("account", 1)),
-        0,
-        "held at the run it failed: from the opening"
-    );
-    assert!(projector.seen_on(&cover("account", 1)).is_empty());
+    assert_eq!(letter.failures, 2, "looked at with each of its events");
+    assert_eq!(letter.handler_kind, crate::v1::ComponentKind::Projector);
+    assert_eq!(position(&store, "summary", &account), 0);
+    assert!(projector.seen_on(&account).is_empty());
     assert_eq!(projector.seen_on(&cover("account", 2)), [0, 1, 2], "flows");
 }
 
-/// Decision 14.163, SKIP (C-1157): a call whose projector first catches
-/// up on events it was never handed (it was registered after them), fails
-/// on them and is moved past them, is handed the call's own book in that
-/// same call: the stream goes on. Guards the committed book left owed
-/// behind a passed catch-up, handed only by the stream's next commit or
-/// a resume.
+/// C-1485, C-1487: a projector's failure that may pass is tried three times,
+/// then its letter says so; the stream's next event, after a restart, has it
+/// handed again, in order, and the letter ends with it. Guards a passing
+/// failure given up at once, and a letter that outlives its event's handling.
 #[test]
-fn under_skip_a_call_hands_its_own_book_after_a_passed_catch_up() {
-    let projector = Fails::on(&[cover("account", 1)], How::Bug);
-    let registry = with(&projector);
-    let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry)
-        .log_with(&log)
-        .on_retryable(no_retries())
-        .on_handler_failure(OnHandlerFailure::Skip);
-    let store = MemoryStore::new();
-    opened(&store, &registry_without(), 1, 0);
-    let failed = kernel
-        .handle::<Account, _>(&store, deposit(1, 5, 3), &at(20))
-        .ready();
-    assert!(failed.is_err(), "the projection's failure is the call's");
-    let lettered: Vec<Vec<u64>> = (log.letters().iter())
-        .map(|letter| match &letter.payload {
-            Some(crate::v1::angzarr_dead_letter::Payload::RejectedEvents(book)) => book
-                .pages
-                .iter()
-                .map(|page| page.plain_sequence())
-                .collect(),
-            other => panic!("events: {other:?}"),
-        })
-        .collect();
-    assert_eq!(
-        lettered,
-        [vec![0, 1], vec![2]],
-        "the catch-up, then the call's own book"
-    );
-    assert_eq!(position(&store, "summary", &cover("account", 1)), 3);
-}
-
-/// Decision 14.163, SKIP: the projector moves past each run it
-/// dead-lettered, and is handed the stream's later events, to the
-/// stream's head. Guards SKIP taken as PARK.
-#[test]
-fn under_skip_a_projector_moves_past_its_failure() {
-    let (_, store, letters) = after_account_1_fails(OnHandlerFailure::Skip, How::Bug);
-    assert_eq!(
-        letters, 3,
-        "the catch-up and each deposit dead-lettered, each moved past"
-    );
-    assert_eq!(position(&store, "summary", &cover("account", 1)), 4);
-}
-
-/// Decision 14.163, HALT: the projector's first failure stops it on every
-/// stream: account 2's deposit is not projected. Guards HALT taken as
-/// PARK (C-1163's halt, C-1161's for a projector).
-#[test]
-fn under_halt_a_projectors_failure_stops_it_on_every_stream() {
-    let (projector, store, letters) = after_account_1_fails(OnHandlerFailure::Halt, How::Bug);
-    assert_eq!(letters, 1);
-    assert_eq!(position(&store, "summary", &cover("account", 1)), 0);
-    assert!(
-        projector.seen_on(&cover("account", 2)).is_empty(),
-        "halted: account 2 not projected"
-    );
-}
-
-/// Bad parsing never retries and is never held (decision 14.163): a run
-/// that does not decode is dead-lettered and moved past under PARK and
-/// HALT alike. Guards a parked run handed again and failing for ever.
-#[test]
-fn a_run_that_does_not_decode_moves_past_under_every_setting() {
-    for setting in [OnHandlerFailure::Park, OnHandlerFailure::Halt] {
-        let (projector, store, letters) = after_account_1_fails(setting, How::Undecodable);
-        assert_eq!(letters, 3, "{setting:?}: each run dead-lettered");
-        assert_eq!(position(&store, "summary", &cover("account", 1)), 4);
-        assert_eq!(projector.seen_on(&cover("account", 2)), [0, 1, 2]);
-    }
-}
-
-/// Decision 14.165 (C-1147, C-1208): an inline projector's retryable
-/// failure with retrying off writes no letter; the stream is held in the
-/// runtime's memory, named until a later run on it lands, and a restart
-/// (a fresh memory) holds nothing: the stream is work owed, run when the
-/// stream's next event arrives (decision 14.166). Guards a transient
-/// dead-lettered, or a hold nobody can see.
-#[test]
-fn a_retryable_failure_not_retried_is_held_in_memory_with_no_letter() {
+fn a_retryable_failure_is_tried_three_times_and_again_with_the_next_event() {
     let projector = Fails::on(&[cover("account", 1)], How::Retryable);
-    let registry = with(&projector);
-    let log = MemoryDeadLetters::new();
-    let kernel = || {
-        Kernel::new(&registry)
-            .log_with(&log)
-            .on_retryable(no_retries())
-    };
-    let running = kernel();
+    let registry = Arc::new(with(&projector));
+    let kernel = || crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
     let store = MemoryStore::new();
-    opened(&store, &registry_without(), 1, 0);
-    let failed = running
-        .handle::<Account, _>(&store, deposit(1, 5, 3), &at(20))
+    opened(&store, &Arc::new(registry_without()), 1, 0);
+    let handled = kernel()
+        .handle::<Account, _>(&store, deposit(1, 5, 3), at(20))
         .ready();
-    assert!(failed.is_err(), "the projection's failure is the caller's");
-    assert!(
-        log.letters().is_empty(),
-        "a transient is never dead-lettered"
-    );
-    assert_eq!(running.held_in_memory("summary"), [cover("account", 1)]);
+    assert!(handled.is_ok(), "the call's own answer: {handled:?}");
+    let letter = one_letter(&store);
+    assert_eq!((letter.event.plain_sequence(), letter.failures), (0, 3));
     assert_eq!(position(&store, "summary", &cover("account", 1)), 0);
 
-    let restarted = kernel();
-    assert!(restarted.held_in_memory("summary").is_empty(), "memory");
     projector.mended();
-    let resumed = restarted.resume(&store, &at(30)).ready();
-    assert!(resumed.is_ok(), "{:?}", resumed.err());
-    let seen = projector.seen_on(&cover("account", 1));
-    assert!(seen.is_empty(), "a start hands nothing: {seen:?}");
-    let next = restarted
-        .handle::<Account, _>(&store, deposit(1, 7, 4), &at(31))
+    let next = kernel()
+        .handle::<Account, _>(&store, deposit(1, 7, 4), at(31))
         .ready();
     assert!(next.is_ok(), "the next event lands");
     assert_eq!(
@@ -286,102 +216,101 @@ fn a_retryable_failure_not_retried_is_held_in_memory_with_no_letter() {
         [0, 1, 2, 3],
         "the owed events, then the new one, in order"
     );
-    assert!(log.letters().is_empty());
-    assert!(
-        restarted.held_in_memory("summary").is_empty(),
-        "a run that lands holds nothing"
+    assert_eq!(letters(&store), []);
+}
+
+/// C-1485: a projector that crashes inside angzarr-router is tried again as any
+/// handler that crashes is. Guards a crash taken for a fold that fails by its
+/// own error, which is never tried again: one letter for what passes by itself.
+#[test]
+fn a_projector_that_crashes_in_the_router_is_tried_again() {
+    let calls = Arc::new(AtomicU32::new(0));
+    let called = calls.clone();
+    let opened_type = AccountEvent::Opened.into_any().type_url;
+    let projector = ProjectorDispatch::new("summary", || ()).on_event(
+        type_name(&opened_type),
+        move |_, _, _| {
+            assert!(called.fetch_add(1, Ordering::Relaxed) >= 2, "crashes twice");
+            Ok(())
+        },
     );
-}
-
-/// A projector's own failure setting, apart from the application's.
-/// Guards a projector's setting ignored for the application's.
-#[test]
-fn a_projector_follows_its_own_setting() {
-    let projector = Fails::on(&[cover("account", 1)], How::Bug);
-    let registry = with(&projector);
-    let log = MemoryDeadLetters::new();
-    let halt = crate::FailureSetting {
-        mode: OnHandlerFailure::Halt,
-        park_bound: NonZeroU32::MIN,
-    };
-    let own = crate::HandlerFailures::new().component("summary", halt);
-    let kernel = Kernel::new(&registry)
-        .log_with(&log)
-        .on_retryable(no_retries())
-        .on_handler_failure(OnHandlerFailure::Skip)
-        .handler_failures(&own);
+    let mut registry = registry_without();
+    (registry.handler_projector(&["account"], projector)).unwrap();
     let store = MemoryStore::new();
-    opened(&store, &registry_without(), 1, 0);
-    let _ = kernel
-        .handle::<Account, _>(&store, deposit(1, 5, 3), &at(20))
+
+    let open = command(cover("account", 1), AccountCmd::Open.into_any());
+
+    let handled = crate::testing::Attended::new(Kernel::new(Settings::new(registry)))
+        .handle::<Account, _>(&store, open.id(1), at(10))
         .ready();
-    assert_eq!(position(&store, "summary", &cover("account", 1)), 0, "held");
-    assert!(kernel.halted("summary", 1));
+
+    assert!(handled.is_ok(), "{handled:?}");
+    assert_eq!(calls.load(Ordering::Relaxed), 3);
+    assert_eq!(position(&store, "summary", &cover("account", 1)), 1);
+    assert_eq!(letters(&store), []);
 }
 
-/// Decision 14.163, SKIP: the stream flows at once after a projector's
-/// own failure (C-1157). One call handing a projector two streams' owed
-/// books, its failure on the first stream dead-lettered and passed, the
-/// second is projected in that same call. Guards a run that stops the
-/// projector at its first failure, leaving the rest owed.
+/// C-1485, C-2256, C-1138: a projector inside angzarr-router that answers
+/// UNAVAILABLE is tried as often as the settings say, three times where they
+/// say nothing, and its letter gives its own reason. Guards that answer taken
+/// for a fold with a bug, which is never tried again: one letter for each blink
+/// of the projector's database.
 #[test]
-fn under_skip_one_call_projects_what_follows_a_failure() {
-    let projector = Fails::on(&[cover("account", 1)], How::Bug);
-    let registry = with(&projector);
-    let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry)
-        .log_with(&log)
-        .on_retryable(no_retries())
-        .on_handler_failure(OnHandlerFailure::Skip);
-    let store = MemoryStore::new();
-    let plain = registry_without();
-    opened(&store, &plain, 1, 0);
-    opened(&store, &plain, 2, 0);
-    let caught = crate::toys::triggered(&kernel, &store, "summary", &at(30));
-    let outcomes: Vec<_> = caught
-        .iter()
-        .map(|c| (c.outcome, c.dead_lettered))
-        .collect();
-    let caught_up = crate::CatchUpOutcome::CaughtUp;
-    assert_eq!(outcomes, [(caught_up, 1), (caught_up, 0)], "one call, both");
-    assert_eq!(log.letters().len(), 1);
-    assert_eq!(position(&store, "summary", &cover("account", 1)), 2);
-    assert_eq!(projector.seen_on(&cover("account", 2)), [0, 1], "same call");
+fn a_projector_that_answers_unavailable_in_the_router_is_tried_as_set() {
+    let five = OnRetryable {
+        max_retries: 4,
+        ..OnRetryable::default()
+    };
+    for (tries, times) in [(OnRetryable::default(), 3), (five, 5)] {
+        let calls = Arc::new(AtomicU32::new(0));
+        let called = calls.clone();
+        let opened_type = AccountEvent::Opened.into_any().type_url;
+        let projector = ProjectorDispatch::new("summary", || ()).on_event(
+            type_name(&opened_type),
+            move |_, _, _| {
+                called.fetch_add(1, Ordering::Relaxed);
+                let away = RetryableStatus::Unavailable;
+                Err(CodedError::retryable_bug(away, "toy-view-away", []).into())
+            },
+        );
+        let mut registry = registry_without();
+        (registry.handler_projector(&["account"], projector)).unwrap();
+        let store = MemoryStore::new();
+        let settings = Settings::new(registry).on_retryable(tries);
+        let open = command(cover("account", 1), AccountCmd::Open.into_any());
+        let handled = crate::testing::Attended::new(Kernel::new(settings))
+            .handle::<Account, _>(&store, open.id(1), at(10))
+            .ready();
+        assert!(handled.is_ok(), "{handled:?}");
+        assert_eq!(calls.load(Ordering::Relaxed), times);
+        let letter = one_letter(&store);
+        assert_eq!(letter.failures, times);
+        let why = [("cause", "toy-view-away")];
+        assert_letter(
+            &letter,
+            ("summary", &cover("account", 1), 0),
+            &reason("ANGZARR_REASON_UNHANDLED_HANDLER_ERROR", &why),
+        );
+    }
 }
 
-/// Decision 14.163, PARK: a stream parked for a projector is handed
-/// nothing until its letter is cleared, through a SIMPLE call naming the
-/// projector too. The call cannot answer that projection and gives no
-/// partial answer (sync_modes.feature), so it fails as a named projector
-/// handed nothing does: SYNC_PROJECTION_FAILED, its cause the projector
-/// stopped on the stream; the decision stays committed. Guards a named
-/// projector handed a parked stream's book, out of the park's order.
+/// Why: a SIMPLE call has its named projector handle all the stream owes it,
+/// so a failed event is tried again there as with any next event: handled,
+/// its letter ends and the call has its answer. Guards a projector that
+/// was mended and is still kept from the call.
 #[test]
-fn a_simple_call_does_not_hand_its_named_projector_a_parked_stream() {
-    let (projector, store, _) = after_account_1_fails(OnHandlerFailure::Park, How::Bug);
+fn a_simple_call_tries_its_named_projectors_failed_event_again() {
+    let (projector, store) = after_account_1_fails(How::Bug);
     projector.mended();
-    let registry = with(&projector);
-    let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry)
-        .log_with(&log)
-        .on_retryable(no_retries())
-        .on_handler_failure(OnHandlerFailure::Park);
+    let registry = Arc::new(with(&projector));
+    let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry)));
     let named = ["summary".to_string()];
     let answered = kernel
-        .handle_sync(&store, deposit(1, 7, 5), &named, &at(23))
+        .handle_sync(&store, deposit(1, 7, 5), &named, at(23))
         .ready();
-    assert!(projector.seen_on(&cover("account", 1)).is_empty(), "parked");
-    let Err(crate::Failure::Kernel(crate::KernelError::SyncProjectionFailed {
-        projector,
-        cause,
-        ..
-    })) = answered
-    else {
-        panic!("not the named projection's failure: {answered:?}");
-    };
-    assert_eq!(projector, "summary");
-    assert_eq!(cause.code(), "angzarr-embedded-handler-stopped");
-    assert_eq!(position(&store, "summary", &cover("account", 1)), 0);
-    let stream = pages(&store, &cover("account", 1));
-    assert_eq!(stream.len(), 5, "the decision committed");
+    assert!(answered.is_ok(), "{answered:?}");
+    let account = cover("account", 1);
+    assert_eq!(projector.seen_on(&account), [0, 1, 2, 3, 4]);
+    assert_eq!(position(&store, "summary", &account), 5);
+    assert_eq!(letters(&store), []);
 }

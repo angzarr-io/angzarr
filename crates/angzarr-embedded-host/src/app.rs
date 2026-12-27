@@ -1,7 +1,7 @@
 //! The application: an [`App`] built from its parts ([`App::builder`]: a
 //! registry, where its streams are kept ([`Stores`]), and the kernel's
 //! settings and ports), from its config with the host's own store
-//! ([`App::from_config`]), or [`run`] from its config, what the CLI's
+//! ([`App::from_config`]), or [`run`](crate::run()) from its config, what the CLI's
 //! generated `main.rs` calls.
 //!
 //! ```ignore
@@ -10,33 +10,44 @@
 //!     // The host's choice of socket directory: the runtime directory, else /tmp.
 //!     let xdg = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from);
 //!     let sockets = angzarr_embedded_host::runtime_socket_dir(xdg).unwrap_or_else(|| "/tmp".into());
+//!     // The host's filesystem: every file angzarr touches is on it.
+//!     let cwd = std::env::current_dir().expect("a working directory");
+//!     let fs = std::sync::Arc::new(file_system::Os::new(os::host(), &cwd).expect("absolute"));
 //!     // The host's executor: every task angzarr starts is handed to it.
 //!     let spawn = std::sync::Arc::new(angzarr_embedded_host::TokioSpawn::current());
-//!     let app = std::sync::Arc::new(angzarr_embedded_host::run("angzarr.yaml", sockets, spawn, register).await?);
-//!     // app.handle(book, &sampled).await from any task, concurrently;
-//!     // app.events(&cover).await, app.kernel(), ...
-//!     app.shutdown().await; // or drop it: the children are told to stop
+//!     // The host's time: here the system's clock, and tokio's timer.
+//!     let time = angzarr_embedded_host::TokioTime::new();
+//!     let app =
+//!         angzarr_embedded_host::run("angzarr.yaml", sockets, fs, spawn, time, register).await?;
+//!     // app.handle(book).await from any task, concurrently;
+//!     // app.events(&cover).await, app.load::<D>(&cover).await, ...
+//!     // Ten seconds for what its handlers have pending.
+//!     app.shutdown(Duration::from_secs(10)).await; // the App, then the store run opened
 //!     Ok(())
 //! }
 //!
 //! // A host that owns its executor, store, bus and output: the config's
-//! // checks and settings, everything else its own.
-//! let host = Host::launcher(config.clone(), sockets)  // its socket directory
+//! // checks and settings, everything else its own. One time for the children
+//! // and the application: a clone goes on counting from the same moment.
+//! let time = TokioTime::new();
+//! // Its socket directory, its filesystem and its time.
+//! let host = Host::launcher(config.clone(), sockets, fs, time.clone())
 //!     .spawn_on(spawn.clone())                  // its executor
 //!     .output(Arc::new(MyLog))                  // its children's output
 //!     .start()
 //!     .await?;
+//! let store = Arc::new(SqliteStore::over(connections)); // the host's, and its to close
 //! let app = App::from_config(&config, &languages, host, register)
 //!     .await?                                   // listed, exposable
-//!     .stores(OneStore::closing(store, |s: SqliteStore| s.close()))
+//!     .stores(Arc::clone(&store), time)
 //!     .spawn_on(spawn)                          // required: its executor
 //!     .publish_to(bus)
 //!     .metrics(meter)
-//!     .wait_with(timer)
 //!     .start()
-//!     .await?;                                  // each store at_start names, resumed; a bus refused fails it
-//! app.handle(book, &sampled).await;
-//! let stopped = app.shutdown().await;           // children, then the store
+//!     .await?;                                  // the store open; a handler refused fails it
+//! app.handle(book).await;
+//! let stopped = app.shutdown(within).await;     // handlers, children: never the host's store
+//! store.close().await?;                         // the host closes what it opened
 //! ```
 //!
 //! The [`App`] is `Send + Sync` and its methods are async, on the caller's
@@ -44,1319 +55,435 @@
 //! each other (ordering is per stream only). Two commands to one stream
 //! race optimistically: both decide, the store takes one write, and the
 //! loser is decided again on the new head, unless it set an expected
-//! sequence, which makes the loss its business failure. [`run`]'s store is
+//! sequence, which makes the loss its business failure. [`run`](crate::run())'s store is
 //! the SQLite store its config names, whose writes take turns on its one
 //! writer and whose reads do not wait on them.
 //!
-//! Dead letters are durable (owner ruling Q5, 2026-10-31): a store that
-//! keeps them (an angzarr-ports `DeadLetterStore`, as SQLite's is) holds
-//! every letter a step with no caller left wrote, in that step's write;
-//! every call answers the letters it wrote; and a log the application
-//! supplies ([`AppBuilder::dead_letter_log`]) also gets each as its line.
+//! An event a handler failed on is kept as a dead letter in the store (an
+//! angzarr-ports `DeadLetterStore`), told to the host's report callback and
+//! logged; it is put back by an operator ([`App::put_back`]), or by its age where
+//! the host sets one ([`AppBuilder::put_back_after`]). A command or fact that fails is its caller's: it is answered, and
+//! nothing is kept.
 //! The host writes to no terminal: what it would say goes back to its
-//! caller ([`App::resumed`], [`Unserved`]), and its children's output goes
+//! caller, and its children's output goes
 //! where the application routes it ([`crate::ChildOutput`]).
 //!
 //! The App has no runtime and no thread of its own, and is given the host's
 //! spawner, which it cannot start without ([`AppBuilder::spawn_on`]): its
-//! bus, when it hosts one ([`AppBuilder::bus_over`],
-//! [`AppBuilder::bus_from_store`]), is served on a task handed to it, and
-//! its host's children are supervised on tasks handed to the spawner that
+//! event handlers run on tasks handed to it, and its host's children are supervised on tasks handed to the spawner that
 //! host was started with ([`crate::Launcher::spawn_on`]); its calls are
 //! awaited on the caller's runtime, which is tokio's, with its timer.
-//! [`App::shutdown`] drains the bus, stops the children, then closes the
-//! stores, each awaited; dropping the App tells the bus and the children
-//! to stop and drops the stores.
+//! A call from outside goes through its door (`crate::door`), which has room for
+//! so many of each aggregate ([`AppBuilder::calls_at_once`]).
+//! An App is the coordinator of its aggregates
+//! ([`CommandHandlerCoordinatorService`](angzarr_embedded::CommandHandlerCoordinatorService)):
+//! what a generated client in the same program is made with, and what an edge
+//! serves to another. As that it stands behind no exposure and no gate: who has
+//! it may call every aggregate, as who has the App may. The edge that serves it
+//! to another program (angzarr-embedded-serve) puts both before it; a host that
+//! hands it to a server of its own puts nothing.
+//! [`App::shutdown`] closes the door, serves what is under way, stops the
+//! handlers, stops the children, then closes the
+//! stores its [`Stores`] opened itself, each awaited, and never a store the
+//! host handed it: the host closes that after the shutdown. Dropping the
+//! App tells the handlers and the children to stop and drops its handles of
+//! the stores.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::convert::Infallible;
 use std::future::Future;
-use std::num::NonZeroU32;
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::task::Poll;
 use std::time::Duration;
 
-use angzarr_embedded::angzarr_bus::{CaughtUp, Publish, PullTransport, RetryPolicy, Served};
-use angzarr_embedded::angzarr_ports::metrics::Metrics;
+use angzarr_coordinator::angzarr_coordinator_base::{Refusal, UpcastPages};
+use angzarr_coordinator::Exposure;
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
-use angzarr_embedded::angzarr_ports::{held_at_failure, Holds};
+use angzarr_embedded::angzarr_ports::{Arg, Cause};
+use angzarr_embedded::angzarr_router::error::CodedError;
+use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::v1::{
-    CommandBook, ComponentReadiness, Cover, EventBook, EventPage, ReferenceBook,
+    CommandBook, ComponentReadiness, Cover, DeleteStreamRequest, EventPage, ReferenceBook, Uuid,
 };
-use angzarr_embedded::{Answer, Answered, Catalog, HandledSync, Misconfigured};
-use angzarr_embedded::{BehindStream, CatchUpError, CatchUpScope, StreamCaughtUp};
 use angzarr_embedded::{
-    CommitNotify, DeadLetterLog, DeadLetterStore, EventStore, Failure, FailureSetting, Handled,
-    HandlerFailures, Kernel, KernelError, Malformed, OnHandlerFailure, OnRetryable, Publishes,
-    Recorded, Registry, RuntimeMemory, Sampled, SnapshotPolicy, Spawn, StateCache, StoreError,
-    StreamRef, Wait, WriteWatch, WriteWatches,
+    catch_up_unopened, delete_unopened, end_unopened, known_edition, list_dead_letters,
+    put_back_unopened, resume_unopened, CatchUp, CatchUpError, DeadLetterStore, EventStore,
+    Failure, Handled, Kernel, KernelError, Observed, PutBack, Registry, Settings, StateCache,
+    StoreError, StreamRef, Suspension, Time, TimeLimit,
 };
-use angzarr_embedded::{Observed, Retained, Retention};
-use angzarr_proto::v1::{ComponentKind, RuntimeCondition, RuntimeReadiness};
+use angzarr_embedded::{Answer, HandledSync, Timestamp};
+use angzarr_proto::v1::{reason_args, AngzarrReason, RuntimeCondition, RuntimeReadiness};
+use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
+use angzarr_proto_transport_distributed::v1::replay_dead_letters_request::Which;
+use angzarr_proto_transport_distributed::v1::{
+    DeleteStreamResponse, EndStreamRequest, EndStreamResponse, ListDeadLettersRequest,
+    ListDeadLettersResponse, ResumeSuspensionRequest,
+};
 use angzarr_store_sqlite::SqliteStore;
-use coded_diagnostic::Report;
 
-use crate::bus::BusSubscription;
-use crate::config::{
-    handler_failures, on_retryable, snapshot_policy, Expose, HostConfig, Languages,
-};
-use crate::error::HostError;
-use crate::exposure::{Arrival, NotExposed, Unserved};
+pub use crate::builder::AppBuilder;
+use crate::by_age::PutBackAfter;
+use crate::door::{AtDoor, Call, CutOff, Door};
 use crate::host::{ChildExit, Host};
-use crate::stores::{OneStore, Stores};
-use crate::wait::TokioWait;
+use crate::open::{Open, Opening, Slot};
+use crate::spawn::{off_worker, OffWorker};
+use crate::stores::Stores;
 
-/// Runs the application the config at `config` describes: reads it
-/// (`angzarr.yaml`, strictly: [`crate::config::parse`]), starts its remote
-/// components ([`Host::start`], their sockets in the directory the config
-/// names, else in `socket_dir`, the one the application's host chooses:
-/// this crate reads no environment and knows no default for it),
-/// registers them by kind and calls
-/// `register` to register the in-process ones (a registration it refuses
-/// is [`HostError::Register`]), holding what it registers
-/// to the in-process `component` entries, by name and kind (one listed and
-/// not registered, [`HostError::NotRegistered`]; one registered and not
-/// listed, [`HostError::NotListed`]), opens
-/// its store (SQLite, `store`; a relative `store.path`, as the default
-/// `angzarr.db` is, resolves against the process's working directory, so a
-/// daemon whose working directory is `/` sets it absolute or brings its own
-/// store through [`App::from_config`]) on the caller's runtime, and starts
-/// the [`App`] on it ([`AppBuilder::start`]: resuming the policy work the
-/// store still owes) before it returns. Every task it starts (the
-/// config's read, its children's supervisors and their output's copies)
-/// is handed to `spawn`, the host's spawner ([`crate::TokioSpawn`] on a
-/// `#[tokio::main]`'s runtime): the host's executor, never one of its own.
-/// The SQLite store's connections are sqlx's, each with its own worker
-/// thread. The [`App`] is how the application sends commands and reads its
-/// streams; dropping it tells the children to stop. Its kernel's settings are the config's: `policy`,
-/// `retry` and `store.snapshots`. A component exposed (`expose`) that is registered
-/// as a process manager is refused ([`HostError::NotExposable`]): only an
-/// aggregate is served through the host's listener. On any refusal the
-/// children started are stopped again. Its components' languages are the
-/// built-in ones ([`Languages::builtin`]); [`run_with_languages`] loads
-/// more, and [`run_with`] runs a config already in hand.
-pub async fn run(
-    config: impl AsRef<Path>,
-    socket_dir: impl Into<PathBuf>,
-    spawn: Arc<dyn Spawn>,
-    register: impl FnOnce(&mut Registry) -> Result<(), Misconfigured>,
-) -> Result<App, HostError> {
-    run_with_languages(config, socket_dir, Languages::builtin(), spawn, register).await
-}
-
-/// [`run`], its components' `language` one of `languages`: the built-in
-/// ones and those the application loads before it starts
-/// (`Languages::builtin().with(Language::child("go"))`). A component in a
-/// language not among them is refused before anything starts
-/// ([`HostError::UnknownLanguage`], its key path and the languages
-/// loaded).
-pub async fn run_with_languages(
-    config: impl AsRef<Path>,
-    socket_dir: impl Into<PathBuf>,
-    languages: Languages,
-    spawn: Arc<dyn Spawn>,
-    register: impl FnOnce(&mut Registry) -> Result<(), Misconfigured>,
-) -> Result<App, HostError> {
-    let path = config.as_ref().to_path_buf();
-    let config = blocking(&*spawn, move || crate::config::read(&path)).await??;
-    run_with(config, socket_dir, languages, spawn, register).await
-}
-
-/// [`run_with_languages`] on `config`, a config already in hand rather
-/// than a file: built in code, or read by the caller
-/// ([`crate::config::parse`]). Its children's sockets go in the directory
-/// `config` names (`supervision.socket_dir`), else in `socket_dir`
-/// ([`Host::launcher`]). Its host and the App are given `spawn`, the
-/// host's spawner, its host's other settings its defaults, and its store
-/// is opened after the config's checks pass ([`App::from_config`]): a host
-/// that brings its own store or children's output calls those itself.
-pub async fn run_with(
-    config: HostConfig,
-    socket_dir: impl Into<PathBuf>,
-    languages: Languages,
-    spawn: Arc<dyn Spawn>,
-    register: impl FnOnce(&mut Registry) -> Result<(), Misconfigured>,
-) -> Result<App, HostError> {
-    let host = Host::launcher(config.clone(), socket_dir)
-        .languages(languages.clone())
-        .spawn_on(spawn.clone())
-        .start()
-        .await?;
-    let configured = App::from_config(&config, &languages, host, register).await?;
-    let opened = match config.store.in_memory {
-        true => angzarr_store_sqlite::connect::in_memory(&Default::default()).await,
-        false => {
-            angzarr_store_sqlite::connect::to_write(&config.store.path, &Default::default()).await
-        }
-    }
-    .map(SqliteStore::over);
-    let store = match opened {
-        Ok(store) => store,
-        Err(e) => {
-            let error = HostError::Store {
-                cause: Report::of(&KernelError::Store(e)),
-            };
-            configured.shutdown().await;
-            return Err(error);
-        }
-    };
-    // Named in its readiness by the file it is (decision 14.164).
-    let name = match config.store.in_memory {
-        true => ":memory:".to_string(),
-        false => config.store.path.display().to_string(),
-    };
-    let stores = OneStore::closing(store, |store: SqliteStore| store.close()).named(name);
-    // It hosts no bus, so nothing of it is refused at start; a refusal
-    // would be a registration's, as the kernel's own are.
-    let refused = |e: Misconfigured| HostError::Register {
-        cause: Report::of(&e),
-    };
-    let builder = configured.stores(stores).spawn_on(spawn);
-    builder.start().await.map_err(refused)
-}
-
-/// An application's parts its config gives, held to it ([`App::from_config`]):
-/// its started host, its registry, which components are exposed, and its
-/// kernel's settings. [`Configured::stores`] makes the [`AppBuilder`] of it.
-pub struct Configured {
-    host: Host,
-    registry: Registry,
-    exposed: BTreeMap<String, Expose>,
-    failure: FailureSetting,
-    failures: HandlerFailures,
-    retry: OnRetryable,
-    snapshots: SnapshotPolicy,
-    wedged_write_factor: u32,
-}
-
-impl Configured {
-    /// The application of these parts, its streams kept in `stores`,
-    /// every other setting the builder's default until set, and the host's
-    /// spawner still to be given ([`AppBuilder::spawn_on`]).
-    pub fn stores<R: Stores>(self, stores: R) -> AppBuilder<R> {
-        App::builder(stores, self.registry)
-            .host(self.host)
-            .exposed(self.exposed)
-            .on_handler_failure(self.failure.mode)
-            .park_bound(self.failure.park_bound)
-            .handler_failures(self.failures)
-            .on_retryable(self.retry)
-            .snapshot_policy(self.snapshots)
-            .wedged_write_factor(self.wedged_write_factor)
-    }
-
-    /// Its host's children stopped ([`Host::shutdown`]), for a caller
-    /// that cannot go on to start the application (its store would not
-    /// open).
-    pub async fn shutdown(self) -> Vec<(String, ChildExit)> {
-        self.host.shutdown().await
-    }
-}
-
-/// What a resume at start is sampled at: the wall clock, and a UUIDv7 of
-/// it (RFC 9562, its random bits zero), which a resume never uses: its
-/// steps' command ids are derived from their triggers.
-fn started_at() -> Sampled {
-    let since = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default();
-    let ms = since.as_millis() as u64;
-    let mut id = [0u8; 16];
-    id[..6].copy_from_slice(&ms.to_be_bytes()[2..]);
-    id[6] = 0x70;
-    id[8] = 0x80;
-    Sampled {
-        now: angzarr_embedded::Timestamp {
-            seconds: since.as_secs() as i64,
-            nanos: since.subsec_nanos() as i32,
-        },
-        command_id: angzarr_embedded::v1::Uuid::from_bytes(id),
-    }
-}
-
-/// The wall clock's instant: what a step the App's bus serves is recorded
-/// at.
-pub(crate) fn now() -> angzarr_embedded::Timestamp {
-    started_at().now
-}
-
-/// The `kind` a process manager is refused exposure under: not a
-/// Whether the component `name` is registered here as a process manager:
-/// an aggregate whose component name it is (decision 14.50), or a remote
-/// aggregate the host registered under its `component` entry name.
-fn process_manager(catalog: &Catalog, name: &str) -> bool {
-    let is = |aggregate: &str| catalog.kind(aggregate) == ComponentKind::ProcessManager;
-    is(name)
-        || catalog.aggregates().any(|aggregate| {
-            catalog.component_name(aggregate).as_deref() == Some(name) && is(aggregate)
-        })
-}
-
-/// What a registry holds by name: its aggregates (by component name,
-/// decision 14.50), policies and projectors.
-#[derive(Default)]
-struct Registered {
-    aggregates: BTreeSet<String>,
-    policies: BTreeSet<String>,
-    projectors: BTreeSet<String>,
-}
-
-impl Registered {
-    /// What `catalog` lists now.
-    fn of(catalog: &Catalog) -> Registered {
-        let names = |names: &mut dyn Iterator<Item = &str>| names.map(str::to_string).collect();
-        Registered {
-            aggregates: catalog
-                .aggregates()
-                .filter_map(|aggregate| catalog.component_name(aggregate))
-                .collect(),
-            policies: names(&mut catalog.policy_names()),
-            projectors: names(&mut catalog.projector_names()),
-        }
-    }
-
-    /// What `self` holds that `before` did not.
-    fn since(self, before: &Registered) -> Registered {
-        let new = |now: BTreeSet<String>, then: &BTreeSet<String>| {
-            now.into_iter()
-                .filter(|name| !then.contains(name))
-                .collect()
-        };
-        Registered {
-            aggregates: new(self.aggregates, &before.aggregates),
-            policies: new(self.policies, &before.policies),
-            projectors: new(self.projectors, &before.projectors),
-        }
-    }
-}
-
-/// The config's in-process components held to what `register`
-/// registered in process, `local` (the registry's aggregates, policies and
-/// projectors the host did not register), each by name and kind, an
-/// aggregate by its component name (an aggregate's own name, a process
-/// manager's `pmg-` and its aggregate: decision 14.50): a listed
-/// one registered of no such kind and name is [`HostError::NotRegistered`]
-/// (an upcaster's `upcasts` no aggregate registered at all,
-/// [`HostError::UpcastsUnregistered`]), in the config's order; then one
-/// registered that no in-process `component` entry of its kind lists is
-/// [`HostError::NotListed`], aggregates first, then policies, then
-/// projectors, a process manager by its kind.
-fn listed(
-    config: &HostConfig,
-    languages: &Languages,
-    local: &Registered,
-    catalog: &Catalog,
-) -> Result<(), HostError> {
-    use crate::config::{ComponentKindConfig as Kind, Placement};
-    let in_process: Vec<_> = config
-        .components
-        .iter()
-        .filter(|c| {
-            languages
-                .get(&c.language)
-                .is_some_and(|language| matches!(language.placement(c), Ok(Placement::InProcess)))
-        })
-        .collect();
-    for component in &in_process {
-        let registered = match component.kind {
-            Kind::Aggregate => local.aggregates.contains(&component.name),
-            Kind::Policy => local.policies.contains(&component.name),
-            Kind::Projector => local.projectors.contains(&component.name),
-            Kind::Upcaster => upcasts_registered(component, catalog)?,
-        };
-        if !registered {
-            return Err(HostError::NotRegistered {
-                aggregate: component.name.clone(),
-                kind: crate::error::component_kind(component.kind).to_string(),
-            });
-        }
-    }
-    let unlisted = |names: &BTreeSet<String>, kind: Kind| {
-        names
-            .iter()
-            .find(|name| {
-                !in_process
-                    .iter()
-                    .any(|c| c.kind == kind && &c.name == *name)
-            })
-            .map(|name| HostError::NotListed {
-                aggregate: name.clone(),
-                kind: match process_manager(catalog, name) {
-                    true => ComponentKind::ProcessManager.as_str_name(),
-                    false => crate::error::component_kind(kind),
-                }
-                .to_string(),
-            })
-    };
-    match unlisted(&local.aggregates, Kind::Aggregate)
-        .or_else(|| unlisted(&local.policies, Kind::Policy))
-        .or_else(|| unlisted(&local.projectors, Kind::Projector))
-    {
-        Some(error) => Err(error),
-        None => Ok(()),
-    }
-}
-
-/// Whether the in-process upcaster `component` is registered: always, its
-/// aggregate the one its `upcasts` names; refused when no aggregate here
-/// is that one ([`HostError::UpcastsUnregistered`]), and, naming none, it
-/// is no upcaster registered.
-fn upcasts_registered(
-    component: &crate::config::ComponentConfig,
-    catalog: &Catalog,
-) -> Result<bool, HostError> {
-    let Some(aggregate) = component.upcasts.as_deref() else {
-        return Ok(false);
-    };
-    match catalog.aggregates().any(|d| d == aggregate) {
-        true => Ok(true),
-        false => Err(HostError::UpcastsUnregistered {
-            component: component.name.clone(),
-            aggregate: aggregate.to_string(),
-        }),
-    }
-}
-
-/// `work`, which blocks (reading the config's file), run on a task handed
-/// to `spawn`, the host's spawner, whose executor it blocks while it runs.
-/// A panic in it is the caller's; dropped by the host's executor before it
-/// ends, it is [`HostError::RuntimeGone`].
-async fn blocking<T: Send + 'static>(
-    spawn: &dyn Spawn,
-    work: impl FnOnce() -> T + Send + 'static,
-) -> Result<T, HostError> {
-    let ended = crate::spawn::spawned(spawn, async move { work() }).ended();
-    ended.await.ok_or(HostError::RuntimeGone)
-}
-
-/// `work` awaited, each poll of it, when business code `may_block`, on a
-/// multi-threaded runtime's worker made with the worker's other tasks
-/// handed on (`tokio::task::block_in_place`). The kernel runs business
-/// code (an aggregate's decide, a policy) synchronously as it is polled,
-/// and business code may block; a task the worker held next (in its slot
-/// that no other worker takes) would wait out the block, so commands for
-/// other streams, which share nothing, would not run at once. On a
-/// current-thread runtime, which has no other worker to hand on to, or
-/// when business code never blocks, it is polled as is.
-async fn off_worker<F: Future>(may_block: bool, work: F) -> F::Output {
-    let threaded = may_block
-        && tokio::runtime::Handle::try_current()
-            .is_ok_and(|h| h.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
-    let mut work = std::pin::pin!(work);
-    std::future::poll_fn(|cx| match threaded {
-        true => tokio::task::block_in_place(|| work.as_mut().poll(cx)),
-        false => work.as_mut().poll(cx),
-    })
-    .await
-}
-
-/// `error`, once `host`'s children are stopped.
-async fn stopped(host: Host, error: HostError) -> HostError {
-    host.shutdown().await;
-    error
-}
-
-/// An [`App`] being built from its parts: its registry, its [`Stores`],
-/// and the kernel's settings, each the kernel's default until set, as
-/// [`Kernel`]'s are, but its timer: [`TokioWait`], the host runtime's.
-/// [`AppBuilder::start`] starts it.
-pub struct AppBuilder<R: Stores> {
-    host: Host,
-    registry: Registry,
-    stores: R,
-    seams: Seams,
-    /// The application's failure setting, and each handler's own.
-    failure: FailureSetting,
-    failures: HandlerFailures,
-    retry: OnRetryable,
-    snapshots: SnapshotPolicy,
-    cache: Option<StateCache>,
-    exposed: BTreeMap<String, Expose>,
-    /// Its bus, if it hosts one ([`AppBuilder::bus_over`],
-    /// [`AppBuilder::bus_from_store`]), with the key of the store it
-    /// serves: whose runtime memory its kernel shares (decision 14.165).
-    bus: Option<(R::Key, crate::bus::Planned)>,
-    /// The host's spawner ([`AppBuilder::spawn_on`]): none until given, and
-    /// an application given none is refused at start.
-    spawn: Option<Arc<dyn Spawn>>,
-    /// The runtime's own conditions (decision 14.164): STARTING until the
-    /// start has resumed and served ([`AppBuilder::runtime_conditions`]).
-    conditions: RuntimeConditions,
-    /// The wedge bound's multiple of the store's lock wait
-    /// ([`AppBuilder::wedged_write_factor`]).
-    wedged_write_factor: u32,
-}
-
-/// The kernel's ports and settings an [`App`] passes it, each the kernel's
-/// own until set ([`AppBuilder`]), but its timer: [`TokioWait`].
-#[derive(Clone)]
-struct Seams {
-    log: Option<Arc<dyn DeadLetterLog>>,
-    wait: Arc<dyn Wait>,
-    metrics: Option<Arc<dyn Metrics>>,
-    publish: Option<Arc<dyn Publishes + Send + Sync>>,
-    sync_deadline: Option<Option<Duration>>,
-    window_cap: Option<u64>,
-    may_block: bool,
-    /// The backoff a bus serve that ended on a failure rejoins on
-    /// ([`AppBuilder::rejoin_on`]).
-    rejoin: RetryPolicy,
-    /// The host's report callback ([`AppBuilder::on_serve_report`]).
-    serve_report: crate::bus::OnReport,
-    /// The backoff a write the medium refused is retried on
-    /// ([`AppBuilder::retry_kept_on`]).
-    kept: RetryPolicy,
-}
-
-impl Default for Seams {
-    fn default() -> Seams {
-        Seams {
-            log: None,
-            wait: Arc::new(TokioWait::new()),
-            metrics: None,
-            publish: None,
-            sync_deadline: None,
-            window_cap: None,
-            may_block: true,
-            rejoin: crate::bus::REJOIN,
-            serve_report: crate::bus::unheard(),
-            kept: crate::bus::REJOIN,
-        }
-    }
-}
-
-impl<R: Stores> AppBuilder<R> {
-    /// The remote components' host: none until given ([`Host::none`]).
-    pub fn host(mut self, host: Host) -> AppBuilder<R> {
-        self.host = host;
-        self
-    }
-
-    /// Where each dead letter's line goes, beside the store, which keeps
-    /// the letters when it can: nowhere until given.
-    pub fn dead_letter_log(mut self, log: Arc<dyn DeadLetterLog>) -> AppBuilder<R> {
-        self.seams.log = Some(log);
-        self
-    }
-
-    /// How the kernel waits out a backoff and draws its jitter
-    /// ([`Kernel::wait_with`]): until given, [`TokioWait`], on the timer
-    /// of the host's tokio runtime, with no thread of its own. Its draw is
-    /// the host's randomness for every backoff of the App's: the kernel's
-    /// retries, its bus's held deliveries, its rejoin and its kept writes
-    /// ([`TokioWait::drawing`] gives the host's own).
-    pub fn wait_with(mut self, wait: Arc<dyn Wait>) -> AppBuilder<R> {
-        self.seams.wait = wait;
-        self
-    }
-
-    /// The backoff its bus's serve rejoins on when it ends on a failure
-    /// (decision 14.164; angzarr-project's `health.md` §6): each wait
-    /// `initial` times `multiplier` to the attempt, at most `max`, moved
-    /// up to `jitter` of it either side at random from the draw of
-    /// [`AppBuilder::wait_with`]'s wait, waited out on its timer, and back
-    /// to the first once a rejoined serve receives a message. `cap` is not
-    /// read: a serve rejoins until stopped. Until given, gRPC's connection
-    /// backoff (`crate::bus::REJOIN`).
-    pub fn rejoin_on(mut self, backoff: RetryPolicy) -> AppBuilder<R> {
-        self.seams.rejoin = backoff;
-        self
-    }
-
-    /// The backoff a write the store's medium refused is retried on until
-    /// it lands (decision 14.164; angzarr-project's `health.md` §4): each
-    /// wait `initial` times `multiplier` to the attempt, at most `max`,
-    /// moved up to `jitter` of it either side at random from the draw of
-    /// [`AppBuilder::wait_with`]'s wait, on its timer, back to the first
-    /// once a kept write is done. `cap` is not read: a kept write is
-    /// retried until it lands. Until given, gRPC's connection backoff
-    /// (`crate::bus::REJOIN`).
-    pub fn retry_kept_on(mut self, backoff: RetryPolicy) -> AppBuilder<R> {
-        self.seams.kept = backoff;
-        self
-    }
-
-    /// The wedge bound, as a multiple of a store's lock wait (decision
-    /// 14.164; angzarr-project's `health.md` §4), each store's own: a write
-    /// of this application holding a store's write lock for `factor` of its
-    /// lock waits sets WRITER_WEDGED, naming the store, taking liveness
-    /// down, and its writes answering
-    /// contention for as long, none of them holding the lock, set
-    /// STORE_LOCKED, draining it ([`crate::wedged`]). 3 until
-    /// given; a host's config refuses one below 2 when it is loaded
-    /// (`store.wedged_write_factor`), and one given here is taken as at
-    /// least 2.
-    pub fn wedged_write_factor(mut self, factor: u32) -> AppBuilder<R> {
-        self.wedged_write_factor = factor.max(angzarr_embedded::LEAST_WEDGED_WRITE_FACTOR);
-        self
-    }
-
-    /// The host's report callback: told what its bus's serve reports of
-    /// each item, and each failure a serve ends on before it rejoins
-    /// (decision 14.164; angzarr-project's `health.md` §6), so none is
-    /// discarded ([`crate::bus::Report`]). Called on the serve's task, as
-    /// each happens: it must not block. Until given, told nothing (each
-    /// failure is still logged and counted).
-    pub fn on_serve_report(
-        mut self,
-        report: impl Fn(&crate::bus::Report<'_>) + Send + Sync + 'static,
-    ) -> AppBuilder<R> {
-        self.seams.serve_report = Arc::new(report);
-        self
-    }
-
-    /// What the kernel measures through ([`Kernel::metrics`]): the global
-    /// OpenTelemetry meter provider's until given.
-    pub fn metrics(mut self, metrics: Arc<dyn Metrics>) -> AppBuilder<R> {
-        self.seams.metrics = Some(metrics);
-        self
-    }
-
-    /// Where each step's committed events are published, right after its
-    /// write lands ([`Kernel::publish_to`]: a publish that fails retried
-    /// as the kernel retries, then reported): a bus's transport, say.
-    /// Nowhere until given.
-    pub fn publish_to(mut self, publish: Arc<dyn Publishes + Send + Sync>) -> AppBuilder<R> {
-        self.seams.publish = Some(publish);
-        self
-    }
-
-    /// How long a SIMPLE call waits for the projectors it names
-    /// ([`Kernel::sync_within`]; `None`, as long as they take): the
-    /// kernel's default until given.
-    pub fn sync_within(mut self, deadline: Option<Duration>) -> AppBuilder<R> {
-        self.seams.sync_deadline = Some(deadline);
-        self
-    }
-
-    /// The longest window a stale command is judged against
-    /// ([`Kernel::window_cap`]): the kernel's default until given.
-    pub fn window_cap(mut self, cap: u64) -> AppBuilder<R> {
-        self.seams.window_cap = Some(cap);
-        self
-    }
-
-    /// Whether the application's business code (an aggregate's decide, a
-    /// policy) may block its thread: true until told otherwise. While it
-    /// may, each poll of a call on a multi-threaded runtime hands the
-    /// worker's other tasks on first (`tokio::task::block_in_place`), so a
-    /// block stalls no other stream's command; an application whose
-    /// business code never blocks says `false`, and its calls are polled
-    /// as any future is, with no thread handed work.
-    pub fn business_may_block(mut self, may_block: bool) -> AppBuilder<R> {
-        self.seams.may_block = may_block;
-        self
-    }
-
-    /// What an event handler's own failure does once dead-lettered, for
-    /// every handler not given its own setting
-    /// ([`Kernel::on_handler_failure`]; decision 14.163).
-    pub fn on_handler_failure(mut self, mode: OnHandlerFailure) -> AppBuilder<R> {
-        self.failure.mode = mode;
-        self
-    }
-
-    /// How many streams one event handler may park before a failure halts
-    /// it, for every handler not given its own setting
-    /// ([`Kernel::park_bound`]).
-    pub fn park_bound(mut self, bound: NonZeroU32) -> AppBuilder<R> {
-        self.failure.park_bound = bound;
-        self
-    }
-
-    /// Each handler `failures` names follows its own failure setting
-    /// there, in place of the application's ([`Kernel::handler_failures`];
-    /// decision 14.163). None by default.
-    pub fn handler_failures(mut self, failures: HandlerFailures) -> AppBuilder<R> {
-        self.failures = failures;
-        self
-    }
-
-    /// How a step's retryable failure is retried ([`Kernel::on_retryable`]).
-    pub fn on_retryable(mut self, retry: OnRetryable) -> AppBuilder<R> {
-        self.retry = retry;
-        self
-    }
-
-    /// Keeps the latest state of each aggregate and process manager stream
-    /// its kernels step in memory, in snapshot form, within `budget` bytes
-    /// across every store, least recently used first out (decision 14.166;
-    /// [`StateCache`]): filled on demand, never warmed at a start. None
-    /// until given.
-    pub fn state_cache(mut self, budget: usize) -> AppBuilder<R> {
-        self.cache = Some(StateCache::new(budget));
-        self
-    }
-
-    /// Which of the snapshots each aggregate's state offers are stored, per
-    /// aggregate ([`Kernel::snapshot_policy`]): one at every write until given.
-    pub fn snapshot_policy(mut self, snapshots: SnapshotPolicy) -> AppBuilder<R> {
-        self.snapshots = snapshots;
-        self
-    }
-
-    /// The aggregates served to the host's listener, by `component` name,
-    /// each as exposed ([`App::serve_in`]); one not here is exposed
-    /// `"none"`.
-    pub fn exposed(mut self, exposed: BTreeMap<String, Expose>) -> AppBuilder<R> {
-        self.exposed = exposed;
-        self
-    }
-
-    /// The application, started. Refused ([`Misconfigured::NoSpawner`])
-    /// when it was given no spawner ([`AppBuilder::spawn_on`]), before
-    /// anything of it runs: its host's children stopped and its stores
-    /// closed again first ([`App::shutdown`]). Then each store
-    /// [`Stores::at_start`] names is opened: one that refuses its open
-    /// (migrations pending, a backup it cannot create, damage, a file it
-    /// may not open: any [`StoreError`]) fails the start with
-    /// [`Misconfigured::StoreRefused`], carrying the refusal, never
-    /// retried, the host's children stopped and its stores closed again
-    /// first (decision 14.164, C-1194). Then the outbox entries a crash
-    /// left unsent in each store [`Stores::at_start`] names are sent
-    /// ([`Kernel::resume`]) at [`started_at`]: the one thing a start does,
-    /// listing no stream and reading no history (decision 14.166). What
-    /// else a crash left owed is run when an event of its stream next
-    /// arrives, or at a catch-up an operator triggers
-    /// ([`App::catch_up`]). A send that fails does not stop the start: the
-    /// entry stays owed, and the failure is the application's to read
-    /// ([`App::resumed`]).
-    ///
-    /// Then its bus, if it hosts one ([`AppBuilder::bus_over`],
-    /// [`AppBuilder::bus_from_store`]), is built, its subscriptions
-    /// subscribed and its serve handed to the host's spawner
-    /// ([`crate::bus`]). A subscription
-    /// the bus refuses (one the registry runs inline, a reader's name
-    /// clashing with an inline reader's, a policy whose positions are kept
-    /// in memory) fails the start with the bus's [`Misconfigured`]: no
-    /// application runs with half its components, the host's children
-    /// stopped and its stores closed again first ([`App::shutdown`]).
-    ///
-    /// Its runtime conditions ([`AppBuilder::runtime_conditions`]) hold
-    /// STARTING until all of that is done, and are cleared of it only
-    /// then: an application refused at start never reports ready.
-    pub async fn start(self) -> Result<App<R>, Misconfigured> {
-        let core = Arc::new(Core {
-            registry: self.registry,
-            seams: self.seams,
-            failure: self.failure,
-            failures: self.failures,
-            retry: self.retry,
-            snapshots: self.snapshots,
-            cache: self.cache,
-            conditions: self.conditions.clone(),
-            watches: WriteWatches::new(self.conditions.clone()),
-        });
-        let mut app = App {
-            host: self.host,
-            bus: None,
-            core,
-            stores: self.stores,
-            exposed: self.exposed,
-            resumed: Vec::new(),
-            memories: Mutex::new(Vec::new()),
-            conditions: self.conditions,
-            watched: Mutex::new(Vec::new()),
-            factor: self.wedged_write_factor,
-            retentions: Mutex::new(Vec::new()),
-            spawn: self.spawn.clone(),
-        };
-        let Some(spawn) = self.spawn else {
-            app.shutdown().await;
-            return Err(Misconfigured::NoSpawner);
-        };
-        if let Err(cause) = app.opened_at_start().await {
-            app.shutdown().await;
-            return Err(Misconfigured::StoreRefused { cause });
-        }
-        let sampled = started_at();
-        let mut failed = Vec::new();
-        for key in app.stores.at_start() {
-            if let Err(failure) = app.resume_in(&key, &sampled).await {
-                failed.push((key, failure));
-            }
-        }
-        app.resumed = failed;
-        if let Some((key, planned)) = self.bus {
-            let held = app.held_of(&key);
-            let watch = match app.watched_store(&key).await {
-                Ok((_, watch)) => watch,
-                Err(cause) => {
-                    app.shutdown().await;
-                    return Err(Misconfigured::StoreRefused { cause });
-                }
-            };
-            match crate::bus::start(planned, app.core.clone(), held, watch, &*spawn).await {
-                crate::bus::Started::Serving(hosted) => app.bus = Some(hosted),
-                crate::bus::Started::Refused(refused) => {
-                    app.shutdown().await;
-                    return Err(refused);
-                }
-            }
-        }
-        app.conditions.clear(RuntimeCondition::Starting);
-        Ok(app)
-    }
-}
-
-/// The application's own bus, over its one store: the host hands the
-/// transport and the subscriptions, and the App builds the bus and serves
-/// it from [`AppBuilder::start`] to [`App::shutdown`] ([`crate::bus`]).
-impl<S> AppBuilder<OneStore<S>>
-where
-    S: angzarr_embedded::Store
-        + angzarr_embedded::Outbox
-        + angzarr_embedded::Processed
-        + angzarr_embedded::ListStreams
-        + angzarr_embedded::ReadStore
-        + Send
-        + Sync
-        + 'static,
-{
-    /// Delivered by `transport`, which also publishes: each step's
-    /// committed events are published to it right after its write lands
-    /// ([`AppBuilder::publish_to`]), and each subscription's feed pulled
-    /// from it (angzarr-bus-nats' `NatsTransport`, over the host's NATS
-    /// client). What was committed before the feed attached is caught up
-    /// from the store. What was committed and not published is read from
-    /// the store when a later event of its stream reveals the gap, or at
-    /// the next serve's catch-up: a stream's last event waits until then.
-    /// Its failures reach the bus as the store's `Unavailable`
-    /// ([`crate::bus`]).
-    ///
-    /// Which components run on the bus is what each subscription says: a
-    /// projector over its scope, or a [`BusPolicy`](angzarr_embedded::BusPolicy)
-    /// (a policy or a process manager), never one the registry runs inline.
-    /// NATS JetStream delivery, the client the host's own:
-    ///
-    /// ```ignore
-    /// let nats = NatsTransport::new(client, Settings::default()); // angzarr-bus-nats
-    /// nats.ensure_stream().await?;
-    /// let app = App::builder(OneStore::new(store), registry)
-    ///     .spawn_on(Arc::new(TokioSpawn::current())) // the host's executor
-    ///     .bus_over(nats, [
-    ///         Subscription::projector(Scope::aggregate("order"), credit, Box::new(summary)),
-    ///         Subscription::policy(one, BusPolicy::new(descriptor, fulfillment)?),
-    ///     ])
-    ///     .start()
-    ///     .await?; // the bus served on a task the host's spawner runs, or refused; app.readiness(name) each component's readiness
-    /// app.shutdown().await; // the bus drained first
-    /// ```
-    pub fn bus_over<P>(
-        mut self,
-        transport: P,
-        subscriptions: impl IntoIterator<Item = BusSubscription>,
-    ) -> AppBuilder<OneStore<S>>
-    where
-        P: PullTransport + Publish + Clone + Send + Sync + 'static,
-        <P as PullTransport>::Error: coded_diagnostic::Diagnostic,
-        <P as Publish>::Error: angzarr_embedded::PublishFailure,
-    {
-        self.seams.publish = Some(Arc::new(transport.clone()));
-        let planned = crate::bus::Planned {
-            launch: crate::bus::over(self.stores.shared(), transport),
-            subscriptions: subscriptions.into_iter().collect(),
-        };
-        self.bus = Some(((), planned));
-        self
-    }
-
-    /// Delivered by the store itself (`angzarr_bus::StoreTransport`): told
-    /// by the store's change feed which streams each commit touched
-    /// (`angzarr_bus::Following::Changes`, so a commit costs the bus the
-    /// streams it touched, not every stream in scope), woken by its
-    /// commits, and polled every `every` for what another process commits.
-    pub fn bus_from_store(
-        mut self,
-        every: Duration,
-        subscriptions: impl IntoIterator<Item = BusSubscription>,
-    ) -> AppBuilder<OneStore<S>>
-    where
-        S: angzarr_embedded::Watch
-            + angzarr_embedded::angzarr_ports::CommitNotify
-            + angzarr_embedded::angzarr_ports::Changes,
-    {
-        let planned = crate::bus::Planned {
-            launch: crate::bus::from_store(self.stores.shared(), every),
-            subscriptions: subscriptions.into_iter().collect(),
-        };
-        self.bus = Some(((), planned));
-        self
-    }
-}
-
-impl<R: Stores> AppBuilder<R> {
-    /// The host's spawner, which runs every task the application hands off
-    /// (its bus's serve): required, as angzarr starts no runtime, thread or
-    /// task of its own, and [`AppBuilder::start`] refuses an application
-    /// given none ([`Misconfigured::NoSpawner`]). Its tasks use tokio's
-    /// timer and sockets, so it runs them within a tokio runtime, as
-    /// [`crate::TokioSpawn`] does.
-    pub fn spawn_on(mut self, spawn: Arc<dyn Spawn>) -> AppBuilder<R> {
-        self.spawn = Some(spawn);
-        self
-    }
-
-    /// The runtime's own conditions (decision 14.164), shared: what the
-    /// host hands its server's health before it binds
-    /// (angzarr-coordinator-grpc's `Server::runtime`), so the runtime's
-    /// names are registered, readiness NOT_SERVING (STARTING) and liveness
-    /// SERVING, while [`AppBuilder::start`] resumes and serves. The started
-    /// [`App`] sets and clears the same conditions
-    /// ([`App::runtime_conditions`]).
-    pub fn runtime_conditions(&self) -> RuntimeConditions {
-        self.conditions.clone()
-    }
-}
+/// An application's stores by key, each from the first call that names it.
+type Opened<R> = Mutex<Vec<(<R as Stores>::Key, Arc<Slot<<R as Stores>::Store>>)>>;
 
 /// A running application: its registry, its stores, its kernel's settings
 /// and its remote components. `Send + Sync`: shared (an `Arc`) by every
 /// task that sends it commands, and by the host's listener. `App` alone
-/// is [`run`]'s: one SQLite store.
-pub struct App<R: Stores = OneStore<SqliteStore>> {
-    // Dropped in this order: the children stopped first, the bus told to
-    // stop.
-    host: Host,
-    /// Its bus, while it serves one.
-    bus: Option<crate::bus::Hosted>,
-    /// What its kernel is built of, shared with its bus's serve.
-    core: Arc<Core>,
-    stores: R,
-    /// Each `component` entry exposed to the host's listener, by name: one
-    /// not here is exposed `"none"`.
-    exposed: BTreeMap<String, Expose>,
-    /// The resumes at start that failed, by store.
-    resumed: Vec<(R::Key, Failure<Infallible>)>,
-    /// What it holds in memory of each store's handlers' failures, by
-    /// the store's key ([`App::kernel_in`]).
-    memories: Mutex<Vec<(R::Key, Arc<RuntimeMemory>)>>,
-    /// The runtime's own conditions ([`App::runtime_conditions`]).
-    conditions: RuntimeConditions,
-    /// Each store's wedge watch, by its key, from when the App first opens
-    /// it ([`App::watched_store`]), ticking while its store has a write
-    /// lock to wedge.
-    watched: Mutex<Vec<Watched<R::Key>>>,
-    /// The wedge bound's multiple of each store's lock wait.
-    factor: u32,
-    /// The writes each store's medium refused, kept for their retry
-    /// ([`Retention`]), by the store's key.
-    retentions: Mutex<Vec<(R::Key, Arc<Retention>)>>,
-    /// The host's spawner: what a kept write's retry runs on (none only
-    /// in an application refused at start).
-    spawn: Option<Arc<dyn Spawn>>,
-}
-
-impl App {
-    /// The parts of the application `config` describes, held to it, from
-    /// `host`, started of `config` in `languages` ([`Host::launcher`]),
-    /// and `register`, which registers the in-process components (a
-    /// registration it refuses is [`HostError::Register`]): the host's
-    /// remote components registered by kind, then the in-process ones,
-    /// held to the in-process `component` entries by name and kind (one
-    /// listed and not registered, [`HostError::NotRegistered`]; one
-    /// registered and not listed, [`HostError::NotListed`]); a component
-    /// exposed (`expose`) that is registered as a process manager refused
-    /// ([`HostError::NotExposable`]: only an aggregate is served through
-    /// the host's listener); the kernel's settings the config's
-    /// (`handlers` and each component's own failure setting, `retry` and
-    /// `store.snapshots`). On a refusal the host's children are
-    /// stopped. The store is the caller's: [`Configured::stores`].
-    pub async fn from_config(
-        config: &HostConfig,
-        languages: &Languages,
-        host: Host,
-        register: impl FnOnce(&mut Registry) -> Result<(), Misconfigured>,
-    ) -> Result<Configured, HostError> {
-        let (failure, failures) = handler_failures(config);
-        match registered(config, languages, &host, register) {
-            Ok((registry, exposed)) => Ok(Configured {
-                host,
-                registry,
-                exposed,
-                failure,
-                failures,
-                retry: on_retryable(&config.retry),
-                snapshots: snapshot_policy(&config.store.snapshots),
-                wedged_write_factor: config.store.wedged_write_factor,
-            }),
-            Err(error) => Err(stopped(host, error).await),
-        }
-    }
-}
-
-/// The registry of `config`'s application: `host`'s remote components and
-/// those `register` registers, held to the config; and its components
-/// exposed, by name.
-fn registered(
-    config: &HostConfig,
-    languages: &Languages,
-    host: &Host,
-    register: impl FnOnce(&mut Registry) -> Result<(), Misconfigured>,
-) -> Result<(Registry, BTreeMap<String, Expose>), HostError> {
-    let mut registry = Registry::new();
-    let refused = |e: Misconfigured| HostError::Register {
-        cause: Report::of(&e),
-    };
-    host.register(&mut registry).map_err(refused)?;
-    let hosted = Registered::of(registry.catalog());
-    register(&mut registry).map_err(refused)?;
-    let local = Registered::of(registry.catalog()).since(&hosted);
-    listed(config, languages, &local, registry.catalog())?;
-    let exposed: BTreeMap<String, Expose> = config
-        .components
-        .iter()
-        .filter(|c| c.expose != Expose::None)
-        .map(|c| (c.name.clone(), c.expose))
-        .collect();
-    if let Some(name) = exposed
-        .keys()
-        .find(|name| process_manager(registry.catalog(), name))
-    {
-        return Err(HostError::NotExposable {
-            aggregate: name.clone(),
-            kind: ComponentKind::ProcessManager.as_str_name().to_string(),
-        });
-    }
-    Ok((registry, exposed))
+/// is [`run`](crate::run())'s: one SQLite store, the host's.
+pub struct App<R: Stores = Arc<SqliteStore>> {
+    // Dropped first: the children stopped.
+    pub(crate) host: Host,
+    /// Whether business code may block its thread
+    /// ([`AppBuilder::business_may_block`]).
+    pub(crate) may_block: bool,
+    /// What each of its stores is opened with.
+    pub(crate) opening: Opening,
+    pub(crate) stores: R,
+    /// The age that its dead letters are put back at
+    /// ([`AppBuilder::put_back_after`]).
+    pub(crate) put_back_after: Option<PutBackAfter<R::Store>>,
+    /// Who may reach each aggregate from outside.
+    pub(crate) exposure: Exposure,
+    /// Its stores by key, each opened once ([`App::open_in`]).
+    pub(crate) opened: Opened<R>,
+    /// What a call from outside passes, and a stop closes.
+    pub(crate) door: Arc<Door>,
+    /// Held by the stop under way.
+    pub(crate) stopping: tokio::sync::Mutex<()>,
+    /// Whether a stop has closed the set, held by whoever closes it.
+    pub(crate) closed: tokio::sync::Mutex<bool>,
 }
 
 impl<R: Stores> App<R> {
-    /// An application from its parts: `registry` and `stores`, the kernel's
-    /// settings its defaults (its timer [`TokioWait`]), no remote components, no
-    /// dead-letter log (the store keeps the letters), until the builder is
-    /// told otherwise; and no spawner, which it must be given
+    /// An application from its parts: `registry`, `stores` and `time`, the
+    /// kernel's settings its defaults but for the limit on a call of business
+    /// logic, 30 seconds ([`AppBuilder::logic_within`]), no remote components, until the builder
+    /// is told otherwise; and no spawner, which it must be given
     /// ([`AppBuilder::spawn_on`]).
-    pub fn builder(stores: R, registry: Registry) -> AppBuilder<R> {
+    ///
+    /// `time` is the host's ([`Time`]), and there is no default: what every
+    /// step is recorded at, what a backoff and a held event wait on, and what
+    /// each limit and the wedge watch are measured on. Its draw is the
+    /// randomness of every backoff. The system's clock, on tokio's timer, is
+    /// [`TokioTime::new`](crate::TokioTime::new). A time that something else
+    /// uses too is given as a clone, or as the `Arc` that shares it.
+    ///
+    /// ```no_run
+    /// # async fn started(registry: angzarr_embedded::Registry) -> Result<(), angzarr_embedded_host::HostError> {
+    /// use angzarr_embedded_host::{App, TokioSpawn, TokioTime};
+    /// # let store = angzarr_store_sqlite::connect::in_memory(&Default::default()).await.unwrap();
+    /// # let store = std::sync::Arc::new(angzarr_store_sqlite::SqliteStore::over(store));
+    ///
+    /// let app = App::builder(store, registry, TokioTime::new())
+    ///     .spawn_on(std::sync::Arc::new(TokioSpawn::current()))
+    ///     .start()
+    ///     .await?;
+    /// # drop(app);
+    /// # Ok(())
+    /// # }
+    /// ```
+    pub fn builder(stores: R, registry: Registry, time: impl Time + 'static) -> AppBuilder<R> {
         AppBuilder {
             host: Host::none(),
-            registry,
+            settings: Settings::new(registry).time_with(Arc::new(time)),
             stores,
-            seams: Seams::default(),
-            failure: FailureSetting::default(),
-            failures: HandlerFailures::new(),
-            retry: OnRetryable::default(),
-            snapshots: SnapshotPolicy::default(),
-            cache: None,
-            exposed: BTreeMap::new(),
-            bus: None,
+            may_block: true,
+            retry: crate::report::RETRY,
+            serve_report: crate::report::logged(crate::report::unheard()),
+            exposure: Exposure::default(),
             spawn: None,
             conditions: RuntimeConditions::starting(),
             wedged_write_factor: angzarr_embedded::DEFAULT_WEDGED_WRITE_FACTOR,
+            logic_within: Some(crate::builder::LOGIC_WITHIN),
+            components_within: BTreeMap::new(),
+            publish: None,
+            put_back_after: None,
+            room: crate::door::ROOM,
         }
-    }
-
-    /// The kernel over this application's registry, for the store of
-    /// `key`, with its settings, every port it was given ([`AppBuilder`])
-    /// and the runtime's memory of that store's handlers' failures
-    /// (decision 14.165).
-    pub fn kernel_in(&self, key: &R::Key) -> Kernel<'_> {
-        self.core.kernel(self.held_of(key))
     }
 
     /// The state cache its kernels keep the streams' latest states in, when
     /// the host gave it one ([`AppBuilder::state_cache`]): how much it
     /// holds, against its budget.
     pub fn state_cache(&self) -> Option<&StateCache> {
-        self.core.cache.as_ref()
-    }
-
-    /// What the application holds in memory of the store of `key`: its
-    /// handlers' failures ([`App::memory_of`]) and its name, its view of
-    /// the state cache.
-    pub(crate) fn held_of(&self, key: &R::Key) -> Held {
-        Held {
-            memory: self.memory_of(key),
-            store: self.stores.named(key),
-        }
-    }
-
-    /// What the application holds in memory of the failures of the store
-    /// of `key`'s handlers ([`RuntimeMemory`]): one per store, from its
-    /// first call on, gone with the application, so a restart re-derives
-    /// it from the store's letters.
-    fn memory_of(&self, key: &R::Key) -> Arc<RuntimeMemory> {
-        let mut memories = (self.memories.lock()).unwrap_or_else(PoisonError::into_inner);
-        if let Some((_, memory)) = memories.iter().find(|(k, _)| k == key) {
-            return Arc::clone(memory);
-        }
-        let memory = Arc::new(RuntimeMemory::new());
-        memories.push((key.clone(), Arc::clone(&memory)));
-        memory
-    }
-
-    /// Where its bus's subscriptions stand against the store, by name
-    /// (their catch-up passes, their held streams; see
-    /// `angzarr_bus::CaughtUp`): `None` when it serves no bus. A
-    /// component's whole readiness, its letters counted, is
-    /// [`App::readiness`]; neither changes health.
-    pub fn caught_up(&self) -> Option<CaughtUp> {
-        self.bus.as_ref().map(|bus| bus.caught_up.clone())
-    }
-}
-
-/// What an [`App`]'s kernel is built of: its registry, its ports and its
-/// settings. Shared by the App and its bus's serve.
-pub(crate) struct Core {
-    registry: Registry,
-    seams: Seams,
-    failure: FailureSetting,
-    failures: HandlerFailures,
-    retry: OnRetryable,
-    snapshots: SnapshotPolicy,
-    /// The streams' latest states, when the host keeps them
-    /// ([`AppBuilder::state_cache`]): one budget, each store its own view.
-    cache: Option<StateCache>,
-    /// The runtime's own conditions ([`App::runtime_conditions`]): what its
-    /// bus's serve pauses on.
-    conditions: RuntimeConditions,
-    /// The runtime's watches of its stores' writes, one per store
-    /// ([`App::watched_store`], [`crate::wedged`]).
-    watches: Arc<WriteWatches>,
-}
-
-/// One store's wedge watch: the hook every write to it is made with, and
-/// its ticking, while the store has a write lock of this process's.
-struct Watched<K> {
-    key: K,
-    watch: Arc<WriteWatch>,
-    ticking: Option<crate::wedged::Watching>,
-}
-
-/// What the runtime holds in memory of one store: what it keeps of its
-/// handlers' failures (decision 14.165), and the store's name, whose view
-/// of the state cache its kernels keep states in.
-#[derive(Clone)]
-pub(crate) struct Held {
-    pub(crate) memory: Arc<RuntimeMemory>,
-    pub(crate) store: String,
-}
-
-impl Core {
-    /// The kernel over the registry, with its settings and every port,
-    /// holding what it keeps of one store's handlers' failures and states
-    /// as `held` says.
-    pub(crate) fn kernel(&self, held: Held) -> Kernel<'_> {
-        let seams = &self.seams;
-        let mut kernel = Kernel::new(&self.registry)
-            .on_handler_failure(self.failure.mode)
-            .park_bound(self.failure.park_bound)
-            .handler_failures(&self.failures)
-            .remember_in(held.memory)
-            .on_retryable(self.retry)
-            .snapshot_policy(&self.snapshots)
-            .wait_with(&*seams.wait);
-        if let Some(log) = &seams.log {
-            kernel = kernel.log_with(&**log);
-        }
-        if let Some(metrics) = &seams.metrics {
-            kernel = kernel.metrics(&**metrics);
-        }
-        if let Some(publish) = &seams.publish {
-            kernel = kernel.publish_to(&**publish);
-        }
-        if let Some(deadline) = seams.sync_deadline {
-            kernel = kernel.sync_within(deadline);
-        }
-        if let Some(cap) = seams.window_cap {
-            kernel = kernel.window_cap(cap);
-        }
-        if let Some(cache) = &self.cache {
-            kernel = kernel.state_cache(cache.for_store(&held.store));
-        }
-        kernel
-    }
-
-    /// The runtime's own conditions, shared.
-    pub(crate) fn conditions(&self) -> RuntimeConditions {
-        self.conditions.clone()
-    }
-
-    /// The wait the kernel's retries take.
-    pub(crate) fn wait(&self) -> &dyn Wait {
-        &*self.seams.wait
-    }
-
-    /// How its bus's serve rejoins after a failure, measuring through
-    /// `kernel`'s metrics.
-    pub(crate) fn rejoin<'k>(&'k self, kernel: &Kernel<'k>) -> crate::bus::Rejoin<'k> {
-        crate::bus::Rejoin {
-            backoff: self.seams.rejoin,
-            wait: self.wait(),
-            metrics: kernel.measured_by(),
-            report: &*self.seams.serve_report,
-        }
+        self.opening.settings.cache()
     }
 }
 
 impl<R: Stores> App<R> {
-    /// The store of `key`, as [`Stores::store`] opens it, watched from
-    /// then on ([`App::watched_store`]).
-    async fn opened(&self, key: &R::Key) -> Result<R::Store, StoreError> {
-        Ok(self.watched_store(key).await?.0)
+    /// The host's time ([`App::builder`]) at a call: what its events are
+    /// recorded at.
+    pub(crate) fn now(&self) -> Timestamp {
+        self.time().now()
     }
 
-    /// The store of `key`, as [`Stores::store`] opens it, and its wedge
-    /// watch (decision 14.164; the owner's ruling of 2026-12-16): every
-    /// store has its own, named by [`Stores::named`], begun the first time
-    /// the App opens it, at start or lazily on a call, and ticking every
-    /// `wedged_write_factor` of its lock waits on the host's timer, on a
-    /// task of the host's spawner, until [`App::shutdown`]. A store with no
-    /// write lock of this process's
-    /// ([`EventStore::lock_wait`](angzarr_embedded::EventStore::lock_wait)
-    /// `None`) is watched but never ticks: nothing of it can wedge.
-    async fn watched_store(&self, key: &R::Key) -> Result<(R::Store, Arc<WriteWatch>), StoreError> {
-        let store = self.stores.store(key).await?;
-        let mut watched = (self.watched.lock()).unwrap_or_else(PoisonError::into_inner);
-        if let Some(found) = watched.iter().find(|w| &w.key == key) {
-            return Ok((store, Arc::clone(&found.watch)));
-        }
-        let watch = self.core.watches.watch_of(self.stores.named(key));
-        let ticking = store
-            .lock_wait()
-            .zip(self.spawn.as_ref())
-            .map(|(lock_wait, spawn)| {
-                let bound = angzarr_embedded::wedge_bound(lock_wait, self.factor);
-                let wait = Arc::clone(&self.core.seams.wait);
-                crate::wedged::start(Arc::clone(&watch), wait, bound, &**spawn)
-            });
-        watched.push(Watched {
-            key: key.clone(),
-            watch: Arc::clone(&watch),
-            ticking,
-        });
-        Ok((store, watch))
+    /// The host's time.
+    pub(crate) fn time(&self) -> &dyn Time {
+        self.opening.settings.time()
     }
 
-    /// Every store [`Stores::at_start`] names, opened, in its order: the
-    /// first refusal, whatever its class (decision 14.164; `health.md` §5:
-    /// refused at open, the start fails). A refusal here is never retried,
-    /// so it never sets UNWRITABLE: a file the store may not open is the
-    /// operator's to fix, as migrations pending are.
-    async fn opened_at_start(&self) -> Result<(), StoreError> {
+    /// Every store [`Stores::at_start`] names, opened, in their
+    /// order: the first refusal, whatever its class (decision 14.164;
+    /// `health.md` §5: refused at open, the start fails). A refusal here is
+    /// never retried, so it never sets UNWRITABLE: a file the store may not
+    /// open is the operator's to fix, as migrations pending are.
+    pub(crate) async fn opened_at_start(&self) -> Result<(), StoreError> {
         for key in self.stores.at_start() {
-            self.opened(&key).await?;
+            self.open_in(&key).await?;
         }
         Ok(())
     }
 
-    /// The store of `key`, observed: every write and read the kernel makes
-    /// on it sets and clears the runtime's conditions ([`Observed`]).
-    async fn observed_of(&self, key: &R::Key) -> Result<Observed<R::Store>, KernelError> {
-        self.observed_store(key).await.map_err(KernelError::Store)
-    }
-
-    /// [`App::observed_of`], its store's failure as the store answered it.
-    async fn observed_store(&self, key: &R::Key) -> Result<Observed<R::Store>, StoreError> {
-        let (store, watch) = self.watched_store(key).await?;
-        Ok(Observed::new(store, self.conditions.clone()).watched(watch))
-    }
-
-    /// The writes the medium of the store of `key` refused, kept for
-    /// their retry: one [`Retention`] per store, from its first call on.
-    fn retention_of(&self, key: &R::Key) -> Arc<Retention> {
-        let mut kept = (self.retentions.lock()).unwrap_or_else(PoisonError::into_inner);
-        if let Some((_, retention)) = kept.iter().find(|(k, _)| k == key) {
-            return Arc::clone(retention);
+    /// The one place a store of the application is found: that of `key`,
+    /// its kernel made and the store not opened yet.
+    fn slot(&self, key: &R::Key) -> Arc<Slot<R::Store>> {
+        let mut opened = (self.opened.lock()).unwrap_or_else(PoisonError::into_inner);
+        if let Some((_, slot)) = opened.iter().find(|(k, _)| k == key) {
+            return Arc::clone(slot);
         }
-        let retention = Arc::new(Retention::new());
-        kept.push((key.clone(), Arc::clone(&retention)));
-        retention
+        let slot = Arc::new(Slot {
+            kernel: Kernel::of_store(&self.opening.settings, &self.stores.named(key)),
+            opening: Default::default(),
+            open: OnceLock::new(),
+        });
+        opened.push((key.clone(), Arc::clone(&slot)));
+        slot
     }
 
-    /// The writes `retention` keeps for the store of `key` retried, when it
-    /// keeps one and none is being retried: on a task handed to the host's
-    /// spawner, through the store observed (so a retry that commits clears
-    /// UNWRITABLE), on the host's timer and the kept writes' backoff
-    /// ([`AppBuilder::retry_kept_on`]). Decision 14.164; `health.md` §4.
-    async fn retry_kept(&self, key: &R::Key, retention: &Arc<Retention>) {
-        let Some(spawn) = &self.spawn else {
-            return;
-        };
-        if !retention.start_retry() {
-            return;
+    /// The store of `key`, open: by the first call that needs it, at start
+    /// or lazily, as [`Stores::store`] opens it, and held until
+    /// [`App::shutdown`]. An open refused is the call's failure, and the
+    /// next call opens again. None is opened once the application has stopped:
+    /// nobody waits for one that is being opened then, and it is let go; the call
+    /// that was opening it has the set close it ([`App::closed_late`]).
+    pub(crate) async fn open_in(&self, key: &R::Key) -> Result<Arc<Open<R::Store>>, StoreError> {
+        let slot = self.slot(key);
+        if let Some(open) = slot.open.get() {
+            return Ok(Arc::clone(open));
         }
-        let retention = Arc::clone(retention);
-        let Ok(store) = self.observed_of(key).await else {
-            retention.retry_abandoned();
-            return;
+        let asked = AtomicBool::new(false);
+        let opened = tokio::select! {
+            biased;
+            () = self.door.cut() => Err(gone(&self.stores.named(key))),
+            opened = self.opened_in(key, &slot, &asked) => opened,
         };
-        let wait = Arc::clone(&self.core.seams.wait);
-        let backoff = self.core.seams.kept;
-        spawn.spawn(Box::pin(async move {
-            retention.retry(&store, &*wait, backoff, None).await;
-        }));
+        if opened.is_err() && self.door.is_cut() && asked.into_inner() {
+            self.closed_late().await;
+        }
+        opened
+    }
+
+    /// The set closed once more, if the stop has closed it: the store that a call
+    /// asked it for may have opened since. Before that the stop has yet to, and
+    /// other stores are in use.
+    async fn closed_late(&self) {
+        let closed = self.closed.lock().await;
+        if *closed {
+            // The stop has told its host what it closed, and nobody asks again.
+            let _ = self.stores.close_opened().await;
+        }
+    }
+
+    /// The store of `key` opened in `slot`, unless another call did. Whether the
+    /// set was `asked` for it.
+    async fn opened_in(
+        &self,
+        key: &R::Key,
+        slot: &Slot<R::Store>,
+        asked: &AtomicBool,
+    ) -> Result<Arc<Open<R::Store>>, StoreError> {
+        let _opening = slot.opening.lock().await;
+        if let Some(open) = slot.open.get() {
+            return Ok(Arc::clone(open));
+        }
+        asked.store(true, Ordering::Relaxed);
+        let store = self.stores.store(key).await?;
+        let (name, kernel) = (self.stores.named(key), slot.kernel.clone());
+        // Under the lock that a stop looks for the open ones under: it finds this
+        // one, or this one finds that it is late.
+        let _opened = (self.opened.lock()).unwrap_or_else(PoisonError::into_inner);
+        if self.door.is_cut() {
+            return Err(gone(&name));
+        }
+        let after = self.put_back_after.as_ref();
+        let open = || Arc::new(self.opening.open(&name, (kernel, store), after));
+        let open = (slot.open).get_or_init(open);
+        Ok(Arc::clone(open))
     }
 
     /// The runtime's own conditions (decision 14.164; `health.md` §3),
     /// shared, as [`AppBuilder::runtime_conditions`] handed them: STOPPING
     /// from [`App::shutdown`]; UNWRITABLE, STORE_UNREADABLE, STORE_LOST,
     /// STORE_DAMAGED and STORE_LOCKED as its calls' store outcomes say
-    /// ([`Observed`]); WRITER_WEDGED by each store's wedge watch, naming the store. A
-    /// component's conditions are never here ([`App::readiness`]).
+    /// ([`Observed`](angzarr_embedded::Observed)); WRITER_WEDGED by each store's wedge watch.
+    /// A condition of a store holds for that store, by its name ([`Stores::named`]).
+    /// No event handler's failure is a condition.
     pub fn runtime_conditions(&self) -> RuntimeConditions {
-        self.conditions.clone()
+        self.opening.conditions.clone()
     }
 
     /// The runtime's own readiness now: [`App::runtime_conditions`]'
     /// conditions and their failures.
     pub fn runtime_readiness(&self) -> RuntimeReadiness {
-        self.conditions.readiness()
+        self.opening.conditions.readiness()
     }
 
-    /// Sends the outbox entries a crash left unsent in the store of `key`
-    /// ([`Kernel::resume`]), at `sampled`: what the application runs for a
-    /// store it opens after start. It lists no stream and reads no history
-    /// (decision 14.166). What the sends recorded, and the dead letters
-    /// they wrote.
-    pub async fn resume_in(
-        &self,
-        key: &R::Key,
-        sampled: &Sampled,
-    ) -> Result<Recorded, Failure<Infallible>> {
-        let store = self.observed_of(key).await.map_err(Failure::Kernel)?;
-        let kernel = self.kernel_in(key);
-        off_worker(self.core.seams.may_block, kernel.resume(&store, sampled)).await
-    }
-
-    /// ListBehindStreams, in process (decision 14.167): each stream of
-    /// event handler `component`'s sources in the store of `key` (only
-    /// `aggregate`'s, when named) whose head is past its position
-    /// ([`Kernel::behind_streams`]). Only when asked: no start, serve or
-    /// readiness runs it.
-    pub async fn behind_streams(
-        &self,
-        key: &R::Key,
-        component: &str,
-        aggregate: Option<&str>,
-    ) -> Result<Vec<BehindStream>, CatchUpError> {
-        let store = self.observed_store(key).await;
-        let store = store.map_err(|cause| CatchUpError::StoreUnavailable { cause })?;
-        let kernel = self.kernel_in(key);
-        let behind = kernel.behind_streams(&store, component, aggregate);
-        off_worker(self.core.seams.may_block, behind).await
+    /// Wait until no event handler of any open store owes anything: every
+    /// event is handled, and every event that led to. One that waits on
+    /// something away is waited for, so how long is the caller's to bound.
+    pub async fn quiet(&self) {
+        for open in self.opened_by_now() {
+            open.handlers.quiet().await;
+        }
     }
 
     /// CatchUp, in process (decision 14.167): event handler `component`
-    /// handed `scope`'s streams in the store of `key` from its positions,
-    /// at `sampled` ([`Kernel::catch_up`]). Only when asked.
+    /// handed `scope`'s streams in the store of `key` from its positions, each
+    /// told of as it ends ([`Kernel::catch_up`], [`CatchUp::next`]). Only when
+    /// asked. What it answers borrows nothing of the App, and ends with
+    /// [`App::shutdown`].
+    ///
+    /// `scope` is one stream ([`Scope::Stream`]) or every stream that it is
+    /// behind on ([`Scope::Behind`]); the type is at
+    /// `angzarr_embedded::angzarr_proto_transport_distributed::v1::catch_up_request::Scope`.
+    /// `None`, which a request without one brings, is refused
+    /// ([`CatchUpError::RequestInvalid`]).
     pub async fn catch_up(
         &self,
         key: &R::Key,
         component: &str,
-        scope: CatchUpScope,
-        sampled: &Sampled,
-    ) -> Result<Vec<StreamCaughtUp>, CatchUpError> {
-        let store = self.observed_store(key).await;
-        let store = store.map_err(|cause| CatchUpError::StoreUnavailable { cause })?;
-        let kernel = self.kernel_in(key);
-        let caught = kernel.catch_up(&store, component, scope, sampled);
-        off_worker(self.core.seams.may_block, caught).await
+        scope: impl Into<Option<Scope>>,
+    ) -> Result<CatchUp<Arc<Observed<R::Store>>>, CatchUpError> {
+        let scope = scope.into();
+        let open = self.open_in(key).await;
+        let open = open.map_err(|cause| catch_up_unopened(component, scope.as_ref(), cause))?;
+        let store = Arc::clone(&open.store);
+        open.kernel.catch_up(store, component, scope).await
     }
 
-    /// The resumes at start that failed, by the key of their store
-    /// ([`AppBuilder::start`]).
-    pub fn resumed(&self) -> &[(R::Key, Failure<Infallible>)] {
-        &self.resumed
+    /// The page of the dead letters in the store of `key` that `request` asks
+    /// for ([`list_dead_letters`]).
+    pub async fn dead_letters(
+        &self,
+        key: &R::Key,
+        request: &ListDeadLettersRequest,
+    ) -> Result<ListDeadLettersResponse, CodedError>
+    where
+        R::Store: DeadLetterStore,
+    {
+        let open = self.open_in(key).await.map_err(|cause| cause.coded())?;
+        list_dead_letters(&*open.store, request).await
+    }
+
+    /// The dead letters in the store of `key` that `which` names, put back, each
+    /// told of as it ends ([`Kernel::put_back`], [`PutBack::next`]). What it
+    /// answers borrows nothing of the App, and ends with [`App::shutdown`].
+    pub async fn put_back(
+        &self,
+        key: &R::Key,
+        which: Option<Which>,
+    ) -> Result<PutBack<Arc<Observed<R::Store>>>, CodedError>
+    where
+        R::Store: DeadLetterStore,
+    {
+        let open = self.open_in(key).await;
+        let open = open.map_err(|cause| put_back_unopened(which.as_ref(), cause))?;
+        let store = Arc::clone(&open.store);
+        open.kernel.put_back(store, which).await
+    }
+
+    /// The one stream that `request` names deleted, in the store of `key`
+    /// ([`Kernel::delete_stream`]), its request an operator's or a handler's of
+    /// another process.
+    pub async fn delete_stream(
+        &self,
+        key: &R::Key,
+        request: &DeleteStreamRequest,
+    ) -> Result<DeleteStreamResponse, CodedError> {
+        let asked = request.clone();
+        let call = |open: Arc<Open<R::Store>>, store| async move {
+            open.kernel.delete_stream(&store, &asked).await
+        };
+        let unopened = |cause| delete_unopened(request, cause);
+        let refusals = (std::convert::identity as fn(CodedError) -> _, unopened);
+        self.passed(key, request.stream.as_ref(), call, refusals)
+            .await
+    }
+
+    /// The one stream that `request` names ended, in the store of `key`
+    /// ([`Kernel::end_stream`]): it keeps its events and takes no other.
+    pub async fn end_stream(
+        &self,
+        key: &R::Key,
+        request: &EndStreamRequest,
+    ) -> Result<EndStreamResponse, CodedError> {
+        let asked = request.clone();
+        let call = |open: Arc<Open<R::Store>>, store| async move {
+            open.kernel.end_stream(&store, &asked).await
+        };
+        let unopened = |cause| end_unopened(request, cause);
+        let refusals = (std::convert::identity as fn(CodedError) -> _, unopened);
+        self.passed(key, request.stream.as_ref(), call, refusals)
+            .await
+    }
+
+    /// `suspension` lifted, in process, from the event handler it names, in the
+    /// store of `key` ([`Kernel::resume`]): what an operator does once the
+    /// handler that angzarr suspended is repaired. It hands the handler nothing;
+    /// each stream goes on with its next event, or at [`App::catch_up`].
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::SuspensionNotFound`] where it is not in place, and the
+    /// store's own failure.
+    pub async fn resume(&self, key: &R::Key, suspension: &Suspension) -> Result<(), StoreError> {
+        let open = self.open_in(key).await?;
+        open.kernel.resume(&*open.store, suspension).await?;
+        open.resumed();
+        Ok(())
+    }
+
+    /// [`App::resume`] as an operator's request names the suspension
+    /// ([`Kernel::resume_suspension`]).
+    ///
+    /// # Errors
+    ///
+    /// The kernel's, and the store's that could not be opened.
+    pub async fn resume_suspension(
+        &self,
+        key: &R::Key,
+        request: &ResumeSuspensionRequest,
+    ) -> Result<(), CodedError> {
+        let open = self.open_in(key).await;
+        let open = open.map_err(|cause| resume_unopened(request, cause))?;
+        (open.kernel.resume_suspension(&*open.store, request)).await?;
+        open.resumed();
+        Ok(())
+    }
+
+    /// How the component `component` stands in the store of `key`
+    /// ([`Kernel::component_readiness`]): its suspensions, and since when. It only
+    /// reads.
+    ///
+    /// # Errors
+    ///
+    /// The kernel's, and the store's that could not be opened.
+    pub async fn component_readiness(
+        &self,
+        key: &R::Key,
+        component: &str,
+    ) -> Result<ComponentReadiness, CodedError> {
+        let open = self.open_in(key).await.map_err(|cause| cause.coded())?;
+        (open.kernel)
+            .component_readiness(&*open.store, component)
+            .await
     }
 
     /// Where the application's streams are kept.
@@ -1365,19 +492,83 @@ impl<R: Stores> App<R> {
     }
 
     pub fn registry(&self) -> &Registry {
-        &self.core.registry
+        self.opening.settings.registry()
     }
 
-    /// Each `component` entry exposed to the host's listener, by name, as
-    /// configured ([`AppBuilder::exposed`]); one not here is exposed
-    /// `"none"`.
-    pub fn exposure(&self) -> &BTreeMap<String, Expose> {
-        &self.exposed
+    /// Who may reach each aggregate from outside ([`AppBuilder::exposed`]):
+    /// what an edge in front of the application asks before it calls
+    /// ([`Exposure::admits`]), answering its caller as for an aggregate
+    /// that is not there when it is refused. The App's own calls are the
+    /// host's, and ask nothing.
+    pub fn exposure(&self) -> &Exposure {
+        &self.exposure
     }
 
     /// The host of the remote components.
     pub fn host(&self) -> &Host {
         &self.host
+    }
+
+    /// `call`, made from outside of the stream `cover` in the store of `key`,
+    /// through the door ([`crate::door`]). What it was not made for, or was cut
+    /// off by, is a failure as `refused` has it, or the store's as `stored` has.
+    async fn passed<T, E, F>(
+        &self,
+        key: &R::Key,
+        cover: Option<&Cover>,
+        call: impl FnOnce(Arc<Open<R::Store>>, AtDoor<R::Store>) -> F,
+        (refused, stored): (fn(CodedError) -> E, impl FnOnce(StoreError) -> E),
+    ) -> Result<T, E>
+    where
+        T: Send + 'static,
+        E: Send + 'static,
+        F: Future<Output = Result<T, E>> + Send + 'static,
+    {
+        let aggregate = cover.map_or("", |cover| cover.aggregate.as_str());
+        let component = self.registry().catalog().component_name(aggregate);
+        let component = component.unwrap_or_else(|| aggregate.to_string());
+        let place = self.door.enter(component).map_err(refused)?;
+        let open = match self.open_in(key).await {
+            Ok(open) => open,
+            Err(_) if self.door.is_cut() => {
+                return Err(refused(place.stopped()));
+            }
+            Err(error) => return Err(stored(error)),
+        };
+        let store = AtDoor {
+            store: Arc::clone(&open.store),
+            place: Arc::clone(&place),
+        };
+        let spawn = Arc::new(OffWorker {
+            spawn: Arc::clone(&self.opening.spawn),
+            may_block: self.may_block,
+        });
+        let call = Call::new(Arc::clone(&place), call(open, store), spawn);
+        let answered = off_worker(self.may_block, call).await;
+        answered.unwrap_or_else(|| {
+            Err(match place.cut_off() {
+                CutOff::Stopped(stopped) => refused(self.maybe_there(cover, stopped)),
+                CutOff::Unsure(error) => stored(error),
+            })
+        })
+    }
+
+    /// `stopped`, what a call that was cut off is told; but where the aggregate of
+    /// `cover` is elsewhere, that its coordinator has not answered: it may have
+    /// recorded the input.
+    fn maybe_there(&self, cover: Option<&Cover>, stopped: CodedError) -> CodedError {
+        let catalog = self.registry().catalog();
+        let Some(stream) =
+            cover.filter(|cover| (catalog.remotes()).any(|one| one == cover.aggregate))
+        else {
+            return stopped;
+        };
+        let unanswered = KernelError::HandlerUnavailable {
+            stream: Box::new(stream.clone()),
+            cause: stopped.key.clone(),
+            ext_err_txt: None,
+        };
+        unanswered.as_coded().unwrap_or(stopped)
     }
 
     /// Handles one command book in the store of `key`, for any aggregate,
@@ -1389,19 +580,12 @@ impl<R: Stores> App<R> {
         &self,
         key: &R::Key,
         book: CommandBook,
-        sampled: &Sampled,
     ) -> Result<Answer, Failure<Infallible>> {
-        let retention = self.retention_of(key);
-        let observed = self.observed_of(key).await.map_err(Failure::Kernel)?;
-        let store = Retained::new(observed, &retention);
-        let kernel = self.kernel_in(key);
-        let answered = off_worker(
-            self.core.seams.may_block,
-            kernel.handle_any(&store, book, sampled),
-        )
-        .await;
-        self.retry_kept(key, &retention).await;
-        answered
+        let (cover, now) = (book.cover.clone(), self.now());
+        let call = |open: Arc<Open<R::Store>>, store| async move {
+            open.kernel.handle_any(&store, book, now).await
+        };
+        self.passed(key, cover.as_ref(), call, FAILURES).await
     }
 
     /// Records one fact in the store of `key`, for any aggregate, and every
@@ -1411,64 +595,47 @@ impl<R: Stores> App<R> {
         &self,
         key: &R::Key,
         book: ReferenceBook,
-        sampled: &Sampled,
     ) -> Result<Handled, Failure<Infallible>> {
-        let retention = self.retention_of(key);
-        let observed = self.observed_of(key).await.map_err(Failure::Kernel)?;
-        let store = Retained::new(observed, &retention);
-        let kernel = self.kernel_in(key);
-        let answered = off_worker(
-            self.core.seams.may_block,
-            kernel.record_any(&store, book, sampled),
-        )
-        .await;
-        self.retry_kept(key, &retention).await;
-        answered
+        let (cover, now) = (book.cover.clone(), self.now());
+        let call = |open: Arc<Open<R::Store>>, store| async move {
+            open.kernel.record_any(&store, book, now).await
+        };
+        self.passed(key, cover.as_ref(), call, FAILURES).await
     }
 
-    /// [`App::handle_in`], answered once each projector `projectors` names
-    /// has projected the events ([`Kernel::handle_sync`]): SIMPLE, angzarr's
+    /// [`App::handle_in`], answered once each handler `handlers` names,
+    /// of any kind, has handled the events ([`Kernel::handle_sync`]): SIMPLE, angzarr's
     /// `HandleSync`. A refused command waits for nothing.
     pub async fn handle_sync_in(
         &self,
         key: &R::Key,
         book: CommandBook,
-        projectors: &[String],
-        sampled: &Sampled,
+        handlers: &[String],
     ) -> Result<Answer<HandledSync>, Failure<Infallible>> {
-        let retention = self.retention_of(key);
-        let observed = self.observed_of(key).await.map_err(Failure::Kernel)?;
-        let store = Retained::new(observed, &retention);
-        let kernel = self.kernel_in(key);
-        let answered = off_worker(
-            self.core.seams.may_block,
-            kernel.handle_sync(&store, book, projectors, sampled),
-        )
-        .await;
-        self.retry_kept(key, &retention).await;
-        answered
+        let (cover, now) = (book.cover.clone(), self.now());
+        let named = handlers.to_vec();
+        let call = |open: Arc<Open<R::Store>>, store| async move {
+            let handled = (open.kernel).handle_sync(&store, book, &named, now);
+            handled.await
+        };
+        self.passed(key, cover.as_ref(), call, FAILURES).await
     }
 
-    /// [`App::record_in`], answered once each projector `projectors` names
-    /// has projected the events ([`Kernel::record_sync`]).
+    /// [`App::record_in`], answered once each handler `handlers` names,
+    /// of any kind, has handled the events ([`Kernel::record_sync`]).
     pub async fn record_sync_in(
         &self,
         key: &R::Key,
         book: ReferenceBook,
-        projectors: &[String],
-        sampled: &Sampled,
+        handlers: &[String],
     ) -> Result<HandledSync, Failure<Infallible>> {
-        let retention = self.retention_of(key);
-        let observed = self.observed_of(key).await.map_err(Failure::Kernel)?;
-        let store = Retained::new(observed, &retention);
-        let kernel = self.kernel_in(key);
-        let answered = off_worker(
-            self.core.seams.may_block,
-            kernel.record_sync(&store, book, projectors, sampled),
-        )
-        .await;
-        self.retry_kept(key, &retention).await;
-        answered
+        let (cover, now) = (book.cover.clone(), self.now());
+        let named = handlers.to_vec();
+        let call = |open: Arc<Open<R::Store>>, store| async move {
+            let recorded = (open.kernel).record_sync(&store, book, &named, now);
+            recorded.await
+        };
+        self.passed(key, cover.as_ref(), call, FAILURES).await
     }
 
     /// **Enabled by the `purge` feature, visible in every build.** Without
@@ -1479,45 +646,43 @@ impl<R: Stores> App<R> {
     ///
     /// Purges the stream `cover` names in the store of `key` of the events
     /// after its last tombstone, guarded by the head `expected` the caller
-    /// read, and announces the tombstone to the registry's projectors
-    /// ([`Kernel::purge`]). The purge an embedder makes, never
-    /// [`Purge::purge`] on [`App::stores`]' store, which no projector hears.
+    /// read ([`Kernel::purge`]); its readers are handed the tombstone, as
+    /// any event, which names `request`, the caller's id of the purge, as its
+    /// cause. A cover that names an edition is [`KernelError::Malformed`] in
+    /// every build. The purge an embedder makes, never [`Purge::purge`](angzarr_embedded::Purge::purge) on
+    /// [`App::stores`]' store, which knows of none of the App's conditions.
     /// Answers how many events were removed.
     pub async fn purge_in(
         &self,
         key: &R::Key,
         cover: &Cover,
         expected: u64,
-        sampled: &Sampled,
-    ) -> Result<u64, Failure<Infallible>>
-    where
-        R::Store: angzarr_embedded::Purge,
-    {
-        self.purge_in_as_built(key, cover, expected, sampled).await
+        request: &Uuid,
+    ) -> Result<u64, Failure<Infallible>> {
+        known_edition(cover).map_err(|e| Failure::Kernel(KernelError::Malformed(e)))?;
+        self.purge_in_as_built(key, cover, expected, request).await
     }
 
     /// [`App::purge_in`] where purge is enabled: the kernel's purge in the
-    /// store of `key`.
+    /// store of `key`, its tombstone handed to the stream's readers as any
+    /// event.
     #[cfg(feature = "purge")]
     async fn purge_in_as_built(
         &self,
         key: &R::Key,
         cover: &Cover,
         expected: u64,
-        sampled: &Sampled,
-    ) -> Result<u64, Failure<Infallible>>
-    where
-        R::Store: angzarr_embedded::Purge,
-    {
-        let stream =
-            StreamRef::try_from(cover).map_err(|e| Failure::Kernel(KernelError::Store(e)))?;
-        let store = (self.opened(key).await).map_err(|e| Failure::Kernel(KernelError::Store(e)))?;
-        let kernel = self.kernel_in(key);
-        off_worker(
-            self.core.seams.may_block,
-            kernel.purge(&store, stream, expected, sampled),
-        )
-        .await
+        request: &Uuid,
+    ) -> Result<u64, Failure<Infallible>> {
+        let (purged, request, now) = (cover.clone(), request.clone(), self.now());
+        StreamRef::try_from(cover).map_err(unopened)?;
+        let call = |open: Arc<Open<R::Store>>, store| async move {
+            let stream = StreamRef::try_from(&purged).map_err(unopened)?;
+            (open.kernel)
+                .purge(&store, stream, expected, &request, now)
+                .await
+        };
+        self.passed(key, Some(cover), call, FAILURES).await
     }
 
     /// [`App::purge_in`] where purge is not enabled: refused at once, no
@@ -1528,45 +693,19 @@ impl<R: Stores> App<R> {
         _key: &R::Key,
         _cover: &Cover,
         _expected: u64,
-        _sampled: &Sampled,
-    ) -> Result<u64, Failure<Infallible>>
-    where
-        R::Store: angzarr_embedded::Purge,
-    {
+        _request: &Uuid,
+    ) -> Result<u64, Failure<Infallible>> {
         Err(Failure::Kernel(KernelError::Store(
             StoreError::PurgeNotEnabled,
         )))
-    }
-
-    /// `EndEdition` in the store of `key` (decision 14.129): one
-    /// `EditionEnded` on every stream forked in edition `name` not yet
-    /// ended, all or retry (the owner's ruling Q5), as
-    /// [`Kernel::end_edition`] ends them; how many it ended now. A failure
-    /// left after the kernel's retries is answered, and the caller calls
-    /// again: a stream already ended is never ended twice.
-    pub async fn end_edition_in(
-        &self,
-        key: &R::Key,
-        name: &str,
-        sampled: &Sampled,
-    ) -> Result<u64, KernelError>
-    where
-        R::Store: std::ops::Deref<Target: angzarr_embedded::angzarr_ports::Editions + Sized>,
-    {
-        let store = self.opened(key).await?;
-        let kernel = self.kernel_in(key);
-        off_worker(
-            self.core.seams.may_block,
-            kernel.end_edition(&*store, name, sampled),
-        )
-        .await
     }
 
     /// Every event of the stream `cover` names in the store of `key`, in
     /// sequence order, upcast through its aggregate's rules as the kernel's every
     /// other reader's are (decision 14.39): the store holds the shapes it was
     /// written in, and no reader is handed one. A rule that fails is
-    /// [`KernelError::Upcast`], the stream named.
+    /// [`KernelError::Upcast`], the stream named; a cover that names an
+    /// edition is [`KernelError::Malformed`], and nothing is read.
     pub async fn events_in(
         &self,
         key: &R::Key,
@@ -1575,22 +714,23 @@ impl<R: Stores> App<R> {
         self.events_in_from(key, cover, 0).await
     }
 
-    /// As [`App::events_in`], from sequence `from` on (inclusive; a plain
-    /// sequence, so a split's parts come whole): the store's read starts at
-    /// `from`, and only the pages it answers are upcast, so a reader resuming
-    /// from its watermark pays for what it is handed, never for the
-    /// stream's history before it.
+    /// As [`App::events_in`], from sequence `from` on (inclusive): the
+    /// store's read starts at `from`, and only the pages it answers are
+    /// upcast, so a reader resuming from its watermark pays for what it is
+    /// handed, never for the stream's history before it.
     pub async fn events_in_from(
         &self,
         key: &R::Key,
         cover: &Cover,
         from: u64,
     ) -> Result<Vec<EventPage>, KernelError> {
+        known_edition(cover).map_err(KernelError::Malformed)?;
         let stream = StreamRef::try_from(cover)?;
-        let store = self.opened(key).await?;
-        let pages = store.read(stream, from, None).await?.pages;
-        self.core
-            .registry
+        let open = self.open_in(key).await?;
+        let pages = open.store.inner().read(stream, from, None).await?.pages;
+        self.opening
+            .settings
+            .registry()
             .catalog()
             .upcast_pages(&cover.aggregate, pages)
             .await
@@ -1600,156 +740,172 @@ impl<R: Stores> App<R> {
             })
     }
 
-    /// The exposure seam ([`crate::exposure`]): one request to the host's
-    /// listener, which arrived from `arrived`, for the store of `key`.
-    /// Handled as [`App::handle_in`] handles a book when its aggregate's
-    /// `component` entry is exposed to the arrival, and answered as
-    /// `CommandHandlerCoordinatorService.Handle` answers, in core's messages
-    /// ([`Answered`]; its listener builds the distributed transport's
-    /// `CommandResponse` from it): the addressed stream's events and the
-    /// delivery outcome. An aggregate not exposed to
-    /// the arrival is refused as an unknown aggregate is
-    /// (`Malformed::UnknownAggregate`), the real reason beside it for the
-    /// listener's own log ([`Unserved::Hidden`]).
-    pub async fn serve_in(
-        &self,
-        key: &R::Key,
-        book: CommandBook,
-        arrived: Arrival,
-        sampled: &Sampled,
-    ) -> Result<Answered, Unserved> {
-        let cover = book.cover.clone();
-        if let Some(cover) = &cover {
-            let expose = self
-                .exposed
-                .get(&cover.aggregate)
-                .copied()
-                .unwrap_or_default();
-            if !arrived.admitted_by(expose) {
-                return Err(Unserved::Hidden {
-                    answer: Failure::Kernel(KernelError::Malformed(Malformed::UnknownAggregate {
-                        aggregate: cover.aggregate.clone(),
-                    })),
-                    hidden: NotExposed {
-                        aggregate: cover.aggregate.clone(),
-                        arrival: arrived,
-                        expose,
-                    },
-                });
-            }
-        }
-        let answer = self
-            .handle_in(key, book, sampled)
-            .await
-            .map_err(Unserved::Failed)?;
-        let handled = match answer {
-            Answer::Accepted(handled) => handled,
-            Answer::Refused(rejected) => {
-                return Ok(Answered::Refused(rejected.refusal_object().clone()));
-            }
+    /// Stops the application in order, within `within`. No call is taken from
+    /// here on (`ANGZARR_REASON_COMPONENT_STOPPED`), and what is under way goes
+    /// on: the calls, then the event handlers, handed what is pending and what it
+    /// leads to. Once `within` is over (zero: at once) the rest is cut off. A
+    /// caller whose call is cut off is told so and may send the same again. One
+    /// whose command is recorded is told that, and what is known of the handlers
+    /// it waited for. What the handlers still owe on a stream they are handed with
+    /// its next event, or by a catch-up. A store that is being opened is let go.
+    ///
+    /// Two things are waited for past `within`: a write that has begun, and a
+    /// handler whose logic blocks its thread, up to its limit
+    /// ([`AppBuilder::logic_within`]); one with no limit holds the stop for as long
+    /// as it blocks.
+    ///
+    /// Then the remote components' children ([`Host::shutdown`], each awaited),
+    /// then the stores its [`Stores`] opened itself, closed and awaited
+    /// ([`Stores::close_opened`]), so a caller that goes on (to close its own
+    /// store, stop its broker) finds all done. A store the host handed it
+    /// (an `Arc` of one store) is never closed here: the host closes it
+    /// after this returns. How each child
+    /// ended, and whether the stores closed.
+    ///
+    /// Whoever else holds the application, a caller that is served above all, holds
+    /// nothing up. Asked for twice, the second waits for the first, and finishes
+    /// one that was dropped before its end.
+    pub async fn shutdown(&self, within: impl Into<TimeLimit>) -> Shutdown {
+        let within = Duration::from(within.into());
+        let _first = self.stopping.lock().await;
+        self.opening
+            .conditions
+            .set(RuntimeCondition::Stopping, "", None);
+        let time = self.opening.settings.time();
+        let began = time.steady();
+        let wait = (!within.is_zero()).then(|| time.sleep(within));
+        let left = match self.door.close(wait).await {
+            true => within.saturating_sub(time.steady().saturating_sub(began)),
+            false => Duration::ZERO,
         };
-        let events = handled
-            .books()
-            .into_iter()
-            .find(|book| book.cover == cover)
-            .unwrap_or(EventBook {
-                cover,
-                ..EventBook::default()
-            });
-        Ok(Answered::Accepted {
-            events: Some(events),
-            delivery: handled.delivery(),
-        })
+        let opened = self.opened_by_now();
+        // At once: what is left of `within` is the whole App's.
+        let stopping = opened
+            .iter()
+            .map(|open| -> BoxFuture<'_, _> { Box::pin(open.stopped(left)) });
+        all(stopping.collect()).await;
+        self.door.written().await;
+        let children = self.host.shutdown().await;
+        let mut closed = self.closed.lock().await;
+        let stores = self.stores.close_opened().await;
+        *closed = true;
+        Shutdown { children, stores }
     }
 
-    /// Stops the application in order: its bus first, if it serves one
-    /// (told to stop, and its drain awaited: what is in flight settled,
-    /// positions recorded, its transport closed), then the remote
-    /// components' children ([`Host::shutdown`], each awaited), then its
-    /// stores, closed and awaited ([`Stores::close`]), so a caller that
-    /// goes on (to checkpoint the database, stop its broker) finds all
-    /// done. What the bus served, how each child ended, and whether the
-    /// stores closed.
-    pub async fn shutdown(self) -> Shutdown {
-        self.conditions.set(RuntimeCondition::Stopping, None);
-        let App {
-            host,
-            stores,
-            bus,
-            watched,
-            ..
-        } = self;
-        let bus = match bus {
-            Some(bus) => Some(bus.stopped().await),
-            None => None,
-        };
-        let watched = watched.into_inner().unwrap_or_else(PoisonError::into_inner);
-        for ticking in watched.into_iter().filter_map(|w| w.ticking) {
-            ticking.stopped().await;
-        }
-        let children = host.shutdown().await;
-        let stores = stores.close().await;
-        Shutdown {
-            bus,
-            children,
-            stores,
-        }
+    /// Every store that is open.
+    fn opened_by_now(&self) -> Vec<Arc<Open<R::Store>>> {
+        let slots = (self.opened.lock()).unwrap_or_else(PoisonError::into_inner);
+        let open = slots.iter().filter_map(|(_, slot)| slot.open.get());
+        open.map(Arc::clone).collect()
     }
 }
 
-/// How an application stopped ([`App::shutdown`]): what its bus served
-/// (`None` when it served none), how each child ended, by `component`
+/// Every one of `running`, at once: what each came to, in their order.
+async fn all<T: Send>(running: Vec<BoxFuture<'_, T>>) -> Vec<T> {
+    let mut running: Vec<_> = running.into_iter().map(|one| (one, None)).collect();
+    std::future::poll_fn(move |cx| {
+        for (one, ended) in running.iter_mut().filter(|(_, ended)| ended.is_none()) {
+            if let Poll::Ready(output) = one.as_mut().poll(cx) {
+                *ended = Some(output);
+            }
+        }
+        match running.iter().all(|(_, ended)| ended.is_some()) {
+            true => Poll::Ready(
+                running
+                    .iter_mut()
+                    .filter_map(|(_, end)| end.take())
+                    .collect(),
+            ),
+            false => Poll::Pending,
+        }
+    })
+    .await
+}
+
+/// How a call that did not reach the kernel fails: turned away or cut off, and
+/// its store not opened.
+type Failing = (
+    fn(CodedError) -> Failure<Infallible>,
+    fn(StoreError) -> Failure<Infallible>,
+);
+const FAILURES: Failing = (turned_away, unopened);
+
+/// A call that the door turned away, or cut off, as it is answered.
+fn turned_away(refused: CodedError) -> Failure<Infallible> {
+    Failure::Kernel(KernelError::Router(refused))
+}
+
+/// The store named `name` is not opened, as the application has stopped.
+fn gone(name: &str) -> StoreError {
+    let named = Arg::Str(name.to_string());
+    let stopped = AngzarrReason::ComponentStopped.as_str_name();
+    StoreError::transient(Cause::new(stopped, [(reason_args::COMPONENT, named)]))
+}
+
+/// A store that could not be opened, as a call answers it.
+pub(crate) fn unopened(failure: StoreError) -> Failure<Infallible> {
+    Failure::Kernel(KernelError::Store(failure))
+}
+
+/// How an application stopped ([`App::shutdown`]): how each child ended, by `component`
 /// name in the config's order, and whether its stores closed.
 #[derive(Debug)]
 pub struct Shutdown {
-    pub bus: Option<Result<Served, KernelError>>,
     pub children: Vec<(String, ChildExit)>,
     pub stores: Result<(), StoreError>,
 }
 
+/// The application's upcasters, each aggregate's one upcaster as its
+/// registry holds it (in process, or a sidecar), for a reader of its store
+/// outside the kernel (angzarr-reads): it is handed the shapes the kernel's
+/// own readers are ([`Catalog::upcast_pages`](angzarr_embedded::Catalog::upcast_pages)),
+/// never a stored older one. An upcaster that cannot be reached is
+/// `ANGZARR_REASON_UPCASTER_UNAVAILABLE`, to retry; any other failure the
+/// upcaster's bug, INTERNAL under its own code.
+impl<R: Stores> UpcastPages for App<R> {
+    fn upcast_pages<'a>(
+        &'a self,
+        aggregate: &'a str,
+        pages: Vec<EventPage>,
+    ) -> BoxFuture<'a, Result<Vec<EventPage>, CodedError>> {
+        let catalog = self.opening.settings.registry().catalog();
+        Box::pin(async move {
+            catalog
+                .upcast_pages(aggregate, pages)
+                .await
+                .map_err(|error| error.coded(aggregate))
+        })
+    }
+}
+
 /// An application of one store: every call is the store's, by key `()`.
 impl<R: Stores<Key = ()>> App<R> {
-    /// [`App::kernel_in`] the one store.
-    pub fn kernel(&self) -> Kernel<'_> {
-        self.kernel_in(&())
-    }
-
     /// [`App::handle_in`] the one store.
-    pub async fn handle(
-        &self,
-        book: CommandBook,
-        sampled: &Sampled,
-    ) -> Result<Answer, Failure<Infallible>> {
-        self.handle_in(&(), book, sampled).await
+    pub async fn handle(&self, book: CommandBook) -> Result<Answer, Failure<Infallible>> {
+        self.handle_in(&(), book).await
     }
 
     /// [`App::record_in`] the one store.
-    pub async fn record(
-        &self,
-        book: ReferenceBook,
-        sampled: &Sampled,
-    ) -> Result<Handled, Failure<Infallible>> {
-        self.record_in(&(), book, sampled).await
+    pub async fn record(&self, book: ReferenceBook) -> Result<Handled, Failure<Infallible>> {
+        self.record_in(&(), book).await
     }
 
     /// [`App::handle_sync_in`] the one store.
     pub async fn handle_sync(
         &self,
         book: CommandBook,
-        projectors: &[String],
-        sampled: &Sampled,
+        handlers: &[String],
     ) -> Result<Answer<HandledSync>, Failure<Infallible>> {
-        self.handle_sync_in(&(), book, projectors, sampled).await
+        self.handle_sync_in(&(), book, handlers).await
     }
 
     /// [`App::record_sync_in`] the one store.
     pub async fn record_sync(
         &self,
         book: ReferenceBook,
-        projectors: &[String],
-        sampled: &Sampled,
+        handlers: &[String],
     ) -> Result<HandledSync, Failure<Infallible>> {
-        self.record_sync_in(&(), book, projectors, sampled).await
+        self.record_sync_in(&(), book, handlers).await
     }
 
     /// [`App::purge_in`] the one store: without the `purge` feature,
@@ -1758,20 +914,9 @@ impl<R: Stores<Key = ()>> App<R> {
         &self,
         cover: &Cover,
         expected: u64,
-        sampled: &Sampled,
-    ) -> Result<u64, Failure<Infallible>>
-    where
-        R::Store: angzarr_embedded::Purge,
-    {
-        self.purge_in(&(), cover, expected, sampled).await
-    }
-
-    /// [`App::end_edition_in`] the one store.
-    pub async fn end_edition(&self, name: &str, sampled: &Sampled) -> Result<u64, KernelError>
-    where
-        R::Store: std::ops::Deref<Target: angzarr_embedded::angzarr_ports::Editions + Sized>,
-    {
-        self.end_edition_in(&(), name, sampled).await
+        request: &Uuid,
+    ) -> Result<u64, Failure<Infallible>> {
+        self.purge_in(&(), cover, expected, request).await
     }
 
     /// [`App::events_in`] the one store.
@@ -1787,166 +932,45 @@ impl<R: Stores<Key = ()>> App<R> {
     ) -> Result<Vec<EventPage>, KernelError> {
         self.events_in_from(&(), cover, from).await
     }
-
-    /// [`App::serve_in`] the one store.
-    pub async fn serve(
-        &self,
-        book: CommandBook,
-        arrived: Arrival,
-        sampled: &Sampled,
-    ) -> Result<Answered, Unserved> {
-        self.serve_in(&(), book, arrived, sampled).await
-    }
 }
 
-impl<S> App<OneStore<S>>
+impl<S> App<Arc<S>>
 where
     S: angzarr_embedded::Store
+        + angzarr_embedded::Purge
+        + angzarr_embedded::CommitNotify
         + angzarr_embedded::Processed
         + angzarr_embedded::ListStreams
         + Send
         + Sync
         + 'static,
 {
-    /// The application's one store.
+    /// The application's one store, the host's.
     pub fn store(&self) -> &S {
-        self.stores.get()
-    }
-}
-
-/// Readiness (decision 14.159): each component's second status, beside the
-/// host's `grpc.health.v1`, which it never changes: a component is SERVING
-/// whatever its readiness, behind included.
-impl<R: Stores> App<R>
-where
-    R::Store: DeadLetterStore,
-{
-    /// Component `component`'s readiness now, its letters counted in the
-    /// store of `key` (`DeadLetterStore::letter_counts`): a bus
-    /// subscription's behind and held streams as its bus says
-    /// (`CaughtUp::readiness`); a projector, policy or process manager the
-    /// kernel runs inline is never behind (it has no catch-up pass: each
-    /// runs in its trigger's chain), and a stream it holds at a failure,
-    /// its position kept at a trigger it dead-lettered
-    /// (`angzarr_ports::held_at_failure`), is DEGRADED and among its held
-    /// streams (decision 14.161), as is a stream it holds in the runtime's
-    /// memory at a retryable failure it did not retry, which no letter
-    /// records ([`Kernel::held_in_memory`]; decision 14.165); either way it
-    /// is HALTED from when the streams its letters hold reach its failure
-    /// setting's halt until none does ([`Kernel::halted`]; decisions 14.163
-    /// and 14.165); an aggregate's is empty. `None` for a name no component
-    /// of the App has.
-    pub async fn readiness_in(
-        &self,
-        key: &R::Key,
-        component: &str,
-    ) -> Result<Option<ComponentReadiness>, StoreError> {
-        let on_bus =
-            (self.bus.as_ref()).and_then(|bus| Some((&bus.caught_up, *bus.kinds.get(component)?)));
-        let Some(kind) = on_bus
-            .map(|(_, kind)| kind)
-            .or_else(|| self.registry().kind_of(component))
-        else {
-            return Ok(None);
-        };
-        let store = self.opened(key).await?;
-        let letters = store.letter_counts().await?.of(component);
-        // The streams its letters hold, a parked stream among them, and so
-        // whether its failure setting halts it (decision 14.163).
-        let aggregates = self.registry().catalog().aggregates();
-        let mut held = held_at_failure(&store, component, aggregates).await?;
-        let kernel = self.kernel_in(key);
-        let halted = kernel.halted(component, held.len());
-        Ok(Some(match on_bus {
-            Some((caught_up, kind)) => caught_up.readiness(component, kind, letters, halted),
-            None => {
-                for stream in kernel.held_in_memory(component) {
-                    if !held.contains(&stream) {
-                        held.push(stream);
-                    }
-                }
-                let holds = Holds {
-                    streams: held,
-                    halted,
-                };
-                letters.readiness(component, kind, holds)
-            }
-        }))
-    }
-
-    /// Component `component`'s readiness once it differs from `last`: at
-    /// once if it does now, else woken by the next change that may move it
-    /// (a bus subscription's standing, a commit of the store of `key`: a
-    /// letter kept or removed, or a change of what the runtime's memory of
-    /// that store holds: a stream held or released, a halt; decision
-    /// 14.165), never by polling. `None` for a name no
-    /// component of the App has. What a host streams readiness from.
-    pub async fn readiness_change_in(
-        &self,
-        key: &R::Key,
-        component: &str,
-        last: &ComponentReadiness,
-    ) -> Result<Option<ComponentReadiness>, StoreError>
-    where
-        R::Store: CommitNotify,
-    {
-        let store = self.opened(key).await?;
-        loop {
-            // Armed before the read: a change after it ends the wait.
-            let committed = store.next_commit();
-            let remembered = self.memory_of(key).changed();
-            let standing = self.bus.as_ref().map(|bus| bus.caught_up.changed());
-            let now = self.readiness_in(key, component).await?;
-            if now.as_ref() != Some(last) {
-                return Ok(now);
-            }
-            let mut committed = std::pin::pin!(committed);
-            let mut remembered = std::pin::pin!(remembered);
-            let mut standing = standing.map(Box::pin);
-            std::future::poll_fn(|cx| {
-                let moved = standing
-                    .as_mut()
-                    .is_some_and(|wait| wait.as_mut().poll(cx).is_ready())
-                    || remembered.as_mut().poll(cx).is_ready();
-                match moved || committed.as_mut().poll(cx).is_ready() {
-                    true => std::task::Poll::Ready(()),
-                    false => std::task::Poll::Pending,
-                }
-            })
-            .await;
-        }
-    }
-}
-
-impl<R: Stores<Key = ()>> App<R>
-where
-    R::Store: DeadLetterStore,
-{
-    /// [`App::readiness_in`] its one store.
-    pub async fn readiness(
-        &self,
-        component: &str,
-    ) -> Result<Option<ComponentReadiness>, StoreError> {
-        self.readiness_in(&(), component).await
-    }
-
-    /// [`App::readiness_change_in`] its one store.
-    pub async fn readiness_change(
-        &self,
-        component: &str,
-        last: &ComponentReadiness,
-    ) -> Result<Option<ComponentReadiness>, StoreError>
-    where
-        R::Store: CommitNotify,
-    {
-        self.readiness_change_in(&(), component, last).await
+        &self.stores
     }
 }
 
 #[cfg(test)]
 #[path = "app.test.rs"]
-mod tests;
+pub(crate) mod tests;
+
+#[cfg(test)]
+#[path = "handlers.test.rs"]
+mod handlers_tests;
+
+#[cfg(test)]
+#[path = "door.test.rs"]
+mod door_tests;
+
+#[cfg(test)]
+#[path = "stops.test.rs"]
+mod stops_tests;
+
+#[cfg(test)]
+#[path = "limits.test.rs"]
+mod limits_tests;
 
 #[cfg(test)]
 #[path = "runtime_health.test.rs"]
-mod runtime_health_tests;
+pub(crate) mod runtime_health_tests;

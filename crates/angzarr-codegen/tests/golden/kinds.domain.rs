@@ -103,19 +103,6 @@ impl TryFrom<i32> for MislabeledCause {
     }
 }
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct LedgerState {}
-impl From<LedgerState> for crate::wire::LedgerState {
-    fn from(_value: LedgerState) -> Self {
-        crate::wire::LedgerState {}
-    }
-}
-impl TryFrom<crate::wire::LedgerState> for LedgerState {
-    type Error = ::angzarr_embedded::WireError;
-    fn try_from(_value: crate::wire::LedgerState) -> Result<Self, Self::Error> {
-        Ok(LedgerState {})
-    }
-}
-#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Post {}
 impl From<Post> for crate::wire::Post {
     fn from(_value: Post) -> Self {
@@ -495,19 +482,6 @@ impl TryFrom<crate::wire::Closed> for Closed {
     }
 }
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct AuditState {}
-impl From<AuditState> for crate::wire::AuditState {
-    fn from(_value: AuditState) -> Self {
-        crate::wire::AuditState {}
-    }
-}
-impl TryFrom<crate::wire::AuditState> for AuditState {
-    type Error = ::angzarr_embedded::WireError;
-    fn try_from(_value: crate::wire::AuditState) -> Result<Self, Self::Error> {
-        Ok(AuditState {})
-    }
-}
-#[derive(Clone, Debug, Default, PartialEq)]
 pub struct RunAudit {}
 impl From<RunAudit> for crate::wire::RunAudit {
     fn from(_value: RunAudit) -> Self {
@@ -557,11 +531,6 @@ pub use ::angzarr_embedded::markup::ProjectionContext;
 /// correlation, when it was recorded, rules version), the same at
 /// decide time and on replay.
 pub use ::angzarr_embedded::markup::PageContext;
-/// What a process manager rolls back with (decision 14.74): each
-/// step it completes paired, in code, with the undo that reverses
-/// it, and the rollback built from them, `Compensated`: the
-/// events it records and the undos it sends, in one write.
-pub use ::angzarr_embedded::markup::{Compensated, Compensation};
 /// What a command handler fails with, one of three:
 /// `Failed::Rejected`, one of the command's typed refusals, an OK
 /// answer the caller reads from the response body;
@@ -579,22 +548,22 @@ pub use ::angzarr_embedded::markup::{Compensated, Compensation};
 /// `command_id`); `ResourceExhausted` means wait longer before
 /// resending (a quota or a capacity limit was hit).
 pub use ::angzarr_embedded::markup::{Failed, RetryableStatus, Unrefusable};
-/// Why an aggregate's or a process manager's `restore` refuses a
-/// snapshot: a diagnostic key and its args, never text.
+/// Why an aggregate's `restore` refuses a snapshot: a diagnostic key
+/// and its args, never text.
 pub use ::angzarr_embedded::markup::Report;
 /// What a policy's reaction returns, built by value: `send` for an
-/// input naming its own stream by its `(root)` field, `send_to` with
+/// input naming its own stream by its `(root)` field; `send_to` with
 /// a root of its aggregate (`AggregateRoot`: `of` a UUID, or
-/// `natural` from a key) for one naming none. Each compiles only for
-/// what the policy's `sends` lists. A process manager's handler
-/// returns `Managed`: its own events (`record`) beside the same
-/// outputs.
-pub use ::angzarr_embedded::markup::{AggregateRoot, Managed, Outputs};
+/// `natural` from a key) for one naming none; `send_to_any` with a
+/// root of any aggregate for a fact that any may take; `delete` with
+/// the root of the stream to delete. Each compiles only for what the
+/// policy's `sends` lists.
+pub use ::angzarr_embedded::markup::{AggregateRoot, Outputs};
 /// A bug: a defect, never a business answer. The other class a
 /// handler fails with besides a typed refusal. A command handler
 /// fails with it as
 /// `Failed::Bug` (`Err(Bug::new("key").arg(..))?`), a fact handler,
-/// a policy, a process manager and a projector as their `Err`, since what they handle
+/// a policy and a projector as their `Err`, since what they handle
 /// already happened. A diagnostic key and its args, never text; it
 /// goes out as ANGZARR_REASON_UNHANDLED_HANDLER_ERROR, the key its
 /// `cause`, and the runtime alerts it and dead-letters the input at
@@ -608,6 +577,9 @@ pub struct Bug {
     /// The status it is retried under, when the handler marks it
     /// retryable; `None`, a bug dead-lettered at once.
     pub retryable: Option<::angzarr_embedded::markup::RetryableStatus>,
+    /// Whether it says that the author wrote no answer
+    /// ([`Bug::unwritten`]): it fails UNIMPLEMENTED.
+    unwritten: bool,
 }
 impl Bug {
     /// A bug keyed `key`, with no args yet, not retryable.
@@ -616,7 +588,15 @@ impl Bug {
             key,
             args: Vec::new(),
             retryable: None,
+            unwritten: false,
         }
+    }
+    /// What a handler fails with on an event of type `event_type`
+    /// that its author wrote no answer to: UNIMPLEMENTED, keyed
+    /// `answer-unwritten`, dead-lettered until the answer is written.
+    pub fn unwritten(event_type: &'static str) -> Bug {
+        let bug = Bug::new("answer-unwritten").arg("event_type", event_type);
+        Bug { unwritten: true, ..bug }
     }
     /// This bug with the arg `name` set to `value`.
     pub fn arg(mut self, name: &'static str, value: impl ToString) -> Bug {
@@ -668,6 +648,9 @@ impl ::core::convert::From<Bug> for Failed<Unrefusable> {
 impl ::core::convert::From<Bug> for ::angzarr_embedded::markup::Bug {
     fn from(bug: Bug) -> Self {
         let args = bug.args.into_iter().map(|(name, value)| (name.to_string(), value));
+        if bug.unwritten {
+            return ::angzarr_embedded::markup::Bug::unimplemented(bug.key, args);
+        }
         match bug.retryable {
             Some(status) => {
                 ::angzarr_embedded::markup::Bug::retryable(status, bug.key, args)
@@ -723,7 +706,7 @@ impl From<Raw> for LedgerCommand {
     }
 }
 impl ::angzarr_embedded::Payload for LedgerCommand {
-    fn to_any(&self) -> ::angzarr_embedded::Any {
+    fn into_any(self) -> ::angzarr_embedded::Any {
         match self {
             LedgerCommand::Post(value) => ::angzarr_embedded::markup::pack_message(value),
             LedgerCommand::Open(value) => ::angzarr_embedded::markup::pack_message(value),
@@ -744,27 +727,29 @@ impl ::angzarr_embedded::Payload for LedgerCommand {
         any: &::angzarr_embedded::Any,
     ) -> Result<Self, ::angzarr_embedded::PayloadError> {
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<Post>(any)? {
-            return Ok(LedgerCommand::Post(value));
+            return Ok(LedgerCommand::Post(::std::sync::Arc::unwrap_or_clone(value)));
         }
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<Open>(any)? {
-            return Ok(LedgerCommand::Open(value));
+            return Ok(LedgerCommand::Open(::std::sync::Arc::unwrap_or_clone(value)));
         }
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<Four>(any)? {
-            return Ok(LedgerCommand::Four(value));
+            return Ok(LedgerCommand::Four(::std::sync::Arc::unwrap_or_clone(value)));
         }
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<Maybe>(any)? {
-            return Ok(LedgerCommand::Maybe(value));
+            return Ok(LedgerCommand::Maybe(::std::sync::Arc::unwrap_or_clone(value)));
         }
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<
             MaybeBoth,
         >(any)? {
-            return Ok(LedgerCommand::MaybeBoth(value));
+            return Ok(
+                LedgerCommand::MaybeBoth(::std::sync::Arc::unwrap_or_clone(value)),
+            );
         }
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<Batch>(any)? {
-            return Ok(LedgerCommand::Batch(value));
+            return Ok(LedgerCommand::Batch(::std::sync::Arc::unwrap_or_clone(value)));
         }
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<Raw>(any)? {
-            return Ok(LedgerCommand::Raw(value));
+            return Ok(LedgerCommand::Raw(::std::sync::Arc::unwrap_or_clone(value)));
         }
         Err(::angzarr_embedded::PayloadError::UnknownType {
             type_url: any.type_url.clone(),
@@ -783,74 +768,6 @@ impl ::angzarr_embedded::Payload for LedgerCommand {
             .to_vec()
     }
 }
-/// What a policy sends Ledger: its commands and facts, each in its arm. As a `markup::CommandTarget`, its aggregate and commands: the destination a process manager's compensation step names (decision 14.74).
-#[derive(Clone, Debug, PartialEq)]
-pub enum LedgerOutput {
-    Post(Post),
-    Open(Open),
-    Four(Four),
-    Maybe(Maybe),
-    MaybeBoth(MaybeBoth),
-    Batch(Batch),
-    Raw(Raw),
-    Arrived(Arrived),
-    Swept(Swept),
-}
-impl ::angzarr_embedded::markup::CommandTarget for LedgerOutput {
-    const AGGREGATE: &'static str = "ledger";
-    fn command_types() -> Vec<String> {
-        vec![
-            "kinds.v1.Post".to_string(), "kinds.v1.Open".to_string(), "kinds.v1.Four"
-            .to_string(), "kinds.v1.Maybe".to_string(), "kinds.v1.MaybeBoth".to_string(),
-            "kinds.v1.Batch".to_string(), "kinds.v1.Raw".to_string()
-        ]
-    }
-}
-impl From<Post> for LedgerOutput {
-    fn from(value: Post) -> Self {
-        LedgerOutput::Post(value)
-    }
-}
-impl From<Open> for LedgerOutput {
-    fn from(value: Open) -> Self {
-        LedgerOutput::Open(value)
-    }
-}
-impl From<Four> for LedgerOutput {
-    fn from(value: Four) -> Self {
-        LedgerOutput::Four(value)
-    }
-}
-impl From<Maybe> for LedgerOutput {
-    fn from(value: Maybe) -> Self {
-        LedgerOutput::Maybe(value)
-    }
-}
-impl From<MaybeBoth> for LedgerOutput {
-    fn from(value: MaybeBoth) -> Self {
-        LedgerOutput::MaybeBoth(value)
-    }
-}
-impl From<Batch> for LedgerOutput {
-    fn from(value: Batch) -> Self {
-        LedgerOutput::Batch(value)
-    }
-}
-impl From<Raw> for LedgerOutput {
-    fn from(value: Raw) -> Self {
-        LedgerOutput::Raw(value)
-    }
-}
-impl From<Arrived> for LedgerOutput {
-    fn from(value: Arrived) -> Self {
-        LedgerOutput::Arrived(value)
-    }
-}
-impl From<Swept> for LedgerOutput {
-    fn from(value: Swept) -> Self {
-        LedgerOutput::Swept(value)
-    }
-}
 /// A root of a `ledger` stream: what an input of it marking no root field is sent to, built from a UUID (`of`) or a natural key (`natural`), never bytes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LedgerRoot(::angzarr_embedded::v1::Uuid);
@@ -863,11 +780,12 @@ impl ::angzarr_embedded::markup::AggregateRoot for LedgerRoot {
         &self.0
     }
 }
-/// What `Post`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, and `then` a step deciding more on the state `S` once they are applied, failing as `Post` does. All of it is one decision, committed in one write.
+/// What `Post`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, `AndEnd` the stream's end after them, and `then` a step deciding more on the state `S` once they are applied, failing as `Post` does. All of it is one decision, committed in one write.
 #[derive(Debug)]
 pub enum PostEmits<S> {
     Posted(Posted),
     Each(Vec<PostEmits<S>>),
+    AndEnd(::std::boxed::Box<PostEmits<S>>),
     Then(
         ::std::boxed::Box<PostEmits<S>>,
         ::angzarr_embedded::markup::Continuation<S, PostEmits<S>, PostRefuses>,
@@ -902,18 +820,35 @@ impl<S> PostEmits<S> {
         PostEmits::Then(::std::boxed::Box::new(self), step)
     }
 }
+impl<S> PostEmits<S> {
+    /// These events, and then the stream's end: it keeps its events, its
+    /// handlers are told, and it takes no other command or fact. It is
+    /// not reopened, and nothing can be added to this answer.
+    pub fn and_end(self) -> ::angzarr_embedded::markup::Ended<PostEmits<S>> {
+        ::angzarr_embedded::markup::Ended::of(
+            PostEmits::AndEnd(::std::boxed::Box::new(self)),
+        )
+    }
+}
+impl<S> From<::angzarr_embedded::markup::Ended<PostEmits<S>>> for PostEmits<S> {
+    fn from(ended: ::angzarr_embedded::markup::Ended<PostEmits<S>>) -> Self {
+        ended.into_answer()
+    }
+}
 impl ::angzarr_embedded::markup::Sendable for Post {
+    const AGGREGATE: &'static str = "ledger";
     const FACT: bool = false;
 }
 impl ::angzarr_embedded::markup::Unrooted for Post {
     type Root = LedgerRoot;
 }
-/// What `Open`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, and `then` a step deciding more on the state `S` once they are applied, failing as `Open` does. All of it is one decision, committed in one write.
+/// What `Open`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, `AndEnd` the stream's end after them, and `then` a step deciding more on the state `S` once they are applied, failing as `Open` does. All of it is one decision, committed in one write.
 #[derive(Debug)]
 pub enum OpenEmits<S> {
     Posted(Posted),
     Noted(Noted),
     Each(Vec<OpenEmits<S>>),
+    AndEnd(::std::boxed::Box<OpenEmits<S>>),
     Then(
         ::std::boxed::Box<OpenEmits<S>>,
         ::angzarr_embedded::markup::Continuation<S, OpenEmits<S>, Unrefusable>,
@@ -953,13 +888,29 @@ impl<S> OpenEmits<S> {
         OpenEmits::Then(::std::boxed::Box::new(self), step)
     }
 }
+impl<S> OpenEmits<S> {
+    /// These events, and then the stream's end: it keeps its events, its
+    /// handlers are told, and it takes no other command or fact. It is
+    /// not reopened, and nothing can be added to this answer.
+    pub fn and_end(self) -> ::angzarr_embedded::markup::Ended<OpenEmits<S>> {
+        ::angzarr_embedded::markup::Ended::of(
+            OpenEmits::AndEnd(::std::boxed::Box::new(self)),
+        )
+    }
+}
+impl<S> From<::angzarr_embedded::markup::Ended<OpenEmits<S>>> for OpenEmits<S> {
+    fn from(ended: ::angzarr_embedded::markup::Ended<OpenEmits<S>>) -> Self {
+        ended.into_answer()
+    }
+}
 impl ::angzarr_embedded::markup::Sendable for Open {
+    const AGGREGATE: &'static str = "ledger";
     const FACT: bool = false;
 }
 impl ::angzarr_embedded::markup::Unrooted for Open {
     type Root = LedgerRoot;
 }
-/// What `Four`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, and `then` a step deciding more on the state `S` once they are applied, failing as `Four` does. All of it is one decision, committed in one write.
+/// What `Four`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, `AndEnd` the stream's end after them, and `then` a step deciding more on the state `S` once they are applied, failing as `Four` does. All of it is one decision, committed in one write.
 #[derive(Debug)]
 pub enum FourEmits<S> {
     Posted(Posted),
@@ -967,6 +918,7 @@ pub enum FourEmits<S> {
     Cleared(Cleared),
     Closed(Closed),
     Each(Vec<FourEmits<S>>),
+    AndEnd(::std::boxed::Box<FourEmits<S>>),
     Then(
         ::std::boxed::Box<FourEmits<S>>,
         ::angzarr_embedded::markup::Continuation<S, FourEmits<S>, Unrefusable>,
@@ -1016,17 +968,34 @@ impl<S> FourEmits<S> {
         FourEmits::Then(::std::boxed::Box::new(self), step)
     }
 }
+impl<S> FourEmits<S> {
+    /// These events, and then the stream's end: it keeps its events, its
+    /// handlers are told, and it takes no other command or fact. It is
+    /// not reopened, and nothing can be added to this answer.
+    pub fn and_end(self) -> ::angzarr_embedded::markup::Ended<FourEmits<S>> {
+        ::angzarr_embedded::markup::Ended::of(
+            FourEmits::AndEnd(::std::boxed::Box::new(self)),
+        )
+    }
+}
+impl<S> From<::angzarr_embedded::markup::Ended<FourEmits<S>>> for FourEmits<S> {
+    fn from(ended: ::angzarr_embedded::markup::Ended<FourEmits<S>>) -> Self {
+        ended.into_answer()
+    }
+}
 impl ::angzarr_embedded::markup::Sendable for Four {
+    const AGGREGATE: &'static str = "ledger";
     const FACT: bool = false;
 }
 impl ::angzarr_embedded::markup::Unrooted for Four {
     type Root = LedgerRoot;
 }
-/// What `Maybe`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, and `then` a step deciding more on the state `S` once they are applied, failing as `Maybe` does. All of it is one decision, committed in one write.
+/// What `Maybe`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, `AndEnd` the stream's end after them, and `then` a step deciding more on the state `S` once they are applied, failing as `Maybe` does. All of it is one decision, committed in one write.
 #[derive(Debug)]
 pub enum MaybeEmits<S> {
     Posted(Posted),
     Each(Vec<MaybeEmits<S>>),
+    AndEnd(::std::boxed::Box<MaybeEmits<S>>),
     Then(
         ::std::boxed::Box<MaybeEmits<S>>,
         ::angzarr_embedded::markup::Continuation<S, MaybeEmits<S>, Unrefusable>,
@@ -1061,18 +1030,35 @@ impl<S> MaybeEmits<S> {
         MaybeEmits::Then(::std::boxed::Box::new(self), step)
     }
 }
+impl<S> MaybeEmits<S> {
+    /// These events, and then the stream's end: it keeps its events, its
+    /// handlers are told, and it takes no other command or fact. It is
+    /// not reopened, and nothing can be added to this answer.
+    pub fn and_end(self) -> ::angzarr_embedded::markup::Ended<MaybeEmits<S>> {
+        ::angzarr_embedded::markup::Ended::of(
+            MaybeEmits::AndEnd(::std::boxed::Box::new(self)),
+        )
+    }
+}
+impl<S> From<::angzarr_embedded::markup::Ended<MaybeEmits<S>>> for MaybeEmits<S> {
+    fn from(ended: ::angzarr_embedded::markup::Ended<MaybeEmits<S>>) -> Self {
+        ended.into_answer()
+    }
+}
 impl ::angzarr_embedded::markup::Sendable for Maybe {
+    const AGGREGATE: &'static str = "ledger";
     const FACT: bool = false;
 }
 impl ::angzarr_embedded::markup::Unrooted for Maybe {
     type Root = LedgerRoot;
 }
-/// What `MaybeBoth`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, and `then` a step deciding more on the state `S` once they are applied, failing as `MaybeBoth` does. All of it is one decision, committed in one write.
+/// What `MaybeBoth`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, `AndEnd` the stream's end after them, and `then` a step deciding more on the state `S` once they are applied, failing as `MaybeBoth` does. All of it is one decision, committed in one write.
 #[derive(Debug)]
 pub enum MaybeBothEmits<S> {
     Posted(Posted),
     Noted(Noted),
     Each(Vec<MaybeBothEmits<S>>),
+    AndEnd(::std::boxed::Box<MaybeBothEmits<S>>),
     Then(
         ::std::boxed::Box<MaybeBothEmits<S>>,
         ::angzarr_embedded::markup::Continuation<S, MaybeBothEmits<S>, Unrefusable>,
@@ -1112,18 +1098,36 @@ impl<S> MaybeBothEmits<S> {
         MaybeBothEmits::Then(::std::boxed::Box::new(self), step)
     }
 }
+impl<S> MaybeBothEmits<S> {
+    /// These events, and then the stream's end: it keeps its events, its
+    /// handlers are told, and it takes no other command or fact. It is
+    /// not reopened, and nothing can be added to this answer.
+    pub fn and_end(self) -> ::angzarr_embedded::markup::Ended<MaybeBothEmits<S>> {
+        ::angzarr_embedded::markup::Ended::of(
+            MaybeBothEmits::AndEnd(::std::boxed::Box::new(self)),
+        )
+    }
+}
+impl<S> From<::angzarr_embedded::markup::Ended<MaybeBothEmits<S>>>
+for MaybeBothEmits<S> {
+    fn from(ended: ::angzarr_embedded::markup::Ended<MaybeBothEmits<S>>) -> Self {
+        ended.into_answer()
+    }
+}
 impl ::angzarr_embedded::markup::Sendable for MaybeBoth {
+    const AGGREGATE: &'static str = "ledger";
     const FACT: bool = false;
 }
 impl ::angzarr_embedded::markup::Unrooted for MaybeBoth {
     type Root = LedgerRoot;
 }
-/// What `Batch`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, and `then` a step deciding more on the state `S` once they are applied, failing as `Batch` does. All of it is one decision, committed in one write.
+/// What `Batch`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, `AndEnd` the stream's end after them, and `then` a step deciding more on the state `S` once they are applied, failing as `Batch` does. All of it is one decision, committed in one write.
 #[derive(Debug)]
 pub enum BatchEmits<S> {
     Posted(Posted),
     Noted(Noted),
     Each(Vec<BatchEmits<S>>),
+    AndEnd(::std::boxed::Box<BatchEmits<S>>),
     Then(
         ::std::boxed::Box<BatchEmits<S>>,
         ::angzarr_embedded::markup::Continuation<S, BatchEmits<S>, PostRefused>,
@@ -1163,16 +1167,33 @@ impl<S> BatchEmits<S> {
         BatchEmits::Then(::std::boxed::Box::new(self), step)
     }
 }
+impl<S> BatchEmits<S> {
+    /// These events, and then the stream's end: it keeps its events, its
+    /// handlers are told, and it takes no other command or fact. It is
+    /// not reopened, and nothing can be added to this answer.
+    pub fn and_end(self) -> ::angzarr_embedded::markup::Ended<BatchEmits<S>> {
+        ::angzarr_embedded::markup::Ended::of(
+            BatchEmits::AndEnd(::std::boxed::Box::new(self)),
+        )
+    }
+}
+impl<S> From<::angzarr_embedded::markup::Ended<BatchEmits<S>>> for BatchEmits<S> {
+    fn from(ended: ::angzarr_embedded::markup::Ended<BatchEmits<S>>) -> Self {
+        ended.into_answer()
+    }
+}
 impl ::angzarr_embedded::markup::Sendable for Batch {
+    const AGGREGATE: &'static str = "ledger";
     const FACT: bool = false;
 }
 impl ::angzarr_embedded::markup::Unrooted for Batch {
     type Root = LedgerRoot;
 }
-/// What `Raw`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, and `then` a step deciding more on the state `S` once they are applied, failing as `Raw` does. All of it is one decision, committed in one write.
+/// What `Raw`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, `AndEnd` the stream's end after them, and `then` a step deciding more on the state `S` once they are applied, failing as `Raw` does. All of it is one decision, committed in one write.
 #[derive(Debug)]
 pub enum RawEmits<S> {
     Each(Vec<RawEmits<S>>),
+    AndEnd(::std::boxed::Box<RawEmits<S>>),
     Then(
         ::std::boxed::Box<RawEmits<S>>,
         ::angzarr_embedded::markup::Continuation<S, RawEmits<S>, Unrefusable>,
@@ -1202,18 +1223,35 @@ impl<S> RawEmits<S> {
         RawEmits::Then(::std::boxed::Box::new(self), step)
     }
 }
+impl<S> RawEmits<S> {
+    /// These events, and then the stream's end: it keeps its events, its
+    /// handlers are told, and it takes no other command or fact. It is
+    /// not reopened, and nothing can be added to this answer.
+    pub fn and_end(self) -> ::angzarr_embedded::markup::Ended<RawEmits<S>> {
+        ::angzarr_embedded::markup::Ended::of(
+            RawEmits::AndEnd(::std::boxed::Box::new(self)),
+        )
+    }
+}
+impl<S> From<::angzarr_embedded::markup::Ended<RawEmits<S>>> for RawEmits<S> {
+    fn from(ended: ::angzarr_embedded::markup::Ended<RawEmits<S>>) -> Self {
+        ended.into_answer()
+    }
+}
 impl ::angzarr_embedded::markup::Sendable for Raw {
+    const AGGREGATE: &'static str = "ledger";
     const FACT: bool = false;
 }
 impl ::angzarr_embedded::markup::Unrooted for Raw {
     type Root = LedgerRoot;
 }
-/// What `Arrived` records: exactly the events its `emits` lists, `Each` for several, in order.
+/// What `Arrived` records: exactly the events its `emits` lists, `Each` for several, in order, and `AndEnd` the stream's end after them.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ArrivedEmits {
     Posted(Posted),
     Noted(Noted),
     Each(Vec<ArrivedEmits>),
+    AndEnd(::std::boxed::Box<ArrivedEmits>),
 }
 impl From<Posted> for ArrivedEmits {
     fn from(value: Posted) -> Self {
@@ -1235,18 +1273,35 @@ impl ArrivedEmits {
         ArrivedEmits::Each(vec![self, next.into()])
     }
 }
+impl ArrivedEmits {
+    /// These events, and then the stream's end: it keeps its events, its
+    /// handlers are told, and it takes no other command or fact. It is
+    /// not reopened, and nothing can be added to this answer.
+    pub fn and_end(self) -> ::angzarr_embedded::markup::Ended<ArrivedEmits> {
+        ::angzarr_embedded::markup::Ended::of(
+            ArrivedEmits::AndEnd(::std::boxed::Box::new(self)),
+        )
+    }
+}
+impl From<::angzarr_embedded::markup::Ended<ArrivedEmits>> for ArrivedEmits {
+    fn from(ended: ::angzarr_embedded::markup::Ended<ArrivedEmits>) -> Self {
+        ended.into_answer()
+    }
+}
 impl ::angzarr_embedded::markup::Sendable for Arrived {
+    const AGGREGATE: &'static str = "ledger";
     const FACT: bool = true;
 }
 impl ::angzarr_embedded::markup::Unrooted for Arrived {
     type Root = LedgerRoot;
 }
-/// What `Swept` records: exactly the events its `emits` lists, `Each` for several, in order.
+/// What `Swept` records: exactly the events its `emits` lists, `Each` for several, in order, and `AndEnd` the stream's end after them.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SweptEmits {
     Posted(Posted),
     Noted(Noted),
     Each(Vec<SweptEmits>),
+    AndEnd(::std::boxed::Box<SweptEmits>),
 }
 impl From<Posted> for SweptEmits {
     fn from(value: Posted) -> Self {
@@ -1268,7 +1323,23 @@ impl SweptEmits {
         SweptEmits::Each(vec![self, next.into()])
     }
 }
+impl SweptEmits {
+    /// These events, and then the stream's end: it keeps its events, its
+    /// handlers are told, and it takes no other command or fact. It is
+    /// not reopened, and nothing can be added to this answer.
+    pub fn and_end(self) -> ::angzarr_embedded::markup::Ended<SweptEmits> {
+        ::angzarr_embedded::markup::Ended::of(
+            SweptEmits::AndEnd(::std::boxed::Box::new(self)),
+        )
+    }
+}
+impl From<::angzarr_embedded::markup::Ended<SweptEmits>> for SweptEmits {
+    fn from(ended: ::angzarr_embedded::markup::Ended<SweptEmits>) -> Self {
+        ended.into_answer()
+    }
+}
 impl ::angzarr_embedded::markup::Sendable for Swept {
+    const AGGREGATE: &'static str = "ledger";
     const FACT: bool = true;
 }
 impl ::angzarr_embedded::markup::Unrooted for Swept {
@@ -1291,7 +1362,7 @@ impl From<Swept> for LedgerFact {
     }
 }
 impl ::angzarr_embedded::Payload for LedgerFact {
-    fn to_any(&self) -> ::angzarr_embedded::Any {
+    fn into_any(self) -> ::angzarr_embedded::Any {
         match self {
             LedgerFact::Arrived(value) => ::angzarr_embedded::markup::pack_message(value),
             LedgerFact::Swept(value) => ::angzarr_embedded::markup::pack_message(value),
@@ -1303,10 +1374,10 @@ impl ::angzarr_embedded::Payload for LedgerFact {
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<
             Arrived,
         >(any)? {
-            return Ok(LedgerFact::Arrived(value));
+            return Ok(LedgerFact::Arrived(::std::sync::Arc::unwrap_or_clone(value)));
         }
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<Swept>(any)? {
-            return Ok(LedgerFact::Swept(value));
+            return Ok(LedgerFact::Swept(::std::sync::Arc::unwrap_or_clone(value)));
         }
         Err(::angzarr_embedded::PayloadError::UnknownType {
             type_url: any.type_url.clone(),
@@ -1349,7 +1420,7 @@ impl From<Closed> for LedgerEvent {
     }
 }
 impl ::angzarr_embedded::Payload for LedgerEvent {
-    fn to_any(&self) -> ::angzarr_embedded::Any {
+    fn into_any(self) -> ::angzarr_embedded::Any {
         match self {
             LedgerEvent::Posted(value) => ::angzarr_embedded::markup::pack_message(value),
             LedgerEvent::Noted(value) => ::angzarr_embedded::markup::pack_message(value),
@@ -1363,18 +1434,18 @@ impl ::angzarr_embedded::Payload for LedgerEvent {
         any: &::angzarr_embedded::Any,
     ) -> Result<Self, ::angzarr_embedded::PayloadError> {
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<Posted>(any)? {
-            return Ok(LedgerEvent::Posted(value));
+            return Ok(LedgerEvent::Posted(::std::sync::Arc::unwrap_or_clone(value)));
         }
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<Noted>(any)? {
-            return Ok(LedgerEvent::Noted(value));
+            return Ok(LedgerEvent::Noted(::std::sync::Arc::unwrap_or_clone(value)));
         }
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<
             Cleared,
         >(any)? {
-            return Ok(LedgerEvent::Cleared(value));
+            return Ok(LedgerEvent::Cleared(::std::sync::Arc::unwrap_or_clone(value)));
         }
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<Closed>(any)? {
-            return Ok(LedgerEvent::Closed(value));
+            return Ok(LedgerEvent::Closed(::std::sync::Arc::unwrap_or_clone(value)));
         }
         Err(::angzarr_embedded::PayloadError::UnknownType {
             type_url: any.type_url.clone(),
@@ -1410,7 +1481,7 @@ impl From<RunAudit> for AuditCommand {
     }
 }
 impl ::angzarr_embedded::Payload for AuditCommand {
-    fn to_any(&self) -> ::angzarr_embedded::Any {
+    fn into_any(self) -> ::angzarr_embedded::Any {
         match self {
             AuditCommand::RunAudit(value) => {
                 ::angzarr_embedded::markup::pack_message(value)
@@ -1423,7 +1494,7 @@ impl ::angzarr_embedded::Payload for AuditCommand {
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<
             RunAudit,
         >(any)? {
-            return Ok(AuditCommand::RunAudit(value));
+            return Ok(AuditCommand::RunAudit(::std::sync::Arc::unwrap_or_clone(value)));
         }
         Err(::angzarr_embedded::PayloadError::UnknownType {
             type_url: any.type_url.clone(),
@@ -1431,22 +1502,6 @@ impl ::angzarr_embedded::Payload for AuditCommand {
     }
     fn type_urls() -> Vec<String> {
         [::angzarr_embedded::markup::type_url_of::<RunAudit>()].to_vec()
-    }
-}
-/// What a policy sends Audit: its commands and facts, each in its arm. As a `markup::CommandTarget`, its aggregate and commands: the destination a process manager's compensation step names (decision 14.74).
-#[derive(Clone, Debug, PartialEq)]
-pub enum AuditOutput {
-    RunAudit(RunAudit),
-}
-impl ::angzarr_embedded::markup::CommandTarget for AuditOutput {
-    const AGGREGATE: &'static str = "audit";
-    fn command_types() -> Vec<String> {
-        vec!["kinds.v1.RunAudit".to_string()]
-    }
-}
-impl From<RunAudit> for AuditOutput {
-    fn from(value: RunAudit) -> Self {
-        AuditOutput::RunAudit(value)
     }
 }
 /// A root of a `audit` stream: what an input of it marking no root field is sent to, built from a UUID (`of`) or a natural key (`natural`), never bytes.
@@ -1461,11 +1516,12 @@ impl ::angzarr_embedded::markup::AggregateRoot for AuditRoot {
         &self.0
     }
 }
-/// What `RunAudit`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, and `then` a step deciding more on the state `S` once they are applied, failing as `RunAudit` does. All of it is one decision, committed in one write.
+/// What `RunAudit`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, `AndEnd` the stream's end after them, and `then` a step deciding more on the state `S` once they are applied, failing as `RunAudit` does. All of it is one decision, committed in one write.
 #[derive(Debug)]
 pub enum RunAuditEmits<S> {
     Audited(Audited),
     Each(Vec<RunAuditEmits<S>>),
+    AndEnd(::std::boxed::Box<RunAuditEmits<S>>),
     Then(
         ::std::boxed::Box<RunAuditEmits<S>>,
         ::angzarr_embedded::markup::Continuation<S, RunAuditEmits<S>, RunAuditRefuses>,
@@ -1500,7 +1556,23 @@ impl<S> RunAuditEmits<S> {
         RunAuditEmits::Then(::std::boxed::Box::new(self), step)
     }
 }
+impl<S> RunAuditEmits<S> {
+    /// These events, and then the stream's end: it keeps its events, its
+    /// handlers are told, and it takes no other command or fact. It is
+    /// not reopened, and nothing can be added to this answer.
+    pub fn and_end(self) -> ::angzarr_embedded::markup::Ended<RunAuditEmits<S>> {
+        ::angzarr_embedded::markup::Ended::of(
+            RunAuditEmits::AndEnd(::std::boxed::Box::new(self)),
+        )
+    }
+}
+impl<S> From<::angzarr_embedded::markup::Ended<RunAuditEmits<S>>> for RunAuditEmits<S> {
+    fn from(ended: ::angzarr_embedded::markup::Ended<RunAuditEmits<S>>) -> Self {
+        ended.into_answer()
+    }
+}
 impl ::angzarr_embedded::markup::Sendable for RunAudit {
+    const AGGREGATE: &'static str = "audit";
     const FACT: bool = false;
 }
 impl ::angzarr_embedded::markup::Unrooted for RunAudit {
@@ -1517,7 +1589,7 @@ impl From<Audited> for AuditEvent {
     }
 }
 impl ::angzarr_embedded::Payload for AuditEvent {
-    fn to_any(&self) -> ::angzarr_embedded::Any {
+    fn into_any(self) -> ::angzarr_embedded::Any {
         match self {
             AuditEvent::Audited(value) => ::angzarr_embedded::markup::pack_message(value),
         }
@@ -1528,7 +1600,7 @@ impl ::angzarr_embedded::Payload for AuditEvent {
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<
             Audited,
         >(any)? {
-            return Ok(AuditEvent::Audited(value));
+            return Ok(AuditEvent::Audited(::std::sync::Arc::unwrap_or_clone(value)));
         }
         Err(::angzarr_embedded::PayloadError::UnknownType {
             type_url: any.type_url.clone(),
@@ -1558,7 +1630,7 @@ impl ::core::convert::From<Bug> for Failed<PostRefused> {
 /// This refusal, packed as the kernel answers it.
 impl ::core::convert::From<PostRefused> for ::angzarr_embedded::markup::TypedRefusal {
     fn from(refusal: PostRefused) -> Self {
-        ::angzarr_embedded::markup::TypedRefusal::of(&refusal)
+        ::angzarr_embedded::markup::TypedRefusal::of(refusal)
     }
 }
 /// Its code and its args, never English.
@@ -1663,7 +1735,7 @@ impl ::core::convert::From<Bug> for Failed<Unreasoned> {
 /// This refusal, packed as the kernel answers it.
 impl ::core::convert::From<Unreasoned> for ::angzarr_embedded::markup::TypedRefusal {
     fn from(refusal: Unreasoned) -> Self {
-        ::angzarr_embedded::markup::TypedRefusal::of(&refusal)
+        ::angzarr_embedded::markup::TypedRefusal::of(refusal)
     }
 }
 /// Its code and its args, never English.
@@ -1704,7 +1776,7 @@ impl ::core::convert::From<Bug> for Failed<Listed> {
 /// This refusal, packed as the kernel answers it.
 impl ::core::convert::From<Listed> for ::angzarr_embedded::markup::TypedRefusal {
     fn from(refusal: Listed) -> Self {
-        ::angzarr_embedded::markup::TypedRefusal::of(&refusal)
+        ::angzarr_embedded::markup::TypedRefusal::of(refusal)
     }
 }
 /// Its code and its args, never English.
@@ -1735,7 +1807,7 @@ impl ::core::convert::From<Bug> for Failed<Elsewhere> {
 /// This refusal, packed as the kernel answers it.
 impl ::core::convert::From<Elsewhere> for ::angzarr_embedded::markup::TypedRefusal {
     fn from(refusal: Elsewhere) -> Self {
-        ::angzarr_embedded::markup::TypedRefusal::of(&refusal)
+        ::angzarr_embedded::markup::TypedRefusal::of(refusal)
     }
 }
 /// Its code and its args, never English.
@@ -1776,7 +1848,7 @@ impl ::core::convert::From<Bug> for Failed<Mislabeled> {
 /// This refusal, packed as the kernel answers it.
 impl ::core::convert::From<Mislabeled> for ::angzarr_embedded::markup::TypedRefusal {
     fn from(refusal: Mislabeled) -> Self {
-        ::angzarr_embedded::markup::TypedRefusal::of(&refusal)
+        ::angzarr_embedded::markup::TypedRefusal::of(refusal)
     }
 }
 /// Its code and its args, never English.
@@ -1842,21 +1914,51 @@ impl ::core::convert::From<PostRefuses> for ::angzarr_embedded::markup::TypedRef
     fn from(choice: PostRefuses) -> Self {
         match choice {
             PostRefuses::PostRefused(refusal) => {
-                ::angzarr_embedded::markup::TypedRefusal::of(&*refusal)
+                ::angzarr_embedded::markup::TypedRefusal::of(*refusal)
             }
             PostRefuses::Unreasoned(refusal) => {
-                ::angzarr_embedded::markup::TypedRefusal::of(&*refusal)
+                ::angzarr_embedded::markup::TypedRefusal::of(*refusal)
             }
             PostRefuses::Listed(refusal) => {
-                ::angzarr_embedded::markup::TypedRefusal::of(&*refusal)
+                ::angzarr_embedded::markup::TypedRefusal::of(*refusal)
             }
             PostRefuses::Elsewhere(refusal) => {
-                ::angzarr_embedded::markup::TypedRefusal::of(&*refusal)
+                ::angzarr_embedded::markup::TypedRefusal::of(*refusal)
             }
             PostRefuses::Mislabeled(refusal) => {
-                ::angzarr_embedded::markup::TypedRefusal::of(&*refusal)
+                ::angzarr_embedded::markup::TypedRefusal::of(*refusal)
             }
         }
+    }
+}
+/// A refusal that a client was answered, as the one of these it is.
+impl ::angzarr_embedded::markup::Refusals for PostRefuses {
+    fn read(
+        refusal: &::angzarr_embedded::Any,
+    ) -> Result<Option<Self>, ::angzarr_embedded::PayloadError> {
+        Ok(
+            None
+                .or(
+                    <PostRefused as ::angzarr_embedded::markup::Refusals>::read(refusal)?
+                        .map(Self::from),
+                )
+                .or(
+                    <Unreasoned as ::angzarr_embedded::markup::Refusals>::read(refusal)?
+                        .map(Self::from),
+                )
+                .or(
+                    <Listed as ::angzarr_embedded::markup::Refusals>::read(refusal)?
+                        .map(Self::from),
+                )
+                .or(
+                    <Elsewhere as ::angzarr_embedded::markup::Refusals>::read(refusal)?
+                        .map(Self::from),
+                )
+                .or(
+                    <Mislabeled as ::angzarr_embedded::markup::Refusals>::read(refusal)?
+                        .map(Self::from),
+                ),
+        )
     }
 }
 /// A bug of the handler refusing with this, as it fails:
@@ -1943,12 +2045,30 @@ for ::angzarr_embedded::markup::TypedRefusal {
     fn from(choice: RunAuditRefuses) -> Self {
         match choice {
             RunAuditRefuses::PostRefused(refusal) => {
-                ::angzarr_embedded::markup::TypedRefusal::of(&*refusal)
+                ::angzarr_embedded::markup::TypedRefusal::of(*refusal)
             }
             RunAuditRefuses::Unreasoned(refusal) => {
-                ::angzarr_embedded::markup::TypedRefusal::of(&*refusal)
+                ::angzarr_embedded::markup::TypedRefusal::of(*refusal)
             }
         }
+    }
+}
+/// A refusal that a client was answered, as the one of these it is.
+impl ::angzarr_embedded::markup::Refusals for RunAuditRefuses {
+    fn read(
+        refusal: &::angzarr_embedded::Any,
+    ) -> Result<Option<Self>, ::angzarr_embedded::PayloadError> {
+        Ok(
+            None
+                .or(
+                    <PostRefused as ::angzarr_embedded::markup::Refusals>::read(refusal)?
+                        .map(Self::from),
+                )
+                .or(
+                    <Unreasoned as ::angzarr_embedded::markup::Refusals>::read(refusal)?
+                        .map(Self::from),
+                ),
+        )
     }
 }
 /// A bug of the handler refusing with this, as it fails:
@@ -1992,6 +2112,465 @@ impl ::angzarr_embedded::coded_diagnostic::Diagnostic for RunAuditRefuses {
         }
     }
 }
+/// Calls to `ledger`: the coordinator of another program that has it, or of this one. It opens no connection and never sends again by itself.
+#[derive(Clone)]
+pub struct LedgerClient(::angzarr_embedded::markup::Client);
+#[allow(
+    clippy::should_implement_trait,
+    clippy::too_many_lines,
+    clippy::wrong_self_convention
+)]
+impl LedgerClient {
+    /// The client over `calls`: tonic's client, or the application itself.
+    pub fn new(
+        calls: impl ::angzarr_embedded::CommandHandlerCoordinatorService + 'static,
+    ) -> Self {
+        LedgerClient(::angzarr_embedded::markup::Client::new(calls))
+    }
+    /// The command `Post`.
+    pub fn post(&self, root: LedgerRoot) -> PostCall {
+        PostCall {
+            call: self.0.call().to(root),
+        }
+    }
+    /// The command `Open`.
+    pub fn open(&self, root: LedgerRoot) -> OpenCall {
+        OpenCall {
+            call: self.0.call().to(root),
+        }
+    }
+    /// The command `Four`.
+    pub fn four(&self, root: LedgerRoot) -> FourCall {
+        FourCall {
+            call: self.0.call().to(root),
+        }
+    }
+    /// The command `Maybe`.
+    pub fn maybe(&self, root: LedgerRoot) -> MaybeCall {
+        MaybeCall {
+            call: self.0.call().to(root),
+        }
+    }
+    /// The command `MaybeBoth`.
+    pub fn maybe_both(&self, root: LedgerRoot) -> MaybeBothCall {
+        MaybeBothCall {
+            call: self.0.call().to(root),
+        }
+    }
+    /// The command `Batch`.
+    pub fn batch(&self, root: LedgerRoot) -> BatchCall {
+        BatchCall {
+            call: self.0.call().to(root),
+        }
+    }
+    /// The command `Raw`.
+    pub fn raw(&self, root: LedgerRoot) -> RawCall {
+        RawCall {
+            call: self.0.call().to(root),
+        }
+    }
+    /// The fact `Arrived`.
+    pub fn arrived(&self, root: LedgerRoot) -> ArrivedCall {
+        ArrivedCall {
+            call: self.0.call().to(root),
+        }
+    }
+    /// The fact `Swept`.
+    pub fn swept(&self, root: LedgerRoot) -> SweptCall {
+        SweptCall {
+            call: self.0.call().to(root),
+        }
+    }
+}
+/// What `Post` answers: accepted, or one of its refusals.
+pub type PostAnswer = ::angzarr_embedded::Answer<
+    ::angzarr_embedded::Accepted<LedgerEvent>,
+    PostRefuses,
+>;
+/// A call of `Post`: a step for each field, then `send` or `send_with`.
+#[must_use = "a call does nothing until it is sent"]
+pub struct PostCall {
+    call: ::angzarr_embedded::markup::Call,
+}
+#[allow(
+    clippy::should_implement_trait,
+    clippy::too_many_lines,
+    clippy::wrong_self_convention
+)]
+impl PostCall {
+    /// Sends it, decided once under `id`.
+    /// A field that it must have and that nobody gave is an error naming it, and
+    /// nothing is sent. An answer that has not come within `limit`, jiff's duration
+    /// or Rust's own, is a failure that says so: sending again under the same id is safe.
+    pub async fn send(
+        self,
+        id: impl Into<::angzarr_embedded::v1::Uuid>,
+        limit: impl Into<::angzarr_embedded::TimeLimit>,
+    ) -> Result<PostAnswer, ::angzarr_embedded::KernelError> {
+        self.send_with(::angzarr_embedded::SendOptions::new(id, limit)).await
+    }
+    /// As `send`, with what else `options` says about the sending.
+    pub async fn send_with(
+        self,
+        options: ::angzarr_embedded::SendOptions<impl Into<::angzarr_embedded::v1::Uuid>>,
+    ) -> Result<PostAnswer, ::angzarr_embedded::KernelError> {
+        let message = Post {};
+        self.call.command(message, options).await
+    }
+}
+/// A call of `Open`: a step for each field, then `send` or `send_with`.
+#[must_use = "a call does nothing until it is sent"]
+pub struct OpenCall {
+    call: ::angzarr_embedded::markup::Call,
+}
+#[allow(
+    clippy::should_implement_trait,
+    clippy::too_many_lines,
+    clippy::wrong_self_convention
+)]
+impl OpenCall {
+    /// Sends it, decided once under `id`.
+    /// A field that it must have and that nobody gave is an error naming it, and
+    /// nothing is sent. An answer that has not come within `limit`, jiff's duration
+    /// or Rust's own, is a failure that says so: sending again under the same id is safe.
+    pub async fn send(
+        self,
+        id: impl Into<::angzarr_embedded::v1::Uuid>,
+        limit: impl Into<::angzarr_embedded::TimeLimit>,
+    ) -> Result<
+        ::angzarr_embedded::Accepted<LedgerEvent>,
+        ::angzarr_embedded::KernelError,
+    > {
+        self.send_with(::angzarr_embedded::SendOptions::new(id, limit)).await
+    }
+    /// As `send`, with what else `options` says about the sending.
+    pub async fn send_with(
+        self,
+        options: ::angzarr_embedded::SendOptions<impl Into<::angzarr_embedded::v1::Uuid>>,
+    ) -> Result<
+        ::angzarr_embedded::Accepted<LedgerEvent>,
+        ::angzarr_embedded::KernelError,
+    > {
+        let message = Open {};
+        self.call.unrefusable(message, options).await
+    }
+}
+/// A call of `Four`: a step for each field, then `send` or `send_with`.
+#[must_use = "a call does nothing until it is sent"]
+pub struct FourCall {
+    call: ::angzarr_embedded::markup::Call,
+}
+#[allow(
+    clippy::should_implement_trait,
+    clippy::too_many_lines,
+    clippy::wrong_self_convention
+)]
+impl FourCall {
+    /// Sends it, decided once under `id`.
+    /// A field that it must have and that nobody gave is an error naming it, and
+    /// nothing is sent. An answer that has not come within `limit`, jiff's duration
+    /// or Rust's own, is a failure that says so: sending again under the same id is safe.
+    pub async fn send(
+        self,
+        id: impl Into<::angzarr_embedded::v1::Uuid>,
+        limit: impl Into<::angzarr_embedded::TimeLimit>,
+    ) -> Result<
+        ::angzarr_embedded::Accepted<LedgerEvent>,
+        ::angzarr_embedded::KernelError,
+    > {
+        self.send_with(::angzarr_embedded::SendOptions::new(id, limit)).await
+    }
+    /// As `send`, with what else `options` says about the sending.
+    pub async fn send_with(
+        self,
+        options: ::angzarr_embedded::SendOptions<impl Into<::angzarr_embedded::v1::Uuid>>,
+    ) -> Result<
+        ::angzarr_embedded::Accepted<LedgerEvent>,
+        ::angzarr_embedded::KernelError,
+    > {
+        let message = Four {};
+        self.call.unrefusable(message, options).await
+    }
+}
+/// A call of `Maybe`: a step for each field, then `send` or `send_with`.
+#[must_use = "a call does nothing until it is sent"]
+pub struct MaybeCall {
+    call: ::angzarr_embedded::markup::Call,
+}
+#[allow(
+    clippy::should_implement_trait,
+    clippy::too_many_lines,
+    clippy::wrong_self_convention
+)]
+impl MaybeCall {
+    /// Sends it, decided once under `id`.
+    /// A field that it must have and that nobody gave is an error naming it, and
+    /// nothing is sent. An answer that has not come within `limit`, jiff's duration
+    /// or Rust's own, is a failure that says so: sending again under the same id is safe.
+    pub async fn send(
+        self,
+        id: impl Into<::angzarr_embedded::v1::Uuid>,
+        limit: impl Into<::angzarr_embedded::TimeLimit>,
+    ) -> Result<
+        ::angzarr_embedded::Accepted<LedgerEvent>,
+        ::angzarr_embedded::KernelError,
+    > {
+        self.send_with(::angzarr_embedded::SendOptions::new(id, limit)).await
+    }
+    /// As `send`, with what else `options` says about the sending.
+    pub async fn send_with(
+        self,
+        options: ::angzarr_embedded::SendOptions<impl Into<::angzarr_embedded::v1::Uuid>>,
+    ) -> Result<
+        ::angzarr_embedded::Accepted<LedgerEvent>,
+        ::angzarr_embedded::KernelError,
+    > {
+        let message = Maybe {};
+        self.call.unrefusable(message, options).await
+    }
+}
+/// A call of `MaybeBoth`: a step for each field, then `send` or `send_with`.
+#[must_use = "a call does nothing until it is sent"]
+pub struct MaybeBothCall {
+    call: ::angzarr_embedded::markup::Call,
+}
+#[allow(
+    clippy::should_implement_trait,
+    clippy::too_many_lines,
+    clippy::wrong_self_convention
+)]
+impl MaybeBothCall {
+    /// Sends it, decided once under `id`.
+    /// A field that it must have and that nobody gave is an error naming it, and
+    /// nothing is sent. An answer that has not come within `limit`, jiff's duration
+    /// or Rust's own, is a failure that says so: sending again under the same id is safe.
+    pub async fn send(
+        self,
+        id: impl Into<::angzarr_embedded::v1::Uuid>,
+        limit: impl Into<::angzarr_embedded::TimeLimit>,
+    ) -> Result<
+        ::angzarr_embedded::Accepted<LedgerEvent>,
+        ::angzarr_embedded::KernelError,
+    > {
+        self.send_with(::angzarr_embedded::SendOptions::new(id, limit)).await
+    }
+    /// As `send`, with what else `options` says about the sending.
+    pub async fn send_with(
+        self,
+        options: ::angzarr_embedded::SendOptions<impl Into<::angzarr_embedded::v1::Uuid>>,
+    ) -> Result<
+        ::angzarr_embedded::Accepted<LedgerEvent>,
+        ::angzarr_embedded::KernelError,
+    > {
+        let message = MaybeBoth {};
+        self.call.unrefusable(message, options).await
+    }
+}
+/// What `Batch` answers: accepted, or one of its refusals.
+pub type BatchAnswer = ::angzarr_embedded::Answer<
+    ::angzarr_embedded::Accepted<LedgerEvent>,
+    PostRefused,
+>;
+/// A call of `Batch`: a step for each field, then `send` or `send_with`.
+#[must_use = "a call does nothing until it is sent"]
+pub struct BatchCall {
+    call: ::angzarr_embedded::markup::Call,
+}
+#[allow(
+    clippy::should_implement_trait,
+    clippy::too_many_lines,
+    clippy::wrong_self_convention
+)]
+impl BatchCall {
+    /// Sends it, decided once under `id`.
+    /// A field that it must have and that nobody gave is an error naming it, and
+    /// nothing is sent. An answer that has not come within `limit`, jiff's duration
+    /// or Rust's own, is a failure that says so: sending again under the same id is safe.
+    pub async fn send(
+        self,
+        id: impl Into<::angzarr_embedded::v1::Uuid>,
+        limit: impl Into<::angzarr_embedded::TimeLimit>,
+    ) -> Result<BatchAnswer, ::angzarr_embedded::KernelError> {
+        self.send_with(::angzarr_embedded::SendOptions::new(id, limit)).await
+    }
+    /// As `send`, with what else `options` says about the sending.
+    pub async fn send_with(
+        self,
+        options: ::angzarr_embedded::SendOptions<impl Into<::angzarr_embedded::v1::Uuid>>,
+    ) -> Result<BatchAnswer, ::angzarr_embedded::KernelError> {
+        let message = Batch {};
+        self.call.command(message, options).await
+    }
+}
+/// A call of `Raw`: a step for each field, then `send` or `send_with`.
+#[must_use = "a call does nothing until it is sent"]
+pub struct RawCall {
+    call: ::angzarr_embedded::markup::Call,
+}
+#[allow(
+    clippy::should_implement_trait,
+    clippy::too_many_lines,
+    clippy::wrong_self_convention
+)]
+impl RawCall {
+    /// Sends it, decided once under `id`.
+    /// A field that it must have and that nobody gave is an error naming it, and
+    /// nothing is sent. An answer that has not come within `limit`, jiff's duration
+    /// or Rust's own, is a failure that says so: sending again under the same id is safe.
+    pub async fn send(
+        self,
+        id: impl Into<::angzarr_embedded::v1::Uuid>,
+        limit: impl Into<::angzarr_embedded::TimeLimit>,
+    ) -> Result<
+        ::angzarr_embedded::Accepted<LedgerEvent>,
+        ::angzarr_embedded::KernelError,
+    > {
+        self.send_with(::angzarr_embedded::SendOptions::new(id, limit)).await
+    }
+    /// As `send`, with what else `options` says about the sending.
+    pub async fn send_with(
+        self,
+        options: ::angzarr_embedded::SendOptions<impl Into<::angzarr_embedded::v1::Uuid>>,
+    ) -> Result<
+        ::angzarr_embedded::Accepted<LedgerEvent>,
+        ::angzarr_embedded::KernelError,
+    > {
+        let message = Raw {};
+        self.call.unrefusable(message, options).await
+    }
+}
+/// A call of `Arrived`: a step for each field, then `send` or `send_with`.
+#[must_use = "a call does nothing until it is sent"]
+pub struct ArrivedCall {
+    call: ::angzarr_embedded::markup::Call,
+}
+#[allow(
+    clippy::should_implement_trait,
+    clippy::too_many_lines,
+    clippy::wrong_self_convention
+)]
+impl ArrivedCall {
+    /// Records it, once under `id`, its sender's name for it.
+    /// A field that it must have and that nobody gave is an error naming it, and
+    /// nothing is sent. An answer that has not come within `limit`, jiff's duration
+    /// or Rust's own, is a failure that says so: sending again under the same id is safe.
+    pub async fn send(
+        self,
+        id: &str,
+        limit: impl Into<::angzarr_embedded::TimeLimit>,
+    ) -> Result<
+        ::angzarr_embedded::Accepted<LedgerEvent>,
+        ::angzarr_embedded::KernelError,
+    > {
+        self.send_with(::angzarr_embedded::SendOptions::new(id, limit)).await
+    }
+    /// As `send`, with what else `options` says about the sending.
+    pub async fn send_with(
+        self,
+        options: ::angzarr_embedded::SendOptions<&str>,
+    ) -> Result<
+        ::angzarr_embedded::Accepted<LedgerEvent>,
+        ::angzarr_embedded::KernelError,
+    > {
+        let message = Arrived {};
+        self.call.fact(message, options).await
+    }
+}
+/// A call of `Swept`: a step for each field, then `send` or `send_with`.
+#[must_use = "a call does nothing until it is sent"]
+pub struct SweptCall {
+    call: ::angzarr_embedded::markup::Call,
+}
+#[allow(
+    clippy::should_implement_trait,
+    clippy::too_many_lines,
+    clippy::wrong_self_convention
+)]
+impl SweptCall {
+    /// Records it, once under `id`, its sender's name for it.
+    /// A field that it must have and that nobody gave is an error naming it, and
+    /// nothing is sent. An answer that has not come within `limit`, jiff's duration
+    /// or Rust's own, is a failure that says so: sending again under the same id is safe.
+    pub async fn send(
+        self,
+        id: &str,
+        limit: impl Into<::angzarr_embedded::TimeLimit>,
+    ) -> Result<
+        ::angzarr_embedded::Accepted<LedgerEvent>,
+        ::angzarr_embedded::KernelError,
+    > {
+        self.send_with(::angzarr_embedded::SendOptions::new(id, limit)).await
+    }
+    /// As `send`, with what else `options` says about the sending.
+    pub async fn send_with(
+        self,
+        options: ::angzarr_embedded::SendOptions<&str>,
+    ) -> Result<
+        ::angzarr_embedded::Accepted<LedgerEvent>,
+        ::angzarr_embedded::KernelError,
+    > {
+        let message = Swept {};
+        self.call.fact(message, options).await
+    }
+}
+/// Calls to `audit`: the coordinator of another program that has it, or of this one. It opens no connection and never sends again by itself.
+#[derive(Clone)]
+pub struct AuditClient(::angzarr_embedded::markup::Client);
+#[allow(
+    clippy::should_implement_trait,
+    clippy::too_many_lines,
+    clippy::wrong_self_convention
+)]
+impl AuditClient {
+    /// The client over `calls`: tonic's client, or the application itself.
+    pub fn new(
+        calls: impl ::angzarr_embedded::CommandHandlerCoordinatorService + 'static,
+    ) -> Self {
+        AuditClient(::angzarr_embedded::markup::Client::new(calls))
+    }
+    /// The command `RunAudit`.
+    pub fn run_audit(&self, root: AuditRoot) -> RunAuditCall {
+        RunAuditCall {
+            call: self.0.call().to(root),
+        }
+    }
+}
+/// What `RunAudit` answers: accepted, or one of its refusals.
+pub type RunAuditAnswer = ::angzarr_embedded::Answer<
+    ::angzarr_embedded::Accepted<AuditEvent>,
+    RunAuditRefuses,
+>;
+/// A call of `RunAudit`: a step for each field, then `send` or `send_with`.
+#[must_use = "a call does nothing until it is sent"]
+pub struct RunAuditCall {
+    call: ::angzarr_embedded::markup::Call,
+}
+#[allow(
+    clippy::should_implement_trait,
+    clippy::too_many_lines,
+    clippy::wrong_self_convention
+)]
+impl RunAuditCall {
+    /// Sends it, decided once under `id`.
+    /// A field that it must have and that nobody gave is an error naming it, and
+    /// nothing is sent. An answer that has not come within `limit`, jiff's duration
+    /// or Rust's own, is a failure that says so: sending again under the same id is safe.
+    pub async fn send(
+        self,
+        id: impl Into<::angzarr_embedded::v1::Uuid>,
+        limit: impl Into<::angzarr_embedded::TimeLimit>,
+    ) -> Result<RunAuditAnswer, ::angzarr_embedded::KernelError> {
+        self.send_with(::angzarr_embedded::SendOptions::new(id, limit)).await
+    }
+    /// As `send`, with what else `options` says about the sending.
+    pub async fn send_with(
+        self,
+        options: ::angzarr_embedded::SendOptions<impl Into<::angzarr_embedded::v1::Uuid>>,
+    ) -> Result<RunAuditAnswer, ::angzarr_embedded::KernelError> {
+        let message = RunAudit {};
+        self.call.command(message, options).await
+    }
+}
 /// The prost settings this layer is generated for, checked against
 /// the wire types: bytes as `Vec<u8>`, maps as `BTreeMap`.
 mod wire_settings {
@@ -2016,17 +2595,6 @@ const _: fn(&crate::wire::PostRefused) = |wire| {
     wire_settings::bytes(&wire.data);
     wire_settings::map(&wire.table);
 };
-impl ::angzarr_embedded::markup::DomainMessage for LedgerState {
-    type Wire = crate::wire::LedgerState;
-    fn to_wire(&self) -> crate::wire::LedgerState {
-        crate::wire::LedgerState::from(self.clone())
-    }
-    fn from_wire(
-        wire: crate::wire::LedgerState,
-    ) -> Result<Self, ::angzarr_embedded::WireError> {
-        LedgerState::try_from(wire)
-    }
-}
 impl ::angzarr_embedded::markup::DomainMessage for Post {
     type Wire = crate::wire::Post;
     fn to_wire(&self) -> crate::wire::Post {
@@ -2223,17 +2791,6 @@ impl ::angzarr_embedded::markup::DomainMessage for Closed {
         Closed::try_from(wire)
     }
 }
-impl ::angzarr_embedded::markup::DomainMessage for AuditState {
-    type Wire = crate::wire::AuditState;
-    fn to_wire(&self) -> crate::wire::AuditState {
-        crate::wire::AuditState::from(self.clone())
-    }
-    fn from_wire(
-        wire: crate::wire::AuditState,
-    ) -> Result<Self, ::angzarr_embedded::WireError> {
-        AuditState::try_from(wire)
-    }
-}
 impl ::angzarr_embedded::markup::DomainMessage for RunAudit {
     type Wire = crate::wire::RunAudit;
     fn to_wire(&self) -> crate::wire::RunAudit {
@@ -2257,8 +2814,8 @@ impl ::angzarr_embedded::markup::DomainMessage for Audited {
     }
 }
 
-/// Ledger: the interface of `kinds.v1.LedgerState`, generated from its protos:
-/// its first implementation, `DefaultLedger`, is yours (`angzarr scaffold rust`
+/// Ledger: the interface of `kinds.v1.Ledger`, generated from its protos: its
+/// first implementation, `DefaultLedger`, is yours (`angzarr scaffold rust`
 /// writes it once), and the generated adapter (`adapters::Ledger`, generic over
 /// its implementation, `DefaultLedger` unless another is named) carries the
 /// markup and calls it.
@@ -2269,11 +2826,6 @@ impl ::angzarr_embedded::markup::DomainMessage for Audited {
 /// several, `then` a step deciding more once they are applied). Each `apply_`
 /// folds an event into the state, and only assigns it; its `PageContext` says
 /// where and when the event was recorded (its sequence and `EventMeta`).
-///
-/// `snapshot` and `restore` are its snapshots, its state as the anchor's domain
-/// type, which angzarr-embedded stores as the anchor's wire type and resumes a
-/// fresh implementation from (`markup::Snapshots`). Their defaults take none;
-/// overriding both opts in.
 #[allow(clippy::result_large_err)]
 pub trait Ledger: Sized + ::core::default::Default + ::core::clone::Clone + ::core::fmt::Debug + ::core::marker::Send + ::core::marker::Sync + 'static {
     fn post(&self, cmd: &Post, ctx: &Context) -> Result<PostEmits<Self>, Failed<PostRefuses>>;
@@ -2305,21 +2857,10 @@ pub trait Ledger: Sized + ::core::default::Default + ::core::clone::Clone + ::co
     fn apply_cleared(state: &mut Self, event: &Cleared, page: &PageContext<'_>);
 
     fn apply_closed(state: &mut Self, event: &Closed, page: &PageContext<'_>);
-
-    fn snapshot(&self) -> Option<LedgerState> {
-        None
-    }
-
-    fn restore(&mut self, state: LedgerState) -> Result<(), Report> {
-        let _ = state;
-        Err(Report::of(&::angzarr_embedded::NotSnapshotted::of::<
-            <LedgerState as ::angzarr_embedded::markup::DomainMessage>::Wire,
-        >()))
-    }
 }
 
-/// Audit: the interface of `kinds.v1.AuditState`, generated from its protos:
-/// its first implementation, `DefaultAudit`, is yours (`angzarr scaffold rust`
+/// Audit: the interface of `kinds.v1.Audit`, generated from its protos: its
+/// first implementation, `DefaultAudit`, is yours (`angzarr scaffold rust`
 /// writes it once), and the generated adapter (`adapters::Audit`, generic over
 /// its implementation, `DefaultAudit` unless another is named) carries the
 /// markup and calls it.
@@ -2330,11 +2871,6 @@ pub trait Ledger: Sized + ::core::default::Default + ::core::clone::Clone + ::co
 /// several, `then` a step deciding more once they are applied). Each `apply_`
 /// folds an event into the state, and only assigns it; its `PageContext` says
 /// where and when the event was recorded (its sequence and `EventMeta`).
-///
-/// `snapshot` and `restore` are its snapshots, its state as the anchor's domain
-/// type, which angzarr-embedded stores as the anchor's wire type and resumes a
-/// fresh implementation from (`markup::Snapshots`). Their defaults take none;
-/// overriding both opts in.
 #[allow(clippy::result_large_err)]
 pub trait Audit: Sized + ::core::default::Default + ::core::clone::Clone + ::core::fmt::Debug + ::core::marker::Send + ::core::marker::Sync + 'static {
     fn run_audit(
@@ -2344,17 +2880,6 @@ pub trait Audit: Sized + ::core::default::Default + ::core::clone::Clone + ::cor
     ) -> Result<RunAuditEmits<Self>, Failed<RunAuditRefuses>>;
 
     fn apply_audited(state: &mut Self, event: &Audited, page: &PageContext<'_>);
-
-    fn snapshot(&self) -> Option<AuditState> {
-        None
-    }
-
-    fn restore(&mut self, state: AuditState) -> Result<(), Report> {
-        let _ = state;
-        Err(Report::of(&::angzarr_embedded::NotSnapshotted::of::<
-            <AuditState as ::angzarr_embedded::markup::DomainMessage>::Wire,
-        >()))
-    }
 }
 
 /// LedgerView: the interface of `kinds.v1.LedgerView`, generated from its
@@ -2368,6 +2893,10 @@ pub trait Audit: Sized + ::core::default::Default + ::core::clone::Clone + ::cor
 /// (`ctx.stream()` says which), returning its `Bug` when the projection fails:
 /// dead-lettered at once, or, marked `retryable` (a dependency down for now),
 /// retried with capped backoff first.
+///
+/// `stream_deleted` and `stream_ended` answer the delete and the end of a
+/// stream it follows. Until it is written, each fails as unimplemented, and
+/// leaves a dead letter: with nothing to do, say so in one line.
 #[allow(clippy::result_large_err)]
 pub trait LedgerView: ::core::marker::Send + 'static {
     fn posted(
@@ -2381,6 +2910,22 @@ pub trait LedgerView: ::core::marker::Send + 'static {
         event: &Audited,
         ctx: &ProjectionContext,
     ) -> impl std::future::Future<Output = Result<(), Bug>> + Send;
+
+    fn stream_deleted(
+        &mut self,
+        ctx: &ProjectionContext,
+    ) -> impl std::future::Future<Output = Result<(), Bug>> + Send {
+        let _ = ctx;
+        async { Err(Bug::unwritten("io.angzarr.v1.StreamDeleted")) }
+    }
+
+    fn stream_ended(
+        &mut self,
+        ctx: &ProjectionContext,
+    ) -> impl std::future::Future<Output = Result<(), Bug>> + Send {
+        let _ = ctx;
+        async { Err(Bug::unwritten("io.angzarr.v1.StreamEnded")) }
+    }
 }
 
 /// Tally: the interface of `kinds.v1.Tally`, generated from its protos: its
@@ -2393,6 +2938,10 @@ pub trait LedgerView: ::core::marker::Send + 'static {
 /// (`ctx.stream()` says which), returning its `Bug` when the projection fails:
 /// dead-lettered at once, or, marked `retryable` (a dependency down for now),
 /// retried with capped backoff first.
+///
+/// `stream_deleted` and `stream_ended` answer the delete and the end of a
+/// stream it follows. Until it is written, each fails as unimplemented, and
+/// leaves a dead letter: with nothing to do, say so in one line.
 #[allow(clippy::result_large_err)]
 pub trait Tally: ::core::marker::Send + 'static {
     fn posted(
@@ -2406,20 +2955,31 @@ pub trait Tally: ::core::marker::Send + 'static {
         event: &Noted,
         ctx: &ProjectionContext,
     ) -> impl std::future::Future<Output = Result<(), Bug>> + Send;
+
+    fn stream_deleted(
+        &mut self,
+        ctx: &ProjectionContext,
+    ) -> impl std::future::Future<Output = Result<(), Bug>> + Send {
+        let _ = ctx;
+        async { Err(Bug::unwritten("io.angzarr.v1.StreamDeleted")) }
+    }
+
+    fn stream_ended(
+        &mut self,
+        ctx: &ProjectionContext,
+    ) -> impl std::future::Future<Output = Result<(), Bug>> + Send {
+        let _ = ctx;
+        async { Err(Bug::unwritten("io.angzarr.v1.StreamEnded")) }
+    }
 }
 
-/// What LedgerAuditPolicy sends, as its `sends` in the proto declares: the marker its reactions' `Outputs` carry.
+/// What LedgerAuditPolicy sends, as its `sends` in the proto declares: the marker its `Outputs` carry.
 pub enum LedgerAuditPolicySends {}
 impl ::angzarr_embedded::markup::Sends<RunAudit> for LedgerAuditPolicySends {}
+impl ::angzarr_embedded::markup::Sends<Arrived> for LedgerAuditPolicySends {}
 impl ::angzarr_embedded::markup::Sends<::angzarr_embedded::markup::Unsendable>
 for LedgerAuditPolicySends {}
-/// What LedgerAuditPolicy's refusal callback answers, as its `sends` in the proto declares: the marker its `Outputs` carry.
-pub enum LedgerAuditPolicyRefusalSends {}
-impl ::angzarr_embedded::markup::Sends<RunAudit> for LedgerAuditPolicyRefusalSends {}
-impl ::angzarr_embedded::markup::Sends<Arrived> for LedgerAuditPolicyRefusalSends {}
-impl ::angzarr_embedded::markup::Sends<::angzarr_embedded::markup::Unsendable>
-for LedgerAuditPolicyRefusalSends {}
-/// A command LedgerAuditPolicy sends that can refuse: what its refusal callback is handed refused.
+/// A command LedgerAuditPolicy sends that can be refused: what its refusal callback is handed.
 #[derive(Clone, Debug, PartialEq)]
 pub enum LedgerAuditPolicyCommand {
     RunAudit(RunAudit),
@@ -2430,7 +2990,7 @@ impl From<RunAudit> for LedgerAuditPolicyCommand {
     }
 }
 impl ::angzarr_embedded::Payload for LedgerAuditPolicyCommand {
-    fn to_any(&self) -> ::angzarr_embedded::Any {
+    fn into_any(self) -> ::angzarr_embedded::Any {
         match self {
             LedgerAuditPolicyCommand::RunAudit(value) => {
                 ::angzarr_embedded::markup::pack_message(value)
@@ -2443,7 +3003,11 @@ impl ::angzarr_embedded::Payload for LedgerAuditPolicyCommand {
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<
             RunAudit,
         >(any)? {
-            return Ok(LedgerAuditPolicyCommand::RunAudit(value));
+            return Ok(
+                LedgerAuditPolicyCommand::RunAudit(
+                    ::std::sync::Arc::unwrap_or_clone(value),
+                ),
+            );
         }
         Err(::angzarr_embedded::PayloadError::UnknownType {
             type_url: any.type_url.clone(),
@@ -2453,74 +3017,48 @@ impl ::angzarr_embedded::Payload for LedgerAuditPolicyCommand {
         [::angzarr_embedded::markup::type_url_of::<RunAudit>()].to_vec()
     }
 }
-/// A typed refusal of a command LedgerAuditPolicy sends: what its one refusal callback is handed.
+/// Why a command LedgerAuditPolicy sent was refused: what its one refusal callback is handed.
 #[derive(Clone, Debug, PartialEq)]
 pub enum LedgerAuditPolicyRefusal {
     PostRefused(PostRefused),
     Unreasoned(Unreasoned),
 }
-impl From<PostRefused> for LedgerAuditPolicyRefusal {
-    fn from(value: PostRefused) -> Self {
-        LedgerAuditPolicyRefusal::PostRefused(value)
-    }
-}
-impl From<Unreasoned> for LedgerAuditPolicyRefusal {
-    fn from(value: Unreasoned) -> Self {
-        LedgerAuditPolicyRefusal::Unreasoned(value)
-    }
-}
-impl ::angzarr_embedded::Payload for LedgerAuditPolicyRefusal {
-    fn to_any(&self) -> ::angzarr_embedded::Any {
-        match self {
-            LedgerAuditPolicyRefusal::PostRefused(value) => {
-                ::angzarr_embedded::markup::pack_message(value)
-            }
-            LedgerAuditPolicyRefusal::Unreasoned(value) => {
-                ::angzarr_embedded::markup::pack_message(value)
-            }
-        }
-    }
-    fn from_any(
-        any: &::angzarr_embedded::Any,
-    ) -> Result<Self, ::angzarr_embedded::PayloadError> {
-        if let Some(value) = ::angzarr_embedded::markup::decode_message::<
-            PostRefused,
-        >(any)? {
-            return Ok(LedgerAuditPolicyRefusal::PostRefused(value));
-        }
-        if let Some(value) = ::angzarr_embedded::markup::decode_message::<
-            Unreasoned,
-        >(any)? {
-            return Ok(LedgerAuditPolicyRefusal::Unreasoned(value));
-        }
-        Err(::angzarr_embedded::PayloadError::UnknownType {
-            type_url: any.type_url.clone(),
-        })
-    }
-    fn type_urls() -> Vec<String> {
-        [
-            ::angzarr_embedded::markup::type_url_of::<PostRefused>(),
-            ::angzarr_embedded::markup::type_url_of::<Unreasoned>(),
-        ]
-            .to_vec()
-    }
-}
 impl LedgerAuditPolicyRefusal {
-    /// The command refused and the refusal it was refused with,
-    /// read from the answer the policy's refusal callback is
-    /// handed. A bug when the answer holds neither as the policy's:
-    /// the kernel hands the callback only a typed refusal of a
-    /// command the policy sent, and refuses an output it does not
-    /// send.
+    /// The refused command and its refusal, read from what the
+    /// policy's refusal callback is handed. A bug when it holds
+    /// neither as the policy's: the kernel hands the callback only
+    /// a refusal of a command the policy sent.
     pub fn read(
         refused: &Refused,
     ) -> Result<(LedgerAuditPolicyCommand, LedgerAuditPolicyRefusal), Bug> {
         use ::angzarr_embedded::Payload as _;
         let command = LedgerAuditPolicyCommand::from_any(refused.command_payload())
             .map_err(|_| Bug::new("refused-command-unknown"))?;
-        let refusal = LedgerAuditPolicyRefusal::from_any(refused.refusal_object())
-            .map_err(|_| Bug::new("refusal-unknown"))?;
-        Ok((command, refusal))
+        if let Some(value) = ::angzarr_embedded::markup::decode_message::<
+            PostRefused,
+        >(refused.refusal_object())
+            .map_err(|_| Bug::new("refusal-unknown"))?
+        {
+            return Ok((
+                command,
+                LedgerAuditPolicyRefusal::PostRefused(
+                    ::std::sync::Arc::unwrap_or_clone(value),
+                ),
+            ));
+        }
+        if let Some(value) = ::angzarr_embedded::markup::decode_message::<
+            Unreasoned,
+        >(refused.refusal_object())
+            .map_err(|_| Bug::new("refusal-unknown"))?
+        {
+            return Ok((
+                command,
+                LedgerAuditPolicyRefusal::Unreasoned(
+                    ::std::sync::Arc::unwrap_or_clone(value),
+                ),
+            ));
+        }
+        Err(Bug::new("refusal-unknown"))
     }
 }
 
@@ -2535,16 +3073,23 @@ impl LedgerAuditPolicyRefusal {
 /// `Outputs`: what it sends its target, a command or a fact the target
 /// declares, each sent in the arm the target declares and to the root its type
 /// allows: `send` for a type naming its stream by its `(root)` field, `send_to`
-/// with a root of the target's aggregate for one naming none. `Outputs` take
-/// only what its `sends` lists: anything else does not compile. Or its `Bug`: a
-/// defect, since a policy reacts to events the application's own aggregates
-/// recorded, dead-lettered at once, or, marked `retryable` (a dependency down
-/// for now), reacted to again with capped backoff first. Its one `refused`
-/// callback, required when a command it sends can refuse, takes the command
-/// refused, a choice of exactly those commands, and the refusal, a choice of
-/// exactly their refusal messages (a missing arm does not compile), and answers
-/// as a reaction does, its `Outputs` of what its `sends` lists, or its `Bug`:
-/// it cannot decline.
+/// with a root of the target's aggregate for one naming none, `send_to_any`
+/// with a root of any aggregate for a fact that any may take, `delete` with the
+/// root of a stream to delete. `Outputs` take only what its `sends` lists:
+/// anything else does not compile. Or its `Bug`: a defect, since a policy
+/// reacts to events the application's own aggregates recorded, dead-lettered at
+/// once, or, marked `retryable` (a dependency down for now), reacted to again
+/// with capped backoff first. Its one `refused` callback, required when a
+/// command it sends can be refused, takes the refused command, a choice of
+/// exactly those commands, and its refusal, a choice of exactly those there can
+/// be (a missing arm does not compile), and answers its compensation: a fact of
+/// the aggregate it follows that its `sends` lists, or nothing. It names no
+/// target: the fact goes to the stream whose event caused the command. Or it
+/// answers its `Bug`: it cannot decline.
+///
+/// `stream_deleted` and `stream_ended` answer the delete and the end of a
+/// stream it follows. Until it is written, each fails as unimplemented, and
+/// leaves a dead letter: with nothing to do, say so in one line.
 #[allow(clippy::result_large_err)]
 pub trait LedgerAuditPolicy: Sized + ::core::marker::Send + ::core::marker::Sync + 'static {
     fn noted(
@@ -2558,5 +3103,15 @@ pub trait LedgerAuditPolicy: Sized + ::core::marker::Send + ::core::marker::Sync
         command: LedgerAuditPolicyCommand,
         refusal: LedgerAuditPolicyRefusal,
         ctx: &Refused,
-    ) -> Result<Outputs<LedgerAuditPolicyRefusalSends>, Bug>;
+    ) -> Result<Option<Arrived>, Bug>;
+
+    fn stream_deleted(&self, ctx: &PolicyContext) -> Result<Outputs<LedgerAuditPolicySends>, Bug> {
+        let _ = ctx;
+        Err(Bug::unwritten("io.angzarr.v1.StreamDeleted"))
+    }
+
+    fn stream_ended(&self, ctx: &PolicyContext) -> Result<Outputs<LedgerAuditPolicySends>, Bug> {
+        let _ = ctx;
+        Err(Bug::unwritten("io.angzarr.v1.StreamEnded"))
+    }
 }

@@ -1,5 +1,5 @@
-//! What this crate links directly: diagnostic, proto and ports, and
-//! `prost-types`; a new direct dependency fails here. Its whole closure
+//! What this crate links directly: diagnostic, proto, the component
+//! contract's messages and ports, and `prost-types`; a new direct dependency fails here. Its whole closure
 //! (nothing above ports, no transport and no runtime) is pinned by
 //! angzarr-coordinator's tests/it/dependencies.rs, whose closure holds this
 //! crate's, and its wasm32 build by angzarr-coordinator's tests/it/wasm.rs.
@@ -39,7 +39,7 @@ fn direct() -> BTreeSet<String> {
         .collect()
 }
 
-/// Directly, the two angzarr crates, `coded-diagnostic` and `prost-types` (for `Any`), and
+/// Directly, the three angzarr crates, `coded-diagnostic` and `prost-types` (for `Any`), and
 /// no other third-party crate.
 #[test]
 fn base_links_no_third_party_crate_of_its_own_but_prost_types() {
@@ -47,7 +47,7 @@ fn base_links_no_third_party_crate_of_its_own_but_prost_types() {
         .into_iter()
         .filter(|name| name != env!("CARGO_PKG_NAME"))
         .collect();
-    let allowed: BTreeSet<_> = ["angzarr-proto", "angzarr-ports"]
+    let allowed: BTreeSet<_> = ["angzarr-proto", "angzarr-proto-component", "angzarr-ports"]
         .iter()
         .chain(&["coded-diagnostic", "prost-types"])
         .map(ToString::to_string)

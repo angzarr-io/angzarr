@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use criterion::{BenchmarkId, Criterion, Throughput};
+use file_system::Fs;
 
 use crate::backing::{next_root, report_statements, runtime, Backing, Entry, Snapshots, Via};
 
@@ -69,7 +70,7 @@ fn cell(c: &mut Criterion, backing: Backing, streams: u64, concurrent: bool) {
                 statements += entry.store().round_trips() - before;
                 commands += COMMANDS;
                 drop(entry);
-                let _ = std::fs::remove_file(&path);
+                let _ = crate::backing::real().remove_file(&path);
             }
             total
         });

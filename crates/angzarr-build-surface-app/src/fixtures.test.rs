@@ -2,8 +2,10 @@
 //! client sends them, and two ways to run them: the pipeline on one stream
 //! in memory, with no store (`Stream::execute`, test support), and the
 //! kernel over angzarr-ports' in-memory store, as an application does;
-//! and the timer and runner a retry test drives the kernel or a bus with.
+//! and the timer and runner a retry test drives the kernel with.
 
+use angzarr_embedded::Settings;
+use angzarr_proto::time::SignedDuration;
 use std::convert::Infallible;
 use std::future::Future;
 use std::pin::Pin;
@@ -11,14 +13,16 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
 
+use angzarr_embedded::angzarr_bus;
 use angzarr_embedded::markup::{self, DomainMessage};
+use angzarr_embedded::testing::Attended;
 use angzarr_embedded::testing::{MemoryStore, block_on_ready};
 use angzarr_embedded::v1::{
     ClientProvenance, CommandBook, CommandPage, Cover, EventPage, Uuid, command_page,
 };
 use angzarr_embedded::{
-    Aggregate, Answer, Any, EventStore, Executed, Failure, Kernel, MemoryDeadLetters, OnRetryable,
-    Payload, Registry, Rejected, Sampled, Stream, StreamRef, Timestamp, Upcaster, Wait,
+    Aggregate, Answer, Any, EventStore, Executed, Failure, Kernel, Letter, OnRetryable, Payload,
+    Registry, Rejected, Stream, StreamRef, Time, Timestamp, Upcaster,
 };
 
 use crate::adapters;
@@ -31,12 +35,12 @@ pub fn root() -> Uuid {
 }
 
 pub fn at(seconds: i64) -> Timestamp {
-    Timestamp { seconds, nanos: 0 }
+    Timestamp::constant(seconds, 0)
 }
 
 /// A domain value as the `Any` it travels as.
 pub fn any<M: DomainMessage>(message: M) -> Any {
-    markup::pack_message(&message)
+    markup::pack_message(message)
 }
 
 /// The generated aggregates, each registered by its generated function,
@@ -80,6 +84,8 @@ pub fn generated_with(projectors: Projectors) -> Registry {
         crate::default_buy_in_wallet_policy::DefaultBuyInWalletPolicy,
     )
     .unwrap();
+    crate::register_lamp_policy(&mut registry, crate::default_lamp_policy::DefaultLampPolicy)
+        .unwrap();
     crate::register_balances(&mut registry, projectors.balances).unwrap();
     crate::register_lights(&mut registry, projectors.lights).unwrap();
     registry
@@ -110,7 +116,7 @@ pub fn send(aggregate: &str, n: u8, payload: Any, correlation: Option<Uuid>) -> 
     }
 }
 
-/// Execute `book` (command `n`, sampled at `n` seconds) on `stream`: the
+/// Execute `book` (command `n`, handled at `n` seconds) on `stream`: the
 /// events it committed, as the `Any`s they are stored as, or why it was
 /// refused.
 pub fn execute<D: Aggregate>(
@@ -119,14 +125,12 @@ pub fn execute<D: Aggregate>(
     n: u8,
     book: CommandBook,
 ) -> Result<Vec<Any>, Failure<Rejected>> {
-    let sampled = Sampled {
-        now: at(i64::from(n)),
-        command_id: Uuid::from_bytes([0x07; 16]),
-    };
-    let log = MemoryDeadLetters::new();
-    let executed = block_on_ready(stream.execute(book, registry, &sampled, &log));
+    let executed = block_on_ready(stream.execute(book, registry, now(n)));
     match executed? {
-        Executed::Applied(events) => Ok(events.iter().map(|e| e.event().to_any()).collect()),
+        Executed::Applied(events) => Ok(events
+            .iter()
+            .map(|e| e.event().clone().into_any())
+            .collect()),
         Executed::Duplicate(_) => panic!("command {n} is new"),
     }
 }
@@ -134,7 +138,7 @@ pub fn execute<D: Aggregate>(
 /// Run command `n` on `stream`, as [`execute`], with no correlation.
 pub fn run<D: Aggregate>(
     stream: &mut Stream<D>,
-    registry: &Registry,
+    registry: &Arc<Registry>,
     n: u8,
     payload: Any,
 ) -> Result<Vec<Any>, Failure<Rejected>> {
@@ -147,7 +151,7 @@ pub fn stream<D: Aggregate>() -> Stream<D> {
 }
 
 /// A wallet opened with `bonus` by command 1.
-pub fn opened(registry: &Registry, bonus: i64) -> Stream<adapters::Wallet> {
+pub fn opened(registry: &Arc<Registry>, bonus: i64) -> Stream<adapters::Wallet> {
     let mut wallet = stream();
     run(&mut wallet, registry, 1, any(crate::domain::Open { bonus })).unwrap();
     wallet
@@ -158,9 +162,10 @@ pub fn opened(registry: &Registry, bonus: i64) -> Stream<adapters::Wallet> {
 #[track_caller]
 pub fn refusal(failure: Failure<Rejected>) -> WalletRefused {
     match failure {
-        Failure::Rejected(rejected) => rejected
-            .refusal::<WalletRefused>()
-            .expect("the wallet's typed refusal"),
+        Failure::Rejected(rejected) => {
+            let refused = rejected.refusal::<WalletRefused>();
+            std::sync::Arc::unwrap_or_clone(refused.expect("the wallet's typed refusal"))
+        }
         other => panic!("refused by the aggregate, not {other:?}"),
     }
 }
@@ -168,48 +173,62 @@ pub fn refusal(failure: Failure<Rejected>) -> WalletRefused {
 /// The store the kernel runs on in these tests: angzarr-ports' in memory.
 pub type Mem = MemoryStore;
 
-/// What a call sampled at `n` seconds samples.
-pub fn sampled(n: u8) -> Sampled {
-    Sampled {
-        now: at(i64::from(n)),
-        command_id: Uuid::from_bytes([0x70 | n; 16]),
-    }
+/// When the call `n` is handled: at `n` seconds.
+pub fn now(n: u8) -> Timestamp {
+    at(i64::from(n))
 }
 
-/// Handle `book` (sampled at `n` seconds) through the kernel and `store`,
-/// as an application does, retrying nothing; `log` gets the dead letters.
+/// Handle `book` (at `n` seconds) through the kernel and `store`,
+/// its handlers running, every reaction run before this returns, retrying
+/// nothing.
 pub fn handle<D: Aggregate>(
     store: &Mem,
-    registry: &Registry,
-    log: &MemoryDeadLetters,
+    registry: &Arc<Registry>,
     n: u8,
     book: CommandBook,
 ) -> Result<Answer, Failure<Infallible>> {
-    let kernel = Kernel::new(registry)
-        .log_with(log)
-        .on_retryable(angzarr_embedded::OnRetryable {
+    reported::<D>(store, registry, n, book, &Reports::new())
+}
+
+/// [`handle`], the handlers' failures kept in `reports`.
+pub fn reported<D: Aggregate>(
+    store: &Mem,
+    registry: &Arc<Registry>,
+    n: u8,
+    book: CommandBook,
+    reports: &Reports,
+) -> Result<Answer, Failure<Infallible>> {
+    let kernel = Attended::new(Kernel::new(Settings::new(registry.clone()).on_retryable(
+        angzarr_embedded::OnRetryable {
             max_retries: 0,
             ..angzarr_embedded::OnRetryable::default()
-        });
-    block_on_ready(kernel.handle::<D, _>(store, book, &sampled(n)))
+        },
+    )))
+    .told(reports.told());
+    block_on_ready(kernel.handle::<D, _>(store, book, now(n)))
 }
 
 /// Command `n`, `payload`, to the `D` stream at `root`, handled as
 /// [`handle`] handles it; panics if it is refused.
 pub fn accept<D: Aggregate>(
     store: &Mem,
-    registry: &Registry,
+    registry: &Arc<Registry>,
     n: u8,
     payload: Any,
     root: Uuid,
 ) -> Result<(), Failure<Infallible>> {
     let mut book = send(D::NAME, n, payload, None);
     book.cover.as_mut().unwrap().root = Some(root);
-    let log = MemoryDeadLetters::new();
-    match handle::<D>(store, registry, &log, n, book)? {
+    match handle::<D>(store, registry, n, book)? {
         Answer::Accepted(_) => Ok(()),
         Answer::Refused(rejected) => panic!("command {n} is accepted, not {rejected:?}"),
     }
+}
+
+/// Every dead letter `store` holds.
+pub fn letters(store: &Mem) -> Vec<Letter> {
+    use angzarr_embedded::DeadLetterStore as _;
+    block_on_ready(store.letters(None, None, None, 10)).expect("read")
 }
 
 /// The stored pages of the stream at `cover`; `None` when it has none.
@@ -222,9 +241,8 @@ pub fn pages(store: &Mem, cover: &Cover) -> Option<Vec<EventPage>> {
 // ------------------------------------------------------------ retries
 
 /// Waits that end as soon as everything else ready has run (one yield),
-/// each backoff kept: the kernel's and the bus's timer, so every retry
-/// runs now and in order, and a bus's poll loop never starves its
-/// deliveries.
+/// each backoff kept: the kernel's timer, so every retry runs now and in
+/// order.
 #[derive(Default)]
 pub struct Waits(Mutex<Vec<Duration>>);
 
@@ -250,8 +268,8 @@ impl Waits {
     }
 }
 
-impl Wait for Waits {
-    fn wait(&self, backoff: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+impl Time for Waits {
+    fn sleep(&self, backoff: Duration) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
         self.0.lock().unwrap().push(backoff);
         Box::pin(YieldOnce(false))
     }
@@ -259,22 +277,32 @@ impl Wait for Waits {
     fn draw(&self) -> f64 {
         0.0
     }
+
+    fn now(&self) -> angzarr_embedded::Timestamp {
+        angzarr_embedded::Timestamp::UNIX_EPOCH
+    }
+
+    fn steady(&self) -> Duration {
+        Duration::ZERO
+    }
 }
 
 /// Two retries, 10 ms doubling, no jitter.
 pub fn two_retries() -> OnRetryable {
     OnRetryable {
         max_retries: 2,
-        initial_backoff: Duration::from_millis(10),
-        multiplier: 2.0,
-        max_backoff: Duration::from_secs(1),
-        jitter: 0.0,
+        backoff: angzarr_embedded::Backoff {
+            initial: SignedDuration::from_millis(10),
+            multiplier: 2.0,
+            max: SignedDuration::from_secs(1),
+            jitter: 0.0,
+        },
         ..OnRetryable::default()
     }
 }
 
 /// Run `future` on this thread to its end, parked while it waits, woken
-/// by its own wakes: the bus needs no runtime of angzarr's.
+/// by its own wakes: the kernel needs no runtime of angzarr's.
 pub fn block_on<F: Future>(future: F) -> F::Output {
     struct Unpark(std::thread::Thread);
     impl Wake for Unpark {
@@ -290,5 +318,49 @@ pub fn block_on<F: Future>(future: F) -> F::Output {
             return out;
         }
         std::thread::park();
+    }
+}
+
+/// The failures the handlers of an [`Attended`] reported, kept in the order
+/// reported ([`Reports::told`] is its observer): a reaction's failure is
+/// read here, never in a call's answer.
+pub(crate) struct Reports {
+    kept: Arc<Mutex<Vec<angzarr_bus::Failed>>>,
+    told: angzarr_embedded::Telling,
+}
+
+impl Reports {
+    /// Nothing reported yet.
+    pub(crate) fn new() -> Reports {
+        let kept = Arc::<Mutex<Vec<angzarr_bus::Failed>>>::default();
+        let keeping = Arc::clone(&kept);
+        let told = move |report: &angzarr_bus::Report<'_>| {
+            let angzarr_bus::Report::Failed(failed) = report else {
+                return;
+            };
+            keeping.lock().unwrap().push((*failed).clone());
+        };
+        Reports {
+            kept,
+            told: Arc::new(told),
+        }
+    }
+
+    /// The observer an [`Attended`] is told its reports by.
+    pub(crate) fn told(&self) -> angzarr_embedded::Telling {
+        Arc::clone(&self.told)
+    }
+
+    /// Every failure reported, in order.
+    pub(crate) fn failed(&self) -> Vec<angzarr_bus::Failed> {
+        self.kept.lock().unwrap().clone()
+    }
+
+    /// The failures of subscription `name`, in order.
+    pub(crate) fn of(&self, name: &str) -> Vec<angzarr_bus::Failed> {
+        let failed = self.failed().into_iter();
+        failed
+            .filter(|failed| failed.subscription == name)
+            .collect()
     }
 }

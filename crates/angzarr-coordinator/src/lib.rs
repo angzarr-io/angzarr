@@ -2,27 +2,31 @@
 //! "coordinator" here is the serving edge of a runtime; the embedded
 //! kernel's private `coordinator` module is its in-process pipeline.)
 //!
-//! - Routing and reach: [`Arrival`] (where a request came from), [`Reach`]
-//!   (how far an aggregate is served), [`Served`] (what a frontend says per
-//!   aggregate) and [`Hidden`] (why an aggregate was answered as an unknown one:
-//!   the log's, never the caller's).
+//! - Who may reach an aggregate: [`Exposure`], the one decision every edge
+//!   asks, of an [`Arrival`] (where a request came from) and the [`Reach`]
+//!   the host gave the aggregate (how far it is served); [`Served`] (what
+//!   holds one: each half) and [`Hidden`] (why an aggregate was answered as
+//!   an unknown one: the log's, never the caller's).
 //! - With the `commands` feature: [`Commands`] (what a frontend implements
-//!   to take commands through `Handle`, `HandleAsync` and `HandleSync`,
-//!   facts through `Record` and `RecordSync`, and `EndEdition`), [`Synced`],
+//!   to take commands through `Handle` and `HandleSync`,
+//!   facts through `Record` and `RecordSync`), [`Synced`],
 //!   [`NoCommands`].
-//! - With the `reads` feature: [`NoReads`], the typed absent read half, and
-//!   the reads engine (`angzarr_reads`).
+//! - With the `reads` feature: [`Queries`] (the read half a [`Session`] reads
+//!   through), [`ServedReads`] (the reads engine as one, `angzarr_reads`)
+//!   and [`NoReads`], the typed absent read half.
 //! - The gate, in every build: [`Gate`] (what the application implements:
 //!   `identify`, `owns`, an optional `stamp`, a defaulted `still_valid`),
 //!   [`Credential`], [`Principal`] with its closed [`Allowlist`] (bodies,
-//!   [`ReadOp`]s, [`AdminOp`]s), [`Denied`], [`AuditSink`] and [`Trusted`];
+//!   [`ReadOp`]s), [`Denied`], [`AuditSink`] and [`Trusted`];
 //!   and [`Coordinator`], the commands, the reads and the gate composed,
 //!   whose [`Session`] runs every request in one order: identify, operation
 //!   allowed, reach, owns every stream named, stamp, a provenance arm,
-//!   handle. A refusal after identify is answered as the endpoint answers an
-//!   aggregate it does not serve, its real reason going to the [`AuditSink`];
-//!   only a bad credential and a malformed input ([`NoProvenance`]) are
-//!   shown.
+//!   handle; a read stops at the streams it names, and is then read. A
+//!   caller not allowed its request is PERMISSION_DENIED, by the operation
+//!   alone; an aggregate beyond the arrival's reach is answered as one that
+//!   is not there; the real reason of each goes to the [`AuditSink`]
+//!   ([`Denied::answered`]). A bad credential and a malformed input
+//!   ([`NoProvenance`]) are shown.
 //!
 //! A read-only container builds with `default-features = false, features =
 //! ["reads"]` and links no command code.
@@ -44,18 +48,18 @@ mod commands;
 #[cfg(feature = "reads")]
 mod reads;
 
-pub use allowlist::{AdminOp, Allowlist, BodyKind, ReadOp};
+pub use allowlist::{Allowlist, BodyKind, ReadOp};
 pub use coordinator::{Coordinator, Session};
 pub use credential::{constant_time_eq, Credential, Scheme};
 pub use denied::Denied;
 pub use gate::{AuditSink, Gate, Principal, Trusted};
 pub use refusal::{NoProvenance, PermissionDenied, Unauthenticated, Unimplemented};
-pub use routing::{Arrival, Hidden, Reach, Served};
+pub use routing::{Arrival, Exposure, Hidden, Reach, Served};
 
 #[cfg(feature = "commands")]
 pub use commands::{Commands, NoCommands, Synced, COMMANDS_NOT_SERVED};
 #[cfg(feature = "reads")]
-pub use reads::NoReads;
+pub use reads::{NoReads, Queries, ServedReads};
 
 /// This crate's en-US Fluent catalog, its name first: what a runtime that
 /// shows these errors embeds to render them (`locales/en-US/messages.ftl`,
@@ -82,7 +86,7 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
     samples
 }
 
-/// The base vocabulary, as this crate uses it (`Coded`, `Refusal`, `Answer`,
+/// The base vocabulary, as this crate uses it (`CodedError`, `Refusal`, `Answer`,
 /// `Answered`).
 pub use angzarr_coordinator_base;
 /// The ports, as this crate uses them (`BoxFuture`).

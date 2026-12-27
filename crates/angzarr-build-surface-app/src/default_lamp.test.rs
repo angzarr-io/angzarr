@@ -1,22 +1,24 @@
-//! The lamp keeps its interface's `snapshot` and `restore`: it takes no
-//! snapshots, and refuses one.
+//! The lamp declares no state: it takes no snapshots, and refuses one
+//! (decision 14.170).
 
+use angzarr_embedded::Settings;
 use angzarr_embedded::coded_diagnostic::{Diagnostic as _, Report};
 use angzarr_embedded::testing::Ready as _;
 use angzarr_embedded::v1::{Sequence, Snapshot};
 use angzarr_embedded::{KernelError, NotSnapshotted, State, Stream, pack};
+use angzarr_proto::time::WireTime;
+use std::sync::Arc;
 
 use crate::adapters;
 use crate::domain::*;
 use crate::fixtures::*;
 use crate::wire;
 
-/// An implementation keeping its interface's defaults takes no snapshot:
-/// every load replays. Its state is registered as its anchor all the
-/// same.
+/// An aggregate declaring no state takes no snapshot: every load
+/// replays, and its descriptor registers no state type to snapshot.
 #[test]
-fn an_implementation_keeping_the_defaults_takes_no_snapshot() {
-    let registry = registry();
+fn an_aggregate_declaring_no_state_takes_no_snapshot() {
+    let registry = Arc::new(registry());
     let mut lamp = stream::<adapters::Lamp>();
 
     let on = run(&mut lamp, &registry, 1, any(SwitchOn {}));
@@ -24,26 +26,20 @@ fn an_implementation_keeping_the_defaults_takes_no_snapshot() {
     assert_eq!(on, Ok(vec![any(SwitchedOn {})]));
     assert!(lamp.snapshot(&registry).is_none());
     assert_eq!(State::snapshot(lamp.state()), None);
-    assert_eq!(
-        registry.catalog().state("lamp").map(|s| s.type_name),
-        Some("surface.v1.LampState".to_string())
-    );
+    assert_eq!(registry.catalog().state("lamp"), None);
 }
 
-/// The default restore refuses a snapshot, naming the anchor, so a stream
-/// holding one (an earlier build offered it) does not resume from it: the
-/// snapshot is unreadable.
+/// The default restore refuses a snapshot, naming the anchor (a lamp's holds
+/// nothing), so a stream holding one (an earlier build offered it) does not
+/// resume from it: the snapshot is unreadable.
 #[test]
 fn the_default_restore_refuses_a_snapshot() {
     let registry = registry();
-    let refused = State::restore(
-        &mut <adapters::Lamp>::default(),
-        wire::LampState { on: true },
-    );
+    let refused = State::restore(&mut <adapters::Lamp>::default(), ());
     assert_eq!(
         refused,
         Err(Report::of(&NotSnapshotted {
-            anchor: "surface.v1.LampState".to_string()
+            anchor: "google.protobuf.Empty".to_string()
         }))
     );
     assert_eq!(
@@ -53,7 +49,7 @@ fn the_default_restore_refuses_a_snapshot() {
 
     let snapshot = Snapshot {
         sequence: Some(Sequence::at(0)),
-        state: Some(pack(&wire::LampState { on: true })),
+        state: Some(pack(&wire::LegacySwitchedOn { lit: true })),
         rules_version: env!("CARGO_PKG_VERSION").to_string(),
     };
     let cover = stream::<adapters::Lamp>().cover().clone();
@@ -89,7 +85,7 @@ impl Lamp for Flickering {
 }
 
 /// The generated adapter is generic over its implementation, its first
-/// (`DefaultLamp`) by default (Scheme A): another implementation of the
+/// (`DefaultLamp`) by default: another implementation of the
 /// interface registers by the generated `register_lamp`, under the same
 /// generated descriptor and through the same adapter, and decides in its
 /// place, with no generated code edited.
@@ -98,9 +94,10 @@ impl Lamp for Flickering {
 fn another_implementation_registers_through_the_generic_adapter() {
     let mut flickering = angzarr_embedded::Registry::new();
     crate::register_lamp(&mut flickering, || Flickering).unwrap();
+    let flickering = Arc::new(flickering);
     let mut other = stream::<adapters::Lamp<Flickering>>();
     let mut first = stream::<adapters::Lamp>();
-    let default = registry();
+    let default = Arc::new(registry());
     for n in 1..=2 {
         assert_eq!(
             run(&mut other, &flickering, n, any(SwitchOn {})),
@@ -117,7 +114,7 @@ fn another_implementation_registers_through_the_generic_adapter() {
 /// folded into the state.
 #[test]
 fn a_cover_field_crosses_the_wire_as_angzarrs_own_type() {
-    let registry = registry();
+    let registry = Arc::new(registry());
     let mut lamp = stream::<adapters::Lamp>();
     let at = angzarr_embedded::v1::Cover {
         aggregate: "wallet".to_string(),
@@ -146,7 +143,7 @@ fn a_cover_field_crosses_the_wire_as_angzarrs_own_type() {
 #[test]
 fn an_applier_folds_its_pages_sequence_and_recorded_instant() {
     use angzarr_embedded::testing::block_on_ready;
-    let registry = registry();
+    let registry = Arc::new(registry());
     let lit = Some((0, at(3)));
 
     let mut decided = stream::<adapters::Lamp>();
@@ -154,12 +151,11 @@ fn an_applier_folds_its_pages_sequence_and_recorded_instant() {
     assert_eq!(decided.state().0.lit, lit, "folded at decide time");
 
     let store = Mem::new();
-    let log = angzarr_embedded::MemoryDeadLetters::new();
     let book = send("lamp", 3, any(SwitchOn {}), None);
     let cover = book.cover.clone().unwrap();
-    let kernel = angzarr_embedded::Kernel::new(&registry).log_with(&log);
+    let kernel = angzarr_embedded::Kernel::new(Settings::new(registry.clone()));
     let angzarr_embedded::Answer::Accepted(handled) =
-        block_on_ready(kernel.handle_any(&store, book, &sampled(3))).unwrap()
+        block_on_ready(kernel.handle_any(&store, book, now(3))).unwrap()
     else {
         panic!("a lamp is switched on");
     };
@@ -187,8 +183,8 @@ mod upcast {
         event_page,
     };
     use angzarr_embedded::{
-        Answer, EventStore as _, Kernel, MemoryDeadLetters, ReplayFixture, StreamRef, Upcaster,
-        Write, assert_replay_fixtures,
+        Answer, EventStore as _, Kernel, ReplayFixture, StreamRef, Upcaster, Write,
+        assert_replay_fixtures,
     };
 
     use super::*;
@@ -223,7 +219,7 @@ mod upcast {
                     provenance: Some(command_cause::Provenance::Client(ClientCause {})),
                 })),
                 correlation_id: Some(Uuid::from_bytes([0x05; 16])),
-                recorded_at: Some(at(5)),
+                recorded_at: Some(WireTime::of(at(5))),
                 rules_version: env!("CARGO_PKG_VERSION").to_string(),
             }),
             sequence: Some(Sequence::at(0)),
@@ -249,11 +245,12 @@ mod upcast {
 
     #[test]
     fn a_load_reads_the_old_events_through_the_upcaster() {
-        let registry = upcast_registry();
+        let registry = Arc::new(upcast_registry());
         let (store, cover) = stored(&old_log());
-        let (lamp, head) =
-            block_on_ready(Kernel::new(&registry).load::<adapters::Lamp, _>(&store, &cover))
-                .unwrap();
+        let (lamp, head) = block_on_ready(
+            Kernel::new(Settings::new(registry.clone())).load::<adapters::Lamp, _>(&store, &cover),
+        )
+        .unwrap();
         assert_eq!(head, 1);
         assert_eq!(lamp.state().0, lit());
     }
@@ -263,14 +260,11 @@ mod upcast {
     /// from the same history.
     #[test]
     fn a_command_decides_and_leaves_the_state_on_the_upcast_history() {
-        let registry = upcast_registry();
+        let registry = Arc::new(upcast_registry());
         let (store, cover) = stored(&old_log());
-        let log = MemoryDeadLetters::new();
         let book = send("lamp", 6, any(SwitchOn {}), None);
         let Answer::Accepted(handled) = block_on_ready(
-            Kernel::new(&registry)
-                .log_with(&log)
-                .handle_any(&store, book, &sampled(6)),
+            Kernel::new(Settings::new(registry.clone())).handle_any(&store, book, now(6)),
         )
         .unwrap() else {
             panic!("a lamp is switched on");
@@ -307,8 +301,8 @@ mod upcast {
     fn the_upcaster_registered_is_checked() {
         let mut registry = registry();
         let dead_end = Upcaster::new("lamp-upcaster", "lamp").rule(
-            |_old: wire::LegacySwitchedOn| -> Result<wire::LampState, Report> {
-                Ok(wire::LampState::default())
+            |_old: wire::LegacySwitchedOn| -> Result<wire::BuyInFailed, Report> {
+                Ok(wire::BuyInFailed::default())
             },
         );
         assert!(
@@ -324,39 +318,22 @@ mod upcast {
         );
     }
 
-    /// The lamp's upcaster as a sidecar serves it: a port the kernel
-    /// awaits, not an in-process [`Upcaster`] (angzarr-embedded-host's
-    /// upcaster child is one). It answers at once, so `block_on_ready`
-    /// runs the calls awaiting it.
-    struct Sidecar(Upcaster);
-
-    impl angzarr_embedded::UpcastPort for Sidecar {
-        fn upcast<'a>(
-            &'a self,
-            request: &'a angzarr_router::cpb::UpcastRequest,
-        ) -> angzarr_router::send::BoxFuture<
-            'a,
-            Result<angzarr_router::cpb::UpcastResponse, angzarr_embedded::UpcastError>,
-        > {
-            Box::pin(std::future::ready(self.0.dispatch(request)))
-        }
-    }
-
     /// The registry, its lamp upcast through [`upcaster`] as a sidecar,
     /// described with its rules as its coordinator describes it (decision
     /// 14.155).
     fn sidecar_registry() -> angzarr_embedded::Registry {
         let mut registry = registry();
         let component = registry.catalog().component_name("lamp").unwrap();
+        let rules = upcaster().rules();
         let description = registry
-            .upcast_sidecar("lamp", "lamp-sidecar", Sidecar(upcaster()))
+            .upcast_sidecar("lamp", "lamp-sidecar", upcaster())
             .unwrap();
         description
             .replace(angzarr_embedded::v1::ComponentDescriptor {
-                name: component,
+                name: component.clone(),
                 rules_version: "s1".to_string(),
                 kind: Some(angzarr_embedded::v1::component_descriptor::Kind::Upcaster(
-                    upcaster().descriptor(),
+                    angzarr_embedded::v1::UpcasterDescriptor { component, rules },
                 )),
             })
             .unwrap();
@@ -368,11 +345,12 @@ mod upcast {
     /// of an in-process upcaster.
     #[test]
     fn a_load_reads_the_old_events_through_a_sidecar() {
-        let registry = sidecar_registry();
+        let registry = Arc::new(sidecar_registry());
         let (store, cover) = stored(&old_log());
-        let (lamp, head) =
-            block_on_ready(Kernel::new(&registry).load::<adapters::Lamp, _>(&store, &cover))
-                .unwrap();
+        let (lamp, head) = block_on_ready(
+            Kernel::new(Settings::new(registry.clone())).load::<adapters::Lamp, _>(&store, &cover),
+        )
+        .unwrap();
         assert_eq!(head, 1);
         assert_eq!(lamp.state().0, lit());
     }
@@ -381,14 +359,11 @@ mod upcast {
     /// decided on, which the sidecar upcast: one upcaster for both.
     #[test]
     fn a_command_leaves_the_state_on_the_history_a_sidecar_upcast() {
-        let registry = sidecar_registry();
+        let registry = Arc::new(sidecar_registry());
         let (store, cover) = stored(&old_log());
-        let log = MemoryDeadLetters::new();
         let book = send("lamp", 6, any(SwitchOn {}), None);
         let Answer::Accepted(handled) = block_on_ready(
-            Kernel::new(&registry)
-                .log_with(&log)
-                .handle_any(&store, book, &sampled(6)),
+            Kernel::new(Settings::new(registry.clone())).handle_any(&store, book, now(6)),
         )
         .unwrap() else {
             panic!("a lamp is switched on");

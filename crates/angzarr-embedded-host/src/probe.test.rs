@@ -12,7 +12,7 @@ use coded_diagnostic::{code, Diagnostic};
 use super::*;
 use crate::config::{ComponentConfig, ComponentKindConfig, Languages};
 use crate::fake_child::{
-    aggregate, config, health, kind, mode, HEALTH_ENV, INPUT_ENV, KIND_ENV, SOCKETS, TARGET_ENV,
+    aggregate, config, health, kind, mode, HEALTH_ENV, INPUT_ENV, KIND_ENV, SOCKETS,
 };
 
 fn any(type_url: &str) -> Any {
@@ -40,28 +40,54 @@ fn with(mut component: ComponentConfig, env: &[(&str, &str)]) -> ComponentConfig
     component
 }
 
-/// `component` probed with `input`, under the fake's short time limits:
-/// a start limit of [`START_LIMIT_MS`], which a child that never serves
-/// waits out (the probe runs on tokio's clock, as an application does).
+/// `component` probed with `input` on tokio's clock, as an application
+/// probes, under [`generous`] limits. Why: a probe ends as soon as its
+/// child serves, answers and exits, so a generous limit costs a test of a
+/// conforming child nothing, and a tight one on the wall clock fails it
+/// whenever a loaded machine starts the child late. A test that needs a
+/// limit to run out runs it out on the host's time ([`probed_on`] with
+/// `fake_child::Virtual`), or waits for a child that never ends by itself.
 fn probed(component: ComponentConfig, input: Input) -> Probed {
-    let mut supervision = config(vec![]).supervision;
-    supervision.handshake_timeout_ms = START_LIMIT_MS;
-    supervision.shutdown_grace_ms = 500;
-    supervision.terminate_grace_ms = 500;
+    let time = std::sync::Arc::new(crate::TokioTime::new());
+    probed_on(component, input, &generous(), time)
+}
+
+/// `component` probed with `input` under `supervision`, waiting on `time`.
+fn probed_on(
+    component: ComponentConfig,
+    input: Input,
+    supervision: &Supervision,
+    time: std::sync::Arc<dyn Time>,
+) -> Probed {
     let runtime = crate::fake_child::runtime();
     runtime.block_on(probe(
         &component,
         &Languages::builtin(),
-        &supervision,
+        supervision,
         Path::new(SOCKETS),
         std::sync::Arc::new(crate::ToStderr),
-        std::sync::Arc::new(crate::TokioSpawn::new(runtime.handle().clone())),
+        (
+            crate::disk::given(),
+            std::sync::Arc::new(crate::TokioSpawn::new(runtime.handle().clone())),
+            time,
+        ),
         input,
     ))
 }
 
-/// The probe's start limit, in milliseconds.
-const START_LIMIT_MS: u64 = 300;
+/// The fake's supervision, its start limit and stop graces each
+/// [`GENEROUS_MS`].
+fn generous() -> Supervision {
+    let mut supervision = config(vec![]).supervision;
+    supervision.handshake_timeout_ms = GENEROUS_MS.try_into().unwrap();
+    supervision.shutdown_grace_ms = GENEROUS_MS;
+    supervision.terminate_grace_ms = GENEROUS_MS;
+    supervision
+}
+
+/// A limit, in milliseconds, no child the fake starts on a loaded machine
+/// runs into.
+const GENEROUS_MS: u64 = 60_000;
 
 /// Each step's outcome, a failure by its code alone.
 fn outcomes(probed: &Probed) -> Vec<(Step, Option<String>)> {
@@ -115,18 +141,61 @@ fn a_conforming_child_passes_every_step() {
 #[tokio::test]
 async fn the_probe_runs_on_the_callers_runtime() {
     let mut supervision = config(vec![]).supervision;
-    supervision.handshake_timeout_ms = START_LIMIT_MS * 50;
+    supervision.handshake_timeout_ms = GENEROUS_MS.try_into().unwrap();
     let probed = probe(
         &aggregate("player", "player", mode::SERVE),
         &Languages::builtin(),
         &supervision,
         Path::new(SOCKETS),
         std::sync::Arc::new(crate::ToStderr),
-        std::sync::Arc::new(crate::TokioSpawn::current()),
+        (
+            crate::disk::given(),
+            std::sync::Arc::new(crate::TokioSpawn::current()),
+            std::sync::Arc::new(crate::TokioTime::new()),
+        ),
         command("player", any("/examples.blackjack.SitDown")),
     )
     .await;
     assert!(probed.passed(), "{probed:?}");
+}
+
+/// Why: a library waits only on its host's time. The probe brings its
+/// child up and stops it on the time its caller gives: a child that never
+/// serves fails the serving step once the start limit has passed on that
+/// time, however long the limit, never on tokio's. Bounded: a probe
+/// waiting on tokio's ten minutes fails the test.
+#[test]
+fn the_probe_waits_on_its_callers_time() {
+    let mut supervision = config(vec![]).supervision;
+    supervision.handshake_timeout_ms = 600_000u64.try_into().unwrap();
+    let time = std::sync::Arc::new(crate::fake_child::Virtual::new());
+    let runtime = crate::fake_child::runtime();
+    let (silent, languages) = (
+        aggregate("player", "player", mode::SILENT),
+        Languages::builtin(),
+    );
+    let probing = probe(
+        &silent,
+        &languages,
+        &supervision,
+        Path::new(SOCKETS),
+        std::sync::Arc::new(crate::ToStderr),
+        (
+            crate::disk::given(),
+            std::sync::Arc::new(crate::TokioSpawn::new(runtime.handle().clone())),
+            time.clone(),
+        ),
+        command("player", any("/examples.blackjack.SitDown")),
+    );
+    let bounded = async { tokio::time::timeout(std::time::Duration::from_secs(20), probing).await };
+    let probed = runtime
+        .block_on(bounded)
+        .expect("the probe waited on tokio's time");
+    assert_eq!(
+        outcomes(&probed),
+        expect(1, Some("EMBEDDED_REASON_CHILD_NOT_SERVING")),
+        "{probed:?}"
+    );
 }
 
 /// A policy and a projector are handed a book of events, and pass the
@@ -134,18 +203,14 @@ async fn the_probe_runs_on_the_callers_runtime() {
 #[test]
 fn a_conforming_policy_and_projector_pass_every_step() {
     let mut policy = with(
-        aggregate("table-wallet", "TableWalletPolicy", mode::SERVE),
-        &[
-            (KIND_ENV, kind::POLICY),
-            (INPUT_ENV, "table"),
-            (TARGET_ENV, "wallet"),
-        ],
+        aggregate("table-wallet", "table-wallet", mode::SERVE),
+        &[(KIND_ENV, kind::POLICY), (INPUT_ENV, "table")],
     );
     policy.kind = ComponentKindConfig::Policy;
     let probed_policy = probed(policy, events("table", any("/test.table.v1.Seated")));
     assert_eq!(outcomes(&probed_policy), expect(6, None));
     let mut projector = with(
-        aggregate("ledger", "Ledger", mode::SERVE),
+        aggregate("ledger", "ledger", mode::SERVE),
         &[(KIND_ENV, kind::PROJECTOR), (INPUT_ENV, "table")],
     );
     projector.kind = ComponentKindConfig::Projector;
@@ -189,7 +254,10 @@ fn an_in_process_component_fails_the_launch() {
 
 /// A child not SERVING on the host's path within the start limit, one
 /// serving no health or never listening included, fails the serving step
-/// under the spec's key; so does one exiting first.
+/// under the spec's key; so does one exiting first. The limit runs out on
+/// the host's time (`Virtual`), at once and whatever the machine's load;
+/// the exiting child fails by its exit, on tokio's clock, long before its
+/// limit could: bounded, a probe waiting the limit out fails the test.
 #[test]
 fn a_child_not_serving_fails_the_serving_step() {
     for child in [
@@ -202,14 +270,45 @@ fn a_child_not_serving_fails_the_serving_step() {
             &[(HEALTH_ENV, health::NONE)],
         ),
         aggregate("player", "player", mode::SILENT),
-        aggregate("player", "player", mode::EXITS),
     ] {
-        let probed = probed(child, command("player", any("/examples.blackjack.SitDown")));
+        let time = std::sync::Arc::new(crate::fake_child::Virtual::new());
+        let input = command("player", any("/examples.blackjack.SitDown"));
+        let probed = probed_on(child, input, &generous(), time);
         assert_eq!(
             outcomes(&probed),
-            expect(1, Some("EMBEDDED_REASON_CHILD_NOT_SERVING"))
+            expect(1, Some("EMBEDDED_REASON_CHILD_NOT_SERVING")),
+            "{probed:?}"
         );
     }
+    let mut supervision = generous();
+    supervision.handshake_timeout_ms = 600_000u64.try_into().unwrap();
+    let (exits, languages) = (
+        aggregate("player", "player", mode::EXITS),
+        Languages::builtin(),
+    );
+    let runtime = crate::fake_child::runtime();
+    let probing = probe(
+        &exits,
+        &languages,
+        &supervision,
+        Path::new(SOCKETS),
+        std::sync::Arc::new(crate::ToStderr),
+        (
+            crate::disk::given(),
+            std::sync::Arc::new(crate::TokioSpawn::new(runtime.handle().clone())),
+            std::sync::Arc::new(crate::TokioTime::new()),
+        ),
+        command("player", any("/examples.blackjack.SitDown")),
+    );
+    let bounded = async { tokio::time::timeout(std::time::Duration::from_secs(60), probing).await };
+    let probed = runtime
+        .block_on(bounded)
+        .expect("the probe waited out the exited child's start limit");
+    assert_eq!(
+        outcomes(&probed),
+        expect(1, Some("EMBEDDED_REASON_CHILD_NOT_SERVING")),
+        "{probed:?}"
+    );
 }
 
 /// A child describing itself as another kind than its entry says fails
@@ -218,11 +317,7 @@ fn a_child_not_serving_fails_the_serving_step() {
 fn a_child_of_another_kind_fails_the_describe_step() {
     let player = with(
         aggregate("player", "player", mode::SERVE),
-        &[
-            (KIND_ENV, kind::POLICY),
-            (INPUT_ENV, "table"),
-            (TARGET_ENV, "wallet"),
-        ],
+        &[(KIND_ENV, kind::POLICY), (INPUT_ENV, "table")],
     );
     let probed = probed(
         player,
@@ -280,43 +375,19 @@ fn a_refused_command_fails_the_handle_step() {
     assert!(args.iter().any(|(name, _)| *name == "type_url"), "{args:?}");
 }
 
-/// Why (review r4 F10): a process manager is configured `kind:
-/// aggregate` and handed events only (decision 14.136): its child, a
-/// conforming one, passes every step given a book of events, and a command
-/// is not handed to it (`EMBEDDED_REASON_PROBE_INPUT`, its kind as its
-/// entry names it).
-#[test]
-fn a_conforming_process_manager_passes_every_step_given_events() {
-    use crate::fake_child::STARTING_ENV;
-    let manager = || {
-        with(
-            aggregate("audit", "AuditProcess", mode::SERVE),
-            &[
-                (KIND_ENV, kind::PROCESS_MANAGER),
-                (INPUT_ENV, "table"),
-                (STARTING_ENV, "test.table.v1.Seated"),
-            ],
-        )
-    };
-    let reacted = probed(manager(), events("table", any("/test.table.v1.Seated")));
-    assert_eq!(outcomes(&reacted), expect(6, None));
-    let commanded = probed(
-        manager(),
-        command("audit", any("/examples.blackjack.SitDown")),
-    );
-    assert_eq!(
-        outcomes(&commanded),
-        expect(3, Some("EMBEDDED_REASON_PROBE_INPUT"))
-    );
-}
-
 /// A child that ignores its stdin's end fails the shutdown step: stopped
-/// by SIGTERM once its grace passed, not by itself.
+/// by SIGTERM once its grace passed, not by itself. Its grace is short:
+/// the child never ends by itself, so the grace runs out however loaded
+/// the machine, and the rest of its limits stay generous.
 #[test]
 fn a_child_ignoring_its_stdins_end_fails_the_shutdown_step() {
-    let probed = probed(
+    let mut supervision = generous();
+    supervision.shutdown_grace_ms = 500;
+    let probed = probed_on(
         aggregate("player", "player", mode::STUBBORN),
         command("player", any("/examples.blackjack.SitDown")),
+        &supervision,
+        std::sync::Arc::new(crate::TokioTime::new()),
     );
     assert_eq!(
         outcomes(&probed),
@@ -380,12 +451,9 @@ fn client_pythons_child_shim_passes_every_step() {
         // uv needs the host's PATH and HOME.
         inherit_env: true,
         expose: Default::default(),
-        scaffold: Default::default(),
-        on_handler_failure: None,
-        park_bound: None,
     };
     let mut supervision = config(vec![]).supervision;
-    supervision.handshake_timeout_ms = 120_000;
+    supervision.handshake_timeout_ms = 120_000u64.try_into().unwrap();
     let runtime = crate::fake_child::runtime();
     let probed = runtime.block_on(probe(
         &player,
@@ -393,7 +461,11 @@ fn client_pythons_child_shim_passes_every_step() {
         &supervision,
         Path::new(SOCKETS),
         std::sync::Arc::new(crate::ToStderr),
-        std::sync::Arc::new(crate::TokioSpawn::new(runtime.handle().clone())),
+        (
+            crate::disk::given(),
+            std::sync::Arc::new(crate::TokioSpawn::new(runtime.handle().clone())),
+            std::sync::Arc::new(crate::TokioTime::new()),
+        ),
         command(
             "player",
             any("type.googleapis.com/io.angzarr.examples.v1.DecideMove"),

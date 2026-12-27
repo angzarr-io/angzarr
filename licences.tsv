@@ -5,24 +5,24 @@ angzarr-coordinator-grpc	the coordinators' tonic server
 angzarr-reads	the coordinators' read engine
 angzarr-store-sqlite	SQLite adapter of the storage ports
 angzarr-store-sql	the SQL stores' schema identifiers, statements and row decoding, shared by the SQLite and Postgres adapters
-angzarr-store-postgres	Postgres adapter of the storage ports, the distributed runtime's event store
 sqlite-store-opener	places and opens a project's SQLite event store under a caller-chosen file name
 angzarr-embedded	the in-process runtime (kernel)
 angzarr-embedded-serve	serves an embedded kernel over the coordinator edges
 angzarr-embedded-host	hosts remote components as child processes
 angzarr-embedded-host-config	the schema and loader of angzarr.yaml
-angzarr-embedded-runner	a use case's report of a command: its typed refusal, or why it was not decided
+angzarr-scheduler	alarms for an application: the scheduler aggregate, its list, its clock and its delivery
+angzarr-scheduler-app	test-only: an application with alarms, the policy that sets them and the tests that run it
+angzarr-scheduler-shop-app	test-only: the aggregates of that application, which take the scheduler's fact
 angzarr-embedded-catalog-check	test-only: error codes against Fluent catalogs
 angzarr-embedded-conformance	test-only: the coordinator-contract tier on the kernel
 angzarr-scenario-tags	test-only: the scenario tags of a spec tier, and the check that each still holds
 angzarr-ports	the shared storage contract and its conformance suite
-angzarr-bus	the bus interface and its conformance kit
-angzarr-sealed	a Sealed protobuf message and its HPKE seal/open and data-key wrap helpers
+angzarr-bus	components on tasks, and the hub that hands events to event handlers
 angzarr-yaml	a strict YAML subset
 angzarr-store-transfer	a store carried across a proto generation
-spool	a general point-to-point queue: keyed entries claimed oldest-first per ordering key, settled once, under a guarantee fixed per queue; a Maildir backing and an in-memory one
 angzarr-proto	prost types of the wire contract
 angzarr-proto-component	the component contract's tonic stubs
+angzarr-proto-status	a coded error to and from a gRPC status
 angzarr-proto-transport-embedded	the local-process transport's constants and keys
 angzarr-proto-transport-distributed	the distributed transport's stubs and envelopes
 angzarr-router	the shared client router
@@ -37,8 +37,7 @@ angzarr-build-wiring-scheduler-app	test-only: the wiring fixture's scheduler agg
 angzarr-build-wiring-app	test-only: the wiring fixture's policies, generated alone in a wiring crate, and run
 angzarr-build-reactors-orders-app	test-only: the reactors fixture's orders aggregate, a crate of its own
 angzarr-build-reactors-payments-app	test-only: the reactors fixture's payments aggregate, a crate of its own
-angzarr-build-reactors-fulfillment-app	test-only: the reactors fixture's process manager, generated alone in a crate of its own
-angzarr-build-reactors-app	test-only: the reactors fixture's projector, generated alone in a crate of its own, and the app of four crates, run
+angzarr-build-reactors-app	test-only: the reactors fixture's projector, generated alone in a crate of its own, and the app of three crates, run
 archlint	module-level architecture rules for a workspace
-angzarr-store-remote	the broker-free Subscribe client: the bus's push Transport over Subscribe, EventRead over GetEvents and ListStreams
-angzarr-bus-nats	the NATS JetStream adapter of the bus transport port (native only)
+angzarr-store-remote	the broker-free Subscribe client: a feed of the bus's hub over Subscribe, EventRead over GetEvents and ListStreams
+angzarr-bus-nats	the NATS adapter: the command bus, and over JetStream the publish side and an event hub's feed (native only)

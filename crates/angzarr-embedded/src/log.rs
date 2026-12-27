@@ -1,24 +1,58 @@
-//! The kernel's log seam: what it accepts, or fails without a dead letter,
-//! as a `tracing` event, for whatever subscriber the application installs
-//! (none, no output). A dead letter is its own record (the dead letter
-//! log); these are the outcomes nothing else records:
+//! The kernel's log seam: what it accepts, or fails with nobody to be
+//! answered, as a `tracing` event, for whatever subscriber the application
+//! installs (none, no output). An alert is an event at error:
+//!
+//! - what became of each command and fact that arrived (AGG-RECORD-002): one
+//!   line for each arrival, under [`COMMAND`] or [`FACT`], naming the stream,
+//!   the message's type and its id, and saying what became of it ([`OUTCOME`]:
+//!   `accepted`, `repeated`, `refused`, `sequence_error` or `failed`; or
+//!   `unanswered`, its caller gone first). One that was taken names the first
+//!   and the last sequence recorded ([`FIRST`], [`LAST`]; neither, nothing was);
+//!   one that was not, why ([`REASON`]): a refusal's type, and nothing else of
+//!   it, or a failure's code, with its code and args ([`ERROR`]). A malformed one
+//!   is `failed`, and names what could be read. A command that the kernel shapes
+//!   and sends again ([`Kernel::handle_shaped`](crate::Kernel::handle_shaped)) is
+//!   one arrival.
+//!
+//!   Nothing out of a payload is named: of an error's args, here and wherever an
+//!   event handler's failure or a snapshot is told of, the key that a root field
+//!   holds and an enum's unknown number are left out. Every other stands as it is,
+//!   another party's text (`ext_err_txt`) word for word, and so does what a client
+//!   named: a type, an aggregate, an edition, a handler.
+//!
+//!   No line is left by a message that never reaches the kernel: one refused at
+//!   the edge (not exposed, not decoded, no longer taken in), and one whose store
+//!   could not be opened.
+//!
+//!   A failure, or one unanswered, is at warn, any other at info, and these are
+//!   alerts:
+//!
+//!   - an aggregate's handler that failed for good or crashed, the call's tries
+//!     over (C-1714), or a rule of its upcaster that failed (C-1003): the line is under [`HANDLER`] then, and names the
+//!     aggregate ([`COMPONENT`]). Not one that a component sent: its sender's
+//!     dead letter is the alert. Nor a message that does not decode: its sender is
+//!     told, whose mistake it is.
+//!   - an event handler's command to a stream that ended or was deleted
+//!     (BUS-ORDER-003): nobody will take it, and its event is handled all the
+//!     same. A fact to such a stream is no alert, but for a refusal's
+//!     compensation: what it was to undo stands (policies.md §4).
+//!
+//!   A message for an aggregate that runs elsewhere, once answered there, is
+//!   told of by the coordinator that it arrived at, and here only where it
+//!   failed.
 //!
 //! - a stale COMMUTATIVE command accepted at the head (conflict-modes
 //!   review f5): recorded in traces and logs only, never on its events,
 //!   under [`CONFLICT`], naming the mode, the expected sequence, the head
-//!   and the pairs matched;
-//! - a fact not recorded (decision 14.120; one is parked only at its retry
-//!   cap, for its destination's own bug, decision 14.147),
-//!   under [`FACT`], at each failure, naming its stream, its type, its
-//!   `fact_id` and the reason: a client's fact its sender retries, a
-//!   policy's fact held and sent again, and one refused because its
-//!   edition ended, skipped (the owner's ruling Q4).
+//!   and the pairs matched.
 //!
-//! - an event a process manager skipped for want of an instance (the
-//!   owner's ruling Q2, 2026-12-09): never dead-lettered, logged at debug
-//!   under [`PROCESS_MANAGER`] with the reason
-//!   `ANGZARR_REASON_PM_NO_INSTANCE`, naming the process manager, the
-//!   instance's stream and the event's type.
+//! - an event handler's fact that any aggregate may take, and that the one it
+//!   was sent to does not, or that is sent to one that runs nowhere (C-2146):
+//!   nobody records it, and its event is handled all the same, so it is told at
+//!   error under [`FACT`], once its event is handled and in this one line,
+//!   naming the handler ([`SUBSCRIPTION`]), the event it was sent for (`event`:
+//!   its stream, `#` and its sequence), the stream, the fact's type, its
+//!   `fact_id` and the reason.
 //!
 //! - an upcaster sidecar's description refused (decision 14.155): a
 //!   readiness refusal, logged at error under [`UPCASTER`], naming the
@@ -27,18 +61,18 @@
 //!
 //! - a store write refused for contention: another write moved the
 //!   stream's length ([`StoreError::Conflict`]) or the reader's position
-//!   ([`StoreError::PositionMoved`]) between the step's read and its write,
-//!   as when two processes run the same component on one store. Logged
-//!   under [`CONTENTION`] at each refusal, naming the component that lost,
-//!   the stream, the sequence it expected, the one the store holds, the
-//!   refusal's code and what became of the step (`covered`: another
-//!   instance did it and this one's result is discarded; `answered`: handed
-//!   to the step's caller, which runs it again under the race re-run cap
-//!   or answers it; `rerun`: run again on the new head; `given_up`: at the
-//!   race re-run cap): at warn, `given_up` at error.
+//!   ([`StoreError::PositionMoved`]) between the step's read and its
+//!   write, as when two processes run the same component on one store.
+//!   Logged under [`CONTENTION`] at each refusal, naming the component that
+//!   lost, the stream, the sequence it expected,
+//!   the one the store holds, the refusal's code and what became of the
+//!   step (`covered`: another
+//!   instance did it and this one's result is discarded; `rerun`: run again
+//!   on what the store holds now; `given_up`: at the race re-run cap): at
+//!   warn, `given_up` at error.
 //!
-//! - a publish of a step's committed events given up (the owner's ruling,
-//!   2026-12-13): tried again as the kernel retries a step, it failed at
+//! - a publish of a step's committed events given up (the owner's
+//!   ruling): tried again as the kernel retries a step, it failed at
 //!   its last attempt too ([`crate::Publishes`]). The commit stands and
 //!   nothing is dead-lettered, so it is logged at error under [`PUBLISH`],
 //!   once, naming the stream, the first and last sequence not published
@@ -47,22 +81,61 @@
 //!   code and args ([`ERROR`]). The kernel's metrics count it too
 //!   (`angzarr_ports::metrics::Metrics::publish_failed`).
 //!
-//! - an event handler halted by its failure setting (decision 14.163):
-//!   under HALT at its first failure that holds a stream, under PARK at a
-//!   failure that would park a stream past its park bound. Its letter is
-//!   the failure's record; the halt is logged at error under [`HANDLER`],
-//!   naming the handler, the park bound ([`PARK_BOUND`]) and the streams
-//!   its letters hold ([`PARKED`]).
-//!
 //! - damage found in the store while running (decision 14.164): the alert,
 //!   at error under [`STORE`], naming the store's failure: its code
 //!   ([`REASON`]) and its code and args ([`ERROR`]). The runtime's
 //!   readiness reports STORE_DAMAGED beside it (`crate::Observed`).
 //!
-//! - a bus serve that ended on a failure (decision 14.164): at error under
-//!   [`SERVE`], naming the subscriptions it served ([`SUBSCRIPTION`]) and
-//!   the failure: its code ([`REASON`]) and its code and args ([`ERROR`]).
-//!   It rejoins by itself; the failure is never discarded.
+//! - a store that cannot be written, at each write that its medium refuses, a
+//!   test write too (STORE-FAIL-001); one that is lost, at each call that finds
+//!   it so (STORE-FAIL-002); and a write that hangs past the wedge bound, once
+//!   as it is found out (C-2268): the alert, at error under [`STORE`], naming the
+//!   store, by the host's name for it ([`STORE_NAME`]), and its failure: its code
+//!   ([`REASON`]) and its code and args ([`ERROR`]). It says who holds a store
+//!   whose write hangs, and whether a restart is needed.
+//!
+//! - a snapshot too large for the store, left out of the write of its events
+//!   (ruling 271): at warn under [`STORE`], naming the stream ([`STREAM`]) and
+//!   the store's refusal: its code ([`REASON`]) and its code and args
+//!   ([`ERROR`]).
+//!
+//! - a snapshot that could not be read, its bytes damaged or its state one
+//!   that the aggregate refuses, so that the stream is read from its events
+//!   (AGG-STATE-002): at warn under [`STORE`], naming the stream ([`STREAM`])
+//!   and why: the code ([`REASON`]) and its code and args ([`ERROR`]). One of
+//!   another rules version or state type is not used either, and is not told.
+//!
+//! - what an event handler tells of an event that failed
+//!   (`angzarr_bus::Report`), whatever the host's report callback does with
+//!   it: under [`BUS`], naming the handler ([`SUBSCRIPTION`]), the failure's
+//!   code ([`REASON`]) and its code and args ([`ERROR`]), the stream
+//!   ([`STREAM`]), the sequence ([`SEQUENCE`], when it has one) and what
+//!   became of it ([`OUTCOME`]: `tried`, one try of it failed, at warn;
+//!   `dead_lettered`, its tries over and its dead letter kept, at error; `held`,
+//!   what the handler needs is away and it is handed again after its retry
+//!   delay, at warn for the few quick tries and at error from then on).
+//!
+//! - an event handler suspended for the streams it stopped at
+//!   (`angzarr_bus::Report::Suspended`), whatever the host's report callback
+//!   does with it: at error under [`BUS`], naming the handler
+//!   ([`SUBSCRIPTION`]) and the store, by the host's name for it
+//!   ([`STORE_NAME`]). It is handed nothing there until an operator resumes it.
+//!
+//! - a dead letter that the host's timer put back by its age
+//!   ([`Kernel::put_back_by_age`](crate::Kernel::put_back_by_age)), once its event
+//!   was handed out: at info under [`BUS`], naming the handler ([`SUBSCRIPTION`]),
+//!   the stream ([`STREAM`]), the sequence ([`SEQUENCE`]) and what became of it
+//!   ([`OUTCOME`]: `handled` or `failed_again`). One passed over, its handler
+//!   suspended or not running, is not told: it comes due again and again.
+//!
+//! - an operator's act, a catch-up, dead letters put back or a
+//!   stream's delete, once it has ended
+//!   (MANAGE-ANSWER-001),
+//!   done or not: one line, at info under [`ACTS`], naming the act ([`ACT`]),
+//!   what it was asked for ([`ASKED`]) and what it came to ([`OUTCOME`]): how
+//!   many ended how, `not_done` those its caller left undone, `none` where
+//!   there was nothing to do; or the code it failed with. Who asked is the
+//!   host's to log.
 //!
 //! - a host's child that breaks the child protocol once it is up (its
 //!   health answers a named status NOT_FOUND or UNIMPLEMENTED; decision
@@ -70,87 +143,138 @@
 //!   ([`COMPONENT`]) and the failure: its code ([`REASON`]) and its code
 //!   and args ([`ERROR`]). The host stops it and launches none.
 //!
+//! - a copy of a host's child's output into the host's writer that
+//!   failed (decision 14.164's child supervision): the copy ends, closing
+//!   the child's pipe, so its next write may end it. At error under
+//!   [`CHILD`], naming the component ([`COMPONENT`]), the stream
+//!   ([`OUTPUT`]: `stdout` or `stderr`) and the writer's text
+//!   (`ext_err_txt`).
+//!
+//! - a host's child whose kill, the last step of its stop, failed (an
+//!   orphan may be left holding its socket): its stop still ends
+//!   `Killed`. At error under [`CHILD`], naming the component
+//!   ([`COMPONENT`]) and the kill's text (`ext_err_txt`).
+//!
 //! Each event's fields are named by the constants here, so a subscriber
 //! reads them by name.
 
+use std::borrow::Cow;
+
+use angzarr_bus::{Failed, Outcome};
 use angzarr_ports::StoreError;
-use angzarr_proto::v1::Cover;
-use coded_diagnostic::Diagnostic;
+use angzarr_proto::v1::{fact_page, reason_args as args, AngzarrReason, Cover, EventRef, Uuid};
+use angzarr_proto::Any;
+use angzarr_router::error::{CodedError, PayloadKind};
+use coded_diagnostic::{code, Arg, Diagnostic, Report};
 
-use super::check::Identified;
-use super::error::cover_text;
+use super::answer::undeclared;
+use super::catalog::Catalog;
+use super::check::{Arm, Identified, Input};
+use super::error::{cover_text, crashed, Failure, KernelError, UpcastError};
+use super::handle::is_mismatch;
 use super::payload::type_name;
+use super::route::{is_handler_fault, Rejected};
 
+/// The target of an aggregate's handler that failed for good or crashed: what
+/// became of the message that it failed on.
+pub const HANDLER: &str = "angzarr_embedded::handler";
 /// The target of a conflict mode's acceptance.
 pub const CONFLICT: &str = "angzarr_embedded::conflict";
-/// The target of a fact not recorded.
+/// The target of what became of a fact.
 pub const FACT: &str = "angzarr_embedded::fact";
-/// The target of an event a process manager skipped.
-pub const PROCESS_MANAGER: &str = "angzarr_embedded::process_manager";
+/// The target of what became of a command.
+pub const COMMAND: &str = "angzarr_embedded::command";
 /// The target of an upcaster sidecar's description refused.
 pub const UPCASTER: &str = "angzarr_embedded::upcaster";
 /// The target of a store write refused for contention.
 pub const CONTENTION: &str = "angzarr_embedded::contention";
 /// The target of a publish of committed events given up.
 pub const PUBLISH: &str = "angzarr_embedded::publish";
-/// The target of damage found in the store while running.
+/// The target of damage found in the store while running, and of a snapshot
+/// that it does not take.
 pub const STORE: &str = "angzarr_embedded::store";
-/// The target of a bus serve that ended on a failure.
-pub const SERVE: &str = "angzarr_embedded::serve";
+/// The target of what an event handler tells: of an event that failed, that it is
+/// suspended, and of a dead letter put back by its age.
+pub const BUS: &str = "angzarr_embedded::bus";
+/// The target of an operator's act.
+pub const ACTS: &str = "angzarr_embedded::acts";
 /// The target of a host's child that breaks the child protocol.
 pub const CHILD: &str = "angzarr_embedded::child";
-/// The subscriptions a serve that failed served, a [`SERVE`] field.
+/// The event handler that tells of it, by name.
 pub const SUBSCRIPTION: &str = "subscription";
-/// The target of an event handler's halt.
-pub const HANDLER: &str = "angzarr_embedded::handler";
-/// A halted handler's park bound.
-pub const PARK_BOUND: &str = "park_bound";
-/// How many streams a halted handler's letters hold.
-pub const PARKED: &str = "parked";
+/// The field naming the store a handler is suspended in, as the host names it.
+pub const STORE_NAME: &str = "store";
+
+/// The field naming an operator's act: [`CATCH_UP`], [`PUT_BACK`],
+/// [`DELETE_STREAM`], [`END_STREAM`], [`RESUME`].
+pub const ACT: &str = "act";
+/// The field naming what an act was asked for.
+pub const ASKED: &str = "asked";
+/// A handler's catch-up, asked for ([`Kernel::catch_up`](crate::Kernel::catch_up)).
+pub const CATCH_UP: &str = "catch_up";
+/// Dead letters put back ([`Kernel::put_back`](crate::Kernel::put_back)).
+pub const PUT_BACK: &str = "put_back";
+/// A stream deleted ([`Kernel::delete_stream`](crate::Kernel::delete_stream)).
+pub const DELETE_STREAM: &str = "delete_stream";
+/// A stream ended ([`Kernel::end_stream`](crate::Kernel::end_stream)).
+pub const END_STREAM: &str = "end_stream";
+/// A suspension lifted ([`Kernel::resume`](crate::Kernel::resume)).
+pub const RESUME: &str = "resume";
 
 /// The field naming a stream: `aggregate/root`, `@edition` after it in an
 /// edition.
 pub const STREAM: &str = "stream";
 /// The field naming a command's conflict mode.
 pub const MODE: &str = "mode";
-/// The field naming a stale command's expected sequence.
+/// The field naming a stale command's expected sequence, or what a refused
+/// write expected.
 pub const EXPECTED: &str = "expected";
 /// The field naming the stream's head the command was accepted at.
 pub const HEAD: &str = "head";
 /// The field naming the commuting pairs matched: `window~answered`, each
 /// pair once, `, ` between them.
 pub const PAIRS: &str = "pairs";
+/// The field naming an event's sequence in its stream.
+pub const SEQUENCE: &str = "sequence";
 /// The field naming a fact's full type name.
 pub const FACT_TYPE: &str = "fact_type";
+/// The field naming a command's full type name.
+pub const COMMAND_TYPE: &str = "command_type";
+/// The field naming a command's id.
+pub const COMMAND_ID: &str = "command_id";
 /// The field naming a fact's id.
 pub const FACT_ID: &str = "fact_id";
-/// The field naming why: the failure's code.
+/// The field naming a child's output stream: `stdout` or `stderr`.
+pub const OUTPUT: &str = "output";
+/// The field naming why: the failure's code, or a refusal's type.
 pub const REASON: &str = "reason";
-/// The field naming a process manager.
+/// The field naming a component.
 pub const COMPONENT: &str = "component";
-/// The field naming an event's full type name.
-pub const EVENT_TYPE: &str = "event_type";
 /// The field naming an upcaster sidecar, as its coordinator configured it.
 pub const SIDECAR: &str = "sidecar";
 /// The field naming an aggregate.
 pub const AGGREGATE: &str = "aggregate";
 /// The field naming what the store held where a refused write expected
-/// [`EXPECTED`]: the stream's length, or the reader's position.
+/// [`EXPECTED`]: the stream's length or the reader's position.
 pub const ACTUAL: &str = "actual";
-/// The field naming what became of a step whose write was refused:
-/// `covered`, `answered`, `rerun` or `given_up`.
+/// The field naming what became of a step whose write was refused
+/// (`covered`, `rerun` or `given_up`), of an event
+/// its handler failed on (`tried`, `dead_lettered` or `held`), or of a command
+/// or fact that arrived (`accepted`, `repeated`, `refused`, `sequence_error`,
+/// `failed` or `unanswered`).
 pub const OUTCOME: &str = "outcome";
 /// The field naming the first sequence of the events a publish given up
-/// carried.
+/// carried, or a message recorded.
 pub const FIRST: &str = "first";
 /// The field naming the last sequence of the events a publish given up
-/// carried.
+/// carried, or a message recorded.
 pub const LAST: &str = "last";
 /// The field naming how many times a publish was tried, the first
 /// included.
 pub const ATTEMPTS: &str = "attempts";
-/// The field naming a failure whole: its code then its args, as its
-/// `Display` writes them (`coded_diagnostic::display`).
+/// The field naming a failure: its code then its args, as its `Display` writes
+/// them (`coded_diagnostic::display`); of a message or an event that failed, and
+/// of a snapshot, without a value out of a payload.
 pub const ERROR: &str = "error";
 
 /// What became of a step whose write another write beat ([`contention`]).
@@ -159,10 +283,6 @@ pub(crate) enum Lost {
     /// Another instance did the step: this one's result is discarded
     /// (`covered`).
     Covered,
-    /// The refusal is handed to the step's caller, which re-reads and runs
-    /// the step again under the race re-run cap, or answers it
-    /// (`answered`).
-    Answered,
     /// The step runs again on the new head (`rerun`).
     Rerun,
     /// The step is given up at the race re-run cap (`given_up`).
@@ -174,7 +294,6 @@ impl Lost {
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             Lost::Covered => "covered",
-            Lost::Answered => "answered",
             Lost::Rerun => "rerun",
             Lost::GivenUp => "given_up",
         }
@@ -202,41 +321,407 @@ pub(crate) fn commutative_accepted(
     );
 }
 
-/// `handler` halted by its failure setting, its letters holding `parked`
-/// streams against its park bound `bound`.
-pub(crate) fn halted(handler: &str, bound: u32, parked: usize) {
+/// What became of a message that was taken: whether it had been before, and the
+/// first and the last sequence that it recorded; none, it recorded nothing.
+#[derive(Clone, Copy)]
+pub(crate) struct Taken {
+    pub(crate) before: bool,
+    pub(crate) recorded: Option<(u64, u64)>,
+}
+
+/// One command or fact that arrived, told of once: when it is known what became
+/// of it, or when its caller leaves first, which drops this.
+pub(crate) struct Arrival<'a> {
+    input: Cow<'a, Identified>,
+    /// Its aggregate runs elsewhere: what its coordinator answered is told there.
+    elsewhere: bool,
+    /// One that the stream has moved on from is shaped and sent again
+    /// ([`Arrival::shaped`]).
+    shaped: bool,
+    told: bool,
+}
+
+impl<'a> Arrival<'a> {
+    pub(crate) fn of(input: &'a Identified, catalog: &Catalog) -> Arrival<'a> {
+        Arrival {
+            input: Cow::Borrowed(input),
+            elsewhere: catalog.is_remote(input.aggregate()),
+            shaped: false,
+            told: false,
+        }
+    }
+
+    /// One command that the kernel shapes and sends until it is not overtaken: it
+    /// is told of when that ends ([`Arrival::ended`]).
+    pub(crate) fn shaped(input: Identified, catalog: &Catalog) -> Arrival<'a> {
+        Arrival {
+            elsewhere: catalog.is_remote(input.aggregate()),
+            input: Cow::Owned(input),
+            shaped: true,
+            told: false,
+        }
+    }
+
+    /// It is sent again, as `input`.
+    pub(crate) fn again(&mut self, input: Identified) {
+        self.input = Cow::Owned(input);
+    }
+
+    /// The kernel shapes and sends it no more, for `failure` if there is one:
+    /// told, unless what became of it was.
+    pub(crate) fn ended(&mut self, failure: Option<&Failure<Rejected>>) {
+        self.shaped = false;
+        if std::mem::replace(&mut self.told, true) {
+            return;
+        }
+        match failure {
+            Some(failure) => self.not_taken(failure, false),
+            None => self.answered(Line {
+                reason: Some(AngzarrReason::ExpectedSequenceMismatch.as_str_name()),
+                ..self.line("sequence_error")
+            }),
+        }
+    }
+
+    /// It was taken.
+    pub(crate) fn taken(&mut self, taken: Taken) {
+        self.told = true;
+        self.answered(Line {
+            recorded: taken.recorded,
+            ..self.line(if taken.before { "repeated" } else { "accepted" })
+        });
+    }
+
+    /// It was not, for `failure`; `over`, a person is to be told that its stream
+    /// is over.
+    pub(crate) fn not_taken(&mut self, failure: &Failure<Rejected>, over: bool) {
+        if self.shaped && is_mismatch(failure) {
+            return;
+        }
+        self.told = true;
+        match failure {
+            Failure::Rejected(refused) if self.input.arm() == Arm::Command => {
+                self.answered(Line {
+                    reason: Some(type_name(&refused.refusal_object().type_url)),
+                    ..self.line("refused")
+                });
+            }
+            Failure::Rejected(refused) => self.failed(&undeclared(refused.refusal_object()), over),
+            Failure::Kernel(error) => self.failed(error, over),
+        }
+    }
+
+    fn failed(&self, error: &KernelError, over: bool) {
+        let line = |outcome| Line {
+            reason: Some(error.code()),
+            error: Some(error),
+            ..self.line(outcome)
+        };
+        if error.code() == AngzarrReason::ExpectedSequenceMismatch.as_str_name() {
+            self.answered(line("sequence_error"));
+            return;
+        }
+        let line = line("failed");
+        match !self.input.is_reaction() && handlers_fault(error, self.input.payload()) {
+            true => line.of_a_handler(self.input.aggregate()),
+            false if over => line.of_a_stream_that_is_over(),
+            false => line.warned(),
+        }
+    }
+
+    /// It is told of otherwise ([`fact_not_taken`]).
+    pub(crate) fn passed_over(&mut self) {
+        self.told = true;
+    }
+
+    fn answered(&self, line: Line<'_>) {
+        if !self.elsewhere {
+            line.informed();
+        }
+    }
+
+    fn line(&self, outcome: &'static str) -> Line<'_> {
+        Line {
+            arm: self.input.arm(),
+            stream: Some(self.input.cover()),
+            payload: Some(self.input.payload()),
+            // Empty, it is made elsewhere.
+            id: Some(self.input.command_id())
+                .filter(|id| id.is_well_formed())
+                .map(Cow::Borrowed),
+            outcome,
+            recorded: None,
+            reason: None,
+            error: None,
+        }
+    }
+}
+
+impl Drop for Arrival<'_> {
+    fn drop(&mut self) {
+        if !self.told {
+            self.line("unanswered").warned();
+        }
+    }
+}
+
+/// `input`, refused with `error` before it was looked at further, told of with
+/// what could be read of it: an id that is none is not, and an outside fact with
+/// none is known by the one that its external id gives it.
+pub(crate) fn not_admitted(input: &Input, error: &KernelError) {
+    let id = match input {
+        Input::Command(book) => book.page.as_ref().and_then(|page| page.command_id.as_ref()),
+        Input::Fact(book) => book.page.as_ref().and_then(|page| page.fact_id.as_ref()),
+    };
+    let id = id.filter(|id| id.is_well_formed()).map(Cow::Borrowed);
+    let stream = input.cover().map(|cover| Cover {
+        root: cover.root.clone().filter(Uuid::is_well_formed),
+        ..cover.clone()
+    });
+    Line {
+        arm: input.arm(),
+        stream: stream.as_ref(),
+        payload: input.payload(),
+        id: id.or_else(|| outside_id(input).map(Cow::Owned)),
+        outcome: "failed",
+        recorded: None,
+        reason: Some(error.code()),
+        error: Some(error),
+    }
+    .warned();
+}
+
+/// The id that an outside fact's external id gives it.
+fn outside_id(input: &Input) -> Option<Uuid> {
+    let Input::Fact(book) = input else {
+        return None;
+    };
+    match book.page.as_ref()?.provenance.as_ref()? {
+        fact_page::Provenance::External(origin) if !origin.external_id.is_empty() => {
+            Some(super::ids::external_fact_id(&origin.external_id))
+        }
+        _ => None,
+    }
+}
+
+/// What the log says of one arrival.
+struct Line<'a> {
+    arm: Arm,
+    stream: Option<&'a Cover>,
+    payload: Option<&'a Any>,
+    id: Option<Cow<'a, Uuid>>,
+    outcome: &'static str,
+    recorded: Option<(u64, u64)>,
+    reason: Option<&'a str>,
+    error: Option<&'a KernelError>,
+}
+
+/// A [`Line`] at `$level` under `$target`: its fields are made only for a
+/// subscriber that wants it.
+macro_rules! arrived {
+    ($level:ident, $target:expr, $line:expr, $component:expr, $said:literal) => {
+        tracing::$level!(
+            target: $target,
+            component = $component,
+            stream = $line.stream.map(cover_text),
+            command_type = $line.type_of(Arm::Command),
+            command_id = $line.id_of(Arm::Command),
+            fact_type = $line.type_of(Arm::Fact),
+            fact_id = $line.id_of(Arm::Fact),
+            outcome = $line.outcome,
+            first = $line.recorded.map(|(first, _)| first),
+            last = $line.recorded.map(|(_, last)| last),
+            reason = $line.reason,
+            error = $line.error.map(|error| without_payload(error).to_string()),
+            $said,
+        )
+    };
+}
+
+impl Line<'_> {
+    fn type_of(&self, arm: Arm) -> Option<&str> {
+        let payload = self.payload.filter(|_| self.arm == arm);
+        payload.map(|payload| type_name(&payload.type_url))
+    }
+
+    fn id_of(&self, arm: Arm) -> Option<String> {
+        let id = self.id.as_ref().filter(|_| self.arm == arm);
+        id.map(ToString::to_string)
+    }
+
+    fn informed(&self) {
+        match self.arm {
+            Arm::Command => arrived!(info, COMMAND, self, NOBODY, "a command arrived"),
+            Arm::Fact => arrived!(info, FACT, self, NOBODY, "a fact arrived"),
+        }
+    }
+
+    fn warned(&self) {
+        match self.arm {
+            Arm::Command => arrived!(warn, COMMAND, self, NOBODY, "a command arrived"),
+            Arm::Fact => arrived!(warn, FACT, self, NOBODY, "a fact arrived"),
+        }
+    }
+
+    fn of_a_stream_that_is_over(&self) {
+        match self.arm {
+            Arm::Command => arrived!(
+                error,
+                COMMAND,
+                self,
+                NOBODY,
+                "a command to a stream that is over"
+            ),
+            // Any other fact to such a stream is no alert.
+            Arm::Fact => arrived!(
+                error,
+                FACT,
+                self,
+                NOBODY,
+                "a compensation to a stream that is over"
+            ),
+        }
+    }
+
+    fn of_a_handler(&self, aggregate: &str) {
+        let component = Some(aggregate);
+        arrived!(
+            error,
+            HANDLER,
+            self,
+            component,
+            "an aggregate's handler failed"
+        );
+    }
+}
+
+/// No component is at fault.
+const NOBODY: Option<&str> = None;
+
+/// The args that hold a value out of a message's payload, each with the code that
+/// it is an arg of: the key that a root field holds, and a number that no variant
+/// of an enum defines.
+const OF_A_PAYLOAD: [(&str, &str); 2] = [
+    ("ANGZARR_REASON_NOT_ITS_STREAM", args::KEY),
+    (code!("wire-unknown-enum"), "value"),
+];
+
+/// `error` as the log has it: its code and its args as they are, another party's
+/// text and business logic's own among them, but for those that hold a value out
+/// of a payload ([`OF_A_PAYLOAD`]). The caller's answer and the dead letter hold
+/// those too.
+pub(crate) fn without_payload(error: &dyn Diagnostic) -> Report {
+    let args = error.args();
+    let of_a_payload = |name: &str| {
+        // One of a cause's, flattened: `cause.<arg>`, the cause's code `cause`.
+        let (code, leaf) = match name.rsplit_once('.') {
+            None => (Some(error.code()), name),
+            Some((cause, leaf)) => (text_of(&args, cause), leaf),
+        };
+        code.is_some_and(|code| OF_A_PAYLOAD.contains(&(code, leaf)))
+    };
+    let mut kept = Report::new(error.code().to_string());
+    for (name, arg) in args.iter().filter(|(name, _)| !of_a_payload(name)) {
+        kept = kept.arg(
+            name.to_string(),
+            match arg {
+                Arg::Int(number) => Arg::Int(*number),
+                Arg::Uint(number) => Arg::Uint(*number),
+                Arg::Str(text) => Arg::Str(text.clone()),
+                Arg::Nested(cause) => Arg::Nested(Box::new(without_payload(&**cause))),
+                Arg::List(errors) => {
+                    let errors = errors.iter().map(|error| without_payload(&**error));
+                    Arg::list(&errors.collect::<Vec<_>>())
+                }
+            },
+        );
+    }
+    kept
+}
+
+/// The text of the arg `name` among `args`.
+fn text_of<'a>(args: &'a [(&str, Arg)], name: &str) -> Option<&'a str> {
+    args.iter().find_map(|(called, arg)| match arg {
+        Arg::Str(text) if *called == name => Some(&**text),
+        _ => None,
+    })
+}
+
+/// Whether `error` is a bug of an aggregate's handler or of its upcaster, a crash
+/// of the handler, or damage to what is stored: whatever a person is to hear of.
+/// Not that the message `sent` does not decode, which is its sender's mistake
+/// (AGG-FAIL-001).
+fn handlers_fault(error: &KernelError, sent: &Any) -> bool {
+    match error {
+        KernelError::Router(coded) => {
+            crashed(error) || (is_handler_fault(coded) && !is_message_unread(coded))
+        }
+        KernelError::RulesVersionMismatch { .. } | KernelError::StateTypeMismatch { .. } => true,
+        KernelError::Upcast { error, .. } => is_upcasters_fault(error, &sent.type_url),
+        _ => false,
+    }
+}
+
+/// Whether `error` is an upcaster's bug, or damage to what it was to read: a rule
+/// that failed, or that answered what it must not. Not an upcaster that is away,
+/// nor `sent`, the message's own type, whose content does not decode.
+fn is_upcasters_fault(error: &UpcastError, sent: &str) -> bool {
+    match error {
+        UpcastError::Unavailable { .. } => false,
+        UpcastError::Rule { source, error } => {
+            error.code() != code!("payload-decode") || type_name(source) != type_name(sent)
+        }
+        UpcastError::Payload(_)
+        | UpcastError::AnswerKeys
+        | UpcastError::AnswerType { .. }
+        | UpcastError::OfEvent { .. } => true,
+    }
+}
+
+/// Whether `error` says that the command or fact sent does not decode.
+fn is_message_unread(error: &CodedError) -> bool {
+    let sent = [PayloadKind::Command, PayloadKind::Fact].map(PayloadKind::as_str);
+    let kind = error.args.get(args::KIND);
+    error.key == AngzarrReason::PayloadUndecodable.as_str_name()
+        && kind.is_some_and(|kind| sent.contains(&&**kind))
+}
+
+/// `fact`, one that any aggregate may take, which `handler` sent for `event` to
+/// an aggregate that does not, for `reason`: nobody records it, and its event
+/// counts as handled.
+pub(crate) fn fact_not_taken(
+    (handler, event): (&str, &EventRef),
+    fact: &Input,
+    reason: AngzarrReason,
+) {
+    let of = |cover: Option<&Cover>| cover.map(cover_text).unwrap_or_default();
+    let sequence = event.sequence.unwrap_or_default().sequence;
+    let id = match fact {
+        Input::Fact(book) => book.page.as_ref().and_then(|page| page.fact_id.as_ref()),
+        Input::Command(_) => None,
+    };
     tracing::error!(
-        target: HANDLER,
-        component = %handler,
-        park_bound = bound,
-        parked = parked,
-        "an event handler halted by its failure setting",
-    );
-}
-
-/// `fact` not recorded, failing with `failure`.
-pub(crate) fn fact_not_recorded(fact: &Identified, failure: &dyn Diagnostic) {
-    tracing::warn!(
         target: FACT,
-        stream = %cover_text(fact.cover()),
-        fact_type = %type_name(&fact.payload().type_url),
-        fact_id = %fact.command_id(),
-        reason = %failure.code(),
-        "a fact not recorded",
+        subscription = %handler,
+        event = %format_args!("{}#{sequence}", of(event.stream.as_ref())),
+        stream = %of(fact.cover()),
+        fact_type = %type_name(fact.payload().map_or("", |fact| &fact.type_url)),
+        fact_id = %id.map(ToString::to_string).unwrap_or_default(),
+        reason = reason.as_str_name(),
+        "a fact to an aggregate that does not take it",
     );
 }
 
-/// An event of `event_type` that `process_manager` skipped: the instance
-/// `stream` its correlation names has no event, and the type may not
-/// start one.
-pub(crate) fn pm_no_instance(process_manager: &str, stream: &Cover, event_type: &str) {
-    tracing::debug!(
-        target: PROCESS_MANAGER,
-        component = %process_manager,
-        stream = %cover_text(stream),
-        event_type = %event_type,
-        reason = "ANGZARR_REASON_PM_NO_INSTANCE",
-        "an event skipped for want of an instance",
+/// `delete`, an event handler's, that this build is not made to do.
+pub(crate) fn delete_not_sent(delete: &Identified) {
+    let reason = angzarr_proto::v1::AngzarrReason::PurgeNotEnabled.as_str_name();
+    tracing::warn!(
+        target: COMMAND,
+        stream = %cover_text(delete.cover()),
+        command_type = %type_name(&delete.payload().type_url),
+        command_id = %delete.command_id(),
+        reason,
+        "a delete, in a build that deletes nothing",
     );
 }
 
@@ -274,11 +759,36 @@ pub(crate) fn publish_given_up(
     );
 }
 
+/// The snapshot due with `stream`'s events, which landed without it: the store
+/// `refused` it for its size.
+pub(crate) fn snapshot_left_out(stream: &Cover, refused: &StoreError) {
+    tracing::warn!(
+        target: STORE,
+        stream = %cover_text(stream),
+        reason = %refused.code(),
+        error = %refused,
+        "a snapshot too large for the store is left out",
+    );
+}
+
+/// The stored snapshot of `stream` that could not be read, for `why`: the
+/// stream is read from its events.
+pub(crate) fn snapshot_unread(stream: &Cover, why: &dyn Diagnostic) {
+    tracing::warn!(
+        target: STORE,
+        stream = %cover_text(stream),
+        reason = %why.code(),
+        error = %without_payload(why),
+        "a snapshot could not be read, and the events are read in its place",
+    );
+}
+
 /// `component`'s write `refused` for contention (a [`StoreError::Conflict`]
-/// or a [`StoreError::PositionMoved`]; any other refusal logs nothing),
-/// its step come to `lost`: at error when given up, at warn otherwise.
+/// or a [`StoreError::PositionMoved`],
+/// or a cascade that is one first; any other refusal logs nothing), its step
+/// come to `lost`: at error when given up, at warn otherwise.
 pub(crate) fn contention(component: &str, refused: &StoreError, lost: Lost) {
-    let (stream, expected, actual) = match refused {
+    let (stream, expected, actual) = match refused.first() {
         StoreError::Conflict {
             stream,
             expected,
@@ -317,14 +827,132 @@ pub(crate) fn contention(component: &str, refused: &StoreError, lost: Lost) {
     );
 }
 
-/// The alert for damage found in the store while running (decision
-/// 14.164): `failure`, the store's, at error under [`STORE`].
-pub fn store_damaged(failure: &StoreError) {
+/// An operator's act, told under [`ACTS`] once it has ended, however it does:
+/// its caller's leaving, which drops it, is an end too.
+pub(crate) struct Act {
+    act: &'static str,
+    asked: String,
+    /// How many were to be done and are not.
+    left: usize,
+    /// How many ended how, in the order each way was first met.
+    ended: Vec<(&'static str, usize)>,
+    failed: Option<String>,
+    told: bool,
+}
+
+impl Act {
+    /// `act`, asked for `asked`.
+    pub(crate) fn asked(act: &'static str, asked: String) -> Act {
+        Act {
+            act,
+            asked,
+            left: 0,
+            ended: Vec::new(),
+            failed: None,
+            told: false,
+        }
+    }
+
+    /// It has `many` to do.
+    pub(crate) fn of(&mut self, many: usize) {
+        self.left = many;
+    }
+
+    /// One of them ended `how`.
+    pub(crate) fn one(&mut self, how: &'static str) {
+        self.left = self.left.saturating_sub(1);
+        match self.ended.iter_mut().find(|(ended, _)| *ended == how) {
+            Some((_, many)) => *many += 1,
+            None => self.ended.push((how, 1)),
+        }
+    }
+
+    /// It ended with the error of the code `code`.
+    pub(crate) fn failed(&mut self, code: &str) {
+        self.failed = Some(code.to_string());
+        self.end();
+    }
+
+    /// It has ended: told, unless it was.
+    pub(crate) fn end(&mut self) {
+        if std::mem::replace(&mut self.told, true) {
+            return;
+        }
+        tracing::info!(
+            target: ACTS,
+            act = self.act,
+            asked = %self.asked,
+            outcome = %self.outcome(),
+            "an operator's act",
+        );
+    }
+
+    fn outcome(&self) -> String {
+        let left = (self.left > 0).then_some(("not_done", self.left));
+        let ended = self.ended.iter().copied().chain(left);
+        let ended = ended.map(|(how, many)| format!("{how}: {many}"));
+        let all: Vec<String> = self.failed.clone().into_iter().chain(ended).collect();
+        match all.is_empty() {
+            true => "none".to_string(),
+            false => all.join(", "),
+        }
+    }
+}
+
+impl Drop for Act {
+    fn drop(&mut self) {
+        self.end();
+    }
+}
+
+/// What an operator is alerted of a store.
+#[derive(Clone, Copy)]
+pub(crate) enum InTrouble {
+    /// Its medium refuses writes.
+    Unwritable,
+    /// It is lost until a restart.
+    Lost,
+    /// Damage was found in it (decision 14.164).
+    Damaged,
+    /// Another process holds its write lock past the wedge bound.
+    Locked,
+    /// A write of this process holds its write lock past the wedge bound.
+    Wedged,
+}
+
+impl InTrouble {
+    fn text(self) -> &'static str {
+        match self {
+            InTrouble::Unwritable => "the store cannot be written",
+            InTrouble::Lost => "the store is lost: a restart is needed",
+            InTrouble::Damaged => "the store is damaged: a repair is needed",
+            InTrouble::Locked => {
+                "a write to the store hangs, which another process holds: \
+                 no restart of this one helps"
+            }
+            InTrouble::Wedged => {
+                "a write to the store hangs, which another write of this application holds: \
+                 a restart is needed"
+            }
+        }
+    }
+}
+
+/// The alert for the store that the host names `store`, in `trouble`:
+/// `failure`, its last, of the code `reason`, at error under [`STORE`].
+pub(crate) fn store_in_trouble(
+    store: &str,
+    trouble: InTrouble,
+    reason: &str,
+    failure: &dyn std::fmt::Display,
+) {
     tracing::error!(
         target: STORE,
-        reason = %failure.code(),
+        store = %store,
+        reason = %reason,
         error = %failure,
-        "the store is damaged",
+        "{}",
+        trouble.text(),
     );
 }
 
@@ -341,14 +969,103 @@ pub fn child_not_serving(component: &str, failure: &dyn Diagnostic) {
     );
 }
 
-/// A bus serve of `subscriptions` that ended on `failure` (decision
-/// 14.164), at error under [`SERVE`]: it rejoins by itself.
-pub fn serve_failed(subscriptions: &str, failure: &dyn Diagnostic) {
+/// A host's child of `component` launched again (once its first came up)
+/// that did not come up or was refused, `failure` the host's, the
+/// `failed`th in a row, at error under [`CHILD`]: it is stopped, and
+/// another launched after the restart backoff's delay.
+pub fn child_relaunch_failed(component: &str, failed: u32, failure: &dyn Diagnostic) {
     tracing::error!(
-        target: SERVE,
-        subscription = %subscriptions,
+        target: CHILD,
+        component = %component,
+        failed_in_a_row = failed,
         reason = %failure.code(),
         error = %failure,
-        "a bus serve ended on a failure, and rejoins",
+        "a child launched again did not come up: it is stopped, and another launched after the restart backoff",
+    );
+}
+
+/// `failed`, an event a handler failed on, under [`BUS`]: at error, an alert,
+/// when it was dead-lettered, or is held and its quick tries are spent; at warn
+/// otherwise.
+pub fn item_failed(failed: &Failed) {
+    let (outcome, level) = match failed.outcome {
+        Outcome::Tried => ("tried", tracing::Level::WARN),
+        Outcome::Held { alert: false } => ("held", tracing::Level::WARN),
+        Outcome::Held { alert: true } => ("held", tracing::Level::ERROR),
+        Outcome::DeadLettered => ("dead_lettered", tracing::Level::ERROR),
+    };
+    let stream = cover_text(&failed.stream);
+    let sequence = failed.sequence.map(|n| n.to_string()).unwrap_or_default();
+    if level == tracing::Level::ERROR {
+        tracing::error!(
+            target: BUS,
+            subscription = %failed.subscription,
+            stream = %stream,
+            sequence = %sequence,
+            outcome,
+            reason = %failed.cause.code(),
+            error = %without_payload(&failed.cause),
+            "an event failed at its handler",
+        );
+        return;
+    }
+    tracing::warn!(
+        target: BUS,
+        subscription = %failed.subscription,
+        stream = %stream,
+        sequence = %sequence,
+        outcome,
+        reason = %failed.cause.code(),
+        error = %without_payload(&failed.cause),
+        "an event failed at its handler",
+    );
+}
+
+/// The dead letter that `handler` had for the event `sequence` of `stream`, put back
+/// by its age and come to `outcome`, at info under [`BUS`].
+pub(crate) fn put_back_by_age(handler: &str, stream: &Cover, sequence: u64, outcome: &str) {
+    tracing::info!(
+        target: BUS,
+        subscription = %handler,
+        stream = %cover_text(stream),
+        sequence,
+        outcome,
+        "a dead letter was put back by its age",
+    );
+}
+
+/// Event handler `name` suspended for the streams it stopped at in the store the
+/// host names `store`, at error under [`BUS`]: an alert.
+pub fn handler_suspended(store: &str, name: &str) {
+    tracing::error!(
+        target: BUS,
+        store = %store,
+        subscription = %name,
+        "a handler failed on too many streams: it is suspended until an operator resumes it",
+    );
+}
+
+/// A copy of the `output` (`stdout` or `stderr`) of the host's child of
+/// `component` that failed, the writer's text `ext_err_txt`, at error under
+/// [`CHILD`]: the copy ends, closing the child's pipe.
+pub fn child_output_failed(component: &str, output: &str, ext_err_txt: &str) {
+    tracing::error!(
+        target: CHILD,
+        component = %component,
+        output = %output,
+        ext_err_txt = %ext_err_txt,
+        "a copy of a child's output failed: the child's pipe is closed",
+    );
+}
+
+/// The kill of the host's child of `component` that failed, the kill's
+/// text `ext_err_txt`, at error under [`CHILD`]: the stop ends `Killed`,
+/// and the child may be left running.
+pub fn child_kill_failed(component: &str, ext_err_txt: &str) {
+    tracing::error!(
+        target: CHILD,
+        component = %component,
+        ext_err_txt = %ext_err_txt,
+        "a child's kill failed: it may be left running",
     );
 }

@@ -29,7 +29,7 @@ pub use ::angzarr_embedded::markup::{Failed, Unrefusable};
 /// handler fails with besides a typed refusal. A command handler
 /// fails with it as
 /// `Failed::Bug` (`Err(Bug::new("key").arg(..))?`), a fact handler,
-/// a policy, a process manager and a projector as their `Err`, since what they handle
+/// a policy and a projector as their `Err`, since what they handle
 /// already happened. A diagnostic key and its args, never text; it
 /// goes out as ANGZARR_REASON_UNHANDLED_HANDLER_ERROR, the key its
 /// `cause`, and the runtime alerts it and dead-letters the input at
@@ -43,6 +43,9 @@ pub struct Bug {
     /// The status it is retried under, when the handler marks it
     /// retryable; `None`, a bug dead-lettered at once.
     pub retryable: Option<::angzarr_embedded::markup::RetryableStatus>,
+    /// Whether it says that the author wrote no answer
+    /// ([`Bug::unwritten`]): it fails UNIMPLEMENTED.
+    unwritten: bool,
 }
 impl Bug {
     /// A bug keyed `key`, with no args yet, not retryable.
@@ -51,7 +54,15 @@ impl Bug {
             key,
             args: Vec::new(),
             retryable: None,
+            unwritten: false,
         }
+    }
+    /// What a handler fails with on an event of type `event_type`
+    /// that its author wrote no answer to: UNIMPLEMENTED, keyed
+    /// `answer-unwritten`, dead-lettered until the answer is written.
+    pub fn unwritten(event_type: &'static str) -> Bug {
+        let bug = Bug::new("answer-unwritten").arg("event_type", event_type);
+        Bug { unwritten: true, ..bug }
     }
     /// This bug with the arg `name` set to `value`.
     pub fn arg(mut self, name: &'static str, value: impl ToString) -> Bug {
@@ -103,6 +114,9 @@ impl ::core::convert::From<Bug> for Failed<Unrefusable> {
 impl ::core::convert::From<Bug> for ::angzarr_embedded::markup::Bug {
     fn from(bug: Bug) -> Self {
         let args = bug.args.into_iter().map(|(name, value)| (name.to_string(), value));
+        if bug.unwritten {
+            return ::angzarr_embedded::markup::Bug::unimplemented(bug.key, args);
+        }
         match bug.retryable {
             Some(status) => {
                 ::angzarr_embedded::markup::Bug::retryable(status, bug.key, args)

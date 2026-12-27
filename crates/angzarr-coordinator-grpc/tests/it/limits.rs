@@ -16,8 +16,9 @@ use std::net::SocketAddr;
 use std::num::NonZeroU32;
 use std::time::{Duration, SystemTime};
 
-use angzarr_coordinator_grpc::{error_info, BoundEndpoint, ListenError, Listener, Running, Server};
+use angzarr_coordinator_grpc::{BoundEndpoint, ListenError, Listener, Running, Server};
 use angzarr_proto::v1::{reason_args, AngzarrReason};
+use angzarr_proto_status::from_status;
 use support::frames::{self, Frame};
 use test_dir::TestDir;
 
@@ -34,7 +35,7 @@ async fn within<F: Future>(what: &str, future: F) -> F::Output {
 }
 
 async fn serve(listener: Listener) -> Running {
-    Server::builder(support::spawner())
+    Server::builder(support::spawner(), support::time())
         .add_service(support::Probe)
         .listen(listener)
         .bind()
@@ -60,9 +61,9 @@ fn deadline_passed(status: &tonic::Status) -> SystemTime {
     let key = AngzarrReason::DeadlinePassed.as_str_name();
     assert_eq!(status.code(), tonic::Code::DeadlineExceeded, "{status:?}");
     assert_eq!(status.message(), key);
-    let info = error_info(status).expect("keyed");
-    assert_eq!(info.reason, key);
-    let deadline = &info.metadata[reason_args::DEADLINE];
+    let info = from_status(status);
+    assert_eq!(info.key, key);
+    let deadline = &info.args[reason_args::DEADLINE];
     assert!(deadline.ends_with('Z'), "{deadline} is in UTC");
     let at: prost_types::Timestamp = deadline.parse().expect("RFC 3339");
     SystemTime::try_from(at).expect("an instant")
@@ -140,7 +141,7 @@ fn pings(frames: &[Frame]) -> usize {
 /// unanswered.
 #[tokio::test]
 async fn a_peer_that_never_answers_a_ping_is_closed() {
-    let running = serve(loopback().keepalive(Some(SHORT), SHORT)).await;
+    let running = serve(loopback().keepalive(SHORT, SHORT)).await;
     let mut stream = frames::open(tcp_addr(&running)).await;
     let read = within("the close", frames_until_closed(&mut stream, 0)).await;
     assert_eq!(pings(&read), 1, "{read:?}");
@@ -151,7 +152,7 @@ async fn a_peer_that_never_answers_a_ping_is_closed() {
 /// closed only once it stops answering.
 #[tokio::test]
 async fn a_peer_that_answers_pings_is_kept() {
-    let running = serve(loopback().keepalive(Some(SHORT), SHORT)).await;
+    let running = serve(loopback().keepalive(SHORT, SHORT)).await;
     let mut stream = frames::open(tcp_addr(&running)).await;
     let read = within("the close", frames_until_closed(&mut stream, 3)).await;
     assert_eq!(pings(&read), 4, "{read:?}");
@@ -284,7 +285,7 @@ async fn a_call_open_past_the_age_and_grace_is_closed_with_its_connection() {
 #[tokio::test]
 async fn a_zero_connection_age_grace_is_refused_at_bind() {
     let bind = |listener: Listener| {
-        Server::builder(support::spawner())
+        Server::builder(support::spawner(), support::time())
             .add_service(support::Probe)
             .listen(listener.max_connection_age_grace(Duration::ZERO))
             .bind()
@@ -300,4 +301,22 @@ async fn a_zero_connection_age_grace_is_refused_at_bind() {
 
     // The smallest grace that is not zero binds.
     let _running = serve(loopback().max_connection_age_grace(Duration::from_nanos(1))).await;
+}
+
+/// Why (ruling 538): a limit of zero cuts every request, or every connection at its
+/// first ping, as soon as it begins. It is refused at bind, by its name.
+#[tokio::test]
+async fn a_limit_of_zero_is_refused_at_bind() {
+    let zero = Duration::ZERO;
+    for (listener, limit) in [
+        (loopback().request_timeout(zero), "request_timeout"),
+        (loopback().keepalive(SHORT, zero), "keepalive"),
+        (loopback().keepalive(zero, SHORT), "keepalive"),
+    ] {
+        let server = Server::builder(support::spawner(), support::time());
+        let bound = server.add_service(support::Probe).listen(listener).bind();
+        let refused = bound.await.err().expect("refused").to_string();
+        let expected = format!("angzarr-coordinator-grpc-listen-zero-limit limit={limit}");
+        assert_eq!(refused, expected);
+    }
 }

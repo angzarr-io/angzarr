@@ -38,7 +38,7 @@ fn a_natural_cover_of_an_aggregate_that_derives_no_root_has_none() {
 
 #[test]
 fn a_command_book_carries_the_payload_to_the_cover_with_no_ids_and_no_handling() {
-    let payload = AccountCmd::Deposit(5).to_any();
+    let payload = AccountCmd::Deposit(5).into_any();
     let book = CommandBook::command(crate::toys::cover("account", 1), payload.clone());
     assert_eq!(book.cover, Some(crate::toys::cover("account", 1)));
     let page = book.page.expect("a page");
@@ -54,7 +54,11 @@ fn a_command_book_carries_the_payload_to_the_cover_with_no_ids_and_no_handling()
     );
     // The book the kernel checks, as a hand-built one would be.
     let checked = check(
-        CommandBook::command(crate::toys::cover("account", 1), AccountCmd::Open.to_any()),
+        CommandBook::command(
+            crate::toys::cover("account", 1),
+            AccountCmd::Open.into_any(),
+        )
+        .with_id(crate::toys::command_id(1)),
         registry().catalog(),
     )
     .expect("well formed");
@@ -71,7 +75,10 @@ fn handling(book: &CommandBook) -> Option<Handling> {
 
 #[test]
 fn at_sets_the_commands_expected_sequence() {
-    let book = CommandBook::command(crate::toys::cover("account", 1), AccountCmd::Open.to_any());
+    let book = CommandBook::command(
+        crate::toys::cover("account", 1),
+        AccountCmd::Open.into_any(),
+    );
     assert_eq!(
         handling(&book.clone().at(7)),
         Some(Handling {
@@ -99,7 +106,10 @@ fn at_leaves_a_produced_command_unchanged() {
             })),
             ..crate::v1::CommandPage::default()
         }),
-        ..CommandBook::command(crate::toys::cover("account", 1), AccountCmd::Open.to_any())
+        ..CommandBook::command(
+            crate::toys::cover("account", 1),
+            AccountCmd::Open.into_any(),
+        )
     };
     assert_eq!(produced.clone().at(7), produced);
 }
@@ -109,7 +119,7 @@ fn at_leaves_a_produced_command_unchanged() {
 #[test]
 fn a_fact_book_carries_the_payload_from_its_origin_with_no_ids() {
     let cover = crate::toys::cover("account", 1);
-    let payload = AccountFact::PaymentReceived(5).to_any();
+    let payload = AccountFact::PaymentReceived(5).into_any();
     let book = ReferenceBook::fact(cover.clone(), payload.clone(), origin("pi_5"));
     assert_eq!(
         book,
@@ -124,7 +134,7 @@ fn a_fact_book_carries_the_payload_from_its_origin_with_no_ids() {
         }
     );
     assert_eq!(
-        ReferenceBook::fact_of(cover, &AccountFact::PaymentReceived(5), origin("pi_5")),
+        ReferenceBook::fact_of(cover, AccountFact::PaymentReceived(5), origin("pi_5")),
         book,
         "a fact of a payload is the fact of its packing"
     );
@@ -133,7 +143,10 @@ fn a_fact_book_carries_the_payload_from_its_origin_with_no_ids() {
 
 #[test]
 fn with_id_sets_the_clients_command_id_and_nothing_else() {
-    let book = CommandBook::command(crate::toys::cover("account", 1), AccountCmd::Open.to_any());
+    let book = CommandBook::command(
+        crate::toys::cover("account", 1),
+        AccountCmd::Open.into_any(),
+    );
     let identified = book.clone().with_id(command_id(4));
     let page = identified.page.clone().unwrap();
     assert_eq!(page.command_id, Some(command_id(4)));
@@ -155,7 +168,7 @@ fn with_id_sets_the_clients_command_id_and_nothing_else() {
 fn a_command_of_a_payload_is_the_command_of_its_packing() {
     let cover = crate::toys::cover("account", 1);
     assert_eq!(
-        CommandBook::command_of(cover.clone(), &AccountCmd::Deposit(5)),
-        CommandBook::command(cover, AccountCmd::Deposit(5).to_any())
+        CommandBook::command_of(cover.clone(), AccountCmd::Deposit(5)),
+        CommandBook::command(cover, AccountCmd::Deposit(5).into_any())
     );
 }

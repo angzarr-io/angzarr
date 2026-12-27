@@ -1,34 +1,4 @@
-//! The kernel's own classification of a status (decisions 14.37, 14.42).
-
-use super::{class, Class};
-
-#[test]
-fn the_kernel_classifies_every_status_itself() {
-    // Every gRPC status by its wire number, OK (0) to UNAUTHENTICATED (16).
-    let expected = [
-        (0, Class::BugRetryable),
-        (1, Class::BugRetryable),       // CANCELLED
-        (2, Class::BugFatal),           // UNKNOWN
-        (3, Class::BusinessFatal),      // INVALID_ARGUMENT
-        (4, Class::BugRetryable),       // DEADLINE_EXCEEDED
-        (5, Class::BusinessFatal),      // NOT_FOUND
-        (6, Class::BusinessFatal),      // ALREADY_EXISTS
-        (7, Class::BusinessFatal),      // PERMISSION_DENIED
-        (8, Class::BugRetryable),       // RESOURCE_EXHAUSTED
-        (9, Class::BusinessFatal),      // FAILED_PRECONDITION
-        (10, Class::BusinessImmediate), // ABORTED
-        (11, Class::BusinessFatal),     // OUT_OF_RANGE
-        (12, Class::BugRetryable),      // UNIMPLEMENTED
-        (13, Class::BugFatal),          // INTERNAL
-        (14, Class::BugRetryable),      // UNAVAILABLE
-        (15, Class::BugFatal),          // DATA_LOSS
-        (16, Class::BugRetryable),      // UNAUTHENTICATED
-        (99, Class::BugRetryable),      // none at all
-    ];
-    for (code, class_of) in expected {
-        assert_eq!(class(code), class_of, "status {code}");
-    }
-}
+//! The kernel's errors on the wire and in a log.
 
 /// An unreachable handler on the wire, under decision 14.49's key,
 /// UNAVAILABLE (a retryable bug) with its aggregate and cause. A stored
@@ -42,7 +12,7 @@ fn an_own_error_keeps_its_own_code_and_an_unreachable_handler_is_coded_under_its
     use coded_diagnostic::{code, Diagnostic};
     use std::collections::BTreeMap;
 
-    use angzarr_router::error::GrpcCode;
+    use angzarr_router::error::Code;
 
     use super::KernelError;
     use angzarr_proto::v1::AngzarrReason;
@@ -53,7 +23,7 @@ fn an_own_error_keeps_its_own_code_and_an_unreachable_handler_is_coded_under_its
     let coded = |error: KernelError| {
         error
             .as_coded()
-            .map(|c| (c.code, c.extras, c.grpc))
+            .map(|c| (c.key, c.args, c.code))
             .expect("one of the coordinator's answers")
     };
     let extras = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
@@ -76,20 +46,21 @@ fn an_own_error_keeps_its_own_code_and_an_unreachable_handler_is_coded_under_its
                 .as_str_name()
                 .to_string(),
             extras(&[("aggregate", "ledger")]),
-            GrpcCode::Internal
+            Code::Internal
         )
     );
-    let deep = KernelError::PredecessorMissing {
+    let deep = KernelError::Unreadable {
         stream: Box::new(stream()),
         sequence: 3,
-        missing: 2,
+        reason: coded_diagnostic::Report::new("toy-unread".to_string()),
     };
-    assert_eq!(deep.code(), code!("predecessor-missing"));
+    assert_eq!(deep.code(), code!("unreadable"));
     assert!(deep.as_coded().is_none(), "no spec key: no wire answer");
     assert_eq!(
         coded(KernelError::HandlerUnavailable {
             stream: Box::new(stream()),
-            cause: "timeout".to_string()
+            cause: "timeout".to_string(),
+            ext_err_txt: None,
         }),
         (
             AngzarrReason::HandlerUnavailable.as_str_name().to_string(),
@@ -98,7 +69,7 @@ fn an_own_error_keeps_its_own_code_and_an_unreachable_handler_is_coded_under_its
                 ("aggregate", "shelf"),
                 ("cause", "timeout")
             ]),
-            GrpcCode::Unavailable
+            Code::Unavailable
         )
     );
 }
@@ -106,15 +77,16 @@ fn an_own_error_keeps_its_own_code_and_an_unreachable_handler_is_coded_under_its
 /// The retryable failures of the store and the upcaster sidecar on the
 /// wire, under decision 14.51's keys, each UNAVAILABLE (a retryable bug):
 /// a store that could not answer, its failure the `cause`; a sidecar that
-/// could not be reached, its aggregate and cause. A race the store lost is
-/// never answered as itself (it is run again, and given up at the race
-/// re-run cap as ANGZARR_REASON_RETRY_CAP_EXHAUSTED; decision 14.84), and a
-/// store error that is not retryable has no wire answer here.
+/// could not be reached, its aggregate and cause. A race the store lost that
+/// reaches a caller is the store's conflict, ABORTED, as the edge answers
+/// it (a race the kernel runs again is given up at the race re-run cap as
+/// ANGZARR_REASON_RETRY_CAP_EXHAUSTED; decision 14.84), and a store's bug is
+/// its own code, INTERNAL.
 #[test]
 fn the_retryable_store_and_sidecar_failures_are_coded_under_their_keys() {
     use std::collections::BTreeMap;
 
-    use angzarr_router::error::GrpcCode;
+    use angzarr_router::error::Code;
     use coded_diagnostic::Report;
 
     use super::{KernelError, UpcastError};
@@ -126,7 +98,7 @@ fn the_retryable_store_and_sidecar_failures_are_coded_under_their_keys() {
     let coded = |error: KernelError| {
         error
             .as_coded()
-            .map(|c| (c.code, c.extras, c.grpc))
+            .map(|c| (c.key, c.args, c.code))
             .expect("one of the coordinator's answers")
     };
     let extras = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
@@ -135,11 +107,13 @@ fn the_retryable_store_and_sidecar_failures_are_coded_under_their_keys() {
             .map(|(k, v)| (k.to_string(), v.to_string()))
             .collect()
     };
-    assert!(
-        KernelError::Store(angzarr_ports::StoreError::conflict(stream(), 3, 4))
-            .as_coded()
-            .is_none(),
-        "a lost race is run again, never answered as itself"
+    let status = |error| {
+        let (key, _, code) = coded(KernelError::Store(error));
+        (key, code)
+    };
+    assert_eq!(
+        status(angzarr_ports::StoreError::conflict(stream(), 3, 4)),
+        ("angzarr-ports-store-conflict".to_string(), Code::Aborted)
     );
     assert_eq!(
         coded(KernelError::Store(angzarr_ports::StoreError::transient(
@@ -157,7 +131,7 @@ fn the_retryable_store_and_sidecar_failures_are_coded_under_their_keys() {
                 ("cause", "x-down"),
                 ("cause.ext_err_txt", "database is locked")
             ]),
-            GrpcCode::Unavailable
+            Code::Unavailable
         )
     );
     assert_eq!(
@@ -170,17 +144,19 @@ fn the_retryable_store_and_sidecar_failures_are_coded_under_their_keys() {
         (
             AngzarrReason::UpcasterUnavailable.as_str_name().to_string(),
             extras(&[
-                ("aggregate", "shelf"),
+                ("component", "shelf"),
                 ("cause", "x-sidecar-down"),
                 ("cause.port", "50051")
             ]),
-            GrpcCode::Unavailable
+            Code::Unavailable
         )
     );
-    assert!(
-        KernelError::Store(angzarr_ports::StoreError::discontinuous(stream(), 3, 5))
-            .as_coded()
-            .is_none()
+    assert_eq!(
+        status(angzarr_ports::StoreError::discontinuous(stream(), 3, 5)),
+        (
+            "angzarr-ports-store-discontinuous".to_string(),
+            Code::Internal
+        )
     );
     assert!(KernelError::Upcast {
         stream: Box::new(stream()),
@@ -212,9 +188,9 @@ fn a_spec_keyed_kernel_error_is_its_key_with_its_declared_args() {
         let given: Vec<&str> = error.args().iter().map(|(n, _)| *n).collect();
         assert_eq!(given, declared, "{error:?}");
         let coded = error.as_coded().expect("a coordinator's answer");
-        assert_eq!(coded.code, error.code());
-        assert_eq!(coded.grpc, status, "{error:?}");
-        let names: Vec<&str> = coded.extras.keys().map(String::as_str).collect();
+        assert_eq!(coded.key, error.code());
+        assert_eq!(coded.code, status, "{error:?}");
+        let names: Vec<&str> = coded.args.keys().map(String::as_str).collect();
         let mut sorted = declared.to_vec();
         sorted.sort_unstable();
         assert_eq!(names, sorted, "{error:?}");
@@ -231,8 +207,8 @@ fn a_spec_keyed_kernel_error_is_its_key_with_its_declared_args() {
 /// travels with.
 fn spec_keyed(
     stream: impl Fn() -> angzarr_proto::v1::Cover,
-) -> Vec<(super::KernelError, angzarr_router::error::GrpcCode)> {
-    use angzarr_router::error::GrpcCode;
+) -> Vec<(super::KernelError, angzarr_router::error::Code)> {
+    use angzarr_router::error::Code;
 
     use super::KernelError;
     vec![
@@ -242,7 +218,7 @@ fn spec_keyed(
                 attempts: 3,
                 cap: 3,
             },
-            GrpcCode::Aborted,
+            Code::Aborted,
         ),
         (
             KernelError::RulesVersionMismatch {
@@ -250,7 +226,7 @@ fn spec_keyed(
                 registered: "1".to_string(),
                 reported: "2".to_string(),
             },
-            GrpcCode::Internal,
+            Code::Internal,
         ),
         (
             KernelError::StateTypeMismatch {
@@ -258,14 +234,15 @@ fn spec_keyed(
                 registered: "a.State".to_string(),
                 state_type: "a.Other".to_string(),
             },
-            GrpcCode::Internal,
+            Code::Internal,
         ),
         (
             KernelError::HandlerUnavailable {
                 stream: Box::new(stream()),
                 cause: "not-running".to_string(),
+                ext_err_txt: None,
             },
-            GrpcCode::Unavailable,
+            Code::Unavailable,
         ),
     ]
 }
@@ -300,10 +277,6 @@ fn every_forwarded_store_error_is_sampled() {
             stream: stream(),
             sequence: 1,
             reason: cause(),
-        },
-        StoreError::EditionNotForked { stream: stream() },
-        StoreError::EditionNotFound {
-            name: "what-if".to_string(),
         },
         StoreError::NewerThanBuild {
             applied: 2,
@@ -376,56 +349,6 @@ fn every_catalog_message_has_a_sample_and_the_samples_name_their_stream() {
     );
 }
 
-/// A store's refusal of a write to a stream its edition does not hold (a
-/// fork whose parent edition holds no fork of the stream, decision 14.142,
-/// as an application's ForkStream meets it) is answered under the
-/// not-forked rule's key, FAILED_PRECONDITION, naming the stream and its
-/// edition: never the store's own code.
-#[test]
-fn a_store_refusing_an_unforked_stream_is_the_not_forked_key() {
-    use std::collections::BTreeMap;
-
-    use angzarr_proto::v1::AngzarrReason;
-    use angzarr_router::error::GrpcCode;
-
-    use super::KernelError;
-    let coded = |error: KernelError| {
-        error
-            .as_coded()
-            .map(|c| (c.code, c.extras, c.grpc))
-            .expect("one of the coordinator's answers")
-    };
-    let extras = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
-        pairs
-            .iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
-            .collect()
-    };
-    let forked_from = angzarr_proto::v1::Cover {
-        aggregate: "shelf".to_string(),
-        root: Some(angzarr_proto::v1::Uuid::from_bytes([7; 16])),
-        edition: Some("what-if".to_string()),
-    };
-    assert_eq!(
-        coded(KernelError::Store(
-            angzarr_ports::StoreError::EditionNotForked {
-                stream: Box::new(forked_from),
-            }
-        )),
-        (
-            AngzarrReason::EditionNotForked.as_str_name().to_string(),
-            extras(&[
-                ("edition", "what-if"),
-                (
-                    "stream",
-                    "shelf/07070707-0707-0707-0707-070707070707@what-if"
-                ),
-            ]),
-            GrpcCode::FailedPrecondition
-        )
-    );
-}
-
 /// clippy's `result_large_err` bound: an `Err` arm of this many bytes or
 /// more trips it in every host function that returns it.
 const RESULT_LARGE_ERR: usize = 128;
@@ -473,7 +396,7 @@ fn a_failure_stays_under_clippys_result_large_err_bound() {
 fn a_store_failure_is_coded_under_its_classs_key_with_its_cause_alone() {
     use angzarr_ports::{Cause, StoreError};
     use angzarr_proto::v1::AngzarrReason;
-    use angzarr_router::error::GrpcCode;
+    use angzarr_router::error::Code;
 
     use super::KernelError;
     let cause = || Cause::new("x-disk", []);
@@ -481,25 +404,25 @@ fn a_store_failure_is_coded_under_its_classs_key_with_its_cause_alone() {
         let coded = KernelError::Store(error)
             .as_coded()
             .expect("one of the coordinator's answers");
-        let extras: Vec<_> = coded.extras.into_iter().collect();
-        (coded.code, extras, coded.grpc)
+        let extras: Vec<_> = coded.args.into_iter().collect();
+        (coded.key, extras, coded.code)
     };
     let only_cause = vec![("cause".to_string(), "x-disk".to_string())];
     for (error, key, grpc) in [
         (
             StoreError::unwritable(cause()),
             AngzarrReason::StoreUnavailable,
-            GrpcCode::Unavailable,
+            Code::Unavailable,
         ),
         (
             StoreError::Lost { cause: cause() },
             AngzarrReason::StoreLost,
-            GrpcCode::Unavailable,
+            Code::Unavailable,
         ),
         (
             StoreError::Damaged { cause: cause() },
             AngzarrReason::StoreDamaged,
-            GrpcCode::DataLoss,
+            Code::DataLoss,
         ),
     ] {
         assert_eq!(
@@ -509,12 +432,12 @@ fn a_store_failure_is_coded_under_its_classs_key_with_its_cause_alone() {
     }
 }
 
-/// Decision 14.164: the bus ends its serve on a store lost for good, and
-/// knows it by the kernel's error, so the kernel's forwarding of the
+/// Decision 14.164: nothing is tried again on a store lost for good, which
+/// a host knows by the kernel's error, so the kernel's forwarding of the
 /// store's error must keep it lost, and nothing else may read as lost (a
-/// passing store taken for lost would end a serve that should have waited).
+/// passing store taken for lost would end what should have waited).
 #[test]
-fn a_kernel_error_is_lost_to_the_bus_only_when_the_store_is_lost() {
+fn a_kernel_error_is_lost_only_when_the_store_is_lost() {
     use angzarr_bus::Lost as _;
     use angzarr_ports::{Cause, StoreError};
 
@@ -531,39 +454,57 @@ fn a_kernel_error_is_lost_to_the_bus_only_when_the_store_is_lost() {
     assert!(!KernelError::SyncNoProjectors.is_lost());
 }
 
-/// Decision 14.164: a bus-served step that met a store lost for good must
-/// answer it lost, at the originating stream or in a step down the chain,
-/// for the bus to end its serve rather than hand the trigger again on a
-/// store that can no longer be trusted; nothing else may read as lost.
+/// A store lost for good whose rollback then failed (a cascade, the loss
+/// first) is still lost: a contention whose rollback met a lost store is still contention,
+/// classified by its first error, the cause.
 #[test]
-fn a_failure_names_the_lost_stores_cause_only_when_it_met_one() {
+fn a_cascade_is_lost_only_when_its_first_error_is() {
+    use angzarr_bus::Lost as _;
     use angzarr_ports::{Cause, StoreError};
 
-    use super::{Downstream, Failure, KernelError, StepError};
+    use super::KernelError;
     let cause = || Cause::new("x-cause", []);
-    let lost = || KernelError::Store(StoreError::Lost { cause: cause() });
-    let down = |error| {
-        Failure::<()>::Downstream(Box::new(Downstream {
-            path: Vec::new(),
-            error,
-            dead_letters: Vec::new(),
-        }))
+    let rollback = || StoreError::transient(Cause::new("x-rollback", []));
+    let lost = KernelError::Store(StoreError::Lost { cause: cause() }.then(rollback()));
+    assert!(lost.is_lost());
+    let contended = KernelError::Store(rollback().then(StoreError::Lost { cause: cause() }));
+    assert!(!contended.is_lost());
+}
+
+/// Why: a store that could not answer, whose rollback then failed too, is
+/// answered as a cascade under its first error's status, and every error of
+/// it is listed, each coded as it is alone: a reader sees the rollback's
+/// failure too, and never an `errors=[N]` count and indexed text in place
+/// of the errors.
+#[test]
+fn a_store_cascade_is_answered_with_each_of_its_errors_listed() {
+    use super::KernelError;
+    use angzarr_ports::{Arg, Cause, StoreError};
+    use angzarr_proto::v1::AngzarrReason;
+    let down = StoreError::transient(Cause::new("x-down", [("errno", Arg::Uint(5))]));
+    let lost = StoreError::Lost {
+        cause: Cause::new("x-rollback", []),
     };
-    assert_eq!(lost().lost_cause(), Some(&cause()));
-    assert_eq!(Failure::<()>::Kernel(lost()).lost_cause(), Some(&cause()));
-    assert_eq!(down(StepError::Kernel(lost())).lost_cause(), Some(&cause()));
-    let passing = KernelError::Store(StoreError::transient(cause()));
-    assert_eq!(passing.lost_cause(), None);
-    assert_eq!(Failure::<()>::Kernel(passing.clone()).lost_cause(), None);
-    assert_eq!(down(StepError::Kernel(passing)).lost_cause(), None);
-    let report = coded_diagnostic::Report::of(&lost());
-    assert_eq!(down(StepError::Rejected(report.clone())).lost_cause(), None);
-    assert_eq!(down(StepError::PolicyFailed(report)).lost_cause(), None);
-    assert_eq!(Failure::Rejected(()).lost_cause(), None);
-    let projection = Failure::<()>::Projection {
-        committed: Vec::new(),
-        failures: Vec::new(),
-        dead_letters: Vec::new(),
-    };
-    assert_eq!(projection.lost_cause(), None);
+    let coded = KernelError::Store(down.then(lost))
+        .as_coded()
+        .expect("a store's error is answered");
+    assert_eq!(coded.key, "angzarr-ports-store-cascade");
+    assert_eq!(coded.code, angzarr_router::error::Code::Unavailable);
+    assert!(coded.args.is_empty(), "no list as text: {coded:?}");
+    let listed: Vec<(&str, Option<&String>)> = (coded.errors.iter())
+        .map(|e| (e.key.as_str(), e.args.get("cause")))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            (
+                AngzarrReason::StoreUnavailable.as_str_name(),
+                Some(&"x-down".to_string())
+            ),
+            (
+                AngzarrReason::StoreLost.as_str_name(),
+                Some(&"x-rollback".to_string())
+            ),
+        ]
+    );
 }

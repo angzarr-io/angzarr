@@ -1,6 +1,6 @@
 //! The runtime every generated JSON file opens with (`src/json/runtime.rs`),
-//! compiled here as a wire crate compiles it: the well-known types' text at
-//! the proto3 range's edges, base64, integers, enum names, and an object's
+//! compiled here as a wire crate compiles it: the well-known types' text as
+//! another language's Protobuf reads it, base64, integers, enum names, and an object's
 //! keys taken once.
 
 #[path = "../../src/json/runtime.rs"]
@@ -19,17 +19,19 @@ fn text(json: Result<Json, JsonError>) -> String {
     }
 }
 
+/// Why (ruling 552): another language's Protobuf reads what is written here: `Z`,
+/// and a fraction of any number of digits up to nine.
 #[test]
 fn test_a_timestamp_is_rfc_3339_in_utc_with_z_and_reads_back() {
     for (seconds, nanos, expected) in [
         (0, 0, "1970-01-01T00:00:00Z"),
         (-62_135_596_800, 0, "0001-01-01T00:00:00Z"),
         (
-            253_402_300_799,
+            253_402_207_200,
             999_999_999,
-            "9999-12-31T23:59:59.999999999Z",
+            "9999-12-30T22:00:00.999999999Z",
         ),
-        (951_782_400, 10_000_000, "2000-02-29T00:00:00.010Z"),
+        (951_782_400, 10_000_000, "2000-02-29T00:00:00.01Z"),
         (-1, 1_000, "1969-12-31T23:59:59.000001Z"),
     ] {
         assert_eq!(text(timestamp(&ts(seconds, nanos), "t")), expected);
@@ -40,39 +42,43 @@ fn test_a_timestamp_is_rfc_3339_in_utc_with_z_and_reads_back() {
     }
 }
 
+/// Why (ruling 552): jiff alone says what an instant is. What another language
+/// writes is read, an offset and any fraction included; what jiff cannot hold is
+/// refused, not moved to the nearest that it can.
 #[test]
-fn test_a_timestamp_reads_an_offset_and_refuses_what_is_not_one() {
-    assert_eq!(
-        read_timestamp(&Json::String("1970-01-01T01:30:00+01:30".to_string()), "t"),
-        Ok(ts(0, 0))
-    );
-    assert_eq!(
-        read_timestamp(&Json::String("1969-12-31T23:00:00-01:00".to_string()), "t"),
-        Ok(ts(0, 0))
-    );
-    for bad in [
-        "1970-01-01 00:00:00Z",
-        "1970-02-30T00:00:00Z",
-        "1970-01-01T24:00:00Z",
-        "1970-01-01T00:00:00",
-        "1970-01-01T00:00:00.1234567890Z",
-        "10000-01-01T00:00:00Z",
+fn test_a_timestamp_reads_an_offset_and_refuses_what_jiff_cannot_hold() {
+    let read = |text: &str| read_timestamp(&Json::String(text.to_string()), "t");
+    for good in [
+        "1970-01-01T01:30:00+01:30",
+        "1969-12-31T23:00:00-01:00",
+        "1970-01-01T00:00:00.000Z",
     ] {
-        assert!(
-            read_timestamp(&Json::String(bad.to_string()), "t").is_err(),
-            "{bad}"
-        );
+        assert_eq!(read(good), Ok(ts(0, 0)), "{good}");
     }
-    assert!(timestamp(&ts(253_402_300_800, 0), "t").is_err());
+    for bad in [
+        "1970-02-30T00:00:00Z",
+        "1970-01-01T00:00:00",
+        "1970-01-01",
+        "9999-12-31T23:59:59Z",
+        "",
+    ] {
+        assert!(read(bad).is_err(), "{bad}");
+    }
+    assert!(timestamp(&ts(253_402_300_799, 0), "t").is_err());
     assert!(timestamp(&ts(0, -1), "t").is_err());
 }
 
+/// Why (ruling 552): jiff writes a duration as `PT1.5S`, which no Protobuf reads:
+/// it is its seconds here, whole or with a fraction, and `s`.
 #[test]
 fn test_a_duration_is_its_seconds_and_reads_back() {
     for (seconds, nanos, expected) in [
         (0, 0, "0s"),
-        (1, 500_000_000, "1.500s"),
-        (-1, -500_000, "-1.000500s"),
+        (10, 0, "10s"),
+        (5_400, 0, "5400s"),
+        (1, 500_000_000, "1.5s"),
+        (3, 1, "3.000000001s"),
+        (-1, -500_000, "-1.0005s"),
         (0, -1, "-0.000000001s"),
         (315_576_000_000, 0, "315576000000s"),
     ] {
@@ -83,22 +89,20 @@ fn test_a_duration_is_its_seconds_and_reads_back() {
             Ok(d)
         );
     }
-    for bad in ["1", "s", "1.s", "--1s", "315576000001s"] {
-        assert!(
-            read_duration(&Json::String(bad.to_string()), "d").is_err(),
-            "{bad}"
-        );
+    let read = |text: &str| read_duration(&Json::String(text.to_string()), "d");
+    let padded = prost_types::Duration {
+        seconds: 1,
+        nanos: 500_000_000,
+    };
+    assert_eq!(read("1.500s"), Ok(padded), "as Protobuf's own are written");
+    for bad in ["1", "s", "--1s"] {
+        assert!(read(bad).is_err(), "{bad}");
     }
-    assert!(
-        duration(
-            &prost_types::Duration {
-                seconds: 1,
-                nanos: -1
-            },
-            "d"
-        )
-        .is_err()
-    );
+    let mixed = prost_types::Duration {
+        seconds: 1,
+        nanos: -1,
+    };
+    assert!(duration(&mixed, "d").is_err());
 }
 
 #[test]

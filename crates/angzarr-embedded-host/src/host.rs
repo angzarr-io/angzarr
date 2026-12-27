@@ -2,7 +2,6 @@
 //! it to report SERVING on the socket the host chose, describes it, and
 //! hands back a handler of its
 //! kind (a [`RemoteCommandHandler`] per aggregate, a
-//! [`RemoteProcessManagerHandler`] per process manager, a
 //! [`RemotePolicyHandler`] per policy, a [`RemoteProjectorHandler`] per
 //! projector) to register with
 //! the application's registry beside its in-process ones. Then it
@@ -12,14 +11,14 @@
 //! same backoff, growing with each restart for liveness its component has
 //! counted (decision 14.164, C-1205; [`crate::vitals::restart_delay`]: 1 s,
 //! times 1.6 each, at most 120 s, each the config's to set, jittered up to
-//! a fifth either side from the host's randomness, [`Launcher::drawing`]),
+//! a fifth either side from the host's randomness, [`Host::launcher`]),
 //! up to its limit;
 //! while it is down its handler's dispatch is retryable
 //! ([`crate::is_retryable`]). A restarted child is described again, and its
 //! component registered by its new descriptor before it is published
 //! (C-0563): a registered aggregate's whole descriptor is replaced, and a
 //! child describing another component (another name or kind, or a policy
-//! or projector of other inputs or another output aggregate) is not published.
+//! or projector of other inputs or outputs) is not published.
 //!
 //! Every child's gRPC health (`grpc.health.v1`) serves two named statuses,
 //! which the child protocol has every child serve (decisions 14.63 and
@@ -59,15 +58,32 @@
 //! in-process registrations to the config's listing; by hand, in
 //! outline:
 //!
-//! ```ignore
-//! let config = config::parse(include_str!("angzarr.yaml"), "angzarr.yaml")?;
-//! let host = Host::launcher(config, socket_dir).start().await?;
-//! let mut registry = Registry::new();
-//! register(&mut registry)?; // the generated in-process components
-//! host.register(&mut registry)?; // every remote component, by its kind
-//! let kernel = Kernel::new(&registry);
-//! // ... kernel.handle_any(&store, book, &sampled) for any aggregate;
-//! host.shutdown().await; // or drop it: the children are told to stop
+//! ```
+//! # use std::{path::PathBuf, sync::Arc, time::Duration};
+//! # use angzarr_embedded::{testing::MemoryStore, Misconfigured, Registry, Spawn};
+//! # use angzarr_embedded_host::{config, App, Host, HostError, TokioTime};
+//! # async fn by_hand(
+//! #     yaml: &str,
+//! #     socket_dir: PathBuf,
+//! #     fs: Arc<dyn file_system::Fs>,
+//! #     store: Arc<MemoryStore>,
+//! #     spawn: Arc<dyn Spawn>,
+//! #     register: fn(&mut Registry) -> Result<(), Misconfigured>,
+//! #     within: Duration,
+//! # ) -> Result<(), HostError> {
+//! let config = config::parse(yaml, "angzarr.yaml")?;
+//! let languages = config::Languages::builtin();
+//! let time = TokioTime::new();
+//! let launcher = Host::launcher(config.clone(), socket_dir, fs, time.clone());
+//! let host = launcher.spawn_on(spawn.clone()).start().await?;
+//! // `register`: the generated in-process components; the App registers
+//! // every remote one with them, by its kind.
+//! let app = App::from_config(&config, &languages, host, register).await?;
+//! let app = app.stores(store, time).spawn_on(spawn).start().await?;
+//! // ... app.handle(book) for any aggregate;
+//! app.shutdown(within).await; // or drop it: the children are told to stop
+//! # Ok(())
+//! # }
 //! ```
 //!
 //! The host has no runtime and no thread of its own: [`Launcher::start`]
@@ -88,30 +104,36 @@ use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use angzarr_embedded::{Misconfigured, Registry, Spawn};
+use file_system::Fs;
+
+use angzarr_embedded::angzarr_ports::metrics::Metrics;
+use angzarr_embedded::angzarr_ports::BoxFuture;
+use angzarr_embedded::{Misconfigured, Registry, Spawn, Time};
 use angzarr_proto::v1 as pb;
 use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::oneshot;
 
 use crate::config::{
-    ComponentKindConfig, Expose, HostConfig, Languages, Launch, Placement, Supervision,
+    languages_known, placement, ComponentKindConfig, Expose, HostConfig, Languages, Launch,
+    Placement, Supervision,
 };
 use crate::error::HostError;
 use crate::output::{copied, stdio, ChildOutput, Stream, ToStderr};
 use crate::remote::{
-    causes, Link, RemoteCommandHandler, RemotePolicyHandler, RemoteProcessManagerHandler,
-    RemoteProjectorHandler, RemoteUpcaster,
+    causes, Link, RemoteCommandHandler, RemotePolicyHandler, RemoteProjectorHandler,
+    RemoteUpcaster, Timed,
 };
 #[cfg(unix)]
 use crate::rpc::connect_unix;
 use crate::spawn::TokioSpawn;
-use crate::vitals::{asked, restart_delay, Answer, Clock, Verdict, Vitals};
-use crate::wait::Draw;
+pub use crate::vitals::Verdict;
+use crate::vitals::{asked, restart_delay, Answer, Clock, Vitals};
 #[cfg(not(unix))]
 use crate::without_unix::{connect_unix, spawn, terminate};
+use angzarr_proto_component::v1::component_service_calls;
 use angzarr_proto_component::v1::component_service_client::ComponentServiceClient;
 use angzarr_proto_transport_embedded::child_protocol::{LIVENESS_SERVICE, READINESS_SERVICE};
 use tonic_health::pb::health_check_response::ServingStatus;
@@ -131,7 +153,8 @@ pub enum ChildExit {
     Exited(Option<i32>),
     /// It outlived its stdin's grace, and exited once sent SIGTERM.
     Terminated,
-    /// It outlived SIGTERM's grace too, and was killed (SIGKILL).
+    /// It outlived SIGTERM's grace too, and was killed (SIGKILL), or its
+    /// kill failed, which is logged (`angzarr_embedded::log::CHILD`).
     Killed,
     /// No child was running (it had exited and was waiting to be
     /// restarted).
@@ -161,17 +184,20 @@ pub struct Host {
 }
 
 /// A [`Host`] about to start ([`Host::launcher`]): its config, the
-/// directory its host gave for the children's sockets, the languages it
-/// knows, the spawner its tasks are handed to, and the randomness its
-/// restart backoff draws its jitter from, each the default until set.
+/// directory its host gave for the children's sockets, the filesystem it
+/// gave for their files and its time; and the languages it knows, the
+/// spawner its tasks are handed to, and what its supervisors measure
+/// through, each the default until set.
 pub struct Launcher {
     config: HostConfig,
     socket_dir: PathBuf,
+    fs: Arc<dyn Fs>,
     languages: Languages,
     spawn: Option<Arc<dyn Spawn>>,
     output: Arc<dyn ChildOutput>,
-    draw: Arc<Draw>,
-    hooks: Hooks,
+    time: Arc<dyn Time>,
+    observer: Observer,
+    metrics: Option<Arc<dyn Metrics>>,
 }
 
 impl Launcher {
@@ -200,19 +226,25 @@ impl Launcher {
         self
     }
 
-    /// The randomness its supervisors' restart backoff draws its jitter
-    /// from (C-1205): `draw`, uniform in `[0, 1)`, 0 the least delay, 0.5
-    /// the backoff's own, near 1 the most. Until given,
-    /// [`angzarr_embedded::hasher_draw`].
-    pub fn drawing(mut self, draw: Arc<Draw>) -> Launcher {
-        self.draw = draw;
+    /// The host's observer of its supervisors, told of each child what
+    /// happens to it ([`SupervisorEvent`]): among others why a child
+    /// launched again failed, why a running one was stopped as
+    /// misconfigured, and each restart delay. Each is logged whether or
+    /// not it is observed. Until given, none.
+    pub fn observed_by(mut self, observer: Observer) -> Launcher {
+        self.observer = observer;
         self
     }
 
-    /// Its supervisors held at `hooks`' points.
-    #[cfg(test)]
-    pub(crate) fn hooks(mut self, hooks: Hooks) -> Launcher {
-        self.hooks = hooks;
+    /// What its supervisors measure through (angzarr-ports' metrics
+    /// port): each child launched again that fails to come up, per
+    /// component and failure code (`angzarr.relaunch_failed`,
+    /// angzarr-project's `health.md` §8), counted before the observer is
+    /// told of it. Until given, the kernel's default
+    /// ([`angzarr_embedded::DEFAULT_METRICS`]): the global OpenTelemetry
+    /// meter provider's with the `opentelemetry` feature, else nothing.
+    pub fn metrics(mut self, metrics: Arc<dyn Metrics>) -> Launcher {
+        self.metrics = Some(metrics);
         self
     }
 
@@ -229,19 +261,15 @@ impl Launcher {
             }
         };
         let launched = Launched {
+            fs: self.fs,
             spawn,
             output: self.output,
-            draw: self.draw,
-            hooks: self.hooks,
+            time: self.time,
+            observer: self.observer,
+            metrics: self.metrics,
         };
         Host::started(self.config, &self.socket_dir, &self.languages, launched).await
     }
-}
-
-/// The randomness a host's supervisors draw from until it gives its own:
-/// [`angzarr_embedded::hasher_draw`].
-pub(crate) fn default_draw() -> Arc<Draw> {
-    Arc::new(angzarr_embedded::hasher_draw)
 }
 
 /// A component the host launches: its `component` entry's name and kind,
@@ -256,13 +284,13 @@ struct Remote {
 
 /// The components of `config` the host launches, in its order, each
 /// held to the config's rules first: its languages known
-/// ([`Languages::check`]), names unique, only an aggregate exposed, an upcaster
+/// ([`languages_known`]), names unique, only an aggregate exposed, an upcaster
 /// naming its aggregate, and each placed by its language.
 fn remote_components(config: &HostConfig, languages: &Languages) -> Result<Vec<Remote>, HostError> {
-    languages.check(config)?;
+    languages_known(languages, config)?;
     let mut names = BTreeSet::new();
     let mut remote = Vec::new();
-    for (index, component) in config.components.iter().enumerate() {
+    for component in &config.components {
         if !names.insert(component.name.as_str()) {
             return Err(HostError::DuplicateAggregate {
                 aggregate: component.name.clone(),
@@ -280,8 +308,7 @@ fn remote_components(config: &HostConfig, languages: &Languages) -> Result<Vec<R
                 aggregate: component.name.clone(),
             });
         }
-        let language = languages.of(config, index)?;
-        if let Placement::Remote(launch) = language.placement(component)? {
+        if let Placement::Remote(launch) = placement(languages, component)? {
             remote.push(Remote {
                 aggregate: component.name.clone(),
                 kind: component.kind,
@@ -295,17 +322,18 @@ fn remote_components(config: &HostConfig, languages: &Languages) -> Result<Vec<R
 
 /// What a [`Launcher`] starts its host with, beside the config.
 struct Launched {
+    fs: Arc<dyn Fs>,
     spawn: Arc<dyn Spawn>,
     output: Arc<dyn ChildOutput>,
-    draw: Arc<Draw>,
-    hooks: Hooks,
+    time: Arc<dyn Time>,
+    observer: Observer,
+    metrics: Option<Arc<dyn Metrics>>,
 }
 
 /// What a remote component is handed back as, by its kind.
 #[derive(Clone)]
 enum Hosted {
     Aggregate(RemoteCommandHandler),
-    ProcessManager(RemoteProcessManagerHandler),
     Policy(RemotePolicyHandler),
     Projector(RemoteProjectorHandler),
     Upcaster(RemoteUpcaster),
@@ -317,9 +345,26 @@ struct Supervised {
     name: String,
     hosted: Hosted,
     /// Tells the supervisor to stop the child; taken when sent.
-    stop: Option<oneshot::Sender<()>>,
+    stop: Mutex<Option<oneshot::Sender<()>>>,
     /// How the child ended, once the supervisor has stopped it.
-    ended: oneshot::Receiver<ChildExit>,
+    ended: tokio::sync::Mutex<End>,
+}
+
+/// How a child ended, as its supervisor says it once.
+enum End {
+    Awaited(oneshot::Receiver<ChildExit>),
+    Known(ChildExit),
+}
+
+impl End {
+    async fn known(&mut self) -> ChildExit {
+        let exit = match self {
+            End::Awaited(ended) => ended.await.unwrap_or(ChildExit::NotRunning),
+            End::Known(exit) => *exit,
+        };
+        *self = End::Known(exit);
+        exit
+    }
 }
 
 impl Host {
@@ -328,7 +373,8 @@ impl Host {
     /// the host chose within the start limit ([`HostError::NotServing`],
     /// whose `status` is the last it reported, or `none`, a child serving
     /// no health or exiting first included), and described, its descriptor of the kind
-    /// its `kind` says ([`HostError::KindMismatch`]; one that fails
+    /// its `kind` says ([`HostError::KindMismatch`]; one of another component
+    /// than its entry names, [`HostError::Descriptor`]; one that fails
     /// validation, a policy or projector naming no input aggregate among
     /// them, [`HostError::Descriptor`]; one that does not answer within
     /// the call timeout, [`HostError::Describe`]). An upcaster sidecar may
@@ -341,14 +387,17 @@ impl Host {
     /// when any aggregate's config is refused or any child fails to come up
     /// the first time. Its children's sockets go in `config`'s
     /// `supervision.socket_dir` when it names one, else in `socket_dir`,
-    /// the directory its host gives ([`Host::launcher`]). Its supervisors
+    /// the directory its host gives, on `fs`, the host's filesystem, and its
+    /// supervisors run on `time`, the host's ([`Host::launcher`]). Its supervisors
     /// run on a [`TokioSpawn`] of the runtime it is awaited on, its
     /// languages the built-in ones: [`Host::launcher`] sets either.
     pub async fn start(
         config: HostConfig,
         socket_dir: impl Into<PathBuf>,
+        fs: Arc<dyn Fs>,
+        time: impl Time + 'static,
     ) -> Result<Host, HostError> {
-        Host::launcher(config, socket_dir).start().await
+        Host::launcher(config, socket_dir, fs, time).start().await
     }
 
     /// A host of `config` to start ([`Launcher::start`]), its languages,
@@ -357,17 +406,32 @@ impl Host {
     /// names (`supervision.socket_dir`), else in `socket_dir`: the
     /// application's host chooses it (the generated `main.rs`, the runtime
     /// directory or `/tmp`), as the library reads no environment and knows
-    /// no well-known path. Either is refused at start when too long to
+    /// no well-known path. `fs` is the host's filesystem, which its
+    /// children's socket files are on: each child is told to serve, and is
+    /// reached, where `fs` places its socket, and its file is removed
+    /// there. `time` is the host's ([`Time`]), which its supervisors run on:
+    /// their health checks' intervals, deadlines and graces, a child's start
+    /// limit, a call's timeout, its stop's graces, and the restart backoff,
+    /// which waits on it and draws its jitter from it (C-1205): a draw uniform
+    /// in `[0, 1)`, 0 the least delay, 0.5 the backoff's own, near 1 the most.
+    /// Either directory is refused at start when too long to
     /// hold the socket names ([`HostError::SocketDirTooLong`]).
-    pub fn launcher(config: HostConfig, socket_dir: impl Into<PathBuf>) -> Launcher {
+    pub fn launcher(
+        config: HostConfig,
+        socket_dir: impl Into<PathBuf>,
+        fs: Arc<dyn Fs>,
+        time: impl Time + 'static,
+    ) -> Launcher {
         Launcher {
             config,
             socket_dir: socket_dir.into(),
+            fs,
             languages: Languages::builtin(),
             spawn: None,
             output: Arc::new(ToStderr),
-            draw: default_draw(),
-            hooks: Hooks::default(),
+            time: Arc::new(time),
+            observer: unobserved(),
+            metrics: None,
         }
     }
 
@@ -380,8 +444,8 @@ impl Host {
     }
 
     /// The host of `config`'s remote components, each supervisor handed to
-    /// `launched`'s spawner, its child's output routed by its output, and
-    /// held at its hooks' points.
+    /// `launched`'s spawner, its child's output routed by its output, on
+    /// its time and told to its observer.
     async fn started(
         config: HostConfig,
         given: &Path,
@@ -389,13 +453,15 @@ impl Host {
         launched: Launched,
     ) -> Result<Host, HostError> {
         let Launched {
+            fs,
             spawn,
             output,
-            draw,
-            hooks,
+            time,
+            observer,
+            metrics,
         } = launched;
         let remote = remote_components(&config, languages)?;
-        let socket_dir = socket_dir(config.supervision.socket_dir.as_deref(), given)?;
+        let socket_dir = socket_dir(&*fs, config.supervision.socket_dir.as_deref(), given)?;
         // Dropped part-way (its caller gone), the host tells every
         // supervisor it has to stop, and one it has not taken yet sees its
         // stop dropped: either way every child started is stopped.
@@ -417,28 +483,36 @@ impl Host {
                 launch,
                 supervision: config.supervision.clone(),
                 socket_dir: socket_dir.clone(),
+                fs: fs.clone(),
                 link: link.clone(),
                 output: output.clone(),
                 spawn: spawn.clone(),
-                draw: draw.clone(),
-                hooks: hooks.clone(),
+                time: time.clone(),
+                observer: observer.clone(),
+                metrics: metrics.clone(),
             };
             spawn.spawn(Box::pin(async move {
                 let _ = end.send(supervisor.run(stopped, up).await);
             }));
             let error = match came_up.await {
                 Ok(Ok(descriptor)) => {
-                    let call_timeout = Duration::from_millis(config.supervision.call_timeout_ms);
+                    let call_timeout =
+                        Duration::from_millis(config.supervision.call_timeout_ms.get());
                     let hosted = hosted(
                         kind,
-                        (aggregate.clone(), descriptor, link, call_timeout),
+                        (
+                            aggregate.clone(),
+                            descriptor,
+                            link,
+                            (call_timeout, time.clone()),
+                        ),
                         upcasts,
                     );
                     host.aggregates.push(Supervised {
                         name: aggregate,
                         hosted,
-                        stop: Some(stop),
-                        ended,
+                        stop: Mutex::new(Some(stop)),
+                        ended: tokio::sync::Mutex::new(End::Awaited(ended)),
                     });
                     continue;
                 }
@@ -449,7 +523,7 @@ impl Host {
             };
             // Its supervisor has stopped its child already; stop the rest.
             let _ = ended.await;
-            host.stop_all().await;
+            host.shutdown().await;
             return Err(error);
         }
         Ok(host)
@@ -467,23 +541,11 @@ impl Host {
             .collect()
     }
 
-    /// The handler of the remote aggregate named `aggregate`; `None` for a
-    /// policy or a projector.
+    /// The handler of the remote aggregate named `aggregate`; `None` for the
+    /// name of a component, of any kind.
     pub fn handler(&self, aggregate: &str) -> Option<RemoteCommandHandler> {
-        self.hosted(aggregate).and_then(|hosted| match hosted {
-            Hosted::Aggregate(handler) => Some(handler.clone()),
-            _ => None,
-        })
-    }
-
-    /// The handler of the remote process manager configured as `name` (a
-    /// `component` entry of `kind: aggregate` whose child describes a
-    /// process manager).
-    pub fn process_manager(&self, name: &str) -> Option<RemoteProcessManagerHandler> {
-        self.hosted(name).and_then(|hosted| match hosted {
-            Hosted::ProcessManager(handler) => Some(handler.clone()),
-            _ => None,
-        })
+        let mut handlers = self.handlers().into_iter();
+        handlers.find(|handler| handler.aggregate() == aggregate)
     }
 
     /// The handler of the remote policy configured as `name` (a
@@ -521,7 +583,7 @@ impl Host {
     }
 
     /// Registers every remote component into `registry`: an aggregate's
-    /// handler as the aggregate it is configured for (the kernel then
+    /// handler as the aggregate that its component owns (the kernel then
     /// dispatches that aggregate's commands, and its policies' steps into it,
     /// through the child: `Kernel::handle_any`); a policy beside every
     /// other policy of its source; a projector of its sources; and, last, an
@@ -548,9 +610,6 @@ impl Host {
                     )?;
                     registered.description = Some(description);
                 }
-                Hosted::ProcessManager(handler) => {
-                    registry.described_process_manager(handler.descriptor(), handler.clone())?;
-                }
                 Hosted::Policy(handler) => {
                     registry.described_policy(handler.descriptor(), handler.clone())?;
                 }
@@ -570,31 +629,35 @@ impl Host {
         Ok(())
     }
 
+    /// Its remote components' names.
+    pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
+        (self.aggregates.iter()).map(|component| component.name.as_str())
+    }
+
     /// Stops supervising and stops every child: closes its stdin, waits up
     /// to the shutdown grace for it to exit, and kills it if it has not.
-    /// How each ended, by aggregate, in the config's order.
-    pub async fn shutdown(mut self) -> Vec<(String, ChildExit)> {
-        self.stop_all().await
+    /// How each ended, by aggregate, in the config's order; asked again, the same.
+    pub async fn shutdown(&self) -> Vec<(String, ChildExit)> {
+        self.signal_all();
+        let mut exits = Vec::new();
+        for supervised in &self.aggregates {
+            let exit = supervised.ended.lock().await.known().await;
+            exits.push((supervised.name.clone(), exit));
+        }
+        exits
     }
 
     /// Tells every supervisor to stop its child, all at once.
-    fn signal_all(&mut self) {
-        for aggregate in &mut self.aggregates {
-            if let Some(stop) = aggregate.stop.take() {
+    fn signal_all(&self) {
+        for aggregate in &self.aggregates {
+            let mut stop = aggregate
+                .stop
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if let Some(stop) = stop.take() {
                 let _ = stop.send(());
             }
         }
-    }
-
-    /// Stops every child, all at once, and waits for each to end.
-    async fn stop_all(&mut self) -> Vec<(String, ChildExit)> {
-        self.signal_all();
-        let mut exits = Vec::new();
-        for supervised in self.aggregates.drain(..) {
-            let exit = supervised.ended.await.unwrap_or(ChildExit::NotRunning);
-            exits.push((supervised.name, exit));
-        }
-        exits
     }
 }
 
@@ -617,51 +680,28 @@ fn register_sidecar(
 }
 
 /// What a remote component of `kind` is handed back as, from its `parts`
-/// (its name, descriptor, link and call timeout) and, for an upcaster, the
-/// aggregate it `upcasts`.
+/// (its name, descriptor, link, call timeout and time) and, for an
+/// upcaster, the aggregate it `upcasts`.
 fn hosted(
     kind: ComponentKindConfig,
-    parts: (String, pb::ComponentDescriptor, Arc<Link>, Duration),
+    parts: (String, pb::ComponentDescriptor, Arc<Link>, Timed),
     upcasts: String,
 ) -> Hosted {
-    let (name, descriptor, link, call_timeout) = parts;
+    let (name, descriptor, link, timed) = parts;
     match kind {
-        ComponentKindConfig::Policy => Hosted::Policy(RemotePolicyHandler::new(
-            name,
-            descriptor,
-            link,
-            call_timeout,
-        )),
-        ComponentKindConfig::Projector => Hosted::Projector(RemoteProjectorHandler::new(
-            name,
-            descriptor,
-            link,
-            call_timeout,
-        )),
+        ComponentKindConfig::Policy => {
+            Hosted::Policy(RemotePolicyHandler::new(name, descriptor, link, timed))
+        }
+        ComponentKindConfig::Projector => {
+            Hosted::Projector(RemoteProjectorHandler::new(name, descriptor, link, timed))
+        }
         ComponentKindConfig::Upcaster => {
-            Hosted::Upcaster(RemoteUpcaster::new(name, upcasts, link, call_timeout))
+            Hosted::Upcaster(RemoteUpcaster::new(name, upcasts, link, timed))
         }
-        ComponentKindConfig::Aggregate if is_process_manager(&descriptor) => {
-            Hosted::ProcessManager(RemoteProcessManagerHandler::new(
-                name,
-                descriptor,
-                link,
-                call_timeout,
-            ))
+        ComponentKindConfig::Aggregate => {
+            Hosted::Aggregate(RemoteCommandHandler::new(name, descriptor, link, timed))
         }
-        ComponentKindConfig::Aggregate => Hosted::Aggregate(RemoteCommandHandler::new(
-            name,
-            descriptor,
-            link,
-            call_timeout,
-        )),
     }
-}
-
-/// Whether `descriptor` is a process manager's: its child serves
-/// `ProcessManagerService`, handed events only (decision 14.136).
-pub(crate) fn is_process_manager(descriptor: &pb::ComponentDescriptor) -> bool {
-    angzarr_embedded::kind_of(descriptor) == pb::ComponentKind::ProcessManager
 }
 
 impl Drop for Host {
@@ -673,10 +713,9 @@ impl Drop for Host {
     }
 }
 
-/// Refuses a child whose descriptor is of another kind than its `kind`
-/// says ([`HostError::KindMismatch`]: an aggregate is an aggregate or a process
-/// manager). A policy or projector naming no input aggregate is the kernel's
-/// validation's ([`HostError::Descriptor`]).
+/// Refuses a child whose descriptor is of another kind than its `kind` says
+/// ([`HostError::KindMismatch`]). A policy or projector naming no input
+/// aggregate is the kernel's validation's ([`HostError::Descriptor`]).
 pub(crate) fn check_kind(
     aggregate: &str,
     kind: ComponentKindConfig,
@@ -684,10 +723,7 @@ pub(crate) fn check_kind(
 ) -> Result<(), HostError> {
     let described = angzarr_embedded::kind_of(descriptor);
     let agrees = match kind {
-        ComponentKindConfig::Aggregate => matches!(
-            described,
-            pb::ComponentKind::Aggregate | pb::ComponentKind::ProcessManager
-        ),
+        ComponentKindConfig::Aggregate => described == pb::ComponentKind::Aggregate,
         ComponentKindConfig::Policy => described == pb::ComponentKind::Policy,
         ComponentKindConfig::Projector => described == pb::ComponentKind::Projector,
         ComponentKindConfig::Upcaster => described == pb::ComponentKind::Upcaster,
@@ -705,11 +741,26 @@ pub(crate) fn check_kind(
     }
 }
 
+/// Refuses a child that describes another component than `configured`, the one
+/// its entry names ([`Misconfigured::DescriptorNotItsComponent`]).
+fn its_component(
+    configured: &str,
+    descriptor: &pb::ComponentDescriptor,
+) -> Result<(), Misconfigured> {
+    if descriptor.name == configured {
+        return Ok(());
+    }
+    let kind = angzarr_embedded::kind_of(descriptor);
+    Err(Misconfigured::DescriptorNotItsComponent {
+        component: configured.to_string(),
+        kind: kind.as_str_name().to_string(),
+    })
+}
+
 /// Whether `described`, a restarted child's descriptor, is of the same
 /// component as `registered`, the one its component was registered by: the
-/// same name and kind, and for a policy, a projector or a process manager
-/// the same whole declaration (its inputs, its output aggregate, a process
-/// manager's starts, sends and events), which its registration routes by.
+/// same name and kind, and for a policy or a projector the same whole
+/// declaration (its inputs, its outputs), which its registration routes by.
 fn same_component(
     kind: ComponentKindConfig,
     registered: &pb::ComponentDescriptor,
@@ -718,10 +769,6 @@ fn same_component(
     let routed = match kind {
         // A reader's whole kind is its routing: its inputs and output.
         ComponentKindConfig::Policy | ComponentKindConfig::Projector => {
-            registered.kind == described.kind
-        }
-        // So is a process manager's: its sources, starts, sends and events.
-        ComponentKindConfig::Aggregate if is_process_manager(registered) => {
             registered.kind == described.kind
         }
         ComponentKindConfig::Aggregate | ComponentKindConfig::Upcaster => true,
@@ -772,12 +819,20 @@ const MAX_SOCKET_DIR: usize = MAX_SOCKET_PATH - MAX_SOCKET_NAME;
 
 /// Where the host puts its sockets: the directory its config names
 /// (`configured`), else the one its host gave (`given`); refused when too
-/// long to hold the socket names. One rule: the config, when it names a
+/// long to hold the socket names where `fs`, the host's filesystem, places
+/// it (one it cannot place is refused as its child is launched). One rule:
+/// the config, when it names a
 /// directory, is the operator's word for this deployment, and the host's
 /// is the application's choice for every deployment that names none.
-pub(crate) fn socket_dir(configured: Option<&Path>, given: &Path) -> Result<PathBuf, HostError> {
+pub(crate) fn socket_dir(
+    fs: &dyn Fs,
+    configured: Option<&Path>,
+    given: &Path,
+) -> Result<PathBuf, HostError> {
     let dir = configured.unwrap_or(given);
-    match dir.as_os_str().len() <= MAX_SOCKET_DIR {
+    let placed = fs.real_path(dir);
+    let measured = placed.as_deref().unwrap_or(dir);
+    match measured.as_os_str().len() <= MAX_SOCKET_DIR {
         true => Ok(dir.to_path_buf()),
         false => Err(HostError::SocketDirTooLong {
             dir: dir.display().to_string(),
@@ -799,18 +854,28 @@ pub fn runtime_socket_dir(xdg_runtime_dir: Option<PathBuf>) -> Option<PathBuf> {
 /// drops: however the child's supervision ends, stopped, restarted, given
 /// up, or cancelled with the runtime it ran on, it leaves no socket file
 /// behind (only a host killed outright does).
-struct SocketFile(PathBuf);
+struct SocketFile {
+    /// Its path on `fs`.
+    path: PathBuf,
+    /// Where `fs` places it on disk: what the child serves on, and the
+    /// host connects to.
+    real: PathBuf,
+    /// The host's filesystem, which the file is removed on.
+    fs: Arc<dyn Fs>,
+}
 
 impl SocketFile {
-    /// A fresh path in `dir`, the host's pid and a counter, kept short (at
+    /// A fresh path in `dir` on `fs`, the host's pid and a counter, kept
+    /// short (at
     /// most [`MAX_SOCKET_NAME`] bytes after `dir`); a leftover file there
-    /// is removed.
-    fn fresh(dir: &Path) -> SocketFile {
+    /// is removed. Refused when `fs` cannot place it on disk.
+    fn fresh(fs: Arc<dyn Fs>, dir: &Path) -> std::io::Result<SocketFile> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let path = dir.join(format!("angzarr-{}-{n}.sock", std::process::id()));
-        let _ = std::fs::remove_file(&path);
-        SocketFile(path)
+        let real = fs.real_path(&path)?;
+        let _ = fs.remove_file(&path);
+        Ok(SocketFile { path, real, fs })
     }
 }
 
@@ -818,13 +883,13 @@ impl Deref for SocketFile {
     type Target = Path;
 
     fn deref(&self) -> &Path {
-        &self.0
+        &self.real
     }
 }
 
 impl Drop for SocketFile {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        let _ = self.fs.remove_file(&self.path);
     }
 }
 
@@ -946,24 +1011,22 @@ async fn watched(
 /// §2; decision 14.80: there is no handshake line): a `Check` of its
 /// readiness sent on the socket the host chose, `socket`, until it
 /// answers SERVING (for a sidecar, `ready_at_any`, until it answers at
-/// all), within the start limit, as the clock tells it a check interval at
-/// a time (and every `start_poll_ms` meanwhile, so a child is ready as soon
-/// as it serves). Refused ([`HostError::NotServing`]) when the limit passes
-/// first, or `child` exits first: `status` the last status a check
-/// answered, `none` for none; and at once when its health answers the name
-/// NOT_FOUND or UNIMPLEMENTED, `status` that code's name: a child that
-/// breaks the protocol, not one still starting. Its channel, which runs its tasks on `spawn`,
-/// the host's spawner, and the status its check answered.
+/// all), every `start_poll_ms` and within the start limit, both on the
+/// clock. Refused ([`HostError::NotServing`]) when the limit passes first, or
+/// `child` exits first: `status` the last status a check answered, `none` for
+/// none; and at once when its health answers the name NOT_FOUND or
+/// UNIMPLEMENTED, `status` that code's name: a child that breaks the protocol,
+/// not one still starting. Its channel, which runs its tasks on `spawn`, the
+/// host's spawner, and the status its check answered.
 async fn ready(
     component: &str,
     child: &mut Child,
     socket: &Path,
     supervision: &Supervision,
-    (clock, hooks, spawn): (&Clock, &Hooks, &Arc<dyn Spawn>),
+    (clock, observer, spawn): (&Clock, &Observer, &Arc<dyn Spawn>),
     ready_at_any: bool,
 ) -> Result<(tonic::transport::Channel, ServingStatus), HostError> {
-    let limit = Duration::from_millis(supervision.handshake_timeout_ms);
-    let interval = Duration::from_millis(supervision.health_check_interval_ms.get());
+    let limit = Duration::from_millis(supervision.handshake_timeout_ms.get());
     let deadline = Duration::from_millis(supervision.health_check_deadline_ms.get());
     let start_poll = Duration::from_millis(supervision.start_poll_ms.get());
     let started = clock.now();
@@ -971,7 +1034,7 @@ async fn ready(
     let not_serving = |seen: Option<&str>| HostError::NotServing {
         component: component.to_string(),
         status: seen.unwrap_or("none").to_string(),
-        timeout_ms: supervision.handshake_timeout_ms,
+        timeout_ms: supervision.handshake_timeout_ms.get(),
     };
     let mut channel: Option<tonic::transport::Channel> = None;
     loop {
@@ -993,7 +1056,8 @@ async fn ready(
                 }
                 Answer::Status(status) => {
                     seen = Some(status);
-                    hooks.starting(status);
+                    let starting = SupervisorEvent::Starting(status.as_str_name());
+                    observer(component, &starting).await;
                 }
                 Answer::Unserved(code) => return Err(not_serving(Some(code))),
                 // A failed check: connected again at the next turn.
@@ -1004,143 +1068,57 @@ async fn ready(
         if waited >= limit {
             return Err(not_serving(seen.map(|s| s.as_str_name())));
         }
-        let pause = interval.min(limit - waited);
+        let pause = start_poll.min(limit - waited);
         tokio::select! {
             _ = child.wait() => return Err(not_serving(seen.map(|s| s.as_str_name()))),
             _ = clock.sleep(pause) => {}
-            _ = tokio::time::sleep(start_poll) => {}
         }
     }
 }
 
-/// Where a test holds every supervisor, to force an interleaving rather
-/// than wait for it: none outside the tests.
-#[derive(Clone, Default)]
-pub(crate) struct Hooks {
-    /// Awaited by a supervisor once it has told `start` its first child is
-    /// up, before it does anything else.
-    #[cfg(test)]
-    reported_up: Option<Arc<tokio::sync::Notify>>,
-    /// Told, by a supervisor, each health status it has acted on: `true`
-    /// once it has published its child's connection, `false` once it has
-    /// withdrawn it.
-    #[cfg(test)]
-    applied: Option<std::sync::mpsc::Sender<bool>>,
-    /// The clock a supervisor's health checks run on, which the test
-    /// moves; tokio's when unset.
-    #[cfg(test)]
-    clock: Option<Arc<crate::clock::ManualClock>>,
-    /// Told, by a supervisor, each verdict it reaches on its child's health
-    /// once it is up (a check's, or its health watch's), once it has acted
-    /// on it: published or withdrawn the child, or stopped it.
-    #[cfg(test)]
-    judged: Option<std::sync::mpsc::Sender<crate::vitals::Verdict>>,
-    /// Awaited by a supervisor once a running child has ended (exited, or
-    /// stopped for its liveness), before it launches another.
-    #[cfg(test)]
-    relaunching: Option<Arc<tokio::sync::Notify>>,
-    /// Told, by a supervisor, each child process it has launched, as it
-    /// launches it.
-    #[cfg(test)]
-    launched: Option<std::sync::mpsc::Sender<()>>,
-    /// Told, by a starting child's readiness, each health status a check
-    /// answers before it is ready.
-    #[cfg(test)]
-    starting: Option<std::sync::mpsc::Sender<ServingStatus>>,
-    /// Told, by a supervisor, why a child it launched again (once its first
-    /// came up) did not come up or was refused, once it has stopped it.
-    #[cfg(test)]
-    relaunch_failed: Option<std::sync::mpsc::Sender<HostError>>,
-    /// Told, by a supervisor, why it stopped a running child that breaks
-    /// the protocol, once it has stopped it.
-    #[cfg(test)]
-    misconfigured: Option<std::sync::mpsc::Sender<HostError>>,
-    /// Told, by a supervisor, the delay before each restart for liveness,
-    /// as it begins to wait it out.
-    #[cfg(test)]
-    restart_delayed: Option<std::sync::mpsc::Sender<Duration>>,
+/// What a supervisor tells its host's observer
+/// ([`Launcher::observed_by`]), each as it happens, of the child of
+/// the component it supervises: the observer's future is awaited before
+/// the supervisor goes on, so an observer may hold it (a test forcing an
+/// interleaving).
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum SupervisorEvent<'a> {
+    /// A child process was launched.
+    Launched,
+    /// A starting child's readiness check answered this status, by its
+    /// grpc.health.v1 name, before it was ready.
+    Starting(&'static str),
+    /// The first child came up, and the host's start was told.
+    ReportedUp,
+    /// The child's connection was published (`true`) or withdrawn.
+    Applied(bool),
+    /// A verdict on a running child's health, acted on.
+    Judged(Verdict),
+    /// A running child ended (it exited, or was stopped for its
+    /// liveness): another is launched next.
+    Relaunching,
+    /// A child launched again (once its first came up) did not come up,
+    /// or was refused, and is stopped: why. Another is launched after the
+    /// restart backoff's delay.
+    RelaunchFailed(&'a HostError),
+    /// A running child that breaks the protocol was stopped, and none is
+    /// launched again: why.
+    Misconfigured(&'a HostError),
+    /// The restart backoff's delay before the next launch, as the
+    /// supervisor begins to wait it out.
+    RestartDelayed(Duration),
 }
 
-impl Hooks {
-    /// A restart's `delay`, told to a test that listens for it.
-    fn restart_delayed(&self, delay: Duration) {
-        #[cfg(test)]
-        if let Some(told) = &self.restart_delayed {
-            let _ = told.send(delay);
-        }
-        #[cfg(not(test))]
-        let _ = delay;
-    }
+/// A host's observer of its supervisors ([`Launcher::observed_by`]): told
+/// the component's name and what happened to its child.
+pub type Observer =
+    Arc<dyn for<'a> Fn(&str, &SupervisorEvent<'a>) -> BoxFuture<'static, ()> + Send + Sync>;
 
-    /// The clock the supervisor's health checks run on.
-    fn clock(&self) -> Clock {
-        #[cfg(test)]
-        if let Some(clock) = &self.clock {
-            return Clock::manual(clock.clone());
-        }
-        Clock::tokio()
-    }
-
-    #[cfg_attr(not(test), allow(unused_variables))]
-    fn judged(&self, verdict: Verdict) {
-        #[cfg(test)]
-        if let Some(judged) = &self.judged {
-            let _ = judged.send(verdict);
-        }
-    }
-
-    async fn reported_up(&self) {
-        #[cfg(test)]
-        if let Some(hold) = &self.reported_up {
-            hold.notified().await;
-        }
-    }
-
-    async fn relaunching(&self) {
-        #[cfg(test)]
-        if let Some(hold) = &self.relaunching {
-            hold.notified().await;
-        }
-    }
-
-    fn launched(&self) {
-        #[cfg(test)]
-        if let Some(launched) = &self.launched {
-            let _ = launched.send(());
-        }
-    }
-
-    #[cfg_attr(not(test), allow(unused_variables))]
-    fn starting(&self, status: ServingStatus) {
-        #[cfg(test)]
-        if let Some(starting) = &self.starting {
-            let _ = starting.send(status);
-        }
-    }
-
-    #[cfg_attr(not(test), allow(unused_variables))]
-    fn relaunch_failed(&self, error: &HostError) {
-        #[cfg(test)]
-        if let Some(failed) = &self.relaunch_failed {
-            let _ = failed.send(error.clone());
-        }
-    }
-
-    #[cfg_attr(not(test), allow(unused_variables))]
-    fn misconfigured(&self, error: &HostError) {
-        #[cfg(test)]
-        if let Some(told) = &self.misconfigured {
-            let _ = told.send(error.clone());
-        }
-    }
-
-    #[cfg_attr(not(test), allow(unused_variables))]
-    fn applied(&self, serving: bool) {
-        #[cfg(test)]
-        if let Some(applied) = &self.applied {
-            let _ = applied.send(serving);
-        }
-    }
+/// The observer a launcher has until given one: it is told everything and
+/// does nothing.
+pub(crate) fn unobserved() -> Observer {
+    Arc::new(|_: &str, _: &SupervisorEvent<'_>| Box::pin(std::future::ready(())))
 }
 
 /// How a running child's supervision ended ([`Supervisor::watch`]).
@@ -1164,14 +1142,20 @@ pub(crate) struct Supervisor {
     pub(crate) launch: Launch,
     pub(crate) supervision: Supervision,
     pub(crate) socket_dir: PathBuf,
+    /// The host's filesystem, its children's socket files' ([`Host::launcher`]).
+    pub(crate) fs: Arc<dyn Fs>,
     pub(crate) link: Arc<Link>,
     pub(crate) output: Arc<dyn ChildOutput>,
     /// The host's spawner, which runs the copies of the child's output.
     pub(crate) spawn: Arc<dyn Spawn>,
-    /// The host's randomness, the restart backoff's jitter
-    /// ([`Launcher::drawing`]).
-    pub(crate) draw: Arc<Draw>,
-    pub(crate) hooks: Hooks,
+    /// The host's time, its checks', start limit's, restart backoff's and
+    /// stop graces' ([`Host::launcher`]).
+    pub(crate) time: Arc<dyn Time>,
+    /// The host's observer ([`Launcher::observed_by`]).
+    pub(crate) observer: Observer,
+    /// What it measures through ([`Launcher::metrics`]); the kernel's
+    /// default when none.
+    pub(crate) metrics: Option<Arc<dyn Metrics>>,
 }
 
 impl Supervisor {
@@ -1185,7 +1169,7 @@ impl Supervisor {
         let mut up = Some(up);
         // The restarts that failed in a row: the restart backoff's attempt.
         let mut failed: u32 = 0;
-        let clock = self.hooks.clock();
+        let clock = Clock::of(self.time.clone());
         let mut vitals = Vitals::new(&self.supervision);
         loop {
             // A stop already told is heeded before a child is launched
@@ -1215,19 +1199,19 @@ impl Supervisor {
                     self.serve(child.serving(), &child.channel).await;
                     if let Some(up) = up.take() {
                         let _ = up.send(Ok(child.descriptor.clone()));
-                        self.hooks.reported_up().await;
+                        self.told(SupervisorEvent::ReportedUp).await;
                     }
                     vitals.launched();
                     match self.watch(&mut child, &mut stop, &mut vitals, &clock).await {
                         Ended::Stopped(exit) => return exit,
                         // Restarted at once (child-protocol.md §8): the
                         // backoff is for a child that fails to come up.
-                        Ended::Exited => self.hooks.relaunching().await,
+                        Ended::Exited => self.told(SupervisorEvent::Relaunching).await,
                         // Restarted after the restart backoff's delay, the
                         // longer the more restarts for liveness are
                         // counted (C-1205).
                         Ended::Unhealthy => {
-                            self.hooks.relaunching().await;
+                            self.told(SupervisorEvent::Relaunching).await;
                             let attempt = vitals.restarts().saturating_sub(1);
                             if !self.waited_out(attempt, &clock, &mut stop).await {
                                 return ChildExit::NotRunning;
@@ -1245,28 +1229,44 @@ impl Supervisor {
                         let _ = up.send(Err(error));
                         return ChildExit::NotRunning;
                     }
-                    self.hooks.relaunch_failed(&error);
-                    let wait = restart_delay(&self.supervision, failed, (self.draw)());
                     failed = failed.saturating_add(1);
-                    tokio::select! {
-                        _ = tokio::time::sleep(wait) => {}
-                        _ = &mut stop => return ChildExit::NotRunning,
+                    self.relaunch_failed(failed, &error);
+                    self.told(SupervisorEvent::RelaunchFailed(&error)).await;
+                    if !self.waited_out(failed - 1, &clock, &mut stop).await {
+                        return ChildExit::NotRunning;
                     }
                 }
             }
         }
     }
 
+    /// The `failed`th child in a row launched again that did not come up,
+    /// with `error`: logged, and counted on the host's metrics.
+    fn relaunch_failed(&self, failed: u32, error: &HostError) {
+        use coded_diagnostic::Diagnostic;
+        angzarr_embedded::log::child_relaunch_failed(&self.aggregate, failed, error);
+        let metrics = self.metrics.as_deref();
+        let metrics = metrics.unwrap_or(angzarr_embedded::DEFAULT_METRICS);
+        metrics.relaunch_failed(&self.aggregate, error.code());
+    }
+
+    /// `event`, of this supervisor's child, told to the host's observer,
+    /// and its future awaited.
+    async fn told(&self, event: SupervisorEvent<'_>) {
+        (self.observer)(&self.aggregate, &event).await;
+    }
+
     /// The restart backoff's delay `attempt` ([`restart_delay`]) waited
-    /// out on `clock`, the host's: `false` once `stop` is told instead.
+    /// out on `clock`, the host's time: `false` once `stop` is told
+    /// instead.
     async fn waited_out(
         &self,
         attempt: u32,
         clock: &Clock,
         stop: &mut oneshot::Receiver<()>,
     ) -> bool {
-        let delay = restart_delay(&self.supervision, attempt, (self.draw)());
-        self.hooks.restart_delayed(delay);
+        let delay = restart_delay(&self.supervision, attempt, self.time.draw());
+        self.told(SupervisorEvent::RestartDelayed(delay)).await;
         tokio::select! {
             biased;
             _ = &mut *stop => false,
@@ -1331,7 +1331,7 @@ impl Supervisor {
             if ended.is_some() {
                 self.stopped(child).await;
             }
-            self.hooks.judged(verdict);
+            self.told(SupervisorEvent::Judged(verdict)).await;
             if let Some(ended) = ended {
                 return ended;
             }
@@ -1359,11 +1359,11 @@ impl Supervisor {
         let error = HostError::NotServing {
             component: self.aggregate.clone(),
             status: code.to_string(),
-            timeout_ms: self.supervision.handshake_timeout_ms,
+            timeout_ms: self.supervision.handshake_timeout_ms.get(),
         };
         angzarr_embedded::log::child_not_serving(&self.aggregate, &error);
         self.stopped(child).await;
-        self.hooks.misconfigured(&error);
+        self.told(SupervisorEvent::Misconfigured(&error)).await;
         Ended::GivenUp
     }
 
@@ -1389,19 +1389,18 @@ impl Supervisor {
         self.stop_child(child).await
     }
 
-    /// Registers a child by `descriptor`, its answer to `Describe` (an
-    /// upcaster sidecar, described once it is SERVING, is left as it is:
-    /// [`Supervisor::describe_sidecar`]): the
-    /// `first` child's is the one its component is registered by; a
-    /// restarted child's replaces it, its registered aggregate's descriptor
-    /// replaced whole
+    /// Registers a child by `descriptor`, its answer to `Describe` (an upcaster
+    /// sidecar, described once it is SERVING, is left as it is:
+    /// [`Supervisor::describe_sidecar`]): the `first` child's is the one its
+    /// component is registered by; a restarted child's replaces it, its
+    /// registered aggregate's descriptor replaced whole
     /// ([`Description::replace`](angzarr_embedded::Description::replace)),
-    /// under the lock [`Host::register`] registers under, before the child
-    /// is published. Refused, the old registration kept, when the registry
-    /// refuses it ([`HostError::Register`]) or it describes another
-    /// component than the first child did ([`HostError::DescriptorChanged`]):
-    /// another name or kind, or a policy, projector or process manager
-    /// declared otherwise, which the kernel routes by for good.
+    /// under the lock [`Host::register`] registers under, before the child is
+    /// published. Refused, the old registration kept, when the registry refuses
+    /// it ([`HostError::Register`]) or it describes another component than the
+    /// first child did ([`HostError::DescriptorChanged`]): another name or
+    /// kind, or a policy or projector declared otherwise, which the kernel
+    /// routes by for good.
     fn registered_by(
         &self,
         descriptor: &pb::ComponentDescriptor,
@@ -1442,7 +1441,7 @@ impl Supervisor {
             }
             false => self.set_channel(Err(causes::NOT_SERVING)),
         }
-        self.hooks.applied(serving);
+        self.told(SupervisorEvent::Applied(serving)).await;
     }
 
     /// Sets the child's connection; withdrawn, an upcaster sidecar's
@@ -1481,8 +1480,8 @@ impl Supervisor {
         if self.kind != ComponentKindConfig::Upcaster {
             return;
         }
-        let call_timeout = Duration::from_millis(self.supervision.call_timeout_ms);
-        let Ok(descriptor) = describe(channel, call_timeout).await else {
+        let call_timeout = Duration::from_millis(self.supervision.call_timeout_ms.get());
+        let Ok(descriptor) = describe(channel, call_timeout, &*self.time).await else {
             return;
         };
         let mut registered = self.link.registered();
@@ -1506,20 +1505,32 @@ impl Supervisor {
     /// `child`, whose stdin is `stdin`, stopped by the child protocol's
     /// three steps (docs/design/child-protocol.md §5): its stdin closed and
     /// a grace waited for it to exit, then SIGTERM and a second grace, then
-    /// SIGKILL. How it ended.
+    /// SIGKILL, each grace on the host's time. How it ended.
     async fn stop_process(&self, child: &mut Child, stdin: Option<ChildStdin>) -> ChildExit {
         drop(stdin);
         let grace = Duration::from_millis(self.supervision.shutdown_grace_ms);
-        if let Ok(Ok(status)) = tokio::time::timeout(grace, child.wait()).await {
+        if let Some(Ok(status)) = self.within(grace, child.wait()).await {
             return ChildExit::Exited(status.code());
         }
         terminate(child);
         let grace = Duration::from_millis(self.supervision.terminate_grace_ms);
-        if let Ok(Ok(_)) = tokio::time::timeout(grace, child.wait()).await {
+        if let Some(Ok(_)) = self.within(grace, child.wait()).await {
             return ChildExit::Terminated;
         }
-        let _ = child.kill().await;
-        ChildExit::Killed
+        killed(&self.aggregate, child.kill().await)
+    }
+
+    /// `work`'s output, or `None` once `grace` has passed on the host's
+    /// time first.
+    async fn within<T>(
+        &self,
+        grace: Duration,
+        work: impl std::future::Future<Output = T>,
+    ) -> Option<T> {
+        tokio::select! {
+            done = work => Some(done),
+            () = self.time.sleep(grace) => None,
+        }
     }
 
     /// Launches the child and brings it up: [`ready`] on the socket the
@@ -1535,7 +1546,14 @@ impl Supervisor {
     /// its socket file removed, before the error is returned.
     pub(crate) async fn come_up(&self) -> Result<Up, HostError> {
         let aggregate = || self.aggregate.clone();
-        let socket = SocketFile::fresh(&self.socket_dir);
+        let unstarted = |e: std::io::Error| HostError::Spawn {
+            aggregate: aggregate(),
+            program: self.launch.program.clone(),
+            kind: format!("{:?}", e.kind()),
+            ext_err_txt: e.to_string(),
+        };
+        let socket =
+            SocketFile::fresh(Arc::clone(&self.fs), &self.socket_dir).map_err(unstarted)?;
         let (stdout, stdout_into) = stdio(self.output.route(&self.aggregate, Stream::Stdout));
         let (stderr, stderr_into) = stdio(self.output.route(&self.aggregate, Stream::Stderr));
         let mut command = Command::new(&self.launch.program);
@@ -1553,18 +1571,15 @@ impl Supervisor {
         if let Some(dir) = &self.launch.dir {
             command.current_dir(dir);
         }
-        let mut child = spawn(&mut command).map_err(|e| HostError::Spawn {
-            aggregate: aggregate(),
-            program: self.launch.program.clone(),
-            kind: format!("{:?}", e.kind()),
-            ext_err_txt: e.to_string(),
-        })?;
-        self.hooks.launched();
+        let mut child = spawn(&mut command).map_err(unstarted)?;
+        self.told(SupervisorEvent::Launched).await;
         let stdin = child.stdin.take();
-        copied(&*self.spawn, child.stdout.take(), stdout_into);
-        copied(&*self.spawn, child.stderr.take(), stderr_into);
-        let call_timeout = Duration::from_millis(self.supervision.call_timeout_ms);
-        let clock = self.hooks.clock();
+        let stdout_of = (self.aggregate.as_str(), Stream::Stdout);
+        copied(&*self.spawn, stdout_of, child.stdout.take(), stdout_into);
+        let stderr_of = (self.aggregate.as_str(), Stream::Stderr);
+        copied(&*self.spawn, stderr_of, child.stderr.take(), stderr_into);
+        let call_timeout = Duration::from_millis(self.supervision.call_timeout_ms.get());
+        let clock = Clock::of(self.time.clone());
         let sidecar = self.kind == ComponentKindConfig::Upcaster;
         let reached = async {
             let (channel, checked) = ready(
@@ -1572,7 +1587,7 @@ impl Supervisor {
                 &mut child,
                 &socket,
                 &self.supervision,
-                (&clock, &self.hooks, &self.spawn),
+                (&clock, &self.observer, &self.spawn),
                 sidecar,
             )
             .await?;
@@ -1594,16 +1609,16 @@ impl Supervisor {
                 let descriptor = pb::ComponentDescriptor::default();
                 return Ok((channel, descriptor, watch));
             }
-            let descriptor = describe(&channel, call_timeout)
+            let descriptor = describe(&channel, call_timeout, &*self.time)
                 .await
                 .map_err(|status| described_not(&self.aggregate, &status))?;
             check_kind(&self.aggregate, self.kind, &descriptor)?;
-            angzarr_embedded::validate_descriptor(&descriptor).map_err(|cause| {
-                HostError::Descriptor {
+            angzarr_embedded::validate_descriptor(&descriptor)
+                .and_then(|()| its_component(&self.aggregate, &descriptor))
+                .map_err(|cause| HostError::Descriptor {
                     aggregate: aggregate(),
                     cause,
-                }
-            })?;
+                })?;
             Ok((channel, descriptor, watch))
         }
         .await;
@@ -1632,19 +1647,23 @@ impl Supervisor {
 /// `component`'s child's `Describe` failing with `status`
 /// ([`HostError::Describe`]): its code, and its reason and args as the host
 /// reads any status of a child's
-/// ([`status_to_coded`](crate::remote::status_to_coded)), text included;
+/// ([`failed`](angzarr_proto_status::call::failed)), text included;
 /// a call that never reached the child carries no reason of the child's,
 /// the transport's text alone ([`HostError::DescribeUnreached`]).
 pub(crate) fn described_not(component: &str, status: &tonic::Status) -> HostError {
-    if let Some(ext_err_txt) = crate::remote::unreached(status) {
+    if let Some(ext_err_txt) = angzarr_proto_status::unreached(status) {
         return HostError::DescribeUnreached {
             aggregate: component.to_string(),
             ext_err_txt,
         };
     }
-    let coded = crate::remote::status_to_coded(component, status);
-    let cause = (coded.extras.into_iter()).fold(
-        coded_diagnostic::Report::new(coded.code),
+    let call = angzarr_proto_status::call::Call {
+        component,
+        path: component_service_calls::DESCRIBE,
+    };
+    let coded = angzarr_proto_status::call::failed(call, status);
+    let cause = (coded.args.into_iter()).fold(
+        coded_diagnostic::Report::new(coded.key),
         |cause, (name, value)| cause.arg(name, value),
     );
     HostError::Describe {
@@ -1654,17 +1673,31 @@ pub(crate) fn described_not(component: &str, status: &tonic::Status) -> HostErro
     }
 }
 
-/// The child on `channel`'s answer to `Describe`, within `call_timeout`.
+/// The child on `channel`'s answer to `Describe`, within `call_timeout` on
+/// `time`, the host's: past it, DEADLINE_EXCEEDED, and the call is cancelled.
+/// It carries no `grpc-timeout`, which tonic would time on a timer of its own.
 pub(crate) async fn describe(
     channel: &tonic::transport::Channel,
     call_timeout: Duration,
+    time: &dyn Time,
 ) -> Result<pb::ComponentDescriptor, tonic::Status> {
-    let mut describe = tonic::Request::new(angzarr_proto_component::v1::DescribeRequest::default());
-    describe.set_timeout(call_timeout);
-    let described = ComponentServiceClient::new(channel.clone())
-        .describe(describe)
-        .await?;
-    Ok(described.into_inner())
+    let mut client = ComponentServiceClient::new(channel.clone());
+    let asked = angzarr_proto_component::v1::DescribeRequest::default();
+    tokio::select! {
+        biased;
+        described = client.describe(asked) => Ok(described?.into_inner()),
+        () = time.sleep(call_timeout) => Err(tonic::Status::deadline_exceeded("")),
+    }
+}
+
+/// How the stop of the child of `component` ended at its last step, its
+/// kill answering `kill`: [`ChildExit::Killed`], a kill that failed logged
+/// (`angzarr_embedded::log::child_kill_failed`).
+fn killed(component: &str, kill: std::io::Result<()>) -> ChildExit {
+    if let Err(error) = kill {
+        angzarr_embedded::log::child_kill_failed(component, &error.to_string());
+    }
+    ChildExit::Killed
 }
 
 #[cfg(test)]

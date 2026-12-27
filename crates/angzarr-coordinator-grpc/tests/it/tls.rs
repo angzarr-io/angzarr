@@ -64,7 +64,7 @@ fn dns(name: &str) -> SanType {
 }
 
 async fn serve(minted: &Minted) -> (Running, SocketAddr) {
-    let running = Server::builder(support::spawner())
+    let running = Server::builder(support::spawner(), support::time())
         .add_service(support::Probe)
         .listen(
             Listener::tcp(SocketAddr::new(LOOPBACK, 0))
@@ -195,7 +195,7 @@ async fn tls_on_a_unix_socket_is_refused_and_binds_nothing() {
     let dir = TestDir::new("grpc-tls-uds");
     let socket = support::socket_in(&dir, "a.sock");
     let minted = valid(vec![ip(LOOPBACK)]);
-    let error = Server::builder(support::spawner())
+    let error = Server::builder(support::spawner(), support::time())
         .add_service(support::Probe)
         .listen(Listener::uds(&socket).tls(ServerTlsConfig::new().identity(minted.identity())))
         .bind()
@@ -216,7 +216,7 @@ async fn tls_on_a_unix_socket_is_refused_and_binds_nothing() {
 #[tokio::test]
 async fn a_tls_config_without_a_usable_identity_is_refused() {
     let bind = |config: ServerTlsConfig| {
-        Server::builder(support::spawner())
+        Server::builder(support::spawner(), support::time())
             .add_service(support::Probe)
             .listen(Listener::tcp(SocketAddr::new(LOOPBACK, 0)).tls(config))
             .bind()
@@ -238,7 +238,7 @@ async fn serve_with(
     minted: &Minted,
     limits: impl FnOnce(Listener) -> Listener,
 ) -> (Running, SocketAddr) {
-    let running = Server::builder(support::spawner())
+    let running = Server::builder(support::spawner(), support::time())
         .add_service(support::Probe)
         .listen(limits(
             Listener::tcp(SocketAddr::new(LOOPBACK, 0))
@@ -280,4 +280,18 @@ async fn a_client_that_never_says_hello_is_dropped_after_the_handshake_timeout()
     assert!(call(&format!("https://{addr}"), &minted, None)
         .await
         .is_ok());
+}
+
+/// Why (ruling 538): a handshake with no time at all is dropped as it begins, so
+/// nobody could connect. It is refused at bind, by its name.
+#[tokio::test]
+async fn a_handshake_timeout_of_zero_is_refused_at_bind() {
+    let listener = Listener::tcp(SocketAddr::new(LOOPBACK, 0));
+    let bound = Server::builder(support::spawner(), support::time())
+        .add_service(support::Probe)
+        .listen(listener.tls_handshake_timeout(Duration::ZERO))
+        .bind();
+    let refused = bound.await.err().expect("refused").to_string();
+    let expected = "angzarr-coordinator-grpc-listen-zero-limit limit=tls_handshake_timeout";
+    assert_eq!(refused, expected);
 }

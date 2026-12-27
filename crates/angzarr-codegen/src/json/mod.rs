@@ -3,20 +3,25 @@
 //! packages, and every message they reach, its `JsonMessage` impl, and for
 //! the files' own its `serde` impls. The canonical mapping, but where the
 //! codegen options (`io.angzarr.codegen.v1`) say otherwise.
+//!
+//! An instant and a duration are read and written by jiff (ruling 552): one that
+//! jiff cannot hold (from 9999-12-30T22:00:01Z on) is refused, and more is read
+//! than Protobuf's grammar allows (a space for the `T`, a time without seconds, an
+//! offset without a colon, a leap second as the second before it, a zone in
+//! brackets; `1h` or `PT1H` for a duration).
 
 use proc_macro2::TokenStream;
 use prost_reflect::{EnumDescriptor, FieldDescriptor, Kind, MessageDescriptor, OneofDescriptor};
 use quote::{format_ident, quote};
 
-use crate::common::{snake, upper_camel, wire_name};
+use crate::common::wire_name;
 use crate::error::{CodegenError, ProtoError, UseError};
-use crate::model::{DURATION, TIMESTAMP, UUID};
+use crate::model::{ANY, DURATION, TIMESTAMP, UUID};
 use crate::options::{self, JsonField, JsonMessage};
-use crate::rust::ident;
+use crate::rust::{prost_field, prost_type};
 
 /// The runtime every generated file opens with.
 const RUNTIME: &str = include_str!("runtime.rs");
-const ANY: &str = "google.protobuf.Any";
 /// angzarr's own package, whose prost types are angzarr-proto's.
 const ANGZARR: &str = "io.angzarr.v1";
 
@@ -136,7 +141,7 @@ impl Wire {
         let mut modules: Vec<syn::Ident> = Vec::new();
         let mut parent = message.parent_message();
         while let Some(p) = parent {
-            modules.push(ident(&snake(p.name())));
+            modules.push(prost_field(p.name()));
             parent = p.parent_message();
         }
         modules.reverse();
@@ -153,7 +158,7 @@ impl Wire {
             _ => {}
         }
         let module = self.module(message)?;
-        let name = ident(message.name());
+        let name = prost_type(message.name());
         Ok(quote!(#module::#name))
     }
 
@@ -161,8 +166,8 @@ impl Wire {
     fn choice(&self, oneof: &OneofDescriptor) -> Result<TokenStream, UseError> {
         let message = oneof.parent_message();
         let module = self.module(message)?;
-        let inner = ident(&snake(message.name()));
-        let name = ident(&upper_camel(oneof.name()));
+        let inner = prost_field(message.name());
+        let name = prost_type(oneof.name());
         Ok(quote!(#module::#inner::#name))
     }
 }
@@ -302,6 +307,12 @@ struct Part {
     registry: bool,
 }
 
+/// What `name`, a field, is read into.
+fn local(name: &syn::Ident) -> syn::Ident {
+    use syn::ext::IdentExt as _;
+    format_ident!("field_{}", name.unraw())
+}
+
 fn field_part(
     field: &FieldDescriptor,
     message: &JsonMessage,
@@ -310,8 +321,8 @@ fn field_part(
 ) -> Result<Part, CodegenError> {
     let json = options::json_field(field);
     let Key { written, read } = Key::of(field, &json, message);
-    let name = ident(field.name());
-    let local = format_ident!("field_{}", field.name());
+    let name = prost_field(field.name());
+    let local = local(&name);
     let defaults = message.defaults;
     let null = json.null || message.nulls;
     let push = |value: TokenStream| quote!(out.push((#written.to_string(), #value)););
@@ -449,8 +460,8 @@ fn oneof_part(
     wire: &Wire,
     enums: &mut Vec<EnumDescriptor>,
 ) -> Result<Part, CodegenError> {
-    let name = ident(oneof.name());
-    let local = format_ident!("field_{}", oneof.name());
+    let name = prost_field(oneof.name());
+    let local = local(&name);
     let choice = wire.choice(oneof)?;
     let tag_key = options::json_choice_key(oneof);
     let mut writes = Vec::new();
@@ -459,7 +470,7 @@ fn oneof_part(
     for field in oneof.fields() {
         let json = options::json_field(&field);
         let Key { written, read } = Key::of(&field, &json, message);
-        let variant = ident(&upper_camel(field.name()));
+        let variant = prost_type(field.name());
         let kind = field.kind();
         let (value, fallible) = write_value(&kind, quote!(value), wire, enums)?;
         let value = if fallible { quote!(#value?) } else { value };

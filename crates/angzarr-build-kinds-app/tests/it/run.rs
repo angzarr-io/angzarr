@@ -11,6 +11,22 @@ fn run() -> Output {
         .expect("the app's binary runs")
 }
 
+/// `printed`, with what the components printed between two of the app's own
+/// lines put in order of component: each runs on its own tasks, so its lines
+/// are in order and no two components' are.
+fn by_component(printed: &str) -> Vec<String> {
+    let component = |line: &str| {
+        ["audit refused:", "tally:", "view:"]
+            .iter()
+            .position(|name| line.starts_with(name))
+    };
+    let mut lines: Vec<String> = printed.lines().map(str::to_string).collect();
+    lines
+        .chunk_by_mut(|a, b| component(a).is_some() && component(b).is_some())
+        .for_each(|chunk| chunk.sort_by_key(|line| component(line)));
+    lines
+}
+
 /// The generated domain layer of a typed refusal
 /// of each field kind and a command refusing several, inputs of several
 /// emits, each returning a list, and a projector of two aggregates, with their adapters, built
@@ -31,7 +47,7 @@ fn test_the_kinds_app_refuses_records_and_projects_as_generated() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert_eq!(
-        String::from_utf8(out.stdout).unwrap(),
+        by_component(&String::from_utf8(out.stdout).unwrap()),
         [
             "kinds-v1-postrefused-over-limit reason=OVER_LIMIT small=-1 big=2 count=3 total=4 \
              text=t data=ab01 flag=true ratio=0.5 share=1.5 tone=LOUD limit=9",
@@ -44,18 +60,18 @@ fn test_the_kinds_app_refuses_records_and_projects_as_generated() {
             "kinds-v1-mislabeled reason=LATE",
             // Open: Posted and Noted; the view projects Posted, and Noted
             // sets the policy off, whose RunAudit the view projects too.
-            "view: Posted from ledger (1)",
-            "view: Audited from audit (2)",
             "tally: Posted from ledger",
             "tally: Noted from ledger",
-            "generated policy: 49bd00eef2815f39bc2a91179c4619f9",
+            "view: Posted from ledger (1)",
+            "view: Audited from audit (2)",
+            "generated policy: 842b6f4bb633525aa42505289c41f3e9",
             // Batch: Noted then Posted, one step each. The audit refuses
             // root 2 with one of RunAudit's two refusal types, and the
             // policy's callback is handed it as their choice, typed.
             "audit refused: Unreasoned(Unreasoned { reason: Loud })",
-            "view: Posted from ledger (3)",
             "tally: Noted from ledger",
             "tally: Posted from ledger",
+            "view: Posted from ledger (3)",
             // RunAudit, the view's other source.
             "view: Audited from audit (4)",
             // Post refuses OVER_LIMIT: the answer's body is the typed
@@ -63,14 +79,14 @@ fn test_the_kinds_app_refuses_records_and_projects_as_generated() {
             "post refused: /kinds.v1.PostRefused",
             // The policy and the tally swapped for ones written by hand,
             // by the generated ones' descriptors: the same command id, and
-            // the tally handed the ledger's committed book whole.
+            // the tally handed each of the ledger's events as the bus hands
+            // it, one at a time.
             "swapped",
+            "tally: 1 events from ledger",
+            "tally: 1 events from ledger",
             "view: Posted from ledger (1)",
             "view: Audited from audit (2)",
-            "tally: 2 events from ledger",
-            "hand-written policy: 49bd00eef2815f39bc2a91179c4619f9",
-            "",
+            "hand-written policy: 842b6f4bb633525aa42505289c41f3e9",
         ]
-        .join("\n")
     );
 }

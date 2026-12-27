@@ -1,29 +1,20 @@
 [package]
 name = "angzarr-embedded-conformance"
 version = "0.1.0"
-description = "Test-only: angzarr's coordinator-contract tier (the spec's .feature files, read through the angzarr-project package) run against angzarr-embedded's kernel, and the handler-contract tier's compensation.feature against its markup's compensation tooling. Part of angzarr-embedded, angzarr's in-app runtime (embedded in your application, not a microcontroller); for the distributed system see angzarr core, https://github.com/angzarr-io/angzarr."
+description = "Test-only: angzarr's coordinator-contract tier (the spec's .feature files, read through the angzarr-project package) run against angzarr-embedded's kernel. Part of angzarr-embedded, angzarr's in-app runtime (embedded in your application, not a microcontroller); for the distributed system see angzarr core, https://github.com/angzarr-io/angzarr."
 edition = "2021"
 license = "Apache-2.0 OR BSD-3-Clause"
 publish.workspace = true
 rust-version = "1.96"
 
 # No library to speak of and no dependencies: the runner is src/lib.test.rs.
-# The scenarios that purge (processed_state.feature) run only with `purge`,
-# which turns the capability on in the kernel. Off by default.
-[features]
-purge = ["dep:angzarr-embedded", "angzarr-embedded/purge"]
-
-[dependencies]
-# Only so the `purge` feature can name the kernel's; nothing is used from it
-# in a normal build.
-angzarr-embedded = { path = "../angzarr-embedded", optional = true }
-
 # cucumber runs the spec's features; it is the router's runner
 # (angzarr-router's conformance crate), at the same version. The kernel runs
-# over angzarr-ports' MemoryStore (angzarr-embedded's `test-support`).
+# over angzarr-ports' MemoryStore (angzarr-embedded's `test-support`), and an
+# App over a SQLite file.
 [dev-dependencies]
 angzarr-project.workspace = true
-angzarr-embedded = { path = "../angzarr-embedded", features = ["test-support"] }
+angzarr-embedded = { path = "../angzarr-embedded", features = ["purge", "test-support"] }
 cucumber = "0.21"
 # The coordinator-contract tier's tags and their checks (src/tags.test.rs
 # holds the tier's tags; the rules are shared with angzarr-codegen's).
@@ -32,23 +23,58 @@ angzarr-scenario-tags = { path = "../angzarr-scenario-tags" }
 # over os's host), handed to angzarr-scenario-tags as a host hands it.
 file-system.workspace = true
 os.workspace = true
-# The compensation fixture's messages (handler-contract/compensation.feature):
-# prost as angzarr-embedded has it, already in the graph.
-prost = "0.14"
-# The subscriptions (C-0956, C-1081, C-1082), ListStreams (C-1086) and
-# EndEdition (C-1085) are served as an embedded application serves them:
-# angzarr-embedded-serve's edge (its reads, and EndEdition by its ServedApp
-# over angzarr-embedded-host's App on the kernel's store, behind
-# angzarr-coordinator-grpc's services), driven in process.
+# The subscriptions' refusals (C-0830) and ListStreams (C-1086) are served
+# as an embedded application serves them: angzarr-embedded-serve's edge over
+# the kernel's store, behind angzarr-coordinator-grpc's services, driven in
+# process.
 angzarr-embedded-serve = { path = "../angzarr-embedded-serve" }
-# The App ServedApp serves, and the App hosting a bus (C-0445).
-angzarr-embedded-host = { path = "../angzarr-embedded-host" }
+# The App a scenario runs on, purging as the kernel here does, and the spawner and clock the edge is given.
+angzarr-embedded-host = { path = "../angzarr-embedded-host", features = ["purge"] }
 angzarr-coordinator = { path = "../angzarr-coordinator" }
 angzarr-coordinator-grpc = { path = "../angzarr-coordinator-grpc", default-features = false, features = ["commands", "reads", "subscribe"] }
+# What a served call answered, read back from its status.
+angzarr-proto-status = { path = "../angzarr-proto-status" }
 angzarr-reads = { path = "../angzarr-reads" }
+# The command bus between the Apps of a scenario (src/buses.test.rs), over a real
+# nats-server: each process's connection to it is its host's, async-nats's at the
+# adapter's version.
+angzarr-bus-nats = { path = "../angzarr-bus-nats" }
+async-nats = { version = "0.53", default-features = false, features = ["jetstream", "ring", "server_2_10", "server_2_11", "server_2_12", "server_2_14"] }
 angzarr-proto-transport-distributed = { path = "../angzarr-proto-transport-distributed" }
-tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
-tonic = { version = "0.14", default-features = false, features = ["codegen"] }
+# The scheduler that an application adds, its clock run as a host runs it
+# (scheduler.feature, C-2264, C-2272).
+angzarr-scheduler = { path = "../angzarr-scheduler" }
+# The store of a scenario that runs on an App (src/hosted.test.rs), its file
+# under a TestDir, deleting as this runner's kernel does (`purge`).
+angzarr-store-sqlite = { path = "../angzarr-store-sqlite", features = ["purge"] }
+test-dir.workspace = true
+# The messages of the components written in Rust (src/steps/objects.test.rs), as
+# an application that writes its own has them.
+prost.workspace = true
+# The descriptors of an application's own messages, which an export reads its
+# payloads by (C-1210), as an application hands them over.
+prost-types.workspace = true
+# An import that is refused (C-1816).
+angzarr-store-transfer = { path = "../angzarr-store-transfer" }
+# Another writer of that file, holding its write lock (C-1189): a connection
+# of its own, which angzarr-store-sqlite gives no way to leave mid-write. At
+# that store's version and features. `migrate`: the store of an earlier release
+# is made by the migrations that it had (src/steps/earlier_release.test.rs).
+sqlx = { version = "0.9.1", default-features = false, features = ["sqlite", "runtime-tokio", "migrate"] }
+# `macros`: the clock a test moves (angzarr-embedded-host's clock.test.rs)
+# selects between its own time and tokio's.
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+# `transport`: what reaches a scenario's App over a connection.
+tonic = { version = "0.14", default-features = false, features = ["codegen", "transport"] }
+# The log of a scenario's App, on each thread of the runtime that serves it.
+tracing.workspace = true
+# A health check, asked as a platform's probe asks it (C-1185).
+tonic-health = "0.14"
+# The channel of a scenario's App over a connection that was opened to it
+# (src/processes.test.rs): tonic makes one from tower's connector and hyper's
+# IO traits, as angzarr-embedded-host does, at its versions.
+hyper-util = { version = "0.1", features = ["tokio"] }
+tower = { version = "0.5", default-features = false, features = ["util"] }
 
 [lints]
 workspace = true

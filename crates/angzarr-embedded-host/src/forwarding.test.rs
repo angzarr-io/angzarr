@@ -4,54 +4,68 @@
 //! coordinator that owns the aggregate ([`crate::served`]) and keeps nothing
 //! of its own.
 
-use std::time::Duration;
+use angzarr_proto::time::SignedDuration;
 
 use angzarr_embedded::v1::{
     command_page, fact_page, ClientProvenance, CommandBook, CommandPage, DeliveryOutcome,
     FactOrigin, FactPage, ReferenceBook, Uuid,
 };
-use angzarr_embedded::{Handled, OnRetryable, Recovery, Registry, Sampled, Timestamp};
+use angzarr_embedded::Remote;
+use angzarr_embedded::{BoxFuture, Failure, Handled, KernelError, OnRetryable, Recovery, Registry};
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::Export;
+use angzarr_proto::{CodedError, Deadline};
+use angzarr_proto_transport_distributed::BearerInterceptor;
 use tonic::transport::Channel;
 
+use crate::remote::tests::{connected, unwritable, Held};
 use crate::served::{
     any, cover, nowhere, serve, table_registry, AGGREGATE, ARRIVE, ARRIVED, SEAT, SEATED, TOKEN,
 };
-use crate::{App, OneStore, RemoteCoordinator};
+use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_client::CommandHandlerCoordinatorServiceClient;
+use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_grpc::Server;
+use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_server::CommandHandlerCoordinatorServiceServer;
+use angzarr_proto_transport_distributed::v1::stream_admin_service_client::StreamAdminServiceClient;
+use angzarr_proto_transport_distributed::v1::{
+    Accepted, AcceptedSync, CommandHandlerCoordinatorService, CommandResult, CommandSyncResult,
+    HandleSyncRequest, RecordSyncRequest,
+};
+use std::sync::Arc;
+
+use crate::{App, RemoteCoordinator, RemoteStreams};
 
 /// The runner: every aggregate it sends to is the coordinator's on
 /// `channel`, over a store of its own; a retryable failure is retried once, at once.
-async fn runner(channel: Channel) -> App<OneStore<MemoryStore>> {
+async fn runner(channel: Channel) -> App<Arc<MemoryStore>> {
     let mut registry = Registry::new();
-    let port = RemoteCoordinator::new(channel)
-        .presenting(TOKEN)
-        .expect("a visible-ASCII token");
-    registry.remote(AGGREGATE, port).expect("routes");
-    App::builder(OneStore::new(MemoryStore::new()), registry)
-        .spawn_on(crate::counted::current())
-        .on_retryable(OnRetryable {
-            max_retries: 1,
-            initial_backoff: Duration::ZERO,
-            max_backoff: Duration::ZERO,
-            ..OnRetryable::default()
-        })
-        .start()
-        .await
-        .expect("the app starts")
-}
-
-fn sampled(n: u8) -> Sampled {
-    Sampled {
-        now: Timestamp {
-            seconds: i64::from(n),
-            nanos: 0,
+    let bearer = BearerInterceptor::new(TOKEN).expect("a visible-ASCII token");
+    let client =
+        CommandHandlerCoordinatorServiceClient::with_interceptor(channel.clone(), bearer.clone());
+    let port = RemoteCoordinator::new(AGGREGATE, client, Arc::new(crate::TokioTime::new()));
+    let client = StreamAdminServiceClient::with_interceptor(channel, bearer);
+    let streams = RemoteStreams::new(AGGREGATE, client, Arc::new(crate::TokioTime::new()));
+    (registry.remote(AGGREGATE, Remote::new(port).deletes(streams))).expect("routes");
+    App::builder(
+        Arc::new(MemoryStore::new()),
+        registry,
+        crate::TokioTime::new(),
+    )
+    .spawn_on(crate::counted::current())
+    .on_retryable(OnRetryable {
+        max_retries: 1,
+        backoff: angzarr_embedded::Backoff {
+            initial: SignedDuration::ZERO,
+            max: SignedDuration::ZERO,
+            ..OnRetryable::default().backoff
         },
-        command_id: Uuid::from_bytes([0x70 | n; 16]),
-    }
+        ..OnRetryable::default()
+    })
+    .start()
+    .await
+    .expect("the app starts")
 }
 
-/// A client's command for stream `n`, its id left to the runner.
+/// A client's command `n`, for stream `n`.
 fn seat(n: u8) -> CommandBook {
     CommandBook {
         cover: Some(cover(n)),
@@ -60,6 +74,7 @@ fn seat(n: u8) -> CommandBook {
             provenance: Some(command_page::Provenance::Client(ClientProvenance {
                 handling: None,
             })),
+            command_id: Some(Uuid::from_bytes([n; 16])),
             ..CommandPage::default()
         }),
     }
@@ -93,17 +108,17 @@ async fn rows(store: &MemoryStore) -> usize {
 /// WHY: a per-session runner writes its session's facts and commands to
 /// the daemon and owns no aggregate (ctxloom's design, D16). It can be the
 /// kernel itself, `Registry::remote` for every aggregate, only if that kernel
-/// forwards with nothing written locally: no events, no positions, no
-/// outbox, no snapshots. The events must land on the owner's streams, and
+/// forwards with nothing written locally: no events, no positions,
+/// no snapshots. The events must land on the owner's streams, and
 /// the runner's own store must stay empty, so any store will do.
 #[tokio::test]
 async fn a_runner_whose_every_aggregate_is_remote_forwards_and_writes_nothing_locally() {
     let served = serve().await;
     let runner = runner(served.channel().await).await;
 
-    let seated = accepted(runner.handle(seat(1), &sampled(1)).await.expect("applied"));
+    let seated = accepted(runner.handle(seat(1)).await.expect("applied"));
     let arrived = runner
-        .record(arrive(2, "arrival-1"), &sampled(2))
+        .record(arrive(2, "arrival-1"))
         .await
         .expect("recorded");
 
@@ -136,11 +151,11 @@ async fn a_resent_fact_is_a_duplicate_there_and_nothing_is_kept_here() {
     let runner = runner(served.channel().await).await;
 
     runner
-        .record(arrive(3, "arrival-2"), &sampled(1))
+        .record(arrive(3, "arrival-2"))
         .await
         .expect("recorded");
     let again = runner
-        .record(arrive(3, "arrival-2"), &sampled(2))
+        .record(arrive(3, "arrival-2"))
         .await
         .expect("a duplicate");
 
@@ -157,7 +172,7 @@ async fn a_fact_the_owner_could_not_be_reached_for_is_answered_retryable_and_lea
     let runner = runner(nowhere()).await;
 
     let failed = runner
-        .record(arrive(4, "arrival-3"), &sampled(1))
+        .record(arrive(4, "arrival-3"))
         .await
         .err()
         .expect("not reached");
@@ -173,10 +188,7 @@ async fn a_fact_the_owner_could_not_be_reached_for_is_answered_retryable_and_lea
 async fn a_command_the_owner_could_not_be_reached_for_is_its_callers_and_leaves_nothing() {
     let runner = runner(nowhere()).await;
 
-    let failed = runner
-        .handle(seat(5), &sampled(1))
-        .await
-        .expect_err("not reached");
+    let failed = runner.handle(seat(5)).await.expect_err("not reached");
 
     assert_eq!(failed.recovery(), Recovery::Retry, "{failed:?}");
     assert_eq!(rows(runner.store()).await, 0);
@@ -193,11 +205,15 @@ async fn a_command_the_owner_could_not_be_reached_for_is_its_callers_and_leaves_
 async fn a_command_sent_remotely_and_handled_locally_records_and_refuses_alike() {
     let served = serve().await;
     let remote = runner(served.channel().await).await;
-    let local = App::builder(OneStore::new(MemoryStore::new()), table_registry())
-        .spawn_on(crate::counted::current())
-        .start()
-        .await
-        .expect("the app starts");
+    let local = App::builder(
+        Arc::new(MemoryStore::new()),
+        table_registry(),
+        crate::TokioTime::new(),
+    )
+    .spawn_on(crate::counted::current())
+    .start()
+    .await
+    .expect("the app starts");
     let payloads = |pages: Vec<angzarr_embedded::v1::EventPage>| -> Vec<(String, Vec<u8>)> {
         (pages.iter())
             .filter_map(angzarr_embedded::angzarr_router::page_event)
@@ -205,20 +221,10 @@ async fn a_command_sent_remotely_and_handled_locally_records_and_refuses_alike()
             .collect()
     };
 
-    let sent = accepted(remote.handle(seat(6), &sampled(1)).await.expect("applied"));
-    let handled = accepted(local.handle(seat(6), &sampled(1)).await.expect("applied"));
-    let sent_again = accepted(
-        remote
-            .handle(seat(6), &sampled(1))
-            .await
-            .expect("a duplicate"),
-    );
-    let handled_again = accepted(
-        local
-            .handle(seat(6), &sampled(1))
-            .await
-            .expect("a duplicate"),
-    );
+    let sent = accepted(remote.handle(seat(6)).await.expect("applied"));
+    let handled = accepted(local.handle(seat(6)).await.expect("applied"));
+    let sent_again = accepted(remote.handle(seat(6)).await.expect("a duplicate"));
+    let handled_again = accepted(local.handle(seat(6)).await.expect("a duplicate"));
 
     assert_eq!(sent.delivery(), DeliveryOutcome::Applied);
     assert_eq!(handled.delivery(), sent.delivery());
@@ -240,4 +246,79 @@ async fn a_command_sent_remotely_and_handled_locally_records_and_refuses_alike()
         )
     };
     assert_eq!(answered(&handled_again), answered(&sent_again));
+}
+
+/// A coordinator that holds each command, and is sent nothing else.
+#[derive(Default)]
+struct Holding(Held);
+
+impl CommandHandlerCoordinatorService for Holding {
+    fn handle<'a>(
+        &'a self,
+        _: &'a CommandBook,
+        _: Deadline,
+    ) -> BoxFuture<'a, Result<CommandResult, CodedError>> {
+        Box::pin(async move {
+            self.0.answer().await;
+            Ok(CommandResult::default())
+        })
+    }
+
+    fn record<'a>(
+        &'a self,
+        _: &'a ReferenceBook,
+        _: Deadline,
+    ) -> BoxFuture<'a, Result<Accepted, CodedError>> {
+        unreachable!("the fact cannot be encoded")
+    }
+
+    fn handle_sync<'a>(
+        &'a self,
+        _: &'a HandleSyncRequest,
+        _: Deadline,
+    ) -> BoxFuture<'a, Result<CommandSyncResult, CodedError>> {
+        unreachable!("nothing is waited for")
+    }
+
+    fn record_sync<'a>(
+        &'a self,
+        _: &'a RecordSyncRequest,
+        _: Deadline,
+    ) -> BoxFuture<'a, Result<AcceptedSync, CodedError>> {
+        unreachable!("nothing is waited for")
+    }
+}
+
+/// WHY: every command of a runner goes over one connection. A command or a
+/// fact that cannot be encoded is a crash of its own call, answered as a
+/// handler's is; another sender's command, in flight on that connection, is
+/// neither lost nor sent again.
+#[tokio::test]
+async fn what_cannot_be_encoded_fails_no_other_command_on_the_connection() {
+    let owner = Arc::new(Holding::default());
+    let served = CommandHandlerCoordinatorServiceServer::new(Server(Arc::clone(&owner)));
+    let channel = connected(tonic::service::Routes::new(served)).await;
+    let runner = runner(channel).await;
+
+    let (mut command, mut fact) = (seat(2), arrive(3, "arrival-4"));
+    command.page.as_mut().unwrap().payload = Some(unwritable());
+    fact.page.as_mut().unwrap().payload = Some(unwritable());
+    let others = async {
+        let command = runner.handle(command).await.map(drop);
+        let fact = runner.record(fact).await.map(drop);
+        [command.map_err(cause), fact.map_err(cause)]
+    };
+    let innocent = runner.handle(seat(1));
+    let (innocent, others) = owner.0.beside(innocent, others).await;
+    let crash = || Err("ANGZARR_REASON_HANDLER_PANICKED".to_string());
+    assert_eq!(others, [crash(), crash()]);
+    accepted(innocent.expect("answered"));
+}
+
+/// The cause that a failed call names.
+fn cause(failed: Failure<std::convert::Infallible>) -> String {
+    match failed {
+        Failure::Kernel(KernelError::Router(error)) => error.args["cause"].clone(),
+        other => panic!("the call's: {other:?}"),
+    }
 }

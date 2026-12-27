@@ -1,8 +1,7 @@
 //! The re-fold digest (the store export/import plan, section 5.3.2): each
 //! build folds its own store and writes a header, then one line per
-//! stream, `{cover, head, state}`, the state in proto3 JSON; the old
-//! build's digest and the new build's are compared stream by stream,
-//! across the versions' spellings.
+//! stream, `{cover, head, state}`, the state in proto3 JSON; the
+//! source's digest and the import's are compared stream by stream.
 
 use angzarr_ports::angzarr_proto::v1::{Cover, FactOrigin};
 use angzarr_ports::angzarr_proto::Any;
@@ -126,44 +125,21 @@ fn file(lines: &[Value]) -> Vec<u8> {
         .into_bytes()
 }
 
-fn compare(old: &[u8], old_version: u32, new: &[u8]) -> Result<DigestVerdict, ImportError> {
-    compare_digests(old, old_version, new, &descriptor_pool(&[]).unwrap())
+fn compare(old: &[u8], new: &[u8]) -> Result<DigestVerdict, ImportError> {
+    compare_digests(old, new, &descriptor_pool(&[]).unwrap())
 }
 
-/// `digest`'s stream lines as a digest of version 1 would hold them: no
-/// header, each cover's `aggregate` spelled `domain`.
-fn as_version_1(digest: &[u8]) -> Vec<u8> {
-    let mut old = lines(digest);
-    old.remove(0);
-    for line in &mut old {
-        let cover = line["cover"].as_object_mut().unwrap();
-        let aggregate = cover.remove("aggregate").unwrap();
-        cover.insert("domain".to_string(), aggregate);
-    }
-    file(&old)
-}
-
-/// WHY: the crossing's fold check: the old build's digest, spelled as its
-/// version spelled covers and with no header, compares equal to the new
-/// build's, stream by stream, though the bytes differ.
+/// WHY: the crossing's fold check: a source's digest compares equal to its
+/// import's, stream by stream.
 #[test]
-fn a_version_1_digest_compares_equal_across_the_cover_rename() {
-    let streams = [
-        Digested {
-            cover: cover(1),
-            head: 3,
-            state: Some(state("one")),
-        },
-        Digested {
-            cover: cover(2),
-            head: 1,
-            state: Some(state("two")),
-        },
-    ];
-    let new = digest(&streams).unwrap();
-    let old = as_version_1(&new);
-    assert_ne!(old, new);
-    let verdict = compare(&old, 1, &new).unwrap();
+fn two_digests_folded_alike_compare_equal() {
+    let streams = [1, 2].map(|n| Digested {
+        cover: cover(n),
+        head: 3,
+        state: Some(state("one")),
+    });
+    let digest = digest(&streams).unwrap();
+    let verdict = compare(&digest, &digest).unwrap();
     assert_eq!(verdict.equal, [cover(1), cover(2)]);
     assert!(verdict.all_equal(), "{verdict:?}");
 }
@@ -233,23 +209,36 @@ fn a_digest_reports_what_it_could_not_compare_and_what_differs() {
         },
     ])
     .unwrap();
-    let verdict = compare(&old, SCHEMA_VERSION, &new).unwrap();
+    let verdict = compare(&old, &new).unwrap();
     assert_eq!(verdict.equal, []);
     assert_eq!(verdict.not_compared, [cover(3), cover(4)]);
     assert_eq!(verdict.differ, [cover(1), cover(2), cover(5), cover(6)]);
     assert!(!verdict.all_equal());
 }
 
-/// WHY: a digest of a version this build does not read is refused
-/// naming it, never compared as if it were current.
+/// WHY: a digest of another version is refused, as an export is, never
+/// compared as if it were this build's; and so is one that says none.
 #[test]
-fn a_newer_digest_is_refused() {
-    let newer = file(&[json!({"header": {"format": DIGEST_FORMAT, "schema_version": 9}})]);
+fn a_digest_of_another_version_is_refused() {
     let current = digest(&[]).unwrap();
-    assert!(matches!(
-        compare(&newer, 1, &current),
-        Err(ImportError::Migrate { line: 1, .. })
-    ));
+    for version in [SCHEMA_VERSION - 1, SCHEMA_VERSION + 1] {
+        let other = file(&[json!({"header": {"format": DIGEST_FORMAT,
+            "schema_version": version}})]);
+        for refused in [compare(&other, &current), compare(&current, &other)] {
+            assert_eq!(
+                refused,
+                Err(ImportError::OtherVersion {
+                    found: version.to_string(),
+                    current: SCHEMA_VERSION
+                })
+            );
+        }
+    }
+    let headless = file(&[json!({"cover": {}, "head": "0"})]);
+    assert_eq!(
+        compare(&headless, &current),
+        Err(ImportError::NotAnExport { line: 1 })
+    );
 }
 
 /// A digest that cannot be read, as a dropped mount answers.
@@ -278,13 +267,7 @@ impl std::io::BufRead for Unreadable {
 #[test]
 fn a_digest_that_cannot_be_read_carries_the_io_errors_text() {
     use coded_diagnostic::{Arg, Diagnostic as _};
-    let refused = compare_digests(
-        Unreadable,
-        SCHEMA_VERSION,
-        &b""[..],
-        &descriptor_pool(&[]).unwrap(),
-    )
-    .err();
+    let refused = compare_digests(Unreadable, &b""[..], &descriptor_pool(&[]).unwrap()).err();
     let Some(refused) = refused else {
         panic!("an unreadable digest is refused");
     };

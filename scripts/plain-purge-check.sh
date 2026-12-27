@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # The default build keeps all history: without the `purge` feature, the purge
-# API is in it and refuses (owner's ruling 2026-12-12: a history-destroying
+# API is in it and refuses (owner's ruling: a history-destroying
 # operation is visible in every build, and where it is not enabled it says
 # so). angzarr-embedded's `Purge` re-export and `Kernel::purge`, and
 # angzarr-embedded-host's `App::purge` and `App::purge_in`, each answer
@@ -14,7 +14,8 @@
 # dev-dependencies, which is how a downstream application sees them, and runs
 # it (scripts/plain-purge-probe.rs.txt): on a store holding history, each surface
 # is called at a stream's head, and must answer the refusal and leave the
-# stream's events and snapshot as they were. A probe that does not build is a
+# stream's events and snapshot as they were; and a policy's delete is logged,
+# and neither made nor dead-lettered. A probe that does not build is a
 # failure too: the API is not visible, or the setup is broken.
 #
 # PLAIN_PURGE_FEATURES=purge builds the probe WITH purge: the self-test's way
@@ -45,7 +46,9 @@ angzarr-embedded = { path = "$root/crates/angzarr-embedded" }
 angzarr-embedded-host = { path = "$root/crates/angzarr-embedded-host" }
 angzarr-store-sqlite = { path = "$root/crates/angzarr-store-sqlite" }
 # The probe's runtime: SQLite's driver runs on tokio, as the host's does.
-tokio = { version = "1", features = ["macros", "rt"] }
+tokio = { version = "1", features = ["macros", "rt", "time"] }
+# What the build says of a delete it does not make.
+tracing = "0.1"
 
 [features]
 purge = ["angzarr-embedded/purge", "angzarr-embedded-host/purge", "angzarr-store-sqlite/purge"]

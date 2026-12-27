@@ -4,26 +4,27 @@
 //! and a bearer gate), as an embedded application is served.
 
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use angzarr_coordinator::{
-    Allowlist, Arrival as GateArrival, BodyKind, Credential, Gate, Principal, Unauthenticated,
+    Allowlist, Arrival as GateArrival, BodyKind, Credential, Exposure, Gate, Principal, Reach,
+    Unauthenticated,
 };
 use angzarr_coordinator_grpc::{BoundEndpoint, Listener, Running, Server};
 use angzarr_embedded::angzarr_router::cpb;
+use angzarr_embedded::angzarr_router::cpb::CommandHandlerService;
 use angzarr_embedded::angzarr_router::error::CodedError;
-use angzarr_embedded::angzarr_router::router::CommandHandler;
+use angzarr_embedded::angzarr_router::send::BoxFuture;
+use angzarr_embedded::angzarr_router::Deadline;
 use angzarr_embedded::v1::{
     component_descriptor, AggregateDescriptor, CommandDescriptor, ComponentDescriptor, Cover,
     EventPage, FactDescriptor, StateDescriptor, Uuid,
 };
-use angzarr_embedded::{Any, Registry, Sampled, Timestamp};
+use angzarr_embedded::{Any, Registry};
 /// The App as angzarr-embedded-serve links it: this crate built as a
 /// library, not the copy under test, whose `App` is another type.
 use angzarr_embedded_serve::angzarr_embedded_host as served_host;
 use angzarr_ports::memory::MemoryStore;
-use angzarr_ports::BoxFuture;
 use tonic::transport::{Channel, Endpoint};
 
 /// The one aggregate served.
@@ -58,44 +59,48 @@ pub fn table_full() -> Any {
     }
 }
 
-/// The table, hand-written as the router's `CommandHandler`.
+/// The table, hand-written as the generated `CommandHandlerService`.
 struct Table;
 
-impl CommandHandler for Table {
-    fn name(&self) -> &str {
-        "Table"
-    }
-
-    fn command_types(&self) -> Vec<String> {
-        vec![SEAT.to_string(), OVERFILL.to_string(), ARRIVE.to_string()]
-    }
-
-    async fn handle(&self, req: &cpb::HandleRequest) -> Result<cpb::HandleResponse, CodedError> {
-        let payload = (req.command.as_ref())
-            .and_then(|book| book.page.as_ref())
-            .and_then(|page| page.payload.as_ref());
-        let input =
-            payload.map(|any| angzarr_embedded::angzarr_router::type_name_from_url(&any.type_url));
-        let answer = match input {
-            Some(SEAT) => cpb::handle_response::Answer::Accepted(cpb::Accepted {
-                events: vec![any(SEATED)],
-                state: None,
-            }),
-            _ => cpb::handle_response::Answer::Refused(table_full()),
-        };
-        Ok(cpb::HandleResponse {
-            answer: Some(answer),
-            rules_version: "table-1".to_string(),
+impl CommandHandlerService for Table {
+    fn handle<'a>(
+        &'a self,
+        req: &'a cpb::HandleRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
+        Box::pin(async move {
+            let payload = (req.command.as_ref())
+                .and_then(|book| book.page.as_ref())
+                .and_then(|page| page.payload.as_ref());
+            let input = payload
+                .map(|any| angzarr_embedded::angzarr_router::type_name_from_url(&any.type_url));
+            let answer = match input {
+                Some(SEAT) => cpb::handle_response::Answer::Accepted(cpb::Accepted {
+                    events: vec![any(SEATED)],
+                    state: None,
+                }),
+                _ => cpb::handle_response::Answer::Refused(table_full()),
+            };
+            Ok(cpb::HandleResponse {
+                answer: Some(answer),
+                rules_version: "table-1".to_string(),
+            })
         })
     }
 
-    async fn record(&self, _: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
-        Ok(cpb::RecordResponse {
-            accepted: Some(cpb::Accepted {
-                events: vec![any(ARRIVED)],
-                state: None,
-            }),
-            rules_version: "table-1".to_string(),
+    fn record<'a>(
+        &'a self,
+        _: &'a cpb::RecordRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
+        Box::pin(async move {
+            Ok(cpb::RecordResponse {
+                accepted: Some(cpb::Accepted {
+                    events: vec![any(ARRIVED)],
+                    state: None,
+                }),
+                rules_version: "table-1".to_string(),
+            })
         })
     }
 }
@@ -132,20 +137,7 @@ fn table_descriptor() -> ComponentDescriptor {
 }
 
 /// The application served: the table on a memory store.
-pub type TableApp = served_host::App<served_host::OneStore<MemoryStore>>;
-
-/// The moment and a fresh command id for request `n` (from 1).
-fn sampled(n: u64) -> Sampled {
-    let mut id = [0x70; 16];
-    id[8..].copy_from_slice(&n.to_be_bytes());
-    Sampled {
-        now: Timestamp {
-            seconds: n as i64,
-            nanos: 0,
-        },
-        command_id: Uuid::from_bytes(id),
-    }
-}
+pub type TableApp = served_host::App<std::sync::Arc<MemoryStore>>;
 
 /// A gate of one bearer token: [`TOKEN`] is a principal that may send the
 /// table's commands and fact, owning every stream; anything else is
@@ -215,24 +207,32 @@ pub fn table_registry() -> Registry {
 /// The table, served on a loopback TCP port behind the bearer gate, as
 /// angzarr-embedded-serve serves an embedded application.
 pub async fn serve() -> Coordinated {
-    use served_host::{App, Expose, OneStore};
+    use served_host::App;
     let store = MemoryStore::new();
-    let app = App::builder(OneStore::new(store.clone()), table_registry())
-        .spawn_on(crate::counted::current())
-        .exposed([(AGGREGATE.to_string(), Expose::Loopback)].into())
-        .start()
-        .await
-        .expect("the app starts");
+    let app = App::builder(
+        Arc::new(store.clone()),
+        table_registry(),
+        crate::TokioTime::new(),
+    )
+    .spawn_on(crate::counted::current())
+    .exposed(Exposure::new([(AGGREGATE, Reach::Loopback)]))
+    .start()
+    .await
+    .expect("the app starts");
     let app = Arc::new(app);
-    let minted = AtomicU64::new(0);
-    let commands = angzarr_embedded_serve::ServedApp::new(Arc::clone(&app), move || {
-        sampled(minted.fetch_add(1, Ordering::SeqCst) + 1)
-    });
-    let reads = angzarr_embedded_serve::reads(store, angzarr_embedded_serve::exposed(&app), &app);
-    let edge = angzarr_embedded_serve::edge(commands, reads, Runner, crate::counted::current());
+    let commands = angzarr_embedded_serve::ServedApp::new(Arc::clone(&app));
+    let reads = angzarr_embedded_serve::reads(store, app.exposure().clone(), &app);
+    let edge = angzarr_embedded_serve::edge(
+        commands,
+        reads,
+        Runner,
+        crate::counted::current(),
+        Arc::new(crate::TokioTime::new()),
+    );
     let listener = Listener::tcp("127.0.0.1:0".parse().unwrap());
     let running = angzarr_embedded_serve::serve(
-        Server::builder(crate::counted::current()).listen(listener),
+        Server::builder(crate::counted::current(), Arc::new(crate::TokioTime::new()))
+            .listen(listener),
         edge,
     )
     .bind()

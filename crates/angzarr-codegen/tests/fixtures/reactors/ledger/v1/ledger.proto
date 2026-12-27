@@ -14,6 +14,9 @@ message LedgerView {
     component_name: "projector-ledger-view"
     projector: {}
   };
-
-  int64 seen = 1;
+  message Follows {
+    reactors.orders.v1.OrderPlaced order_placed = 1;
+    reactors.orders.v1.OrderPaid order_paid = 2;
+    reactors.payments.v1.PaymentTaken payment_taken = 3;
+  }
 }

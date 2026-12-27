@@ -1,50 +1,36 @@
 syntax = "proto3";
 
-// The process manager of spec features/codegen C-0716 and C-1034: it
-// handles the payment aggregate's PaymentCleared, which starts it, and the
-// inventory's StockReserved, contract-only events whose owners are outside
-// the set (each entry names its aggregate, decision 14.78), and folds its
-// own FulfillmentStarted.
+// A second aggregate, in a package of its own, whose event a projector
+// declared in orders/v1/shipping.proto projects: a reference, skipped where
+// that file is not generated.
 package fulfillment;
 
 import "io/angzarr/v1/options.proto";
 
-message FulfillmentState {
+message Fulfillment {
   option (io.angzarr.v1.component) = {
-    component_name: "pmg-fulfillment"
-    process_manager: {
-      aggregate: "fulfillment"
-      starting_types: ["fulfillment.PaymentCleared"]
-    }
+    component_name: "fulfillment"
+    aggregate: {aggregate: "fulfillment"}
   };
+  message Takes {
+    RecordFulfillmentStarted record_fulfillment_started = 1;
+  }
+  message Keeps {
+    FulfillmentState fulfillment_state = 1;
+  }
+}
 
+message FulfillmentState {
   bool started = 1;
 }
 
-message PaymentCleared {
-  option (io.angzarr.v1.event) = {
-    component: "fulfillment.FulfillmentState"
-    aggregate: "payment"
-  };
-
-  string order = 1;
-}
-
-message StockReserved {
-  option (io.angzarr.v1.event) = {
-    component: "fulfillment.FulfillmentState"
-    aggregate: "inventory"
-  };
-
-  string sku = 1;
+message RecordFulfillmentStarted {
+  option (io.angzarr.v1.fact) = {};
+  message Emits {
+    FulfillmentStarted fulfillment_started = 1;
+  }
 }
 
 message FulfillmentStarted {
-  option (io.angzarr.v1.event) = {component: "fulfillment.FulfillmentState"};
-  // Translated by a policy declared in orders/v1/shipping.proto: a
-  // reference, skipped where that file is not generated.
-  option (io.angzarr.v1.event) = {component: "orders.v1.FulfillmentToShippingPolicy"};
-  option (io.angzarr.v1.event) = {component: "orders.v1.ShippingBoard"};
-
   string order = 1;
 }

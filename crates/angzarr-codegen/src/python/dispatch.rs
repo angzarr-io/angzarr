@@ -6,23 +6,23 @@ use std::collections::BTreeSet;
 use prost_reflect::MessageDescriptor;
 
 use crate::common::snake;
-use crate::model::{ComponentKind, Input};
+use crate::model::{ComponentKind, ENDS, Input};
 
 use super::convert::{converter_pair, converters, pb2_class, table};
 use super::layout::{call, head, wrap};
 use super::logic::logic_name;
 use super::{
-    GENERATED, PythonApp, RefusalPath, Unit, alias, dispatch_package, pb2_module, reached,
-    relative, relative_module,
+    GENERATED, PythonApp, RefusalPath, Unit, alias, dispatch_package, is_the_clients, pb2_module,
+    reached, relative, relative_module,
 };
 
 /// The dispatch's table type, by kind: the client's public dispatch.
 fn dispatch_type(kind: ComponentKind) -> &'static str {
     match kind {
         ComponentKind::Aggregate => "AggregateDispatch",
-        ComponentKind::ProcessManager => "ProcessManagerDispatch",
-        ComponentKind::Policy => "PolicyDispatch",
         ComponentKind::Projector => "ProjectorDispatch",
+        ComponentKind::Policy => "PolicyDispatch",
+        ComponentKind::Reactor => unreachable!("no code is generated for a reactor"),
     }
 }
 
@@ -42,20 +42,15 @@ fn dispatch_doc(unit: &Unit, package: &str, logic: &str) -> String {
              ``Refused``, a fact's list of events into the events it records, a fold's \
              next state into the state."
             .to_string(),
-        ComponentKind::ProcessManager => format!(
-            "and converts what it returns back: a reaction's ``Reaction``, its own \
-             events into the events it records and each output, with its destination \
-             root, into a command or a fact, in the arm its destination declares; a \
-             fold's next state into the state.{refusal}"
-        ),
+        ComponentKind::Reactor => unreachable!("no code is generated for a reactor"),
         ComponentKind::Policy => format!(
             "and converts what it returns back: each output, with its destination \
              root, into a command or a fact, in the arm its destination declares (a \
              fact it records and never refuses).{refusal}"
         ),
-        ComponentKind::Projector => "runs its coroutine on the dispatch's event loop, and \
-             converts the projection it returns back."
-            .to_string(),
+        ComponentKind::Projector => {
+            "running its coroutine on the dispatch's event loop.".to_string()
+        }
     };
     let doc = wrap(&format!(
         "\"\"\"The {name}'s dispatch for the router binding, the client's public \
@@ -68,8 +63,8 @@ fn dispatch_doc(unit: &Unit, package: &str, logic: &str) -> String {
     format!("{doc}\n\"\"\"\n")
 }
 
-/// The events a decision, a fact's record or a process manager's reaction
-/// returns, a list (decision 14.75), on the wire.
+/// The events a decision or a fact's record returns, a list (decision
+/// 14.75), on the wire.
 const WIRE_EVENTS: &str = "\n\ndef _wire(result) -> list:\n    \
     return [_EVENTS[type(event)](event) for event in result or ()]\n";
 
@@ -98,11 +93,6 @@ const OUTPUTS: &str = "\n\ndef _outputs(result) -> list:\n    \
     outputs.append(_az.fact(uuid, _SENT_FACTS[type(output)](output)))\n    \
     return outputs\n";
 
-/// A process manager's `Reaction` on the wire: its events and its outputs.
-const REACTION: &str = "\n\ndef _reaction(result) -> _az.Reaction:\n    \
-    \"\"\"The reaction's own events and its outputs, on the wire.\"\"\"\n    \
-    return _az.Reaction(events=_wire(result.events), outputs=_outputs(result.outputs))\n";
-
 /// The event loop a projector's coroutines run on.
 const EVENT_LOOP: &str = "\n\n# The logic's coroutines run on one event loop, on a thread of its own\n\
     # started with the first: every call shares it, so what the logic opens on\n\
@@ -127,19 +117,17 @@ pub(super) fn dispatch(app: &PythonApp, unit: &Unit) -> String {
     let (messages, _) = reached(unit);
     let here = dispatch_package(unit);
     let mut modules = BTreeSet::new();
-    for m in &messages {
+    for m in messages.iter().filter(|m| !is_the_clients(m)) {
         modules.insert((relative(&here, &pb2_module(m)), alias(m)));
     }
     let stdlib = match unit.kind() {
-        ComponentKind::Aggregate | ComponentKind::ProcessManager | ComponentKind::Policy => "",
         ComponentKind::Projector => "import asyncio\nimport threading\n\n",
+        _ => "",
     };
-    // A UUID is what an output's root is on the wire.
-    let types = match unit.kind() {
-        ComponentKind::ProcessManager | ComponentKind::Policy => {
-            "from angzarr_client.proto.io.angzarr.v1 import types_pb2 as _t\n"
-        }
-        ComponentKind::Aggregate | ComponentKind::Projector => "",
+    // An output's root is a UUID on the wire; a field may hold angzarr's own types.
+    let types = match unit.kind() == ComponentKind::Policy || messages.iter().any(is_the_clients) {
+        true => "from angzarr_client.proto.io.angzarr.v1 import types_pb2 as _t\n",
+        false => "",
     };
     let (domain_from, domain) = relative(&here, &["domain".to_string()]);
     let mut out = format!(
@@ -171,9 +159,9 @@ pub(super) fn dispatch(app: &PythonApp, unit: &Unit) -> String {
     );
     out.push_str(&match unit.kind() {
         ComponentKind::Aggregate => aggregate_dispatch(unit, &new),
-        ComponentKind::ProcessManager => process_manager_dispatch(unit, &new),
-        ComponentKind::Policy => policy_dispatch(unit, &new),
         ComponentKind::Projector => projector_dispatch(unit, &new),
+        ComponentKind::Policy => policy_dispatch(unit, &new),
+        ComponentKind::Reactor => unreachable!("no code is generated for a reactor"),
     });
     out.push_str("    return dispatch\n");
     out
@@ -272,8 +260,15 @@ fn outputs(unit: &Unit) -> String {
     out
 }
 
-/// A stateful component's events table and `_wire`, and the opening of
-/// its `new_<component>_dispatch` (`new`): its rebuilder.
+/// What an aggregate's state is on the wire: the state it declares, or its
+/// marker, which holds nothing.
+fn state_class(unit: &Unit) -> String {
+    let component = &unit.component;
+    pb2_class(component.state.as_ref().unwrap_or(&component.marker))
+}
+
+/// An aggregate's events table and `_wire`, and the opening of its
+/// `new_<component>_dispatch` (`new`): its rebuilder.
 fn rebuilder(unit: &Unit, new: &str) -> (String, String) {
     let component = &unit.component;
     let mut out = table(
@@ -284,15 +279,28 @@ fn rebuilder(unit: &Unit, new: &str) -> (String, String) {
     out.push_str(WIRE_EVENTS);
     let opening = format!(
         "\n\n{new}\n    rebuilder = _az.Rebuilder({})\n",
-        pb2_class(&component.anchor)
+        state_class(unit)
     );
     (out, opening)
 }
 
-/// A stateful component's folds, each registered with its rebuilder.
+/// An aggregate's folds, each registered with its rebuilder; one that declares
+/// no state is told of each event and folds nothing.
 fn folds(unit: &Unit) -> String {
-    let (state_to, state_from) = converters(&unit.component.anchor);
-    (unit.component.events.iter())
+    let events = unit.component.events.iter();
+    let Some(state) = &unit.component.state else {
+        return events
+            .map(|event| {
+                format!(
+                    "    rebuilder.apply_with_context(\n        \
+                     \"{}\", lambda state, payload, ctx: None\n    )\n",
+                    event.full_name()
+                )
+            })
+            .collect();
+    };
+    let (state_to, state_from) = converters(state);
+    events
         .map(|event| fold_handler(event, &state_to, &state_from))
         .collect()
 }
@@ -316,7 +324,10 @@ fn aggregate_dispatch(unit: &Unit, new: &str) -> String {
         ));
         out.push_str(DECIDED);
     }
-    let (state_to, _) = converters(&component.anchor);
+    // The state argument of its decisions, when it declares one.
+    let state = (component.state.as_ref()).map_or(String::new(), |state| {
+        format!(", {}(state)", converters(state).0)
+    });
     out.push_str(&opening);
     out.push_str(&folds(unit));
     out.push('\n');
@@ -326,13 +337,13 @@ fn aggregate_dispatch(unit: &Unit, new: &str) -> String {
         &format!("\"{}\", \"{}\", rebuilder", unit.name, component.aggregate),
     ));
     for input in &component.inputs {
-        out.push_str(&input_handler(input, &state_to));
+        out.push_str(&input_handler(input, &state));
     }
     out
 }
 
-/// A stateful component's fold of `event` through its logic, `state_to`
-/// and `state_from` its state's converters, registered with its rebuilder.
+/// An aggregate's fold of `event` through its logic, `state_to` and
+/// `state_from` its state's converters, registered with its rebuilder.
 fn fold_handler(event: &MessageDescriptor, state_to: &str, state_from: &str) -> String {
     let method = format!("apply_{}", snake(event.name()));
     let (event_to, _) = converters(event);
@@ -347,9 +358,9 @@ fn fold_handler(event: &MessageDescriptor, state_to: &str, state_from: &str) -> 
     out
 }
 
-/// An aggregate's decision of a command, or record of a fact, `state_to` its
-/// state's converter to the plain type: each returns the events it records.
-fn input_handler(input: &Input, state_to: &str) -> String {
+/// An aggregate's decision of a command, or record of a fact, handed `state`,
+/// its state's argument (empty for none): each returns the events it records.
+fn input_handler(input: &Input, state: &str) -> String {
     let method = snake(input.message.name());
     let (input_to, _) = converters(&input.message);
     let class = pb2_class(&input.message);
@@ -361,55 +372,13 @@ fn input_handler(input: &Input, state_to: &str) -> String {
     let mut out = format!(
         "\n    def _on_{method}(payload, state, cctx):\n        \
          {param} = {input_to}(_decode({class}(), payload))\n        \
-         return {answer}(logic.{method}({param}, {state_to}(state), cctx))\n\n"
+         return {answer}(logic.{method}({param}{state}, cctx))\n\n"
     );
     out.push_str(&register(
         registrar,
         &input.message,
         &format!("on_{method}"),
     ));
-    out
-}
-
-/// A process manager's dispatch (decision 14.118): its rebuilder of folds
-/// over its own events, a reaction per event it handles, each answering
-/// its `Reaction` (its own events, and its outputs, each in the arm its
-/// destination declares), and, when a command it sends can refuse, its one
-/// refusal callback (decision 14.140).
-fn process_manager_dispatch(unit: &Unit, new: &str) -> String {
-    let component = &unit.component;
-    let (mut out, opening) = rebuilder(unit, new);
-    out.push_str(&outputs(unit));
-    out.push_str(REACTION);
-    let (state_to, _) = converters(&component.anchor);
-    out.push_str(&opening);
-    out.push_str(&folds(unit));
-    out.push('\n');
-    out.push_str(&call(
-        4,
-        "dispatch = _az.ProcessManagerDispatch",
-        &format!("\"{}\", \"{}\", rebuilder", unit.name, component.aggregate),
-    ));
-    for event in &component.handles {
-        let method = snake(event.name());
-        let (event_to, _) = converters(event);
-        out.push_str(&format!(
-            "\n    def _{method}(payload, state, ctx):\n        \
-             event = {event_to}(_decode({}(), payload))\n        \
-             return _reaction(logic.{method}(event, {state_to}(state), ctx))\n\n",
-            pb2_class(event),
-        ));
-        out.push_str(&register("dispatch.on_event", event, &method));
-    }
-    if unit.refusal.is_some() {
-        out.push_str(&format!(
-            "\n    def _refused(command, refusal, state, ctx):\n        \
-             command = _sent_command(command)\n        \
-             typed = _typed_refusal(refusal)\n        \
-             return _reaction(logic.refused(command, typed, {state_to}(state), ctx))\n\n    \
-             dispatch.on_refused(_refused)\n"
-        ));
-    }
     out
 }
 
@@ -424,10 +393,11 @@ fn policy_dispatch(unit: &Unit, new: &str) -> String {
     out.push_str(&call(
         4,
         "dispatch = _az.PolicyDispatch",
-        &format!("\"{}\", \"{}\"", unit.name, component.output_aggregate),
+        &format!("\"{}\", \"{}\"", unit.name, unit.first_target),
     ));
     let sends: Vec<String> = component.sends.iter().map(|s| format!("{s:?}")).collect();
     out.push_str(&call(4, "dispatch.sending", &sends.join(", ")));
+    let source = component.sources.first().map_or("", String::as_str);
     for event in &component.events {
         let method = snake(event.name());
         let (event_to, _) = converters(event);
@@ -441,11 +411,19 @@ fn policy_dispatch(unit: &Unit, new: &str) -> String {
         out.push_str(&call(
             4,
             "dispatch.on_event",
-            &format!(
-                "\"{}\", \"{}\", _{method}",
-                component.input_aggregate,
-                event.full_name()
-            ),
+            &format!("\"{source}\", \"{}\", _{method}", event.full_name()),
+        ));
+    }
+    for (event, method) in ENDS {
+        out.push_str(&format!(
+            "\n    def _{method}(payload, ctx):\n        \
+             source = ctx.cover.root.value if ctx.cover is not None else b\"\"\n        \
+             return _outputs(logic.{method}(source, ctx))\n\n",
+        ));
+        out.push_str(&call(
+            4,
+            "dispatch.on_event",
+            &format!("\"{source}\", \"{event}\", _{method}"),
         ));
     }
     if unit.refusal.is_some() {
@@ -465,32 +443,41 @@ fn policy_dispatch(unit: &Unit, new: &str) -> String {
 fn projector_dispatch(unit: &Unit, new: &str) -> String {
     let component = &unit.component;
     let mut out = EVENT_LOOP.to_string();
-    let (projection_to, projection_from) = converters(&component.anchor);
+    let class = pb2_class(&component.marker);
     out.push_str(&format!("\n\n{new}\n"));
     out.push_str(&call(
         4,
         "dispatch = _az.ProjectorDispatch",
-        &format!("\"{}\", {}", unit.name, pb2_class(&component.anchor)),
+        &format!("\"{}\", {class}", unit.name),
     ));
     let sources: Vec<String> = unit.sources.iter().map(|s| format!("{s:?}")).collect();
     out.push_str(&call(4, "dispatch.for_aggregates", &sources.join(", ")));
     for event in &component.events {
         let method = format!("project_{}", snake(event.name()));
         let (event_to, _) = converters(event);
-        out.push_str(&format!(
-            "\n    def _{method}(projection, payload, ctx):\n        \
-             event = {event_to}(_decode({}(), payload))\n",
-            pb2_class(event),
-        ));
-        out.push_str(&call(
-            8,
-            "projected = _run",
-            &format!("logic.{method}({projection_to}(projection), event, ctx)"),
-        ));
-        out.push_str(&format!(
-            "        projection.CopyFrom({projection_from}(projected))\n\n"
-        ));
+        let read = format!(
+            "        event = {event_to}(_decode({}(), payload))\n",
+            pb2_class(event)
+        );
+        out.push_str(&projection(&method, &read, "event, "));
         out.push_str(&register("dispatch.on_event", event, &method));
     }
+    for (event, method) in ENDS {
+        out.push_str(&projection(method, "", ""));
+        out.push_str(&call(
+            4,
+            "dispatch.on_event",
+            &format!("\"{event}\", _{method}"),
+        ));
+    }
+    out
+}
+
+/// The handler `_<method>` of a projector's dispatch: `read`, then the logic's
+/// `method` run with what it `takes`.
+fn projection(method: &str, read: &str, takes: &str) -> String {
+    let mut out = format!("\n    def _{method}(projection, payload, ctx):\n{read}");
+    out.push_str(&call(8, "_run", &format!("logic.{method}({takes}ctx)")));
+    out.push('\n');
     out
 }

@@ -1,26 +1,24 @@
 //! The export half's red tests (the store export/import plan, section 7,
-//! E1 to E8), on angzarr-ports' MemoryStore and wrappers around it.
+//! E1 to E7), on angzarr-ports' MemoryStore and wrappers around it.
 
+use angzarr_ports::SignedDuration;
 use std::io::Write as _;
 
-use angzarr_ports::angzarr_proto::v1::angzarr_dead_letter::Why;
 use angzarr_ports::angzarr_proto::v1::command_cause::Provenance;
 use angzarr_ports::angzarr_proto::v1::event_meta::Causation;
 use angzarr_ports::angzarr_proto::v1::event_page::Body;
-use angzarr_ports::angzarr_proto::v1::{
-    AngzarrDeadLetter, Diagnostic, EventMeta, EventPage, FactOrigin, Snapshot,
-};
 use angzarr_ports::angzarr_proto::v1::{ClientCause, CommandCause, Sequence};
+use angzarr_ports::angzarr_proto::v1::{ComponentKind, EventMeta, EventPage, FactOrigin, Snapshot};
 use angzarr_ports::angzarr_proto::Any;
+use angzarr_ports::contract::{fails, put_failure, put_snapshot};
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{
-    AppliedMigration, DeadLetter, DeadLetterAt, EventStore, Export, ExportRow, Mark, Migration,
-    Migrations, OutboxEntry, SnapshotStore, StoreError, StreamRef, Uuid, Watch, Write,
+    AppliedMigration, EventStore, Export, ExportRow, Mark, Migration, Migrations, StoreError,
+    StreamRef, Timestamp, Uuid, Watch, Why, WireTime, Write,
 };
 use angzarr_store_transfer::{descriptor_pool, export, ExportError, SCHEMA_VERSION};
 use coded_diagnostic::{Arg, Diagnostic as _};
 use prost::Message;
-use prost_types::Timestamp;
 use serde_json::Value;
 
 fn uuid(n: u8) -> Uuid {
@@ -54,10 +52,10 @@ fn page_of(sequence: u64, payload: Any) -> EventPage {
                 provenance: Some(Provenance::Client(ClientCause {})),
             })),
             correlation_id: Some(uuid(0xCC).into()),
-            recorded_at: Some(Timestamp {
-                seconds: 1_761_930_950 + sequence as i64,
-                nanos: 139_429_316,
-            }),
+            recorded_at: Some(WireTime::of(Timestamp::constant(
+                1_761_930_950 + sequence as i64,
+                139_429_316,
+            ))),
             rules_version: "markup-1".to_string(),
         }),
         sequence: Some(Sequence::at(sequence)),
@@ -66,25 +64,6 @@ fn page_of(sequence: u64, payload: Any) -> EventPage {
 
 fn page(sequence: u64) -> EventPage {
     page_of(sequence, origin(&format!("event-{sequence}")))
-}
-
-fn letter() -> DeadLetter {
-    DeadLetter {
-        stream: stream().to_cover(),
-        at: DeadLetterAt::Sequence(1),
-        letter: AngzarrDeadLetter {
-            why: Some(Why::Reason(Diagnostic::with_text_args(
-                "ROUTER_REASON_UNHANDLED_HANDLER_ERROR",
-                [("why".to_string(), "test".to_string())],
-            ))),
-            source_component: "projector".to_string(),
-            occurred_at: Some(Timestamp {
-                seconds: 7,
-                nanos: 0,
-            }),
-            ..AngzarrDeadLetter::default()
-        },
-    }
 }
 
 /// A store of every kind of row an export writes: two pages, a snapshot,
@@ -97,11 +76,14 @@ async fn store() -> MemoryStore {
         expected: 0,
         next: 2,
     }];
-    let letters = [letter()];
+    let mut failure = fails(stream(), 2, 3, 6).counting(2).passing();
+    failure.event = page(2);
+    failure.first = failure.latest.clone();
+    failure.latest.why = Why::Transport(origin("cut off"));
     store
         .write(Write {
             marks: &positions,
-            dead_letters: &letters,
+            failure: Some(failure.failed()),
             ..Write::append("projector", stream(), 0, &pages)
         })
         .await
@@ -111,7 +93,7 @@ async fn store() -> MemoryStore {
         state: Some(origin("state")),
         rules_version: "markup-1".to_string(),
     };
-    store.write_snapshot(stream(), &snapshot).await.unwrap();
+    put_snapshot(&store, stream(), &snapshot).await.unwrap();
     store
 }
 
@@ -145,6 +127,47 @@ fn kind(record: &Value) -> &str {
     object.keys().next().unwrap()
 }
 
+/// The seventh record is the letter [`store`] keeps: its event expanded, its
+/// failures counted, the first and the latest of them each with its why.
+fn the_letter_is_written_whole(records: &[Value]) {
+    let mut event = records[2]["page"]["page"].clone();
+    event["event"]["externalId"] = "event-2".into();
+    let mut letter = records[5]["deadLetter"].clone();
+    assert_eq!(
+        letter["event"]["event"], event["event"],
+        "its event, expanded"
+    );
+    letter["event"] = Value::Null;
+    assert_eq!(
+        letter,
+        serde_json::json!({
+            "cover": records[1]["page"]["cover"],
+            "id": "1",
+            "handler": "projector",
+            "handlerKind": ComponentKind::Projector.as_str_name(),
+            "event": null,
+            "failures": 3,
+            "first": {
+                "at": "1970-01-01T00:00:07Z",
+                "why": {"reason": {
+                    "code": "shop-refused",
+                    "typedArgs": [{"name": "n", "text": "7"}],
+                }},
+            },
+            "latest": {
+                "at": "1970-01-01T00:00:07Z",
+                "why": {"transport": {
+                    "@type": "/io.angzarr.v1.FactOrigin",
+                    "externalId": "cut off",
+                    "description": "test",
+                }},
+            },
+            "counts": true,
+            "passes": true,
+        })
+    );
+}
+
 /// E1: a header naming the file's one version, the records, the end.
 #[tokio::test]
 async fn export_writes_header_records_then_end() {
@@ -167,8 +190,8 @@ async fn export_writes_header_records_then_end() {
     assert_eq!(header["format"], "angzarr-store-jsonl");
     assert_eq!(header["schema_version"], SCHEMA_VERSION);
     assert_eq!(
-        SCHEMA_VERSION, 5,
-        "this build's protos (the draft whose covers name their aggregate), suspensions, and dead letter ids"
+        SCHEMA_VERSION, 12,
+        "this build's protos (the draft whose covers name their aggregate), suspensions by edition and since when, and the events handlers failed on with whether each counts and whether each can pass"
     );
     let keys: Vec<&String> = header.as_object().unwrap().keys().collect();
     assert_eq!(
@@ -207,22 +230,7 @@ async fn export_writes_header_records_then_end() {
     );
     assert_eq!(records[4]["position"]["handler"], "projector");
     assert_eq!(records[4]["position"]["next"], "2");
-    assert_eq!(
-        records[5]["deadLetter"]["at"],
-        serde_json::json!({"sequence": "1"})
-    );
-    assert_eq!(
-        records[5]["deadLetter"]["letter"]["sourceComponent"],
-        "projector"
-    );
-    assert_eq!(
-        records[5]["deadLetter"]["id"], "1",
-        "the store's id, a uint64 as a string"
-    );
-    assert!(
-        records[5]["deadLetter"].get("replays").is_none(),
-        "no replay: none written"
-    );
+    the_letter_is_written_whole(&records);
 
     let end = &records[6]["end"];
     assert_eq!(end["records"], "5");
@@ -431,7 +439,7 @@ impl Migrations for Ledgered {
                 checksum: vec![version as u8],
                 success: true,
                 installed_on: Timestamp::default(),
-                execution_time: std::time::Duration::ZERO,
+                execution_time: SignedDuration::ZERO,
             })
             .collect())
     }
@@ -475,31 +483,6 @@ async fn export_refuses_a_store_whose_ledger_is_not_the_builds() {
     );
 }
 
-/// E8: a store with pending outbox entries is refused (D5 (a)): deliver
-/// them first.
-#[tokio::test]
-async fn export_refuses_a_pending_outbox() {
-    let store = store().await;
-    let entry = OutboxEntry {
-        id: uuid(9),
-        origin: "policy".to_string(),
-        message: origin("command"),
-        edition: None,
-        trigger: Default::default(),
-    };
-    store
-        .write(Write {
-            outbox: &[entry],
-            ..Write::by("policy")
-        })
-        .await
-        .unwrap();
-    assert_eq!(
-        exported(&store).await,
-        Err(ExportError::PendingOutbox { entries: 1 })
-    );
-}
-
 /// A ledger row that is not the build's own, though its version is: a
 /// migration changed since it was applied, or one that did not finish.
 #[test]
@@ -512,7 +495,7 @@ fn check_ledger_refuses_a_changed_or_failed_migration() {
         checksum: vec![version as u8],
         success: true,
         installed_on: Timestamp::default(),
-        execution_time: std::time::Duration::ZERO,
+        execution_time: SignedDuration::ZERO,
     };
     assert_eq!(check_ledger(&build, &[row(1), row(2)]), Ok(vec![1, 2]));
     let changed = AppliedMigration {
@@ -571,42 +554,24 @@ async fn every_line_reads_back_as_its_record() {
     );
 }
 
-/// A dead letter refused names where on its stream it is: a command's id.
+/// A dead letter refused names whose it is: its event is checked as a page is.
 #[tokio::test]
-async fn a_refused_dead_letter_is_named_by_its_place() {
+async fn a_refused_dead_letter_is_named_by_its_handler() {
     let store = MemoryStore::new();
-    let mut letter = letter();
-    letter.at = DeadLetterAt::Command(uuid(7));
-    letter.letter.why = None;
-    letter.letter.payload = Some(
-        angzarr_ports::angzarr_proto::v1::angzarr_dead_letter::Payload::RejectedEvents(
-            angzarr_ports::angzarr_proto::v1::EventBook {
-                cover: Some(stream().to_cover()),
-                pages: vec![page_of(
-                    0,
-                    Any {
-                        type_url: "/nowhere.v1.Gone".to_string(),
-                        value: Default::default(),
-                    },
-                )],
-                ..Default::default()
-            },
-        ),
-    );
-    store
-        .write(Write {
-            dead_letters: &[letter],
-            ..Write::by("projector")
-        })
-        .await
-        .unwrap();
+    let mut failure = fails(stream(), 0, 1, 1);
+    let gone = Any {
+        type_url: "/nowhere.v1.Gone".to_string(),
+        value: Default::default(),
+    };
+    failure.event = page_of(0, gone);
+    put_failure(&store, "projector", &failure).await.unwrap();
     match exported(&store).await {
         Err(ExportError::UnresolvedType { row, type_url }) => {
             assert_eq!(row.kind, "dead-letter");
-            assert_eq!(row.place, uuid(7).to_string());
-            assert_eq!(type_url, "/nowhere.v1.Gone", "a page in a list, checked");
+            assert_eq!(row.place, "projector");
+            assert_eq!(type_url, "/nowhere.v1.Gone");
         }
-        other => panic!("a dead letter's unresolvable page refused: {other:?}"),
+        other => panic!("a dead letter's unresolvable event refused: {other:?}"),
     }
 }
 

@@ -44,6 +44,10 @@ pub enum ListenError {
     /// a grace, so a grace is mandatory and never zero.
     /// `ANGZARR_REASON_LISTENER_AGE_GRACE_ZERO`.
     ZeroConnectionAgeGrace,
+    /// The `limit` of a listener or of a subscription, by the method or the field
+    /// that sets it, is zero: it would cut every request, connection or subscriber as
+    /// soon as it waits, or ask the gate without a pause.
+    ZeroLimit { limit: &'static str },
     /// A system call failed: `op` on `target`, with the system's `error`.
     Io {
         op: &'static str,
@@ -117,6 +121,7 @@ impl Diagnostic for ListenError {
             ListenError::ZeroConnectionAgeGrace => {
                 AngzarrReason::ListenerAgeGraceZero.as_str_name()
             }
+            ListenError::ZeroLimit { .. } => code!("listen-zero-limit"),
             ListenError::Io { .. } => code!("listen-io"),
         }
     }
@@ -135,6 +140,7 @@ impl Diagnostic for ListenError {
                 vec![(reason_args::EXT_ERR_TXT, error.as_str().into())]
             }
             ListenError::ZeroConnectionAgeGrace => vec![],
+            ListenError::ZeroLimit { limit } => vec![("limit", (*limit).into())],
             ListenError::Io { op, target, error } => vec![
                 ("op", (*op).into()),
                 ("target", target.as_str().into()),
@@ -171,6 +177,9 @@ pub(crate) fn samples() -> Vec<ListenError> {
             error: "no identity".to_string(),
         },
         ListenError::ZeroConnectionAgeGrace,
+        ListenError::ZeroLimit {
+            limit: "request_timeout",
+        },
         ListenError::Io {
             op: "bind",
             target: "127.0.0.1:7000".to_string(),

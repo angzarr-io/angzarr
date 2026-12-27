@@ -3,7 +3,7 @@ name = "angzarr-bus-nats"
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0 OR BSD-3-Clause"
-description = "angzarr's NATS JetStream adapter of angzarr-bus's transport port: the live feed and the publish side, native only"
+description = "angzarr's NATS adapter: the command bus, which carries a command or a fact to another process and its answer back, and over JetStream the publish side and the feed that tells an event handler's hub of another process's events, native only"
 repository = "https://github.com/angzarr-io/angzarr"
 publish = false
 
@@ -12,42 +12,36 @@ publish = false
 # build, and angzarr-embedded's core never depends on it (an application
 # wires it in).
 
-[features]
-# The bus's purge checks in its contract run (the suite's tombstone check).
-purge = ["angzarr-bus/purge", "angzarr-ports/purge"]
-
 # Each dependency's reason is in the crate's docs (src/lib.rs, "Dependencies").
 [dependencies]
 angzarr-bus = { path = "../angzarr-bus" }
+angzarr-coordinator-base = { path = "../angzarr-coordinator-base" }
 angzarr-proto = { path = "../angzarr-proto" }
+angzarr-proto-status = { path = "../angzarr-proto-status" }
+angzarr-proto-transport-distributed = { path = "../angzarr-proto-transport-distributed" }
 async-nats = { version = "0.53", default-features = false, features = ["jetstream", "ring", "server_2_10", "server_2_11", "server_2_12", "server_2_14"] }
 coded-diagnostic = { workspace = true }
-futures-util = { version = "0.3", default-features = false }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 prost = "0.14"
-tokio = { version = "1", features = ["sync", "macros"] }
+tokio = { version = "1", features = ["sync"] }
+tonic = { version = "0.14", default-features = false, features = ["codegen"] }
+tracing = { workspace = true }
 
 [build-dependencies]
 coded-diagnostic = { workspace = true, features = ["build"] }
 
-# angzarr-bus's bus and transport suites over a spawned nats-server, on the
-# suites' reference run (`contract`); angzarr-ports for the store's error;
-# each check's server stores under a test-dir directory.
+# angzarr-ports for the store the tests' hubs read; each test's server stores
+# under a test-dir directory.
 [dev-dependencies]
-angzarr-bus = { path = "../angzarr-bus", features = ["contract"] }
-# `purge` on for the tests: the suite's harness gains `purge` whenever
-# angzarr-bus's purge is on anywhere in the build, so the tests always
-# carry it.
-angzarr-bus-nats = { path = ".", features = ["purge"] }
 angzarr-ports = { path = "../angzarr-ports", features = ["memory"] }
-# tests/it/app.rs: an angzarr-embedded application (angzarr-embedded-host's App,
-# its kernel angzarr-embedded's, over angzarr-ports' in-memory store)
-# delivering to its bus-run projector over this adapter, as a host wires
-# NATS in. Dev-dependencies only: the adapter itself knows no application,
-# and angzarr-embedded's core never depends on it.
-angzarr-embedded = { path = "../angzarr-embedded" }
-angzarr-embedded-host = { path = "../angzarr-embedded-host" }
+# tests/it/durable.rs reads what the adapter logs through its `Logged`
+# (`test-support`). A dev-dependency only: the adapter itself knows no
+# application, and angzarr-embedded's core never depends on it.
+angzarr-embedded = { path = "../angzarr-embedded", features = ["test-support"] }
 test-dir = { workspace = true }
-tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time"] }
+# `net`: tests/it/world.rs keeps one address for a server that is started again.
+# `test-util`: tests/it/commands.rs lets a stop's limit pass at once.
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "rt-multi-thread", "test-util", "time"] }
 
 [lints]
 workspace = true

@@ -28,6 +28,11 @@ angzarr-project.workspace = true
 # The framework protos the fixture pool imports: angzarr-proto's embedded
 # copies, the very files the router's types were generated from.
 angzarr-proto = { workspace = true }
+# The real filesystem the build script hands angzarr-proto's
+# `write_include_dir` (rust-support's seam, CLAUDE.md), made with the host's
+# syscalls (`os::host`).
+file-system.workspace = true
+os.workspace = true
 # Generates the fixtures' messages and the descriptor set the pool reads.
 prost-build = { workspace = true }
 
@@ -43,14 +48,6 @@ futures = "0.3"
 # The cucumber harnesses, a target each: with `harness = false` a target is
 # its own `main`, so these cannot share a binary with one another or with
 # the rest of the tests (tests/it, one binary, CLAUDE.md "Tests").
-[[test]]
-name = "cucumber"
-harness = false
-
-[[test]]
-name = "projector"
-harness = false
-
 [[test]]
 name = "policy"
 harness = false

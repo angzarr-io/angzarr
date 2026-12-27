@@ -1,6 +1,5 @@
 //! What a generated policy's reaction answers (the owner's ruling R9,
-//! "R9 generated API"), and with its own events a process manager's
-//! ([`Managed`]): a pure value, [`Outputs`], built with
+//! "R9 generated API"): a pure value, [`Outputs`], built with
 //! [`Outputs::send`] and [`Outputs::send_to`], each compiling only for an
 //! input its policy's `sends` declares ([`Sends`]) and only with the root
 //! the input's type allows (decision 14.150): a type marking a `(root)`
@@ -14,15 +13,13 @@
 
 use std::marker::PhantomData;
 
+use angzarr_proto::google::rpc::Code;
 use angzarr_proto::ids::{compute_root, UuidError};
-use angzarr_proto::v1::Uuid;
-use coded_diagnostic::Report;
+use angzarr_proto::v1::{reason_args, AngzarrReason, Cover, DeleteStreamRequest, Uuid};
+use angzarr_proto::CodedError;
 
-use angzarr_router::process_manager::Reaction;
-
-use super::markup::{pack_message, Commands, Context, DomainMessage, Failed};
-use super::payload::Payload;
-use super::policy::CommandTarget;
+use super::markup::{pack_message, Bug, Context, DomainMessage, Failed, IntoBug};
+use super::DiagnosticToWire as _;
 
 /// What a policy declares it sends: its generated marker `M` implements
 /// `Sends<C>` for each command or fact its `sends` lists, so a reaction
@@ -42,6 +39,8 @@ pub enum Unsendable {}
 /// A command or fact type: whether its destination records it as a fact
 /// (never refused) or decides it as a command.
 pub trait Sendable: DomainMessage {
+    /// The aggregate whose declaration lists it: the one its Cover names.
+    const AGGREGATE: &'static str;
     /// Declared `(fact)`, not `(command)`.
     const FACT: bool;
 }
@@ -51,7 +50,7 @@ pub trait Sendable: DomainMessage {
 pub trait Rooted: Sendable {
     /// The root its field names: a natural key's
     /// `compute_root(the type's aggregate, the key)`, or a UUID field's value.
-    fn root(&self) -> Result<Uuid, UuidError>;
+    fn root(&self) -> Result<Uuid, RootError>;
 }
 
 /// A command or fact type marking no root field: its sender names the
@@ -60,6 +59,14 @@ pub trait Unrooted: Sendable {
     /// Its aggregate's root type: one per aggregate.
     type Root: AggregateRoot;
 }
+
+/// A fact type that any aggregate may take: its sender names the aggregate and
+/// the stream, by a root of that aggregate ([`Outputs::send_to_any`]).
+#[diagnostic::on_unimplemented(
+    message = "`{Self}` is not a fact that any aggregate may take",
+    label = "taken by its own aggregate alone"
+)]
+pub trait SharedFact: DomainMessage {}
 
 /// A root of one aggregate's streams, built from a UUID or from a natural
 /// key under that aggregate: generated, one type per aggregate, so another
@@ -80,39 +87,128 @@ pub trait AggregateRoot: Sized {
     }
 }
 
-/// The natural key `key`'s root under `aggregate`: what a generated
-/// [`Rooted::root`] of a `string` root field answers.
-pub fn natural_root(aggregate: &str, key: &str) -> Result<Uuid, UuidError> {
-    compute_root(aggregate, key)
+/// What a generated [`Rooted::root`] of a `string` root field answers: `key`'s
+/// root under `aggregate`.
+///
+/// # Errors
+///
+/// [`RootError::Empty`] for an empty `key`, `C`'s field `field`; and
+/// [`RootError::Underived`].
+pub fn natural_root<C: DomainMessage>(
+    aggregate: &str,
+    field: &str,
+    key: &str,
+) -> Result<Uuid, RootError> {
+    if key.is_empty() {
+        return Err(RootError::empty::<C>(field));
+    }
+    compute_root(aggregate, key).map_err(|error| RootError::Underived {
+        input_type: <C::Wire as prost::Name>::full_name(),
+        ext_err_txt: error.to_string(),
+    })
 }
 
-/// An output whose root could not be derived from its `(root)` field: a
-/// bug of the reaction (a natural key under an aggregate name holding
-/// `':'`, which no registered aggregate has).
+/// What a generated [`Rooted::root`] of a UUID root field answers: `uuid`.
+///
+/// # Errors
+///
+/// [`RootError::Empty`] for an empty `uuid`, `C`'s field `field`.
+pub fn uuid_root<C: DomainMessage>(field: &str, uuid: &Uuid) -> Result<Uuid, RootError> {
+    match uuid.value.is_empty() {
+        true => Err(RootError::empty::<C>(field)),
+        false => Ok(uuid.clone()),
+    }
+}
+
+/// Why a `(root)` field names no stream: the reaction's bug, and nothing is
+/// sent.
 #[derive(Clone, PartialEq, Eq, Debug)]
-pub struct UnderivedRoot {
-    /// The output's type, by full name.
-    pub input_type: String,
-    /// Why, as angzarr-proto's `ids` says it.
-    pub ext_err_txt: String,
+pub enum RootError {
+    /// It is empty, and every empty key would name one and the same stream:
+    /// `ANGZARR_REASON_ROOT_FIELD_EMPTY`.
+    Empty {
+        /// The message, by full name.
+        message: String,
+        /// Its field.
+        field: String,
+    },
+    /// A natural key under an aggregate name holding `':'`, which no
+    /// registered aggregate has.
+    Underived {
+        /// The message, by full name.
+        input_type: String,
+        /// Why, as angzarr-proto's `ids` says it.
+        ext_err_txt: String,
+    },
 }
 
-impl std::fmt::Display for UnderivedRoot {
+impl RootError {
+    /// `C`'s field `field` is empty.
+    fn empty<C: DomainMessage>(field: &str) -> RootError {
+        RootError::Empty {
+            message: <C::Wire as prost::Name>::full_name(),
+            field: field.to_string(),
+        }
+    }
+
+    /// As its sender is answered: the message is its to mend.
+    pub(crate) fn coded(&self) -> CodedError {
+        let args = angzarr_coordinator_base::flat_args(self);
+        match self {
+            RootError::Empty { .. } => {
+                super::route::spec_coded(AngzarrReason::RootFieldEmpty, args)
+            }
+            RootError::Underived { .. } => {
+                CodedError::from_diagnostic(Code::InvalidArgument, &self.to_wire())
+            }
+        }
+    }
+}
+
+impl std::fmt::Display for RootError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         coded_diagnostic::display(self, f)
     }
 }
 
-impl coded_diagnostic::Diagnostic for UnderivedRoot {
+impl std::error::Error for RootError {}
+
+impl coded_diagnostic::Diagnostic for RootError {
     fn code(&self) -> &str {
-        coded_diagnostic::code!("underived-root")
+        match self {
+            RootError::Empty { .. } => AngzarrReason::RootFieldEmpty.as_str_name(),
+            RootError::Underived { .. } => coded_diagnostic::code!("underived-root"),
+        }
     }
 
     fn args(&self) -> Vec<(&str, coded_diagnostic::Arg)> {
-        vec![
-            ("input_type", self.input_type.as_str().into()),
-            ("ext_err_txt", self.ext_err_txt.as_str().into()),
-        ]
+        match self {
+            RootError::Empty { message, field } => vec![
+                (reason_args::MESSAGE, message.as_str().into()),
+                (reason_args::FIELD, field.as_str().into()),
+            ],
+            RootError::Underived {
+                input_type,
+                ext_err_txt,
+            } => vec![
+                ("input_type", input_type.as_str().into()),
+                ("ext_err_txt", ext_err_txt.as_str().into()),
+            ],
+        }
+    }
+}
+
+/// An empty field keeps its reason as the bug's own; the other is a bug under
+/// its code.
+impl IntoBug for RootError {
+    fn into_bug(self) -> Bug {
+        match self {
+            RootError::Empty { .. } => Bug::from_error(self.coded()),
+            RootError::Underived { .. } => Bug::coded(
+                coded_diagnostic::Diagnostic::code(&self),
+                angzarr_coordinator_base::flat_args(&self),
+            ),
+        }
     }
 }
 
@@ -122,15 +218,34 @@ impl coded_diagnostic::Diagnostic for UnderivedRoot {
 pub struct Outputs<M> {
     sent: Vec<Sent>,
     /// The first root that could not be derived, if any.
-    failed: Option<UnderivedRoot>,
+    failed: Option<RootError>,
     declared: PhantomData<fn() -> M>,
 }
 
 /// One output, packed.
 struct Sent {
+    aggregate: &'static str,
     root: Uuid,
     payload: angzarr_proto::Any,
     fact: bool,
+}
+
+/// `payload` for `aggregate`'s stream at `root`, as a fact or a command.
+pub(crate) fn output(
+    aggregate: &str,
+    root: Uuid,
+    payload: angzarr_proto::Any,
+    fact: bool,
+) -> angzarr_router::cpb::Output {
+    let arm = match fact {
+        true => angzarr_router::policy::fact,
+        false => angzarr_router::policy::command,
+    };
+    let mut output = arm(Some(root), payload);
+    if let Some(cover) = &mut output.cover {
+        cover.aggregate = aggregate.to_string();
+    }
+    output
 }
 
 impl<M> Default for Outputs<M> {
@@ -156,13 +271,7 @@ impl<M> Outputs<M> {
         M: Sends<C>,
         C: Rooted,
     {
-        match input.root() {
-            Ok(root) => self.push(root, &input),
-            Err(error) => self.fail(UnderivedRoot {
-                input_type: <C::Wire as prost::Name>::full_name(),
-                ext_err_txt: error.to_string(),
-            }),
-        }
+        self.rooted(input)
     }
 
     /// These outputs and `input`, of a type naming no stream: sent to
@@ -172,8 +281,47 @@ impl<M> Outputs<M> {
         M: Sends<C>,
         C: Unrooted,
     {
-        let root = root.uuid().clone();
-        self.push(root, &input)
+        self.push(root.uuid().clone(), input)
+    }
+
+    /// These outputs and `fact`, of a type that any aggregate may take, sent
+    /// to `root`, a root of the aggregate it is for.
+    pub fn send_to_any<R, C>(mut self, root: R, fact: C) -> Self
+    where
+        R: AggregateRoot,
+        M: Sends<C>,
+        C: SharedFact,
+    {
+        self.sent.push(Sent {
+            aggregate: R::AGGREGATE,
+            root: root.uuid().clone(),
+            payload: pack_message(fact),
+            fact: true,
+        });
+        self
+    }
+
+    /// These outputs and the delete of the stream at `root`.
+    pub fn delete<R>(mut self, root: R) -> Self
+    where
+        R: AggregateRoot,
+        M: Sends<DeleteStreamRequest>,
+    {
+        let request = DeleteStreamRequest {
+            stream: Some(Cover {
+                aggregate: R::AGGREGATE.to_string(),
+                root: Some(root.uuid().clone()),
+                edition: None,
+            }),
+            ..DeleteStreamRequest::default()
+        };
+        self.sent.push(Sent {
+            aggregate: R::AGGREGATE,
+            root: root.uuid().clone(),
+            payload: super::pack(&request),
+            fact: false,
+        });
+        self
     }
 
     /// Whether nothing is sent.
@@ -181,37 +329,31 @@ impl<M> Outputs<M> {
         self.sent.is_empty()
     }
 
-    /// These outputs as the kernel's [`Commands`] to `T`, or why a root
-    /// could not be derived: a bug of the reaction.
-    pub fn into_commands<T: CommandTarget>(self) -> Result<Commands<T>, Report> {
+    /// These outputs as the router's `Output`s, each the Cover of its
+    /// stream (its type's aggregate, its root) and its payload in the arm
+    /// its type declares, in order: a reaction's answer. Or why a root could
+    /// not be derived: a bug of the reaction.
+    pub fn into_outputs(self) -> Result<Vec<angzarr_router::cpb::Output>, RootError> {
         if let Some(error) = self.failed {
-            return Err(Report::of(&error));
-        }
-        Ok(
-            (self.sent.into_iter()).fold(Commands::none(), |commands, sent| {
-                commands.sent(sent.root, sent.payload, sent.fact)
-            }),
-        )
-    }
-
-    /// These outputs as the router's `Output`s, each its root and its
-    /// payload in the arm its type declares, in order, to whichever
-    /// aggregate declares its type: a refusal callback's answer (decision
-    /// 14.140). Or why a root could not be derived: a bug of the callback.
-    pub fn into_outputs(self) -> Result<Vec<angzarr_router::cpb::Output>, Report> {
-        if let Some(error) = self.failed {
-            return Err(Report::of(&error));
+            return Err(error);
         }
         Ok((self.sent.into_iter())
-            .map(|sent| match sent.fact {
-                true => angzarr_router::policy::fact(Some(sent.root), sent.payload),
-                false => angzarr_router::policy::command(Some(sent.root), sent.payload),
-            })
+            .map(|sent| output(sent.aggregate, sent.root, sent.payload, sent.fact))
             .collect())
     }
 
-    fn push<C: Sendable>(mut self, root: Uuid, input: &C) -> Self {
+    /// These outputs and `input`, sent to the root its `(root)` field
+    /// names.
+    fn rooted<C: Rooted>(self, input: C) -> Self {
+        match input.root() {
+            Ok(root) => self.push(root, input),
+            Err(error) => self.fail(error),
+        }
+    }
+
+    fn push<C: Sendable>(mut self, root: Uuid, input: C) -> Self {
         self.sent.push(Sent {
+            aggregate: C::AGGREGATE,
             root,
             payload: pack_message(input),
             fact: C::FACT,
@@ -219,83 +361,9 @@ impl<M> Outputs<M> {
         self
     }
 
-    fn fail(mut self, error: UnderivedRoot) -> Self {
+    fn fail(mut self, error: RootError) -> Self {
         self.failed.get_or_insert(error);
         self
-    }
-}
-
-/// What a generated process manager's handler answers, a reaction to an
-/// event or its refusal callback alike (decision 14.118): its own events
-/// `E` (its generated event choice), in order, for its instance's stream,
-/// and what it sends, as a policy's [`Outputs`] over its generated marker
-/// `M`, so a type its `sends` does not list does not compile. Built by
-/// value, so the answer is a pure function of the state and the event.
-pub struct Managed<E, M> {
-    events: Vec<E>,
-    outputs: Outputs<M>,
-}
-
-impl<E, M> Default for Managed<E, M> {
-    fn default() -> Self {
-        Managed {
-            events: Vec::new(),
-            outputs: Outputs::new(),
-        }
-    }
-}
-
-impl<E, M> Managed<E, M> {
-    /// No event, nothing sent.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// This answer and `event`, one of its own, recorded after those before.
-    pub fn record(mut self, event: impl Into<E>) -> Self {
-        self.events.push(event.into());
-        self
-    }
-
-    /// This answer and `input`, of a type naming its own stream, sent as
-    /// [`Outputs::send`] sends it.
-    pub fn send<C>(mut self, input: C) -> Self
-    where
-        M: Sends<C>,
-        C: Rooted,
-    {
-        self.outputs = self.outputs.send(input);
-        self
-    }
-
-    /// This answer and `input`, of a type naming no stream, sent to `root`
-    /// as [`Outputs::send_to`] sends it.
-    pub fn send_to<C>(mut self, root: C::Root, input: C) -> Self
-    where
-        M: Sends<C>,
-        C: Unrooted,
-    {
-        self.outputs = self.outputs.send_to(root, input);
-        self
-    }
-
-    /// Whether it records no event and sends nothing.
-    pub fn is_empty(&self) -> bool {
-        self.events.is_empty() && self.outputs.is_empty()
-    }
-
-    /// The answer as angzarr-router's process manager takes it: its events
-    /// packed, in order, and its outputs as [`Outputs::into_outputs`]
-    /// gives them; or why a root could not be derived, a bug of the
-    /// handler.
-    pub fn into_reaction(self) -> Result<Reaction, Report>
-    where
-        E: Payload,
-    {
-        Ok(Reaction {
-            events: self.events.iter().map(Payload::to_any).collect(),
-            outputs: self.outputs.into_outputs()?,
-        })
     }
 }
 

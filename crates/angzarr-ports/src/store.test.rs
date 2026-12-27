@@ -1,37 +1,63 @@
-//! The store ports' shared handles, beyond the conformance suite: an
-//! `Arc` of a store is that store, every call forwarded to it.
+use super::*;
+use crate::time::WireTime;
 
-use std::sync::Arc;
-
-use crate::memory::MemoryStore;
-use crate::EventStore;
-
-/// Why: a host holds its store behind an `Arc`, and a kernel relays a
-/// process manager's outputs through the store's outbox, refusing to run
-/// one over a store that keeps none (decision 14.118). A handle that hid
-/// its store's outbox would have every process manager refused over a
-/// store that keeps one.
+/// WHY: an operator reads a dead letter over the wire: what a handler failed
+/// on, where, how often, and why first and last. A field left behind here is
+/// one nobody is told.
 #[test]
-fn a_shared_store_offers_the_outbox_its_store_keeps() {
-    let store = Arc::new(MemoryStore::new());
-    assert!(EventStore::outbox(&store).is_some());
-}
-
-/// Why: a replay's outcome is stored and exported by its name, and only a
-/// replay that landed (APPLIED or DUPLICATE) releases its letter's hold
-/// and stops it counting (decisions 14.162 and 14.165). A name read back
-/// as another outcome would record a failed replay as applied; a FAILED
-/// or PENDING replay taken as landed would release a stream still owed.
-#[test]
-fn each_replay_outcome_is_read_back_by_its_name_and_only_applied_or_duplicate_landed() {
-    use crate::ReplayOutcome;
-    for outcome in ReplayOutcome::ALL {
-        assert_eq!(ReplayOutcome::named(outcome.name()), Some(outcome));
-        assert!(outcome.name().starts_with("REPLAY_OUTCOME_"));
-    }
-    assert_eq!(ReplayOutcome::named("REPLAY_OUTCOME_UNSPECIFIED"), None);
-    let landed: Vec<_> = (ReplayOutcome::ALL.into_iter())
-        .filter(|o| o.landed())
-        .collect();
-    assert_eq!(landed, [ReplayOutcome::Applied, ReplayOutcome::Duplicate]);
+fn a_letter_on_the_wire_says_all_that_the_store_keeps() {
+    let failed = |seconds, why| LetterFailure {
+        at: Timestamp::constant(seconds, 0),
+        why,
+    };
+    let reason = Diagnostic {
+        code: "OUT_OF_STOCK".to_string(),
+        typed_args: Vec::new(),
+    };
+    let transport = Any {
+        type_url: "/x.Why".to_string(),
+        value: Default::default(),
+    };
+    let stream = Cover {
+        aggregate: "order".to_string(),
+        root: Some([1; 16].into()),
+        edition: None,
+    };
+    let event = EventPage {
+        sequence: Some(Sequence::at(7)),
+        ..EventPage::default()
+    };
+    let letter = Letter {
+        id: LetterId(3),
+        handler: "mailer".to_string(),
+        handler_kind: ComponentKind::Reactor,
+        stream: stream.clone(),
+        event: event.clone(),
+        failures: 5,
+        counts: false,
+        passes: false,
+        first: failed(1, Why::Reason(reason.clone())),
+        latest: failed(2, Why::Transport(transport.clone())),
+    };
+    let told = |seconds, why| {
+        Some(DeadLetterFailure {
+            at: Some(WireTime::of(Timestamp::constant(seconds, 0))),
+            why: Some(why),
+        })
+    };
+    let wire = AngzarrDeadLetter {
+        id: 3,
+        handler: "mailer".to_string(),
+        handler_kind: ComponentKind::Reactor.into(),
+        rejected_events: Some(EventBook {
+            cover: Some(stream),
+            snapshot: None,
+            pages: vec![event],
+            next_sequence: Some(Sequence::at(8)),
+        }),
+        failures: 5,
+        first: told(1, dead_letter_failure::Why::Reason(reason)),
+        latest: told(2, dead_letter_failure::Why::Transport(transport)),
+    };
+    assert_eq!(AngzarrDeadLetter::from(letter), wire);
 }

@@ -1,40 +1,27 @@
-//! angzarr's shared storage contract: ONE set of store ports, used by both
-//! angzarr core and annals, ONE conformance suite every backend runs, and
-//! an in-memory backend that passes it.
+//! angzarr's shared storage contract: ONE set of store ports, ONE
+//! conformance suite every backend runs, and an in-memory backend that passes
+//! it. [Ports and adapters]: a store is an adapter that can be exchanged.
 //!
 //! The tests under `tests/` pin every trait and method, and record each
 //! design choice as RULED or OPEN (`tests/it/contract.rs`).
-//!
-//! **Editions are per-stream forks (14.32), each forked explicitly**
-//! (decision 14.107), the fork a framework meta-event: an `EditionCreated`
-//! in a page's `meta_event` arm, which a store recognises by that arm
-//! ([`is_fork`]). Every store reads an edition stream as main below its own
-//! fork, then its own events, and refuses any other first input to an
-//! unforked one. An edition ENDS, never deleted (decision 14.129): an
-//! `EditionEnded` ([`is_ended`]) is appended to each of its streams, after
-//! which a stream takes no more events. [`Editions`] adds the
-//! administration. Main is never written by any of it.
 //!
 //! # The ports
 //!
 //! | Port | What it keeps | |
 //! |---|---|---|
 //! | [`EventStore`] | one append-only log of opaque pages per stream, the dedup lookups | base |
-//! | [`SnapshotStore`] | the snapshot last written per stream; the caller judges it | base |
+//! | [`SnapshotStore`] | the snapshot last written per stream, in the [`Write`] of its events, which the caller judges | base |
 //! | [`PositionStore`] | a handler's next sequence per stream, moved only by a conditional [`Mark`] | base |
-//! | [`EventStore::write`] | ONE handling step's atomic write, of one component's rows only: optionally one stream's events at an expected length, with the step's marks, outbox entries and dead letters; there is no unit of work | base |
-//! | [`Purge`] (enabled by the `purge` feature, off by default) | delete a stream, never the positions on it; in every build, and without the feature every store here refuses it ([`StoreError::PurgeNotEnabled`]), removing nothing, with no code that removes history compiled in (reading a tombstone is in every build) | opt-in, feature |
-//! | [`Editions`] | per-stream forks' administration: `ListEditions` and `EndEdition` | opt-in |
-//! | [`EditionKnown`] | does a fork of an edition exist: the one question a reader of editions asks, with no write; every [`Editions`] store has it | opt-in |
+//! | [`EventStore::write`] | ONE handling step's atomic write, of one component's rows only: optionally one stream's events at an expected length and its snapshot when one is due, with the step's marks and dead letters; there is no unit of work | base |
+//! | [`Purge`] (enabled by the `purge` feature, off by default) | delete a stream's history and its snapshot, never the positions on it; in every build, and without the feature every store here refuses it ([`StoreError::PurgeNotEnabled`]), removing nothing, with no code that removes history compiled in (reading a tombstone is in every build) | opt-in, feature |
 //! | [`EventRead`] | [`EventStore`]'s read, head and covers, with no `write`; every [`EventStore`] is one | read-only |
 //! | [`ReadStore`] / [`ReadUnit`] | reads that all see one moment | opt-in |
 //! | [`Watch`] | a cheap "anything committed?" | opt-in |
-//! | [`CommitNotify`] | a push when this process commits ([`CommitSignal`], [`CommitWait`], [`WeakCommitSignal`]); [`Watch`] is its fallback for other processes | opt-in |
-//! | [`ReadUntilTime`], [`ReadByCorrelation`], [`ListStreams`] (every aggregate's, or one's) | core's queries | opt-in |
+//! | [`CommitNotify`] | a push when this process commits ([`CommitSignal`], [`CommitWait`], [`WeakCommitSignal`]), and the streams each commit wrote ([`Follower`], [`Touched`]); [`Watch`] is its fallback for other processes | opt-in |
+//! | [`ReadUntilTime`], [`ListStreams`] (every aggregate's, or one's) | core's queries | opt-in |
 //! | [`Processed`] | a driver's record of what its handler processed: every stream it holds a position on, which a purge never touches: the tombstone is its next event | opt-in |
-//! | [`Outbox`] | the transactional outbox's relay side, kind-agnostic (entries are written in a [`Write`]) | opt-in |
-//! | [`RuntimeStore`] | the runtime's durable operational state, never an event: [`Suspension`]s, offered through [`EventStore::runtime_store`] | opt-in |
-//! | [`DeadLetterStore`] | dead letters, read and drained per stream or by key (written in a [`Write`]), listed store-wide and read by their [`LetterId`], their replays recorded, and counted per component for its readiness ([`LetterCounts`]) | opt-in |
+//! | [`RuntimeStore`] | the runtime's durable operational state, never an event: [`Suspension`]s, offered through [`Store::runtime_store`] | a coordinator's store ([`Store`]) |
+//! | [`DeadLetterStore`] | dead letters, read and drained per stream or by key (written in a [`Write`]), and listed store-wide in the order of their [`LetterId`]s | opt-in |
 //! | [`Migrations`] | the build's migration set, the store's ledger, `info`, `validate` and `run` (an open runs it unless the host refuses pending migrations) | opt-in |
 //! | [`Backup`] | a copy of the store as one moment, never overwriting | opt-in |
 //! | [`Export`] | every row the store keeps, as stored, at one moment: for carrying a store across a proto generation | opt-in |
@@ -47,24 +34,19 @@
 //!   `wasm32`, where a browser backend's futures need not be. **A native
 //!   backend whose futures are not `Send` is not supported.**
 //! - **dyn.** [`dyn_store`] boxes a port only where a caller holds it as a
-//!   trait object: [`DynReadUntilTime`], [`DynOutbox`], [`DynLetterReads`]
-//!   and [`DynRuntimeStore`].
+//!   trait object: [`DynReadUntilTime`].
 //! - **Shared handles.** `Arc<T>` forwards each port a coordinator or a
 //!   host sharing one store holds through one (the base ports,
-//!   [`ListStreams`], [`Processed`], [`ReadByCorrelation`],
-//!   [`ReadUntilTime`], [`Watch`], [`EditionKnown`], [`CommitNotify`],
-//!   [`DeadLetterStore`], [`RuntimeStore`], [`ReadStore`], [`Outbox`],
-//!   [`Changes`]), and `dyn DynReadUntilTime` is [`ReadUntilTime`] again. [`CommitNotify`] is object-safe as it is: `dyn CommitNotify`
+//!   [`ListStreams`], [`Processed`], [`ReadUntilTime`], [`Watch`], [`CommitNotify`],
+//!   [`DeadLetterStore`], [`RuntimeStore`], [`ReadStore`]),
+//!   and `dyn DynReadUntilTime` is [`ReadUntilTime`] again. [`CommitNotify`] is object-safe as it is: `dyn CommitNotify`
 //!   needs no twin.
 //!
 //! # Features
 //!
 //! - `memory`: [`memory::MemoryStore`], a real backend in memory, held to
-//!   every section of the suite, editions included: for tests, games, and
-//!   anything that needs no durability, and the reference backend for
-//!   what-if and AI experimentation (fork a stream into an edition, run
-//!   steps there, read both timelines, end the edition, and main is
-//!   unchanged).
+//!   every section of the suite: for tests, games, and anything that needs
+//!   no durability.
 //! - `contract`: the conformance suite, [`contract`] and
 //!   [`store_contract!`]. A store whose handles share nothing runs its
 //!   `base` section and leaves the shared-handles capability out
@@ -77,8 +59,8 @@
 //!   `metrics::OpenTelemetry` and `metrics::GlobalOpenTelemetry`, through
 //!   the `opentelemetry` crate (its metrics API only, no SDK and no
 //!   exporter: the application installs its own provider). The one
-//!   dependency it adds, taken because the owner chose OpenTelemetry as
-//!   the metrics API (ruling 2026-12-10), off by default so a crate that
+//!   dependency it adds, the metrics API that applications
+//!   export through, off by default so a crate that
 //!   measures nothing (the router) does not link it.
 //!
 //! # Metrics
@@ -89,21 +71,31 @@
 //! and the coordinators measure through it and this crate is one either
 //! may depend on. [`metrics::Recorder`] keeps every measure for a test.
 //!
-//! [`runtime_readiness::RuntimeConditions`] is a runtime's own readiness
-//! (decision 14.164): the conditions that drain it or restart it, and the
+//! # Time
+//!
+//! [`Time`] is the host's clock, timer and randomness: every part of
+//! angzarr that waits, stamps or jitters takes it from its host, here
+//! beside the ports for the same reason as the metrics. Its clock reads a
+//! [`Timestamp`], jiff's instant. [`time::Inert`] is what a part
+//! given none runs on.
+//!
+//! [`runtime_readiness::RuntimeConditions`] is a runtime's readiness
+//! (decision 14.164): the conditions that hold for it, and the
 //! three `grpc.health.v1` statuses that follow from them, shared by the
 //! runtime that sets them and the server that serves them.
+//!
+//! [Ports and adapters]: https://github.com/angzarr-io/angzarr/blob/main/docs/prior-art.md#ports-and-adapters
 
-mod changes;
+pub mod admission;
 mod error;
 pub mod import;
 pub mod jitter;
 mod notify;
-mod readiness;
 mod runtime_store;
 mod send;
 mod store;
 mod stream;
+pub mod time;
 pub mod tombstone;
 mod wire;
 mod write_lock;
@@ -120,29 +112,24 @@ pub mod faulty;
 #[cfg(feature = "memory")]
 pub mod memory;
 
-pub use changes::{ChangeCursor, Changed, Changes, StreamChange, CHANGES_PAGE};
-pub use dyn_store::{BoxFuture, DynLetterReads, DynOutbox, DynReadUntilTime, DynRuntimeStore};
-pub use error::{Arg, Cause, Recovery, StoreError, Unavailability};
+pub use dyn_store::{BoxFuture, DynReadUntilTime};
+pub use error::{store_error_samples, Arg, Cause, Recovery, StoreError, Unavailability};
 pub use migrate::{
     AppliedMigration, Backup, Migration, MigrationInfo, MigrationStatus, Migrations,
 };
-pub use notify::{CommitNotify, CommitSignal, CommitWait, WeakCommitSignal};
-pub use readiness::{
-    held_at_failure, held_by_letters, letter_holds, Against, CountsAgainst, Holds, LetterCount,
-    LetterCounts,
-};
-pub use runtime_store::{RuntimeStore, Suspension};
+pub use notify::{CommitNotify, CommitSignal, CommitWait, Follower, Touched, WeakCommitSignal};
+pub use runtime_store::{RuntimeStore, Suspended, SuspendedStream, Suspension};
 pub use send::{MaybeSend, MaybeSync, Spawn};
 pub use store::Purge;
 pub use store::{
-    edition_ended, is_ended, is_fork, Append, ChangeToken, DeadLetter, DeadLetterAt, DeadLetterKey,
-    DeadLetterStore, EditionKnown, Editions, EventRead, EventStore, Export, ExportRow, Import,
-    ImportRow, Imported, KeptLetter, LetterId, ListStreams, Mark, Outbox, OutboxEntry,
-    PositionStore, Processed, ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime, Replay,
-    ReplayOutcome, SnapshotStore, Store, Watch, Write, Written, NO_ORIGIN,
+    Append, ChangeToken, DeadLetterStore, EventRead, EventStore, Export, ExportRow, FailedEvent,
+    Import, ImportRow, Imported, Letter, LetterFailure, LetterId, ListStreams, Mark, PositionStore,
+    Processed, ReadStore, ReadUnit, ReadUntilTime, SnapshotStore, Store, Watch, Why, Write,
+    Written, UNNAMED_STORE,
 };
 pub use stream::{Head, PositionKey, Slice, StreamRef};
-pub use wire::{Shape, WireStamp, WireVersion};
+pub use time::{Backoff, SignedDuration, StoredInstant, Time, TimeLimit, Timestamp, WireTime};
+pub use wire::{WireStamp, WireVersion};
 pub use write_lock::{LockHeld, WriteLockHook};
 
 /// The diagnostic crate every error here implements, as the ports use it.
@@ -166,12 +153,11 @@ pub const LOCALES: (&str, &[(&str, &str)]) = (
     include!(concat!(env!("OUT_DIR"), "/locales.rs")),
 );
 
-/// One value of every [`StoreError`] variant, each once, for the catalog
-/// parity test: each one's code must have a message in every locale, using
-/// exactly its args ([`coded_diagnostic::catalog::check`]).
+/// One value of every [`StoreError`] variant, each once, for the catalog parity test: each one's code must have a message
+/// in every locale, using exactly its args
+/// ([`coded_diagnostic::catalog::check`]).
 pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
-    error::samples()
-        .into_iter()
+    (store_error_samples().into_iter())
         .map(|e| Box::new(e) as Box<dyn coded_diagnostic::Diagnostic>)
         .collect()
 }

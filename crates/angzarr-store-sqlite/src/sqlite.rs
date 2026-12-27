@@ -21,54 +21,59 @@
 //! There is no store-wide position (decision 14.35): ordering is per
 //! stream, by sequence.
 
-use std::collections::BTreeMap;
 use std::ops::DerefMut;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::sync::Arc;
 
-use angzarr_ports::angzarr_proto::v1::{
-    Cover, EditionSummary, EventBook, EventMeta, EventPage, EventRef, Sequence, Snapshot,
-};
-use angzarr_ports::angzarr_proto::wire::{self, WireVersion};
-use angzarr_ports::import::ImportPlan;
-#[cfg(feature = "purge")]
-use angzarr_ports::tombstone;
+use angzarr_ports::angzarr_proto::v1::{Cover, EventMeta, EventPage, Snapshot};
+use angzarr_ports::angzarr_proto::wire::WireVersion;
+use angzarr_ports::migrate::latest;
+use angzarr_ports::{BoxFuture, LockHeld, WriteLockHook};
 use angzarr_ports::{
-    edition_ended, is_ended, is_fork, Append, ChangeCursor, ChangeToken, Changed, Changes,
-    CommitNotify, CommitSignal, CommitWait, DeadLetter, DeadLetterKey, DeadLetterStore, Editions,
-    EventStore, Export, ExportRow, Head, Import, ImportRow, Imported, KeptLetter, LetterCounts,
-    LetterId, ListStreams, Mark, Outbox, OutboxEntry, PositionKey, PositionStore, Processed,
-    ReadByCorrelation, ReadStore, ReadUnit, ReadUntilTime, Replay, RuntimeStore, Slice,
-    SnapshotStore, StoreError, StreamChange, StreamRef, Suspension, Uuid, Watch, WireStamp, Write,
-    Written,
+    Cause, ChangeToken, CommitNotify, CommitSignal, CommitWait, DeadLetterStore, EventStore,
+    Export, ExportRow, Follower, Head, Import, ImportRow, Imported, Letter, LetterId, ListStreams,
+    PositionKey, PositionStore, Processed, ReadStore, ReadUnit, ReadUntilTime, RuntimeStore,
+    SignedDuration, Slice, SnapshotStore, StoreError, StreamRef, Suspended, Suspension, TimeLimit,
+    Timestamp, Touched, Uuid, Watch, WireStamp, Write, Written,
 };
-use angzarr_ports::{Cause, LockHeld, WriteLockHook};
-use prost::Message;
-use prost_types::Timestamp;
-use sea_query::{InsertStatement, SelectStatement, SqliteQueryBuilder};
-use sea_query_binder::SqlxBinder;
+use angzarr_store_sql::{Dialect, Listed, Session, SqlStatement};
+use sea_query::{Alias, Cond, Condition, Expr, ExprTrait as _, Func, SimpleExpr};
 use sqlx::migrate::Migrator;
 use sqlx::sqlite::{SqliteConnection, SqlitePool, SqliteRow};
-use sqlx::{Connection, Database, Row, Sqlite, Transaction, TransactionManager};
+use sqlx::{Connection, Database, Row, Sqlite, Transaction};
+use sqlx_core::transaction::TransactionManager;
 
 use crate::connections::{Held, SqliteConnections};
 use crate::error::{
-    bad_root, damaged, no_data_version, unavailable, undecodable, undecodable_text, Damage,
-    SqlError,
+    another_store, bad_column, bad_identity, bad_root, damaged, no_data_version, unasked,
+    unavailable, undecodable, Damage, Driven, SqlError,
 };
-use crate::returns::Taken;
-use crate::statements::StoredKey;
+use crate::returns::{HandOver, Taken};
+use crate::schema::Events;
 use crate::{statements, Integrity};
-use angzarr_store_sql::{rows, Dialect};
 
-/// SQLite's dialect of the SQL stores' statements: rendered by sea-query's
-/// SQLite builder, main's edition stored as `''` (SQLite keeps NULLs
-/// distinct in a key), its decoding faults this crate's errors, and its
-/// own forms of the dialect's hooks (`statements`).
+/// SQLite's words in the SQL stores' statements, and this crate's errors in
+/// their answers.
 pub struct SqliteDialect;
 
 impl Dialect for SqliteDialect {
-    type Builder = SqliteQueryBuilder;
+    const RANDOM_IDENTITY: &'static str = "randomblob(16)";
+    const PAYLOAD_FORMAT: Option<&'static str> = None;
+
+    fn next_id() -> SimpleExpr {
+        None::<i64>.into()
+    }
+
+    fn page_holds(marker: Vec<u8>) -> Condition {
+        let found = Func::cust(Alias::new("instr"))
+            .arg(Expr::col(Events::Page))
+            .arg(marker);
+        Cond::all().add(Expr::expr(found).gt(statements::literal(0)))
+    }
+
+    fn unavailable(error: sqlx::Error) -> StoreError {
+        unavailable(error)
+    }
 
     fn unbuildable(error: sea_query::error::Error) -> StoreError {
         unavailable(error)
@@ -78,28 +83,16 @@ impl Dialect for SqliteDialect {
         bad_root(length)
     }
 
+    fn bad_identity(length: Option<usize>) -> StoreError {
+        length.map_or_else(no_data_version, bad_identity)
+    }
+
     fn undecodable(detail: String) -> Cause {
-        undecodable_text(detail)
+        undecodable(detail)
     }
 
-    fn bad_dead_letter_place(kind: u64, length: usize) -> Cause {
-        SqlError::BadDeadLetterPlace { kind, length }.cause()
-    }
-
-    fn bad_replay_outcome(outcome: String) -> Cause {
-        SqlError::BadReplayOutcome { outcome }.cause()
-    }
-
-    fn put_position(owner: &str, mark: Mark<'_>) -> Result<InsertStatement, StoreError> {
-        statements::put_position(owner, mark)
-    }
-
-    fn streams_after(
-        aggregate: Option<&str>,
-        after: Option<&StoredKey>,
-        count: u64,
-    ) -> SelectStatement {
-        statements::streams_after(aggregate, after, count)
+    fn bad_column(column: &str) -> Cause {
+        bad_column(column)
     }
 }
 
@@ -114,17 +107,18 @@ pub(crate) static MIGRATOR: Migrator = sqlx::migrate!("./migrations/sqlite");
 /// unit of work holds the lock for milliseconds; five seconds outlasts a
 /// queue of many processes' units, and is short enough that a lock held by
 /// something stuck surfaces as an error rather than a hang.
-pub const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
+pub const BUSY_TIMEOUT: SignedDuration = SignedDuration::from_secs(5);
 
 /// A store in one SQLite database: a handle over the connections the host
 /// gave it ([`SqliteConnections`]), and the build's migrations.
 pub struct SqliteStore {
     conn: Conn,
     migrator: &'static Migrator,
-    /// Where a test holds a transaction open, between its `BEGIN` and its
-    /// `COMMIT`.
-    #[cfg(test)]
-    pub(crate) stall: stall::Stall,
+    /// Its name in the runtime's readiness ([`EventStore::name`]).
+    name: String,
+    /// What a call's transaction tells as it reaches its [`Point`], between
+    /// its `BEGIN` and its `COMMIT`, and waits on: none of the store's own.
+    pub(crate) midway: Option<Arc<dyn Midway>>,
 }
 
 /// A handle's connections, the host's ([`SqliteConnections`]), so no call
@@ -138,6 +132,11 @@ pub struct SqliteStore {
 pub(crate) struct Conn {
     held: SqliteConnections,
     sent: AtomicU64,
+    /// The highest migration of the build's.
+    latest: u64,
+    /// How a failed transaction's connection is taken out of it: the
+    /// store's own [`Statement`], unless a test fails it.
+    pub(crate) rollback: Arc<dyn Rollback>,
 }
 
 impl Conn {
@@ -147,17 +146,21 @@ impl Conn {
         Ok(Exec {
             conn: self.acquire().await?,
             sent: &self.sent,
+            touched: Vec::new(),
         })
     }
 
     /// `body` in one `BEGIN IMMEDIATE` transaction on a connection of the
-    /// calls' pool, committed once it succeeds and the commit then pushed
-    /// to the followers of every store over these connections. Rolled back
-    /// however else it ends: an error returned, by an explicit `ROLLBACK`
-    /// before the call answers ([`Conn::rolled_back`]); a panic, or this
-    /// future dropped anywhere before the commit, by dropping the
+    /// calls' pool, committed once it succeeds and the commit then handed,
+    /// with the streams it touched and their events ([`Exec::touched`]), to the followers of
+    /// every store over these connections: every commit a follower hears of
+    /// is made here. This future dropped while its `COMMIT` runs, the
+    /// connection tells them ([`HandOver`]). Rolled back however else it
+    /// ends: an error returned, by an explicit `ROLLBACK` before the call
+    /// answers ([`Conn::rolled_back`]); a panic, or this future dropped
+    /// anywhere before the commit, by dropping the
     /// transaction uncommitted, which rolls it back before its connection
-    /// goes back to the pool (sqlx-core 0.8.6's `Transaction` drop and pool
+    /// goes back to the pool (sqlx-core 0.9.1's `Transaction` drop and pool
     /// return; the invariant is [`pool`]'s).
     async fn written<T>(
         &self,
@@ -174,33 +177,102 @@ impl Conn {
         hook: Option<&dyn WriteLockHook>,
         body: impl AsyncFnOnce(&mut Exec<'_, Transaction<'_, Sqlite>>) -> Result<T, StoreError>,
     ) -> Result<T, StoreError> {
-        let mut conn = self.acquire().await?;
+        self.written_on(&mut self.acquire().await?, hook, body)
+            .await
+    }
+
+    /// [`Conn::written_hooked`] on `conn`, one of the calls' pool.
+    async fn written_on<T>(
+        &self,
+        conn: &mut Taken,
+        hook: Option<&dyn WriteLockHook>,
+        body: impl AsyncFnOnce(&mut Exec<'_, Transaction<'_, Sqlite>>) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
         self.sent.fetch_add(1, Ordering::Relaxed);
-        let tx = conn
+        let (running, hand_over) = conn.committing();
+        let tx = running
             .begin_with("BEGIN IMMEDIATE")
             .await
             .map_err(unavailable)?;
         let held = LockHeld::taken(hook);
-        let done = self.committed(tx, body).await;
-        let done = self.ended(&mut conn, done).await;
+        let signal = &self.held.held().signal;
+        let ending = |touched| {
+            *hand_over = Some(HandOver {
+                signal: signal.clone(),
+                touched,
+            });
+        };
+        let body = async |ex: &mut Exec<'_, Transaction<'_, Sqlite>>| {
+            self.known(ex).await?;
+            body(ex).await
+        };
+        let done = self.committed(tx, body, ending).await;
+        let hand_over = conn.committing().1.take();
+        let done = self.ended(conn, done).await;
         drop(held);
         let done = done?;
-        self.held.held().signal.notify();
+        if let Some(hand_over) = hand_over {
+            hand_over.tell();
+        }
         Ok(done)
+    }
+
+    /// [`Conn::written`], and no byte of what it deleted left in the
+    /// database's files: deleted with `secure_delete` on, whoever made the
+    /// connection, then the write-ahead log, which holds the frames that
+    /// first wrote it, moved into the file and cut to nothing.
+    ///
+    /// The log is emptied without waiting. A reader, a writer or another
+    /// checkpoint stops it, and SQLite would hold every writer off for the
+    /// busy timeout meanwhile, so it is tried once, on a connection waiting
+    /// on no lock. Stopped, or failed, it is left to the next such write,
+    /// one that deletes nothing included, or to the close: the write has
+    /// landed and no read sees what it deleted, so that is its answer.
+    #[cfg(feature = "purge")]
+    async fn erased<T>(
+        &self,
+        body: impl AsyncFnOnce(&mut Exec<'_, Transaction<'_, Sqlite>>) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        let mut conn = self.acquire().await?;
+        self.sent.fetch_add(1, Ordering::Relaxed);
+        sqlx::query("PRAGMA secure_delete = ON")
+            .execute(&mut *conn)
+            .await
+            .map_err(unavailable)?;
+        let done = self.written_on(&mut conn, None, body).await?;
+        let _ = self.log_emptied(&mut conn).await;
+        Ok(done)
+    }
+
+    /// The write-ahead log emptied on `conn`, once and waiting on nothing
+    /// ([`Conn::erased`]); without a log (a rollback journal, a database in
+    /// memory) SQLite does nothing.
+    #[cfg(feature = "purge")]
+    async fn log_emptied(&self, conn: &mut Taken) -> Result<(), sqlx::Error> {
+        // Three here, and the timeout given back on the way back.
+        self.sent.fetch_add(4, Ordering::Relaxed);
+        sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
+            .execute(conn.waiting_on_no_lock().await?)
+            .await
+            .map(drop)
     }
 
     /// `done`, a transaction's outcome on `conn`; when it failed, the
     /// connection first rolled back ([`Conn::rolled_back`]), and a failure
-    /// to roll back answered in its place.
+    /// to roll back answered after the transaction's, never in its place
+    /// ([`StoreError::then`]: the transaction's failure is the cause).
     async fn ended<T>(
         &self,
         conn: &mut SqliteConnection,
         done: Result<T, StoreError>,
     ) -> Result<T, StoreError> {
-        if done.is_err() {
-            self.rolled_back(conn).await?;
+        let Err(failed) = done else {
+            return done;
+        };
+        match self.rolled_back(conn).await {
+            Ok(()) => Err(failed),
+            Err(rollback) => Err(failed.then(rollback)),
         }
-        done
     }
 
     /// `conn` out of the transaction a failure left, by an explicit
@@ -212,27 +284,15 @@ impl Conn {
     /// its whole transaction on a connection outside any.
     ///
     /// The dropped transaction's own `ROLLBACK`, queued on the connection's
-    /// thread, runs before this one. sqlx counts the transaction open
-    /// until a `ROLLBACK` of its own succeeds (sqlx-sqlite 0.8.6,
-    /// `Command::Rollback`), so where SQLite ended it first, and sqlx would
-    /// otherwise roll back a transaction that is not there at every later
-    /// take of the connection, one `BEGIN` gives sqlx's `ROLLBACK` a
-    /// transaction to end.
+    /// thread, runs before this one; where SQLite ended the transaction
+    /// first, sqlx's count of it ends there too (sqlx-sqlite 0.9.1,
+    /// `Command::Rollback`, outside any transaction), so the connection
+    /// comes out of the failure outside any. Where it does not (sqlx's
+    /// rollback failed with the transaction still open) and this one fails
+    /// too, that failure is answered, after the transaction's own.
     async fn rolled_back(&self, conn: &mut SqliteConnection) -> Result<(), StoreError> {
         self.sent.fetch_add(1, Ordering::Relaxed);
-        // Fails, harmlessly, where the transaction has ended already.
-        sqlx::query("ROLLBACK").execute(&mut *conn).await.ok();
-        if <Sqlite as Database>::TransactionManager::get_transaction_depth(conn) > 0 {
-            self.sent.fetch_add(2, Ordering::Relaxed);
-            sqlx::query("BEGIN")
-                .execute(&mut *conn)
-                .await
-                .map_err(unavailable)?;
-            <Sqlite as Database>::TransactionManager::rollback(conn)
-                .await
-                .map_err(unavailable)?;
-        }
-        Ok(())
+        self.rollback.rolled_back(conn).await.map_err(unavailable)
     }
 
     /// `body` in one deferred `BEGIN` on a connection of the calls' pool,
@@ -245,21 +305,83 @@ impl Conn {
         let mut conn = self.acquire().await?;
         self.sent.fetch_add(1, Ordering::Relaxed);
         let tx = conn.begin().await.map_err(unavailable)?;
-        let done = self.committed(tx, body).await;
+        let done = self.committed(tx, body, |_| {}).await;
         self.ended(&mut conn, done).await
     }
 
-    /// `body` on `tx`, then its `COMMIT`.
+    /// A test write on `conn`: the store's identity changed and changed
+    /// back, committed, telling no follower and marking no change, for
+    /// nothing changed; rolled back as [`Conn::written`] is where it fails.
+    /// `opened` for it, `conn` may have reached another file than the
+    /// store's: one whose identity is not the store's own is not written.
+    async fn tested(&self, conn: &mut SqliteConnection, opened: bool) -> Result<(), StoreError> {
+        self.sent.fetch_add(1, Ordering::Relaxed);
+        let tx = conn
+            .begin_with("BEGIN IMMEDIATE")
+            .await
+            .map_err(unavailable)?;
+        let body = async |ex: &mut Exec<'_, Transaction<'_, Sqlite>>| {
+            self.known(ex).await?;
+            let identity = ex.identity().await?;
+            if opened && identity != self.own_identity().await? {
+                return Err(another_store());
+            }
+            ex.tested(identity).await
+        };
+        let done = self.committed(tx, body, |_| {}).await;
+        self.ended(conn, done).await
+    }
+
+    /// Refused where a newer release has brought the store to its own format, one
+    /// with no ledger or stamp that this build can ask among them:
+    /// asked under the write lock, so none does between this and the commit.
+    /// One statement, of the newest row of the ledger and the one row of the
+    /// stamp; none in memory, where nothing else reaches the store.
+    // @spec STORE-FORMAT-001
+    async fn known(&self, ex: &mut Exec<'_, Transaction<'_, Sqlite>>) -> Result<(), StoreError> {
+        if self.held.held().in_memory {
+            return Ok(());
+        }
+        let asked = ex.asked(statements::format()).await;
+        let rows = asked.map_err(|error| unasked(error, unavailable))?;
+        let row = rows.first().ok_or_else(no_data_version)?;
+        let applied: Option<i64> = row.try_get(0).map_err(unavailable)?;
+        let wire: Option<i64> = row.try_get(1).map_err(unavailable)?;
+        let newer =
+            |found: Option<i64>, known: u64| found.is_some_and(|n| n.unsigned_abs() > known);
+        match newer(applied, self.latest) || newer(wire, u64::from(WireVersion::CURRENT.0)) {
+            true => Err(StoreError::FormatChanged),
+            false => Ok(()),
+        }
+    }
+
+    /// The identity of the file the store's own connections reach, read on
+    /// the watch's: never one of the calls', which a store with a single
+    /// one could be waiting for.
+    async fn own_identity(&self) -> Result<Uuid, StoreError> {
+        let mut own = Exec {
+            conn: self.watching().await?,
+            sent: &self.sent,
+            touched: Vec::new(),
+        };
+        own.identity().await
+    }
+
+    /// `body` on `tx`, then its `COMMIT`, `ending` given the streams it
+    /// touched before that is sent.
     async fn committed<T>(
         &self,
         tx: Transaction<'_, Sqlite>,
         body: impl AsyncFnOnce(&mut Exec<'_, Transaction<'_, Sqlite>>) -> Result<T, StoreError>,
+        ending: impl FnOnce(Vec<Touched>),
     ) -> Result<T, StoreError> {
         let mut ex = Exec {
             conn: tx,
             sent: &self.sent,
+            touched: Vec::new(),
         };
         let done = body(&mut ex).await?;
+        ending(std::mem::take(&mut ex.touched));
         ex.count();
         ex.conn.commit().await.map_err(unavailable)?;
         Ok(done)
@@ -337,7 +459,8 @@ impl SqliteStore {
     }
 
     /// The store over `connections`, the host's: it reads and writes with
-    /// them and opens none of its own. Several stores over the same
+    /// them and opens none of its own, but for a test write where they were
+    /// given the way to ([`EventStore::probe`]). Several stores over the same
     /// connections (or clones of them) share them, and their commit signal.
     pub fn over(connections: SqliteConnections) -> SqliteStore {
         SqliteStore::on(connections, &MIGRATOR)
@@ -345,14 +468,17 @@ impl SqliteStore {
 
     /// The store over `connections`, under `migrator`.
     pub(crate) fn on(connections: SqliteConnections, migrator: &'static Migrator) -> SqliteStore {
+        let name = connections.name();
         SqliteStore {
             conn: Conn {
                 held: connections,
                 sent: AtomicU64::new(0),
+                latest: latest(&crate::migrations::build(migrator)),
+                rollback: Arc::new(Statement),
             },
             migrator,
-            #[cfg(test)]
-            stall: stall::Stall::default(),
+            name,
+            midway: None,
         }
     }
 
@@ -376,24 +502,18 @@ impl SqliteStore {
         &self.conn.held.held().signal
     }
 
-    /// `done`, and a commit pushed to the followers of every store over
-    /// these connections if it succeeded.
-    fn pushed<T>(&self, done: Result<T, StoreError>) -> Result<T, StoreError> {
-        if done.is_ok() {
-            self.signal().notify();
-        }
-        done
-    }
-
     /// Close the store's connections and wait until each is closed
     /// ([`SqliteConnections::close`]): SQLite's last close of a file in WAL
     /// checkpoints the WAL into the file and removes it, so once this
     /// returns the file is whole on its own (no `-wal` beside it, unless
     /// another connection still holds the file). Every other store over the
-    /// same connections is closed with them. Dropping a handle instead
-    /// leaves the connections to the host, who holds them. A read unit
-    /// borrows the handle, so none is open.
-    pub async fn close(self) -> Result<(), StoreError> {
+    /// same connections is closed with them, so a host closes a store it
+    /// shares (an `Arc` it handed an application) through any handle, once
+    /// nothing it shares it with still uses it. Dropping a handle instead
+    /// leaves the connections to the host, who holds them. The close waits
+    /// for every connection to come back, a read unit's included, so a
+    /// caller holding one open never closes the store under it.
+    pub async fn close(&self) -> Result<(), StoreError> {
         self.conn.held.close().await;
         Ok(())
     }
@@ -408,24 +528,22 @@ impl SqliteStore {
     }
 
     /// Every snapshot removed: snapshots are a cache, so the next load of each
-    /// stream replays it whole and its next write stores a fresh one. How many
-    /// were removed.
+    /// stream replays it whole and a later write stores a fresh one. How many were
+    /// removed.
     pub async fn purge_snapshots(&self) -> Result<u64, StoreError> {
-        let removed = self
-            .conn
-            .exec()
-            .await?
-            .execute(statements::delete_snapshots())
-            .await;
-        self.pushed(removed)
+        self.conn
+            .written(async |ex| ex.execute(statements::delete_snapshots()).await)
+            .await
     }
 
-    /// Re-encode every page and snapshot an older wire package wrote as the
-    /// current one, in one transaction, and raise the stamp's `oldest` to
+    /// Re-encode every page and snapshot an older wire
+    /// package wrote as the current one, in one transaction, and raise the stamp's `oldest` to
     /// the current version. Reading never needs it: an old row is decoded as
     /// its own version; it is for the day a decoder is retired.
     pub async fn rewrite_to_current(&self) -> Result<crate::WireRewritten, StoreError> {
-        crate::stamp::rewrite(&mut *self.connection().await?).await
+        self.conn
+            .written(async |ex| crate::stamp::rewrite(&mut ex.conn).await)
+            .await
     }
 
     /// Whether the database file is sound: SQLite's `PRAGMA
@@ -461,7 +579,7 @@ impl SqliteStore {
 /// database: what it says of its result and its failures holds here.
 pub(crate) async fn integrity(conn: &mut SqliteConnection) -> Result<Integrity, StoreError> {
     let (sql, values) = statements::sqlite(&statements::integrity_check());
-    let reported: Vec<String> = match sqlx::query_scalar_with(&sql, values)
+    let reported: Vec<String> = match sqlx::query_scalar_with(sql, values)
         .fetch_all(&mut *conn)
         .await
     {
@@ -478,139 +596,61 @@ pub(crate) async fn integrity(conn: &mut SqliteConnection) -> Result<Integrity, 
     })
 }
 
-#[cfg(test)]
-pub(crate) use pausing::pause;
-
-/// A pause, for the tests' racing writers.
-#[cfg(test)]
-mod pausing {
-    use std::future::Future;
-    use std::pin::Pin;
-    use std::sync::{Arc, Mutex, PoisonError};
-    use std::task::{Context, Poll, Waker};
-    use std::time::{Duration, Instant};
-
-    /// A future ready once `duration` has passed. The crate drives no
-    /// runtime and so has no timer to ask for: a thread sleeps the time out
-    /// and wakes the task.
-    pub(crate) fn pause(duration: Duration) -> Pause {
-        Pause {
-            until: Instant::now() + duration,
-            waker: None,
-        }
-    }
-
-    /// See [`pause`].
-    pub(crate) struct Pause {
-        until: Instant,
-        /// The task to wake, shared with the sleeping thread once it is
-        /// started.
-        waker: Option<Arc<Mutex<Option<Waker>>>>,
-    }
-
-    impl Future for Pause {
-        type Output = ();
-
-        fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-            if Instant::now() >= self.until {
-                return Poll::Ready(());
-            }
-            let waker = Some(cx.waker().clone());
-            match &self.waker {
-                Some(shared) => *shared.lock().unwrap_or_else(PoisonError::into_inner) = waker,
-                None => {
-                    let shared = Arc::new(Mutex::new(waker));
-                    let woken = Arc::clone(&shared);
-                    let until = self.until;
-                    std::thread::spawn(move || {
-                        std::thread::sleep(until.saturating_duration_since(Instant::now()));
-                        let waker = woken.lock().unwrap_or_else(PoisonError::into_inner).take();
-                        if let Some(waker) = waker {
-                            waker.wake();
-                        }
-                    });
-                    self.waker = Some(shared);
-                }
-            }
-            Poll::Pending
-        }
-    }
+/// Where a call's transaction stands as it tells its [`Midway`]: its work
+/// done, between its `BEGIN` and its `COMMIT`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Point {
+    /// A write's (`EventStore::write`), its rows inserted, not committed.
+    Write,
+    /// A read of more than one statement (`EventStore::read` of a range),
+    /// its pages read, the transaction still open.
+    Read,
+    /// A purge's, its rows deleted and its tombstone inserted.
+    #[cfg(feature = "purge")]
+    Purge,
 }
 
-/// A hold inside a transaction, for the tests that cancel, panic or race
-/// a call while it is between its `BEGIN` and its `COMMIT`: no timing.
+/// Told by a call's transaction as it reaches a [`Point`], and waited on
+/// there, before the transaction commits. A store has none of its own; a
+/// test's holds the transaction open to cancel, panic or race the call
+/// inside it (`stall.test.rs`), with no timing.
+pub(crate) trait Midway: Send + Sync {
+    /// The transaction is at `point`: it goes on once this ends.
+    fn reached(&self, point: Point) -> BoxFuture<'_, ()>;
+}
+
 #[cfg(test)]
-pub(crate) mod stall {
-    use std::sync::{Arc, Mutex, PoisonError};
+#[path = "stall.test.rs"]
+pub(crate) mod stall;
 
-    use tokio::sync::Notify;
+/// How a failed transaction's connection is taken out of it
+/// ([`Conn::rolled_back`]): the store's own is [`Statement`]. A test's
+/// fails it, which SQLite gives no way to force, to prove what a failed
+/// rollback answers.
+pub(crate) trait Rollback: Send + Sync {
+    /// `conn` out of its failed transaction; a failure only where the
+    /// transaction is still open.
+    fn rolled_back<'c>(
+        &'c self,
+        conn: &'c mut SqliteConnection,
+    ) -> BoxFuture<'c, Result<(), sqlx::Error>>;
+}
 
-    /// The transactions a test can hold.
-    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-    pub(crate) enum Point {
-        /// A write's (`EventStore::write`), its rows inserted, not committed.
-        Write,
-        /// A read of more than one statement (`EventStore::read` of a
-        /// range), its pages read, the transaction still open.
-        Read,
-        /// A purge's, its rows deleted and its tombstone inserted.
-        #[cfg(feature = "purge")]
-        Purge,
-    }
+/// An explicit `ROLLBACK`, which fails, harmlessly, where the transaction
+/// has ended already: that failure is no failure.
+pub(crate) struct Statement;
 
-    /// What a held transaction does once it is let go.
-    #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-    pub(crate) enum Then {
-        /// Runs on to its end.
-        Continue,
-        /// Panics, still inside the transaction.
-        Panic,
-    }
-
-    /// The one hold armed, if any: the first transaction to reach its
-    /// point takes it, and every other passes.
-    #[derive(Default)]
-    pub(crate) struct Stall(Mutex<Option<(Point, Arc<Held>)>>);
-
-    /// A hold: `reached` once a transaction is held, `release` to let it go.
-    pub(crate) struct Held {
-        pub(crate) reached: Notify,
-        pub(crate) release: Notify,
-        then: Then,
-    }
-
-    impl Stall {
-        /// Hold the next transaction to reach `point`.
-        pub(crate) fn arm(&self, point: Point, then: Then) -> Arc<Held> {
-            let held = Arc::new(Held {
-                reached: Notify::new(),
-                release: Notify::new(),
-                then,
-            });
-            *self.0.lock().unwrap_or_else(PoisonError::into_inner) =
-                Some((point, Arc::clone(&held)));
-            held
-        }
-
-        /// Hold here if a hold is armed at `point`.
-        pub(crate) async fn at(&self, point: Point) {
-            let taken = {
-                let mut armed = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-                match armed.take() {
-                    Some((at, held)) if at == point => Some(held),
-                    other => {
-                        *armed = other;
-                        None
-                    }
-                }
-            };
-            let Some(held) = taken else {
-                return;
-            };
-            held.reached.notify_one();
-            held.release.notified().await;
-            assert!(held.then == Then::Continue, "held at {point:?} to panic");
-        }
+impl Rollback for Statement {
+    fn rolled_back<'c>(
+        &'c self,
+        conn: &'c mut SqliteConnection,
+    ) -> BoxFuture<'c, Result<(), sqlx::Error>> {
+        Box::pin(async move {
+            match sqlx::query("ROLLBACK").execute(&mut *conn).await {
+                Err(error) if conn.is_in_transaction() => Err(error),
+                _ => Ok(()),
+            }
+        })
     }
 }
 
@@ -618,60 +658,11 @@ pub(crate) mod stall {
 /// anything else in its schema.
 pub(crate) async fn empty(conn: &mut SqliteConnection) -> Result<bool, StoreError> {
     let (sql, values) = statements::sqlite(&statements::schema_entries());
-    let entries: i64 = sqlx::query_scalar_with(&sql, values)
+    let entries: i64 = sqlx::query_scalar_with(sql, values)
         .fetch_one(&mut *conn)
         .await
         .map_err(opening)?;
     Ok(entries == 0)
-}
-
-/// An event row as stored: aggregate, edition, root, sequence, page.
-type StoredRow = (String, String, Vec<u8>, i64, Vec<u8>);
-
-/// Fill the events' correlation and time columns from their pages, once:
-/// what migration 0003 added, which SQL cannot fill (it decodes a page).
-/// Run under the migration's lock, the first time a store migrates the
-/// file past 0003, and marked done, so a reopen scans nothing again.
-pub(crate) async fn backfill(conn: &mut SqliteConnection) -> Result<(), StoreError> {
-    let (sql, values) =
-        statements::sqlite(&statements::backfill_done(statements::EVENTS_META_BACKFILL));
-    let done: i64 = sqlx::query_scalar_with(&sql, values)
-        .fetch_one(&mut *conn)
-        .await
-        .map_err(unavailable)?;
-    if done != 0 {
-        return Ok(());
-    }
-    let (sql, values) = statements::sqlite(&statements::unfilled());
-    let unfilled: Vec<StoredRow> = sqlx::query_as_with(&sql, values)
-        .fetch_all(&mut *conn)
-        .await
-        .map_err(unavailable)?;
-    for (aggregate, edition, root, sequence, bytes) in unfilled {
-        let cover = rows::cover::<SqliteDialect>(&aggregate, edition.clone(), &root)?;
-        // The wire column may not be stamped yet: the page's own shape says
-        // how to read it.
-        let wire = i64::from(
-            wire::shape_of_page(&bytes)
-                .version()
-                .unwrap_or(WireVersion::CURRENT)
-                .0,
-        );
-        let page = rows::page::<SqliteDialect>(&cover, sequence, wire, &bytes)?;
-        let fill = statements::fill((aggregate, edition, root), sequence, &page);
-        let (sql, values) = statements::sqlite(&fill);
-        sqlx::query_with(&sql, values)
-            .execute(&mut *conn)
-            .await
-            .map_err(unavailable)?;
-    }
-    let ran = statements::backfill_ran(statements::EVENTS_META_BACKFILL);
-    let (sql, values) = statements::sqlite(&ran);
-    sqlx::query_with(&sql, values)
-        .execute(&mut *conn)
-        .await
-        .map_err(unavailable)?;
-    Ok(())
 }
 
 /// Move a file into WAL mode. WAL is the file's own, kept across
@@ -680,7 +671,7 @@ pub(crate) async fn backfill(conn: &mut SqliteConnection) -> Result<(), StoreErr
 /// once if any connection holds a lock, so after such a failure `BEGIN
 /// EXCLUSIVE` waits (the busy timeout) until none does, lets go, and the
 /// move is tried again. It cannot run inside a transaction, so it runs
-/// before migrating, tried `attempts` times. A file system that cannot
+/// before or after migrating, tried `attempts` times. A file system that cannot
 /// hold WAL's shared memory leaves the file in its rollback journal, where
 /// the store still works and a reader waits only on a writer's commit.
 pub(crate) async fn into_wal(
@@ -734,7 +725,7 @@ fn primary_code(error: &sqlx::Error) -> Option<i32> {
 pub(crate) fn opening(error: sqlx::Error) -> StoreError {
     match primary_code(&error) {
         Some(code @ (SQLITE_CORRUPT | SQLITE_NOTADB)) => damaged(
-            crate::error::Driven::errno(&error).unwrap_or(code as u64),
+            Driven::errno(&error).unwrap_or(code as u64),
             error
                 .as_database_error()
                 .map_or_else(String::new, |e| e.message().to_string()),
@@ -754,563 +745,89 @@ const SQLITE_NOTADB: i32 = 26;
 
 // ------------------------------------------------------------ the ports
 //
-// Every port and capability. Editions are per-stream forks: an edition
-// stream's first own event is its fork (an `EditionCreated` meta-event,
-// `is_fork`), it reads its parent's timeline below its fork (main, or an
-// edition read the same way; decision 14.142), then its own; a write of
-// anything else to an unforked one is refused. An edition exists while a
-// fork of it remains (no table names one): `Editions` lists them from the
-// fork rows and removes an edition stream's rows, and the opt-in
-// `EditionKnown` is derived from the listing.
-
-/// Whether `page` is a purge's tombstone.
-#[cfg(feature = "purge")]
-fn closes(page: &EventPage) -> bool {
-    tombstone::is(page)
-}
-
-/// Whether `page` is a purge's tombstone: never, with no purge.
-#[cfg(not(feature = "purge"))]
-fn closes(_page: &EventPage) -> bool {
-    false
-}
+// Every port and capability.
 
 /// Statements run on one connection, each counted.
 struct Exec<'a, C> {
     conn: C,
     sent: &'a AtomicU64,
+    /// The streams its commit hands to the store's followers.
+    touched: Vec<Touched>,
 }
 
-impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
+impl<C> Exec<'_, C>
+where
+    C: DerefMut<Target = SqliteConnection> + Send,
+{
     fn count(&self) {
         self.sent.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// The rows `statement` answers.
-    async fn rows(&mut self, statement: impl SqlxBinder) -> Result<Vec<SqliteRow>, StoreError> {
+    /// The rows `statement` answers, or why SQLite answers none.
+    async fn asked(&mut self, statement: impl SqlStatement) -> Result<Vec<SqliteRow>, sqlx::Error> {
         let (sql, values) = statements::sqlite(&statement);
         self.count();
-        sqlx::query_with(&sql, values)
+        sqlx::query_with(sql, values)
             .fetch_all(&mut *self.conn)
             .await
-            .map_err(unavailable)
+    }
+}
+
+/// What the SQL stores do on a connection, SQLite's part. A write holds
+/// SQLite's one write lock, so what it reads stays as it is until it ends.
+impl<C> Session for Exec<'_, C>
+where
+    C: DerefMut<Target = SqliteConnection> + Send,
+{
+    type Dialect = SqliteDialect;
+    type Row = SqliteRow;
+
+    async fn rows(&mut self, statement: impl SqlStatement) -> Result<Vec<SqliteRow>, StoreError> {
+        self.asked(statement).await.map_err(unavailable)
     }
 
-    /// `statement` run: how many rows it changed.
-    async fn execute(&mut self, statement: impl SqlxBinder) -> Result<u64, StoreError> {
+    async fn execute(&mut self, statement: impl SqlStatement) -> Result<u64, StoreError> {
         let (sql, values) = statements::sqlite(&statement);
         self.count();
-        let done = sqlx::query_with(&sql, values)
+        let done = sqlx::query_with(sql, values)
             .execute(&mut *self.conn)
             .await
             .map_err(unavailable)?;
         Ok(done.rows_affected())
     }
 
-    /// `(sequence, page, wire)` rows as `stream`'s pages.
-    async fn pages(
-        &mut self,
-        stream: StreamRef<'_>,
-        statement: impl SqlxBinder,
-    ) -> Result<Vec<EventPage>, StoreError> {
-        let cover = stream.to_cover();
-        let mut pages = Vec::new();
-        for row in self.rows(statement).await? {
-            let sequence: i64 = row.try_get(0).map_err(unavailable)?;
-            let bytes: Vec<u8> = row.try_get(1).map_err(unavailable)?;
-            let wire: i64 = row.try_get(2).map_err(unavailable)?;
-            pages.push(rows::page::<SqliteDialect>(&cover, sequence, wire, &bytes)?);
-        }
-        Ok(pages)
+    fn touch(&mut self, stream: StreamRef<'_>, written: &[EventPage]) {
+        self.touched
+            .push(Touched::wrote(stream.to_cover(), written));
     }
 
-    /// The stream's head as read in its edition: one past its last page,
-    /// and that page's instant.
-    async fn head(&mut self, stream: StreamRef<'_>) -> Result<Head, StoreError> {
-        Ok(head_after(self.last(stream).await?.as_ref()))
-    }
-
-    /// The stream's last page as read in its edition, if any.
-    async fn last(&mut self, stream: StreamRef<'_>) -> Result<Option<EventPage>, StoreError> {
-        let mut last = self.pages(stream, statements::last(stream)).await?;
-        Ok(last.pop())
-    }
-
-    /// Whether `stream`, an edition's, has ended (decision 14.129): its
-    /// own last page is its `EditionEnded`, or a purge's tombstone right
-    /// after it (a purge keeps the end; decision 14.144). Main never ends.
-    async fn ended(&mut self, stream: StreamRef<'_>) -> Result<bool, StoreError> {
-        if stream.edition.is_none() {
-            return Ok(false);
-        }
-        let last = self.pages(stream, statements::own_last_two(stream)).await?;
-        Ok(match last.as_slice() {
-            [end, ..] if is_ended(end) => true,
-            [closed, end] => closes(closed) && is_ended(end),
-            _ => false,
-        })
-    }
-
-    /// The pages `from <= sequence < to`, with the stream's head. A read to
-    /// the end is one statement ([`Exec::read_to_end`]); a bounded one the
-    /// range and then the head, the caller's transaction making them one
-    /// moment.
-    async fn read(
-        &mut self,
-        stream: StreamRef<'_>,
-        from: u64,
-        to: Option<u64>,
-    ) -> Result<Slice, StoreError> {
-        let Some(to) = to else {
-            return self.read_to_end(stream, from).await;
-        };
-        let pages = self
-            .pages(stream, statements::pages(stream, from, to))
-            .await?;
-        let head = self.head(stream).await?;
-        Ok(Slice {
-            next_sequence: head.next_sequence,
-            last_recorded_at: head.last_recorded_at,
-            pages,
-        })
-    }
-
-    /// The pages `from <= sequence` with the stream's head, in ONE
-    /// statement, so they are one moment wherever it runs: the rows from
-    /// `from` and the stream's last row, which is the head's. The last row
-    /// is a page of the slice only when it is at or after `from`.
-    async fn read_to_end(&mut self, stream: StreamRef<'_>, from: u64) -> Result<Slice, StoreError> {
-        let mut rows = self
-            .pages(stream, statements::pages_and_last(stream, from))
-            .await?;
-        rows.sort_by_key(EventPage::plain_sequence);
-        rows.dedup_by_key(|page| page.plain_sequence());
-        let head = head_after(rows.last());
-        rows.retain(|page| page.plain_sequence() >= from);
-        Ok(Slice {
-            next_sequence: head.next_sequence,
-            last_recorded_at: head.last_recorded_at,
-            pages: rows,
-        })
-    }
-
-    async fn find_command(
-        &mut self,
-        stream: StreamRef<'_>,
-        command_id: Uuid,
-    ) -> Result<Vec<EventPage>, StoreError> {
-        self.pages(stream, statements::of_command(stream, command_id))
-            .await
-    }
-
-    async fn covers(&mut self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
-        self.covers_by(statements::covers(aggregate), aggregate)
-            .await
-    }
-
-    /// The covers `statement` selects in `aggregate`, as (edition, root) rows.
-    async fn covers_by(
-        &mut self,
-        statement: impl SqlxBinder,
-        aggregate: &str,
-    ) -> Result<Vec<Cover>, StoreError> {
-        let mut covers = Vec::new();
-        for row in self.rows(statement).await? {
-            let edition: String = row.try_get(0).map_err(unavailable)?;
-            let root: Vec<u8> = row.try_get(1).map_err(unavailable)?;
-            covers.push(rows::cover::<SqliteDialect>(aggregate, edition, &root)?);
-        }
-        Ok(covers)
-    }
-
-    async fn read_snapshot(
-        &mut self,
-        stream: StreamRef<'_>,
-    ) -> Result<Option<Snapshot>, StoreError> {
-        let cover = stream.to_cover();
-        let rows = self
-            .rows(statements::snapshot_of::<SqliteDialect>(&cover))
-            .await?;
-        let Some(row) = rows.first() else {
-            return Ok(None);
-        };
-        let bytes: Vec<u8> = row.try_get(0).map_err(unavailable)?;
-        let wire: i64 = row.try_get(1).map_err(unavailable)?;
-        rows::snapshot::<SqliteDialect>(&cover, wire, &bytes).map(Some)
-    }
-
-    /// The first sequence of `stream`'s own rows in its edition: none while
-    /// it has no row of its own there.
-    async fn own_first(&mut self, stream: StreamRef<'_>) -> Result<Option<i64>, StoreError> {
-        let rows = self.rows(statements::own_first(stream)).await?;
-        Ok(rows
-            .first()
-            .map(|row| row.try_get(0))
-            .transpose()
-            .map_err(unavailable)?
-            .flatten())
-    }
-
-    /// Whether a fork of edition `name` remains: some stream holds a row
-    /// of it.
-    async fn edition_exists(&mut self, name: &str) -> Result<bool, StoreError> {
-        let found = self.rows(statements::edition_exists(name)).await?;
-        Ok(!found.is_empty())
-    }
-
-    /// The events of a write, checked against the stream as read in its
-    /// edition, nothing yet inserted: whether the stream holds rows of its
-    /// own once they land.
-    async fn admit(&mut self, append: Append<'_>) -> Result<bool, StoreError> {
-        let Append {
-            stream,
-            expected,
-            pages,
-        } = append;
-        let actual = self.head(stream).await?.next_sequence;
-        let creates = pages.first().is_some_and(is_fork);
-        let holds = match stream.edition {
-            None if pages.iter().any(is_fork) => return Err(StoreError::EditionNameRequired),
-            None => true,
-            Some(_) if pages.iter().skip(1).any(is_fork) => {
-                return Err(StoreError::edition_already_forked(stream))
-            }
-            Some(_) => {
-                let forked = self.own_first(stream).await?.is_some();
-                match (forked, creates) {
-                    (true, true) => return Err(StoreError::edition_already_forked(stream)),
-                    (true, false) if !pages.is_empty() && self.ended(stream).await? => {
-                        return Err(StoreError::edition_ended(stream))
-                    }
-                    (false, false) if !pages.is_empty() => {
-                        return Err(StoreError::edition_not_forked(stream))
-                    }
-                    // A fork lands at its fork sequence, its own page's
-                    // sequence: its parent's head or any sequence below it
-                    // (14.36, decision 14.107); a parent edition holds the
-                    // stream (decision 14.142).
-                    (false, true) => {
-                        let parent = statements::parent(&pages[0]);
-                        let parent = StreamRef {
-                            edition: parent.as_deref(),
-                            ..stream
-                        };
-                        if parent.edition.is_some() && self.own_first(parent).await?.is_none() {
-                            return Err(StoreError::edition_not_forked(parent));
-                        }
-                        let actual = self.head(parent).await?.next_sequence;
-                        if expected > actual {
-                            return Err(StoreError::conflict(stream, expected, actual));
-                        }
-                        check_run(stream, expected, pages)?;
-                        return Ok(true);
-                    }
-                    _ => forked,
-                }
-            }
-        };
-        if expected != actual {
-            return Err(StoreError::conflict(stream, expected, actual));
-        }
-        check_run(stream, expected, pages)?;
-        Ok(holds)
-    }
-
-    /// A step's positions on edition streams, checked: one on a stream with
-    /// no row of its own (and none landing in this write) of an edition
-    /// that does not exist would leave a row of it behind, so it is refused
-    /// `EditionNotFound`; once the edition exists, a position lands on any
-    /// stream of it, forked or not.
-    async fn check_positions(
-        &mut self,
-        marks: &[Mark<'_>],
-        landing: Option<StreamRef<'_>>,
-    ) -> Result<(), StoreError> {
-        for mark in marks {
-            let Some(name) = mark.stream.edition else {
-                continue;
+    /// One row at a time ([`statements::stream_after`]), a few seeks of the key
+    /// per stream.
+    async fn streams(&mut self, aggregate: Option<&str>) -> Result<Vec<Listed>, StoreError> {
+        let mut streams = Vec::new();
+        let mut after = None;
+        loop {
+            let next = statements::stream_after(aggregate, after.as_ref());
+            let rows = self.rows(next).await?;
+            let Some(row) = rows.first() else {
+                return Ok(streams);
             };
-            if landing == Some(mark.stream) || self.own_first(mark.stream).await?.is_some() {
-                continue;
-            }
-            if !self.edition_exists(name).await? {
-                return Err(StoreError::EditionNotFound {
-                    name: name.to_string(),
-                });
-            }
+            let (key, listed) = Listed::of::<SqliteDialect>(row)?;
+            streams.push(listed);
+            after = Some(key);
         }
-        Ok(())
-    }
-
-    /// `pages`, continuing the stream from `expected`, inserted: the
-    /// stream's new length. The caller has admitted them.
-    async fn insert(
-        &mut self,
-        stream: StreamRef<'_>,
-        expected: u64,
-        pages: &[EventPage],
-    ) -> Result<u64, StoreError> {
-        if pages.is_empty() {
-            return Ok(expected);
-        }
-        let cover = stream.to_cover();
-        self.execute(statements::insert_pages::<SqliteDialect>(&cover, pages)?)
-            .await?;
-        Ok(expected + pages.len() as u64)
-    }
-
-    /// The stream part of a write: admitted, the step's positions checked
-    /// against the edition they name, the pages inserted, the stream
-    /// touched. The appended stream's new length.
-    async fn land(&mut self, write: &Write<'_>) -> Result<Option<u64>, StoreError> {
-        let admitted = match write.events {
-            Some(append) => Some((append, self.admit(append).await?)),
-            None => None,
-        };
-        let landing = admitted
-            .filter(|(_, holds)| *holds)
-            .map(|(append, _)| append.stream);
-        self.check_positions(write.marks, landing).await?;
-        let Some((append, _)) = admitted else {
-            return Ok(None);
-        };
-        let next = (self.insert(append.stream, append.expected, append.pages)).await?;
-        if !append.pages.is_empty() {
-            self.touch(append.stream, false).await?;
-        }
-        Ok(Some(next))
-    }
-
-    /// The change feed learns `stream` was written to, or purged, in this
-    /// transaction; it keeps the last [`statements::CHANGES_KEPT`].
-    async fn touch(&mut self, stream: StreamRef<'_>, purged: bool) -> Result<(), StoreError> {
-        self.execute(statements::touch(stream, purged)?).await?;
-        self.execute(statements::trim()).await.map(drop)
-    }
-
-    /// The feed's identity and the sequence of its last change.
-    async fn feed(&mut self) -> Result<(u64, u64), StoreError> {
-        let rows = self.rows(statements::feed()).await?;
-        let row = rows.first().ok_or_else(no_data_version)?;
-        let identity: i64 = row.try_get(0).map_err(unavailable)?;
-        let head: i64 = row.try_get(1).map_err(unavailable)?;
-        Ok((identity as u64, head as u64))
-    }
-
-    /// `owner`'s `mark`, landed only over the position it expects:
-    /// refused [`StoreError::PositionMoved`] otherwise, with the position
-    /// found.
-    async fn put_position(&mut self, owner: &str, mark: Mark<'_>) -> Result<(), StoreError> {
-        if self
-            .execute(SqliteDialect::put_position(owner, mark)?)
-            .await?
-            == 1
-        {
-            return Ok(());
-        }
-        let key = PositionKey {
-            handler: owner,
-            stream: mark.stream,
-        };
-        let actual = self.position(key).await?;
-        Err(StoreError::position_moved(
-            owner,
-            mark.stream,
-            mark.expected,
-            actual,
-        ))
-    }
-
-    /// Clear `owner`'s pending entries of `ids`: how many were.
-    async fn remove_letters(&mut self, keys: &[DeadLetterKey<'_>]) -> Result<u64, StoreError> {
-        let mut removed = 0;
-        for key in keys {
-            removed += self.execute(statements::remove_dead_letter(*key)).await?;
-        }
-        Ok(removed)
-    }
-
-    async fn clear_owned(&mut self, owner: &str, ids: &[Uuid]) -> Result<u64, StoreError> {
-        let mut cleared = 0;
-        for id in ids {
-            cleared += self.execute(statements::clear(*id, owner)).await?;
-        }
-        Ok(cleared)
-    }
-
-    async fn position(&mut self, key: PositionKey<'_>) -> Result<u64, StoreError> {
-        let rows = self.rows(statements::position(key)).await?;
-        let next: i64 = match rows.first() {
-            Some(row) => row.try_get(0).map_err(unavailable)?,
-            None => 0,
-        };
-        Ok(next.unsigned_abs())
-    }
-
-    /// Keep `entry`, the `place`th of its write, under `at`: the stream it
-    /// orders on and the sequence there ([`EventStore::write`] says which),
-    /// or no stream at 0 for a write with neither events nor positions
-    /// (owner ruling 2026-10-31, Q7: the outbox orders per stream, with no
-    /// sequence of its own).
-    async fn put_outbox(
-        &mut self,
-        entry: &OutboxEntry,
-        at: Option<(StreamRef<'_>, u64)>,
-        place: usize,
-    ) -> Result<(), StoreError> {
-        self.execute(statements::put_outbox::<SqliteDialect>(entry, at, place)?)
-            .await
-            .map(drop)
-    }
-
-    /// Keep `letter`, replacing the one kept under its key.
-    async fn put_dead_letter(&mut self, letter: &DeadLetter) -> Result<(), StoreError> {
-        self.execute(statements::put_dead_letter::<SqliteDialect>(letter)?)
-            .await
-            .map(drop)
-    }
-
-    /// `(at_kind, at, letter)` rows about `stream`, decoded.
-    async fn dead_letters(
-        &mut self,
-        stream: StreamRef<'_>,
-        statement: impl SqlxBinder,
-    ) -> Result<Vec<DeadLetter>, StoreError> {
-        let cover = stream.to_cover();
-        let mut letters = Vec::new();
-        for row in self.rows(statement).await? {
-            let kind: i64 = row.try_get(0).map_err(unavailable)?;
-            let at: Vec<u8> = row.try_get(1).map_err(unavailable)?;
-            let letter: Vec<u8> = row.try_get(2).map_err(unavailable)?;
-            letters.push(rows::dead_letter::<SqliteDialect>(
-                &cover, kind, &at, &letter,
-            )?);
-        }
-        Ok(letters)
-    }
-
-    /// Whole letter rows, `(domain, edition, root, at_kind, at, component,
-    /// letter, id)` each, decoded with their replays.
-    async fn kept(&mut self, statement: impl SqlxBinder) -> Result<Vec<KeptLetter>, StoreError> {
-        let mut kept = Vec::new();
-        for row in self.rows(statement).await? {
-            let (_, cover) = stored_stream(&row)?;
-            let kind: i64 = row.try_get(3).map_err(unavailable)?;
-            let at: Vec<u8> = row.try_get(4).map_err(unavailable)?;
-            let letter: Vec<u8> = row.try_get(6).map_err(unavailable)?;
-            let id: i64 = row.try_get(7).map_err(unavailable)?;
-            kept.push(KeptLetter {
-                id: LetterId(id.unsigned_abs()),
-                letter: rows::dead_letter::<SqliteDialect>(&cover, kind, &at, &letter)?,
-                replays: Vec::new(),
-            });
-        }
-        let ids: Vec<LetterId> = kept.iter().map(|kept| kept.id).collect();
-        let mut replays = self.replays(statements::replays_of(&ids), &kept).await?;
-        for kept in &mut kept {
-            kept.replays = replays.remove(&kept.id).unwrap_or_default();
-        }
-        Ok(kept)
-    }
-
-    /// Replay rows, `(letter, n, replayed_at, outcome, outcome_at,
-    /// why_kind, why)` each, decoded by letter id; a letter's stream, for
-    /// one that does not decode, is found among `kept`.
-    async fn replays(
-        &mut self,
-        statement: impl SqlxBinder,
-        kept: &[KeptLetter],
-    ) -> Result<BTreeMap<LetterId, Vec<Replay>>, StoreError> {
-        let mut replays: BTreeMap<LetterId, Vec<Replay>> = BTreeMap::new();
-        for row in self.rows(statement).await? {
-            let id: i64 = row.try_get(0).map_err(unavailable)?;
-            let id = LetterId(id.unsigned_abs());
-            let cover = (kept.iter().find(|kept| kept.id == id))
-                .map(|kept| kept.letter.stream.clone())
-                .unwrap_or_default();
-            let replayed_at: Vec<u8> = row.try_get(2).map_err(unavailable)?;
-            let outcome: String = row.try_get(3).map_err(unavailable)?;
-            let outcome_at: Option<Vec<u8>> = row.try_get(4).map_err(unavailable)?;
-            let why_kind: Option<String> = row.try_get(5).map_err(unavailable)?;
-            let why: Option<Vec<u8>> = row.try_get(6).map_err(unavailable)?;
-            let replay = rows::replay::<SqliteDialect>(
-                &cover,
-                &replayed_at,
-                &outcome,
-                outcome_at,
-                (why_kind, why),
-            )?;
-            replays.entry(id).or_default().push(replay);
-        }
-        Ok(replays)
-    }
-
-    /// Every letter about `stream`, in key order.
-    async fn letters_of(&mut self, stream: StreamRef<'_>) -> Result<Vec<DeadLetter>, StoreError> {
-        self.dead_letters(stream, statements::dead_letters_of(stream))
-            .await
-    }
-
-    /// Delete every letter about `stream`: how many.
-    async fn delete_letters(&mut self, stream: StreamRef<'_>) -> Result<u64, StoreError> {
-        self.execute(statements::delete_dead_letters(stream)).await
-    }
-
-    /// `EndEdition` in the caller's transaction: an `EditionEnded` stamped
-    /// `meta` at the head of each stream forked in edition `name` not yet
-    /// ended, each touched. How many it ended.
-    async fn end_edition(&mut self, name: &str, meta: &EventMeta) -> Result<u64, StoreError> {
-        let streams = self.rows(statements::edition_streams(name)).await?;
-        if streams.is_empty() {
-            return Err(StoreError::EditionNotFound {
-                name: name.to_string(),
-            });
-        }
-        let mut ended = 0;
-        for row in streams {
-            let aggregate: String = row.try_get(0).map_err(unavailable)?;
-            let root: Vec<u8> = row.try_get(1).map_err(unavailable)?;
-            let stream =
-                StreamRef::in_edition(&aggregate, name, rows::stream_root::<SqliteDialect>(&root)?);
-            let last = self.last(stream).await?;
-            if last.as_ref().is_some_and(is_ended) {
-                continue;
-            }
-            let head = head_after(last.as_ref()).next_sequence;
-            self.insert(stream, head, &[edition_ended(head, meta)])
-                .await?;
-            self.touch(stream, false).await?;
-            ended += 1;
-        }
-        Ok(ended)
-    }
-}
-
-/// Refuse pages whose sequences do not run on from `expected`.
-fn check_run(stream: StreamRef<'_>, expected: u64, pages: &[EventPage]) -> Result<(), StoreError> {
-    for (due, page) in (expected..).zip(pages) {
-        if page.sequence != Some(Sequence::at(due)) {
-            return Err(StoreError::discontinuous(
-                stream,
-                due,
-                page.plain_sequence(),
-            ));
-        }
-    }
-    Ok(())
-}
-
-/// The head after `last`, a stream's last page: 0 and no instant for none.
-fn head_after(last: Option<&EventPage>) -> Head {
-    Head {
-        next_sequence: last.map_or(0, |page| page.plain_sequence() + 1),
-        last_recorded_at: last
-            .and_then(|page| page.meta.as_ref())
-            .and_then(|meta| meta.recorded_at),
     }
 }
 
 impl SqliteStore {
+    /// Tell the store's [`Midway`], if it has one, that a transaction is at
+    /// `point`, and wait on it.
+    async fn midway(&self, point: Point) {
+        if let Some(midway) = &self.midway {
+            midway.reached(point).await;
+        }
+    }
+
     /// One `BEGIN IMMEDIATE` transaction for `write`, `hook` told while
     /// it holds the write lock ([`EventStore::write`]).
     async fn write_with(
@@ -1320,64 +837,42 @@ impl SqliteStore {
     ) -> Result<Written, StoreError> {
         self.conn
             .written_hooked(hook, async |ex| {
-                write.foreign_row()?;
-                let next_sequence = ex.land(&write).await?;
-                for mark in write.marks {
-                    ex.put_position(write.owner, *mark).await?;
-                }
-                // The stream the entries order on: the one the write appends to, at
-                // its first sequence; for a write appending none (a policy's step),
-                // its trigger's, at the triggering event's sequence, the position it
-                // moves to less one (owner ruling 2026-10-31, angzarr-ports' O7).
-                let at = match write.events {
-                    Some(append) => Some((append.stream, append.expected)),
-                    None => write
-                        .marks
-                        .first()
-                        .map(|mark| (mark.stream, mark.next.saturating_sub(1))),
-                };
-                ex.clear_owned(write.owner, write.cleared).await?;
-                for (place, entry) in write.outbox.iter().enumerate() {
-                    ex.put_outbox(entry, at, place).await?;
-                }
-                for id in write.removed_letters {
-                    ex.execute(statements::remove_letter_by_id(*id, write.owner))
-                        .await?;
-                }
-                for letter in write.dead_letters {
-                    ex.put_dead_letter(letter).await?;
-                }
-                #[cfg(test)]
-                self.stall.at(stall::Point::Write).await;
-                Ok(Written { next_sequence })
+                let written = ex.write(&write).await?;
+                self.midway(Point::Write).await;
+                Ok(written)
             })
             .await
     }
 }
 
+impl angzarr_ports::Store for SqliteStore {
+    fn runtime_store(&self) -> &impl angzarr_ports::RuntimeStore {
+        self
+    }
+}
+
 impl EventStore for SqliteStore {
-    /// It keeps an outbox ([`Outbox`]), and offers it.
-    fn outbox(&self) -> Option<&dyn angzarr_ports::DynOutbox> {
-        Some(self)
+    /// Its file's path, as the host's connections name it, or `:memory:`
+    /// for a database in memory: what an operator finds it by.
+    fn name(&self) -> &str {
+        &self.name
     }
 
-    /// It keeps dead letters ([`DeadLetterStore`]), and offers their reads.
-    fn letter_reads(&self) -> Option<&dyn angzarr_ports::DynLetterReads> {
-        Some(self)
-    }
-
-    /// It keeps the runtime's operational state ([`RuntimeStore`]), and
-    /// offers it.
-    fn runtime_store(&self) -> Option<&dyn angzarr_ports::DynRuntimeStore> {
-        Some(self)
+    /// The identity migration 0017 made, or the last import made again:
+    /// one read. One not sixteen bytes long is damage.
+    async fn identity(&self) -> Result<Option<Uuid>, StoreError> {
+        self.conn
+            .moment(async |moment| moment.identity().await)
+            .await
+            .map(Some)
     }
 
     /// One `BEGIN IMMEDIATE` transaction, begun and committed inside the
     /// call: the stream's length checked against `expected` under the write
-    /// lock, its pages inserted, the
-    /// positions upserted, the outbox entries it clears cleared and then its
-    /// own, its owner's letters it removes removed, and its dead letters
-    /// kept. Nothing is held open
+    /// lock, its pages inserted and its snapshot replaced, the
+    /// positions upserted, and the event its owner
+    /// failed on kept as its dead letter, the owner suspended if it is one too
+    /// many. Nothing is held open
     /// after it returns; a failure lands nothing.
     async fn write(&self, write: Write<'_>) -> Result<Written, StoreError> {
         self.write_with(write, None).await
@@ -1394,11 +889,12 @@ impl EventStore for SqliteStore {
 
     /// The calls' pool's wait for a connection, which [`crate::connect`]
     /// sets to the busy timeout, SQLite's wait for its write lock.
-    fn lock_wait(&self) -> Option<Duration> {
-        Some(self.conn.held.held().calls.options().get_acquire_timeout())
+    fn lock_wait(&self) -> Option<SignedDuration> {
+        let wait = self.conn.held.held().calls.options().get_acquire_timeout();
+        Some(TimeLimit::from(wait).into())
     }
 
-    /// One statement when the read runs to the end ([`Exec::read_to_end`]),
+    /// One statement when the read runs to the end ([`Session::read_to_end`]),
     /// whatever `from`; otherwise the range and the head in one read
     /// transaction, so they are one moment.
     async fn read(
@@ -1413,8 +909,7 @@ impl EventStore for SqliteStore {
         self.conn
             .moment(async |moment| {
                 let slice = moment.read(stream, from, to).await?;
-                #[cfg(test)]
-                self.stall.at(stall::Point::Read).await;
+                self.midway(Point::Read).await;
                 Ok(slice)
             })
             .await
@@ -1436,6 +931,36 @@ impl EventStore for SqliteStore {
             .await
     }
 
+    /// The store's identity (migration 0017) changed and changed back, in
+    /// one `BEGIN IMMEDIATE` transaction ([`Conn::tested`]). Not set to what
+    /// it is: SQLite writes nothing for that, and says ok on a full disk.
+    ///
+    /// Over connections [`crate::connect`] made to a file, on a connection
+    /// opened for it and closed after it (ruling 72), one at a time, never
+    /// creating the file: so a file deleted, or that this process may no
+    /// longer write, fails it, and another store's in its place is this one
+    /// lost (`angzarr-store-sqlite-another-store`). In memory, and over a
+    /// host's own pools, on a connection of the calls' pool: a full disk
+    /// fails it, but a file deleted, replaced or made read-only since that
+    /// connection was opened does not.
+    async fn probe(&self) -> Result<(), StoreError> {
+        let held = self.conn.held.held();
+        let Some(probing) = &held.probing else {
+            return self
+                .conn
+                .tested(&mut *self.conn.acquire().await?, false)
+                .await;
+        };
+        let _turn = probing.turn.acquire(1).await;
+        #[cfg(test)]
+        held.opened.fetch_add(1, Ordering::Relaxed);
+        let mut conn = probing.connect().await.map_err(unavailable)?;
+        let tested = self.conn.tested(&mut conn, true).await;
+        // Its answer is the test's: a close that fails leaves nothing open.
+        let _ = conn.close().await;
+        tested
+    }
+
     async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
         self.conn.exec().await?.covers(aggregate).await
     }
@@ -1444,24 +969,6 @@ impl EventStore for SqliteStore {
 impl SnapshotStore for SqliteStore {
     async fn read_snapshot(&self, stream: StreamRef<'_>) -> Result<Option<Snapshot>, StoreError> {
         self.conn.exec().await?.read_snapshot(stream).await
-    }
-
-    async fn write_snapshot(
-        &self,
-        stream: StreamRef<'_>,
-        snapshot: &Snapshot,
-    ) -> Result<(), StoreError> {
-        let cover = stream.to_cover();
-        let written = self
-            .conn
-            .exec()
-            .await?
-            .execute(statements::upsert_snapshot::<SqliteDialect>(
-                &cover, snapshot,
-            )?)
-            .await
-            .map(drop);
-        self.pushed(written)
     }
 }
 
@@ -1478,65 +985,22 @@ impl angzarr_ports::Purge for SqliteStore {
     /// is checked against `expected` inside it, under the write lock
     /// (14.43), so a write landing between the caller's read and the purge
     /// is caught; a refusal rolls back, deleting nothing.
-    async fn purge(&self, stream: StreamRef<'_>, expected: u64) -> Result<u64, StoreError> {
+    ///
+    /// Then no byte of what it removed is in the database file or its log
+    /// ([`Conn::erased`]), unless something else reading or writing the
+    /// file at that instant keeps the log from being emptied: the purge
+    /// answers all the same, and the next one of any stream, one with
+    /// nothing to remove included, or the store's close, finishes it.
+    async fn purge(
+        &self,
+        stream: StreamRef<'_>,
+        expected: u64,
+        meta: &EventMeta,
+    ) -> Result<u64, StoreError> {
         self.conn
-            .written(async |ex| {
-                let last = ex.last(stream).await?;
-                let actual = head_after(last.as_ref()).next_sequence;
-                if actual != expected {
-                    return Err(StoreError::conflict(stream, expected, actual));
-                }
-                let cover = stream.to_cover();
-                // The stream is kept, main's or an edition's: the events after its
-                // last tombstone are deleted (an edition's fork stays, it is what
-                // makes the edition, and so does an ended stream's end, its last
-                // page, which keeps it ended: decision 14.144) and a tombstone
-                // follows them, if there were any, at the head as the stream reads. The tombstone is inserted
-                // first, where the stream runs on (migration 0010's trigger takes a
-                // row nowhere else), then the events below it are deleted: a stream
-                // is dense from 0 or from its latest tombstone, so it holds events
-                // after `from` exactly when its head is past `from`.
-                let own = match stream.edition {
-                    None => Some(-1),
-                    Some(_) => ex.own_first(stream).await?,
-                };
-                let deleted = match own {
-                    None => 0,
-                    Some(fork) => {
-                        let mut from = u64::try_from(fork + 1).unwrap_or(0);
-                        let candidates = ex
-                            .pages(stream, statements::tombstone_candidates(stream))
-                            .await?;
-                        if let Some(last) = candidates.iter().find(|page| tombstone::is(page)) {
-                            from = from.max(last.plain_sequence() + 1);
-                        }
-                        let end = match &last {
-                            Some(page) if is_ended(page) => actual - 1,
-                            _ => actual,
-                        };
-                        if end <= from {
-                            0
-                        } else {
-                            let closed = [tombstone::page(actual)];
-                            ex.execute(statements::insert_pages::<SqliteDialect>(&cover, &closed)?)
-                                .await?;
-                            ex.execute(statements::delete_events_between::<SqliteDialect>(
-                                &cover, from, end,
-                            ))
-                            .await?
-                        }
-                    }
-                };
-                ex.execute(statements::delete_snapshot::<SqliteDialect>(&cover))
-                    .await?;
-                // The positions on it stay: they are its drivers' record of what
-                // their handlers processed, which a purge never touches (14.68).
-                ex.delete_letters(stream).await?;
-                if deleted > 0 {
-                    ex.touch(stream, true).await?;
-                }
-                #[cfg(test)]
-                self.stall.at(stall::Point::Purge).await;
+            .erased(async |ex| {
+                let deleted = ex.purge(stream, expected, meta).await?;
+                self.midway(Point::Purge).await;
                 Ok(deleted)
             })
             .await
@@ -1548,158 +1012,60 @@ impl angzarr_ports::Purge for SqliteStore {
 /// statements that remove history are not compiled in.
 #[cfg(not(feature = "purge"))]
 impl angzarr_ports::Purge for SqliteStore {
-    async fn purge(&self, _stream: StreamRef<'_>, _expected: u64) -> Result<u64, StoreError> {
+    async fn purge(
+        &self,
+        _stream: StreamRef<'_>,
+        _expected: u64,
+        _meta: &EventMeta,
+    ) -> Result<u64, StoreError> {
         Err(StoreError::PurgeNotEnabled)
     }
 }
 
-/// Reads are one statement each; a drain is one `BEGIN IMMEDIATE`
-/// transaction, as a write's, so what it answers is what it removed.
 impl DeadLetterStore for SqliteStore {
-    async fn dead_letters(&self, stream: StreamRef<'_>) -> Result<Vec<DeadLetter>, StoreError> {
-        self.conn.exec().await?.letters_of(stream).await
-    }
-
-    async fn dead_letter(&self, key: DeadLetterKey<'_>) -> Result<Option<DeadLetter>, StoreError> {
-        let mut ex = self.conn.exec().await?;
-        let found = ex
-            .dead_letters(key.stream, statements::dead_letter(key))
-            .await?;
-        Ok(found.into_iter().next())
-    }
-
-    async fn dead_lettered(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
-        self.conn
-            .exec()
-            .await?
-            .covers_by(statements::dead_lettered(aggregate), aggregate)
-            .await
-    }
-
-    async fn drain_dead_letters(
+    /// One statement.
+    async fn letters(
         &self,
-        stream: StreamRef<'_>,
-    ) -> Result<Vec<DeadLetter>, StoreError> {
-        self.conn
-            .written(async |ex| {
-                let drained = ex.letters_of(stream).await?;
-                ex.delete_letters(stream).await?;
-                Ok(drained)
-            })
-            .await
-    }
-
-    async fn remove_dead_letters(&self, keys: &[DeadLetterKey<'_>]) -> Result<u64, StoreError> {
-        let mut ex = self.conn.exec().await?;
-        let removed = ex.remove_letters(keys).await?;
-        drop(ex);
-        self.pushed(Ok(removed))
-    }
-
-    /// One statement: every letter no replay of has landed read, decoded
-    /// and counted. A letter that does not decode is counted against the
-    /// component it is kept under ([`LetterCounts::count_unreadable`]),
-    /// never failing the count.
-    async fn letter_counts(&self) -> Result<LetterCounts, StoreError> {
-        let mut ex = self.conn.exec().await?;
-        let mut counts = LetterCounts::default();
-        for row in ex.rows(statements::unreplayed_letters()).await? {
-            let component: String = row.try_get(5).map_err(unavailable)?;
-            let letter: Vec<u8> = row.try_get(6).map_err(unavailable)?;
-            match angzarr_ports::angzarr_proto::v1::AngzarrDeadLetter::decode(letter.as_slice()) {
-                Ok(letter) => counts.count(&letter),
-                Err(_) => counts.count_unreadable(&component),
-            }
-        }
-        Ok(counts)
-    }
-
-    async fn kept_letters(
-        &self,
+        handler: Option<&str>,
+        stream: Option<StreamRef<'_>>,
         after: Option<LetterId>,
         limit: usize,
-    ) -> Result<Vec<KeptLetter>, StoreError> {
-        self.conn
-            .moment(async |moment| moment.kept(statements::kept_letters(after, limit)).await)
-            .await
+    ) -> Result<Vec<Letter>, StoreError> {
+        let mut ex = self.conn.exec().await?;
+        ex.letters(handler, stream, after, limit).await
     }
 
-    async fn kept_letter(&self, id: LetterId) -> Result<Option<KeptLetter>, StoreError> {
-        let kept = self
-            .conn
-            .moment(async |moment| moment.kept(statements::kept_letter(id)).await)
-            .await?;
-        Ok(kept.into_iter().next())
-    }
-
-    /// One `BEGIN IMMEDIATE` transaction: the letter found, its replays
-    /// counted, the replay kept after them.
-    async fn record_replay(&self, id: LetterId, replay: &Replay) -> Result<bool, StoreError> {
-        self.conn
-            .written(async |ex| {
-                if ex.rows(statements::kept_letter(id)).await?.is_empty() {
-                    return Ok(false);
-                }
-                let counted = ex.rows(statements::replays_counted(id)).await?;
-                let n: i64 = match counted.first() {
-                    Some(row) => row.try_get(0).map_err(unavailable)?,
-                    None => 0,
-                };
-                ex.execute(statements::put_replay::<SqliteDialect>(
-                    id,
-                    n.unsigned_abs(),
-                    replay,
-                )?)
-                .await?;
-                Ok(true)
-            })
-            .await
+    /// One statement, by the index of migration 0025.
+    async fn next_passing(
+        &self,
+        after: Option<(Timestamp, LetterId)>,
+    ) -> Result<Option<(Timestamp, LetterId)>, StoreError> {
+        self.conn.exec().await?.next_passing(after).await
     }
 }
 
-/// `rows` of `runtime_state`, `(domain, root, component)` each, as
-/// suspensions.
-fn suspensions(rows: Vec<SqliteRow>) -> Result<Vec<Suspension>, StoreError> {
-    (rows.into_iter())
-        .map(|row| {
-            let root: Vec<u8> = row.try_get(1).map_err(unavailable)?;
-            rows::suspension::<SqliteDialect>(
-                row.try_get(0).map_err(unavailable)?,
-                &root,
-                row.try_get(2).map_err(unavailable)?,
-            )
-        })
-        .collect()
-}
-
-/// The runtime's operational state in table `runtime_state` (migration
-/// 0013), each call one statement on its own: a suspension put or lifted
-/// is pushed to the store's followers as any commit is.
+/// The runtime's operational state in table `runtime_state` (migrations 0013,
+/// 0020 and 0024): a suspension put or lifted is a write as any other, and
+/// neither is handed to the store's followers.
 impl RuntimeStore for SqliteStore {
-    async fn suspend(&self, suspension: &Suspension) -> Result<(), StoreError> {
-        let mut ex = self.conn.exec().await?;
-        let put = ex
-            .execute(statements::put_suspension::<SqliteDialect>(suspension)?)
-            .await;
-        drop(ex);
-        self.pushed(put.map(|_| ()))
+    async fn suspend(&self, suspended: &Suspended) -> Result<(), StoreError> {
+        self.conn
+            .written(async |ex| ex.suspend(suspended).await)
+            .await
     }
 
-    /// One delete of exactly its row: none deleted is
-    /// [`StoreError::SuspensionNotFound`].
+    /// One delete of exactly its row, none deleted being
+    /// [`StoreError::SuspensionNotFound`], and for a whole handler's its
+    /// dead letters counting no more, in one transaction.
     async fn resume_suspension(&self, suspension: &Suspension) -> Result<(), StoreError> {
-        let mut ex = self.conn.exec().await?;
-        let lifted = ex.execute(statements::lift_suspension(suspension)).await;
-        drop(ex);
-        match self.pushed(lifted)? {
-            0 => Err(suspension.not_found()),
-            _ => Ok(()),
-        }
+        self.conn
+            .written(async |ex| ex.resume(suspension).await)
+            .await
     }
 
-    async fn suspensions(&self, component: &str) -> Result<Vec<Suspension>, StoreError> {
+    async fn suspensions(&self, component: &str) -> Result<Vec<Suspended>, StoreError> {
         let mut ex = self.conn.exec().await?;
-        suspensions(ex.rows(statements::suspensions_of(component)).await?)
+        ex.suspensions(statements::suspensions_of(component)).await
     }
 
     async fn is_suspended(
@@ -1707,97 +1073,11 @@ impl RuntimeStore for SqliteStore {
         component: &str,
         stream: StreamRef<'_>,
     ) -> Result<bool, StoreError> {
-        let mut ex = self.conn.exec().await?;
-        let found = ex.rows(statements::suspended(component, stream)).await?;
-        Ok(!found.is_empty())
-    }
-}
-
-impl Editions for SqliteStore {
-    /// One read: every edition stream's first row, its fork, grouped by
-    /// edition (`events_of_editions` holds just those rows).
-    async fn list_editions(&self) -> Result<Vec<EditionSummary>, StoreError> {
-        let rows = self
-            .conn
-            .exec()
-            .await?
-            .rows(statements::list_editions())
-            .await?;
-        let mut editions: Vec<EditionSummary> = Vec::new();
-        for row in rows {
-            let name: String = row.try_get(0).map_err(unavailable)?;
-            let aggregate: String = row.try_get(1).map_err(unavailable)?;
-            let root: Vec<u8> = row.try_get(2).map_err(unavailable)?;
-            let fork: i64 = row.try_get(3).map_err(unavailable)?;
-            let fork = EventRef {
-                stream: Some(rows::cover::<SqliteDialect>(
-                    &aggregate,
-                    name.clone(),
-                    &root,
-                )?),
-                sequence: Some(Sequence::at(fork.unsigned_abs())),
-            };
-            match editions.last_mut() {
-                Some(last) if last.name == name => last.forks.push(fork),
-                _ => editions.push(EditionSummary {
-                    name,
-                    forks: vec![fork],
-                }),
-            }
-        }
-        Ok(editions)
-    }
-
-    /// One `BEGIN IMMEDIATE` transaction, as a write's: every stream of the
-    /// edition ends together, or none does. Main is never touched.
-    async fn end_edition(&self, name: &str, meta: &EventMeta) -> Result<u64, StoreError> {
-        if name.is_empty() {
-            return Err(StoreError::EditionNameRequired);
-        }
         self.conn
-            .written(async |ex| ex.end_edition(name, meta).await)
-            .await
-    }
-}
-
-/// `(id, origin, message, edition, trigger)` rows as outbox entries.
-fn outbox_entries(rows: Vec<SqliteRow>) -> Result<Vec<OutboxEntry>, StoreError> {
-    let mut entries = Vec::new();
-    for row in rows {
-        let id: Vec<u8> = row.try_get(0).map_err(unavailable)?;
-        let message: Vec<u8> = row.try_get(2).map_err(unavailable)?;
-        let trigger: Vec<u8> = row.try_get(4).map_err(unavailable)?;
-        entries.push(OutboxEntry {
-            id: rows::stream_root::<SqliteDialect>(&id)?,
-            origin: row.try_get(1).map_err(unavailable)?,
-            message: angzarr_ports::angzarr_proto::Any::decode(prost::bytes::Bytes::from(message))
-                .map_err(|e| StoreError::transient(undecodable(e)))?,
-            edition: row.try_get(3).map_err(unavailable)?,
-            trigger: angzarr_ports::angzarr_proto::v1::EventRef::decode(prost::bytes::Bytes::from(
-                trigger,
-            ))
-            .map_err(|e| StoreError::transient(undecodable(e)))?,
-        });
-    }
-    Ok(entries)
-}
-
-impl Outbox for SqliteStore {
-    async fn pending(&self, limit: usize) -> Result<Vec<OutboxEntry>, StoreError> {
-        let rows = self
-            .conn
             .exec()
             .await?
-            .rows(statements::pending(limit))
-            .await?;
-        outbox_entries(rows)
-    }
-
-    async fn clear(&self, owner: &str, ids: &[Uuid]) -> Result<u64, StoreError> {
-        let mut ex = self.conn.exec().await?;
-        let cleared = ex.clear_owned(owner, ids).await?;
-        drop(ex);
-        self.pushed(Ok(cleared))
+            .is_suspended(component, stream)
+            .await
     }
 }
 
@@ -1814,7 +1094,7 @@ impl ReadStore for SqliteStore {
     /// on serving writes and reads while the unit is open, and the unit
     /// keeps the moment it began. A connection a unit read on serves the
     /// next: the unit's end rolls its transaction back before the
-    /// connection is taken again (see [`pool`]), so the next unit begins a
+    /// connection is taken again (see [`crate::connect`]), so the next unit begins a
     /// moment of its own. A store in memory has one connection, since a
     /// second would be another database, and no snapshot a writer could not
     /// disturb: its unit holds that connection, and the handle serves
@@ -1824,6 +1104,7 @@ impl ReadStore for SqliteStore {
         let mut ex = Exec {
             conn: self.conn.reading().await?,
             sent: &self.conn.sent,
+            touched: Vec::new(),
         };
         ex.count();
         <Sqlite as Database>::TransactionManager::begin(&mut ex.conn, None)
@@ -1847,23 +1128,10 @@ pub struct SqliteRead<'s> {
 impl Drop for SqliteRead<'_> {
     /// The unit's transaction is rolled back on the connection's driver
     /// thread, queued ahead of the connection's return to its pool (see
-    /// [`pool`]): nothing here waits, and the next unit to take the
+    /// [`crate::connect`]): nothing here waits, and the next unit to take the
     /// connection finds it outside any transaction.
     fn drop(&mut self) {
         <Sqlite as Database>::TransactionManager::start_rollback(&mut self.ex.conn);
-    }
-}
-
-impl SqliteRead<'_> {
-    /// `stream`, refused if its edition does not exist (no fork of it
-    /// anywhere, as of the unit's moment): `UnknownEdition`.
-    async fn known(&mut self, stream: StreamRef<'_>) -> Result<(), StoreError> {
-        match stream.edition {
-            Some(name) if !self.ex.edition_exists(name).await? => {
-                Err(StoreError::unknown_edition(stream))
-            }
-            _ => Ok(()),
-        }
     }
 }
 
@@ -1878,7 +1146,6 @@ impl ReadUnit for SqliteRead<'_> {
         from: u64,
         to: Option<u64>,
     ) -> Result<Slice, StoreError> {
-        self.known(stream).await?;
         self.ex.read(stream, from, to).await
     }
 
@@ -1886,7 +1153,6 @@ impl ReadUnit for SqliteRead<'_> {
         &mut self,
         stream: StreamRef<'_>,
     ) -> Result<Option<Snapshot>, StoreError> {
-        self.known(stream).await?;
         self.ex.read_snapshot(stream).await
     }
 }
@@ -1894,71 +1160,15 @@ impl ReadUnit for SqliteRead<'_> {
 impl CommitNotify for SqliteStore {
     /// Every commit through any store over these connections (the host
     /// shares them, or clones of them, between the stores it wants woken
-    /// together): a write, a snapshot, a purge, a dead letter drained or
-    /// removed, an outbox entry cleared. A commit over other connections,
+    /// together): a write, a snapshot, a purge. A commit over other connections,
     /// this process's or another's, does not reach it: the change token
     /// ([`Watch`]) sees those.
     fn next_commit(&self) -> CommitWait {
         self.signal().wait()
     }
-}
 
-impl Changes for SqliteStore {
-    /// The feed kept in the database, in the transactions of the commits it
-    /// tells of: it survives a reopen and is the same to every process.
-    async fn changes_cursor(&self) -> Result<ChangeCursor, StoreError> {
-        let (identity, head) = self.conn.exec().await?.feed().await?;
-        Ok(ChangeCursor::at(identity, head))
-    }
-
-    async fn changed_since(
-        &self,
-        since: &ChangeCursor,
-        limit: usize,
-    ) -> Result<Changed, StoreError> {
-        let mut ex = self.conn.exec().await?;
-        let (identity, head) = ex.feed().await?;
-        let floor = head.saturating_sub(statements::CHANGES_KEPT as u64);
-        let at = match since.parts() {
-            Some((same, position)) if same == identity && (floor..=head).contains(&position) => {
-                position
-            }
-            _ => {
-                return Ok(Changed::Overflow {
-                    next: ChangeCursor::at(identity, head),
-                })
-            }
-        };
-        let taken = ex.rows(statements::changes_after(at, limit.max(1))).await?;
-        let mut next = at;
-        let mut changes: Vec<StreamChange> = Vec::new();
-        for row in taken {
-            let seq: i64 = row.try_get(0).map_err(unavailable)?;
-            let aggregate: String = row.try_get(1).map_err(unavailable)?;
-            let edition: String = row.try_get(2).map_err(unavailable)?;
-            let root: Vec<u8> = row.try_get(3).map_err(unavailable)?;
-            let purged: i64 = row.try_get(4).map_err(unavailable)?;
-            next = seq as u64;
-            let stream = rows::cover::<SqliteDialect>(&aggregate, edition, &root)?;
-            match changes.iter_mut().find(|change| change.stream == stream) {
-                Some(seen) => seen.purged |= purged != 0,
-                None => changes.push(StreamChange {
-                    stream,
-                    head: 0,
-                    purged: purged != 0,
-                }),
-            }
-        }
-        for change in &mut changes {
-            change.head = ex
-                .head(StreamRef::try_from(&change.stream)?)
-                .await?
-                .next_sequence;
-        }
-        Ok(Changed::Streams {
-            changes,
-            next: ChangeCursor::at(identity, next),
-        })
+    fn follow(&self) -> Follower {
+        self.signal().follow()
     }
 }
 
@@ -1980,6 +1190,7 @@ impl Watch for SqliteStore {
         let mut watch = Exec {
             conn: self.conn.watching().await?,
             sent: &self.conn.sent,
+            touched: Vec::new(),
         };
         let rows = watch.rows(statements::change_token()).await?;
         let row = rows.first().ok_or_else(no_data_version)?;
@@ -1996,201 +1207,25 @@ impl ReadUntilTime for SqliteStore {
     async fn read_until_time(
         &self,
         stream: StreamRef<'_>,
-        until: &Timestamp,
+        until: Timestamp,
     ) -> Result<Slice, StoreError> {
         self.conn
-            .moment(async |moment| {
-                let pages = moment
-                    .pages(stream, statements::until(stream, until))
-                    .await?;
-                let head = moment.head(stream).await?;
-                Ok(Slice {
-                    next_sequence: head.next_sequence,
-                    last_recorded_at: head.last_recorded_at,
-                    pages,
-                })
-            })
-            .await
-    }
-}
-
-impl ReadByCorrelation for SqliteStore {
-    /// Every stream holding an event of the correlation in main or in the
-    /// edition, each read as `read` reads it in the edition, in one read
-    /// transaction: those with pages of it, one book each.
-    async fn read_by_correlation(
-        &self,
-        aggregate: Option<&str>,
-        edition: Option<&str>,
-        correlation_id: Uuid,
-    ) -> Result<Vec<EventBook>, StoreError> {
-        self.conn
-            .moment(async |moment| {
-                let candidates = moment
-                    .rows(statements::correlated_streams(correlation_id, aggregate))
-                    .await?;
-                let mut books = Vec::new();
-                for row in candidates {
-                    let stream_aggregate: String = row.try_get(0).map_err(unavailable)?;
-                    let root: Vec<u8> = row.try_get(1).map_err(unavailable)?;
-                    let stream = StreamRef {
-                        aggregate: &stream_aggregate,
-                        edition,
-                        root: rows::stream_root::<SqliteDialect>(&root)?,
-                    };
-                    let pages = moment
-                        .pages(stream, statements::of_correlation(stream, correlation_id))
-                        .await?;
-                    if pages.is_empty() {
-                        continue;
-                    }
-                    let head = moment.head(stream).await?;
-                    books.push(EventBook {
-                        cover: Some(stream.to_cover()),
-                        pages,
-                        snapshot: None,
-                        next_sequence: Some(Sequence::at(head.next_sequence)),
-                    });
-                }
-                Ok(books)
-            })
+            .moment(async |moment| moment.read_until(stream, until).await)
             .await
     }
 }
 
 impl ListStreams for SqliteStore {
-    /// Every stream, or one aggregate's, each with its head, a stream at a
-    /// time ([`statements::streams_after`]): two seeks of the key per
-    /// stream, no event read, so the cost is per stream (decision 14.166).
     /// Not one snapshot: a stream written while it lists is listed with
     /// the head it had when reached.
     async fn list_streams(&self, aggregate: Option<&str>) -> Result<Vec<(Cover, u64)>, StoreError> {
-        let mut exec = self.conn.exec().await?;
-        let mut heads = Vec::new();
-        let mut after = None;
-        loop {
-            let rows = exec
-                .rows(SqliteDialect::streams_after(aggregate, after.as_ref(), 1))
-                .await?;
-            let Some(row) = rows.first() else {
-                return Ok(heads);
-            };
-            let domain: String = row.try_get(0).map_err(unavailable)?;
-            let edition: String = row.try_get(1).map_err(unavailable)?;
-            let root: Vec<u8> = row.try_get(2).map_err(unavailable)?;
-            let head: i64 = row.try_get(3).map_err(unavailable)?;
-            let cover = rows::cover::<SqliteDialect>(&domain, edition.clone(), &root)?;
-            heads.push((cover, u64::try_from(head).unwrap_or_default()));
-            after = Some((domain, edition, root));
-        }
+        self.conn.exec().await?.list_streams(aggregate).await
     }
 }
 
 impl Processed for SqliteStore {
     async fn processed(&self, handler: &str) -> Result<Vec<(Cover, u64)>, StoreError> {
-        let rows = self
-            .conn
-            .exec()
-            .await?
-            .rows(statements::handler_positions(handler))
-            .await?;
-        let mut positions = Vec::new();
-        for row in rows {
-            let aggregate: String = row.try_get(0).map_err(unavailable)?;
-            let edition: String = row.try_get(1).map_err(unavailable)?;
-            let root: Vec<u8> = row.try_get(2).map_err(unavailable)?;
-            let next: i64 = row.try_get(3).map_err(unavailable)?;
-            let cover = rows::cover::<SqliteDialect>(&aggregate, edition, &root)?;
-            positions.push((cover, next.unsigned_abs()));
-        }
-        Ok(positions)
-    }
-}
-
-/// A row's stream: its key, from its first three columns, and its cover.
-fn stored_stream(row: &SqliteRow) -> Result<(StoredKey, Cover), StoreError> {
-    let aggregate: String = row.try_get(0).map_err(unavailable)?;
-    let edition: String = row.try_get(1).map_err(unavailable)?;
-    let root: Vec<u8> = row.try_get(2).map_err(unavailable)?;
-    let cover = rows::cover::<SqliteDialect>(&aggregate, edition.clone(), &root)?;
-    Ok(((aggregate, edition, root), cover))
-}
-
-/// Each stream's export rows, gathered table by table: a stream's pages
-/// first, then its snapshot, its positions and its letters, as the tables
-/// are read in that order.
-#[derive(Default)]
-struct Gathered(BTreeMap<StoredKey, Vec<ExportRow>>);
-
-impl Gathered {
-    /// Add one row of each of `rows`, its stream from its first columns
-    /// and the rest made by `make`.
-    fn add(
-        &mut self,
-        rows: Vec<SqliteRow>,
-        mut make: impl FnMut(Cover, &SqliteRow) -> Result<ExportRow, StoreError>,
-    ) -> Result<(), StoreError> {
-        for row in rows {
-            let (key, cover) = stored_stream(&row)?;
-            let exported = make(cover, &row)?;
-            self.0.entry(key).or_default().push(exported);
-        }
-        Ok(())
-    }
-}
-
-/// How many pages one insert statement takes: each binds ten values, well
-/// under SQLite's limit on a statement's variables.
-const IMPORT_CHUNK: usize = 256;
-
-impl<C: DerefMut<Target = SqliteConnection>> Exec<'_, C> {
-    /// Land a checked import plan into this transaction: refused
-    /// [`StoreError::ImportTargetNotEmpty`] if the store holds a row; its
-    /// streams' pages under migration 0011's bulk-load mark, each stream
-    /// touched once; then its snapshots, positions, dead letters and
-    /// suspensions.
-    async fn land_import(&mut self, plan: &ImportPlan) -> Result<(), StoreError> {
-        if !self.rows(statements::holds_any_row()).await?.is_empty() {
-            return Err(StoreError::ImportTargetNotEmpty);
-        }
-        self.execute(statements::bulk_load_begin::<SqliteDialect>()?)
-            .await?;
-        for planned in &plan.streams {
-            for chunk in planned.pages.chunks(IMPORT_CHUNK) {
-                let insert = statements::insert_pages::<SqliteDialect>(&planned.stream, chunk)?;
-                self.execute(insert).await?;
-            }
-            self.touch(StreamRef::try_from(&planned.stream)?, false)
-                .await?;
-        }
-        self.execute(statements::bulk_load_end()).await?;
-        for (stream, snapshot) in &plan.snapshots {
-            let upsert = statements::upsert_snapshot::<SqliteDialect>(stream, snapshot)?;
-            self.execute(upsert).await?;
-        }
-        for (stream, handler, next) in &plan.positions {
-            let position = statements::import_position::<SqliteDialect>(
-                StreamRef::try_from(stream)?,
-                handler,
-                *next,
-            )?;
-            self.execute(position).await?;
-        }
-        for kept in &plan.dead_letters {
-            self.execute(statements::import_dead_letter::<SqliteDialect>(kept)?)
-                .await?;
-            for (n, replay) in kept.replays.iter().enumerate() {
-                self.execute(statements::put_replay::<SqliteDialect>(
-                    kept.id, n as u64, replay,
-                )?)
-                .await?;
-            }
-        }
-        for suspension in &plan.suspensions {
-            self.execute(statements::put_suspension::<SqliteDialect>(suspension)?)
-                .await?;
-        }
-        Ok(())
+        self.conn.exec().await?.processed(handler).await
     }
 }
 
@@ -2218,79 +1253,16 @@ impl Export for SqliteStore {
     /// (under WAL its moment is its first read's, and it waits on no
     /// writer), so on a store opened by
     /// [`to_read`](crate::connect::to_read) too; gathered by
-    /// stream in the key's order, then the suspensions in their order,
-    /// then the pending outbox. Pages,
-    /// snapshots and letters are given as their columns hold them.
+    /// stream in the key's order, then the suspensions in their order. Pages,
+    /// snapshots and dead letters are given as their columns hold them.
     async fn export(&self) -> Result<Vec<ExportRow>, StoreError> {
-        self.conn
-            .moment(async |moment| {
-                let mut gathered = Gathered::default();
-                let pages = moment.rows(statements::export_pages()).await?;
-                gathered.add(pages, |stream, row| {
-                    let sequence: i64 = row.try_get(3).map_err(unavailable)?;
-                    let wire: i64 = row.try_get(5).map_err(unavailable)?;
-                    let stored: Vec<u8> = row.try_get(4).map_err(unavailable)?;
-                    Ok(ExportRow::Page {
-                        stored: rows::current_page::<SqliteDialect>(
-                            &stream, sequence, wire, stored,
-                        )?,
-                        stream,
-                        sequence: sequence.unsigned_abs(),
-                    })
-                })?;
-                let snapshots = moment.rows(statements::export_snapshots()).await?;
-                gathered.add(snapshots, |stream, row| {
-                    let wire: i64 = row.try_get(4).map_err(unavailable)?;
-                    let stored: Vec<u8> = row.try_get(3).map_err(unavailable)?;
-                    Ok(ExportRow::Snapshot {
-                        stored: rows::current_snapshot::<SqliteDialect>(&stream, wire, stored)?,
-                        stream,
-                    })
-                })?;
-                let positions = moment.rows(statements::export_positions()).await?;
-                gathered.add(positions, |stream, row| {
-                    let next: i64 = row.try_get(4).map_err(unavailable)?;
-                    Ok(ExportRow::Position {
-                        stream,
-                        handler: row.try_get(3).map_err(unavailable)?,
-                        next: next.unsigned_abs(),
-                    })
-                })?;
-                let mut replays = moment.replays(statements::export_replays(), &[]).await?;
-                let letters = moment.rows(statements::export_dead_letters()).await?;
-                gathered.add(letters, |stream, row| {
-                    let kind: i64 = row.try_get(3).map_err(unavailable)?;
-                    let at: Vec<u8> = row.try_get(4).map_err(unavailable)?;
-                    let id: i64 = row.try_get(7).map_err(unavailable)?;
-                    let id = LetterId(id.unsigned_abs());
-                    Ok(ExportRow::DeadLetter {
-                        at: rows::letter_place::<SqliteDialect>(&stream, kind, &at)?,
-                        stream,
-                        component: row.try_get(5).map_err(unavailable)?,
-                        stored: row.try_get(6).map_err(unavailable)?,
-                        id,
-                        replays: replays.remove(&id).unwrap_or_default(),
-                    })
-                })?;
-                let held = moment.rows(statements::export_suspensions()).await?;
-                let pending = moment.rows(statements::pending(usize::MAX)).await?;
-                let outbox = outbox_entries(pending)?;
-                let mut rows: Vec<ExportRow> = gathered.0.into_values().flatten().collect();
-                rows.extend(suspensions(held)?.into_iter().map(ExportRow::Suspension));
-                rows.extend(outbox.into_iter().map(ExportRow::Outbox));
-                Ok(rows)
-            })
-            .await
+        self.conn.moment(async |moment| moment.export().await).await
     }
 }
 
 #[cfg(test)]
 #[path = "sqlite.test.rs"]
 mod tests;
-
-#[cfg(test)]
-#[path = "editions.test.rs"]
-mod editions_tests;
 
 #[cfg(test)]
 #[path = "reads_engine.test.rs"]
@@ -2305,9 +1277,21 @@ mod contiguity_tests;
 mod concurrency_tests;
 
 #[cfg(test)]
+#[path = "handover.test.rs"]
+mod handover_tests;
+
+#[cfg(test)]
 #[path = "held.test.rs"]
 mod held_tests;
 
 #[cfg(test)]
+#[path = "probe_write.test.rs"]
+mod probe_write_tests;
+
+#[cfg(test)]
 #[path = "runtime_state.test.rs"]
 mod runtime_state_tests;
+
+#[cfg(all(test, feature = "purge"))]
+#[path = "purged_bytes.test.rs"]
+mod purged_bytes_tests;

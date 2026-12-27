@@ -5,23 +5,26 @@ syntax = "proto3";
 package bare.v1;
 import "io/angzarr/v1/options.proto";
 
-message BareState {
+message Bare {
   option (io.angzarr.v1.component) = {
     component_name: "bare"
     aggregate: {aggregate: "bare"}
   };
+  message Takes {
+    Touch touch = 1;
+    Tap tap = 2;
+  }
 }
 
 message Touch {
-  option (io.angzarr.v1.command) = {component: "bare.v1.BareState"};
+  option (io.angzarr.v1.command) = {};
 }
 
 message Tap {
-  option (io.angzarr.v1.command) = {
-    component: "bare.v1.BareState"
-    refuses: "bare.v1.TapRefused"
-  };
+  option (io.angzarr.v1.command) = {};
+  message Refuses {
+    TapRefused tap_refused = 1;
+  }
 }
 
-message TapRefused {
-}
+message TapRefused {}

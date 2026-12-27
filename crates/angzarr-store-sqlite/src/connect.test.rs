@@ -3,17 +3,23 @@
 //! control), and the defaults are the values the store's guarantees were
 //! written for.
 
-use std::time::Duration;
+use angzarr_ports::SignedDuration;
 
 use sqlx::sqlite::SqlitePool;
 
-use super::{to_write, Journal, Settings, BUSY_TIMEOUT, CONNECTIONS, READERS, WAL_ATTEMPTS};
-use crate::test_database::database;
-use crate::SqliteConnections;
+use angzarr_ports::contract::{append, main_stream, page, put_snapshot, snapshot};
+use angzarr_ports::{Recovery, StoreError};
+
+use super::{
+    in_memory, to_read, to_write, Journal, Settings, BUSY_TIMEOUT, CONNECTIONS, READERS,
+    WAL_ATTEMPTS,
+};
+use crate::test_database::{database, holding, open, real};
+use crate::{SqliteConnections, SqliteStore};
 
 /// `sql`'s one integer answer, on a connection of `pool`.
 async fn answer(pool: &SqlitePool, sql: &str) -> i64 {
-    sqlx::query_scalar(sql)
+    sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
         .fetch_one(&mut *pool.acquire().await.unwrap())
         .await
         .unwrap()
@@ -34,7 +40,7 @@ async fn the_hosts_settings_size_the_pools_and_make_each_connection() {
     let settings = Settings {
         connections: 2,
         readers: 3,
-        busy_timeout: Duration::from_millis(1234),
+        busy_timeout: SignedDuration::from_millis(1234),
         options: Settings::default().options.pragma("cache_size", "-1234"),
         ..Settings::default()
     };
@@ -46,6 +52,123 @@ async fn the_hosts_settings_size_the_pools_and_make_each_connection() {
         assert_eq!(answer(pool, "PRAGMA cache_size").await, -1234);
     }
     held.close().await;
+}
+
+/// Why: a busy timeout of zero is also a wait of zero for one of the store's
+/// connections, so no file would open, a free one included, and the answer would be
+/// one that passes, tried again for ever; no connection at all, for calls or for
+/// read units, would be a panic. Each is refused at the open, by name and for good,
+/// and makes no file. A negative timeout is none, as zero is.
+#[tokio::test]
+async fn a_setting_of_zero_that_never_works_is_refused_by_name() {
+    let waits = |busy_timeout| Settings {
+        busy_timeout,
+        ..Settings::default()
+    };
+    let (none, negative) = (SignedDuration::ZERO, SignedDuration::from_secs(-1));
+    let no_calls = Settings {
+        connections: 0,
+        ..Settings::default()
+    };
+    let no_readers = Settings {
+        readers: 0,
+        ..Settings::default()
+    };
+    let zeros = [
+        ("busy_timeout", waits(none)),
+        ("busy_timeout", waits(negative)),
+        ("connections", no_calls),
+        ("readers", no_readers),
+    ];
+    let made = database();
+    let held = to_write(&made, &Settings::default()).await.unwrap();
+    held.close().await;
+    for (setting, settings) in zeros {
+        let refusal = StoreError::ZeroSetting {
+            setting: setting.to_string(),
+        };
+        assert_eq!(refusal.recovery(), Recovery::Invalid);
+        let path = database();
+        let written = to_write(&path, &settings).await.map(drop);
+        assert_eq!(written, Err(refusal.clone()), "to write");
+        assert!(!path.exists(), "{setting}: no file made");
+        let read = to_read(&real(), &made, &settings).await.map(drop);
+        assert_eq!(read, Err(refusal), "to read");
+    }
+    let refused = in_memory(&waits(none)).await.map(drop);
+    let named = |e| matches!(e, StoreError::ZeroSetting { setting } if setting == "busy_timeout");
+    assert!(refused.is_err_and(named), "in memory");
+}
+
+/// `PRAGMA secure_delete` as each connection a store made with `settings`
+/// writes on answers it, all of them taken at once so none answers twice: 1
+/// is on, 0 off, 2 `FAST`.
+async fn secure_delete(settings: &Settings) -> Vec<i64> {
+    let path = database();
+    let held = to_write(&path, settings).await.unwrap();
+    let store = SqliteStore::over(held.clone());
+    let (mut taken, mut answers) = (Vec::new(), Vec::new());
+    for _ in 0..settings.connections {
+        let mut conn = store.connection().await.unwrap();
+        let answer = sqlx::query_scalar("PRAGMA secure_delete")
+            .fetch_one(&mut *conn)
+            .await
+            .unwrap();
+        answers.push(answer);
+        taken.push(conn);
+    }
+    drop(taken);
+    held.close().await;
+    answers
+}
+
+/// Why: SQLite keeps `secure_delete` per connection, and a write runs on
+/// whichever of the pool's is free. Set on one alone, what the others
+/// delete, replace or move stays in the file, now and then, by chance.
+#[tokio::test]
+async fn every_connection_a_store_writes_on_overwrites_what_it_deletes() {
+    let settings = Settings::default();
+    let every = vec![1; usize::try_from(settings.connections).unwrap()];
+    assert_eq!(secure_delete(&settings).await, every);
+}
+
+/// Why: the owner ruled overwriting on for every store that can purge or
+/// shred (ruling 49), so it is not a host's to turn off by the pragmas it
+/// gives, nor to weaken to `FAST`, which leaves deleted bytes in the pages
+/// SQLite frees.
+#[tokio::test]
+async fn the_hosts_options_cannot_turn_secure_delete_off() {
+    for asked in ["OFF", "FAST"] {
+        let settings = Settings {
+            connections: 2,
+            options: Settings::default().options.pragma("secure_delete", asked),
+            ..Settings::default()
+        };
+        assert_eq!(secure_delete(&settings).await, [1, 1], "asked {asked}");
+    }
+}
+
+/// Why: a snapshot is replaced at almost every step, in every build, and holds
+/// what the events said. What a replacement drops
+/// is a delete as a purge's is: left in the file, it is out of reach of any
+/// purge after it, which finds only the row that is there. Closed, the
+/// store has no log, so the file alone tells. Each marker ends a row longer
+/// than a page: in an overflow page, which the shorter row after it frees.
+#[tokio::test]
+async fn a_replaced_snapshot_is_not_in_the_closed_file() {
+    const OLD: &str = "replaced-snapshot-bytes";
+    let path = database();
+    let store = open(&path).await.unwrap();
+    let s = main_stream("tasks", 1);
+    append(&store, s, 0, &[page(0, 1)]).await.unwrap();
+    let long = "x".repeat(10_000);
+    for (before, marker) in [(&*long, OLD), ("", "new-snapshot")] {
+        let rules = format!("{before}{marker}");
+        put_snapshot(&store, s, &snapshot(0, &rules)).await.unwrap();
+        assert!(!holding(&path, marker).is_empty(), "written: {marker}");
+    }
+    store.close().await.unwrap();
+    assert_eq!(holding(&path, OLD), Vec::<String>::new());
 }
 
 /// Why: WAL is the store's default because a reader then waits on no
@@ -95,7 +218,7 @@ fn the_default_settings_are_the_stores_own() {
     );
     assert_eq!(
         (CONNECTIONS, READERS, BUSY_TIMEOUT, WAL_ATTEMPTS),
-        (8, 8, Duration::from_secs(5), 20)
+        (8, 8, SignedDuration::from_secs(5), 20)
     );
 }
 
@@ -127,16 +250,39 @@ async fn the_probes_read_the_connection_the_host_hands_them() {
     let applied: Vec<u64> = ledger.iter().map(|r| r.version).collect();
     assert_eq!(applied, built, "the ledger, whole");
     let stamp = crate::probe::wire_stamp(&mut conn).await.unwrap();
-    let detected = crate::probe::detect_wire(&mut conn).await.unwrap();
     conn.close().await.unwrap();
     let settings = Settings::default();
     assert_eq!(
-        super::ledger_at(&path, &settings).await,
+        super::ledger_at(&crate::test_database::real(), &path, &settings).await,
         Ok(Some(ledger)),
         "the path form reads the same"
     );
-    assert_eq!(super::wire_stamp_at(&path, &settings).await, Ok(stamp));
-    assert_eq!(super::detect_wire_at(&path, &settings).await, Ok(detected));
+    assert_eq!(
+        super::wire_stamp_at(&crate::test_database::real(), &path, &settings).await,
+        Ok(stamp)
+    );
     let nowhere = path.with_file_name("absent.db");
-    assert_eq!(super::ledger_at(&nowhere, &settings).await, Ok(None));
+    assert_eq!(
+        super::ledger_at(&crate::test_database::real(), &nowhere, &settings).await,
+        Ok(None)
+    );
+}
+
+/// Why: a path the host's filesystem cannot place is refused, never opened
+/// where it would be on the process's own disk: a relative path on a
+/// filesystem with no working directory is one.
+#[tokio::test]
+async fn a_path_the_hosts_filesystem_cannot_place_is_refused() {
+    let gone = std::io::Error::from(std::io::ErrorKind::NotFound);
+    let nowhere = file_system::Os::without_cwd(os::host(), gone);
+    let path = std::path::Path::new("state.db");
+    let refused = super::to_read(&nowhere, path, &Settings::default()).await;
+    let Err(refused) = refused.map(drop) else {
+        panic!("opened a path with no place");
+    };
+    assert_eq!(super::placed(&nowhere, path), Err(refused.clone()));
+    let angzarr_ports::StoreError::Unavailable { cause, .. } = refused else {
+        panic!("not refused as unavailable: {refused:?}");
+    };
+    assert_eq!(cause.code, "angzarr-store-sqlite-driver-failed");
 }

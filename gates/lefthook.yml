@@ -52,9 +52,9 @@ pre-commit:
       # warning, and refused on the default branch (`just test-commit`).
       priority: 8
       run: just test-commit
-    # No mutation testing in any hook: it runs while tests are written and
-    # judged (`just mutants-staged`, `just mutants-push`), at the end of an
-    # unattended run, and in the scheduled CI full pass (`just mutants-all`).
+    # No mutation testing in any hook, nor in routine work: it runs in the
+    # weekly CI full pass (`just mutants-all`). `just mutants-staged` and
+    # `just mutants-push` are for the owner's own use.
 
 # Red tests never reach the remote's default branch. A push to it is refused
 # unless the whole workspace's tests pass on the pushed commit (pre-push),

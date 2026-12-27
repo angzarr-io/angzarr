@@ -6,23 +6,26 @@
 //! code. angzarr-embedded has no service and sends nothing: the chain does
 //! the same steps in process, through the store, business-blind (it sees
 //! `Cover`s, pages and the [`Registry`], never an aggregate's types), and hands
-//! the `HandleRequest` to the aggregate's router (its `CommandHandler`), which
+//! the `HandleRequest` to the aggregate's router (its `CommandHandlerService`), which
 //! owns the business rules (docs/design/pipeline.md §2):
 //!
 //! 3. [`deduplicate`]: **load the stream first** (the newest usable
-//!    snapshot, of the registered state type and its rules version
-//!    compatible with the registered one,
+//!    snapshot, of the registered state type and made under the
+//!    registered rules version,
 //!    [`Catalog::snapshot_usable`](super::Catalog::snapshot_usable), and that
 //!    its state restores (the registry's check), below
-//!    the head, then the events after it), refuse an input to an edition
-//!    stream not forked there (the not-forked rule, decision 14.107),
+//!    the head, then the events after it),
+//!    refuse whatever a deleted stream is sent, FAILED_PRECONDITION
+//!    `ANGZARR_REASON_STREAM_PURGED`,
 //!    **then** look the command id up (the store's `find_command`), and
 //!    [`admit`] the input (deduplication by the events found, a marked
 //!    `(root)` on its own stream). Events found are answered
-//!    [`Deduplicated::Duplicate`], and nothing below runs. The load comes
+//!    [`Deduplicated::Duplicate`], and nothing below runs. A new input to a
+//!    stream that ended is refused, FAILED_PRECONDITION
+//!    `ANGZARR_REASON_STREAM_ENDED`. The load comes
 //!    first so that a concurrent commit of the same command (a retry
 //!    racing its original) can never slip between the two reads unseen.
-//! 4. [`load`]: a client's expected sequence judged by its command's
+//! 4. [`load`]: a command's expected sequence judged by its command's
 //!    conflict mode, as its descriptor declares it (decision 14.122;
 //!    pipeline.md §5): STRICT answers anything but the head ABORTED
 //!    `ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH`, before its handler runs;
@@ -38,36 +41,44 @@
 //!    [`CommandContext::event_meta`](angzarr_router::aggregate::CommandContext::event_meta)
 //!    of the request's context and the rules version the answer reports,
 //!    which must be the registered one, as its state's type must be the
-//!    registered state's. The router catches a panicking handler, a bug.
+//!    registered state's. The router catches a panicking handler.
 //!    A refusal its command does not declare is the handler's bug, INTERNAL
-//!    `ANGZARR_REASON_UNDECLARED_REFUSAL`; a stale COMMUTATIVE command's
+//!    `ANGZARR_REASON_UNDECLARED_REFUSAL`, and so is an event that its answer
+//!    has after the stream's end, `ANGZARR_REASON_TERMINAL_EVENT_NOT_LAST`; a stale COMMUTATIVE command's
 //!    events must be declared commuting with every event of the window, or
-//!    it is ABORTED `ANGZARR_REASON_CONFLICT_NOT_COMMUTATIVE`.
+//!    it is ABORTED as the mismatch.
+
+use crate::{Timestamp, WireTime};
+use std::sync::Arc;
 
 use angzarr_proto::v1::{
-    event_page, ComponentKind, ConflictMode, Cover, DeliveryOutcome, EventBook, EventMeta,
-    EventPage, Sequence, Snapshot,
+    event_page, ConflictMode, Cover, DeliveryOutcome, EventBook, EventMeta, EventPage, Sequence,
+    Snapshot, StreamEnded,
 };
 use angzarr_router::cpb;
 use angzarr_router::error::{AngzarrReason, CodedError};
+use angzarr_router::Deadline;
 
+use angzarr_ports::{tombstone, BoxFuture, StoreError};
 use angzarr_proto::v1::reason_args as args;
-use angzarr_proto::Any;
-use prost_types::Timestamp;
+use angzarr_proto::{payload, Any};
+use angzarr_proto_transport_distributed::v1::{
+    command_result, Accepted, CommandHandlerCoordinatorService, CommandResult,
+};
+use prost::Name as _;
 
 use super::aggregate::Aggregate;
 use super::catalog::Declares;
-use super::check::{Identified, Input, Malformed, Sampled};
-use super::dead_letter::{self, Cause, Component, DeadLetterLog};
+use super::check::{Identified, Input, Malformed};
 use super::error::{cover_text, Failure, KernelError, UpcastError};
+use super::handle::ends;
 use super::log;
 use super::payload::type_name;
 use super::registry::Registry;
 use super::route::{self, Rejected};
-use super::snapshot_policy::SnapshotPolicy;
 use super::store::{Store, StorePort};
 use super::stream::{Read, Stream};
-use super::target::{Answered, CoordinatorPort};
+use super::watched::{watched, within, Watch};
 
 /// What step 3 found.
 pub(crate) enum Deduplicated {
@@ -104,6 +115,9 @@ pub(crate) struct Loaded {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct History {
     pub(crate) snapshot: Option<Snapshot>,
+    /// The sequence of the stream's stored snapshot, if it has one that fits:
+    /// `snapshot`'s own, or an earlier one's when that is the cached state.
+    pub(crate) stored: Option<u64>,
     pub(crate) pages: Vec<EventPage>,
     pub(crate) last_recorded_at: Option<Timestamp>,
     /// What the pages are: stored, or upcast.
@@ -111,25 +125,6 @@ pub(crate) struct History {
 }
 
 impl History {
-    /// Whether `stream`, as this history of it reads, is forked into its
-    /// edition (decisions 14.32 and 14.107), as the store's per-stream forks
-    /// say: main always is; an edition stream is once it holds its fork
-    /// ([`angzarr_ports::is_fork`]), read here, or a snapshot, which never
-    /// falls through to main. An edition stream never forked reads as
-    /// main's, with neither.
-    pub(crate) fn forked_in(&self, stream: &Cover) -> bool {
-        stream.edition.is_none()
-            || self.snapshot.is_some()
-            || self.pages.iter().any(angzarr_ports::is_fork)
-    }
-
-    /// Whether this history's stream has ended: its `EditionEnded` read
-    /// (decision 14.129). Nothing is written after it, so it is among the
-    /// pages past any snapshot.
-    pub(crate) fn ended(&self) -> bool {
-        self.pages.iter().any(angzarr_ports::is_ended)
-    }
-
     /// This history, its pages as `stream`'s aggregate's upcast port
     /// answers them (decision 14.39): what every reader of the stream is
     /// handed, a sidecar's answer awaited. A history upcast already is
@@ -187,6 +182,9 @@ pub(crate) struct Contextual {
     pub(crate) current: Any,
     /// The newest usable snapshot.
     pub(crate) snapshot: Option<Snapshot>,
+    /// The sequence of the stream's stored snapshot, if it has one that fits:
+    /// what the snapshot policy counts a write's events from.
+    pub(crate) stored: Option<u64>,
     /// The events after the snapshot (or from 0) to the head.
     pub(crate) pages: Vec<EventPage>,
     /// The stream's next sequence.
@@ -195,7 +193,7 @@ pub(crate) struct Contextual {
     pub(crate) last_recorded_at: Option<Timestamp>,
     /// The command's conflict mode, as its descriptor declares it.
     pub(crate) conflict: ConflictMode,
-    /// The window (pipeline.md §5): a stale client command's events from
+    /// The window (pipeline.md §5): a stale command's events from
     /// its expected sequence to the head, their event arm only, upcast.
     /// Empty at the head, and for any other input.
     pub(crate) window: Vec<EventPage>,
@@ -207,10 +205,48 @@ impl Contextual {
         self.head
     }
 
-    /// The sequence of the snapshot the load started from, if it started
-    /// from one: what the snapshot policy counts a write's events from.
-    pub(crate) fn snapshot_sequence(&self) -> Option<u64> {
-        self.snapshot.as_ref().map(Snapshot::plain_sequence)
+    /// The business logic's own word, in what it `decided`, that it cannot
+    /// decode the snapshot it was handed (the router's, or the same from
+    /// another process or language), when it was handed one.
+    pub(crate) fn snapshot_undecoded(
+        &self,
+        decided: &Result<Decided, Failure<Rejected>>,
+    ) -> Option<KernelError> {
+        let Err(Failure::Kernel(KernelError::Router(error))) = decided else {
+            return None;
+        };
+        let snapshot = angzarr_router::error::PayloadKind::Snapshot.as_str();
+        let undecoded = error.key == AngzarrReason::PayloadUndecodable.as_str_name()
+            && error.args.get(args::KIND).is_some_and(|k| k == snapshot);
+        (self.snapshot.is_some() && undecoded).then(|| KernelError::Router(error.clone()))
+    }
+
+    /// This command, to be decided again on its stream's events alone, `why`
+    /// being that its logic cannot decode the snapshot: that is logged
+    /// ([`log::snapshot_unread`]), the state cache forgets the stream, and its
+    /// events are read from the first, up to the head that the command was
+    /// judged at. One that landed since is met as any other is, at the write.
+    /// The stream then counts as having no stored snapshot, so a new one comes
+    /// due.
+    pub(crate) async fn without_its_snapshot<S: Store>(
+        self,
+        why: &KernelError,
+        port: &mut StorePort<'_, S>,
+    ) -> Result<Contextual, Failure<Rejected>> {
+        let stream = self.command.cover();
+        log::snapshot_unread(stream, why);
+        port.forget_state(stream);
+        let read = port.read_from(stream, 0).await;
+        let mut pages = read
+            .map_err(|error| Failure::Kernel(KernelError::Store(error)))?
+            .pages;
+        pages.retain(|page| page.plain_sequence() < self.head);
+        Ok(Contextual {
+            snapshot: None,
+            stored: None,
+            pages,
+            ..self
+        })
     }
 
     /// The stream as this command's step left it: `upcast`, the history
@@ -221,6 +257,7 @@ impl Contextual {
         pages.extend_from_slice(written);
         History {
             snapshot: self.snapshot,
+            stored: self.stored,
             pages,
             last_recorded_at: self.last_recorded_at,
             read: Read::Upcast,
@@ -242,17 +279,17 @@ pub(crate) fn unknown_aggregate(aggregate: &str) -> KernelError {
 /// [`KernelError::Router`]. A typed refusal is never a failure: it is the
 /// refused arm of an answer (decision 14.124).
 pub(crate) fn router_failure(command: &Identified, error: CodedError) -> Failure<Rejected> {
-    if error.code == AngzarrReason::HandlerUnavailable.as_str_name() {
+    if error.key == AngzarrReason::HandlerUnavailable.as_str_name() {
         return Failure::Kernel(KernelError::HandlerUnavailable {
             stream: Box::new(command.cover().clone()),
-            cause: error.extras.get(args::CAUSE).cloned().unwrap_or_default(),
+            cause: error.args.get(args::CAUSE).cloned().unwrap_or_default(),
+            ext_err_txt: error.args.get(args::EXT_ERR_TXT).cloned(),
         });
     }
     Failure::Kernel(KernelError::Router(error))
 }
 
-/// Step 3 over `port`: load the stream, refuse an input to an edition
-/// stream not forked there ([`not_forked`]), look the command up, and
+/// Step 3 over `port`: load the stream, look the command up, and
 /// [`admit`] it.
 pub(crate) async fn deduplicate<S: Store>(
     port: &mut StorePort<'_, S>,
@@ -262,12 +299,7 @@ pub(crate) async fn deduplicate<S: Store>(
     let loaded = read(port, registry, &command)
         .await
         .map_err(Failure::Kernel)?;
-    if !loaded.history.forked_in(command.cover()) {
-        return Err(not_forked(&command));
-    }
-    if loaded.history.ended() {
-        return Err(edition_refused(&command, AngzarrReason::EditionEnded));
-    }
+    not_deleted(command.cover(), &loaded.history).map_err(Failure::Kernel)?;
     let recorded = port
         .find_command(command.cover(), command.command_id())
         .await
@@ -283,39 +315,41 @@ pub(crate) async fn deduplicate<S: Store>(
                 pages,
             }),
         }),
-        Admitted::Dispatch => Ok(Deduplicated::Novel(Box::new(Novel { command, loaded }))),
+        Admitted::Dispatch => {
+            not_ended(command.cover(), &loaded.history).map_err(Failure::Kernel)?;
+            Ok(Deduplicated::Novel(Box::new(Novel { command, loaded })))
+        }
     }
 }
 
-/// An input (a client's or a policy's, a command or a fact) to `command`'s
-/// stream, in an edition it is not forked into: the not-forked rule
-/// (decision 14.107; docs/design/edition-meta-events.md §2), refused before
-/// business code, FAILED_PRECONDITION `ANGZARR_REASON_EDITION_NOT_FORKED`,
-/// naming the stream and the edition, and nothing is written. The caller
-/// forks the stream; nothing propagates. It is the framework's key, never a
-/// typed refusal, so a policy's reaction so refused is dead-lettered and
-/// never reaches its ReactToRefusal.
-fn not_forked(command: &Identified) -> Failure<Rejected> {
-    edition_refused(command, AngzarrReason::EditionNotForked)
+/// A deleted root is spent: its stream takes nothing more, whatever the input
+/// is, and also one it had before the delete (C-1316).
+fn not_deleted(stream: &Cover, history: &History) -> Result<(), KernelError> {
+    match history.pages.last().is_some_and(tombstone::is) {
+        true => Err(purged(stream)),
+        false => Ok(()),
+    }
 }
 
-/// An input to `command`'s stream refused for its edition under `reason`
-/// (FAILED_PRECONDITION), naming the stream and the edition: not forked
-/// ([`not_forked`]), or ended (`ANGZARR_REASON_EDITION_ENDED`, decision
-/// 14.129; the owner's ruling Q4, checked per stream), before business code
-/// either way, and nothing written.
-fn edition_refused(command: &Identified, reason: AngzarrReason) -> Failure<Rejected> {
-    let cover = command.cover();
-    Failure::Kernel(KernelError::Router(route::spec_coded(
-        reason,
-        [
-            (args::STREAM.to_string(), cover_text(cover)),
-            (
-                args::EDITION.to_string(),
-                cover.edition.clone().unwrap_or_default(),
-            ),
-        ],
-    )))
+/// An ended stream takes nothing new, whatever it states that it expects of the
+/// stream; what it had taken before is answered as a repeat first (C-0728). The
+/// end is among the pages read: no snapshot covers it ([`ends`]).
+fn not_ended(stream: &Cover, history: &History) -> Result<(), KernelError> {
+    match history.pages.last().is_some_and(ends::is) {
+        true => Err(over(AngzarrReason::StreamEnded, stream)),
+        false => Ok(()),
+    }
+}
+
+/// `ANGZARR_REASON_STREAM_PURGED`: `stream` was deleted.
+pub(crate) fn purged(stream: &Cover) -> KernelError {
+    over(AngzarrReason::StreamPurged, stream)
+}
+
+/// `stream` is over, for `reason`.
+fn over(reason: AngzarrReason, stream: &Cover) -> KernelError {
+    let stream = (args::STREAM.to_string(), cover_text(stream));
+    KernelError::Router(route::spec_coded(reason, [stream]))
 }
 
 /// What admission decided.
@@ -368,15 +402,17 @@ pub(crate) async fn upcast(registry: &Registry, command: &Identified) -> Result<
 }
 
 /// The read half of step 3: the input's payload upcast, then the stream's
-/// history ([`read_history`]), its snapshot usable by the registry's rules.
+/// history ([`read_history`]), its snapshot usable by the registry's rules
+/// and read only for an aggregate declaring its state.
 pub(crate) async fn read<S: Store>(
     port: &mut StorePort<'_, S>,
     registry: &Registry,
     command: &Identified,
 ) -> Result<Loaded, KernelError> {
     let current = upcast(registry, command).await;
-    let usable = |s: &Snapshot| registry.snapshot_usable(command.aggregate(), s);
-    let (history, head) = read_history(port, command.cover(), usable).await?;
+    let usable = |s: &Snapshot| registry.snapshot_usable(command.cover(), s);
+    let snapshotted = registry.catalog().snapshotted(command.aggregate());
+    let (history, head) = read_history(port, command.cover(), snapshotted, usable).await?;
     Ok(Loaded {
         current,
         history,
@@ -386,37 +422,50 @@ pub(crate) async fn read<S: Store>(
 
 /// `stream`'s history and its head, as step 3 loads it: the state the
 /// port's cache holds of it, else the newest snapshot the store holds,
-/// either only if `usable` takes it, and the events after it. A snapshot
+/// either only if `usable` takes it, and the events after it. A component
+/// not `snapshotted` (one declaring no state, decision 14.170) has none:
+/// neither the cache nor the store is asked, and its stream is read from
+/// its first event. A snapshot
 /// at or past the head is not usable: the stream is read from 0, and the
-/// cache forgets it. A usable snapshot the store answered is kept in the
+/// cache forgets it. One that the store cannot read is logged and is none.
+/// A usable snapshot the store answered is kept in the
 /// cache (filled on demand, decision 14.166).
 pub(crate) async fn read_history<S: Store>(
     port: &mut StorePort<'_, S>,
     stream: &Cover,
+    snapshotted: bool,
     usable: impl Fn(&Snapshot) -> bool,
 ) -> Result<(History, u64), KernelError> {
-    let snapshot = match port.cached_state(stream).filter(|s| usable(s)) {
+    let cached = snapshotted.then(|| port.cached_state(stream)).flatten();
+    let held = match cached.filter(|(s, _)| usable(s)) {
         Some(cached) => Some(cached),
+        None if !snapshotted => None,
         None => {
-            let stored = port.read_snapshot(stream).await;
-            let stored = stored.map_err(KernelError::Store)?.filter(|s| usable(s));
-            if let Some(stored) = &stored {
-                port.keep_state(stream, stored);
+            let stored = match port.read_snapshot(stream).await {
+                Err(unread @ StoreError::Unreadable { .. }) => {
+                    log::snapshot_unread(stream, &unread);
+                    None
+                }
+                read => read.map_err(KernelError::Store)?.filter(|s| usable(s)),
+            };
+            let stored = stored.map(|s| (s.plain_sequence(), s));
+            if let Some((at, stored)) = &stored {
+                port.keep_state(stream, Some(stored), Some(*at));
             }
-            stored
+            stored.map(|(at, stored)| (stored, Some(at)))
         }
     };
-    let from = snapshot.as_ref().map_or(0, |s| s.plain_sequence() + 1);
+    let from = held.as_ref().map_or(0, |(s, _)| s.plain_sequence() + 1);
     let mut slice = port
         .read_from(stream, from)
         .await
         .map_err(KernelError::Store)?;
-    let snapshot = match (snapshot, &slice) {
+    let held = match (held, &slice) {
         // At or past the head: it claims events the stream does not hold
         // (a purge left it, or it was written ahead of them), so it is
         // unusable, like one under other rules, and the stream is read
         // from its events.
-        (Some(s), read) if s.plain_sequence() >= read.next_sequence => {
+        (Some((s, _)), read) if s.plain_sequence() >= read.next_sequence => {
             port.forget_state(stream);
             slice = port
                 .read_from(stream, 0)
@@ -424,10 +473,12 @@ pub(crate) async fn read_history<S: Store>(
                 .map_err(KernelError::Store)?;
             None
         }
-        (snapshot, _) => snapshot,
+        (held, _) => held,
     };
+    let (snapshot, stored) = held.map_or((None, None), |(s, stored)| (Some(s), stored));
     let history = History {
         snapshot,
+        stored,
         pages: slice.pages,
         last_recorded_at: slice.last_recorded_at,
         read: Read::Stored,
@@ -435,15 +486,15 @@ pub(crate) async fn read_history<S: Store>(
     Ok((history, slice.next_sequence))
 }
 
-/// Step 4: a client's command whose expected sequence is set is judged by
-/// its conflict mode (decision 14.122; docs/design/pipeline.md §5), each
+/// Step 4: a client's command whose expected sequence is set is judged by its
+/// conflict mode (decision 14.122; docs/design/pipeline.md §5), each
 /// answer a status, never a refusal, before its handler runs: STRICT
 /// answers anything but the head ABORTED
 /// `ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH` (expected, actual);
 /// AGGREGATE_HANDLES and COMMUTATIVE are decided at the head with the
 /// window read; in every mode an expected sequence ahead of the head, or a
 /// window longer than `window_cap` events, is the mismatch. One with none,
-/// a produced command and a fact are decided on the current state.
+/// an event handler's and a fact are decided on the current state.
 pub(crate) async fn load<S: Store>(
     port: &mut StorePort<'_, S>,
     novel: Novel,
@@ -470,6 +521,7 @@ pub(crate) async fn load<S: Store>(
     };
     let History {
         snapshot,
+        stored,
         pages,
         last_recorded_at,
         ..
@@ -478,6 +530,7 @@ pub(crate) async fn load<S: Store>(
         command,
         current,
         snapshot,
+        stored,
         pages,
         head: loaded.head,
         last_recorded_at,
@@ -529,13 +582,12 @@ async fn upcast_window(
         })
 }
 
-/// A client's expected sequence `expected` that is not the stream's
+/// A command's expected sequence `expected` that is not the stream's
 /// `actual` head: ABORTED `ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH`
 /// (decision 14.122), whether behind, ahead or past the window cap
-/// ([`angzarr_coordinator_base::rules::mismatch`]). The pipeline answers
-/// [`angzarr_coordinator_base::rules::judge`]'s; the one-stream fixture
-/// (`Stream::execute`) builds its own.
-#[cfg(any(test, feature = "test-support"))]
+/// ([`angzarr_coordinator_base::rules::mismatch`]): what [`load`]'s
+/// judgement answers, and a COMMUTATIVE command whose events do not commute
+/// with its window ([`commuting`]).
 pub(crate) fn mismatch(expected: u64, actual: u64) -> KernelError {
     KernelError::Router(route::verdict(angzarr_coordinator_base::rules::mismatch(
         expected, actual,
@@ -544,22 +596,22 @@ pub(crate) fn mismatch(expected: u64, actual: u64) -> KernelError {
 
 /// Step 5: `command` through its aggregate's router, against its stream's
 /// history: the events it answers, stamped at the instant the input was
-/// accepted, `recorded_at = max(sampled now, the stream's last)` (the
+/// accepted, `recorded_at = max(now, the stream's last)` (the
 /// `HandleRequest.recorded_at` its handler read), with the rules version
 /// the answer reports, in full, from the head on. An answer reporting
 /// another version than the registered one (C-0558:
 /// [`KernelError::RulesVersionMismatch`]), or a state of another type
 /// (C-0818: [`KernelError::StateTypeMismatch`]), is a handler bug: nothing
-/// kept, dead-lettered. The router catches a handler's panic, a bug
-/// (ANGZARR_REASON_UNHANDLED_HANDLER_ERROR, cause
+/// kept. The router catches a handler's panic, which may
+/// pass (UNAVAILABLE, ANGZARR_REASON_UNHANDLED_HANDLER_ERROR, cause
 /// ANGZARR_REASON_HANDLER_PANICKED). A bug ([`route::is_handler_fault`])
-/// fails it as [`KernelError::Router`], and `dead_letters` gets a line of
-/// its code and args.
+/// fails it as [`KernelError::Router`]. The handler's call is held to the limit
+/// of `watch`, if any.
 pub(crate) async fn decide(
     command: &Contextual,
-    sampled: &Sampled,
+    now: Timestamp,
     registry: &Registry,
-    dead_letters: &dyn DeadLetterLog,
+    watch: Option<Watch<'_>>,
 ) -> Result<Decided, Failure<Rejected>> {
     let identified = &command.command;
     let aggregate = identified.aggregate();
@@ -568,17 +620,15 @@ pub(crate) async fn decide(
         .handler(aggregate)
         .ok_or_else(|| kernel(unknown_aggregate(aggregate)))?;
     let history = upcast_history(command, registry).await.map_err(kernel)?;
-    let request = handle_request(command, &history, sampled.now);
-    // The handler's own refusal, as it made it, when it is in process:
-    // kept beside the refusal's object for the caller to match.
-    let (answered, kept) = route::catching(|| request.dispatch(handler)).await;
+    let request = Arc::new(handle_request(command, &history, now));
+    let answered = {
+        let (request, handler) = (Arc::clone(&request), Arc::clone(handler));
+        let call = || async move { request.dispatch(&*handler).await };
+        watched(watch, identified.cover(), call).await
+    };
     let answered = answered
         .map_err(route::from_handler)
-        .map_err(|error| failed(command, error, registry, dead_letters))?;
-    let dead_letter = |error: KernelError| {
-        dead_letter::write_command(dead_letters, registry.catalog(), identified, &error);
-        Err(Failure::Kernel(error))
-    };
+        .map_err(|error| failed(command, error))?;
     // The version first: the declarations an answer is checked against
     // are the registered build's (decision 14.146). Read after the answer:
     // a child described again is registered by its new descriptor before
@@ -588,37 +638,40 @@ pub(crate) async fn decide(
         .rules_version(aggregate)
         .unwrap_or_default();
     if answered.rules_version() != registered {
-        return dead_letter(KernelError::RulesVersionMismatch {
+        return Err(kernel(KernelError::RulesVersionMismatch {
             stream: Box::new(identified.cover().clone()),
             registered,
             reported: answered.rules_version().to_string(),
-        });
+        }));
     }
     let (accepted, rules_version) = match answered {
         Answer::Accepted(accepted, rules_version) => (accepted, rules_version),
         Answer::Refused(refusal, _) => {
             if let Err(undeclared) = declared(command, registry, &refusal) {
-                return Err(failed(command, undeclared, registry, dead_letters));
+                return Err(failed(command, undeclared));
             }
-            return Err(Failure::Rejected(Rejected::of(refusal).kept(kept)));
+            return Err(Failure::Rejected(Rejected::of(refusal)));
         }
     };
     if let Err(undeclared) = emitted(command, &request, registry, &accepted.events) {
-        return Err(failed(command, undeclared, registry, dead_letters));
+        return Err(failed(command, undeclared));
     }
     commuting(command, registry, &accepted.events).map_err(kernel)?;
-    if let Some(state) = &accepted.state {
-        let registered = registry
-            .catalog()
-            .state(aggregate)
-            .map(|s| s.type_name)
-            .unwrap_or_default();
-        if type_name(&state.type_url) != registered {
-            return dead_letter(KernelError::StateTypeMismatch {
-                stream: Box::new(identified.cover().clone()),
-                registered,
-                state_type: type_name(&state.type_url).to_string(),
-            });
+    let mut accepted = accepted;
+    match registry.catalog().state(aggregate) {
+        // Declaring no state, it is never snapshotted: a state answered
+        // anyway is not checked, written or cached (decision 14.170).
+        None => accepted.state = None,
+        Some(registered) => {
+            if let Some(state) = &accepted.state {
+                if type_name(&state.type_url) != registered.type_name {
+                    return Err(kernel(KernelError::StateTypeMismatch {
+                        stream: Box::new(identified.cover().clone()),
+                        registered: registered.type_name,
+                        state_type: type_name(&state.type_url).to_string(),
+                    }));
+                }
+            }
         }
     }
     let meta = request.context().event_meta(&rules_version);
@@ -641,11 +694,11 @@ fn declared(command: &Contextual, registry: &Registry, refusal: &Any) -> Result<
     .map_err(route::verdict)
 }
 
-/// `events`, answered for `command` (a fact when `request` records one):
-/// each one its input's emits declares, or a process manager's own events
-/// do, or the handler's bug, INTERNAL `ANGZARR_REASON_UNDECLARED_EVENT`
-/// naming the component, the input and the first undeclared event
-/// (decision 14.146; [`angzarr_coordinator_base::rules::events`]).
+/// `events`, answered for `command` (a fact when `request` records one): each
+/// one its input's emits declares, or the handler's bug, INTERNAL
+/// `ANGZARR_REASON_UNDECLARED_EVENT` naming the component, the input and the
+/// first undeclared event (decision 14.146;
+/// [`angzarr_coordinator_base::rules::events`]).
 fn emitted(
     command: &Contextual,
     request: &Request,
@@ -665,9 +718,7 @@ fn emitted(
 /// A stale COMMUTATIVE `command`'s answered `events` against its window
 /// (pipeline.md §5; [`angzarr_coordinator_base::rules::commuting`]): accepted when
 /// every pair of a window event's type and an answered event's type is
-/// declared commuting; otherwise ABORTED
-/// `ANGZARR_REASON_CONFLICT_NOT_COMMUTATIVE` naming the window's types and
-/// the answered ones, each once, in order. An acceptance is logged
+/// declared commuting; otherwise the [`mismatch`]. An acceptance is logged
 /// ([`log::commutative_accepted`]), never recorded on its events. Any other mode, and an empty
 /// window, has nothing to check.
 fn commuting(command: &Contextual, registry: &Registry, events: &[Any]) -> Result<(), KernelError> {
@@ -678,16 +729,17 @@ fn commuting(command: &Contextual, registry: &Registry, events: &[Any]) -> Resul
     };
     let window = types(&mut command.window.iter().filter_map(angzarr_router::page_event));
     let answered = types(&mut events.iter());
+    let expected = command.command.expected_sequence().unwrap_or_default();
     let checked = angzarr_coordinator_base::rules::commuting(
         &Declares(registry.catalog()),
         command.command.aggregate(),
         command.conflict,
+        (expected, command.head),
         &window,
         &answered,
     )
-    .map_err(|refused| KernelError::Router(route::verdict(refused)))?;
+    .map_err(|_| mismatch(expected, command.head))?;
     if let Some(pairs) = checked {
-        let expected = command.command.expected_sequence().unwrap_or_default();
         log::commutative_accepted(command.command.cover(), expected, command.head, &pairs);
     }
     Ok(())
@@ -727,15 +779,18 @@ impl Request {
     }
 
     /// The request through `handler`'s verb, its answer as accepted or
-    /// refused.
+    /// refused, its events encoded: a panic of that is the handler's.
     async fn dispatch(
         &self,
-        handler: &dyn angzarr_router::router::DynCommandHandler,
+        handler: &dyn cpb::CommandHandlerService,
     ) -> Result<Answer, CodedError> {
-        match self {
+        let answer = match self {
             Request::Handle(request) => {
-                let response = handler.handle(request).await?;
-                Ok(match response.answer {
+                let response = handler.handle(request, Deadline::NONE).await;
+                let response = response.map_err(|error| {
+                    error.of_required(cpb::command_handler_service_calls::HANDLE)
+                })?;
+                match response.answer {
                     Some(cpb::handle_response::Answer::Refused(refusal)) => {
                         Answer::Refused(refusal, response.rules_version)
                     }
@@ -743,59 +798,56 @@ impl Request {
                         Answer::Accepted(accepted, response.rules_version)
                     }
                     None => Answer::Accepted(cpb::Accepted::default(), response.rules_version),
-                })
+                }
             }
             Request::Record(request) => {
-                let response = handler.record(request).await?;
-                Ok(Answer::Accepted(
+                let response = handler.record(request, Deadline::NONE).await?;
+                Answer::Accepted(
                     response.accepted.unwrap_or_default(),
                     response.rules_version,
-                ))
+                )
             }
+        };
+        if let Answer::Accepted(accepted, _) = &answer {
+            payload::encode(&accepted.events);
         }
+        Ok(answer)
     }
 }
 
 /// The router's `error` for `command`, as the kernel fails it: a type the
 /// aggregate does not read named as sent (decision 14.39); else a router
-/// error, dead-lettered when it is a handler's bug.
-fn failed(
-    command: &Contextual,
-    error: CodedError,
-    registry: &Registry,
-    dead_letters: &dyn DeadLetterLog,
-) -> Failure<Rejected> {
+/// error.
+fn failed(command: &Contextual, error: CodedError) -> Failure<Rejected> {
     let identified = &command.command;
-    let error = match AngzarrReason::from_str_name(&error.code) {
+    let error = match AngzarrReason::from_str_name(&error.key) {
         Some(AngzarrReason::UnknownCommandType | AngzarrReason::NoFactHandler) => {
             as_sent(error, identified.payload(), &command.current)
         }
         _ => error,
     };
-    match router_failure(identified, error) {
-        Failure::Kernel(KernelError::Router(coded)) if route::is_handler_fault(&coded) => {
-            let error = KernelError::Router(coded);
-            dead_letter::write_command(dead_letters, registry.catalog(), identified, &error);
-            Failure::Kernel(error)
-        }
-        failure => failure,
-    }
+    router_failure(identified, error)
 }
 
 /// The answer's events, kept from the stream's `head` on, each an aggregate
 /// event stamped with `meta`, and its state as the snapshot at the last of
-/// them, under the rules version it reported.
+/// them, under the rules version it reported. The one that ends the stream,
+/// always the last ([`emitted`]), is recorded as an end is, and no snapshot
+/// covers it.
 fn stamped(accepted: cpb::Accepted, rules_version: String, head: u64, meta: &EventMeta) -> Decided {
     let pages: Vec<EventPage> = (head..)
         .zip(accepted.events)
-        .map(|(sequence, event)| EventPage {
-            body: Some(angzarr_proto::v1::event_page::Body::Event(event)),
-            meta: Some(meta.clone()),
-            sequence: Some(Sequence::at(sequence)),
+        .map(|(sequence, event)| match type_name(&event.type_url) {
+            name if name == StreamEnded::full_name() => ends::page(sequence, meta.clone()),
+            _ => EventPage {
+                body: Some(angzarr_proto::v1::event_page::Body::Event(event)),
+                meta: Some(meta.clone()),
+                sequence: Some(Sequence::at(sequence)),
+            },
         })
         .collect();
     let snapshot = match (pages.last(), accepted.state) {
-        (Some(last), Some(state)) => Some(Snapshot {
+        (Some(last), Some(state)) if !ends::is(last) => Some(Snapshot {
             sequence: last.sequence,
             state: Some(state),
             rules_version,
@@ -823,38 +875,15 @@ pub(crate) struct Decided {
     pub(crate) history: Vec<EventPage>,
 }
 
-/// Keep `snapshot` as `stream`'s latest state in the port's cache, then
-/// write it over the one the store has, when `policy` says it is due:
-/// the store keeps the newest only (decision 14.40), and the policy counts
-/// the events since `since`, the snapshot the write's load started from.
-/// A snapshot is a cache: the events are committed already, so a failed
-/// write fails nothing, and the next load replays from the snapshot it
-/// finds.
-pub(crate) async fn write_snapshot<S: Store>(
-    port: &mut StorePort<'_, S>,
-    stream: &Cover,
-    snapshot: Option<Snapshot>,
-    since: Option<u64>,
-    policy: &SnapshotPolicy,
-) {
-    if let Some(snapshot) = &snapshot {
-        port.keep_state(stream, snapshot);
-    }
-    let due = snapshot.filter(|s| policy.due(&stream.aggregate, since, s.plain_sequence()));
-    if let Some(snapshot) = due {
-        let _ = port.write_snapshot(stream, &snapshot).await;
-    }
-}
-
 /// The router's unknown-type refusal `error`, as the caller is answered
 /// (decision 14.39): `type_url` the type `sent`, `upcast_type_url` the type
 /// the router was handed, `current`. The same with no rule applied.
 fn as_sent(mut error: CodedError, sent: &Any, current: &Any) -> CodedError {
     error
-        .extras
+        .args
         .insert(args::TYPE_URL.to_string(), sent.type_url.clone());
     error
-        .extras
+        .args
         .insert(args::UPCAST_TYPE_URL.to_string(), current.type_url.clone());
     error
 }
@@ -887,8 +916,8 @@ pub(crate) fn handle_request(
     now: Timestamp,
 ) -> Request {
     let identified = &command.command;
-    // Business code is handed the event arm only: a meta-event (an
-    // edition's EditionCreated) is the system layer's, never the router's.
+    // Business code is handed the event arm only: a meta-event
+    // is the system layer's, never the router's.
     // The head still counts it.
     let pages = (upcast.iter())
         .filter(|page| matches!(page.body, Some(event_page::Body::Event(_))))
@@ -900,7 +929,8 @@ pub(crate) fn handle_request(
         pages,
         next_sequence: Some(Sequence::at(command.head)),
     });
-    let recorded_at = Some(crate::not_before(command.last_recorded_at.as_ref(), now));
+    let floor = command.last_recorded_at;
+    let recorded_at = Some(WireTime::of(floor.map_or(now, |floor| floor.max(now))));
     match identified.with_payload(command.current.clone()).to_input() {
         Input::Command(book) => Request::Handle(cpb::HandleRequest {
             command: Some(book),
@@ -928,64 +958,72 @@ pub(crate) mod steps;
 
 /// What a remote coordinator's answer came to: the events it persisted for
 /// the command's stream (perhaps none), or the ones it had already, a
-/// duplicate.
+/// duplicate; a book of no stream where the answer came without them.
 pub(crate) enum Forwarded {
     Applied(EventBook),
     Duplicate(EventBook),
 }
 
-/// `command`, identified here, handed to the coordinator `port` that owns
+/// `command`, identified here, handed to the coordinator `elsewhere` that owns
 /// its stream (a command by `Handle`, a fact by `Record`, either
 /// provenance), and its answer in the kernel's terms: its events, under
-/// their delivery; its refusal, as a local handler's; or its failure, a
-/// handler's bug dead-lettered by its code and args as a local one is. An
-/// answer naming no stream is for the command's.
+/// their delivery; its refusal, as a local handler's; or its failure. An
+/// answer whose events name no stream is for the command's. The command is
+/// encoded as it leaves: a panic of that is a crash of this call. It is given up where `limit`,
+/// if any, ends first ([`Remote::limit`](crate::Remote::limit)).
 pub(crate) async fn forward(
-    port: &dyn CoordinatorPort,
+    elsewhere: &dyn CommandHandlerCoordinatorService,
     command: &Identified,
-    dead_letters: &dyn DeadLetterLog,
+    limit: Option<BoxFuture<'_, ()>>,
 ) -> Result<Forwarded, Failure<Rejected>> {
-    let answered = match command.to_remote_input() {
-        Input::Command(book) => port.handle(book).await,
-        Input::Fact(book) => port.record(book).await,
-    };
-    match answered {
-        Ok(Answered::Accepted { events, delivery }) => {
-            let mut events = events.unwrap_or_default();
-            if events.cover.is_none() {
-                events.cover = Some(command.cover().clone());
+    let sending = || async {
+        match command.to_remote_input() {
+            Input::Command(book) => elsewhere.handle(&book, Deadline::NONE).await,
+            Input::Fact(book) => {
+                let recorded = elsewhere.record(&book, Deadline::NONE).await;
+                recorded.map(|accepted| CommandResult {
+                    answer: Some(command_result::Answer::Accepted(accepted)),
+                })
             }
+        }
+    };
+    let answered = within(limit, command.cover(), route::guarded(sending)).await;
+    match answered.map(|result| result.answer) {
+        Ok(Some(command_result::Answer::Refused(refusal))) => {
+            Err(Failure::Rejected(Rejected::of(refusal)))
+        }
+        Ok(answer) => {
+            // An answer with neither arm is accepted with nothing.
+            let accepted = match answer {
+                Some(command_result::Answer::Accepted(accepted)) => accepted,
+                _ => Accepted {
+                    events: Some(EventBook::default()),
+                    ..Accepted::default()
+                },
+            };
+            let delivery = accepted.delivery();
+            let of_the_stream = |mut events: EventBook| {
+                events.cover.get_or_insert_with(|| command.cover().clone());
+                events
+            };
+            let events = accepted.events.map(of_the_stream).unwrap_or_default();
             Ok(match delivery {
                 DeliveryOutcome::Duplicate => Forwarded::Duplicate(events),
                 _ => Forwarded::Applied(events),
             })
         }
-        Ok(Answered::Refused(refusal)) => Err(Failure::Rejected(Rejected::of(refusal))),
-        Err(error) => {
-            let failure = router_failure(command, error);
-            if let Failure::Kernel(error @ KernelError::Router(coded)) = &failure {
-                let payload = dead_letter::rejected(command);
-                if let (true, Some(payload)) = (route::is_handler_fault(coded), payload) {
-                    dead_letter::write(
-                        dead_letters,
-                        payload,
-                        // Its kind is its coordinator's to say: unknown here.
-                        Component {
-                            name: command.aggregate(),
-                            kind: ComponentKind::Unspecified,
-                        },
-                        Cause::Kernel(error),
-                    );
-                }
-            }
-            Err(failure)
-        }
+        Err(error) => Err(router_failure(command, error)),
     }
 }
 
 #[cfg(test)]
 #[path = "coordinator.test.rs"]
 mod tests;
+
+/// An aggregate whose coordinator is elsewhere ([`Registry::remote`]).
+#[cfg(test)]
+#[path = "elsewhere.test.rs"]
+mod elsewhere_tests;
 
 #[cfg(test)]
 #[path = "declarations.test.rs"]

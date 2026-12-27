@@ -14,7 +14,7 @@ pub mod adapters {
     };
     #[allow(unused_imports)]
     use crate::domain::*;
-    /// `kinds.v1.LedgerState`, delegating to `crate::domain::Ledger` on its implementation, `crate::default_ledger::DefaultLedger` unless another is named.
+    /// `kinds.v1.Ledger`, delegating to `crate::domain::Ledger` on its implementation, `crate::default_ledger::DefaultLedger` unless another is named.
     #[derive(Clone, Debug, Default, PartialEq)]
     pub struct Ledger<I: crate::domain::Ledger = crate::default_ledger::DefaultLedger>(
         pub I,
@@ -29,69 +29,69 @@ pub mod adapters {
     impl<I: crate::domain::Ledger> Ledger<I> {
         fn post(
             &self,
-            cmd: Post,
+            cmd: &Post,
             ctx: &Context,
         ) -> Result<Emit<Self>, Failed<PostRefuses>> {
-            crate::domain::Ledger::post(&self.0, &cmd, ctx).map(Self::post_emits)
+            crate::domain::Ledger::post(&self.0, cmd, ctx).map(Self::post_emits)
         }
         fn open(
             &self,
-            cmd: Open,
+            cmd: &Open,
             ctx: &Context,
         ) -> Result<Emit<Self>, Failed<Unrefusable>> {
-            crate::domain::Ledger::open(&self.0, &cmd, ctx).map(Self::open_emits)
+            crate::domain::Ledger::open(&self.0, cmd, ctx).map(Self::open_emits)
         }
         fn four(
             &self,
-            cmd: Four,
+            cmd: &Four,
             ctx: &Context,
         ) -> Result<Emit<Self>, Failed<Unrefusable>> {
-            crate::domain::Ledger::four(&self.0, &cmd, ctx).map(Self::four_emits)
+            crate::domain::Ledger::four(&self.0, cmd, ctx).map(Self::four_emits)
         }
         fn maybe(
             &self,
-            cmd: Maybe,
+            cmd: &Maybe,
             ctx: &Context,
         ) -> Result<Emit<Self>, Failed<Unrefusable>> {
-            crate::domain::Ledger::maybe(&self.0, &cmd, ctx).map(Self::maybe_emits)
+            crate::domain::Ledger::maybe(&self.0, cmd, ctx).map(Self::maybe_emits)
         }
         fn maybe_both(
             &self,
-            cmd: MaybeBoth,
+            cmd: &MaybeBoth,
             ctx: &Context,
         ) -> Result<Emit<Self>, Failed<Unrefusable>> {
-            crate::domain::Ledger::maybe_both(&self.0, &cmd, ctx)
+            crate::domain::Ledger::maybe_both(&self.0, cmd, ctx)
                 .map(Self::maybe_both_emits)
         }
         fn batch(
             &self,
-            cmd: Batch,
+            cmd: &Batch,
             ctx: &Context,
         ) -> Result<Emit<Self>, Failed<PostRefused>> {
-            crate::domain::Ledger::batch(&self.0, &cmd, ctx).map(Self::batch_emits)
+            crate::domain::Ledger::batch(&self.0, cmd, ctx).map(Self::batch_emits)
         }
         fn raw(
             &self,
-            cmd: Raw,
+            cmd: &Raw,
             ctx: &Context,
         ) -> Result<Emit<Self>, Failed<Unrefusable>> {
-            crate::domain::Ledger::raw(&self.0, &cmd, ctx).map(Self::raw_emits)
+            crate::domain::Ledger::raw(&self.0, cmd, ctx).map(Self::raw_emits)
         }
         fn arrived(
             &self,
-            fact: Arrived,
+            fact: &Arrived,
             ctx: &Context,
         ) -> Result<FactEmit<Self>, ::angzarr_embedded::markup::Bug> {
-            crate::domain::Ledger::arrived(&self.0, &fact, ctx)
+            crate::domain::Ledger::arrived(&self.0, fact, ctx)
                 .map(|emits| FactEmit::of(Self::arrived_emits(emits)))
                 .map_err(::angzarr_embedded::markup::Bug::from)
         }
         fn swept(
             &self,
-            fact: Swept,
+            fact: &Swept,
             ctx: &Context,
         ) -> Result<FactEmit<Self>, ::angzarr_embedded::markup::Bug> {
-            crate::domain::Ledger::swept(&self.0, &fact, ctx)
+            crate::domain::Ledger::swept(&self.0, fact, ctx)
                 .map(|emits| FactEmit::of(Self::swept_emits(emits)))
                 .map_err(::angzarr_embedded::markup::Bug::from)
         }
@@ -105,6 +105,9 @@ pub mod adapters {
                             Emit::none(),
                             |emit, next| emit.and(Self::post_emits(next)),
                         )
+                }
+                PostEmits::AndEnd(events) => {
+                    Self::post_emits(*events).and_end().into_answer()
                 }
                 PostEmits::Then(first, step) => {
                     Self::post_emits(*first)
@@ -128,6 +131,9 @@ pub mod adapters {
                             Emit::none(),
                             |emit, next| emit.and(Self::open_emits(next)),
                         )
+                }
+                OpenEmits::AndEnd(events) => {
+                    Self::open_emits(*events).and_end().into_answer()
                 }
                 OpenEmits::Then(first, step) => {
                     Self::open_emits(*first)
@@ -154,6 +160,9 @@ pub mod adapters {
                             |emit, next| emit.and(Self::four_emits(next)),
                         )
                 }
+                FourEmits::AndEnd(events) => {
+                    Self::four_emits(*events).and_end().into_answer()
+                }
                 FourEmits::Then(first, step) => {
                     Self::four_emits(*first)
                         .then(move |
@@ -175,6 +184,9 @@ pub mod adapters {
                             Emit::none(),
                             |emit, next| emit.and(Self::maybe_emits(next)),
                         )
+                }
+                MaybeEmits::AndEnd(events) => {
+                    Self::maybe_emits(*events).and_end().into_answer()
                 }
                 MaybeEmits::Then(first, step) => {
                     Self::maybe_emits(*first)
@@ -199,6 +211,9 @@ pub mod adapters {
                             |emit, next| emit.and(Self::maybe_both_emits(next)),
                         )
                 }
+                MaybeBothEmits::AndEnd(events) => {
+                    Self::maybe_both_emits(*events).and_end().into_answer()
+                }
                 MaybeBothEmits::Then(first, step) => {
                     Self::maybe_both_emits(*first)
                         .then(move |
@@ -222,6 +237,9 @@ pub mod adapters {
                             |emit, next| emit.and(Self::batch_emits(next)),
                         )
                 }
+                BatchEmits::AndEnd(events) => {
+                    Self::batch_emits(*events).and_end().into_answer()
+                }
                 BatchEmits::Then(first, step) => {
                     Self::batch_emits(*first)
                         .then(move |
@@ -240,6 +258,9 @@ pub mod adapters {
                     all.into_iter()
                         .fold(Emit::none(), |emit, next| emit.and(Self::raw_emits(next)))
                 }
+                RawEmits::AndEnd(events) => {
+                    Self::raw_emits(*events).and_end().into_answer()
+                }
                 RawEmits::Then(first, step) => {
                     Self::raw_emits(*first)
                         .then(move |
@@ -257,13 +278,24 @@ pub mod adapters {
         ) -> ::std::vec::Vec<::angzarr_embedded::Any> {
             match emits {
                 ArrivedEmits::Posted(event) => {
-                    ::std::vec![::angzarr_embedded::markup::pack_message(& event)]
+                    ::std::vec![::angzarr_embedded::markup::pack_message(event)]
                 }
                 ArrivedEmits::Noted(event) => {
-                    ::std::vec![::angzarr_embedded::markup::pack_message(& event)]
+                    ::std::vec![::angzarr_embedded::markup::pack_message(event)]
                 }
                 ArrivedEmits::Each(all) => {
                     all.into_iter().flat_map(Self::arrived_emits).collect()
+                }
+                ArrivedEmits::AndEnd(events) => {
+                    Self::arrived_emits(*events)
+                        .into_iter()
+                        .chain([
+                            ::angzarr_embedded::pack(
+                                &::angzarr_embedded::v1::StreamEnded {
+                                },
+                            ),
+                        ])
+                        .collect()
                 }
             }
         }
@@ -271,13 +303,24 @@ pub mod adapters {
         fn swept_emits(emits: SweptEmits) -> ::std::vec::Vec<::angzarr_embedded::Any> {
             match emits {
                 SweptEmits::Posted(event) => {
-                    ::std::vec![::angzarr_embedded::markup::pack_message(& event)]
+                    ::std::vec![::angzarr_embedded::markup::pack_message(event)]
                 }
                 SweptEmits::Noted(event) => {
-                    ::std::vec![::angzarr_embedded::markup::pack_message(& event)]
+                    ::std::vec![::angzarr_embedded::markup::pack_message(event)]
                 }
                 SweptEmits::Each(all) => {
                     all.into_iter().flat_map(Self::swept_emits).collect()
+                }
+                SweptEmits::AndEnd(events) => {
+                    Self::swept_emits(*events)
+                        .into_iter()
+                        .chain([
+                            ::angzarr_embedded::pack(
+                                &::angzarr_embedded::v1::StreamEnded {
+                                },
+                            ),
+                        ])
+                        .collect()
                 }
             }
         }
@@ -413,16 +456,7 @@ pub mod adapters {
         }
     }
     impl<I: crate::domain::Ledger> ::angzarr_embedded::State for Ledger<I> {
-        type Anchor = <<Self as ::angzarr_embedded::markup::Snapshots>::Anchor as ::angzarr_embedded::markup::DomainMessage>::Wire;
-        fn snapshot(&self) -> ::core::option::Option<Self::Anchor> {
-            ::angzarr_embedded::markup::snapshot_wire(self)
-        }
-        fn restore(
-            &mut self,
-            anchor: Self::Anchor,
-        ) -> ::core::result::Result<(), ::angzarr_embedded::markup::Report> {
-            ::angzarr_embedded::markup::restore_wire(self, anchor)
-        }
+        type Anchor = ();
     }
     impl<I: crate::domain::Ledger> ::angzarr_embedded::markup::Decides<Post>
     for Ledger<I> {}
@@ -442,20 +476,7 @@ pub mod adapters {
     for Ledger<I> {}
     impl<I: crate::domain::Ledger> ::angzarr_embedded::markup::Ingests<Swept>
     for Ledger<I> {}
-    /// Its snapshots: the implementation's, as its interface takes them.
-    impl<I: crate::domain::Ledger> ::angzarr_embedded::markup::Snapshots for Ledger<I> {
-        type Anchor = crate::domain::LedgerState;
-        fn snapshot(&self) -> Option<crate::domain::LedgerState> {
-            crate::domain::Ledger::snapshot(&self.0)
-        }
-        fn restore(
-            &mut self,
-            anchor: crate::domain::LedgerState,
-        ) -> Result<(), ::angzarr_embedded::markup::Report> {
-            crate::domain::Ledger::restore(&mut self.0, anchor)
-        }
-    }
-    /// `kinds.v1.AuditState`, delegating to `crate::domain::Audit` on its implementation, `crate::default_audit::DefaultAudit` unless another is named.
+    /// `kinds.v1.Audit`, delegating to `crate::domain::Audit` on its implementation, `crate::default_audit::DefaultAudit` unless another is named.
     #[derive(Clone, Debug, Default, PartialEq)]
     pub struct Audit<I: crate::domain::Audit = crate::default_audit::DefaultAudit>(
         pub I,
@@ -470,11 +491,10 @@ pub mod adapters {
     impl<I: crate::domain::Audit> Audit<I> {
         fn run_audit(
             &self,
-            cmd: RunAudit,
+            cmd: &RunAudit,
             ctx: &Context,
         ) -> Result<Emit<Self>, Failed<RunAuditRefuses>> {
-            crate::domain::Audit::run_audit(&self.0, &cmd, ctx)
-                .map(Self::run_audit_emits)
+            crate::domain::Audit::run_audit(&self.0, cmd, ctx).map(Self::run_audit_emits)
         }
         /// A decision's events, in order, and its continuation.
         fn run_audit_emits(emits: RunAuditEmits<I>) -> Emit<Self> {
@@ -486,6 +506,9 @@ pub mod adapters {
                             Emit::none(),
                             |emit, next| emit.and(Self::run_audit_emits(next)),
                         )
+                }
+                RunAuditEmits::AndEnd(events) => {
+                    Self::run_audit_emits(*events).and_end().into_answer()
                 }
                 RunAuditEmits::Then(first, step) => {
                     Self::run_audit_emits(*first)
@@ -537,32 +560,10 @@ pub mod adapters {
         }
     }
     impl<I: crate::domain::Audit> ::angzarr_embedded::State for Audit<I> {
-        type Anchor = <<Self as ::angzarr_embedded::markup::Snapshots>::Anchor as ::angzarr_embedded::markup::DomainMessage>::Wire;
-        fn snapshot(&self) -> ::core::option::Option<Self::Anchor> {
-            ::angzarr_embedded::markup::snapshot_wire(self)
-        }
-        fn restore(
-            &mut self,
-            anchor: Self::Anchor,
-        ) -> ::core::result::Result<(), ::angzarr_embedded::markup::Report> {
-            ::angzarr_embedded::markup::restore_wire(self, anchor)
-        }
+        type Anchor = ();
     }
     impl<I: crate::domain::Audit> ::angzarr_embedded::markup::Decides<RunAudit>
     for Audit<I> {}
-    /// Its snapshots: the implementation's, as its interface takes them.
-    impl<I: crate::domain::Audit> ::angzarr_embedded::markup::Snapshots for Audit<I> {
-        type Anchor = crate::domain::AuditState;
-        fn snapshot(&self) -> Option<crate::domain::AuditState> {
-            crate::domain::Audit::snapshot(&self.0)
-        }
-        fn restore(
-            &mut self,
-            anchor: crate::domain::AuditState,
-        ) -> Result<(), ::angzarr_embedded::markup::Report> {
-            crate::domain::Audit::restore(&mut self.0, anchor)
-        }
-    }
     /// `kinds.v1.LedgerView`, delegating to `crate::domain::LedgerView` on its implementation, `crate::default_ledger_view::DefaultLedgerView` unless another is named.
     #[derive(Clone, Debug, Default, PartialEq)]
     pub struct LedgerView<
@@ -590,15 +591,31 @@ pub mod adapters {
                 .await
                 .map_err(Into::into)
         }
+        async fn stream_deleted(
+            &mut self,
+            ctx: &ProjectionContext,
+        ) -> Result<(), ::angzarr_embedded::markup::Bug> {
+            crate::domain::LedgerView::stream_deleted(&mut self.0, ctx)
+                .await
+                .map_err(Into::into)
+        }
+        async fn stream_ended(
+            &mut self,
+            ctx: &ProjectionContext,
+        ) -> Result<(), ::angzarr_embedded::markup::Bug> {
+            crate::domain::LedgerView::stream_ended(&mut self.0, ctx)
+                .await
+                .map_err(Into::into)
+        }
     }
     impl<I: crate::domain::LedgerView> ::angzarr_embedded::markup::AsyncProjector
     for LedgerView<I> {
         fn project<'a>(
             &'a mut self,
-            event: &'a ::angzarr_embedded::Any,
+            event: &'a ::angzarr_embedded::markup::Received<'a>,
             ctx: &'a ::angzarr_embedded::markup::ProjectionContext,
         ) -> ::core::option::Option<::angzarr_embedded::markup::Projecting<'a>> {
-            match ::angzarr_embedded::markup::decode_message::<Posted>(event) {
+            match event.read::<Posted>() {
                 ::core::result::Result::Ok(::core::option::Option::Some(event)) => {
                     return ::core::option::Option::Some(
                         ::angzarr_embedded::markup::projecting(async move {
@@ -617,7 +634,7 @@ pub mod adapters {
                 }
                 ::core::result::Result::Ok(::core::option::Option::None) => {}
             }
-            match ::angzarr_embedded::markup::decode_message::<Audited>(event) {
+            match event.read::<Audited>() {
                 ::core::result::Result::Ok(::core::option::Option::Some(event)) => {
                     return ::core::option::Option::Some(
                         ::angzarr_embedded::markup::projecting(async move {
@@ -636,7 +653,24 @@ pub mod adapters {
                 }
                 ::core::result::Result::Ok(::core::option::Option::None) => {}
             }
-            let _ = (event, ctx);
+            if event.type_url().rsplit('/').next()
+                == ::core::option::Option::Some("io.angzarr.v1.StreamDeleted")
+            {
+                return ::core::option::Option::Some(
+                    ::angzarr_embedded::markup::projecting(async move {
+                        Self::stream_deleted(self, ctx).await
+                    }),
+                );
+            }
+            if event.type_url().rsplit('/').next()
+                == ::core::option::Option::Some("io.angzarr.v1.StreamEnded")
+            {
+                return ::core::option::Option::Some(
+                    ::angzarr_embedded::markup::projecting(async move {
+                        Self::stream_ended(self, ctx).await
+                    }),
+                );
+            }
             ::core::option::Option::None
         }
     }
@@ -665,15 +699,31 @@ pub mod adapters {
                 .await
                 .map_err(Into::into)
         }
+        async fn stream_deleted(
+            &mut self,
+            ctx: &ProjectionContext,
+        ) -> Result<(), ::angzarr_embedded::markup::Bug> {
+            crate::domain::Tally::stream_deleted(&mut self.0, ctx)
+                .await
+                .map_err(Into::into)
+        }
+        async fn stream_ended(
+            &mut self,
+            ctx: &ProjectionContext,
+        ) -> Result<(), ::angzarr_embedded::markup::Bug> {
+            crate::domain::Tally::stream_ended(&mut self.0, ctx)
+                .await
+                .map_err(Into::into)
+        }
     }
     impl<I: crate::domain::Tally> ::angzarr_embedded::markup::AsyncProjector
     for Tally<I> {
         fn project<'a>(
             &'a mut self,
-            event: &'a ::angzarr_embedded::Any,
+            event: &'a ::angzarr_embedded::markup::Received<'a>,
             ctx: &'a ::angzarr_embedded::markup::ProjectionContext,
         ) -> ::core::option::Option<::angzarr_embedded::markup::Projecting<'a>> {
-            match ::angzarr_embedded::markup::decode_message::<Posted>(event) {
+            match event.read::<Posted>() {
                 ::core::result::Result::Ok(::core::option::Option::Some(event)) => {
                     return ::core::option::Option::Some(
                         ::angzarr_embedded::markup::projecting(async move {
@@ -692,7 +742,7 @@ pub mod adapters {
                 }
                 ::core::result::Result::Ok(::core::option::Option::None) => {}
             }
-            match ::angzarr_embedded::markup::decode_message::<Noted>(event) {
+            match event.read::<Noted>() {
                 ::core::result::Result::Ok(::core::option::Option::Some(event)) => {
                     return ::core::option::Option::Some(
                         ::angzarr_embedded::markup::projecting(async move {
@@ -711,7 +761,24 @@ pub mod adapters {
                 }
                 ::core::result::Result::Ok(::core::option::Option::None) => {}
             }
-            let _ = (event, ctx);
+            if event.type_url().rsplit('/').next()
+                == ::core::option::Option::Some("io.angzarr.v1.StreamDeleted")
+            {
+                return ::core::option::Option::Some(
+                    ::angzarr_embedded::markup::projecting(async move {
+                        Self::stream_deleted(self, ctx).await
+                    }),
+                );
+            }
+            if event.type_url().rsplit('/').next()
+                == ::core::option::Option::Some("io.angzarr.v1.StreamEnded")
+            {
+                return ::core::option::Option::Some(
+                    ::angzarr_embedded::markup::projecting(async move {
+                        Self::stream_ended(self, ctx).await
+                    }),
+                );
+            }
             ::core::option::Option::None
         }
     }
@@ -729,57 +796,66 @@ pub mod adapters {
             &self,
             event: &Noted,
             ctx: &PolicyContext,
-        ) -> ::core::result::Result<
-            Commands<AuditOutput>,
-            ::angzarr_embedded::markup::Bug,
-        > {
+        ) -> ::core::result::Result<Outputs<LedgerAuditPolicySends>, Bug> {
             crate::domain::LedgerAuditPolicy::noted(&self.0, event, ctx)
-                .map_err(::angzarr_embedded::markup::Bug::from)?
-                .into_commands()
-                .map_err(|underived| Report::of(&underived).into_bug())
+        }
+        fn stream_deleted(
+            &self,
+            ctx: &PolicyContext,
+        ) -> ::core::result::Result<Outputs<LedgerAuditPolicySends>, Bug> {
+            crate::domain::LedgerAuditPolicy::stream_deleted(&self.0, ctx)
+        }
+        fn stream_ended(
+            &self,
+            ctx: &PolicyContext,
+        ) -> ::core::result::Result<Outputs<LedgerAuditPolicySends>, Bug> {
+            crate::domain::LedgerAuditPolicy::stream_ended(&self.0, ctx)
         }
         fn refused(
             &self,
             refused: &Refused,
-        ) -> ::core::result::Result<Outputs<LedgerAuditPolicyRefusalSends>, Bug> {
+        ) -> ::core::result::Result<
+            ::core::option::Option<::angzarr_embedded::Any>,
+            Bug,
+        > {
             let (command, refusal) = LedgerAuditPolicyRefusal::read(refused)?;
-            crate::domain::LedgerAuditPolicy::refused(&self.0, command, refusal, refused)
+            let compensation = crate::domain::LedgerAuditPolicy::refused(
+                &self.0,
+                command,
+                refusal,
+                refused,
+            )?;
+            ::core::result::Result::Ok(
+                compensation.map(::angzarr_embedded::markup::pack_message),
+            )
         }
     }
     impl<I: crate::domain::LedgerAuditPolicy> ::angzarr_embedded::markup::Policy
     for LedgerAuditPolicy<I> {
         type Sources = LedgerEvent;
-        type Target = AuditOutput;
         fn on_refused(
             &self,
             refused: &::angzarr_embedded::markup::Refused,
         ) -> ::core::result::Result<
-            ::std::vec::Vec<::angzarr_embedded::markup::Output>,
+            ::core::option::Option<::angzarr_embedded::Any>,
             ::angzarr_embedded::markup::Bug,
         > {
-            ::angzarr_embedded::markup::refusal_answer(
-                Self::refused(self, refused)
-                    .map_err(::angzarr_embedded::markup::Bug::from),
-            )
+            Self::refused(self, refused).map_err(::angzarr_embedded::markup::Bug::from)
         }
         fn on_event(
             &self,
-            event: &::angzarr_embedded::Any,
+            event: &::angzarr_embedded::markup::Received<'_>,
             ctx: &::angzarr_embedded::markup::PolicyContext,
         ) -> ::core::result::Result<
-            ::core::option::Option<
-                ::angzarr_embedded::markup::Commands<
-                    <Self as ::angzarr_embedded::markup::Policy>::Target,
-                >,
-            >,
+            ::core::option::Option<::std::vec::Vec<::angzarr_embedded::markup::Output>>,
             ::angzarr_embedded::markup::Bug,
         > {
-            match ::angzarr_embedded::markup::decode_message::<Noted>(event) {
+            match event.read::<Noted>() {
                 ::core::result::Result::Ok(::core::option::Option::Some(event)) => {
-                    return ::angzarr_embedded::markup::policy_answer::<
-                        <Self as ::angzarr_embedded::markup::Policy>::Target,
-                        _,
-                    >(Self::noted(self, &event, ctx));
+                    return ::angzarr_embedded::markup::policy_answer(
+                        Self::noted(self, &event, ctx)
+                            .map_err(::angzarr_embedded::markup::Bug::from),
+                    );
                 }
                 ::core::result::Result::Ok(::core::option::Option::None) => {}
                 ::core::result::Result::Err(error) => {
@@ -790,7 +866,22 @@ pub mod adapters {
                     );
                 }
             }
-            let _ = (event, ctx);
+            if event.type_url().rsplit('/').next()
+                == ::core::option::Option::Some("io.angzarr.v1.StreamDeleted")
+            {
+                return ::angzarr_embedded::markup::policy_answer(
+                    Self::stream_deleted(self, ctx)
+                        .map_err(::angzarr_embedded::markup::Bug::from),
+                );
+            }
+            if event.type_url().rsplit('/').next()
+                == ::core::option::Option::Some("io.angzarr.v1.StreamEnded")
+            {
+                return ::angzarr_embedded::markup::policy_answer(
+                    Self::stream_ended(self, ctx)
+                        .map_err(::angzarr_embedded::markup::Bug::from),
+                );
+            }
             ::core::result::Result::Ok(::core::option::Option::None)
         }
     }

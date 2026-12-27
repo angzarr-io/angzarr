@@ -1,0 +1,117 @@
+syntax = "proto3";
+
+// A market's shelves and takings, reached from outside by its generated
+// client: a command that cannot be refused, whose fields may be left out or
+// have the names of what is said about a sending, and a fact that is known by
+// the fields that its author marked.
+package surface.v1;
+
+import "io/angzarr/v1/options.proto";
+
+message Market {
+  option (io.angzarr.v1.component) = {
+    component_name: "market"
+    aggregate: {aggregate: "market"}
+  };
+  message Takes {
+    Restock restock = 1;
+    RecordSale record_sale = 2;
+    Cmp cmp = 3;
+    HTTPGet http_get = 4;
+  }
+}
+
+message Restock {
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    Restocked restocked = 1;
+  }
+
+  string call = 1;
+  optional string note = 2;
+  repeated string shelves = 3;
+  map<string, int64> counts = 4;
+  int64 expected_sequence = 5;
+  string correlation_id = 6;
+  int64 wait_for = 7;
+}
+
+// Its name, and those of its fields, are functions of Rust's own traits, which
+// its client has as functions of another shape.
+message Cmp {
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    Restocked restocked = 1;
+  }
+
+  int64 add = 1;
+  int64 sub = 2;
+  int64 mul = 3;
+  int64 div = 4;
+  int64 rem = 5;
+  int64 shl = 6;
+  int64 shr = 7;
+  int64 bitand = 8;
+  int64 bitor = 9;
+  int64 bitxor = 10;
+  int64 not = 11;
+  int64 neg = 12;
+  string from_str = 13;
+  int64 default = 14;
+  int64 next = 15;
+  int64 eq = 16;
+  int64 clone = 17;
+  int64 drop = 18;
+  int64 borrow = 19;
+  int64 hash = 20;
+  int64 index = 21;
+  int64 into_iter = 22;
+}
+
+// What protobuf allows and prost cases its own way: a type in capitals, with one of
+// its own within, and fields and a choice in none of Rust's cases, one of them
+// a keyword of Rust's edition 2024.
+message HTTPGet {
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    Restocked restocked = 1;
+  }
+  message X509Name {
+    string gen = 1;
+  }
+
+  string gen = 1;
+  string fooBar = 2;
+  string __left = 3;
+  repeated string UPPER = 4;
+  X509Name Subject = 5;
+  oneof PickOne {
+    string aB = 6;
+    int64 C__d = 7;
+  }
+}
+
+message Restocked {
+  string call = 1;
+  optional string note = 2;
+  repeated string shelves = 3;
+  map<string, int64> counts = 4;
+}
+
+// What a market sold in a day at one till, reported by it as often as it
+// likes: one sale by the market, the day and the till, whatever it came to.
+message RecordSale {
+  option (io.angzarr.v1.fact) = {};
+  message Emits {
+    SaleRecorded sale_recorded = 1;
+  }
+
+  string market = 1 [(io.angzarr.v1.root) = true];
+  string day = 2 [(io.angzarr.v1.id_part) = true];
+  uint32 till = 3 [(io.angzarr.v1.id_part) = true];
+  int64 cents = 4;
+}
+
+message SaleRecorded {
+  int64 cents = 1;
+}

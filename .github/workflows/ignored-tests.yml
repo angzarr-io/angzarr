@@ -2,13 +2,18 @@
 # (cargo-nextest, `--run-ignored only`). They are ignored from `just test` for
 # their cost (angzarr-build's local apps build and run against angzarr-embedded
 # fetched from github.com) or their needs (the full history), so no push runs
-# them; this is what does. uv is set up for angzarr-codegen's generated Python
+# them; this is what does. The image's uv is for angzarr-codegen's generated Python
 # project, run against the client it pins, on the projects' Python floor. The
 # ones needing a host's own setup (the Python player's checkout) are left out
 # by the recipe (`ignored_needs_host`).
 #
 # Every action is pinned to a commit, its release in the comment; every tool
-# to a version.
+# to a version (.devcontainer/Containerfile).
+#
+# A Linux job runs in our own image (.devcontainer/Containerfile), named by
+# the digest that dev-image.yml published, the same in every workflow (`just
+# dev-image::check`): --user is the runner's own uid, which owns the checkout,
+# and --init reaps the processes a test leaves behind.
 
 name: ignored-tests
 
@@ -23,17 +28,14 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: never
-  TOOLS: just@1.40.0,cargo-nextest@0.9.146
-  MOLD_VERSION: '2.42.1'
-  UV_VERSION: '0.13.1'
-  # requires-python ">=3.11": the floor of the projects the generator writes
-  # and of the client they pin.
-  PYTHON_FLOOR: '3.11'
 
 jobs:
   ignored:
     name: ignored tests
     runs-on: ubuntu-24.04
+    container:
+      image: ghcr.io/angzarr-io/angzarr-dev@sha256:a7a87fb5778bfe79a00bf7a7b9f8c09d6adf4e3e42b8af9b95a31ec547eb5ef9
+      options: --user 1001 --init
     timeout-minutes: 180
     defaults:
       run:
@@ -43,26 +45,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - name: Toolchain (rust-toolchain.toml)
-        run: rustup show active-toolchain || rustup toolchain install
-      - name: Install mold (.cargo/config.toml links the Linux builds with -fuse-ld=mold)
-        uses: rui314/setup-mold@339e96b4ff1f3bd865856ba4cbbe8818a7acb038 # v1
-        with:
-          mold-version: ${{ env.MOLD_VERSION }}
-          make-default: false
-      - uses: ctxloom/ci/.github/actions/setup-protoc@fa01764571615bd3174313e84631bdd5c13a02e6 # main 2026-11-12, protoc 3.21.12 by checksum
-      - uses: taiki-e/install-action@1168f6810a3cb30a3514bf5756a3b7f0422c6df8 # v2.87.28
-        with:
-          tool: ${{ env.TOOLS }}
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-      # uv, and UV_PYTHON set to the floor (uv fetches that Python): angzarr-codegen's
-      # test_the_generated_project_runs_its_tests_against_the_pinned_client.
-      - uses: astral-sh/setup-uv@c771a70e6277c0a99b617c7a806ffedaca235ff9 # v9.0.0
         with:
-          version: ${{ env.UV_VERSION }}
-          python-version: ${{ env.PYTHON_FLOOR }}
-          enable-cache: false
+          cache-bin: false
+      # The Python of angzarr-codegen's
+      # test_the_generated_project_runs_its_tests_against_the_pinned_client, the
+      # image's uv-managed one: the projects' floor.
       - run: just test-ignored
+        env:
+          UV_PYTHON: '3.11'
       - name: The gate's log
         if: always()
         run: |

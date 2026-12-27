@@ -5,18 +5,22 @@
 
 use crate::described::Described as _;
 use angzarr_embedded::angzarr_router::cpb;
+use angzarr_embedded::angzarr_router::cpb::CommandHandlerService;
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::policy::PolicyDispatch;
-use angzarr_embedded::angzarr_router::router::CommandHandler;
+use angzarr_embedded::angzarr_router::send::BoxFuture;
+use angzarr_embedded::angzarr_router::Deadline;
 use angzarr_embedded::v1::{
     command_page, component_descriptor, AggregateDescriptor, ClientProvenance, CommandBook,
     CommandPage, ComponentDescriptor, Cover, EventPage, StateDescriptor, Uuid,
 };
+use angzarr_embedded::{log, Settings};
 use angzarr_embedded::{
-    Answer, Any, EventStore, Failure, Handled, Kernel, KernelError, MemoryDeadLetters,
-    Misconfigured, Recovery, Registry, Sampled, StreamRef, Timestamp, DEAD_LETTER_PREFIX,
+    Answer, Any, EventStore, Failure, Handled, Kernel, KernelError, Misconfigured, Recovery,
+    Registry, StreamRef, Timestamp,
 };
 use angzarr_ports::memory::MemoryStore;
+use std::sync::Arc;
 
 use super::Host;
 use crate::fake_child::{aggregate, config, mode, noted};
@@ -55,14 +59,8 @@ fn send(aggregate: &str, n: u8, payload: Any) -> CommandBook {
     }
 }
 
-fn sampled(n: u8) -> Sampled {
-    Sampled {
-        now: Timestamp {
-            seconds: i64::from(n),
-            nanos: 0,
-        },
-        command_id: Uuid::from_bytes([0x70 | n; 16]),
-    }
+fn sampled(n: u8) -> Timestamp {
+    Timestamp::constant(i64::from(n), 0)
 }
 
 fn pages(store: &MemoryStore, stream: &Cover) -> Vec<EventPage> {
@@ -92,32 +90,34 @@ fn events(pages: &[EventPage]) -> Vec<Option<Any>> {
 }
 
 /// An in-process Rust aggregate, `table`, hand-written as the router's
-/// `CommandHandler`: every command is answered with one `Seated` event.
+/// `CommandHandlerService`: every command is answered with one `Seated` event.
 struct Table;
 
 const SEATED: &str = "test.table.v1.Seated";
 
-impl CommandHandler for Table {
-    fn name(&self) -> &str {
-        "Table"
-    }
-
-    fn command_types(&self) -> Vec<String> {
-        vec!["test.table.v1.Seat".to_string()]
-    }
-
-    async fn handle(&self, _: &cpb::HandleRequest) -> Result<cpb::HandleResponse, CodedError> {
-        Ok(cpb::HandleResponse {
-            answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
-                events: vec![any(&format!("/{SEATED}"))],
-                state: None,
-            })),
-            rules_version: "table-1".to_string(),
+impl CommandHandlerService for Table {
+    fn handle<'a>(
+        &'a self,
+        _: &'a cpb::HandleRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
+        Box::pin(async move {
+            Ok(cpb::HandleResponse {
+                answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
+                    events: vec![any(&format!("/{SEATED}"))],
+                    state: None,
+                })),
+                rules_version: "table-1".to_string(),
+            })
         })
     }
 
-    async fn record(&self, _: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
-        unreachable!("the table takes no facts")
+    fn record<'a>(
+        &'a self,
+        _: &'a cpb::RecordRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
+        Box::pin(async move { unreachable!("the table takes no facts") })
     }
 }
 
@@ -161,9 +161,9 @@ fn a_remote_command_round_trips_through_the_kernel_into_the_store() {
     let host = host();
     let mut registry = Registry::new();
     host.register(&mut registry).unwrap();
+    let registry = Arc::new(registry);
     let store = MemoryStore::new();
-    let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log);
+    let kernel = Kernel::new(Settings::new(registry.clone()));
     let rules_version = host
         .handler("player")
         .unwrap()
@@ -174,14 +174,14 @@ fn a_remote_command_round_trips_through_the_kernel_into_the_store() {
     let handled = block_on(kernel.handle_any(
         &store,
         send("player", 1, any("/test.player.v1.SitDown")),
-        &sampled(1),
+        sampled(1),
     ))
     .expect("handled");
     assert!(matches!(handled, Answer::Accepted(Handled::Applied(_))));
     block_on(kernel.handle_any(
         &store,
         send("player", 2, any("/test.player.v1.Bet")),
-        &sampled(2),
+        sampled(2),
     ))
     .expect("handled");
 
@@ -194,9 +194,56 @@ fn a_remote_command_round_trips_through_the_kernel_into_the_store() {
     host.shutdown_blocking();
 }
 
+/// Why (C-1603; aggregates-design.md, "A snapshot"): a child decodes its state
+/// itself, so only it finds that a snapshot is damaged, and it answers so over
+/// the wire. Taken as its failure, that would refuse every command to the
+/// stream for ever.
+#[test]
+fn a_snapshot_the_child_cannot_decode_is_logged_and_the_events_decide() {
+    let host = host();
+    let mut registry = Registry::new();
+    host.register(&mut registry).unwrap();
+    let store = MemoryStore::new();
+    let kernel = Kernel::new(Settings::new(Arc::new(registry)));
+    let sent = async |n, command: &str| {
+        let book = send("player", n, any(&format!("/test.player.v1.{command}")));
+        let handled = kernel.handle_any(&store, book, sampled(n)).await;
+        let handled = handled.expect("handled");
+        assert!(matches!(handled, Answer::Accepted(Handled::Applied(_))));
+    };
+    block_on(sent(1, "SitDown"));
+    block_on(sent(2, "Bet"));
+    let descriptor = host.handler("player").unwrap().descriptor();
+    let snapshot = angzarr_embedded::v1::Snapshot {
+        sequence: Some(angzarr_embedded::v1::Sequence::at(0)),
+        state: Some(Any {
+            type_url: "/test.player.v1.State".to_string(),
+            value: b"\xff".to_vec().into(),
+        }),
+        rules_version: descriptor.rules_version.clone(),
+    };
+    let player = cover("player");
+    let stream = StreamRef::try_from(&player).unwrap();
+    block_on(angzarr_ports::contract::put_snapshot(
+        &store, stream, &snapshot,
+    ))
+    .unwrap();
+
+    let logged = angzarr_embedded::testing::Logged::new();
+    block_on(logged.during(sent(3, "Count")));
+    let written = pages(&store, &player);
+    let decided = crate::fake_child::counted(2, false);
+    assert_eq!(events(&written)[2], Some(decided), "every event, alone");
+    let lines = logged.of(log::STORE);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let reason = Some("ANGZARR_REASON_PAYLOAD_UNDECODABLE");
+    assert_eq!(lines[0].field(log::REASON), reason);
+    host.shutdown_blocking();
+}
+
 /// A policy from the in-process `table` into the remote `player`: the
-/// table's event sets off a step the kernel dispatches through the child,
-/// and both streams are written.
+/// table's event sets off a step the bus dispatches through the child,
+/// and both streams are written; the call answers its own stream's.
 #[test]
 fn a_policy_step_from_an_in_process_aggregate_reaches_the_remote_one() {
     let host = host();
@@ -207,7 +254,7 @@ fn a_policy_step_from_an_in_process_aggregate_reaches_the_remote_one() {
     host.register(&mut registry).unwrap();
     registry
         .dispatch_policy(
-            PolicyDispatch::new("table-player", "player")
+            PolicyDispatch::new("table-player")
                 .sending(["test.player.v1.SitDown"])
                 .on_event("table", SEATED, |_, page| {
                     Ok(vec![angzarr_embedded::angzarr_router::policy::command(
@@ -217,23 +264,20 @@ fn a_policy_step_from_an_in_process_aggregate_reaches_the_remote_one() {
                 }),
         )
         .unwrap();
+    let registry = Arc::new(registry);
     let store = MemoryStore::new();
-    let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log);
+    let kernel =
+        angzarr_embedded::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
 
     let handled = block_on(kernel.handle_any(
         &store,
         send("table", 1, any("/test.table.v1.Seat")),
-        &sampled(1),
+        sampled(1),
     ))
     .expect("handled")
     .accepted()
     .expect("accepted");
-    assert_eq!(
-        handled.books().len(),
-        2,
-        "the table's step and the player's"
-    );
+    assert_eq!(handled.books().len(), 1, "the table's step");
 
     assert_eq!(
         events(&pages(&store, &cover("table"))),
@@ -244,20 +288,19 @@ fn a_policy_step_from_an_in_process_aggregate_reaches_the_remote_one() {
 }
 
 /// A child's refusal is the aggregate's answer, through the kernel: refused
-/// with its typed refusal whole (decision 14.124), nothing written and
-/// nothing dead-lettered.
+/// with its typed refusal whole (decision 14.124), and nothing written.
 #[test]
 fn a_remote_refusal_is_the_refused_answer() {
     let host = host();
     let mut registry = Registry::new();
     host.register(&mut registry).unwrap();
+    let registry = Arc::new(registry);
     let store = MemoryStore::new();
-    let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log);
+    let kernel = Kernel::new(Settings::new(registry.clone()));
     let answer = block_on(kernel.handle_any(
         &store,
         send("player", 1, any("/test.player.v1.Refuse")),
-        &sampled(1),
+        sampled(1),
     ))
     .expect("answered");
     let Answer::Refused(rejected) = &answer else {
@@ -272,62 +315,35 @@ fn a_remote_refusal_is_the_refused_answer() {
         pages(&store, &cover("player")).is_empty(),
         "nothing written"
     );
-    assert!(log.lines().is_empty(), "{:?}", log.lines());
     host.shutdown_blocking();
 }
 
 /// A child's INTERNAL under a code of its own, one the router does not
 /// know, is a bug through the kernel, never a rejection: the router's
-/// error, `Recovery::Bug`, dead-lettered by its code and args.
+/// error, `Recovery::Bug`, with the child's own code and args.
 #[test]
-fn a_remote_internal_failure_under_its_own_code_is_a_dead_lettered_bug() {
+fn a_remote_internal_failure_under_its_own_code_is_a_bug() {
     let host = host();
     let mut registry = Registry::new();
     host.register(&mut registry).unwrap();
+    let registry = Arc::new(registry);
     let store = MemoryStore::new();
-    let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log);
+    let kernel = Kernel::new(Settings::new(registry.clone()));
     let failed = block_on(kernel.handle_any(
         &store,
         send("player", 1, any("/test.player.v1.Break")),
-        &sampled(1),
+        sampled(1),
     ))
     .expect_err("failed");
-    assert!(
-        matches!(&failed, Failure::Kernel(KernelError::Router(e)) if e.code == "PLAYER_BROKE"),
-        "{failed:?}"
-    );
-    assert_eq!(failed.recovery(), Recovery::Bug);
-    let lines = log.lines();
-    assert_eq!(lines.len(), 1, "{lines:?}");
-    assert!(lines[0].starts_with(DEAD_LETTER_PREFIX), "{}", lines[0]);
-    assert!(
-        lines[0].contains("player: PLAYER_BROKE seat=3"),
-        "the child's own key and args, as answered (decision 14.48): {}",
-        lines[0]
-    );
-    let letters = log.letters();
-    let Some(angzarr_embedded::v1::angzarr_dead_letter::Why::Reason(reason)) =
-        letters[0].why.clone()
-    else {
-        panic!("a reason: {letters:?}");
+    let Failure::Kernel(KernelError::Router(error)) = &failed else {
+        panic!("{failed:?}");
     };
-    assert_eq!(reason.code, "PLAYER_BROKE");
-    assert_eq!(letters[0].source_component, "player");
-    assert_eq!(
-        letters[0].source_component_kind(),
-        angzarr_embedded::v1::ComponentKind::Aggregate,
-        "the child's kind, as its descriptor says"
-    );
-    assert_eq!(letters[0].retry_count, 0, "a fatal bug: never retried");
+    assert_eq!(error.key, "PLAYER_BROKE");
+    assert!(error.to_string().contains("seat=3"), "its args: {error}");
+    assert_eq!(failed.recovery(), Recovery::Bug);
     assert!(
         pages(&store, &cover("player")).is_empty(),
         "nothing written"
-    );
-    assert!(
-        lines[0].contains(&Uuid::from_bytes([1; 16]).to_string()),
-        "the command: {}",
-        lines[0]
     );
     host.shutdown_blocking();
 }
@@ -343,8 +359,8 @@ fn register_is_refused_for_an_aggregate_registered_already() {
         .unwrap();
     assert_eq!(
         host.register(&mut registry),
-        Err(Misconfigured::AlreadyRegistered {
-            aggregate: "player".to_string(),
+        Err(Misconfigured::DuplicateComponent {
+            component: "player".to_string(),
         })
     );
     host.shutdown_blocking();
@@ -362,6 +378,7 @@ fn a_restarted_child_is_registered_at_its_new_version_before_it_gets_work() {
     let host = host();
     let mut registry = Registry::new();
     host.register(&mut registry).unwrap();
+    let registry = Arc::new(registry);
     let handler = host.handler("player").unwrap();
     let first = registry
         .catalog()
@@ -369,10 +386,13 @@ fn a_restarted_child_is_registered_at_its_new_version_before_it_gets_work() {
         .map(|v| v.to_string())
         .expect("registered");
     let mut generations = handler.generations();
-    let died = block_on(handler.handle(&cpb::HandleRequest {
-        command: Some(send("player", 9, any("/test.player.v1.Die"))),
-        ..Default::default()
-    }));
+    let died = block_on(handler.handle(
+        &cpb::HandleRequest {
+            command: Some(send("player", 9, any("/test.player.v1.Die"))),
+            ..Default::default()
+        },
+        Deadline::NONE,
+    ));
     assert!(died.is_err(), "the child died mid-call: {died:?}");
     // The timeout is a safety net for a broken restart, never the way the
     // test passes.
@@ -396,12 +416,11 @@ fn a_restarted_child_is_registered_at_its_new_version_before_it_gets_work() {
     );
 
     let store = MemoryStore::new();
-    let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log);
+    let kernel = Kernel::new(Settings::new(registry.clone()));
     block_on(kernel.handle_any(
         &store,
         send("player", 1, any("/test.player.v1.SitDown")),
-        &sampled(1),
+        sampled(1),
     ))
     .expect("handled");
     let written = pages(&store, &cover("player"));

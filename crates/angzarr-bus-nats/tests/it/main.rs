@@ -1,7 +1,11 @@
 //! angzarr-bus-nats's integration tests, one binary (CLAUDE.md, Tests): a module
 //! per subject, and the helpers they share.
 
-mod app;
-mod contract;
+mod commands;
+mod door;
+mod durable;
+mod page;
+mod publisher;
 mod server;
 mod stream;
+mod world;

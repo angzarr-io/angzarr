@@ -1,6 +1,6 @@
 //! `Send` where there are threads: the one bound that differs by target,
 //! for the store ports (ruling 12) and the kernel-facing dispatch traits
-//! (owner ruling 2026-10-30) alike.
+//! (owner ruling) alike.
 //!
 //! On every target but `wasm32`, [`MaybeSend`] is `Send`, [`MaybeSync`] is
 //! `Sync` and a [`BoxFuture`] is `Send`: what they bound (a store's futures,

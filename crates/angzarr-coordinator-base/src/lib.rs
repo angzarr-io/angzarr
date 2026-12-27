@@ -3,19 +3,18 @@
 //! crates that build on it are the reads engine, the pipeline and the edge,
 //! each beside this one, never in it).
 //!
-//! - [`Code`] and [`Coded`]: a status, a KEY and an ARGUMENT MAP (decision
-//!   14.37), the shape every refusal takes before it crosses a boundary. The
-//!   status table is the router's, duplicated here so a read-only container
-//!   needs no router; `tests/it/status_table.rs` holds it to a copy of the
-//!   router's, kept as data. [`Refusal`] is what answers as one, and a
-//!   [`StoreError`](angzarr_ports::StoreError) converts ([`store`]).
-//! - [`Upcast`], the port a component's upcaster sits behind, on core's
-//!   messages (`EventPage`, `Any`), with its two drivers
-//!   [`upcast_pages`] and [`upcast_input`]; a sidecar that cannot be reached
-//!   is `ANGZARR_REASON_UPCASTER_UNAVAILABLE`.
-//! - [`Wait`]: the injected timer and jitter source a retry's backoff uses.
-//! - [`end_edition`]: `EndEdition` over the store's `Editions`, all-or-retry
-//!   inside the call under a [`Backoff`], UNAVAILABLE at its cap.
+//! - [`Refusal`]: what answers as a [`CodedError`] (angzarr-proto's: a
+//!   status, a KEY and an ARGUMENT MAP, decision 14.37). A
+//!   [`StoreError`](angzarr_ports::StoreError) is one ([`store`], the one
+//!   table of a store failure's answers), and [`by_recovery`] is the status
+//!   of a failure with none of its own.
+//! - [`DiagnosticToWire`] and [`WireDiagnosticExt`]: a diagnostic as the
+//!   wire's and back; [`flat_args`], its args as text.
+//! - [`class`]: whether a status is tried again.
+//! - [`upcast_pages`] and [`upcast_input`]: an upcaster (the generated
+//!   `UpcasterService`, in process or over gRPC) asked for what a rule of
+//!   its description takes ([`Routes`]) and its answer checked, in one
+//!   place; [`UpcastPages`], what a reader is given to upcast through.
 //! - [`Answer`]: the business's answer to one command, accepted or its
 //!   typed refusal, both OK (decision 14.124); [`Answered`]: what a
 //!   coordinator did with an accepted input, the events and the
@@ -24,30 +23,28 @@
 //! - [`rules`]: the pipeline's rules, pure functions every runtime judges
 //!   by (a command's conflict mode against its stream's head and window,
 //!   the race and window caps, an answer's checks against its component's
-//!   declarations, the edition-ended skip), each failure a spec reason key
+//!   declarations), a failed one a spec reason key
 //!   and its args.
 
 mod answered;
-mod code;
-mod coded;
-mod editions;
+mod diagnostic;
+mod recovery;
+mod refusal;
 pub mod rules;
 pub mod store;
 mod upcast;
-mod wait;
 
 #[cfg(test)]
 #[path = "support.test.rs"]
 mod support;
 
+/// The coded error and its status, angzarr-proto's.
+pub use angzarr_proto::{google::rpc::Code, CodedError};
 pub use answered::{Answer, Answered};
-pub use code::Code;
-pub use coded::{flat_args, Coded, Refusal};
-pub use editions::{end_edition, Backoff};
-pub use upcast::{
-    upcast_input, upcast_pages, Input, Key, RuleProblem, Upcast, UpcastError, Upcasted,
-};
-pub use wait::Wait;
+pub use diagnostic::{flat_args, DiagnosticToWire, WireDiagnosticExt};
+pub use recovery::{by_recovery, class, Class};
+pub use refusal::Refusal;
+pub use upcast::{upcast_input, upcast_pages, Routes, RuleProblem, UpcastError, UpcastPages};
 
 /// This crate's en-US Fluent catalog, its name first: what a runtime that
 /// shows these errors embeds to render them (`locales/en-US/messages.ftl`,

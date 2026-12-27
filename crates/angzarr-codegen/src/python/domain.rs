@@ -63,14 +63,12 @@ const DECISION_REEXPORTS: &str = "# What a decision reads besides its command an
 
 /// `domain.py`'s re-exports of the harness, with the comment saying what
 /// each is for: an aggregate's context and the class a decision fails
-/// with; or an event handler's page context and its `Bug`, with a process
-/// manager's answer (`Reaction`) and, when it has a refusal callback, that
-/// callback's context (`RefusalContext`).
+/// with; or an event handler's page context and its `Bug`, with, when it
+/// has a refusal callback, that callback's context (`RefusalContext`).
 fn reexports(unit: &Unit) -> String {
     if unit.kind() == ComponentKind::Aggregate {
         return DECISION_REEXPORTS.to_string();
     }
-    let manager = unit.kind() == ComponentKind::ProcessManager;
     let refused = unit.refusal.is_some();
     let mut out = String::from(
         "# What a handler reads besides its event (its page's context: the book's\n\
@@ -82,12 +80,6 @@ fn reexports(unit: &Unit) -> String {
              # refusal (the trigger's page context and the command as it was sent),\n",
         );
     }
-    if manager {
-        out.push_str(
-            "# what it answers (a Reaction: its own events, and the commands and facts\n\
-             # it sends, each with its destination root),\n",
-        );
-    }
     out.push_str(
         "# and the class it fails with, raised, a diagnostic key and its args,\n\
          # never text; re-exported so the logic imports only this module.\n\
@@ -96,9 +88,6 @@ fn reexports(unit: &Unit) -> String {
          from angzarr_client.router import Bug as Bug\n\
          from angzarr_client.router import PageContext as PageContext\n",
     );
-    if manager {
-        out.push_str("from angzarr_client.router import Reaction as Reaction\n");
-    }
     if refused {
         out.push_str("from angzarr_client.router import RefusalContext as RefusalContext\n");
     }

@@ -1,0 +1,7 @@
+syntax = "proto3";
+
+// The event of the wallet, which its command and its fact, declared elsewhere,
+// emit.
+package homeless.wallet.v1;
+
+message FundsHeld {}

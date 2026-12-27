@@ -24,6 +24,13 @@ pub enum WireError {
         field: &'static str,
         value: i32,
     },
+    /// An instant or a duration that is none, its nanoseconds out of range or,
+    /// a duration's, of the other sign; or an instant past what jiff holds, the
+    /// last day or so of the year 9999.
+    NotATime {
+        message: &'static str,
+        field: &'static str,
+    },
 }
 
 impl fmt::Display for WireError {
@@ -37,12 +44,13 @@ impl Diagnostic for WireError {
         match self {
             WireError::Missing { .. } => code!("wire-missing"),
             WireError::UnknownEnum { .. } => code!("wire-unknown-enum"),
+            WireError::NotATime { .. } => code!("wire-not-a-time"),
         }
     }
 
     fn args(&self) -> Vec<(&str, Arg)> {
         match self {
-            WireError::Missing { message, field } => {
+            WireError::Missing { message, field } | WireError::NotATime { message, field } => {
                 vec![("message", (*message).into()), ("field", (*field).into())]
             }
             WireError::UnknownEnum {

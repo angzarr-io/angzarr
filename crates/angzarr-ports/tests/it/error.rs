@@ -5,7 +5,9 @@
 use std::collections::BTreeSet;
 
 use angzarr_ports::angzarr_proto::v1::{self, Cover};
-use angzarr_ports::{Arg, Cause, Recovery, StoreError, Suspension, Unavailability, Uuid};
+use angzarr_ports::{
+    Arg, Cause, Recovery, StoreError, StreamRef, Suspension, Unavailability, Uuid,
+};
 use coded_diagnostic::code;
 
 fn stream() -> Cover {
@@ -37,7 +39,9 @@ fn io() -> Cause {
 
 /// What a log shows for `code` and `args`, by the rule (decision 14.37):
 /// the code, then ` name=value` per arg in order; a nested cause as
-/// ` name=<its code>`, then its args as ` name.<arg>=value`. A text value
+/// ` name=<its code>`, then its args as ` name.<arg>=value`; a list as
+/// ` name=[...]`, its errors in order with `, ` between, each its code then
+/// its args. A text value
 /// that would not parse back (empty, or holding whitespace, `=`, `"` or
 /// `\`) is double-quoted, its `"` and `\` escaped with a backslash.
 fn rendered(code: &str, args: &[(&'static str, Arg)]) -> String {
@@ -67,6 +71,17 @@ fn rendered(code: &str, args: &[(&'static str, Arg)]) -> String {
                     out.push_str(&format!(" {name}={}", cause.code));
                     push(out, &format!("{name}."), &cause.args);
                 }
+                Arg::List(errors) => {
+                    out.push_str(&format!(" {name}=["));
+                    for (i, error) in errors.iter().enumerate() {
+                        if i > 0 {
+                            out.push_str(", ");
+                        }
+                        out.push_str(error.code());
+                        push(out, "", &error.args());
+                    }
+                    out.push(']');
+                }
             }
         }
     }
@@ -79,32 +94,33 @@ fn rendered(code: &str, args: &[(&'static str, Arg)]) -> String {
 fn every() -> Vec<(StoreError, &'static str, Recovery)> {
     [
         stream_errors(),
-        edition_errors(),
         migration_errors(),
         purge_errors(),
         runtime_errors(),
+        cascades(),
     ]
     .concat()
+}
+
+/// A failure and the failures in its wake: recovered as its first is (a
+/// conflict whose rollback then failed is still re-read and run again).
+fn cascades() -> Vec<(StoreError, &'static str, Recovery)> {
+    vec![(
+        StoreError::conflict(stream(), 1, 2).then(StoreError::transient(io())),
+        code!("store-cascade"),
+        Recovery::Retry,
+    )]
 }
 
 /// The runtime store's refusals: a lift of a suspension not in place is
 /// the caller's to fix (NOT_FOUND), and so is an import of state a store
 /// cannot keep.
 fn runtime_errors() -> Vec<(StoreError, &'static str, Recovery)> {
-    vec![
-        (
-            Suspension::of_aggregate("order").not_found(),
-            code!("store-suspension-not-found"),
-            Recovery::Invalid,
-        ),
-        (
-            StoreError::ImportUnkeptRow {
-                kind: "suspension".to_string(),
-            },
-            code!("store-import-unkept-row"),
-            Recovery::Invalid,
-        ),
-    ]
+    vec![(
+        Suspension::of_aggregate("order", "summary").not_found(),
+        code!("store-suspension-not-found"),
+        Recovery::Invalid,
+    )]
 }
 
 /// The errors of a stream's reads and writes, and the store's own.
@@ -122,8 +138,8 @@ fn stream_errors() -> Vec<(StoreError, &'static str, Recovery)> {
             Retry,
         ),
         (
-            StoreError::foreign_row("order-ledger", "outbox", "order-wallet"),
-            code!("store-foreign-row"),
+            StoreError::TooLarge { cause: io() },
+            code!("store-too-large"),
             Bug,
         ),
         (
@@ -148,8 +164,20 @@ fn stream_errors() -> Vec<(StoreError, &'static str, Recovery)> {
         ),
         (StoreError::Lost { cause: io() }, code!("store-lost"), Retry),
         (
+            StoreError::FormatChanged,
+            "ANGZARR_REASON_STORE_FORMAT_CHANGED",
+            Retry,
+        ),
+        (
             StoreError::MigrationsPending { pending: 2 },
-            code!("store-migrations-pending"),
+            "ANGZARR_REASON_STORE_UPDATE_NEEDED",
+            Invalid,
+        ),
+        (
+            StoreError::ZeroSetting {
+                setting: "readers".to_string(),
+            },
+            code!("store-zero-setting"),
             Invalid,
         ),
         (
@@ -169,44 +197,6 @@ fn stream_errors() -> Vec<(StoreError, &'static str, Recovery)> {
             StoreError::dead_letter_unreadable(stream(), io()),
             code!("store-dead-letter-unreadable"),
             Bug,
-        ),
-    ]
-}
-
-/// The errors of editions: their names and forks.
-fn edition_errors() -> Vec<(StoreError, &'static str, Recovery)> {
-    use Recovery::*;
-    let name = || "what-if".to_string();
-    vec![
-        (
-            StoreError::unknown_edition(stream()),
-            code!("store-unknown-edition"),
-            Invalid,
-        ),
-        (
-            StoreError::EditionNameRequired,
-            code!("edition-name-required"),
-            Invalid,
-        ),
-        (
-            StoreError::EditionNotFound { name: name() },
-            code!("edition-not-found"),
-            Invalid,
-        ),
-        (
-            StoreError::edition_not_forked(stream_in("what-if")),
-            code!("store-edition-not-forked"),
-            Invalid,
-        ),
-        (
-            StoreError::edition_already_forked(stream_in("what-if")),
-            code!("store-edition-already-forked"),
-            Invalid,
-        ),
-        (
-            StoreError::edition_ended(stream_in("what-if")),
-            code!("store-edition-ended"),
-            Invalid,
         ),
     ]
 }
@@ -245,8 +235,8 @@ fn migration_errors() -> Vec<(StoreError, &'static str, Recovery)> {
                 version: 2,
                 name: "editions".to_string(),
             },
-            code!("store-migration-changed"),
-            Bug,
+            "ANGZARR_REASON_STORE_BEFORE_FIRST_RELEASE",
+            Invalid,
         ),
         (
             StoreError::MigrationMissing { version: 2 },
@@ -272,7 +262,7 @@ fn migration_errors() -> Vec<(StoreError, &'static str, Recovery)> {
         ),
         (
             StoreError::ImportTargetNotEmpty,
-            code!("store-import-target-not-empty"),
+            "ANGZARR_REASON_IMPORT_REFUSED",
             Invalid,
         ),
         (
@@ -290,6 +280,15 @@ fn migration_errors() -> Vec<(StoreError, &'static str, Recovery)> {
             Invalid,
         ),
         (
+            StoreError::ImportPastEnd {
+                stream: Box::new(stream()),
+                sequence: 3,
+                end: 2,
+            },
+            code!("store-import-past-end"),
+            Invalid,
+        ),
+        (
             StoreError::WireNewerThanBuild {
                 stamped: 2,
                 build: 1,
@@ -298,11 +297,7 @@ fn migration_errors() -> Vec<(StoreError, &'static str, Recovery)> {
             Invalid,
         ),
         (
-            StoreError::WireUnrecognised {
-                table: "events".to_string(),
-                stream: Box::new(stream()),
-                sequence: 4,
-            },
+            StoreError::WireUnrecognised,
             code!("store-wire-unrecognised"),
             Bug,
         ),
@@ -311,24 +306,21 @@ fn migration_errors() -> Vec<(StoreError, &'static str, Recovery)> {
             code!("store-wire-unknown-version"),
             Bug,
         ),
-        (
-            StoreError::WireLegacyTransient {
-                outbox: 2,
-                dead_letters: 1,
-            },
-            code!("store-wire-legacy-transient"),
-            Invalid,
-        ),
     ]
 }
 
 /// A code is stable: these exact suffixes, kebab-case, under the crate's
-/// package name, each used once. A code whose meaning changes gets a new one.
+/// package name, or a live key of the specification's, each used once. A code
+/// whose meaning changes gets a new one.
 #[test]
 fn every_error_has_its_stable_code() {
     let mut seen = BTreeSet::new();
     for (error, code, _) in every() {
         assert_eq!(error.code(), code, "{error:?}");
+        assert!(seen.insert(code), "{code} used twice");
+        if angzarr_proto::reason_key_args(code).is_some() {
+            continue;
+        }
         assert!(
             code.starts_with(concat!(env!("CARGO_PKG_NAME"), "-")),
             "{code}"
@@ -337,7 +329,6 @@ fn every_error_has_its_stable_code() {
             code.chars().all(|c| c.is_ascii_lowercase() || c == '-'),
             "{code} is kebab-case"
         );
-        assert!(seen.insert(code), "{code} used twice");
     }
 }
 
@@ -381,7 +372,6 @@ fn args_carry_the_data_by_name() {
             ("cause", Arg::Cause(io()))
         ]
     );
-    assert_eq!(StoreError::EditionNameRequired.args(), vec![]);
     assert_eq!(StoreError::PurgeNotEnabled.args(), vec![]);
     assert_eq!(
         StoreError::NewerThanBuild {
@@ -405,35 +395,30 @@ fn args_carry_the_data_by_name() {
 }
 
 /// The spec's NOT_FOUND `ANGZARR_REASON_SUSPENSION_NOT_FOUND` names the
-/// suspension by `component`, `aggregate` and `root`, each empty where the
-/// suspension names none: a runtime forwards these args as the reason's.
+/// suspension by `component`, `aggregate` and `stream`, the stream empty
+/// for the whole aggregate: a runtime forwards these args as the reason's.
 #[test]
-fn a_suspension_not_found_names_its_component_aggregate_and_root() {
+fn a_suspension_not_found_names_its_component_aggregate_and_stream() {
     let root = Uuid::from_bytes([7; 16]);
-    let named = Suspension::of_stream("order", root).for_component("summary");
+    let named = Suspension::of_stream(StreamRef::in_edition("order", "what-if", root), "summary");
     assert_eq!(
         named.not_found().args(),
         vec![
             ("component", Arg::Str("summary".to_string())),
             ("aggregate", Arg::Str("order".to_string())),
-            ("root", Arg::Str(root.to_string())),
+            ("stream", Arg::Str(format!("order/{root}@what-if"))),
         ]
     );
     assert_eq!(
-        Suspension::of_aggregate("order").not_found().args(),
+        Suspension::of_aggregate("order", "summary")
+            .not_found()
+            .args(),
         vec![
-            ("component", Arg::Str(String::new())),
+            ("component", Arg::Str("summary".to_string())),
             ("aggregate", Arg::Str("order".to_string())),
-            ("root", Arg::Str(String::new())),
+            ("stream", Arg::Str(String::new())),
         ],
-        "every handler, the whole aggregate"
-    );
-    assert_eq!(
-        StoreError::ImportUnkeptRow {
-            kind: "suspension".to_string()
-        }
-        .args(),
-        vec![("kind", Arg::Str("suspension".to_string()))]
+        "the whole aggregate"
     );
 }
 
@@ -450,8 +435,8 @@ fn the_display_is_the_code_then_its_args() {
         )
     );
     assert_eq!(
-        StoreError::EditionNameRequired.to_string(),
-        code!("edition-name-required")
+        StoreError::PurgeNotEnabled.to_string(),
+        code!("store-purge-not-enabled")
     );
 }
 
@@ -520,10 +505,10 @@ fn a_value_that_would_not_parse_back_is_quoted() {
     );
 }
 
-/// The editions' refusals carry their streams, as args and so in the
-/// display.
+/// Why: a refusal of an edition's stream that named the root alone would
+/// read as main's.
 #[test]
-fn the_new_refusals_name_their_streams() {
+fn a_refusal_names_its_streams_edition() {
     let root = |n: u8| format!("{n:02x}").repeat(4);
     let text = |n: u8| {
         let r = root(n);
@@ -538,17 +523,12 @@ fn the_new_refusals_name_their_streams() {
     };
     let s = format!("account/{}", text(7));
     let e = format!("{s}@what-if");
-    for refusal in [
-        StoreError::edition_not_forked(stream_in("what-if")),
-        StoreError::edition_already_forked(stream_in("what-if")),
-        StoreError::edition_ended(stream_in("what-if")),
-    ] {
-        assert_eq!(refusal.args(), vec![("stream", Arg::Str(e.clone()))]);
-        assert!(refusal.to_string().contains(&e), "{refusal}");
-    }
+    let refusal = StoreError::malformed_stream(stream_in("what-if"));
+    assert_eq!(refusal.args(), vec![("stream", Arg::Str(e.clone()))]);
+    assert!(refusal.to_string().contains(&e), "{refusal}");
 }
 
-/// The streams are boxed (owner ruling, 2026-10-28) so the error stays
+/// The streams are boxed (owner ruling) so the error stays
 /// small: every `Result<_, StoreError>` carries it. The bound is the boxed
 /// layout's: the largest variant is `Unreadable` (a box, a sequence and a
 /// `Cause` of a `&'static str` and a `Vec` of args: 8 + 8 + 16 + 24 = 56
@@ -572,10 +552,9 @@ fn the_stream_is_read_without_the_box() {
         Some(&stream())
     );
     assert_eq!(
-        StoreError::edition_already_forked(other()).stream(),
+        StoreError::malformed_stream(other()).stream(),
         Some(&other())
     );
-    assert_eq!(StoreError::EditionNameRequired.stream(), None);
     assert_eq!(StoreError::PurgeNotEnabled.stream(), None);
 }
 
@@ -596,6 +575,15 @@ fn every_error_is_a_diagnostic_with_its_own_code_and_args() {
                         .iter()
                         .zip(&c.args)
                         .all(|((dn, da), (cn, ca))| dn == cn && same(da, ca))
+            }
+            (diagnostic::Arg::List(theirs), Arg::List(ours)) => {
+                theirs.len() == ours.len()
+                    && theirs.iter().zip(ours).all(|(d, e)| {
+                        d.code() == e.code()
+                            && d.args().len() == e.args().len()
+                            && (d.args().iter().zip(e.args()))
+                                .all(|((dn, da), (en, ea))| *dn == en && same(da, &ea))
+                    })
             }
             _ => false,
         }
@@ -635,6 +623,8 @@ fn its_locales_are_every_catalog_under_locales_en_us_alone() {
 /// The crate ships its own en-US catalog, exported as `EN_US` under the
 /// crate's package name: a message for every code, using exactly its args,
 /// and no message without an error. The samples are one of every variant.
+/// One under a key of the specification's has its
+/// message there, and exactly the key's args.
 #[test]
 fn the_catalog_has_a_message_for_every_code_with_exactly_its_args() {
     let (name, text) = angzarr_ports::EN_US;
@@ -643,10 +633,18 @@ fn the_catalog_has_a_message_for_every_code_with_exactly_its_args() {
     let sampled: BTreeSet<String> = samples.iter().map(|d| d.code().to_string()).collect();
     let every: BTreeSet<String> = every().iter().map(|(_, c, _)| c.to_string()).collect();
     assert_eq!(sampled, every);
+    let (keyed, samples): (Vec<_>, Vec<_>) = samples
+        .into_iter()
+        .partition(|d| angzarr_proto::reason_key_args(d.code()).is_some());
     assert_eq!(
         angzarr_ports::coded_diagnostic::catalog::check(name, text, &samples),
         []
     );
+    for error in keyed {
+        let given: Vec<_> = error.args().into_iter().map(|(name, _)| name).collect();
+        let declared = angzarr_proto::reason_key_args(error.code());
+        assert_eq!(Some(&*given), declared, "{}", error.code());
+    }
 }
 
 /// A mark refused because another instance moved the position to its next
@@ -690,9 +688,10 @@ fn a_failure_to_answer_names_its_class_and_each_other_class_has_its_own_args() {
         StoreError::Lost { cause: io() }.args(),
         vec![("cause", Arg::Cause(io()))]
     );
+    assert_eq!(StoreError::MigrationsPending { pending: 3 }.args(), vec![]);
     assert_eq!(
-        StoreError::MigrationsPending { pending: 3 }.args(),
-        vec![("pending", Arg::Uint(3))]
+        StoreError::ImportTargetNotEmpty.args(),
+        vec![("check", Arg::Str("store-not-empty".to_string()))]
     );
     assert_eq!(
         StoreError::BackupUncreatable {
@@ -708,4 +707,84 @@ fn a_failure_to_answer_names_its_class_and_each_other_class_has_its_own_args() {
     assert_eq!(StoreError::unwritable(io()).recovery(), Recovery::Retry);
     assert_eq!(Unavailability::Transient.as_str(), "transient");
     assert_eq!(Unavailability::Unwritable.as_str(), "unwritable");
+}
+
+/// Why (audit finding F10): a failure whose cleanup then fails has two
+/// errors, and the first is the cause. A cascade keeps every one, in order,
+/// and spreads a cascade on either side into it, so the list is flat and
+/// the first is always the error that started it.
+#[test]
+fn a_cascade_keeps_every_error_in_order_the_first_first() {
+    let conflict = StoreError::conflict(stream(), 1, 2);
+    let rollback = StoreError::transient(io());
+    let lost = StoreError::Lost { cause: io() };
+    let cascade = conflict.clone().then(rollback.clone()).then(lost.clone());
+    assert_eq!(
+        cascade,
+        StoreError::Cascade {
+            errors: vec![conflict.clone(), rollback.clone(), lost.clone()]
+        }
+    );
+    assert_eq!(
+        conflict.clone().then(rollback.clone().then(lost.clone())),
+        cascade,
+        "a cascade after is spread, never nested"
+    );
+    assert_eq!(cascade.first(), &conflict);
+    assert_eq!(
+        conflict.first(),
+        &conflict,
+        "an error alone is its own first"
+    );
+    assert_eq!(
+        cascade.errors(),
+        [conflict.clone(), rollback.clone(), lost.clone()],
+        "every error, for a judge of each (a runtime's conditions)"
+    );
+    assert_eq!(
+        conflict.errors(),
+        std::slice::from_ref(&conflict),
+        "an error alone is its own one"
+    );
+    assert_eq!(
+        cascade.args(),
+        vec![("errors", Arg::List(vec![conflict, rollback, lost]))]
+    );
+}
+
+/// Why: whatever classifies a store error reads its first, so a conflict
+/// that then failed to roll back is still a conflict: its recovery
+/// (re-read and run again), its stream, a mark it covers.
+#[test]
+fn a_cascade_is_classified_as_its_first_error() {
+    let rollback = || StoreError::transient(io());
+    let conflict = StoreError::conflict(stream(), 1, 2).then(rollback());
+    assert_eq!(conflict.recovery(), Recovery::Retry);
+    assert_eq!(conflict.stream(), Some(&stream()));
+    let moved = StoreError::position_moved("h", stream(), 1, 3).then(rollback());
+    assert!(moved.covers_mark(3));
+    assert!(!moved.covers_mark(4));
+    let damaged = StoreError::Damaged { cause: io() }.then(rollback());
+    assert_eq!(damaged.recovery(), Recovery::Bug);
+    assert_eq!(damaged.stream(), None);
+}
+
+/// Why: a cascade's log line must carry every error that happened, in
+/// order, each with its own code and args, so an operator reads the
+/// conflict and the failed rollback after it from one line. It displays
+/// as every diagnostic does: its list in brackets, `, ` between errors.
+#[test]
+fn a_cascade_displays_each_error_in_brackets_in_order() {
+    let cascade = StoreError::conflict(stream(), 1, 2).then(StoreError::transient(io()));
+    assert_eq!(
+        cascade.to_string(),
+        format!(
+            "{} errors=[{} stream=account/{} expected=1 actual=2, \
+             {} class=transient cause=annals-store-sql-io cause.errno=10]",
+            code!("store-cascade"),
+            code!("store-conflict"),
+            v1::Uuid::from_bytes([7; 16]),
+            code!("store-unavailable"),
+        )
+    );
 }

@@ -5,35 +5,34 @@
 //! `async fn`. Stores take `&self`, so one handle is shared (`Arc`) and a
 //! store does its own locking.
 //!
-//! **There is no unit of work** (the owner's ruling, 2026-10-28: a
-//! cross-stream unit was cascade, and a step-scoped one is "just write").
+//! **There is no unit of work** (the owner's ruling: there is
+//! no cross-stream unit, and a step-scoped one is "just write").
 //! A handling step makes ONE atomic [`EventStore::write`]: optionally one
-//! stream's events at an expected length, with the step's positions,
-//! outbox entries and dead letters, landing together or not at all. No transaction is held
-//! open; a race is caught by the expected length ([`StoreError::Conflict`]).
+//! stream's events at an expected length, with the step's positions
+//! and the event it failed on, landing together or
+//! not at all. No transaction is held open; a race is caught by the expected length ([`StoreError::Conflict`]).
 //! A step's dedup lookups ([`EventStore::find_command`]) come before its
-//! write; its snapshot is its own call ([`SnapshotStore::write_snapshot`]).
+//! write; its snapshot, when one is due, is in it ([`Append::snapshot`]).
 //!
 //! The base ports ([`Store`]) are every backend's. The rest are opt-in, one
 //! trait per capability, so a store that lacks one is honest by type.
 
 use std::future::Future;
+use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use angzarr_proto::uuid::Uuid;
-use angzarr_proto::v1::angzarr_dead_letter;
 use angzarr_proto::v1::{
-    event_page, meta_event, AngzarrDeadLetter, Cover, EditionEnded, EditionSummary, EventBook,
-    EventMeta, EventPage, EventRef, MetaEvent, Sequence, Snapshot,
+    dead_letter_failure, AngzarrDeadLetter, ComponentKind, Cover, DeadLetterFailure, Diagnostic,
+    EventBook, EventMeta, EventPage, Sequence, Snapshot,
 };
 use angzarr_proto::Any;
-use prost_types::Timestamp;
 
 use crate::error::StoreError;
-use crate::readiness::LetterCounts;
-use crate::runtime_store::Suspension;
+use crate::runtime_store::Suspended;
 use crate::send::{MaybeSend, MaybeSync};
 use crate::stream::{Head, PositionKey, Slice, StreamRef};
+use crate::time::{Timestamp, WireTime};
 
 // =================================================================== write
 
@@ -41,76 +40,109 @@ use crate::stream::{Head, PositionKey, Slice, StreamRef};
 /// holding one component's rows only.
 ///
 /// **Owner-scoped.** A write names its `owner`, the component whose step
-/// it is, and every row in it is that component's: its marks are its own
-/// positions (keyed by its name, so another's is unrepresentable), each
-/// outbox entry's `origin` and each dead letter's `source_component` is it,
-/// and the entries it clears are its own. A write holding another
-/// component's entry or letter is refused [`StoreError::ForeignRow`],
-/// landing nothing. Reads cross components; writes never do.
+/// it is, and every row in it is that component's, keyed by its name: its
+/// marks are its own positions, a failure its own dead letter. Another's row
+/// is unrepresentable. Reads cross components; writes never do.
 ///
 /// **Conditional marks.** Each [`Mark`] states the position it expects to
 /// replace; a stored position that differs refuses the whole write
 /// [`StoreError::PositionMoved`], so a stale or duplicate instance of a
 /// component never moves a position it did not read.
+///
+/// **Judged by one rule.** A write wrong in two ways is refused for the
+/// same one by every store: [`crate::admission`] says in what order.
 #[derive(Clone, Copy, Debug)]
 pub struct Write<'a> {
-    /// The component whose rows these are: an aggregate's or a process
-    /// manager's coordinator, a policy, a projector.
+    /// The component whose rows these are: an aggregate's coordinator, a
+    /// policy, a reactor, a projector.
     pub owner: &'a str,
-    /// The step's events: ONE stream's pages at an expected length (an
-    /// aggregate's, or a process manager's on its instance's stream).
-    /// `None` for a step that writes no stream (a policy's, a projector's,
-    /// a process manager's that answered no event: marks and outbox entries
-    /// only).
+    /// The step's events: ONE stream's pages at an expected length. `None`
+    /// for a step that writes no stream (an event handler's).
     pub events: Option<Append<'a>>,
     /// The owner's positions the step moves: each on a stream it consumes
     /// (any stream, in any edition), from the mark it read.
     pub marks: &'a [Mark<'a>],
-    /// The step's outbox entries, each the owner's (its `origin`). A store
-    /// that keeps no outbox (no [`Outbox`]) is never given any.
-    pub outbox: &'a [OutboxEntry],
-    /// The owner's outbox entries the step clears, by id, in the same
-    /// write: before its own entries are added, so a step may clear an
-    /// entry and add one of the same id (a refused command's, cleared, and
-    /// its refusal fact's, which carries the refused command's id). An id
-    /// not pending, or pending as another component's, is left as it is.
-    pub cleared: &'a [Uuid],
-    /// The step's dead letters, each the owner's (its `source_component`):
-    /// what it gave up on, kept with the position it moved past (owner
-    /// ruling Q5, 2026-10-31: in the same atomic write). One under a key
-    /// already kept leaves the kept letter unchanged and adds nothing
-    /// (keep-first, decision 14.162; [`DeadLetter::key`]): a deleted letter
-    /// frees its key. A letter about
-    /// a malformed stream refuses the write ([`StoreError::MalformedStream`]).
-    /// A store that keeps no dead letters (no [`DeadLetterStore`]) lands the
-    /// rest of the write and drops them: the writer has them already.
-    pub dead_letters: &'a [DeadLetter],
-    /// The owner's kept letters the step removes, by id, before its own
-    /// letters are kept: what the DLQ admin's delete writes with the
-    /// owner's position moved past the letter's event (decision 14.163), in
-    /// one write. An id not kept, or kept as another component's letter
-    /// (its `source_component`), is left as it is. A store that keeps no
-    /// dead letters has none to remove.
-    pub removed_letters: &'a [LetterId],
+    /// The event the step failed on, its few tries spent: the dead letter of
+    /// it, kept ([`Letter`]). It is the opposite of a mark: the owner's
+    /// position stays where it is, at that event. A store that keeps no dead
+    /// letters (no [`DeadLetterStore`]) lands the rest of the write and drops
+    /// it: the writer has it already.
+    pub failure: Option<FailedEvent<'a>>,
 }
 
-/// One stream's pages at the length the writer expects it to have.
+/// A write's owner failed on the event at `position` of `stream`, where it
+/// stands and stays: the event is its dead letter there from now on, or, one
+/// being kept already, that dead letter counts these tries and says why it failed
+/// latest ([`Letter`]).
+///
+/// Landed only while the owner stands at `position`, the write's own marks
+/// made ([`StoreError::PositionMoved`] otherwise): another copy of it may have
+/// handled the event meanwhile, and then nothing is owed. And only while the
+/// event is there: a purge that deleted it leaves the position, so a failure
+/// that comes after it is refused the same way, at the tombstone's sequence,
+/// and brings no byte of the event back.
+#[derive(Clone, Copy, Debug)]
+pub struct FailedEvent<'a> {
+    pub stream: StreamRef<'a>,
+    /// The owner's position: the sequence of the event it failed on.
+    pub position: u64,
+    /// What kind of component the owner is.
+    pub handler_kind: ComponentKind,
+    /// The event as the store has it, whichever page the cause is about.
+    pub event: &'a EventPage,
+    /// How often it was tried in this step.
+    pub tries: NonZeroU32,
+    /// Why the first of these tries failed; kept only by a new dead letter.
+    pub first: &'a LetterFailure,
+    /// Why the last of them did.
+    pub latest: &'a LetterFailure,
+    /// The stream counts towards suspending the whole handler
+    /// ([`Letter::counts`]), which happens at this many: a store that keeps the
+    /// runtime's operational state ([`RuntimeStore`](crate::RuntimeStore))
+    /// counts the owner's dead letters that count, this one among them, and at that
+    /// number or above puts [`Suspension::of_handler`] in place, since
+    /// `latest`, in this same write ([`Written::suspended`]). None: this
+    /// failure does not count. A dead letter that counts already goes on counting.
+    ///
+    /// [`Suspension::of_handler`]: crate::Suspension::of_handler
+    pub counts: Option<NonZeroU32>,
+    /// Whether the latest failure can pass by itself, as [`Letter::passes`].
+    pub passes: bool,
+}
+
+/// One stream's pages at the length the writer expects it to have, and its
+/// snapshot when one is due.
 #[derive(Clone, Copy, Debug)]
 pub struct Append<'a> {
     pub stream: StreamRef<'a>,
     pub expected: u64,
     pub pages: &'a [EventPage],
+    /// The stream's snapshot as its pages leave it: it replaces the one
+    /// kept, landing with them or not at all. `None` leaves the one kept as
+    /// it is.
+    pub snapshot: Option<&'a Snapshot>,
 }
 
 /// One of a write's owner's positions moved: on `stream`, from `expected`
 /// (the position as the owner read it; 0 when none was written) to `next`.
 /// Landed only if the stored position is still `expected`
 /// ([`StoreError::PositionMoved`] otherwise). `next` 0 forgets it.
+///
+/// A mark that moves the position takes the owner's dead letter on the stream
+/// with it ([`Letter`]), in the same write: the dead letter is there exactly as
+/// long as its event is not handled.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Mark<'a> {
     pub stream: StreamRef<'a>,
     pub expected: u64,
     pub next: u64,
+}
+
+impl Mark<'_> {
+    /// Whether it moves the position, forward or back.
+    pub fn moves(&self) -> bool {
+        self.next != self.expected
+    }
 }
 
 impl<'a> Write<'a> {
@@ -120,10 +152,7 @@ impl<'a> Write<'a> {
             owner,
             events: None,
             marks: &[],
-            outbox: &[],
-            cleared: &[],
-            dead_letters: &[],
-            removed_letters: &[],
+            failure: None,
         }
     }
 
@@ -140,32 +169,18 @@ impl<'a> Write<'a> {
                 stream,
                 expected,
                 pages,
+                snapshot: None,
             }),
             ..Write::by(owner)
         }
     }
 
     /// `owner`'s write of its marks alone: an event reader's step (a
-    /// policy's, a process manager's or a projector's) that writes nothing
-    /// else.
+    /// policy's or a projector's) that writes nothing else.
     pub fn marks(owner: &'a str, marks: &'a [Mark<'a>]) -> Write<'a> {
         Write {
             marks,
             ..Write::by(owner)
-        }
-    }
-
-    /// The first row of another component in it, refused
-    /// [`StoreError::ForeignRow`]: an outbox entry whose origin, or a dead
-    /// letter whose component, is not the owner. Every store checks a
-    /// write with this before it lands any of it.
-    pub fn foreign_row(&self) -> Result<(), StoreError> {
-        let entries = (self.outbox.iter()).map(|entry| ("outbox", entry.origin.as_str()));
-        let letters = (self.dead_letters.iter())
-            .map(|letter| ("dead-letter", letter.letter.source_component.as_str()));
-        match entries.chain(letters).find(|(_, of)| *of != self.owner) {
-            Some((row, of)) => Err(StoreError::foreign_row(self.owner, row, of)),
-            None => Ok(()),
         }
     }
 }
@@ -175,6 +190,9 @@ impl<'a> Write<'a> {
 pub struct Written {
     /// The written stream's new length; `None` when the write named none.
     pub next_sequence: Option<u64>,
+    /// Whether its failure suspended the owner ([`FailedEvent::counts`]): said
+    /// by the one write that did, and by none that found it suspended.
+    pub suspended: bool,
 }
 
 // =================================================================== base
@@ -185,50 +203,23 @@ pub struct Written {
 /// it indexes into columns. It never decodes a business payload, never
 /// assigns or rewrites a sequence; upcasting is the reader's.
 ///
-/// **Editions are per-stream forks (14.32), each made explicitly**
-/// (decision 14.107): a stream's fork is a framework meta-event, an
-/// `EditionCreated` in its page's `meta_event` arm (decision 14.106), which a
-/// store recognises by that arm ([`is_fork`]), never by a type URL:
-/// - An edition stream (D, X, R) with no event of its own reads as main's
-///   (D, R), and is not listed by [`covers`](EventStore::covers).
-/// - Its first own event must be its FORK, written with `expected` = its
-///   fork sequence, the page's own sequence (decision 14.86): any at or
-///   below its parent's head for that stream (the parent's next sequence)
-///   is taken, one above it is a [`StoreError::Conflict`]. The parent is
-///   the edition its `EditionCreated.parent` names, main when unset
-///   (decision 14.142); a parent edition with no fork of the stream is
-///   refused [`StoreError::EditionNotForked`], naming the parent's stream. A store never moves a fork to
-///   the head: a fork lands where it says even if main has grown since its
-///   writer read the head. The fork point is per stream; nothing relates two
-///   streams' fork points. Any other first write is refused
-///   [`StoreError::EditionNotForked`] (nothing propagates: every stream of an
-///   edition is forked by ForkStream), a second fork
-///   [`StoreError::EditionAlreadyForked`], and a fork of main
-///   [`StoreError::EditionNameRequired`].
-/// - A forked stream reads its parent's timeline below its own fork
-///   sequence, then its own, numbered on; the parent's timeline is read the
-///   same way, back to main, and no ancestor's later events reach it. Every
-///   read, lookup and write sees that history. Snapshots and positions
-///   never fall through.
-/// - An edition exists once a stream is forked in it. Editions END, and
-///   are never deleted (decision 14.129): an ended stream's last event is
-///   its `EditionEnded` ([`is_ended`]), appended by
-///   [`Editions::end_edition`], and any later write of events to it is
-///   refused [`StoreError::EditionEnded`] (a write of marks on it lands: a
-///   handler moves past the `EditionEnded` it was handed). A step's
-///   position on a stream of an edition that does not exist, with no rows
-///   of it, is refused [`StoreError::EditionNotFound`], so only a fork
-///   makes an edition.
-/// - Main is never written by any of it.
+/// **A stream's key is all of it**: aggregate, edition and root. Two keys
+/// differing in any part are two streams, each reading its own events, and
+/// one with none reads empty.
+///
+/// A handler's position and its dead letter are its own records and only refer
+/// to a stream, which another store may hold: neither is refused for the events
+/// this store has.
 pub trait EventStore: MaybeSend + MaybeSync {
     /// Land `write` at once, or none of it. Refused, writing nothing: its
     /// stream not at `expected` ([`StoreError::Conflict`]); pages whose
     /// sequences do not run on from `expected`
     /// ([`StoreError::Discontinuous`]); a mark whose stored position is not
-    /// the one it expects ([`StoreError::PositionMoved`]); a row of a
-    /// component other than its owner ([`StoreError::ForeignRow`]); the
-    /// edition refusals above, an ended stream's included. An empty page
-    /// list checks `expected` and writes no event.
+    /// the one it expects, or a failure at another place than the owner's
+    /// ([`StoreError::PositionMoved`]); more than the store takes at once
+    /// ([`StoreError::TooLarge`]). An empty page
+    /// list checks `expected` and writes no event; a snapshot it carries
+    /// lands ([`Append::snapshot`]).
     fn write(
         &self,
         write: Write<'_>,
@@ -261,31 +252,31 @@ pub trait EventStore: MaybeSend + MaybeSync {
         command_id: Uuid,
     ) -> impl Future<Output = Result<Vec<EventPage>, StoreError>> + MaybeSend;
 
-    /// Every stream of `aggregate` holding at least one page of its own, in
-    /// every edition, in [`StreamRef`]'s order.
+    /// Every stream of `aggregate` holding at least one page, in [`StreamRef`]'s
+    /// order: a deleted one too, which holds its tombstone.
     fn covers(
         &self,
         aggregate: &str,
     ) -> impl Future<Output = Result<Vec<Cover>, StoreError>> + MaybeSend;
 
-    /// One read of the head of a stream no one writes, through the store's
-    /// own connection: `Ok` when that read was answered, else its failure,
-    /// in the class the adapter gives it ([`StoreError::Unavailable`],
-    /// transient or unwritable, [`StoreError::Lost`] or
-    /// [`StoreError::Damaged`]). It writes nothing and so says nothing of
-    /// whether a write would land: a full disk, or a write lock another
-    /// process holds, can pass it. It reads one empty stream's head, so
-    /// damage elsewhere in the store passes it too (an integrity check is
-    /// the adapter's own). No adapter angzarr ships overrides it; a runtime's
-    /// readiness comes from its calls' own outcomes (decision 14.164), never
-    /// from this.
-    fn health(&self) -> impl Future<Output = Result<(), StoreError>> + MaybeSend {
-        async move {
-            self.head(StreamRef::main(HEALTH_PROBE_AGGREGATE, Uuid::nil()))
-                .await
-                .map(|_| ())
-        }
-    }
+    /// A test write: whether the store's medium takes writes, answered as a
+    /// write that lands or fails is (decision 14.200; angzarr-project's
+    /// `health.md` section 4). What a runtime whose medium refused a write
+    /// asks, on its host's time, to find that it takes them again.
+    ///
+    /// - It reaches the medium as a write does: a store that would answer
+    ///   without asking it (one whose bytes would not change) has answered
+    ///   nothing.
+    /// - It leaves nothing: what the store holds, and what its followers
+    ///   are told, is the same after it, landed or failed.
+    /// - It never makes a store that is not there.
+    ///
+    /// A small write may land where a larger one is refused, so one that
+    /// lands says the medium takes a write, not that it takes every write.
+    /// A store with no medium to refuse a write (in memory) lands it.
+    /// Required, with no default: a store wrapping another that did not
+    /// pass it on would report a full disk writable.
+    fn probe(&self) -> impl Future<Output = Result<(), StoreError>> + MaybeSend;
 
     /// [`EventStore::write`], `hook` told while the write holds the store's
     /// write lock ([`crate::LockHeld`]): from the moment it takes the lock
@@ -307,44 +298,32 @@ pub trait EventStore: MaybeSend + MaybeSync {
     /// contention (SQLite's busy timeout), when the store has a write lock
     /// a write of this process holds: the unit the wedge bound is a
     /// multiple of (decision 14.164). By default none.
-    fn lock_wait(&self) -> Option<std::time::Duration> {
+    fn lock_wait(&self) -> Option<crate::SignedDuration> {
         None
     }
 
-    /// The store's transactional outbox, when it keeps one ([`Outbox`]):
-    /// what a coordinator holding the store as a plain [`Store`] relays a
-    /// process manager's outputs through, and refuses to run one without
-    /// (decision 14.118). By default none; a store that keeps an outbox
-    /// offers it (the `outbox` contract holds it to).
-    fn outbox(&self) -> Option<&dyn crate::DynOutbox> {
-        None
+    /// What the runtime's readiness names this store by: the store that a
+    /// condition of a store holds for (`RuntimeFailure.store`, decision 14.164), so an operator can find
+    /// it. An adapter over a file answers its path, an in-memory one a
+    /// fixed name; by default [`UNNAMED_STORE`].
+    fn name(&self) -> &str {
+        UNNAMED_STORE
     }
 
-    /// The reads of the dead letters the store keeps, when it keeps them
-    /// ([`DeadLetterStore`]): what a runtime holding the store as a plain
-    /// [`Store`] reads a handler's parked streams through (decision
-    /// 14.163: the letter at a handler's position parks its stream). By
-    /// default none, and nothing is parked: a store that keeps no letter
-    /// holds no stream by one. A store that keeps letters offers them (the
-    /// `dead_letters` contract holds it to).
-    fn letter_reads(&self) -> Option<&dyn crate::DynLetterReads> {
-        None
-    }
-
-    /// The runtime's operational state the store keeps, when it keeps it
-    /// ([`RuntimeStore`](crate::RuntimeStore)): what a runtime holding the
-    /// store as a plain [`Store`] keeps its suspensions in (decisions
-    /// 14.163 and 14.165). By default none: a store that keeps none
-    /// suspends nothing. A store that keeps it offers it (the
-    /// `runtime_store_contract!` suite holds it to).
-    fn runtime_store(&self) -> Option<&dyn crate::DynRuntimeStore> {
-        None
+    /// The store's identity: a UUID
+    /// minted when the store was created and minted again by an
+    /// [`Import`], so the history under it is told apart from any other
+    /// store's, a fresh one's or an import's. An ingester, which keeps its
+    /// own position in its feed, is asked under it. By default none: a
+    /// store that keeps no identity answers none, and its ingesters are
+    /// asked under none.
+    fn identity(&self) -> impl Future<Output = Result<Option<Uuid>, StoreError>> + MaybeSend {
+        async { Ok(None) }
     }
 }
 
-/// The aggregate of the stream [`EventStore::health`] reads by default. A
-/// read of an absent stream is empty, so the probe creates nothing.
-const HEALTH_PROBE_AGGREGATE: &str = "angzarr-health-probe";
+/// What a store that names itself nothing is named ([`EventStore::name`]).
+pub const UNNAMED_STORE: &str = "store";
 
 // ============================================================ read-only
 
@@ -370,7 +349,9 @@ pub trait EventRead: MaybeSend + MaybeSync {
         async move { Ok(EventRead::read(self, stream, u64::MAX, None).await?.head()) }
     }
 
-    /// As [`EventStore::covers`].
+    /// As [`EventStore::covers`]; but one that reads through
+    /// `EventQueryService` answers no deleted stream, for its listing names none
+    /// (C-1220).
     fn covers(
         &self,
         aggregate: &str,
@@ -395,24 +376,18 @@ impl<T: EventStore + ?Sized> EventRead for T {
 }
 
 /// The newest snapshot per stream: whatever was written last. Whether it
-/// may be used is the caller's to judge. Written by its own call, never in
-/// a [`Write`] (ruling 5).
+/// may be used is the caller's to judge. Written only in the [`Write`] of
+/// the events it is taken after ([`Append::snapshot`]).
 pub trait SnapshotStore: MaybeSend + MaybeSync {
     fn read_snapshot(
         &self,
         stream: StreamRef<'_>,
     ) -> impl Future<Output = Result<Option<Snapshot>, StoreError>> + MaybeSend;
-
-    fn write_snapshot(
-        &self,
-        stream: StreamRef<'_>,
-        snapshot: &Snapshot,
-    ) -> impl Future<Output = Result<(), StoreError>> + MaybeSend;
 }
 
 /// Where each handler is on each stream: the next sequence it has yet to
 /// handle, 0 until written. Positions are written only in a [`Write`] of
-/// their handler's, each conditional on the mark it replaces ([`Mark`]).
+/// their handler's, each conditional on the position it replaces ([`Mark`]).
 pub trait PositionStore: MaybeSend + MaybeSync {
     fn position(
         &self,
@@ -420,10 +395,32 @@ pub trait PositionStore: MaybeSend + MaybeSync {
     ) -> impl Future<Output = Result<u64, StoreError>> + MaybeSend;
 }
 
-/// Every base port at once.
-pub trait Store: EventStore + SnapshotStore + PositionStore {}
+/// Every base port at once, and the runtime's operational state
+/// ([`RuntimeStore`](crate::RuntimeStore)): what a coordinator's store is. A
+/// store without it would have a handler past its limit handed every further
+/// event, with nobody told, so it is none:
+///
+/// ```compile_fail
+/// use angzarr_ports::{EventStore, PositionStore, SnapshotStore, Store};
+///
+/// fn coordinator(_: impl Store) {}
+///
+/// fn over(store: impl EventStore + SnapshotStore + PositionStore) {
+///     coordinator(store)
+/// }
+/// ```
+pub trait Store: EventStore + SnapshotStore + PositionStore {
+    /// The operational state it keeps: its own, or for a store over another
+    /// that of the one underneath. `runtime_store_contract!` holds a store
+    /// that keeps its own to it, and no store over another.
+    fn runtime_store(&self) -> &impl crate::RuntimeStore;
+}
 
-impl<T: EventStore + SnapshotStore + PositionStore + ?Sized> Store for T {}
+impl<T: Store + ?Sized> Store for Arc<T> {
+    fn runtime_store(&self) -> &impl crate::RuntimeStore {
+        (**self).runtime_store()
+    }
+}
 
 // ================================================================== purge
 
@@ -433,10 +430,11 @@ impl<T: EventStore + SnapshotStore + PositionStore + ?Sized> Store for T {}
 /// deletes history is not compiled in. Build with the `purge` feature to
 /// purge; what follows is a purge where it is enabled.
 ///
-/// Delete a stream's events, its snapshot, its command ids and the
-/// dead letters about it ([`DeadLetterStore`]), and keep the stream: ONE
+/// Delete a stream's events, its snapshot, its command ids and the dead
+/// letters about it ([`DeadLetterStore`]), and keep the stream: ONE
 /// tombstone ([`crate::tombstone`]) is appended at its next sequence, so
-/// sequence numbers never restart and a later write continues after it. A
+/// sequence numbers never restart; a coordinator refuses every later
+/// command and fact to the stream, while a store takes a write after it. A
 /// stream is dense from 0, or from its latest tombstone; a purged stream
 /// stays listed, and one whose last event is a tombstone is destroyed.
 /// Readers fold the tombstone as an ordinary event: an aggregate's state is
@@ -459,37 +457,25 @@ impl<T: EventStore + SnapshotStore + PositionStore + ?Sized> Store for T {}
 /// `expected`, its head as [`EventStore::read`] gives it (the same length a
 /// [`Write`]'s `expected` is checked against). Otherwise it is refused
 /// [`StoreError::Conflict`], `actual` the head it found, and NOTHING is
-/// removed: not its events, snapshot, command ids or dead letters. A
-/// conflict
+/// removed: not its events, snapshot, command ids or dead letters. A conflict
 /// is retried as a write's is: re-read, decide again.
 /// - An absent stream is at 0: a purge at 0 removes whatever it still
 ///   holds (a snapshot, dead letters) and answers 0; a purge at more is a
 ///   conflict (a racing purge got there first).
-/// - An edition stream's head is its head as read (main's events below its
-///   fork, then its own); a purge deletes only its own events, never main's
-///   and never its fork (which is what makes the edition), and appends a
-///   tombstone on the edition at that head. A reader of the edition then
-///   reads main's events below the fork (they are main's), the fork, and
-///   the tombstone: the edition's own history is closed, a fold restarts
-///   from its default state there, and what the edition writes after it
-///   continues past it. An edition stream with no row of its own reads as
-///   main's: a purge of it removes nothing and appends nothing.
-///   An ended edition stream is purged as any stream is (decision
-///   14.144): its own events are deleted, its fork and its `EditionEnded`
-///   stay, and the tombstone follows its end, so it is still ended and
-///   takes no event after the purge.
 /// - A head is a length and sequences never restart, so a stream purged
 ///   and written again can never pass the guard or a position for the
 ///   stream it was.
 ///
 /// Answers how many events it removed (a tombstone is no event: a purge of
 /// a stream with nothing after its last tombstone answers 0 and changes
-/// nothing).
+/// nothing, a dead letter about that tombstone included). The tombstone carries `meta`, the delete's own, and its command
+/// id is found on the stream, as any event's is.
 pub trait Purge: MaybeSend + MaybeSync {
     fn purge(
         &self,
         stream: StreamRef<'_>,
         expected: u64,
+        meta: &EventMeta,
     ) -> impl Future<Output = Result<u64, StoreError>> + MaybeSend;
 }
 
@@ -499,122 +485,15 @@ impl<T: Purge + ?Sized> Purge for Arc<T> {
         &self,
         stream: StreamRef<'_>,
         expected: u64,
-    ) -> impl Future<Output = Result<u64, StoreError>> + MaybeSend {
-        (**self).purge(stream, expected)
-    }
-}
-
-// =============================================================== editions
-
-/// Whether `page` is a stream's fork into its edition: its body is the
-/// framework meta-event `EditionCreated` (decisions 14.106 and 14.107), the
-/// one page a store reads beyond its columns.
-pub fn is_fork(page: &EventPage) -> bool {
-    matches!(
-        &page.body,
-        Some(event_page::Body::MetaEvent(MetaEvent {
-            kind: Some(meta_event::Kind::Created(_)),
-        }))
-    )
-}
-
-/// The edition a fork page names as its parent: `None` for main, or for a
-/// page that is no fork.
-pub(crate) fn parent_of(page: &EventPage) -> Option<&str> {
-    match &page.body {
-        Some(event_page::Body::MetaEvent(MetaEvent {
-            kind: Some(meta_event::Kind::Created(created)),
-        })) => created.parent.as_deref(),
-        _ => None,
-    }
-}
-
-/// Whether `page` is a stream's end in its edition: its body is the
-/// framework meta-event `EditionEnded` (decision 14.129), the last event of
-/// an ended stream.
-pub fn is_ended(page: &EventPage) -> bool {
-    matches!(
-        &page.body,
-        Some(event_page::Body::MetaEvent(MetaEvent {
-            kind: Some(meta_event::Kind::Ended(_)),
-        }))
-    )
-}
-
-/// The `EditionEnded` page at `sequence`, stamped `meta`: what
-/// [`Editions::end_edition`] appends to each stream it ends.
-pub fn edition_ended(sequence: u64, meta: &EventMeta) -> EventPage {
-    EventPage {
-        body: Some(event_page::Body::MetaEvent(MetaEvent {
-            kind: Some(meta_event::Kind::Ended(EditionEnded {})),
-        })),
-        meta: Some(meta.clone()),
-        sequence: Some(Sequence::at(sequence)),
-    }
-}
-
-/// Opt-in: the administration of editions as per-stream forks (14.32).
-/// There is no registry: an edition is known while a fork event of it
-/// exists. A fork is a write (see [`EventStore`]); main is never written.
-/// Nothing is ever removed: an edition ends (decision 14.129).
-pub trait Editions: MaybeSend + MaybeSync {
-    /// `ListEditions`: one summary per edition holding a fork event, by
-    /// name, derived on each call: every stream's fork, as the reference of
-    /// its `EditionCreated`, in [`StreamRef`]'s order (decision 14.107).
-    fn list_editions(
-        &self,
-    ) -> impl Future<Output = Result<Vec<EditionSummary>, StoreError>> + MaybeSend;
-
-    /// `EndEdition` (decision 14.129; edition-meta-events.md §4): append
-    /// one `EditionEnded` page, stamped `meta`, at the head of every stream
-    /// forked in edition `name` that has not ended, in one transaction
-    /// where the store allows. Idempotent per stream: an ended stream is
-    /// left as it is. Nothing is removed, and main is never touched.
-    /// Refused, writing nothing: an empty name
-    /// ([`StoreError::EditionNameRequired`]); an edition no stream is forked
-    /// in ([`StoreError::EditionNotFound`]). Returns how many streams it
-    /// ended now (0 when every one had ended already).
-    fn end_edition(
-        &self,
-        name: &str,
         meta: &EventMeta,
-    ) -> impl Future<Output = Result<u64, StoreError>> + MaybeSend;
-}
-
-/// Opt-in: whether an edition exists, with no write and no administration:
-/// the one question a reader of editions asks, so a read-only handle can
-/// answer "unknown edition" ([`StoreError::UnknownEdition`], NOT_FOUND on the
-/// wire) without holding [`Editions`], whose `end_edition` writes.
-///
-/// An edition exists while a fork of it remains (see [`Editions`]); main has
-/// no name and is not asked about. Every [`Editions`] store is one (below:
-/// the answer is derived from [`Editions::list_editions`]); a read-only
-/// store with a cheaper way implements this alone.
-pub trait EditionKnown: MaybeSend + MaybeSync {
-    /// Whether a fork of edition `name` exists.
-    fn edition_known(
-        &self,
-        name: &str,
-    ) -> impl Future<Output = Result<bool, StoreError>> + MaybeSend;
-}
-
-impl<T: Editions + ?Sized> EditionKnown for T {
-    async fn edition_known(&self, name: &str) -> Result<bool, StoreError> {
-        Ok(self
-            .list_editions()
-            .await?
-            .iter()
-            .any(|edition| edition.name == name))
+    ) -> impl Future<Output = Result<u64, StoreError>> + MaybeSend {
+        (**self).purge(stream, expected, meta)
     }
 }
 
 // ========================================================== one-moment reads
 
-/// Opt-in: read-only units whose reads all see one moment (annals'
-/// `ReadStore`). A read unit reads editions as the store does, and refuses
-/// a stream in an edition that does not exist (no fork event of it
-/// anywhere: [`StoreError::UnknownEdition`]); an unforked stream of a known
-/// edition reads as main's.
+/// Opt-in: read-only units whose reads all see one moment.
 pub trait ReadStore: MaybeSend + MaybeSync {
     type Reads<'s>: ReadUnit + 's
     where
@@ -624,10 +503,6 @@ pub trait ReadStore: MaybeSend + MaybeSync {
 }
 
 /// A read-only unit: the store as it stood when it began. Ends when dropped.
-/// Every read through it respects editions as the store does: a created
-/// edition's stream falls through to main below its divergence (EA-3),
-/// except its snapshot, which never does (ruling B); an edition never
-/// created is refused ([`StoreError::UnknownEdition`]).
 pub trait ReadUnit: MaybeSend {
     fn covers(
         &mut self,
@@ -684,37 +559,24 @@ pub trait ReadUntilTime: MaybeSend + MaybeSync {
     fn read_until_time(
         &self,
         stream: StreamRef<'_>,
-        until: &Timestamp,
+        until: Timestamp,
     ) -> impl Future<Output = Result<Slice, StoreError>> + MaybeSend;
 }
 
-/// Opt-in: everything one correlation wrote.
-pub trait ReadByCorrelation: MaybeSend + MaybeSync {
-    /// One book per stream holding pages of `correlation_id`, those pages
-    /// only, in [`StreamRef`] order; limited to `aggregate` when given. The
-    /// timeline is `edition` (`None`: main), read as [`EventStore::read`]
-    /// reads it.
-    fn read_by_correlation(
-        &self,
-        aggregate: Option<&str>,
-        edition: Option<&str>,
-        correlation_id: Uuid,
-    ) -> impl Future<Output = Result<Vec<EventBook>, StoreError>> + MaybeSend;
-}
-
-/// Opt-in: every stream, or one aggregate's, each with its head. REQUIRED
+/// Opt-in: every stream, or one aggregate's, each with its head, but the
+/// deleted ones (C-1220), whose last event is a
+/// [`tombstone`](crate::tombstone). REQUIRED
 /// of any backend serving `EventQueryService.ListStreams`, which lists every
 /// stream across all aggregates, or with its aggregate filter one
 /// aggregate's (decision 14.128), each with its head, `StreamHead` (decision
-/// 14.166): what a coordinator compares with its receiver's positions to
-/// answer which streams are behind. Not folded into [`EventStore::covers`]:
-/// that needs an aggregate, and the base contract has no list of
-/// aggregates. With no `aggregate` it answers exactly `covers(d)` over
+/// 14.166). Not folded into [`EventStore::covers`], which needs an aggregate
+/// and answers a deleted stream too: the base contract has no list of
+/// aggregates. With no `aggregate` it answers `covers(d)` over
 /// every aggregate `d` holding a stream, in aggregate order; with one,
-/// exactly `covers(aggregate)`; each cover paired with its stream's head as
+/// `covers(aggregate)`; each cover paired with its stream's head as
 /// [`EventStore::head`] answers it (the sequence its next event takes).
-/// Answered without reading events: its cost is per stream, never per
-/// event; how is the backend's.
+/// Answered without reading an event, so a damaged one hides no stream: its cost is per
+/// stream, never per event; how is the backend's.
 pub trait ListStreams: MaybeSend + MaybeSync {
     fn list_streams(
         &self,
@@ -740,281 +602,125 @@ pub trait Processed: MaybeSend + MaybeSync {
     ) -> impl Future<Output = Result<Vec<(Cover, u64)>, StoreError>> + MaybeSend;
 }
 
-// ================================================================= outbox
-
-/// One message a component sends beyond its own stream (a policy's command,
-/// today), kept until the relay has delivered it. Kind-agnostic: the store
-/// never decodes `message`, and `origin` is just the writer's name. Written
-/// only in a [`Write`], with the step's events and positions.
-#[derive(Clone, PartialEq, Debug)]
-pub struct OutboxEntry {
-    /// The receiver's dedup key (a command's id): delivery is at least
-    /// once, so the receiver drops what it has seen.
-    pub id: Uuid,
-    /// The handler that wrote it (as in its [`PositionKey`]).
-    pub origin: String,
-    /// The message, opaque: a `CommandBook` today.
-    pub message: Any,
-    /// The edition whose processing wrote it (`None`: main's): an edition's
-    /// entries are its rows, kept apart from main's (decision 14.107).
-    pub edition: Option<String>,
-    /// The event the writer's step ran on and moved past in the write that
-    /// kept the entry, as the writer names it: where a letter about the
-    /// entry is placed when its `message` does not decode (decision 14.160),
-    /// since the message's own ids are then unreadable.
-    pub trigger: EventRef,
-}
-
-/// Opt-in: the transactional outbox (5.6, OB-1, 14.31), the relay's side.
-/// Entries are written only in a [`Write`], atomically with the step's
-/// events and positions; the relay reads what is pending, delivers it,
-/// then clears it.
-pub trait Outbox: MaybeSend + MaybeSync {
-    /// Up to `limit` pending entries. Delivery is at least once: reading
-    /// clears nothing, and an entry is pending until cleared. The order is
-    /// per stream (ruled 2026-10-31): within one stream, by that stream's
-    /// own event sequence, then the entries' order in their write; across
-    /// streams, none, so no store keeps an outbox sequence or any order of
-    /// its own. A limit takes each stream's oldest first. (Which stream
-    /// orders a write that appends to none, a policy's step, is not yet
-    /// ruled: `tests/it/contract.rs`, FLAG(O7).)
-    fn pending(
-        &self,
-        limit: usize,
-    ) -> impl Future<Output = Result<Vec<OutboxEntry>, StoreError>> + MaybeSend;
-
-    /// Clear `owner`'s delivered entries by id: a write of `owner`'s
-    /// alone, so an id pending as another component's entry is left as it
-    /// is. An id not pending is no error (a relay may clear twice).
-    /// Returns how many were cleared.
-    fn clear(
-        &self,
-        owner: &str,
-        ids: &[Uuid],
-    ) -> impl Future<Output = Result<u64, StoreError>> + MaybeSend;
-}
-
 // ============================================================ dead letters
 
-/// Where on its stream a dead letter is: the event it is about, by its
-/// sequence (a policy's trigger, a projector's events), or the input to
-/// the stream it is about, by its id (`Command`: a command's id, or a
-/// parked fact's).
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-pub enum DeadLetterAt {
-    Sequence(u64),
-    Command(Uuid),
-}
-
-/// A dead letter's identity: the stream it is about, where on it, and the
-/// component that could not take it (two policies on one event each keep
-/// their own). Ordered by stream, then place, then component: the order a
-/// stream's letters are read in. There is no order across streams.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
-pub struct DeadLetterKey<'a> {
-    pub stream: StreamRef<'a>,
-    pub at: DeadLetterAt,
-    pub component: &'a str,
-}
-
-/// One dead letter as a store keeps it: angzarr's `AngzarrDeadLetter`
-/// whole, the stream it is about and where on it. Its component is the
-/// letter's `source_component`.
-#[derive(Clone, PartialEq, Debug)]
-pub struct DeadLetter {
-    pub stream: Cover,
-    pub at: DeadLetterAt,
-    pub letter: AngzarrDeadLetter,
-}
-
-impl DeadLetter {
-    /// Its identity. A stream that is no stream is
-    /// [`StoreError::MalformedStream`].
-    pub fn key(&self) -> Result<DeadLetterKey<'_>, StoreError> {
-        Ok(DeadLetterKey {
-            stream: StreamRef::try_from(&self.stream)?,
-            at: self.at,
-            component: &self.letter.source_component,
-        })
-    }
-}
-
-/// Where a letter about no stream is kept: an outbox entry whose message
-/// does not decode, written with no trigger on record (decision 14.160),
-/// has no stream of its own and none to be placed on. It is kept here, at
-/// the entry's id ([`DeadLetterAt::Command`]), under its producer: its
-/// failure's identity, the no-origin form of a letter's key. No aggregate
-/// is named `""`, so no stream's letters are ever these.
-pub const NO_ORIGIN: StreamRef<'static> = StreamRef::main("", Uuid::nil());
-
-/// A kept letter's id, given by the store when it first keeps the letter
-/// and never given to another, a deleted one's included: what the DLQ
-/// admin addresses a letter by (decision 14.162: `StoredDeadLetter.id`, a
-/// store-assigned row number). It follows its failure's identity, its
-/// [`DeadLetterKey`]: a letter raised again under a key already kept is
-/// that letter, its id unchanged (keep-first), and a letter kept anew
-/// after a delete is a new one, under a new id. Ids grow in the order
-/// letters are first kept.
+/// A kept dead letter's id, given by the store when it first keeps the dead letter
+/// and never given to another, one that is gone included. Ids grow in the
+/// order dead letters are first kept.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct LetterId(pub u64);
 
-/// What a replay of a letter came to (`dlq-admin.md` §4): the distributed
-/// transport's `ReplayOutcome`, as a store keeps it.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub enum ReplayOutcome {
-    /// Requested, not yet decided.
-    Pending,
-    /// The replay was handled: the component took it.
-    Applied,
-    /// The original had landed after all: deduplication answered it.
-    Duplicate,
-    /// The replay failed; its why says why.
-    Failed,
+/// Why a try of an event failed, and when.
+#[derive(Clone, PartialEq, Debug)]
+pub struct LetterFailure {
+    pub at: Timestamp,
+    pub why: Why,
 }
 
-impl ReplayOutcome {
-    /// Whether a replay that came to this released what its letter held
-    /// (decisions 14.163 and 14.165): APPLIED or DUPLICATE. A letter
-    /// replayed so no longer counts against its component.
-    pub fn landed(self) -> bool {
-        matches!(self, ReplayOutcome::Applied | ReplayOutcome::Duplicate)
-    }
+/// The cause of a failure, never text (decision 14.37): exactly one of the
+/// two.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Why {
+    /// A key and its args.
+    Reason(Diagnostic),
+    /// A transport's own why, packed, its key implied by its type.
+    Transport(Any),
+}
 
-    /// Every outcome.
-    pub const ALL: [ReplayOutcome; 4] = [
-        ReplayOutcome::Pending,
-        ReplayOutcome::Applied,
-        ReplayOutcome::Duplicate,
-        ReplayOutcome::Failed,
-    ];
-
-    /// Its name, the distributed transport's enum value's
-    /// (`REPLAY_OUTCOME_APPLIED`): how a store or a file spells it.
-    pub fn name(self) -> &'static str {
+impl Why {
+    /// How a store spells which of the two it is.
+    pub fn kind(&self) -> &'static str {
         match self {
-            ReplayOutcome::Pending => "REPLAY_OUTCOME_PENDING",
-            ReplayOutcome::Applied => "REPLAY_OUTCOME_APPLIED",
-            ReplayOutcome::Duplicate => "REPLAY_OUTCOME_DUPLICATE",
-            ReplayOutcome::Failed => "REPLAY_OUTCOME_FAILED",
+            Why::Reason(_) => "reason",
+            Why::Transport(_) => "transport",
         }
     }
-
-    /// The outcome named `name` ([`ReplayOutcome::name`]).
-    pub fn named(name: &str) -> Option<ReplayOutcome> {
-        ReplayOutcome::ALL.into_iter().find(|o| o.name() == name)
-    }
 }
 
-/// One replay of a kept letter, recorded beside it (`dlq-admin.md` §2:
-/// the letter itself never changes). Who asked for it is the security
-/// log's, not the store's.
+/// A dead letter: the event a handler failed on and stands at. There is one
+/// for a handler and a stream at most, for the handler goes no further there:
+/// what fails again is the same event. It goes with the event handled
+/// ([`Mark`]), or purged ([`Purge`]).
 #[derive(Clone, PartialEq, Debug)]
-pub struct Replay {
-    /// When the replay was requested.
-    pub replayed_at: Timestamp,
-    pub outcome: ReplayOutcome,
-    /// When the outcome left [`ReplayOutcome::Pending`].
-    pub outcome_at: Option<Timestamp>,
-    /// Why a failed replay failed: the replayed delivery's own failure, a
-    /// reason or a refusal.
-    pub why: Option<angzarr_dead_letter::Why>,
-}
-
-/// A letter as the store keeps it: its id, the letter, and its replays,
-/// oldest first.
-#[derive(Clone, PartialEq, Debug)]
-pub struct KeptLetter {
+pub struct Letter {
     pub id: LetterId,
-    pub letter: DeadLetter,
-    pub replays: Vec<Replay>,
+    /// The handler's registered name.
+    pub handler: String,
+    pub handler_kind: ComponentKind,
+    pub stream: Cover,
+    /// The event as it was written; its sequence is the handler's position.
+    pub event: EventPage,
+    /// How many tries failed, over every step that did.
+    pub failures: u32,
+    pub first: LetterFailure,
+    pub latest: LetterFailure,
+    /// Whether its stream counts towards suspending the whole handler: a
+    /// failure of it did ([`FailedEvent::counts`]), whatever its later ones
+    /// were, and the handler has not been resumed since.
+    pub counts: bool,
+    /// Whether the latest failure can pass by itself, so that its event may be
+    /// handled when it is given again; false of one that is permanent, and of
+    /// one of which nobody said.
+    pub passes: bool,
 }
 
-impl KeptLetter {
-    /// Whether a replay of it landed ([`ReplayOutcome::landed`]): it no
-    /// longer counts against its component (decision 14.165).
-    pub fn replayed(&self) -> bool {
-        self.replays.iter().any(|replay| replay.outcome.landed())
+impl From<LetterFailure> for DeadLetterFailure {
+    fn from(LetterFailure { at, why }: LetterFailure) -> Self {
+        let why = match why {
+            Why::Reason(reason) => dead_letter_failure::Why::Reason(reason),
+            Why::Transport(transport) => dead_letter_failure::Why::Transport(transport),
+        };
+        DeadLetterFailure {
+            at: Some(WireTime::of(at)),
+            why: Some(why),
+        }
     }
 }
 
-/// Opt-in: dead letters kept, durably where the store is: written only in
-/// a [`Write`], with the step that gave up on them, then read and drained
-/// per stream or by key. Ordering is per stream only: a stream's letters
-/// in key order ([`DeadLetterKey`]), and nothing orders one stream's
-/// against another's. A letter about an edition stream is that stream's,
-/// never main's. A [`Purge`] of a stream removes its letters with its other
-/// rows.
+/// The dead letter as the wire has it.
+impl From<Letter> for AngzarrDeadLetter {
+    fn from(letter: Letter) -> Self {
+        let next_sequence = Some(Sequence::at(letter.event.plain_sequence() + 1));
+        AngzarrDeadLetter {
+            // A store numbers its dead letters from 1, in an int64.
+            id: i64::try_from(letter.id.0).unwrap_or(i64::MAX),
+            handler: letter.handler,
+            handler_kind: letter.handler_kind.into(),
+            rejected_events: Some(EventBook {
+                cover: Some(letter.stream),
+                snapshot: None,
+                pages: vec![letter.event],
+                next_sequence,
+            }),
+            failures: letter.failures,
+            first: Some(letter.first.into()),
+            latest: Some(letter.latest.into()),
+        }
+    }
+}
+
+/// Opt-in: dead letters kept, durably where the store is. They are written
+/// only by a step that failed ([`Write::failure`]), and removed only by what
+/// ends them ([`Letter`]).
 pub trait DeadLetterStore: MaybeSend + MaybeSync {
-    /// Every letter about `stream`, in key order.
-    fn dead_letters(
+    /// The dead letters of `handler` (of every one, with none) on `stream` (on
+    /// every one, with none), by id, ascending: those after `after` (from the
+    /// first with none), at most `limit`.
+    fn letters(
         &self,
-        stream: StreamRef<'_>,
-    ) -> impl Future<Output = Result<Vec<DeadLetter>, StoreError>> + MaybeSend;
-
-    /// The letter of `key`, if one is kept.
-    fn dead_letter(
-        &self,
-        key: DeadLetterKey<'_>,
-    ) -> impl Future<Output = Result<Option<DeadLetter>, StoreError>> + MaybeSend;
-
-    /// Every stream of `aggregate` a letter is about, in every edition, in
-    /// [`StreamRef`]'s order, each once.
-    fn dead_lettered(
-        &self,
-        aggregate: &str,
-    ) -> impl Future<Output = Result<Vec<Cover>, StoreError>> + MaybeSend;
-
-    /// Every letter about `stream`, in key order, removed as it is read:
-    /// one atomic take.
-    fn drain_dead_letters(
-        &self,
-        stream: StreamRef<'_>,
-    ) -> impl Future<Output = Result<Vec<DeadLetter>, StoreError>> + MaybeSend;
-
-    /// Remove the letters of `keys`. A key with no letter is no error.
-    /// Returns how many were removed.
-    fn remove_dead_letters(
-        &self,
-        keys: &[DeadLetterKey<'_>],
-    ) -> impl Future<Output = Result<u64, StoreError>> + MaybeSend;
-
-    /// Every component's letters, counted from every letter kept, on every
-    /// stream and edition, at one moment: each a receiver's (its
-    /// `source_component`) or a sender's (its page's `produced` provenance),
-    /// as [`CountsAgainst`](crate::CountsAgainst) says; one that is no
-    /// component's is not counted. A letter counts while it is kept and
-    /// unreplayed: it stops counting once a replay of it lands
-    /// ([`KeptLetter::replayed`]; decision 14.165), or once it is removed,
-    /// drained or purged. A letter whose bytes no longer decode is counted
-    /// against the component it is kept under, as the receiver: one such
-    /// letter never fails the count. What a component's readiness reports
-    /// as DEGRADED and UNDELIVERED (decision 14.159).
-    fn letter_counts(&self) -> impl Future<Output = Result<LetterCounts, StoreError>> + MaybeSend;
-
-    /// Every letter kept, on every stream and edition and the no-origin
-    /// place ([`NO_ORIGIN`]), in id order: those after `after` (from the
-    /// first with none), at most `limit`. The store-wide listing the DLQ
-    /// admin pages through (`ListDeadLetters`).
-    fn kept_letters(
-        &self,
+        handler: Option<&str>,
+        stream: Option<StreamRef<'_>>,
         after: Option<LetterId>,
         limit: usize,
-    ) -> impl Future<Output = Result<Vec<KeptLetter>, StoreError>> + MaybeSend;
+    ) -> impl Future<Output = Result<Vec<Letter>, StoreError>> + MaybeSend;
 
-    /// The letter of id `id`, with its replays, if one is kept.
-    fn kept_letter(
+    /// Of the dead letters whose latest failure can pass ([`Letter::passes`]),
+    /// the one that failed the longest ago: when that was, and its id. After
+    /// `after`, the next one, by when and then by id. None where there is none.
+    fn next_passing(
         &self,
-        id: LetterId,
-    ) -> impl Future<Output = Result<Option<KeptLetter>, StoreError>> + MaybeSend;
-
-    /// Record `replay` as the latest replay of the letter of id `id`: a
-    /// commit. `false`, and nothing recorded, when no letter of that id is
-    /// kept. The letter itself is never changed (keep-first).
-    fn record_replay(
-        &self,
-        id: LetterId,
-        replay: &Replay,
-    ) -> impl Future<Output = Result<bool, StoreError>> + MaybeSend;
+        after: Option<(Timestamp, LetterId)>,
+    ) -> impl Future<Output = Result<Option<(Timestamp, LetterId)>, StoreError>> + MaybeSend;
 }
 
 // ================================================================= export
@@ -1026,8 +732,7 @@ pub trait DeadLetterStore: MaybeSend + MaybeSync {
 /// that does.
 #[derive(Clone, PartialEq, Debug)]
 pub enum ExportRow {
-    /// One of a stream's OWN pages (an edition stream's from its fork
-    /// on, never main's below it): an encoded `EventPage`, with the
+    /// One of a stream's pages: an encoded `EventPage`, with the
     /// sequence the store keeps it at.
     Page {
         stream: Cover,
@@ -1036,51 +741,36 @@ pub enum ExportRow {
     },
     /// The stream's snapshot: an encoded `Snapshot`.
     Snapshot { stream: Cover, stored: Vec<u8> },
-    /// A handler's position on the stream, above 0 (0 is no position:
-    /// [`Processed`]).
+    /// A handler's position on the stream, above 0.
     Position {
         stream: Cover,
         handler: String,
         next: u64,
     },
-    /// A dead letter about the stream, where on it, and its component: an
-    /// encoded `AngzarrDeadLetter`, with its id and its replays, oldest
-    /// first. A letter about no stream is [`NO_ORIGIN`]'s.
+    /// A dead letter, and its event as stored: an encoded `EventPage`.
     DeadLetter {
-        stream: Cover,
-        at: DeadLetterAt,
-        component: String,
+        letter: Box<Letter>,
         stored: Vec<u8>,
-        id: LetterId,
-        replays: Vec<Replay>,
     },
     /// A suspension in place ([`RuntimeStore`](crate::RuntimeStore)): the
     /// runtime's operational state, which an export carries (decision
     /// 14.165).
-    Suspension(Suspension),
-    /// A pending outbox entry ([`Outbox`]). Its stream is not given: an
-    /// exporter refuses a store with one (store-export-import plan, D5
-    /// (a)), so it is listed only so that nothing a store keeps is left
-    /// out.
-    Outbox(OutboxEntry),
+    Suspension(Suspended),
 }
 
 /// Opt-in: every row the store keeps, at one moment, so a store can be
 /// carried to a build of another proto generation (the store
 /// export/import plan, D2 (a)). The base ports cannot list it all: no port
 /// lists the handlers holding positions, nor the streams a dead letter is
-/// about but which hold no event, nor an edition stream's own rows apart
-/// from main's.
+/// about but which hold no event.
 ///
 /// **The order.** One stream at a time, in [`StreamRef`]'s order (by
 /// aggregate, then main first, then each edition by name, then root), every
 /// stream holding any row: events, a snapshot, a position above 0 or a
-/// dead letter. Within a stream: its own pages by sequence, then its
-/// snapshot, then the positions on it by handler, then the dead letters
-/// about it in key order ([`DeadLetterKey`]). Then the suspensions in
-/// place, in their order ([`Suspension`]), from a store that keeps them
-/// ([`RuntimeStore`](crate::RuntimeStore)). Then the pending outbox
-/// entries, as [`Outbox::pending`] gives them. The order across streams
+/// dead letter. Within a stream: its pages by
+/// sequence, then its snapshot, then the positions on it by handler, then the dead letters on it by handler. Then the suspensions in
+/// place, in their order ([`Suspension`](crate::Suspension)), from a store that keeps them
+/// ([`RuntimeStore`](crate::RuntimeStore)). The order across streams
 /// is a canonical sort, so two exports of one store are the same; it
 /// orders nothing (there is no order across streams: decision 14.35).
 pub trait Export: MaybeSend + MaybeSync {
@@ -1096,32 +786,26 @@ pub trait Export: MaybeSend + MaybeSync {
 // ================================================================= import
 
 /// One row an import lands: a typed row of the current proto generation,
-/// which the store encodes and stamps as its own build writes any row. An
-/// exported row's bytes are not an import's: an older export is brought to
-/// the current generation first (angzarr-store-transfer).
+/// which the store encodes and stamps as its own build writes any row.
 #[derive(Clone, PartialEq, Debug)]
 pub enum ImportRow {
-    /// One of a stream's own pages, landing at its own sequence with its
+    /// One of a stream's pages, landing at its own sequence with its
     /// own meta, never restamped.
-    Page { stream: Cover, page: EventPage },
+    Page { stream: Cover, page: Box<EventPage> },
     /// The stream's snapshot.
     Snapshot { stream: Cover, snapshot: Snapshot },
     /// A handler's position on the stream: no owner and no [`Mark`], as it
-    /// was; a later write moves it from there. 0 is none.
+    /// was; a later write moves it from there. At 0 is none.
     Position {
         stream: Cover,
         handler: String,
         next: u64,
     },
-    /// A dead letter, under its own key ([`DeadLetter::key`]) and its own
-    /// id, with its replays: a letter kept after the import is given an id
-    /// above every imported one.
-    DeadLetter(KeptLetter),
-    /// A suspension, put in place as it was: landed only by a store that
-    /// keeps the runtime's operational state
-    /// ([`RuntimeStore`](crate::RuntimeStore)), refused
-    /// [`StoreError::ImportUnkeptRow`] by any other.
-    Suspension(Suspension),
+    /// A dead letter, under its own id: a dead letter kept after the import is
+    /// given an id above every imported one.
+    DeadLetter(Box<Letter>),
+    /// A suspension, put in place as it was.
+    Suspension(Suspended),
 }
 
 /// What an import landed: how many streams held any row, and how many rows
@@ -1142,26 +826,25 @@ pub struct Imported {
 /// move), never a repair path.
 ///
 /// - **Empty target only.** A store holding any event, snapshot, position,
-///   dead letter, suspension or outbox entry is refused
+///   dead letter or suspension is refused
 ///   [`StoreError::ImportTargetNotEmpty`], and nothing is written.
 /// - **Atomic.** All of it lands, or none: after any refusal the store is
-///   still empty. Watchers see one commit, and the change feed one touch
-///   per stream.
+///   still empty. Watchers see one commit, and each stream once.
+/// - **Nothing dropped.** A store that keeps no operational state
+///   ([`RuntimeStore`](crate::RuntimeStore)) refuses a suspension, and with it the
+///   import: dropped, the handler it holds would run after the move.
 /// - **As given.** Each page lands at its own sequence with its own meta;
 ///   nothing is restamped and no expected length is checked.
 /// - **The store's shape, judged whole** ([`crate::import::plan`]): every
 ///   stream as stores keep it (dense from its start or its latest
-///   tombstone, holes below that tombstone as purges leave them; an
-///   edition stream forked once, at or below its parent's head as
-///   imported, ended last), whatever order its rows come in; parent
-///   editions land before the streams forked from them. A second row of
-///   one snapshot, position or dead letter is a bad file, refused
-///   [`StoreError::ImportDuplicateRow`], as is a second letter of one id
+///   tombstone, holes below that tombstone as purges leave them), whatever
+///   order its rows come in. A second row of
+///   one snapshot, position or dead letter is a bad
+///   file, refused
+///   [`StoreError::ImportDuplicateRow`], as is a second dead letter of one id
 ///   or a second of one suspension; a snapshot at or past its stream's head,
-///   [`StoreError::ImportSnapshotPastHead`].
-/// - **Nothing lost.** A suspension into a store that keeps no runtime
-///   state ([`EventStore::runtime_store`] none) is refused
-///   [`StoreError::ImportUnkeptRow`].
+///   [`StoreError::ImportSnapshotPastHead`]; an event after its stream's end, or
+///   a snapshot that covers the end, [`StoreError::ImportPastEnd`].
 pub trait Import: MaybeSend + MaybeSync {
     fn import(
         &self,
@@ -1205,8 +888,8 @@ impl<T: EventStore + ?Sized> EventStore for Arc<T> {
     ) -> impl Future<Output = Result<Vec<Cover>, StoreError>> + MaybeSend {
         (**self).covers(aggregate)
     }
-    fn health(&self) -> impl Future<Output = Result<(), StoreError>> + MaybeSend {
-        (**self).health()
+    fn probe(&self) -> impl Future<Output = Result<(), StoreError>> + MaybeSend {
+        (**self).probe()
     }
     fn write_hooked(
         &self,
@@ -1215,17 +898,14 @@ impl<T: EventStore + ?Sized> EventStore for Arc<T> {
     ) -> impl Future<Output = Result<Written, StoreError>> + MaybeSend {
         (**self).write_hooked(write, hook)
     }
-    fn lock_wait(&self) -> Option<std::time::Duration> {
+    fn lock_wait(&self) -> Option<crate::SignedDuration> {
         (**self).lock_wait()
     }
-    fn outbox(&self) -> Option<&dyn crate::DynOutbox> {
-        (**self).outbox()
+    fn name(&self) -> &str {
+        (**self).name()
     }
-    fn letter_reads(&self) -> Option<&dyn crate::DynLetterReads> {
-        (**self).letter_reads()
-    }
-    fn runtime_store(&self) -> Option<&dyn crate::DynRuntimeStore> {
-        (**self).runtime_store()
+    fn identity(&self) -> impl Future<Output = Result<Option<Uuid>, StoreError>> + MaybeSend {
+        (**self).identity()
     }
 }
 
@@ -1235,13 +915,6 @@ impl<T: SnapshotStore + ?Sized> SnapshotStore for Arc<T> {
         stream: StreamRef<'_>,
     ) -> impl Future<Output = Result<Option<Snapshot>, StoreError>> + MaybeSend {
         (**self).read_snapshot(stream)
-    }
-    fn write_snapshot(
-        &self,
-        stream: StreamRef<'_>,
-        snapshot: &Snapshot,
-    ) -> impl Future<Output = Result<(), StoreError>> + MaybeSend {
-        (**self).write_snapshot(stream, snapshot)
     }
 }
 
@@ -1274,22 +947,11 @@ impl<T: Processed + ?Sized> Processed for Arc<T> {
 
 // ============================================ shared handles: Arc<T> (opt-in)
 
-impl<T: ReadByCorrelation + ?Sized> ReadByCorrelation for Arc<T> {
-    fn read_by_correlation(
-        &self,
-        aggregate: Option<&str>,
-        edition: Option<&str>,
-        correlation_id: Uuid,
-    ) -> impl Future<Output = Result<Vec<EventBook>, StoreError>> + MaybeSend {
-        (**self).read_by_correlation(aggregate, edition, correlation_id)
-    }
-}
-
 impl<T: ReadUntilTime + ?Sized> ReadUntilTime for Arc<T> {
     fn read_until_time(
         &self,
         stream: StreamRef<'_>,
-        until: &Timestamp,
+        until: Timestamp,
     ) -> impl Future<Output = Result<Slice, StoreError>> + MaybeSend {
         (**self).read_until_time(stream, until)
     }
@@ -1306,99 +968,28 @@ impl<T: ReadStore + ?Sized> ReadStore for Arc<T> {
     }
 }
 
-impl<T: Outbox + ?Sized> Outbox for Arc<T> {
-    fn pending(
-        &self,
-        limit: usize,
-    ) -> impl Future<Output = Result<Vec<OutboxEntry>, StoreError>> + MaybeSend {
-        (**self).pending(limit)
-    }
-
-    fn clear(
-        &self,
-        owner: &str,
-        ids: &[Uuid],
-    ) -> impl Future<Output = Result<u64, StoreError>> + MaybeSend {
-        (**self).clear(owner, ids)
-    }
-}
-
 impl<T: Watch + ?Sized> Watch for Arc<T> {
     fn change_token(&self) -> impl Future<Output = Result<ChangeToken, StoreError>> + MaybeSend {
         (**self).change_token()
     }
 }
 
-impl<T: EditionKnown + ?Sized> EditionKnown for Arc<T> {
-    fn edition_known(
-        &self,
-        name: &str,
-    ) -> impl Future<Output = Result<bool, StoreError>> + MaybeSend {
-        (**self).edition_known(name)
-    }
-}
-
 impl<T: DeadLetterStore + ?Sized> DeadLetterStore for Arc<T> {
-    fn dead_letters(
+    fn letters(
         &self,
-        stream: StreamRef<'_>,
-    ) -> impl Future<Output = Result<Vec<DeadLetter>, StoreError>> + MaybeSend {
-        (**self).dead_letters(stream)
-    }
-
-    fn dead_letter(
-        &self,
-        key: DeadLetterKey<'_>,
-    ) -> impl Future<Output = Result<Option<DeadLetter>, StoreError>> + MaybeSend {
-        (**self).dead_letter(key)
-    }
-
-    fn dead_lettered(
-        &self,
-        aggregate: &str,
-    ) -> impl Future<Output = Result<Vec<Cover>, StoreError>> + MaybeSend {
-        (**self).dead_lettered(aggregate)
-    }
-
-    fn drain_dead_letters(
-        &self,
-        stream: StreamRef<'_>,
-    ) -> impl Future<Output = Result<Vec<DeadLetter>, StoreError>> + MaybeSend {
-        (**self).drain_dead_letters(stream)
-    }
-
-    fn remove_dead_letters(
-        &self,
-        keys: &[DeadLetterKey<'_>],
-    ) -> impl Future<Output = Result<u64, StoreError>> + MaybeSend {
-        (**self).remove_dead_letters(keys)
-    }
-
-    fn letter_counts(&self) -> impl Future<Output = Result<LetterCounts, StoreError>> + MaybeSend {
-        (**self).letter_counts()
-    }
-
-    fn kept_letters(
-        &self,
+        handler: Option<&str>,
+        stream: Option<StreamRef<'_>>,
         after: Option<LetterId>,
         limit: usize,
-    ) -> impl Future<Output = Result<Vec<KeptLetter>, StoreError>> + MaybeSend {
-        (**self).kept_letters(after, limit)
+    ) -> impl Future<Output = Result<Vec<Letter>, StoreError>> + MaybeSend {
+        (**self).letters(handler, stream, after, limit)
     }
 
-    fn kept_letter(
+    fn next_passing(
         &self,
-        id: LetterId,
-    ) -> impl Future<Output = Result<Option<KeptLetter>, StoreError>> + MaybeSend {
-        (**self).kept_letter(id)
-    }
-
-    fn record_replay(
-        &self,
-        id: LetterId,
-        replay: &Replay,
-    ) -> impl Future<Output = Result<bool, StoreError>> + MaybeSend {
-        (**self).record_replay(id, replay)
+        after: Option<(Timestamp, LetterId)>,
+    ) -> impl Future<Output = Result<Option<(Timestamp, LetterId)>, StoreError>> + MaybeSend {
+        (**self).next_passing(after)
     }
 }
 

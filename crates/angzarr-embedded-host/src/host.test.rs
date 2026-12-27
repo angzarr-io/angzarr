@@ -5,11 +5,13 @@ use std::time::{Duration, Instant};
 use angzarr_proto::v1 as pb;
 use angzarr_proto::Any;
 use angzarr_router::cpb;
-use angzarr_router::router::CommandHandler;
+use angzarr_router::cpb::CommandHandlerService;
+use angzarr_router::Deadline;
 
 use super::*;
 use crate::config::ComponentConfig;
 use crate::fake_child::{self, aggregate, config, mode, SOCKETS};
+use crate::hooks::Hooks;
 use crate::remote::is_retryable;
 use test_dir::{OnPanic, TestDir, TestFile};
 
@@ -81,7 +83,7 @@ fn pid_of(handler: &RemoteCommandHandler) -> String {
 /// Whether the process `pid-<n>` names is running (a zombie is not).
 fn alive(pid: &str) -> bool {
     let pid = pid.strip_prefix("pid-").unwrap();
-    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
+    crate::disk::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|stat| {
         stat.rsplit_once(") ")
             .is_some_and(|(_, rest)| !rest.starts_with('Z'))
     })
@@ -94,7 +96,7 @@ fn start_describes_each_remote_aggregate() {
     let handlers = host.handlers();
     assert_eq!(handlers.len(), 1);
     let handler = &handlers[0];
-    assert_eq!(handler.name(), "player");
+    assert_eq!(handler.descriptor().name, "player");
     let descriptor = handler.descriptor();
     assert_eq!(descriptor.name, "player");
     assert_eq!(
@@ -102,12 +104,11 @@ fn start_describes_each_remote_aggregate() {
         pb::ComponentKind::Aggregate
     );
     assert!(descriptor.rules_version.starts_with("pid-"));
-    assert_eq!(handler.command_types(), Vec::<String>::new());
     assert_eq!(
         format!("{handler:?}"),
         "RemoteCommandHandler { aggregate: \"player\", .. }"
     );
-    assert_eq!(host.handler("player").unwrap().name(), "player");
+    assert_eq!(host.handler("player").unwrap().descriptor().name, "player");
     assert!(host.handler("table").is_none());
     host.shutdown_blocking();
 }
@@ -127,9 +128,6 @@ fn in_process_aggregates_are_left_to_the_caller() {
         env: Default::default(),
         inherit_env: false,
         expose: Default::default(),
-        scaffold: Default::default(),
-        on_handler_failure: None,
-        park_bound: None,
     };
     let host = started(vec![
         table,
@@ -139,7 +137,7 @@ fn in_process_aggregates_are_left_to_the_caller() {
     let names: Vec<String> = host
         .handlers()
         .iter()
-        .map(|h| h.name().to_string())
+        .map(|h| h.descriptor().name)
         .collect();
     assert_eq!(names, ["player", "dealer"]);
     let (player, dealer) = (
@@ -157,7 +155,10 @@ fn a_command_round_trips_through_the_child() {
     let host = started(vec![player(mode::SERVE)]);
     let handler = host.handler("player").unwrap();
     let response = handler
-        .handle(&command("player", "/examples.blackjack.SitDown"))
+        .handle(
+            &command("player", "/examples.blackjack.SitDown"),
+            Deadline::NONE,
+        )
         .awaited()
         .expect("dispatched");
     assert_eq!(accepted_events(&response), [fake_child::noted(0)]);
@@ -177,7 +178,10 @@ fn dispatch_works_inside_a_tokio_runtime() {
         .unwrap();
     let response = runtime.block_on(async {
         handler
-            .handle(&command("player", "/examples.blackjack.SitDown"))
+            .handle(
+                &command("player", "/examples.blackjack.SitDown"),
+                Deadline::NONE,
+            )
             .await
     });
     assert!(response.is_ok(), "{response:?}");
@@ -191,7 +195,10 @@ fn a_refusal_comes_back_as_the_refused_answer() {
     let host = started(vec![player(mode::SERVE)]);
     let handler = host.handler("player").unwrap();
     let refused = handler
-        .handle(&command("player", "/examples.blackjack.Refuse"))
+        .handle(
+            &command("player", "/examples.blackjack.Refuse"),
+            Deadline::NONE,
+        )
         .awaited()
         .expect("refused is an answer, not an error");
     assert_eq!(
@@ -217,7 +224,10 @@ fn a_handler_reaches_its_child_as_soon_as_start_returns() {
     let answered = host
         .handler("player")
         .unwrap()
-        .handle(&command("player", "/examples.blackjack.SitDown"))
+        .handle(
+            &command("player", "/examples.blackjack.SitDown"),
+            Deadline::NONE,
+        )
         .awaited();
     hold.notify_one();
     assert!(answered.is_ok(), "{answered:?}");
@@ -232,14 +242,17 @@ fn a_dead_child_is_retryable_then_restarted() {
     let handler = host.handler("player").unwrap();
     let first = pid_of(&handler);
     let died = handler
-        .handle(&command("player", "/examples.blackjack.Die"))
+        .handle(
+            &command("player", "/examples.blackjack.Die"),
+            Deadline::NONE,
+        )
         .awaited()
         .expect_err("the child died mid-call");
     assert!(is_retryable(&died), "{died:?}");
     // The call reached the child and the child went away under it: not a
     // call that found no child, which would leave this one alive.
     assert_eq!(
-        died.extras
+        died.args
             .get(angzarr_proto::v1::reason_args::CAUSE)
             .map(String::as_str),
         Some(crate::remote::causes::TRANSPORT),
@@ -261,7 +274,10 @@ fn a_dead_child_is_retryable_then_restarted() {
         });
     assert_eq!(restarted, Ok(true), "the child was restarted");
     let answered = handler
-        .handle(&command("player", "/examples.blackjack.SitDown"))
+        .handle(
+            &command("player", "/examples.blackjack.SitDown"),
+            Deadline::NONE,
+        )
         .awaited()
         .expect("the restarted child answers");
     assert!(answered.rules_version.starts_with("pid-"));
@@ -283,7 +299,10 @@ fn a_child_that_exits_is_restarted_at_once() {
     let handler = host.handler("player").unwrap();
     let mut generations = handler.generations();
     handler
-        .handle(&command("player", "/examples.blackjack.Die"))
+        .handle(
+            &command("player", "/examples.blackjack.Die"),
+            Deadline::NONE,
+        )
         .awaited()
         .expect_err("the child died mid-call");
     // Awaited, not polled for; the timeout is a safety net for a restart
@@ -327,24 +346,30 @@ fn a_describe_that_never_reached_its_child_carries_the_transports_text() {
 #[test]
 fn a_hung_child_times_out_retryably() {
     let mut config = config(vec![player(mode::SERVE)]);
-    config.supervision.call_timeout_ms = 300;
+    config.supervision.call_timeout_ms = 300u64.try_into().unwrap();
     let host = Host::start_blocking(config).unwrap();
     let handler = host.handler("player").unwrap();
     let started = Instant::now();
     let hung = handler
-        .handle(&command("player", "/examples.blackjack.Hang"))
+        .handle(
+            &command("player", "/examples.blackjack.Hang"),
+            Deadline::NONE,
+        )
         .awaited()
         .expect_err("timed out");
     assert!(started.elapsed() >= Duration::from_millis(300));
     assert!(is_retryable(&hung), "{hung:?}");
     assert_eq!(
-        hung.extras
+        hung.args
             .get(angzarr_proto::v1::reason_args::CAUSE)
             .map(String::as_str),
         Some(crate::remote::causes::TIMEOUT)
     );
     assert!(handler
-        .handle(&command("player", "/examples.blackjack.SitDown"))
+        .handle(
+            &command("player", "/examples.blackjack.SitDown"),
+            Deadline::NONE
+        )
         .awaited()
         .is_ok());
     host.shutdown_blocking();
@@ -359,7 +384,10 @@ fn stdout_ending_is_not_the_child_ending() {
     let handler = host.handler("player").unwrap();
     for _ in 0..3 {
         let response = handler
-            .handle(&command("player", "/examples.blackjack.SitDown"))
+            .handle(
+                &command("player", "/examples.blackjack.SitDown"),
+                Deadline::NONE,
+            )
             .awaited()
             .expect("still serving");
         assert_eq!(response.rules_version, pid_of(&handler));
@@ -370,7 +398,7 @@ fn stdout_ending_is_not_the_child_ending() {
     );
 }
 
-/// The owner's ruling (2026-12-12): the library reads no environment and
+/// The owner's ruling: the library reads no environment and
 /// knows no well-known path for its sockets. They go where the host is
 /// told: the directory its config names, the operator's word for the
 /// deployment, else the one its host gives, the application's choice.
@@ -378,9 +406,12 @@ fn stdout_ending_is_not_the_child_ending() {
 #[test]
 fn the_sockets_go_in_the_configured_directory_else_the_given_one() {
     let (configured, given) = (Path::new("/run/a"), Path::new("/run/b"));
-    assert_eq!(socket_dir(None, given), Ok(given.to_path_buf()));
     assert_eq!(
-        socket_dir(Some(configured), given),
+        socket_dir(&crate::disk::real(), None, given),
+        Ok(given.to_path_buf())
+    );
+    assert_eq!(
+        socket_dir(&crate::disk::real(), Some(configured), given),
         Ok(configured.to_path_buf())
     );
 }
@@ -401,7 +432,7 @@ fn a_runtime_directory_too_deep_for_a_socket_is_passed_over() {
     );
     let deep = PathBuf::from(format!("/{}", "d".repeat(80)));
     assert_eq!(runtime_socket_dir(Some(deep)), None);
-    let path = SocketFile::fresh(Path::new("/tmp"));
+    let path = SocketFile::fresh(crate::disk::given(), Path::new("/tmp")).unwrap();
     assert!(path.as_os_str().len() <= MAX_SOCKET_PATH);
 }
 
@@ -411,8 +442,14 @@ fn a_runtime_directory_too_deep_for_a_socket_is_passed_over() {
 fn a_socket_dir_too_long_is_refused() {
     let max = MAX_SOCKET_PATH - MAX_SOCKET_NAME;
     let fits = PathBuf::from(format!("/{}", "d".repeat(max - 1)));
-    assert_eq!(socket_dir(Some(&fits), Path::new("/run")), Ok(fits.clone()));
-    assert_eq!(socket_dir(None, &fits), Ok(fits.clone()));
+    assert_eq!(
+        socket_dir(&crate::disk::real(), Some(&fits), Path::new("/run")),
+        Ok(fits.clone())
+    );
+    assert_eq!(
+        socket_dir(&crate::disk::real(), None, &fits),
+        Ok(fits.clone())
+    );
     let worst = fits.join(format!("angzarr-{}-{}.sock", 4_194_304, u64::MAX));
     assert!(worst.as_os_str().len() <= MAX_SOCKET_PATH);
     let long = PathBuf::from(format!("/{}", "d".repeat(max)));
@@ -420,8 +457,11 @@ fn a_socket_dir_too_long_is_refused() {
         dir: long.display().to_string(),
         max_bytes: max as u64,
     });
-    assert_eq!(socket_dir(Some(&long), Path::new("/run")), too_long);
-    assert_eq!(socket_dir(None, &long), too_long);
+    assert_eq!(
+        socket_dir(&crate::disk::real(), Some(&long), Path::new("/run")),
+        too_long
+    );
+    assert_eq!(socket_dir(&crate::disk::real(), None, &long), too_long);
 }
 
 /// The refusal comes at start, before any child is launched, whether the
@@ -436,8 +476,47 @@ fn start_refuses_a_socket_dir_too_long() {
     let mut configured = config(vec![player(mode::SERVE)]);
     configured.supervision.socket_dir = Some(long.clone());
     assert_eq!(Host::start_blocking(configured).err(), too_long);
-    let given = Host::launcher(config(vec![player(mode::SERVE)]), &long).start();
+    let given = Host::launcher(
+        config(vec![player(mode::SERVE)]),
+        &long,
+        crate::disk::given(),
+        crate::TokioTime::new(),
+    )
+    .start();
     assert_eq!(fake_child::runtime().block_on(given).err(), too_long);
+}
+
+/// Why: a socket's path must fit where the child binds it, which is where
+/// the host's filesystem places it, not how the host named it: a short
+/// relative directory under a deep working directory is refused at start,
+/// never left to a child that cannot serve. One the filesystem cannot place
+/// at all (relative, with no working directory) fails its child's launch,
+/// with the system's words, and no child is started.
+#[test]
+fn a_socket_dir_is_judged_where_the_hosts_filesystem_places_it() {
+    let start = |fs: file_system::Os| {
+        let launcher = Host::launcher(
+            config(vec![player(mode::SERVE)]),
+            "run",
+            Arc::new(fs),
+            crate::TokioTime::new(),
+        );
+        fake_child::runtime().block_on(launcher.start()).err()
+    };
+    let deep = PathBuf::from(format!("/{}", "d".repeat(MAX_SOCKET_DIR)));
+    assert_eq!(
+        start(file_system::Os::new(os::host(), &deep).unwrap()),
+        Some(HostError::SocketDirTooLong {
+            dir: "run".to_string(),
+            max_bytes: MAX_SOCKET_DIR as u64,
+        })
+    );
+    let gone = std::io::Error::from(std::io::ErrorKind::NotFound);
+    let refused = start(file_system::Os::without_cwd(os::host(), gone));
+    assert!(
+        matches!(&refused, Some(HostError::Spawn { aggregate, .. }) if aggregate == "player"),
+        "{refused:?}"
+    );
 }
 
 /// A child's socket is made in the directory the host was given, when its
@@ -445,7 +524,13 @@ fn start_refuses_a_socket_dir_too_long() {
 #[test]
 fn a_childs_socket_is_in_the_directory_the_host_was_given() {
     let given = for_sockets("angzarr-given");
-    let started = Host::launcher(config(vec![player(mode::SERVE)]), &*given).start();
+    let started = Host::launcher(
+        config(vec![player(mode::SERVE)]),
+        &*given,
+        crate::disk::given(),
+        crate::TokioTime::new(),
+    )
+    .start();
     let host = fake_child::runtime()
         .block_on(started)
         .expect("the host starts");
@@ -460,7 +545,13 @@ fn a_configured_socket_dir_overrides_the_given_one() {
     let (configured, given) = (for_sockets("angzarr-conf"), for_sockets("angzarr-given"));
     let mut config = config(vec![player(mode::SERVE)]);
     config.supervision.socket_dir = Some(configured.to_path_buf());
-    let started = Host::launcher(config, &*given).start();
+    let started = Host::launcher(
+        config,
+        &*given,
+        crate::disk::given(),
+        crate::TokioTime::new(),
+    )
+    .start();
     let host = fake_child::runtime()
         .block_on(started)
         .expect("the host starts");
@@ -498,19 +589,16 @@ fn the_python_player_comes_up_by_its_default_launch() {
         env: Default::default(),
         inherit_env: false,
         expose: Default::default(),
-        scaffold: Default::default(),
-        on_handler_failure: None,
-        park_bound: None,
     };
     let mut config = config(vec![player]);
-    config.supervision.handshake_timeout_ms = 120_000;
+    config.supervision.handshake_timeout_ms = 120_000u64.try_into().unwrap();
     let host = Host::start_blocking(config).expect("the player comes up");
     let handler = host.handler("player").unwrap();
     assert_eq!(
         angzarr_embedded::kind_of(&handler.descriptor()),
         pb::ComponentKind::Aggregate
     );
-    assert!(!handler.name().is_empty());
+    assert!(!handler.descriptor().name.is_empty());
     assert_eq!(
         host.shutdown_blocking(),
         vec![("player".to_string(), ChildExit::Exited(Some(0)))]
@@ -525,7 +613,10 @@ fn stdout_is_never_read() {
     assert!(host
         .handler("player")
         .unwrap()
-        .handle(&command("player", "/examples.blackjack.SitDown"))
+        .handle(
+            &command("player", "/examples.blackjack.SitDown"),
+            Deadline::NONE
+        )
         .awaited()
         .is_ok());
     host.shutdown_blocking();
@@ -557,7 +648,7 @@ fn a_launch_that_cannot_start_carries_the_systems_text() {
     use coded_diagnostic::Diagnostic;
     let dir = TestDir::new("angzarr-host-spawn");
     let program = dir.join("player");
-    std::fs::write(&program, "not a program").unwrap();
+    crate::disk::write(&program, "not a program").unwrap();
     let mut player = player(mode::SERVE);
     player.launch = Some(vec![program.display().to_string()]);
     let refused = Host::start_blocking(config(vec![player]))
@@ -595,20 +686,49 @@ fn a_failed_describe_carries_the_childs_reason() {
     assert!(cause.contains("seats"), "{cause}");
 }
 
-/// A handler is named by the component its child describes, and found by
-/// the aggregate it is configured for: the two differ (`PlayerAggregate` in
-/// the aggregate `player`).
+/// A handler is named by its component, as its entry is, and found by the
+/// aggregate its child says it owns: the two differ (`PlayerAggregate` owns
+/// `player`).
 #[test]
 fn a_handler_is_named_by_its_component_and_found_by_its_aggregate() {
     let host = started(vec![aggregate("player", "PlayerAggregate", mode::SERVE)]);
     let handler = host.handler("player").expect("found by its aggregate");
-    assert_eq!(handler.name(), "PlayerAggregate");
+    assert_eq!(handler.descriptor().name, "PlayerAggregate");
     assert_eq!(handler.aggregate(), "player");
     assert!(host.handler("PlayerAggregate").is_none());
     assert_eq!(
         host.shutdown_blocking(),
-        vec![("player".to_string(), ChildExit::Exited(Some(0)))]
+        vec![("PlayerAggregate".to_string(), ChildExit::Exited(Some(0)))]
     );
+}
+
+/// Why (component-options.md, component_name; child-protocol.md, section 7): an
+/// entry names its component by its one name, whatever its kind, a child's as
+/// an in-process one's. One whose child is another component would be told of,
+/// exposed and stopped as what it is not. Named by its aggregate, it is refused.
+#[test]
+fn a_child_of_another_component_than_its_entry_is_refused() {
+    use crate::config::ComponentKindConfig as Kind;
+    use coded_diagnostic::Report;
+    use fake_child::{kind, INPUT_ENV, KIND_ENV, NAME_ENV};
+    for (fake, configured, told) in [
+        ("", Kind::Aggregate, "COMPONENT_KIND_AGGREGATE"),
+        (kind::POLICY, Kind::Policy, "COMPONENT_KIND_POLICY"),
+        (kind::PROJECTOR, Kind::Projector, "COMPONENT_KIND_PROJECTOR"),
+    ] {
+        let env = [
+            (KIND_ENV, fake),
+            (INPUT_ENV, "table"),
+            (NAME_ENV, "agg-player"),
+        ];
+        let mut child = with(player(mode::SERVE), &env);
+        child.kind = configured;
+        let (started, _sockets) = start_on_the_clock(child, 0);
+        let refused = started.err().expect(told);
+        let key = "ANGZARR_REASON_DESCRIPTOR_NOT_ITS_COMPONENT";
+        let why = Report::new(key).arg("component", "player");
+        assert_eq!(Report::of(&refused), why.arg("component_kind", told));
+    }
 }
 
 #[test]
@@ -706,7 +826,10 @@ fn dropping_the_host_stops_its_children() {
     drop(host);
     let stopped = fake_child::eventually(Duration::from_secs(20), || !alive(&pid));
     assert!(stopped, "the child is stopped");
-    assert!(mark.exists(), "the child exited on stdin's end");
+    assert!(
+        crate::disk::exists(&mark),
+        "the child exited on stdin's end"
+    );
 }
 
 /// F19: a host's drop never waits for its children: it tells each
@@ -724,7 +847,12 @@ fn dropping_the_host_does_not_wait_for_its_children() {
         .build()
         .unwrap();
     let host = runtime
-        .block_on(Host::start(config, SOCKETS))
+        .block_on(Host::start(
+            config,
+            SOCKETS,
+            crate::disk::given(),
+            crate::TokioTime::new(),
+        ))
         .expect("the host starts");
     let pid = pid_of(&host.handler("player").unwrap());
     let dropping = Instant::now();
@@ -769,15 +897,23 @@ fn host_on_the_callers_runtime() {
         .unwrap();
     let threads_before = threads();
     let exits = runtime.block_on(async {
-        let host = Host::launcher(config(vec![player(mode::SERVE)]), SOCKETS)
-            .spawn_on(Arc::new(crate::TokioSpawn::current()))
-            .start()
-            .await
-            .expect("the host starts on the caller's runtime");
+        let host = Host::launcher(
+            config(vec![player(mode::SERVE)]),
+            SOCKETS,
+            crate::disk::given(),
+            crate::TokioTime::new(),
+        )
+        .spawn_on(Arc::new(crate::TokioSpawn::current()))
+        .start()
+        .await
+        .expect("the host starts on the caller's runtime");
         let answered = host
             .handler("player")
             .unwrap()
-            .handle(&command("player", "/examples.blackjack.SitDown"))
+            .handle(
+                &command("player", "/examples.blackjack.SitDown"),
+                Deadline::NONE,
+            )
             .await;
         assert!(answered.is_ok(), "{answered:?}");
         let gained: Vec<String> = threads().difference(&threads_before).cloned().collect();
@@ -794,7 +930,12 @@ fn host_on_the_callers_runtime() {
 /// nowhere to run its supervisors: refused, before any child starts.
 #[test]
 fn a_host_with_no_runtime_is_refused() {
-    let refused = polled_outside_tokio(Host::start(config(vec![player(mode::SERVE)]), SOCKETS));
+    let refused = polled_outside_tokio(Host::start(
+        config(vec![player(mode::SERVE)]),
+        SOCKETS,
+        crate::disk::given(),
+        crate::TokioTime::new(),
+    ));
     assert_eq!(refused.err(), Some(HostError::NoRuntime));
 }
 
@@ -815,22 +956,22 @@ fn polled_outside_tokio<F: std::future::Future>(future: F) -> F::Output {
 /// that spawned a thread would add. A test counting them runs alone in its
 /// process ([`crate::alone`]).
 fn threads() -> std::collections::BTreeSet<String> {
-    std::fs::read_dir("/proc/self/task")
+    crate::disk::entries("/proc/self/task")
         .unwrap()
+        .into_iter()
         .filter_map(|task| {
-            let task = task.ok()?;
-            let comm = std::fs::read_to_string(task.path().join("comm")).ok()?;
+            let comm = crate::disk::read_to_string(task.join("comm")).ok()?;
             Some(format!(
                 "{}:{}",
-                task.file_name().to_string_lossy(),
+                task.file_name()?.to_string_lossy(),
                 comm.trim()
             ))
         })
         .collect()
 }
 
-/// Why: the library principle (CLAUDE.md, IoC; the owner's ruling,
-/// 2026-12-12): angzarr starts no task of its own. Each child's
+/// Why: the library principle (CLAUDE.md, IoC; the owner's
+/// ruling): angzarr starts no task of its own. Each child's
 /// supervisor, the copy of each of its streams the host routes into a
 /// writer, and each task its gRPC channel keeps are handed to the spawner
 /// the host gives, so the host decides where they run, and counts them.
@@ -855,10 +996,15 @@ fn supervisors_are_spawned_through_the_supplied_spawner() {
     let output = fake_child::Captured::default();
     let host = runtime
         .block_on(
-            Host::launcher(config(vec![player(mode::NOISY)]), SOCKETS)
-                .spawn_on(counting.clone())
-                .output(Arc::new(output.clone()))
-                .start(),
+            Host::launcher(
+                config(vec![player(mode::NOISY)]),
+                SOCKETS,
+                crate::disk::given(),
+                crate::TokioTime::new(),
+            )
+            .spawn_on(counting.clone())
+            .output(Arc::new(output.clone()))
+            .start(),
         )
         .expect("the host starts");
     let (supervision, connection, calls) = (3, 3, 4 * 2);
@@ -885,9 +1031,14 @@ fn a_childs_output_goes_where_the_host_routes_it() {
     let output = fake_child::Captured::default();
     let host = fake_child::runtime()
         .block_on(
-            Host::launcher(config(vec![player(mode::NOISY)]), SOCKETS)
-                .output(Arc::new(output.clone()))
-                .start(),
+            Host::launcher(
+                config(vec![player(mode::NOISY)]),
+                SOCKETS,
+                crate::disk::given(),
+                crate::TokioTime::new(),
+            )
+            .output(Arc::new(output.clone()))
+            .start(),
         )
         .expect("the host starts");
     host.shutdown_blocking();
@@ -937,7 +1088,7 @@ fn a_child_inherits_the_hosts_environment_unless_its_entry_says_not_to() {
         child.inherit_env = inherit_env;
         let host = started(vec![child]);
         host.shutdown_blocking();
-        let seen = std::fs::read_to_string(&*names).expect("the child listed its environment");
+        let seen = crate::disk::read_to_string(&*names).expect("the child listed its environment");
         let seen: Vec<&str> = seen.lines().collect();
         assert!(seen.contains(&SOCKET_ENV), "{case}: {seen:?}");
         assert!(seen.contains(&fake_child::MODE_ENV), "{case}: {seen:?}");
@@ -947,7 +1098,7 @@ fn a_child_inherits_the_hosts_environment_unless_its_entry_says_not_to() {
 
 /// How many files `dir` holds.
 fn files_in(dir: &Path) -> usize {
-    std::fs::read_dir(dir).unwrap().count()
+    crate::disk::entries(dir).unwrap().len()
 }
 
 /// A supervisor of the fake child serving as "player", its sockets in
@@ -969,12 +1120,46 @@ fn fake_supervisor(sockets: &Path) -> Supervisor {
         },
         supervision: config(Vec::new()).supervision,
         socket_dir: sockets.to_path_buf(),
+        fs: crate::disk::given(),
         link: Arc::new(crate::remote::Link::default()),
         output: Arc::new(ToStderr),
         spawn: Arc::new(TokioSpawn::new(fake_child::runtime().handle().clone())),
-        draw: crate::host::default_draw(),
-        hooks: Hooks::default(),
+        time: Arc::new(crate::TokioTime::new()),
+        observer: crate::host::unobserved(),
+        metrics: None,
     }
+}
+
+/// Why: a library waits only on its host's time. A child's stop graces
+/// (its stdin's end, then SIGTERM) are waited out on the host's time, not
+/// tokio's: a host whose time has passed them stops a stubborn child at
+/// once, however long the graces are, and the test sees both asked for.
+/// Bounded: a stop waiting on tokio's ten minutes fails the test.
+#[test]
+fn a_childs_stop_graces_are_waited_on_the_hosts_time() {
+    let sockets = for_sockets("angzarr-stop-time");
+    let mut supervisor = fake_supervisor(&sockets);
+    let stubborn = mode::STUBBORN.to_string();
+    supervisor
+        .launch
+        .env
+        .insert(fake_child::MODE_ENV.to_string(), stubborn);
+    supervisor.supervision.shutdown_grace_ms = 600_000;
+    supervisor.supervision.terminate_grace_ms = 600_000;
+    let runtime = fake_child::runtime();
+    let mut up = runtime.block_on(supervisor.come_up()).expect("it comes up");
+    let time = Arc::new(fake_child::Virtual::new());
+    supervisor.time = time.clone();
+    let stopping = supervisor.stop_child(&mut up);
+    let bounded = async { tokio::time::timeout(Duration::from_secs(20), stopping).await };
+    let stopped = runtime.block_on(bounded);
+    assert!(stopped.is_ok(), "the stop waited on tokio's time");
+    let grace = Duration::from_millis(600_000);
+    assert!(
+        time.slept().ends_with(&[grace, grace]),
+        "{:?}",
+        time.slept()
+    );
 }
 
 /// A child's socket file goes with it however its supervision ends: a
@@ -999,18 +1184,18 @@ const TAG_ENV: &str = "ANGZARR_FAKE_TAG";
 /// their environment.
 fn running_with_tag(tag: &str) -> usize {
     let wanted = format!("{TAG_ENV}={tag}");
-    let Ok(entries) = std::fs::read_dir("/proc") else {
+    let Ok(entries) = crate::disk::entries("/proc") else {
         return 0;
     };
     entries
-        .filter_map(|e| e.ok())
+        .into_iter()
         .filter(|e| {
-            let Some(pid) = e.file_name().to_str().map(str::to_string) else {
+            let Some(pid) = e.file_name().and_then(|n| n.to_str()).map(str::to_string) else {
                 return false;
             };
             pid.bytes().all(|b| b.is_ascii_digit())
                 && alive(&format!("pid-{pid}"))
-                && std::fs::read(e.path().join("environ"))
+                && crate::disk::read(e.join("environ"))
                     .is_ok_and(|env| env.split(|&b| b == 0).any(|var| var == wanted.as_bytes()))
         })
         .count()
@@ -1025,16 +1210,10 @@ fn described(kind: pb::ComponentKind) -> pb::ComponentDescriptor {
         })
     };
     let kind = match kind {
-        pb::ComponentKind::ProcessManager => Kind::ProcessManager(pb::ProcessManagerDescriptor {
-            aggregate: "order".to_string(),
-            state: state(),
-            starting_types: vec!["orders.v1.Place".to_string()],
-            ..pb::ProcessManagerDescriptor::default()
-        }),
         pb::ComponentKind::Policy => Kind::Policy(pb::PolicyDescriptor {
             input_aggregates: vec!["order".to_string()],
-            output_aggregate: "inventory".to_string(),
             sends: Vec::new(),
+            shared_facts: Vec::new(),
         }),
         pb::ComponentKind::Projector => Kind::Projector(pb::ProjectorDescriptor {
             input_aggregates: vec!["order".to_string()],
@@ -1060,39 +1239,25 @@ fn policy_of(descriptor: &mut pb::ComponentDescriptor) -> &mut pb::PolicyDescrip
     }
 }
 
-/// C-0687: the host refuses a policy's descriptor with no output aggregate,
-/// naming the component, under ANGZARR_REASON_POLICY_NO_OUTPUT_AGGREGATE.
-#[test]
-fn a_policy_descriptor_without_an_output_aggregate_is_refused() {
-    use coded_diagnostic::Diagnostic;
-    let mut descriptor = described(pb::ComponentKind::Policy);
-    assert_eq!(angzarr_embedded::validate_descriptor(&descriptor), Ok(()));
-    policy_of(&mut descriptor).output_aggregate = String::new();
-    let refused = angzarr_embedded::validate_descriptor(&descriptor)
-        .err()
-        .unwrap();
-    assert_eq!(refused.code(), "ANGZARR_REASON_POLICY_NO_OUTPUT_AGGREGATE");
-    assert_eq!(
-        refused,
-        angzarr_embedded::Misconfigured::PolicyNoOutputAggregate {
-            component: "order".to_string()
-        }
-    );
-}
-
 /// C-0687, every row: each fault refused under its own reason, a valid
-/// descriptor of every kind accepted.
+/// descriptor of every kind accepted, an aggregate's declaring no state among
+/// them (decision 14.170).
 #[test]
 fn a_descriptor_that_fails_its_validation_is_refused_for_its_reason() {
     use pb::component_descriptor::Kind;
-    use pb::ComponentKind::{Aggregate, Policy, ProcessManager, Projector};
-    for kind in [Aggregate, Policy, ProcessManager, Projector] {
+    use pb::ComponentKind::{Aggregate, Policy, Projector};
+    for kind in [Aggregate, Policy, Projector] {
         assert_eq!(
             angzarr_embedded::validate_descriptor(&described(kind)),
             Ok(()),
             "{kind:?}"
         );
     }
+    let mut stateless = described(Aggregate);
+    if let Some(Kind::Aggregate(a)) = stateless.kind.as_mut() {
+        a.state = None;
+    }
+    assert_eq!(angzarr_embedded::validate_descriptor(&stateless), Ok(()));
     let reason = |kind, fault: Fault| {
         let mut descriptor = described(kind);
         fault(&mut descriptor);
@@ -1101,7 +1266,7 @@ fn a_descriptor_that_fails_its_validation_is_refused_for_its_reason() {
             .map(|r| coded_diagnostic::Diagnostic::code(&r).to_string())
     };
     type Fault = fn(&mut pb::ComponentDescriptor);
-    let cases: [(pb::ComponentKind, Fault, &str); 10] = [
+    let cases: [(pb::ComponentKind, Fault, &str); 7] = [
         (
             Aggregate,
             |d| d.rules_version.clear(),
@@ -1123,7 +1288,7 @@ fn a_descriptor_that_fails_its_validation_is_refused_for_its_reason() {
             Aggregate,
             |d| {
                 d.kind = Some(Kind::Upcaster(pb::UpcasterDescriptor {
-                    aggregate: "order".to_string(),
+                    component: "order".to_string(),
                     rules: Vec::new(),
                 }));
             },
@@ -1133,33 +1298,10 @@ fn a_descriptor_that_fails_its_validation_is_refused_for_its_reason() {
             Aggregate,
             |d| {
                 if let Some(Kind::Aggregate(a)) = d.kind.as_mut() {
-                    a.state = None;
-                }
-            },
-            "ANGZARR_REASON_MISSING_STATE_TYPE",
-        ),
-        (
-            ProcessManager,
-            |d| {
-                if let Some(Kind::ProcessManager(pm)) = d.kind.as_mut() {
-                    pm.state = None;
-                }
-            },
-            "ANGZARR_REASON_MISSING_STATE_TYPE",
-        ),
-        (
-            ProcessManager,
-            |d| {
-                if let Some(Kind::ProcessManager(pm)) = d.kind.as_mut() {
-                    pm.aggregate.clear();
+                    a.aggregate.clear();
                 }
             },
             "ANGZARR_REASON_DESCRIPTOR_NO_AGGREGATE",
-        ),
-        (
-            Policy,
-            |d| policy_of(d).output_aggregate.clear(),
-            "ANGZARR_REASON_POLICY_NO_OUTPUT_AGGREGATE",
         ),
         (
             Policy,
@@ -1200,13 +1342,12 @@ fn a_host_dropped_on_a_current_thread_runtime_stops_its_children() {
 
 /// A restarted child is registered by its new descriptor only if it is
 /// the same component: its name and kind, and for a policy or projector
-/// its inputs and output aggregate, which its registration routes by. An
-/// aggregate may change anything else (its rules version, its state, its
-/// starting types).
+/// its inputs, which its registration routes by. An
+/// aggregate may change anything else (its rules version, its state).
 #[test]
 fn a_restarted_child_must_describe_the_same_component() {
     use pb::component_descriptor::Kind;
-    use pb::ComponentKind::{Aggregate, Policy, ProcessManager, Projector};
+    use pb::ComponentKind::{Aggregate, Policy, Projector};
     use ComponentKindConfig::{
         Aggregate as AggregateKind, Policy as PolicyKind, Projector as ProjectorKind,
     };
@@ -1226,7 +1367,7 @@ fn a_restarted_child_must_describe_the_same_component() {
         ..aggregate.clone()
     };
     assert!(!same_component(AggregateKind, &aggregate, &renamed));
-    let rekinded = described(ProcessManager);
+    let rekinded = described(Policy);
     assert!(!same_component(AggregateKind, &aggregate, &rekinded));
 
     let policy = described(Policy);
@@ -1235,9 +1376,6 @@ fn a_restarted_child_must_describe_the_same_component() {
         ..policy.clone()
     };
     assert!(same_component(PolicyKind, &policy, &rebuilt));
-    let mut rerouted = policy.clone();
-    policy_of(&mut rerouted).output_aggregate = "billing".to_string();
-    assert!(!same_component(PolicyKind, &policy, &rerouted));
     let mut resourced = policy.clone();
     policy_of(&mut resourced).input_aggregates = vec!["cart".to_string()];
     assert!(!same_component(PolicyKind, &policy, &resourced));
@@ -1275,11 +1413,13 @@ fn a_child_described_again_is_refused_unless_the_registry_takes_it() {
         },
         supervision: Supervision::default(),
         socket_dir: PathBuf::from("/tmp"),
+        fs: crate::disk::given(),
         link: Arc::new(crate::remote::Link::default()),
         output: Arc::new(ToStderr),
         spawn: Arc::new(TokioSpawn::new(fake_child::runtime().handle().clone())),
-        draw: crate::host::default_draw(),
-        hooks: Hooks::default(),
+        time: Arc::new(crate::TokioTime::new()),
+        observer: crate::host::unobserved(),
+        metrics: None,
     };
     let order = supervisor(ComponentKindConfig::Aggregate);
     let first = described(pb::ComponentKind::Aggregate);
@@ -1307,7 +1447,7 @@ fn a_child_described_again_is_refused_unless_the_registry_takes_it() {
                 "order".to_string(),
                 first.clone(),
                 order.link.clone(),
-                Duration::from_millis(1),
+                (Duration::from_millis(1), Arc::new(crate::TokioTime::new())),
             ),
             first.clone(),
         )
@@ -1359,7 +1499,7 @@ fn with(mut component: ComponentConfig, env: &[(&str, &str)]) -> ComponentConfig
 #[test]
 fn stdout_is_drained_from_the_launch() {
     let mut config = config(vec![player(mode::FLOOD)]);
-    config.supervision.call_timeout_ms = 5_000;
+    config.supervision.call_timeout_ms = 5_000u64.try_into().unwrap();
     let (started, start) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let _ = started.send(Host::start_blocking(config).map(|host| host.shutdown_blocking()));
@@ -1395,12 +1535,15 @@ fn a_described_child_is_up_only_while_its_health_reports_serving() {
     let host =
         Host::start_with(config(vec![player]), Path::new(SOCKETS), hooks).expect("the host starts");
     let (mut fake, _) = control.accept().unwrap();
-    let _ = std::fs::remove_file(&socket);
+    let _ = crate::disk::remove_file(&socket);
     let handler = host.handler("player").unwrap();
     let pid = pid_of(&handler);
     let sit = || {
         handler
-            .handle(&command("player", "/examples.blackjack.SitDown"))
+            .handle(
+                &command("player", "/examples.blackjack.SitDown"),
+                Deadline::NONE,
+            )
             .awaited()
     };
     let mut turned = |status: &[u8]| {
@@ -1419,7 +1562,7 @@ fn a_described_child_is_up_only_while_its_health_reports_serving() {
     let down = sit().expect_err("not delivered");
     assert!(is_retryable(&down), "{down:?}");
     assert_eq!(
-        down.extras
+        down.args
             .get(angzarr_proto::v1::reason_args::CAUSE)
             .map(String::as_str),
         Some(crate::remote::causes::NOT_SERVING)
@@ -1476,6 +1619,8 @@ struct OnTheClock {
     /// The delay before each restart for liveness, as the supervisor
     /// begins to wait it out.
     delays: mpsc::Receiver<Duration>,
+    /// What the host measured.
+    metrics: Arc<angzarr_embedded::angzarr_ports::metrics::Recorder>,
     sockets: TestDir,
 }
 
@@ -1534,13 +1679,15 @@ impl OnTheClock {
         // scenario gives one (C-1202): one failure is down.
         config.supervision.liveness_failure_threshold = std::num::NonZeroU32::MIN;
         adjusted(&mut config);
-        let clock = crate::clock::ManualClock::new();
+        let clock = crate::clock::ManualClock::drawing(draw);
         let (judge, judged) = mpsc::channel();
         let (fail, relaunch_failed) = mpsc::channel();
         let (misconfigure, misconfigured) = mpsc::channel();
         let (apply, applied) = mpsc::channel();
         let (delay, delays) = mpsc::channel();
+        let metrics = Arc::new(angzarr_embedded::angzarr_ports::metrics::Recorder::new());
         let hooks = Hooks {
+            metrics: Some(metrics.clone()),
             clock: Some(clock.clone()),
             judged: Some(judge),
             relaunch_failed: Some(fail),
@@ -1549,8 +1696,7 @@ impl OnTheClock {
             restart_delayed: Some(delay),
             ..more
         };
-        let draw = Arc::new(move || draw);
-        let host = Host::start_drawing(config, &sockets, hooks, draw).expect("the host starts");
+        let host = Host::start_with(config, &sockets, hooks).expect("the host starts");
         OnTheClock {
             host,
             clock,
@@ -1559,6 +1705,7 @@ impl OnTheClock {
             misconfigured,
             applied,
             delays,
+            metrics,
             sockets,
         }
     }
@@ -1576,9 +1723,9 @@ impl OnTheClock {
     /// One check: the interval passes, and, for a child that does not
     /// `answer`, the check's deadline; the verdict on what it found.
     fn check(&self, answer: bool) -> crate::vitals::Verdict {
-        self.clock.advance(INTERVAL);
+        self.clock.advance_ending(INTERVAL);
         if !answer {
-            self.clock.advance(DEADLINE);
+            self.clock.advance_ending(DEADLINE);
         }
         self.verdict()
     }
@@ -1628,9 +1775,41 @@ impl OnTheClock {
 
     fn sit(&self) -> Result<cpb::HandleResponse, angzarr_router::error::CodedError> {
         self.handler()
-            .handle(&command("player", "/examples.blackjack.SitDown"))
+            .handle(
+                &command("player", "/examples.blackjack.SitDown"),
+                Deadline::NONE,
+            )
             .awaited()
     }
+}
+
+/// Why: a computer's clock is set, by an operator, NTP or a sleep. Read as
+/// time that passed, an hour more would end a child's grace at once, and an
+/// hour less would never. Here the grace runs through both: at 1100 and
+/// 2200 ms of checks the child is down, and at 3300 ms it is restarted.
+#[test]
+fn a_clock_set_forward_and_back_moves_no_childs_grace() {
+    use crate::vitals::Verdict;
+    let wedge = scratch("wedge-set");
+    let supervised = OnTheClock::start(
+        with(
+            player(mode::SERVE),
+            &[(fake_child::CHECK_HANG_ENV, wedge.to_str().unwrap())],
+        ),
+        3,
+    );
+    supervised.clock.set_ahead(Duration::from_secs(3_600));
+    assert_eq!(supervised.check(true), Verdict::Up, "a healthy child");
+    crate::disk::write(&wedge, "").unwrap();
+    assert_eq!(supervised.check(false), Verdict::Down, "1100 ms");
+    supervised.clock.set_ahead(Duration::from_secs(7_200));
+    assert_eq!(supervised.check(false), Verdict::Down, "2200 ms");
+    supervised.clock.set_ahead(Duration::ZERO);
+    assert_eq!(supervised.check(false), Verdict::Restart, "3300 ms");
+    crate::disk::remove_file(&wedge).unwrap();
+    supervised.restarted();
+    supervised.came_up(2);
+    supervised.host.shutdown_blocking();
 }
 
 /// A path for a test's file, `tag`, in a directory of its own, removed
@@ -1641,7 +1820,7 @@ fn scratch(tag: &str) -> TestFile {
 
 /// `error`'s `cause`.
 fn cause(error: &angzarr_router::error::CodedError) -> Option<&str> {
-    (error.extras)
+    (error.args)
         .get(angzarr_proto::v1::reason_args::CAUSE)
         .map(String::as_str)
 }
@@ -1677,7 +1856,7 @@ fn a_wedged_child_is_restarted_once_its_grace_has_passed() {
         ),
         3,
     );
-    std::fs::write(&wedge, "").unwrap();
+    crate::disk::write(&wedge, "").unwrap();
     let first = pid_of(&supervised.handler());
     assert_eq!(supervised.check(false), Verdict::Down, "1100 ms");
     let down = supervised.sit().expect_err("not sent");
@@ -1685,7 +1864,7 @@ fn a_wedged_child_is_restarted_once_its_grace_has_passed() {
     assert_eq!(cause(&down), Some(crate::remote::causes::NOT_SERVING));
     assert_eq!(supervised.check(false), Verdict::Down, "2200 ms");
     assert_eq!(supervised.check(false), Verdict::Restart, "3300 ms");
-    std::fs::remove_file(&wedge).unwrap();
+    crate::disk::remove_file(&wedge).unwrap();
     supervised.restarted();
     supervised.came_up(2);
     let answered = supervised.sit().expect("the new child answers");
@@ -1717,7 +1896,7 @@ fn a_child_not_serving_past_its_grace_is_restarted() {
     assert_eq!(supervised.check(true), Verdict::Restart, "2000 ms");
     supervised.restarted();
     supervised.came_up(2);
-    let _ = std::fs::remove_file(&socket);
+    let _ = crate::disk::remove_file(&socket);
     assert_ne!(pid_of(&supervised.handler()), first);
     assert!(!alive(&first));
     supervised.host.shutdown_blocking();
@@ -1736,10 +1915,10 @@ fn a_child_healthy_again_within_its_grace_is_not_restarted() {
         ),
         3,
     );
-    std::fs::write(&wedge, "").unwrap();
+    crate::disk::write(&wedge, "").unwrap();
     let pid = pid_of(&supervised.handler());
     assert_eq!(supervised.check(false), Verdict::Down, "1100 ms");
-    std::fs::remove_file(&wedge).unwrap();
+    crate::disk::remove_file(&wedge).unwrap();
     for _ in 0..3 {
         assert_eq!(supervised.check(true), Verdict::Up);
     }
@@ -1766,12 +1945,12 @@ fn a_failed_liveness_check_below_the_failure_threshold_changes_nothing() {
             config.supervision.liveness_failure_threshold = std::num::NonZeroU32::new(3).unwrap();
         },
     );
-    std::fs::write(&wedge, "").unwrap();
+    crate::disk::write(&wedge, "").unwrap();
     let pid = pid_of(&supervised.handler());
     assert_eq!(supervised.check(false), Verdict::Up, "one failure, 1100 ms");
     let answered = supervised.sit().expect("still sent its calls");
     assert_eq!(answered.rules_version, pid, "the same child");
-    std::fs::remove_file(&wedge).unwrap();
+    crate::disk::remove_file(&wedge).unwrap();
     assert_eq!(supervised.check(true), Verdict::Up, "SERVING again");
     let answered = supervised.sit().expect("the child answers");
     assert_eq!(answered.rules_version, pid, "the same child");
@@ -1793,7 +1972,7 @@ fn each_restart_for_liveness_waits_longer_than_the_one_before() {
 }
 
 /// C-1205: the restart backoff's jitter is drawn from the randomness the
-/// host gives its launcher ([`crate::Launcher::drawing`]), not one only a
+/// host gives its launcher (its time, [`Host::launcher`]), not one only a
 /// test can replace, and moves each delay either side of the backoff's by
 /// up to a fifth by default: the host's fixed draw gives exact delays, the
 /// least at 0, the most near 1.
@@ -1831,12 +2010,12 @@ fn restart_delays(wedge: &str, draw: f64) -> Vec<Duration> {
     );
     let mut delays = Vec::new();
     for child in 1..=2 {
-        std::fs::write(&wedge, "").unwrap();
+        crate::disk::write(&wedge, "").unwrap();
         assert_eq!(supervised.check(false), Verdict::Down, "child {child}");
         assert_eq!(supervised.check(false), Verdict::Down, "child {child}");
         assert_eq!(supervised.check(false), Verdict::Restart, "child {child}");
         // Unwedged for the new child's readying check.
-        std::fs::remove_file(&wedge).unwrap();
+        crate::disk::remove_file(&wedge).unwrap();
         delays.push(supervised.restarted());
         supervised.came_up(child + 1);
     }
@@ -1858,16 +2037,16 @@ fn past_its_restart_limit_a_child_stays_down() {
         ),
         1,
     );
-    std::fs::write(&wedge, "").unwrap();
+    crate::disk::write(&wedge, "").unwrap();
     let first = pid_of(&supervised.handler());
     assert_eq!(supervised.check(false), Verdict::Down);
     assert_eq!(supervised.check(false), Verdict::Down);
     assert_eq!(supervised.check(false), Verdict::Restart);
     // Unwedged for the new child's readying check, wedged once it is up.
-    std::fs::remove_file(&wedge).unwrap();
+    crate::disk::remove_file(&wedge).unwrap();
     supervised.restarted();
     supervised.came_up(2);
-    std::fs::write(&wedge, "").unwrap();
+    crate::disk::write(&wedge, "").unwrap();
     let second = pid_of(&supervised.handler());
     assert_ne!(second, first);
     assert_eq!(supervised.check(false), Verdict::Down);
@@ -1880,7 +2059,7 @@ fn past_its_restart_limit_a_child_stays_down() {
     let down = supervised.sit().expect_err("given up");
     assert!(is_retryable(&down), "{down:?}");
     assert_eq!(cause(&down), Some(crate::remote::causes::NOT_RUNNING));
-    std::fs::remove_file(&wedge).unwrap();
+    crate::disk::remove_file(&wedge).unwrap();
     assert!(!alive(&first) && !alive(&second));
     assert_eq!(
         supervised.host.shutdown_blocking(),
@@ -1921,7 +2100,7 @@ fn a_child_not_ready_is_sent_no_call_and_never_restarted_for_it() {
     assert!(supervised.applied(), "published again: ready");
     let answered = supervised.sit().expect("the child answers again");
     assert_eq!(answered.rules_version, first, "the same child");
-    let _ = std::fs::remove_file(&socket);
+    let _ = crate::disk::remove_file(&socket);
     supervised.host.shutdown_blocking();
 }
 
@@ -1945,7 +2124,13 @@ fn a_child_whose_health_does_not_serve_the_named_statuses_is_stopped_and_not_res
     );
     let (mut fake, _) = control.accept().unwrap();
     let first = pid_of(&supervised.handler());
+    assert!(supervised.applied(), "published as it came up");
     std::io::Write::write_all(&mut fake, b"n").unwrap();
+    // The child applies the byte on its own time; its liveness watch
+    // ends only once it has, and the supervisor withdraws it then. Only
+    // after that may the interval pass: a check run before the child
+    // applied it would find it SERVING, and the clock moves no further.
+    assert!(!supervised.applied(), "withdrawn: its liveness unserved");
     supervised.clock.advance(INTERVAL);
     let refused = supervised
         .misconfigured
@@ -2013,7 +2198,7 @@ fn a_child_the_host_is_stopping_is_not_restarted_for_its_liveness() {
         [("player".to_string(), ChildExit::Exited(Some(0)))],
         "supervision ended with the child it stopped"
     );
-    let _ = std::fs::remove_file(&socket);
+    let _ = crate::disk::remove_file(&socket);
     assert_eq!(judged.try_iter().collect::<Vec<_>>(), [], "nothing judged");
     assert_eq!(files_in(&sockets), 0, "none launched");
 }
@@ -2039,7 +2224,7 @@ fn a_stop_started_as_a_child_is_restarted_launches_no_other() {
         player(mode::SERVE),
         &[(CONTROL_ENV, socket.to_str().unwrap())],
     );
-    let mut supervised = OnTheClock::hooked(player, 3, |_| {}, hooks);
+    let supervised = OnTheClock::hooked(player, 3, |_| {}, hooks);
     let (mut fake, _) = control.accept().unwrap();
     assert_eq!(launched.try_iter().count(), 1, "the first child");
     std::io::Write::write_all(&mut fake, b"0").unwrap();
@@ -2052,7 +2237,7 @@ fn a_stop_started_as_a_child_is_restarted_launches_no_other() {
         supervised.host.shutdown_blocking(),
         [("player".to_string(), ChildExit::NotRunning)]
     );
-    let _ = std::fs::remove_file(&socket);
+    let _ = crate::disk::remove_file(&socket);
     assert_eq!(launched.try_iter().count(), 0, "none launched");
 }
 
@@ -2072,21 +2257,21 @@ fn a_child_healthy_for_the_reset_window_clears_the_restart_count() {
         1,
         INTERVAL * 3,
     );
-    std::fs::write(&wedge, "").unwrap();
+    crate::disk::write(&wedge, "").unwrap();
     assert_eq!(supervised.check(false), Verdict::Down);
     assert_eq!(supervised.check(false), Verdict::Down);
     assert_eq!(supervised.check(false), Verdict::Restart);
-    std::fs::remove_file(&wedge).unwrap();
+    crate::disk::remove_file(&wedge).unwrap();
     supervised.restarted();
     supervised.came_up(2);
     for _ in 0..4 {
         assert_eq!(supervised.check(true), Verdict::Up);
     }
-    std::fs::write(&wedge, "").unwrap();
+    crate::disk::write(&wedge, "").unwrap();
     assert_eq!(supervised.check(false), Verdict::Down);
     assert_eq!(supervised.check(false), Verdict::Down);
     assert_eq!(supervised.check(false), Verdict::Restart);
-    std::fs::remove_file(&wedge).unwrap();
+    crate::disk::remove_file(&wedge).unwrap();
     drop(supervised.host.shutdown_blocking());
 }
 
@@ -2118,7 +2303,10 @@ fn a_command_in_flight_on_a_restarted_child_fails_retryably_once() {
     let handler = supervised.handler();
     let in_flight = std::thread::spawn(move || {
         handler
-            .handle(&command("player", "/examples.blackjack.Hang"))
+            .handle(
+                &command("player", "/examples.blackjack.Hang"),
+                Deadline::NONE,
+            )
             .awaited()
     });
     fake.set_read_timeout(Some(Duration::from_secs(20)))
@@ -2126,7 +2314,7 @@ fn a_command_in_flight_on_a_restarted_child_fails_retryably_once() {
     let mut reached = [0u8];
     std::io::Read::read_exact(&mut fake, &mut reached).unwrap();
     assert_eq!(reached[0], fake_child::HUNG, "the command is in flight");
-    std::fs::write(&wedge, "").unwrap();
+    crate::disk::write(&wedge, "").unwrap();
     assert_eq!(supervised.check(false), Verdict::Down);
     assert_eq!(supervised.check(false), Verdict::Down);
     assert_eq!(supervised.check(false), Verdict::Restart);
@@ -2135,13 +2323,13 @@ fn a_command_in_flight_on_a_restarted_child_fails_retryably_once() {
         .unwrap()
         .expect_err("its child was stopped");
     assert!(is_retryable(&failed), "{failed:?}");
-    std::fs::remove_file(&wedge).unwrap();
+    crate::disk::remove_file(&wedge).unwrap();
     supervised.restarted();
     supervised.came_up(2);
     let second = pid_of(&supervised.handler());
     assert!(supervised.sit().is_ok());
-    let _ = std::fs::remove_file(&socket);
-    let logged = std::fs::read_to_string(&log).unwrap();
+    let _ = crate::disk::remove_file(&socket);
+    let logged = crate::disk::read_to_string(&log).unwrap();
     let hung: Vec<&str> = logged.lines().filter(|l| l.contains("Hang")).collect();
     assert_eq!(
         hung,
@@ -2180,7 +2368,7 @@ fn start_seeing(
     let sockets = for_sockets("angzarr-start");
     let mut config = config(vec![player]);
     let dir = sockets.to_path_buf();
-    config.supervision.handshake_timeout_ms = START_LIMIT_MS;
+    config.supervision.handshake_timeout_ms = START_LIMIT_MS.try_into().unwrap();
     config.supervision.health_check_interval_ms = millis(INTERVAL);
     config.supervision.health_check_deadline_ms = millis(DEADLINE);
     let clock = crate::clock::ManualClock::new();
@@ -2207,6 +2395,87 @@ fn start_seeing(
         .recv_timeout(Duration::from_secs(20))
         .expect("start answers");
     (started, sockets)
+}
+
+/// Why: a library waits only on its host's time. A child that has started and
+/// is not ready is looked at again once `start_poll_ms` has passed, here an
+/// hour of the host's, which the test lets pass; on tokio's timer it would be
+/// a real one. Nothing else of the start's comes due before.
+#[test]
+fn a_starting_child_is_looked_at_again_on_the_hosts_time() {
+    const HOUR: Duration = Duration::from_secs(3_600);
+    const NEVER_MS: u64 = 1 << 60;
+    let sockets = for_sockets("angzarr-start-poll");
+    let child = with(
+        player(mode::SERVE),
+        &[(fake_child::HEALTH_ENV, fake_child::health::NOT_SERVING)],
+    );
+    let mut config = config(vec![child]);
+    config.supervision.start_poll_ms = millis(HOUR);
+    config.supervision.handshake_timeout_ms = NEVER_MS.try_into().unwrap();
+    config.supervision.health_check_interval_ms = NEVER_MS.try_into().unwrap();
+    config.supervision.health_check_deadline_ms = NEVER_MS.try_into().unwrap();
+    let clock = crate::clock::ManualClock::new();
+    let (saw, looked) = mpsc::channel();
+    let hooks = Hooks {
+        clock: Some(clock.clone()),
+        starting: Some(saw),
+        ..Hooks::default()
+    };
+    let dir = sockets.to_path_buf();
+    let starting = std::thread::spawn(move || Host::start_with(config, &dir, hooks));
+    let (began, mut looks) = (Instant::now(), 0);
+    while looks < 3 {
+        assert!(began.elapsed() < Duration::from_secs(20), "{looks} looks");
+        clock.advance(HOUR);
+        looks += looked
+            .recv_timeout(Duration::from_millis(10))
+            .iter()
+            .count();
+    }
+    clock.advance(Duration::from_millis(NEVER_MS));
+    let refused = starting.join().unwrap().err();
+    assert!(
+        matches!(refused, Some(HostError::NotServing { .. })),
+        "{refused:?}"
+    );
+}
+
+/// A component that never says what it is.
+struct Undescribed;
+
+#[tonic::async_trait]
+impl angzarr_proto_component::v1::component_service_server::ComponentService for Undescribed {
+    async fn describe(
+        &self,
+        _: tonic::Request<angzarr_proto_component::v1::DescribeRequest>,
+    ) -> Result<tonic::Response<pb::ComponentDescriptor>, tonic::Status> {
+        std::future::pending().await
+    }
+}
+
+/// Why: a library waits only on its host's time. A child that does not answer
+/// `Describe` is given up on once the call timeout, here an hour, has passed
+/// on the host's time.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_describe_is_given_up_on_the_hosts_time() {
+    use angzarr_proto_component::v1::component_service_server::ComponentServiceServer;
+    const HOUR: Duration = Duration::from_secs(3_600);
+    let served = tonic::service::Routes::new(ComponentServiceServer::new(Undescribed));
+    let link = crate::remote::tests::child(served).await;
+    let channel = link.channel.read().unwrap().clone().expect("connected");
+    let sockets = for_sockets("angzarr-describe");
+    let clock = crate::clock::ManualClock::new();
+    let mut supervisor = fake_supervisor(&sockets);
+    supervisor.kind = ComponentKindConfig::Upcaster;
+    supervisor.supervision.call_timeout_ms = millis(HOUR);
+    supervisor.time = clock.clone();
+    let passes = tokio::task::spawn_blocking(move || clock.advance(HOUR));
+    let asking = supervisor.describe_sidecar(&channel);
+    let given_up = tokio::time::timeout(Duration::from_secs(30), asking).await;
+    assert!(given_up.is_ok(), "held on tokio's time");
+    assert!(supervisor.undescribed());
+    passes.await.unwrap();
 }
 
 /// The check intervals the start limit holds: the clock moved on by each,
@@ -2260,14 +2529,13 @@ fn a_child_not_serving_within_the_start_limit_fails_its_start() {
 #[test]
 fn a_child_describing_another_kind_than_configured_fails_its_start() {
     use coded_diagnostic::Diagnostic;
-    use fake_child::{kind, INPUT_ENV, KIND_ENV, TARGET_ENV};
+    use fake_child::{kind, INPUT_ENV, KIND_ENV};
     let tag = format!("another-kind-{}", std::process::id());
     let child = with(
         player(mode::SERVE),
         &[
             (KIND_ENV, kind::POLICY),
             (INPUT_ENV, "table"),
-            (TARGET_ENV, "wallet"),
             (TAG_ENV, &tag),
         ],
     );
@@ -2295,21 +2563,20 @@ fn a_child_describing_another_kind_than_configured_fails_its_start() {
 /// its own socket.
 #[test]
 fn a_child_refused_at_its_start_is_stopped_by_its_stdins_end() {
-    use fake_child::{kind, EOF_MARK_ENV, INPUT_ENV, KIND_ENV, TARGET_ENV};
+    use fake_child::{kind, EOF_MARK_ENV, INPUT_ENV, KIND_ENV};
     let mark = TestFile::new("angzarr-host-refused", "eof");
     let child = with(
         player(mode::SERVE),
         &[
             (KIND_ENV, kind::POLICY),
             (INPUT_ENV, "table"),
-            (TARGET_ENV, "wallet"),
             (EOF_MARK_ENV, mark.to_str().unwrap()),
         ],
     );
     let (started, _sockets) = start_on_the_clock(child, 0);
     assert!(started.is_err(), "the start fails");
     assert_eq!(
-        std::fs::read_to_string(&*mark).map_or(0, |text| text.lines().count()),
+        crate::disk::read_to_string(&*mark).map_or(0, |text| text.lines().count()),
         1,
         "the child exited on its stdin's end"
     );
@@ -2321,8 +2588,10 @@ fn a_child_refused_at_its_start_is_stopped_by_its_stdins_end() {
 /// `invoice`) is refused under `ANGZARR_REASON_DESCRIPTOR_NOT_ITS_COMPONENT`,
 /// naming the component and its kind, and stopped; the component stays
 /// registered as its first child described it. The refusal is told to the
-/// test's supervision hook; nothing is relaunched within the test, its
-/// backoff an hour.
+/// host's observer, and the next launch waits the restart backoff on the
+/// host's time (told to the observer too), and counted on the host's
+/// metrics (`angzarr.relaunch_failed`, `health.md` §8) before the observer
+/// is told; nothing is relaunched within the test, its backoff an hour.
 #[test]
 fn a_restarted_child_describing_another_component_is_refused() {
     use crate::vitals::Verdict;
@@ -2344,10 +2613,11 @@ fn a_restarted_child_describing_another_component_is_refused() {
     );
     let supervised = OnTheClock::configured(child, 3, |config| {
         config.supervision.initial_backoff_ms = AN_HOUR;
+        config.supervision.max_backoff_ms = AN_HOUR;
     });
     let (mut fake, _) = control.accept().unwrap();
     let first = supervised.handler().descriptor();
-    std::fs::write(&renamed, "invoice").unwrap();
+    crate::disk::write(&renamed, "invoice").unwrap();
     std::io::Write::write_all(&mut fake, b"0").unwrap();
     assert_eq!(supervised.verdict(), Verdict::Down, "its watch, at 0 ms");
     assert_eq!(supervised.check(true), Verdict::Down, "1000 ms");
@@ -2356,9 +2626,22 @@ fn a_restarted_child_describing_another_component_is_refused() {
     let refused = (supervised.relaunch_failed)
         .recv_timeout(Duration::from_secs(20))
         .expect("the new child is refused");
+    // The next launch waits the restart backoff on the host's time, told
+    // to its observer, never on a timer of the supervisor's own.
+    let delay = (supervised.delays)
+        .recv_timeout(Duration::from_secs(20))
+        .expect("the relaunch waits the restart backoff");
+    assert_eq!(delay, Duration::from_millis(AN_HOUR.get()));
     assert_eq!(
         refused.code(),
         "ANGZARR_REASON_DESCRIPTOR_NOT_ITS_COMPONENT"
+    );
+    assert_eq!(
+        (supervised.metrics)
+            .relaunch_failures("player", "ANGZARR_REASON_DESCRIPTOR_NOT_ITS_COMPONENT"),
+        1,
+        "counted once: {:?}",
+        supervised.metrics.measures()
     );
     let args: Vec<(&str, String)> = (refused.args().into_iter())
         .map(|(name, arg)| (name, format!("{arg:?}")))
@@ -2375,12 +2658,12 @@ fn a_restarted_child_describing_another_component_is_refused() {
     // Stopped as §5 stops a child (review r4 F5): the first for its
     // health, then the refused one, each by its stdin's end.
     assert_eq!(
-        std::fs::read_to_string(&mark).map_or(0, |text| text.lines().count()),
+        crate::disk::read_to_string(&mark).map_or(0, |text| text.lines().count()),
         2,
         "both children exited on their stdin's end"
     );
     assert_eq!(supervised.handler().descriptor(), first, "the first kept");
-    let _ = std::fs::remove_file(&socket);
+    let _ = crate::disk::remove_file(&socket);
     supervised.host.shutdown_blocking();
 }
 
@@ -2414,7 +2697,10 @@ fn a_child_serving_check_but_no_watch_comes_up() {
     let answered = host
         .handler("player")
         .expect("its handler")
-        .handle(&command("player", "/examples.blackjack.SitDown"))
+        .handle(
+            &command("player", "/examples.blackjack.SitDown"),
+            Deadline::NONE,
+        )
         .awaited();
     assert!(answered.is_ok(), "{answered:?}");
     host.shutdown_blocking();
@@ -2444,4 +2730,30 @@ fn a_child_serving_within_the_start_limit_comes_up() {
     let host = started.expect("the child came up");
     assert!(host.handler("player").is_some());
     host.shutdown_blocking();
+}
+
+/// Why (silent-error audit F12): a child the host could not kill (an
+/// orphan left holding its socket) was reported `Killed` and its kill's
+/// failure dropped. It is still `Killed` (no new exit), and the failure is
+/// logged at error under the child target, naming the component and the
+/// kill's text.
+#[tokio::test]
+async fn a_kill_that_fails_is_logged() {
+    let logged = angzarr_embedded::testing::Logged::new();
+    let refused = std::io::Error::other("toy-kill-refused");
+    let exit = logged
+        .during(async { killed("player", Err(refused)) })
+        .await;
+
+    assert!(matches!(exit, ChildExit::Killed), "{exit:?}");
+    let failed = logged.of(angzarr_embedded::log::CHILD);
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert_eq!(failed[0].level.to_string(), "ERROR");
+    assert_eq!(failed[0].field("component"), Some("player"));
+    assert!(
+        failed[0]
+            .field("ext_err_txt")
+            .is_some_and(|t| t.contains("toy-kill-refused")),
+        "{failed:?}"
+    );
 }

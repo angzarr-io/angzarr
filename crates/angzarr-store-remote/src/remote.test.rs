@@ -2,10 +2,13 @@
 
 use angzarr_ports::contract::{main_stream, page};
 use angzarr_ports::{EventRead, ListStreams};
+use angzarr_proto::time::WireTime;
 use angzarr_proto::v1::{Cover, Sequence};
 use angzarr_proto_transport_distributed::v1::SequenceRange;
 
-use super::Bearer;
+use angzarr_proto_transport_distributed::{BearerInterceptor, BearerNotText};
+use tonic::{Request, Status};
+
 use crate::writer::{Asked, Writer};
 
 fn cover(aggregate: &str, n: u8) -> Cover {
@@ -14,15 +17,6 @@ fn cover(aggregate: &str, n: u8) -> Cover {
         root: Some(angzarr_proto::v1::Uuid::from_bytes([n; 16])),
         edition: None,
     }
-}
-
-/// Why: a bearer's secret must never reach a log: its `Debug` names the type
-/// and nothing else.
-#[test]
-fn a_bearer_never_renders_its_secret() {
-    let bearer = Bearer::new("hunter2");
-    assert_eq!(format!("{bearer:?}"), "Bearer(..)");
-    assert_eq!(bearer.as_str(), "hunter2");
 }
 
 /// Why: the aggregate filter (decision 14.128) is asked of the writer, not
@@ -34,7 +28,7 @@ async fn list_streams_asks_the_writer_for_an_aggregates_streams() {
     let writer = Writer::default();
     writer.holds(cover("a", 1), vec![]);
     writer.holds(cover("b", 2), vec![page(0, 1), page(1, 2)]);
-    let store = writer.serve(None).await;
+    let store = writer.serve().await;
     assert_eq!(
         store.list_streams(Some("a")).await,
         Ok(vec![(cover("a", 1), 0)])
@@ -56,27 +50,44 @@ async fn list_streams_asks_the_writer_for_an_aggregates_streams() {
 
 /// Why: the remote store's reads are the bus's recovery: a range is asked
 /// as the query's `SequenceRange` of `Sequence`s, and the answer is the
-/// pages in it at the stream's head.
+/// pages in it at the stream's head. The writer's answer ends at its last event
+/// (C-2121), so one that fills its range does not say where the stream ends: a
+/// handler that took it for the end would stop there. The end is then asked for,
+/// as the range past it that holds nothing.
 #[tokio::test]
 async fn a_read_asks_its_range_and_answers_the_pages_at_the_head() {
     let writer = Writer::default();
     let s = main_stream("a", 1);
     let pages = vec![page(0, 1), page(1, 2), page(2, 3)];
     writer.holds(s.to_cover(), pages.clone());
-    let store = writer.serve(None).await;
+    let store = writer.serve().await;
     let slice = store.read(s, 1, Some(2)).await.unwrap();
     assert_eq!(slice.pages, pages[1..2]);
     assert_eq!(slice.next_sequence, 3);
-    assert_eq!(
-        writer.asked(),
-        [Asked::GetEvents(
-            Some(s.to_cover()),
-            Some(SequenceRange {
-                lower: Some(Sequence::at(1)),
-                upper: Some(Sequence::at(2)),
-            })
-        )]
-    );
+    let range = |from, to| {
+        let range = SequenceRange {
+            lower: Some(Sequence::at(from)),
+            upper: Some(Sequence::at(to)),
+        };
+        Asked::GetEvents(Some(s.to_cover()), Some(range))
+    };
+    assert_eq!(writer.asked(), [range(1, 2), range(2, 2)]);
+}
+
+/// Why: a read that ends before its range does has met the stream's end, and one
+/// of nothing is answered it: neither asks the writer twice, a handler's every
+/// read past its last event being one of them.
+#[tokio::test]
+async fn a_read_that_met_the_end_asks_for_it_no_more() {
+    let writer = Writer::default();
+    let s = main_stream("a", 1);
+    writer.holds(s.to_cover(), vec![page(0, 1), page(1, 2)]);
+    let store = writer.serve().await;
+    for (from, to) in [(1, Some(9)), (2, Some(9)), (0, None), (1, Some(1))] {
+        let slice = store.read(s, from, to).await.unwrap();
+        assert_eq!(slice.next_sequence, 2, "from {from}, to {to:?}");
+    }
+    assert_eq!(writer.asked().len(), 4);
 }
 
 /// Why: a read says when the stream's last event was recorded only when it
@@ -87,24 +98,27 @@ async fn a_read_knows_the_last_recording_time_only_when_it_reached_the_end() {
     let s = main_stream("a", 1);
     let pages = vec![page(0, 1), page(1, 2)];
     writer.holds(s.to_cover(), pages.clone());
-    let store = writer.serve(None).await;
+    let store = writer.serve().await;
     let whole = store.read(s, 0, None).await.unwrap();
     let last = pages[1].meta.as_ref().and_then(|meta| meta.recorded_at);
     assert!(last.is_some());
-    assert_eq!(whole.last_recorded_at, last);
+    assert_eq!(whole.last_recorded_at, last.and_then(|at| at.time()));
     let short = store.read(s, 0, Some(1)).await.unwrap();
     assert_eq!(short.last_recorded_at, None);
 }
 
-/// Why: the writer's gate identifies the subscriber by its bearer on every
-/// call; a store with none presents none.
+/// Why: the writer's gate identifies the subscriber by what the host's
+/// interceptor adds to each call: every call carries it, the reads and the
+/// listing alike, and a store with no interceptor presents nothing.
 #[tokio::test]
-async fn the_bearer_is_presented_on_every_call() {
+async fn every_call_carries_the_credential_the_hosts_interceptor_adds() {
     let writer = Writer::default();
-    let store = writer.serve(Some(Bearer::new("secret"))).await;
+    let store = writer
+        .serve_intercepted(BearerInterceptor::new("secret").unwrap())
+        .await;
     store.list_streams(None).await.unwrap();
     store.read(main_stream("a", 1), 0, None).await.unwrap();
-    let anonymous = writer.serve(None).await;
+    let anonymous = writer.serve().await;
     anonymous.list_streams(None).await.unwrap();
     assert_eq!(
         writer.bearers(),
@@ -114,4 +128,28 @@ async fn the_bearer_is_presented_on_every_call() {
             None
         ]
     );
+}
+
+/// Why: a credential the host cannot present is its misconfiguration,
+/// refused before any store is built, never a store that calls without
+/// one and is answered UNAUTHENTICATED by the writer.
+#[test]
+fn a_secret_a_header_cannot_carry_builds_no_store() {
+    assert_eq!(
+        BearerInterceptor::new("line\nbreak").err(),
+        Some(BearerNotText)
+    );
+}
+
+/// Why: an interceptor's refusal is the call's answer: the store asks the
+/// writer nothing and answers the refusal as its own error.
+#[tokio::test]
+async fn an_interceptors_refusal_reaches_the_writer_never() {
+    let writer = Writer::default();
+    let refuse = |_: Request<()>| -> Result<Request<()>, Status> {
+        Err(Status::unauthenticated("no credential"))
+    };
+    let store = writer.serve_intercepted(refuse).await;
+    assert!(store.list_streams(None).await.is_err());
+    assert!(writer.bearers().is_empty());
 }

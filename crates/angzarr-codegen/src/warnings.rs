@@ -8,6 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use coded_diagnostic::{Arg, Diagnostic, code};
+use prost_reflect::MessageDescriptor;
 
 use crate::error::{CodegenError, text, texts};
 use crate::model::{self, Component, ComponentKind};
@@ -15,25 +16,12 @@ use crate::model::{self, Component, ComponentKind};
 /// One declaration lint warning, naming the declaration to look at.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Warning {
-    /// ANZ100: a command's `emits` lists an event no `(event)` entry for
-    /// its component names: nothing folds it (C-0514).
-    UnappliedEmit { command: String, event: String },
-    /// ANZ101: a policy's output aggregate no aggregate or process manager of
-    /// the protos owns (C-0515).
-    UnownedTarget { policy: String, aggregate: String },
-    /// ANZ102: a policy's input aggregate no aggregate or process manager of
-    /// the protos produces (C-0516).
-    UnproducedSource { policy: String, aggregate: String },
-    /// ANZ103: a component no `(command)` or `(event)` entry names: it
-    /// handles nothing (C-0517).
+    /// ANZ102: a handler follows an event whose aggregate is generated
+    /// elsewhere (C-0516; component-options.md section 4).
+    EventElsewhere { handler: String, event: String },
+    /// ANZ103: an aggregate that takes nothing (C-0517).
     Idle { component: String },
-    /// A process manager listing no `starting_types`: it could never start
-    /// an instance (C-0611).
-    NoStartingInput { component: String },
-    /// An `(event)` entry naming a consumer outside this generation: a
-    /// reference to a component generated elsewhere, skipped (C-0858).
-    ConsumerSkipped { consumer: String, event: String },
-    /// A command with an empty `refuses`: it is never refused, so it may
+    /// A command with no Refuses: it is never refused, so it may
     /// be a fact (C-1046; a warning, since an explicit-sequence "set"
     /// command is legitimate).
     NeverRefused { command: String },
@@ -41,20 +29,11 @@ pub enum Warning {
     /// handler, sent input, event, back to the first (C-1045; a warning,
     /// since a game loop is a legitimate cycle).
     Cycle { cycle: String },
-    /// A policy whose input or output aggregate (`aggregate`) no aggregate
-    /// or process manager of this generation owns: it is left out of the
-    /// generated layer, a reference to protos generated elsewhere
-    /// (component-options.md §8, decision 14.50), and the build warns of it
-    /// ([`skipped`]).
+    /// A policy or a reactor that sends to an aggregate, or follows one (`aggregate`), that
+    /// no component of this generation owns: it is left out of the generated
+    /// layer, a reference to protos generated elsewhere (decision 14.50), and
+    /// the build warns of it ([`skipped`]).
     PolicySkipped { policy: String, aggregate: String },
-    /// A process manager one of whose source aggregates (`aggregate`) no
-    /// aggregate or process manager of this generation owns: its adapter
-    /// names each source by its type, so it is left out of the generated
-    /// layer as such a policy is, and the build warns of it ([`skipped`]).
-    ProcessManagerSkipped {
-        process_manager: String,
-        aggregate: String,
-    },
 }
 
 impl fmt::Display for Warning {
@@ -66,35 +45,21 @@ impl fmt::Display for Warning {
 impl Diagnostic for Warning {
     fn code(&self) -> &'static str {
         match self {
-            Warning::UnappliedEmit { .. } => code!("unapplied-emit"),
-            Warning::UnownedTarget { .. } => code!("unowned-target"),
-            Warning::UnproducedSource { .. } => code!("unproduced-source"),
+            Warning::EventElsewhere { .. } => code!("event-elsewhere"),
             Warning::Idle { .. } => code!("idle-component"),
-            Warning::NoStartingInput { .. } => code!("no-starting-input"),
-            Warning::ConsumerSkipped { .. } => code!("consumer-skipped"),
             Warning::NeverRefused { .. } => code!("never-refused"),
             Warning::Cycle { .. } => code!("cycle"),
             Warning::PolicySkipped { .. } => code!("policy-skipped"),
-            Warning::ProcessManagerSkipped { .. } => code!("process-manager-skipped"),
         }
     }
 
     fn args(&self) -> Vec<(&'static str, Arg)> {
         match self {
-            Warning::UnappliedEmit { command, event } => texts![command, event],
-            Warning::UnownedTarget { policy, aggregate }
-            | Warning::UnproducedSource { policy, aggregate }
-            | Warning::PolicySkipped { policy, aggregate } => texts![policy, aggregate],
-            Warning::Idle { component } | Warning::NoStartingInput { component } => {
-                texts![component]
-            }
-            Warning::ConsumerSkipped { consumer, event } => texts![consumer, event],
+            Warning::EventElsewhere { handler, event } => texts![handler, event],
+            Warning::PolicySkipped { policy, aggregate } => texts![policy, aggregate],
+            Warning::Idle { component } => texts![component],
             Warning::NeverRefused { command } => texts![command],
             Warning::Cycle { cycle } => texts![cycle],
-            Warning::ProcessManagerSkipped {
-                process_manager,
-                aggregate,
-            } => texts![process_manager, aggregate],
         }
     }
 }
@@ -103,95 +68,112 @@ impl Diagnostic for Warning {
 /// `descriptor_set`, in declaration order; refused as generation refuses a
 /// declaration the contract forbids.
 pub fn warnings(descriptor_set: &[u8], files: &[&str]) -> Result<Vec<Warning>, CodegenError> {
-    let (components, mut warnings) = model::declarations(descriptor_set, files)?;
-    warnings.extend(of_all(&components));
-    Ok(warnings)
-}
-
-/// The policies and process managers of `files` left out of their
-/// generation, each with each aggregate it is missing
-/// ([`Warning::PolicySkipped`], [`Warning::ProcessManagerSkipped`]): the
-/// build's warnings (component-options.md §8), in declaration order. A
-/// policy is missing an end no component of `files` owns; a process
-/// manager only a source no component of the descriptor set owns, since a
-/// source outside `files` is a reference it is generated over.
-pub fn skipped(descriptor_set: &[u8], files: &[&str]) -> Result<Vec<Warning>, CodegenError> {
-    let (components, _) = model::declarations(descriptor_set, files)?;
+    let components = model::components(descriptor_set, files)?;
     let pool = model::pool_components(descriptor_set)?;
-    Ok(components
-        .iter()
-        .filter(|c| !model::generated(c, &components, &pool))
-        .flat_map(|c| {
-            let ends = crate::scaffold::ends(c, &components, &pool);
-            let unowned = |aggregate: &&String| model::owner(ends, aggregate).is_none();
-            let name = c.anchor.full_name().to_string();
-            let missing: Vec<&String> = match c.kind {
-                ComponentKind::Policy => (c.sources.iter())
-                    .chain([&c.output_aggregate])
-                    .filter(unowned)
-                    .collect(),
-                _ => c.sources.iter().filter(unowned).collect(),
-            };
-            missing.into_iter().map(move |aggregate| match c.kind {
-                ComponentKind::Policy => Warning::PolicySkipped {
-                    policy: name.clone(),
-                    aggregate: aggregate.clone(),
-                },
-                _ => Warning::ProcessManagerSkipped {
-                    process_manager: name.clone(),
-                    aggregate: aggregate.clone(),
-                },
-            })
-        })
-        .collect())
-}
-
-/// The warnings of each of `components`, in their order ([`of`]), then
-/// each cycle among them ([`cycles`]).
-pub(crate) fn of_all(components: &[Component]) -> Vec<Warning> {
-    let mut found: Vec<Warning> = components.iter().flat_map(|c| of(c, components)).collect();
-    found.extend(cycles(components));
-    found
-}
-
-/// `component`'s warnings among `components`: a policy whose aggregates none
-/// of them owns, a component naming nothing it handles, a process manager
-/// nothing starts.
-fn of(component: &Component, components: &[Component]) -> Vec<Warning> {
-    let name = || component.anchor.full_name().to_string();
     let mut found = Vec::new();
-    if component.kind == ComponentKind::Policy {
-        if model::owner(components, &component.output_aggregate).is_none() {
-            found.push(Warning::UnownedTarget {
-                policy: name(),
-                aggregate: component.output_aggregate.clone(),
-            });
+    for component in &components {
+        let events = elsewhere(component, &components, &pool);
+        found.extend(events.map(|event| event_elsewhere(component, event.full_name())));
+        found.extend(of(component));
+    }
+    found.extend(cycles(&components));
+    Ok(found)
+}
+
+/// What a build of `files` warns of: each policy or reactor left out of the
+/// generation, with each aggregate it is missing ([`Warning::PolicySkipped`]), and
+/// each handler of events whose aggregate is generated elsewhere, in one warning of
+/// them all ([`Warning::EventElsewhere`]); in declaration order. A projector is
+/// generated wherever its aggregates are, so of its events only those are named
+/// that no aggregate of the set emits.
+pub fn skipped(descriptor_set: &[u8], files: &[&str]) -> Result<Vec<Warning>, CodegenError> {
+    let components = model::components(descriptor_set, files)?;
+    let pool = model::pool_components(descriptor_set)?;
+    let mut found = Vec::new();
+    for component in &components {
+        let generated = match component.kind {
+            ComponentKind::Projector => &pool,
+            _ => &components,
+        };
+        let events: Vec<&str> = elsewhere(component, generated, &pool)
+            .map(|event| event.full_name())
+            .collect();
+        if !events.is_empty() {
+            found.push(event_elsewhere(component, &events.join(", ")));
         }
-        for source in &component.sources {
-            if model::owner(components, source).is_none() {
-                found.push(Warning::UnproducedSource {
-                    policy: name(),
-                    aggregate: source.clone(),
-                });
-            }
+        found.extend(missing(component, &components, &pool));
+    }
+    Ok(found)
+}
+
+/// The events `component`'s handler follows that no aggregate of `components`
+/// emits: `pool`, the whole set's, may hold the one that does.
+fn elsewhere<'a>(
+    component: &'a Component,
+    components: &'a [Component],
+    pool: &'a [Component],
+) -> impl Iterator<Item = &'a MessageDescriptor> {
+    let emitted = move |event: &MessageDescriptor| {
+        (pool.iter())
+            .find(|c| emits(c, event))
+            .is_some_and(|owner| model::owner(components, &owner.aggregate).is_some())
+    };
+    (component.events.iter())
+        .filter(|_| component.kind != ComponentKind::Aggregate)
+        .filter(move |event| !emitted(event))
+}
+
+fn event_elsewhere(handler: &Component, event: &str) -> Warning {
+    Warning::EventElsewhere {
+        handler: handler.marker.full_name().to_string(),
+        event: event.to_string(),
+    }
+}
+
+/// Whether `component` is the aggregate `event` belongs to, by its name: the
+/// two may be read from two readings of the set.
+fn emits(component: &Component, event: &MessageDescriptor) -> bool {
+    component.kind == ComponentKind::Aggregate
+        && (component.events.iter()).any(|e| e.full_name() == event.full_name())
+}
+
+/// Each aggregate a policy or a reactor of `components` left out of the generation is
+/// missing: one it follows or sends to that none of them owns.
+fn missing(policy: &Component, components: &[Component], pool: &[Component]) -> Vec<Warning> {
+    if policy.is_connected(components) {
+        return Vec::new();
+    }
+    let targets = crate::common::sent(policy, pool).map(|(target, _)| &target.aggregate);
+    let mut missing: Vec<&String> = Vec::new();
+    for aggregate in policy.sources.iter().chain(targets) {
+        if model::owner(components, aggregate).is_none() && !missing.contains(&aggregate) {
+            missing.push(aggregate);
         }
     }
-    if component.kind == ComponentKind::Aggregate {
-        for input in component
-            .inputs
-            .iter()
-            .filter(|i| !i.fact && i.refuses.is_empty())
-        {
-            found.push(Warning::NeverRefused {
-                command: input.message.full_name().to_string(),
-            });
-        }
+    (missing.into_iter())
+        .map(|aggregate| Warning::PolicySkipped {
+            policy: policy.marker.full_name().to_string(),
+            aggregate: aggregate.clone(),
+        })
+        .collect()
+}
+
+/// An aggregate's own warnings: a command that is never refused, or nothing
+/// taken at all.
+fn of(component: &Component) -> Vec<Warning> {
+    if component.kind != ComponentKind::Aggregate {
+        return Vec::new();
     }
-    if component.inputs.is_empty() && component.events.is_empty() && component.handles.is_empty() {
-        found.push(Warning::Idle { component: name() });
-    }
-    if component.kind == ComponentKind::ProcessManager && component.starting_types.is_empty() {
-        found.push(Warning::NoStartingInput { component: name() });
+    let mut found: Vec<Warning> = (component.inputs.iter())
+        .filter(|input| !input.fact && input.refuses.is_empty())
+        .map(|input| Warning::NeverRefused {
+            command: input.message.full_name().to_string(),
+        })
+        .collect();
+    if component.inputs.is_empty() {
+        found.push(Warning::Idle {
+            component: component.marker.full_name().to_string(),
+        });
     }
     found
 }
@@ -214,37 +196,24 @@ impl Node {
     }
 }
 
-/// The graph of sends and subscriptions among `components`: each event to
-/// the policies and process managers reacting to it, each of those to the
-/// inputs it sends (and a process manager to its own events, which it
-/// records), each input to the events its handling returns.
+/// The graph of sends and subscriptions among `components`: each event to the
+/// policies and reactors following it, each of those to the inputs it sends, each input to
+/// the events its handling returns.
 fn graph(components: &[Component]) -> BTreeMap<Node, BTreeSet<Node>> {
     let mut edges: BTreeMap<Node, BTreeSet<Node>> = BTreeMap::new();
     for c in components {
-        let (reacts, records): (&[_], &[_]) = match c.kind {
-            ComponentKind::Policy => (&c.events, &[]),
-            ComponentKind::ProcessManager => (&c.handles, &c.events),
-            _ => (&[], &[]),
-        };
-        if matches!(
-            c.kind,
-            ComponentKind::Policy | ComponentKind::ProcessManager
-        ) {
+        if [ComponentKind::Policy, ComponentKind::Reactor].contains(&c.kind) {
             let handler = Node::Handler(c.component_name.clone());
-            for event in reacts {
+            for event in &c.events {
                 edges
                     .entry(Node::Event(event.full_name().to_string()))
                     .or_default()
                     .insert(handler.clone());
             }
-            let outputs = (c.sends.iter().cloned().map(Node::Input)).chain(
-                records
-                    .iter()
-                    .map(|e| Node::Event(e.full_name().to_string())),
-            );
+            let outputs = c.sends.iter().cloned().map(Node::Input);
             edges.entry(handler).or_default().extend(outputs);
         }
-        if c.kind.is_stateful() {
+        if c.kind == ComponentKind::Aggregate {
             for input in &c.inputs {
                 let decided = input
                     .emits
@@ -299,27 +268,12 @@ fn walk(
 /// One value of every [`Warning`].
 pub(crate) fn samples() -> Vec<Warning> {
     vec![
-        Warning::UnappliedEmit {
-            command: text("command"),
+        Warning::EventElsewhere {
+            handler: text("handler"),
             event: text("event"),
-        },
-        Warning::UnownedTarget {
-            policy: text("policy"),
-            aggregate: text("aggregate"),
-        },
-        Warning::UnproducedSource {
-            policy: text("policy"),
-            aggregate: text("aggregate"),
         },
         Warning::Idle {
             component: text("component"),
-        },
-        Warning::NoStartingInput {
-            component: text("component"),
-        },
-        Warning::ConsumerSkipped {
-            consumer: text("consumer"),
-            event: text("event"),
         },
         Warning::NeverRefused {
             command: text("command"),
@@ -329,10 +283,6 @@ pub(crate) fn samples() -> Vec<Warning> {
         },
         Warning::PolicySkipped {
             policy: text("policy"),
-            aggregate: text("aggregate"),
-        },
-        Warning::ProcessManagerSkipped {
-            process_manager: text("process_manager"),
             aggregate: text("aggregate"),
         },
     ]

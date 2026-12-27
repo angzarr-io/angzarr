@@ -9,13 +9,15 @@
 use std::num::NonZeroU32;
 use std::time::Duration;
 
+use angzarr_ports::{SignedDuration, TimeLimit};
+
 /// What one listener allows; [`Listener`](crate::Listener)'s builder
 /// methods set it, and every field starts at its documented default.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Limits {
     #[cfg(feature = "tls")]
     pub(crate) tls_handshake_timeout: Duration,
-    pub(crate) keepalive_interval: Option<Duration>,
+    pub(crate) keepalive_interval: Duration,
     pub(crate) keepalive_timeout: Duration,
     pub(crate) max_connection_age: Duration,
     pub(crate) max_connection_age_grace: Duration,
@@ -25,13 +27,14 @@ pub(crate) struct Limits {
 
 impl Default for Limits {
     fn default() -> Limits {
+        let held = |limit: SignedDuration| Duration::from(TimeLimit::from(limit));
         Limits {
             #[cfg(feature = "tls")]
-            tls_handshake_timeout: crate::Listener::DEFAULT_TLS_HANDSHAKE_TIMEOUT,
-            keepalive_interval: Some(crate::Listener::DEFAULT_KEEPALIVE_INTERVAL),
-            keepalive_timeout: crate::Listener::DEFAULT_KEEPALIVE_TIMEOUT,
-            max_connection_age: crate::Listener::DEFAULT_MAX_CONNECTION_AGE,
-            max_connection_age_grace: crate::Listener::DEFAULT_MAX_CONNECTION_AGE_GRACE,
+            tls_handshake_timeout: held(crate::Listener::DEFAULT_TLS_HANDSHAKE_TIMEOUT),
+            keepalive_interval: held(crate::Listener::DEFAULT_KEEPALIVE_INTERVAL),
+            keepalive_timeout: held(crate::Listener::DEFAULT_KEEPALIVE_TIMEOUT),
+            max_connection_age: held(crate::Listener::DEFAULT_MAX_CONNECTION_AGE),
+            max_connection_age_grace: held(crate::Listener::DEFAULT_MAX_CONNECTION_AGE_GRACE),
             request_timeout: None,
             max_concurrent_streams: NonZeroU32::new(
                 crate::Listener::DEFAULT_MAX_CONCURRENT_STREAMS,
@@ -42,6 +45,20 @@ impl Default for Limits {
 }
 
 impl Limits {
+    /// The first time limit of zero, by the method that sets it.
+    pub(crate) fn zero(&self) -> Option<&'static str> {
+        let keepalive = Some(self.keepalive_interval.min(self.keepalive_timeout));
+        let limits = [
+            ("request_timeout", self.request_timeout),
+            ("keepalive", keepalive),
+            #[cfg(feature = "tls")]
+            ("tls_handshake_timeout", Some(self.tls_handshake_timeout)),
+        ];
+        let mut limits = limits.into_iter();
+        let zero = limits.find(|(_, limit)| *limit == Some(Duration::ZERO));
+        zero.map(|(limit, _)| limit)
+    }
+
     /// `builder` with tonic's limits set: the stream maximum, the
     /// keepalive, and the connection age always with its grace (tonic
     /// panics on an age without one). (The handshake timeout is the TLS
@@ -50,7 +67,7 @@ impl Limits {
     pub(crate) fn apply(&self, builder: tonic::transport::Server) -> tonic::transport::Server {
         builder
             .max_concurrent_streams(self.max_concurrent_streams.get())
-            .http2_keepalive_interval(self.keepalive_interval)
+            .http2_keepalive_interval(Some(self.keepalive_interval))
             .http2_keepalive_timeout(Some(self.keepalive_timeout))
             .max_connection_age(self.max_connection_age)
             .max_connection_age_grace(self.max_connection_age_grace)

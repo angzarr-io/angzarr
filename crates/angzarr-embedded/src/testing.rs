@@ -4,7 +4,7 @@
 //! - [`block_on_ready`] (and [`Ready::ready`], its method form): run a
 //!   future whose every await is ready at once, as the in-memory stores'
 //!   are, with no runtime.
-//! - [`Samples`]: a deterministic [`Sampled`] source, a second apart, each
+//! - [`Samples`]: a deterministic source of instants, a second apart, each
 //!   under its own command id.
 //! - [`Harness`]: given/when/then on one stream of an aggregate, through the
 //!   kernel ([`Kernel::handle`]) over angzarr-ports' in-memory store
@@ -19,6 +19,7 @@
 use std::future::Future;
 use std::marker::PhantomData;
 use std::pin::pin;
+use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
 pub use angzarr_ports::faulty::{At, Fault, FaultyStore, Meanwhile, WriteRecord, INJECTED};
@@ -27,6 +28,10 @@ pub use angzarr_ports::memory::MemoryStore;
 #[path = "logged.rs"]
 mod logged;
 pub use logged::{Logged, LoggedEvent};
+
+#[path = "attended.rs"]
+mod attended;
+pub use attended::{Attended, Managed};
 
 use std::convert::Infallible;
 
@@ -37,7 +42,7 @@ use crate::v1::{
 };
 use crate::{
     Aggregate, Answer, CommandBookExt, EventStore, Failure, Handled, Kernel, OnRetryable, Payload,
-    Registry, Rejected, Sampled, Stream, StreamRef, Timestamp, Write,
+    Registry, Rejected, Settings, Stream, StreamRef, Timestamp, WireTime, Write,
 };
 
 /// An AGGREGATE_HANDLES handler's window of `events`, oldest first, as the
@@ -68,6 +73,27 @@ pub async fn mark<S: crate::Store>(
     store.write(Write::marks(handler, &marks)).await.map(drop)
 }
 
+/// The catch-up `asked` for, run to its end: each stream's answer, or the
+/// error that ended the call.
+///
+/// # Errors
+///
+/// The call's own, at its start or on the way.
+pub async fn to_end<P>(
+    asked: impl Future<Output = Result<crate::CatchUp<P>, crate::CatchUpError>>,
+) -> Result<Vec<crate::angzarr_proto_transport_distributed::v1::StreamCatchUp>, crate::CatchUpError>
+where
+    P: std::ops::Deref,
+    P::Target: crate::Store + crate::Processed + Sized,
+{
+    let mut caught = asked.await?;
+    let mut answers = Vec::new();
+    while let Some(answer) = caught.next().await {
+        answers.push(answer?);
+    }
+    Ok(answers)
+}
+
 /// Run `future`, whose every await is ready at once (an in-memory store's,
 /// a fake's), to its end with no runtime. Panics if it waits.
 pub fn block_on_ready<F: Future>(future: F) -> F::Output {
@@ -88,8 +114,9 @@ pub trait Ready: Future + Sized {
 
 impl<F: Future> Ready for F {}
 
-/// A deterministic [`Sampled`] source: the `n`th sample (from 1) is at
-/// `start + n` seconds, under [`Samples::command_id`]`(n)`.
+/// A deterministic source of what a caller says and a clock reads: the `n`th
+/// sample (from 1) is at `start + n` seconds, under
+/// [`Samples::command_id`]`(n)`.
 #[derive(Clone, Debug, Default)]
 pub struct Samples {
     start: i64,
@@ -103,15 +130,11 @@ impl Samples {
     }
 
     /// The next sample.
-    pub fn next_sample(&mut self) -> Sampled {
+    pub fn next_sample(&mut self) -> (Timestamp, Uuid) {
         self.taken += 1;
-        Sampled {
-            now: Timestamp {
-                seconds: self.start + i64::from(self.taken),
-                nanos: 0,
-            },
-            command_id: Samples::command_id(self.taken),
-        }
+        let seconds = self.start + i64::from(self.taken);
+        let now = Timestamp::constant(seconds, 0);
+        (now, Samples::command_id(self.taken))
     }
 
     /// The `n`th sample's command id: distinct for each `n`, never nil.
@@ -125,7 +148,7 @@ impl Samples {
 /// Given/when/then on the stream `cover` of the aggregate `D`, through the
 /// kernel over an in-memory store that fails what the test says.
 pub struct Harness<D: Aggregate> {
-    registry: Registry,
+    registry: Arc<Registry>,
     cover: Cover,
     store: FaultyStore<MemoryStore>,
     samples: Samples,
@@ -135,10 +158,12 @@ pub struct Harness<D: Aggregate> {
 impl<D: Aggregate> Harness<D> {
     /// The empty stream `cover`, its aggregate registered in `registry`,
     /// sampled from second 1 ([`Samples::starting_at`]`(0)`); retrying is
-    /// off, so a retryable failure comes back at once.
+    /// off, so a retryable failure comes back at once, and the registry's
+    /// event handlers run beside each call ([`Attended`]), so every reaction
+    /// has run when it returns.
     pub fn new(registry: Registry, cover: Cover) -> Harness<D> {
         Harness {
-            registry,
+            registry: Arc::new(registry),
             cover,
             store: FaultyStore::default(),
             samples: Samples::starting_at(0),
@@ -156,17 +181,17 @@ impl<D: Aggregate> Harness<D> {
     /// sample's command id their cause and correlation, the rules version
     /// `D` is registered at, the sample's instant).
     pub fn given(&mut self, events: impl IntoIterator<Item = D::Event>) -> &mut Harness<D> {
-        let sampled = self.samples.next_sample();
+        let (now, id) = self.samples.next_sample();
         let stream = StreamRef::try_from(&self.cover).expect("a well-formed cover");
         let head = self.store.inner().read(stream, 0, None).ready();
         let head = head.expect("the in-memory store reads").next_sequence;
         let meta = EventMeta {
             causation: Some(Causation::Command(CommandCause {
-                command_id: Some(sampled.command_id.clone()),
+                command_id: Some(id.clone()),
                 provenance: Some(command_cause::Provenance::Client(ClientCause {})),
             })),
-            correlation_id: Some(sampled.command_id),
-            recorded_at: Some(sampled.now),
+            correlation_id: Some(id),
+            recorded_at: Some(WireTime::of(now)),
             rules_version: self
                 .registry
                 .catalog()
@@ -177,7 +202,7 @@ impl<D: Aggregate> Harness<D> {
             .zip(events)
             .map(|(sequence, event)| EventPage {
                 sequence: Some(Sequence::at(sequence)),
-                body: Some(event_page::Body::Event(event.to_any())),
+                body: Some(event_page::Body::Event(event.into_any())),
                 meta: Some(meta.clone()),
             })
             .collect();
@@ -191,21 +216,28 @@ impl<D: Aggregate> Harness<D> {
     }
 
     /// **When**: `command` sent to the stream as a client sends it, at the
-    /// next sample.
+    /// next sample, under its id.
     pub fn when(&mut self, command: impl Into<D::Command>) -> Then<D> {
-        let book = CommandBook::command_of(self.cover.clone(), &command.into());
-        self.when_book(book)
+        let (now, id) = self.samples.next_sample();
+        let book = CommandBook::command_of(self.cover.clone(), command.into());
+        self.sent(book.with_id(id), now)
     }
 
     /// **When**: `book` handled as sent, at the next sample.
     pub fn when_book(&mut self, book: CommandBook) -> Then<D> {
-        let sampled = self.samples.next_sample();
-        let kernel = Kernel::new(&self.registry).on_retryable(OnRetryable {
-            max_retries: 0,
-            ..OnRetryable::default()
-        });
+        let (now, _) = self.samples.next_sample();
+        self.sent(book, now)
+    }
+
+    fn sent(&self, book: CommandBook, now: Timestamp) -> Then<D> {
+        let kernel = Attended::new(Kernel::new(
+            Settings::new(Arc::clone(&self.registry)).on_retryable(OnRetryable {
+                max_retries: 0,
+                ..OnRetryable::default()
+            }),
+        ));
         Then {
-            handled: kernel.handle::<D, _>(&self.store, book, &sampled).ready(),
+            handled: kernel.handle::<D, _>(&self.store, book, now).ready(),
             cover: self.cover.clone(),
             aggregate: PhantomData,
         }
@@ -274,6 +306,7 @@ impl<D: Aggregate> Then<D> {
     }
 
     /// The events the decision recorded on the stream, or the failure.
+    /// Its stream's end is none of `D`'s: [`handled`](Self::handled) has it.
     /// Panics on a refusal and on a duplicate.
     #[track_caller]
     pub fn result(self) -> Result<Vec<D::Event>, Failure<Infallible>> {
@@ -288,7 +321,7 @@ impl<D: Aggregate> Then<D> {
             .filter(|book| book.cover.as_ref() == Some(&self.cover))
             .flat_map(|book| &book.pages);
         Ok(pages
-            .filter_map(angzarr_router::page_event)
+            .filter_map(angzarr_router::stream_event)
             .map(|any| D::Event::from_any(any).expect("a recorded event decodes"))
             .collect())
     }

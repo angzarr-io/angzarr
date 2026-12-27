@@ -1,168 +1,47 @@
-//! An event handler's failure setting (decision 14.163), each handler's
-//! own with the application's as its default, and what the runtime holds
-//! about its handlers' failures in memory, never in the store (decision
-//! 14.165): which handlers are halted, and which streams an inline handler
-//! holds at a retryable failure it did not retry.
+//! What the runtime remembers of its components in memory, never in the
+//! store (decision 14.165).
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::num::NonZeroU32;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
-use angzarr_ports::metrics::Metrics;
-use angzarr_ports::{CommitSignal, CommitWait};
-use angzarr_proto::v1::Cover;
+use angzarr_proto::v1::{Cover, EventPage};
 
-/// What an event handler (a policy, a process manager, a projector) does
-/// once its OWN failure is dead-lettered and alerted (decision 14.163,
-/// `on_handler_failure`): its fatal bug, its retryable failure at the retry
-/// cap, its malformed output (an answer the kernel's checks refuse, an
-/// output its destination rejects as the sender's own) and its refusal
-/// callback's failure. The retry policy ([`OnRetryable`](crate::OnRetryable))
-/// applies first: a retryable failure reaches the setting only at the cap.
-/// Two failures never reach it, whatever it says: an input that does not
-/// decode (bad parsing never retries), dead-lettered and moved past; and a
-/// destination's failure of a command or fact the handler sent (its own
-/// bug, the retry cap, the race re-run cap), which moves the sender past
-/// while it reports UNDELIVERED.
+use crate::event_handlers::Runs;
+use crate::sync::Listening;
+
+/// What a runtime holds about its components in memory, never in its
+/// store (decision 14.165), so a restart starts with an empty one: which event
+/// handlers run on tasks of their own, which calls of business logic were given
+/// up and still run, and which synchronous calls listen for their answers.
 ///
-/// A held stream is held by its letter: the letter the handler failed on,
-/// at the sequence its position stays on, parks it, so a restart finds it
-/// parked still, and the parked event is not handed again on its own.
-/// Deleting the letter releases it. A store that keeps no dead letters
-/// (`EventStore::letter_reads` offers none) parks nothing.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum OnHandlerFailure {
-    /// Move the position past the failed event: the stream goes on, the
-    /// letter the record to replay.
-    Skip,
-    /// Hold that stream at the failed event: its later events wait behind
-    /// it, in order, while every other stream of the handler flows. Past
-    /// the park bound ([`FailureSetting::park_bound`]) the handler halts
-    /// instead.
-    #[default]
-    Park,
-    /// Hold the stream at the failed event and stop the whole handler: no
-    /// stream of it is handed anything until every letter holding it is
-    /// cleared.
-    Halt,
-}
-
-/// How many streams of one handler may be parked at once by default
-/// (decision 14.163): a failure that would park one more halts it.
-pub const DEFAULT_PARK_BOUND: NonZeroU32 = match NonZeroU32::new(100) {
-    Some(bound) => bound,
-    None => unreachable!(),
-};
-
-/// One event handler's failure setting: its mode and its park bound
-/// (decision 14.163). By default [`OnHandlerFailure::Park`] with
-/// [`DEFAULT_PARK_BOUND`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct FailureSetting {
-    /// What the handler does once its own failure is dead-lettered.
-    pub mode: OnHandlerFailure,
-    /// How many of its streams may be parked at once: a failure that would
-    /// park one more halts it. At least one: a bound of 0 would halt on
-    /// every failure, which is [`OnHandlerFailure::Halt`]'s to say.
-    pub park_bound: NonZeroU32,
-}
-
-impl Default for FailureSetting {
-    fn default() -> Self {
-        FailureSetting {
-            mode: OnHandlerFailure::default(),
-            park_bound: DEFAULT_PARK_BOUND,
-        }
-    }
-}
-
-impl FailureSetting {
-    /// Whether `held` streams held by a handler's letters halt it: under
-    /// HALT at its first; under PARK past its bound; under SKIP never (a
-    /// stream parked under another setting stays parked). What a halt
-    /// starts at, and what a restart re-derives it from (decision 14.165).
-    pub(crate) fn halts_at(self, held: usize) -> bool {
-        match self.mode {
-            OnHandlerFailure::Skip => false,
-            OnHandlerFailure::Park => held > self.park_bound.get() as usize,
-            OnHandlerFailure::Halt => held > 0,
-        }
-    }
-}
-
-/// Each event handler's own failure setting, by its component name: what
-/// overrides the application's for it (decision 14.163: every event
-/// handler has its own `on_handler_failure`). A handler it does not name
-/// follows the application's.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct HandlerFailures {
-    components: BTreeMap<String, FailureSetting>,
-}
-
-impl HandlerFailures {
-    /// None: every handler follows the application's setting.
-    pub const fn new() -> HandlerFailures {
-        HandlerFailures {
-            components: BTreeMap::new(),
-        }
-    }
-
-    /// The handler `component` follows `setting`, in place of the
-    /// application's.
-    pub fn component(mut self, component: &str, setting: FailureSetting) -> HandlerFailures {
-        self.components.insert(component.to_string(), setting);
-        self
-    }
-
-    /// `component`'s own setting, if it has one.
-    pub fn of(&self, component: &str) -> Option<FailureSetting> {
-        self.components.get(component).copied()
-    }
-}
-
-/// What a runtime holds about its event handlers' failures in memory,
-/// never in its store (decision 14.165), so a restart, which starts with
-/// an empty one, re-derives it from the letters:
-///
-/// - **Halted handlers.** A handler is halted from the moment the letters
-///   holding it reach its failure setting's halt (under HALT the first,
-///   under PARK one past its park bound) until NO letter holds it: a halt
-///   clears itself, and nothing else lifts it, so clearing letters down to
-///   within the park bound leaves it halted. A restart re-derives it from
-///   the letters alone: under PARK halted if they number more than the
-///   bound, under HALT if any remains.
-/// - **Inline transient holds.** A stream an inline handler holds at a
-///   retryable failure it did not retry (retrying off): a transient is
-///   never dead-lettered, so no letter records the hold. Readiness names it
-///   (DEGRADED, 0 letters); the handler's next step that succeeds on the
-///   stream releases it; after a restart the stream is work owed, run
-///   when the stream's next event arrives or by a catch-up an operator
-///   triggers ([`Kernel::catch_up`](crate::Kernel::catch_up)).
-///
-/// One per store: a handler's letters, and so its halt, are its store's.
-/// Shared by every kernel the application builds over that store
-/// ([`Kernel::remember_in`](crate::Kernel::remember_in)). Neither a hold
-/// nor a halt is a commit, so a host watching readiness waits on
-/// [`RuntimeMemory::changed`] beside the store's commits.
+/// One per store, shared by every kernel the application builds over that
+/// store ([`Kernel::remember_in`](crate::Kernel::remember_in)).
 #[derive(Default)]
 pub struct RuntimeMemory {
-    held: Mutex<Held>,
-    changed: CommitSignal,
+    /// The event handlers that run on tasks of their own over the store
+    /// ([`EventHandlers`](crate::EventHandlers)), by name. Weak: their steps
+    /// run through this memory.
+    on_tasks: Mutex<BTreeMap<String, Weak<dyn Runs>>>,
+    /// The calls nobody waits for any more that still run (`crate::watched`).
+    given_up: Mutex<Vec<GivenUp>>,
+    /// The synchronous calls under way.
+    listening: Mutex<Vec<Weak<Listening>>>,
+}
+
+/// A call of `component`'s logic about `stream`, given up.
+struct GivenUp {
+    component: String,
+    stream: Cover,
+    /// Held by the call's task: gone, the call has ended.
+    running: Weak<()>,
+    /// The sequence of the event that waits for it with its dead letter kept.
+    letter: Option<u64>,
 }
 
 impl std::fmt::Debug for RuntimeMemory {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("RuntimeMemory")
-            .field("held", &*self.lock())
-            .finish_non_exhaustive()
+        f.debug_struct("RuntimeMemory").finish_non_exhaustive()
     }
-}
-
-/// What a [`RuntimeMemory`] holds.
-#[derive(Debug, Default)]
-struct Held {
-    halted: BTreeSet<String>,
-    transient: BTreeMap<String, Vec<Cover>>,
 }
 
 impl RuntimeMemory {
@@ -171,104 +50,83 @@ impl RuntimeMemory {
         RuntimeMemory::default()
     }
 
-    fn lock(&self) -> MutexGuard<'_, Held> {
-        self.held.lock().unwrap_or_else(PoisonError::into_inner)
+    /// `handler` runs on tasks of its own, as `runs`.
+    pub(crate) fn runs_on_tasks(&self, handler: &str, runs: &Arc<dyn Runs>) {
+        let mut on_tasks = self.on_tasks.lock().unwrap_or_else(PoisonError::into_inner);
+        on_tasks.insert(handler.to_string(), Arc::downgrade(runs));
     }
 
-    /// A wait armed now, resolved at the next change of what the memory
-    /// holds (a stream held or released, a handler halted or its halt
-    /// cleared): a host reads readiness again then. Arm it before reading,
-    /// so a change between the read and the wait is not missed.
-    pub fn changed(&self) -> CommitWait {
-        self.changed.wait()
+    /// `handler`, if it runs on tasks of its own: what hands it an event, and
+    /// nothing beside it.
+    pub(crate) fn on_tasks(&self, handler: &str) -> Option<Arc<dyn Runs>> {
+        let on_tasks = self.on_tasks.lock().unwrap_or_else(PoisonError::into_inner);
+        on_tasks.get(handler)?.upgrade()
     }
 
-    /// Wakes every [`RuntimeMemory::changed`] wait when `moved`.
-    fn moved(&self, moved: bool) {
-        if moved {
-            self.changed.notify();
-        }
+    /// `listening` hears of what is handled for as long as it is held.
+    pub(crate) fn listens(&self, listening: &Arc<Listening>) {
+        let mut all = (self.listening.lock()).unwrap_or_else(PoisonError::into_inner);
+        all.retain(|one| one.strong_count() > 0);
+        all.push(Arc::downgrade(listening));
     }
 
-    /// Whether `handler`, `held` of its streams held by its letters, is
-    /// halted under `setting`: halted once they reach its halt, and kept
-    /// halted until none holds it (decision 14.165). Kept in memory as it
-    /// is asked, and each change gauged on `metrics`
-    /// (`angzarr.handler_halted`, decision 14.164: no probe shows a halt).
-    pub(crate) fn halted(
+    /// The calls that wait for what `handler` makes of `stream`'s event `page`.
+    pub(crate) fn hearers(
         &self,
         handler: &str,
-        (setting, held): (FailureSetting, usize),
-        metrics: &dyn Metrics,
-    ) -> bool {
-        let (halted, moved) = {
-            let mut memory = self.lock();
-            if held == 0 || setting.mode == OnHandlerFailure::Skip {
-                (false, memory.halted.remove(handler))
-            } else if setting.halts_at(held) {
-                (true, memory.halted.insert(handler.to_string()))
-            } else {
-                (memory.halted.contains(handler), false)
-            }
-        };
-        if moved {
-            metrics.handler_halted(handler, halted);
-        }
-        self.moved(moved);
-        halted
+        stream: &Cover,
+        page: &EventPage,
+    ) -> Vec<Arc<Listening>> {
+        let all = (self.listening.lock()).unwrap_or_else(PoisonError::into_inner);
+        (all.iter().filter_map(Weak::upgrade))
+            .filter(|listening| listening.awaits(handler, stream, page))
+            .collect()
     }
 
-    /// Whether `handler` is halted now, as the memory last had it: no
-    /// letter is read.
-    pub(crate) fn is_halted(&self, handler: &str) -> bool {
-        self.lock().halted.contains(handler)
+    /// `component`'s call about `stream` was given up, `running` for as long as
+    /// it goes on.
+    pub(crate) fn given_up(&self, component: &str, stream: &Cover, running: Weak<()>) {
+        let mut given_up = (self.given_up.lock()).unwrap_or_else(PoisonError::into_inner);
+        given_up.push(GivenUp {
+            component: component.to_string(),
+            stream: stream.clone(),
+            running,
+            letter: None,
+        });
     }
 
-    /// `handler`, run inline, holds `stream` at a retryable failure it did
-    /// not retry.
-    pub(crate) fn hold(&self, handler: &str, stream: &Cover) {
-        let moved = {
-            let mut memory = self.lock();
-            let held = memory.transient.entry(handler.to_string()).or_default();
-            let new = !held.contains(stream);
-            if new {
-                held.push(stream.clone());
-            }
-            new
-        };
-        self.moved(moved);
+    /// Whether a call of `component` about `stream` that was given up still
+    /// runs.
+    pub(crate) fn still_runs(&self, component: &str, stream: &Cover) -> bool {
+        self.of_call(component, stream, |_| ()).is_some()
     }
 
-    /// `handler` handled a step on `stream`: whatever it held there in
-    /// memory is released.
-    pub(crate) fn release(&self, handler: &str, stream: &Cover) {
-        let moved = {
-            let mut memory = self.lock();
-            let Some(held) = memory.transient.get_mut(handler) else {
-                return;
-            };
-            let before = held.len();
-            held.retain(|s| s != stream);
-            let moved = held.len() < before;
-            if held.is_empty() {
-                memory.transient.remove(handler);
-            }
-            moved
-        };
-        self.moved(moved);
+    /// The dead letter of `stream`'s event at `sequence` was kept: until a call of
+    /// `component` that still runs about it has ended, that says it all
+    /// ([`RuntimeMemory::has_letter`]).
+    pub(crate) fn letter_kept(&self, component: &str, stream: &Cover, sequence: u64) {
+        self.of_call(component, stream, |call| call.letter = Some(sequence));
     }
 
-    /// The streams `handler` holds in memory at a retryable failure it
-    /// did not retry, in the order it came to hold them.
-    pub fn held_streams(&self, handler: &str) -> Vec<Cover> {
-        self.lock()
-            .transient
-            .get(handler)
-            .cloned()
-            .unwrap_or_default()
+    /// Whether `stream`'s event at `sequence` has its dead letter, and waits for a call
+    /// of `component` that still runs.
+    pub(crate) fn has_letter(&self, component: &str, stream: &Cover, sequence: u64) -> bool {
+        let letter = self.of_call(component, stream, |call| call.letter);
+        letter.flatten() == Some(sequence)
+    }
+
+    /// What `told` says of the call of `component` about `stream` that was given
+    /// up and still runs, if there is one: no second is made meanwhile.
+    fn of_call<T>(
+        &self,
+        component: &str,
+        stream: &Cover,
+        told: impl FnOnce(&mut GivenUp) -> T,
+    ) -> Option<T> {
+        let mut given_up = (self.given_up.lock()).unwrap_or_else(PoisonError::into_inner);
+        given_up.retain(|call| call.running.strong_count() > 0);
+        let mut calls = given_up.iter_mut();
+        let call = calls.find(|call| call.component == component && call.stream == *stream)?;
+        Some(told(call))
     }
 }
-
-#[cfg(test)]
-#[path = "failures.test.rs"]
-mod tests;

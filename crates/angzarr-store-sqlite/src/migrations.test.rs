@@ -1,33 +1,69 @@
 //! The adapter's own parts of migrating: sqlx's ledger's time read back,
 //! a backup's name, and a backup that fails leaving nothing.
 
-use std::time::{Duration, UNIX_EPOCH};
+use angzarr_ports::SignedDuration;
+use std::sync::{Arc, Weak};
+use std::time::Duration;
 
-use super::{backup_path, timestamp, utc_stamp, vacuum_into};
-use crate::test_database::database;
+use super::{backup_path, installed_on, utc_stamp, vacuum_into, Made};
+use crate::test_database::{database, exists, write};
+use angzarr_ports::{StoreError, Timestamp};
+use file_system::Fs;
 
+/// A backup that was made, kept.
+fn kept(made: Arc<Made>) {
+    made.keep(true);
+}
+
+/// Why: the ledger's `installed_on` is SQLite's `CURRENT_TIMESTAMP`, UTC
+/// with a space for the `T`; it reads as that second, before the epoch
+/// included.
 #[test]
 fn sqlites_timestamp_reads_as_utc_seconds() {
-    assert_eq!(timestamp("1970-01-01 00:00:00").seconds, 0);
-    assert_eq!(timestamp("2026-10-31 21:45:07").seconds, 1_793_483_107);
-    assert_eq!(timestamp("2000-02-29 12:00:00").seconds, 951_825_600);
-    assert_eq!(timestamp("1969-12-31 23:59:59").seconds, -1);
+    let seconds = |text| installed_on(1, text).unwrap().as_second();
+    assert_eq!(seconds("1970-01-01 00:00:00"), 0);
+    assert_eq!(seconds("2026-10-31 21:45:07"), 1_793_483_107);
+    assert_eq!(seconds("2000-02-29 12:00:00"), 951_825_600);
+    assert_eq!(seconds("1969-12-31 23:59:59"), -1);
+}
+
+/// Why: a ledger whose `installed_on` is no time is not the ledger sqlx
+/// writes: reading it as the epoch would hide the damage, so it is refused
+/// as damage, naming the migration and what it holds.
+#[test]
+fn an_unreadable_installed_on_is_damage_naming_it() {
+    let Err(StoreError::Damaged { cause }) = installed_on(4, "not a time") else {
+        panic!("not refused as damage");
+    };
+    assert_eq!(cause.code, "angzarr-store-sqlite-bad-installed-on");
     assert_eq!(
-        timestamp("not a time").seconds,
-        0,
-        "anything else is the epoch"
+        cause.args,
+        [
+            ("version", angzarr_ports::Arg::Uint(4)),
+            (
+                "installed_on",
+                angzarr_ports::Arg::Str("not a time".to_string())
+            ),
+        ]
+    );
+    assert!(
+        matches!(
+            installed_on(4, "2026-02-30 00:00:00"),
+            Err(StoreError::Damaged { .. })
+        ),
+        "no such day"
     );
 }
 
 #[test]
 fn a_backups_name_is_its_level_and_its_utc_time() {
-    let at = UNIX_EPOCH + Duration::from_millis(1_793_483_107_042);
+    let at = Timestamp::UNIX_EPOCH + Duration::from_millis(1_793_483_107_042);
     assert_eq!(utc_stamp(at), "20261031T214507.042Z");
     assert_eq!(
-        utc_stamp(UNIX_EPOCH + Duration::from_secs(951_825_600)),
+        utc_stamp(Timestamp::UNIX_EPOCH + Duration::from_secs(951_825_600)),
         "20000229T120000.000Z"
     );
-    assert_eq!(utc_stamp(UNIX_EPOCH), "19700101T000000.000Z");
+    assert_eq!(utc_stamp(Timestamp::UNIX_EPOCH), "19700101T000000.000Z");
     assert_eq!(
         backup_path(std::path::Path::new("/p/state.db"), 4, at),
         std::path::Path::new("/p/state.db.pre-4-20261031T214507.042Z")
@@ -35,12 +71,14 @@ fn a_backups_name_is_its_level_and_its_utc_time() {
 }
 
 /// A copy that fails part way, here because the source is no database,
-/// leaves nothing at the destination.
+/// leaves nothing at the destination, removed on the filesystem it was made
+/// on.
 #[tokio::test]
 async fn a_backup_that_fails_leaves_nothing_behind() {
+    use file_system::{Call, Recording};
     use sqlx::{ConnectOptions, Connection};
     let source = database();
-    std::fs::write(&source, vec![0x5Au8; 8192]).unwrap();
+    write(&source, vec![0x5Au8; 8192]);
     let dest = source.with_file_name("state.db.backup");
     let mut conn = sqlx::sqlite::SqliteConnectOptions::new()
         .filename(&source)
@@ -48,10 +86,58 @@ async fn a_backup_that_fails_leaves_nothing_behind() {
         .connect()
         .await
         .unwrap();
-    let copied = vacuum_into(&mut conn, &dest).await;
+    let fs = Arc::new(Recording::over(Arc::new(crate::test_database::real())));
+    let on: Arc<dyn Fs> = fs.clone();
+    let copied = vacuum_into(&mut conn, &on, &dest).await.map(kept);
     conn.close().await.unwrap();
     assert!(copied.is_err(), "{copied:?}");
-    assert!(!dest.exists(), "nothing left at the destination");
+    assert!(!exists(&dest), "nothing left at the destination");
+    assert_eq!(
+        fs.calls(),
+        [Call::Create(dest.clone()), Call::RemoveFile(dest)]
+    );
+}
+
+/// Why: the backup before a migration is made on the host's filesystem,
+/// never beside it on one of the store's own: on a re-rooted one it is
+/// where that filesystem puts it, its name the caller's path.
+#[tokio::test]
+async fn a_backup_on_the_hosts_filesystem_is_where_it_says() {
+    use sqlx::{ConnectOptions, Connection};
+    let rooted: Arc<dyn Fs> = Arc::new(file_system::Rooted::temp().unwrap());
+    let source = database();
+    drop(crate::test_database::open(&source).await.unwrap());
+    let mut conn = sqlx::sqlite::SqliteConnectOptions::new()
+        .filename(&source)
+        .read_only(true)
+        .connect()
+        .await
+        .unwrap();
+    let dest = std::path::Path::new("/backups-are-here.db");
+    let copied = vacuum_into(&mut conn, &rooted, dest).await.map(kept);
+    conn.close().await.unwrap();
+    assert_eq!(copied, Ok(()));
+    let real = rooted.real_path(dest).unwrap();
+    assert!(exists(&real), "made where the filesystem says: {real:?}");
+    assert!(!exists(dest), "not at the caller's path on the real disk");
+    assert_eq!(
+        vacuum_into(
+            &mut sqlx::sqlite::SqliteConnectOptions::new()
+                .filename(&source)
+                .read_only(true)
+                .connect()
+                .await
+                .unwrap(),
+            &rooted,
+            dest
+        )
+        .await
+        .map(kept),
+        Err(StoreError::BackupExists {
+            target: dest.display().to_string()
+        }),
+        "never over one already there"
+    );
 }
 
 /// Why: a backup is the store, every event of it, and the store's own file
@@ -60,34 +146,22 @@ async fn a_backup_that_fails_leaves_nothing_behind() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_backup_is_its_owners_alone() {
-    use std::os::unix::fs::PermissionsExt;
+    use file_system::Fs;
     let source = database();
     let store = crate::test_database::open(&source).await.unwrap();
     let dest = source.with_file_name("state.db.backup");
-    angzarr_ports::Backup::backup(&store, &dest).await.unwrap();
-    let mode = std::fs::metadata(&dest).unwrap().permissions().mode();
+    angzarr_ports::Backup::backup(&store, &crate::test_database::backup_at(&dest))
+        .await
+        .unwrap();
+    let meta = crate::test_database::real().metadata(&dest).unwrap();
+    let mode = meta.mode.expect("a mode on unix").bits();
     assert_eq!(mode & 0o077, 0, "its owner's alone: {mode:o}");
 }
 
-/// Days and dates convert both ways, every day of six centuries, the
-/// ends of four-year, hundred-year and four-hundred-year cycles included.
-#[test]
-fn a_day_and_its_date_convert_both_ways() {
-    use super::{civil_from_days, days_from_civil};
-    for days in days_from_civil(1900, 1, 1)..days_from_civil(2500, 1, 1) {
-        let (y, m, d) = civil_from_days(days);
-        assert_eq!(days_from_civil(y, m, d), days, "{y}-{m}-{d}");
-    }
-    assert_eq!(civil_from_days(days_from_civil(2400, 2, 29)), (2400, 2, 29));
-    assert_eq!(civil_from_days(days_from_civil(2100, 3, 1)), (2100, 3, 1));
-    assert_eq!(civil_from_days(days_from_civil(2004, 2, 29)), (2004, 2, 29));
-    assert_eq!(civil_from_days(0), (1970, 1, 1));
-}
-
-/// A run to a version below the backfill's migration runs no backfill,
-/// whose table is not there yet.
+/// A run to a version below the stamp's migration stamps nothing: its table is
+/// not there yet.
 #[tokio::test]
-async fn a_run_below_the_backfills_migration_runs_no_backfill() {
+async fn a_run_below_the_stamps_migration_stamps_nothing() {
     use sqlx::ConnectOptions;
     use std::str::FromStr;
     let mut conn = sqlx::sqlite::SqliteConnectOptions::from_str("sqlite::memory:")
@@ -109,9 +183,9 @@ async fn a_run_below_the_backfills_migration_runs_no_backfill() {
 /// and the ledger, `_sqlx_migrations`, records): `sha384sum <file>`. A
 /// shipped migration is never edited, even before a release: a store that
 /// applied it records this checksum and refuses a build whose file differs
-/// (`angzarr-ports-store-migration-changed`). A change to the schema is a
+/// ([`StoreError::MigrationChanged`]). A change to the schema is a
 /// new migration after the last one, pinned here as it is added.
-const PINNED: [(&str, &str); 14] = [
+const PINNED: [(&str, &str); 26] = [
     (
         "0001_initial_schema.sql",
         "33a399da7876fc3cc923efd4afaf686628fa44897cbd8ddffb1412a8687a1fbaf14a1e3abbd2d39e6c2b25b78e6f9ee7",
@@ -167,6 +241,53 @@ const PINNED: [(&str, &str); 14] = [
     (
         "0014_dead_letter_ids.sql",
         "90019f1e3ee57a723037f0ce15094c76b272afe21f0b42870bd2ae5b6197d557170619bfed65b2b82717cf5e208131dc",
+    ),    (
+        "0015_feed_cursors.sql",
+        "91dfdef99c02aa3856a4b89aed462266e80d953baccbb66dc3ce5486e62a60c54dac4fa6a592093373fbb42d71f87181",
+    ),
+    (
+        "0016_park_marks.sql",
+        "b0df5c2046c279fcfcdb581954771f7cc9ab748d3d245abb323f950a6454d9a4ba63233d81e8d01bd7a030ed88505446",
+    ),
+    (
+        "0017_store_identity.sql",
+        "86586635b86a01df08dbf9a8e843b141f86f73d777b48591c74ee03c252e743528e26e49cd9ec0ecd93cf9e57d946bb9",
+    ),
+    (
+        "0018_feed_park_marks.sql",
+        "e17f27c6cbaeff3ae556f295486e9b5d73c94747b6ca27248a504e3f8e585a750847c9e473843253e75b05911f5e23fa",
+    ),
+    (
+        "0019_reactor_states.sql",
+        "24ab49af4cdbb4540a1f8c6b558667ec36a02dd07d3e307adf4461dfb3a650c54e9eafa7237f6484c5eee3aebc9523b8",
+    ),
+    (
+        "0020_waiting_positions.sql",
+        "41c3a0701d3802c9ddf3f9d20e75f0ed416961e18319db930dd9a1c12cde5031ea4449eb8d18d16df3a129b0c40c57c7",
+    ),
+    (
+        "0021_no_change_feed.sql",
+        "e0f7fc0745547f50d7fbcb2cbfc8bf2e32a21ae892c40e48804668dc07b2684386e872cefaa5522ddab8ddf051bbcbbf",
+    ),
+    (
+        "0022_no_outbox.sql",
+        "ba64a61f9bf15405c56cc50e56cdd65396093fc6394e93b91af83abcd24de36c021415a692501c3c7fab18f6cba10361",
+    ),
+    (
+        "0023_failed_events.sql",
+        "53084aed689e133b139b513323788423b68230e39df366b0ff9c44a28974f198792aab61d3d67497bd5fee89efeb0ad2",
+    ),
+    (
+        "0024_suspended_handlers.sql",
+        "4b74859c39da7c17b8af16243242ff7a40b312d11919dae4587f23fb800f14b75b9912f6c3d678b45762b3c044fbb8a6",
+    ),
+    (
+        "0025_failures_that_can_pass.sql",
+        "cce36615b6d8618745340c9bbc559300d8c464b5612b332b2017e989fbe1a6cf1b32f4fbc0e063a62355e815796d6e82",
+    ),
+    (
+        "0026_no_reactor_states.sql",
+        "cec71939ab53ab3f1a46821ca029f0e5c937b03c34673406c420e4a5825b1e02436a5f4b8a6a80af4433c28c4f2ea5a8",
     ),
 ];
 
@@ -198,7 +319,7 @@ fn unhex(text: &str) -> Vec<u8> {
 
 /// Why: a migration edited after it shipped breaks every database that
 /// applied it, which the ledger then refuses to open
-/// (`angzarr-ports-store-migration-changed`): a consumer's live stores
+/// ([`StoreError::MigrationChanged`]): a consumer's live stores
 /// stop opening. Each file the build embeds must be pinned at the bytes
 /// it shipped with, so an edit fails here, naming the file, before it
 /// reaches a store; a file added without a pin fails too, so a new
@@ -233,64 +354,58 @@ fn every_shipped_migration_is_pinned_at_its_bytes() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// The highest migration of the builds before the outbox's trigger
-/// column (migration 0012).
-const BEFORE_THE_TRIGGER: u64 = 11;
+/// The last migration before the outbox went (migration 0022).
+const BEFORE_NO_OUTBOX: u64 = 21;
 
 /// Why: a database a shipped build made, its ledger holding the shipped
 /// migrations' checksums, must open with this build and take the
-/// migrations that came after its own, keeping what it holds. A shipped
-/// migration rewritten in place fails it: the rows a shipped build wrote
-/// no longer fit the schema, or the open is refused
-/// (`angzarr-ports-store-migration-changed`). Entries owed before 0012
-/// stay owed, in their order, each with no trigger on record (the empty
-/// EventRef), and an entry written after keeps its own.
+/// migrations that came after its own, keeping the events it holds. A
+/// shipped migration rewritten in place fails it: the open is refused
+/// ([`StoreError::MigrationChanged`]). An outbox entry pending in it
+/// goes with the table, its index and its counter, and refuses no open.
 #[tokio::test]
-async fn a_database_the_shipped_migrations_made_opens_and_keeps_its_owed_entries() {
-    use angzarr_ports::contract::entry;
-    use angzarr_ports::{Outbox, OutboxEntry, Write};
+async fn a_database_the_shipped_migrations_made_opens_without_its_outbox() {
+    use angzarr_ports::contract::{main_stream, page};
     use prost::Message;
     use sqlx::Connection;
     let path = database();
-    let mut conn = shipped_to(&path, BEFORE_THE_TRIGGER).await;
-    let owed = [entry(3, "a", 1), entry(1, "b", 2)];
-    for (sequence, owed) in owed.iter().enumerate() {
-        sqlx::query(
-            "INSERT INTO outbox (id, domain, stream_edition, root, sequence, place, origin, \
-             message, edition) VALUES (?, '', '', x'', ?, 0, ?, ?, NULL)",
-        )
-        .bind(owed.id.as_bytes().to_vec())
-        .bind(i64::try_from(sequence).unwrap())
-        .bind(&owed.origin)
-        .bind(owed.message.encode_to_vec())
-        .execute(&mut conn)
-        .await
-        .unwrap();
-    }
+    let mut conn = shipped_to(&path, BEFORE_NO_OUTBOX).await;
+    let kept = page(0, 1);
+    sqlx::query(
+        "INSERT INTO events (domain, edition, root, sequence, command_id, page, wire) \
+         VALUES ('tasks', '', ?, 0, NULL, ?, 1)",
+    )
+    .bind(vec![1u8; 16])
+    .bind(kept.encode_to_vec())
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO outbox (id, domain, stream_edition, root, sequence, place, origin, \
+         message, edition, trigger) VALUES (x'03', '', '', x'', 0, 0, 'a', x'00', NULL, x'')",
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
     conn.close().await.unwrap();
     let store = crate::test_database::open(&path).await.unwrap();
     let ledger = angzarr_ports::Migrations::applied(&store).await.unwrap();
     let levels: Vec<u64> = ledger.iter().map(|r| r.version).collect();
     assert_eq!(levels, (1..=PINNED.len() as u64).collect::<Vec<_>>());
-    let untriggered = owed.clone().map(|owed| OutboxEntry {
-        trigger: Default::default(),
-        ..owed
-    });
-    assert_eq!(store.pending(10).await, Ok(untriggered.to_vec()));
-    let written = entry(5, "a", 3);
-    let write = Write {
-        outbox: std::slice::from_ref(&written),
-        ..Write::by("a")
-    };
-    angzarr_ports::EventStore::write(&store, write)
+    let read = angzarr_ports::EventStore::read(&store, main_stream("tasks", 1), 0, None).await;
+    assert_eq!(read.unwrap().pages, [kept]);
+    store.close().await.unwrap();
+    let mut conn = sqlx::SqliteConnection::connect(path.to_str().unwrap())
         .await
         .unwrap();
-    let pending = store.pending(10).await.unwrap();
-    assert!(pending.contains(&written), "its trigger kept: {pending:?}");
+    let named: Vec<String> =
+        sqlx::query_scalar("SELECT name FROM sqlite_master WHERE name LIKE '%outbox%'")
+            .fetch_all(&mut conn)
+            .await
+            .unwrap();
+    conn.close().await.unwrap();
+    assert_eq!(named, Vec::<String>::new());
 }
-
-/// The last migration before the dead letters' ids (migration 0014).
-const BEFORE_LETTER_IDS: u64 = 13;
 
 /// A connection to a new database at `path` the shipped migrations to
 /// `level` made, as a shipped build made it, its ledger holding their
@@ -324,71 +439,894 @@ async fn shipped_to(path: &std::path::Path, level: u64) -> sqlx::SqliteConnectio
     conn
 }
 
-/// Why: letters a shipped build kept, before a letter had an id (migration
-/// 0014), are what an operator must clear to lift a halt (decision
-/// 14.165): they survive 0014, each given an id in its key's order, read
-/// back whole and recorded against, and a letter kept after is given the
-/// next id. A 0014 that dropped them, or numbered none, would leave a
-/// halted handler with nothing to clear.
-#[tokio::test]
-async fn letters_the_shipped_migrations_kept_survive_and_are_given_ids() {
-    use angzarr_ports::contract::dead_letter;
-    use angzarr_ports::{
-        DeadLetterAt, DeadLetterStore, LetterId, Replay, ReplayOutcome, StreamRef, Write,
-    };
-    use prost::Message;
-    use sqlx::Connection;
-    let path = database();
-    let mut conn = shipped_to(&path, BEFORE_LETTER_IDS).await;
-    let s = StreamRef::main("order", angzarr_ports::Uuid::from_bytes([1; 16]));
-    let letters = [
-        dead_letter(s, DeadLetterAt::Sequence(2), "summary", 1),
-        dead_letter(s, DeadLetterAt::Sequence(1), "summary", 2),
-    ];
-    for letter in &letters {
-        let DeadLetterAt::Sequence(at) = letter.at else {
-            unreachable!()
-        };
-        sqlx::query(
-            "INSERT INTO dead_letters (domain, edition, root, at_kind, at, component, letter) \
-             VALUES ('order', '', ?, 0, ?, 'summary', ?)",
-        )
+/// The levels of the stores that consumers' builds, and the branches they
+/// may pin, may have made.
+const SHIPPED_LEVELS: std::ops::RangeInclusive<u64> = 12..=22;
+
+/// The handler the stores [`seeded`] makes keep letters of, and one with
+/// none.
+const LEDGER: &str = "order-ledger";
+const WALLET: &str = "order-wallet";
+
+/// `aggregate`'s main stream `root`.
+fn root(aggregate: &'static str, root: u8) -> angzarr_ports::StreamRef<'static> {
+    angzarr_ports::contract::main_stream(aggregate, root)
+}
+
+/// `conn`'s `sql`, its `?`s the stream `s` (aggregate, edition, root), then
+/// `n` and `bytes`, landed.
+async fn put_row(
+    conn: &mut sqlx::SqliteConnection,
+    sql: &'static str,
+    s: angzarr_ports::StreamRef<'_>,
+    n: i64,
+    bytes: Vec<u8>,
+) {
+    sqlx::query(sql)
+        .bind(s.aggregate.to_string())
+        .bind(s.edition.unwrap_or_default().to_string())
         .bind(s.root.as_bytes().to_vec())
-        .bind(at.to_be_bytes().to_vec())
-        .bind(letter.letter.encode_to_vec())
-        .execute(&mut conn)
+        .bind(n)
+        .bind(bytes)
+        .execute(conn)
         .await
         .unwrap();
+}
+
+/// `handler`'s letter about `s`'s event at `at`, kept in `conn` as every
+/// level to 22 keeps one.
+async fn put_letter(
+    conn: &mut sqlx::SqliteConnection,
+    handler: &str,
+    s: angzarr_ports::StreamRef<'_>,
+    at: u64,
+) {
+    sqlx::query(
+        "INSERT INTO dead_letters (domain, edition, root, at_kind, at, component, letter) \
+         VALUES (?, ?, ?, 0, ?, ?, x'00')",
+    )
+    .bind(s.aggregate.to_string())
+    .bind(s.edition.unwrap_or_default().to_string())
+    .bind(s.root.as_bytes().to_vec())
+    .bind(at.to_be_bytes().to_vec())
+    .bind(handler.to_string())
+    .execute(conn)
+    .await
+    .unwrap();
+}
+
+/// A store at `path` as a build of `level` left it: stream 1's two events,
+/// both handlers' positions on it, and the letters the ledger keeps, of ids
+/// 1 to 4: two about stream 1, the first at its position there, which is
+/// how a build before migration 0016 held it; one about stream 2, where it
+/// has no position; and one about stream 3. From 0016 on the first three
+/// park their streams, and from 0020 on the ledger's positions there say so,
+/// at 0 on stream 2.
+async fn seeded(path: &std::path::Path, level: u64) {
+    use angzarr_ports::contract::page;
+    use prost::Message;
+    use sqlx::Connection;
+    let mut conn = shipped_to(path, level).await;
+    let first = root("order", 1);
+    for n in [0, 1] {
+        let sql = "INSERT INTO events (domain, edition, root, sequence, page, wire) \
+                   VALUES (?, ?, ?, ?, ?, 1)";
+        let event = page(n, 1).encode_to_vec();
+        put_row(&mut conn, sql, first, n as i64, event).await;
+    }
+    for (handler, next) in [(LEDGER, 1), (WALLET, 2)] {
+        let sql = "INSERT INTO positions (domain, edition, root, next, handler) \
+                   VALUES (?, ?, ?, ?, CAST(? AS TEXT))";
+        put_row(&mut conn, sql, first, next, handler.into()).await;
+    }
+    let letters = [(1, 1, true), (2, 1, true), (3, 2, true), (4, 3, false)];
+    for (id, about, parks) in letters {
+        let s = root("order", about);
+        put_letter(&mut conn, LEDGER, s, id).await;
+        if parks && level >= 16 {
+            let sql = "INSERT INTO park_marks (domain, edition, root, letter, component) \
+                       VALUES (?, ?, ?, ?, CAST(? AS TEXT))";
+            put_row(&mut conn, sql, s, id as i64, LEDGER.into()).await;
+        }
+    }
+    if level >= 20 {
+        for (about, next) in [(1, 1), (2, 0)] {
+            let sql = "INSERT INTO positions (domain, edition, root, next, handler, waiting) \
+                       VALUES (?, ?, ?, ?, CAST(? AS TEXT), 'dead-lettered') \
+                       ON CONFLICT DO UPDATE SET waiting = 'dead-lettered', target = 'payment'";
+            put_row(&mut conn, sql, root("order", about), next, LEDGER.into()).await;
+        }
+    }
+    conn.close().await.unwrap();
+}
+
+/// Why: a consumer's store is its history, and a schema change that lost or
+/// moved any of it could not be taken back. From each level a consumer's
+/// build made, the events and both handlers' positions read back as they
+/// were, and the ledger is this build's. A letter of before says nothing a
+/// position does not (ruling 423): a stream that waited stands at the event
+/// it waited on, parked or not, and none is kept; the first that fails now
+/// is kept, and handled it is gone.
+#[tokio::test]
+async fn a_populated_store_of_every_consumers_level_keeps_its_history_and_no_letter() {
+    use angzarr_ports::contract::{every_letter, fails, page, put, put_failure};
+    use angzarr_ports::{EventStore, PositionKey, PositionStore};
+    for level in SHIPPED_LEVELS {
+        let path = database();
+        seeded(&path, level).await;
+        let store = crate::test_database::open(&path).await.unwrap();
+        let ledger = angzarr_ports::Migrations::applied(&store).await.unwrap();
+        let levels: Vec<u64> = ledger.iter().map(|r| r.version).collect();
+        assert_eq!(levels, (1..=26).collect::<Vec<_>>(), "from {level}");
+        let stream = root("order", 1);
+        let events = store.read(stream, 0, None).await.unwrap();
+        assert_eq!(events.pages, [page(0, 1), page(1, 1)], "from {level}");
+        for (handler, stream, next) in [
+            (LEDGER, stream, 1),
+            (WALLET, stream, 2),
+            (LEDGER, root("order", 2), 0),
+        ] {
+            let at = store.position(PositionKey { handler, stream }).await;
+            assert_eq!(at, Ok(next), "{handler} from {level}");
+        }
+        assert_eq!(every_letter(&store).await, [], "from {level}");
+        let failure = fails(stream, 1, 3, 1);
+        put_failure(&store, LEDGER, &failure).await.unwrap();
+        assert_eq!(every_letter(&store).await, [failure.letter(LEDGER, 1)]);
+        let handler = LEDGER;
+        put(&store, PositionKey { handler, stream }, 2)
+            .await
+            .unwrap();
+        assert_eq!(every_letter(&store).await, [], "from {level}");
+    }
+}
+
+/// Why: a table left behind is one a later reader takes for the store's, with
+/// the letters and waits of a build that parked.
+#[tokio::test]
+async fn an_upgrade_takes_the_parks_the_replays_and_what_a_position_waited_on() {
+    use sqlx::{ConnectOptions, Connection};
+    let path = database();
+    seeded(&path, 22).await;
+    let store = crate::test_database::open(&path).await.unwrap();
+    store.close().await.unwrap();
+    let options = sqlx::sqlite::SqliteConnectOptions::new();
+    let mut conn = options.filename(&path).connect().await.unwrap();
+    let left = "SELECT name FROM sqlite_master WHERE name LIKE '%park%' OR name LIKE '%replay%' \
+                OR name LIKE '%wait%'";
+    let left: Vec<String> = sqlx::query_scalar(left).fetch_all(&mut conn).await.unwrap();
+    let columns = "SELECT name FROM pragma_table_info('positions') ORDER BY name";
+    let columns: Vec<String> = sqlx::query_scalar(columns)
+        .fetch_all(&mut conn)
+        .await
+        .unwrap();
+    conn.close().await.unwrap();
+    assert_eq!(left, Vec::<String>::new());
+    assert_eq!(columns, ["domain", "edition", "handler", "next", "root"]);
+}
+
+/// Why: every store a build of 0007 to 0020 wrote holds a list of its recent
+/// changes, a row for each commit, and a bus's place in it. Nothing reads
+/// them, so an upgrade takes them, and takes nothing of the events they name.
+#[tokio::test]
+async fn an_upgrade_takes_the_change_feed_and_leaves_the_events() {
+    use angzarr_ports::contract::page;
+    use angzarr_ports::EventStore;
+    use sqlx::{ConnectOptions, Connection};
+    let path = database();
+    seeded(&path, 20).await;
+    let connect = || {
+        let options = sqlx::sqlite::SqliteConnectOptions::new();
+        async { options.filename(&path).connect().await.unwrap() }
+    };
+    let mut conn = connect().await;
+    let told = "INSERT INTO changes (domain, edition, root, purged) \
+                SELECT domain, edition, root, 0 FROM events; \
+                INSERT INTO feed_cursors (key, cursor) VALUES ('bus', x'01')";
+    sqlx::raw_sql(told).execute(&mut conn).await.unwrap();
+    conn.close().await.unwrap();
+
+    let store = crate::test_database::open(&path).await.unwrap();
+
+    let events = store.read(root("order", 1), 0, None).await.unwrap();
+    assert_eq!(events.pages, [page(0, 1), page(1, 1)]);
+    let mut conn = connect().await;
+    let left = "SELECT name FROM sqlite_master WHERE name IN ('changes', 'feed', 'feed_cursors')";
+    let left: Vec<String> = sqlx::query_scalar(left).fetch_all(&mut conn).await.unwrap();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+/// Why: a store that a build of 0019 to 0025 made may hold what a reactor kept,
+/// which nothing reads. An upgrade takes it, table and triggers, and takes nothing
+/// of the reactor's position, the stream's events or its snapshot.
+#[tokio::test]
+async fn an_upgrade_takes_what_a_reactor_kept_and_leaves_the_rest() {
+    use angzarr_ports::contract::{page, snapshot};
+    use angzarr_ports::{EventStore, PositionKey, PositionStore, SnapshotStore};
+    use prost::Message;
+    let path = database();
+    let mut conn = shipped_to(&path, 25).await;
+    let (stream, own) = (root("order", 1), snapshot(0, "own"));
+    let rows = [
+        (
+            "INSERT INTO events (domain, edition, root, sequence, page, wire) \
+             VALUES (?, ?, ?, ?, ?, 1)",
+            0,
+            page(0, 1).encode_to_vec(),
+        ),
+        (
+            "INSERT INTO snapshots (domain, edition, root, wire, snapshot) VALUES (?, ?, ?, ?, ?)",
+            1,
+            own.encode_to_vec(),
+        ),
+        (
+            "INSERT INTO positions (domain, edition, root, next, handler) \
+             VALUES (?, ?, ?, ?, CAST(? AS TEXT))",
+            1,
+            LEDGER.into(),
+        ),
+        (
+            "INSERT INTO reactor_states (domain, edition, root, version, reactor, state, wire) \
+             VALUES (?, ?, ?, ?, CAST(? AS TEXT), x'', 1)",
+            1,
+            LEDGER.into(),
+        ),
+    ];
+    for (sql, n, bytes) in rows {
+        put_row(&mut conn, sql, stream, n, bytes).await;
+    }
+    sqlx::Connection::close(conn).await.unwrap();
+
+    let store = crate::test_database::open(&path).await.unwrap();
+
+    let events = store.read(stream, 0, None).await.unwrap();
+    assert_eq!(events.pages, [page(0, 1)]);
+    assert_eq!(store.read_snapshot(stream).await, Ok(Some(own)));
+    let handler = LEDGER;
+    let at = store.position(PositionKey { handler, stream }).await;
+    assert_eq!(at, Ok(1));
+    let left = "SELECT name FROM sqlite_master WHERE name LIKE '%reactor%'";
+    let mut conn = connected(&path).await;
+    let left: Vec<String> = sqlx::query_scalar(left).fetch_all(&mut conn).await.unwrap();
+    assert_eq!(left, Vec::<String>::new());
+}
+
+/// Lay down in `conn`, a store of a build before a suspension named its
+/// edition: `order` 1's stream in main and in the edition `what-if`, with a
+/// position on the latter, and a position on it in the edition `afar`, whose
+/// events another store holds,
+/// and three suspensions for the ledger: `order` 1, `order` 9, of which the
+/// store holds nothing, and every stream of `payment`.
+async fn seed_suspensions(conn: &mut sqlx::SqliteConnection) {
+    use angzarr_ports::contract::page;
+    use angzarr_ports::StreamRef;
+    use prost::Message;
+    let main = root("order", 1);
+    let what_if = StreamRef::in_edition("order", "what-if", main.root);
+    let afar = StreamRef::in_edition("order", "afar", main.root);
+    for (stream, n, event) in [(main, 0, page(0, 1)), (what_if, 1, page(1, 1))] {
+        let sql = "INSERT INTO events (domain, edition, root, sequence, page, wire) \
+                   VALUES (?, ?, ?, ?, ?, 1)";
+        put_row(conn, sql, stream, n, event.encode_to_vec()).await;
+    }
+    let sql = "INSERT INTO positions (domain, edition, root, next, handler) \
+               VALUES (?, ?, ?, ?, CAST(? AS TEXT))";
+    for (stream, next) in [(what_if, 2), (afar, 4)] {
+        put_row(conn, sql, stream, next, LEDGER.into()).await;
+    }
+    for (aggregate, root) in [
+        ("order", main.root.as_bytes().to_vec()),
+        ("order", vec![9; 16]),
+        ("payment", Vec::new()),
+    ] {
+        sqlx::query("INSERT INTO runtime_state VALUES ('suspension', ?, ?, ?)")
+            .bind(aggregate)
+            .bind(root)
+            .bind(LEDGER)
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+    }
+}
+
+/// Why: a suspension stored before it named an edition held its root in
+/// main and in every edition, and one stored now holds a stream in its
+/// edition alone (C-1446, decision 14.180). An upgrade that read the old
+/// row as main's would hand a handler, with nobody asking, what an operator
+/// stopped it on: so the root is suspended in main and in each edition the
+/// store knows of it, by its events or by a position. A whole aggregate's
+/// is one, as before. Each is in place since the epoch, no store having kept
+/// since when, and lifting one leaves the others as they were.
+#[tokio::test]
+async fn an_upgraded_store_keeps_each_suspended_stream_suspended() {
+    use angzarr_ports::{RuntimeStore, StreamRef, Suspended, Suspension};
+    use sqlx::Connection;
+    for level in 13..=19 {
+        let path = database();
+        let mut conn = shipped_to(&path, level).await;
+        seed_suspensions(&mut conn).await;
+        conn.close().await.unwrap();
+        let store = crate::test_database::open(&path).await.unwrap();
+        let main = root("order", 1);
+        let edition = |name| StreamRef::in_edition("order", name, main.root);
+        let of = |stream| Suspension::of_stream(stream, LEDGER);
+        let want = [
+            of(main),
+            of(root("order", 9)),
+            of(edition("afar")),
+            of(edition("what-if")),
+            Suspension::of_aggregate("payment", LEDGER),
+        ]
+        .map(|suspension| Suspended {
+            suspension,
+            since: Default::default(),
+        });
+        assert_eq!(store.suspensions(LEDGER).await.unwrap(), want, "{level}");
+        assert_eq!(store.suspensions(WALLET).await.unwrap(), []);
+        for stream in [edition("what-if"), main] {
+            assert_eq!(store.is_suspended(LEDGER, stream).await, Ok(true));
+            store.resume_suspension(&of(stream)).await.unwrap();
+            assert_eq!(store.is_suspended(LEDGER, stream).await, Ok(false));
+        }
+        let left = store.is_suspended(LEDGER, edition("afar")).await;
+        assert_eq!(left, Ok(true), "from {level}");
+    }
+}
+
+/// Why (ruling 429): a letter kept before a letter said whether it counts may
+/// be of a target that was away. Counted, an upgrade would bring a handler to
+/// its limit by letters nobody judged; so none counts until its event fails
+/// again.
+#[tokio::test]
+async fn an_upgraded_stores_letters_count_only_once_they_fail_again() {
+    use angzarr_ports::contract::{every_letter, fails, put_failure};
+    use sqlx::Connection;
+    let path = database();
+    let mut conn = shipped_to(&path, 23).await;
+    let failure = fails(root("order", 1), 0, 1, 1).counting(2);
+    for n in [1u8, 2] {
+        let sql = "INSERT INTO dead_letters (handler, handler_kind, domain, edition, root, event, \
+                   failures, first_at, first_why_kind, first_why, latest_at, latest_why_kind, \
+                   latest_why) \
+                   VALUES (?, 3, 'order', '', ?, ?, 1, x'', 'reason', x'', x'', 'reason', x'')";
+        let event = prost::Message::encode_to_vec(&failure.event);
+        let row = sqlx::query(sql).bind(LEDGER).bind(vec![n; 16]).bind(event);
+        row.execute(&mut conn).await.unwrap();
     }
     conn.close().await.unwrap();
     let store = crate::test_database::open(&path).await.unwrap();
-    let kept = store.kept_letters(None, 10).await.unwrap();
-    let ids: Vec<LetterId> = kept.iter().map(|kept| kept.id).collect();
-    assert_eq!(ids, [LetterId(1), LetterId(2)], "numbered in key order");
-    assert_eq!(kept[0].letter, letters[1], "the letter at 1 first, whole");
-    assert_eq!(kept[1].letter, letters[0]);
-    let replay = Replay {
-        replayed_at: prost_types::Timestamp::default(),
-        outcome: ReplayOutcome::Applied,
-        outcome_at: None,
-        why: None,
+    let counting = async || {
+        let letters = every_letter(&store).await;
+        letters.iter().map(|l| l.counts).collect::<Vec<_>>()
     };
-    assert_eq!(store.record_replay(LetterId(2), &replay).await, Ok(true));
-    let after = dead_letter(s, DeadLetterAt::Sequence(3), "summary", 3);
-    let write = Write {
-        dead_letters: std::slice::from_ref(&after),
-        ..Write::by("summary")
+    assert_eq!(counting().await, [false, false]);
+    let written = put_failure(&store, LEDGER, &failure).await.unwrap();
+    assert!(!written.suspended, "1 of 2");
+    assert_eq!(counting().await, [true, false]);
+}
+
+/// Why (BUS-STUCK-005): of a letter kept before a letter said whether its
+/// failure can pass, nobody judged it. It counts as permanent, so an upgrade has
+/// none put back by its age; from its next failure on, that one says.
+#[tokio::test]
+async fn an_upgraded_stores_letters_can_pass_only_once_they_fail_again() {
+    use angzarr_ports::contract::{every_letter, fails, put_failure};
+    use angzarr_ports::{DeadLetterStore, LetterId};
+    use sqlx::Connection;
+    let path = database();
+    let mut conn = shipped_to(&path, 24).await;
+    let failure = fails(root("order", 1), 0, 1, 1).passing();
+    let sql = "INSERT INTO dead_letters (handler, handler_kind, domain, edition, root, event, \
+               failures, first_at, first_why_kind, first_why, latest_at, latest_why_kind, \
+               latest_why) \
+               VALUES (?, 3, 'order', '', ?, ?, 1, x'', 'reason', x'', x'', 'reason', x'')";
+    let event = prost::Message::encode_to_vec(&failure.event);
+    let row = sqlx::query(sql)
+        .bind(LEDGER)
+        .bind(vec![1u8; 16])
+        .bind(event);
+    row.execute(&mut conn).await.unwrap();
+    conn.close().await.unwrap();
+    let store = crate::test_database::open(&path).await.unwrap();
+    assert!(!every_letter(&store).await[0].passes);
+    assert_eq!(store.next_passing(None).await, Ok(None));
+    put_failure(&store, LEDGER, &failure).await.unwrap();
+    assert!(every_letter(&store).await[0].passes);
+    let failed = failure.latest.at;
+    let found = store.next_passing(None).await;
+    assert_eq!(found, Ok(Some((failed, LetterId(1)))));
+}
+
+/// Why: an upgrade holds the write lock, so its cost is the time no command
+/// is taken. A search of the events, or the positions, by aggregate alone
+/// for each suspension reads the whole aggregate each time: seconds for a
+/// hundred suspensions of a large one. The step starts from the editions'
+/// streams, each read once whatever is suspended, the events by the index
+/// that holds the editions' alone.
+#[tokio::test]
+async fn an_upgrade_reads_the_edition_streams_once_whatever_is_suspended() {
+    use sqlx::Row;
+    let path = database();
+    let mut conn = shipped_to(&path, 19).await;
+    let made = (crate::sqlite::MIGRATOR.iter()).find(|m| m.version == 20);
+    let sql = made.unwrap().sql.as_str();
+    let statement = |start: &str| {
+        let from = &sql[sql.find(start).unwrap()..];
+        from[..from.find(';').unwrap()].to_string()
     };
-    angzarr_ports::EventStore::write(&store, write)
+    let table = statement("CREATE TABLE runtime_state_by_edition");
+    sqlx::query(sqlx::AssertSqlSafe(table))
+        .execute(&mut conn)
         .await
         .unwrap();
-    let kept = store.kept_letters(Some(LetterId(1)), 10).await.unwrap();
-    assert_eq!(kept[0].replays, [replay], "recorded against the old letter");
-    assert_eq!(kept[1].id, LetterId(3), "the next id");
+    let step = statement("INSERT INTO runtime_state_by_edition");
+    let explain = format!("EXPLAIN QUERY PLAN {step}");
+    let rows = sqlx::query(sqlx::AssertSqlSafe(explain))
+        .fetch_all(&mut conn)
+        .await
+        .unwrap();
+    let plan: Vec<String> = rows.iter().map(|row| row.get("detail")).collect();
+    let by_aggregate = plan.iter().any(|step| step.ends_with("(domain=?)"));
+    assert!(!by_aggregate, "an aggregate read per suspension: {plan:#?}");
+    let events: Vec<_> = plan.iter().filter(|s| s.contains(" events")).collect();
+    let by_index = |step: &&String| step.contains("events_of_editions");
+    assert!(events.iter().all(by_index), "main's events read: {plan:#?}");
 }
 
 /// The pinned checksum of `name`, which must be pinned.
 fn pinned(name: &str) -> &'static str {
     let found = PINNED.iter().find(|(pinned, _)| *pinned == name);
     found.map(|(_, checksum)| *checksum).unwrap()
+}
+
+/// Why: an open compares a store's tables with [`crate::schema`]'s, so a
+/// migration that adds one and leaves it out there would leave a change to it
+/// unseen, and one that drops one would refuse every store.
+#[tokio::test]
+async fn the_schemas_names_are_what_the_migrations_make() {
+    use crate::schema::{RULES, TABLES};
+    let path = database();
+    let mut conn = shipped_to(&path, PINNED.len() as u64).await;
+    let names = "SELECT name FROM sqlite_master WHERE type = ? AND name NOT LIKE 'sqlite%' \
+                 AND name <> '_sqlx_migrations' ORDER BY name";
+    let mut made = Vec::new();
+    for kind in ["table", "index", "trigger"] {
+        let named = sqlx::query_scalar::<_, String>(names).bind(kind);
+        made.push(named.fetch_all(&mut conn).await.unwrap());
+    }
+    let mut rules = made.split_off(1).concat();
+    rules.sort();
+    assert_eq!(made[0], TABLES.map(|(table, _)| table));
+    assert_eq!(rules, RULES);
+}
+
+/// Every file in the directory of `path`, by name, with its bytes.
+fn directory_of(path: &std::path::Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+    let dir = path.parent().unwrap();
+    let entries = file_system::Fs::read_dir(&crate::test_database::real(), dir).unwrap();
+    (entries.into_iter())
+        .map(|entry| entry.name)
+        .map(|name| {
+            let bytes = crate::test_database::read(&dir.join(&name));
+            (name.to_string_lossy().into_owned(), bytes)
+        })
+        .collect()
+}
+
+/// Why (STORE-OPEN-002, C-1194): a store that is refused is left as it was,
+/// and so is its directory: a platform that starts the application again and
+/// again would otherwise fill the disk with a copy at each start, and the
+/// release that can open the store would find a file that this one changed.
+/// Whichever way it is opened, whatever journal it is in, and whether it is
+/// found unfit at once or only once it is brought up to date.
+#[tokio::test]
+async fn a_refused_store_and_its_directory_stay_as_they_were() {
+    use sqlx::Connection;
+    let current = PINNED.len() as u64;
+    let event = "INSERT INTO events (domain, edition, root, sequence, page) \
+                 VALUES ('order', '', x'01010101010101010101010101010101', 0, x'00')";
+    let unrecognised = "angzarr-ports-store-wire-unrecognised";
+    let newer = "angzarr-ports-store-wire-newer-than-build";
+    for (level, unfit, why) in [
+        (8, event, unrecognised),
+        (12, "DROP TRIGGER events_wire_newest", unrecognised),
+        (current, "DROP TRIGGER events_wire_newest", unrecognised),
+        (current, "UPDATE wire_stamp SET newest = 2", newer),
+        (12, "DELETE FROM wire_stamp", unrecognised),
+        (current, "DELETE FROM wire_stamp", unrecognised),
+    ] {
+        for journal in ["PRAGMA journal_mode = WAL", "PRAGMA journal_mode = DELETE"] {
+            let path = database();
+            let mut conn = shipped_to(&path, level).await;
+            for made in [unfit, journal] {
+                sqlx::query(made).execute(&mut conn).await.unwrap();
+            }
+            conn.close().await.unwrap();
+            let before = directory_of(&path);
+            let refused = crate::test_database::open(&path).await.map(drop);
+            let code = refused.as_ref().map_err(angzarr_ports::StoreError::code);
+            assert_eq!(code, Err(why), "{unfit}, {journal}, from {level}");
+            assert_eq!(names(&before), names(&directory_of(&path)), "{unfit}");
+            assert!(before == directory_of(&path), "{unfit}, {journal}, {level}");
+            let read = crate::test_database::open_existing(&path).await.map(drop);
+            assert_eq!(read, refused, "{unfit}, {journal}, from {level}");
+            let after = read_of(&path);
+            assert_eq!(names(&before), names(&after), "{unfit}, read");
+            assert!(before == after, "{unfit}, {journal}, {level}, read");
+        }
+    }
+}
+
+/// Why (STORE-OPEN-002, C-1194): a backup that its host wants and that cannot be
+/// made refuses the store as any fault does. Moved to another journal first, a
+/// file could be opened no more where that journal cannot be held.
+#[tokio::test]
+async fn a_store_that_cannot_be_backed_up_stays_as_it_was() {
+    use crate::connect::{to_read, to_write, Backup, Settings};
+    use crate::test_database::{real, settings};
+    use sqlx::Connection;
+    for journal in ["PRAGMA journal_mode = WAL", "PRAGMA journal_mode = DELETE"] {
+        let path = database();
+        let mut conn = shipped_to(&path, 12).await;
+        sqlx::query(journal).execute(&mut conn).await.unwrap();
+        conn.close().await.unwrap();
+        let before = directory_of(&path);
+        let settings = Settings {
+            backups: Backup::Into(path.with_file_name("missing")),
+            ..settings()
+        };
+        let written = to_write(&path, &settings).await.map(drop);
+        let code = written.as_ref().map_err(angzarr_ports::StoreError::code);
+        assert_eq!(code, Err("angzarr-ports-store-backup-uncreatable"));
+        assert_eq!(names(&before), names(&directory_of(&path)), "{journal}");
+        assert!(before == directory_of(&path), "{journal}");
+        let read = to_read(&real(), &path, &settings).await.map(drop);
+        let code = read.as_ref().map_err(angzarr_ports::StoreError::code);
+        assert_eq!(code, Err("angzarr-ports-store-backup-uncreatable"));
+        assert!(before == read_of(&path), "{journal}, read");
+    }
+}
+
+/// Why (STORE-OPEN-002): a store in no WAL cannot be migrated while another
+/// process reads it, and a platform that starts the application again and again
+/// meanwhile would fill the disk with a whole copy at each start. A migration
+/// that is not made needs no copy; the one that is keeps its.
+#[tokio::test]
+async fn a_migration_that_a_reader_holds_up_keeps_no_backup() {
+    use crate::connect::{to_read, to_write, Settings};
+    use crate::test_database::{real, settings};
+    use sqlx::Connection;
+    let path = database();
+    let mut conn = shipped_to(&path, 12).await;
+    let journal = "PRAGMA journal_mode = DELETE";
+    sqlx::query(journal).execute(&mut conn).await.unwrap();
+    let before = directory_of(&path);
+    let mut reader = conn.begin().await.unwrap();
+    crate::probe::ledger(&mut reader).await.unwrap();
+    let settings = Settings {
+        busy_timeout: SignedDuration::from_millis(50),
+        ..settings()
+    };
+    for start in 0..2 {
+        let written = to_write(&path, &settings).await.map(drop);
+        let read = to_read(&real(), &path, &settings).await.map(drop);
+        for held_up in [written, read] {
+            let code = held_up.as_ref().map_err(StoreError::code);
+            assert_eq!(code, Err("angzarr-ports-store-unavailable"), "{start}");
+        }
+        assert_eq!(names(&before), names(&directory_of(&path)), "{start}");
+        assert!(before == directory_of(&path), "{start}");
+    }
+    reader.rollback().await.unwrap();
+    conn.close().await.unwrap();
+    let opened = crate::test_database::open(&path).await.unwrap();
+    opened.close().await.unwrap();
+    let after = directory_of(&path);
+    let backups = after.keys().filter(|name| name.contains(".pre-12-"));
+    assert_eq!(backups.count(), 1, "{:?}", names(&after));
+}
+
+/// Why: a failure does not always say that nothing was committed, by this
+/// process or by one that took the lock after it. The copy is then the store as
+/// it was, which nothing else holds any more.
+#[tokio::test]
+async fn a_backup_of_a_store_that_has_moved_on_stays() {
+    use sqlx::Connection;
+    let path = database();
+    let mut conn = shipped_to(&path, 12).await;
+    let before = super::ledger(&mut conn).await.unwrap();
+    let dest = path.with_file_name("kept");
+    let fs: Arc<dyn Fs> = Arc::new(crate::test_database::real());
+    let made = vacuum_into(&mut conn, &fs, &dest).await.unwrap();
+    super::run_to(&mut conn, None, &crate::sqlite::MIGRATOR, 13)
+        .await
+        .unwrap();
+    super::unneeded(&mut conn, &made, &before).await;
+    drop(made);
+    assert!(exists(&dest), "the only copy of level 12");
+    let now = super::ledger(&mut conn).await.unwrap();
+    let dest = path.with_file_name("needless");
+    let made = vacuum_into(&mut conn, &fs, &dest).await.unwrap();
+    super::unneeded(&mut conn, &made, &now).await;
+    drop(made);
+    assert!(!exists(&dest), "a copy of what the store still is");
+    conn.close().await.unwrap();
+}
+
+/// Why (STORE-FORMAT-001): a store whose ledger or stamp has a column of another
+/// name is of a form that this build cannot ask, and no later try finds it any
+/// better. Told that the store is away, a platform would try for ever.
+#[tokio::test]
+async fn a_store_whose_ledger_or_stamp_names_its_columns_anew_has_changed_its_format() {
+    use sqlx::ConnectOptions;
+    for renamed in [
+        "ALTER TABLE _sqlx_migrations RENAME COLUMN version TO number",
+        "ALTER TABLE _sqlx_migrations RENAME COLUMN checksum TO hash",
+        "ALTER TABLE wire_stamp RENAME COLUMN oldest TO first",
+        "ALTER TABLE wire_stamp RENAME COLUMN newest TO latest",
+    ] {
+        let path = database();
+        let store = crate::test_database::open(&path).await.unwrap();
+        store.close().await.unwrap();
+        let mut conn = sqlx::sqlite::SqliteConnectOptions::new()
+            .filename(&path)
+            .connect()
+            .await
+            .unwrap();
+        sqlx::query(renamed).execute(&mut conn).await.unwrap();
+        let written = crate::test_database::open(&path).await.map(drop);
+        let read = crate::test_database::open_existing(&path).await.map(drop);
+        let changed = || Err(StoreError::FormatChanged);
+        assert_eq!([written, read], [changed(), changed()], "{renamed}");
+    }
+}
+
+/// [`directory_of`] a store opened to read: without the empty log that SQLite
+/// keeps beside a file in WAL that a connection which may not write it was the
+/// last to close.
+fn read_of(path: &std::path::Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+    let mut after = directory_of(path);
+    after.retain(|name, _| !name.ends_with("-shm"));
+    after.retain(|name, log| !(name.ends_with("-wal") && log.is_empty()));
+    after
+}
+
+/// The names in a directory's `files`.
+fn names(files: &std::collections::BTreeMap<String, Vec<u8>>) -> Vec<&String> {
+    files.keys().collect()
+}
+
+/// What an open that was dropped after `polls` polls of it left beside the store
+/// at `path`: the level that the store is at, and how many backups. `None` once it opened.
+async fn left_by_an_open_dropped_after(
+    path: &std::path::Path,
+    polls: usize,
+) -> Option<(u64, usize)> {
+    use std::future::Future as _;
+    use std::task::Poll;
+    let settings = crate::test_database::settings();
+    let fs = backs_up_on(&settings);
+    let mut open = Box::pin(crate::connect::to_write(path, &settings));
+    let mut polled = 0;
+    let opened = std::future::poll_fn(|cx| {
+        polled += 1;
+        match open.as_mut().poll(cx) {
+            Poll::Ready(opened) => Poll::Ready(Some(opened)),
+            Poll::Pending if polled == polls => Poll::Ready(None),
+            Poll::Pending => Poll::Pending,
+        }
+    });
+    if let Some(opened) = opened.await {
+        opened.unwrap().close().await;
+        return None;
+    }
+    drop(open);
+    drop(settings);
+    Some(left_beside(path, fs).await)
+}
+
+/// The filesystem that `settings` back a store up on, not held.
+fn backs_up_on(settings: &crate::connect::Settings) -> Weak<dyn Fs> {
+    Arc::downgrade(&settings.backer.as_ref().unwrap().fs)
+}
+
+/// The level that the store at `path` is at, and how many backups are beside it,
+/// once the open that was dropped, which backs up on `fs`, is done with both.
+async fn left_beside(path: &std::path::Path, fs: Weak<dyn Fs>) -> (u64, usize) {
+    use sqlx::Connection;
+    // SQLite's threads end what they were sent, and hold the filesystem while
+    // a backup is theirs to remove.
+    let ended = async {
+        while fs.strong_count() > 0 {
+            tokio::task::yield_now().await;
+        }
+    };
+    let ended = tokio::time::timeout(Duration::from_secs(10), ended).await;
+    ended.expect("the copy is let go of");
+    // Under the lock: a commit that was sent has ended.
+    let mut conn = connected(path).await;
+    let mut tx = conn.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    let ledger = super::ledger(&mut tx).await.unwrap();
+    tx.rollback().await.unwrap();
+    conn.close().await.unwrap();
+    // Their names alone: a connection that closes takes its log with it.
+    let left = (crate::test_database::real().read_dir(path.parent().unwrap())).unwrap();
+    let names = left.iter().map(|entry| entry.name.to_string_lossy());
+    let backups = names.filter(|name| name.contains(".pre-12-"));
+    (ledger.last().unwrap().version, backups.count())
+}
+
+/// A connection to the database at `path`.
+async fn connected(path: &std::path::Path) -> sqlx::SqliteConnection {
+    use sqlx::ConnectOptions;
+    let options = sqlx::sqlite::SqliteConnectOptions::new().filename(path);
+    options.connect().await.unwrap()
+}
+
+/// Why (STORE-OPEN-002): a host that stops drops the open that is under way, and
+/// a platform that starts it again and again would fill the disk with a whole
+/// copy at each start. Dropped at each of its waits in turn, SQLite's thread in
+/// the middle of what it was sent: a store that is as it was has no copy beside
+/// it.
+#[tokio::test]
+async fn an_open_that_is_dropped_leaves_no_backup_that_nothing_needs() {
+    use sqlx::Connection;
+    let mut path = database();
+    shipped_to(&path, 12).await.close().await.unwrap();
+    let mut as_it_was = 0;
+    for polls in 1.. {
+        match left_by_an_open_dropped_after(&path, polls).await {
+            None => break,
+            Some((12, backups)) => {
+                assert_eq!(backups, 0, "dropped after {polls} polls");
+                as_it_was += 1;
+            }
+            // As the next test has it.
+            Some((level, backups)) => {
+                assert_eq!(backups, 1, "at {level}, dropped after {polls} polls");
+                path = database();
+                shipped_to(&path, 12).await.close().await.unwrap();
+            }
+        }
+    }
+    assert!(as_it_was > 0, "dropped before its commit");
+}
+
+/// Why (STORE-OPEN-002): SQLite ends a commit that it was sent, though the open
+/// that sent it is dropped. The copy is then the only one of the store as it was.
+/// The commit is held by a reader of a store in no WAL, and is known to have
+/// begun by nobody else being let in.
+#[tokio::test]
+async fn an_open_that_is_dropped_in_its_commit_leaves_the_backup() {
+    use sqlx::Connection;
+    let path = database();
+    let mut conn = shipped_to(&path, 12).await;
+    let journal = "PRAGMA journal_mode = DELETE";
+    sqlx::query(journal).execute(&mut conn).await.unwrap();
+    let mut reader = conn.begin().await.unwrap();
+    super::ledger(&mut reader).await.unwrap();
+    let settings = crate::connect::Settings {
+        busy_timeout: SignedDuration::from_secs(10),
+        ..crate::test_database::settings()
+    };
+    let fs = backs_up_on(&settings);
+    let opened = path.to_path_buf();
+    let open =
+        tokio::spawn(async move { crate::connect::to_write(&opened, &settings).await.map(drop) });
+    let mut other = connected(&path).await;
+    let at_once = "PRAGMA busy_timeout = 0";
+    sqlx::query(at_once).execute(&mut other).await.unwrap();
+    while super::ledger(&mut other).await.is_ok() {
+        assert!(!open.is_finished(), "the reader holds its commit up");
+        tokio::task::yield_now().await;
+    }
+    open.abort();
+    assert!(open.await.unwrap_err().is_cancelled());
+    other.close().await.unwrap();
+    reader.rollback().await.unwrap();
+    conn.close().await.unwrap();
+    let latest = PINNED.len() as u64;
+    assert_eq!(left_beside(&path, fs).await, (latest, 1));
+}
+
+/// Whether the file at `path` is judged [`fit`](super::fit), another process's
+/// `writer` committing just as SQLite is at the `at`th moment of it, on its own
+/// thread, `steps` of its instructions after the one before; none, the judging ended before.
+async fn judged_as_it_commits(
+    path: &std::path::Path,
+    writer: sqlx::Transaction<'_, sqlx::Sqlite>,
+    (at, steps): (usize, i32),
+) -> Option<Result<bool, StoreError>> {
+    use sqlx::Connection;
+    let mut conn = connected(path).await;
+    let (there, reached) = tokio::sync::oneshot::channel();
+    let (go_on, committed) = std::sync::mpsc::channel::<()>();
+    let (mut there, mut left) = (Some(there), at);
+    let mut handle = conn.lock_handle().await.unwrap();
+    handle.set_progress_handler(steps, move || {
+        if left > 0 {
+            left -= 1;
+        } else if let Some(there) = there.take() {
+            there.send(()).unwrap();
+            committed.recv().unwrap();
+        }
+        true
+    });
+    drop(handle);
+    let judged = async {
+        let settings = crate::test_database::settings();
+        let judged = super::fit(&mut conn, &crate::sqlite::MIGRATOR, &settings).await;
+        conn.lock_handle().await.unwrap().remove_progress_handler();
+        judged
+    };
+    let commits = async {
+        reached.await.ok()?;
+        writer.commit().await.unwrap();
+        go_on.send(()).unwrap();
+        Some(())
+    };
+    let (judged, met) = tokio::join!(judged, commits);
+    conn.close().await.unwrap();
+    met.map(|()| judged)
+}
+
+/// Why (STORE-OPEN-002): two processes open one file, and one migrates it while the
+/// other judges it. The one that judges sees the file as it was or as it is after,
+/// whichever moment the commit falls on: a ledger from before beside tables from
+/// after would have it say that the file is not angzarr's, and its host would take
+/// a sound store for a lost one.
+#[tokio::test]
+async fn a_store_migrated_while_it_is_judged_is_never_taken_for_anothers() {
+    use sqlx::Connection;
+    let latest = PINNED.len() as u64;
+    let newer = StoreError::NewerThanBuild {
+        applied: 9999,
+        build: latest,
+    };
+    // From nothing by another process of this build, and by one of a newer.
+    let cases = [
+        (0, 1, Ok(false), Ok(true)),
+        (latest, 40, Ok(true), Err(newer)),
+    ];
+    for (level, steps, before, after) in cases {
+        let mut found = Vec::new();
+        for at in 0.. {
+            let path = database();
+            let mut writer = shipped_to(&path, level).await;
+            let mut tx = writer.begin_with("BEGIN IMMEDIATE").await.unwrap();
+            match level {
+                0 => migrated_here(&mut tx).await,
+                _ => migrated_by_a_newer_build(&mut tx).await,
+            }
+            let Some(judged) = judged_as_it_commits(&path, tx, (at, steps)).await else {
+                break;
+            };
+            found.push(judged);
+        }
+        let neither = (found.iter().enumerate())
+            .filter(|(_, judged)| **judged != before && **judged != after)
+            .collect::<Vec<_>>();
+        assert_eq!(neither, [], "from {level}, by the moment of the commit");
+        // Else no moment was one of the judging's.
+        assert!(found.contains(&before) && found.contains(&after));
+    }
+}
+
+/// The new store that `conn` writes brought up to date, as an open does.
+async fn migrated_here(conn: &mut sqlx::SqliteConnection) {
+    let latest = PINNED.len() as u64;
+    let all: Vec<u64> = (1..=latest).collect();
+    let migrated = super::brought_up(conn, &crate::sqlite::MIGRATOR, &all, latest);
+    migrated.await.unwrap();
+}
+
+/// The store that `conn` writes brought to a form of a later release.
+async fn migrated_by_a_newer_build(conn: &mut sqlx::SqliteConnection) {
+    for statement in [
+        "ALTER TABLE events ADD COLUMN newer",
+        "INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time) \
+         VALUES (9999, 'from a newer build', TRUE, x'00', 0)",
+    ] {
+        sqlx::query(statement).execute(&mut *conn).await.unwrap();
+    }
 }

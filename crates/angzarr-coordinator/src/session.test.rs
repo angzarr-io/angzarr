@@ -1,11 +1,11 @@
 //! The command path through the gate: identify, operation allowed, reach,
 //! owns, stamp, handle. A caller not allowed the request (its body, its
 //! type, a stream it names) is answered PERMISSION_DENIED naming the
-//! operation (decision 14.143, owner 2026-12-10: everywhere); an aggregate
+//! operation (decision 14.143, everywhere); an aggregate
 //! not served as far as the request arrived from is answered as a missing
 //! aggregate is.
 
-use angzarr_coordinator_base::{Answer, Code, Coded};
+use angzarr_coordinator_base::{Answer, Code, CodedError};
 use angzarr_proto::v1::{CommandBook, ReferenceBook};
 
 use crate::support::{
@@ -265,7 +265,7 @@ fn a_revoked_principal_is_unauthenticated_on_its_next_request_not_hidden() {
     coordinator.gate().revoke("tok-both");
     for failure in [
         block_on(session.record(fact("table", 1, 2))).unwrap_err(),
-        block_on(session.handle_async(command("table", 1, 3))).unwrap_err(),
+        block_on(session.handle(command("table", 1, 3))).unwrap_err(),
         block_on(session.handle_sync(command("table", 1, 4), Vec::new())).unwrap_err(),
         // Even a request that would have been denied is told as it is.
         block_on(session.record(fact("table", 9, 5))).unwrap_err(),
@@ -425,10 +425,6 @@ fn an_input_with_no_provenance_arm_is_invalid_argument_on_every_verb() {
         no_command
     );
     assert_eq!(
-        block_on(session.handle_async(bare_command())).unwrap_err(),
-        no_command
-    );
-    assert_eq!(
         block_on(session.handle_sync(bare_command(), vec!["p".into()])).unwrap_err(),
         no_command
     );
@@ -456,37 +452,6 @@ fn a_malformed_input_the_gate_refuses_is_permission_denied() {
     assert_eq!(sink.reasons(), ["not_owner"]);
 }
 
-/// `EndEdition` is an administration the allowlist must list. Allowed, it
-/// reaches the endpoint; refused, it is PERMISSION_DENIED with the
-/// operation (C-1085, decision 14.143), never told as an absent operation,
-/// the real reason audited, and the endpoint is never called.
-#[test]
-fn end_edition_is_the_admins_and_refused_permission_denied() {
-    let (coordinator, sink) = coordinator();
-    let admin = open(&coordinator, "tok-admin", Arrival::Loopback);
-    assert_eq!(block_on(admin.end_edition("what-if".to_string())), Ok(()));
-    assert_eq!(*coordinator.commands().ended.lock().unwrap(), ["what-if"]);
-    let both = open(&coordinator, "tok-both", Arrival::Loopback);
-    let refused = block_on(both.end_edition("what-if".to_string())).unwrap_err();
-    assert_eq!(
-        refused,
-        Failure::Coded(
-            PermissionDenied {
-                operation: "end_edition"
-            }
-            .coded()
-        )
-    );
-    assert_eq!(sink.reasons(), ["admin_not_allowed"]);
-    assert_eq!(coordinator.commands().ended.lock().unwrap().len(), 1);
-    // A revoked admin is told so.
-    coordinator.gate().revoke("tok-admin");
-    assert_eq!(
-        block_on(admin.end_edition("what-if".to_string())).unwrap_err(),
-        Failure::Coded(Unauthenticated.coded())
-    );
-}
-
 /// The gate comes before the endpoint's own `Unimplemented`: a refused
 /// request to an operation the endpoint lacks is PERMISSION_DENIED, so
 /// nothing can be learned of the endpoint's operations by a caller who may
@@ -495,10 +460,6 @@ fn end_edition_is_the_admins_and_refused_permission_denied() {
 fn the_other_entry_points_pass_the_same_gate_before_the_endpoint() {
     let coordinator = Coordinator::new(Bare(Endpoint::new()), (), TestGate::new());
     let session = open(&coordinator, "tok-both", Arrival::Loopback);
-    assert_eq!(
-        block_on(session.handle_async(command("table", 9, 1))).unwrap_err(),
-        denied("handle_async")
-    );
     assert_eq!(
         block_on(session.handle_sync(command("table", 9, 1), vec!["p".into()])).unwrap_err(),
         denied("handle_sync")
@@ -512,10 +473,6 @@ fn the_other_entry_points_pass_the_same_gate_before_the_endpoint() {
         denied("record_sync")
     );
     let unimplemented = |operation| Failure::Coded(Unimplemented { operation }.coded());
-    assert_eq!(
-        block_on(session.handle_async(command("table", 1, 1))).unwrap_err(),
-        unimplemented("handle_async")
-    );
     assert_eq!(
         block_on(session.handle_sync(command("table", 1, 1), vec!["p".into()])).unwrap_err(),
         unimplemented("handle_sync")
@@ -605,7 +562,7 @@ fn a_book_with_no_cover_is_answered_as_the_empty_aggregate() {
 fn a_commands_less_coordinator_answers_commands_not_served_with_the_aggregate() {
     let coordinator = Coordinator::new(NoCommands, (), Trusted);
     let session = block_on(coordinator.open(Arrival::Loopback, None)).unwrap();
-    let coded: Coded = block_on(session.record(fact("table", 1, 1))).unwrap_err();
+    let coded: CodedError = block_on(session.record(fact("table", 1, 1))).unwrap_err();
     assert_eq!(coded.code, Code::Unimplemented);
     assert_eq!(coded.key, "DISTRIBUTED_REASON_COMMANDS_NOT_SERVED");
     assert_eq!(
@@ -629,7 +586,6 @@ fn a_trusted_gate_admits_what_reach_admits_to_a_client() {
         missing("table")
     );
     assert!(block_on(remote.record(fact("lobby", 4, 3))).is_ok());
-    assert_eq!(block_on(local.end_edition("e".to_string())), Ok(()));
 }
 
 /// A coordinator with no audit sink answers the same.

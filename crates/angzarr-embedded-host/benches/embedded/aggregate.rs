@@ -1,132 +1,260 @@
 //! The aggregate the benchmarks run: a tally. `Add { n, times }` emits `times`
 //! `Added { n }` events, so one command seeds a stream of any length in one
-//! write, and `times: 1` is the ordinary one-event command. Its state is a
-//! prost message that snapshots itself, so a snapshot costs what a small
-//! real one does.
+//! write, and `times: 1` is the ordinary one-event command. Its state snapshots
+//! itself, so a snapshot costs what a small real one does.
+//!
+//! Its messages and its adapter are written as angzarr-codegen writes them, each
+//! message a clean struct beside the one that it travels as. So a command goes
+//! the way that an application's own goes: packed as the object it is, checked
+//! by its root field, handed to its handler, and its events encoded once, for
+//! the store.
 
 use std::convert::Infallible;
-use std::fmt;
+use std::sync::Arc;
 
-use angzarr_embedded::angzarr_router::aggregate::{AggregateDispatch, Emit};
-use angzarr_embedded::coded_diagnostic::{Arg, Diagnostic, Report};
+use angzarr_embedded::angzarr_router::aggregate::AggregateDispatch;
+use angzarr_embedded::coded_diagnostic::Report;
+use angzarr_embedded::markup::{
+    self, Context, DomainMessage, Failed, Routed, Snapshots, TypeName, TypedRefusal, Unrefusable,
+};
 use angzarr_embedded::v1::{
     command_page, component_descriptor, AggregateDescriptor, ClientProvenance, CommandBook,
-    CommandDescriptor, CommandPage, ComponentDescriptor, Cover, EventDescriptor, StateDescriptor,
-    Uuid,
+    CommandDescriptor, CommandPage, ComponentDescriptor, Cover, EventDescriptor, RootField,
+    RootKind, StateDescriptor, Uuid,
 };
 use angzarr_embedded::{
-    pack, Aggregate, Any, PageContext, Payload, PayloadError, Registry, Sampled, State, Timestamp,
-    Upcaster,
+    Aggregate, Any, PageContext, Payload, PayloadError, Registry, State, Timestamp, WireError,
 };
 
 pub const AGGREGATE: &str = "tally";
 
-#[derive(Clone, PartialEq, prost::Message)]
+/// The messages on the wire.
+mod wire {
+    use angzarr_embedded::v1::Uuid;
+
+    #[derive(Clone, PartialEq, prost::Message)]
+    pub struct Count {
+        #[prost(int64, tag = "1")]
+        pub n: i64,
+    }
+
+    #[derive(Clone, PartialEq, prost::Message)]
+    pub struct Add {
+        #[prost(int64, tag = "1")]
+        pub n: i64,
+        #[prost(uint32, tag = "2")]
+        pub times: u32,
+        #[prost(message, optional, tag = "3")]
+        pub tally: Option<Uuid>,
+        #[prost(string, tag = "4")]
+        pub memo: String,
+    }
+
+    #[derive(Clone, PartialEq, prost::Message)]
+    pub struct Added {
+        #[prost(int64, tag = "1")]
+        pub n: i64,
+        #[prost(string, tag = "2")]
+        pub memo: String,
+    }
+
+    macro_rules! named {
+        ($name:ident) => {
+            impl prost::Name for $name {
+                const NAME: &'static str = stringify!($name);
+                const PACKAGE: &'static str = "tally.v1";
+            }
+        };
+    }
+
+    named!(Count);
+    named!(Add);
+    named!(Added);
+}
+
+/// A tally's anchor.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Count {
-    #[prost(int64, tag = "1")]
     pub n: i64,
 }
 
-#[derive(Clone, PartialEq, prost::Message)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Add {
-    #[prost(int64, tag = "1")]
     pub n: i64,
-    #[prost(uint32, tag = "2")]
     pub times: u32,
+    /// Its stream: the root field.
+    pub tally: Uuid,
+    pub memo: String,
 }
 
-#[derive(Clone, PartialEq, prost::Message)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Added {
-    #[prost(int64, tag = "1")]
     pub n: i64,
+    pub memo: String,
 }
 
-macro_rules! message {
-    ($name:ident) => {
-        impl prost::Name for $name {
-            const NAME: &'static str = stringify!($name);
-            const PACKAGE: &'static str = "tally.v1";
+impl DomainMessage for Count {
+    type Wire = wire::Count;
+
+    fn to_wire(&self) -> wire::Count {
+        wire::Count { n: self.n }
+    }
+
+    fn from_wire(wire: wire::Count) -> Result<Self, WireError> {
+        Ok(Count { n: wire.n })
+    }
+}
+
+impl DomainMessage for Add {
+    type Wire = wire::Add;
+
+    fn to_wire(&self) -> wire::Add {
+        let Add {
+            n,
+            times,
+            tally,
+            memo,
+        } = self.clone();
+        wire::Add {
+            n,
+            times,
+            tally: Some(tally),
+            memo,
         }
-    };
+    }
+
+    fn from_wire(wire: wire::Add) -> Result<Self, WireError> {
+        Ok(Add {
+            n: wire.n,
+            times: wire.times,
+            tally: wire.tally.ok_or(WireError::Missing {
+                message: "tally.v1.Add",
+                field: "tally",
+            })?,
+            memo: wire.memo,
+        })
+    }
+
+    fn its_root(&self) -> Option<(&'static str, Uuid)> {
+        let root = markup::uuid_root::<Self>("tally", &self.tally).ok()?;
+        Some((AGGREGATE, root))
+    }
+}
+
+impl DomainMessage for Added {
+    type Wire = wire::Added;
+
+    fn to_wire(&self) -> wire::Added {
+        let Added { n, memo } = self.clone();
+        wire::Added { n, memo }
+    }
+
+    fn from_wire(wire: wire::Added) -> Result<Self, WireError> {
+        Ok(Added {
+            n: wire.n,
+            memo: wire.memo,
+        })
+    }
 }
 
 macro_rules! payload {
-    ($name:ident) => {
+    ($name:ident, $message:ident) => {
+        #[derive(Clone, Debug, PartialEq)]
+        pub enum $name {
+            $message($message),
+        }
+
+        impl From<$message> for $name {
+            fn from(value: $message) -> Self {
+                $name::$message(value)
+            }
+        }
+
         impl Payload for $name {
-            fn to_any(&self) -> Any {
-                pack(self)
+            fn into_any(self) -> Any {
+                let $name::$message(value) = self;
+                markup::pack_message(value)
             }
 
             fn from_any(any: &Any) -> Result<Self, PayloadError> {
-                if any.type_url != <$name as prost::Name>::type_url() {
-                    return Err(PayloadError::UnknownType {
+                match markup::decode_message::<$message>(any)? {
+                    Some(value) => Ok($name::$message(Arc::unwrap_or_clone(value))),
+                    None => Err(PayloadError::UnknownType {
                         type_url: any.type_url.clone(),
-                    });
+                    }),
                 }
-                prost::Message::decode(&any.value[..]).map_err(|error| PayloadError::Decode {
-                    type_url: any.type_url.clone(),
-                    error,
-                })
             }
 
             fn type_urls() -> Vec<String> {
-                vec![<$name as prost::Name>::type_url()]
+                vec![markup::type_url_of::<$message>()]
             }
         }
     };
 }
 
-message!(Count);
-message!(Add);
-message!(Added);
-payload!(Add);
-payload!(Added);
+payload!(TallyCommand, Add);
+payload!(TallyEvent, Added);
 
-impl State for Count {
-    type Anchor = Self;
+#[derive(Clone, Debug, Default)]
+pub struct Tally {
+    pub n: i64,
+}
 
-    fn snapshot(&self) -> Option<Self> {
-        Some(self.clone())
+impl Tally {
+    /// It refuses nothing.
+    fn add(&self, add: &Add, _: &Context) -> Result<Vec<Added>, Failed<Unrefusable>> {
+        let added = |_| Added {
+            n: add.n,
+            memo: add.memo.clone(),
+        };
+        Ok((0..add.times).map(added).collect())
+    }
+}
+
+impl Snapshots for Tally {
+    type Anchor = Count;
+
+    fn snapshot(&self) -> Option<Count> {
+        Some(Count { n: self.n })
     }
 
-    fn restore(&mut self, anchor: Self) -> Result<(), Report> {
-        *self = anchor;
+    fn restore(&mut self, anchor: Count) -> Result<(), Report> {
+        self.n = anchor.n;
         Ok(())
     }
 }
 
-/// A tally refuses nothing.
-#[derive(Debug)]
-pub struct Never(Infallible);
+impl State for Tally {
+    type Anchor = wire::Count;
 
-impl fmt::Display for Never {
-    fn fmt(&self, _: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.0 {}
+    fn snapshot(&self) -> Option<wire::Count> {
+        markup::snapshot_wire(self)
+    }
+
+    fn restore(&mut self, anchor: wire::Count) -> Result<(), Report> {
+        markup::restore_wire(self, anchor)
     }
 }
-
-impl Diagnostic for Never {
-    fn code(&self) -> &str {
-        match self.0 {}
-    }
-
-    fn args(&self) -> Vec<(&str, Arg)> {
-        match self.0 {}
-    }
-}
-
-pub struct Tally;
 
 impl Aggregate for Tally {
-    type State = Count;
-    type Command = Add;
+    type State = Self;
+    type Command = TallyCommand;
     type Fact = Infallible;
-    type Event = Added;
-    type Rejection = Never;
+    type Event = TallyEvent;
+    type Rejection = TypedRefusal;
     const NAME: &'static str = AGGREGATE;
 
-    fn apply(state: &mut Count, event: &Added, _: &PageContext<'_>) {
-        state.n += event.n;
+    fn apply(state: &mut Self, event: &TallyEvent, _: &PageContext<'_>) {
+        let TallyEvent::Added(added) = event;
+        state.n += added.n;
+    }
+}
+
+impl Routed for Tally {
+    fn route(table: AggregateDispatch<Self>) -> AggregateDispatch<Self> {
+        table.on_command("tally.v1.Add", |any, state, cctx| {
+            markup::run_command::<Self, Add, _, _>(any, state, cctx, Self::add)
+        })
     }
 }
 
@@ -135,22 +263,29 @@ impl Aggregate for Tally {
 /// descriptor's): Add, emitting Added, which the run-time check holds every
 /// answer to.
 fn descriptor() -> ComponentDescriptor {
-    use prost::Name as _;
+    let (add, added) = (
+        TypeName::of::<wire::Add>().full_name(),
+        TypeName::of::<wire::Added>().full_name(),
+    );
     ComponentDescriptor {
         name: AGGREGATE.to_string(),
         rules_version: "v1".to_string(),
         kind: Some(component_descriptor::Kind::Aggregate(AggregateDescriptor {
             aggregate: AGGREGATE.to_string(),
             state: Some(StateDescriptor {
-                type_name: Count::full_name(),
+                type_name: TypeName::of::<wire::Count>().full_name(),
             }),
             commands: vec![CommandDescriptor {
-                type_name: Add::full_name(),
-                emits: vec![Added::full_name()],
+                type_name: add,
+                emits: vec![added.clone()],
+                root: Some(RootField {
+                    number: 3,
+                    kind: RootKind::Uuid.into(),
+                }),
                 ..CommandDescriptor::default()
             }],
             events: vec![EventDescriptor {
-                type_name: Added::full_name(),
+                type_name: added,
                 ..EventDescriptor::default()
             }],
             facts: Vec::new(),
@@ -162,18 +297,7 @@ fn descriptor() -> ComponentDescriptor {
 pub fn registry() -> Registry {
     let mut registry = Registry::new();
     registry
-        .register::<Tally>(
-            descriptor(),
-            Upcaster::new("tally-up", AGGREGATE),
-            |table: AggregateDispatch<Count>| {
-                table.on_command("tally.v1.Add", |any, _, _| {
-                    let cmd = Add::from_any(any).expect("routed by type");
-                    Ok(Emit::of(
-                        (0..cmd.times).map(|_| Added { n: cmd.n }.to_any()),
-                    ))
-                })
-            },
-        )
+        .aggregate(descriptor(), Tally::default)
         .expect("the tally registers");
     registry
 }
@@ -187,13 +311,23 @@ pub fn stream(root: u128) -> Cover {
     }
 }
 
+/// `n`, `times` times, for the stream of `root`.
+pub fn adding(root: u128, n: i64, times: u32) -> Add {
+    Add {
+        n,
+        times,
+        tally: Uuid::from_bytes(root.to_be_bytes()),
+        memo: "a line of text, as long as a small real message's own is".to_string(),
+    }
+}
+
 /// Command `id`: add 1, `times` times, to the stream of `root`.
 pub fn add(root: u128, id: u128, times: u32) -> CommandBook {
     CommandBook {
         cover: Some(stream(root)),
         page: Some(CommandPage {
             command_id: Some(Uuid::from_bytes(id.to_be_bytes())),
-            payload: Some(Add { n: 1, times }.to_any()),
+            payload: Some(markup::pack_message(adding(root, 1, times))),
             provenance: Some(command_page::Provenance::Client(ClientProvenance {
                 handling: None,
             })),
@@ -202,12 +336,5 @@ pub fn add(root: u128, id: u128, times: u32) -> CommandBook {
     }
 }
 
-pub fn sampled() -> Sampled {
-    Sampled {
-        now: Timestamp {
-            seconds: 10,
-            nanos: 0,
-        },
-        command_id: Uuid::from_bytes([0x07; 16]),
-    }
-}
+/// When every command is handled.
+pub const NOW: Timestamp = Timestamp::constant(10, 0);

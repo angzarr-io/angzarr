@@ -2,45 +2,65 @@ use prost::Message as _;
 
 use crate::v1;
 
-/// An unsplit event costs nothing beyond its sequence on the wire: its part
-/// is 0 and it has no count, so a store's rows stay as small as before the
-/// split existed.
+/// An event's position costs nothing beyond its sequence on the wire, so a
+/// store's rows stay small.
 #[test]
-fn an_unsplit_event_is_its_sequence_alone_on_the_wire() {
+fn an_event_is_its_sequence_alone_on_the_wire() {
     let at = v1::Sequence::at(7);
-    assert_eq!((at.sequence, at.sub, at.sub_count), (7, 0, None));
+    assert_eq!(at.sequence, 7);
     assert_eq!(
         at.encode_to_vec(),
-        v1::Sequence {
-            sequence: 7,
-            ..Default::default()
-        }
-        .encode_to_vec()
+        v1::Sequence { sequence: 7 }.encode_to_vec()
     );
     assert_eq!(at.encode_to_vec(), vec![0x08, 7]);
 }
 
-/// A store keys a page by the stored event it is (or is a part of): a part
-/// of a split answers its event's sequence, so a position counting plain
-/// sequences passes n once, not once per part; a page with no sequence is
-/// at 0, as an unset `uint64` was.
+/// A store keys a page by its sequence; a page with no sequence is at 0,
+/// as an unset `uint64` is.
 #[test]
 fn a_page_answers_the_plain_sequence_of_its_stored_event() {
-    let part = |sub| v1::EventPage {
-        sequence: Some(v1::Sequence {
-            sequence: 4,
-            sub,
-            sub_count: None,
-        }),
+    let page = v1::EventPage {
+        sequence: Some(v1::Sequence::at(4)),
         ..Default::default()
     };
-    assert_eq!(part(0).plain_sequence(), 4);
-    assert_eq!(part(2).plain_sequence(), 4);
+    assert_eq!(page.plain_sequence(), 4);
     assert_eq!(v1::EventPage::default().plain_sequence(), 0);
 }
 
+/// What waits in memory has a limit of bytes (C-2297). The names in an event's
+/// metadata are as long as their writer made them, and an event that is still the
+/// object it was made from is as large as any other: left out of its size, either
+/// would go past the limit with nothing saying so.
+#[test]
+fn a_pages_size_counts_its_metadata_and_its_event_whole() {
+    let size = |names: usize, event: crate::Any| {
+        let meta = v1::EventMeta {
+            rules_version: "v".repeat(names),
+            ..Default::default()
+        };
+        let page = v1::EventPage {
+            meta: Some(meta),
+            body: Some(v1::event_page::Body::Event(event)),
+            ..Default::default()
+        };
+        page.size()
+    };
+    let bytes = |length: usize| crate::Any {
+        value: vec![7; length].into(),
+        ..Default::default()
+    };
+    let object = |length: usize| {
+        crate::payload::made(String::new(), length, None, |length| {
+            vec![7; *length].into()
+        })
+    };
+    assert!(size(9000, bytes(0)) >= size(0, bytes(0)) + 9000);
+    assert_eq!(size(0, bytes(9000)), size(0, bytes(0)) + 9000);
+    assert_eq!(size(0, object(9000)), size(0, bytes(9000)));
+}
+
 /// A book's head and a snapshot's place are counted in plain sequences
-/// (positions and expected sequences never name a part): an unset one is
+/// (as positions and expected sequences are): an unset one is
 /// 0, as an unset `uint64` was, so a fresh stream's head is 0.
 #[test]
 fn a_book_answers_its_plain_head_and_a_snapshot_its_plain_place() {

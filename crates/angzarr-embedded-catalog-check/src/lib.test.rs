@@ -40,13 +40,14 @@
 //! sampled site.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use angzarr_embedded::angzarr_proto;
 use coded_diagnostic::build::SOURCE;
 use coded_diagnostic::catalog::{self, Catalog};
 use coded_diagnostic::{Arg, Diagnostic};
+use file_system::{Fs, Kind, Perms};
+use os::Mode;
 use test_dir::TestDir;
 
 /// A checked crate's exported en-US catalog: its package name and its text.
@@ -94,6 +95,14 @@ fn is_forwarded(code: &str) -> bool {
         .is_some_and(|rest| rest.starts_with('-'))
 }
 
+/// The real filesystem the workspace's files and a TestDir's are read and
+/// written through (rust-support's seam, CLAUDE.md, Layout), working in
+/// this crate's directory.
+fn real() -> file_system::Os {
+    file_system::Os::new(os::host(), Path::new(env!("CARGO_MANIFEST_DIR")))
+        .expect("the manifest directory is absolute")
+}
+
 fn crates_dir() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -123,9 +132,10 @@ fn package_name(manifest: &str) -> Option<String> {
 /// each one's package name, read from its manifest, and its directory.
 fn members() -> BTreeMap<String, PathBuf> {
     let mut out = BTreeMap::new();
-    for entry in fs::read_dir(crates_dir()).unwrap() {
-        let dir = entry.unwrap().path();
-        let Ok(manifest) = fs::read_to_string(dir.join("Cargo.toml")) else {
+    let (fs, crates) = (real(), crates_dir());
+    for entry in fs.read_dir(&crates).unwrap() {
+        let dir = crates.join(entry.name);
+        let Ok(manifest) = fs.read_to_string(&dir.join("Cargo.toml")) else {
             continue;
         };
         let name = package_name(&manifest)
@@ -142,22 +152,23 @@ fn members() -> BTreeMap<String, PathBuf> {
 /// writes it. Any other file there is a problem.
 fn catalogs(problems: &mut Vec<String>) -> BTreeMap<String, BTreeMap<String, String>> {
     let mut out = BTreeMap::new();
+    let fs = real();
     for (name, dir) in members() {
-        let Ok(locales) = fs::read_dir(dir.join("locales")) else {
+        let Ok(locales) = fs.read_dir(&dir.join("locales")) else {
             continue;
         };
         let mut by_locale = BTreeMap::new();
         for locale in locales {
-            let locale = locale.unwrap().path();
+            let locale = dir.join("locales").join(locale.name);
             let tag = locale.file_name().unwrap().to_string_lossy().into_owned();
             let file = locale.join(SOURCE);
-            for other in fs::read_dir(&locale).unwrap() {
-                let other = other.unwrap().path();
+            for other in fs.read_dir(&locale).unwrap() {
+                let other = locale.join(other.name);
                 if other != file {
                     problems.push(format!("{}: not {SOURCE}", other.display()));
                 }
             }
-            match fs::read_to_string(&file) {
+            match fs.read_to_string(&file) {
                 Ok(text) => {
                     by_locale.insert(tag, catalog::prefixed(&name, &text));
                 }
@@ -249,11 +260,11 @@ fn spec_keyed(d: &dyn Diagnostic, problems: &mut Vec<String>) {
 /// outside comments: each `code!("suffix")` there, under the crate's name
 /// `krate`, as the macro expands it.
 fn source_codes(krate: &str, dir: &Path) -> BTreeSet<String> {
-    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
-        for e in fs::read_dir(dir).unwrap() {
-            let p = e.unwrap().path();
-            if p.is_dir() {
-                walk(&p, out);
+    fn walk(fs: &dyn Fs, dir: &Path, out: &mut Vec<PathBuf>) {
+        for e in fs.read_dir(dir).unwrap() {
+            let p = dir.join(e.name);
+            if fs.metadata(&p).unwrap().kind == Kind::Dir {
+                walk(fs, &p, out);
             } else if p.extension().is_some_and(|x| x == "rs")
                 && !p.to_string_lossy().ends_with(".test.rs")
             {
@@ -262,10 +273,11 @@ fn source_codes(krate: &str, dir: &Path) -> BTreeSet<String> {
         }
     }
     let mut files = Vec::new();
-    walk(&dir.join("src"), &mut files);
+    let fs = real();
+    walk(&fs, &dir.join("src"), &mut files);
     let mut codes = BTreeSet::new();
     for file in files {
-        let text = fs::read_to_string(&file).unwrap();
+        let text = fs.read_to_string(&file).unwrap();
         let code: Vec<&str> = text
             .lines()
             .filter(|l| !l.trim_start().starts_with("//"))
@@ -392,8 +404,9 @@ fn every_checked_crate_exports_its_en_us_catalog() {
             .get(name)
             .unwrap_or_else(|| panic!("{name}: no crate of this workspace"));
         let path = dir.join("locales/en-US").join(SOURCE);
-        let file =
-            fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
+        let file = real()
+            .read_to_string(&path)
+            .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
         assert_eq!(
             text,
             catalog::prefixed(name, &file),
@@ -417,11 +430,18 @@ fn a_crates_codes_are_its_code_calls_under_its_name() {
     assert_eq!(found, ["one", "two-2", "three", "commented"]);
 
     let dir = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-codes"));
-    fs::create_dir_all(dir.join("src/inner")).unwrap();
-    fs::write(dir.join("src/lib.rs"), source).unwrap();
-    fs::write(dir.join("src/inner/deep.rs"), "code!(\"deep\")").unwrap();
-    fs::write(dir.join("src/lib.test.rs"), "code!(\"tested\")").unwrap();
-    fs::write(dir.join("src/notes.txt"), "code!(\"text\")").unwrap();
+    let fs = real();
+    fs.create_dir_all(&dir.join("src/inner"), Mode::DIR)
+        .unwrap();
+    for (file, text) in [
+        ("src/lib.rs", source),
+        ("src/inner/deep.rs", "code!(\"deep\")"),
+        ("src/lib.test.rs", "code!(\"tested\")"),
+        ("src/notes.txt", "code!(\"text\")"),
+    ] {
+        fs.write_atomic(&dir.join(file), text.as_bytes(), Perms::Exact(Mode::FILE))
+            .unwrap();
+    }
     let codes: Vec<String> = source_codes("my-crate", &dir).into_iter().collect();
     assert_eq!(
         codes,
@@ -488,9 +508,10 @@ fn every_core_key_is_forwarded_under_its_own_key() {
     for reason in core {
         let key = reason.as_str_name();
         let error = KernelError::Router(CodedError {
-            code: key.to_string(),
-            extras: [("type_url".to_string(), "/a.B".to_string())].into(),
-            grpc: angzarr_embedded::angzarr_router::error::GrpcCode::Internal,
+            errors: Vec::new(),
+            key: key.to_string(),
+            args: [("type_url".to_string(), "/a.B".to_string())].into(),
+            code: angzarr_embedded::angzarr_router::error::Code::Internal,
         });
         if error.code() != key {
             problems.push(format!("{key} is {}", error.code()));
@@ -597,11 +618,11 @@ fn router_problems(
     let mut problems = Vec::new();
     let mut raised = BTreeSet::new();
     for (site, error) in errors {
-        if !is_spec_key(&error.code) {
-            problems.push(format!("{site}: {} is no live key", error.code));
+        if !is_spec_key(&error.key) {
+            problems.push(format!("{site}: {} is no live key", error.key));
         }
-        raised.insert(error.code.clone());
-        raised.extend(error.extras.get("cause").cloned());
+        raised.insert(error.key.clone());
+        raised.extend(error.args.get("cause").cloned());
         let mut found = Vec::new();
         spec_keyed(&angzarr_embedded::KernelError::Router(error), &mut found);
         problems.extend(found.into_iter().map(|p| format!("{site}: {p}")));
@@ -637,11 +658,12 @@ fn every_router_raise_site_gives_its_keys_declared_args() {
 fn a_router_raise_site_off_its_key_is_caught() {
     use angzarr_embedded::angzarr_router::error::CodedError;
     let coded = |code: &str, args: &[(&str, &str)]| CodedError {
-        code: code.to_string(),
-        extras: (args.iter())
+        errors: Vec::new(),
+        key: code.to_string(),
+        args: (args.iter())
             .map(|(name, value)| (name.to_string(), value.to_string()))
             .collect(),
-        grpc: angzarr_embedded::angzarr_router::error::GrpcCode::Internal,
+        code: angzarr_embedded::angzarr_router::error::Code::Internal,
     };
     let errors = vec![
         (
@@ -722,14 +744,11 @@ fn a_spec_keyed_error_is_held_to_its_keys_args() {
     assert!(stray.is_empty(), "UNSPECIFIED is no live key: {stray:?}");
 }
 
-/// The kernel's codes were `angzarr-embedded-next-*` and are
-/// `angzarr-embedded-*`, the one rule being "strip `next-`"
-/// (docs/design/audit.md, *The renames of the kernel's codes*). The rule
-/// collides with nothing: no kernel code is left under the old
-/// prefix, in its source or any catalog; none lands under another checked
-/// crate's name (`angzarr-embedded-host-…`), where it would read as that
-/// crate's; and no two codes, the kernel's or another crate's, are the
-/// same, so no old code maps onto one that already meant something else.
+/// Why: a code names one error, and its prefix the crate that owns it. The
+/// kernel's name is the start of other crates' names
+/// (`angzarr-embedded-host-..`), so a code of its own could read as another
+/// crate's. None does, no code stands under `angzarr-embedded-next-`, which is
+/// no crate, and no two codes, the kernel's or another crate's, are the same.
 #[test]
 fn the_kernels_codes_lost_next_and_collide_with_nothing() {
     let kernel_name = angzarr_embedded::EN_US.0;
@@ -850,6 +869,11 @@ fn render(code: &str, args: &[(&str, Arg)], locale: &str) -> (String, Vec<String
             Arg::Uint(n) => FluentValue::from(*n),
             Arg::Str(s) => FluentValue::from(s.clone()),
             Arg::Nested(cause) => FluentValue::from(cause.code().to_string()),
+            Arg::List(errors) => FluentValue::from(
+                (errors.iter().map(|e| e.code()))
+                    .collect::<Vec<_>>()
+                    .join("; "),
+            ),
         };
         fluent.set(*name, value);
     }

@@ -2,8 +2,8 @@
 
 use std::collections::BTreeSet;
 
+use angzarr_ports::{StoredInstant as _, Timestamp};
 use angzarr_proto::v1::EventPage;
-use prost_types::Timestamp;
 
 /// Which pages of each selected stream a read answers (the query's
 /// `range`, `sequences` or `temporal`, without its transport).
@@ -39,9 +39,8 @@ impl Select {
         }
     }
 
-    /// Whether the selection keeps `page`, by the plain sequence of the
-    /// stored event it is: every part of a split, or none
-    /// (upcasting.md, section 7).
+    /// Whether the selection keeps `page`, by its plain sequence
+    /// or its time.
     pub fn keeps(&self, page: &EventPage) -> bool {
         match self {
             Select::All => true,
@@ -55,7 +54,7 @@ impl Select {
                 .meta
                 .as_ref()
                 .and_then(|meta| meta.recorded_at)
-                .is_some_and(|at| (at.seconds, at.nanos) <= (time.seconds, time.nanos)),
+                .is_some_and(|at| at.nearest() <= *time),
         }
     }
 }

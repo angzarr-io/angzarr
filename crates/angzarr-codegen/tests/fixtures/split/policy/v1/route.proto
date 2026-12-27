@@ -1,15 +1,20 @@
 syntax = "proto3";
 package split.policy.v1;
 import "io/angzarr/v1/options.proto";
+import "split/v1/depot.proto";
 
 // A policy in a package of its own, which declares no domain type: its
 // interface is its target's layer's.
 message RoutePolicy {
   option (io.angzarr.v1.component) = {
     component_name: "policy-depot-depot"
-    policy: {
-      output_aggregate: "depot"
-      sends: ["split.v1.Ship", "split.v1.RecordShipRefused"]
-    }
+    policy: {}
   };
+  message Follows {
+    split.v1.Shipped shipped = 1;
+  }
+  message Sends {
+    split.v1.Ship ship = 1;
+    split.v1.RecordShipRefused record_ship_refused = 2;
+  }
 }

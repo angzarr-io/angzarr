@@ -1,46 +1,53 @@
+use angzarr_embedded::testing::to_end;
+use angzarr_embedded::Settings;
+use angzarr_proto::time::{SignedDuration, WireTime};
 use std::path::{Path, PathBuf};
 
 use angzarr_embedded::v1::{command_page, ClientProvenance, CommandBook, CommandPage, Cover, Uuid};
 use angzarr_embedded::{
-    Answer, Any, Handled, KernelError, Misconfigured, Registry, Sampled, StoreError, Timestamp,
-    UpcastError, Upcaster,
+    Answer, Any, Handled, KernelError, Misconfigured, Registry, StoreError, Timestamp, UpcastError,
+    Upcaster,
 };
-use coded_diagnostic::Report;
 
 use super::*;
-use crate::config::HostConfig;
+use crate::config::{HostConfig, Languages};
+use crate::error::HostError;
 use crate::fake_child::{aggregate, config, mode, noted, SOCKETS};
+use crate::run::{run, run_with, RunApp};
+use coded_diagnostic::Report;
 use test_dir::TestDir;
 
 /// `body` stamped at the current version, written as `angzarr.yaml` into
 /// `dir`.
-fn written(dir: &Path, body: &str) -> PathBuf {
+pub(crate) fn written(dir: &Path, body: &str) -> PathBuf {
     let path = dir.join(crate::config::FILE_NAME);
-    std::fs::write(&path, crate::config::stamped(body)).unwrap();
+    crate::disk::write(&path, crate::config::stamped(body)).unwrap();
     path
 }
 
 /// [`run_with`] on `config`, in the built-in languages.
-async fn run_config(
+pub(crate) async fn run_config(
     config: &HostConfig,
     register: impl FnOnce(&mut Registry) -> Result<(), Misconfigured>,
-) -> Result<App, HostError> {
+) -> Result<RunApp, HostError> {
     run_with(
         config.clone(),
         SOCKETS,
         Languages::builtin(),
+        crate::disk::given(),
         crate::counted::current(),
+        crate::TokioTime::new(),
         register,
     )
     .await
 }
 
 /// A player aggregate served by the fake child.
-fn player_config() -> HostConfig {
+pub(crate) fn player_config() -> HostConfig {
     config(vec![aggregate("player", "PlayerAggregate", mode::SERVE)])
 }
 
-fn player() -> Cover {
+pub(crate) fn player() -> Cover {
     Cover {
         aggregate: "player".to_string(),
         root: Some(Uuid::from_bytes([0x0a; 16])),
@@ -48,7 +55,7 @@ fn player() -> Cover {
     }
 }
 
-fn sit_down(n: u8) -> CommandBook {
+pub(crate) fn sit_down(n: u8) -> CommandBook {
     CommandBook {
         cover: Some(player()),
         page: Some(CommandPage {
@@ -65,17 +72,13 @@ fn sit_down(n: u8) -> CommandBook {
     }
 }
 
-fn sampled(n: u8) -> Sampled {
-    Sampled {
-        now: Timestamp {
-            seconds: i64::from(n),
-            nanos: 0,
-        },
-        command_id: Uuid::from_bytes([0x70 | n; 16]),
-    }
+/// A kernel of `app`'s settings, as a host builds one: what the settings an
+/// App was given come to.
+pub(crate) fn kernel<R: crate::Stores>(app: &App<R>) -> angzarr_embedded::Kernel {
+    angzarr_embedded::Kernel::new(Arc::clone(&app.opening.settings))
 }
 
-fn nothing(_: &mut Registry) -> Result<(), Misconfigured> {
+pub(crate) fn nothing(_: &mut Registry) -> Result<(), Misconfigured> {
     Ok(())
 }
 
@@ -98,7 +101,7 @@ async fn run_handles_a_command_for_a_remote_aggregate() {
     config.store.in_memory = true;
     let app = run_config(&config, nothing).await.expect("the app runs");
     assert!(matches!(
-        app.handle(sit_down(1), &sampled(1)).await,
+        app.handle(sit_down(1)).await,
         Ok(Answer::Accepted(Handled::Applied(_)))
     ));
     let events: Vec<_> = app
@@ -110,28 +113,32 @@ async fn run_handles_a_command_for_a_remote_aggregate() {
         .collect();
     assert_eq!(events, [Some(noted(0))]);
     assert_eq!(
-        app.shutdown().await.children,
-        vec![("player".to_string(), ChildExit::Exited(Some(0)))]
+        app.shutdown(std::time::Duration::ZERO).await.children,
+        vec![("PlayerAggregate".to_string(), ChildExit::Exited(Some(0)))]
     );
 }
 
-/// The application's purge is the kernel's: a purge the host makes appends
-/// the tombstone through the same call that announces it to the registry's
-/// projectors, so no embedder purges on the store behind the kernel's back.
+/// The application's purge is the kernel's: a purge the host makes removes
+/// the stream's events and appends its tombstone, which its readers are
+/// then handed as any event, so no embedder purges on the store behind the
+/// kernel's back.
 #[cfg(feature = "purge")]
 #[tokio::test(flavor = "multi_thread")]
 async fn purge_removes_the_streams_events_and_leaves_its_tombstone() {
     let mut config = player_config();
     config.store.in_memory = true;
     let app = run_config(&config, nothing).await.expect("the app runs");
-    app.handle(sit_down(1), &sampled(1)).await.unwrap();
+    app.handle(sit_down(1)).await.unwrap();
     let head = app.events(&player()).await.unwrap().len() as u64;
 
-    let removed = app.purge(&player(), head, &sampled(2)).await.unwrap();
+    let removed = app
+        .purge(&player(), head, &Uuid::from_bytes([0x70; 16]))
+        .await
+        .unwrap();
     assert_eq!(removed, head);
     let pages = app.events(&player()).await.unwrap();
     assert!(angzarr_ports::tombstone::is(pages.last().unwrap()));
-    app.shutdown().await;
+    app.shutdown(std::time::Duration::ZERO).await;
 }
 
 /// The stream an aggregate's upcaster covers is read through it, as every other
@@ -146,7 +153,7 @@ async fn events_are_read_through_the_aggregates_upcaster() {
             "player",
             Upcaster::new("player-upcaster", "player").on_event(
                 "test.player.v1.Noted",
-                &["test.player.v1.NotedAgain"],
+                "test.player.v1.NotedAgain",
                 |old| {
                     Ok(Any {
                         type_url: "/test.player.v1.NotedAgain".to_string(),
@@ -159,7 +166,7 @@ async fn events_are_read_through_the_aggregates_upcaster() {
     })
     .await
     .expect("the app runs");
-    app.handle(sit_down(1), &sampled(1)).await.unwrap();
+    app.handle(sit_down(1)).await.unwrap();
     let read: Vec<_> = app
         .events(&player())
         .await
@@ -174,7 +181,7 @@ async fn events_are_read_through_the_aggregates_upcaster() {
             ..noted(0)
         })]
     );
-    app.shutdown().await;
+    app.shutdown(std::time::Duration::ZERO).await;
 }
 
 /// A read from a sequence on (a catch-up resuming from its watermark)
@@ -196,7 +203,7 @@ async fn events_from_a_sequence_upcast_only_the_pages_from_it() {
             "player",
             Upcaster::new("player-upcaster", "player").on_event(
                 "test.player.v1.Noted",
-                &["test.player.v1.NotedAgain"],
+                "test.player.v1.NotedAgain",
                 move |old| {
                     counted.fetch_add(1, Ordering::SeqCst);
                     Ok(Any {
@@ -211,7 +218,7 @@ async fn events_from_a_sequence_upcast_only_the_pages_from_it() {
     .await
     .expect("the app runs");
     for n in 1..=3 {
-        app.handle(sit_down(n), &sampled(n)).await.unwrap();
+        app.handle(sit_down(n)).await.unwrap();
     }
     let upcast_by = |before: usize| upcast.load(Ordering::SeqCst) - before;
 
@@ -233,11 +240,11 @@ async fn events_from_a_sequence_upcast_only_the_pages_from_it() {
     let before = upcast.load(Ordering::SeqCst);
     assert_eq!(app.events_from(&player(), 3).await.unwrap(), []);
     assert_eq!(upcast_by(before), 0, "past the head: nothing read");
-    app.shutdown().await;
+    app.shutdown(std::time::Duration::ZERO).await;
 }
 
 /// A rule that fails on a stored event is a refused read, named for its
-/// stream, never the event skipped or handed on as it was stored.
+/// stream and the event's sequence (C-2254), never the event skipped or handed on as it was stored.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stream_whose_rule_fails_is_a_refused_read() {
     let mut config = player_config();
@@ -247,7 +254,7 @@ async fn a_stream_whose_rule_fails_is_a_refused_read() {
             "player",
             Upcaster::new("player-upcaster", "player").on_event(
                 "test.player.v1.Noted",
-                &["test.player.v1.NotedAgain"],
+                "test.player.v1.NotedAgain",
                 |_| Err(UpcastError::AnswerKeys),
             ),
         )?;
@@ -255,417 +262,168 @@ async fn a_stream_whose_rule_fails_is_a_refused_read() {
     })
     .await
     .expect("the app runs");
-    app.handle(sit_down(1), &sampled(1)).await.unwrap();
-    assert!(matches!(
-        app.events(&player()).await,
-        Err(KernelError::Upcast {
-            error: UpcastError::AnswerKeys,
-            ..
-        })
-    ));
-    app.shutdown().await;
+    app.handle(sit_down(1)).await.unwrap();
+    use angzarr_embedded::coded_diagnostic::Diagnostic as _;
+    let refused = app.events(&player()).await.expect_err("the rule's failure");
+    let shown = refused.to_string();
+    assert!(shown.contains(" sequence=0 "), "{shown}");
+    let KernelError::Upcast {
+        error: UpcastError::OfEvent { sequence: 0, error },
+        ..
+    } = refused
+    else {
+        panic!("the event's: {shown}")
+    };
+    let UpcastError::Rule { source, error } = *error else {
+        panic!("the rule's failure: {shown}")
+    };
+    assert_eq!(source, "test.player.v1.Noted");
+    assert_eq!(error.code(), "angzarr-embedded-upcast-answer-keys");
+    app.shutdown(std::time::Duration::ZERO).await;
 }
 
-/// `register` is called with the remote aggregates already registered, and
-/// what it registers is the kernel's too.
-#[tokio::test(flavor = "multi_thread")]
-async fn run_calls_register_for_the_in_process_aggregates() {
+/// The player's application, its upcaster registered by `register`.
+async fn upcast_through(
+    register: impl FnOnce(&mut Registry) -> Result<(), Misconfigured>,
+) -> RunApp {
     let mut config = player_config();
     config.store.in_memory = true;
-    let app = run_config(&config, |registry: &mut Registry| {
-        assert_eq!(
-            registry
-                .command_handler("player", NoHandler, fixtures::descriptor("player"))
-                .err(),
-            Some(Misconfigured::AlreadyRegistered {
-                aggregate: "player".to_string(),
-            }),
-            "the remote aggregate is registered before register runs"
-        );
+    (run_config(&config, register).await).expect("the app runs")
+}
+
+/// Why: a reader outside the kernel (a gRPC read) is handed what the App
+/// answers here: a stored older shape as the current one, its sequence and
+/// meta kept; a failing rule the upcaster's bug, INTERNAL under its own
+/// code, so the reader stops rather than skip the event; and an upcaster
+/// that cannot be reached (here a sidecar never described) UNAVAILABLE under
+/// the spec's key, to retry, never the stored shape in its place.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_readers_pages_are_upcast_or_refused_as_the_kernels_are() {
+    const NOTED: &str = "test.player.v1.Noted";
+    const AGAIN: &str = "test.player.v1.NotedAgain";
+    let ruled = |rule: fn(&Any) -> Result<Any, UpcastError>| {
+        upcast_through(move |registry: &mut Registry| {
+            let upcaster = Upcaster::new("player-upcaster", "player");
+            registry.upcast_with("player", upcaster.on_event(NOTED, AGAIN, rule))?;
+            Ok(())
+        })
+    };
+    let stored = |sequence, type_name: &str| EventPage {
+        sequence: Some(angzarr_embedded::v1::Sequence::at(sequence)),
+        body: Some(angzarr_embedded::v1::event_page::Body::Event(Any {
+            type_url: format!("/{type_name}"),
+            value: vec![7].into(),
+        })),
+        meta: Some(angzarr_embedded::v1::EventMeta {
+            rules_version: format!("player-{sequence}"),
+            ..Default::default()
+        }),
+    };
+    let pages = vec![stored(4, AGAIN), stored(5, NOTED)];
+
+    let app = ruled(|old| {
+        Ok(Any {
+            type_url: format!("/{AGAIN}"),
+            value: old.value.clone(),
+        })
+    })
+    .await;
+    let read = app.upcast_pages("player", pages.clone()).await;
+    assert_eq!(read, Ok(vec![stored(4, AGAIN), stored(5, AGAIN)]));
+    app.shutdown(std::time::Duration::ZERO).await;
+
+    let app = ruled(|_| {
+        Err(UpcastError::Rule {
+            source: NOTED.to_string(),
+            error: Report::new("player-unnotable"),
+        })
+    })
+    .await;
+    let refused = app.upcast_pages("player", pages.clone()).await;
+    let refused = refused.expect_err("the rule fails");
+    assert_eq!(
+        refused.code,
+        angzarr_embedded::angzarr_router::error::Code::Internal
+    );
+    assert_eq!(refused.key, "angzarr-embedded-upcast-rule");
+    assert_eq!(refused.args["sequence"], "5");
+    app.shutdown(std::time::Duration::ZERO).await;
+
+    let app = upcast_through(|registry: &mut Registry| {
+        let sidecar = Upcaster::new("player-upcaster", "player");
+        registry.upcast_sidecar("player", "player-upcaster", sidecar)?;
         Ok(())
     })
-    .await
-    .unwrap();
-    assert_eq!(
-        app.registry().catalog().aggregates().collect::<Vec<_>>(),
-        ["player"],
-        "the app's registry is the one run filled"
-    );
-    drop(app);
+    .await;
+    let refused = app.upcast_pages("player", pages).await;
+    let refused = refused.expect_err("never described");
+    assert_eq!(refused.key, "ANGZARR_REASON_UPCASTER_UNAVAILABLE");
+    assert_eq!(refused.args["component"], "player");
+    app.shutdown(std::time::Duration::ZERO).await;
 }
 
-/// The SQLite store is at the config's path: what one run wrote, the next
-/// reads, and the next command reaches the child with it.
+/// Why: the owner's ruling: the host supplies the spawner and
+/// angzarr starts no runtime, thread or task of its own, so there is no
+/// default to fall back on. An application built without one is refused
+/// at start, keyed, never left to run on an executor it was not given;
+/// the stores its set opened are closed again (and its host's children
+/// stopped) first.
 #[tokio::test(flavor = "multi_thread")]
-async fn the_store_is_the_configured_sqlite_file() {
-    let dir = TestDir::new("angzarr-host-app");
-    let mut config = player_config();
-    config.store.path = dir.join("app.db");
-    config.store.in_memory = false;
-    let app = run_config(&config, nothing).await.unwrap();
-    app.handle(sit_down(1), &sampled(1)).await.unwrap();
-    drop(app);
-    assert!(dir.join("app.db").exists());
-    let app = run_config(&config, nothing).await.unwrap();
-    app.handle(sit_down(2), &sampled(2)).await.unwrap();
-    let events: Vec<_> = app
-        .events(&player())
-        .await
-        .unwrap()
-        .into_iter()
-        .map(|p| angzarr_embedded::angzarr_router::page_event(&p).cloned())
-        .collect();
-    assert_eq!(events, [Some(noted(0)), Some(noted(1))]);
-    drop(app);
-}
-
-/// The kernel the app hands out does with an event handler's failure what
-/// the config's `handlers` mapping says (decision 14.163), its defaults
-/// (PARK, a bound of 100) when it is left out: a host's config is where
-/// an operator chooses the setting.
-#[tokio::test(flavor = "multi_thread")]
-async fn the_kernel_follows_the_configs_failure_setting() {
-    use angzarr_embedded::OnHandlerFailure;
-    let dir = TestDir::new("angzarr-host-app");
-    let path = written(&dir, "store:\n  in_memory: true\n");
-    let app = run(&path, SOCKETS, crate::counted::current(), nothing)
-        .await
-        .unwrap();
-    let setting = app.kernel().failure_setting("any");
-    assert_eq!(setting.mode, OnHandlerFailure::Park);
-    assert_eq!(setting.park_bound.get(), 100);
-    drop(app);
-    let body =
-        "store:\n  in_memory: true\nhandlers:\n  on_handler_failure: halt\n  park_bound: 3\n";
-    let path = written(&dir, body);
-    let app = run(&path, SOCKETS, crate::counted::current(), nothing)
-        .await
-        .unwrap();
-    let setting = app.kernel().failure_setting("any");
-    assert_eq!(setting.mode, OnHandlerFailure::Halt);
-    assert_eq!(setting.park_bound.get(), 3);
-    drop(app);
-}
-
-/// The kernel the app hands out retries a step's retryable failure as the
-/// config's `retry` says, its defaults (the kernel's) when it is left
-/// out: retrying is on with no config.
-#[tokio::test(flavor = "multi_thread")]
-async fn the_kernel_follows_the_configs_retry_setting() {
-    use angzarr_embedded::OnRetryable;
-    use std::time::Duration;
-    let dir = TestDir::new("angzarr-host-app");
-    let path = written(&dir, "store:\n  in_memory: true\n");
-    let app = run(&path, SOCKETS, crate::counted::current(), nothing)
-        .await
-        .unwrap();
-    assert_eq!(app.kernel().retryable(), OnRetryable::default());
-    drop(app);
-    let path = written(
-        &dir,
-        "store:\n  in_memory: true\nretry:\n  max_retries: 5\n  max_race_runs: 4\n  \
-         initial_backoff_ms: 50\n  multiplier: 3.0\n  max_backoff_ms: 1000\n  jitter: 0.5\n",
-    );
-    let app = run(&path, SOCKETS, crate::counted::current(), nothing)
-        .await
-        .unwrap();
-    assert_eq!(
-        app.kernel().retryable(),
-        OnRetryable {
-            max_retries: 5,
-            max_race_runs: std::num::NonZeroU32::new(4).unwrap(),
-            initial_backoff: Duration::from_millis(50),
-            multiplier: 3.0,
-            max_backoff: Duration::from_millis(1_000),
-            jitter: 0.5,
-        }
-    );
-    drop(app);
-}
-
-/// The kernel the app hands out stores snapshots as the config's
-/// `store.snapshots` says: one at every write when it is left out.
-#[tokio::test(flavor = "multi_thread")]
-async fn the_kernel_follows_the_configs_snapshot_setting() {
-    use angzarr_embedded::SnapshotPolicy;
-    use std::num::NonZeroU64;
-    let dir = TestDir::new("angzarr-host-app");
-    let path = written(&dir, "store:\n  in_memory: true\n");
-    let app = run(&path, SOCKETS, crate::counted::current(), nothing)
-        .await
-        .unwrap();
-    assert_eq!(app.kernel().snapshots(), &SnapshotPolicy::default());
-    drop(app);
-    let path = written(
-        &dir,
-        "store:\n  in_memory: true\n  snapshots:\n    every: 3\n    aggregate:\n      \
-         table:\n        every: 7\n",
-    );
-    let app = run(&path, SOCKETS, crate::counted::current(), nothing)
-        .await
-        .unwrap();
-    let n = |events: u64| NonZeroU64::new(events).unwrap();
-    assert_eq!(
-        app.kernel().snapshots(),
-        &SnapshotPolicy::every(n(3)).aggregate("table", n(7))
-    );
-    drop(app);
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_missing_config_is_unreadable() {
-    let dir = TestDir::new("angzarr-host-app");
-    let path = dir.join("angzarr.yaml");
-    assert_eq!(
-        run(&path, SOCKETS, crate::counted::current(), nothing)
-            .await
-            .err(),
-        Some(HostError::ConfigUnreadable {
-            path: path.display().to_string(),
-            kind: "NotFound".to_string(),
-            ext_err_txt: std::io::Error::from_raw_os_error(libc::ENOENT).to_string(),
-        })
-    );
-}
-
-/// A config that does not load is invalid, its cause the reader's error:
-/// an unknown key at its key path, YAML the reader does not take (the old
-/// TOML among it) and a file of a newer version.
-#[tokio::test(flavor = "multi_thread")]
-async fn an_invalid_config_is_refused_where_it_goes_wrong() {
-    let dir = TestDir::new("angzarr-host-app");
-    let path = written(&dir, "store:\n  in_memory: true\n  lanuch: 1\n");
-    let refused = run(&path, SOCKETS, crate::counted::current(), nothing)
-        .await
-        .err();
-    assert!(
-        matches!(
-            &refused,
-            Some(HostError::ConfigInvalid { path: at, cause })
-                if *at == path.display().to_string()
-                    && cause.to_string().starts_with("angzarr-yaml-load-failed-at ")
-                    && cause.to_string().contains("problem.key_path=store.lanuch")
-        ),
-        "{refused:?}"
-    );
-    for text in ["[[aggregate]\n", "schema_version: 8\n"] {
-        std::fs::write(&path, text).unwrap();
-        assert!(
-            matches!(
-                run(&path, SOCKETS, crate::counted::current(), nothing)
-                    .await
-                    .err(),
-                Some(HostError::ConfigInvalid { .. })
-            ),
-            "{text:?}"
-        );
-    }
-}
-
-/// A config in hand runs as the same config read from its file does.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_config_in_hand_runs_as_its_file_does() {
-    use angzarr_embedded::OnHandlerFailure;
-    let dir = TestDir::new("angzarr-host-app");
-    let body = "store:\n  in_memory: true\nhandlers:\n  on_handler_failure: skip\n";
-    let path = written(&dir, body);
-    let text = std::fs::read_to_string(&path).unwrap();
-    let config = crate::config::parse(&text, "angzarr.yaml").unwrap();
-    let from_file = run(&path, SOCKETS, crate::counted::current(), nothing)
-        .await
-        .unwrap();
-    let in_hand = run_config(&config, nothing).await.unwrap();
-    let mode = |app: &App<_>| app.kernel().failure_setting("any").mode;
-    assert_eq!(mode(&in_hand), OnHandlerFailure::Skip);
-    assert_eq!(mode(&in_hand), mode(&from_file));
-    assert_eq!(in_hand.kernel().retryable(), from_file.kernel().retryable());
-}
-
-/// A component in a language the application did not load is refused
-/// before anything starts, with its key path and the languages loaded; the
-/// application that loads the language runs (owner ruling, 2026-10-31:
-/// `language` is a closed set, populated by the languages loaded).
-#[tokio::test(flavor = "multi_thread")]
-async fn a_language_not_loaded_is_refused_and_one_loaded_runs() {
-    use crate::config::{Language, Languages};
-    let dir = TestDir::new("angzarr-host-app");
-    let path = written(
-        &dir,
-        "component:\n  - name: table\n    kind: aggregate\n    language: rustacean\n\
-         store:\n  in_memory: true\n",
-    );
-    let refused = run(&path, SOCKETS, crate::counted::current(), nothing)
+async fn an_app_without_a_spawner_is_refused_when_built() {
+    let stores = crate::stores::tests::Opening::default();
+    let refused = App::builder(stores.clone(), Registry::new(), crate::TokioTime::new())
+        .start()
         .await
         .err();
     assert_eq!(
         refused,
-        Some(HostError::UnknownLanguage {
-            component: "table".to_string(),
-            language: "rustacean".to_string(),
-            loaded: "python,rust".to_string(),
+        Some(HostError::Register {
+            cause: coded_diagnostic::Report::of(&Misconfigured::NoSpawner)
         })
     );
-    let languages = Languages::builtin().with(Language::in_process("rustacean"));
-    let app = run_with_languages(
-        &path,
-        SOCKETS,
-        languages,
-        crate::counted::current(),
-        |registry: &mut Registry| {
-            registry.command_handler("table", NoHandler, fixtures::descriptor("table"))?;
-            Ok(())
-        },
-    )
-    .await;
-    assert!(app.is_ok(), "{:?}", app.err());
+    assert_eq!(stores.closes(), 1, "its stores closed again");
 }
 
-/// Why: the owner's ruling (2026-12-12): the host supplies the spawner and
-/// angzarr starts no runtime, thread or task of its own, so there is no
-/// default to fall back on. An application built without one is refused
-/// at start, keyed, never left to run on an executor it was not given;
-/// its stores are closed again (and its host's children stopped) first.
+/// A read of a stream that names an edition is refused as an input to it is
+/// (C-2291): no edition is known, and an empty answer would say there is one
+/// with nothing in it.
 #[tokio::test(flavor = "multi_thread")]
-async fn an_app_without_a_spawner_is_refused_when_built() {
-    use angzarr_embedded::angzarr_ports::memory::MemoryStore;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::Arc;
-    let closed = Arc::new(AtomicBool::new(false));
-    let closing = closed.clone();
-    let stores = OneStore::closing(MemoryStore::new(), move |_: MemoryStore| {
-        closing.store(true, Ordering::SeqCst);
-        std::future::ready(Ok(()))
-    });
-    let refused = App::builder(stores, Registry::new()).start().await.err();
-    assert_eq!(refused, Some(Misconfigured::NoSpawner));
-    assert!(closed.load(Ordering::SeqCst), "its stores closed again");
-}
-
-/// Why: the owner's ruling (2026-12-12): `run` is the generated main's one
-/// call, and every task it runs is the host's. The config's read, which
-/// blocks, is handed to the host's spawner, counted, never to a blocking
-/// pool or a thread of angzarr's; so is the watch of its store's write lock
-/// (the wedge bound, decision 14.164), which its SQLite store has. An
-/// application of in-process components only runs nothing else off its
-/// caller.
-#[tokio::test(flavor = "multi_thread")]
-async fn run_hands_its_config_read_to_the_hosts_spawner() {
-    let dir = TestDir::new("angzarr-host-app");
-    let path = written(
-        &dir,
-        "component:\n  - name: table\n    kind: aggregate\n    language: rust\n\
-         store:\n  in_memory: true\n",
-    );
-    let counting = crate::counted::Counting::on(tokio::runtime::Handle::current());
-    let app = run(
-        &path,
-        SOCKETS,
-        counting.clone(),
-        |registry: &mut Registry| {
-            registry.command_handler("table", NoHandler, fixtures::descriptor("table"))?;
-            Ok(())
-        },
-    )
-    .await;
-    assert!(app.is_ok(), "{:?}", app.err());
-    assert_eq!(
-        counting.spawned(),
-        2,
-        "the config's read, and the wedge bound's watch"
-    );
-}
-
-/// A store that cannot be opened fails the run, its cause the kernel's
-/// store error; the children started are stopped.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_store_that_cannot_open_fails_the_run() {
-    let dir = TestDir::new("angzarr-host-app");
-    let mut config = player_config();
-    config.store.path = dir.join("no/such/dir/app.db");
-    config.store.in_memory = false;
-    let failed = run_config(&config, nothing).await.err();
-    assert!(
-        matches!(&failed, Some(HostError::Store { cause }) if cause != &Report::new("")),
-        "{failed:?}"
-    );
-}
-
-/// A handler registering nothing useful: only its name is asked for.
-struct NoHandler;
-
-impl angzarr_embedded::angzarr_router::router::CommandHandler for NoHandler {
-    fn name(&self) -> &str {
-        "none"
-    }
-
-    fn command_types(&self) -> Vec<String> {
-        Vec::new()
-    }
-
-    async fn handle(
-        &self,
-        _: &angzarr_embedded::angzarr_router::cpb::HandleRequest,
-    ) -> Result<
-        angzarr_embedded::angzarr_router::cpb::HandleResponse,
-        angzarr_embedded::angzarr_router::error::CodedError,
-    > {
-        unreachable!("never registered")
-    }
-
-    async fn record(
-        &self,
-        _: &angzarr_embedded::angzarr_router::cpb::RecordRequest,
-    ) -> Result<
-        angzarr_embedded::angzarr_router::cpb::RecordResponse,
-        angzarr_embedded::angzarr_router::error::CodedError,
-    > {
-        unreachable!("never registered")
-    }
-}
-
-/// The application ends an edition as the kernel does (decision 14.129):
-/// every stream forked in it gets its `EditionEnded`, and main is never
-/// written, so an embedder ends one without reaching behind the kernel to
-/// the store.
-#[tokio::test(flavor = "multi_thread")]
-async fn ending_an_edition_ends_its_forked_streams_and_leaves_main() {
-    use angzarr_embedded::angzarr_ports::{StreamRef, Write};
+async fn a_read_that_names_an_edition_is_refused() {
     let mut config = player_config();
     config.store.in_memory = true;
     let app = run_config(&config, nothing).await.expect("the app runs");
-    app.handle(sit_down(1), &sampled(1)).await.unwrap();
-    let forked = Cover {
-        edition: Some("what-if".to_string()),
+    let edition = "what-if".to_string();
+    let stream = Cover {
+        edition: Some(edition.clone()),
         ..player()
     };
-    let fork = EventPage {
-        sequence: Some(angzarr_embedded::v1::Sequence::at(1)),
-        body: Some(angzarr_embedded::v1::event_page::Body::MetaEvent(
-            angzarr_embedded::v1::MetaEvent {
-                kind: Some(angzarr_embedded::v1::meta_event::Kind::Created(
-                    angzarr_embedded::v1::EditionCreated { parent: None },
-                )),
-            },
-        )),
-        meta: None,
-    };
-    let stream = StreamRef::try_from(&forked).unwrap();
-    let store = app.stores().store(&()).await.unwrap();
-    let write = Write::append("player", stream, 1, std::slice::from_ref(&fork));
-    store.write(write).await.unwrap();
+    let unknown = angzarr_embedded::Malformed::UnknownEdition { edition };
+    assert_eq!(
+        app.events(&stream).await,
+        Err(KernelError::Malformed(unknown))
+    );
+    app.shutdown(std::time::Duration::ZERO).await;
+}
 
-    assert_eq!(app.end_edition("what-if", &sampled(2)).await.unwrap(), 1);
-    let last = app.events(&forked).await.unwrap().pop().unwrap();
-    assert!(matches!(
-        last.body,
-        Some(angzarr_embedded::v1::event_page::Body::MetaEvent(
-            angzarr_embedded::v1::MetaEvent {
-                kind: Some(angzarr_embedded::v1::meta_event::Kind::Ended(_))
-            }
-        ))
-    ));
-    assert_eq!(app.events(&player()).await.unwrap().len(), 1, "main");
-    app.shutdown().await;
+/// A purge that names an edition is refused, whether this build can purge or
+/// not: nothing of a trial is there to remove, and "0 removed" would say it is
+/// gone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_purge_that_names_an_edition_is_refused() {
+    let mut config = player_config();
+    config.store.in_memory = true;
+    let app = run_config(&config, nothing).await.expect("the app runs");
+    let edition = "what-if".to_string();
+    let stream = Cover {
+        edition: Some(edition.clone()),
+        ..player()
+    };
+    let unknown = angzarr_embedded::Malformed::UnknownEdition { edition };
+    assert_eq!(
+        app.purge(&stream, 0, &Uuid::from_bytes([0x70; 16])).await,
+        Err(Failure::Kernel(KernelError::Malformed(unknown)))
+    );
+    app.shutdown(std::time::Duration::ZERO).await;
 }
 
 /// The App is shared by every task that sends it commands, and by the
@@ -677,20 +435,21 @@ fn the_app_is_shareable() {
 }
 
 /// In-process aggregates for the concurrency and exposure tests,
-/// hand-written as the router's `CommandHandler`, and the books they take.
-mod fixtures {
+/// hand-written `CommandHandlerService`s, and the books they take.
+pub(crate) mod fixtures {
     use std::sync::{Condvar, Mutex};
     use std::time::Duration;
 
+    use angzarr_embedded::angzarr_router::cpb::CommandHandlerService;
     use angzarr_embedded::angzarr_router::cpb::{
         handle_response, Accepted, HandleRequest, HandleResponse, RecordRequest, RecordResponse,
     };
     use angzarr_embedded::angzarr_router::error::CodedError;
-    use angzarr_embedded::angzarr_router::router::CommandHandler;
+    use angzarr_embedded::angzarr_router::send::BoxFuture;
+    use angzarr_embedded::angzarr_router::Deadline;
     use angzarr_embedded::v1::{
         command_page, component_descriptor, AggregateDescriptor, ClientProvenance, CommandBook,
-        CommandPage, ComponentDescriptor, ComponentKind, Cover, ProcessManagerDescriptor,
-        StateDescriptor, Uuid,
+        CommandPage, ComponentDescriptor, Cover, StateDescriptor, Uuid,
     };
     use angzarr_embedded::Any;
 
@@ -734,43 +493,28 @@ mod fixtures {
 
     /// An aggregate's descriptor, as angzarr-build generates it.
     pub fn descriptor(name: &str) -> ComponentDescriptor {
-        descriptor_of(name, ComponentKind::Aggregate, &[])
-    }
-
-    /// An aggregate's descriptor of `kind` (an aggregate, or a process manager
-    /// started by `starting`), as angzarr-build generates it.
-    pub fn descriptor_of(
-        name: &str,
-        kind: ComponentKind,
-        starting: &[&str],
-    ) -> ComponentDescriptor {
-        let state = Some(StateDescriptor {
-            type_name: format!("test.{name}.v1.State"),
-        });
-        let aggregate = name.to_string();
-        let kind = match kind {
-            ComponentKind::ProcessManager => {
-                component_descriptor::Kind::ProcessManager(ProcessManagerDescriptor {
-                    aggregate,
-                    state,
-                    starting_types: starting.iter().map(|t| t.to_string()).collect(),
-                    ..ProcessManagerDescriptor::default()
-                })
-            }
-            _ => component_descriptor::Kind::Aggregate(AggregateDescriptor {
-                aggregate,
-                state,
-                commands: vec![angzarr_embedded::v1::CommandDescriptor {
-                    type_name: "test.meet.v1.Meet".to_string(),
-                    emits: [MET, ALONE]
-                        .iter()
-                        .map(|e| e.trim_start_matches('/').to_string())
-                        .collect(),
-                    ..Default::default()
-                }],
-                ..AggregateDescriptor::default()
+        let kind = component_descriptor::Kind::Aggregate(AggregateDescriptor {
+            aggregate: name.to_string(),
+            state: Some(StateDescriptor {
+                type_name: format!("test.{name}.v1.State"),
             }),
-        };
+            // The tests' own command, and one of its aggregate's alone,
+            // which a policy's output names it by.
+            commands: [
+                "test.meet.v1.Meet".to_string(),
+                format!("test.{name}.v1.Meet"),
+            ]
+            .map(|type_name| angzarr_embedded::v1::CommandDescriptor {
+                type_name,
+                emits: [MET, ALONE]
+                    .iter()
+                    .map(|e| e.trim_start_matches('/').to_string())
+                    .collect(),
+                ..Default::default()
+            })
+            .to_vec(),
+            ..AggregateDescriptor::default()
+        });
         ComponentDescriptor {
             name: name.to_string(),
             rules_version: VERSION.to_string(),
@@ -779,7 +523,7 @@ mod fixtures {
     }
 
     /// One event, `type_url`.
-    fn decided(type_url: &str, rules_version: &str) -> HandleResponse {
+    pub fn decided(type_url: &str, rules_version: &str) -> HandleResponse {
         HandleResponse {
             answer: Some(handle_response::Answer::Accepted(Accepted {
                 events: vec![any(type_url)],
@@ -833,27 +577,29 @@ mod fixtures {
     /// when it waited out [`WITHIN`] alone.
     pub struct Meeting(pub std::sync::Arc<Rendezvous>);
 
-    impl CommandHandler for Meeting {
-        fn name(&self) -> &str {
-            "Meeting"
+    impl CommandHandlerService for Meeting {
+        fn handle<'a>(
+            &'a self,
+            _: &'a HandleRequest,
+            _deadline: Deadline,
+        ) -> BoxFuture<'a, Result<HandleResponse, CodedError>> {
+            Box::pin(async move {
+                let met = self.0.meet();
+                Ok(decided(if met { MET } else { ALONE }, VERSION))
+            })
         }
 
-        fn command_types(&self) -> Vec<String> {
-            vec!["test.meet.v1.Meet".to_string()]
-        }
-
-        async fn handle(&self, _: &HandleRequest) -> Result<HandleResponse, CodedError> {
-            let met = self.0.meet();
-            Ok(decided(if met { MET } else { ALONE }, VERSION))
-        }
-
-        async fn record(&self, req: &RecordRequest) -> Result<RecordResponse, CodedError> {
-            no_facts(req)
+        fn record<'a>(
+            &'a self,
+            req: &'a RecordRequest,
+            _deadline: Deadline,
+        ) -> BoxFuture<'a, Result<RecordResponse, CodedError>> {
+            Box::pin(async move { no_facts(req) })
         }
     }
 }
 
-/// The App's async API, shared (red, design-by-test, 2026-10-30): commands
+/// The App's async API, shared: commands
 /// for different streams run at once, forced by handlers that can only
 /// finish together. One stream's commands race optimistically, as the
 /// kernel's tests show (`src/concurrency.test.rs` in angzarr-embedded).
@@ -902,7 +648,9 @@ mod concurrency {
         let app = run(
             in_memory(&dir, &["left", "right"]),
             SOCKETS,
+            crate::disk::given(),
             crate::counted::current(),
+            crate::TokioTime::new(),
             move |registry: &mut Registry| {
                 for aggregate in ["left", "right"] {
                     registry.command_handler(
@@ -920,7 +668,7 @@ mod concurrency {
         let send = |aggregate: &'static str, n: u8| {
             let app = app.clone();
             tokio::spawn(async move {
-                app.handle(book(aggregate, 1, n, "/test.meet.v1.Meet"), &sampled(n))
+                app.handle(book(aggregate, 1, n, "/test.meet.v1.Meet"))
                     .await
             })
         };
@@ -951,7 +699,9 @@ mod concurrency {
         let app = run(
             in_memory(&dir, &["left"]),
             SOCKETS,
+            crate::disk::given(),
             crate::counted::current(),
+            crate::TokioTime::new(),
             move |registry: &mut Registry| {
                 registry.command_handler("left", Meeting(meeting), descriptor("left"))?;
                 Ok(())
@@ -963,11 +713,8 @@ mod concurrency {
         let send = |root: u8| {
             let app = app.clone();
             tokio::spawn(async move {
-                app.handle(
-                    book("left", root, root, "/test.meet.v1.Meet"),
-                    &sampled(root),
-                )
-                .await
+                app.handle(book("left", root, root, "/test.meet.v1.Meet"))
+                    .await
             })
         };
         let (one, two) = (send(1), send(2));
@@ -987,670 +734,14 @@ mod concurrency {
     }
 }
 
-/// The exposure seam (red, design-by-test, 2026-10-30): what the host's
-/// listener calls for each request, [`App::serve`]. An aggregate is served
-/// only to an arrival its `component` entry's `expose` admits; the answer is
-/// `CommandHandlerCoordinatorService.Handle`'s.
-mod exposure {
-    use angzarr_embedded::v1::DeliveryOutcome;
-    use angzarr_embedded::{KernelError, Malformed};
-
-    use super::fixtures::*;
-    use super::*;
-    use crate::config::{ComponentConfig, Expose};
-    use crate::exposure::Arrival;
-
-    /// An in-process (Rust) aggregate's `component` entry, exposed `expose`.
-    fn aggregate(name: &str, expose: Expose) -> ComponentConfig {
-        ComponentConfig {
-            name: name.to_string(),
-            language: "rust".to_string(),
-            kind: crate::config::ComponentKindConfig::Aggregate,
-            upcasts: None,
-            launch: None,
-            entry: Vec::new(),
-            dir: None,
-            env: Default::default(),
-            inherit_env: false,
-            expose,
-            scaffold: Default::default(),
-            on_handler_failure: None,
-            park_bound: None,
-        }
-    }
-
-    /// `hidden` (exposed none), `local` (loopback) and `open` (ip), all
-    /// in-process; each answers a command with one `Gated` event.
-    async fn app() -> App {
-        let mut config = HostConfig {
-            components: vec![
-                aggregate("hidden", Expose::None),
-                aggregate("local", Expose::Loopback),
-                aggregate("open", Expose::Ip),
-            ],
-            ..HostConfig::default()
-        };
-        config.store.in_memory = true;
-        run_config(&config, |registry: &mut Registry| {
-            for aggregate in ["hidden", "local", "open"] {
-                registry.command_handler(
-                    aggregate,
-                    Meeting(std::sync::Arc::new(Rendezvous::of(1))),
-                    descriptor(aggregate),
-                )?;
-            }
-            Ok(())
-        })
-        .await
-        .expect("the app runs")
-    }
-
-    fn meet(aggregate: &str) -> CommandBook {
-        book(aggregate, 1, 1, "/test.meet.v1.Meet")
-    }
-
-    /// The kernel's refusal of `aggregate` as unknown: what a caller gets for
-    /// an aggregate that is not registered, and for one not exposed to it.
-    fn unknown(aggregate: &str) -> Failure<std::convert::Infallible> {
-        Failure::Kernel(KernelError::Malformed(Malformed::UnknownAggregate {
-            aggregate: aggregate.to_string(),
-        }))
-    }
-
-    /// A request is served when its aggregate is exposed to where it arrived
-    /// from: loopback reaches `"loopback"` and `"ip"`, the network only
-    /// `"ip"`. The answer is the stream's events, APPLIED.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn an_exposed_aggregate_is_served_to_the_arrivals_its_exposure_admits() {
-        let app = app().await;
-        for (aggregate, arrived) in [
-            ("local", Arrival::Loopback),
-            ("open", Arrival::Loopback),
-            ("open", Arrival::Ip),
-        ] {
-            let mut book = meet(aggregate);
-            if arrived == Arrival::Ip {
-                book.cover = Some(fixtures::cover(aggregate, 2));
-            }
-            let response = app
-                .serve(book.clone(), arrived, &sampled(1))
-                .await
-                .unwrap_or_else(|e| panic!("{aggregate} from {arrived:?}: {e:?}"));
-            let Answered::Accepted { events, delivery } = response else {
-                panic!("{aggregate} from {arrived:?}: accepted, not {response:?}");
-            };
-            let events = events.expect("the stream's events");
-            assert_eq!(events.cover, book.cover, "{aggregate} from {arrived:?}");
-            let payloads: Vec<_> = events
-                .pages
-                .iter()
-                .map(|p| {
-                    angzarr_embedded::angzarr_router::page_event(p)
-                        .map(|a| a.type_url.clone())
-                        .unwrap_or_default()
-                })
-                .collect();
-            assert_eq!(payloads, [MET], "{aggregate} from {arrived:?}");
-            assert_eq!(
-                delivery,
-                DeliveryOutcome::Applied,
-                "{aggregate} from {arrived:?}"
-            );
-        }
-    }
-
-    /// Each component exposed to the listener is listed with its exposure
-    /// as configured, and one exposed none is not listed (none, as a name
-    /// never configured is): what a server in front of the App
-    /// (angzarr-embedded-serve) serves each aggregate at.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn the_exposure_is_each_components_as_configured() {
-        let app = app().await;
-        let exposure = app.exposure();
-        assert_eq!(
-            exposure
-                .iter()
-                .map(|(n, e)| (n.as_str(), *e))
-                .collect::<Vec<_>>(),
-            [("local", Expose::Loopback), ("open", Expose::Ip)]
-        );
-    }
-
-    /// A request for an aggregate not exposed to where it arrived from is
-    /// refused exactly as an unknown aggregate is: the caller cannot tell a
-    /// hidden aggregate from a missing one (the owner's ruling, 2026-10-30).
-    /// The real reason goes back beside the answer, for the listener's own
-    /// log: the host writes to no terminal. It reaches no handler: nothing
-    /// is written.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn an_aggregate_not_exposed_to_the_arrival_is_refused_as_unknown() {
-        let app = app().await;
-        for (aggregate, arrived, expose) in [
-            ("hidden", Arrival::Loopback, Expose::None),
-            ("hidden", Arrival::Ip, Expose::None),
-            ("local", Arrival::Ip, Expose::Loopback),
-        ] {
-            assert_eq!(
-                app.serve(meet(aggregate), arrived, &sampled(1)).await.err(),
-                Some(Unserved::Hidden {
-                    answer: unknown(aggregate),
-                    hidden: NotExposed {
-                        aggregate: aggregate.to_string(),
-                        arrival: arrived,
-                        expose,
-                    },
-                }),
-                "{aggregate} from {arrived:?}"
-            );
-            assert!(
-                app.events(&fixtures::cover(aggregate, 1))
-                    .await
-                    .unwrap()
-                    .is_empty(),
-                "{aggregate}: nothing written"
-            );
-        }
-    }
-
-    /// An aggregate that is not registered at all is refused as the kernel
-    /// refuses it for a local caller: the unknown aggregate, whatever the
-    /// arrival.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn an_unknown_aggregate_is_the_kernels_unknown_aggregate() {
-        let app = app().await;
-        for arrived in [Arrival::Loopback, Arrival::Ip] {
-            let unserved = app.serve(meet("nowhere"), arrived, &sampled(1)).await.err();
-            assert_eq!(
-                unserved.as_ref().map(Unserved::answer),
-                Some(&unknown("nowhere")),
-                "from {arrived:?}"
-            );
-            assert_eq!(
-                unserved.as_ref().and_then(Unserved::hidden),
-                Some(&NotExposed {
-                    aggregate: "nowhere".to_string(),
-                    arrival: arrived,
-                    expose: Expose::None,
-                }),
-                "the reason, for the listener's own log"
-            );
-        }
-    }
-}
-
-/// What the exposure seam answers beyond the owner's cases: an exposed
-/// process manager is refused at run, and a decision with no events is
-/// answered with the addressed stream, empty.
-mod exposure_edges {
-    use angzarr_embedded::angzarr_router::cpb::{
-        handle_response, Accepted, HandleRequest, HandleResponse, RecordRequest, RecordResponse,
-    };
-    use angzarr_embedded::angzarr_router::error::CodedError;
-    use angzarr_embedded::angzarr_router::router::CommandHandler;
-    use angzarr_embedded::v1::{ComponentKind, DeliveryOutcome, EventBook};
-
-    use super::fixtures::*;
-    use super::*;
-    use crate::config::{ComponentConfig, Expose};
-    use crate::exposure::Arrival;
-
-    /// An in-process component's entry, exposed `expose`.
-    fn in_process(name: &str, expose: Expose) -> ComponentConfig {
-        ComponentConfig {
-            name: name.to_string(),
-            language: "rust".to_string(),
-            kind: crate::config::ComponentKindConfig::Aggregate,
-            upcasts: None,
-            launch: None,
-            entry: Vec::new(),
-            dir: None,
-            env: Default::default(),
-            inherit_env: false,
-            expose,
-            scaffold: Default::default(),
-            on_handler_failure: None,
-            park_bound: None,
-        }
-    }
-
-    /// An aggregate answering every input with no events; its kind is its
-    /// descriptor's.
-    struct Quiet;
-
-    impl CommandHandler for Quiet {
-        fn name(&self) -> &str {
-            "Quiet"
-        }
-
-        fn command_types(&self) -> Vec<String> {
-            vec!["test.meet.v1.Meet".to_string()]
-        }
-
-        async fn handle(&self, _: &HandleRequest) -> Result<HandleResponse, CodedError> {
-            Ok(HandleResponse {
-                answer: Some(handle_response::Answer::Accepted(Accepted::default())),
-                rules_version: VERSION.to_string(),
-            })
-        }
-
-        async fn record(&self, req: &RecordRequest) -> Result<RecordResponse, CodedError> {
-            no_facts(req)
-        }
-    }
-
-    /// `quiet`, registered as `kind`, its component (named as decision
-    /// 14.50 names it by default) exposed `expose`.
-    async fn quiet(kind: ComponentKind, expose: Expose) -> Result<App, HostError> {
-        let name = match kind {
-            ComponentKind::ProcessManager => "pmg-quiet",
-            _ => "quiet",
-        };
-        quiet_as(name, kind, expose).await
-    }
-
-    /// `quiet`, registered as `kind`, listed as component `name`, exposed
-    /// `expose`.
-    async fn quiet_as(name: &str, kind: ComponentKind, expose: Expose) -> Result<App, HostError> {
-        let mut config = HostConfig {
-            components: vec![in_process(name, expose)],
-            ..HostConfig::default()
-        };
-        config.store.in_memory = true;
-        run_config(&config, move |registry: &mut Registry| {
-            let mut described = descriptor_of("quiet", kind, &["test.meet.v1.Met"]);
-            match &mut described.kind {
-                Some(angzarr_embedded::v1::component_descriptor::Kind::ProcessManager(pm)) => {
-                    pm.input_aggregates = vec!["meeting".to_string()];
-                    registry.described_process_manager(described, QuietManager)?;
-                }
-                _ => {
-                    registry.command_handler("quiet", Quiet, described)?;
-                }
-            }
-            Ok(())
-        })
-        .await
-    }
-
-    /// A process manager answering every event with nothing.
-    struct QuietManager;
-
-    impl angzarr_embedded::angzarr_router::router::ProcessManagerHandler for QuietManager {
-        fn name(&self) -> &str {
-            "QuietManager"
-        }
-
-        async fn react(
-            &self,
-            _: &angzarr_embedded::angzarr_router::cpb::ProcessManagerRequest,
-        ) -> Result<angzarr_embedded::angzarr_router::cpb::ProcessManagerResponse, CodedError>
-        {
-            Ok(Default::default())
-        }
-
-        async fn react_to_refusal(
-            &self,
-            _: &angzarr_embedded::angzarr_router::cpb::ProcessManagerReactToRefusalRequest,
-        ) -> Result<angzarr_embedded::angzarr_router::cpb::ProcessManagerResponse, CodedError>
-        {
-            Ok(Default::default())
-        }
-    }
-
-    /// Only an aggregate is served through the listener: an aggregate exposed
-    /// but registered as a process manager is refused at run, by its
-    /// descriptor's kind; one not exposed runs.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn an_exposed_process_manager_is_refused_at_run() {
-        assert_eq!(
-            quiet(ComponentKind::ProcessManager, Expose::Loopback)
-                .await
-                .err(),
-            Some(HostError::NotExposable {
-                aggregate: "pmg-quiet".to_string(),
-                kind: "COMPONENT_KIND_PROCESS_MANAGER".to_string(),
-            })
-        );
-        let hidden = quiet(ComponentKind::ProcessManager, Expose::None).await;
-        assert!(hidden.is_ok(), "{:?}", hidden.err());
-        let aggregate = quiet(ComponentKind::Aggregate, Expose::Loopback).await;
-        assert!(aggregate.is_ok(), "{:?}", aggregate.err());
-    }
-
-    /// An in-process process manager's `component` entry names it by its
-    /// component name (decision 14.50: `pmg-` and its aggregate), not by its
-    /// aggregate: listed by its aggregate it is refused as listed and not
-    /// registered.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_process_manager_is_listed_by_its_component_name() {
-        let named = quiet_as("pmg-quiet", ComponentKind::ProcessManager, Expose::None).await;
-        assert!(named.is_ok(), "{:?}", named.err());
-        assert_eq!(
-            quiet_as("quiet", ComponentKind::ProcessManager, Expose::None)
-                .await
-                .err(),
-            Some(HostError::NotRegistered {
-                aggregate: "quiet".to_string(),
-                kind: "COMPONENT_KIND_AGGREGATE".to_string(),
-            })
-        );
-        assert_eq!(
-            quiet_as("pmg-quiet", ComponentKind::Aggregate, Expose::None)
-                .await
-                .err(),
-            Some(HostError::NotRegistered {
-                aggregate: "pmg-quiet".to_string(),
-                kind: "COMPONENT_KIND_AGGREGATE".to_string(),
-            })
-        );
-    }
-
-    /// A decision with no events is answered APPLIED, with the addressed
-    /// stream's book, empty.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_decision_with_no_events_answers_the_addressed_stream_empty() {
-        let app = quiet(ComponentKind::Aggregate, Expose::Ip)
-            .await
-            .expect("the app runs");
-        let book = book("quiet", 1, 1, "/test.meet.v1.Meet");
-        let response = app
-            .serve(book.clone(), Arrival::Ip, &sampled(1))
-            .await
-            .expect("served");
-        assert_eq!(
-            response,
-            Answered::Accepted {
-                events: Some(EventBook {
-                    cover: book.cover,
-                    ..EventBook::default()
-                }),
-                delivery: DeliveryOutcome::Applied,
-            }
-        );
-    }
-}
-
-/// Every component is listed (owner ruling, 2026-10-31): an in-process
-/// component's entry names what the application's `register`
-/// registers, and `run` holds the two to each other, by name and kind. A
-/// listed one nobody registered is refused, and so is one registered and
-/// listed nowhere; the children started are stopped.
-mod listing {
-    use crate::described::Described as _;
-    use angzarr_embedded::angzarr_router::cpb::{ProjectRequest, ProjectResponse};
-    use angzarr_embedded::angzarr_router::error::CodedError;
-    use angzarr_embedded::angzarr_router::policy::PolicyDispatch;
-    use angzarr_embedded::angzarr_router::router::ProjectorHandler;
-
-    use super::fixtures::*;
-    use super::*;
-    use crate::config::{ComponentConfig, ComponentKindConfig, Expose};
-
-    /// A policy from "left" to "right" that answers nothing: what a listing
-    /// test registers, its one event giving it its source.
-    fn idle_policy(name: &str) -> PolicyDispatch {
-        PolicyDispatch::new(name, "right")
-            .on_event("left", MET.trim_start_matches('/'), |_, _| Ok(vec![]))
-    }
-
-    /// An in-process `component` entry of `kind`.
-    fn listed(name: &str, kind: ComponentKindConfig) -> ComponentConfig {
-        ComponentConfig {
-            name: name.to_string(),
-            language: "rust".to_string(),
-            kind,
-            upcasts: None,
-            launch: None,
-            entry: Vec::new(),
-            dir: None,
-            env: Default::default(),
-            inherit_env: false,
-            expose: Expose::None,
-            scaffold: Default::default(),
-            on_handler_failure: None,
-            park_bound: None,
-        }
-    }
-
-    /// A projector that projects nothing.
-    struct Still;
-
-    impl ProjectorHandler for Still {
-        fn name(&self) -> &str {
-            "left-view"
-        }
-
-        async fn dispatch(&self, _: &ProjectRequest) -> Result<ProjectResponse, CodedError> {
-            Ok(ProjectResponse::default())
-        }
-    }
-
-    /// What `register` registers: each of `left` and `right` as an aggregate,
-    /// `left-right` as a policy, `left-view` as a projector, as `with`
-    /// says.
-    #[derive(Clone, Copy, Default)]
-    struct With {
-        right: bool,
-        policy: bool,
-        projector: bool,
-    }
-
-    /// `components` and an in-memory store, run with `left` registered
-    /// and what `with` adds.
-    async fn ran(components: Vec<ComponentConfig>, with: With) -> Result<App, HostError> {
-        let mut config = HostConfig {
-            components,
-            ..HostConfig::default()
-        };
-        config.store.in_memory = true;
-        run_config(&config, move |registry: &mut Registry| {
-            let rendezvous = || Meeting(std::sync::Arc::new(Rendezvous::of(1)));
-            registry.command_handler("left", rendezvous(), descriptor("left"))?;
-            if with.right {
-                registry.command_handler("right", rendezvous(), descriptor("right"))?;
-            }
-            if with.policy {
-                registry.dispatch_policy(idle_policy("left-right"))?;
-            }
-            if with.projector {
-                registry.handler_projector(&["left"], Still)?;
-            }
-            Ok(())
-        })
-        .await
-    }
-
-    /// Every kind listed and registered in process runs.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn every_listed_in_process_component_registered_runs() {
-        let mut upcaster = listed("left-upcaster", ComponentKindConfig::Upcaster);
-        upcaster.upcasts = Some("left".to_string());
-        let app = ran(
-            vec![
-                listed("left", ComponentKindConfig::Aggregate),
-                listed("right", ComponentKindConfig::Aggregate),
-                listed("left-right", ComponentKindConfig::Policy),
-                listed("left-view", ComponentKindConfig::Projector),
-                upcaster,
-            ],
-            With {
-                right: true,
-                policy: true,
-                projector: true,
-            },
-        )
-        .await;
-        assert!(app.is_ok(), "{:?}", app.err());
-    }
-
-    /// A listed in-process component nobody registered, of each kind, is
-    /// refused by its name and kind.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_listed_component_nobody_registered_is_refused() {
-        let left = || listed("left", ComponentKindConfig::Aggregate);
-        for (component, kind) in [
-            (
-                listed("right", ComponentKindConfig::Aggregate),
-                "COMPONENT_KIND_AGGREGATE",
-            ),
-            (
-                listed("left-right", ComponentKindConfig::Policy),
-                "COMPONENT_KIND_POLICY",
-            ),
-            (
-                listed("left-view", ComponentKindConfig::Projector),
-                "COMPONENT_KIND_PROJECTOR",
-            ),
-        ] {
-            let name = component.name.clone();
-            assert_eq!(
-                ran(vec![left(), component], With::default()).await.err(),
-                Some(HostError::NotRegistered {
-                    aggregate: name,
-                    kind: kind.to_string(),
-                }),
-                "{kind}"
-            );
-        }
-    }
-
-    /// An in-process upcaster's aggregate is one registered here; one naming
-    /// an aggregate nobody registered is refused, and one naming none is
-    /// refused as an upcaster with no aggregate.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn an_in_process_upcaster_names_a_registered_aggregate() {
-        let left = || listed("left", ComponentKindConfig::Aggregate);
-        let mut nowhere = listed("upcaster", ComponentKindConfig::Upcaster);
-        nowhere.upcasts = Some("nowhere".to_string());
-        assert_eq!(
-            ran(vec![left(), nowhere], With::default()).await.err(),
-            Some(HostError::UpcastsUnregistered {
-                component: "upcaster".to_string(),
-                aggregate: "nowhere".to_string(),
-            })
-        );
-        let none = listed("upcaster", ComponentKindConfig::Upcaster);
-        assert_eq!(
-            ran(vec![left(), none], With::default()).await.err(),
-            Some(HostError::UpcasterNoAggregate {
-                aggregate: "upcaster".to_string(),
-            })
-        );
-    }
-
-    /// A component registered in process that no `component` entry lists,
-    /// of each kind, is refused by its name and kind.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_registered_component_listed_nowhere_is_refused() {
-        assert_eq!(
-            ran(Vec::new(), With::default()).await.err(),
-            Some(HostError::NotListed {
-                aggregate: "left".to_string(),
-                kind: "COMPONENT_KIND_AGGREGATE".to_string(),
-            })
-        );
-        let aggregates = || {
-            vec![
-                listed("left", ComponentKindConfig::Aggregate),
-                listed("right", ComponentKindConfig::Aggregate),
-            ]
-        };
-        assert_eq!(
-            ran(
-                aggregates(),
-                With {
-                    right: true,
-                    policy: true,
-                    ..With::default()
-                }
-            )
-            .await
-            .err(),
-            Some(HostError::NotListed {
-                aggregate: "left-right".to_string(),
-                kind: "COMPONENT_KIND_POLICY".to_string(),
-            })
-        );
-        assert_eq!(
-            ran(
-                aggregates(),
-                With {
-                    right: true,
-                    projector: true,
-                    ..With::default()
-                }
-            )
-            .await
-            .err(),
-            Some(HostError::NotListed {
-                aggregate: "left-view".to_string(),
-                kind: "COMPONENT_KIND_PROJECTOR".to_string(),
-            })
-        );
-    }
-
-    /// A policy whose name a listed aggregate has is listed nowhere as a
-    /// policy: names are held to their kind.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_listing_of_another_kind_does_not_list_a_component() {
-        let mut config = HostConfig {
-            components: vec![
-                listed("left", ComponentKindConfig::Aggregate),
-                listed("right", ComponentKindConfig::Aggregate),
-            ],
-            ..HostConfig::default()
-        };
-        config.store.in_memory = true;
-        let refused = run_config(&config, |registry: &mut Registry| {
-            for aggregate in ["left", "right"] {
-                registry.command_handler(
-                    aggregate,
-                    Meeting(std::sync::Arc::new(Rendezvous::of(1))),
-                    descriptor(aggregate),
-                )?;
-            }
-            registry.dispatch_policy(idle_policy("right"))?;
-            Ok(())
-        })
-        .await
-        .err();
-        assert_eq!(
-            refused,
-            Some(HostError::NotListed {
-                aggregate: "right".to_string(),
-                kind: "COMPONENT_KIND_POLICY".to_string(),
-            })
-        );
-    }
-
-    /// A component listed as one kind and registered as another is both:
-    /// refused as the listed kind nobody registered.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_component_registered_as_another_kind_is_refused() {
-        assert_eq!(
-            ran(
-                vec![listed("left", ComponentKindConfig::Policy)],
-                With::default()
-            )
-            .await
-            .err(),
-            Some(HostError::NotRegistered {
-                aggregate: "left".to_string(),
-                kind: "COMPONENT_KIND_POLICY".to_string(),
-            })
-        );
-    }
-}
-
-/// A4: the application resumes, at start, the policy work owed when it
-/// last stopped. The crash is forced, not waited for: a first process
-/// commits `left`'s event and stops before its policy step runs (its
-/// registry has no policy); the next starts with the policy registered and,
-/// before any command, has run the step `left`'s event owes into `right`.
-mod resume {
+/// A4: the policy work owed when the application last stopped. The crash is
+/// forced, not waited for: a first process commits `left`'s event and stops
+/// before its policy step runs (its registry has no policy); the next starts
+/// with the policy registered.
+mod owed_at_a_crash {
     use crate::described::Described as _;
     use angzarr_embedded::angzarr_router::policy::PolicyDispatch;
-    use angzarr_embedded::{EventStore, MemoryDeadLetters, StreamRef};
+    use angzarr_embedded::{EventStore, StreamRef};
 
     use super::fixtures::*;
     use super::*;
@@ -1668,9 +759,6 @@ mod resume {
             env: Default::default(),
             inherit_env: false,
             expose: Expose::None,
-            scaffold: Default::default(),
-            on_handler_failure: None,
-            park_bound: None,
         }
     }
 
@@ -1688,38 +776,14 @@ mod resume {
     /// `left-right`: every [`MET`] of `left` sends a Meet to `right`'s
     /// stream of the same root.
     fn left_right() -> PolicyDispatch {
-        PolicyDispatch::new("left-right", "right")
-            .sending(["test.meet.v1.Meet"])
+        PolicyDispatch::new("left-right")
+            .sending(["test.right.v1.Meet"])
             .on_event("left", MET.trim_start_matches('/'), |_, source| {
                 Ok(vec![angzarr_embedded::angzarr_router::policy::command(
                     source.cover.and_then(|c| c.root.clone()),
-                    any("/test.meet.v1.Meet"),
+                    any("/test.right.v1.Meet"),
                 )])
             })
-    }
-
-    /// A resume is sampled at the wall clock, its id a UUIDv7 of the same
-    /// instant (version 7, the RFC 9562 variant, the instant's
-    /// milliseconds first).
-    #[test]
-    fn a_resume_is_sampled_at_the_wall_clock() {
-        let before = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap();
-        let sampled = super::super::started_at();
-        let after = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap();
-        let at = std::time::Duration::new(sampled.now.seconds as u64, sampled.now.nanos as u32);
-        assert!(before <= at && at <= after, "{before:?} {at:?} {after:?}");
-        let id = sampled.command_id.value.to_vec();
-        assert_eq!(id.len(), 16);
-        let mut ms = [0u8; 8];
-        ms[2..].copy_from_slice(&id[..6]);
-        assert_eq!(u64::from_be_bytes(ms), at.as_millis() as u64);
-        assert_eq!(id[6], 0x70, "version 7");
-        assert_eq!(id[8], 0x80, "the RFC 9562 variant");
-        assert!(id[7] == 0 && id[9..].iter().all(|b| *b == 0), "{id:?}");
     }
 
     /// Why: a start's cost must not grow with the store (decision
@@ -1738,13 +802,12 @@ mod resume {
                 .unwrap();
             let mut registry = Registry::new();
             left(&mut registry);
-            let log = MemoryDeadLetters::new();
-            Kernel::new(&registry)
-                .log_with(&log)
+            let registry = Arc::new(registry);
+            Kernel::new(Settings::new(registry.clone()))
                 .handle_any(
                     &store,
                     book("left", 1, 1, "/test.meet.v1.Meet"),
-                    &sampled(1),
+                    Timestamp::default(),
                 )
                 .await
                 .expect("left's event committed");
@@ -1783,18 +846,23 @@ mod resume {
                 .collect()
         };
         assert_eq!(right().await, [], "a start runs no owed step");
-        let behind = angzarr_embedded::CatchUpScope::Behind(None);
-        let caught = app.catch_up(&(), "left-right", behind, &sampled(2)).await;
-        let outcomes: Vec<_> = caught.unwrap().iter().map(|c| c.outcome).collect();
-        assert_eq!(outcomes, [angzarr_embedded::CatchUpOutcome::CaughtUp]);
+        let behind = angzarr_proto_transport_distributed::v1::catch_up_request::Scope::Behind(
+            angzarr_proto_transport_distributed::v1::CatchUpBehind { aggregate: None },
+        );
+        let caught = to_end(app.catch_up(&(), "left-right", behind)).await;
+        let outcomes: Vec<_> = caught.unwrap().iter().map(|c| c.outcome()).collect();
+        assert_eq!(
+            outcomes,
+            [angzarr_proto_transport_distributed::v1::CatchUpOutcome::CaughtUp]
+        );
         assert_eq!(right().await, [Some(any(MET))], "run once caught up");
         drop(app);
     }
 }
 
 /// D1 (owner Q5, review K6): an [`App`] from its parts, on any store or a
-/// store per key, its dead letters kept by the store and answered, its
-/// projectors run on every call, and its stores resumed at start.
+/// store per key, its dead letters kept by the store and answered,
+/// and its projectors run on every call.
 mod parts {
     use crate::described::Described as _;
     use std::collections::BTreeMap;
@@ -1803,11 +871,11 @@ mod parts {
     use angzarr_embedded::angzarr_ports::memory::MemoryStore;
     use angzarr_embedded::angzarr_router::error::CodedError;
     use angzarr_embedded::angzarr_router::policy::PolicyDispatch;
-    use angzarr_embedded::{DeadLetterStore, MemoryDeadLetters, ProjectorHandler, StreamRef};
+    use angzarr_embedded::{DeadLetterStore, StreamRef};
 
     use super::fixtures::*;
     use super::*;
-    use crate::stores::{OneStore, Stores};
+    use crate::stores::Stores;
 
     /// `name` as an aggregate whose every command decides [`MET`].
     fn meeting(registry: &mut Registry, name: &str) {
@@ -1837,59 +905,107 @@ mod parts {
             .collect()
     }
 
+    /// A time standing at one instant, drawing one value.
+    struct Standing;
+
+    impl angzarr_embedded::Time for Standing {
+        fn sleep(
+            &self,
+            _after: std::time::Duration,
+        ) -> angzarr_embedded::angzarr_ports::BoxFuture<'_, ()> {
+            Box::pin(std::future::pending())
+        }
+
+        fn now(&self) -> angzarr_embedded::Timestamp {
+            angzarr_embedded::Timestamp::constant(1_700_000_000, 123_000_000)
+        }
+
+        fn steady(&self) -> Duration {
+            Duration::ZERO
+        }
+
+        fn draw(&self) -> f64 {
+            0.375
+        }
+    }
+
+    /// Why: what a call records is dated by its host's time, never by the
+    /// wall clock: a host on a time it controls (a test's, a replay's) sees
+    /// its own now on every event.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_app_records_at_its_hosts_time() {
+        let mut registry = Registry::new();
+        meeting(&mut registry, "left");
+        let app = App::builder(Arc::new(MemoryStore::new()), registry, Standing)
+            .spawn_on(crate::counted::current())
+            .start()
+            .await
+            .expect("the app starts");
+        app.handle(meet("left", 1)).await.expect("handled");
+        let events = app.events(&cover("left", 1)).await.expect("read");
+        let meta = events[0].meta.as_ref().expect("meta");
+        let now = Timestamp::constant(1_700_000_000, 123_000_000);
+        assert_eq!(meta.recorded_at, Some(WireTime::of(now)));
+    }
+
     /// An app from its parts runs on the store it is given, a MemoryStore
     /// here: no SQLite, no config.
     #[tokio::test(flavor = "multi_thread")]
     async fn an_app_from_parts_runs_on_the_store_it_is_given() {
         let mut registry = Registry::new();
         meeting(&mut registry, "left");
-        let app = App::builder(OneStore::new(MemoryStore::new()), registry)
-            .spawn_on(crate::counted::current())
-            .start()
-            .await
-            .expect("the app starts");
-        let handled = app.handle(meet("left", 1), &sampled(1)).await;
+        let app = App::builder(
+            Arc::new(MemoryStore::new()),
+            registry,
+            crate::TokioTime::new(),
+        )
+        .spawn_on(crate::counted::current())
+        .start()
+        .await
+        .expect("the app starts");
+        let handled = app.handle(meet("left", 1)).await;
         assert!(
             matches!(handled, Ok(Answer::Accepted(Handled::Applied(_)))),
             "{:?}",
             handled.err()
         );
         assert_eq!(payloads(app.store(), &cover("left", 1)).await, [MET]);
-        assert!(app.resumed().is_empty());
     }
 
     /// An aggregate answering every command with [`MET`] and its state, the
     /// state its descriptor registers.
     struct Stated;
 
-    impl angzarr_embedded::angzarr_router::router::CommandHandler for Stated {
-        fn name(&self) -> &str {
-            "stated"
-        }
-
-        fn command_types(&self) -> Vec<String> {
-            Vec::new()
-        }
-
-        async fn handle(
-            &self,
-            _: &angzarr_embedded::angzarr_router::cpb::HandleRequest,
-        ) -> Result<angzarr_embedded::angzarr_router::cpb::HandleResponse, CodedError> {
-            use angzarr_embedded::angzarr_router::cpb;
-            Ok(cpb::HandleResponse {
-                answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
-                    events: vec![any(MET)],
-                    state: Some(any("/test.stated.v1.State")),
-                })),
-                rules_version: VERSION.to_string(),
+    impl angzarr_embedded::angzarr_router::cpb::CommandHandlerService for Stated {
+        fn handle<'a>(
+            &'a self,
+            _: &'a angzarr_embedded::angzarr_router::cpb::HandleRequest,
+            _deadline: angzarr_embedded::angzarr_router::Deadline,
+        ) -> angzarr_embedded::angzarr_router::send::BoxFuture<
+            'a,
+            Result<angzarr_embedded::angzarr_router::cpb::HandleResponse, CodedError>,
+        > {
+            Box::pin(async move {
+                use angzarr_embedded::angzarr_router::cpb;
+                Ok(cpb::HandleResponse {
+                    answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
+                        events: vec![any(MET)],
+                        state: Some(any("/test.stated.v1.State")),
+                    })),
+                    rules_version: VERSION.to_string(),
+                })
             })
         }
 
-        async fn record(
-            &self,
-            req: &angzarr_embedded::angzarr_router::cpb::RecordRequest,
-        ) -> Result<angzarr_embedded::angzarr_router::cpb::RecordResponse, CodedError> {
-            no_facts(req)
+        fn record<'a>(
+            &'a self,
+            req: &'a angzarr_embedded::angzarr_router::cpb::RecordRequest,
+            _deadline: angzarr_embedded::angzarr_router::Deadline,
+        ) -> angzarr_embedded::angzarr_router::send::BoxFuture<
+            'a,
+            Result<angzarr_embedded::angzarr_router::cpb::RecordResponse, CodedError>,
+        > {
+            Box::pin(async move { no_facts(req) })
         }
     }
 
@@ -1902,16 +1018,20 @@ mod parts {
             .command_handler("stated", Stated, descriptor("stated"))
             .unwrap();
         let every_second = std::num::NonZeroU64::new(2).unwrap();
-        let app = App::builder(OneStore::new(MemoryStore::new()), registry)
-            .spawn_on(crate::counted::current())
-            .snapshot_policy(angzarr_embedded::SnapshotPolicy::every(every_second))
-            .start()
-            .await
-            .expect("the app starts");
+        let app = App::builder(
+            Arc::new(MemoryStore::new()),
+            registry,
+            crate::TokioTime::new(),
+        )
+        .spawn_on(crate::counted::current())
+        .snapshot_policy(angzarr_embedded::SnapshotPolicy::every(every_second))
+        .start()
+        .await
+        .expect("the app starts");
         let stream = cover("stated", 1);
         let mut stored = Vec::new();
         for n in 1..=3 {
-            app.handle(meet("stated", n), &sampled(n)).await.unwrap();
+            app.handle(meet("stated", n)).await.unwrap();
             let snapshot = angzarr_embedded::angzarr_ports::SnapshotStore::read_snapshot(
                 app.store(),
                 StreamRef::try_from(&stream).unwrap(),
@@ -1935,7 +1055,7 @@ mod parts {
             .command_handler("stated", Stated, descriptor("stated"))
             .unwrap();
         let rarely = std::num::NonZeroU64::new(1000).unwrap();
-        let app = App::builder(Projects::default(), registry)
+        let app = App::builder(Projects::default(), registry, crate::TokioTime::new())
             .spawn_on(crate::counted::current())
             .snapshot_policy(angzarr_embedded::SnapshotPolicy::every(rarely))
             .state_cache(64 * 1024)
@@ -1945,8 +1065,8 @@ mod parts {
         let cache = app.state_cache().expect("a cache").clone();
         assert_eq!(cache.held(), 0, "never warmed");
         for key in ["a", "b"] {
-            let (key, at) = (key.to_string(), sampled(1));
-            app.handle_in(&key, meet("stated", 1), &at).await.unwrap();
+            let key = key.to_string();
+            app.handle_in(&key, meet("stated", 1)).await.unwrap();
         }
         assert_eq!(cache.held(), 2, "{cache:?}");
         assert!(cache.used() <= cache.budget(), "{cache:?}");
@@ -1980,13 +1100,13 @@ mod parts {
     async fn an_app_keyed_by_project_handles_each_call_in_its_projects_store() {
         let mut registry = Registry::new();
         meeting(&mut registry, "left");
-        let app = App::builder(Projects::default(), registry)
+        let app = App::builder(Projects::default(), registry, crate::TokioTime::new())
             .spawn_on(crate::counted::current())
             .start()
             .await
             .expect("the app starts");
         let (a, b) = ("a".to_string(), "b".to_string());
-        app.handle_in(&a, meet("left", 1), &sampled(1))
+        app.handle_in(&a, meet("left", 1))
             .await
             .expect("a's command");
         let in_a = app.stores().store(&a).await.unwrap();
@@ -2004,278 +1124,132 @@ mod parts {
             .is_empty());
     }
 
-    /// `left-right`, a policy of `left` whose every answer is a bug.
-    fn buggy() -> PolicyDispatch {
-        PolicyDispatch::new("left-right", "right").on_event(
-            "left",
-            MET.trim_start_matches('/'),
-            |_, _| Err(CodedError::bug("toy-left-right-broken", []).into()),
-        )
+    /// [`Projects`], each open asked of it counted, its first refused.
+    #[derive(Default)]
+    struct RefusedOnce {
+        projects: Projects,
+        asked: std::sync::atomic::AtomicUsize,
     }
 
-    /// The store keeps a policy's dead letter (it is a DeadLetterStore),
-    /// the call answers it, and the log the application supplied gets its
-    /// line.
+    impl Stores for RefusedOnce {
+        type Key = String;
+        type Store = Arc<MemoryStore>;
+
+        async fn store(&self, key: &String) -> Result<Arc<MemoryStore>, StoreError> {
+            match self.asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) {
+                0 => Err(StoreError::MigrationsPending { pending: 1 }),
+                _ => self.projects.store(key).await,
+            }
+        }
+
+        fn named(&self, key: &String) -> String {
+            key.clone()
+        }
+
+        fn at_start(&self) -> Vec<String> {
+            Vec::new()
+        }
+    }
+
+    /// Why: opening a store costs a connection and starts the tasks that
+    /// run beside it, so a store opened per call, or twice by calls that
+    /// race for it, would grow both with traffic; and an open refused once
+    /// (its migrations pending) must not refuse the store for good.
     #[tokio::test(flavor = "multi_thread")]
-    async fn the_store_keeps_a_policys_dead_letter_and_the_call_answers_it() {
+    async fn a_store_is_opened_once_whatever_is_called_and_again_only_if_refused() {
         let mut registry = Registry::new();
         meeting(&mut registry, "left");
-        registry.dispatch_policy(buggy()).unwrap();
-        let log = Arc::new(MemoryDeadLetters::new());
-        let app = App::builder(OneStore::new(MemoryStore::new()), registry)
-            .spawn_on(crate::counted::current())
-            .dead_letter_log(log.clone())
+        let spawner = crate::counted::Counting::on(tokio::runtime::Handle::current());
+        let app = App::builder(RefusedOnce::default(), registry, crate::TokioTime::new())
+            // A call with a limit is a task of its own.
+            .logic_without_limit()
+            .spawn_on(spawner.clone())
             .start()
             .await
             .expect("the app starts");
-        let failure = app
-            .handle(meet("left", 1), &sampled(1))
-            .await
-            .expect_err("the policy's bug fails the call");
-        assert_eq!(failure.dead_letters().len(), 1, "{failure:?}");
+        let asked = || (app.stores().asked).load(std::sync::atomic::Ordering::SeqCst);
+        let key = "a".to_string();
+        let refused = app.handle_in(&key, meet("left", 1)).await;
+        assert!(refused.is_err(), "the open was refused");
+        assert_eq!((asked(), spawner.spawned()), (1, 0), "nothing beside it");
+
+        let (one, two) = tokio::join!(
+            app.handle_in(&key, meet("left", 1)),
+            app.handle_in(&key, meet("left", 2)),
+        );
+        one.expect("opened now");
+        two.expect("the same store");
+        app.events_in(&key, &cover("left", 1)).await.unwrap();
+
+        assert_eq!(asked(), 2, "one open for every call since");
+        assert_eq!(spawner.spawned(), 1, "one task: its medium's tests");
+    }
+
+    /// `left-right`, a policy of `left` whose every answer is a bug.
+    fn buggy() -> PolicyDispatch {
+        PolicyDispatch::new("left-right").on_event("left", MET.trim_start_matches('/'), |_, _| {
+            Err(CodedError::bug("toy-left-right-broken", []).into())
+        })
+    }
+
+    /// The store keeps a policy's dead letter; the call is
+    /// answered its own decision, a reaction's failure never the caller's
+    /// (decision 14.171).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_store_keeps_a_policys_dead_letter_and_the_call_answers_its_decision() {
+        let mut registry = Registry::new();
+        meeting(&mut registry, "left");
+        registry.dispatch_policy(buggy()).unwrap();
+        let app = App::builder(
+            Arc::new(MemoryStore::new()),
+            registry,
+            crate::TokioTime::new(),
+        )
+        .spawn_on(crate::counted::current())
+        .start()
+        .await
+        .expect("the app starts");
+        let answer = app.handle(meet("left", 1)).await;
+        assert!(answer.is_ok(), "the policy's bug is not the caller's");
+        app.quiet().await;
         let left = cover("left", 1);
         let kept = app
             .store()
-            .dead_letters(StreamRef::try_from(&left).unwrap())
+            .letters(None, Some(StreamRef::try_from(&left).unwrap()), None, 10)
             .await
             .unwrap();
-        assert_eq!(kept, failure.dead_letters(), "kept as answered");
-        assert_eq!(log.lines().len(), 1, "and logged");
+        assert_eq!(kept.len(), 1, "kept");
     }
 
-    /// The conditions `readiness` reports.
-    fn conditions(
-        readiness: &angzarr_embedded::v1::ComponentReadiness,
-    ) -> Vec<angzarr_embedded::v1::ReadinessCondition> {
-        readiness.conditions().collect()
-    }
-
-    /// Why: a host reads each component's readiness from the App (decision
-    /// 14.159): a policy that dead-lettered its trigger reports DEGRADED
-    /// with its letter counted from the store, never BEHIND (it runs in
-    /// its trigger's chain); the aggregate the letter is about reports
-    /// nothing; a name no component has, no readiness. Removing the
-    /// letter clears it, and a host waiting for the change is woken by the
-    /// removal, not by polling.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_components_readiness_counts_its_kept_letters_and_wakes_at_their_removal() {
-        use angzarr_embedded::v1::{ComponentKind, ReadinessCondition};
-        let mut registry = Registry::new();
-        meeting(&mut registry, "left");
-        registry.dispatch_policy(buggy()).unwrap();
-        let app = App::builder(OneStore::new(MemoryStore::new()), registry)
-            .spawn_on(crate::counted::current())
-            .start()
-            .await
-            .expect("the app starts");
-        let failure = app.handle(meet("left", 1), &sampled(1)).await;
-        let letters = failure
-            .expect_err("the policy's bug")
-            .dead_letters()
-            .to_vec();
-        let degraded = app
-            .readiness("left-right")
-            .await
-            .unwrap()
-            .expect("a policy");
-        assert_eq!(degraded.component_kind(), ComponentKind::Policy);
-        assert_eq!(conditions(&degraded), [ReadinessCondition::Degraded]);
-        assert_eq!(degraded.unreplayed_letters, 1);
-        let left = app.readiness("left").await.unwrap().expect("an aggregate");
-        assert_eq!((conditions(&left), left.unreplayed_letters), (vec![], 0));
-        assert_eq!(app.readiness("nowhere").await, Ok(None));
-        let keys: Vec<_> = letters.iter().map(|l| l.key().unwrap()).collect();
-        let mut changed = std::pin::pin!(app.readiness_change("left-right", &degraded));
-        let waiting = std::future::poll_fn(|cx| {
-            std::task::Poll::Ready(std::future::Future::poll(changed.as_mut(), cx).is_pending())
-        });
-        assert!(waiting.await, "unchanged: it waits");
-        let removed = app.store().remove_dead_letters(&keys).await;
-        assert_eq!(removed, Ok(1));
-        let cleared = changed.await.unwrap().expect("a policy");
-        assert_eq!(
-            (conditions(&cleared), cleared.unreplayed_letters),
-            (vec![], 0)
-        );
-    }
-
-    /// Why: a handler run inline that holds a stream at a failure (its
-    /// position kept at the trigger it dead-lettered, PARK)
-    /// reports it as its error (decision 14.161): DEGRADED once, the
-    /// stream among its held streams, never BEHIND, its letter count the
-    /// letter alone.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn an_inline_policy_holding_a_stream_at_its_failure_reports_it_degraded() {
-        use angzarr_embedded::v1::ReadinessCondition;
-        let mut registry = Registry::new();
-        meeting(&mut registry, "left");
-        registry.dispatch_policy(buggy()).unwrap();
-        let app = App::builder(OneStore::new(MemoryStore::new()), registry)
-            .spawn_on(crate::counted::current())
-            .on_handler_failure(angzarr_embedded::OnHandlerFailure::Park)
-            .start()
-            .await
-            .expect("the app starts");
-        let failure = app.handle(meet("left", 1), &sampled(1)).await;
-        let _ = failure.expect_err("the policy's bug");
-        let held = app
-            .readiness("left-right")
-            .await
-            .unwrap()
-            .expect("a policy");
-        assert_eq!(conditions(&held), [ReadinessCondition::Degraded]);
-        assert_eq!(held.held_streams, [cover("left", 1)]);
-        assert_eq!(held.unreplayed_letters, 1, "the letter alone");
-    }
-
-    /// A projector whose view is away: every book it is handed is a
-    /// retryable failure.
-    struct Away;
-
-    impl ProjectorHandler for Away {
-        fn name(&self) -> &str {
-            "left-view"
-        }
-
-        async fn dispatch(
-            &self,
-            _: &angzarr_embedded::angzarr_router::cpb::ProjectRequest,
-        ) -> Result<angzarr_embedded::angzarr_router::cpb::ProjectResponse, CodedError> {
-            let away = angzarr_embedded::angzarr_router::error::RetryableStatus::Unavailable;
-            Err(CodedError::retryable_bug(away, "toy-view-away", []))
-        }
-    }
-
-    /// Why: an inline projector's retryable failure with retrying off holds
-    /// its stream in the runtime's memory, which no letter and no commit
-    /// records (decision 14.165): a host waiting on the projector's
-    /// readiness must still be woken by the hold, never left waiting on a
-    /// store that did not change. Here the event is stored by another
-    /// writer, the wait armed, and a catch-up holds the stream writing
-    /// nothing.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_host_waiting_on_readiness_is_woken_by_an_inline_transient_hold() {
-        use angzarr_embedded::v1::ReadinessCondition;
-        let store = MemoryStore::new();
-        let mut registry = Registry::new();
-        meeting(&mut registry, "left");
-        registry.handler_projector(&["left"], Away).unwrap();
-        let app = App::builder(OneStore::new(store.clone()), registry)
-            .spawn_on(crate::counted::current())
-            .on_retryable(angzarr_embedded::OnRetryable {
-                max_retries: 0,
-                ..angzarr_embedded::OnRetryable::default()
-            })
-            .start()
-            .await
-            .expect("the app starts");
-        let mut writer = Registry::new();
-        meeting(&mut writer, "left");
-        let writer = App::builder(OneStore::new(store), writer)
-            .spawn_on(crate::counted::current())
-            .start()
-            .await
-            .expect("the writer starts");
-        writer.handle(meet("left", 1), &sampled(1)).await.unwrap();
-        let ready = app
-            .readiness("left-view")
-            .await
-            .unwrap()
-            .expect("a projector");
-        assert_eq!(conditions(&ready), []);
-
-        let mut changed = std::pin::pin!(app.readiness_change("left-view", &ready));
-        let waiting = std::future::poll_fn(|cx| {
-            std::task::Poll::Ready(std::future::Future::poll(changed.as_mut(), cx).is_pending())
-        });
-        assert!(waiting.await, "unchanged: it waits");
-        let behind = angzarr_embedded::CatchUpScope::Behind(None);
-        let caught = app.catch_up(&(), "left-view", behind, &sampled(2)).await;
-        let outcomes: Vec<_> = caught.unwrap().iter().map(|c| c.outcome).collect();
-        assert_eq!(
-            outcomes,
-            [angzarr_embedded::CatchUpOutcome::Held],
-            "transient"
-        );
-        let woken = tokio::time::timeout(std::time::Duration::from_secs(5), changed).await;
-        let held = woken
-            .expect("woken by the hold")
-            .unwrap()
-            .expect("a projector");
-        assert_eq!(conditions(&held), [ReadinessCondition::Degraded]);
-        assert_eq!(held.held_streams, [cover("left", 1)]);
-        assert_eq!(held.unreplayed_letters, 0, "no letter records it");
-    }
-
-    /// Why: a handler its failure setting halts reports HALTED (decision
-    /// 14.163), beside the DEGRADED its held stream reports inline: under
-    /// HALT its first failure halts it, and a host watching readiness must
-    /// see that the handler handles no stream, not just the one held. Its
-    /// halt follows its letters: PARK within its bound is not HALTED.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn an_inline_policy_its_setting_halts_reports_halted() {
-        use angzarr_embedded::v1::ReadinessCondition;
-        use angzarr_embedded::OnHandlerFailure;
-        for (setting, expected) in [
-            (
-                OnHandlerFailure::Halt,
-                vec![ReadinessCondition::Degraded, ReadinessCondition::Halted],
-            ),
-            (OnHandlerFailure::Park, vec![ReadinessCondition::Degraded]),
-        ] {
-            let mut registry = Registry::new();
-            meeting(&mut registry, "left");
-            registry.dispatch_policy(buggy()).unwrap();
-            let app = App::builder(OneStore::new(MemoryStore::new()), registry)
-                .spawn_on(crate::counted::current())
-                .on_handler_failure(setting)
-                .start()
-                .await
-                .expect("the app starts");
-            let failure = app.handle(meet("left", 1), &sampled(1)).await;
-            let _ = failure.expect_err("the policy's bug");
-            let ready = app
-                .readiness("left-right")
-                .await
-                .unwrap()
-                .expect("a policy");
-            let mut found = conditions(&ready);
-            found.sort_by_key(|c| *c as i32);
-            assert_eq!(found, expected, "{setting:?}");
-            assert_eq!(ready.held_streams, [cover("left", 1)], "{setting:?}");
-        }
-    }
-
-    /// C-1195, decision 14.164 (`health.md` §1 and §7): a halted handler
+    /// Decision 14.164 (`health.md` §1): a handler stopped at an event
     /// never drains the runtime, since one handler in trouble must not
-    /// stop every command; and since no probe shows its halt, the gauge of
-    /// halted handlers counts it. Guards a halt that sets a runtime
-    /// condition, and one that only its log shows.
+    /// stop every command. Guards a letter that sets a runtime condition.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_halted_handler_is_gauged_and_never_drains_the_runtime() {
-        use angzarr_embedded::OnHandlerFailure;
+    async fn a_stopped_handler_never_drains_the_runtime() {
         let mut registry = Registry::new();
         meeting(&mut registry, "left");
         registry.dispatch_policy(buggy()).unwrap();
-        let metrics = Arc::new(angzarr_embedded::angzarr_ports::metrics::Recorder::new());
-        let app = App::builder(OneStore::new(MemoryStore::new()), registry)
-            .spawn_on(crate::counted::current())
-            .metrics(metrics.clone())
-            .on_handler_failure(OnHandlerFailure::Halt)
-            .start()
+        let app = App::builder(
+            Arc::new(MemoryStore::new()),
+            registry,
+            crate::TokioTime::new(),
+        )
+        .spawn_on(crate::counted::current())
+        .start()
+        .await
+        .expect("the app starts");
+        let answer = app.handle(meet("left", 1)).await;
+        assert!(answer.is_ok(), "the policy's bug is not the caller's");
+        app.quiet().await;
+        app.handle(meet("left", 2))
             .await
-            .expect("the app starts");
-        let failure = app.handle(meet("left", 1), &sampled(1)).await;
-        let _ = failure.expect_err("the policy's bug halts it");
-        assert_eq!(metrics.halted("left-right"), Some(true));
-        app.handle(meet("left", 2), &sampled(2))
-            .await
-            .expect("the command is answered, the halted policy handed nothing");
+            .expect("the command is answered");
+        app.quiet().await;
         assert!(app.runtime_conditions().statuses().readiness);
         assert_eq!(
             app.runtime_readiness().conditions,
             Vec::<i32>::new(),
-            "no runtime condition for a halted handler"
+            "no runtime condition for a stopped handler"
         );
     }
 
@@ -2283,21 +1257,29 @@ mod parts {
     #[derive(Clone, Default)]
     struct Counted(Arc<Mutex<usize>>);
 
-    impl ProjectorHandler for Counted {
-        fn name(&self) -> &str {
-            "counted"
-        }
-
-        async fn dispatch(
-            &self,
-            _: &angzarr_embedded::angzarr_router::cpb::ProjectRequest,
-        ) -> Result<angzarr_embedded::angzarr_router::cpb::ProjectResponse, CodedError> {
-            *self.0.lock().unwrap() += 1;
-            Ok(Default::default())
+    impl angzarr_embedded::angzarr_router::cpb::ProjectorService for Counted {
+        fn project<'a>(
+            &'a self,
+            _: &'a angzarr_embedded::angzarr_router::cpb::ProjectRequest,
+            _deadline: angzarr_embedded::angzarr_router::Deadline,
+        ) -> angzarr_embedded::angzarr_router::send::BoxFuture<
+            'a,
+            Result<angzarr_embedded::angzarr_router::cpb::ProjectResponse, CodedError>,
+        > {
+            Box::pin(async move {
+                *self.0.lock().unwrap() += 1;
+                Ok(Default::default())
+            })
         }
     }
 
-    /// The registry's projectors run on every call's recorded chain.
+    impl crate::described::Named for Counted {
+        fn name(&self) -> &str {
+            "counted"
+        }
+    }
+
+    /// The registry's projectors are handed what every call records.
     #[tokio::test(flavor = "multi_thread")]
     async fn the_projectors_run_on_every_call() {
         let mut registry = Registry::new();
@@ -2306,49 +1288,91 @@ mod parts {
         registry
             .handler_projector(&["left"], counted.clone())
             .unwrap();
-        let app = App::builder(OneStore::new(MemoryStore::new()), registry)
-            .spawn_on(crate::counted::current())
-            .start()
-            .await
-            .expect("the app starts");
+        let app = App::builder(
+            Arc::new(MemoryStore::new()),
+            registry,
+            crate::TokioTime::new(),
+        )
+        .spawn_on(crate::counted::current())
+        .start()
+        .await
+        .expect("the app starts");
         for n in 1..=2 {
-            app.handle(meet("left", n), &sampled(n)).await.unwrap();
+            app.handle(meet("left", n)).await.unwrap();
         }
+        app.quiet().await;
         assert_eq!(*counted.0.lock().unwrap(), 2, "each call's step");
     }
 
-    /// SIMPLE for a command (angzarr's `HandleSync`, decision 14.121): the
-    /// App handles it as `handle` does and answers once each named
-    /// projector has projected its events, one projection per name; a
-    /// name listed twice is waited for once, and naming none is refused
-    /// before anything runs (decision 14.107).
+    /// Why: a purge's tombstone is the notice a read model drops the
+    /// stream's rows on. Its readers hear of it as of any commit: a purge
+    /// they did not hear of would leave the projector holding what was purged
+    /// until the stream's next event.
+    #[cfg(feature = "purge")]
     #[tokio::test(flavor = "multi_thread")]
-    async fn handle_sync_answers_the_named_projectors_projections() {
+    async fn a_purges_tombstone_is_handed_to_the_registrys_projectors() {
         let mut registry = Registry::new();
         meeting(&mut registry, "left");
         let counted = Counted::default();
         registry
             .handler_projector(&["left"], counted.clone())
             .unwrap();
-        let app = App::builder(OneStore::new(MemoryStore::new()), registry)
-            .spawn_on(crate::counted::current())
-            .start()
-            .await
-            .expect("the app starts");
+        let app = App::builder(
+            Arc::new(MemoryStore::new()),
+            registry,
+            crate::TokioTime::new(),
+        )
+        .spawn_on(crate::counted::current())
+        .start()
+        .await
+        .expect("the app starts");
+        app.handle(meet("left", 1)).await.unwrap();
+        app.quiet().await;
+        assert_eq!(*counted.0.lock().unwrap(), 1, "the call's event");
+        let removed = app
+            .purge(&cover("left", 1), 1, &Uuid::from_bytes([0x70; 16]))
+            .await;
+        assert_eq!(removed.ok(), Some(1));
+        app.quiet().await;
+        assert_eq!(*counted.0.lock().unwrap(), 2, "then the tombstone");
+    }
+
+    /// SIMPLE for a command (angzarr's `HandleSync`, decision 14.121): the
+    /// App handles it as `handle` does and answers once each named
+    /// projector has projected its events, one result per name; a
+    /// name listed twice is waited for once, and naming none is refused
+    /// before anything runs (decision 14.107).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn handle_sync_answers_the_named_projectors_results() {
+        let mut registry = Registry::new();
+        meeting(&mut registry, "left");
+        let counted = Counted::default();
+        registry
+            .handler_projector(&["left"], counted.clone())
+            .unwrap();
+        let app = App::builder(
+            Arc::new(MemoryStore::new()),
+            registry,
+            crate::TokioTime::new(),
+        )
+        .spawn_on(crate::counted::current())
+        .start()
+        .await
+        .expect("the app starts");
         let named = ["counted".to_string(), "counted".to_string()];
-        let answer = app.handle_sync(meet("left", 1), &named, &sampled(1)).await;
+        let answer = app.handle_sync(meet("left", 1), &named).await;
         let synced = match answer.expect("handled") {
             angzarr_embedded::Answer::Accepted(synced) => synced,
             refused => panic!("accepted: {refused:?}"),
         };
-        let projectors: Vec<_> = (synced.projections.iter())
-            .map(|p| p.projector.as_str())
+        let projectors: Vec<_> = (synced.results.iter())
+            .map(|result| result.handler.as_str())
             .collect();
         assert_eq!(projectors, ["counted"]);
         assert_eq!(synced.handled.books().len(), 1, "left's event");
         assert_eq!(*counted.0.lock().unwrap(), 1, "projected once");
 
-        let none = app.handle_sync(meet("left", 2), &[], &sampled(2)).await;
+        let none = app.handle_sync(meet("left", 2), &[]).await;
         assert!(
             matches!(
                 none,
@@ -2373,13 +1397,12 @@ mod parts {
             let store = projects.store(&key.to_string()).await.unwrap();
             let mut registry = Registry::new();
             meeting(&mut registry, "left");
-            let log = MemoryDeadLetters::new();
-            Kernel::new(&registry)
-                .log_with(&log)
+            let registry = Arc::new(registry);
+            Kernel::new(Settings::new(registry.clone()))
                 .handle_any(
                     &*store,
                     book("left", root, 1, "/test.meet.v1.Meet"),
-                    &sampled(1),
+                    Timestamp::default(),
                 )
                 .await
                 .expect("left's event committed, its step owed");
@@ -2390,8 +1413,8 @@ mod parts {
         // Root 2's step is a bug; root 1's sends right a Meet.
         registry
             .dispatch_policy(
-                PolicyDispatch::new("left-right", "right")
-                    .sending(["test.meet.v1.Meet"])
+                PolicyDispatch::new("left-right")
+                    .sending(["test.right.v1.Meet"])
                     .on_event("left", MET.trim_start_matches('/'), |_, source| {
                         let root = source.cover.and_then(|c| c.root.clone());
                         if root == cover("left", 2).root {
@@ -2399,12 +1422,12 @@ mod parts {
                         }
                         Ok(vec![angzarr_embedded::angzarr_router::policy::command(
                             cover("right", 1).root,
-                            any("/test.meet.v1.Meet"),
+                            any("/test.right.v1.Meet"),
                         )])
                     }),
             )
             .unwrap();
-        let app = App::builder(projects, registry)
+        let app = App::builder(projects, registry, crate::TokioTime::new())
             .spawn_on(crate::counted::current())
             .start()
             .await
@@ -2414,17 +1437,18 @@ mod parts {
             events.unwrap().len()
         };
         assert_eq!((right("ok").await, right("broken").await), (0, 0), "waits");
-        assert!(app.resumed().is_empty(), "{:?}", app.resumed());
         let mut answered = Vec::new();
         for key in ["ok", "broken"] {
-            let behind = angzarr_embedded::CatchUpScope::Behind(None);
-            let (key_of, at) = (key.to_string(), sampled(2));
-            let caught = app.catch_up(&key_of, "left-right", behind, &at).await;
+            let behind = angzarr_proto_transport_distributed::v1::catch_up_request::Scope::Behind(
+                angzarr_proto_transport_distributed::v1::CatchUpBehind { aggregate: None },
+            );
+            let key_of = key.to_string();
+            let caught = to_end(app.catch_up(&key_of, "left-right", behind)).await;
             let caught = caught.expect("answered");
-            answered.extend(caught.iter().map(|c| (key, c.outcome, c.dead_lettered)));
+            answered.extend(caught.iter().map(|c| (key, c.outcome())));
         }
-        use angzarr_embedded::CatchUpOutcome::{CaughtUp, Held};
-        assert_eq!(answered, [("ok", CaughtUp, 0), ("broken", Held, 1)]);
+        use angzarr_proto_transport_distributed::v1::CatchUpOutcome::{CaughtUp, Failed};
+        assert_eq!(answered, [("ok", CaughtUp), ("broken", Failed)]);
         assert_eq!(right("ok").await, 1, "caught up");
     }
 }
@@ -2438,7 +1462,7 @@ mod hosted {
     use std::time::Duration;
 
     use angzarr_embedded::angzarr_ports::metrics::Recorder;
-    use angzarr_embedded::v1::{Cover, EventPage};
+    use angzarr_embedded::v1::Cover;
     use angzarr_embedded::Publishes;
     use angzarr_ports::memory::MemoryStore;
     use test_dir::TestFile;
@@ -2446,11 +1470,6 @@ mod hosted {
     use super::*;
     use crate::fake_child;
     use crate::output::{ChildOutput, Route, Stream};
-
-    /// `body` stamped at the current version, read as a config.
-    fn configured(body: &str) -> HostConfig {
-        crate::config::parse(&crate::config::stamped(body), "angzarr.yaml").unwrap()
-    }
 
     /// A [`Publishes`] that keeps each stream it was handed, in order.
     #[derive(Default)]
@@ -2460,7 +1479,7 @@ mod hosted {
         fn publish_committed<'a>(
             &'a self,
             stream: &'a Cover,
-            _pages: &'a [EventPage],
+            _pages: &'a [angzarr_embedded::v1::EventPage],
         ) -> angzarr_embedded::angzarr_ports::BoxFuture<
             'a,
             Result<(), Box<dyn angzarr_embedded::PublishFailure + 'a>>,
@@ -2479,39 +1498,6 @@ mod hosted {
         }
     }
 
-    /// F4: a host that brings its own store keeps the config's checks: an
-    /// in-process component listed and not registered is refused, as
-    /// `run_with` refuses it, and the config's kernel settings are the
-    /// App's.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_host_bringing_its_own_store_keeps_the_configs_checks() {
-        let listed =
-            configured("component:\n  - name: table\n    kind: aggregate\n    language: rust\n");
-        let host = Host::start(listed.clone(), SOCKETS).await.unwrap();
-        let refused = App::from_config(&listed, &Languages::builtin(), host, nothing).await;
-        assert_eq!(
-            refused.err().map(|e| e.to_string()),
-            Some(
-                HostError::NotRegistered {
-                    aggregate: "table".to_string(),
-                    kind: "COMPONENT_KIND_AGGREGATE".to_string(),
-                }
-                .to_string()
-            )
-        );
-        let retrying = configured("retry:\n  max_retries: 5\n");
-        let host = Host::start(retrying.clone(), SOCKETS).await.unwrap();
-        let app = App::from_config(&retrying, &Languages::builtin(), host, nothing)
-            .await
-            .expect("the config holds")
-            .stores(OneStore::new(MemoryStore::new()))
-            .spawn_on(crate::counted::current())
-            .start()
-            .await
-            .expect("the app starts");
-        assert_eq!(app.kernel().retryable().max_retries, 5);
-    }
-
     /// F12: every kernel seam reaches the App's kernel: a command's
     /// committed events are published to the host's bus, measured through
     /// the host's metrics (not the global meter), and a SIMPLE call's
@@ -2519,37 +1505,48 @@ mod hosted {
     #[tokio::test(flavor = "multi_thread")]
     async fn every_kernel_seam_reaches_the_apps_kernel() {
         let config = player_config();
-        let host = Host::start(config.clone(), SOCKETS).await.unwrap();
+        let host = Host::start(
+            config.clone(),
+            SOCKETS,
+            crate::disk::given(),
+            crate::TokioTime::new(),
+        )
+        .await
+        .unwrap();
         let published = Arc::new(Published::default());
         let metrics = Arc::new(Recorder::new());
         let app = App::from_config(&config, &Languages::builtin(), host, nothing)
             .await
             .unwrap()
-            .stores(OneStore::new(MemoryStore::new()))
+            .stores(Arc::new(MemoryStore::new()), crate::TokioTime::new())
             .spawn_on(crate::counted::current())
             .publish_to(published.clone())
             .metrics(metrics.clone())
-            .sync_within(Some(Duration::from_secs(7)))
+            .sync_within(Duration::from_secs(7))
             .window_cap(3)
             .start()
             .await
             .expect("the app starts");
         assert!(matches!(
-            app.handle(sit_down(1), &sampled(1)).await,
+            app.handle(sit_down(1)).await,
             Ok(Answer::Accepted(_))
         ));
         assert_eq!(*published.0.lock().unwrap(), [player()]);
         assert_eq!(metrics.depths("player"), [0]);
-        assert_eq!(app.kernel().sync_deadline(), Some(Duration::from_secs(7)));
-        assert_eq!(app.kernel().window_capped_at(), 3, "the window cap");
-        app.shutdown().await;
+        assert_eq!(
+            kernel(&app).sync_deadline(),
+            Some(SignedDuration::from_secs(7))
+        );
+        assert_eq!(kernel(&app).window_capped_at(), 3, "the window cap");
+        app.shutdown(std::time::Duration::ZERO).await;
     }
 
     /// The process's threads named `name`.
     fn threads_named(name: &str) -> usize {
-        std::fs::read_dir("/proc/self/task")
+        crate::disk::entries("/proc/self/task")
             .unwrap()
-            .filter_map(|task| std::fs::read_to_string(task.ok()?.path().join("comm")).ok())
+            .into_iter()
+            .filter_map(|task| crate::disk::read_to_string(task.join("comm")).ok())
             .filter(|comm| comm.trim() == name)
             .count()
     }
@@ -2566,15 +1563,20 @@ mod hosted {
             .unwrap();
         let config = player_config();
         let app = runtime.block_on(async {
-            let host = Host::launcher(config.clone(), SOCKETS)
-                .output(Arc::new(Silent))
-                .start()
-                .await
-                .unwrap();
+            let host = Host::launcher(
+                config.clone(),
+                SOCKETS,
+                crate::disk::given(),
+                crate::TokioTime::new(),
+            )
+            .output(Arc::new(Silent))
+            .start()
+            .await
+            .unwrap();
             App::from_config(&config, &Languages::builtin(), host, nothing)
                 .await
                 .unwrap()
-                .stores(OneStore::new(MemoryStore::new()))
+                .stores(Arc::new(MemoryStore::new()), crate::TokioTime::new())
                 .spawn_on(crate::counted::current())
                 .business_may_block(may_block)
                 .start()
@@ -2584,12 +1586,12 @@ mod hosted {
         let app = Arc::new(app);
         let handling = app.clone();
         let answered = runtime
-            .block_on(runtime.spawn(async move { handling.handle(sit_down(1), &sampled(1)).await }))
+            .block_on(runtime.spawn(async move { handling.handle(sit_down(1)).await }))
             .unwrap();
         assert!(matches!(answered, Ok(Answer::Accepted(_))), "{answered:?}");
         let threads = threads_named(name);
         let app = Arc::into_inner(app).expect("the app is ours again");
-        runtime.block_on(app.shutdown());
+        runtime.block_on(app.shutdown(std::time::Duration::ZERO));
         threads
     }
 
@@ -2615,70 +1617,38 @@ mod hosted {
             mark.display().to_string(),
         );
         let config = config(vec![player]);
-        let host = Host::start(config.clone(), SOCKETS).await.unwrap();
-        let closed = Arc::new(AtomicBool::new(false));
+        let host = Host::start(
+            config.clone(),
+            SOCKETS,
+            crate::disk::given(),
+            crate::TokioTime::new(),
+        )
+        .await
+        .unwrap();
         let child_gone_first = Arc::new(AtomicBool::new(false));
-        let (closing, gone, eof) = (closed.clone(), child_gone_first.clone(), mark.to_path_buf());
-        let stores = OneStore::closing(MemoryStore::new(), move |_store: MemoryStore| async move {
-            gone.store(eof.exists(), Ordering::SeqCst);
-            closing.store(true, Ordering::SeqCst);
-            Ok(())
+        let (gone, eof) = (child_gone_first.clone(), mark.to_path_buf());
+        let stores = crate::stores::tests::Opening::on_close(move || {
+            gone.store(crate::disk::exists(&eof), Ordering::SeqCst);
         });
         let app = App::from_config(&config, &Languages::builtin(), host, nothing)
             .await
             .unwrap()
-            .stores(stores)
+            .stores(stores.clone(), crate::TokioTime::new())
             .spawn_on(crate::counted::current())
             .start()
             .await
             .expect("the app starts");
-        let shutdown = app.shutdown().await;
+        let shutdown = app.shutdown(std::time::Duration::ZERO).await;
         assert_eq!(
             shutdown.children,
-            [("player".to_string(), ChildExit::Exited(Some(0)))]
+            [("PlayerAggregate".to_string(), ChildExit::Exited(Some(0)))]
         );
         assert_eq!(shutdown.stores, Ok(()));
-        assert!(closed.load(Ordering::SeqCst), "the store was closed");
+        assert_eq!(stores.closes(), 1, "the store was closed");
         assert!(
             child_gone_first.load(Ordering::SeqCst),
             "the child had exited before the store closed"
         );
-    }
-
-    /// Decision 14.164 (the owner's ruling of 2026-12-16): readiness names
-    /// a wedged store, so `run`'s one store is named by the file the
-    /// config gives it, which an operator can find.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn runs_store_is_named_by_its_file() {
-        use crate::stores::Stores as _;
-        let dir = TestDir::new("angzarr-host-app");
-        let mut config = player_config();
-        config.store.path = dir.join("named.db");
-        config.store.in_memory = false;
-        let app = run_config(&config, nothing).await.unwrap();
-        assert_eq!(
-            app.stores().named(&()),
-            dir.join("named.db").display().to_string()
-        );
-        app.shutdown().await;
-    }
-
-    /// F18: `run`'s SQLite store is closed by the shutdown, not dropped:
-    /// once it returns, the file is whole on its own, its write-ahead log
-    /// checkpointed and gone, for a host that goes on to back it up.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn shutdown_closes_runs_sqlite_store() {
-        let dir = TestDir::new("angzarr-host-app");
-        let mut config = player_config();
-        config.store.path = dir.join("app.db");
-        config.store.in_memory = false;
-        config.store.in_memory = false;
-        let app = run_config(&config, nothing).await.unwrap();
-        app.handle(sit_down(1), &sampled(1)).await.unwrap();
-        assert!(dir.join("app.db-wal").exists(), "the store writes ahead");
-        let shutdown = app.shutdown().await;
-        assert_eq!(shutdown.stores, Ok(()));
-        assert!(!dir.join("app.db-wal").exists(), "the log is checkpointed");
     }
 }
 
@@ -2699,16 +1669,29 @@ mod wedge {
 
     use super::fixtures::*;
     use super::*;
-    use crate::stores::OneStore;
 
     /// A store in memory with a write lock: a lock wait of one second, and
     /// each hooked write held, the lock told taken, until the test lets
     /// it go.
+    /// What a [`Locked`] store names itself.
+    const LOCKED: &str = "locked.db";
+
     #[derive(Clone, Default)]
     struct Locked {
         store: MemoryStore,
         reached: Arc<tokio::sync::Notify>,
         release: Arc<tokio::sync::Notify>,
+    }
+
+    impl angzarr_ports::Purge for Locked {
+        async fn purge(
+            &self,
+            stream: StreamRef<'_>,
+            expected: u64,
+            meta: &angzarr_proto::v1::EventMeta,
+        ) -> Result<u64, StoreError> {
+            self.store.purge(stream, expected, meta).await
+        }
     }
 
     impl EventStore for Locked {
@@ -2727,8 +1710,12 @@ mod wedge {
             self.store.write(write).await
         }
 
-        fn lock_wait(&self) -> Option<Duration> {
-            Some(Duration::from_secs(1))
+        fn lock_wait(&self) -> Option<SignedDuration> {
+            Some(SignedDuration::from_secs(1))
+        }
+
+        fn name(&self) -> &str {
+            LOCKED
         }
 
         async fn read(
@@ -2752,6 +1739,10 @@ mod wedge {
             self.store.find_command(stream, command_id).await
         }
 
+        async fn probe(&self) -> Result<(), StoreError> {
+            self.store.probe().await
+        }
+
         async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
             self.store.covers(aggregate).await
         }
@@ -2764,13 +1755,11 @@ mod wedge {
         ) -> Result<Option<Snapshot>, StoreError> {
             self.store.read_snapshot(stream).await
         }
+    }
 
-        async fn write_snapshot(
-            &self,
-            stream: StreamRef<'_>,
-            snapshot: &Snapshot,
-        ) -> Result<(), StoreError> {
-            self.store.write_snapshot(stream, snapshot).await
+    impl angzarr_ports::Store for Locked {
+        fn runtime_store(&self) -> &impl angzarr_ports::RuntimeStore {
+            self.store.runtime_store()
         }
     }
 
@@ -2795,6 +1784,16 @@ mod wedge {
         }
     }
 
+    impl angzarr_embedded::CommitNotify for Locked {
+        fn next_commit(&self) -> angzarr_embedded::angzarr_ports::CommitWait {
+            self.store.next_commit()
+        }
+
+        fn follow(&self) -> angzarr_embedded::angzarr_ports::Follower {
+            self.store.follow()
+        }
+    }
+
     /// The host's timer, each wait recorded and held until the test lets
     /// it go.
     #[derive(Clone, Default)]
@@ -2803,10 +1802,18 @@ mod wedge {
         go: Arc<tokio::sync::Notify>,
     }
 
-    impl Wait for Held {
-        fn wait(&self, backoff: Duration) -> BoxFuture<'_, ()> {
+    impl angzarr_embedded::Time for Held {
+        fn sleep(&self, backoff: Duration) -> BoxFuture<'_, ()> {
             self.waits.lock().unwrap().push(backoff);
             Box::pin(self.go.notified())
+        }
+
+        fn now(&self) -> angzarr_embedded::Timestamp {
+            angzarr_embedded::Timestamp::UNIX_EPOCH
+        }
+
+        fn steady(&self) -> Duration {
+            Duration::ZERO
         }
 
         fn draw(&self) -> f64 {
@@ -2837,9 +1844,10 @@ mod wedge {
         let mut registry = Registry::new();
         parts_meeting(&mut registry);
         let app = Arc::new(
-            App::builder(OneStore::new(store.clone()), registry)
+            App::builder(Arc::new(store.clone()), registry, held.clone())
+                // The waits counted are the store's alone.
+                .logic_without_limit()
                 .spawn_on(crate::counted::current())
-                .wait_with(Arc::new(held.clone()))
                 .wedged_write_factor(4)
                 .start()
                 .await
@@ -2847,10 +1855,7 @@ mod wedge {
         );
         let handling = {
             let app = Arc::clone(&app);
-            tokio::spawn(async move {
-                app.handle(book("left", 1, 1, "/test.meet.v1.Meet"), &super::sampled(1))
-                    .await
-            })
+            tokio::spawn(async move { app.handle(book("left", 1, 1, "/test.meet.v1.Meet")).await })
         };
         store.reached.notified().await;
         until(|| held.waits.lock().unwrap().len() == 1).await;
@@ -2862,6 +1867,11 @@ mod wedge {
         until(|| conditions.holds(RuntimeCondition::WriterWedged)).await;
         assert!(!conditions.statuses().liveness);
         assert_eq!(
+            wedged_stores(&app.runtime_readiness()),
+            [LOCKED],
+            "the one store, handed over as an Arc, named by its own name"
+        );
+        assert_eq!(
             held.waits.lock().unwrap()[..2],
             [Duration::from_secs(4), Duration::from_secs(4)],
             "the bound: four lock waits"
@@ -2872,8 +1882,24 @@ mod wedge {
         assert!(conditions.statuses().liveness);
     }
 
+    /// The stores WRITER_WEDGED's failure in `readiness` names.
+    fn wedged_stores(readiness: &angzarr_embedded::v1::RuntimeReadiness) -> Vec<String> {
+        let failure = (readiness.failures.iter())
+            .find(|f| f.condition == RuntimeCondition::WriterWedged as i32)
+            .and_then(|f| f.cause.clone())
+            .expect("WRITER_WEDGED carries its store");
+        assert_eq!(failure.code, "angzarr-embedded-writer-wedged");
+        (failure.typed_args.iter())
+            .filter(|arg| arg.name == "store")
+            .filter_map(|arg| match &arg.value {
+                Some(angzarr_embedded::v1::diagnostic_arg::Value::Text(t)) => Some(t.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// A [`Locked`] store per tenant, each opened on its first call: none
-    /// resumed at start, so none open when the App starts.
+    /// is open when the App starts.
     #[derive(Default)]
     struct LockedTenants(Mutex<std::collections::BTreeMap<String, Locked>>);
 
@@ -2900,7 +1926,7 @@ mod wedge {
         }
     }
 
-    /// The owner's ruling of 2026-12-16 (decision 14.164): every store has
+    /// The owner's ruling (decision 14.164): every store has
     /// its own wedge watch from the moment it opens, a store opened lazily
     /// on its first call included, and readiness names the store wedged.
     /// No store is open at start here, so a watch begun only at start would
@@ -2913,9 +1939,10 @@ mod wedge {
         let mut registry = Registry::new();
         parts_meeting(&mut registry);
         let app = Arc::new(
-            App::builder(LockedTenants::default(), registry)
+            App::builder(LockedTenants::default(), registry, held.clone())
+                // The waits counted are the store's alone.
+                .logic_without_limit()
                 .spawn_on(crate::counted::current())
-                .wait_with(Arc::new(held.clone()))
                 .wedged_write_factor(4)
                 .start()
                 .await
@@ -2929,12 +1956,8 @@ mod wedge {
         let handling = {
             let app = Arc::clone(&app);
             tokio::spawn(async move {
-                app.handle_in(
-                    &b,
-                    book("left", 1, 1, "/test.meet.v1.Meet"),
-                    &super::sampled(1),
-                )
-                .await
+                app.handle_in(&b, book("left", 1, 1, "/test.meet.v1.Meet"))
+                    .await
             })
         };
         in_b.reached.notified().await;
@@ -2945,46 +1968,32 @@ mod wedge {
             held.go.notify_one();
             tokio::task::yield_now().await;
         }
-        let readiness = app.runtime_readiness();
-        let failure = (readiness.failures.iter())
-            .find(|f| f.condition == RuntimeCondition::WriterWedged as i32)
-            .and_then(|f| f.cause.clone())
-            .expect("WRITER_WEDGED carries its store");
-        assert_eq!(failure.code, "angzarr-embedded-writer-wedged");
-        let named: Vec<String> = (failure.typed_args.iter())
-            .filter(|arg| arg.name == "store")
-            .filter_map(|arg| match &arg.value {
-                Some(angzarr_embedded::v1::diagnostic_arg::Value::Text(t)) => Some(t.clone()),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(named, ["tenant b"]);
+        assert_eq!(wedged_stores(&app.runtime_readiness()), ["tenant b"]);
         in_b.release.notify_one();
         handling.await.unwrap().expect("the write lands");
         assert!(!conditions.holds(RuntimeCondition::WriterWedged));
     }
 
-    /// C-1188, decision 14.164 (`health.md` §4): the failed write is the
-    /// probe. A command whose write the store's medium refuses is answered
-    /// as it failed and its write kept; the runtime reports UNWRITABLE.
-    /// Once the medium has room, the retried write (on the host's timer)
-    /// commits, UNWRITABLE clears and readiness serves again, and the
-    /// caller's resend of that command is answered as a duplicate: it
-    /// landed once.
+    /// C-1188, decision 14.200 (`health.md` §4): a command whose write the
+    /// store's medium refuses is answered as it failed, and the App keeps
+    /// nothing of it. The runtime reports UNWRITABLE and tests the medium
+    /// on the host's time; once a test write lands UNWRITABLE clears and
+    /// readiness serves again, with no call made, and the caller's resend
+    /// is accepted as the first of its command: a write made again by the
+    /// App as well would answer it a duplicate.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_refused_write_kept_and_retried_clears_unwritable_and_dedupes_the_resend() {
-        use angzarr_embedded::angzarr_ports::faulty::{Fault, FaultyStore};
+    async fn a_refused_write_is_not_kept_and_a_probe_clears_unwritable_for_the_resend() {
+        use angzarr_embedded::angzarr_ports::faulty::FaultyStore;
         use angzarr_embedded::angzarr_ports::Cause;
         use angzarr_embedded::v1::DeliveryOutcome;
         let store = Arc::new(FaultyStore::new(MemoryStore::new()));
-        let full = StoreError::unwritable(Cause::new("x-disk-full", []));
-        store.fail([Fault::Error(full)]);
         let held = Held::default();
         let mut registry = Registry::new();
         parts_meeting(&mut registry);
-        let app = App::builder(OneStore::new(Arc::clone(&store)), registry)
+        let app = App::builder(Arc::clone(&store), registry, held.clone())
+            // The waits counted are the store's alone.
+            .logic_without_limit()
             .spawn_on(crate::counted::current())
-            .wait_with(Arc::new(held.clone()))
             .on_retryable(angzarr_embedded::OnRetryable {
                 max_retries: 0,
                 ..angzarr_embedded::OnRetryable::default()
@@ -2992,8 +2001,9 @@ mod wedge {
             .start()
             .await
             .expect("the app starts");
+        store.refuse_writes(Some(StoreError::unwritable(Cause::new("x-disk-full", []))));
         let command = || book("left", 1, 1, "/test.meet.v1.Meet");
-        app.handle(command(), &super::sampled(1))
+        app.handle(command())
             .await
             .expect_err("the medium refused its write");
         let conditions = app.runtime_conditions();
@@ -3004,19 +2014,19 @@ mod wedge {
             Duration::from_millis(900),
             "gRPC's backoff: 1 s, less a tenth (a draw of 0.25 of 0.2, either side)"
         );
+        store.refuse_writes(None);
         held.go.notify_one();
         until(|| !conditions.holds(RuntimeCondition::Unwritable)).await;
         assert!(conditions.statuses().readiness);
-        let resent = app
-            .handle(command(), &super::sampled(2))
-            .await
-            .expect("the resend is answered");
+        assert_eq!(store.probes(), 1);
+        let resent = app.handle(command()).await.expect("the resend is answered");
         match resent {
             angzarr_embedded::Answer::Accepted(handled) => {
-                assert_eq!(handled.delivery(), DeliveryOutcome::Duplicate);
+                assert_eq!(handled.delivery(), DeliveryOutcome::Applied);
             }
             refused => panic!("{refused:?}"),
         }
+        app.shutdown(std::time::Duration::ZERO).await;
     }
 
     /// `left` registered as the fixtures' meeting aggregate.

@@ -1,12 +1,17 @@
 //! What every caller of the kernel used to write around it, now the
-//! kernel's: a kernel with no log, a stream loaded as step 3 loads it, the
+//! kernel's: a stream loaded as step 3 loads it, the
 //! state a commit left (from the commit itself, with no read after it),
 //! the aggregate's own refusal typed, and a command shaped from the state
 //! and sent at the head it was shaped from, shaped again when it loses
 //! the race.
 
+use crate::angzarr_router::send::BoxFuture;
+use crate::angzarr_router::Deadline;
 use crate::toys::Declares as _;
+use crate::Settings;
+use angzarr_proto::time::SignedDuration;
 use std::cell::Cell;
+use std::sync::Arc;
 
 use angzarr_ports::faulty::FaultyStore;
 use angzarr_ports::memory::MemoryStore;
@@ -16,16 +21,15 @@ type Recording = FaultyStore<MemoryStore>;
 use crate::toys::prelude::*;
 use crate::toys::{
     accepted, at, command, cover, ledger_root, no_retries, opened, refused, registry, Account,
-    AccountCmd, Bookkeeping, Edit, Ledger, Refused, LEDGER_LIMIT,
+    AccountCmd, Bookkeeping, Edit, Ledger, Refused,
 };
 use crate::v1::{CommandBook, Cover};
 use crate::{
-    Aggregate, Answer, Failure, Handled, Kernel, KernelError, MemoryDeadLetters, OnRetryable,
-    Payload, Stream,
+    Aggregate, Answer, Failure, Handled, Kernel, KernelError, OnRetryable, Payload, Stream,
 };
 
 fn deposit(n: u128, cents: i64) -> CommandBook {
-    command(cover("account", 1), AccountCmd::Deposit(cents).to_any()).id(n)
+    command(cover("account", 1), AccountCmd::Deposit(cents).into_any()).id(n)
 }
 
 fn ledger_cover() -> Cover {
@@ -51,8 +55,8 @@ fn replayed(store: &impl EventStore) -> crate::toys::account::AccountState {
 #[derive(Default)]
 struct Waits(std::sync::Mutex<Vec<std::time::Duration>>);
 
-impl crate::Wait for Waits {
-    fn wait(
+impl crate::Time for Waits {
+    fn sleep(
         &self,
         backoff: std::time::Duration,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + '_>> {
@@ -62,6 +66,14 @@ impl crate::Wait for Waits {
 
     fn draw(&self) -> f64 {
         0.0
+    }
+
+    fn now(&self) -> crate::Timestamp {
+        crate::Timestamp::UNIX_EPOCH
+    }
+
+    fn steady(&self) -> std::time::Duration {
+        std::time::Duration::ZERO
     }
 }
 
@@ -76,53 +88,22 @@ fn three_runs() -> OnRetryable {
     OnRetryable {
         max_retries: 2,
         max_race_runs: std::num::NonZeroU32::new(3).unwrap(),
-        initial_backoff: std::time::Duration::from_millis(10),
-        multiplier: 2.0,
-        max_backoff: std::time::Duration::from_secs(1),
-        jitter: 0.0,
+        backoff: crate::Backoff {
+            initial: SignedDuration::from_millis(10),
+            multiplier: 2.0,
+            max: SignedDuration::from_secs(1),
+            jitter: 0.0,
+        },
     }
-}
-
-// ---------------------------------------------------------------- no log
-
-/// A kernel needs no dead-letter log: the store keeps each letter, and the
-/// call answers it.
-#[test]
-fn a_kernel_with_no_log_still_answers_the_dead_letters_its_call_wrote() {
-    let mut registry = registry();
-    registry.declared_policy(Bookkeeping).unwrap();
-    let kernel = Kernel::new(&registry);
-    let store = MemoryStore::new();
-    opened(&store, &registry, 1, 0);
-    let failure = kernel
-        .handle::<Account, _>(&store, deposit(3, LEDGER_LIMIT + 1), &at(30))
-        .ready()
-        .expect_err("the ledger refuses the step");
-    assert_eq!(failure.dead_letters().len(), 1, "the refused step's letter");
-}
-
-#[test]
-fn a_kernel_given_a_log_writes_each_dead_letters_line_to_it() {
-    let mut registry = registry();
-    registry.declared_policy(Bookkeeping).unwrap();
-    let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log);
-    let store = MemoryStore::new();
-    opened(&store, &registry, 1, 0);
-    let _ = kernel
-        .handle::<Account, _>(&store, deposit(3, LEDGER_LIMIT + 1), &at(30))
-        .ready();
-    assert_eq!(log.lines().len(), 1);
-    assert!(log.lines()[0].starts_with(crate::DEAD_LETTER_PREFIX));
 }
 
 // ---------------------------------------------------------------- load
 
 #[test]
 fn a_stream_with_no_events_loads_as_the_fresh_state_at_head_0() {
-    let registry = registry();
+    let registry = Arc::new(registry());
     let store = MemoryStore::new();
-    let (stream, head) = Kernel::new(&registry)
+    let (stream, head) = Kernel::new(Settings::new(registry.clone()))
         .load::<Account, _>(&store, &cover("account", 1))
         .ready()
         .expect("it loads");
@@ -133,10 +114,10 @@ fn a_stream_with_no_events_loads_as_the_fresh_state_at_head_0() {
 
 #[test]
 fn a_stream_loads_as_its_replay_and_its_head() {
-    let registry = registry();
+    let registry = Arc::new(registry());
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 40);
-    let (stream, head) = Kernel::new(&registry)
+    let (stream, head) = Kernel::new(Settings::new(registry.clone()))
         .load::<Account, _>(&store, &cover("account", 1))
         .ready()
         .expect("it loads");
@@ -150,15 +131,15 @@ fn a_stream_loads_as_its_replay_and_its_head() {
 /// snapshot, then the events after it.
 #[test]
 fn a_stream_loads_from_its_newest_usable_snapshot() {
-    let registry = registry();
+    let registry = Arc::new(registry());
     let store = MemoryStore::new();
-    opened(&store, &registry, 1, 40);
+    crate::toys::opened_by(&crate::toys::snapshotting(&registry), &store, 1, 40);
     let snapshot = store
         .read_snapshot(sref(&cover("account", 1)))
         .ready()
         .unwrap()
         .expect("the account snapshots");
-    let (stream, head) = Kernel::new(&registry)
+    let (stream, head) = Kernel::new(Settings::new(registry.clone()))
         .load::<Account, _>(&store, &cover("account", 1))
         .ready()
         .expect("it loads");
@@ -175,20 +156,19 @@ fn a_stream_loads_from_its_newest_usable_snapshot() {
 /// stream is read from its events.
 #[test]
 fn a_snapshot_the_registry_does_not_take_is_skipped() {
-    let registry = registry();
+    let registry = Arc::new(registry());
     let store = MemoryStore::new();
-    opened(&store, &registry, 1, 40);
+    crate::toys::opened_by(&crate::toys::snapshotting(&registry), &store, 1, 40);
     let mut snapshot = store
         .read_snapshot(sref(&cover("account", 1)))
         .ready()
         .unwrap()
         .unwrap();
     snapshot.state.as_mut().unwrap().type_url = "/toy.account.v9.Other".to_string();
-    store
-        .write_snapshot(sref(&cover("account", 1)), &snapshot)
+    angzarr_ports::contract::put_snapshot(&store, sref(&cover("account", 1)), &snapshot)
         .ready()
         .unwrap();
-    let (stream, _) = Kernel::new(&registry)
+    let (stream, _) = Kernel::new(Settings::new(registry.clone()))
         .load::<Account, _>(&store, &cover("account", 1))
         .ready()
         .expect("it loads");
@@ -198,9 +178,9 @@ fn a_snapshot_the_registry_does_not_take_is_skipped() {
 
 #[test]
 fn a_cover_of_another_aggregate_is_refused_as_the_wrong_aggregate() {
-    let registry = registry();
+    let registry = Arc::new(registry());
     let store = MemoryStore::new();
-    let refused = Kernel::new(&registry)
+    let refused = Kernel::new(Settings::new(registry.clone()))
         .load::<Account, _>(&store, &cover("ledger", 1))
         .ready()
         .err();
@@ -220,18 +200,20 @@ fn a_cover_of_another_aggregate_is_refused_as_the_wrong_aggregate() {
 /// not in it, so a change that committed never reads as another's.
 #[test]
 fn the_state_a_command_left_is_its_commits_with_no_read_after_it() {
-    let registry = registry();
-    let kernel = Kernel::new(&registry).on_retryable(no_retries());
+    let registry = Arc::new(registry());
+    let kernel = crate::testing::Attended::new(Kernel::new(
+        Settings::new(registry.clone()).on_retryable(no_retries()),
+    ));
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 40);
     let handled = kernel
-        .handle::<Account, _>(&store, deposit(3, 5), &at(30))
+        .handle::<Account, _>(&store, deposit(3, 5), at(30))
         .ready()
         .map(accepted)
         .expect("it commits");
     let committed = replayed(&store);
     kernel
-        .handle::<Account, _>(&store, deposit(4, 7), &at(31))
+        .handle::<Account, _>(&store, deposit(4, 7), at(31))
         .ready()
         .expect("a later write lands");
     let state = handled
@@ -244,13 +226,15 @@ fn the_state_a_command_left_is_its_commits_with_no_read_after_it() {
 
 #[test]
 fn a_decision_with_no_events_leaves_the_state_it_was_decided_on() {
-    let registry = registry();
-    let kernel = Kernel::new(&registry).on_retryable(no_retries());
+    let registry = Arc::new(registry());
+    let kernel = crate::testing::Attended::new(Kernel::new(
+        Settings::new(registry.clone()).on_retryable(no_retries()),
+    ));
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 0);
-    let sweep = command(cover("account", 1), AccountCmd::Sweep.to_any()).id(3);
+    let sweep = command(cover("account", 1), AccountCmd::Sweep.into_any()).id(3);
     let handled = kernel
-        .handle::<Account, _>(&store, sweep, &at(30))
+        .handle::<Account, _>(&store, sweep, at(30))
         .ready()
         .map(accepted)
         .expect("nothing to sweep");
@@ -263,36 +247,42 @@ fn a_decision_with_no_events_leaves_the_state_it_was_decided_on() {
     );
 }
 
+/// A call answers its own stream alone (decision 14.171): a policy step's
+/// target, committed by the bus, is no stream of the call's, so it has no
+/// state in it, while the store holds the step's commit.
 #[test]
-fn a_policy_steps_target_state_is_its_steps_commit() {
+fn a_policy_steps_target_has_no_state_in_the_call() {
     let mut registry = registry();
     registry.declared_policy(Bookkeeping).unwrap();
-    let kernel = Kernel::new(&registry).on_retryable(no_retries());
+    let registry = Arc::new(registry);
+    let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 0);
     let handled = kernel
-        .handle::<Account, _>(&store, deposit(3, 25), &at(30))
+        .handle::<Account, _>(&store, deposit(3, 25), at(30))
         .ready()
         .map(accepted)
         .expect("the chain commits");
-    let ledger =
-        Stream::<Ledger>::replay(ledger_cover(), &pages(&store, &ledger_cover()), &registry)
-            .ready()
-            .unwrap();
     assert_eq!(
         handled.state::<Ledger>(&ledger_cover(), &registry).unwrap(),
-        Some(ledger.state().clone())
+        None
+    );
+    assert!(
+        !pages(&store, &ledger_cover()).is_empty(),
+        "the step's commit"
     );
 }
 
 #[test]
 fn a_stream_the_call_never_loaded_has_no_state_in_it() {
-    let registry = registry();
-    let kernel = Kernel::new(&registry).on_retryable(no_retries());
+    let registry = Arc::new(registry());
+    let kernel = crate::testing::Attended::new(Kernel::new(
+        Settings::new(registry.clone()).on_retryable(no_retries()),
+    ));
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 0);
     let handled = kernel
-        .handle::<Account, _>(&store, deposit(3, 5), &at(30))
+        .handle::<Account, _>(&store, deposit(3, 5), at(30))
         .ready()
         .map(accepted)
         .unwrap();
@@ -307,16 +297,18 @@ fn a_stream_the_call_never_loaded_has_no_state_in_it() {
 /// A duplicate recorded nothing: its stream is the caller's to load.
 #[test]
 fn a_duplicate_has_no_state_of_its_own() {
-    let registry = registry();
-    let kernel = Kernel::new(&registry).on_retryable(no_retries());
+    let registry = Arc::new(registry());
+    let kernel = crate::testing::Attended::new(Kernel::new(
+        Settings::new(registry.clone()).on_retryable(no_retries()),
+    ));
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 0);
     kernel
-        .handle::<Account, _>(&store, deposit(3, 5), &at(30))
+        .handle::<Account, _>(&store, deposit(3, 5), at(30))
         .ready()
         .unwrap();
     let again = kernel
-        .handle::<Account, _>(&store, deposit(3, 5), &at(31))
+        .handle::<Account, _>(&store, deposit(3, 5), at(31))
         .ready()
         .map(accepted)
         .unwrap();
@@ -333,16 +325,17 @@ fn a_duplicate_has_no_state_of_its_own() {
 fn a_stream_of_another_aggregate_does_not_fold_as_this_one() {
     let mut registry = registry();
     registry.declared_policy(Bookkeeping).unwrap();
-    let kernel = Kernel::new(&registry).on_retryable(no_retries());
+    let registry = Arc::new(registry);
+    let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 0);
     let handled = kernel
-        .handle::<Account, _>(&store, deposit(3, 25), &at(30))
+        .handle::<Account, _>(&store, deposit(3, 25), at(30))
         .ready()
         .map(accepted)
         .unwrap();
     assert!(handled
-        .state::<Account>(&ledger_cover(), &registry)
+        .state::<Ledger>(&cover("account", 1), &registry)
         .is_err());
 }
 
@@ -354,13 +347,15 @@ fn a_stream_of_another_aggregate_does_not_fold_as_this_one() {
 /// reason key for a refusal).
 #[test]
 fn an_aggregates_refusal_comes_back_typed_as_its_rejection() {
-    let registry = registry();
-    let kernel = Kernel::new(&registry).on_retryable(no_retries());
+    let registry = Arc::new(registry());
+    let kernel = crate::testing::Attended::new(Kernel::new(
+        Settings::new(registry.clone()).on_retryable(no_retries()),
+    ));
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 3);
-    let withdraw = command(cover("account", 1), AccountCmd::Withdraw(10).to_any()).id(3);
+    let withdraw = command(cover("account", 1), AccountCmd::Withdraw(10).into_any()).id(3);
     let answer = kernel
-        .handle::<Account, _>(&store, withdraw, &at(30))
+        .handle::<Account, _>(&store, withdraw, at(30))
         .ready()
         .expect("answered, not failed");
     let rejected = refused(answer);
@@ -388,7 +383,7 @@ fn an_aggregates_refusal_comes_back_typed_as_its_rejection() {
 /// nothing is dead-lettered.
 #[test]
 fn a_business_status_with_no_typed_refusal_is_no_refusal() {
-    use crate::angzarr_router::error::{CodedError, GrpcCode, HandlerError};
+    use crate::angzarr_router::error::{Code, CodedError, HandlerError};
     let mut registry = crate::Registry::new();
     registry
         .register::<Account>(
@@ -397,22 +392,22 @@ fn a_business_status_with_no_typed_refusal_is_no_refusal() {
             |table| {
                 table.on_command("toy.account.cmd.v1.Open", |_, _, _| {
                     Err(HandlerError::Coded(CodedError {
-                        code: "REMOTE_REFUSED".to_string(),
-                        extras: [("why".to_string(), "closed".to_string())].into(),
-                        grpc: GrpcCode::FailedPrecondition,
+                        errors: Vec::new(),
+                        key: "REMOTE_REFUSED".to_string(),
+                        args: [("why".to_string(), "closed".to_string())].into(),
+                        code: Code::FailedPrecondition,
                     }))
                 })
             },
         )
         .unwrap();
+    let registry = Arc::new(registry);
     let store = MemoryStore::new();
-    let log = MemoryDeadLetters::new();
-    let failure = Kernel::new(&registry)
-        .log_with(&log)
+    let failure = Kernel::new(Settings::new(registry.clone()))
         .handle::<Account, _>(
             &store,
-            command(cover("account", 1), AccountCmd::Open.to_any()),
-            &at(30),
+            command(cover("account", 1), AccountCmd::Open.into_any()),
+            at(30),
         )
         .ready()
         .err()
@@ -420,9 +415,9 @@ fn a_business_status_with_no_typed_refusal_is_no_refusal() {
     let Failure::Kernel(KernelError::Router(coded)) = &failure else {
         panic!("the router's error: {failure:?}");
     };
-    assert_eq!(coded.code, "REMOTE_REFUSED");
-    assert_eq!(coded.grpc, GrpcCode::FailedPrecondition);
-    assert!(log.lines().is_empty(), "{:?}", log.lines());
+    assert_eq!(coded.key, "REMOTE_REFUSED");
+    assert_eq!(coded.code, Code::FailedPrecondition);
+    assert_eq!(crate::toys::letters(&store), []);
 }
 
 // ---------------------------------------------------------------- shaped
@@ -431,14 +426,20 @@ fn a_business_status_with_no_typed_refusal_is_no_refusal() {
 /// head it read, STRICT, and its value comes back beside the outcome.
 #[test]
 fn a_shaped_command_is_decided_from_the_state_and_sent_at_its_head() {
-    let registry = registry();
-    let kernel = Kernel::new(&registry).on_retryable(no_retries());
+    let registry = Arc::new(registry());
+    let kernel = crate::testing::Attended::new(Kernel::new(
+        Settings::new(registry.clone()).on_retryable(no_retries()),
+    ));
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 40);
     let (handled, seen) = kernel
-        .handle_shaped::<Account, _, _, _>(&store, &cover("account", 1), &at(30), |state| {
-            (Some(AccountCmd::Withdraw(state.cents / 2)), state.cents)
-        })
+        .handle_shaped::<Account, _, _, _>(
+            &store,
+            &cover("account", 1),
+            crate::toys::command_id(30),
+            at(30),
+            |state| (Some(AccountCmd::Withdraw(state.cents / 2)), state.cents),
+        )
         .ready()
         .expect("it commits");
     assert_eq!(seen, 40);
@@ -450,26 +451,30 @@ fn a_shaped_command_is_decided_from_the_state_and_sent_at_its_head() {
         meta.causation,
         Some(crate::v1::event_meta::Causation::Command(
             crate::v1::CommandCause {
-                command_id: Some(at(30).command_id),
+                command_id: Some(crate::toys::command_id(30)),
                 provenance: Some(crate::v1::command_cause::Provenance::Client(
                     crate::v1::ClientCause {}
                 )),
             }
         )),
-        "under the sampled command id"
+        "under the id that its caller gave"
     );
 }
 
 #[test]
 fn a_shape_that_makes_nothing_sends_nothing_and_answers_its_value() {
-    let registry = registry();
-    let kernel = Kernel::new(&registry);
+    let registry = Arc::new(registry());
+    let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 40);
     let (handled, value) = kernel
-        .handle_shaped::<Account, _, AccountCmd, _>(&store, &cover("account", 1), &at(30), |_| {
-            (None, "declined")
-        })
+        .handle_shaped::<Account, _, AccountCmd, _>(
+            &store,
+            &cover("account", 1),
+            crate::toys::command_id(30),
+            at(30),
+            |_| (None, "declined"),
+        )
         .ready()
         .expect("nothing failed");
     assert!(handled.is_none());
@@ -483,25 +488,33 @@ fn a_shape_that_makes_nothing_sends_nothing_and_answers_its_value() {
 /// now is, and lands once.
 #[test]
 fn a_shaped_command_that_loses_the_race_is_shaped_again_on_the_new_head() {
-    let registry = registry();
-    let waits = Waits::default();
-    let kernel = Kernel::new(&registry).wait_with(&waits);
-    let other = Kernel::new(&registry);
+    let registry = Arc::new(registry());
+    let waits = Arc::new(Waits::default());
+    let kernel = crate::testing::Attended::new(Kernel::new(
+        Settings::new(registry.clone()).time_with(waits.clone()),
+    ));
+    let other = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 40);
     let shaped = Cell::new(0);
     let (handled, seen) = kernel
-        .handle_shaped::<Account, _, _, _>(&store, &cover("account", 1), &at(30), |state| {
-            shaped.set(shaped.get() + 1);
-            if shaped.get() == 1 {
-                other
-                    .handle::<Account, _>(&store, deposit(9, 100), &at(29))
-                    .ready()
-                    .map(accepted)
-                    .expect("the interloper lands");
-            }
-            (Some(AccountCmd::Withdraw(state.cents / 2)), state.cents)
-        })
+        .handle_shaped::<Account, _, _, _>(
+            &store,
+            &cover("account", 1),
+            crate::toys::command_id(30),
+            at(30),
+            |state| {
+                shaped.set(shaped.get() + 1);
+                if shaped.get() == 1 {
+                    other
+                        .handle::<Account, _>(&store, deposit(9, 100), at(29))
+                        .ready()
+                        .map(accepted)
+                        .expect("the interloper lands");
+                }
+                (Some(AccountCmd::Withdraw(state.cents / 2)), state.cents)
+            },
+        )
         .ready()
         .expect("it commits on the new head");
     assert_eq!(shaped.get(), 2, "shaped again after the lost race");
@@ -517,25 +530,33 @@ fn a_shaped_command_that_loses_the_race_is_shaped_again_on_the_new_head() {
 /// it holds it, so nothing is dead-lettered.
 #[test]
 fn a_shaped_command_that_keeps_losing_is_given_up_at_the_race_cap() {
-    let registry = registry();
-    let waits = Waits::default();
-    let kernel = Kernel::new(&registry)
-        .on_retryable(three_runs())
-        .wait_with(&waits);
-    let other = Kernel::new(&registry);
+    let registry = Arc::new(registry());
+    let waits = Arc::new(Waits::default());
+    let kernel = crate::testing::Attended::new(Kernel::new(
+        Settings::new(registry.clone())
+            .on_retryable(three_runs())
+            .time_with(waits.clone()),
+    ));
+    let other = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 40);
     let shaped = Cell::new(0u128);
     let failure = kernel
-        .handle_shaped::<Account, _, _, _>(&store, &cover("account", 1), &at(30), |_| {
-            shaped.set(shaped.get() + 1);
-            other
-                .handle::<Account, _>(&store, deposit(10 + shaped.get(), 1), &at(29))
-                .ready()
-                .map(accepted)
-                .expect("the interloper lands");
-            (Some(AccountCmd::Deposit(5)), ())
-        })
+        .handle_shaped::<Account, _, _, _>(
+            &store,
+            &cover("account", 1),
+            crate::toys::command_id(30),
+            at(30),
+            |_| {
+                shaped.set(shaped.get() + 1);
+                other
+                    .handle::<Account, _>(&store, deposit(10 + shaped.get(), 1), at(29))
+                    .ready()
+                    .map(accepted)
+                    .expect("the interloper lands");
+                (Some(AccountCmd::Deposit(5)), ())
+            },
+        )
         .ready()
         .expect_err("given up");
     assert_eq!(shaped.get(), 3);
@@ -547,7 +568,7 @@ fn a_shaped_command_that_keeps_losing_is_given_up_at_the_race_cap() {
             cap: 3,
         })
     );
-    assert_eq!(failure.dead_letters(), &[]);
+    assert_eq!(crate::toys::letters(&store), []);
     assert_eq!(
         waits.waited(),
         [
@@ -557,22 +578,91 @@ fn a_shaped_command_that_keeps_losing_is_given_up_at_the_race_cap() {
     );
 }
 
+/// Why (AGG-RECORD-002, C-1600): its caller sent one command, however often the
+/// kernel shaped it and sent it on. A line for each would say that several came,
+/// and tell of a sequence error that nobody was answered.
+#[test]
+fn a_shaped_command_leaves_one_line_however_often_it_is_sent() {
+    use crate::v1::AngzarrReason::{ExpectedSequenceMismatch, RetryCapExhausted};
+    // How often another write comes first, whether the next load fails, whether
+    // the last shape makes a command, and what the line says.
+    let mismatch = Some(ExpectedSequenceMismatch.as_str_name());
+    let given_up = Some(RetryCapExhausted.as_str_name());
+    let away = Some("angzarr-ports-store-unavailable");
+    let ends = [
+        ((1, false, true), "accepted", None),
+        ((3, false, true), "failed", given_up),
+        ((1, false, false), "sequence_error", mismatch),
+        ((1, true, true), "failed", away),
+    ];
+    for ((overtaken, unread, made), outcome, reason) in ends {
+        let registry = Arc::new(registry());
+        let retry = crate::OnRetryable {
+            max_retries: 0,
+            ..three_runs()
+        };
+        let settings = Settings::new(registry.clone()).on_retryable(retry);
+        let kernel = Kernel::new(settings.time_with(Arc::new(Waits::default())));
+        let store = Recording::default();
+        opened(&store, &registry, 1, 40);
+        let shaped = Cell::new(0u64);
+        let (to, when, logged) = (cover("account", 1), at(30), crate::testing::Logged::new());
+        let shape = |_: &<Account as Aggregate>::State| {
+            shaped.set(shaped.get() + 1);
+            if shaped.get() <= overtaken {
+                let book = deposit(10 + u128::from(shaped.get()), 1);
+                let other = Kernel::new(Settings::new(registry.clone()));
+                // Its own line is not this command's.
+                tracing::dispatcher::with_default(&tracing::Dispatch::none(), || {
+                    let landed = other.handle::<Account, _>(&store, book, at(29)).ready();
+                    landed.map(accepted).expect("the other write lands");
+                });
+                if unread {
+                    store.fail_read(1);
+                }
+            }
+            let last = shaped.get() > overtaken;
+            ((made || !last).then_some(AccountCmd::Deposit(5)), ())
+        };
+        let handled = kernel.handle_shaped::<Account, _, _, _>(
+            &store,
+            &to,
+            crate::toys::command_id(30),
+            when,
+            shape,
+        );
+        let _ended = logged.during(handled).ready();
+        let lines = logged.of(crate::log::COMMAND);
+        let [line] = &lines[..] else {
+            panic!("{outcome}: one line: {lines:?}");
+        };
+        assert_eq!(line.field(crate::log::OUTCOME), Some(outcome));
+        assert_eq!(line.field(crate::log::REASON), reason, "{outcome}");
+    }
+}
+
 /// A store that cannot say while the shape loads is the kernel's to retry,
 /// as it retries its own step's load.
 #[test]
 fn a_shaped_load_that_fails_retryably_is_tried_again() {
-    let registry = registry();
-    let waits = Waits::default();
-    let kernel = Kernel::new(&registry)
-        .on_retryable(three_runs())
-        .wait_with(&waits);
+    let registry = Arc::new(registry());
+    let waits = Arc::new(Waits::default());
+    let kernel = crate::testing::Attended::new(Kernel::new(
+        Settings::new(registry.clone())
+            .on_retryable(three_runs())
+            .time_with(waits.clone()),
+    ));
     let store = Recording::default();
     opened(&store, &registry, 1, 40);
     store.fail_read(1);
     let (handled, _) = kernel
-        .handle_shaped::<Account, _, _, _>(&store, &cover("account", 1), &at(30), |_| {
-            (Some(AccountCmd::Deposit(5)), ())
-        })
+        .handle_shaped::<Account, _, _, _>(
+            &store,
+            &cover("account", 1),
+            crate::toys::command_id(30),
+            at(30),
+            |_| (Some(AccountCmd::Deposit(5)), ()),
+        )
         .ready()
         .expect("it lands on the retry");
     assert!(matches!(handled, Some(Answer::Accepted(_))));
@@ -582,20 +672,26 @@ fn a_shaped_load_that_fails_retryably_is_tried_again() {
 
 #[test]
 fn a_shaped_load_that_keeps_failing_is_handed_back_at_the_retry_cap() {
-    let registry = registry();
-    let waits = Waits::default();
-    let kernel = Kernel::new(&registry)
-        .on_retryable(three_runs())
-        .wait_with(&waits);
+    let registry = Arc::new(registry());
+    let waits = Arc::new(Waits::default());
+    let kernel = crate::testing::Attended::new(Kernel::new(
+        Settings::new(registry.clone())
+            .on_retryable(three_runs())
+            .time_with(waits.clone()),
+    ));
     let store = Recording::default();
     opened(&store, &registry, 1, 40);
     for n in 0..3 {
         store.fail_read(n + 1);
     }
     let failure = kernel
-        .handle_shaped::<Account, _, _, _>(&store, &cover("account", 1), &at(30), |_| {
-            (Some(AccountCmd::Deposit(5)), ())
-        })
+        .handle_shaped::<Account, _, _, _>(
+            &store,
+            &cover("account", 1),
+            crate::toys::command_id(30),
+            at(30),
+            |_| (Some(AccountCmd::Deposit(5)), ()),
+        )
         .ready()
         .expect_err("given up");
     assert!(matches!(
@@ -609,14 +705,20 @@ fn a_shaped_load_that_keeps_failing_is_handed_back_at_the_retry_cap() {
 /// with the shape's value beside it: the caller decided on it.
 #[test]
 fn a_shaped_command_the_aggregate_refuses_comes_back_typed() {
-    let registry = registry();
-    let kernel = Kernel::new(&registry).on_retryable(no_retries());
+    let registry = Arc::new(registry());
+    let kernel = crate::testing::Attended::new(Kernel::new(
+        Settings::new(registry.clone()).on_retryable(no_retries()),
+    ));
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 3);
     let (answer, value) = kernel
-        .handle_shaped::<Account, _, _, _>(&store, &cover("account", 1), &at(30), |_| {
-            (Some(AccountCmd::Withdraw(10)), "shaped")
-        })
+        .handle_shaped::<Account, _, _, _>(
+            &store,
+            &cover("account", 1),
+            crate::toys::command_id(30),
+            at(30),
+            |_| (Some(AccountCmd::Withdraw(10)), "shaped"),
+        )
         .ready()
         .expect("answered, not failed");
     assert_eq!(value, "shaped");
@@ -674,44 +776,52 @@ impl std::future::Future for YieldOnce {
 /// the stream it was handed.
 struct Suspending;
 
-impl crate::angzarr_router::router::CommandHandler for Suspending {
-    fn name(&self) -> &str {
-        "Till"
+impl crate::angzarr_router::cpb::CommandHandlerService for Suspending {
+    fn handle<'a>(
+        &'a self,
+        request: &'a crate::angzarr_router::cpb::HandleRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<
+        'a,
+        Result<
+            crate::angzarr_router::cpb::HandleResponse,
+            crate::angzarr_router::error::CodedError,
+        >,
+    > {
+        Box::pin(async move {
+            use crate::angzarr_router::cpb::{handle_response, HandleResponse};
+            YieldOnce(false).await;
+            let root = request
+                .history
+                .as_ref()
+                .and_then(|e| e.cover.as_ref())
+                .and_then(|c| c.root.as_ref())
+                .map_or(0, |r| r.value[15]);
+            let refusal = crate::toys::toy_refusal(&Mark(root));
+            match crate::rejection(Mark(root), refusal) {
+                crate::angzarr_router::error::HandlerError::Refused(refusal) => {
+                    Ok(HandleResponse {
+                        answer: Some(handle_response::Answer::Refused(refusal.into_packed())),
+                        rules_version: "till-1".to_string(),
+                    })
+                }
+                other => panic!("a refusal: {other:?}"),
+            }
+        })
     }
 
-    fn command_types(&self) -> Vec<String> {
-        vec!["toy.till.v1.Ring".to_string()]
-    }
-
-    async fn handle(
-        &self,
-        request: &crate::angzarr_router::cpb::HandleRequest,
-    ) -> Result<crate::angzarr_router::cpb::HandleResponse, crate::angzarr_router::error::CodedError>
-    {
-        use crate::angzarr_router::cpb::{handle_response, HandleResponse};
-        YieldOnce(false).await;
-        let root = request
-            .history
-            .as_ref()
-            .and_then(|e| e.cover.as_ref())
-            .and_then(|c| c.root.as_ref())
-            .map_or(0, |r| r.value[15]);
-        let refusal = crate::toys::toy_refusal(&Mark(root));
-        match crate::rejection(Mark(root), refusal) {
-            crate::angzarr_router::error::HandlerError::Refused(refusal) => Ok(HandleResponse {
-                answer: Some(handle_response::Answer::Refused(refusal.into_packed())),
-                rules_version: "till-1".to_string(),
-            }),
-            other => panic!("a refusal: {other:?}"),
-        }
-    }
-
-    async fn record(
-        &self,
-        _request: &crate::angzarr_router::cpb::RecordRequest,
-    ) -> Result<crate::angzarr_router::cpb::RecordResponse, crate::angzarr_router::error::CodedError>
-    {
-        unreachable!("a till takes no facts")
+    fn record<'a>(
+        &'a self,
+        _request: &'a crate::angzarr_router::cpb::RecordRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<
+        'a,
+        Result<
+            crate::angzarr_router::cpb::RecordResponse,
+            crate::angzarr_router::error::CodedError,
+        >,
+    > {
+        Box::pin(async move { unreachable!("a till takes no facts") })
     }
 }
 
@@ -747,7 +857,8 @@ fn interleaved_dispatches_each_keep_their_own_refusal() {
     registry
         .command_handler("till", Suspending, descriptor)
         .unwrap();
-    let kernel = Kernel::new(&registry).on_retryable(no_retries());
+    let registry = Arc::new(registry);
+    let kernel = Kernel::new(Settings::new(registry.clone()).on_retryable(no_retries()));
     let store = MemoryStore::new();
     let ring = |n: u128| {
         command(
@@ -759,8 +870,8 @@ fn interleaved_dispatches_each_keep_their_own_refusal() {
         )
     };
     let (one, two) = (at(1), at(2));
-    let mut first = std::pin::pin!(kernel.handle_any(&store, ring(1), &one));
-    let mut second = std::pin::pin!(kernel.handle_any(&store, ring(2), &two));
+    let mut first = std::pin::pin!(kernel.handle_any(&store, ring(1), one));
+    let mut second = std::pin::pin!(kernel.handle_any(&store, ring(2), two));
     let mut cx = Context::from_waker(Waker::noop());
     assert!(first.as_mut().poll(&mut cx).is_pending());
     assert!(second.as_mut().poll(&mut cx).is_pending());

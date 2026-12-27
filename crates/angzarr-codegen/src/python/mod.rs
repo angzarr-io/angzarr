@@ -1,9 +1,7 @@
-//! The Python scaffold: one component's uv project, served to
-//! angzarr-embedded as a child process through angzarr-client-python's
-//! harness (`angzarr_client.child`). The component is an aggregate, a
-//! policy, a process manager (an event handler with its own state and
-//! stream, decision 14.118), or a projector over one or more source
-//! aggregates (decision 14.50).
+//! The Python scaffold: one component's uv project, served to angzarr-embedded
+//! as a child process through angzarr-client-python's harness
+//! (`angzarr_client.child`). The component is an aggregate, a policy, or a
+//! projector over one or more source aggregates (decision 14.50).
 //!
 //! The project is split so that the user never edits a generated file and
 //! a run never rewrites the user's (decision item S):
@@ -50,9 +48,9 @@ use std::collections::BTreeSet;
 
 use prost_reflect::{EnumDescriptor, Kind, MessageDescriptor};
 
-use crate::common::{Arm, local_name, managed_refusals, sent, sent_refusals, snake, wire_name};
+use crate::common::{Arm, local_name, returnable, sent, snake, wire_name};
 use crate::error::{CodegenError, ProtoError, UseError};
-use crate::model::{self, ALL_KINDS, Component, ComponentKind, Input};
+use crate::model::{self, Component, ComponentKind, Input};
 use crate::scaffold::{Owner, ScaffoldFile};
 use dispatch::dispatch;
 use domain::domain_py;
@@ -79,6 +77,9 @@ const FRAMEWORK_PACKAGES: &[&str] = &[
     "io.angzarr.transport.distributed.v1",
     "sererr.v1",
 ];
+/// angzarr's own messages that a field may hold, plain types as any other's are:
+/// a stream's address, with its root, and an event's place in its stream.
+const HELD: [&str; 3] = [model::COVER, model::SEQUENCE, model::UUID];
 /// Black's line width, which the generated Python is laid out to.
 const WIDTH: usize = 88;
 /// The header of every generated file: the generated marker
@@ -93,9 +94,9 @@ pub(crate) const GENERATED: &str = concat!(
 /// gate of a project excludes.
 const GEN: &str = "_gen";
 /// The names `domain.py` gives the harness's types beyond the shared
-/// [`model::RESERVED`]: a reaction's and a projection's context, a refusal
-/// callback's, and a process manager's answer.
-const PYTHON_RESERVED: &[&str] = &["PageContext", "RefusalContext", "Reaction"];
+/// [`model::RESERVED`]: a reaction's and a projection's context, and a
+/// refusal callback's.
+const PYTHON_RESERVED: &[&str] = &["PageContext", "RefusalContext"];
 
 /// Where `buf generate` reads the aggregate's protos from.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -111,11 +112,11 @@ pub enum ProtoInput {
 /// One Python component's project.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct PythonApp {
-    /// What the project serves: an aggregate (its aggregate's or process
-    /// manager's, e.g. `player`), or a component's name in an application
-    /// (its `component_name`: `policy-table-player`,
-    /// `projector-wallet-ledger`). The package is `angzarr_<aggregate>`,
-    /// the distribution and its script `angzarr-<aggregate>`.
+    /// What the project serves: an aggregate (its aggregate's, e.g. `player`),
+    /// or a component's name in an application (its `component_name`:
+    /// `policy-table-player`, `projector-wallet-ledger`). The package is
+    /// `angzarr_<aggregate>`, the distribution and its script
+    /// `angzarr-<aggregate>`.
     pub aggregate: String,
     pub protos: ProtoInput,
     /// The build version the component reports as its rules_version.
@@ -137,15 +138,14 @@ struct Unit {
     component: Component,
     /// Its name in an application: its `component_name`.
     name: String,
-    /// What a policy's reactions send its target: each command and fact of
-    /// the target its `sends` lists (decision 14.126), in the target's
-    /// order.
-    reacts_with: Vec<MessageDescriptor>,
-    /// What a policy's refusal callback, when it has one, or a process
-    /// manager's handlers and refusal callback, answer (decision 14.140):
-    /// each command and fact its `sends` lists, of any aggregate, in the
-    /// order it lists them.
+    /// What a policy's handlers, and its refusal callback when it has one,
+    /// answer (decision 14.140): each command and fact its `sends` lists, of
+    /// any aggregate, in the order it lists them.
     answers_with: Vec<MessageDescriptor>,
+    /// The aggregate the first of a policy's `sends` goes to: what the
+    /// pinned client's `PolicyDispatch` takes as the policy's output
+    /// aggregate. Empty for any other kind.
+    first_target: String,
     /// Every command its outputs may carry, each once: what the dispatch
     /// sends in the command arm.
     commands: Vec<MessageDescriptor>,
@@ -154,8 +154,8 @@ struct Unit {
     sent_facts: Vec<MessageDescriptor>,
     /// A projector's source aggregates.
     sources: Vec<String>,
-    /// A policy's or process manager's one refusal callback, when a command
-    /// it sends can refuse (decisions 14.89, 14.140); none otherwise.
+    /// A policy's one refusal callback, when a command it sends can refuse
+    /// (decisions 14.89, 14.140); none otherwise.
     refusal: Option<RefusalPath>,
 }
 
@@ -206,8 +206,9 @@ pub fn scaffold_python(
     app: &PythonApp,
 ) -> Result<Vec<ScaffoldFile>, CodegenError> {
     let pool = model::pool_components(descriptor_set)?;
-    let components: Vec<Component> = model::components(descriptor_set, files, ALL_KINDS)?
+    let components: Vec<Component> = model::components(descriptor_set, files)?
         .into_iter()
+        .filter(|c| c.kind != ComponentKind::Reactor)
         .filter(|c| c.aggregate == app.aggregate || c.component_name == app.aggregate)
         .collect();
     if components.is_empty() {
@@ -285,7 +286,7 @@ impl<'a> Project<'a> {
     /// A file of the project, of `unit`'s component.
     fn file(&self, unit: &Unit, path: String, source: String, owner: Owner) -> ScaffoldFile {
         ScaffoldFile::new(
-            unit.component.anchor.full_name().to_string(),
+            unit.component.marker.full_name().to_string(),
             path,
             source,
             owner,
@@ -368,15 +369,16 @@ impl<'a> Project<'a> {
     /// plain types and its dispatch.
     fn unit_files(&self, unit: &Unit) -> Vec<ScaffoldFile> {
         let (app, src, gen_dir) = (self.app, &self.src, &self.gen_dir);
-        let dir = module_dir(&unit.component.anchor);
+        let dir = module_dir(&unit.component.marker);
         let stem = snake(&unit.component.name);
         let file =
             |path: String, source: String, owner: Owner| self.file(unit, path, source, owner);
-        let (source, optional, selected) = implementation(unit);
         let module = unit.component.default_module();
-        let mut implementation = file(format!("{src}/{module}.py"), source, Owner::User);
-        implementation.optional = optional;
-        implementation.selected = selected;
+        let implementation = file(
+            format!("{src}/{module}.py"),
+            implementation(unit),
+            Owner::User,
+        );
         vec![
             file(
                 format!("{gen_dir}/logic.py"),
@@ -404,7 +406,7 @@ impl<'a> Project<'a> {
         for unit in self.units {
             let mut path = GEN.to_string();
             packages.insert(path.clone());
-            for part in module_dir(&unit.component.anchor).split('/') {
+            for part in module_dir(&unit.component.marker).split('/') {
                 path = format!("{path}/{part}");
                 packages.insert(path.clone());
             }
@@ -424,34 +426,37 @@ impl<'a> Project<'a> {
     }
 }
 
-/// `component` with what its kind needs beside it, from the descriptor
-/// set's `pool`: what a policy's reactions send its target (refused when no
-/// aggregate or process manager of the set owns its `output_aggregate`),
-/// exactly its `sends` (decision 14.126), what its refusal callback
-/// answers, and, when a command it sends can refuse, its refusal path; a
-/// process manager's sends and refusal path; a projector's sources.
+/// `component` with what its kind needs beside it, from the descriptor set's
+/// `pool`: what a policy sends, exactly its `sends` (decision 14.126), and,
+/// when a command it sends can refuse, its refusal path; a projector's sources.
+/// Refused: a policy that sends what the client has no output for.
 fn unit(component: Component, pool: &[Component]) -> Result<Unit, CodegenError> {
-    let mut reacts_with = Vec::new();
-    let mut answers_with = Vec::new();
-    let mut refusal = None;
-    match component.kind {
-        ComponentKind::Policy => {
-            let target = component.target(pool)?;
-            reacts_with = sent(&component, target)
-                .map(|i| i.message.clone())
-                .collect();
-            refusal = RefusalPath::of(sent_refusals(&component, target));
-            answers_with = all_sends(&component, pool);
+    let delete = component.deletes().then_some(model::DELETE_STREAM);
+    let unaddressed = component.shared.iter().map(MessageDescriptor::full_name);
+    if let Some(sends) = unaddressed.chain(delete).next() {
+        return Err(UseError::PythonUnsendable {
+            component: component.marker.full_name().to_string(),
+            sends: sends.to_string(),
         }
-        ComponentKind::ProcessManager => {
-            answers_with = all_sends(&component, pool);
-            refusal = RefusalPath::of(managed_refusals(&component, pool));
-        }
-        ComponentKind::Aggregate | ComponentKind::Projector => {}
+        .into());
     }
+    let first_target = match component.kind {
+        ComponentKind::Policy => (sent(&component, pool).next())
+            .map_or(String::new(), |(target, _)| target.aggregate.clone()),
+        _ => String::new(),
+    };
+    let (answers_with, refusal) = match component.kind {
+        ComponentKind::Policy => (
+            (sent(&component, pool))
+                .map(|(_, i)| i.message.clone())
+                .collect(),
+            RefusalPath::of(returnable(&component, pool)),
+        ),
+        _ => (Vec::new(), None),
+    };
     let mut commands: Vec<MessageDescriptor> = Vec::new();
     let mut sent_facts: Vec<MessageDescriptor> = Vec::new();
-    for message in reacts_with.iter().chain(&answers_with) {
+    for message in &answers_with {
         let arm = (aggregate_inputs(pool))
             .find(|i| i.message == *message)
             .map(Arm::of);
@@ -472,8 +477,8 @@ fn unit(component: Component, pool: &[Component]) -> Result<Unit, CodegenError> 
     Ok(Unit {
         name: component.component_name.clone(),
         component,
-        reacts_with,
         answers_with,
+        first_target,
         commands,
         sent_facts,
         sources,
@@ -488,27 +493,14 @@ fn aggregate_inputs(pool: &[Component]) -> impl Iterator<Item = &Input> {
         .flat_map(|c| &c.inputs)
 }
 
-/// Each command and fact `sender`'s `sends` lists that an aggregate of
-/// `pool` takes, in the order it lists them: what its refusal callback, or
-/// a process manager, may answer (decision 14.140).
-fn all_sends(sender: &Component, pool: &[Component]) -> Vec<MessageDescriptor> {
-    (sender.sends.iter())
-        .filter_map(|sends| {
-            aggregate_inputs(pool)
-                .find(|i| i.message.full_name() == sends)
-                .map(|i| i.message.clone())
-        })
-        .collect()
-}
-
 /// What the project serves, for its docs: `the player aggregate`, `the
 /// policy-table-player policy`.
 fn served(app: &PythonApp, unit: &Unit) -> String {
     match unit.kind() {
         ComponentKind::Aggregate => format!("the {} aggregate", app.aggregate),
-        ComponentKind::ProcessManager => format!("the {} process manager", unit.name),
-        ComponentKind::Policy => format!("the {} policy", unit.name),
         ComponentKind::Projector => format!("the {} projector", unit.name),
+        ComponentKind::Policy => format!("the {} policy", unit.name),
+        ComponentKind::Reactor => unreachable!("no code is generated for a reactor"),
     }
 }
 
@@ -566,15 +558,24 @@ fn relative_module(from: &[String], module: &[String]) -> String {
 
 /// The package a unit's dispatch is in, by its parts under `_gen`.
 fn dispatch_package(unit: &Unit) -> Vec<String> {
-    module_dir(&unit.component.anchor)
+    module_dir(&unit.component.marker)
         .split('/')
         .filter(|p| !p.is_empty())
         .map(str::to_string)
         .collect()
 }
 
-/// The pb2 alias the dispatch imports a message's module as: `_<stem>`.
+/// Whether the client ships `message`'s pb2 module.
+fn is_the_clients(message: &MessageDescriptor) -> bool {
+    FRAMEWORK_PACKAGES.contains(&message.package_name())
+}
+
+/// The pb2 alias the dispatch imports a message's module as: `_<stem>`, and `_t`
+/// for the client's own types.
 fn alias(message: &MessageDescriptor) -> String {
+    if is_the_clients(message) {
+        return "_t".to_string();
+    }
     let name = message.parent_file().name().to_string();
     let stem = name
         .rsplit('/')
@@ -585,23 +586,18 @@ fn alias(message: &MessageDescriptor) -> String {
 }
 
 /// The messages the plain types start from: an aggregate's state, inputs,
-/// what they emit and refuse, and its events; a process manager's state,
-/// its own events and those it handles; a policy's events; an event
+/// what they emit and refuse, and its events; a policy's events; an event
 /// handler's commands and facts it sends and the refusals its callback is
-/// handed; a projector's projection and its events.
+/// handed; a projector's events.
 fn roots(unit: &Unit) -> Vec<MessageDescriptor> {
     let component = &unit.component;
-    let mut roots = Vec::new();
-    if component.kind != ComponentKind::Policy {
-        roots.push(component.anchor.clone());
-    }
+    let mut roots: Vec<MessageDescriptor> = component.state.iter().cloned().collect();
     for input in &component.inputs {
         roots.push(input.message.clone());
         roots.extend(input.emits.iter().cloned());
         roots.extend(input.refuses.iter().cloned());
     }
     roots.extend(component.events.iter().cloned());
-    roots.extend(component.handles.iter().cloned());
     roots.extend(unit.commands.iter().cloned());
     roots.extend(unit.sent_facts.iter().cloned());
     if let Some(path) = &unit.refusal {
@@ -621,7 +617,8 @@ fn element_kind(field: &prost_reflect::FieldDescriptor) -> Kind {
 /// Every message and enum of the unit's plain types, every one its
 /// [`roots`] reach, in the order they are reached, each once by its full
 /// name (a policy's target commands are read from a pool of their own);
-/// angzarr's own and google's excepted.
+/// angzarr's own and google's excepted, but for those of angzarr's that a field
+/// may hold ([`HELD`]).
 fn reached(unit: &Unit) -> (Vec<MessageDescriptor>, Vec<EnumDescriptor>) {
     let mut messages: Vec<MessageDescriptor> = Vec::new();
     let mut enums: Vec<EnumDescriptor> = Vec::new();
@@ -635,7 +632,7 @@ fn reached(unit: &Unit) -> (Vec<MessageDescriptor>, Vec<EnumDescriptor>) {
         if messages
             .iter()
             .any(|m| m.full_name() == message.full_name())
-            || foreign(message.package_name())
+            || (foreign(message.package_name()) && !HELD.contains(&message.full_name()))
         {
             continue;
         }

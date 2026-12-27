@@ -25,10 +25,10 @@ pub(super) fn descriptor_py(
     files: &[&str],
     unit: &Unit,
 ) -> Result<String, CodegenError> {
-    let anchor = unit.component.anchor.full_name();
+    let marker = unit.component.marker.full_name();
     let encoded = crate::descriptor::descriptors(descriptor_set, files, &app.rules_version)?
         .into_iter()
-        .find(|d| d.component == anchor)
+        .find(|d| d.component == marker)
         .map(|d| d.encoded)
         .unwrap_or_default();
     let hex: String = encoded.iter().map(|b| format!("{b:02x}")).collect();
@@ -53,9 +53,9 @@ pub(super) fn descriptor_py(
 fn add(kind: ComponentKind) -> &'static str {
     match kind {
         ComponentKind::Aggregate => "add_aggregate",
-        ComponentKind::ProcessManager => "add_process_manager",
-        ComponentKind::Policy => "add_policy",
         ComponentKind::Projector => "add_projector",
+        ComponentKind::Policy => "add_policy",
+        ComponentKind::Reactor => unreachable!("no code is generated for a reactor"),
     }
 }
 
@@ -88,7 +88,7 @@ pub(super) fn main_py(app: &PythonApp, served: &str, units: &[Unit]) -> String {
     for unit in units {
         let component = &unit.component;
         let stem = snake(&component.name);
-        let dir = module_dir(&component.anchor).replace('/', ".");
+        let dir = module_dir(&component.marker).replace('/', ".");
         let logic = snake(&logic_name(unit));
         imports.push(format!(
             "from .{dir}.{stem}_angzarr import (\n    new_{stem}_dispatch,\n)\n"
@@ -170,12 +170,12 @@ pub(super) fn dunder_main(app: &PythonApp, served: &str, units: &[Unit]) -> Stri
 }
 
 pub(super) fn pyproject(app: &PythonApp, served: &str, units: &[Unit]) -> String {
-    let anchors: Vec<&str> = units
+    let markers: Vec<&str> = units
         .iter()
-        .map(|u| u.component.anchor.full_name())
+        .map(|u| u.component.marker.full_name())
         .collect();
     format!(
-        "# {Served} ({anchors}), served to\n\
+        "# {Served} ({markers}), served to\n\
          # angzarr-embedded as a child process. Written once by `angzarr scaffold\n\
          # python` and yours from then on.\n\n\
          [project]\n\
@@ -200,7 +200,7 @@ pub(super) fn pyproject(app: &PythonApp, served: &str, units: &[Unit]) -> String
          pythonpath = [\"src\"]\n\
          testpaths = [\"tests\"]\n",
         Served = capital(served),
-        anchors = anchors.join(", "),
+        markers = markers.join(", "),
         script = app.script(),
         package = app.package(),
     )

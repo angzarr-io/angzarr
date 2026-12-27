@@ -16,10 +16,11 @@ malformed-bad-root = the root is { $len ->
         [one] one byte
        *[other] { $len } bytes
     }, not a UUID's 16
-malformed-empty-edition = the edition is set but empty: the main timeline is the unset edition
+malformed-unknown-edition = the edition "{ $edition }" is unknown: leave the edition field unset for the main timeline
 malformed-no-page = the book has no page
 malformed-no-provenance = the page has no provenance: a command is a client's or produced, a fact external or produced
 malformed-no-payload = the command or fact has no payload
+malformed-no-command-id = the command has no id: its sender gives it one, and the same one each time it sends it
 malformed-bad-command-id = the command id is { $len ->
         [one] one byte
        *[other] { $len } bytes
@@ -36,20 +37,23 @@ malformed-bad-cause = the produced input's cause cannot name an id: { $reason ->
        *[other] { $reason }
     }
 malformed-produced-without-id = the produced input has no id: its sender's coordinator derives it
-malformed-empty-external-id = the fact's external id is empty: it is the fact's identity
-malformed-fact-id-not-derived = the fact's id is not the one derived from its external id
+malformed-empty-external-id = the fact has no id: its external id is empty, and of the fields that its type marks as the parts of one it holds none, or one more than once
+malformed-fact-id-not-derived = the fact's id is not the one derived from its external id or, without one, from the fields that its type marks as the parts of its id
 
-projection-failed = the command committed, then { $failures ->
-    [one] projector { $projector } failed: { $error }
-   *[other] { $failures } projectors failed, the first { $projector }: { $error }
-}
-downstream = a policy command down the chain failed, at depth { $depth }: { $error }
-sync-deadline-passed = the projector was still running when the call's deadline of { $deadline_ms } ms passed
-projector-panicked = the projector { $name } panicked: { $message }
-policy-output-no-body = a policy's output holds neither a command nor a fact
+compensation-no-fact-of = a refusal is compensated with { $payload_type }, which is no fact of { $aggregate }, the aggregate whose event caused the refused command
+output-of-another-event = an output names { $named } as its cause, not the event it was answered to, { $handed }
+zero-limit = the time limit { $limit } is zero, which would give every call up almost at once: give it a time
+policy-output-no-body = an output holds neither a command nor a fact
+malformed-delete = the delete is malformed in its { $field }
+malformed-end = the request to end a stream is malformed in its { $field }
+deletes-elsewhere-not-given = another process has the aggregate { $aggregate }, and the application did not say what deletes its streams there
+delete-waits-unwritten = a delete that names handlers to wait for is not built: name none
 unknown-type = stream { $stream }'s aggregate does not decode the type { $type_url }
 invalid-payload = a { $type_url } for stream { $stream } is not a valid value: { $reason }
-upcast = upcasting a payload for stream { $stream } failed: { $error }
+upcast = upcasting { $sequence ->
+        [none] a payload for
+       *[other] event { $sequence } of
+    } stream { $stream } failed: { $error }
 wrong-aggregate = stream { $stream } was given to the { $expected } aggregate's code
 before-snapshot = stream { $stream } holds its events from { $first } on only, after its snapshot
 replay-out-of-sequence = page { $index } of the log claims sequence { $found }, not the one due
@@ -58,7 +62,7 @@ replay-incomplete-meta = event { $sequence }'s metadata lacks a well-formed { $f
 replay-wrong-aggregate = a { $found } log was given to the { $expected } aggregate's code
 
 unreadable = event { $sequence } of stream { $stream } cannot be replayed: { $reason }
-predecessor-missing = event { $sequence } of stream { $stream } waits on event { $missing }, which no source has
+events-not-sent-back = the call on stream { $stream } was accepted, and its answer came without the events, too large for what carried it: what was recorded stands, so read it from the stream
 
 payload-unknown-type = no decoder for the type { $type_url }
 payload-decode = a payload of type { $type_url } does not decode
@@ -67,16 +71,13 @@ not-snapshotted = a snapshot of { $anchor } was handed to a state that takes non
 payload-invalid = a payload of type { $type_url } is not a valid value: { $reason }
 wire-missing = { $message }.{ $field } is required and absent
 wire-unknown-enum = { $message }.{ $field } holds { $value }, which no variant defines
+wire-not-a-time = { $message }.{ $field } holds a time that is none, or an instant past the last that can be held, 9999-12-30T22:00Z
 upcast-unavailable = the upcaster sidecar is not serving ({ $cause }): retry
 upcast-rule = the upcast rule from { $source } failed: { $error }
-upcast-answer-keys = the upcaster answered other keys than the payloads asked: each page's sequence once, a split whole, or one unsequenced payload for a lone one
-upcast-lone-split = the upcast rules split a { $source } into { $parts } parts: nothing splits into none, and a command or a fact cannot split
+upcast-answer-keys = the upcaster answered other keys than the payloads asked: each page's sequence once, or one unsequenced payload for a lone one
 upcast-answer-type = the upcaster answered a { $from_type } with a { $answered }, which its rules do not produce from it
 upcaster-undescribed = aggregate { $aggregate }'s upcaster sidecar is not described yet: it upcasts nothing until it is
-handler-stopped = { $handler } is handed nothing of { $stream }: its stream is parked, or it is halted, by its failure setting
-store-refused = a store refused its open, so the application did not start: { $cause }
+handler-stopped = { $handler } is handed nothing of { $stream }: it is stopped there
 writer-wedged = a write to the store { $store } has held its write lock past the wedge bound
 
-## The dead-letter admin (handle::dlq_admin).
-
-dead-letter-not-replayable = dead letter { $id } holding { $payload } is ahead of its handler, which would be handed it again: replay it once its handler has reached it, or delete it
+stopped-unwritable = the runtime stopped while its store took no writes

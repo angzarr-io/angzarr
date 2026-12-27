@@ -26,10 +26,7 @@ fn test_the_projector_adapter_projects_every_source_under_its_name() {
     let flat: String = source.split_whitespace().collect();
     assert!(flat.contains("AsyncProjectorforLedgerView<I>"), "{source}");
     assert_eq!(sources(KINDS, "projector-ledger-view"), ["ledger", "audit"]);
-    assert!(
-        flat.contains("decode_message::<Audited>(event)"),
-        "{source}"
-    );
+    assert!(flat.contains("event.read::<Audited>()"), "{source}");
     let register = register(&common::descriptors(&[KINDS]), &[KINDS], &[], "1.0.0").unwrap();
     assert!(
         register.split_whitespace().collect::<String>().contains(

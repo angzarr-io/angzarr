@@ -6,22 +6,119 @@
 //! inside its transaction, whether by an error, a panic, or its future
 //! dropped between `BEGIN` and `COMMIT`, lands nothing, and the next write
 //! lands. A test holds a transaction open with the store's stall
-//! (`super::stall`), never with a sleep.
+//! (`super::stall`, the store's `Midway` as a test implements it), never
+//! with a sleep.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use angzarr_ports::angzarr_proto::v1::EventPage;
-use angzarr_ports::contract::{append, main_stream, page};
-use angzarr_ports::{EventStore, StoreError, StreamRef, Watch};
+use angzarr_ports::contract::{append, every_letter, fails, main_stream, page, put_failure, Fails};
+use angzarr_ports::{EventStore, RuntimeStore, StoreError, StreamRef, Suspension, Watch};
 
 use super::stall::{Point, Then};
 use super::SqliteStore;
-use crate::test_database::{database, open};
+use crate::test_database::{database, open, open_patient};
 
 /// The `tasks` stream `n`, on the main timeline.
 fn stream(n: u8) -> StreamRef<'static> {
     main_stream("tasks", n)
+}
+
+/// The failure of `ledger` on stream `n` for good, one of two that suspend it.
+fn one_of_two(n: u8) -> Fails {
+    fails(stream(n), 0, 1, n).counting(2)
+}
+
+/// `ledger`'s failure on stream `n` written on a task of its own: whether it
+/// suspended it.
+fn spawn_failure(store: &Arc<SqliteStore>, n: u8) -> tokio::task::JoinHandle<bool> {
+    let store = Arc::clone(store);
+    tokio::spawn(async move {
+        let written = put_failure(&*store, "ledger", &one_of_two(n)).await;
+        written.unwrap().suspended
+    })
+}
+
+/// Whether `ledger` is suspended, and how many letters it has.
+async fn suspended_and_letters(store: &SqliteStore) -> (bool, usize) {
+    let suspended = store.is_suspended("ledger", stream(9)).await.unwrap();
+    (suspended, every_letter(store).await.len())
+}
+
+/// Why (C-1716): the letter that is one too many, its count and the suspension
+/// are one write. Ended between its statements and its commit, it leaves none
+/// of them: a letter with no suspension would leave a broken handler going,
+/// and a suspension with no letter one stopped by nothing anybody can find.
+#[tokio::test]
+async fn a_failure_that_ends_inside_its_transaction_suspends_nobody_and_the_next_does() {
+    let path = database();
+    let (store, stall) = open(&path).await.unwrap().stalled();
+    let store = Arc::new(store);
+    put_failure(&*store, "ledger", &one_of_two(1))
+        .await
+        .unwrap();
+    let held = stall.arm(Point::Write, Then::Panic);
+    let task = spawn_failure(&store, 2);
+    held.reached.notified().await;
+    held.release.notify_one();
+    assert!(task.await.expect_err("the write panicked").is_panic());
+    assert_eq!(suspended_and_letters(&store).await, (false, 1));
+    assert!(spawn_failure(&store, 2).await.unwrap(), "it suspends");
+    assert_eq!(suspended_and_letters(&store).await, (true, 2));
+}
+
+/// Why: two copies of a handler, each failing on a stream of its own at the
+/// last place before the limit. The second is begun while the first has
+/// written its suspension and not committed: it says nothing, so one alert is
+/// raised, and its letter is kept.
+#[tokio::test]
+async fn a_failure_begun_inside_the_one_that_suspends_says_nothing_more() {
+    let path = database();
+    let (store, stall) = open(&path).await.unwrap().stalled();
+    let store = Arc::new(store);
+    let copy = Arc::new(open(&path).await.unwrap());
+    put_failure(&*store, "ledger", &one_of_two(1))
+        .await
+        .unwrap();
+    let held = stall.arm(Point::Write, Then::Continue);
+    let first = spawn_failure(&store, 2);
+    held.reached.notified().await;
+    let second = spawn_failure(&copy, 3);
+    assert_eq!(suspended_and_letters(&copy).await, (false, 1), "unseen");
+    held.release.notify_one();
+    assert!(first.await.unwrap(), "the first says it");
+    assert!(!second.await.unwrap(), "the second does not");
+    assert_eq!(suspended_and_letters(&copy).await, (true, 3));
+}
+
+/// Why (C-1718, ruling 429): an operator resumes a handler while one of its
+/// streams is failing. The resume, begun while that failure is written and not
+/// committed, comes after it: the handler goes on, no letter counts, the one
+/// that raced it included, and the next failure is the first of the two.
+#[tokio::test]
+async fn a_resume_begun_inside_a_failures_write_clears_its_count_too() {
+    let path = database();
+    let (store, stall) = open(&path).await.unwrap().stalled();
+    let store = Arc::new(store);
+    let operator = open(&path).await.unwrap();
+    for n in [1, 2] {
+        spawn_failure(&store, n).await.unwrap();
+    }
+    let held = stall.arm(Point::Write, Then::Continue);
+    let racing = spawn_failure(&store, 3);
+    held.reached.notified().await;
+    let whole = Suspension::of_handler("ledger");
+    let (resumed, ()) = tokio::join!(operator.resume_suspension(&whole), async {
+        held.release.notify_one();
+    });
+    assert_eq!(resumed, Ok(()));
+    assert!(!racing.await.unwrap());
+    assert_eq!(suspended_and_letters(&store).await, (false, 3));
+    let letters = every_letter(&operator).await;
+    assert!(letters.iter().all(|letter| !letter.counts), "{letters:?}");
+    assert!(!spawn_failure(&store, 4).await.unwrap(), "1 of 2");
+    assert!(spawn_failure(&store, 5).await.unwrap(), "2 of 2");
 }
 
 /// How long a call that waits on nothing is given: far past what it takes,
@@ -53,10 +150,10 @@ fn spawn_append(
 #[tokio::test]
 async fn a_write_dropped_inside_its_transaction_lands_nothing_and_the_next_lands() {
     let path = database();
-    let store = open(&path).await.unwrap();
+    let (store, stall) = open(&path).await.unwrap().stalled();
     let s = stream(1);
     append(&store, s, 0, &[page(0, 1)]).await.unwrap();
-    let held = store.stall.arm(Point::Write, Then::Continue);
+    let held = stall.arm(Point::Write, Then::Continue);
     {
         let doomed = [page(1, 2), page(2, 2)];
         let write = append(&store, s, 1, &doomed);
@@ -88,10 +185,11 @@ async fn a_write_dropped_inside_its_transaction_lands_nothing_and_the_next_lands
 #[tokio::test]
 async fn a_write_that_panics_inside_its_transaction_lands_nothing_and_the_next_lands() {
     let path = database();
-    let store = Arc::new(open(&path).await.unwrap());
+    let (store, stall) = open(&path).await.unwrap().stalled();
+    let store = Arc::new(store);
     let s = stream(1);
     append(&*store, s, 0, &[page(0, 1)]).await.unwrap();
-    let held = store.stall.arm(Point::Write, Then::Panic);
+    let held = stall.arm(Point::Write, Then::Panic);
     let task = spawn_append(&store, 1, 1, vec![page(1, 2)]);
     held.reached.notified().await;
     held.release.notify_one();
@@ -110,9 +208,10 @@ async fn a_write_that_panics_inside_its_transaction_lands_nothing_and_the_next_l
 #[tokio::test]
 async fn a_write_aborted_inside_its_transaction_lands_nothing_and_the_next_lands() {
     let path = database();
-    let store = Arc::new(open(&path).await.unwrap());
+    let (store, stall) = open(&path).await.unwrap().stalled();
+    let store = Arc::new(store);
     let s = stream(1);
-    let held = store.stall.arm(Point::Write, Then::Continue);
+    let held = stall.arm(Point::Write, Then::Continue);
     let task = spawn_append(&store, 1, 0, vec![page(0, 1)]);
     held.reached.notified().await;
     task.abort();
@@ -129,14 +228,15 @@ async fn a_write_aborted_inside_its_transaction_lands_nothing_and_the_next_lands
 async fn a_purge_dropped_inside_its_transaction_deletes_nothing() {
     use angzarr_ports::Purge;
     let path = database();
-    let store = open(&path).await.unwrap();
+    let (store, stall) = open(&path).await.unwrap().stalled();
     let s = stream(1);
     append(&store, s, 0, &[page(0, 1), page(1, 2)])
         .await
         .unwrap();
-    let held = store.stall.arm(Point::Purge, Then::Continue);
+    let held = stall.arm(Point::Purge, Then::Continue);
     {
-        let purge = store.purge(s, 2);
+        let meta = Default::default();
+        let purge = store.purge(s, 2, &meta);
         tokio::pin!(purge);
         tokio::select! {
             done = &mut purge => panic!("the purge ran past its hold: {done:?}"),
@@ -155,10 +255,11 @@ async fn a_purge_dropped_inside_its_transaction_deletes_nothing() {
 #[tokio::test]
 async fn a_read_waits_on_no_write_in_flight_on_its_handle() {
     let path = database();
-    let store = Arc::new(open(&path).await.unwrap());
+    let (store, stall) = open(&path).await.unwrap().stalled();
+    let store = Arc::new(store);
     let (s, t) = (stream(1), stream(2));
     append(&*store, t, 0, &[page(0, 1)]).await.unwrap();
-    let held = store.stall.arm(Point::Write, Then::Continue);
+    let held = stall.arm(Point::Write, Then::Continue);
     let write = spawn_append(&store, 1, 0, vec![page(0, 2)]);
     held.reached.notified().await;
     let read = tokio::time::timeout(UNBLOCKED, store.read(t, 0, None)).await;
@@ -188,12 +289,13 @@ async fn a_read_waits_on_no_write_in_flight_on_its_handle() {
 #[tokio::test]
 async fn a_write_waits_on_no_read_in_flight_on_its_handle() {
     let path = database();
-    let store = Arc::new(open(&path).await.unwrap());
+    let (store, stall) = open(&path).await.unwrap().stalled();
+    let store = Arc::new(store);
     let (s, t) = (stream(1), stream(2));
     append(&*store, s, 0, &[page(0, 1), page(1, 1)])
         .await
         .unwrap();
-    let held = store.stall.arm(Point::Read, Then::Continue);
+    let held = stall.arm(Point::Read, Then::Continue);
     let reader = Arc::clone(&store);
     let read = tokio::spawn(async move { reader.read(stream(1), 1, Some(2)).await });
     held.reached.notified().await;
@@ -214,8 +316,8 @@ async fn a_write_waits_on_no_read_in_flight_on_its_handle() {
 async fn writers_to_different_streams_all_land_through_one_handle_or_two() {
     const WRITES: u64 = 20;
     let path = database();
-    let a = Arc::new(open(&path).await.unwrap());
-    let b = Arc::new(open(&path).await.unwrap());
+    let a = Arc::new(open_patient(&path).await.unwrap());
+    let b = Arc::new(open_patient(&path).await.unwrap());
     let writers: Vec<_> = (1..=8u8)
         .map(|n| {
             let store = Arc::clone(if n % 2 == 0 { &a } else { &b });
@@ -245,8 +347,8 @@ async fn writers_to_different_streams_all_land_through_one_handle_or_two() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn writers_racing_at_one_sequence_land_exactly_one() {
     let path = database();
-    let a = Arc::new(open(&path).await.unwrap());
-    let b = Arc::new(open(&path).await.unwrap());
+    let a = Arc::new(open_patient(&path).await.unwrap());
+    let b = Arc::new(open_patient(&path).await.unwrap());
     let racers: Vec<_> = (1..=8u8)
         .map(|c| spawn_append(if c % 2 == 0 { &a } else { &b }, 1, 0, vec![page(0, c)]))
         .collect();
@@ -277,8 +379,8 @@ async fn writers_racing_at_one_sequence_land_exactly_one() {
 async fn a_stress_of_writers_on_one_stream_leaves_it_contiguous() {
     const ATTEMPTS: u64 = 25;
     let path = database();
-    let a = Arc::new(open(&path).await.unwrap());
-    let b = Arc::new(open(&path).await.unwrap());
+    let a = Arc::new(open_patient(&path).await.unwrap());
+    let b = Arc::new(open_patient(&path).await.unwrap());
     let s = stream(1);
     let writers: Vec<_> = (1..=6u8)
         .map(|c| {
@@ -370,10 +472,11 @@ impl angzarr_ports::WriteLockHook for Told {
 #[tokio::test]
 async fn a_hooked_write_tells_its_hook_while_it_holds_the_write_lock() {
     let path = database();
-    let store = Arc::new(open(&path).await.unwrap());
+    let (store, stall) = open(&path).await.unwrap().stalled();
+    let store = Arc::new(store);
     assert_eq!(store.lock_wait(), Some(super::BUSY_TIMEOUT));
     let told = Arc::new(Told::default());
-    let held = store.stall.arm(Point::Write, Then::Continue);
+    let held = stall.arm(Point::Write, Then::Continue);
     let task = {
         let (store, told) = (Arc::clone(&store), Arc::clone(&told));
         tokio::spawn(async move {
@@ -423,4 +526,83 @@ async fn a_write_whose_transaction_sqlite_ended_leaves_its_connection_fit_for_th
         "the retry, on the same connection, lands"
     );
     assert_eq!(sequences(&store, s).await, [0]);
+}
+
+/// A rollback that fails, as a test's [`super::Rollback`]: SQLite gives no
+/// way to force one.
+struct FailingRollback;
+
+impl super::Rollback for FailingRollback {
+    fn rolled_back<'c>(
+        &'c self,
+        _conn: &'c mut sqlx::SqliteConnection,
+    ) -> angzarr_ports::BoxFuture<'c, Result<(), sqlx::Error>> {
+        Box::pin(async { Err(sqlx::Error::Io(std::io::Error::other("rollback refused"))) })
+    }
+}
+
+/// The codes of a diagnostic's `errors` list, in order; none if it has no
+/// such list.
+fn listed_codes(error: &dyn angzarr_ports::coded_diagnostic::Diagnostic) -> Vec<String> {
+    (error.args().into_iter())
+        .find_map(|(name, arg)| match arg {
+            angzarr_ports::coded_diagnostic::Arg::List(errors) if name == "errors" => {
+                Some(errors.iter().map(|e| e.code().to_string()).collect())
+            }
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
+/// Why: a write that fails and whose `ROLLBACK` then fails too has two
+/// errors, and the first is the real cause (here a conflict: re-read and
+/// run again). Answering the rollback's failure in its place loses that
+/// cause (audit finding F10): the answer carries every error, in the order
+/// they happened, the write's first.
+#[tokio::test]
+async fn a_failed_write_whose_rollback_fails_answers_both_errors_the_writes_first() {
+    let path = database();
+    let mut store = open(&path).await.unwrap();
+    let s = stream(1);
+    append(&store, s, 0, &[page(0, 1)]).await.unwrap();
+    store.conn.rollback = Arc::new(FailingRollback);
+    let failed = append(&store, s, 0, &[page(0, 1)])
+        .await
+        .expect_err("the stream is at 1, not 0");
+    assert_eq!(
+        listed_codes(&failed),
+        [
+            "angzarr-ports-store-conflict",
+            "angzarr-ports-store-unavailable"
+        ],
+        "{failed}"
+    );
+}
+
+/// Why: what classifies the answer reads its first error, so a write that
+/// lost its race and then failed to roll back is still a lost race (re-read
+/// and run again), about its stream, never the rollback's class.
+#[tokio::test]
+async fn a_conflict_whose_rollback_fails_is_still_a_conflict() {
+    let path = database();
+    let mut store = open(&path).await.unwrap();
+    let s = stream(1);
+    append(&store, s, 0, &[page(0, 1)]).await.unwrap();
+    store.conn.rollback = Arc::new(FailingRollback);
+    let failed = append(&store, s, 0, &[page(0, 1)])
+        .await
+        .expect_err("the stream is at 1, not 0");
+    assert!(
+        matches!(
+            failed.first(),
+            StoreError::Conflict {
+                expected: 0,
+                actual: 1,
+                ..
+            }
+        ),
+        "{failed}"
+    );
+    assert_eq!(failed.recovery(), angzarr_ports::Recovery::Retry);
+    assert_eq!(failed.stream(), Some(&s.to_cover()));
 }

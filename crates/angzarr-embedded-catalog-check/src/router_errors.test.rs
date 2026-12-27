@@ -13,11 +13,9 @@ use angzarr_embedded::Any;
 use router::aggregate::{AggregateDispatch, Emit};
 use router::error::{Bug, CodedError, HandlerError, Refusal, RetryableStatus};
 use router::policy::PolicyDispatch;
-use router::process_manager::ProcessManagerDispatch;
 use router::projector::ProjectorDispatch;
 use router::rebuild::{FoldFailure, Rebuilder};
 use router::router::RouterBuilder;
-use router::upcaster::UpcasterDispatch;
 use router::{cpb, pb};
 
 /// The event type the samples' appliers, folds and handlers take.
@@ -132,7 +130,7 @@ type Site = (&'static str, fn() -> CodedError);
 
 /// Each of the router's raise sites, named, and the error it raised.
 pub(crate) fn all() -> Vec<(&'static str, CodedError)> {
-    let sites: [Site; 22] = [
+    let sites: [Site; 20] = [
         ("Handle: a command no handler takes", unknown_command),
         ("Record: a fact no handler takes", unknown_fact),
         ("decode_message: bytes that do not decode", undecodable),
@@ -154,14 +152,9 @@ pub(crate) fn all() -> Vec<(&'static str, CodedError)> {
         ("Handle: a handler's own bug", own_bug),
         ("Record: a retryable bug", retryable),
         ("React: a policy that refuses", refusing_policy),
-        ("upcast: a split into no parts", empty_split),
         (
-            "ReactToRefusal: a policy with no callback",
+            "HandleRefusal: a policy with no callback",
             policy_without_callback,
-        ),
-        (
-            "ReactToRefusal: a process manager with no callback",
-            manager_without_callback,
         ),
         ("build: no component", no_component),
         ("build: a second component", second_component),
@@ -303,7 +296,7 @@ fn retryable() -> CodedError {
 }
 
 fn refusing_policy() -> CodedError {
-    let policy = PolicyDispatch::new("toy-policy", "ledger").on_event("toy", TAKEN, |_, _| {
+    let policy = PolicyDispatch::new("toy-policy").on_event("toy", TAKEN, |_, _| {
         Err(Refusal::new(any("toy.v1.NotEnough")).into())
     });
     let delivered = cpb::ReactRequest {
@@ -312,25 +305,9 @@ fn refusing_policy() -> CodedError {
     raised("react", policy.react(&delivered))
 }
 
-fn empty_split() -> CodedError {
-    let upcaster =
-        UpcasterDispatch::new("toy-upcaster", "toy")
-            .split_rule("toy.v0.Taken", &[TAKEN], |_| Ok(Vec::new()));
-    raised("upcast_parts", upcaster.upcast_parts(&any("toy.v0.Taken")))
-}
-
 fn policy_without_callback() -> CodedError {
-    let policy = PolicyDispatch::new("toy-policy", "ledger");
-    raised("react_to_refusal", policy.react_to_refusal(&refused_take()))
-}
-
-fn manager_without_callback() -> CodedError {
-    let manager = ProcessManagerDispatch::new("toy-pm", "toy-pm", Rebuilder::new(|| ()));
-    let request = cpb::ProcessManagerReactToRefusalRequest {
-        refused: Some(refused_take()),
-        ..Default::default()
-    };
-    raised("react_to_refusal", manager.react_to_refusal(&request))
+    let policy = PolicyDispatch::new("toy-policy");
+    raised("handle_refusal", policy.handle_refusal(&refused_take()))
 }
 
 fn no_component() -> CodedError {
@@ -339,19 +316,26 @@ fn no_component() -> CodedError {
 
 fn second_component() -> CodedError {
     let builder = RouterBuilder::new()
-        .aggregate(aggregate())
-        .projector(ProjectorDispatch::new("toy-projector", || ()));
+        .aggregate("toy-aggregate", aggregate())
+        .projector(
+            "toy-projector",
+            ProjectorDispatch::new("toy-projector", || ()),
+        );
     raised("build", builder.build())
 }
 
 fn another_component() -> CodedError {
-    let router = RouterBuilder::new().aggregate(aggregate()).build();
+    let router = RouterBuilder::new()
+        .aggregate("toy-aggregate", aggregate())
+        .build();
     let router = router.unwrap_or_else(|e| panic!("one aggregate: {e}"));
     router.refuse_another_component("toy-projector")
 }
 
 fn wrong_kind() -> CodedError {
-    let router = RouterBuilder::new().aggregate(aggregate()).build();
+    let router = RouterBuilder::new()
+        .aggregate("toy-aggregate", aggregate())
+        .build();
     let router = router.unwrap_or_else(|e| panic!("one aggregate: {e}"));
     let run = cpb::ProjectRequest::default();
     raised("dispatch_project", now(router.dispatch_project(&run)))

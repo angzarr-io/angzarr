@@ -1,73 +1,45 @@
-//! DefaultBuyIn: the scaffold of `BuyInState`'s implementation, bodies written.
-//! A process manager (decision 14.118): it handles the table's and the wallet's
-//! events, records
-//! its own and sends the wallet its Hold, and answers a refused Hold with its
-//! failure and the compensation its sends lists.
-
-use angzarr_embedded::v1::Uuid;
+//! DefaultBuyIn: the scaffold of `BuyIn`'s implementation, bodies
+//! written: an integration aggregate, which joins the table and the wallet.
+//! The policies feed it its facts and send what follows its events; it
+//! records what it is told.
 
 use crate::domain::*;
 
 /// The state: what every handler reads and the `apply_` functions fold.
 #[derive(Clone, Debug, Default)]
 pub struct DefaultBuyIn {
-    pub state: crate::wire::BuyInState,
-}
-
-impl DefaultBuyIn {
-    /// The wallet its seat request named: where it sends.
-    fn wallet(&self) -> WalletRoot {
-        WalletRoot::of(Uuid {
-            value: self.state.wallet.clone().into(),
-        })
-    }
+    pub state: BuyInState,
 }
 
 impl BuyIn for DefaultBuyIn {
-    /// A seat request starts the buy-in, which holds its stake on the wallet
-    /// the request names.
-    fn seat_requested(
+    fn record_seat_requested(
         &self,
-        event: &SeatRequested,
-        ctx: &PolicyContext,
-    ) -> Result<Managed<BuyInEvent, BuyInSends>, Bug> {
-        let started = BuyInStarted {
-            wallet: event.wallet.clone(),
-            cents: event.cents,
-            table: ctx.source_root().value.to_vec(),
-        };
-        let wallet = WalletRoot::of(Uuid {
-            value: event.wallet.clone().into(),
-        });
-        Ok(Managed::new()
-            .record(started)
-            .send_to(wallet, Hold { cents: event.cents }))
+        fact: &RecordSeatRequested,
+        _ctx: &Context,
+    ) -> Result<RecordSeatRequestedEmits, Bug> {
+        Ok(BuyInStarted {
+            wallet: fact.wallet.clone(),
+            cents: fact.cents,
+            table: fact.table.clone(),
+        }
+        .into())
     }
 
-    fn held(
-        &self,
-        event: &Held,
-        _ctx: &PolicyContext,
-    ) -> Result<Managed<BuyInEvent, BuyInSends>, Bug> {
-        Ok(Managed::new().record(BuyInHeld {
+    fn record_held(&self, fact: &RecordHeld, _ctx: &Context) -> Result<RecordHeldEmits, Bug> {
+        Ok(BuyInHeld {
             wallet: self.state.wallet.clone(),
-            cents: event.cents,
+            cents: fact.cents,
             table: self.state.table.clone(),
-        }))
+        }
+        .into())
     }
 
-    /// A refused Hold fails the buy-in, and the wallet records the refusal.
-    fn refused(
+    fn record_hold_refused(
         &self,
-        command: BuyInCommand,
-        refusal: BuyInRefusal,
-        _ctx: &Refused,
-    ) -> Result<Managed<BuyInEvent, BuyInSends>, Bug> {
-        let BuyInCommand::Hold(_) = command;
-        let BuyInRefusal::InsufficientFunds(InsufficientFunds { short }) = refusal;
-        Ok(Managed::new()
-            .record(BuyInFailed { short })
-            .send_to(self.wallet(), RecordBuyInRefused { short }))
+        fact: &RecordHoldRefused,
+        _ctx: &Context,
+    ) -> Result<RecordHoldRefusedEmits, Bug> {
+        Ok(BuyInFailed { short: fact.short }.into())
     }
 
     fn apply_buy_in_started(state: &mut Self, event: &BuyInStarted, _page: &PageContext<'_>) {
@@ -83,6 +55,15 @@ impl BuyIn for DefaultBuyIn {
     fn apply_buy_in_failed(state: &mut Self, _event: &BuyInFailed, _page: &PageContext<'_>) {
         state.state.failed = true;
     }
+
+    fn snapshot(&self) -> Option<BuyInState> {
+        Some(self.state.clone())
+    }
+
+    fn restore(&mut self, state: BuyInState) -> Result<(), Report> {
+        self.state = state;
+        Ok(())
+    }
 }
 
 impl DefaultBuyIn {
@@ -94,7 +75,3 @@ impl DefaultBuyIn {
         self.state.failed
     }
 }
-
-#[cfg(test)]
-#[path = "default_buy_in.test.rs"]
-mod tests;

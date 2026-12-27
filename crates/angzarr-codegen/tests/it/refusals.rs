@@ -17,10 +17,10 @@ const GOLDEN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/golden");
 fn golden(path: &str, actual: &str) {
     let path = format!("{GOLDEN}/{path}");
     if std::env::var_os("ANGZARR_BLESS").is_some() {
-        std::fs::write(&path, actual).unwrap();
+        crate::common::write(&path, actual).unwrap();
         return;
     }
-    let expected = std::fs::read_to_string(&path).unwrap_or_else(|_| panic!("no {path}"));
+    let expected = crate::common::read_to_string(&path).unwrap_or_else(|_| panic!("no {path}"));
     assert_eq!(actual, expected, "{path}");
 }
 
@@ -50,12 +50,12 @@ fn test_the_kinds_adapters_match_the_golden_file() {
 
 /// A policy's generated descriptor declares what its declaration's
 /// `sends` lists (decision 14.126), so the embedded runtime holds its
-/// outputs to it; its adapter names its source and target alone, by their
-/// domain layers' event and output choices.
+/// outputs to it; its adapter names its source alone, by its
+/// domain layer's event choice.
 #[test]
 fn test_a_policys_adapter_declares_its_sends() {
     let source = adapters(&descriptors(&[KINDS]), &[KINDS], &[]).unwrap();
-    let declaration = squash("type Sources = LedgerEvent; type Target = AuditOutput;");
+    let declaration = squash("type Sources = LedgerEvent;");
     assert!(squash(&source).contains(&declaration), "{source}");
     let Some(angzarr_proto::v1::component_descriptor::Kind::Policy(policy)) =
         described(&[KINDS], "policy-ledger-audit").kind
@@ -65,7 +65,6 @@ fn test_a_policys_adapter_declares_its_sends() {
     // Its source's fact too: what its refusal callback answers back to the
     // ledger (decision 14.140).
     assert_eq!(policy.sends, ["kinds.v1.RunAudit", "kinds.v1.Arrived"]);
-    assert_eq!(policy.output_aggregate, "audit");
 }
 
 #[test]
@@ -109,8 +108,8 @@ fn test_a_command_refusing_several_types_refuses_with_their_choice() {
 
 /// Why: a choice of refusals as large as its largest refusal message makes
 /// every handler's `Result<_, Failed<Choice>>` trip clippy's
-/// `result_large_err` once one refusal grows. The owner's ruling
-/// (2026-12-14): every variant boxes its refusal, and is still built from
+/// `result_large_err` once one refusal grows. The owner's
+/// ruling: every variant boxes its refusal, and is still built from
 /// the bare refusal (`From`), packed and shown as the refusal it holds.
 #[test]
 fn test_a_choice_of_refusals_boxes_every_refusal() {
@@ -125,7 +124,7 @@ fn test_a_choice_of_refusals_boxes_every_refusal() {
     assert!(flat.contains(&squash(choice)), "{flat}");
     for built in [
         "PostRefuses::Listed(::std::boxed::Box::new(refusal))",
-        "PostRefuses::Listed(refusal)=>{::angzarr_embedded::markup::TypedRefusal::of(&*refusal)",
+        "PostRefuses::Listed(refusal)=>{::angzarr_embedded::markup::TypedRefusal::of(*refusal)",
         "PostRefuses::Listed(refusal)=>{::angzarr_embedded::coded_diagnostic::Diagnostic::code(&**refusal)",
     ] {
         assert!(flat.contains(built), "{built}:\n{flat}");
@@ -185,22 +184,29 @@ fn test_a_refusal_carries_no_status() {
 }
 
 /// A domain type taking the name the domain layer gives a component's
-/// interface (its trait), or its facts' choice, is refused, naming it; an
+/// interface (its trait), its facts' choice, or its compensations', is
+/// refused, naming it; an
 /// aggregate taking no fact has no choice, and leaves the name free (item S).
 #[test]
 fn test_markup_domain_refuses_a_type_named_as_an_interface_or_a_fact_choice() {
     for (file, message, name, component) in [
         (
             "bad/v1/interface_name.proto",
-            "bad.v1.Shelf",
-            "Shelf",
-            "bad.v1.ShelfState",
+            "bad.v1.Shelf.Kind",
+            "ShelfKind",
+            "bad.v1.ShelfKind",
         ),
         (
             "bad/v1/fact_choice_name.proto",
             "bad.v1.BinFact",
             "BinFact",
-            "bad.v1.BinState",
+            "bad.v1.Bin",
+        ),
+        (
+            "bad/v1/compensation_choice_name.proto",
+            "bad.v1.StockPolicyCompensation",
+            "StockPolicyCompensation",
+            "bad.v1.StockPolicy",
         ),
     ] {
         assert_eq!(
@@ -221,22 +227,5 @@ fn test_markup_domain_refuses_a_type_named_as_an_interface_or_a_fact_choice() {
         !layer[0].source.contains("enum CrateFact"),
         "{}",
         layer[0].source
-    );
-}
-
-/// A state not ending in `State` keeps its name, so its component's
-/// interface, named for it less that suffix (Scheme A), would take the
-/// same name: refused, naming the state and the name to give it, rather
-/// than renamed silently.
-#[test]
-fn test_markup_domain_refuses_a_state_not_named_as_one() {
-    const FILE: &str = "bad/v1/state_name.proto";
-    assert_eq!(
-        markup_domain(&descriptors(&[FILE]), &[FILE], &[("bad.v1", "crate::wire")])
-            .expect_err("refused"),
-        CodegenError::Proto(ProtoError::StateName {
-            message: "bad.v1.Drawer".to_string(),
-            name: "DrawerState".to_string(),
-        }),
     );
 }

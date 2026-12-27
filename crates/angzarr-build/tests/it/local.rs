@@ -17,9 +17,8 @@
 //! - `anchors-app`: the shapes fixtures' aggregates, in a crate whose
 //!   components are in two packages, each package's layer at its own
 //!   path: the generated adapters, register() and the scaffold of the day
-//!   (written as the app's host config configures it) type-checked; the
-//!   orders, whose scaffold takes snapshots, snapshot as their anchor's
-//!   wire type and resume from it, and the catalog takes none.
+//!   type-checked; the orders, declaring their state, snapshot as its wire
+//!   type and resume from it, and the catalog, declaring none, takes none.
 //! - `blackjack-app`: the blackjack example's protos (the spec's): the
 //!   generated layer and the scaffold of the day, `todo!()` bodies and all,
 //!   type-checked. `bare-app` is the same for an aggregate with no events. Nothing
@@ -43,8 +42,7 @@ use std::process::{Command, Output};
 
 use angzarr_build::{
     ANGZARR_BUILD_REV, ANGZARR_EMBEDDED_REV, AppSeed, Existing, Includes, LayerPaths, Protoc,
-    RetrySeed, ScaffoldConfig, Scaffolded, app_scaffold_into, host_scaffold, scaffold_into,
-    scaffold_with_into,
+    RetrySeed, Scaffolded, app_scaffold_into, scaffold_into, scaffold_with_into,
 };
 
 use test_dir::TestDir;
@@ -64,7 +62,9 @@ const BUYIN_COMPONENTS: &[&str] = &[
     "default_buy_in.rs",
     "default_buy_in_wallet_policy.rs",
     "default_table.rs",
+    "default_table_buy_in_policy.rs",
     "default_wallet.rs",
+    "default_wallet_buy_in_policy.rs",
     "default_wallet_table_policy.rs",
 ];
 const KINDS: &[&str] = &["kinds/v1/kinds.proto"];
@@ -88,15 +88,19 @@ const BLACKJACK: &[&str] = &[
 /// The implementations its `src/lib.rs` declares: the scaffold of the
 /// example writes exactly these.
 const BLACKJACK_COMPONENTS: &[&str] = &[
-    "default_buy_in.rs",
-    "default_player.rs",
+    "default_buy_in_aggregate.rs",
+    "default_buy_in_table_policy.rs",
+    "default_buy_in_wallet_policy.rs",
+    "default_player_aggregate.rs",
     "default_player_table_policy.rs",
-    "default_table.rs",
-    "default_table_ledger_projection.rs",
+    "default_table_aggregate.rs",
+    "default_table_buy_in_policy.rs",
+    "default_table_ledger_projector.rs",
     "default_table_player_policy.rs",
     "default_table_wallet_policy.rs",
-    "default_wallet.rs",
-    "default_wallet_ledger_projection.rs",
+    "default_wallet_aggregate.rs",
+    "default_wallet_buy_in_policy.rs",
+    "default_wallet_ledger_projector.rs",
 ];
 
 /// The workspace member `name`, a fixture app whose tests run as any
@@ -150,7 +154,7 @@ fn assert_complete_scaffold(
 ) {
     let src = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-local-test"));
     for file in components {
-        std::fs::copy(app.join("src").join(file), src.join(file)).unwrap();
+        crate::disk::copy(app.join("src").join(file), src.join(file)).unwrap();
     }
     let scratch = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-local-scratch"));
     let protoc = Protoc {
@@ -161,27 +165,17 @@ fn assert_complete_scaffold(
     let mut done = scaffold_into(&real_fs(), &src, protos, &protoc, Existing::Complete).unwrap();
     done.sort_by_key(|d| format!("{d:?}"));
     // Each is kept as it is, lacking nothing: every method is required
-    // (decision 14.76) but an aggregate's or a process manager's
-    // `snapshot` and `restore`, which its interface defaults, offered.
-    let kept: Vec<(PathBuf, Vec<String>, Vec<String>)> = done
+    // (decision 14.76), a declared state's snapshots too (decision 14.170).
+    let kept: Vec<(PathBuf, Vec<String>)> = done
         .into_iter()
         .filter_map(|d| match d {
-            Scaffolded::Kept { path, notes } => Some((path, notes.lacks, notes.optional)),
+            Scaffolded::Kept { path, notes } => Some((path, notes.lacks)),
             _ => None,
         })
         .collect();
-    let snapshots = ["snapshot", "restore"].map(String::from).to_vec();
-    let expected: Vec<(PathBuf, Vec<String>, Vec<String>)> = components
+    let expected: Vec<(PathBuf, Vec<String>)> = components
         .iter()
-        .zip(&kept)
-        .map(|(file, (_, _, optional))| {
-            let offered = if optional.is_empty() {
-                Vec::new()
-            } else {
-                snapshots.clone()
-            };
-            (src.join(file), Vec::new(), offered)
-        })
+        .map(|file| (src.join(file), Vec::new()))
         .collect();
     assert_eq!(kept, expected);
 }
@@ -261,18 +255,12 @@ fn write_scaffold(
     domain: Paths,
 ) {
     let src = app.join("src");
-    for entry in std::fs::read_dir(&src).unwrap() {
-        let path = entry.unwrap().path();
+    for path in crate::disk::entries(&src).unwrap() {
         let scaffolded = path.file_name().and_then(|name| name.to_str());
         if scaffolded.is_some_and(|name| name.starts_with("default_")) {
-            std::fs::remove_file(path).unwrap();
+            crate::disk::remove_file(path).unwrap();
         }
     }
-    let host = app.join("angzarr.yaml");
-    let config = match host.exists() {
-        true => host_scaffold(&real_fs(), &host).unwrap(),
-        false => ScaffoldConfig::default(),
-    };
     let scratch = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-local-scratch"));
     let written = scaffold_with_into(
         &real_fs(),
@@ -285,7 +273,6 @@ fn write_scaffold(
         },
         Existing::Complete,
         &LayerPaths { wire, domain },
-        &config,
     )
     .unwrap();
     let mut files: Vec<String> = written
@@ -336,8 +323,8 @@ fn write_generated_app(root: &Path, protos: &[&str]) {
     let spec = spec();
     for proto in protos {
         let vendored = root.join("proto").join(proto);
-        std::fs::create_dir_all(vendored.parent().unwrap()).unwrap();
-        std::fs::copy(Path::new(&spec).join(proto), vendored).unwrap();
+        crate::disk::create_dir_all(vendored.parent().unwrap()).unwrap();
+        crate::disk::copy(Path::new(&spec).join(proto), vendored).unwrap();
     }
     let seed = AppSeed {
         name: "blackjack".to_string(),
@@ -371,7 +358,7 @@ fn write_generated_app(root: &Path, protos: &[&str]) {
 fn test_the_blackjack_example_generated_as_an_app_builds_its_main_at_the_pins() {
     let root = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-local-generated-app"));
     write_generated_app(&root, BLACKJACK);
-    let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    let manifest = crate::disk::read_to_string(root.join("Cargo.toml")).unwrap();
     for rev in [ANGZARR_EMBEDDED_REV, ANGZARR_BUILD_REV] {
         assert!(manifest.contains(&format!("rev = \"{rev}\"")), "{manifest}");
     }
@@ -397,7 +384,7 @@ fn test_an_aggregate_with_no_events_generated_layer_and_scaffold_type_check() {
 }
 
 /// The shapes fixtures' protos: one package of types alone, and two whose
-/// components are anchored on their state.
+/// components are aggregates, one of them keeping a state.
 const SHAPES: &[&str] = &[
     "shapes/common/v1/common.proto",
     "shapes/catalog/v1/catalog.proto",
@@ -418,10 +405,10 @@ const SHAPES_DOMAIN: &[(&str, &str)] = &[
 
 /// `tests/local/anchors-app`: aggregates in a crate whose components are
 /// in two packages, each package's domain layer at its own path. The
-/// generated adapters and register() over the scaffold of the day, written
-/// as the app's host config configures it, type-check; then the orders'
-/// aggregate snapshots as its anchor's wire type and resumes from it, the
-/// catalog's takes none, and register() lists each as its anchor (the
+/// generated adapters and register() over the scaffold of the day
+/// type-check; then the orders' aggregate snapshots as its declared
+/// state's wire type and resumes from it, the catalog's, declaring none,
+/// takes none, and register() lists each with the state it declares (the
 /// app's tests).
 #[test]
 #[ignore = "builds angzarr-embedded and its dependencies: slow; `just test-ignored`"]

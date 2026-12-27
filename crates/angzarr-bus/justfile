@@ -1,8 +1,7 @@
-# angzarr-bus: the bus interface (subscriptions of projectors and policies
-# served from a stream store) and its conformance suite, transport-free: no
-# router, no runtime. A member of the angzarr workspace: every recipe
-# names this package, and --locked means the workspace's Cargo.lock. Runs on
-# the host, not in core's toolchain container
+# angzarr-bus: what runs components on tasks and hands events to their
+# handlers, transport-free: no router, no runtime. A member of the angzarr
+# workspace: every recipe names this package, and --locked means the
+# workspace's Cargo.lock. Runs on the host, not in core's toolchain container
 # (`just -f crates/angzarr-bus/justfile check`).
 
 # Format check, build, lint and test natively, then the wasm32 builds
@@ -22,26 +21,19 @@ fmt-check:
     cargo fmt -p angzarr-bus --check
 
 build:
-    cargo build --locked -p angzarr-bus --all-features
+    cargo build --locked -p angzarr-bus
 
-# Lint, test and build-tests run both flavours: `--all-features` is the `purge`
-# flavour (the purge capability on); the explicit feature list is the default
-# one (every purge refused, no code that removes history).
 lint:
-    cargo clippy --locked -p angzarr-bus --all-targets --all-features -- -D warnings
-    cargo clippy --locked -p angzarr-bus --all-targets --features contract -- -D warnings
+    cargo clippy --locked -p angzarr-bus --all-targets -- -D warnings
 
 test:
-    cargo test --locked -p angzarr-bus --all-features
-    cargo test --locked -p angzarr-bus --features contract
+    cargo test --locked -p angzarr-bus
 
 # Build the tests without running them
 build-tests:
-    cargo test --locked -p angzarr-bus --all-features --no-run
-    cargo test --locked -p angzarr-bus --features contract --no-run
+    cargo test --locked -p angzarr-bus --no-run
 
-# The interface and its suite must build for the browser, where a bus's
+# It must build for the browser, where a bus's
 # futures need not be Send
 wasm:
     cargo build --locked -p angzarr-bus --target wasm32-unknown-unknown
-    cargo build --locked -p angzarr-bus --target wasm32-unknown-unknown --all-features

@@ -1,10 +1,9 @@
 //! The runtime store's suite proven able to fail, and its offer passed
 //! through the handles a host wraps a store in.
 //!
-//! No shipped store here keeps the runtime's operational state (the owner:
-//! no memory version of it now), so the suite is proven on `Kept`, this
-//! file's own: `MemoryStore`'s rows and a set of suspensions beside them,
-//! getting exactly one thing wrong, its [`Bug`]. A check "catches" a bug
+//! The suite is proven on `Kept`, this file's own: `MemoryStore`'s rows, and
+//! its own suspensions and count beside them, getting exactly one thing
+//! wrong, its [`Bug`]. A check "catches" a bug
 //! when it panics on that store with anything but `todo!()`'s "not yet
 //! implemented"; with no bug (`Honest`) `Kept` passes every check, so a
 //! check that fails it fails it for its bug.
@@ -16,16 +15,19 @@ compile_error!("the runtime store's tests need `contract`, `memory` and `faulty`
 
 use std::collections::BTreeSet;
 use std::future::Future;
+use std::num::NonZeroU32;
 use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Mutex};
 
-use angzarr_ports::angzarr_proto::v1::{Cover, EventPage};
+use angzarr_ports::angzarr_proto::v1::{Cover, EventMeta, EventPage};
 use angzarr_ports::contract::runtime_store as suite;
 use angzarr_ports::faulty::FaultyStore;
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{
-    EventStore, Export, ExportRow, Import, ImportRow, Imported, RuntimeStore, Slice, StoreError,
-    StreamRef, Suspension, Uuid, Write, Written,
+    CommitNotify, CommitSignal, CommitWait, DeadLetterStore, EventStore, Export, ExportRow,
+    FailedEvent, Follower, Import, ImportRow, Imported, Letter, LetterId, Purge, RuntimeStore,
+    Slice, Store, StoreError, StreamRef, Suspended, Suspension, Timestamp, Touched, Uuid, Write,
+    Written,
 };
 
 /// What a [`Kept`] store gets wrong: one bug each.
@@ -37,8 +39,8 @@ enum Bug {
     SuspendAgainRefused,
     /// A suspension put again is kept twice, so one resume leaves one.
     KeptTwice,
-    /// A stream's suspension holds main's stream alone.
-    EditionKeyed,
+    /// A stream's suspension holds its root in every edition.
+    EditionIgnored,
     /// A stream's suspension holds every root of its aggregate.
     RootIgnored,
     /// A suspension holds the same root of every aggregate.
@@ -47,10 +49,8 @@ enum Bug {
     ComponentIgnored,
     /// A suspension of the whole aggregate holds no stream.
     AggregateHoldsNothing,
-    /// A suspension for every handler holds no handler.
-    EveryHoldsNone,
-    /// A resume lifts every suspension of its aggregate and root,
-    /// whichever handler it names.
+    /// A resume lifts every suspension of its stream, whichever handler
+    /// it names.
     ResumeLiftsTheScope,
     /// A resume of a suspension not in place answers success.
     ResumeOfNoneAnswers,
@@ -58,12 +58,10 @@ enum Bug {
     NotFoundNamesNone,
     /// A component's listing holds every component's.
     ListsOthers,
-    /// A component's listing leaves out every handler's.
-    ListOmitsEvery,
     /// A component's listing is in the order the suspensions were put.
     ListUnordered,
-    /// It keeps suspensions and offers none.
-    OffersNone,
+    /// It keeps suspensions and offers another store's.
+    OffersAnothers,
     /// An export leaves the suspensions out.
     ExportOmits,
     /// An export gives the suspensions before the streams.
@@ -72,6 +70,44 @@ enum Bug {
     ImportDrops,
     /// An import's empty-target fence does not look at suspensions.
     ImportFenceIgnores,
+    /// A suspension put again is in place since then.
+    SinceMoves,
+    /// An aggregate's suspension of no aggregate holds no stream: a whole
+    /// handler's holds nothing.
+    HandlerHoldsNothing,
+    /// A suspension lifted hands its aggregate's streams to every follower.
+    ResumeHandsOver,
+    /// No failure suspends.
+    NeverSuspends,
+    /// It suspends one stream before the limit.
+    SuspendsEarly,
+    /// It suspends one stream after the limit.
+    SuspendsLate,
+    /// Each failure at or past the limit says it suspended.
+    SaysAgain,
+    /// It is suspended since the first try's failure, not the latest's.
+    SinceTheFirst,
+    /// A failure said not to count does.
+    CountsEveryFailure,
+    /// Every handler's letters count for each.
+    CountsOthers,
+    /// It counts the failures written, whatever became of their letters.
+    CountsFailures,
+    /// A failure that does not count takes its handler's letters out of the
+    /// count.
+    LatestDecides,
+    /// A refused failure counts, and suspends.
+    CountsRefused,
+    /// A resume of a whole handler leaves its letters counting.
+    ResumeKeepsCounts,
+    /// A resume of anything clears the counts of its component's letters.
+    AnyResumeClears,
+    /// A resume of a whole handler lifts every suspension of it.
+    WholeResumeLiftsAll,
+    /// An imported letter counts no more.
+    ImportForgetsCounts,
+    /// A purge lifts every suspension.
+    PurgeLifts,
 }
 
 /// `MemoryStore`'s rows and a set of suspensions beside them: clones
@@ -79,7 +115,13 @@ enum Bug {
 #[derive(Clone)]
 struct Kept {
     events: MemoryStore,
-    suspensions: Arc<Mutex<Vec<Suspension>>>,
+    suspensions: Arc<Mutex<Vec<Suspended>>>,
+    /// Each failure written that counts, by its handler: what
+    /// [`Bug::CountsFailures`] counts.
+    failures: Arc<Mutex<Vec<String>>>,
+    signal: CommitSignal,
+    /// The store whose suspensions [`Bug::OffersAnothers`] offers.
+    another: Option<Arc<Kept>>,
     bug: Bug,
 }
 
@@ -87,6 +129,9 @@ fn kept(bug: Bug) -> Kept {
     Kept {
         events: MemoryStore::new(),
         suspensions: Arc::new(Mutex::new(Vec::new())),
+        failures: Arc::new(Mutex::new(Vec::new())),
+        signal: CommitSignal::new(),
+        another: (bug == Bug::OffersAnothers).then(|| Arc::new(kept(Bug::Honest))),
         bug,
     }
 }
@@ -107,49 +152,37 @@ impl Kept {
         self.bug == bug
     }
 
-    fn held(&self) -> Vec<Suspension> {
+    fn held(&self) -> Vec<Suspended> {
         self.suspensions.lock().unwrap().clone()
     }
 
     /// Whether `suspension` holds `component` on `stream`, as this store
     /// (bug and all) judges it.
     fn covers(&self, suspension: &Suspension, component: &str, stream: StreamRef<'_>) -> bool {
-        let handler = match &suspension.component {
-            None => !self.is(Bug::EveryHoldsNone),
-            Some(c) => c == component || self.is(Bug::ComponentIgnored),
-        };
+        let handler = suspension.component == component || self.is(Bug::ComponentIgnored);
+        if suspension.is_of_handler() {
+            return handler && !self.is(Bug::HandlerHoldsNothing);
+        }
         let aggregate = suspension.aggregate == stream.aggregate || self.is(Bug::AggregateIgnored);
-        let root = match suspension.root {
+        let root = match suspension.stream() {
             None => !self.is(Bug::AggregateHoldsNothing),
-            Some(root) => {
-                (root == stream.root || self.is(Bug::RootIgnored))
-                    && (stream.edition.is_none() || !self.is(Bug::EditionKeyed))
+            Some(held) => {
+                (held.root == stream.root || self.is(Bug::RootIgnored))
+                    && (held.edition == stream.edition || self.is(Bug::EditionIgnored))
             }
         };
         handler && aggregate && root
     }
-}
 
-impl RuntimeStore for Kept {
-    async fn suspend(&self, suspension: &Suspension) -> Result<(), StoreError> {
+    fn lift(&self, suspension: &Suspension) -> Result<(), StoreError> {
         let mut held = self.suspensions.lock().unwrap();
-        if held.contains(suspension) {
-            if self.is(Bug::SuspendAgainRefused) {
-                return Err(StoreError::ImportTargetNotEmpty);
-            }
-            if !self.is(Bug::KeptTwice) {
-                return Ok(());
-            }
-        }
-        held.push(suspension.clone());
-        Ok(())
-    }
-
-    async fn resume_suspension(&self, suspension: &Suspension) -> Result<(), StoreError> {
-        let mut held = self.suspensions.lock().unwrap();
-        let at = held.iter().position(|s| s == suspension);
+        let at = held.iter().position(|s| s.suspension == *suspension);
         if self.is(Bug::ResumeLiftsTheScope) {
-            held.retain(|s| s.aggregate != suspension.aggregate || s.root != suspension.root);
+            held.retain(|s| s.suspension.scope() != suspension.scope());
+            return Ok(());
+        }
+        if self.is(Bug::WholeResumeLiftsAll) && suspension.is_of_handler() {
+            held.retain(|s| s.suspension.component != suspension.component);
             return Ok(());
         }
         match at {
@@ -159,21 +192,115 @@ impl RuntimeStore for Kept {
             }
             None if self.is(Bug::ResumeOfNoneAnswers) => Ok(()),
             None if self.is(Bug::NotFoundNamesNone) => {
-                Err(Suspension::of_aggregate("").not_found())
+                Err(Suspension::of_aggregate("", "").not_found())
             }
             None => Err(suspension.not_found()),
         }
     }
 
-    async fn suspensions(&self, component: &str) -> Result<Vec<Suspension>, StoreError> {
-        let mut listed: Vec<Suspension> = (self.held().into_iter())
-            .filter(|s| match &s.component {
-                None => !self.is(Bug::ListOmitsEvery),
-                Some(c) => c == component || self.is(Bug::ListsOthers),
-            })
+    /// `component`'s letters count no more: `MemoryStore`'s own doing, at the
+    /// resume of a suspension put in place for it.
+    async fn clear_counts(&self, component: &str) -> Result<(), StoreError> {
+        let suspension = Suspension::of_handler(component);
+        let since = Timestamp::default();
+        let suspended = Suspended { suspension, since };
+        self.events.suspend(&suspended).await?;
+        (self.events.resume_suspension(&suspended.suspension)).await
+    }
+
+    /// How many streams stop `handler`, as this store (bug and all) counts.
+    async fn stopped(&self, handler: &str) -> Result<usize, StoreError> {
+        if self.is(Bug::CountsFailures) {
+            let failures = self.failures.lock().unwrap();
+            return Ok(failures.iter().filter(|of| *of == handler).count());
+        }
+        let letters = self.events.letters(None, None, None, usize::MAX).await?;
+        let mine = |letter: &&Letter| letter.handler == handler || self.is(Bug::CountsOthers);
+        Ok((letters.iter().filter(mine))
+            .filter(|letter| letter.counts)
+            .count())
+    }
+
+    /// Whether `failure`, `owner`'s, suspended it, as this store (bug and all)
+    /// judges it.
+    async fn suspended_by(
+        &self,
+        owner: &str,
+        failure: &FailedEvent<'_>,
+    ) -> Result<bool, StoreError> {
+        let Some(limit) = failure.counts else {
+            return Ok(false);
+        };
+        self.failures.lock().unwrap().push(owner.to_string());
+        let limit = limit.get() as usize;
+        let limit = match self.bug {
+            Bug::NeverSuspends => usize::MAX,
+            Bug::SuspendsEarly => limit - 1,
+            Bug::SuspendsLate => limit + 1,
+            _ => limit,
+        };
+        if self.stopped(owner).await? < limit {
+            return Ok(false);
+        }
+        let suspension = Suspension::of_handler(owner);
+        let mut held = self.suspensions.lock().unwrap();
+        if held.iter().any(|s| s.suspension == suspension) {
+            return Ok(self.is(Bug::SaysAgain));
+        }
+        let since = match self.bug {
+            Bug::SinceTheFirst => failure.first.at,
+            _ => failure.latest.at,
+        };
+        held.push(Suspended { suspension, since });
+        Ok(true)
+    }
+}
+
+/// A limit no test reaches: `MemoryStore` keeps what counts and suspends
+/// nobody.
+const NEVER: Option<NonZeroU32> = Some(NonZeroU32::MAX);
+
+impl RuntimeStore for Kept {
+    async fn suspend(&self, suspended: &Suspended) -> Result<(), StoreError> {
+        let mut held = self.suspensions.lock().unwrap();
+        let there = (held.iter_mut()).find(|s| s.suspension == suspended.suspension);
+        if let Some(there) = there {
+            if self.is(Bug::SuspendAgainRefused) {
+                return Err(StoreError::ImportTargetNotEmpty);
+            }
+            if self.is(Bug::SinceMoves) {
+                there.since = suspended.since;
+            }
+            if !self.is(Bug::KeptTwice) {
+                return Ok(());
+            }
+        }
+        held.push(suspended.clone());
+        Ok(())
+    }
+
+    async fn resume_suspension(&self, suspension: &Suspension) -> Result<(), StoreError> {
+        self.lift(suspension)?;
+        let whole = suspension.is_of_handler() && !self.is(Bug::ResumeKeepsCounts);
+        if whole || self.is(Bug::AnyResumeClears) {
+            self.clear_counts(&suspension.component).await?;
+        }
+        if self.is(Bug::ResumeHandsOver) {
+            let streams = self.events.covers(&suspension.aggregate).await?;
+            let handed: Vec<_> = (streams.into_iter())
+                .map(|stream| Touched::at(stream, 1))
+                .collect();
+            self.signal.wrote(&handed);
+        }
+        Ok(())
+    }
+
+    async fn suspensions(&self, component: &str) -> Result<Vec<Suspended>, StoreError> {
+        let mut listed: Vec<Suspended> = (self.held().into_iter())
+            .filter(|s| s.suspension.component == component || self.is(Bug::ListsOthers))
             .collect();
         if !self.is(Bug::ListUnordered) {
-            listed.sort();
+            listed.sort_by(|a, b| a.suspension.cmp(&b.suspension));
         }
         Ok(listed)
     }
@@ -183,13 +310,83 @@ impl RuntimeStore for Kept {
         component: &str,
         stream: StreamRef<'_>,
     ) -> Result<bool, StoreError> {
-        Ok((self.held().iter()).any(|s| self.covers(s, component, stream)))
+        Ok((self.held().iter()).any(|s| self.covers(&s.suspension, component, stream)))
+    }
+}
+
+impl DeadLetterStore for Kept {
+    async fn letters(
+        &self,
+        handler: Option<&str>,
+        stream: Option<StreamRef<'_>>,
+        after: Option<LetterId>,
+        limit: usize,
+    ) -> Result<Vec<Letter>, StoreError> {
+        self.events.letters(handler, stream, after, limit).await
+    }
+
+    async fn next_passing(
+        &self,
+        after: Option<(Timestamp, LetterId)>,
+    ) -> Result<Option<(Timestamp, LetterId)>, StoreError> {
+        self.events.next_passing(after).await
+    }
+}
+
+impl Purge for Kept {
+    async fn purge(
+        &self,
+        stream: StreamRef<'_>,
+        expected: u64,
+        meta: &EventMeta,
+    ) -> Result<u64, StoreError> {
+        let deleted = self.events.purge(stream, expected, meta).await?;
+        if self.is(Bug::PurgeLifts) {
+            self.suspensions.lock().unwrap().clear();
+        }
+        Ok(deleted)
+    }
+}
+
+impl CommitNotify for Kept {
+    fn next_commit(&self) -> CommitWait {
+        self.events.next_commit()
+    }
+
+    /// Of the suspensions alone.
+    fn follow(&self) -> Follower {
+        self.signal.follow()
     }
 }
 
 impl EventStore for Kept {
-    async fn write(&self, write: Write<'_>) -> Result<Written, StoreError> {
-        self.events.write(write).await
+    async fn write(&self, mut write: Write<'_>) -> Result<Written, StoreError> {
+        let Some(failure) = write.failure else {
+            return self.events.write(write).await;
+        };
+        let counts = failure.counts.is_some() || self.is(Bug::CountsEveryFailure);
+        write.failure = Some(FailedEvent {
+            counts: NEVER.filter(|_| counts),
+            ..failure
+        });
+        let written = self.events.write(write).await;
+        if written.is_err() && self.is(Bug::CountsRefused) {
+            let alone = Write {
+                failure: write.failure,
+                ..Write::by(write.owner)
+            };
+            self.events.write(alone).await?;
+            self.suspended_by(write.owner, &failure).await?;
+        }
+        let written = written?;
+        if !counts && self.is(Bug::LatestDecides) {
+            self.clear_counts(write.owner).await?;
+        }
+        let suspended = self.suspended_by(write.owner, &failure).await?;
+        Ok(Written {
+            suspended,
+            ..written
+        })
     }
     async fn read(
         &self,
@@ -206,14 +403,18 @@ impl EventStore for Kept {
     ) -> Result<Vec<EventPage>, StoreError> {
         self.events.find_command(stream, command_id).await
     }
+    async fn probe(&self) -> Result<(), StoreError> {
+        self.events.probe().await
+    }
+
     async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
         self.events.covers(aggregate).await
     }
-    fn runtime_store(&self) -> Option<&dyn angzarr_ports::DynRuntimeStore> {
-        if self.is(Bug::OffersNone) {
-            return None;
-        }
-        Some(self)
+}
+
+impl angzarr_ports::Store for Kept {
+    fn runtime_store(&self) -> &impl angzarr_ports::RuntimeStore {
+        self.another.as_deref().unwrap_or(self)
     }
 }
 
@@ -223,13 +424,6 @@ impl angzarr_ports::SnapshotStore for Kept {
         stream: StreamRef<'_>,
     ) -> Result<Option<angzarr_ports::angzarr_proto::v1::Snapshot>, StoreError> {
         self.events.read_snapshot(stream).await
-    }
-    async fn write_snapshot(
-        &self,
-        stream: StreamRef<'_>,
-        snapshot: &angzarr_ports::angzarr_proto::v1::Snapshot,
-    ) -> Result<(), StoreError> {
-        self.events.write_snapshot(stream, snapshot).await
     }
 }
 
@@ -244,31 +438,19 @@ impl Export for Kept {
         "kept"
     }
 
-    /// The streams' rows, then the suspensions in their order, then the
-    /// outbox.
+    /// The streams' rows, then the suspensions in their order.
     async fn export(&self) -> Result<Vec<ExportRow>, StoreError> {
-        let rows = self.events.export().await?;
-        let (outbox, streams): (Vec<ExportRow>, Vec<ExportRow>) =
-            (rows.into_iter()).partition(|row| matches!(row, ExportRow::Outbox(_)));
+        let streams = self.events.export().await?;
         let mut held = self.held();
-        held.sort();
+        held.sort_by(|a, b| a.suspension.cmp(&b.suspension));
         let suspensions: Vec<ExportRow> = if self.is(Bug::ExportOmits) {
             Vec::new()
         } else {
             held.into_iter().map(ExportRow::Suspension).collect()
         };
-        Ok(if self.is(Bug::ExportFirst) {
-            suspensions
-                .into_iter()
-                .chain(streams)
-                .chain(outbox)
-                .collect()
-        } else {
-            streams
-                .into_iter()
-                .chain(suspensions)
-                .chain(outbox)
-                .collect()
+        Ok(match self.is(Bug::ExportFirst) {
+            true => [suspensions, streams].concat(),
+            false => [streams, suspensions].concat(),
         })
     }
 }
@@ -283,6 +465,12 @@ impl Import for Kept {
         }
         let (suspensions, rest): (Vec<ImportRow>, Vec<ImportRow>) =
             (rows.iter().cloned()).partition(|row| matches!(row, ImportRow::Suspension(_)));
+        let mut rest = rest;
+        for row in &mut rest {
+            if let ImportRow::DeadLetter(letter) = row {
+                letter.counts &= !self.is(Bug::ImportForgetsCounts);
+            }
+        }
         let mut imported = self.events.import(&rest).await?;
         if self.is(Bug::ImportDrops) {
             imported.suspensions = suspensions.len() as u64;
@@ -359,18 +547,18 @@ fn the_put_twice_check_catches_a_refusal_or_a_second_row() {
         kept,
         SuspendAgainRefused,
         KeptTwice,
+        SinceMoves,
     );
 }
 
-/// Why: a stream's suspension that misses an edition, or spills onto
-/// another root, aggregate or handler, hands a suspended handler its
+/// Why: a stream's suspension that spills onto another edition, root, aggregate or handler, hands a suspended handler its
 /// events or holds one the operator never named.
 #[test]
 fn the_stream_scope_check_catches_a_scope_too_narrow_or_too_wide() {
     catches_runtime!(
-        a_stream_suspension_holds_its_root_in_every_edition_and_nothing_else,
+        a_stream_suspension_holds_its_stream_in_its_edition_alone,
         kept,
-        EditionKeyed,
+        EditionIgnored,
         RootIgnored,
         AggregateIgnored,
         ComponentIgnored,
@@ -388,16 +576,6 @@ fn the_aggregate_scope_check_catches_an_aggregate_holding_nothing_or_another() {
     );
 }
 
-#[test]
-fn the_every_handler_check_catches_one_holding_none() {
-    catches_runtime!(
-        a_suspension_for_every_handler_holds_each_handler,
-        kept,
-        EveryHoldsNone,
-        RootIgnored,
-    );
-}
-
 /// Why: ResumeSuspension lifts exactly the one it names; a store lifting
 /// the scope's others releases streams the operator still holds.
 #[test]
@@ -406,6 +584,11 @@ fn the_exact_resume_check_catches_a_resume_of_the_whole_scope() {
         a_resume_lifts_exactly_the_suspension_it_names,
         kept,
         ResumeLiftsTheScope,
+    );
+    catches_runtime!(
+        a_handlers_resume_leaves_every_narrower_suspension,
+        kept,
+        WholeResumeLiftsAll,
     );
 }
 
@@ -421,21 +604,24 @@ fn the_not_found_check_catches_a_silent_or_unnamed_refusal() {
 }
 
 #[test]
-fn the_listing_check_catches_another_components_a_missing_every_or_no_order() {
+fn the_listing_check_catches_another_components_or_no_order() {
     catches_runtime!(
-        a_components_suspensions_are_its_own_and_every_handlers_in_order,
+        a_components_suspensions_are_its_own_in_order,
         kept,
         ListsOthers,
-        ListOmitsEvery,
         ListUnordered,
     );
 }
 
-/// Why: a runtime holds its store as a plain store; one that keeps
-/// suspensions and offers none is a runtime that suspends nothing.
+/// Why: a runtime asks what its store offers; were that not what the store
+/// suspends in, no suspension would hold.
 #[test]
-fn the_offer_check_catches_a_store_that_offers_none() {
-    catches_runtime!(a_store_keeping_runtime_state_offers_it, kept, OffersNone);
+fn the_offer_check_catches_a_store_that_offers_anothers() {
+    catches_runtime!(
+        a_store_keeping_runtime_state_offers_it,
+        kept,
+        OffersAnothers
+    );
 }
 
 /// Why: a suspension is durable where the store is: one handle's that
@@ -473,6 +659,94 @@ fn the_import_checks_catch_suspensions_dropped_or_unfenced() {
         an_import_into_a_store_holding_only_a_suspension_is_refused,
         kept,
         ImportFenceIgnores,
+    );
+}
+
+/// Why (C-1716): a store that holds a whole handler on no stream, or every
+/// other handler with it, suspends the wrong one.
+#[test]
+fn the_whole_handler_check_catches_a_scope_of_nothing_or_of_every_handler() {
+    catches_runtime!(
+        a_handlers_suspension_holds_every_stream_of_every_aggregate,
+        kept,
+        HandlerHoldsNothing,
+        ComponentIgnored,
+        ResumeOfNoneAnswers,
+    );
+}
+
+#[test]
+fn the_follow_check_catches_a_resume_handing_streams_over() {
+    catches_runtime!(a_resume_is_handed_to_nobody, kept, ResumeHandsOver);
+}
+
+/// Why (C-1716): each is a way to stop a handler that should go on, to let one
+/// go on that should stop, or to alert twice.
+#[test]
+fn the_limit_check_catches_a_suspension_early_late_or_said_again() {
+    catches_runtime!(
+        the_failure_that_reaches_the_limit_suspends_its_whole_handler,
+        kept,
+        NeverSuspends,
+        SuspendsEarly,
+        SuspendsLate,
+        SaysAgain,
+        SinceTheFirst,
+        CountsEveryFailure,
+        CountsOthers,
+    );
+}
+
+#[test]
+fn the_counting_checks_catch_failures_counted_and_not_the_streams_stopped() {
+    catches_runtime!(a_stream_that_fails_again_counts_once, kept, CountsFailures);
+    catches_runtime!(
+        a_letter_counts_until_its_event_is_handled,
+        kept,
+        CountsEveryFailure,
+        CountsFailures,
+        LatestDecides,
+    );
+    catches_runtime!(a_refused_failure_suspends_nobody, kept, CountsRefused);
+}
+
+#[test]
+fn the_resume_count_check_catches_counts_kept_or_cleared_by_any_resume() {
+    catches_runtime!(
+        after_a_handlers_resume_only_newly_stopped_streams_count,
+        kept,
+        ResumeKeepsCounts,
+        AnyResumeClears,
+    );
+}
+
+#[test]
+fn the_two_handles_check_catches_a_suspension_said_by_both_or_by_neither() {
+    catches_runtime!(
+        two_handles_at_the_last_stream_suspend_once,
+        kept_pair,
+        SaysAgain,
+        NeverSuspends,
+    );
+}
+
+#[test]
+fn the_counted_import_check_catches_letters_that_count_no_more() {
+    catches_runtime!(
+        an_imported_letter_counts_as_it_did,
+        kept,
+        ImportForgetsCounts,
+    );
+}
+
+#[cfg(feature = "purge")]
+#[test]
+fn the_counted_purge_check_catches_a_deleted_stream_counted_or_a_purge_that_lifts() {
+    catches_runtime!(
+        a_purged_stream_counts_no_more_and_lifts_nothing,
+        kept,
+        CountsFailures,
+        PurgeLifts,
     );
 }
 
@@ -530,9 +804,34 @@ mod an_honest_store_passes_the_suite {
         use super::*;
         angzarr_ports::runtime_store_contract!(import, #[tokio::test], kept(Bug::Honest));
     }
+    mod follow {
+        use super::*;
+        angzarr_ports::runtime_store_contract!(follow, #[tokio::test], kept(Bug::Honest));
+    }
+    mod counted {
+        use super::*;
+        angzarr_ports::runtime_store_contract!(counted, #[tokio::test], kept(Bug::Honest));
+    }
+    mod counted_import {
+        use super::*;
+        angzarr_ports::runtime_store_contract!(counted_import, #[tokio::test], kept(Bug::Honest));
+    }
+    #[cfg(feature = "purge")]
+    mod counted_purge {
+        use super::*;
+        angzarr_ports::runtime_store_contract!(counted_purge, #[tokio::test], kept(Bug::Honest));
+    }
 }
 
 // ------------------------------------------------------- passed through
+
+/// `summary` suspended on every stream of `order`.
+fn whole_order() -> Suspended {
+    Suspended {
+        suspension: Suspension::of_aggregate("order", "summary"),
+        since: Timestamp::default(),
+    }
+}
 
 /// Why: a host holds its store behind an `Arc`; a handle that hid the
 /// store's runtime state would have every suspension lost to a runtime
@@ -540,34 +839,26 @@ mod an_honest_store_passes_the_suite {
 #[tokio::test]
 async fn a_shared_store_offers_the_runtime_state_its_store_keeps() {
     let store = Arc::new(kept(Bug::Honest));
-    let offered = EventStore::runtime_store(&store).expect("offered through the Arc");
-    let suspension = Suspension::of_aggregate("order");
-    offered.suspend(&suspension).await.unwrap();
+    let offered = Store::runtime_store(&store);
+    let suspended = whole_order();
+    offered.suspend(&suspended).await.unwrap();
     assert_eq!(
         RuntimeStore::suspensions(&store, "summary").await,
-        Ok(vec![suspension])
+        Ok(vec![suspended])
     );
 }
 
 /// Why: a caller's tests wrap a store in `FaultyStore` to fault its
-/// writes; a wrapper that hid the runtime state underneath would test a
-/// runtime with nothing suspendable, and one that made it up over a store
-/// keeping none would hide that store's gap.
+/// writes; one that offered other runtime state than the store's underneath
+/// would test a runtime whose suspensions hold nothing.
 #[tokio::test]
 async fn the_faulty_store_passes_through_the_runtime_state_underneath() {
     let over_kept = FaultyStore::new(kept(Bug::Honest));
-    let offered = over_kept.runtime_store().expect("the store underneath's");
-    offered
-        .suspend(&Suspension::of_aggregate("order"))
-        .await
-        .unwrap();
+    let offered = over_kept.runtime_store();
+    offered.suspend(&whole_order()).await.unwrap();
     assert_eq!(
         over_kept.inner().held(),
-        [Suspension::of_aggregate("order")],
+        [whole_order()],
         "the store underneath's own"
     );
-    assert!(FaultyStore::new(MemoryStore::new())
-        .runtime_store()
-        .is_none());
-    assert!(EventStore::runtime_store(&MemoryStore::new()).is_none());
 }

@@ -22,15 +22,13 @@ None of these has a down, so no undo past any of them goes through
 A migration that has shipped is never edited, even before a release: a
 change to the schema is a new migration after the last one. sqlx records
 each applied migration's checksum, and a store refuses a database whose
-applied migrations differ from its own (`angzarr-ports-store-migration-changed`,
-naming the lowest such version and its name), one a migration failed in
+applied migrations differ from its own (`ANGZARR_REASON_STORE_BEFORE_FIRST_RELEASE`), one a migration failed in
 (`-migration-failed`), and one a newer build migrated (`-newer-than-build`).
 `every_shipped_migration_is_pinned_at_its_bytes` in `src/migrations.test.rs`
 pins every file at the checksum it shipped with (`PINNED`): an edit fails
 it, naming the file, and a new file is pinned as it is added. No build
-migrates a store across a migration rewritten in place (0008 and 0010 were,
-after 82f01b8): it is exported with the build that wrote it and imported
-into a fresh store (angzarr-store-transfer), as the refusal's message says.
+migrates a store across a migration rewritten in place, and nothing brings its data over: only a fresh store helps,
+as the refusal's message says.
 
 | Migration | What it does |
 |---|---|
@@ -41,63 +39,72 @@ into a fresh store (angzarr-store-transfer), as the refusal's message says.
 | 0005 | The outbox keyed by the stream its write appended to. |
 | 0006 | Durable dead letters. |
 | 0007 | The change feed. |
-| 0008 | Edition streams' indexes and a fork's parent. |
+| 0008 | The edition streams' index, and the column `events.parent`. |
 | 0009 | The wire stamp. |
 | 0010 | Contiguous sequences, the database's own guarantee. |
 | 0011 | An import's bulk-load mark. |
 | 0012 | An outbox entry's trigger. |
 | 0013 | The runtime's operational state (`runtime_state`): suspensions. |
 | 0014 | A dead letter's id and its replays (`dead_letter_replays`). |
+| 0015 | Each follower's place in the change feed (`feed_cursors`). |
+| 0016 | The park marks (`park_marks`): the dead letters that park a receiver's stream, beside its position. |
+| 0017 | The store's identity (`store_identity`), made again by an import. |
+| 0018 | The feed park marks (`feed_park_marks`): the dead letters that park an ingester's feed, with where it holds the feed and the position past the failing record. Neither written nor read. |
+| 0019 | Each reactor's state on each stream it reacts to (`reactor_states`), with the version its next write expects, stamped with its wire version as `snapshots` rows are. |
+| 0020 | What a handler waits on beside its position (`positions.waiting`, and `positions.target`, the aggregate whose failure it is), each stream parked, or held by a build before 0016, marked, and the trigger that leaves a stream unfinished when its last parking dead letter goes; and the edition of the stream a suspension holds (`runtime_state.edition`). |
+| 0021 | No change feed: its table, its identity and its followers' places. |
+| 0022 | No outbox: its table with its index, and any entry still pending. |
+| 0023 | A handler stays at the event it fails on: `dead_letters` made again, one dead letter of a handler and a stream, with the triggers that take it as its handler's position moves; no park marks, no feed park marks, no replays, and nothing waited on beside a position. |
+| 0024 | Whether a dead letter counts towards suspending its whole handler (`dead_letters.counts`), with the index that counts them; and since when a suspension is in place (`runtime_state.since`). |
+| 0025 | When a dead letter's latest failure was, if it can pass by itself (`dead_letters.passing_at`, NULL of a permanent one), with the index that finds the one that failed the longest ago. |
+| 0026 | No reactors' states: their table with its triggers, and any row still in it. |
 
-A letter written again under a key already kept leaves the kept letter
-unchanged (keep-first, decision 14.162; `put_dead_letter` in
-angzarr-store-sql's `src/statements.rs`). 0006's comment says such a letter replaces the kept
-one; the table it makes holds either, and the store keeps the first.
+A dead letter (0023; angzarr-ports' `Letter`) is the event its handler's
+position is at. A failure there again counts on the dead letter it finds
+(`put_letter`, angzarr-store-sql's), under the `id` it has: an
+`AUTOINCREMENT` row number, never given twice. Two triggers delete it in the
+write that moves the position, whichever statement moves it, so a dead letter is
+there exactly as long as its event is unhandled. 0023 carries over none of the
+dead letters 0006 and 0014 kept, whose key and bytes are of another kind, and
+deletes the positions at 0, which 0020 wrote only to say that a handler waited
+there.
 
-Migration 0014 makes `dead_letters` again with `id`, an `AUTOINCREMENT` row
-number, so a letter is addressed by an id never given twice (angzarr-ports'
-`LetterId`; the DLQ admin's `StoredDeadLetter.id`), its key still unique: a
-letter raised again under it is that letter, under its id. The letters kept
-before it are copied in key order and numbered from 1. A letter about no
-stream (an outbox entry whose message does not decode, owed from before
-0012 with no trigger on record) is kept at the empty aggregate and edition
-and the nil root, at the entry's id. `dead_letter_replays` keeps each
-replay of a letter beside it, oldest first: when requested and decided
-(encoded `Timestamp`s), the outcome by its name (`REPLAY_OUTCOME_APPLIED`)
-and the failure it came to (`why_kind`, `why`); a trigger removes a
-letter's replays with it, however it is removed. A letter one of whose
-replays landed (APPLIED or DUPLICATE) is no longer counted.
+A dead letter can pass (0025) while its latest failure can: each failure's write
+says so anew. `latest_at` is an encoded `Timestamp`, which has no order in SQL, so
+`passing_at` holds the same instant in nanoseconds since the Unix epoch. A dead
+letter kept before 0025 counts as permanent until its event fails again.
 
-Migration 0012 adds the outbox's `trigger` column, the io.angzarr.v1.EventRef
-its writer's step ran on, where a letter about an entry whose message does
-not decode is placed (decision 14.160). An entry pending from before it has
-none on record, `x''`, the empty EventRef: it relays as any entry does (a
-relay reads its trigger from the message), and one whose message does not
-decode is lettered with no origin and kept at the no-origin place
-(migration 0014).
+A dead letter `counts` (0024) while its latest failure was for good or a crash, on
+an event other than its stream's delete, and its handler has not been resumed
+since. The write of a failure that counts reads as many of its handler's as the
+limit it was given and, if there are that many, puts the whole handler's
+suspension in place in the same transaction (`put_failure`, angzarr-store-sql's):
+the `runtime_state` row whose `domain` and `edition` are `''` and whose `root`
+is `x''`. The resume that deletes that row sets the handler's counts to 0.
 
 Migration 0009 stamps the wire package that wrote each page and snapshot
 (decision 14.113): a `wire` column on `events` and `snapshots`, a one-row
 `wire_stamp` (oldest, newest) and triggers that raise `newest` in a write's
-own transaction. SQL cannot tell a row's version, so the migration marks the
-rows it finds 255 and the one-time `wire-stamp` backfill (`src/stamp.rs`, run
-under the same lock, recorded in `backfills`) classifies each by the shape of
-its bytes, marks it, and inserts the stamp; a row of no known shape, or a
-legacy store with pending outbox or dead-letter rows, refuses the open and
-the transaction leaves the store as it was. An open also refuses a stamp
-whose `newest` is beyond the build's wire version.
+own transaction. A store that holds nothing is stamped under the same lock,
+once (`src/stamp.rs`, recorded in `backfills`); one that holds anything notes
+no format, so the open is refused and the transaction leaves the store as it
+was. An open also refuses a stamp whose `newest` is beyond the build's wire
+version, and a store whose tables are not those that the migrations make
+(`TABLES` and `RULES` in `src/schema.rs`, which a migration that changes them
+changes too); a write into a file refuses, by the ledger and the stamp, a store
+that a newer build updated since it was opened.
 
 Migration 0010 makes write ordering the database's own guarantee: a
 `BEFORE INSERT` trigger on `events` refuses (`RAISE(ABORT)`,
 `SQLITE_CONSTRAINT_TRIGGER`) any row that does not continue its stream by
 one. A stream with rows of its own takes only one past its last; a main
-stream with none begins at 0; an edition stream with none takes its fork at
-its parent's next own sequence or below it (decisions 14.86 and 14.142), the
-parent the row's `parent` column names (main when NULL).
+stream with none begins at 0; an edition stream with none begins at or below
+the next sequence of the same root's stream in the edition the row's `parent`
+column names (main when NULL). The store begins every stream at 0.
 
-Migration 0008 indexes the edition streams' rows and adds `events.parent`, a
-fork's parent edition (`EditionCreated.parent`) copied out of its page, so a
-read walks an edition stream back through its ancestors in SQL. A purge appends its
+Migration 0008 indexes the edition streams' rows (`events_of_editions`) and
+adds `events.parent`. The store writes no `parent`, which stays NULL, and
+reads neither. A purge appends its
 tombstone at the head before deleting the events below it, so a stream is
 dense from 0 or from its latest tombstone. It touches no row, so the
 backfills and the wire stamp do not know of it.
@@ -107,14 +114,20 @@ state (decisions 14.163 and 14.165; angzarr-ports' `RuntimeStore`), kept
 beside the positions and the dead letters and never as events. A row is
 one record of the kind its `kind` names; the one kind is a suspension
 (`'suspension'`): its aggregate (`domain`), its root (sixteen bytes, or
-`x''` for every root) and its component (`''` for every event handler).
+`x''` for the whole aggregate), its component (`''` for every event
+handler) and, from 0020, its root's `edition`.
 An export carries its rows after the streams' and an import restores
 them; an import refuses a store holding any.
 
+Migration 0020 makes `runtime_state` again with an `edition`, which a suspension of
+one stream names (`''` for main; decision 14.180), a whole aggregate's being
+`''` and `x''`. A row of 0013 held its root in main and in every edition, so
+it becomes one row for main and one for each edition the store knows the root
+in, by its events or a position: an upgrade hands nothing suspended on.
+
 Migration 0011 lets an import (angzarr-ports' `Import`) land a stream as
-purges left it, which 0010's trigger refuses: one starting at its tombstone,
-or an ended edition stream holding its fork, a hole, its end and its
-tombstone. It adds the one-row table `bulk_load` and re-creates
+purges left it, which 0010's trigger refuses: one starting at its tombstone.
+It adds the one-row table `bulk_load` and re-creates
 `events_run_on` with the same check, skipped while `bulk_load` holds a row.
 The import checks every stream's shape before inserting any row
 (`angzarr_ports::import::plan`), sets the mark inside its own transaction,

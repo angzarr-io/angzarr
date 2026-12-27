@@ -41,11 +41,10 @@ pub enum ProtoError {
     /// An enum whose zero value is not `*_UNSPECIFIED`: zero is the wire's
     /// absence, never an aggregate value, so it must say so.
     EnumZero { enum_name: String, value: String },
-    /// A message or enum named as one of the names the generated domain
-    /// layer gives the runtime's types (`Context`, `PolicyContext`,
-    /// `CommandContext`, `Refused`, `Bug`, `Failed`,
-    /// `RetryableStatus`): the generated code would
-    /// collide, and nothing is renamed silently.
+    /// A message, an enum or a component named as one of the names the
+    /// generated domain layer or its adapters give the runtime's types
+    /// (`Context`, `Bug`, `Failed`, a reactor's `Verdict`): the generated code
+    /// would collide, and nothing is renamed silently.
     ReservedName { message: String, name: String },
     /// A domain type taking the name the domain layer gives the choice of a
     /// command refusing several types (`<Command>Refuses`).
@@ -54,16 +53,23 @@ pub enum ProtoError {
         name: String,
         command: String,
     },
-    /// The state `message` of an aggregate or a process manager does not
-    /// end in `State`: its component's interface, named for it less that
-    /// suffix, would take its own name. `name` is the one to give it.
-    StateName { message: String, name: String },
-    /// A domain type `message` takes `name`, which the generated domain
-    /// layer gives `component`'s interface or its facts' choice.
+    /// `message`, a domain type or another component, takes `name`, which the
+    /// generated domain layer gives an item of `component`'s: its interface, or
+    /// one that it is over, as what it sends.
     InterfaceName {
         message: String,
         name: String,
         component: String,
+    },
+    /// `declared`, a field, a message, an event or a refusal of the author's, takes `name`
+    /// in the generated `item`, which has that name itself: a client's call
+    /// for its sending, a client for its making, what an input records for several
+    /// events, a step more, its state or what its function is over, an aggregate for
+    /// its snapshots.
+    MemberTaken {
+        declared: String,
+        name: String,
+        item: String,
     },
 }
 
@@ -82,11 +88,11 @@ impl Diagnostic for ProtoError {
             ProtoError::NameTaken { .. }
             | ProtoError::RefusalChoiceName { .. }
             | ProtoError::InterfaceName { .. } => AngzarrReason::GeneratedNameTaken.as_str_name(),
+            ProtoError::MemberTaken { .. } => code!("member-taken"),
             ProtoError::JsonFlatten { .. } => AngzarrReason::FlattenFieldUnusable.as_str_name(),
             ProtoError::WellKnownType { .. } => AngzarrReason::WellKnownTypeUnmapped.as_str_name(),
             ProtoError::EnumZero { .. } => AngzarrReason::EnumZeroNotUnspecified.as_str_name(),
             ProtoError::ReservedName { .. } => AngzarrReason::NameReserved.as_str_name(),
-            ProtoError::StateName { .. } => AngzarrReason::StateNameWithoutSuffix.as_str_name(),
         }
     }
 
@@ -121,10 +127,11 @@ impl Diagnostic for ProtoError {
             } => texts![message, field, type_name],
             E::EnumZero { enum_name, value } => texts![enum_name, value],
             E::ReservedName { message, name } => texts![message, name],
-            E::StateName { message, name } => vec![
-                (args::MESSAGE, message.as_str().into()),
-                (args::SUGGESTED_NAME, name.as_str().into()),
-            ],
+            E::MemberTaken {
+                declared,
+                name,
+                item,
+            } => texts![declared, name, item],
         }
     }
 }
@@ -168,9 +175,10 @@ pub(super) fn samples() -> Vec<ProtoError> {
             name: text("name"),
             component: text("second"),
         },
-        E::StateName {
-            message: text("message"),
-            name: text("suggested_name"),
+        E::MemberTaken {
+            declared: text("declared"),
+            name: text("name"),
+            item: text("item"),
         },
     ]
 }

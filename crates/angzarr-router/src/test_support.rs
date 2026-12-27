@@ -182,15 +182,15 @@ impl prost::Name for LedgerState {
     const PACKAGE: &'static str = "test.ledger";
 }
 
-/// Asserts `err` is a bug (owner ruling on decision 14.37, 2026-10-29):
+/// Asserts `err` is a bug (owner ruling on decision 14.37):
 /// the router's own error on malformed input is INTERNAL, which the
 /// coordinator classifies a fatal bug (decision 14.42).
 pub fn assert_bug(err: &crate::error::CodedError) {
     assert_eq!(
-        err.grpc,
-        crate::error::GrpcCode::Internal,
+        err.code,
+        crate::error::Code::Internal,
         "{}: the router's own malformed-input error is a bug",
-        err.code
+        err.key
     );
 }
 
@@ -204,23 +204,19 @@ pub fn assert_fold_failed(
     located: &[(&str, &str)],
     state_type_url: &str,
 ) {
-    use crate::error::GrpcCode;
+    use crate::error::Code;
     use angzarr_proto::v1::reason_args;
-    assert_eq!(
-        err.grpc,
-        GrpcCode::Internal,
-        "a failing fold is a handler bug"
-    );
-    assert_eq!(err.code, code);
+    assert_eq!(err.code, Code::Internal, "a failing fold is a handler bug");
+    assert_eq!(err.key, code);
     for (key, value) in located {
         assert_eq!(
-            err.extras.get(*key).map(String::as_str),
+            err.args.get(*key).map(String::as_str),
             Some(*value),
             "{key}"
         );
     }
     assert_eq!(
-        err.extras
+        err.args
             .get(reason_args::STATE_TYPE_URL)
             .map(String::as_str),
         Some(state_type_url)
@@ -229,8 +225,8 @@ pub fn assert_fold_failed(
 
 // --- the buy-in workflow (decision 14.31's example, cut down) ---------------
 //
-// A "buyin" process manager, a "wallet" aggregate and the policies between
-// them: the PM records BuyInStarted; the policy (buyin -> wallet) turns it
+// A "buyin" aggregate, a "wallet" aggregate and the policies between
+// them: the buy-in records BuyInStarted; the policy (buyin -> wallet) turns it
 // into HoldFunds; the wallet may refuse HoldFunds with the typed refusal
 // InsufficientFunds; the refusal comes back to the buy-in as a fact.
 
@@ -261,17 +257,6 @@ pub fn fq<M: prost::Name>() -> String {
 }
 
 /// A stream's cover: `aggregate`, `edition` (None for main), root `root`.
-/// The facts of a policy's ReactToRefusal answer, its outputs' fact arms in
-/// order (decision 14.140).
-pub fn facts_of(answer: cpb::ReactResponse) -> Vec<Any> {
-    (answer.outputs.into_iter())
-        .filter_map(|output| match output.body {
-            Some(cpb::output::Body::Fact(fact)) => Some(fact),
-            _ => None,
-        })
-        .collect()
-}
-
 pub fn stream(aggregate: &str, edition: Option<&str>, root: u8) -> pb::Cover {
     pb::Cover {
         aggregate: aggregate.to_string(),

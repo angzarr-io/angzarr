@@ -3,7 +3,7 @@ package bad.v1;
 import "io/angzarr/v1/options.proto";
 
 // A well-formed component_name.
-message ThingState {
+message Thing {
   option (io.angzarr.v1.component) = {
     component_name: "a1-b"
     aggregate: {aggregate: "things"}

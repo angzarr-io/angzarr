@@ -4,19 +4,25 @@
 //! and resolves them to module-level edges.
 //!
 //! Resolution follows Rust's path rules closely enough for layering:
-//! `crate`/`self`/`super` prefixes, child modules, `use` aliases and
-//! re-exports (`pub use proto::v1 as pb`), and crate names the package
+//! `crate`/`self`/`super` prefixes, child modules, aliases (`use`,
+//! `extern crate .. as`, `type`) and re-exports (`pub use proto::v1 as pb`),
+//! `<T>::name`, and crate names the package
 //! depends on. A path that names nothing resolvable (a local type, a
 //! prelude item, a generic) is not an edge.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
+use file_system::{Fs, Kind};
+
+use proc_macro2::{Ident, TokenStream, TokenTree};
 use syn::punctuated::Punctuated;
 use syn::visit::{self, Visit};
 use syn::{Attribute, Expr, Item, ItemUse, Token, UseTree};
 
-use crate::model::{Edge, Model, Scope};
+use crate::declared;
+use crate::model::{Declared, Edge, Model, Scope};
 
 const ALIAS_DEPTH: usize = 16;
 
@@ -26,6 +32,8 @@ struct ModuleInfo {
     root: String,
     children: BTreeSet<String>,
     aliases: BTreeMap<String, Vec<String>>,
+    /// What it imports whole, by `use ..::*`.
+    globs: Vec<Vec<String>>,
 }
 
 #[derive(Debug)]
@@ -48,37 +56,53 @@ struct Ctx {
     scope: Scope,
 }
 
+/// Where a scanner reads sources from.
+enum Sources {
+    /// The filesystem it is given.
+    Disk(Arc<dyn Fs>),
+    /// These files, by path.
+    #[cfg(test)]
+    Memory(BTreeMap<PathBuf, String>),
+}
+
 pub struct Scanner {
     workspace_root: PathBuf,
-    memory: Option<BTreeMap<PathBuf, String>>,
+    sources: Sources,
     modules: BTreeMap<String, ModuleInfo>,
-    known: BTreeMap<String, BTreeSet<String>>,
+    /// By target: each crate name its code may reference, and the crate's own.
+    known: BTreeMap<String, BTreeMap<String, String>>,
     workspace_crates: BTreeSet<String>,
     refs: Vec<RawRef>,
     edges: Vec<Edge>,
+    pub_traits: Vec<Declared>,
+    cfg_test_fields: Vec<Declared>,
     warnings: Vec<String>,
 }
 
 impl Scanner {
-    pub fn new(workspace_root: PathBuf) -> Self {
-        Scanner {
-            workspace_root,
-            memory: None,
-            modules: BTreeMap::new(),
-            known: BTreeMap::new(),
-            workspace_crates: BTreeSet::new(),
-            refs: Vec::new(),
-            edges: Vec::new(),
-            warnings: Vec::new(),
-        }
+    /// A scanner that reads sources from `fs`.
+    pub fn new(fs: Arc<dyn Fs>, workspace_root: PathBuf) -> Self {
+        Scanner::reading(Sources::Disk(fs), workspace_root)
     }
 
     /// A scanner that reads sources from `files` instead of the disk.
     #[cfg(test)]
     pub fn in_memory(workspace_root: PathBuf, files: BTreeMap<PathBuf, String>) -> Self {
+        Scanner::reading(Sources::Memory(files), workspace_root)
+    }
+
+    fn reading(sources: Sources, workspace_root: PathBuf) -> Self {
         Scanner {
-            memory: Some(files),
-            ..Scanner::new(workspace_root)
+            workspace_root,
+            sources,
+            modules: BTreeMap::new(),
+            known: BTreeMap::new(),
+            workspace_crates: BTreeSet::new(),
+            refs: Vec::new(),
+            edges: Vec::new(),
+            pub_traits: Vec::new(),
+            cfg_test_fields: Vec::new(),
+            warnings: Vec::new(),
         }
     }
 
@@ -88,13 +112,14 @@ impl Scanner {
 
     /// Scans one target rooted at `src` as module `root`. `known` holds the
     /// crate names its code may reference (its dependencies, its own library
-    /// and the standard crates).
+    /// and the standard crates), each with the crate's own name, another where
+    /// the manifest renames it.
     pub fn add_target(
         &mut self,
         root: &str,
         src: &Path,
         scope: Scope,
-        known: &BTreeSet<String>,
+        known: &BTreeMap<String, String>,
     ) -> Result<(), String> {
         self.known.insert(root.to_string(), known.clone());
         let ctx = Ctx {
@@ -134,6 +159,8 @@ impl Scanner {
 
     pub fn finish(mut self) -> (Model, Vec<String>) {
         let refs = std::mem::take(&mut self.refs);
+        let pub_traits = std::mem::take(&mut self.pub_traits);
+        let cfg_test_fields = std::mem::take(&mut self.cfg_test_fields);
         let mut edges = std::mem::take(&mut self.edges);
         for r in &refs {
             let home = self
@@ -164,21 +191,34 @@ impl Scanner {
                 .collect(),
             workspace_crates: self.workspace_crates.clone(),
             edges,
+            pub_traits: self.relative_all(pub_traits),
+            cfg_test_fields: self.relative_all(cfg_test_fields),
         };
         (model, self.warnings)
     }
 
+    /// `declared`, each file relative to the workspace root, sorted.
+    fn relative_all(&self, mut declared: Vec<Declared>) -> Vec<Declared> {
+        for d in &mut declared {
+            d.file = self.relative(&d.file);
+        }
+        declared.sort();
+        declared
+    }
+
     fn read(&self, path: &Path) -> Option<String> {
-        match &self.memory {
-            Some(files) => files.get(path).cloned(),
-            None => std::fs::read_to_string(path).ok(),
+        match &self.sources {
+            Sources::Disk(fs) => fs.read_to_string(path).ok(),
+            #[cfg(test)]
+            Sources::Memory(files) => files.get(path).cloned(),
         }
     }
 
     fn exists(&self, path: &Path) -> bool {
-        match &self.memory {
-            Some(files) => files.contains_key(path),
-            None => path.is_file(),
+        match &self.sources {
+            Sources::Disk(fs) => fs.metadata(path).is_ok_and(|meta| meta.kind == Kind::File),
+            #[cfg(test)]
+            Sources::Memory(files) => files.contains_key(path),
         }
     }
 
@@ -209,13 +249,23 @@ impl Scanner {
             } else {
                 ctx.scope
             };
+            if scope == Scope::Lib {
+                let (traits, fields) = declared::of(item, &ctx.module, &ctx.file);
+                self.pub_traits.extend(traits);
+                self.cfg_test_fields.extend(fields);
+            }
             match item {
                 Item::Mod(m) => self.walk_mod(root, ctx, m, scope)?,
-                Item::Use(u) => self.record_use(ctx, u, scope, true),
+                Item::Use(u) => self.record_use(ctx, u, scope),
                 other => {
+                    if let (Some((name, segs)), Some(info)) =
+                        (renamed(other), self.modules.get_mut(&ctx.module))
+                    {
+                        info.aliases.insert(name, segs);
+                    }
                     let mut c = Collector::new(ctx, scope);
                     c.visit_item(other);
-                    self.refs.extend(c.refs);
+                    self.refs.extend(c.into_refs());
                 }
             }
         }
@@ -272,17 +322,18 @@ impl Scanner {
         )
     }
 
-    /// Records a `use` item: each leaf path is a reference; at module level
-    /// each imported name also becomes an alias resolvable by later paths.
-    fn record_use(&mut self, ctx: &Ctx, u: &ItemUse, scope: Scope, module_level: bool) {
+    /// Records a module's `use` item: each leaf path is a reference, and each
+    /// imported name an alias resolvable by later paths.
+    fn record_use(&mut self, ctx: &Ctx, u: &ItemUse, scope: Scope) {
         let line = u.use_token.span.start().line;
         let mut leaves = Vec::new();
         flatten_use(&u.tree, Vec::new(), &mut leaves);
+        if let Some(info) = self.modules.get_mut(&ctx.module) {
+            globs(&u.tree, Vec::new(), &mut info.globs);
+        }
         for (segs, alias) in leaves {
-            if module_level {
-                if let (Some(alias), Some(info)) = (alias, self.modules.get_mut(&ctx.module)) {
-                    info.aliases.insert(alias, segs.clone());
-                }
+            if let (Some(alias), Some(info)) = (alias, self.modules.get_mut(&ctx.module)) {
+                info.aliases.insert(alias, segs.clone());
             }
             self.refs.push(RawRef {
                 module: ctx.module.clone(),
@@ -315,7 +366,7 @@ impl Scanner {
         let (first, rest) = segs.split_first()?;
         let known = self.known.get(&info.root);
         let is_crate = |name: &str| {
-            known.is_some_and(|k| k.contains(name)) || self.workspace_crates.contains(name)
+            known.is_some_and(|k| k.contains_key(name)) || self.workspace_crates.contains(name)
         };
         let start = match first.as_str() {
             _ if leading_colon => return self.enter_crate(first, rest, home, depth),
@@ -328,12 +379,45 @@ impl Scanner {
                 return self.continue_from(target, rest, home, depth);
             }
             name if is_crate(name) => return self.enter_crate(first, rest, home, depth),
+            name if depth < ALIAS_DEPTH => {
+                let from = self.globbed(module, name, home, depth + 1)?;
+                return self.resolve(&from, segs, false, home, depth + 1);
+            }
             _ => return None,
         };
         Some(self.walk(start, rest, home, depth))
     }
 
+    /// The module of the crate `home` that has `name`, a child or an alias, and
+    /// that `module` imports whole, by a glob or through several; each is
+    /// looked at once, as two may import each other.
+    fn globbed(&self, module: &str, name: &str, home: &str, depth: usize) -> Option<String> {
+        let mut met = vec![module.to_string()];
+        let mut at = 0;
+        // What a glob names is seldom a glob's own (an enum's variants): looked
+        // for as deep as an alias, several in one module would never end.
+        let depth = depth.max(ALIAS_DEPTH - 1);
+        while let Some(info) = met.get(at).and_then(|module| self.modules.get(module)) {
+            for glob in &info.globs {
+                let from = self.resolve(&met[at], glob, false, home, depth);
+                let Some(from) = from.filter(|from| !met.contains(from)) else {
+                    continue;
+                };
+                let there = self.modules.get(&from).filter(|m| m.root == home);
+                if there.is_some_and(|m| m.children.contains(name) || m.aliases.contains_key(name))
+                {
+                    return Some(from);
+                }
+                met.extend(there.map(|_| from));
+            }
+            at += 1;
+        }
+        None
+    }
+
     fn enter_crate(&self, name: &str, rest: &[String], home: &str, depth: usize) -> Option<String> {
+        let known = self.known.get(home).and_then(|known| known.get(name));
+        let name = known.map_or(name, String::as_str);
         if self.workspace_crates.contains(name) && self.modules.contains_key(name) {
             return Some(self.walk(name.to_string(), rest, home, depth));
         }
@@ -392,6 +476,9 @@ struct Collector {
     ctx: Ctx,
     scopes: Vec<Scope>,
     refs: Vec<RawRef>,
+    /// The names that the item gives inside itself, by a `use`, an
+    /// `extern crate` or a type's alias: the item's alone, and all of it.
+    aliases: BTreeMap<String, Vec<String>>,
 }
 
 impl Collector {
@@ -400,7 +487,21 @@ impl Collector {
             ctx: ctx.clone(),
             scopes: vec![scope],
             refs: Vec::new(),
+            aliases: BTreeMap::new(),
         }
+    }
+
+    /// What the item references, a path that begins with a name of the item's
+    /// own put as what that stands for.
+    fn into_refs(self) -> Vec<RawRef> {
+        let Collector { refs, aliases, .. } = self;
+        let named = |mut r: RawRef| {
+            if !r.leading_colon {
+                r.segs = unaliased(r.segs, &aliases);
+            }
+            r
+        };
+        refs.into_iter().map(named).collect()
     }
 
     fn scope(&self) -> Scope {
@@ -435,7 +536,7 @@ impl<'ast> Visit<'ast> for Collector {
         // A bare identifier is a local, a generic or an imported name (whose
         // `use` is already an edge) — never a module reference on its own.
         if p.segments.len() > 1 || p.leading_colon.is_some() {
-            let segs = p.segments.iter().map(|s| s.ident.to_string()).collect();
+            let segs = segments(p).collect();
             let line = p
                 .segments
                 .first()
@@ -449,14 +550,39 @@ impl<'ast> Visit<'ast> for Collector {
         let line = u.use_token.span.start().line;
         let mut leaves = Vec::new();
         flatten_use(&u.tree, Vec::new(), &mut leaves);
-        for (segs, _) in leaves {
+        for (segs, alias) in leaves {
+            if let Some(alias) = alias {
+                self.aliases.insert(alias, segs.clone());
+            }
             self.push(segs, u.leading_colon.is_some(), line);
+        }
+    }
+
+    fn visit_item_extern_crate(&mut self, e: &'ast syn::ItemExternCrate) {
+        let line = e.extern_token.span.start().line;
+        self.push(vec![crate_named(&e.ident)], false, line);
+    }
+
+    /// `<T>::name`, `T` a path, is `T::name`.
+    fn visit_expr_path(&mut self, e: &'ast syn::ExprPath) {
+        let Some(of) = (e.qself.as_ref()).filter(|of| of.position == 0) else {
+            return visit::visit_expr_path(self, e);
+        };
+        if let Some(path) = plain_path(&of.ty) {
+            let segs = segments(path).chain(segments(&e.path)).collect();
+            let line = of.lt_token.span.start().line;
+            self.push(segs, path.leading_colon.is_some(), line);
+        }
+        self.visit_type(&of.ty);
+        for segment in &e.path.segments {
+            self.visit_path_segment(segment);
         }
     }
 
     fn visit_item_mod(&mut self, _: &'ast syn::ItemMod) {}
 
     fn visit_item(&mut self, i: &'ast Item) {
+        self.aliases.extend(renamed(i));
         self.with_attrs(item_attrs(i), |c| visit::visit_item(c, i));
     }
 
@@ -475,8 +601,50 @@ impl<'ast> Visit<'ast> for Collector {
             for arg in &args {
                 self.visit_expr(arg);
             }
+        } else {
+            self.visit_tokens(m.tokens.clone());
         }
         visit::visit_macro(self, m);
+    }
+}
+
+impl Collector {
+    /// The paths in the tokens of a macro whose arguments are no expressions
+    /// (`tokio::select!`): each run of names joined by `::`.
+    fn visit_tokens(&mut self, tokens: TokenStream) {
+        let mut path: Vec<Ident> = Vec::new();
+        let mut colons = 0;
+        for token in tokens {
+            match token {
+                TokenTree::Punct(p) if p.as_char() == ':' => {
+                    colons += 1;
+                    continue;
+                }
+                TokenTree::Ident(name) => {
+                    if colons != 2 {
+                        self.push_names(&mut path);
+                    }
+                    path.push(name);
+                }
+                TokenTree::Group(group) => {
+                    self.push_names(&mut path);
+                    self.visit_tokens(group.stream());
+                }
+                _ => self.push_names(&mut path),
+            }
+            colons = 0;
+        }
+        self.push_names(&mut path);
+    }
+
+    /// Records `path` as a reference, unless it is one bare name, and empties it.
+    fn push_names(&mut self, path: &mut Vec<Ident>) {
+        if path.len() > 1 {
+            let line = path[0].span().start().line;
+            let segs = path.iter().map(Ident::to_string).collect();
+            self.push(segs, false, line);
+        }
+        path.clear();
     }
 }
 
@@ -513,10 +681,78 @@ fn flatten_use(tree: &UseTree, prefix: Vec<String>, out: &mut Vec<(Vec<String>, 
     }
 }
 
+/// What `tree`, below `prefix`, imports whole.
+fn globs(tree: &UseTree, mut prefix: Vec<String>, out: &mut Vec<Vec<String>>) {
+    match tree {
+        UseTree::Path(p) => {
+            prefix.push(p.ident.to_string());
+            globs(&p.tree, prefix, out);
+        }
+        UseTree::Group(g) => {
+            for tree in &g.items {
+                globs(tree, prefix.clone(), out);
+            }
+        }
+        UseTree::Glob(_) => out.push(prefix),
+        UseTree::Name(_) | UseTree::Rename(_) => {}
+    }
+}
+
+/// The names of `path`'s segments, in order.
+fn segments(path: &syn::Path) -> impl Iterator<Item = String> + '_ {
+    path.segments.iter().map(|s| s.ident.to_string())
+}
+
+/// `ty`, if it is written as a path alone.
+fn plain_path(ty: &syn::Type) -> Option<&syn::Path> {
+    match ty {
+        syn::Type::Path(t) if t.qself.is_none() => Some(&t.path),
+        _ => None,
+    }
+}
+
+/// The first segment of a path into the crate that an `extern crate` names.
+fn crate_named(ident: &Ident) -> String {
+    match ident.to_string().as_str() {
+        "self" => "crate".to_owned(),
+        name => name.to_owned(),
+    }
+}
+
+/// The name that `item`, no `use`, gives to what a path names, and that path: a
+/// crate that `extern crate` renames, or a type's alias.
+fn renamed(item: &Item) -> Option<(String, Vec<String>)> {
+    match item {
+        Item::ExternCrate(e) => {
+            let (_, name) = e.rename.as_ref()?;
+            Some((name.to_string(), vec![crate_named(&e.ident)]))
+        }
+        Item::Type(t) => {
+            let path = plain_path(&t.ty)?;
+            Some((t.ident.to_string(), segments(path).collect()))
+        }
+        _ => None,
+    }
+}
+
+/// `segs`, its first name put as what it stands for while it is one of
+/// `aliases`; each once, as a name may stand for a path that begins with it.
+fn unaliased(mut segs: Vec<String>, aliases: &BTreeMap<String, Vec<String>>) -> Vec<String> {
+    let mut met = BTreeSet::new();
+    while let Some(alias) = segs.first().and_then(|first| aliases.get(first)) {
+        if !met.insert(segs[0].clone()) {
+            break;
+        }
+        segs.splice(..1, alias.iter().cloned());
+    }
+    segs
+}
+
 fn item_attrs(item: &Item) -> &[Attribute] {
     match item {
         Item::Const(i) => &i.attrs,
         Item::Enum(i) => &i.attrs,
+        Item::ExternCrate(i) => &i.attrs,
         Item::Fn(i) => &i.attrs,
         Item::ForeignMod(i) => &i.attrs,
         Item::Impl(i) => &i.attrs,

@@ -24,72 +24,6 @@ impl ::std::str::FromStr for ListingId {
     }
 }
 #[derive(Clone, Debug, Default, PartialEq)]
-pub struct CatalogState {
-    pub items: Vec<Item>,
-    pub stock: ::std::collections::BTreeMap<String, u32>,
-}
-impl From<CatalogState> for crate::wire::shapes::catalog::v1::CatalogState {
-    fn from(value: CatalogState) -> Self {
-        crate::wire::shapes::catalog::v1::CatalogState {
-            items: value
-                .items
-                .into_iter()
-                .map(crate::wire::shapes::catalog::v1::Item::from)
-                .collect(),
-            stock: value.stock,
-        }
-    }
-}
-impl TryFrom<crate::wire::shapes::catalog::v1::CatalogState> for CatalogState {
-    type Error = ::angzarr_embedded::WireError;
-    fn try_from(
-        value: crate::wire::shapes::catalog::v1::CatalogState,
-    ) -> Result<Self, Self::Error> {
-        Ok(CatalogState {
-            items: value
-                .items
-                .into_iter()
-                .map(Item::try_from)
-                .collect::<Result<Vec<_>, _>>()?,
-            stock: value.stock,
-        })
-    }
-}
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct Item {
-    pub sku: String,
-    pub price: crate::domain::common::Money,
-    pub note: Option<String>,
-}
-impl From<Item> for crate::wire::shapes::catalog::v1::Item {
-    fn from(value: Item) -> Self {
-        crate::wire::shapes::catalog::v1::Item {
-            sku: value.sku,
-            price: Some(crate::wire::shapes::common::v1::Money::from(value.price)),
-            note: value.note,
-        }
-    }
-}
-impl TryFrom<crate::wire::shapes::catalog::v1::Item> for Item {
-    type Error = ::angzarr_embedded::WireError;
-    fn try_from(
-        value: crate::wire::shapes::catalog::v1::Item,
-    ) -> Result<Self, Self::Error> {
-        Ok(Item {
-            sku: value.sku,
-            price: crate::domain::common::Money::try_from(
-                value
-                    .price
-                    .ok_or(::angzarr_embedded::WireError::Missing {
-                        message: "shapes.catalog.v1.Item",
-                        field: "price",
-                    })?,
-            )?,
-            note: value.note,
-        })
-    }
-}
-#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ListItem {
     pub item: Item,
     pub listing: ListingId,
@@ -124,6 +58,40 @@ impl TryFrom<crate::wire::shapes::catalog::v1::ListItem> for ListItem {
                         field: "listing",
                     })?,
             ),
+        })
+    }
+}
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Item {
+    pub sku: String,
+    pub price: crate::domain::common::Money,
+    pub note: Option<String>,
+}
+impl From<Item> for crate::wire::shapes::catalog::v1::Item {
+    fn from(value: Item) -> Self {
+        crate::wire::shapes::catalog::v1::Item {
+            sku: value.sku,
+            price: Some(crate::wire::shapes::common::v1::Money::from(value.price)),
+            note: value.note,
+        }
+    }
+}
+impl TryFrom<crate::wire::shapes::catalog::v1::Item> for Item {
+    type Error = ::angzarr_embedded::WireError;
+    fn try_from(
+        value: crate::wire::shapes::catalog::v1::Item,
+    ) -> Result<Self, Self::Error> {
+        Ok(Item {
+            sku: value.sku,
+            price: crate::domain::common::Money::try_from(
+                value
+                    .price
+                    .ok_or(::angzarr_embedded::WireError::Missing {
+                        message: "shapes.catalog.v1.Item",
+                        field: "price",
+                    })?,
+            )?,
+            note: value.note,
         })
     }
 }
@@ -183,12 +151,14 @@ pub enum ItemRefusedClash {
 pub struct ItemListed {
     pub item: Item,
     pub listing: ListingId,
+    pub stock: Stock,
 }
 impl From<ItemListed> for crate::wire::shapes::catalog::v1::ItemListed {
     fn from(value: ItemListed) -> Self {
         crate::wire::shapes::catalog::v1::ItemListed {
             item: Some(crate::wire::shapes::catalog::v1::Item::from(value.item)),
             listing: Some(::angzarr_embedded::v1::Uuid::from(value.listing)),
+            stock: Some(crate::wire::shapes::catalog::v1::Stock::from(value.stock)),
         }
     }
 }
@@ -214,6 +184,46 @@ impl TryFrom<crate::wire::shapes::catalog::v1::ItemListed> for ItemListed {
                         field: "listing",
                     })?,
             ),
+            stock: Stock::try_from(
+                value
+                    .stock
+                    .ok_or(::angzarr_embedded::WireError::Missing {
+                        message: "shapes.catalog.v1.ItemListed",
+                        field: "stock",
+                    })?,
+            )?,
+        })
+    }
+}
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Stock {
+    pub items: Vec<Item>,
+    pub counts: ::std::collections::BTreeMap<String, u32>,
+}
+impl From<Stock> for crate::wire::shapes::catalog::v1::Stock {
+    fn from(value: Stock) -> Self {
+        crate::wire::shapes::catalog::v1::Stock {
+            items: value
+                .items
+                .into_iter()
+                .map(crate::wire::shapes::catalog::v1::Item::from)
+                .collect(),
+            counts: value.counts,
+        }
+    }
+}
+impl TryFrom<crate::wire::shapes::catalog::v1::Stock> for Stock {
+    type Error = ::angzarr_embedded::WireError;
+    fn try_from(
+        value: crate::wire::shapes::catalog::v1::Stock,
+    ) -> Result<Self, Self::Error> {
+        Ok(Stock {
+            items: value
+                .items
+                .into_iter()
+                .map(Item::try_from)
+                .collect::<Result<Vec<_>, _>>()?,
+            counts: value.counts,
         })
     }
 }
@@ -241,11 +251,6 @@ pub use ::angzarr_embedded::markup::ProjectionContext;
 /// correlation, when it was recorded, rules version), the same at
 /// decide time and on replay.
 pub use ::angzarr_embedded::markup::PageContext;
-/// What a process manager rolls back with (decision 14.74): each
-/// step it completes paired, in code, with the undo that reverses
-/// it, and the rollback built from them, `Compensated`: the
-/// events it records and the undos it sends, in one write.
-pub use ::angzarr_embedded::markup::{Compensated, Compensation};
 /// What a command handler fails with, one of three:
 /// `Failed::Rejected`, one of the command's typed refusals, an OK
 /// answer the caller reads from the response body;
@@ -263,22 +268,22 @@ pub use ::angzarr_embedded::markup::{Compensated, Compensation};
 /// `command_id`); `ResourceExhausted` means wait longer before
 /// resending (a quota or a capacity limit was hit).
 pub use ::angzarr_embedded::markup::{Failed, RetryableStatus, Unrefusable};
-/// Why an aggregate's or a process manager's `restore` refuses a
-/// snapshot: a diagnostic key and its args, never text.
+/// Why an aggregate's `restore` refuses a snapshot: a diagnostic key
+/// and its args, never text.
 pub use ::angzarr_embedded::markup::Report;
 /// What a policy's reaction returns, built by value: `send` for an
-/// input naming its own stream by its `(root)` field, `send_to` with
+/// input naming its own stream by its `(root)` field; `send_to` with
 /// a root of its aggregate (`AggregateRoot`: `of` a UUID, or
-/// `natural` from a key) for one naming none. Each compiles only for
-/// what the policy's `sends` lists. A process manager's handler
-/// returns `Managed`: its own events (`record`) beside the same
-/// outputs.
-pub use ::angzarr_embedded::markup::{AggregateRoot, Managed, Outputs};
+/// `natural` from a key) for one naming none; `send_to_any` with a
+/// root of any aggregate for a fact that any may take; `delete` with
+/// the root of the stream to delete. Each compiles only for what the
+/// policy's `sends` lists.
+pub use ::angzarr_embedded::markup::{AggregateRoot, Outputs};
 /// A bug: a defect, never a business answer. The other class a
 /// handler fails with besides a typed refusal. A command handler
 /// fails with it as
 /// `Failed::Bug` (`Err(Bug::new("key").arg(..))?`), a fact handler,
-/// a policy, a process manager and a projector as their `Err`, since what they handle
+/// a policy and a projector as their `Err`, since what they handle
 /// already happened. A diagnostic key and its args, never text; it
 /// goes out as ANGZARR_REASON_UNHANDLED_HANDLER_ERROR, the key its
 /// `cause`, and the runtime alerts it and dead-letters the input at
@@ -292,6 +297,9 @@ pub struct Bug {
     /// The status it is retried under, when the handler marks it
     /// retryable; `None`, a bug dead-lettered at once.
     pub retryable: Option<::angzarr_embedded::markup::RetryableStatus>,
+    /// Whether it says that the author wrote no answer
+    /// ([`Bug::unwritten`]): it fails UNIMPLEMENTED.
+    unwritten: bool,
 }
 impl Bug {
     /// A bug keyed `key`, with no args yet, not retryable.
@@ -300,7 +308,15 @@ impl Bug {
             key,
             args: Vec::new(),
             retryable: None,
+            unwritten: false,
         }
+    }
+    /// What a handler fails with on an event of type `event_type`
+    /// that its author wrote no answer to: UNIMPLEMENTED, keyed
+    /// `answer-unwritten`, dead-lettered until the answer is written.
+    pub fn unwritten(event_type: &'static str) -> Bug {
+        let bug = Bug::new("answer-unwritten").arg("event_type", event_type);
+        Bug { unwritten: true, ..bug }
     }
     /// This bug with the arg `name` set to `value`.
     pub fn arg(mut self, name: &'static str, value: impl ToString) -> Bug {
@@ -352,6 +368,9 @@ impl ::core::convert::From<Bug> for Failed<Unrefusable> {
 impl ::core::convert::From<Bug> for ::angzarr_embedded::markup::Bug {
     fn from(bug: Bug) -> Self {
         let args = bug.args.into_iter().map(|(name, value)| (name.to_string(), value));
+        if bug.unwritten {
+            return ::angzarr_embedded::markup::Bug::unimplemented(bug.key, args);
+        }
         match bug.retryable {
             Some(status) => {
                 ::angzarr_embedded::markup::Bug::retryable(status, bug.key, args)
@@ -371,7 +390,7 @@ impl From<ListItem> for CatalogCommand {
     }
 }
 impl ::angzarr_embedded::Payload for CatalogCommand {
-    fn to_any(&self) -> ::angzarr_embedded::Any {
+    fn into_any(self) -> ::angzarr_embedded::Any {
         match self {
             CatalogCommand::ListItem(value) => {
                 ::angzarr_embedded::markup::pack_message(value)
@@ -384,7 +403,9 @@ impl ::angzarr_embedded::Payload for CatalogCommand {
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<
             ListItem,
         >(any)? {
-            return Ok(CatalogCommand::ListItem(value));
+            return Ok(
+                CatalogCommand::ListItem(::std::sync::Arc::unwrap_or_clone(value)),
+            );
         }
         Err(::angzarr_embedded::PayloadError::UnknownType {
             type_url: any.type_url.clone(),
@@ -392,22 +413,6 @@ impl ::angzarr_embedded::Payload for CatalogCommand {
     }
     fn type_urls() -> Vec<String> {
         [::angzarr_embedded::markup::type_url_of::<ListItem>()].to_vec()
-    }
-}
-/// What a policy sends Catalog: its commands and facts, each in its arm. As a `markup::CommandTarget`, its aggregate and commands: the destination a process manager's compensation step names (decision 14.74).
-#[derive(Clone, Debug, PartialEq)]
-pub enum CatalogOutput {
-    ListItem(ListItem),
-}
-impl ::angzarr_embedded::markup::CommandTarget for CatalogOutput {
-    const AGGREGATE: &'static str = "catalog";
-    fn command_types() -> Vec<String> {
-        vec!["shapes.catalog.v1.ListItem".to_string()]
-    }
-}
-impl From<ListItem> for CatalogOutput {
-    fn from(value: ListItem) -> Self {
-        CatalogOutput::ListItem(value)
     }
 }
 /// A root of a `catalog` stream: what an input of it marking no root field is sent to, built from a UUID (`of`) or a natural key (`natural`), never bytes.
@@ -422,11 +427,12 @@ impl ::angzarr_embedded::markup::AggregateRoot for CatalogRoot {
         &self.0
     }
 }
-/// What `ListItem`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, and `then` a step deciding more on the state `S` once they are applied, failing as `ListItem` does. All of it is one decision, committed in one write.
+/// What `ListItem`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, `AndEnd` the stream's end after them, and `then` a step deciding more on the state `S` once they are applied, failing as `ListItem` does. All of it is one decision, committed in one write.
 #[derive(Debug)]
 pub enum ListItemEmits<S> {
     ItemListed(ItemListed),
     Each(Vec<ListItemEmits<S>>),
+    AndEnd(::std::boxed::Box<ListItemEmits<S>>),
     Then(
         ::std::boxed::Box<ListItemEmits<S>>,
         ::angzarr_embedded::markup::Continuation<S, ListItemEmits<S>, ItemRefused>,
@@ -461,7 +467,23 @@ impl<S> ListItemEmits<S> {
         ListItemEmits::Then(::std::boxed::Box::new(self), step)
     }
 }
+impl<S> ListItemEmits<S> {
+    /// These events, and then the stream's end: it keeps its events, its
+    /// handlers are told, and it takes no other command or fact. It is
+    /// not reopened, and nothing can be added to this answer.
+    pub fn and_end(self) -> ::angzarr_embedded::markup::Ended<ListItemEmits<S>> {
+        ::angzarr_embedded::markup::Ended::of(
+            ListItemEmits::AndEnd(::std::boxed::Box::new(self)),
+        )
+    }
+}
+impl<S> From<::angzarr_embedded::markup::Ended<ListItemEmits<S>>> for ListItemEmits<S> {
+    fn from(ended: ::angzarr_embedded::markup::Ended<ListItemEmits<S>>) -> Self {
+        ended.into_answer()
+    }
+}
 impl ::angzarr_embedded::markup::Sendable for ListItem {
+    const AGGREGATE: &'static str = "catalog";
     const FACT: bool = false;
 }
 impl ::angzarr_embedded::markup::Unrooted for ListItem {
@@ -478,7 +500,7 @@ impl From<ItemListed> for CatalogEvent {
     }
 }
 impl ::angzarr_embedded::Payload for CatalogEvent {
-    fn to_any(&self) -> ::angzarr_embedded::Any {
+    fn into_any(self) -> ::angzarr_embedded::Any {
         match self {
             CatalogEvent::ItemListed(value) => {
                 ::angzarr_embedded::markup::pack_message(value)
@@ -491,7 +513,9 @@ impl ::angzarr_embedded::Payload for CatalogEvent {
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<
             ItemListed,
         >(any)? {
-            return Ok(CatalogEvent::ItemListed(value));
+            return Ok(
+                CatalogEvent::ItemListed(::std::sync::Arc::unwrap_or_clone(value)),
+            );
         }
         Err(::angzarr_embedded::PayloadError::UnknownType {
             type_url: any.type_url.clone(),
@@ -521,7 +545,7 @@ impl ::core::convert::From<Bug> for Failed<ItemRefused> {
 /// This refusal, packed as the kernel answers it.
 impl ::core::convert::From<ItemRefused> for ::angzarr_embedded::markup::TypedRefusal {
     fn from(refusal: ItemRefused) -> Self {
-        ::angzarr_embedded::markup::TypedRefusal::of(&refusal)
+        ::angzarr_embedded::markup::TypedRefusal::of(refusal)
     }
 }
 /// Its code and its args, never English.
@@ -544,6 +568,87 @@ impl ::angzarr_embedded::coded_diagnostic::Diagnostic for ItemRefused {
         args
     }
 }
+/// Calls to `catalog`: the coordinator of another program that has it, or of this one. It opens no connection and never sends again by itself.
+#[derive(Clone)]
+pub struct CatalogClient(::angzarr_embedded::markup::Client);
+#[allow(
+    clippy::should_implement_trait,
+    clippy::too_many_lines,
+    clippy::wrong_self_convention
+)]
+impl CatalogClient {
+    /// The client over `calls`: tonic's client, or the application itself.
+    pub fn new(
+        calls: impl ::angzarr_embedded::CommandHandlerCoordinatorService + 'static,
+    ) -> Self {
+        CatalogClient(::angzarr_embedded::markup::Client::new(calls))
+    }
+    /// The command `ListItem`.
+    pub fn list_item(&self, root: CatalogRoot) -> ListItemCall {
+        ListItemCall {
+            call: self.0.call().to(root),
+            item: ::std::default::Default::default(),
+            listing: ::std::default::Default::default(),
+        }
+    }
+}
+/// What `ListItem` answers: accepted, or one of its refusals.
+pub type ListItemAnswer = ::angzarr_embedded::Answer<
+    ::angzarr_embedded::Accepted<CatalogEvent>,
+    ItemRefused,
+>;
+/// A call of `ListItem`: a step for each field, then `send` or `send_with`.
+#[must_use = "a call does nothing until it is sent"]
+pub struct ListItemCall {
+    call: ::angzarr_embedded::markup::Call,
+    item: Option<Item>,
+    listing: Option<ListingId>,
+}
+#[allow(
+    clippy::should_implement_trait,
+    clippy::too_many_lines,
+    clippy::wrong_self_convention
+)]
+impl ListItemCall {
+    pub fn item(mut self, value: Item) -> Self {
+        self.item = Some(value);
+        self
+    }
+    pub fn listing(mut self, value: ListingId) -> Self {
+        self.listing = Some(value);
+        self
+    }
+    /// Sends it, decided once under `id`.
+    /// A field that it must have and that nobody gave is an error naming it, and
+    /// nothing is sent. An answer that has not come within `limit`, jiff's duration
+    /// or Rust's own, is a failure that says so: sending again under the same id is safe.
+    pub async fn send(
+        self,
+        id: impl Into<::angzarr_embedded::v1::Uuid>,
+        limit: impl Into<::angzarr_embedded::TimeLimit>,
+    ) -> Result<ListItemAnswer, ::angzarr_embedded::KernelError> {
+        self.send_with(::angzarr_embedded::SendOptions::new(id, limit)).await
+    }
+    /// As `send`, with what else `options` says about the sending.
+    pub async fn send_with(
+        self,
+        options: ::angzarr_embedded::SendOptions<impl Into<::angzarr_embedded::v1::Uuid>>,
+    ) -> Result<ListItemAnswer, ::angzarr_embedded::KernelError> {
+        let message = ListItem {
+            item: ::angzarr_embedded::markup::required(
+                "shapes.catalog.v1.ListItem",
+                "item",
+                self.item,
+            )?,
+            listing: ::angzarr_embedded::markup::required(
+                "shapes.catalog.v1.ListItem",
+                "listing",
+                self.listing,
+            )?,
+        };
+        self.call.command(message, options).await
+    }
+}
 /// The prost settings this layer is generated for, checked against
 /// the wire types: bytes as `Vec<u8>`, maps as `BTreeMap`.
 mod wire_settings {
@@ -556,20 +661,9 @@ mod wire_settings {
     impl<K, V> Map for ::std::collections::BTreeMap<K, V> {}
     pub fn map<T: Map>(_: &T) {}
 }
-const _: fn(&crate::wire::shapes::catalog::v1::CatalogState) = |wire| {
-    wire_settings::map(&wire.stock);
+const _: fn(&crate::wire::shapes::catalog::v1::Stock) = |wire| {
+    wire_settings::map(&wire.counts);
 };
-impl ::angzarr_embedded::markup::DomainMessage for CatalogState {
-    type Wire = crate::wire::shapes::catalog::v1::CatalogState;
-    fn to_wire(&self) -> crate::wire::shapes::catalog::v1::CatalogState {
-        crate::wire::shapes::catalog::v1::CatalogState::from(self.clone())
-    }
-    fn from_wire(
-        wire: crate::wire::shapes::catalog::v1::CatalogState,
-    ) -> Result<Self, ::angzarr_embedded::WireError> {
-        CatalogState::try_from(wire)
-    }
-}
 impl ::angzarr_embedded::markup::DomainMessage for ListItem {
     type Wire = crate::wire::shapes::catalog::v1::ListItem;
     fn to_wire(&self) -> crate::wire::shapes::catalog::v1::ListItem {
@@ -604,8 +698,8 @@ impl ::angzarr_embedded::markup::DomainMessage for ItemListed {
     }
 }
 
-/// Catalog: the interface of `shapes.catalog.v1.CatalogState`, generated from
-/// its protos: its first implementation, `DefaultCatalog`, is yours (`angzarr
+/// Catalog: the interface of `shapes.catalog.v1.Catalog`, generated from its
+/// protos: its first implementation, `DefaultCatalog`, is yours (`angzarr
 /// scaffold rust` writes it once), and the generated adapter
 /// (`adapters::Catalog`, generic over its implementation, `DefaultCatalog`
 /// unless another is named) carries the markup and calls it.
@@ -616,11 +710,6 @@ impl ::angzarr_embedded::markup::DomainMessage for ItemListed {
 /// several, `then` a step deciding more once they are applied). Each `apply_`
 /// folds an event into the state, and only assigns it; its `PageContext` says
 /// where and when the event was recorded (its sequence and `EventMeta`).
-///
-/// `snapshot` and `restore` are its snapshots, its state as the anchor's domain
-/// type, which angzarr-embedded stores as the anchor's wire type and resumes a
-/// fresh implementation from (`markup::Snapshots`). Their defaults take none;
-/// overriding both opts in.
 #[allow(clippy::result_large_err)]
 pub trait Catalog: Sized + ::core::default::Default + ::core::clone::Clone + ::core::fmt::Debug + ::core::marker::Send + ::core::marker::Sync + 'static {
     fn list_item(
@@ -630,15 +719,4 @@ pub trait Catalog: Sized + ::core::default::Default + ::core::clone::Clone + ::c
     ) -> Result<ListItemEmits<Self>, Failed<ItemRefused>>;
 
     fn apply_item_listed(state: &mut Self, event: &ItemListed, page: &PageContext<'_>);
-
-    fn snapshot(&self) -> Option<CatalogState> {
-        None
-    }
-
-    fn restore(&mut self, state: CatalogState) -> Result<(), Report> {
-        let _ = state;
-        Err(Report::of(&::angzarr_embedded::NotSnapshotted::of::<
-            <CatalogState as ::angzarr_embedded::markup::DomainMessage>::Wire,
-        >()))
-    }
 }

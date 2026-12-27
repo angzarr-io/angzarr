@@ -3,7 +3,7 @@
 
 use crate::versioned::{
     map_seq, move_key, remove_key, rename_key, set_default, version_at, version_of, BadVersion,
-    ChainError, ChainProblem, Fixture, LoadProblem, Loader, MigrationError, Migrations, Upgraded,
+    ChainError, ChainProblem, Fixture, LoadProblem, Loader, MigrationError, Migrations,
     DEFAULT_KEY,
 };
 use crate::{parse, write, Value};
@@ -572,72 +572,6 @@ fn a_callers_step_raises_its_own_code() {
     ));
 }
 
-// ------------------------------------------------------- upgrade, keeping
-
-fn rename_hp(doc: &mut Value) -> Result<(), MigrationError> {
-    rename_key(doc.get_mut("stats").expect("stats"), "hp", "health")
-}
-
-fn hp_loader() -> Loader {
-    Migrations::new("toy", 2)
-        .step(1, rename_hp)
-        .build()
-        .unwrap()
-}
-
-#[test]
-fn upgrade_keeping_rewrites_only_what_the_migration_changed() {
-    let old = "\
-# A toy.
-schema_version: 1   # the format
-name: imp    # its name
-stats:
-  # Hit points.
-  hp: 3
-  speed: 2   # tiles per turn
-";
-    let up = hp_loader()
-        .upgrade_keeping(Some("toy.yaml"), old, 2)
-        .unwrap()
-        .unwrap();
-    assert!(up.comments_kept);
-    assert_eq!(
-        up.text,
-        "\
-# A toy.
-schema_version: 2   # the format
-name: imp    # its name
-stats:
-  speed: 2   # tiles per turn
-  health: 3
-"
-    );
-    // A renamed key moves to the end of its mapping; the tree is otherwise
-    // the migration's.
-    let back = parse(&up.text).unwrap();
-    assert_eq!(
-        back.get("stats").and_then(|st| st.get("health")),
-        Some(&Value::scalar("3"))
-    );
-    assert_eq!(back.get("stats").and_then(|st| st.get("hp")), None);
-}
-
-#[test]
-fn upgrade_keeping_a_current_document_is_none() {
-    assert!(hp_loader()
-        .upgrade_keeping(None, "schema_version: 2\nstats: {health: 1}\n", 2)
-        .unwrap()
-        .is_none());
-}
-
-#[test]
-fn upgrade_keeping_reports_a_bad_document_like_load() {
-    assert!(hp_loader()
-        .upgrade_keeping(None, "schema_version: 9\n", 2)
-        .is_err());
-    assert!(hp_loader().upgrade_keeping(None, "a: &x 1\n", 2).is_err());
-}
-
 #[test]
 fn a_loader_says_what_it_reads() {
     let l = toy();
@@ -783,11 +717,6 @@ fn a_legacy_key_is_renamed_to_the_kinds_key_before_the_stamp_is_read() {
         l.upgrade(None, current, 2).unwrap().as_deref(),
         Some("schema_version: 2\nhealth: 3\n")
     );
-    let kept = l.upgrade_keeping(None, current, 2).unwrap().unwrap();
-    assert_eq!(
-        parse(&kept.text).unwrap(),
-        parse("schema_version: 2\nhealth: 3\n").unwrap()
-    );
     // A document stamped under the kind's key is read as it is, and its
     // `version`, if any, is some other key.
     assert_eq!(
@@ -801,33 +730,12 @@ fn a_legacy_key_is_renamed_to_the_kinds_key_before_the_stamp_is_read() {
     );
 }
 
-/// The legacy stamp is renamed in place when it can be, keeping its line's
-/// comment; when it can't (a root written as a flow mapping has no entry
-/// line to rename), `upgrade_keeping` writes the migrated tree whole, as
-/// for any edit it can't make in place: a valid document gets its upgrade,
-/// never a panic in the library.
+/// A legacy stamp on a root written as a flow mapping is upgraded like any
+/// other: a valid document gets its upgrade, never a panic in the library.
 #[test]
-fn a_legacy_stamp_that_cannot_be_renamed_in_place_is_written_whole() {
+fn a_legacy_stamp_on_a_flow_root_is_upgraded() {
     let l = manifest();
-    let kept = l
-        .upgrade_keeping(None, "version: 2   # format\nhealth: 3\n", 2)
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        kept,
-        Upgraded {
-            text: "schema_version: 2   # format\nhealth: 3\n".into(),
-            comments_kept: true
-        }
-    );
     let flow = "{version: 1, hp: 3}  # a flow root\n";
-    assert_eq!(
-        l.upgrade_keeping(None, flow, 2).unwrap(),
-        Some(Upgraded {
-            text: l.upgrade(None, flow, 2).unwrap().unwrap(),
-            comments_kept: false
-        })
-    );
     assert_eq!(
         l.upgrade(None, flow, 2).unwrap().as_deref(),
         Some("schema_version: 2\nhealth: 3\n")

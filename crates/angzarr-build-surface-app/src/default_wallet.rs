@@ -269,7 +269,7 @@ impl Wallet for DefaultWallet {
 
     fn apply_payout_refused(_state: &mut Self, _event: &PayoutRefused, _page: &PageContext<'_>) {}
 
-    /// The wallet takes snapshots: its anchor holds its state.
+    /// The wallet takes snapshots: it declares its anchor its state.
     fn snapshot(&self) -> Option<WalletState> {
         Some(WalletState {
             open: self.open,
@@ -278,6 +278,7 @@ impl Wallet for DefaultWallet {
             balance: Balance {
                 cents: self.ledger.cents,
                 last_moved_at: self.ledger.last_moved_at,
+                ..Balance::default()
             },
         })
     }

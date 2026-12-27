@@ -1,41 +1,49 @@
-//! The host carries process manager, policy and projector children beside
-//! its aggregates.
+//! The host carries policy and projector children beside its aggregates.
 //!
-//! - A `kind: aggregate` child describing a process manager is a
-//!   `ProcessManagerService` child, handed its sources' events by the
-//!   kernel (decision 14.136), its start rule the kernel's, from its
-//!   descriptor's `starting_types`.
 //! - A `component` entry of `kind: policy` is a `PolicyService` child, run
 //!   by the kernel as any policy of its source; one of `kind: projector`
 //!   a `ProjectorService` child, run after each commit of its source's
 //!   events, its failures following the four classes (decision 14.37). A
 //!   child that describes itself as another kind is refused at start.
+//!
+//! Each reader runs beside the call, as an App runs it
+//! (`angzarr_embedded::testing::Attended`), and its failure, never the
+//! call's, is read from what the host is told and from the dead letters.
 
+use angzarr_embedded::Settings;
+use angzarr_proto::time::SignedDuration;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use angzarr_embedded::angzarr_bus;
+use angzarr_embedded::angzarr_bus::Outcome;
 use angzarr_embedded::angzarr_router::cpb;
+use angzarr_embedded::angzarr_router::cpb::CommandHandlerService;
 use angzarr_embedded::angzarr_router::error::CodedError;
-use angzarr_embedded::angzarr_router::router::{CommandHandler, PolicyComponent, ProjectorHandler};
+use angzarr_embedded::angzarr_router::send::BoxFuture;
+use angzarr_embedded::angzarr_router::Deadline;
+use angzarr_embedded::testing::Attended;
 use angzarr_embedded::v1::{
     command_page, component_descriptor, AggregateDescriptor, ClientProvenance, CommandBook,
     CommandDescriptor, CommandPage, ComponentDescriptor, Cover, FactDescriptor, StateDescriptor,
     Uuid,
 };
 use angzarr_embedded::{
-    Any, EventStore, Failure, Kernel, MemoryDeadLetters, OnRetryable, Registry, Sampled, StreamRef,
+    Any, DeadLetterStore, EventStore, Failure, Kernel, Letter, OnRetryable, Registry, StreamRef,
     Timestamp, UpcasterReadiness,
 };
 use angzarr_ports::memory::MemoryStore;
 use coded_diagnostic::Diagnostic;
 
-use super::{Hooks, Host};
+use super::Host;
 use crate::config::{ComponentConfig, ComponentKindConfig};
 use crate::error::HostError;
 use crate::fake_child::{
-    aggregate, config, health, kind, mode, noted, AGGREGATE_ENV, CONTROL_ENV, HEALTH_ENV, HOLD,
-    HOLD_TOO_MUCH, INPUT_ENV, KIND_ENV, LOG_ENV, SEAT_RELEASED, SOCKETS, STARTING_ENV, TARGET_ENV,
+    aggregate, config, health, kind, mode, CONTROL_ENV, HEALTH_ENV, HOLD, HOLD_TOO_MUCH, INPUT_ENV,
+    KIND_ENV, LOG_ENV, SEAT_RELEASED, SOCKETS,
 };
+use crate::hooks::Hooks;
 use test_dir::TestFile;
 
 fn root() -> Uuid {
@@ -72,14 +80,8 @@ fn send(aggregate: &str, n: u8, payload: Any) -> CommandBook {
     }
 }
 
-fn sampled(n: u8) -> Sampled {
-    Sampled {
-        now: Timestamp {
-            seconds: i64::from(n),
-            nanos: 0,
-        },
-        command_id: Uuid::from_bytes([0x60 | n; 16]),
-    }
+fn sampled(n: u8) -> Timestamp {
+    Timestamp::constant(i64::from(n), 0)
 }
 
 fn payloads(store: &MemoryStore, stream: &Cover) -> Vec<Option<Any>> {
@@ -166,28 +168,32 @@ fn one_event(payload: Any, rules_version: &str) -> cpb::HandleResponse {
 /// `/test.table.v1.Seated<X>`; a fact is recorded as it arrives.
 struct Table;
 
-impl CommandHandler for Table {
-    fn name(&self) -> &str {
-        "Table"
+impl CommandHandlerService for Table {
+    fn handle<'a>(
+        &'a self,
+        req: &'a cpb::HandleRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
+        Box::pin(async move {
+            let sent = input(req);
+            let event = any(&sent.type_url.replacen("Seat", "Seated", 1));
+            Ok(one_event(event, "Table-1"))
+        })
     }
 
-    fn command_types(&self) -> Vec<String> {
-        vec!["test.table.v1.Seat".to_string()]
-    }
-
-    async fn handle(&self, req: &cpb::HandleRequest) -> Result<cpb::HandleResponse, CodedError> {
-        let sent = input(req);
-        let event = any(&sent.type_url.replacen("Seat", "Seated", 1));
-        Ok(one_event(event, "Table-1"))
-    }
-
-    async fn record(&self, req: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
-        Ok(cpb::RecordResponse {
-            accepted: Some(cpb::Accepted {
-                events: vec![fact_input(req)],
-                state: None,
-            }),
-            rules_version: "Table-1".to_string(),
+    fn record<'a>(
+        &'a self,
+        req: &'a cpb::RecordRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
+        Box::pin(async move {
+            Ok(cpb::RecordResponse {
+                accepted: Some(cpb::Accepted {
+                    events: vec![fact_input(req)],
+                    state: None,
+                }),
+                rules_version: "Table-1".to_string(),
+            })
         })
     }
 }
@@ -200,27 +206,29 @@ struct Wallet;
 const HELD: &str = "/test.wallet.v1.Held";
 const INSUFFICIENT: &str = "/test.wallet.v1.Insufficient";
 
-impl CommandHandler for Wallet {
-    fn name(&self) -> &str {
-        "Wallet"
+impl CommandHandlerService for Wallet {
+    fn handle<'a>(
+        &'a self,
+        req: &'a cpb::HandleRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
+        Box::pin(async move {
+            if input(req).type_url == HOLD_TOO_MUCH {
+                return Ok(cpb::HandleResponse {
+                    answer: Some(cpb::handle_response::Answer::Refused(any(INSUFFICIENT))),
+                    rules_version: "Wallet-1".to_string(),
+                });
+            }
+            Ok(one_event(any(HELD), "Wallet-1"))
+        })
     }
 
-    fn command_types(&self) -> Vec<String> {
-        vec![HOLD[1..].to_string(), HOLD_TOO_MUCH[1..].to_string()]
-    }
-
-    async fn handle(&self, req: &cpb::HandleRequest) -> Result<cpb::HandleResponse, CodedError> {
-        if input(req).type_url == HOLD_TOO_MUCH {
-            return Ok(cpb::HandleResponse {
-                answer: Some(cpb::handle_response::Answer::Refused(any(INSUFFICIENT))),
-                rules_version: "Wallet-1".to_string(),
-            });
-        }
-        Ok(one_event(any(HELD), "Wallet-1"))
-    }
-
-    async fn record(&self, _: &cpb::RecordRequest) -> Result<cpb::RecordResponse, CodedError> {
-        unreachable!("the wallet takes no facts")
+    fn record<'a>(
+        &'a self,
+        _: &'a cpb::RecordRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
+        Box::pin(async move { unreachable!("the wallet takes no facts") })
     }
 }
 
@@ -251,7 +259,7 @@ fn log_file(test: &str) -> TestFile {
 }
 
 fn log_lines(path: &Path) -> Vec<String> {
-    std::fs::read_to_string(path)
+    crate::disk::read_to_string(path)
         .unwrap_or_default()
         .lines()
         .map(str::to_string)
@@ -266,89 +274,6 @@ fn with_env(mut aggregate: ComponentConfig, env: &[(&str, &str)]) -> ComponentCo
 }
 
 // ---------------------------------------------------------------------
-// A remote process manager.
-// ---------------------------------------------------------------------
-
-/// A remote process manager `audit` of the table's events, started by
-/// `Seated`, logging its calls to `log`.
-fn process_manager(log: &Path) -> Host {
-    let pm = with_env(
-        aggregate("audit", "AuditProcess", mode::SERVE),
-        &[
-            (KIND_ENV, kind::PROCESS_MANAGER),
-            (INPUT_ENV, "table"),
-            (STARTING_ENV, "test.table.v1.Seated"),
-            (LOG_ENV, log.to_str().unwrap()),
-        ],
-    );
-    Host::start_blocking(config(vec![pm])).expect("the host starts")
-}
-
-/// A `kind: aggregate` child that describes a process manager is handed
-/// back as a process manager over `ProcessManagerService` (decision
-/// 14.136), never as an aggregate taking commands.
-#[test]
-fn a_process_manager_child_comes_up_as_a_process_manager() {
-    let log = log_file("pm-comes-up");
-    let host = process_manager(&log);
-    let manager = host
-        .process_manager("audit")
-        .expect("handed back as a process manager");
-    assert_eq!(
-        angzarr_embedded::angzarr_router::router::ProcessManagerHandler::name(&manager),
-        "AuditProcess"
-    );
-    assert_eq!(manager.configured(), "audit");
-    assert!(format!("{manager:?}").contains("audit"), "{manager:?}");
-    assert!(
-        host.handler("audit").is_none(),
-        "a process manager takes no command"
-    );
-    host.shutdown_blocking();
-}
-
-/// The kernel hands the remote process manager its source's events
-/// through `ProcessManagerService.React`: the table's `Seated` reaches the
-/// child, and its own event lands on its instance's stream, rooted at the
-/// event's correlation.
-#[test]
-fn a_remote_process_manager_is_handed_its_sources_events() {
-    let log_path = log_file("pm-handed");
-    let host = process_manager(&log_path);
-    let mut registry = Registry::new();
-    registry
-        .command_handler("table", Table, descriptor("Table", "test.table.v1.State"))
-        .unwrap();
-    host.register(&mut registry)
-        .expect("a process manager child registers as a process manager");
-    let store = MemoryStore::new();
-    let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log);
-
-    block_on(kernel.handle_any(
-        &store,
-        send("table", 1, any("/test.table.v1.Seat")),
-        &sampled(1),
-    ))
-    .expect("handled");
-
-    assert_eq!(
-        log_lines(&log_path),
-        ["handle /test.table.v1.Seated"],
-        "the child saw the event"
-    );
-    // A client's command with no correlation is correlated by its id.
-    let instance = Cover {
-        aggregate: "audit".to_string(),
-        root: Some(Uuid::from_bytes([1; 16])),
-        edition: None,
-    };
-    assert_eq!(payloads(&store, &instance), [Some(noted(0))]);
-    assert!(log.lines().is_empty(), "{:?}", log.lines());
-    host.shutdown_blocking();
-}
-
-// ---------------------------------------------------------------------
 // A remote policy.
 // ---------------------------------------------------------------------
 
@@ -356,11 +281,10 @@ fn a_remote_process_manager_is_handed_its_sources_events() {
 /// `wallet`, logging its calls to `log`.
 fn policy_aggregate(log: &Path) -> ComponentConfig {
     let mut policy = with_env(
-        aggregate("table-wallet", "TableWalletPolicy", mode::SERVE),
+        aggregate("table-wallet", "table-wallet", mode::SERVE),
         &[
             (KIND_ENV, kind::POLICY),
             (INPUT_ENV, "table"),
-            (TARGET_ENV, "wallet"),
             (LOG_ENV, log.to_str().unwrap()),
         ],
     );
@@ -379,10 +303,12 @@ fn a_policy_child_comes_up_as_a_policy_not_an_aggregate() {
     let policy = host
         .policy("table-wallet")
         .expect("handed back as a policy");
-    assert_eq!(policy.name(), "TableWalletPolicy");
-    assert_eq!(policy.input_aggregates(), ["table"]);
+    let Some(component_descriptor::Kind::Policy(declared)) = policy.descriptor().kind else {
+        panic!("a policy's descriptor");
+    };
+    assert_eq!(declared.input_aggregates, ["table"]);
     assert_eq!(
-        policy.sends(),
+        declared.sends,
         [
             "test.wallet.v1.Hold",
             "test.wallet.v1.HoldTooMuch",
@@ -391,7 +317,7 @@ fn a_policy_child_comes_up_as_a_policy_not_an_aggregate() {
         "its descriptor's sends, which the kernel holds its outputs to"
     );
     assert_eq!(policy.configured(), "table-wallet");
-    assert_eq!(policy.descriptor().name, "TableWalletPolicy");
+    assert_eq!(policy.descriptor().name, "table-wallet");
     assert!(format!("{policy:?}").contains("table-wallet"), "{policy:?}");
     assert!(
         host.handler("table-wallet").is_none(),
@@ -416,14 +342,14 @@ fn a_remote_policy_turns_its_sources_events_into_commands_through_the_kernel() {
         .unwrap();
     host.register(&mut registry)
         .expect("a policy child registers as a policy");
+    let registry = Arc::new(registry);
     let store = MemoryStore::new();
-    let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log);
+    let kernel = Attended::new(Kernel::new(Settings::new(registry.clone())));
 
     block_on(kernel.handle_any(
         &store,
         send("table", 1, any("/test.table.v1.Seat")),
-        &sampled(1),
+        sampled(1),
     ))
     .expect("handled");
 
@@ -433,7 +359,7 @@ fn a_remote_policy_turns_its_sources_events_into_commands_through_the_kernel() {
         "the child saw the event"
     );
     assert_eq!(payloads(&store, &cover("wallet")), [Some(any(HELD))]);
-    assert!(log.lines().is_empty(), "{:?}", log.lines());
+    assert_eq!(letters(&store), []);
     host.shutdown_blocking();
 }
 
@@ -455,14 +381,14 @@ fn a_refusal_of_a_remote_policys_command_is_answered_by_its_on_refused() {
         .unwrap();
     host.register(&mut registry)
         .expect("a policy child registers as a policy");
+    let registry = Arc::new(registry);
     let store = MemoryStore::new();
-    let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log);
+    let kernel = Attended::new(Kernel::new(Settings::new(registry.clone())));
 
     let handled = block_on(kernel.handle_any(
         &store,
         send("table", 1, any("/test.table.v1.SeatBig")),
-        &sampled(1),
+        sampled(1),
     ));
 
     assert!(
@@ -495,7 +421,7 @@ fn a_refusal_of_a_remote_policys_command_is_answered_by_its_on_refused() {
 /// logging its calls to `log`.
 fn projector_aggregate(log: &Path) -> ComponentConfig {
     let mut projector = with_env(
-        aggregate("table-view", "TableView", mode::SERVE),
+        aggregate("table-view", "table-view", mode::SERVE),
         &[
             (KIND_ENV, kind::PROJECTOR),
             (INPUT_ENV, "table"),
@@ -507,7 +433,7 @@ fn projector_aggregate(log: &Path) -> ComponentConfig {
 }
 
 /// The host, the in-process table and the remote projector, registered.
-fn projected(log_path: &Path) -> (Host, Registry) {
+fn projected(log_path: &Path) -> (Host, Arc<Registry>) {
     let host =
         Host::start_blocking(config(vec![projector_aggregate(log_path)])).expect("the host starts");
     let mut registry = Registry::new();
@@ -516,6 +442,7 @@ fn projected(log_path: &Path) -> (Host, Registry) {
         .unwrap();
     host.register(&mut registry)
         .expect("a projector child registers as a projector");
+    let registry = Arc::new(registry);
     (host, registry)
 }
 
@@ -524,10 +451,12 @@ fn quick() -> OnRetryable {
     OnRetryable {
         max_retries: 3,
         max_race_runs: angzarr_embedded::DEFAULT_RACE_RUNS,
-        initial_backoff: Duration::from_millis(5),
-        multiplier: 1.0,
-        max_backoff: Duration::from_millis(5),
-        jitter: 0.0,
+        backoff: angzarr_embedded::Backoff {
+            initial: SignedDuration::from_millis(5),
+            multiplier: 1.0,
+            max: SignedDuration::from_millis(5),
+            jitter: 0.0,
+        },
     }
 }
 
@@ -542,7 +471,7 @@ fn a_projector_child_comes_up_as_a_projector_not_an_aggregate() {
     let projector = host
         .projector("table-view")
         .expect("handed back as a projector");
-    assert_eq!(projector.name(), "TableView");
+    assert_eq!(projector.descriptor().name, "table-view");
     assert_eq!(projector.sources(), ["table"]);
     assert_eq!(projector.configured(), "table-view");
     assert!(
@@ -563,13 +492,12 @@ fn a_remote_projector_receives_its_sources_committed_events() {
     let log_path = log_file("projector-receives");
     let (host, registry) = projected(&log_path);
     let store = MemoryStore::new();
-    let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log);
+    let kernel = Attended::new(Kernel::new(Settings::new(registry.clone())));
 
     block_on(kernel.handle_any(
         &store,
         send("table", 1, any("/test.table.v1.Seat")),
-        &sampled(1),
+        sampled(1),
     ))
     .expect("handled");
 
@@ -585,13 +513,16 @@ fn a_remote_projectors_bug_is_fatal_not_retried_and_dead_lettered() {
     let log_path = log_file("projector-bug");
     let (host, registry) = projected(&log_path);
     let store = MemoryStore::new();
-    let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log).on_retryable(quick());
+    let reports = Reports::new();
+    let kernel = Attended::new(Kernel::new(
+        Settings::new(registry.clone()).on_retryable(quick()),
+    ))
+    .told(reports.told());
 
-    let failed = block_on(kernel.handle_any(
+    let handled = block_on(kernel.handle_any(
         &store,
         send("table", 1, any("/test.table.v1.SeatBreak")),
-        &sampled(1),
+        sampled(1),
     ));
 
     assert_eq!(
@@ -599,26 +530,24 @@ fn a_remote_projectors_bug_is_fatal_not_retried_and_dead_lettered() {
         ["handle /test.table.v1.SeatedBreak"],
         "called once"
     );
-    let Err(Failure::Projection {
-        committed,
-        failures,
-        ..
-    }) = &failed
-    else {
-        panic!("a projection failure: {:?}", failed.err());
-    };
-    assert!(!committed.is_empty(), "the events stay committed");
-    assert_eq!(failures.len(), 1, "{failures:?}");
-    assert_eq!(failures[0].0, "TableView");
     assert!(
-        failures[0].1.to_string().contains("PROJECTOR_BROKE"),
-        "{}",
-        failures[0].1
+        handled.is_ok(),
+        "the call's own answer: {:?}",
+        handled.err()
     );
-    let lines = log.lines();
-    assert_eq!(lines.len(), 1, "dead-lettered: {lines:?}");
-    assert!(lines[0].contains("PROJECTOR_BROKE"), "{}", lines[0]);
-    processing_failed(&log, "PROJECTOR_BROKE", 0);
+    assert!(
+        !payloads(&store, &cover("table")).is_empty(),
+        "the events stay committed"
+    );
+    let failures = reports.failed();
+    assert_eq!(outcomes(&failures), [Outcome::Tried, Outcome::DeadLettered]);
+    assert_eq!(failures[0].subscription, "table-view");
+    assert!(
+        failures[0].cause.to_string().contains("PROJECTOR_BROKE"),
+        "{}",
+        failures[0].cause
+    );
+    lettered(&store, "PROJECTOR_BROKE", 1);
     host.shutdown_blocking();
 }
 
@@ -630,13 +559,16 @@ fn a_remote_projectors_business_status_is_its_bug() {
     let log_path = log_file("projector-business");
     let (host, registry) = projected(&log_path);
     let store = MemoryStore::new();
-    let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log).on_retryable(quick());
+    let reports = Reports::new();
+    let kernel = Attended::new(Kernel::new(
+        Settings::new(registry.clone()).on_retryable(quick()),
+    ))
+    .told(reports.told());
 
-    let failed = block_on(kernel.handle_any(
+    let handled = block_on(kernel.handle_any(
         &store,
         send("table", 1, any("/test.table.v1.SeatRefuse")),
-        &sampled(1),
+        sampled(1),
     ));
 
     assert_eq!(
@@ -644,35 +576,39 @@ fn a_remote_projectors_business_status_is_its_bug() {
         ["handle /test.table.v1.SeatedRefuse"],
         "called once"
     );
-    let Err(Failure::Projection { failures, .. }) = &failed else {
-        panic!("a projection failure: {:?}", failed.err());
-    };
     assert!(
-        failures[0].1.to_string().contains("VIEW_REFUSED"),
-        "{}",
-        failures[0].1
+        handled.is_ok(),
+        "the call's own answer: {:?}",
+        handled.err()
     );
-    let lines = log.lines();
-    assert_eq!(lines.len(), 1, "dead-lettered: {lines:?}");
-    assert!(lines[0].contains("VIEW_REFUSED"), "{}", lines[0]);
-    processing_failed(&log, "VIEW_REFUSED", 0);
+    let failures = reports.failed();
+    assert_eq!(outcomes(&failures), [Outcome::Tried, Outcome::DeadLettered]);
+    assert!(
+        failures[0].cause.to_string().contains("VIEW_REFUSED"),
+        "{}",
+        failures[0].cause
+    );
+    lettered(&store, "VIEW_REFUSED", 1);
     host.shutdown_blocking();
 }
 
-/// A retryable failure that keeps failing is retried up to the cap, then
-/// dead-lettered with its retry count.
+/// A retryable failure that keeps failing is retried up to the cap, then the
+/// event is dead-lettered, each call counted.
 #[test]
 fn a_remote_projectors_retryable_failure_is_dead_lettered_at_the_cap() {
     let log_path = log_file("projector-cap");
     let (host, registry) = projected(&log_path);
     let store = MemoryStore::new();
-    let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log).on_retryable(quick());
+    let reports = Reports::new();
+    let kernel = Attended::new(Kernel::new(
+        Settings::new(registry.clone()).on_retryable(quick()),
+    ))
+    .told(reports.told());
 
-    let failed = block_on(kernel.handle_any(
+    let handled = block_on(kernel.handle_any(
         &store,
         send("table", 1, any("/test.table.v1.SeatDown")),
-        &sampled(1),
+        sampled(1),
     ));
 
     assert_eq!(
@@ -681,71 +617,43 @@ fn a_remote_projectors_retryable_failure_is_dead_lettered_at_the_cap() {
         "the first call and three retries"
     );
     assert!(
-        matches!(&failed, Err(Failure::Projection { .. })),
-        "{:?}",
-        failed.err()
+        handled.is_ok(),
+        "the call's own answer: {:?}",
+        handled.err()
     );
-    let lines = log.lines();
-    assert_eq!(lines.len(), 1, "dead-lettered: {lines:?}");
-    assert!(lines[0].contains("VIEW_DB_DOWN"), "{}", lines[0]);
-    assert!(lines[0].contains("retry_count=3"), "{}", lines[0]);
-    processing_failed(&log, "VIEW_DB_DOWN", 3);
+    let failures = reports.failed();
+    let tried = [Outcome::Tried; 4];
+    assert_eq!(outcomes(&failures)[..4], tried);
+    assert_eq!(outcomes(&failures)[4..], [Outcome::DeadLettered]);
+    lettered(&store, "VIEW_DB_DOWN", 4);
     host.shutdown_blocking();
 }
 
-/// `log`'s one letter is the projector's failure under the child's own
-/// key as answered, its events the payload, with its `retry_count`
-/// (decision 14.48).
-fn processing_failed(log: &MemoryDeadLetters, key: &str, retry_count: u32) {
-    use angzarr_embedded::v1::angzarr_dead_letter::{Payload, Why};
-    let letters = log.letters();
-    assert_eq!(letters.len(), 1, "{letters:?}");
-    let letter = &letters[0];
-    let Some(Why::Reason(reason)) = letter.why.clone() else {
+/// What became of each of `failures`, in the order told.
+fn outcomes(failures: &[angzarr_bus::Failed]) -> Vec<Outcome> {
+    failures.iter().map(|failed| failed.outcome).collect()
+}
+
+/// Every letter `store` holds.
+fn letters(store: &MemoryStore) -> Vec<Letter> {
+    block_on(store.letters(None, None, None, 10)).expect("read")
+}
+
+/// `store`'s one letter is the projector's, for the child's own `key` as it
+/// answered it, `failures` calls counted.
+#[track_caller]
+fn lettered(store: &MemoryStore, key: &str, failures: u32) {
+    let [letter] = &letters(store)[..] else {
+        panic!("one letter: {:?}", letters(store));
+    };
+    let angzarr_embedded::Why::Reason(reason) = &letter.latest.why else {
         panic!("a reason: {letter:?}");
     };
-    assert_eq!(reason.code, key, "{letter:?}");
     assert_eq!(
-        letter.source_component_kind(),
-        angzarr_embedded::v1::ComponentKind::Projector,
-        "{letter:?}"
+        (letter.handler.as_str(), letter.handler_kind),
+        ("table-view", angzarr_embedded::v1::ComponentKind::Projector)
     );
-    assert_eq!(letter.retry_count, retry_count);
-    assert!(
-        matches!(letter.payload, Some(Payload::RejectedEvents(_))),
-        "{letter:?}"
-    );
-}
-
-/// With retrying off, a retryable failure is returned at once and not
-/// dead-lettered, as a step's is.
-#[test]
-fn a_remote_projectors_retryable_failure_with_retrying_off_is_returned() {
-    let log_path = log_file("projector-off");
-    let (host, registry) = projected(&log_path);
-    let store = MemoryStore::new();
-    let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry)
-        .log_with(&log)
-        .on_retryable(OnRetryable {
-            max_retries: 0,
-            ..quick()
-        });
-
-    let failed = block_on(kernel.handle_any(
-        &store,
-        send("table", 1, any("/test.table.v1.SeatFlaky")),
-        &sampled(1),
-    ));
-
-    assert_eq!(log_lines(&log_path).len(), 1, "called once");
-    assert!(
-        matches!(&failed, Err(Failure::Projection { .. })),
-        "{:?}",
-        failed.err()
-    );
-    assert!(log.lines().is_empty(), "{:?}", log.lines());
-    host.shutdown_blocking();
+    assert_eq!((reason.code.as_str(), letter.failures), (key, failures));
 }
 
 // ---------------------------------------------------------------------
@@ -756,7 +664,7 @@ fn a_remote_projectors_retryable_failure_with_retrying_off_is_returned() {
 /// refused at start: here a `kind: policy` child that is an aggregate.
 #[test]
 fn a_child_of_another_kind_than_configured_is_refused() {
-    let mut policy = aggregate("table-wallet", "TableWalletPolicy", mode::SERVE);
+    let mut policy = aggregate("table-wallet", "table-wallet", mode::SERVE);
     policy.kind = ComponentKindConfig::Policy;
     let refused = Host::start_blocking(config(vec![policy])).err();
     assert_eq!(
@@ -795,9 +703,9 @@ fn a_reader_child_with_no_input_is_refused_under_its_key() {
             cause,
             &angzarr_embedded::Misconfigured::NoInputAggregate {
                 component: if name == "table-wallet" {
-                    "TableWalletPolicy"
+                    "table-wallet"
                 } else {
-                    "TableView"
+                    "table-view"
                 }
                 .to_string(),
                 kind: kind.to_string(),
@@ -813,19 +721,20 @@ fn a_remote_projectors_retryable_status_is_retried() {
     let log_path = log_file("projector-retry-Flaky");
     let (host, registry) = projected(&log_path);
     let store = MemoryStore::new();
-    let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log).on_retryable(quick());
+    let kernel = Attended::new(Kernel::new(
+        Settings::new(registry.clone()).on_retryable(quick()),
+    ));
 
     let handled = block_on(kernel.handle_any(
         &store,
         send("table", 1, any("/test.table.v1.SeatFlaky")),
-        &sampled(1),
+        sampled(1),
     ));
 
     let line = "handle /test.table.v1.SeatedFlaky".to_string();
     assert_eq!(log_lines(&log_path), [line.clone(), line], "retried once");
     assert!(handled.is_ok(), "{:?}", handled.err());
-    assert!(log.lines().is_empty(), "{:?}", log.lines());
+    assert_eq!(letters(&store), []);
     host.shutdown_blocking();
 }
 
@@ -837,43 +746,48 @@ fn a_remote_projectors_own_aborted_is_its_bug_never_retried() {
     let log_path = log_file("projector-retry-Stale");
     let (host, registry) = projected(&log_path);
     let store = MemoryStore::new();
-    let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log).on_retryable(quick());
+    let reports = Reports::new();
+    let kernel = Attended::new(Kernel::new(
+        Settings::new(registry.clone()).on_retryable(quick()),
+    ))
+    .told(reports.told());
 
     let handled = block_on(kernel.handle_any(
         &store,
         send("table", 2, any("/test.table.v1.SeatStale")),
-        &sampled(2),
+        sampled(2),
     ));
 
     let line = "handle /test.table.v1.SeatedStale".to_string();
     assert_eq!(log_lines(&log_path), [line], "never run again");
-    assert!(handled.is_err(), "the projection failed");
-    let lines = log.lines();
-    assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(
-        lines[0].contains("ANGZARR_REASON_UNHANDLED_HANDLER_ERROR"),
-        "{lines:?}"
+        handled.is_ok(),
+        "the call's own answer: {:?}",
+        handled.err()
     );
+    let told = outcomes(&reports.failed());
+    assert_eq!(told, [Outcome::Tried, Outcome::DeadLettered]);
+    lettered(&store, "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR", 1);
     host.shutdown_blocking();
 }
 
 /// The host validates a child's descriptor at start (decision 14.42,
-/// C-0687): a policy child whose descriptor names no output aggregate is
+/// C-0687): a policy child whose descriptor names no input aggregate is
 /// refused, naming the component and the reason, and no child is left
 /// running.
 #[test]
-fn a_policy_child_with_no_output_aggregate_is_refused_at_start() {
-    let log = log_file("policy-no-output");
+fn a_policy_child_with_no_input_aggregate_is_refused_at_start() {
+    let log = log_file("policy-no-input");
     let mut policy = policy_aggregate(&log);
-    policy.env.remove(TARGET_ENV);
+    policy.env.remove(INPUT_ENV);
     let refused = Host::start_blocking(config(vec![policy])).err();
     assert_eq!(
         refused,
         Some(HostError::Descriptor {
             aggregate: "table-wallet".to_string(),
-            cause: angzarr_embedded::Misconfigured::PolicyNoOutputAggregate {
-                component: "TableWalletPolicy".to_string(),
+            cause: angzarr_embedded::Misconfigured::NoInputAggregate {
+                component: "table-wallet".to_string(),
+                kind: "COMPONENT_KIND_POLICY".to_string(),
             },
         })
     );
@@ -884,9 +798,10 @@ fn a_policy_child_with_no_output_aggregate_is_refused_at_start() {
 /// upcaster of the `Table` component (decision 14.155).
 fn upcaster_aggregate() -> ComponentConfig {
     let mut upcaster = with_env(
-        aggregate("table-upcaster", "Table", mode::SERVE),
-        &[(KIND_ENV, kind::UPCASTER), (AGGREGATE_ENV, "table")],
+        aggregate("table", "Table", mode::SERVE),
+        &[(KIND_ENV, kind::UPCASTER)],
     );
+    upcaster.name = "table-upcaster".to_string();
     upcaster.kind = ComponentKindConfig::Upcaster;
     upcaster.upcasts = Some("table".to_string());
     upcaster
@@ -894,7 +809,7 @@ fn upcaster_aggregate() -> ComponentConfig {
 
 /// The host, the in-process table and the table's remote upcaster,
 /// registered.
-fn upcast() -> (Host, Registry) {
+fn upcast() -> (Host, Arc<Registry>) {
     let host = Host::start_blocking(config(vec![upcaster_aggregate()])).expect("the host starts");
     let mut registry = Registry::new();
     registry
@@ -902,6 +817,7 @@ fn upcast() -> (Host, Registry) {
         .unwrap();
     host.register(&mut registry)
         .expect("an upcaster registers as its aggregate's sidecar");
+    let registry = Arc::new(registry);
     (host, registry)
 }
 
@@ -930,13 +846,12 @@ fn an_upcaster_child_comes_up_as_its_aggregates_sidecar() {
 #[test]
 fn a_remote_upcaster_upcasts_its_aggregates_inputs_before_dispatch() {
     let (_host, registry) = upcast();
-    let log = MemoryDeadLetters::new();
     let store = MemoryStore::new();
-    let kernel = Kernel::new(&registry).log_with(&log);
+    let kernel = Attended::new(Kernel::new(Settings::new(registry.clone())));
     block_on(kernel.handle_any(
         &store,
         send("table", 1, any("/test.table.v0.Sit")),
-        &sampled(1),
+        sampled(1),
     ))
     .expect("handled");
     assert_eq!(
@@ -950,18 +865,15 @@ fn a_remote_upcaster_upcasts_its_aggregates_inputs_before_dispatch() {
 #[test]
 fn a_remote_upcaster_that_is_down_is_retryable() {
     let (_host, registry) = upcast();
-    let log = MemoryDeadLetters::new();
     let store = MemoryStore::new();
-    let kernel = Kernel::new(&registry)
-        .log_with(&log)
-        .on_retryable(OnRetryable {
-            max_retries: 0,
-            ..OnRetryable::default()
-        });
+    let kernel = Kernel::new(Settings::new(registry.clone()).on_retryable(OnRetryable {
+        max_retries: 0,
+        ..OnRetryable::default()
+    }));
     let failure = block_on(kernel.handle_any(
         &store,
         send("table", 1, any("/test.table.v0.Die")),
-        &sampled(1),
+        sampled(1),
     ))
     .expect_err("not delivered");
     assert!(
@@ -997,12 +909,11 @@ fn a_remote_upcaster_that_is_down_is_retryable() {
 #[test]
 fn a_remote_upcasters_failing_rule_is_a_bug() {
     let (_host, registry) = upcast();
-    let log = MemoryDeadLetters::new();
     let store = MemoryStore::new();
-    let failure = block_on(Kernel::new(&registry).log_with(&log).handle_any(
+    let failure = block_on(Kernel::new(Settings::new(registry.clone())).handle_any(
         &store,
         send("table", 1, any("/test.table.v0.Bad")),
-        &sampled(1),
+        sampled(1),
     ))
     .expect_err("not delivered");
     let Failure::Kernel(angzarr_embedded::KernelError::Upcast {
@@ -1078,22 +989,20 @@ fn a_sidecar_is_up_only_while_its_health_reports_serving() {
         .command_handler("table", Table, descriptor("Table", "test.table.v1.State"))
         .unwrap();
     host.register(&mut registry).unwrap();
+    let registry = Arc::new(registry);
     let (mut fake, _) = control.accept().unwrap();
-    let _ = std::fs::remove_file(&socket);
-    let log = MemoryDeadLetters::new();
+    let _ = crate::disk::remove_file(&socket);
     let store = MemoryStore::new();
-    let kernel = Kernel::new(&registry)
-        .log_with(&log)
-        .on_retryable(OnRetryable {
-            max_retries: 0,
-            ..OnRetryable::default()
-        });
+    let kernel = Kernel::new(Settings::new(registry.clone()).on_retryable(OnRetryable {
+        max_retries: 0,
+        ..OnRetryable::default()
+    }));
     // Command `n`, an old `Sit`, to the table: how it failed, if it did.
     let sit = |n| {
         block_on(kernel.handle_any(
             &store,
             send("table", n, any("/test.table.v0.Sit")),
-            &sampled(n),
+            sampled(n),
         ))
         .err()
     };
@@ -1156,6 +1065,7 @@ fn a_sidecar_whose_rules_end_in_no_type_of_its_aggregate_is_refused() {
     }
     registry.command_handler("table", Table, table).unwrap();
     host.register(&mut registry).unwrap();
+    let registry = Arc::new(registry);
     let Some(UpcasterReadiness::Refused(refusal)) = registry.catalog().upcaster_readiness("table")
     else {
         panic!(
@@ -1164,12 +1074,11 @@ fn a_sidecar_whose_rules_end_in_no_type_of_its_aggregate_is_refused() {
         );
     };
     assert_eq!(refusal.code(), "ANGZARR_REASON_UPCAST_CHAIN_NOT_CURRENT");
-    let log = MemoryDeadLetters::new();
     let store = MemoryStore::new();
-    let failure = block_on(Kernel::new(&registry).log_with(&log).handle_any(
+    let failure = block_on(Kernel::new(Settings::new(registry.clone())).handle_any(
         &store,
         send("table", 1, any("/test.table.v0.Sit")),
-        &sampled(1),
+        sampled(1),
     ))
     .expect_err("not delivered");
     assert!(not_serving(&failure), "{failure:?}");
@@ -1197,14 +1106,12 @@ fn a_sidecar_whose_health_is_unknown_is_not_up() {
             .command_handler("table", Table, descriptor("Table", "test.table.v1.State"))
             .unwrap();
         host.register(&mut registry).unwrap();
-        let log = MemoryDeadLetters::new();
+        let registry = Arc::new(registry);
         let store = MemoryStore::new();
-        let kernel = Kernel::new(&registry)
-            .log_with(&log)
-            .on_retryable(OnRetryable {
-                max_retries: 0,
-                ..OnRetryable::default()
-            });
+        let kernel = Kernel::new(Settings::new(registry.clone()).on_retryable(OnRetryable {
+            max_retries: 0,
+            ..OnRetryable::default()
+        }));
 
         assert_eq!(
             acted.recv_timeout(Duration::from_secs(20)),
@@ -1214,7 +1121,7 @@ fn a_sidecar_whose_health_is_unknown_is_not_up() {
         let refused = block_on(kernel.handle_any(
             &store,
             send("table", 1, any("/test.table.v0.Sit")),
-            &sampled(1),
+            sampled(1),
         ))
         .expect_err("not delivered");
         assert!(not_serving(&refused), "{status}: {refused:?}");
@@ -1231,7 +1138,7 @@ fn a_sidecar_whose_health_is_unknown_is_not_up() {
 fn a_sidecar_serving_no_health_is_refused_at_start() {
     let sidecar = with_env(upcaster_aggregate(), &[(HEALTH_ENV, health::NONE)]);
     let mut config = config(vec![sidecar]);
-    config.supervision.handshake_timeout_ms = 3_600_000;
+    config.supervision.handshake_timeout_ms = 3_600_000u64.try_into().unwrap();
     assert_eq!(
         Host::start_blocking(config).err(),
         Some(HostError::NotServing {
@@ -1240,4 +1147,40 @@ fn a_sidecar_serving_no_health_is_refused_at_start() {
             timeout_ms: 3_600_000,
         })
     );
+}
+
+/// The failures the handlers of an [`Attended`] reported, kept in the order
+/// reported ([`Reports::told`] is its observer): a reaction's failure is
+/// read here, never in a call's answer.
+pub(crate) struct Reports {
+    kept: Arc<Mutex<Vec<angzarr_bus::Failed>>>,
+    told: angzarr_embedded::Telling,
+}
+
+impl Reports {
+    /// Nothing reported yet.
+    pub(crate) fn new() -> Reports {
+        let kept = Arc::<Mutex<Vec<angzarr_bus::Failed>>>::default();
+        let keeping = Arc::clone(&kept);
+        let told = move |report: &angzarr_bus::Report<'_>| {
+            let angzarr_bus::Report::Failed(failed) = report else {
+                return;
+            };
+            keeping.lock().unwrap().push((*failed).clone());
+        };
+        Reports {
+            kept,
+            told: Arc::new(told),
+        }
+    }
+
+    /// The observer an [`Attended`] is told its reports by.
+    pub(crate) fn told(&self) -> angzarr_embedded::Telling {
+        Arc::clone(&self.told)
+    }
+
+    /// Every failure reported, in order.
+    pub(crate) fn failed(&self) -> Vec<angzarr_bus::Failed> {
+        self.kept.lock().unwrap().clone()
+    }
 }

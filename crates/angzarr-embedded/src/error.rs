@@ -20,13 +20,13 @@
 
 use std::fmt;
 
+use angzarr_coordinator_base::{by_recovery, flat_args, DiagnosticToWire as _, Refusal as _};
 use angzarr_ports::StoreError;
-use angzarr_proto::v1::{Cover, EventBook, EventRef, Uuid};
+use angzarr_proto::v1::{Cover, Uuid};
 use coded_diagnostic::{code, Arg, Diagnostic, Report};
 
-use super::check::Malformed;
+use super::check::{Input, Malformed};
 use super::route::SpecKey;
-use super::store::DeadLetter;
 
 /// Why a command, or a step its chain set off, failed.
 #[derive(Clone, PartialEq, Debug)]
@@ -36,69 +36,10 @@ pub enum Failure<R> {
     /// answer. Nothing was staged, appended or applied. Internal to the
     /// chain: the public verbs answer it as [`Answer::Refused`](super::Answer::Refused).
     Rejected(R),
-    /// A step further down the chain failed ([`Downstream`]). Boxed, so a
-    /// host's `Result<_, Failure<_>>` stays under clippy's
-    /// `result_large_err` bound (128 bytes).
-    Downstream(Box<Downstream>),
     /// The book was malformed, or the kernel or the store failed at the
     /// originating stream, its write included (a conflict). Nothing was
-    /// committed, but for a SIMPLE call's named projector that failed
-    /// ([`KernelError::SyncProjectionFailed`]): its decision committed.
+    /// committed.
     Kernel(KernelError),
-    /// The chain COMMITTED, then generated projectors (run after the
-    /// commit and awaited) failed: each `(projector, error)` in
-    /// `failures`, in registration order; a failing projector does not
-    /// stop the others. `committed` is what the chain appended, every
-    /// stream's book: those events stay committed. Its recovery is
-    /// [`Recovery::Retry`]: a retry is answered DUPLICATE. `dead_letters`
-    /// are the letters the chain's steps and its projectors wrote.
-    Projection {
-        committed: Vec<EventBook>,
-        failures: Vec<(String, Report)>,
-        dead_letters: Vec<DeadLetter>,
-    },
-}
-
-/// A step further down the chain that failed: a policy's command rejected
-/// by its target, a malformed policy book, a gap, a chain too deep, a store
-/// that failed a step's write. `path` runs from the first policy step to
-/// the one that failed. Every step before it stays committed, the
-/// originating command's included; the failed step wrote nothing but,
-/// where it was refused, its position past it. `dead_letters` are the
-/// letters the chain's steps wrote ([`Failure::dead_letters`]).
-#[derive(Clone, PartialEq, Debug)]
-pub struct Downstream {
-    pub path: Vec<Step>,
-    pub error: StepError,
-    pub dead_letters: Vec<DeadLetter>,
-}
-
-/// One step of a command chain: a policy's command delivered to `stream`,
-/// caused by `cause`. Policies are pure, so the step's command is the
-/// policy's output for that cause, recomputable from the log.
-#[derive(Clone, PartialEq, Debug)]
-pub struct Step {
-    pub stream: Cover,
-    pub cause: EventRef,
-}
-
-/// Why a step down the chain failed.
-#[derive(Clone, PartialEq, Debug)]
-pub enum StepError {
-    /// The target's decide rejected the command: its rejection, as a
-    /// report.
-    Rejected(Report),
-    /// A kernel fault at that step. A malformed policy book is a bug here,
-    /// not the caller's: it is also written to the dead-letter log.
-    Kernel(KernelError),
-    /// The policy itself failed: its `on_event` or its `on_refused` (its
-    /// ReactToRefusal callback) answered an error, or a marked event did not decode. A defect, never a business refusal: policies react to
-    /// events the application's own aggregates recorded, so an error is a
-    /// bug. Its report (code and args) is the `cause` of the dead letter's
-    /// reason, `ANGZARR_REASON_UNHANDLED_HANDLER_ERROR`, and the
-    /// policy's position does as its failure setting says
-    /// ([`OnHandlerFailure`](super::OnHandlerFailure)).
-    PolicyFailed(Report),
 }
 
 /// A fault outside any aggregate's rules. Each `stream` is boxed, so a
@@ -114,12 +55,9 @@ pub enum KernelError {
     /// docs/design/pipeline.md §4): each run decided again on the new
     /// head, and a command with an expected sequence refused on its
     /// re-run instead. `attempts` is how many times business code ran,
-    /// `cap` the limit reached. Nothing is persisted; a policy's step is
-    /// dead-lettered under this error, and a command its caller waits for
-    /// is the caller's (owner ruling, 2026-10-31). angzarr's ABORTED
+    /// `cap` the limit reached. Nothing is persisted. angzarr's ABORTED
     /// `ANGZARR_REASON_RETRY_CAP_EXHAUSTED`: a transient race its caller
-    /// re-reads and resends (C-1011). A fact at the cap is answered so,
-    /// never dead-lettered (decision 14.120).
+    /// re-reads and resends (C-1011).
     RetryCapExhausted {
         stream: Box<Cover>,
         attempts: u32,
@@ -128,7 +66,7 @@ pub enum KernelError {
     /// The handler of `stream`'s aggregate answered reporting rules version
     /// `reported`, not `registered`, the version its aggregate is registered
     /// at (`HandleResponse.rules_version`, C-0558): a handler bug, refused
-    /// with nothing persisted, and dead-lettered as every handler bug is.
+    /// with nothing persisted.
     /// angzarr's INTERNAL, `ANGZARR_REASON_RULES_VERSION_MISMATCH`
     /// (decision 14.56), its `component` the stream's aggregate, with
     /// `registered` and `reported`.
@@ -140,7 +78,7 @@ pub enum KernelError {
     /// The handler of `stream`'s aggregate answered a state of type
     /// `state_type`, not `registered`, the state type its aggregate is
     /// registered with (C-0818; decision 14.102): a handler bug, refused
-    /// with nothing persisted, and dead-lettered. angzarr's INTERNAL,
+    /// with nothing persisted. angzarr's INTERNAL,
     /// `ANGZARR_REASON_STATE_TYPE_MISMATCH`, its `component` the stream's
     /// aggregate.
     StateTypeMismatch {
@@ -163,7 +101,8 @@ pub enum KernelError {
         type_url: String,
         reason: Report,
     },
-    /// A command's or fact's upcast rule failed.
+    /// A command, a fact or a stored event ([`UpcastError::OfEvent`]) could not be
+    /// upcast.
     Upcast {
         stream: Box<Cover>,
         error: UpcastError,
@@ -198,22 +137,11 @@ pub enum KernelError {
         sequence: u64,
         reason: Report,
     },
-    /// Event `sequence` of `stream`, delivered to a subscription on a bus,
-    /// waits on event `missing`, which no source has, past the retry cap:
-    /// its delivery is dead-lettered and the stream held, never skipped.
-    PredecessorMissing {
+    /// A call on `stream` was accepted, and its answer came without the events:
+    /// they were too large for what carried it. What was recorded stands, and is
+    /// read from the stream; the same call again is answered the same way.
+    EventsNotSentBack {
         stream: Box<Cover>,
-        sequence: u64,
-        missing: u64,
-    },
-    /// The registry holds `process_manager`, whose outputs go through the
-    /// store's outbox, written with its events and position (decision
-    /// 14.118), and the store keeps none: the call is refused before
-    /// anything runs. A misconfiguration, never run without one:
-    /// `ANGZARR_REASON_STORE_NO_OUTBOX`, naming the process manager as its
-    /// `component` (decision 14.157).
-    ProcessManagerWithoutOutbox {
-        process_manager: String,
     },
     Replay(ReplayError),
     /// The store's own error, angzarr-ports' (codes `angzarr-ports-*`). On
@@ -223,11 +151,10 @@ pub enum KernelError {
     /// angzarr-router refused the input or a policy's answer: its
     /// `CodedError`, whose `code` (SCREAMING_SNAKE, angzarr's `ErrorInfo`
     /// reason) is this error's `reason`; or one of the kernel's own spec
-    /// keys answered in the router's shape (an edition stream not forked,
-    /// `ANGZARR_REASON_EDITION_NOT_FORKED`). A typed refusal is
+    /// keys answered in the router's shape. A typed refusal is
     /// never this ([`Failure::Rejected`]); under a business status it is
     /// the framework's refusal, answered to a client and never a policy's
-    /// ReactToRefusal; under INTERNAL a bug; under ABORTED the coordinator's
+    /// HandleRefusal; under INTERNAL a bug; under ABORTED the coordinator's
     /// own (a handler's own ABORTED is taken as its bug).
     Router(angzarr_router::error::CodedError),
     /// The aggregate's handler could not be reached (a remote handler whose
@@ -236,35 +163,33 @@ pub enum KernelError {
     /// and nothing was written:
     /// run it again, as a catch-up
     /// ([`Kernel::catch_up`](super::Kernel::catch_up)) does for a policy's
-    /// step.
+    /// step. `ext_err_txt` is the transport's own text, verbatim, where one
+    /// failed.
     HandlerUnavailable {
         stream: Box<Cover>,
         cause: String,
+        ext_err_txt: Option<String>,
     },
     /// A SIMPLE call ([`Kernel::handle_sync`](super::Kernel::handle_sync))
-    /// named no projector to wait for: refused before anything ran.
-    /// angzarr's INVALID_ARGUMENT, `ANGZARR_REASON_SYNC_NO_PROJECTORS`
+    /// named no handler to wait for: refused before anything ran.
+    /// angzarr's INVALID_ARGUMENT, `ANGZARR_REASON_SYNC_NO_HANDLERS`
     /// (decision 14.107: a caller that waits for none calls Handle).
     SyncNoProjectors,
-    /// A SIMPLE call named `projector`, which is not registered for the
+    /// A SIMPLE call named the handler `projector`, which is not registered for the
     /// events of the command's `aggregate` (an unknown name included): refused
     /// before anything ran. angzarr's INVALID_ARGUMENT,
-    /// `ANGZARR_REASON_SYNC_PROJECTOR_NOT_SUBSCRIBED`.
+    /// `ANGZARR_REASON_SYNC_HANDLER_NOT_SUBSCRIBED`.
     SyncProjectorNotSubscribed {
         aggregate: String,
         projector: String,
     },
-    /// A SIMPLE call's named `projector` failed to project the events of
-    /// `stream` the command committed, or was still running when the
-    /// call's deadline passed: `cause` its failure's key, or
-    /// [`DeadlinePassed`](super::DeadlinePassed). The decision stays
-    /// committed; the call is answered with no projection at all, and is
-    /// never dead-lettered: its caller resends it with the same command id,
-    /// a DUPLICATE that waits on the projectors again (decision 14.105).
-    /// angzarr's UNAVAILABLE, `ANGZARR_REASON_SYNC_PROJECTION_FAILED`.
-    SyncProjectionFailed {
-        stream: Box<Cover>,
-        projector: String,
+    /// `ingester`, which keeps its own position in its feed (decision
+    /// 14.173), did not say where it is: it could not open its store, or its
+    /// query failed, `cause` its own failure. Nothing is read until it
+    /// answers, and its silence is never read as "never read". angzarr's
+    /// UNAVAILABLE, `ANGZARR_REASON_PROJECTOR_POSITION_UNANSWERED`.
+    PositionUnanswered {
+        ingester: String,
         cause: Report,
     },
 }
@@ -319,21 +244,22 @@ pub enum UpcastError {
     /// The upcaster answered keys that are not exactly the payloads asked:
     /// for a stream's pages, each page's sequence once; for a lone payload,
     /// one payload keyed `NoSequence` (docs/design/upcasting.md §5 and §6:
-    /// a rule bug, with no spec key of its own). A split is answered whole:
-    /// parts 0, 1, ... with the count on part 0 alone (decision 14.123).
+    /// a rule bug, with no spec key of its own).
     AnswerKeys,
-    /// The rules split a payload of `source` where none can be split: a
-    /// lone payload, a command's or a fact's, into `parts` (it has no
-    /// sequence to split under, decision 14.97), or any payload into no
-    /// parts (which would drop a stored event; a merge is deferred,
-    /// upcasting.md §7). A rule bug.
-    LoneSplit { source: String, parts: usize },
     /// The upcaster answered a payload of type `from_type` with one of type
     /// `answered`, which its rules do not produce from it (`from_type`
     /// unchanged among them): the upcaster's rule bug, as a mis-keyed
     /// answer is (decision 14.155; upcasting.md §5 and §8), with no spec
     /// key of its own.
     AnswerType { from_type: String, answered: String },
+    /// The stored event at `sequence` could not be upcast, for `error` (C-2254):
+    /// `error`'s own code, and its args beside `sequence`. A command's or a fact's
+    /// failure is `error` alone, as is that of an upcaster that is away or answered
+    /// for an event that it was not asked about.
+    OfEvent {
+        sequence: u64,
+        error: Box<UpcastError>,
+    },
 }
 
 /// An upcaster sidecar that holds no checked description yet, or no
@@ -364,71 +290,67 @@ impl Diagnostic for UpcasterUndescribed {
 }
 
 /// What to do about a failure: angzarr's one recovery (angzarr-ports'),
-/// which a store's error shares. The kernel retries a step's
-/// [`Recovery::Retry`] itself, with backoff, up to a cap, then dead-letters
-/// it ([`OnRetryable`](super::OnRetryable)); the others it never retries.
+/// which a store's error shares. The kernel tries a
+/// [`Recovery::Retry`] again itself, with backoff, up to a cap
+/// ([`OnRetryable`](super::OnRetryable)); the others it never retries.
 /// Here, `Retry` is a store conflict, a stale or unresolved command (re-read
 /// and re-issue against the new head), the store unavailable, a handler that
-/// could not be reached or answered under a retryable status, a gap (catch
-/// the target up first); `Business` a rejection, at the origin or
-/// downstream; `Invalid` a malformed book or a payload type the aggregate does
+/// could not be reached, crashed or answered under a retryable status, a gap
+/// (catch the target up first); `Business` a rejection; `Invalid` a malformed book or a payload type the aggregate does
 /// not decode (angzarr's INVALID_ARGUMENT); `Bug` a malformed policy book, a
-/// handler's bug or panic (a status of the bug class: INTERNAL, UNKNOWN,
+/// handler's bug (a status of the bug class: INTERNAL, UNKNOWN,
 /// DATA_LOSS), the router's own error on malformed input, a discontinuous
 /// append, a key of the wrong aggregate, a chain too deep, unknown rules, a log
-/// that does not replay, an event the store cannot read back.
+/// that does not replay, an event the store cannot read back, an answer too large
+/// for what carries it.
 pub use angzarr_ports::Recovery;
 
-impl<R> Failure<R> {
-    /// The dead letters the call wrote before it failed, whole and keyed
-    /// as the store keeps them (owner ruling Q5): what its steps with no
-    /// caller left gave up on. None for [`Failure::Rejected`] and
-    /// [`Failure::Kernel`]: the command itself failed, and a command its
-    /// caller waits for is answered, never dead-lettered here.
-    pub fn dead_letters(&self) -> &[DeadLetter] {
-        match self {
-            Failure::Downstream(downstream) => &downstream.dead_letters,
-            Failure::Projection { dead_letters, .. } => dead_letters,
-            Failure::Rejected(_) | Failure::Kernel(_) => &[],
-        }
-    }
+/// What a status means for a retry (decisions 14.37, 14.42): the
+/// coordinators' one classification.
+pub use angzarr_coordinator_base::{class, Class};
 
+impl<R> Failure<R> {
     pub fn recovery(&self) -> Recovery {
         match self {
             Failure::Rejected(_) => Recovery::Business,
-            Failure::Downstream(downstream) => downstream.error.recovery(),
             Failure::Kernel(error) => error.recovery(),
-            Failure::Projection { .. } => Recovery::Retry,
         }
     }
 }
 
-impl StepError {
-    pub fn recovery(&self) -> Recovery {
+impl UpcastError {
+    /// This failure for `aggregate`, as a coordinator answers it: an
+    /// upcaster that cannot be reached
+    /// `ANGZARR_REASON_UPCASTER_UNAVAILABLE` (`component`, and its failure
+    /// as `cause` and `cause.<arg>`), any other the upcaster's bug, INTERNAL
+    /// under its own code.
+    pub fn coded(&self, aggregate: &str) -> angzarr_router::error::CodedError {
+        use angzarr_proto::v1::{reason_args, AngzarrReason};
         match self {
-            StepError::Rejected(_) => Recovery::Business,
-            StepError::PolicyFailed(_) => Recovery::Bug,
-            StepError::Kernel(KernelError::Malformed(_)) => Recovery::Bug,
-            StepError::Kernel(error) => error.recovery(),
+            UpcastError::Unavailable { .. } => super::route::spec_coded(
+                AngzarrReason::UpcasterUnavailable,
+                std::iter::once((reason_args::COMPONENT.to_string(), aggregate.to_string()))
+                    .chain(flat_args(self)),
+            ),
+            bug => angzarr_router::error::CodedError::from_diagnostic(
+                angzarr_router::error::Code::Internal,
+                &bug.to_wire(),
+            ),
         }
     }
 }
 
 impl KernelError {
-    /// This error as the coordinator answers it on the wire, in the
-    /// router's shape: its reason key, its args as metadata, and its
-    /// status; `None` for an error that is not one of the coordinator's
-    /// answers. A variant whose code is a spec key (decision 14.60) goes
-    /// out as itself, under the status its key's option declares (decision
-    /// 14.65): a command given up at the race re-run cap, a fact
-    /// dead-lettered, a response of another rules version or state type
-    /// and a chain too deep INTERNAL; a handler that could not be reached
-    /// UNAVAILABLE (decision 14.49). The store failing to answer is
-    /// `ANGZARR_REASON_STORE_UNAVAILABLE` (the store's failure its
-    /// `cause`), its connection lost for good `ANGZARR_REASON_STORE_LOST`
-    /// (UNAVAILABLE) and its content damaged `ANGZARR_REASON_STORE_DAMAGED`
-    /// (DATA_LOSS) (decision 14.164), and an upcaster sidecar that could not be reached
-    /// `ANGZARR_REASON_UPCASTER_UNAVAILABLE` (`aggregate` and `cause`), each
+    /// This error as the coordinator answers it on the wire: its key, its
+    /// args and its status; `None` for an error that is not one of the
+    /// coordinator's answers. A variant whose code is a spec key (decision
+    /// 14.60) goes out as itself, under the status its key's option declares
+    /// (decision 14.65): a command given up at the race re-run cap ABORTED, a
+    /// response of another rules version or state type INTERNAL; a handler that could not be reached
+    /// UNAVAILABLE (decision 14.49). A store's error is answered as every
+    /// coordinator answers it ([`angzarr_coordinator_base::store`], the one
+    /// table), and an upcaster sidecar that could not be reached is
+    /// `ANGZARR_REASON_UPCASTER_UNAVAILABLE` (`component` and `cause`),
     /// UNAVAILABLE, so that when the retries are spent the key is what is
     /// reported (decision 14.51).
     pub fn as_coded(&self) -> Option<angzarr_router::error::CodedError> {
@@ -438,52 +360,22 @@ impl KernelError {
         let CodedAs::Spec(key) = self.coded_as() else {
             return None;
         };
-        Some(super::route::spec_coded(key, super::route::flat_args(self)))
+        Some(super::route::spec_coded(key, flat_args(self)))
     }
 
-    /// The store's and the upcaster sidecar's failures the coordinator
-    /// answers under its own keys: their own codes are angzarr-ports' and
-    /// the kernel's, a level below the condition the coordinator reports.
-    /// The store and the sidecar unavailable are UNAVAILABLE; a write to a
-    /// stream its edition does not hold (a fork whose parent holds no fork
-    /// of the stream, decision 14.142) is the not-forked rule's key,
-    /// FAILED_PRECONDITION, naming the stream and its edition.
+    /// The store's and the upcaster sidecar's failures, which the
+    /// coordinator answers under its own keys: their own codes are
+    /// angzarr-ports' and the kernel's, a level below the condition the
+    /// coordinator reports.
     fn forwarded(&self) -> Option<angzarr_router::error::CodedError> {
-        use angzarr_proto::v1::reason_args as args;
-        use angzarr_proto::v1::AngzarrReason;
-        let (reason, extras) = match self {
-            KernelError::Store(StoreError::EditionNotForked { stream }) => (
-                AngzarrReason::EditionNotForked,
-                [
-                    (args::STREAM.to_string(), cover_text(stream)),
-                    (
-                        args::EDITION.to_string(),
-                        stream.edition.clone().unwrap_or_default(),
-                    ),
-                ]
-                .into(),
-            ),
-            KernelError::Store(error @ StoreError::Unavailable { .. }) => {
-                (AngzarrReason::StoreUnavailable, store_cause_args(error))
-            }
-            KernelError::Store(error @ StoreError::Lost { .. }) => {
-                (AngzarrReason::StoreLost, store_cause_args(error))
-            }
-            KernelError::Store(error @ StoreError::Damaged { .. }) => {
-                (AngzarrReason::StoreDamaged, store_cause_args(error))
-            }
+        match self {
+            KernelError::Store(error) => Some(error.coded()),
             KernelError::Upcast {
                 stream,
                 error: error @ UpcastError::Unavailable { .. },
-            } => (
-                AngzarrReason::UpcasterUnavailable,
-                std::iter::once((args::AGGREGATE.to_string(), stream.aggregate.clone()))
-                    .chain(super::route::flat_args(error))
-                    .collect(),
-            ),
-            _ => return None,
-        };
-        Some(super::route::spec_coded(reason, extras))
+            } => Some(error.coded(&stream.aggregate)),
+            _ => None,
+        }
     }
 
     /// What this error is coded under: the spec key a condition the spec
@@ -498,9 +390,9 @@ impl KernelError {
             KernelError::RulesVersionMismatch { .. } => Spec(K::RulesVersionMismatch),
             KernelError::StateTypeMismatch { .. } => Spec(K::StateTypeMismatch),
             KernelError::HandlerUnavailable { .. } => Spec(K::HandlerUnavailable),
-            KernelError::SyncNoProjectors => Spec(K::SyncNoProjectors),
-            KernelError::SyncProjectorNotSubscribed { .. } => Spec(K::SyncProjectorNotSubscribed),
-            KernelError::SyncProjectionFailed { .. } => Spec(K::SyncProjectionFailed),
+            KernelError::SyncNoProjectors => Spec(K::SyncNoHandlers),
+            KernelError::SyncProjectorNotSubscribed { .. } => Spec(K::SyncHandlerNotSubscribed),
+            KernelError::PositionUnanswered { .. } => Spec(K::ProjectorPositionUnanswered),
             KernelError::UnknownType { .. } => Own(code!("unknown-type")),
             KernelError::InvalidPayload { .. } => Own(code!("invalid-payload")),
             KernelError::Upcast { .. } => Own(code!("upcast")),
@@ -508,12 +400,11 @@ impl KernelError {
             KernelError::BeforeSnapshot { .. } => Own(code!("before-snapshot")),
             KernelError::UnregisteredAggregate { .. } => Spec(K::AggregateNotRegistered),
             KernelError::Unreadable { .. } => Own(code!("unreadable")),
-            KernelError::PredecessorMissing { .. } => Own(code!("predecessor-missing")),
-            KernelError::ProcessManagerWithoutOutbox { .. } => Spec(K::StoreNoOutbox),
+            KernelError::EventsNotSentBack { .. } => Own(code!("events-not-sent-back")),
             KernelError::Malformed(m) => Wrapped(m.code()),
             KernelError::Replay(error) => Wrapped(error.code()),
             KernelError::Store(error) => Wrapped(error.code()),
-            KernelError::Router(error) => Wrapped(&error.code),
+            KernelError::Router(error) => Wrapped(&error.key),
         }
     }
 
@@ -530,7 +421,7 @@ impl KernelError {
             // (C-1011).
             KernelError::HandlerUnavailable { .. }
             | KernelError::RetryCapExhausted { .. }
-            | KernelError::SyncProjectionFailed { .. }
+            | KernelError::PositionUnanswered { .. }
             | KernelError::Upcast {
                 error: UpcastError::Unavailable { .. },
                 ..
@@ -542,29 +433,10 @@ impl KernelError {
             | KernelError::BeforeSnapshot { .. }
             | KernelError::UnregisteredAggregate { .. }
             | KernelError::Unreadable { .. }
-            | KernelError::PredecessorMissing { .. }
-            | KernelError::ProcessManagerWithoutOutbox { .. }
+            | KernelError::EventsNotSentBack { .. }
             | KernelError::Replay(_) => Recovery::Bug,
         }
     }
-}
-
-/// A store's error as a report: angzarr-ports' code and args, as
-/// [`KernelError::Store`] forwards them.
-/// A store's failure to answer as its key's args: its `cause` alone,
-/// flattened, never the `class` the runtime reads (decision 14.164).
-fn store_cause_args(error: &StoreError) -> Vec<(String, String)> {
-    (super::route::flat_args(&store_report(error)).into_iter())
-        .filter(|(name, _)| name != "class")
-        .collect()
-}
-
-fn store_report(error: &StoreError) -> Report {
-    store_args(error)
-        .into_iter()
-        .fold(Report::new(error.code()), |report, (name, arg)| {
-            report.arg(name, arg)
-        })
 }
 
 /// A stream as an error names it: `aggregate/root`, then `@edition` outside
@@ -593,50 +465,14 @@ impl<R: Diagnostic> Diagnostic for Failure<R> {
     fn code(&self) -> &str {
         match self {
             Failure::Rejected(rejection) => rejection.code(),
-            Failure::Downstream(_) => code!("downstream"),
             Failure::Kernel(error) => error.code(),
-            Failure::Projection { .. } => code!("projection-failed"),
         }
     }
 
     fn args(&self) -> Vec<(&str, Arg)> {
         match self {
             Failure::Rejected(rejection) => rejection.args(),
-            Failure::Downstream(downstream) => vec![
-                ("depth", downstream.path.len().into()),
-                ("error", Arg::nested(&downstream.error)),
-            ],
             Failure::Kernel(error) => error.args(),
-            Failure::Projection { failures, .. } => {
-                let mut args = vec![("failures", failures.len().into())];
-                if let Some((projector, error)) = failures.first() {
-                    args.push(("projector", projector.as_str().into()));
-                    args.push(("error", Arg::nested(error)));
-                }
-                args
-            }
-        }
-    }
-}
-
-impl fmt::Display for StepError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        coded_diagnostic::display(self, f)
-    }
-}
-
-impl Diagnostic for StepError {
-    fn code(&self) -> &str {
-        match self {
-            StepError::Rejected(rejection) | StepError::PolicyFailed(rejection) => rejection.code(),
-            StepError::Kernel(error) => error.code(),
-        }
-    }
-
-    fn args(&self) -> Vec<(&str, Arg)> {
-        match self {
-            StepError::Rejected(rejection) | StepError::PolicyFailed(rejection) => rejection.args(),
-            StepError::Kernel(error) => error.args(),
         }
     }
 }
@@ -650,39 +486,11 @@ impl From<StoreError> for KernelError {
     }
 }
 
-/// A store lost for good, as the kernel forwards it, is lost to the bus
-/// too: the bus ends its serve on it rather than retry it in place
-/// (decision 14.164).
+/// A store lost for good, as the kernel forwards it, is lost to who runs it
+/// too: nothing is tried again on it (decision 14.164).
 impl angzarr_bus::Lost for KernelError {
     fn is_lost(&self) -> bool {
         matches!(self, KernelError::Store(error) if angzarr_bus::Lost::is_lost(error))
-    }
-}
-
-impl KernelError {
-    /// The cause of the store lost for good this is (decision 14.164), if
-    /// it is one.
-    pub(crate) fn lost_cause(&self) -> Option<&angzarr_ports::Cause> {
-        match self {
-            KernelError::Store(StoreError::Lost { cause }) => Some(cause),
-            _ => None,
-        }
-    }
-}
-
-impl<R> Failure<R> {
-    /// The cause of the store lost for good this failure met (decision
-    /// 14.164), at the originating stream or in a step down the chain, if
-    /// it met one.
-    pub(crate) fn lost_cause(&self) -> Option<&angzarr_ports::Cause> {
-        match self {
-            Failure::Kernel(error) => error.lost_cause(),
-            Failure::Downstream(downstream) => match &downstream.error {
-                StepError::Kernel(error) => error.lost_cause(),
-                StepError::Rejected(_) | StepError::PolicyFailed(_) => None,
-            },
-            Failure::Rejected(_) | Failure::Projection { .. } => None,
-        }
     }
 }
 
@@ -730,14 +538,13 @@ impl KernelError {
             | KernelError::WrongAggregate { stream, .. }
             | KernelError::BeforeSnapshot { stream, .. }
             | KernelError::Unreadable { stream, .. }
-            | KernelError::PredecessorMissing { stream, .. }
-            | KernelError::HandlerUnavailable { stream, .. }
-            | KernelError::SyncProjectionFailed { stream, .. } => Some(stream),
+            | KernelError::EventsNotSentBack { stream }
+            | KernelError::HandlerUnavailable { stream, .. } => Some(stream),
             KernelError::Malformed(_)
             | KernelError::SyncNoProjectors
             | KernelError::SyncProjectorNotSubscribed { .. }
             | KernelError::UnregisteredAggregate { .. }
-            | KernelError::ProcessManagerWithoutOutbox { .. }
+            | KernelError::PositionUnanswered { .. }
             | KernelError::Replay(_)
             | KernelError::Store(_)
             | KernelError::Router(_) => None,
@@ -782,7 +589,13 @@ impl KernelError {
                 ("type_url", type_url.as_str().into()),
                 ("reason", Arg::nested(reason)),
             ],
-            KernelError::Upcast { error, .. } => vec![("error", Arg::nested(error))],
+            KernelError::Upcast { error, .. } => {
+                let (sequence, error) = match error {
+                    UpcastError::OfEvent { sequence, error } => ((*sequence).into(), &**error),
+                    error => ("none".into(), error),
+                };
+                vec![("sequence", sequence), ("error", Arg::nested(error))]
+            }
             KernelError::WrongAggregate { expected, .. } => vec![("expected", (*expected).into())],
             KernelError::BeforeSnapshot { first, .. } => vec![("first", (*first).into())],
             KernelError::UnregisteredAggregate { aggregate } => {
@@ -795,37 +608,35 @@ impl KernelError {
                 ("sequence", (*sequence).into()),
                 ("reason", Arg::nested(reason)),
             ],
-            KernelError::PredecessorMissing {
-                sequence, missing, ..
-            } => vec![
-                ("sequence", (*sequence).into()),
-                ("missing", (*missing).into()),
-            ],
-            KernelError::ProcessManagerWithoutOutbox { process_manager } => {
-                vec![(args::COMPONENT, process_manager.as_str().into())]
-            }
             KernelError::Store(error) => store_args(error),
             KernelError::Router(error) => error
-                .extras
+                .args
                 .iter()
                 .map(|(name, value)| (name.as_str(), Arg::Str(value.clone())))
                 .collect(),
-            KernelError::HandlerUnavailable { stream: s, cause } => vec![
-                (args::AGGREGATE, s.aggregate.as_str().into()),
-                (args::CAUSE, cause.as_str().into()),
-            ],
-            KernelError::SyncNoProjectors => Vec::new(),
+            KernelError::HandlerUnavailable {
+                stream: s,
+                cause,
+                ext_err_txt,
+            } => {
+                let mut args = vec![
+                    (args::AGGREGATE, s.aggregate.as_str().into()),
+                    (args::CAUSE, cause.as_str().into()),
+                ];
+                let text = ext_err_txt.as_deref();
+                args.extend(text.map(|text| (args::EXT_ERR_TXT, text.into())));
+                args
+            }
+            KernelError::SyncNoProjectors | KernelError::EventsNotSentBack { .. } => Vec::new(),
             KernelError::SyncProjectorNotSubscribed {
                 aggregate,
                 projector,
             } => vec![
                 (args::AGGREGATE, aggregate.as_str().into()),
-                (args::PROJECTOR, projector.as_str().into()),
+                (args::HANDLER, projector.as_str().into()),
             ],
-            KernelError::SyncProjectionFailed {
-                projector, cause, ..
-            } => vec![
-                (args::PROJECTOR, projector.as_str().into()),
+            KernelError::PositionUnanswered { ingester, cause } => vec![
+                (args::COMPONENT, ingester.as_str().into()),
                 (args::CAUSE, Arg::nested(cause)),
             ],
         }
@@ -842,37 +653,13 @@ enum CodedAs<'a> {
     Wrapped(&'a str),
 }
 
-/// The four classes of error (decision 14.37), decided by gRPC status
-/// alone, and by the kernel itself (decision 14.42): the router answers a
-/// status and a key and never classifies.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Class {
-    /// FAILED_PRECONDITION, INVALID_ARGUMENT, NOT_FOUND, ALREADY_EXISTS,
-    /// OUT_OF_RANGE, PERMISSION_DENIED: a condition the input or the
-    /// framework fails, final, never retried: answered to a waiting
-    /// caller; an event handler's output refused so is never handed to its
-    /// refusal callback. Never a typed refusal, which is an OK answer and
-    /// no status at all (decision 14.124).
-    BusinessFatal,
-    /// ABORTED: re-read and re-decide. Returned at once to an outside
-    /// caller; a policy step, whose caller is the kernel, is run again.
-    BusinessImmediate,
-    /// INTERNAL, UNKNOWN, DATA_LOSS: dead-lettered and alerted at once.
-    BugFatal,
-    /// Every other status (UNAVAILABLE, DEADLINE_EXCEEDED,
-    /// RESOURCE_EXHAUSTED, UNIMPLEMENTED, CANCELLED, ...): retried under the
-    /// capped backoff, then dead-lettered.
-    BugRetryable,
-}
-
-/// The class of the gRPC status `code`, by its wire number.
-pub fn class(code: i32) -> Class {
-    match code {
-        3 | 5 | 6 | 7 | 9 | 11 => Class::BusinessFatal,
-        10 => Class::BusinessImmediate,
-        2 | 13 | 15 => Class::BugFatal,
-        _ => Class::BugRetryable,
-    }
+/// Whether `error` says that business code crashed.
+pub(crate) fn crashed(error: &KernelError) -> bool {
+    use angzarr_proto::v1::{reason_args::CAUSE, AngzarrReason::HandlerPanicked};
+    let KernelError::Router(coded) = error else {
+        return false;
+    };
+    (coded.args.get(CAUSE)).is_some_and(|cause| cause == HandlerPanicked.as_str_name())
 }
 
 /// What to do about the router's error: its status decides its class
@@ -880,7 +667,7 @@ pub fn class(code: i32) -> Class {
 /// the caller's to hear, a fatal bug an operator's; ABORTED (reload) and a
 /// retryable bug are run again.
 fn router_recovery(error: &angzarr_router::error::CodedError) -> Recovery {
-    match class(error.grpc as i32) {
+    match class(error.code as i32) {
         Class::BusinessFatal => Recovery::Business,
         Class::BugFatal => Recovery::Bug,
         Class::BusinessImmediate | Class::BugRetryable => Recovery::Retry,
@@ -959,18 +746,11 @@ impl fmt::Display for PayloadError {
 
 impl std::error::Error for PayloadError {}
 
-impl PayloadError {
-    /// [`PayloadError::Decode`]'s code: what the kernel tells a handler's
-    /// input that does not decode by, as the cause of the handler's bug
-    /// ([`route::is_unparseable`](super::route::is_unparseable)).
-    pub(crate) const DECODE: &'static str = code!("payload-decode");
-}
-
 impl Diagnostic for PayloadError {
     fn code(&self) -> &str {
         match self {
             PayloadError::UnknownType { .. } => code!("payload-unknown-type"),
-            PayloadError::Decode { .. } => PayloadError::DECODE,
+            PayloadError::Decode { .. } => code!("payload-decode"),
             PayloadError::Invalid { .. } => code!("payload-invalid"),
         }
     }
@@ -1001,8 +781,8 @@ impl Diagnostic for UpcastError {
             UpcastError::Rule { .. } => code!("upcast-rule"),
             UpcastError::Unavailable { .. } => code!("upcast-unavailable"),
             UpcastError::AnswerKeys => code!("upcast-answer-keys"),
-            UpcastError::LoneSplit { .. } => code!("upcast-lone-split"),
             UpcastError::AnswerType { .. } => code!("upcast-answer-type"),
+            UpcastError::OfEvent { error, .. } => error.code(),
         }
     }
 
@@ -1015,10 +795,10 @@ impl Diagnostic for UpcastError {
             ],
             UpcastError::Unavailable { cause } => vec![("cause", Arg::nested(cause))],
             UpcastError::AnswerKeys => Vec::new(),
-            UpcastError::LoneSplit { source, parts } => vec![
-                ("source", source.as_str().into()),
-                ("parts", (*parts).into()),
-            ],
+            UpcastError::OfEvent { sequence, error } => {
+                let sequence = ("sequence", (*sequence).into());
+                std::iter::once(sequence).chain(error.args()).collect()
+            }
             UpcastError::AnswerType {
                 from_type,
                 answered,
@@ -1033,3 +813,74 @@ impl Diagnostic for UpcastError {
 #[cfg(test)]
 #[path = "error.test.rs"]
 mod tests;
+
+/// The status a failure stands for on the wire, as its caller would be
+/// answered: the router's own where the kernel gives one
+/// ([`KernelError::as_coded`]), else its recovery's (a malformed input
+/// INVALID_ARGUMENT, a business refusal FAILED_PRECONDITION, a retryable
+/// failure UNAVAILABLE, a bug INTERNAL). What a handler's failure report
+/// carries of a step that failed with no caller left (decision 14.171).
+pub(crate) fn status_of_kernel(error: &KernelError) -> angzarr_proto::google::rpc::Code {
+    match error {
+        KernelError::Router(coded) => coded.code,
+        error => match error.as_coded() {
+            Some(coded) => coded.code,
+            None => by_recovery(error.recovery()),
+        },
+    }
+}
+
+/// A kernel's failure in a served step, as a fault: its reason and
+/// its status ([`status_of_kernel`]).
+pub(crate) fn fault_of_kernel(error: &KernelError) -> angzarr_bus::Fault {
+    angzarr_bus::Fault::of(Report::of(error), status_of_kernel(error))
+}
+
+/// `error`, `component`'s write to `stream` refused with it: a write larger
+/// than the store takes is the component's bug, INTERNAL
+/// `ANGZARR_REASON_WRITE_TOO_LARGE`, never the store's (decision 14.189).
+pub(crate) fn on_write(component: &str, stream: &Cover, error: StoreError) -> KernelError {
+    use angzarr_proto::v1::{reason_args as args, AngzarrReason};
+    if !matches!(error.first(), StoreError::TooLarge { .. }) {
+        return KernelError::Store(error);
+    }
+    let named = [
+        (args::COMPONENT.to_string(), component.to_string()),
+        (args::STREAM.to_string(), cover_text(stream)),
+    ];
+    KernelError::Router(super::route::spec_coded(
+        AngzarrReason::WriteTooLarge,
+        named.into_iter().chain(flat_args(error.first())),
+    ))
+}
+
+/// `output`, one of an event handler's answer, refused as `malformed`: the
+/// handler's bug, INTERNAL, by the coordinator's key where the spec has one,
+/// naming the output's destination and its payload's type: one with no root
+/// (`ANGZARR_REASON_POLICY_COMMAND_NO_ROOT`) or to an aggregate the kernel
+/// cannot route (`ANGZARR_REASON_POLICY_COMMAND_UNKNOWN_AGGREGATE`); any other
+/// under angzarr-embedded's code.
+pub(crate) fn malformed_output(output: &Input, malformed: Malformed) -> KernelError {
+    use angzarr_proto::v1::{reason_args as args, AngzarrReason};
+    use angzarr_router::error::{Code, CodedError};
+    let reason = match &malformed {
+        Malformed::NoRoot | Malformed::BadRoot { .. } => AngzarrReason::PolicyCommandNoRoot,
+        Malformed::UnknownAggregate { .. } => AngzarrReason::PolicyCommandUnknownAggregate,
+        other => {
+            let coded = CodedError::from_diagnostic(Code::Internal, &other.to_wire());
+            return KernelError::Router(coded);
+        }
+    };
+    let aggregate = output.cover().map_or("", |cover| &cover.aggregate);
+    let payload = output.payload().map_or("", |any| &any.type_url);
+    KernelError::Router(super::route::spec_coded(
+        reason,
+        [
+            (args::AGGREGATE.to_string(), aggregate.to_string()),
+            (
+                args::COMMAND_TYPE.to_string(),
+                super::payload::type_name(payload).to_string(),
+            ),
+        ],
+    ))
+}

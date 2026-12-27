@@ -1,5 +1,5 @@
-# angzarr-coordinator-base: the coordinators' shared vocabulary (Code, Coded,
-# Refusal, the Upcast port and its drivers, Wait, Answered). Transport-free:
+# angzarr-coordinator-base: the coordinators' shared vocabulary (Refusal,
+# the store table, the Upcast port and its drivers, Wait, Answered). Transport-free:
 # no tonic, no tokio; depends on coded-diagnostic, angzarr-proto and
 # angzarr-ports only. A member of the angzarr workspace: every recipe names
 # this package, and --locked means the workspace's Cargo.lock. Runs on the

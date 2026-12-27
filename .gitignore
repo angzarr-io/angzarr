@@ -2,8 +2,6 @@
 **/target/
 .cargo-container/
 
-# Skaffold build output
-.devcontainer/build.json
 *.swp
 *.swo
 .DS_Store
@@ -45,9 +43,6 @@ __pycache__/
 # Java build artifacts
 **/build/
 !/build/
-!/build/images/
-!/build/images/**
-build/images/build.json
 .gradle/
 
 # Generated proto files (regenerated during build)

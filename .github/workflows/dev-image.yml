@@ -1,0 +1,84 @@
+# The Linux dev image (.devcontainer/Containerfile): built where the files
+# that make it change, and published to ghcr.io/angzarr-io/angzarr-dev from
+# main alone. The recipes (just/dev-image.just) hold the logic. The published
+# image's digest, in the job's summary, is what a job that runs in the image
+# names.
+#
+# Every action is pinned to a commit, its release in the comment; every tool
+# to a version (.devcontainer/Containerfile, by scripts/tool-versions.sh).
+
+name: dev-image
+
+on:
+  push:
+    branches: [main]
+    paths: &image_paths
+      - '.devcontainer/Containerfile'
+      - '.containerignore'
+      - '.dockerignore'
+      - 'rust-toolchain.toml'
+      - 'just/dev-image.just'
+      - 'scripts/tool-versions.sh'
+      - '.github/workflows/dev-image.yml'
+  pull_request:
+    paths: *image_paths
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dev-image-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CONTAINER_ENGINE: docker
+
+jobs:
+  build:
+    name: build
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    steps:
+      # The full history: a release is known by its tag.
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - &versions
+        name: The tools' versions (.devcontainer/Containerfile)
+        run: scripts/tool-versions.sh >> "$GITHUB_ENV"
+      - &just
+        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        with:
+          tool: just@${{ env.JUST_VERSION }}
+      - &versionator
+        uses: ctxloom/ci/.github/actions/setup-versionator@fa01764571615bd3174313e84631bdd5c13a02e6 # main 2026-11-12, by checksum
+        with:
+          version: ${{ env.VERSIONATOR_VERSION }}
+      - &build
+        run: just dev-image::build
+
+  # A job of its own, so that a pull request's build never holds a token that
+  # writes packages.
+  publish:
+    name: build and publish
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - *checkout
+      - *versions
+      - *just
+      - *versionator
+      - *build
+      - name: Push it, and say its digest
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          name=$(just dev-image::name)
+          docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<< "$GITHUB_TOKEN"
+          docker push "$name"
+          { echo "$name"; docker image inspect --format '{{ index .RepoDigests 0 }}' "$name"; } | tee -a "$GITHUB_STEP_SUMMARY"

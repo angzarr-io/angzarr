@@ -18,6 +18,9 @@
 //!   code the router does not know, metadata `seat = 3`): a bug;
 //! - `...Die`: the process exits with code 7, mid-call;
 //! - `...Hang`: never answers;
+//! - `...Count`: decodes the snapshot it is handed, as an aggregate that
+//!   keeps its own state does, and answers one that it cannot decode as the
+//!   router does; else one event, [`counted`], of what it was handed;
 //! - anything else: one event, [`noted`], on the command's cover, rules
 //!   version `pid-<its pid>`.
 //!
@@ -25,11 +28,6 @@
 //!
 //! `ANGZARR_FAKE_KIND` makes it another kind (unset: an aggregate):
 //!
-//! - `process_manager`: a `ProcessManagerService` of `ANGZARR_FAKE_INPUT`'s
-//!   events whose starting types are `ANGZARR_FAKE_STARTING`'s,
-//!   comma-separated, answering each event it is handed with one own
-//!   [`noted`] event (its value the instance's next sequence) caused by
-//!   it, and a refusal with nothing;
 //! - `policy`: a `PolicyService` from `ANGZARR_FAKE_INPUT` to
 //!   `ANGZARR_FAKE_TARGET`, reacting to a `...Seated` event with
 //!   [`HOLD`] and a `...SeatedBig` one with [`HOLD_TOO_MUCH`], each to the
@@ -43,9 +41,8 @@
 //!   and the first time only, `...Flaky` UNAVAILABLE (`VIEW_DB_DOWN`) and
 //!   `...Stale` ABORTED (`VIEW_STALE`).
 //!
-//! A policy, projector or process manager appends a line to
-//! `ANGZARR_FAKE_LOG` for each call: `handle <type>` per event, `refused
-//! <typed refusal type URL>`.
+//! A policy or projector appends a line to `ANGZARR_FAKE_LOG` for each call:
+//! `handle <type>` per event, `refused <typed refusal type URL>`.
 //!
 //! - `upcaster`: an upcaster sidecar (decision 14.39), serving
 //!   `UpcasterService` and gRPC health, and described (decision 14.155) as
@@ -78,13 +75,13 @@ use std::io::Write;
 use std::num::NonZeroU64;
 use std::path::PathBuf;
 
-use crate::rpc::google_rpc::{ErrorInfo, Status as RpcStatus, ERROR_INFO_TYPE_URL};
 use angzarr_proto::v1 as pb;
 use angzarr_proto::Any;
 use prost::Message;
 use tokio::net::UnixListener;
 use tokio_stream::wrappers::UnixListenerStream;
 use tonic::{Request, Response, Status};
+use tonic_types::pb::{ErrorInfo, Status as RpcStatus};
 
 use crate::config::{ComponentConfig, HostConfig, Supervision};
 use crate::host::SOCKET_ENV;
@@ -95,9 +92,6 @@ use angzarr_proto_component::v1::component_service_server::{
     ComponentService, ComponentServiceServer,
 };
 use angzarr_proto_component::v1::policy_service_server::{PolicyService, PolicyServiceServer};
-use angzarr_proto_component::v1::process_manager_service_server::{
-    ProcessManagerService, ProcessManagerServiceServer,
-};
 use angzarr_proto_component::v1::projector_service_server::{
     ProjectorService, ProjectorServiceServer,
 };
@@ -120,13 +114,8 @@ pub(crate) const EOF_MARK_ENV: &str = "ANGZARR_FAKE_EOF_MARK";
 pub(crate) const NAME_ENV: &str = "ANGZARR_FAKE_NAME";
 /// The variable naming its kind: [`kind`]'s; an aggregate when unset.
 pub(crate) const KIND_ENV: &str = "ANGZARR_FAKE_KIND";
-/// A process manager's starting types, comma-separated, as its descriptor
-/// lists them.
-pub(crate) const STARTING_ENV: &str = "ANGZARR_FAKE_STARTING";
 /// A policy's or projector's input aggregate.
 pub(crate) const INPUT_ENV: &str = "ANGZARR_FAKE_INPUT";
-/// A policy's target aggregate.
-pub(crate) const TARGET_ENV: &str = "ANGZARR_FAKE_TARGET";
 /// The file a policy or projector logs its calls to.
 pub(crate) const LOG_ENV: &str = "ANGZARR_FAKE_LOG";
 /// A file the fake writes its environment's names to, one a line, as it
@@ -138,8 +127,7 @@ pub(crate) const NOISY_STDERR: &str = "player: noise on stderr";
 pub(crate) const HEALTH_ENV: &str = "ANGZARR_FAKE_HEALTH";
 /// The Unix socket a child reads its health from, byte by byte.
 pub(crate) const CONTROL_ENV: &str = "ANGZARR_FAKE_CONTROL";
-/// The aggregate an aggregate or process manager describes; its described
-/// name when unset.
+/// The aggregate an aggregate describes; its described name when unset.
 pub(crate) const AGGREGATE_ENV: &str = "ANGZARR_FAKE_AGGREGATE";
 /// A path: while a file is there, a health `Check` never answers.
 pub(crate) const CHECK_HANG_ENV: &str = "ANGZARR_FAKE_CHECK_HANG";
@@ -183,7 +171,6 @@ pub(crate) mod health {
 
 /// The kinds besides an aggregate.
 pub(crate) mod kind {
-    pub(crate) const PROCESS_MANAGER: &str = "process_manager";
     pub(crate) const POLICY: &str = "policy";
     pub(crate) const PROJECTOR: &str = "projector";
     pub(crate) const UPCASTER: &str = "upcaster";
@@ -243,6 +230,7 @@ pub(crate) const REFUSING: &[&str] = &["test.player.v1.Refuse", "examples.blackj
 const ANSWERED: &[&str] = &[
     "test.player.v1.SitDown",
     "test.player.v1.Bet",
+    "test.player.v1.Count",
     "test.player.v1.Break",
     "test.player.v1.Die",
     "examples.blackjack.SitDown",
@@ -296,10 +284,10 @@ pub(crate) fn launch() -> Vec<String> {
     ]
 }
 
-/// An aggregate whose child is the fake in `mode`, describing itself as
-/// `name`. Its language is Python, whose default launch (uv) the config's
-/// `launch` overrides: the fake is what runs.
-pub(crate) fn aggregate(name: &str, described: &str, mode: &str) -> ComponentConfig {
+/// The entry of component `name`, which owns the aggregate `owns`, its child
+/// the fake in `mode`. Its language is Python, whose default launch (uv) the
+/// config's `launch` overrides: the fake is what runs.
+pub(crate) fn aggregate(owns: &str, name: &str, mode: &str) -> ComponentConfig {
     ComponentConfig {
         name: name.to_string(),
         language: "python".to_string(),
@@ -310,14 +298,11 @@ pub(crate) fn aggregate(name: &str, described: &str, mode: &str) -> ComponentCon
         dir: None,
         env: BTreeMap::from([
             (MODE_ENV.to_string(), mode.to_string()),
-            (NAME_ENV.to_string(), described.to_string()),
-            (AGGREGATE_ENV.to_string(), name.to_string()),
+            (NAME_ENV.to_string(), name.to_string()),
+            (AGGREGATE_ENV.to_string(), owns.to_string()),
         ]),
         inherit_env: false,
         expose: Default::default(),
-        scaffold: Default::default(),
-        on_handler_failure: None,
-        park_bound: None,
     }
 }
 
@@ -348,7 +333,12 @@ impl crate::host::Host {
     pub(crate) fn start_blocking(
         config: HostConfig,
     ) -> Result<crate::host::Host, crate::error::HostError> {
-        runtime().block_on(crate::host::Host::start(config, SOCKETS))
+        runtime().block_on(crate::host::Host::start(
+            config,
+            SOCKETS,
+            crate::disk::given(),
+            crate::TokioTime::new(),
+        ))
     }
 
     /// [`Host::start_blocking`], its sockets in `sockets` and its
@@ -356,24 +346,11 @@ impl crate::host::Host {
     pub(crate) fn start_with(
         config: HostConfig,
         sockets: &std::path::Path,
-        hooks: crate::host::Hooks,
+        hooks: crate::hooks::Hooks,
     ) -> Result<crate::host::Host, crate::error::HostError> {
-        let launcher = crate::host::Host::launcher(config, sockets);
-        runtime().block_on(launcher.hooks(hooks).start())
-    }
-
-    /// [`Host::start_with`], its restart backoff's jitter drawn by `draw`
-    /// as a host gives its randomness ([`Launcher::drawing`]).
-    ///
-    /// [`Launcher::drawing`]: crate::host::Launcher::drawing
-    pub(crate) fn start_drawing(
-        config: HostConfig,
-        sockets: &std::path::Path,
-        hooks: crate::host::Hooks,
-        draw: std::sync::Arc<crate::wait::Draw>,
-    ) -> Result<crate::host::Host, crate::error::HostError> {
-        let launcher = crate::host::Host::launcher(config, sockets).drawing(draw);
-        runtime().block_on(launcher.hooks(hooks).start())
+        let time = hooks.time();
+        let launcher = crate::host::Host::launcher(config, sockets, crate::disk::given(), time);
+        runtime().block_on(hooks.on(launcher).start())
     }
 
     /// [`Host::shutdown`](crate::host::Host::shutdown), awaited on the
@@ -467,18 +444,17 @@ pub(crate) fn config(aggregates: Vec<ComponentConfig>) -> HostConfig {
             in_memory: true,
             ..Default::default()
         },
-        handlers: Default::default(),
         retry: Default::default(),
         components: aggregates,
         supervision: Supervision {
-            handshake_timeout_ms: 20_000,
+            handshake_timeout_ms: NonZeroU64::new(20_000).unwrap(),
             initial_backoff_ms: NonZeroU64::new(50).unwrap(),
             max_backoff_ms: NonZeroU64::new(200).unwrap(),
             shutdown_grace_ms: 3_000,
             terminate_grace_ms: 3_000,
-            call_timeout_ms: 20_000,
+            call_timeout_ms: NonZeroU64::new(20_000).unwrap(),
             // No test waits for a check: one that is about checks holds
-            // the supervisor's clock (`Hooks::clock`) and moves it itself.
+            // the supervisor's time (`Hooks::clock`) and moves it itself.
             health_check_interval_ms: NonZeroU64::new(3_600_000).unwrap(),
             health_check_deadline_ms: NonZeroU64::new(3_600_000).unwrap(),
             unhealthy_grace_ms: 3_600_000,
@@ -501,7 +477,7 @@ fn entry() {
         let names: Vec<String> = std::env::vars_os()
             .map(|(name, _)| name.to_string_lossy().into_owned())
             .collect();
-        std::fs::write(log, names.join("\n")).unwrap();
+        crate::disk::write(log, names.join("\n")).unwrap();
     }
     if mode == mode::DEAF {
         // SAFETY: setting a signal's disposition to SIG_IGN installs no
@@ -520,11 +496,7 @@ fn entry() {
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
             if let Some(mark) = std::env::var_os(EOF_MARK_ENV) {
-                let mut marked = std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(mark)
-                    .unwrap();
+                let mut marked = crate::disk::append(mark).unwrap();
                 writeln!(marked, "{}", std::process::id()).unwrap();
             }
             std::process::exit(0);
@@ -672,7 +644,7 @@ fn serve(name: String, close_stdout: bool, flood: bool) -> ! {
     let socket = PathBuf::from(std::env::var(SOCKET_ENV).expect("the host sets ANGZARR_SOCKET"));
     let runtime = tokio::runtime::Runtime::new().unwrap();
     runtime.block_on(async move {
-        let _ = std::fs::remove_file(&socket);
+        let _ = crate::disk::remove_file(&socket);
         if close_stdout {
             close_stdout_for_good();
         }
@@ -705,9 +677,6 @@ fn serve(name: String, close_stdout: bool, flood: bool) -> ! {
             kind::PROJECTOR => server
                 .add_service(ComponentServiceServer::new(fake.clone()))
                 .add_service(ProjectorServiceServer::new(fake)),
-            kind::PROCESS_MANAGER => server
-                .add_service(ComponentServiceServer::new(fake.clone()))
-                .add_service(ProcessManagerServiceServer::new(fake)),
             _ => server
                 .add_service(ComponentServiceServer::new(fake.clone()))
                 .add_service(CommandHandlerServiceServer::new(fake)),
@@ -729,10 +698,7 @@ fn close_stdout_for_good() {
     // SAFETY: descriptor 1 is this process's stdout, which nothing else
     // here owns; it is flushed, and closed exactly once.
     drop(unsafe { OwnedFd::from_raw_fd(1) });
-    let null = std::fs::OpenOptions::new()
-        .write(true)
-        .open("/dev/null")
-        .unwrap();
+    let null = crate::disk::for_writing("/dev/null").unwrap();
     std::mem::forget(null);
 }
 
@@ -758,7 +724,7 @@ impl Health for FakeHealth {
         &self,
         request: Request<HealthCheckRequest>,
     ) -> Result<Response<HealthCheckResponse>, Status> {
-        if std::env::var_os(CHECK_HANG_ENV).is_some_and(|path| PathBuf::from(path).exists()) {
+        if std::env::var_os(CHECK_HANG_ENV).is_some_and(crate::disk::exists) {
             std::future::pending::<()>().await;
         }
         let status = self.status.borrow().of(&request.into_inner().service)?;
@@ -872,10 +838,10 @@ impl ComponentService for Fake {
         }
         let env = |name| std::env::var(name).unwrap_or_default();
         let renamed =
-            std::env::var_os(RENAMED_ENV).and_then(|path| std::fs::read_to_string(path).ok());
+            std::env::var_os(RENAMED_ENV).and_then(|path| crate::disk::read_to_string(path).ok());
         // The aggregate it serves: the one it is renamed to
-        // ([`RENAMED_ENV`]), else its component entry's name
-        // ([`AGGREGATE_ENV`]), else its described name.
+        // ([`RENAMED_ENV`]), else [`AGGREGATE_ENV`]'s, else its described
+        // name.
         let aggregate = match (&renamed, env(AGGREGATE_ENV)) {
             (Some(renamed), _) => renamed.clone(),
             (None, named) if !named.is_empty() => named,
@@ -886,11 +852,11 @@ impl ComponentService for Fake {
         });
         let kind = match env(KIND_ENV).as_str() {
             kind::POLICY => Kind::Policy(pb::PolicyDescriptor {
+                shared_facts: Vec::new(),
                 input_aggregates: [env(INPUT_ENV)]
                     .into_iter()
                     .filter(|d| !d.is_empty())
                     .collect(),
-                output_aggregate: env(TARGET_ENV),
                 // What its React and its refusal callback answer
                 // (decisions 14.126 and 14.140).
                 sends: [HOLD, HOLD_TOO_MUCH, SEAT_RELEASED]
@@ -898,11 +864,12 @@ impl ComponentService for Fake {
                     .to_vec(),
             }),
             kind::UPCASTER => Kind::Upcaster(pb::UpcasterDescriptor {
-                aggregate: aggregate.clone(),
+                // The registered name of the component it belongs to.
+                component: renamed.clone().unwrap_or_else(|| self.name.clone()),
                 rules: ["Sit", "Die", "Bad"]
                     .map(|old| pb::UpcastRule {
                         from_type: format!("test.table.v0.{old}"),
-                        to_types: vec!["test.table.v1.Seat".to_string()],
+                        to_type: "test.table.v1.Seat".to_string(),
                     })
                     .to_vec(),
             }),
@@ -911,21 +878,6 @@ impl ComponentService for Fake {
                     .into_iter()
                     .filter(|d| !d.is_empty())
                     .collect(),
-            }),
-            kind::PROCESS_MANAGER => Kind::ProcessManager(pb::ProcessManagerDescriptor {
-                aggregate: aggregate.clone(),
-                state,
-                input_aggregates: [env(INPUT_ENV)]
-                    .into_iter()
-                    .filter(|d| !d.is_empty())
-                    .collect(),
-                starting_types: env(STARTING_ENV)
-                    .split(',')
-                    .filter(|t| !t.is_empty())
-                    .map(str::to_string)
-                    .collect(),
-                events: vec![NOTED.to_string()],
-                ..pb::ProcessManagerDescriptor::default()
             }),
             _ => Kind::Aggregate(pb::AggregateDescriptor {
                 aggregate: aggregate.clone(),
@@ -982,9 +934,13 @@ impl CommandHandlerService for Fake {
         if type_url.ends_with("Die") {
             std::process::exit(7);
         }
+        let event = match type_url.ends_with("Count") {
+            true => count(&request.history.unwrap_or_default())?,
+            false => noted(next),
+        };
         Ok(Response::new(cpb::HandleResponse {
             answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
-                events: vec![noted(next)],
+                events: vec![event],
                 state: None,
             })),
             rules_version: rules_version(),
@@ -1013,14 +969,22 @@ impl CommandHandlerService for Fake {
     }
 }
 
+/// [`counted`] of the events of `history`, its snapshot decoded, if it has
+/// one, as the state this aggregate declares, a message.
+fn count(history: &pb::EventBook) -> Result<Any, Status> {
+    let snapshot = history.snapshot.as_ref();
+    if let Some(state) = snapshot.and_then(|snapshot| snapshot.state.as_ref()) {
+        let kind = angzarr_router::error::PayloadKind::Snapshot;
+        angzarr_router::decode_message::<pb::Sequence>(kind, state)
+            .map_err(|error| angzarr_proto_status::to_status(&error))?;
+    }
+    Ok(counted(history.pages.len(), snapshot.is_some()))
+}
+
 /// Appends `line` to the fake's call log, if it has one.
 fn log(line: &str) {
     if let Some(path) = std::env::var_os(LOG_ENV) {
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
-            .unwrap();
+        let mut file = crate::disk::append(path).unwrap();
         writeln!(file, "{line}").unwrap();
     }
 }
@@ -1028,7 +992,7 @@ fn log(line: &str) {
 /// How many lines of the call log are `line`.
 fn logged(line: &str) -> usize {
     std::env::var_os(LOG_ENV)
-        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|path| crate::disk::read_to_string(path).ok())
         .map_or(0, |text| text.lines().filter(|l| *l == line).count())
 }
 
@@ -1069,23 +1033,18 @@ impl PolicyService for Fake {
         Ok(Response::new(cpb::ReactResponse { outputs }))
     }
 
-    async fn react_to_refusal(
+    async fn handle_refusal(
         &self,
         request: Request<angzarr_router::pb::RefusedCommand>,
-    ) -> Result<Response<cpb::ReactResponse>, Status> {
+    ) -> Result<Response<cpb::HandleRefusalResponse>, Status> {
         let request = request.into_inner();
-        let typed = (request.refusal.as_ref()).map_or(String::new(), |any| any.type_url.clone());
+        let typed = request.refusal.unwrap_or_default().type_url;
         log(&format!("refused {typed}"));
-        let trigger = request.trigger.unwrap_or_default();
-        let root = trigger.cover.and_then(|cover| cover.root);
-        let cause = trigger.pages.first().and_then(|page| page.sequence);
         let refused = (request.command.and_then(|c| c.page))
             .and_then(|page| page.payload)
             .map_or(String::new(), |any| any.type_url);
-        let released =
-            angzarr_router::policy::fact(root, packed(SEAT_RELEASED, refused.into_bytes()));
-        Ok(Response::new(cpb::ReactResponse {
-            outputs: angzarr_router::policy::caused_by(vec![released], cause.unwrap_or_default()),
+        Ok(Response::new(cpb::HandleRefusalResponse {
+            compensation: Some(packed(SEAT_RELEASED, refused.into_bytes())),
         }))
     }
 }
@@ -1120,47 +1079,14 @@ impl ProjectorService for Fake {
                 return Err(fail(tonic::Code::Aborted, "VIEW_STALE"));
             }
         }
-        Ok(Response::new(cpb::ProjectResponse { projection: None }))
+        Ok(Response::new(cpb::ProjectResponse::default()))
     }
 }
 
-#[tonic::async_trait]
-impl ProcessManagerService for Fake {
-    async fn react(
-        &self,
-        request: Request<cpb::ProcessManagerRequest>,
-    ) -> Result<Response<cpb::ProcessManagerResponse>, Status> {
-        let request = request.into_inner();
-        let book = request.events.unwrap_or_default();
-        let next = request.history.as_ref().map_or(0, pb::EventBook::head);
-        let mut events = Vec::new();
-        for (page, next) in book.pages.iter().zip(next..) {
-            let type_url = angzarr_router::page_event(page).map_or("", |a| a.type_url.as_str());
-            log(&format!("handle {type_url}"));
-            events.push(cpb::ProcessManagerEvent {
-                event: Some(noted(next)),
-                cause: page.sequence,
-            });
-        }
-        Ok(Response::new(cpb::ProcessManagerResponse {
-            events,
-            rules_version: rules_version(),
-            ..cpb::ProcessManagerResponse::default()
-        }))
-    }
-
-    async fn react_to_refusal(
-        &self,
-        request: Request<cpb::ProcessManagerReactToRefusalRequest>,
-    ) -> Result<Response<cpb::ProcessManagerResponse>, Status> {
-        let refused = request.into_inner().refused.unwrap_or_default();
-        let typed = (refused.refusal.as_ref()).map_or(String::new(), |any| any.type_url.clone());
-        log(&format!("refused {typed}"));
-        Ok(Response::new(cpb::ProcessManagerResponse {
-            rules_version: rules_version(),
-            ..cpb::ProcessManagerResponse::default()
-        }))
-    }
+/// What a `...Count` answers, handed `events` events, and a snapshot or none.
+pub(crate) fn counted(events: usize, snapshot: bool) -> Any {
+    let told = format!("{events} events, a snapshot: {snapshot}");
+    packed(&noted(0).type_url, told.into_bytes())
 }
 
 /// The one event a command is answered with: `Noted`, its value the
@@ -1194,11 +1120,11 @@ fn status(
 ) -> Status {
     let info = ErrorInfo {
         reason: reason.to_string(),
-        domain: angzarr_router::error::ERROR_INFO_DOMAIN.to_string(),
+        domain: "angzarr.io".to_string(),
         metadata: [(metadata.0.to_string(), metadata.1.to_string())].into(),
     };
     let info = Any {
-        type_url: ERROR_INFO_TYPE_URL.to_string(),
+        type_url: "type.googleapis.com/google.rpc.ErrorInfo".to_string(),
         value: info.encode_to_vec().into(),
     };
     let rpc = RpcStatus {
@@ -1207,4 +1133,51 @@ fn status(
         details: std::iter::once(info).chain(typed).map(Into::into).collect(),
     };
     Status::with_details(code, message, rpc.encode_to_vec().into())
+}
+
+/// The host's time as a test moves it: each sleep is recorded, moves the
+/// clock past it and ends at once, so a wait of any length is the host's
+/// to end and a test sees which waits were asked for.
+pub(crate) struct Virtual {
+    now: std::sync::Mutex<std::time::SystemTime>,
+    slept: std::sync::Mutex<Vec<std::time::Duration>>,
+}
+
+impl Virtual {
+    pub(crate) fn new() -> Virtual {
+        Virtual {
+            now: std::sync::Mutex::new(std::time::UNIX_EPOCH),
+            slept: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Every sleep asked for, in order.
+    pub(crate) fn slept(&self) -> Vec<std::time::Duration> {
+        self.slept.lock().unwrap().clone()
+    }
+}
+
+impl angzarr_embedded::Time for Virtual {
+    fn sleep(
+        &self,
+        after: std::time::Duration,
+    ) -> angzarr_embedded::angzarr_ports::BoxFuture<'_, ()> {
+        self.slept.lock().unwrap().push(after);
+        *self.now.lock().unwrap() += after;
+        Box::pin(std::future::ready(()))
+    }
+
+    fn now(&self) -> angzarr_embedded::Timestamp {
+        angzarr_embedded::Timestamp::UNIX_EPOCH + self.steady()
+    }
+
+    fn steady(&self) -> std::time::Duration {
+        let now = *self.now.lock().unwrap();
+        now.duration_since(std::time::UNIX_EPOCH)
+            .expect("past 1970")
+    }
+
+    fn draw(&self) -> f64 {
+        0.5
+    }
 }

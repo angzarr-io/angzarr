@@ -49,8 +49,8 @@ pub fn register_swapped(
     use angzarr_embedded::GeneratedDescriptors as _;
     let described = |name: &str| descriptors::DESCRIPTORS.descriptor(name);
     registry
-        .aggregate::<adapters::Ledger>(described(names::LEDGERSTATE)?, <adapters::Ledger>::default)?
-        .aggregate::<adapters::Audit>(described(names::AUDITSTATE)?, <adapters::Audit>::default)?
+        .aggregate::<adapters::Ledger>(described(names::LEDGER)?, <adapters::Ledger>::default)?
+        .aggregate::<adapters::Audit>(described(names::AUDIT)?, <adapters::Audit>::default)?
         .projector(
             described(names::LEDGERVIEW)?,
             <adapters::LedgerView>::default(),

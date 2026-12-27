@@ -5,13 +5,18 @@ use crate::angzarr_router::cpb::{
     self, upcast_request, upcasted, UpcastRequest, UpcastResponse, Upcasted,
 };
 use crate::toys::prelude::*;
-use crate::toys::Declares as _;
 use crate::v1::{event_page, EventMeta, EventPage};
-use crate::{pack, EventStore, Failure, KernelError, Misconfigured, Registry, Stream, Upcaster};
+use crate::Settings;
+use crate::{
+    pack, EventStore, Failure, KernelError, Misconfigured, Registry, Stream, Upcaster, WireTime,
+};
+use std::sync::Arc;
+
+use angzarr_ports::Write;
 
 use crate::toys::{
     accepted, account, account_upcaster, at, command, command_id, cover, handle, instant, opened,
-    payloads, ready, registry, registry_with_upcasters, Account, AccountEvent, Edit,
+    payloads, ready, registry, registry_with_upcasters, sref, Account, AccountEvent, Edit,
 };
 
 fn page(sequence: u64, payload: crate::Any) -> EventPage {
@@ -27,31 +32,78 @@ fn page(sequence: u64, payload: crate::Any) -> EventPage {
                 },
             )),
             correlation_id: Some(command_id(sequence as u128)),
-            recorded_at: Some(instant(sequence as i64)),
+            recorded_at: Some(WireTime::of(instant(sequence as i64))),
             rules_version: "v2".to_string(),
         }),
         sequence: Some(crate::v1::Sequence::at(sequence)),
     }
 }
 
-/// The account's rules, as the kernel routes by them.
-fn routes() -> crate::upcast_rules::Routes {
-    crate::upcast_rules::Routes::of(account_upcaster().descriptor().rules)
+/// Why (docs/design/upcasting.md §5, C-1003): an upcaster's rule that fails is
+/// a bug that nobody but a person mends, and every message for its aggregate
+/// fails until then, as it does while a stored old event does not decode. An old
+/// message that does not decode is its sender's mistake, and the sender is told.
+#[test]
+fn a_rule_that_fails_raises_an_alert_and_a_message_it_cannot_read_does_not() {
+    let old = pack(&account::cmd::v0::Credit { euros: 2 });
+    let current = pack(&account::cmd::Deposit { cents: 1 });
+    let garbled = |any: &crate::Any| crate::Any {
+        type_url: any.type_url.clone(),
+        value: vec![0x08].into(),
+    };
+    let damaged = page(0, garbled(&pack(&account::v0::Credited { euros: 1 })));
+    assert_eq!(alerts_of(&[], old.clone()), 1, "the rule fails");
+    assert_eq!(alerts_of(&[], garbled(&old)), 0, "the sender's mistake");
+    assert_eq!(alerts_of(&[damaged], current), 1, "damage");
 }
 
-/// `pages`, lent to [`crate::upcast::upcast_pages`] through `port`, routed
+/// How many alerts the account, holding `stored`, raises at `sent`, which fails
+/// in its upcaster: one whose rule for a command always fails.
+fn alerts_of(stored: &[EventPage], sent: crate::Any) -> usize {
+    let upcaster = Upcaster::new("u", "account")
+        .rule::<account::cmd::v0::Credit, account::cmd::Deposit>(|_| {
+            Err(coded_diagnostic::Report::new("x-no-rate"))
+        })
+        .rule::<account::v0::Credited, account::Deposited>(|credited| {
+            let cents = credited.euros * 100;
+            Ok(account::Deposited { cents })
+        });
+    let mut registry = Registry::new();
+    crate::toys::register::<Account>(&mut registry, upcaster).unwrap();
+    let kernel = crate::Kernel::new(Settings::new(Arc::new(registry)));
+    let account = cover("account", 1);
+    let store = MemoryStore::new();
+    if !stored.is_empty() {
+        let write = Write::append("account", sref(&account), 0, stored);
+        ready(store.write(write)).unwrap();
+    }
+    let logged = crate::testing::Logged::new();
+    let failed = ready(logged.during(kernel.handle_any(&store, command(account, sent), at(1))));
+    let failed = failed.expect_err("it fails");
+    let upcast = matches!(failed, Failure::Kernel(KernelError::Upcast { .. }));
+    assert!(upcast, "{failed}");
+    logged.of(crate::log::HANDLER).len()
+}
+
+/// The account's rules, as the kernel routes by them.
+fn routes() -> angzarr_coordinator_base::Routes {
+    angzarr_coordinator_base::Routes::of(account_upcaster().rules())
+}
+
+/// `pages`, lent to [`angzarr_coordinator_base::upcast_pages`] through `port`, routed
 /// by the account's rules, answered owned.
 fn upcast_through(
-    port: &dyn crate::UpcastPort,
+    port: &dyn cpb::UpcasterService,
     pages: &[EventPage],
 ) -> Result<Vec<EventPage>, crate::UpcastError> {
-    ready(crate::upcast::upcast_pages(
+    ready(angzarr_coordinator_base::upcast_pages(
         port,
         &routes(),
         "account",
         std::borrow::Cow::Borrowed(pages),
     ))
     .map(std::borrow::Cow::into_owned)
+    .map_err(crate::UpcastError::from)
 }
 
 /// An old payload is brought through the rule its type is taken by;
@@ -118,12 +170,15 @@ fn keyed(sequence: u64, payload: crate::Any) -> Upcasted {
 /// A port answering `answer` whatever it is asked.
 struct Answering(Vec<Upcasted>);
 
-impl crate::UpcastPort for Answering {
+impl crate::angzarr_router::cpb::UpcasterService for Answering {
     fn upcast<'a>(
         &'a self,
         _: &'a UpcastRequest,
-    ) -> crate::angzarr_router::send::BoxFuture<'a, Result<UpcastResponse, crate::UpcastError>>
-    {
+        _deadline: crate::angzarr_router::Deadline,
+    ) -> crate::angzarr_router::send::BoxFuture<
+        'a,
+        Result<UpcastResponse, crate::angzarr_router::error::CodedError>,
+    > {
         Box::pin(std::future::ready(Ok(UpcastResponse {
             pages: self.0.clone(),
         })))
@@ -152,6 +207,8 @@ fn pages_are_upcast_by_their_answers_keys_never_their_position() {
     );
 }
 
+/// Why (C-2254): the event that got no answer, or two, is named, so that a person
+/// finds it; of an answer that nobody asked for there is no event to name.
 #[test]
 fn an_answer_whose_keys_are_not_the_pages_sequences_is_the_rules_bug() {
     let pages = [
@@ -159,26 +216,40 @@ fn an_answer_whose_keys_are_not_the_pages_sequences_is_the_rules_bug() {
         page(4, pack(&account::v0::Credited { euros: 2 })),
     ];
     let deposited = || pack(&account::Deposited { cents: 1 });
-    for answer in [
-        vec![keyed(3, deposited())],
-        vec![keyed(3, deposited()), keyed(3, deposited())],
-        vec![keyed(3, deposited()), keyed(5, deposited())],
-        vec![
-            keyed(3, deposited()),
-            Upcasted {
-                key: Some(upcasted::Key::NoSequence(cpb::NoSequence {})),
-                payload: Some(deposited()),
-            },
-        ],
-        vec![
-            keyed(3, deposited()),
-            keyed(4, deposited()),
-            keyed(5, deposited()),
-        ],
+    for (answer, named) in [
+        (vec![keyed(3, deposited())], Some(4)),
+        (vec![keyed(3, deposited()), keyed(3, deposited())], Some(3)),
+        (vec![keyed(3, deposited()), keyed(5, deposited())], None),
+        (
+            vec![
+                keyed(3, deposited()),
+                Upcasted {
+                    key: Some(upcasted::Key::NoSequence(cpb::NoSequence {})),
+                    payload: Some(deposited()),
+                },
+            ],
+            None,
+        ),
+        (
+            vec![
+                keyed(3, deposited()),
+                keyed(4, deposited()),
+                keyed(5, deposited()),
+            ],
+            None,
+        ),
     ] {
+        let bug = crate::UpcastError::AnswerKeys;
+        let bug = match named {
+            None => bug,
+            Some(sequence) => crate::UpcastError::OfEvent {
+                sequence,
+                error: Box::new(bug),
+            },
+        };
         assert_eq!(
             upcast_through(&Answering(answer.clone()), &pages),
-            Err(crate::UpcastError::AnswerKeys),
+            Err(bug),
             "{answer:?}"
         );
     }
@@ -202,7 +273,7 @@ fn a_lone_payload_is_answered_by_one_payload_keyed_no_sequence() {
         std::slice::from_ref(&lone)
     );
     assert_eq!(
-        ready(crate::upcast::upcast_input(
+        ready(angzarr_coordinator_base::upcast_input(
             &Answering(vec![lone.clone()]),
             &routes(),
             "account",
@@ -216,12 +287,13 @@ fn a_lone_payload_is_answered_by_one_payload_keyed_no_sequence() {
         vec![lone.clone(), lone],
     ] {
         assert_eq!(
-            ready(crate::upcast::upcast_input(
+            ready(angzarr_coordinator_base::upcast_input(
                 &Answering(answer.clone()),
                 &routes(),
                 "account",
                 &old
-            )),
+            ))
+            .map_err(crate::UpcastError::from),
             Err(crate::UpcastError::AnswerKeys),
             "{answer:?}"
         );
@@ -230,31 +302,23 @@ fn a_lone_payload_is_answered_by_one_payload_keyed_no_sequence() {
 
 #[test]
 fn a_meta_event_page_is_not_sent_and_kept() {
-    let fork = EventPage {
-        sequence: Some(crate::v1::Sequence::at(0)),
-        body: Some(event_page::Body::MetaEvent(crate::v1::MetaEvent {
-            kind: Some(crate::v1::meta_event::Kind::Created(
-                crate::v1::EditionCreated { parent: None },
-            )),
-        })),
-        meta: None,
-    };
+    let meta = crate::toys::meta_event_page(0);
     let pages = [
-        fork.clone(),
+        meta.clone(),
         page(1, pack(&account::v0::Credited { euros: 1 })),
     ];
     let port = Answering(vec![keyed(1, pack(&account::Deposited { cents: 100 }))]);
     assert_eq!(
         upcast_through(&port, &pages).unwrap(),
         [
-            fork.clone(),
+            meta.clone(),
             page(1, pack(&account::Deposited { cents: 100 }))
         ]
     );
     // Nothing to send: no request, the pages as read.
     assert_eq!(
-        upcast_through(&Answering(vec![]), std::slice::from_ref(&fork)).unwrap(),
-        [fork]
+        upcast_through(&Answering(vec![]), std::slice::from_ref(&meta)).unwrap(),
+        [meta]
     );
 }
 
@@ -309,7 +373,7 @@ fn an_unknown_event_type_fails_replay_naming_it() {
 
 #[test]
 fn an_old_command_is_upcast_then_decided() {
-    let registry = registry_with_upcasters();
+    let registry = Arc::new(registry_with_upcasters());
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 0);
 
@@ -318,27 +382,27 @@ fn an_old_command_is_upcast_then_decided() {
         pack(&account::cmd::v0::Credit { euros: 2 }),
     )
     .id(5);
-    let handled = accepted(handle::<Account>(&store, &registry, old, &at(20)).unwrap());
+    let handled = accepted(handle::<Account>(&store, &registry, old, at(20)).unwrap());
     assert_eq!(
         payloads::<AccountEvent>(&handled.books()),
         [AccountEvent::Deposited(200)]
     );
 
-    let without = crate::toys::registry();
+    let without = Arc::new(crate::toys::registry());
     let old = command(
         cover("account", 1),
         pack(&account::cmd::v0::Credit { euros: 2 }),
     )
     .id(6);
-    let refused = handle::<Account>(&store, &without, old, &at(21))
+    let refused = handle::<Account>(&store, &without, old, at(21))
         .err()
         .unwrap();
     assert!(
         matches!(
             &refused,
             Failure::Kernel(KernelError::Router(e))
-                if e.code == "ANGZARR_REASON_UNKNOWN_COMMAND_TYPE"
-                    && e.extras.get("type_url").map(String::as_str)
+                if e.key == "ANGZARR_REASON_UNKNOWN_COMMAND_TYPE"
+                    && e.args.get("type_url").map(String::as_str)
                         == Some("/toy.account.cmd.v0.Credit")
         ),
         "no upcaster path: ANGZARR_REASON_UNKNOWN_COMMAND_TYPE, naming the type URL: {refused:?}"
@@ -418,7 +482,7 @@ fn a_chain_is_followed_by_type_whatever_the_order_rules_are_registered_in() {
         .rule::<account::v0::Credited, account::v9::Bonus>(|c| {
             Ok(account::v9::Bonus { cents: c.euros })
         })
-        .on_event("toy.account.v9.Bonus", &["toy.account.v9.Bonus"], |any| {
+        .on_event("toy.account.v9.Bonus", "toy.account.v9.Bonus", |any| {
             Ok(any.clone())
         });
     assert_eq!(
@@ -466,14 +530,14 @@ fn an_upcast_rule_reports_its_own_failure_and_bytes_it_cannot_read() {
                 crate::toys::handlers::<crate::toys::Account>(),
             )
             .unwrap();
-        registry
+        Arc::new(registry)
     };
     let store = MemoryStore::new();
     let failure = handle::<Account>(
         &store,
         &registry,
         command(cover("account", 1), old.clone()),
-        &at(1),
+        at(1),
     )
     .err()
     .unwrap();
@@ -555,6 +619,7 @@ fn an_upcaster_taking_a_current_type_is_refused_when_registered() {
         registry.upcast_with("account", same()).err(),
         Some(refusal.clone())
     );
+    let registry = Arc::new(registry);
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 300);
     let deposit = command(
@@ -562,7 +627,7 @@ fn an_upcaster_taking_a_current_type_is_refused_when_registered() {
         pack(&account::cmd::Deposit { cents: 200 }),
     )
     .id(5);
-    let handled = accepted(handle::<Account>(&store, &registry, deposit, &at(20)).unwrap());
+    let handled = accepted(handle::<Account>(&store, &registry, deposit, at(20)).unwrap());
     assert_eq!(
         payloads::<AccountEvent>(&handled.books()),
         [AccountEvent::Deposited(200)],
@@ -588,6 +653,7 @@ fn an_upcaster_taking_a_current_type_is_refused_when_registered() {
 fn an_upcaster_whose_chains_end_in_current_types_is_registered_and_upcasts() {
     let mut registry = registry();
     registry.upcast_with("account", account_upcaster()).unwrap();
+    let registry = Arc::new(registry);
     assert_eq!(registry.check(), Ok(crate::UpcastersChecked::default()));
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 0);
@@ -596,252 +662,21 @@ fn an_upcaster_whose_chains_end_in_current_types_is_registered_and_upcasts() {
         pack(&account::cmd::v0::Credit { euros: 2 }),
     )
     .id(5);
-    let handled = accepted(handle::<Account>(&store, &registry, old, &at(20)).unwrap());
+    let handled = accepted(handle::<Account>(&store, &registry, old, at(20)).unwrap());
     assert_eq!(
         payloads::<AccountEvent>(&handled.books()),
         [AccountEvent::Deposited(200)]
     );
 }
 
-/// Part `sub` of the stored event at `sequence`, `count` on part 0 alone.
-fn part(sequence: u64, sub: u32, count: Option<u32>, payload: crate::Any) -> Upcasted {
-    Upcasted {
-        key: Some(upcasted::Key::Sequence(crate::v1::Sequence {
-            sequence,
-            sub,
-            sub_count: count,
-        })),
-        payload: Some(payload),
-    }
-}
-
-/// `page` as part `sub` of its stored event, `count` on part 0 alone,
-/// holding `payload`: the stored page's meta kept.
-fn part_page(page: &EventPage, sub: u32, count: Option<u32>, payload: crate::Any) -> EventPage {
-    EventPage {
-        sequence: Some(crate::v1::Sequence {
-            sequence: page.plain_sequence(),
-            sub,
-            sub_count: count,
-        }),
-        body: Some(event_page::Body::Event(payload)),
-        ..page.clone()
-    }
-}
-
-/// A split (decision 14.123, upcasting.md §7) answers several payloads for
-/// one stored event, (n, 0) carrying the part count: each part takes the
-/// stored event's place, consecutive and in part order, each keeping its
-/// EventMeta (C-1003). The unsplit event beside it keeps its plain key.
-#[test]
-fn a_split_answer_puts_its_parts_in_the_stored_events_place() {
-    let pages = [
-        page(3, pack(&account::v0::Credited { euros: 1 })),
-        page(4, pack(&account::v0::Credited { euros: 2 })),
-    ];
-    let deposited = |cents| pack(&account::Deposited { cents });
-    let answer = vec![
-        keyed(4, deposited(200)),
-        part(3, 1, None, deposited(2)),
-        part(3, 0, Some(2), deposited(1)),
-    ];
-    let upcast = upcast_through(&Answering(answer), &pages).unwrap();
-    assert_eq!(
-        upcast,
-        [
-            part_page(&pages[0], 0, Some(2), deposited(1)),
-            part_page(&pages[0], 1, None, deposited(2)),
-            page(4, deposited(200)),
-        ]
-    );
-}
-
-/// A split is answered whole or it is the upcaster's rule bug (upcasting.md
-/// §6): a part missing, a count on the wrong part or not the number of
-/// parts.
-#[test]
-fn a_split_not_answered_whole_is_the_rules_bug() {
-    let pages = [page(3, pack(&account::v0::Credited { euros: 1 }))];
-    let deposited = || pack(&account::Deposited { cents: 1 });
-    for answer in [
-        vec![part(3, 0, Some(2), deposited())],
-        vec![
-            part(3, 0, Some(2), deposited()),
-            part(3, 2, None, deposited()),
-        ],
-        vec![part(3, 0, None, deposited()), part(3, 1, None, deposited())],
-        vec![
-            part(3, 0, Some(3), deposited()),
-            part(3, 1, None, deposited()),
-        ],
-        vec![
-            part(3, 0, Some(2), deposited()),
-            part(3, 1, Some(2), deposited()),
-        ],
-    ] {
-        assert_eq!(
-            upcast_through(&Answering(answer.clone()), &pages),
-            Err(crate::UpcastError::AnswerKeys),
-            "{answer:?}"
-        );
-    }
-}
-
-/// An in-process upcaster splits too: a split rule answers the stored
-/// event's parts, and each part goes on through the rules registered after
-/// it, so a part split off may be split again (decision 14.123). A lone
-/// command or fact payload has no sequence to split under: its split is
-/// the rule's bug.
-#[test]
-fn an_upcasters_split_rule_answers_parts_a_later_rule_may_split_again() {
-    let upcaster = Upcaster::new("u", "account")
-        .split::<account::v0::Credited>(
-            &["toy.account.v1.Deposited", "toy.account.v9.Bonus"],
-            |c| {
-                Ok(vec![
-                    pack(&account::Deposited {
-                        cents: c.euros * 100,
-                    }),
-                    pack(&account::v9::Bonus { cents: c.euros }),
-                ])
-            },
-        )
-        .split::<account::v9::Bonus>(&["toy.account.v1.Deposited"], |b| {
-            Ok(vec![
-                pack(&account::Deposited { cents: b.cents }),
-                pack(&account::Deposited { cents: b.cents }),
-            ])
-        });
-    let pages = vec![
-        page(0, pack(&account::v0::Credited { euros: 2 })),
-        page(1, pack(&account::Deposited { cents: 7 })),
-    ];
-    let answer = upcaster
-        .dispatch(&UpcastRequest {
-            aggregate: "account".to_string(),
-            input: Some(pages_of(pages.clone())),
-        })
-        .unwrap();
-    let deposited = |cents| pack(&account::Deposited { cents });
-    assert_eq!(
-        upcaster.upcast_parts(&pack(&account::v0::Credited { euros: 2 })),
-        Ok(vec![deposited(200), deposited(2), deposited(2)]),
-        "a stored event's parts, in order"
-    );
-    assert_eq!(
-        answer.pages,
-        [
-            part(0, 0, Some(3), deposited(200)),
-            part(0, 1, None, deposited(2)),
-            part(0, 2, None, deposited(2)),
-            keyed(1, deposited(7)),
-        ]
-    );
-    let split_routes = crate::upcast_rules::Routes::of(upcaster.descriptor().rules);
-    let upcast = ready(crate::upcast::upcast_pages(
-        &upcaster,
-        &split_routes,
-        "account",
-        std::borrow::Cow::Borrowed(&pages[..]),
-    ))
-    .unwrap();
-    assert_eq!(upcast.len(), 4, "three parts, then the unsplit event");
-    assert!(upcaster
-        .dispatch(&UpcastRequest {
-            aggregate: "account".to_string(),
-            input: Some(upcast_request::Input::LonePayload(pack(
-                &account::v0::Credited { euros: 2 }
-            ))),
-        })
-        .is_err());
-}
-
-/// A split into no parts would drop a stored event (a merge, which is
-/// deferred: upcasting.md section 7), leaving its page's sequence
-/// unanswered, which is a rule bug (section 6): the request is refused at
-/// the rule, naming its source type, never answered short.
-#[test]
-fn a_split_into_no_parts_is_the_rules_bug() {
-    let empty = Upcaster::new("u", "account")
-        .split::<account::v0::Credited>(&["toy.account.v1.Deposited"], |_| Ok(vec![]));
-    let request = UpcastRequest {
-        aggregate: "account".to_string(),
-        input: Some(pages_of(vec![page(
-            0,
-            pack(&account::v0::Credited { euros: 1 }),
-        )])),
-    };
-    assert_eq!(
-        empty.dispatch(&request),
-        Err(crate::UpcastError::LoneSplit {
-            source: "toy.account.v0.Credited".to_string(),
-            parts: 0,
-        })
-    );
-}
-
-/// The account's upcaster splitting an old Credited into the deposit in
-/// cents and a one-cent bonus deposit.
-fn splitting_account_upcaster() -> Upcaster {
-    Upcaster::new("account-upcaster", "account").split::<account::v0::Credited>(
-        &["toy.account.v1.Deposited"],
-        |c| {
-            Ok(vec![
-                pack(&account::Deposited {
-                    cents: c.euros * 100,
-                }),
-                pack(&account::Deposited { cents: 1 }),
-            ])
-        },
-    )
-}
-
 /// A stored event's page at `sequence`, recorded at `seconds`.
 fn stored_at(sequence: u64, seconds: i64, payload: crate::Any) -> EventPage {
     let mut page = page(sequence, payload);
     if let Some(meta) = page.meta.as_mut() {
-        meta.recorded_at = Some(instant(seconds));
+        meta.recorded_at = Some(WireTime::of(instant(seconds)));
     }
     page
 }
-
-/// A typed stream folds a split event's parts in part order, each with
-/// its part's identity, and counts the stored event once in its length
-/// (decision 14.123).
-#[test]
-fn a_typed_stream_folds_each_part_of_a_split_event() {
-    let mut registry = Registry::new();
-    crate::toys::register::<Account>(&mut registry, splitting_account_upcaster()).unwrap();
-    let log = [
-        stored_at(0, 1, pack(&account::Opened {})),
-        stored_at(1, 2, pack(&account::v0::Credited { euros: 3 })),
-        stored_at(2, 3, pack(&account::Deposited { cents: 5 })),
-    ];
-    let stream = Stream::<Account>::replay(cover("account", 1), &log, &registry)
-        .ready()
-        .unwrap();
-    assert_eq!(stream.state().cents, 306);
-    assert_eq!(stream.len(), 3, "three stored events, one of them split");
-    let at: Vec<_> = stream.events().iter().map(|e| e.at()).collect();
-    let part = |sub, sub_count| crate::v1::Sequence {
-        sequence: 1,
-        sub,
-        sub_count,
-    };
-    assert_eq!(
-        at,
-        [
-            crate::v1::Sequence::at(0),
-            part(0, Some(2)),
-            part(1, None),
-            crate::v1::Sequence::at(2)
-        ]
-    );
-}
-
-/// `Upcaster` as a sidecar serves one: a port the kernel awaits, never
-/// taken for an in-process upcaster.
-struct Sidecar(Upcaster);
 
 /// The account's sidecar's answer to `Describe`, with `upcaster`'s rules
 /// (decision 14.155).
@@ -850,40 +685,25 @@ fn described(upcaster: &Upcaster) -> crate::v1::ComponentDescriptor {
         name: "account".to_string(),
         rules_version: "v2".to_string(),
         kind: Some(crate::v1::component_descriptor::Kind::Upcaster(
-            upcaster.descriptor(),
+            crate::v1::UpcasterDescriptor {
+                component: "account".to_string(),
+                rules: upcaster.rules(),
+            },
         )),
     }
 }
 
-/// `upcaster`, served as the account's sidecar, registered with `registry`
-/// and described, as its coordinator describes it at start-up.
-fn sidecar(registry: &mut Registry, upcaster: Upcaster) -> crate::UpcasterDescription {
-    let descriptor = described(&upcaster);
-    let description =
-        (registry.upcast_sidecar("account", "account-sidecar", Sidecar(upcaster))).unwrap();
-    description.replace(descriptor).unwrap();
-    description
-}
-
-impl crate::UpcastPort for Sidecar {
-    fn upcast<'a>(
-        &'a self,
-        request: &'a UpcastRequest,
-    ) -> crate::angzarr_router::send::BoxFuture<'a, Result<UpcastResponse, crate::UpcastError>>
-    {
-        Box::pin(std::future::ready(self.0.dispatch(request)))
-    }
-}
-
-/// A load reads through the aggregate's sidecar as the command path
-/// does, a split's parts with it: the stream folds each part in part
-/// order and counts the stored event once, as a replay through the same
-/// rules in process does.
+/// A load reads through the aggregate's sidecar as the command path does:
+/// the stream folds each stored event once, in its current shape and at its
+/// own sequence, as a replay through the same rules in process does.
 #[test]
-fn a_load_through_a_sidecar_folds_each_part_of_a_split_event() {
+fn a_load_through_a_sidecar_folds_what_a_replay_in_process_folds() {
     let mut registry = Registry::new();
     crate::toys::register::<Account>(&mut registry, Upcaster::new("u", "account")).unwrap();
-    sidecar(&mut registry, splitting_account_upcaster());
+    let description =
+        (registry.upcast_sidecar("account", "account-sidecar", account_upcaster())).unwrap();
+    description.replace(described(&account_upcaster())).unwrap();
+    let registry = Arc::new(registry);
     let log = [
         stored_at(0, 1, pack(&account::Opened {})),
         stored_at(1, 2, pack(&account::v0::Credited { euros: 3 })),
@@ -894,98 +714,17 @@ fn a_load_through_a_sidecar_folds_each_part_of_a_split_event() {
     (store.write(Write::append("account", sref(&account), 0, &log)))
         .ready()
         .unwrap();
-    let (stream, head) = (crate::Kernel::new(&registry).load::<Account, _>(&store, &account))
+    let (stream, head) = (crate::Kernel::new(Settings::new(registry.clone()))
+        .load::<Account, _>(&store, &account))
+    .ready()
+    .unwrap();
+    assert_eq!((stream.state().cents, stream.len(), head), (305, 3, 3));
+    let at: Vec<u64> = stream.events().iter().map(|e| e.sequence()).collect();
+    assert_eq!(at, [0, 1, 2]);
+    let replayed = Stream::<Account>::replay(account, &log, &registry_with_upcasters())
         .ready()
         .unwrap();
-    assert_eq!((stream.state().cents, stream.len(), head), (306, 3, 3));
-    let mut in_process = Registry::new();
-    crate::toys::register::<Account>(&mut in_process, splitting_account_upcaster()).unwrap();
-    let replayed = Stream::<Account>::replay(account, &log, &in_process)
-        .ready()
-        .unwrap();
-    assert_eq!(
-        stream.events(),
-        replayed.events(),
-        "each part, as replay folds it"
-    );
-}
-
-/// A policy is handed every part of a split event, and each part's output
-/// names its own part as its cause, so the two outputs' derived ids differ
-/// and neither is deduplicated away as the other's (C-1005); its position
-/// passes the stored event once, after every part (C-1006).
-#[test]
-fn a_policy_reacts_to_each_part_of_a_split_event_and_passes_it_once() {
-    use crate::toys::{caught_up, ledger, Bookkeeping, Ledger};
-    let plain = registry_with_upcasters();
-    let mut registry = Registry::new();
-    crate::toys::register::<Account>(&mut registry, splitting_account_upcaster()).unwrap();
-    crate::toys::register::<Ledger>(&mut registry, Upcaster::new("l", "ledger")).unwrap();
-    registry.declared_policy(Bookkeeping).unwrap();
-    let store = MemoryStore::new();
-    let account = cover("account", 1);
-    opened(&store, &plain, 1, 0);
-    caught_up(&store, &registry, &account);
-    let credited = [stored_at(2, 20, pack(&account::v0::Credited { euros: 3 }))];
-    store
-        .write(Write::append("account", sref(&account), 2, &credited))
-        .ready()
-        .unwrap();
-
-    let log = crate::MemoryDeadLetters::new();
-    let kernel = crate::Kernel::new(&registry).log_with(&log);
-    crate::toys::triggered(&kernel, &store, "bookkeeping", &at(30));
-
-    let ledger_cover = crate::v1::Cover {
-        aggregate: "ledger".to_string(),
-        root: Some(crate::toys::ledger_root()),
-        edition: None,
-    };
-    let recorded = pages(&store, &ledger_cover);
-    assert_eq!(
-        payloads::<ledger::Recorded>(&[crate::v1::EventBook {
-            pages: recorded.clone(),
-            ..Default::default()
-        }]),
-        [
-            ledger::Recorded {
-                source_sequence: 2,
-                cents: 300
-            },
-            ledger::Recorded {
-                source_sequence: 2,
-                cents: 1
-            }
-        ],
-        "one command per part, in part order"
-    );
-    let causes: Vec<_> = recorded
-        .iter()
-        .map(
-            |page| match page.meta.as_ref().and_then(|m| m.causation.clone()) {
-                Some(crate::v1::event_meta::Causation::Command(cause)) => cause,
-                other => panic!("a command's events: {other:?}"),
-            },
-        )
-        .collect();
-    assert_ne!(
-        causes[0].command_id, causes[1].command_id,
-        "never deduplicated"
-    );
-    let triggers: Vec<_> = causes
-        .iter()
-        .map(|cause| match &cause.provenance {
-            Some(crate::v1::command_cause::Provenance::Produced(produced)) => produced
-                .causation
-                .as_ref()
-                .and_then(|trigger| trigger.sequence)
-                .map(|at| (at.sequence, at.sub)),
-            other => panic!("produced: {other:?}"),
-        })
-        .collect();
-    assert_eq!(triggers, [Some((2, 0)), Some((2, 1))]);
-    assert_eq!(position(&store, "bookkeeping", &account), 3, "past it once");
-    assert!(log.lines().is_empty(), "{:?}", log.lines());
+    assert_eq!(stream.events(), replayed.events());
 }
 
 /// The payload buffer of `page`'s event: the same address after an upcast
@@ -1087,8 +826,7 @@ fn replay_resume_and_fixtures_read_through_a_sidecar_upcaster() {
     let mut registry = Registry::new();
     crate::toys::register::<Account>(&mut registry, Upcaster::new("u", "account")).unwrap();
     let description =
-        (registry.upcast_sidecar("account", "account-sidecar", Sidecar(account_upcaster())))
-            .unwrap();
+        (registry.upcast_sidecar("account", "account-sidecar", account_upcaster())).unwrap();
     let log = vec![
         stored_at(0, 1, pack(&account::Opened {})),
         stored_at(1, 2, pack(&account::v0::Credited { euros: 3 })),

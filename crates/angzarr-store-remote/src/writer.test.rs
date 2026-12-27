@@ -15,15 +15,18 @@ use angzarr_proto_transport_distributed::v1::event_stream_service_server::{
     EventStreamService, EventStreamServiceServer,
 };
 use angzarr_proto_transport_distributed::v1::{
-    query, subscribe_request, AggregateFrom, CorrelationQuery, ListStreamsRequest, Query,
-    SequenceRange, StreamHead, SubscribeRequest,
+    query, subscribe_request, subscribe_response, AggregateFrom, Connected, ListStreamsRequest,
+    Query, SequenceRange, StreamHead, SubscribeRequest, SubscribeResponse,
 };
 use tonic::codegen::tokio_stream::{self, Stream, StreamExt};
 use tonic::transport::server::TcpIncoming;
 use tonic::transport::{Endpoint, Server};
 use tonic::{Request, Response, Status};
 
-use crate::{Bearer, RemoteStore};
+use tonic::service::Interceptor;
+use tonic::transport::Channel;
+
+use crate::RemoteStore;
 
 type Answers<T> = Pin<Box<dyn Stream<Item = Result<T, Status>> + Send>>;
 
@@ -72,7 +75,8 @@ impl Writer {
         self.held.lock().unwrap().streams.push((stream, pages));
     }
 
-    /// The next `Subscribe` answers `books`, then goes on as `then`.
+    /// The next `Subscribe` is opened and answers `books`, then goes on as
+    /// `then`.
     pub fn answers(&self, books: Vec<EventBook>, then: Then) {
         self.held.lock().unwrap().script.push_back((books, then));
     }
@@ -104,19 +108,32 @@ impl Writer {
         held.asked.push(asked);
     }
 
-    /// Served on loopback; a store reaching it, presenting `bearer`. The
+    /// Served on loopback; a store reaching it, its calls as they are. The
     /// server lives as long as the test's runtime.
-    pub async fn serve(&self, bearer: Option<Bearer>) -> RemoteStore {
+    pub async fn serve(&self) -> RemoteStore {
+        RemoteStore::new(self.channel())
+    }
+
+    /// Served on loopback; a store reaching it, every call through
+    /// `interceptor`.
+    pub async fn serve_intercepted<I: Interceptor + Clone>(
+        &self,
+        interceptor: I,
+    ) -> RemoteStore<I> {
+        RemoteStore::intercepted(self.channel(), interceptor)
+    }
+
+    /// Served on loopback; a channel to it.
+    fn channel(&self) -> Channel {
         let incoming = TcpIncoming::bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let address = incoming.local_addr().unwrap();
         let router = Server::builder()
             .add_service(EventQueryServiceServer::new(self.clone()))
             .add_service(EventStreamServiceServer::new(self.clone()));
         tokio::spawn(router.serve_with_incoming(incoming));
-        let channel = Endpoint::from_shared(format!("http://{address}"))
+        Endpoint::from_shared(format!("http://{address}"))
             .unwrap()
-            .connect_lazy();
-        RemoteStore::new(channel, bearer)
+            .connect_lazy()
     }
 }
 
@@ -166,25 +183,18 @@ impl EventQueryService for Writer {
         else {
             return Ok(Response::new(answering(Vec::new(), Then::End)));
         };
+        let selected = pages.iter().filter(|page| within(page, range.as_ref()));
+        let selected: Vec<EventPage> = selected.cloned().collect();
+        // As the reads engine answers: after the last of them, or the head.
+        let next = selected.last().or(pages.last());
+        let next = next.map_or(0, |last| last.plain_sequence() + 1);
         let book = EventBook {
             cover: Some(stream.clone()),
-            pages: (pages.iter())
-                .filter(|page| within(page, range.as_ref()))
-                .cloned()
-                .collect(),
-            next_sequence: Some(Sequence::at(pages.len() as u64)),
+            pages: selected,
+            next_sequence: Some(Sequence::at(next)),
             ..EventBook::default()
         };
         Ok(Response::new(answering(vec![book], Then::End)))
-    }
-
-    type GetCorrelatedEventsStream = Answers<EventBook>;
-
-    async fn get_correlated_events(
-        &self,
-        _: Request<CorrelationQuery>,
-    ) -> Result<Response<Self::GetCorrelatedEventsStream>, Status> {
-        Err(Status::unimplemented("not a subscriber's call"))
     }
 
     type ListStreamsStream = Answers<StreamHead>;
@@ -199,7 +209,7 @@ impl EventQueryService for Writer {
             .filter(|(cover, _)| aggregate.as_ref().is_none_or(|d| *d == cover.aggregate))
             .map(|(cover, pages)| StreamHead {
                 cover: Some(cover.clone()),
-                next_sequence: Some(Sequence::at(pages.len() as u64)),
+                last_sequence: (pages.last()).map(|page| Sequence::at(page.plain_sequence())),
             })
             .collect();
         Ok(Response::new(answering(heads, Then::End)))
@@ -208,7 +218,7 @@ impl EventQueryService for Writer {
 
 #[tonic::async_trait]
 impl EventStreamService for Writer {
-    type SubscribeStream = Answers<EventBook>;
+    type SubscribeStream = Answers<SubscribeResponse>;
 
     async fn subscribe(
         &self,
@@ -222,7 +232,13 @@ impl EventStreamService for Writer {
         let next = self.held.lock().unwrap().script.pop_front();
         match next.unwrap_or((Vec::new(), Then::Hold)) {
             (_, Then::Refuse) => Err(Status::permission_denied("no longer yours")),
-            (books, then) => Ok(Response::new(answering(books, then))),
+            (books, then) => {
+                let connected = subscribe_response::What::Connected(Connected {});
+                let books = books.into_iter().map(subscribe_response::What::Events);
+                let answers = std::iter::once(connected).chain(books);
+                let answers = answers.map(|what| SubscribeResponse { what: Some(what) });
+                Ok(Response::new(answering(answers.collect(), then)))
+            }
         }
     }
 }

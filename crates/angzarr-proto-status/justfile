@@ -1,0 +1,33 @@
+# angzarr-proto-status: a coded error to and from a gRPC status, on
+# angzarr-proto's messages. A member of the angzarr workspace: every recipe
+# names this package, and --locked means the workspace's Cargo.lock.
+# Runs on the host (`just -f crates/angzarr-proto-status/justfile check`).
+
+# Format check, build, lint and test
+check: check-untested tests
+
+# Every check but running the tests, the tests' build included: a failure
+# here is never a red test
+check-untested: fmt-check build lint build-tests
+
+# Run the tests: a failure here is a red test
+tests: test
+
+fmt:
+    cargo fmt -p angzarr-proto-status
+
+fmt-check:
+    cargo fmt -p angzarr-proto-status --check
+
+build:
+    cargo build --locked -p angzarr-proto-status
+
+lint:
+    cargo clippy --locked -p angzarr-proto-status --all-targets -- -D warnings
+
+test:
+    cargo test --locked -p angzarr-proto-status
+
+# Build the tests without running them
+build-tests:
+    cargo test --locked -p angzarr-proto-status --no-run

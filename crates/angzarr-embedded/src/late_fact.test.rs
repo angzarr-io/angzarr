@@ -5,6 +5,7 @@
 //! between a fact and the aggregate's `ingest`. These tests exist to fail if
 //! the kernel ever refuses such a fact before the aggregate has decided.
 use crate::toys::prelude::*;
+use std::sync::Arc;
 
 use std::convert::Infallible;
 
@@ -101,7 +102,7 @@ pub enum RunEvent {
 }
 
 impl Payload for RunCmd {
-    fn to_any(&self) -> Any {
+    fn into_any(self) -> Any {
         match self {
             RunCmd::Start => pack(&Start {}),
             RunCmd::End => pack(&End {}),
@@ -126,8 +127,8 @@ impl RunCmd {
 }
 
 impl Payload for Outcome {
-    fn to_any(&self) -> Any {
-        pack(self)
+    fn into_any(self) -> Any {
+        pack(&self)
     }
 
     fn from_any(any: &Any) -> Result<Self, PayloadError> {
@@ -140,11 +141,11 @@ impl Payload for Outcome {
 }
 
 impl Payload for RunEvent {
-    fn to_any(&self) -> Any {
+    fn into_any(self) -> Any {
         match self {
             RunEvent::Started => pack(&Started {}),
             RunEvent::Ended => pack(&Ended {}),
-            RunEvent::Recorded(r) => pack(r),
+            RunEvent::Recorded(r) => pack(&r),
         }
     }
 
@@ -227,17 +228,17 @@ fn outcome(turn: &str) -> ReferenceBook {
         Outcome {
             turn: turn.to_string(),
         }
-        .to_any(),
+        .into_any(),
         turn,
     )
 }
 
-fn say(store: &MemoryStore, registry: &Registry, cmd: RunCmd, id: u128, seconds: i64) {
+fn say(store: &MemoryStore, registry: &Arc<Registry>, cmd: RunCmd, id: u128, seconds: i64) {
     handle::<Run>(
         store,
         registry,
-        command(cover("run", 1), cmd.to_any()).id(id),
-        &at(seconds),
+        command(cover("run", 1), cmd.into_any()).id(id),
+        at(seconds),
     )
     .unwrap();
 }
@@ -254,11 +255,11 @@ fn recorded(books: &[crate::v1::EventBook]) -> Vec<Recorded> {
 
 #[test]
 fn a_fact_on_an_ended_stream_is_recorded_when_the_aggregate_accepts_it() {
-    let (registry, store) = (registry(), MemoryStore::new());
+    let (registry, store) = (Arc::new(registry()), MemoryStore::new());
     say(&store, &registry, RunCmd::Start, 1, 10);
     say(&store, &registry, RunCmd::End, 2, 11);
 
-    let handled = record::<Run>(&store, &registry, outcome("t1"), &at(12)).unwrap();
+    let handled = record::<Run>(&store, &registry, outcome("t1"), at(12)).unwrap();
 
     assert_eq!(
         recorded(&handled.books()),
@@ -277,15 +278,15 @@ fn a_fact_on_an_ended_stream_is_recorded_when_the_aggregate_accepts_it() {
 
 #[test]
 fn a_fact_arriving_after_further_events_and_a_stale_clock_is_still_decided_by_the_aggregate() {
-    let (registry, store) = (registry(), MemoryStore::new());
+    let (registry, store) = (Arc::new(registry()), MemoryStore::new());
     say(&store, &registry, RunCmd::Start, 1, 10);
     say(&store, &registry, RunCmd::End, 2, 11);
-    record::<Run>(&store, &registry, outcome("t1"), &at(40)).unwrap();
+    record::<Run>(&store, &registry, outcome("t1"), at(40)).unwrap();
 
     // A fact's book carries no expected sequence (a `ReferenceBook` has no
     // Handling), so no stale one can refuse it; its instant is behind the
     // stream's last.
-    let handled = record::<Run>(&store, &registry, outcome("t2"), &at(5)).unwrap();
+    let handled = record::<Run>(&store, &registry, outcome("t2"), at(5)).unwrap();
 
     assert_eq!(
         recorded(&handled.books()),

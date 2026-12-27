@@ -47,14 +47,20 @@ pub enum SqlError {
     /// change token that could miss a commit, or an open a call pays for,
     /// so it is refused.
     ConnectionLost,
+    /// The file at the store's path is another store's: its identity is
+    /// not the one the store's own connections read. The store's file was
+    /// moved or replaced under it, and what it writes lands in the file
+    /// moved away.
+    AnotherStore,
     /// A stored root of `length` bytes, not a UUID's 16.
     BadRoot { length: usize },
-    /// A dead letter's stored place, of `kind` and `length` bytes: neither
-    /// a sequence (kind 0, eight bytes) nor a command id (kind 1, sixteen).
-    BadDeadLetterPlace { kind: u64, length: usize },
-    /// A dead letter's replay whose stored outcome names no
-    /// `ReplayOutcome`.
-    BadReplayOutcome { outcome: String },
+    /// The store's stored identity, of `length` bytes, not a UUID's 16.
+    BadIdentity { length: usize },
+    /// The migration ledger's `installed_on` of migration `version`, not
+    /// SQLite's `YYYY-MM-DD HH:MM:SS`.
+    BadInstalledOn { version: u64, installed_on: String },
+    /// A stored value in `column` that is none that the store writes there.
+    BadColumn { column: String },
 }
 
 impl SqlError {
@@ -67,9 +73,11 @@ impl SqlError {
             SqlError::DamagedFile { .. } => code!("damaged-file"),
             SqlError::NoDataVersion => code!("no-data-version"),
             SqlError::ConnectionLost => code!("connection-lost"),
+            SqlError::AnotherStore => code!("another-store"),
             SqlError::BadRoot { .. } => code!("bad-root"),
-            SqlError::BadDeadLetterPlace { .. } => code!("bad-dead-letter-place"),
-            SqlError::BadReplayOutcome { .. } => code!("bad-replay-outcome"),
+            SqlError::BadIdentity { .. } => code!("bad-identity"),
+            SqlError::BadInstalledOn { .. } => code!("bad-installed-on"),
+            SqlError::BadColumn { .. } => code!("bad-column"),
         }
     }
 
@@ -89,15 +97,20 @@ impl SqlError {
             SqlError::DamagedFile { errno, detail } => {
                 vec![("errno", Arg::Uint(*errno)), text(detail)]
             }
-            SqlError::NoDataVersion | SqlError::ConnectionLost => Vec::new(),
-            SqlError::BadRoot { length } => vec![("length", Arg::Uint(*length as u64))],
-            SqlError::BadDeadLetterPlace { kind, length } => vec![
-                ("kind", Arg::Uint(*kind)),
-                ("length", Arg::Uint(*length as u64)),
-            ],
-            SqlError::BadReplayOutcome { outcome } => {
-                vec![("outcome", Arg::Str(outcome.clone()))]
+            SqlError::NoDataVersion | SqlError::ConnectionLost | SqlError::AnotherStore => {
+                Vec::new()
             }
+            SqlError::BadRoot { length } | SqlError::BadIdentity { length } => {
+                vec![("length", Arg::Uint(*length as u64))]
+            }
+            SqlError::BadInstalledOn {
+                version,
+                installed_on,
+            } => vec![
+                ("version", Arg::Uint(*version)),
+                ("installed_on", Arg::Str(installed_on.clone())),
+            ],
+            SqlError::BadColumn { column } => vec![("column", Arg::Str(column.clone()))],
         }
     }
 
@@ -223,10 +236,15 @@ pub fn errors() -> Vec<SqlError> {
         },
         SqlError::NoDataVersion,
         SqlError::ConnectionLost,
+        SqlError::AnotherStore,
         SqlError::BadRoot { length: 3 },
-        SqlError::BadDeadLetterPlace { kind: 0, length: 2 },
-        SqlError::BadReplayOutcome {
-            outcome: "REPLAY_OUTCOME_LOST".to_string(),
+        SqlError::BadIdentity { length: 3 },
+        SqlError::BadInstalledOn {
+            version: 4,
+            installed_on: "yesterday".to_string(),
+        },
+        SqlError::BadColumn {
+            column: "event".to_string(),
         },
     ])
 }
@@ -299,6 +317,10 @@ impl Driven for sea_query::error::Error {}
 
 impl Driven for &str {}
 
+/// SQLite's result code for a statement that its schema does not allow: no such
+/// table or column, or one too many.
+pub(crate) const SQLITE_ERROR: u64 = 1;
+
 /// The class of SQLite's failure, by its extended result code (decision
 /// 14.164; angzarr-project's `health.md` §5, the reference adapter's
 /// table, after [rescode](https://www.sqlite.org/rescode.html)).
@@ -311,6 +333,9 @@ enum Class {
     /// Only a reopen mends it: the file moved (READONLY_DBMOVED), or a
     /// failed fsync (IOERR_FSYNC), after which no success is trusted.
     Lost,
+    /// The row is past SQLite's limit on one (TOOBIG): the same bytes are
+    /// refused every time, others land.
+    TooLarge,
     /// The content is not what was written: a short read (a truncated
     /// file), a corrupt filesystem, CORRUPT, NOTADB.
     Damaged,
@@ -328,19 +353,32 @@ fn class(code: u64) -> Class {
     match code {
         SQLITE_READONLY_DBMOVED | SQLITE_IOERR_FSYNC => Class::Lost,
         SQLITE_IOERR_SHORT_READ | SQLITE_IOERR_CORRUPTFS => Class::Damaged,
-        // FULL, IOERR, READONLY, CANTOPEN; CORRUPT, NOTADB.
+        // FULL, IOERR, READONLY, CANTOPEN; CORRUPT, NOTADB; TOOBIG.
         _ => match code & 0xff {
             13 | 10 | 8 | 14 => Class::Unwritable,
             11 | 26 => Class::Damaged,
+            18 => Class::TooLarge,
             _ => Class::Transient,
         },
+    }
+}
+
+/// Why the store did not answer in what format it is: SQLite finding no such
+/// table or column in its ledger or its stamp says that it is in one that this
+/// build cannot ask, which no later try changes; any other failure is as
+/// `otherwise` says.
+pub(crate) fn unasked<E: Driven>(error: E, otherwise: fn(E) -> StoreError) -> StoreError {
+    match error.errno() {
+        Some(SQLITE_ERROR) => StoreError::FormatChanged,
+        _ => otherwise(error),
     }
 }
 
 /// The database's failure, as the port's, in its class (decision 14.164):
 /// contention, or a driver failure with no code of SQLite's, transient; the
 /// medium refusing unwritable; a moved file or a failed fsync lost; a
-/// short read, a corrupt filesystem or file damaged. The cause carries the
+/// short read, a corrupt filesystem or file damaged; a row past SQLite's limit
+/// too large. The cause carries the
 /// driver's whole code and its text.
 pub(crate) fn unavailable(error: impl Driven) -> StoreError {
     let errno = error.errno();
@@ -352,6 +390,7 @@ pub(crate) fn unavailable(error: impl Driven) -> StoreError {
     match errno.map_or(Class::Transient, class) {
         Class::Transient => StoreError::transient(cause),
         Class::Unwritable => StoreError::unwritable(cause),
+        Class::TooLarge => StoreError::TooLarge { cause },
         Class::Lost => StoreError::Lost { cause },
         Class::Damaged => StoreError::Damaged { cause },
     }
@@ -362,6 +401,28 @@ pub(crate) fn unavailable(error: impl Driven) -> StoreError {
 pub(crate) fn bad_root(length: usize) -> StoreError {
     StoreError::Damaged {
         cause: SqlError::BadRoot { length }.cause(),
+    }
+}
+
+/// A stored value in `column` that is none that the store writes there.
+pub(crate) fn bad_column(column: &str) -> Cause {
+    let column = column.to_string();
+    SqlError::BadColumn { column }.cause()
+}
+
+/// The store's stored identity of `length` bytes, not 16: the content is
+/// not what was written, damage.
+pub(crate) fn bad_identity(length: usize) -> StoreError {
+    StoreError::Damaged {
+        cause: SqlError::BadIdentity { length }.cause(),
+    }
+}
+
+/// The file at the store's path another store's, found by a test write:
+/// only a reopen mends it.
+pub(crate) fn another_store() -> StoreError {
+    StoreError::Lost {
+        cause: SqlError::AnotherStore.cause(),
     }
 }
 
@@ -403,14 +464,8 @@ pub(crate) fn damaged(errno: u64, detail: String) -> StoreError {
 }
 
 /// A stored value that does not decode (`Recovery::Bug`, as `Unreadable`),
-/// with prost's text.
-pub(crate) fn undecodable(error: prost::DecodeError) -> Cause {
-    undecodable_text(error.to_string())
-}
-
-/// [`undecodable`] with the decoder's words already text (a wire version's
-/// load, which carries prost's text as a string).
-pub(crate) fn undecodable_text(detail: String) -> Cause {
+/// with the decoder's text.
+pub(crate) fn undecodable(detail: String) -> Cause {
     SqlError::Undecodable { detail }.cause()
 }
 

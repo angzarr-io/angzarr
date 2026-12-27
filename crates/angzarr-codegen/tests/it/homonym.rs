@@ -1,12 +1,10 @@
 //! The homonym fixture (`tests/fixtures/homonym`): two aggregates, in two
-//! packages, each recording an event named `Created`, and a projector and a
-//! policy consuming both.
+//! packages, each recording an event named `Created`, and a projector
+//! following both.
 
 use crate::common;
 
-use angzarr_codegen::{
-    ScaffoldConfig, adapters, adapters_with, descriptors_rs, scaffold, scaffold_with, warnings,
-};
+use angzarr_codegen::{adapters, adapters_with, descriptors_rs, scaffold, scaffold_with, warnings};
 use common::*;
 
 const ORDERS: &str = "homonym/orders/v1/orders.proto";
@@ -14,7 +12,7 @@ const PAYMENTS: &str = "homonym/payments/v1/payments.proto";
 const LEDGER: &str = "homonym/ledger/v1/ledger.proto";
 
 /// Each package's Rust path, so the generation reaches its handlers: the
-/// ledger's consumers name the other packages' events.
+/// ledger's projector names the other packages' events.
 const PATHS: &[(&str, &str)] = &[
     ("homonym.orders.v1", "crate::orders"),
     ("homonym.payments.v1", "crate::payments"),
@@ -35,15 +33,11 @@ fn test_a_consumer_of_two_events_of_one_short_name_is_refused_naming_both() {
     let set = descriptors(&all);
     let want = "ANGZARR_REASON_GENERATED_NAME_TAKEN name=created \
                 first=homonym.orders.v1.Created second=homonym.payments.v1.Created";
-    let config = ScaffoldConfig::default();
     let refusals = [
-        (
-            "scaffold",
-            scaffold_with(&set, &all, PATHS, PATHS, &config).err(),
-        ),
+        ("scaffold", scaffold_with(&set, &all, PATHS, PATHS).err()),
         (
             "scaffold alone",
-            scaffold_with(&set, &[LEDGER], PATHS, PATHS, &config).err(),
+            scaffold_with(&set, &[LEDGER], PATHS, PATHS).err(),
         ),
         ("adapters", adapters_with(&set, &all, &[], PATHS).err()),
         (

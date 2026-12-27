@@ -1,10 +1,11 @@
 use angzarr_ports::faulty::{Fault, FaultyStore};
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::runtime_readiness::RuntimeConditions;
-use angzarr_ports::{Cause, EventStore, StoreError, StreamRef, Uuid, Write};
+use angzarr_ports::{Cause, EventStore, SnapshotStore, StoreError, StreamRef, Uuid, Write};
 use angzarr_proto::v1::RuntimeCondition;
 
 use super::Observed;
+use crate::medium::Landed;
 use crate::DiagnosticToWire;
 
 fn cause() -> Cause {
@@ -17,20 +18,19 @@ fn observed() -> (Observed<FaultyStore<MemoryStore>>, RuntimeConditions) {
     (store, conditions)
 }
 
-/// An empty append to a stream at 0: a write that lands nothing but
-/// commits.
+/// One event appended to a stream at 0: a write that carries something.
 async fn append(store: &Observed<FaultyStore<MemoryStore>>) -> Result<(), StoreError> {
     let stream = StreamRef::main("order", Uuid::from_bytes([1; 16]));
+    let pages = [angzarr_ports::contract::page(0, 1)];
     store
-        .write(Write::append("order", stream, 0, &[]))
+        .write(Write::append("order", stream, 0, &pages))
         .await
         .map(drop)
 }
 
-/// Decision 14.164 (`health.md` §4): the failed write is the probe. A write
-/// the store's medium refuses sets UNWRITABLE, with that failure; the next
-/// write that commits clears it, and the runtime is ready again with no
-/// heartbeat row written.
+/// Decision 14.164 (`health.md` §4): a write the store's medium refuses
+/// sets UNWRITABLE, with that failure; a write of work that lands clears
+/// it, and the runtime is ready again.
 #[tokio::test]
 async fn a_write_the_medium_refuses_sets_unwritable_until_a_write_commits() {
     let (store, conditions) = observed();
@@ -61,22 +61,157 @@ async fn contention_sets_nothing() {
     assert!(conditions.readiness().conditions.is_empty());
 }
 
-/// `health.md` §4: a refusal the store is sure of (a conflict) clears
-/// UNWRITABLE: another writer committed meanwhile.
+/// Every refusal a write is answered for a race it lost, which the store
+/// is sure of.
+fn races_lost() -> [StoreError; 2] {
+    let stream = StreamRef::main("order", Uuid::from_bytes([1; 16]));
+    [
+        StoreError::conflict(stream, 0, 1),
+        StoreError::position_moved("order-mailer", stream, 0, 1),
+    ]
+}
+
+/// Why (decision 14.200; `health.md` §4): a store refuses a lost race on
+/// what it read, before it writes a byte, so the refusal says nothing of
+/// the disk. The other write that won may have landed before the disk
+/// filled, or the caller may simply hold an old head. Were it to clear
+/// UNWRITABLE, every stale command sent to a full disk would report the
+/// store well, and its next write would report it full again.
+#[test]
+fn a_race_lost_on_a_full_disk_leaves_unwritable_as_it_stood() {
+    for lost in races_lost() {
+        let (store, conditions) = observed();
+        let full = StoreError::unwritable(cause());
+        assert!(store.landed::<()>(Err(full.clone()), Landed::Work).is_err());
+        assert!(store.landed::<()>(Err(lost.clone()), Landed::Work).is_err());
+        assert_eq!(
+            conditions.readiness().conditions,
+            vec![RuntimeCondition::Unwritable as i32],
+            "{lost:?}"
+        );
+        assert_eq!(
+            conditions.readiness().failures[0].cause,
+            Some(full.to_wire()),
+            "{lost:?}: with the disk's own failure"
+        );
+    }
+}
+
+/// Why (decision 14.200): the test write is a write. One that lands clears
+/// UNWRITABLE, one the medium refuses sets it; and one that found the store
+/// lost says so, though no call of an application's met it.
 #[tokio::test]
-async fn a_refusal_the_store_is_sure_of_clears_unwritable() {
+async fn a_probe_sets_and_clears_unwritable_as_a_write_does() {
     let (store, conditions) = observed();
-    store.inner().fail([
-        Fault::Error(StoreError::unwritable(cause())),
-        Fault::Conflict,
-    ]);
+    let full = StoreError::unwritable(cause());
+    store.inner().refuse_writes(Some(full.clone()));
+    assert_eq!(store.probe().await, Err(full));
+    assert_eq!(
+        conditions.readiness().conditions,
+        vec![RuntimeCondition::Unwritable as i32]
+    );
+    store.inner().refuse_writes(None);
+    assert_eq!(store.probe().await, Ok(()));
+    assert!(conditions.readiness().conditions.is_empty());
+    let lost = StoreError::Lost { cause: cause() };
+    store.inner().refuse_writes(Some(lost.clone()));
+    assert_eq!(store.probe().await, Err(lost));
+    assert!(conditions.holds(RuntimeCondition::StoreLost));
+}
+
+/// Why (STORE-FAIL-001, STORE-FAIL-002): nobody watches a condition; an operator
+/// comes for an alert. Each write that the medium refuses, a test write too, and
+/// each call that finds the store lost or damaged, raises one, that names the store,
+/// its failure, and what a lost or a damaged one needs.
+#[tokio::test]
+async fn a_store_in_trouble_is_alerted_by_name_at_each_try() {
+    let logged = crate::testing::Logged::new();
+    let _here = tracing::dispatcher::set_default(&logged.dispatch());
+    let (store, conditions) = observed();
+    let store = store.watched(crate::WriteWatch::new(conditions.clone(), "orders"));
+    store
+        .inner()
+        .refuse_writes(Some(StoreError::unwritable(cause())));
     assert!(append(&store).await.is_err());
-    assert!(conditions.holds(RuntimeCondition::Unwritable));
-    assert!(matches!(
-        append(&store).await,
-        Err(StoreError::Conflict { .. })
-    ));
-    assert!(!conditions.holds(RuntimeCondition::Unwritable));
+    assert!(store.probe().await.is_err());
+    let lost = StoreError::Lost { cause: cause() };
+    store.inner().refuse_writes(Some(lost));
+    assert!(append(&store).await.is_err());
+    let damaged = StoreError::Damaged { cause: cause() };
+    store.inner().refuse_writes(Some(damaged));
+    assert!(append(&store).await.is_err());
+
+    let told = logged.of(crate::log::STORE);
+    let alerts: Vec<_> = (told.iter())
+        .map(|line| {
+            let named = |name| line.field(name).unwrap_or_default();
+            (
+                line.level,
+                named(crate::log::STORE_NAME),
+                named(crate::log::REASON),
+                named("message"),
+            )
+        })
+        .collect();
+    let full = (
+        tracing::Level::ERROR,
+        "orders",
+        "angzarr-ports-store-unavailable",
+        "the store cannot be written",
+    );
+    let lost = (
+        tracing::Level::ERROR,
+        "orders",
+        "angzarr-ports-store-lost",
+        "the store is lost: a restart is needed",
+    );
+    let damaged = (
+        tracing::Level::ERROR,
+        "orders",
+        "angzarr-ports-store-damaged",
+        "the store is damaged: a repair is needed",
+    );
+    assert_eq!(alerts, [full, full, lost, damaged]);
+    let failures = conditions.readiness().failures;
+    assert_eq!(failures.len(), 3, "unwritable, lost and damaged");
+    assert!(failures.iter().all(|failure| failure.store == "orders"));
+    assert!(told[0]
+        .field(crate::log::ERROR)
+        .is_some_and(|error| error.contains("x-disk")));
+}
+
+/// Why (STORE-FORMAT-001, C-1810): a store that a newer release changed is
+/// written no more, whatever is sent, and only a restart mends that: liveness
+/// goes down, and the platform reads why by the specification's own key.
+#[tokio::test]
+async fn a_store_that_a_newer_release_changed_asks_for_a_restart() {
+    let (store, conditions) = observed();
+    let changed = StoreError::FormatChanged;
+    store.inner().refuse_writes(Some(changed));
+    assert!(append(&store).await.is_err());
+    assert!(!conditions.statuses().liveness);
+    let told = conditions.readiness().failures.remove(0);
+    assert_eq!(told.condition(), RuntimeCondition::StoreLost);
+    let why = told.cause.expect("why");
+    assert_eq!(why.code, "ANGZARR_REASON_STORE_FORMAT_CHANGED");
+}
+
+/// Why: a write that changes nothing asks nothing of the disk, and a store
+/// answers it well on a full one: an append of no page. Read as a
+/// landed write, it would report a full disk writable.
+#[tokio::test]
+async fn a_write_that_changes_nothing_leaves_unwritable_as_it_stood() {
+    let (store, conditions) = observed();
+    store
+        .inner()
+        .refuse_writes(Some(StoreError::unwritable(cause())));
+    assert!(append(&store).await.is_err());
+    store.inner().refuse_writes(None);
+
+    let stream = StreamRef::main("order", Uuid::from_bytes([1; 16]));
+    let empty = Write::append("order", stream, 0, &[]);
+    assert!(store.write(empty).await.is_ok());
+    assert!(conditions.holds(RuntimeCondition::Unwritable), "an append");
 }
 
 /// `health.md` §3 and §5: a read the medium refuses is STORE_UNREADABLE,
@@ -99,8 +234,8 @@ fn a_read_sets_unreadable_and_a_lost_or_damaged_store_stays_so() {
     let lost: Result<(), StoreError> = Err(StoreError::Lost { cause: cause() });
     assert!(store.answered(lost).is_err());
     let damaged: Result<(), StoreError> = Err(StoreError::Damaged { cause: cause() });
-    assert!(store.wrote(damaged).is_err());
-    assert!(store.wrote(Ok(())).is_ok());
+    assert!(store.landed(damaged, Landed::Work).is_err());
+    assert!(store.landed(Ok(()), Landed::Work).is_ok());
     assert!(store.answered(Ok(())).is_ok());
     assert_eq!(
         conditions.readiness().conditions,
@@ -116,7 +251,7 @@ fn a_read_sets_unreadable_and_a_lost_or_damaged_store_stays_so() {
 /// STORE_LOCKED from the outcomes of this process's writes, so a watched
 /// store tells it each: contention (the transient class) continues a run,
 /// a commit ends it and clears STORE_LOCKED. Without the telling, a store
-/// locked by another process would never drain the runtime.
+/// locked by another process would never be reported.
 #[tokio::test]
 async fn a_watched_store_tells_its_watch_of_contention_and_commits() {
     let conditions = RuntimeConditions::new();
@@ -137,7 +272,70 @@ async fn a_watched_store_tells_its_watch_of_contention_and_commits() {
     assert!(!conditions.holds(RuntimeCondition::StoreLocked));
 }
 
-/// A memory store whose calls on the ports a bus is served on answer
+/// A failure, then its rollback's: a write refused for a race the store
+/// is sure of (a conflict), whose rollback found the store lost.
+fn conflict_then(rollback: StoreError) -> StoreError {
+    let stream = StreamRef::main("order", Uuid::from_bytes([1; 16]));
+    StoreError::conflict(stream, 0, 1).then(rollback)
+}
+
+/// The owner's ruling, conditions scan every error: a
+/// cascade's later error sets the condition it is, though its first, the
+/// cause, sets none. A write that conflicted and whose rollback found the
+/// store lost is STORE_LOST, liveness down; read as its first alone, a lost
+/// store would pass as a race and the runtime would stay live on a store
+/// that is gone.
+#[test]
+fn a_cascade_sets_the_condition_of_every_error_it_holds() {
+    let (store, conditions) = observed();
+    let lost = conflict_then(StoreError::Lost { cause: cause() });
+    assert!(store.landed::<()>(Err(lost.clone()), Landed::Work).is_err());
+    assert!(conditions.holds(RuntimeCondition::StoreLost));
+    assert!(!conditions.statuses().liveness, "a lost store is liveness");
+
+    let (store, conditions) = observed();
+    let damaged = conflict_then(StoreError::Damaged { cause: cause() });
+    assert!(store.answered::<()>(Err(damaged.clone())).is_err());
+    assert_eq!(
+        conditions.readiness().failures[0].cause,
+        Some(damaged.to_wire()),
+        "the condition carries the whole cascade"
+    );
+    assert!(conditions.holds(RuntimeCondition::StoreDamaged));
+}
+
+/// The same ruling for UNWRITABLE: a race lost sets nothing by itself, but
+/// an error in its wake that is the medium refusing sets it.
+#[test]
+fn a_sure_refusal_whose_rollback_the_medium_refuses_sets_unwritable() {
+    let (store, conditions) = observed();
+    let refused = conflict_then(StoreError::unwritable(cause()));
+    assert!(store.landed::<()>(Err(refused), Landed::Work).is_err());
+    assert!(conditions.holds(RuntimeCondition::Unwritable));
+}
+
+/// The ruling for STORE_LOCKED (decision 14.164): contention anywhere in a
+/// cascade continues the watch's run of it, as contention alone does, so a
+/// store whose rollbacks meet another process's lock is still
+/// reported.
+#[tokio::test]
+async fn contention_in_a_cascades_wake_continues_the_watchs_run() {
+    let conditions = RuntimeConditions::new();
+    let watch = crate::WriteWatch::new(conditions.clone(), "store");
+    let store = Observed::new(FaultyStore::new(MemoryStore::new()), conditions.clone())
+        .watched(std::sync::Arc::clone(&watch));
+    let busy = || conflict_then(StoreError::transient(cause()));
+    store
+        .inner()
+        .fail([Fault::Error(busy()), Fault::Error(busy())]);
+    assert!(append(&store).await.is_err());
+    watch.tick();
+    assert!(append(&store).await.is_err());
+    watch.tick();
+    assert!(conditions.holds(RuntimeCondition::StoreLocked));
+}
+
+/// A memory store whose calls on the ports beside the base ones answer
 /// `refusal` while it holds one, and the store's answer otherwise.
 #[derive(Default)]
 struct Refusing {
@@ -155,15 +353,20 @@ impl Refusing {
     }
 }
 
-impl angzarr_ports::Outbox for Refusing {
-    async fn pending(&self, limit: usize) -> Result<Vec<angzarr_ports::OutboxEntry>, StoreError> {
+impl SnapshotStore for Refusing {
+    async fn read_snapshot(
+        &self,
+        stream: StreamRef<'_>,
+    ) -> Result<Option<angzarr_proto::v1::Snapshot>, StoreError> {
         self.refused()?;
-        self.store.pending(limit).await
+        self.store.read_snapshot(stream).await
     }
+}
 
-    async fn clear(&self, owner: &str, ids: &[Uuid]) -> Result<u64, StoreError> {
+impl angzarr_ports::PositionStore for Refusing {
+    async fn position(&self, key: angzarr_ports::PositionKey<'_>) -> Result<u64, StoreError> {
         self.refused()?;
-        self.store.clear(owner, ids).await
+        self.store.position(key).await
     }
 }
 
@@ -223,75 +426,50 @@ impl angzarr_ports::Watch for Refusing {
     }
 }
 
-impl angzarr_ports::Changes for Refusing {
-    async fn changes_cursor(&self) -> Result<angzarr_ports::ChangeCursor, StoreError> {
-        self.refused()?;
-        self.store.changes_cursor().await
-    }
-
-    async fn changed_since(
-        &self,
-        since: &angzarr_ports::ChangeCursor,
-        limit: usize,
-    ) -> Result<angzarr_ports::Changed, StoreError> {
-        self.refused()?;
-        self.store.changed_since(since, limit).await
-    }
-}
-
 impl angzarr_ports::CommitNotify for Refusing {
     fn next_commit(&self) -> angzarr_ports::CommitWait {
         self.store.next_commit()
     }
+
+    fn follow(&self) -> angzarr_ports::Follower {
+        self.store.follow()
+    }
 }
 
-/// `Refusing`, shared as a bus holds its store, observed.
+/// `Refusing`, shared as handlers hold their store, observed.
 fn observed_shared() -> (Observed<std::sync::Arc<Refusing>>, RuntimeConditions) {
     let conditions = RuntimeConditions::new();
-    let store = Observed::new(std::sync::Arc::new(Refusing::default()), conditions.clone());
+    let store = Observed {
+        store: std::sync::Arc::new(Refusing::default()),
+        conditions: conditions.clone(),
+        watch: crate::WriteWatch::new(conditions.clone(), "store"),
+    };
     (store, conditions)
 }
 
-/// The reads a bus makes of its store beside the base ports'.
+/// The reads made of a store beside the base ports'.
 #[derive(Clone, Copy, Debug)]
 enum BusRead {
-    Pending,
     BeginRead,
     ChangeToken,
-    ChangesCursor,
-    ChangedSince,
 }
 
 /// `read` made on `store`: whether it was answered.
 async fn bus_read(store: &Observed<std::sync::Arc<Refusing>>, read: BusRead) -> bool {
-    use angzarr_ports::{Changes, Outbox, ReadStore, Watch};
+    use angzarr_ports::{ReadStore, Watch};
     match read {
-        BusRead::Pending => store.pending(8).await.is_ok(),
         BusRead::BeginRead => store.begin_read().await.is_ok(),
         BusRead::ChangeToken => store.change_token().await.is_ok(),
-        BusRead::ChangesCursor => store.changes_cursor().await.is_ok(),
-        BusRead::ChangedSince => {
-            let since = store.inner().store.changes_cursor().await.unwrap();
-            store.changed_since(&since, 8).await.is_ok()
-        }
     }
 }
 
-/// Decision 14.164 (`health.md` §4): a bus is served on its store
-/// observed, so the reads it makes beyond the base ports (the outbox's
-/// pending entries, a one-moment read's start, the change token and the
-/// change feed) set STORE_UNREADABLE when the medium refuses them and
+/// Decision 14.164 (`health.md` §4): handlers run on their store
+/// observed, so the reads it makes beyond the base ports (a one-moment read's start and the change token) set STORE_UNREADABLE when the medium refuses them and
 /// clear it when answered, as a call's reads do. Unobserved, a runtime
-/// whose bus could not read its store would report ready.
+/// whose handlers could not read its store would report ready.
 #[tokio::test]
 async fn a_bus_read_the_medium_refuses_sets_unreadable_until_one_is_answered() {
-    let reads = [
-        BusRead::Pending,
-        BusRead::BeginRead,
-        BusRead::ChangeToken,
-        BusRead::ChangesCursor,
-        BusRead::ChangedSince,
-    ];
+    let reads = [BusRead::BeginRead, BusRead::ChangeToken];
     for read in reads {
         let (store, conditions) = observed_shared();
         let refusal = StoreError::unwritable(cause());
@@ -313,34 +491,30 @@ async fn a_bus_read_the_medium_refuses_sets_unreadable_until_one_is_answered() {
     }
 }
 
-/// Decision 14.164 (`health.md` §4): the relay's clear of what it
-/// delivered is a write of this process's, so the medium refusing it sets
-/// UNWRITABLE, and a clear that commits clears it; the watch is told each
-/// outcome, so a clear that commits ends a run of contention.
+/// WHY: a handler reads its position before it is handed anything. A medium
+/// that refuses that read, unobserved, leaves a runtime whose handlers stand
+/// still reporting ready; one answered clears it, as every read does.
 #[tokio::test]
-async fn an_outbox_clear_the_medium_refuses_sets_unwritable_until_one_commits() {
-    use angzarr_ports::Outbox;
+async fn a_position_the_medium_refuses_sets_unreadable_until_one_is_answered() {
+    use angzarr_ports::PositionStore;
     let (store, conditions) = observed_shared();
-    let watch = crate::WriteWatch::new(conditions.clone(), "store");
-    let store = store.watched(std::sync::Arc::clone(&watch));
-    store.inner().refuse(Some(StoreError::unwritable(cause())));
-    assert!(store.clear("saga", &[]).await.is_err());
+    let key = angzarr_ports::PositionKey {
+        handler: "mailer",
+        stream: StreamRef::main("order", Uuid::from_bytes([1; 16])),
+    };
+    let refusal = StoreError::unwritable(cause());
+    store.inner().refuse(Some(refusal.clone()));
+    assert_eq!(store.position(key).await, Err(refusal));
     assert_eq!(
         conditions.readiness().conditions,
-        vec![RuntimeCondition::Unwritable as i32]
+        vec![RuntimeCondition::StoreUnreadable as i32]
     );
-    store.inner().refuse(Some(StoreError::transient(cause())));
-    assert!(store.clear("saga", &[]).await.is_err());
-    watch.tick();
-    assert!(store.clear("saga", &[]).await.is_err());
-    watch.tick();
-    assert!(conditions.holds(RuntimeCondition::StoreLocked));
     store.inner().refuse(None);
-    assert_eq!(store.clear("saga", &[]).await, Ok(0));
+    assert_eq!(store.position(key).await, Ok(0));
     assert!(conditions.readiness().conditions.is_empty());
 }
 
-/// A bus is woken by its store's commits through the observed store: a
+/// A handler is woken by its store's commits through the observed store: a
 /// wait armed on it is the store's own, resolved by the next commit made
 /// through any handle.
 #[tokio::test]
@@ -353,7 +527,7 @@ async fn a_wait_armed_on_the_observed_store_is_resolved_by_its_next_commit() {
     let stream = StreamRef::main("order", Uuid::from_bytes([1; 16]));
     let event = crate::v1::EventPage {
         body: Some(crate::v1::event_page::Body::Event(crate::Any::default())),
-        ..crate::toys::fork_page(0)
+        ..crate::toys::meta_event_page(0)
     };
     let pages = std::slice::from_ref(&event);
     let write = Write::append("order", stream, 0, pages);

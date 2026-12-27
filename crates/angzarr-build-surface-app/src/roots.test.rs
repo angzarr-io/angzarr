@@ -9,7 +9,8 @@
 use angzarr_embedded::GeneratedDescriptors as _;
 use angzarr_embedded::v1::component_descriptor::Kind;
 use angzarr_embedded::v1::{AngzarrReason, Cover, RootField, RootKind, Uuid};
-use angzarr_embedded::{Answer, Failure, KernelError, MemoryDeadLetters};
+use angzarr_embedded::{Answer, Failure, KernelError};
+use std::sync::Arc;
 
 use crate::adapters;
 use crate::domain::*;
@@ -60,6 +61,7 @@ fn the_descriptor_names_the_hold_s_root_field() {
 fn the_policy_s_hold_lands_on_the_wallet_its_field_names() {
     let mut registry = angzarr_embedded::Registry::new();
     crate::register(&mut registry).unwrap();
+    let registry = Arc::new(registry);
     let store = Mem::new();
     accept::<adapters::Wallet>(&store, &registry, 1, any(Open { bonus: 10 }), other()).unwrap();
     let start = StartBuyIn {
@@ -79,7 +81,7 @@ fn the_policy_s_hold_lands_on_the_wallet_its_field_names() {
 /// runs: nothing is appended to either wallet.
 #[test]
 fn a_hold_sent_to_another_wallet_is_not_its_stream() {
-    let registry = registry();
+    let registry = Arc::new(registry());
     let store = Mem::new();
     accept::<adapters::Wallet>(&store, &registry, 1, any(Open { bonus: 10 }), root()).unwrap();
     let hold = Hold {
@@ -88,13 +90,12 @@ fn a_hold_sent_to_another_wallet_is_not_its_stream() {
     };
     let mut book = send("wallet", 2, any(hold), None);
     book.cover.as_mut().unwrap().root = Some(root());
-    let log = MemoryDeadLetters::new();
-    let failure = handle::<adapters::Wallet>(&store, &registry, &log, 2, book)
-        .expect_err("another wallet's hold");
+    let failure =
+        handle::<adapters::Wallet>(&store, &registry, 2, book).expect_err("another wallet's hold");
     let Failure::Kernel(KernelError::Router(coded)) = &failure else {
         panic!("a coded kernel failure, not {failure:?}");
     };
-    assert_eq!(coded.code, AngzarrReason::NotItsStream.as_str_name());
+    assert_eq!(coded.key, AngzarrReason::NotItsStream.as_str_name());
     assert_eq!(
         pages(&store, &wallet(root())).unwrap().len(),
         2,
@@ -103,11 +104,23 @@ fn a_hold_sent_to_another_wallet_is_not_its_stream() {
     assert_eq!(pages(&store, &wallet(other())), None);
 }
 
+/// Why: a Hold sent inside the program is checked by the stream that it says it
+/// is for, and is not encoded for that; one that names no wallet says nothing,
+/// and a command marking no root field neither.
+#[test]
+fn a_hold_says_which_wallet_it_is_for() {
+    use angzarr_embedded::markup::DomainMessage as _;
+    let hold = |wallet| Hold { cents: 3, wallet };
+    assert_eq!(hold(other()).its_root(), Some(("wallet", other())));
+    assert_eq!(hold(Uuid::default()).its_root(), None);
+    assert_eq!(Open { bonus: 10 }.its_root(), None);
+}
+
 /// C-1106: a Hold sent to the wallet its field names is handled as any
 /// command: the wallet decides it.
 #[test]
 fn a_hold_sent_to_its_own_wallet_is_handled() {
-    let registry = registry();
+    let registry = Arc::new(registry());
     let store = Mem::new();
     accept::<adapters::Wallet>(&store, &registry, 1, any(Open { bonus: 10 }), root()).unwrap();
     let hold = Hold {
@@ -116,8 +129,7 @@ fn a_hold_sent_to_its_own_wallet_is_handled() {
     };
     let mut book = send("wallet", 2, any(hold), None);
     book.cover.as_mut().unwrap().root = Some(root());
-    let log = MemoryDeadLetters::new();
-    let answer = handle::<adapters::Wallet>(&store, &registry, &log, 2, book);
+    let answer = handle::<adapters::Wallet>(&store, &registry, 2, book);
     assert!(matches!(answer, Ok(Answer::Accepted(_))), "{answer:?}");
     let last = pages(&store, &wallet(root())).unwrap().pop().unwrap();
     let recorded = angzarr_embedded::angzarr_router::page_event(&last).cloned();

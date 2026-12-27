@@ -39,7 +39,7 @@ fn a_recorder_keeps_every_measure_and_counts_per_type_pair() {
 
 /// Why: a publish given up is never dead-lettered, and what it carried
 /// reaches a subscriber late, so its count is what shows a broker
-/// refusing (the owner's ruling, 2026-12-13): a test reads it back per
+/// refusing (the owner's ruling): a test reads it back per
 /// aggregate and reason, and another pair's count is not it.
 #[test]
 fn a_recorder_counts_each_publish_given_up_per_aggregate_and_reason() {
@@ -65,48 +65,38 @@ fn a_recorder_counts_each_publish_given_up_per_aggregate_and_reason() {
     );
 }
 
-/// Why: a test reads a failed serve's count back per subscription and
-/// reason, as an operator's dashboard does (decision 14.164), and
-/// measuring nothing takes it without a count.
+/// Why: a child launched again that fails to come up is stopped and
+/// launched again after the backoff, with no status to show it
+/// (`health.md` §8), so its count is what an operator alerts on: a test
+/// reads it back per component and reason, and measuring nothing takes it.
 #[test]
-fn a_recorder_counts_each_failed_serve_per_subscription_and_reason() {
+fn a_recorder_counts_each_failed_relaunch_per_component_and_reason() {
     let recorder = Recorder::new();
-    recorder.serve_failed("projector-order-summary", "x-broker-down");
-    recorder.serve_failed("projector-order-summary", "x-broker-down");
-    recorder.serve_failed("saga-order-fulfillment", "x-broker-down");
+    recorder.relaunch_failed("player", "angzarr-embedded-host-not-serving");
+    recorder.relaunch_failed("player", "angzarr-embedded-host-not-serving");
+    recorder.relaunch_failed("table", "angzarr-embedded-host-not-serving");
     assert_eq!(
-        recorder.serve_failures("projector-order-summary", "x-broker-down"),
+        recorder.relaunch_failures("player", "angzarr-embedded-host-not-serving"),
         2
     );
     assert_eq!(
-        recorder.serve_failures("saga-order-fulfillment", "x-broker-down"),
+        recorder.relaunch_failures("table", "angzarr-embedded-host-not-serving"),
         1
     );
+    assert_eq!(recorder.relaunch_failures("player", "other"), 0);
     assert_eq!(
-        recorder.serve_failures("projector-order-summary", "other"),
-        0
+        recorder.measures()[2],
+        Measure::RelaunchFailed {
+            component: "table".to_string(),
+            reason: "angzarr-embedded-host-not-serving".to_string(),
+        }
     );
-    Unmeasured.serve_failed("projector-order-summary", "x-broker-down");
-}
-
-/// Why: C-1195, decision 14.164 (`health.md` §7): a halted handler touches
-/// no health status, so its gauge is all an alert rule has; a test reads
-/// back the last value set per component, and measuring nothing takes it.
-#[test]
-fn a_recorder_keeps_each_components_last_halted_gauge() {
-    let recorder = Recorder::new();
-    assert_eq!(recorder.halted("projector-order-summary"), None);
-    recorder.handler_halted("projector-order-summary", true);
-    recorder.handler_halted("saga-order-fulfillment", true);
-    recorder.handler_halted("saga-order-fulfillment", false);
-    assert_eq!(recorder.halted("projector-order-summary"), Some(true));
-    assert_eq!(recorder.halted("saga-order-fulfillment"), Some(false));
-    Unmeasured.handler_halted("projector-order-summary", true);
+    Unmeasured.relaunch_failed("player", "angzarr-embedded-host-not-serving");
 }
 
 #[cfg(feature = "opentelemetry")]
 mod opentelemetry_api {
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
     use opentelemetry::metrics::{
         Counter, Gauge, Histogram, HistogramBuilder, InstrumentBuilder, InstrumentProvider, Meter,
@@ -177,6 +167,14 @@ mod opentelemetry_api {
         }
     }
 
+    /// The global meter provider is the process's, and `cargo test` runs a
+    /// binary's tests at once: a test that installs one holds this until it
+    /// has read what was measured.
+    fn global_provider() -> MutexGuard<'static, ()> {
+        static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+        ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     fn pair(key: &str, value: &str) -> (String, String) {
         (key.to_string(), value.to_string())
     }
@@ -217,6 +215,7 @@ mod opentelemetry_api {
     #[test]
     fn the_global_default_measures_through_the_installed_provider() {
         let taking = Taking::default();
+        let _held = global_provider();
         opentelemetry::global::set_meter_provider(taking.clone());
         GlobalOpenTelemetry.refused("a.v1.C", "a.v1.R");
         GlobalOpenTelemetry.causation_depth("a", 2);
@@ -243,6 +242,7 @@ mod opentelemetry_api {
     #[test]
     fn the_global_default_follows_a_provider_installed_after_its_first_measure() {
         let first = Taking::default();
+        let _held = global_provider();
         opentelemetry::global::set_meter_provider(first.clone());
         GlobalOpenTelemetry.refused("a.v1.C", "a.v1.R");
         let later = Taking::default();
@@ -285,33 +285,31 @@ mod opentelemetry_api {
         );
     }
 
-    /// Why: decision 14.164: a bus serve that fails rejoins and never
-    /// drains the runtime, so its count is what an operator alerts on,
-    /// under the documented name and attributes; one failure of one
-    /// subscription's serve is one count, through the global provider too.
+    /// Why: `health.md` §8: a child that fails to come up again shows in
+    /// no status, so its count is what an operator alerts on, under the
+    /// documented name and attributes; one failure is one count, through
+    /// the global provider too.
     #[test]
-    fn opentelemetry_counts_a_failed_serve_under_the_documented_name() {
+    fn opentelemetry_counts_a_failed_relaunch_under_the_documented_name() {
         let taking = Taking::default();
         let metrics = OpenTelemetry::new(&Meter::new(Arc::new(taking.clone())));
-        metrics.serve_failed("projector-order-summary", "x-broker-down");
+        metrics.relaunch_failed("player", "x-not-serving");
         assert_eq!(
             taking.taken(),
             [(
-                "angzarr.serve_failed".to_string(),
+                "angzarr.relaunch_failed".to_string(),
                 1,
-                vec![
-                    pair("subscription", "projector-order-summary"),
-                    pair("reason", "x-broker-down"),
-                ]
+                vec![pair("component", "player"), pair("reason", "x-not-serving")]
             )]
         );
         let global = Taking::default();
+        let _held = global_provider();
         opentelemetry::global::set_meter_provider(global.clone());
-        GlobalOpenTelemetry.serve_failed("projector-order-summary", "x-broker-down");
+        GlobalOpenTelemetry.relaunch_failed("player", "x-not-serving");
         let names: Vec<(String, u64)> = (global.taken().into_iter())
             .map(|(name, value, _)| (name, value))
             .collect();
-        assert_eq!(names, [("angzarr.serve_failed".to_string(), 1)]);
+        assert_eq!(names, [("angzarr.relaunch_failed".to_string(), 1)]);
     }
 
     /// Why: the kernel's default measures through the global provider, so
@@ -320,6 +318,7 @@ mod opentelemetry_api {
     #[test]
     fn the_global_default_counts_a_publish_given_up_through_the_installed_provider() {
         let taking = Taking::default();
+        let _held = global_provider();
         opentelemetry::global::set_meter_provider(taking.clone());
         GlobalOpenTelemetry.publish_failed("order", "angzarr-bus-nats-publish");
         let names: Vec<(String, u64)> = (taking.taken().into_iter())
@@ -341,32 +340,5 @@ mod opentelemetry_api {
             .map(|(name, _, _)| name)
             .collect();
         assert_eq!(names, ["angzarr.refusals"]);
-    }
-
-    /// Why: C-1195, decision 14.164 (`health.md` §7): an alert rule fires
-    /// on a halt that lasts by the documented gauge, 1 while the handler
-    /// is halted and 0 once it is not, per component, through the global
-    /// provider too.
-    #[test]
-    fn opentelemetry_gauges_a_halted_handler_under_the_documented_name() {
-        let taking = Taking::default();
-        let metrics = OpenTelemetry::new(&Meter::new(Arc::new(taking.clone())));
-        metrics.handler_halted("projector-order-summary", true);
-        metrics.handler_halted("projector-order-summary", false);
-        let at = |value| {
-            (
-                "angzarr.handler_halted".to_string(),
-                value,
-                vec![pair("component", "projector-order-summary")],
-            )
-        };
-        assert_eq!(taking.taken(), [at(1), at(0)]);
-        let global = Taking::default();
-        opentelemetry::global::set_meter_provider(global.clone());
-        GlobalOpenTelemetry.handler_halted("projector-order-summary", true);
-        let names: Vec<(String, u64)> = (global.taken().into_iter())
-            .map(|(name, value, _)| (name, value))
-            .collect();
-        assert_eq!(names, [("angzarr.handler_halted".to_string(), 1)]);
     }
 }

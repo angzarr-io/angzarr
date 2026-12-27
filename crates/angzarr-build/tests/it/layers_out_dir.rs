@@ -35,7 +35,8 @@ fn test_the_layers_adapters_and_json_are_written_into_out_dir() {
                 .display()
                 .to_string();
             let read = |file: &str| {
-                std::fs::read_to_string(out.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"))
+                crate::disk::read_to_string(out.join(file))
+                    .unwrap_or_else(|e| panic!("{file}: {e}"))
             };
             let wire: Vec<(&str, &str)> = DOMAIN.iter().map(|(p, _)| (*p, "crate::wire")).collect();
             angzarr_build::markup_domain_with(

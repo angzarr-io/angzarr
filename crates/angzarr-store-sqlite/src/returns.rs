@@ -2,7 +2,7 @@
 //! store's to drive, never left to a runtime.
 //!
 //! sqlx gives a dropped `PoolConnection` back on a task spawned on the
-//! runtime of whoever dropped it (sqlx-core 0.8.6, `src/pool/connection.rs`,
+//! runtime of whoever dropped it (sqlx-core 0.9.1, `src/pool/connection.rs`,
 //! `impl Drop for PoolConnection`). A caller whose runtime ends before that
 //! task runs (one built around a single call and dropped when it returns)
 //! drops the task, and the connection with it; a store's pools never
@@ -37,9 +37,23 @@
 //! A connection let go of with a statement still running on its thread
 //! (the call's future dropped mid-statement) is sound once that statement
 //! ends: the commands of its way back run on that thread behind it, its
-//! transaction rolled back first, at once and with no caller driving it
-//! ([`Taken`]'s drop), so no lock it holds waits for the next caller. Its
-//! return waits for the statement, never for the caller.
+//! transaction's rollback queued first, at once and with no caller driving
+//! it, by whatever owned the transaction as it dropped (sqlx's
+//! `Transaction`, a read unit), and a `BEGIN` cancelled before its answer
+//! rolled back by the thread itself (sqlx-sqlite 0.9.1,
+//! `src/connection/worker.rs`, `Command::Begin`), so no lock it holds waits
+//! for the next caller. Its return waits for the statement, never for the
+//! caller.
+//!
+//! A `COMMIT` cut off so may still land, with no caller left to tell the
+//! store's followers. What it was to hand over goes with the connection
+//! ([`Taken::hand_over`]) and is told each time its return can go on: the
+//! first is when the connection's thread answers the return's first command,
+//! which it runs after the `COMMIT`. That is the thread's own wake, so the
+//! followers hear of it though no caller comes to drive the return.
+//! Whether the `COMMIT` landed is not known here, so they are told of the
+//! streams and not given the events, which a failed one did not store: they
+//! read what is there.
 
 use std::future::Future;
 use std::ops::{Deref, DerefMut};
@@ -47,12 +61,71 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Wake, Waker};
 
+use angzarr_ports::{CommitSignal, Touched};
 use sqlx::pool::PoolConnection;
 use sqlx::sqlite::{SqliteConnection, SqlitePool};
-use sqlx::{Database, Sqlite, TransactionManager};
+use sqlx::Sqlite;
+
+/// What a commit hands to the store's followers once it has ended.
+pub(crate) struct HandOver {
+    pub(crate) signal: CommitSignal,
+    pub(crate) touched: Vec<Touched>,
+}
+
+impl HandOver {
+    pub(crate) fn tell(&self) {
+        self.signal.wrote(&self.touched);
+    }
+
+    /// It, of a commit whose answer nobody had: its events may not be stored.
+    fn unanswered(mut self) -> HandOver {
+        for touched in &mut self.touched {
+            touched.pages.clear();
+        }
+        self
+    }
+}
 
 /// A connection's way back to its pool.
-type Return = Pin<Box<dyn Future<Output = ()> + Send>>;
+struct Return {
+    back: Pin<Box<dyn Future<Output = ()> + Send>>,
+    goes_on: Arc<GoesOn>,
+}
+
+impl Return {
+    /// Polled once, by whichever caller: what wakes it is its own
+    /// ([`GoesOn`]), so no caller that drives it takes that away.
+    fn step(&mut self) -> Poll<()> {
+        let waker = Waker::from(Arc::clone(&self.goes_on));
+        self.back.as_mut().poll(&mut Context::from_waker(&waker))
+    }
+}
+
+/// A return that can go on: what a commit left to be told is told, and the
+/// callers waiting are woken to drive it.
+struct GoesOn {
+    waiting: Arc<Waiting>,
+    owed: Option<HandOver>,
+}
+
+impl GoesOn {
+    fn tell(&self) {
+        if let Some(owed) = &self.owed {
+            owed.tell();
+        }
+    }
+}
+
+impl Wake for GoesOn {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.tell();
+        self.waiting.wake_all();
+    }
+}
 
 /// The connections let go of and not yet back in their pools, and the
 /// callers to wake when one of them can go on.
@@ -86,16 +159,6 @@ impl Waiting {
     }
 }
 
-impl Wake for Waiting {
-    fn wake(self: Arc<Self>) {
-        self.wake_all();
-    }
-
-    fn wake_by_ref(self: &Arc<Self>) {
-        self.wake_all();
-    }
-}
-
 impl Returns {
     fn pending(&self) -> MutexGuard<'_, Vec<Return>> {
         self.pending.lock().unwrap_or_else(PoisonError::into_inner)
@@ -104,28 +167,45 @@ impl Returns {
     /// `back` polled once, now, by no caller in particular: it goes as
     /// far as it can without waiting (a ping sent to the connection's
     /// thread), and wakes the callers waiting on the returns when it can go
-    /// on. Not done, it is queued and they are woken to drive it.
-    fn push(&self, back: impl Future<Output = ()> + Send + 'static) {
-        let mut back: Return = Box::pin(back);
-        if self.step(&mut back).is_ready() {
+    /// on. Not done, it is queued and they are woken to drive it. `owed` is
+    /// told as it goes on, and once it is done.
+    fn push(&self, back: impl Future<Output = ()> + Send + 'static, owed: Option<HandOver>) {
+        let goes_on = Arc::new(GoesOn {
+            waiting: Arc::clone(&self.waiting),
+            owed: owed.map(HandOver::unanswered),
+        });
+        let mut back = Return {
+            back: Box::pin(back),
+            goes_on,
+        };
+        if back.step().is_ready() {
+            back.goes_on.tell();
             return;
         }
         self.pending().push(back);
         self.waiting.wake_all();
     }
 
-    /// `back` polled once, the callers waiting woken when it can go on.
-    fn step(&self, back: &mut Return) -> Poll<()> {
-        let any = Waker::from(Arc::clone(&self.waiting));
-        back.as_mut().poll(&mut Context::from_waker(&any))
-    }
-
     /// Every return queued polled once, the done ones dropped from the
-    /// queue, waiting on none: whether none is left.
+    /// queue, waiting on none: whether none is left. One done before its
+    /// wake came is told here, once the queue is let go: a follower woken
+    /// may take a connection.
     fn drive(&self) -> bool {
+        let mut done = Vec::new();
         let mut pending = self.pending();
-        pending.retain_mut(|back| self.step(back).is_pending());
-        pending.is_empty()
+        pending.retain_mut(|back| {
+            let going = back.step().is_pending();
+            if !going {
+                done.push(Arc::clone(&back.goes_on));
+            }
+            going
+        });
+        let none_left = pending.is_empty();
+        drop(pending);
+        for back in done {
+            back.tell();
+        }
+        none_left
     }
 
     /// Every return driven; ready once none is left. The caller is woken
@@ -172,7 +252,10 @@ impl Returns {
         .await?;
         Ok(Taken {
             conn: Some(conn),
+            #[cfg(feature = "purge")]
+            patience: None,
             home: Arc::clone(self),
+            hand_over: None,
         })
     }
 }
@@ -183,12 +266,46 @@ impl Returns {
 pub(crate) struct Taken {
     /// `None` once closed.
     conn: Option<PoolConnection<Sqlite>>,
+    /// The busy timeout, in milliseconds, its way back gives it again:
+    /// `None` while it has its own ([`Taken::waiting_on_no_lock`]).
+    #[cfg(feature = "purge")]
+    patience: Option<i64>,
     home: Arc<Returns>,
+    /// What the commit running on it hands over: put there before the
+    /// `COMMIT` is sent and taken once it is answered, so it is there as the
+    /// connection is let go of only when the caller left in between.
+    hand_over: Option<HandOver>,
 }
 
 impl Taken {
     fn live(&self) -> &PoolConnection<Sqlite> {
         self.conn.as_ref().unwrap_or_else(|| unreachable!("closed"))
+    }
+
+    /// The connection, waiting on no lock from here until it is let go of:
+    /// its busy timeout is 0, and its way back gives it its own again, so a
+    /// caller gone at any point leaves no impatient connection to the next.
+    #[cfg(feature = "purge")]
+    pub(crate) async fn waiting_on_no_lock(
+        &mut self,
+    ) -> Result<&mut SqliteConnection, sqlx::Error> {
+        let own = sqlx::query_scalar("PRAGMA busy_timeout")
+            .fetch_one(&mut **self)
+            .await?;
+        // Before the timeout is changed: the change may land with this
+        // call dropped before its answer.
+        self.patience = Some(own);
+        sqlx::query("PRAGMA busy_timeout = 0")
+            .execute(&mut **self)
+            .await?;
+        Ok(&mut **self)
+    }
+
+    /// The connection, and apart from it where its commit's hand-over is
+    /// put while a transaction holds the connection.
+    pub(crate) fn committing(&mut self) -> (&mut SqliteConnection, &mut Option<HandOver>) {
+        let conn = self.conn.as_mut().unwrap_or_else(|| unreachable!("closed"));
+        (conn, &mut self.hand_over)
     }
 
     /// The connection closed, and lost to its pool, which never connects
@@ -217,29 +334,38 @@ impl DerefMut for Taken {
 }
 
 impl Drop for Taken {
-    /// Whatever transaction the connection still holds ended at once, and
-    /// the connection taken out of its `PoolConnection` and its way back
-    /// started ([`Returns`]).
-    ///
-    /// The `ROLLBACK` is queued on the connection's own thread now, not
-    /// left to its way back, which waits for a caller to drive it: a
-    /// transaction nobody owns (a call dropped inside sqlx's `begin_with`
-    /// after its `BEGIN IMMEDIATE` ran) holds the file's write lock, and
-    /// every writer, this store's next call among them, would wait on it
-    /// until its busy timeout. It runs behind anything still running on
-    /// that thread, and at depth 0 the thread answers it without touching
-    /// SQLite (sqlx-sqlite 0.8.6, `src/connection/worker.rs`,
-    /// `Command::Rollback`), so a connection let go of outside any
-    /// transaction pays nothing for it.
+    /// The connection taken out of its `PoolConnection` and its way back
+    /// started ([`Returns`]). Its transaction, if it holds one, has had its
+    /// rollback queued already by whatever owned it (see the module's
+    /// docs); the way back's own rollback ([`crate::connect`]'s pool)
+    /// covers what a host's code began by hand.
     ///
     /// The emptied `PoolConnection`, dropped after, spawns only sqlx's
     /// upkeep of the pool's size, which a full pool skips.
     fn drop(&mut self) {
         if let Some(conn) = self.conn.as_mut() {
-            <Sqlite as Database>::TransactionManager::start_rollback(conn);
-            self.home.push(conn.return_to_pool());
+            #[cfg(feature = "purge")]
+            if let Some(own) = self.patience {
+                patient_again(conn, own);
+            }
+            self.home.push(conn.return_to_pool(), self.hand_over.take());
         }
     }
+}
+
+/// The busy timeout of `conn` set to `own` milliseconds again by its thread,
+/// before anything it is sent from here on, its way back included: the first
+/// poll sends the statement, and nobody waits for its answer (sqlx-sqlite 0.9.1,
+/// `src/connection/worker.rs`, `Command::Execute`: the statement runs before its
+/// answer is sent). So no way back holds a `PoolConnection`, which only a
+/// runtime can drop, and a store goes wherever it is dropped.
+#[cfg(feature = "purge")]
+fn patient_again(conn: &mut SqliteConnection, own: i64) {
+    let again = sqlx::AssertSqlSafe(format!("PRAGMA busy_timeout = {own}"));
+    let mut again = std::pin::pin!(sqlx::query(again).persistent(false).execute(conn));
+    // Sending it fails only to a thread that is gone, which the return's own
+    // ping then finds, and closes the connection.
+    let _ = again.as_mut().poll(&mut Context::from_waker(Waker::noop()));
 }
 
 /// A future that is pending once, so whatever holds a connection runs

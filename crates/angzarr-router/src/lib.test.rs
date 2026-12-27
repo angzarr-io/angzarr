@@ -2,6 +2,7 @@
 //! (transliterated from engine_boundaries_test.go).
 
 use super::*;
+use angzarr_proto::time::WireTime;
 
 #[test]
 fn type_name_from_url_strips_prefix() {
@@ -39,10 +40,7 @@ fn next_sequence_absent_book_is_zero() {
 fn decode_message_decodes_or_names_the_message_type() {
     use prost::Message;
     let sent = cpb::HandleRequest {
-        recorded_at: Some(prost_types::Timestamp {
-            seconds: 7,
-            nanos: 7,
-        }),
+        recorded_at: Some(WireTime::of(Timestamp::constant(7, 7))),
         ..Default::default()
     };
     let packed = |value: Vec<u8>| Any {
@@ -62,10 +60,10 @@ fn decode_message_decodes_or_names_the_message_type() {
     )
     .expect_err("undecodable");
     assert_eq!(
-        err.code,
+        err.key,
         error::AngzarrReason::PayloadUndecodable.as_str_name()
     );
-    let arg = |name: &str| err.extras.get(name).map(String::as_str);
+    let arg = |name: &str| err.args.get(name).map(String::as_str);
     assert_eq!(arg("kind"), Some("command"));
     assert_eq!(
         arg("type_url"),
@@ -77,10 +75,11 @@ fn decode_message_decodes_or_names_the_message_type() {
     );
 }
 
-// A page's aggregate event is its body's event arm; a meta-event is never
-// business code's (decision 14.106).
+// A page's aggregate event is its body's event arm; a meta-event is never an
+// aggregate's business code's (decision 14.106). A handler is handed the
+// stream's end besides (event-receivers.md, 2.2), as an event of its own type.
 #[test]
-fn a_pages_event_is_its_event_arm_only() {
+fn a_pages_event_is_its_event_arm_and_a_handlers_the_streams_end_too() {
     let event = angzarr_proto::Any {
         type_url: "/a.B".to_string(),
         value: vec![1].into(),
@@ -90,6 +89,17 @@ fn a_pages_event_is_its_event_arm_only() {
         ..Default::default()
     };
     assert_eq!(page_event(&page), Some(&event));
+    assert_eq!(stream_event(&page), Some(&event));
+    let ended = pb::EventPage {
+        body: Some(pb::event_page::Body::MetaEvent(pb::MetaEvent {
+            kind: Some(pb::meta_event::Kind::Ended(pb::StreamEnded {})),
+        })),
+        ..Default::default()
+    };
+    let handed = page_event(&ended).expect("handed to a handler");
+    assert_eq!(handed.type_url, type_url("io.angzarr.v1.StreamEnded"));
+    assert!(handed.value.is_empty());
+    assert_eq!(stream_event(&ended), None);
     let fork = pb::EventPage {
         body: Some(pb::event_page::Body::MetaEvent(pb::MetaEvent::default())),
         ..Default::default()
@@ -98,19 +108,14 @@ fn a_pages_event_is_its_event_arm_only() {
     assert_eq!(page_event(&pb::EventPage::default()), None);
 }
 
-// A page's context is its book's cover, its whole Sequence (part
-// included, so a split event's parts stay apart) and its meta, as delivered.
+// A page's context is its book's cover, its Sequence and its meta, as delivered.
 #[test]
 fn a_pages_context_is_its_cover_sequence_and_meta() {
     let cover = pb::Cover {
         aggregate: "d".to_string(),
         ..Default::default()
     };
-    let at = pb::Sequence {
-        sequence: 4,
-        sub: 1,
-        sub_count: None,
-    };
+    let at = pb::Sequence::at(4);
     let page = pb::EventPage {
         sequence: Some(at),
         meta: Some(pb::EventMeta {
@@ -135,7 +140,7 @@ fn a_type_url_is_the_bare_prefix_and_the_name() {
     assert_eq!(type_url("a.B"), "/a.B");
 }
 
-// Decision 14.37 (owner's rulings, 2026-10-29, late): prost's DecodeError
+// Decision 14.37 (owner's rulings): prost's DecodeError
 // is a third-party library's error, so its own text travels verbatim as
 // `ext_err_txt` (prost gives it no numeric code).
 #[test]
@@ -151,18 +156,17 @@ fn undecodable_bytes_carry_the_decoders_own_text() {
     let err = decode_message::<cpb::HandleRequest>(error::PayloadKind::Event, &any)
         .expect_err("undecodable");
     assert_eq!(
-        err.extras.get(angzarr_proto::v1::reason_args::EXT_ERR_TXT),
+        err.args.get(angzarr_proto::v1::reason_args::EXT_ERR_TXT),
         Some(&prost_text),
         "ext_err_txt (all: {:?})",
-        err.extras
+        err.args
     );
 }
 
-// An event's causation depth is its input's (decisions 14.126 and 14.136):
-// a produced command's or fact's, or a process manager's event's causing
-// depth; 0 for a client's command, an external fact, or no causation. What
-// the event causes is one deeper (`PageContext::caused_meta`), so a wrong
-// arm here stamps a chain's depth wrong and its depth limit misfires.
+// An event's causation depth is its input's (decision 14.126): a produced
+// command's or fact's; 0 for a client's command, an external fact, or no
+// causation. What the event causes is one deeper, so a wrong arm here stamps a
+// chain's depth wrong and its depth limit misfires.
 #[test]
 fn an_events_depth_is_its_inputs() {
     use pb::event_meta::Causation;
@@ -199,10 +203,5 @@ fn an_events_depth_is_its_inputs() {
     );
     let external = pb::fact_cause::Provenance::External(pb::FactOrigin::default());
     assert_eq!(depth(fact(external)), 0);
-    let managed = pb::EventCause {
-        produced: Some(produced(4)),
-    };
-    assert_eq!(depth(Causation::Event(managed)), 4);
-    assert_eq!(depth(Causation::Event(pb::EventCause::default())), 0);
     assert_eq!(pb::EventMeta::default().depth(), 0);
 }

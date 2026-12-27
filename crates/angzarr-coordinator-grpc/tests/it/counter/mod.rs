@@ -4,31 +4,32 @@
 
 #![allow(dead_code)]
 
-use std::collections::{BTreeMap, BTreeSet};
+use angzarr_proto::time::{Timestamp, WireTime};
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use angzarr_coordinator::{
-    AdminOp, Allowlist, Arrival, AuditSink, BodyKind, Commands, Coordinator, Credential, Denied,
+    Allowlist, Arrival, AuditSink, BodyKind, Commands, Coordinator, Credential, Denied, Exposure,
     Gate, Principal, Reach, ReadOp, Served, Synced, Trusted, Unauthenticated,
 };
-use angzarr_coordinator_base::{Answer, Answered, Backoff, Code, Coded, Wait};
+use angzarr_coordinator_base::{Answer, Answered, Code, CodedError};
 use angzarr_coordinator_grpc::{Edge, Listener, Running, ServedReads, Server};
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{BoxFuture, EventRead, EventStore, StoreError, StreamRef, Write};
 use angzarr_proto::uuid::Uuid;
 use angzarr_proto::v1::event_meta::Causation;
+use angzarr_proto::v1::handler_result::Outcome;
 use angzarr_proto::v1::{
     command_page, event_page, fact_cause, fact_page, ClientProvenance, CommandBook, CommandCause,
     CommandPage, Cover, EventBook, EventMeta, EventPage, FactCause, FactOrigin, FactPage,
-    Projection, ReferenceBook, Sequence,
+    HandlerAnswer, HandlerResult, ReferenceBook, Sequence,
 };
 use angzarr_proto::Any;
 use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_client::CommandHandlerCoordinatorServiceClient;
 use angzarr_proto_transport_distributed::v1::event_query_service_client::EventQueryServiceClient;
 use angzarr_proto_transport_distributed::v1::{query, Query, SequenceRange};
 use angzarr_reads::Reads;
-use prost_types::Timestamp;
 use tonic::metadata::MetadataValue;
 use tonic::transport::Channel;
 use tonic::{Request, Status};
@@ -53,26 +54,19 @@ pub const WRITER: &str = "writer-secret";
 pub const READER: &str = "reader-secret";
 /// A token with the writer's allowlist that owns only stream 7.
 pub const SEVEN: &str = "seven-secret";
-/// A token with the writer's allowlist that owns every stream but stream 8:
-/// its gate refuses that one stream, and asked of a cover that names no
-/// stream (no root), refuses nothing.
-pub const NOT_EIGHT: &str = "not-eight-secret";
-/// The administrator's token: may end an edition, and nothing else.
-pub const ADMIN: &str = "admin-secret";
 
 /// The counter's command half: every accepted input appends one event to
 /// its stream, unless the stream holds its id already, which is a
 /// duplicate and writes nothing (the endpoint's own rule: the kernel's, in
-/// a real runtime). `Overflow` is refused. Ending an edition is the base's
-/// all-or-retry driver over the store.
+/// a real runtime). `Overflow` is refused.
 pub struct Counter {
     store: Arc<MemoryStore>,
-    served: BTreeMap<String, Reach>,
+    served: Exposure,
 }
 
 impl Counter {
     /// The counter on `store`, serving `served`.
-    pub fn new(store: Arc<MemoryStore>, served: BTreeMap<String, Reach>) -> Counter {
+    pub fn new(store: Arc<MemoryStore>, served: Exposure) -> Counter {
         Counter { store, served }
     }
 
@@ -84,9 +78,9 @@ impl Counter {
         payload: Any,
         causation: Causation,
         recorded: impl Fn(&Causation) -> bool,
-    ) -> Result<Answered, Coded> {
+    ) -> Result<Answered, CodedError> {
         let root = Uuid::try_from(&cover.root.clone().unwrap_or_default())
-            .map_err(|_| Coded::new(Code::InvalidArgument, "counter-bad-root", []))?;
+            .map_err(|_| CodedError::new(Code::InvalidArgument, "counter-bad-root", []))?;
         let stream = StreamRef::main(&cover.aggregate, root);
         let read = EventRead::read(&*self.store, stream, 0, None)
             .await
@@ -110,10 +104,7 @@ impl Counter {
             meta: Some(EventMeta {
                 causation: Some(causation),
                 correlation_id: None,
-                recorded_at: Some(Timestamp {
-                    seconds: head as i64 + 1,
-                    nanos: 0,
-                }),
+                recorded_at: Some(WireTime::of(Timestamp::constant(head as i64 + 1, 0))),
                 rules_version: String::new(),
             }),
             sequence: Some(Sequence::at(head)),
@@ -133,60 +124,37 @@ impl Counter {
 }
 
 impl Served for Counter {
-    fn reach(&self, aggregate: &str) -> Reach {
-        self.served.reach(aggregate)
+    fn exposure(&self) -> &Exposure {
+        &self.served
     }
 }
 
-fn internal(e: StoreError) -> Coded {
-    Coded::new(
+fn internal(e: StoreError) -> CodedError {
+    CodedError::new(
         Code::Internal,
         "counter-store",
         [("cause".to_string(), format!("{e:?}"))],
     )
 }
 
-/// One projection per named projector, each at the stream's head after the
-/// input, its body the projector's name (so a test sees the names reached
-/// the endpoint, in order).
+/// One result per named projector (so a test sees that the names reached the
+/// endpoint, in order).
 fn projected(answered: Answered, projectors: Vec<String>) -> Synced {
-    let events = answered.events.clone().unwrap_or_default();
-    let projections = projectors
+    let results = projectors
         .into_iter()
-        .map(|projector| Projection {
-            cover: events.cover.clone(),
-            next_sequence: events.next_sequence,
-            projection: Some(Any {
-                type_url: PROJECTED.to_string(),
-                value: projector.clone().into_bytes().into(),
-            }),
-            projector,
+        .map(|handler| HandlerResult {
+            outcome: Some(Outcome::Answered(HandlerAnswer::default())),
+            handler,
         })
         .collect();
-    Synced {
-        answered,
-        projections,
-    }
-}
-
-/// A timer on tokio's clock, with no jitter.
-struct Tokio;
-
-impl Wait for Tokio {
-    fn wait(&self, backoff: std::time::Duration) -> BoxFuture<'_, ()> {
-        Box::pin(tokio::time::sleep(backoff))
-    }
-
-    fn draw(&self) -> f64 {
-        0.0
-    }
+    Synced { answered, results }
 }
 
 impl Commands for Counter {
-    type Failure = Coded;
+    type Failure = CodedError;
 
-    fn unknown_aggregate(&self, aggregate: &str) -> Coded {
-        Coded::new(
+    fn unknown_aggregate(&self, aggregate: &str) -> CodedError {
+        CodedError::new(
             Code::NotFound,
             "counter-unknown-aggregate",
             [("aggregate".to_string(), aggregate.to_string())],
@@ -195,7 +163,7 @@ impl Commands for Counter {
 
     /// `Count` appends one event; `Overflow` is refused; another type is
     /// the counter's bug.
-    fn handle<'a>(&'a self, book: CommandBook) -> BoxFuture<'a, Result<Answer, Coded>> {
+    fn handle<'a>(&'a self, book: CommandBook) -> BoxFuture<'a, Result<Answer, CodedError>> {
         Box::pin(async move {
             let cover = book.cover.clone().unwrap_or_default();
             let page = book.page.unwrap_or_default();
@@ -219,20 +187,20 @@ impl Commands for Counter {
                         .await?;
                     Ok(Answer::Accepted(answered))
                 }
-                _ => Err(Coded::new(Code::Internal, "counter-unknown-command", [])),
+                _ => Err(CodedError::new(
+                    Code::Internal,
+                    "counter-unknown-command",
+                    [],
+                )),
             }
         })
-    }
-
-    fn handle_async<'a>(&'a self, book: CommandBook) -> BoxFuture<'a, Result<(), Coded>> {
-        Box::pin(async move { self.handle(book).await.map(|_| ()) })
     }
 
     fn handle_sync<'a>(
         &'a self,
         book: CommandBook,
         projectors: Vec<String>,
-    ) -> BoxFuture<'a, Result<Answer<Synced>, Coded>> {
+    ) -> BoxFuture<'a, Result<Answer<Synced>, CodedError>> {
         Box::pin(async move {
             let answer = self.handle(book).await?;
             Ok(answer.map(|answered| projected(answered, projectors)))
@@ -240,14 +208,14 @@ impl Commands for Counter {
     }
 
     /// A fact is keyed by its origin's external id: recorded once.
-    fn record<'a>(&'a self, book: ReferenceBook) -> BoxFuture<'a, Result<Answered, Coded>> {
+    fn record<'a>(&'a self, book: ReferenceBook) -> BoxFuture<'a, Result<Answered, CodedError>> {
         Box::pin(async move {
             let cover = book.cover.clone().unwrap_or_default();
             let page = book.page.unwrap_or_default();
             let origin = match page.provenance {
                 Some(fact_page::Provenance::External(origin)) => origin,
                 _ => {
-                    return Err(Coded::new(
+                    return Err(CodedError::new(
                         Code::InvalidArgument,
                         "counter-external-only",
                         [],
@@ -281,35 +249,13 @@ impl Commands for Counter {
         &'a self,
         book: ReferenceBook,
         projectors: Vec<String>,
-    ) -> BoxFuture<'a, Result<Synced, Coded>> {
+    ) -> BoxFuture<'a, Result<Synced, CodedError>> {
         Box::pin(async move {
             let answered = self.record(book).await?;
             Ok(projected(answered, projectors))
         })
     }
-
-    fn end_edition<'a>(&'a self, name: String) -> BoxFuture<'a, Result<(), Coded>> {
-        Box::pin(async move {
-            let backoff = Backoff {
-                attempts: 3,
-                first: std::time::Duration::from_millis(1),
-                jitter: 0.0,
-            };
-            angzarr_coordinator_base::end_edition(
-                &*self.store,
-                &name,
-                &EventMeta::default(),
-                &Tokio,
-                backoff,
-            )
-            .await
-            .map(|_| ())
-        })
-    }
 }
-
-/// The type of the counter's projections.
-pub const PROJECTED: &str = "type.invalid/counter.v1.Projected";
 
 /// What the gate saw, and decided.
 #[derive(Default)]
@@ -320,6 +266,8 @@ pub struct Record {
     pub denied: Vec<String>,
     /// Identities whose token is no longer good.
     pub revoked: BTreeSet<String>,
+    /// Streams taken from an identity that owned them.
+    pub taken: BTreeSet<(String, u8)>,
 }
 
 /// A gate of bearer tokens: three principals, a revocation list the test
@@ -337,6 +285,15 @@ impl Tokens {
             .unwrap()
             .revoked
             .insert(identity.to_string());
+    }
+
+    /// From now on `identity` does not own stream `n` of the counter.
+    pub fn take_away(&self, identity: &str, n: u8) {
+        self.state
+            .lock()
+            .unwrap()
+            .taken
+            .insert((identity.to_string(), n));
     }
 
     /// What the gate has seen so far.
@@ -379,13 +336,6 @@ impl Gate for Tokens {
                 ))
             } else if credential.secret_matches(SEVEN.as_bytes()) {
                 Some(Principal::new("seven", sends))
-            } else if credential.secret_matches(NOT_EIGHT.as_bytes()) {
-                Some(Principal::new("not-eight", sends))
-            } else if credential.secret_matches(ADMIN.as_bytes()) {
-                Some(Principal::new(
-                    "admin",
-                    Allowlist::none().admin(AdminOp::EndEdition),
-                ))
             } else {
                 None
             }
@@ -395,9 +345,12 @@ impl Gate for Tokens {
 
     fn owns(&self, identity: &&'static str, cover: &Cover) -> bool {
         let root = cover.root.as_ref().map(|r| r.value.to_vec());
+        let taken = &self.state.lock().unwrap().taken;
+        if (root.iter().flatten()).any(|n| taken.contains(&(identity.to_string(), *n))) {
+            return false;
+        }
         match *identity {
             "seven" => root == Some(vec![7; 16]),
-            "not-eight" => root != Some(vec![8; 16]),
             _ => true,
         }
     }
@@ -436,7 +389,7 @@ pub async fn serve(path: PathBuf) -> Harness {
 /// declares `arrival` (the socket's own default, loopback, when `None`).
 pub async fn serve_declared(path: PathBuf, reach: Reach, arrival: Option<Arrival>) -> Harness {
     let store = Arc::new(MemoryStore::new());
-    let served: BTreeMap<String, Reach> = [(AGGREGATE.to_string(), reach)].into();
+    let served = Exposure::new([(AGGREGATE, reach)]);
     let commands = Counter {
         store: Arc::clone(&store),
         served: served.clone(),
@@ -445,8 +398,12 @@ pub async fn serve_declared(path: PathBuf, reach: Reach, arrival: Option<Arrival
     let tokens = Tokens::default();
     let coordinator =
         Coordinator::new(commands, reads, tokens.clone()).with_audit(Arc::new(tokens.clone()));
-    let edge = Edge::new(Arc::new(coordinator), crate::support::spawner());
-    let running = Server::builder(crate::support::spawner())
+    let edge = Edge::new(
+        Arc::new(coordinator),
+        crate::support::spawner(),
+        crate::support::time(),
+    );
+    let running = Server::builder(crate::support::spawner(), crate::support::time())
         .add_edge(edge)
         .listen(match arrival {
             Some(arrival) => Listener::uds(&path).declare(arrival),
@@ -467,7 +424,7 @@ pub async fn serve_declared(path: PathBuf, reach: Reach, arrival: Option<Arrival
 /// is asked for).
 pub async fn serve_trusted(path: PathBuf) -> Running {
     let store = Arc::new(MemoryStore::new());
-    let served: BTreeMap<String, Reach> = [(AGGREGATE.to_string(), Reach::Loopback)].into();
+    let served = Exposure::new([(AGGREGATE, Reach::Loopback)]);
     let commands = Counter {
         store: Arc::clone(&store),
         served: served.clone(),
@@ -476,8 +433,9 @@ pub async fn serve_trusted(path: PathBuf) -> Running {
     let edge = Edge::new(
         Arc::new(Coordinator::new(commands, reads, Trusted)),
         crate::support::spawner(),
+        crate::support::time(),
     );
-    Server::builder(crate::support::spawner())
+    Server::builder(crate::support::spawner(), crate::support::time())
         .add_edge(edge)
         .listen(Listener::uds(&path))
         .bind()
@@ -571,7 +529,14 @@ pub fn from_sequence(n: u8, from: u64) -> Query {
             lower: Some(Sequence::at(from)),
             upper: None,
         })),
-        correlation_id: None,
+    }
+}
+
+/// The query for stream `n`'s events recorded at a time or later.
+pub fn since_a_time(n: u8) -> Query {
+    Query {
+        cover: Some(cover(n)),
+        selection: Some(query::Selection::FromTime(Default::default())),
     }
 }
 

@@ -18,12 +18,12 @@
 //!   reverts the applied ones above a target, highest first, through their
 //!   downs (sqlx's `undo`, golang-migrate's `down`, diesel's revert).
 //! - **A store is migrated when it is opened,** for reading or for writing
-//!   (the owner, 2026-10-31): opening is the adapter's, and an adapter's
+//!   (the owner's ruling): opening is the adapter's, and an adapter's
 //!   every open runs [`Migrations::run`], to the latest, before it serves.
 //!   A store newer than the build, or one a migration failed in or was
 //!   changed in, is refused at open, untouched.
 //! - **A backend with [`Backup`] backs a store up before changing its
-//!   schema** (the owner, 2026-10-31): an open with migrations pending, and
+//!   schema** (the owner's ruling): an open with migrations pending, and
 //!   any undo that reverts something, first back the store up beside it,
 //!   as it stood; for a file `state.db`, to
 //!   `state.db.pre-<applied level>-<UTC time>`. An open with nothing
@@ -36,9 +36,10 @@
 //! never a stream's events or their order.
 
 use std::future::Future;
-use std::time::Duration;
 
-use prost_types::Timestamp;
+use crate::time::Timestamp;
+
+use crate::time::SignedDuration;
 
 use crate::error::StoreError;
 use crate::send::{MaybeSend, MaybeSync};
@@ -70,7 +71,7 @@ pub struct AppliedMigration {
     /// When it was installed.
     pub installed_on: Timestamp,
     /// How long it ran.
-    pub execution_time: Duration,
+    pub execution_time: SignedDuration,
 }
 
 /// How one version stands, the build's set laid over the store's ledger.
@@ -307,10 +308,7 @@ pub trait Backup: MaybeSend + MaybeSync {
     /// Copy the store, as it stands at one moment, to `target`. The store
     /// is left as it is. Something already at `target` is never
     /// overwritten: the backup is refused ([`StoreError::BackupExists`])
-    /// and `target` left as it was. The copy is a store of its own: one
-    /// with a change feed ([`Changes`](crate::Changes)) gives it a feed of
-    /// its own, so a cursor of the store is not understood by it, however
-    /// far each has moved since (the `backup_changes` section).
+    /// and `target` left as it was. The copy is a store of its own.
     fn backup(
         &self,
         target: &Self::Target,

@@ -5,8 +5,8 @@
 //! The storage contract is asserted at the SQL level (the tables and
 //! columns a stamped store has) and through the ports (what a legacy row
 //! reads as), so these tests name no Rust API the design leaves open; the
-//! Rust surface (`WireVersion`, `WireStamp`, `connect::wire_stamp_at`,
-//! `connect::detect_wire_at`) is tested in `stamp.test.rs`.
+//! Rust surface (`WireVersion`, `WireStamp`, `connect::wire_stamp_at`) is
+//! tested in `stamp.test.rs`.
 //!
 //! `v0` below is `io.angzarr.v0`, the frozen copy of the envelope as it was
 //! when angzarr pinned angzarr-project 9999733 (angzarr 4d7ef35), before
@@ -16,7 +16,7 @@
 
 use angzarr_ports::angzarr_proto::v1::{EventPage, Sequence, Snapshot};
 use angzarr_ports::contract::{append, main_stream, page};
-use angzarr_ports::{EventStore, SnapshotStore, StoreError};
+use angzarr_ports::{EventStore, SnapshotStore, StoreError, Timestamp, WireTime};
 use prost::Message;
 use sqlx::migrate::Migrator;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
@@ -26,8 +26,8 @@ use std::path::Path;
 use crate::sqlite::MIGRATOR;
 use crate::test_database::{database, open};
 
-/// The last migration before the wire stamp's.
-const BEFORE_STAMP: u64 = 8;
+/// The migration that adds the wire stamp.
+const STAMPED: u64 = 9;
 /// The wire ordinals (design §2): `io.angzarr.v0` and `io.angzarr.v1`.
 const V0: i64 = 0;
 const V1: i64 = 1;
@@ -85,10 +85,7 @@ fn legacy_page(sequence: u64) -> v0::EventPage {
             correlation_id: Some(v0::Uuid {
                 value: COMMAND.to_vec(),
             }),
-            recorded_at: Some(prost_types::Timestamp {
-                seconds: 1_700_000_000,
-                nanos: 0,
-            }),
+            recorded_at: Some(WireTime::of(Timestamp::constant(1_700_000_000, 0))),
             rules_version: "1.0.0".into(),
         }),
         sequence,
@@ -104,13 +101,13 @@ async fn raw(path: &Path) -> SqliteConnection {
         .unwrap()
 }
 
-/// A store as a build before the stamp left it: migrated to
-/// [`BEFORE_STAMP`], holding `pages` and one snapshot, all in the shape
-/// angzarr 4d7ef35 wrote.
-async fn legacy_store(path: &Path, pages: &[v0::EventPage]) {
+/// A store that an earlier release left at `level`, holding `pages` and one
+/// snapshot, all in the shape angzarr 4d7ef35 wrote; from [`STAMPED`] on, it
+/// notes so.
+async fn legacy_store(path: &Path, level: u64, pages: &[v0::EventPage]) {
     let mut conn = raw(path).await;
     let migrator: &Migrator = &MIGRATOR;
-    crate::migrations::run_to(&mut conn, None, migrator, BEFORE_STAMP)
+    crate::migrations::run_to(&mut conn, None, migrator, level)
         .await
         .unwrap();
     for page in pages {
@@ -142,6 +139,11 @@ async fn legacy_store(path: &Path, pages: &[v0::EventPage]) {
     .execute(&mut conn)
     .await
     .unwrap();
+    if level >= STAMPED {
+        let noted = "UPDATE events SET wire = 0; UPDATE snapshots SET wire = 0; \
+                     UPDATE wire_stamp SET oldest = 0, newest = 0";
+        sqlx::raw_sql(noted).execute(&mut conn).await.unwrap();
+    }
 }
 
 async fn stamp(path: &Path) -> (i64, i64) {
@@ -170,14 +172,14 @@ async fn a_new_store_is_stamped_with_this_builds_wire_version() {
     assert_eq!(stamp(&db).await, (V1, V1));
 }
 
-/// An unstamped legacy store (4d7ef35's envelope, no stamp table) is told
-/// by the shape of its rows, once: opening stamps it `v0`, marks each row
-/// `v0`, and the rows read in the current shape (their payload, sequence,
-/// cause and time where the current schema keeps them).
+/// Why (STORE-OPEN-001): a store that notes an older format is an earlier
+/// release's: opening it keeps the note, marks no row anew, and its rows read
+/// in the current shape (their payload, sequence, cause and time where the
+/// current schema keeps them).
 #[tokio::test]
-async fn an_unstamped_legacy_store_is_detected_by_shape_and_reads_as_current() {
+async fn a_store_that_notes_an_older_format_reads_as_current() {
     let db = database();
-    legacy_store(&db, &[legacy_page(0), legacy_page(1)]).await;
+    legacy_store(&db, STAMPED, &[legacy_page(0), legacy_page(1)]).await;
 
     let store = open(&db).await.unwrap();
     let slice = store.read(main_stream("tasks", 1), 0, None).await.unwrap();
@@ -212,14 +214,12 @@ async fn an_unstamped_legacy_store_is_detected_by_shape_and_reads_as_current() {
     assert_eq!(wires, [V0, V0]);
 }
 
-/// Detection runs once: after the stamp, a later open reads the stamp and
-/// scans no row; a write by this build stamps its rows `v1` and moves the
-/// store's `newest`, leaving `oldest` at the legacy rows' `v0`; the legacy
+/// A write by this build stamps its rows `v1` and moves the store's `newest`, leaving `oldest` at the legacy rows' `v0`; the legacy
 /// rows are never rewritten by a read.
 #[tokio::test]
 async fn a_legacy_store_written_by_this_build_holds_both_versions() {
     let db = database();
-    legacy_store(&db, &[legacy_page(0), legacy_page(1)]).await;
+    legacy_store(&db, STAMPED, &[legacy_page(0), legacy_page(1)]).await;
     open(&db).await.unwrap().close().await.unwrap();
 
     let store = open(&db).await.unwrap();
@@ -237,33 +237,27 @@ async fn a_legacy_store_written_by_this_build_holds_both_versions() {
     assert_eq!(wires, [V0, V0, V1]);
 }
 
-/// A row that is neither shape refuses the store, untouched: no stamp is
-/// written on a guess.
+/// Why (STORE-OPEN-002, C-1194; ruling 243): a store that holds something and
+/// notes no format is refused and left as it was, whatever its rows look
+/// like: a wrong guess would write over what it misread.
 #[tokio::test]
-async fn a_store_whose_rows_fit_no_known_shape_is_refused_unstamped() {
+async fn a_store_that_notes_no_format_is_refused_and_left_as_it_was() {
     let db = database();
-    legacy_store(&db, &[legacy_page(0)]).await;
-    {
-        let mut conn = raw(&db).await;
-        sqlx::query("UPDATE events SET page = ? WHERE sequence = 0")
-            .bind(vec![0xFFu8, 0xFF, 0xFF])
-            .execute(&mut conn)
-            .await
-            .unwrap();
-    }
+    legacy_store(&db, STAMPED - 1, &[legacy_page(0)]).await;
     let refused = open(&db).await.err();
     assert_eq!(
         refused.as_ref().map(StoreError::code),
         Some("angzarr-ports-store-wire-unrecognised"),
-        "an unrecognised shape is refused at open: {refused:?}"
+        "refused at open: {refused:?}"
     );
     let mut conn = raw(&db).await;
-    let tables: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM sqlite_master WHERE name = 'wire_stamp'")
-            .fetch_one(&mut conn)
-            .await
-            .unwrap();
-    assert_eq!(tables, 0, "a refused store is left as it was");
+    let ledger = crate::probe::ledger(&mut conn).await.unwrap();
+    assert_eq!(ledger.last().map(|r| r.version), Some(STAMPED - 1));
+    let kept: Vec<Vec<u8>> = sqlx::query_scalar("SELECT page FROM events")
+        .fetch_all(&mut conn)
+        .await
+        .unwrap();
+    assert_eq!(kept, [legacy_page(0).encode_to_vec()]);
 }
 
 /// A store a newer wire package wrote is refused at open, untouched: this

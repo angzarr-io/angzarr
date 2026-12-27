@@ -25,7 +25,7 @@ from angzarr_player._gen._descriptor import DESCRIPTOR
 from angzarr_player._gen.domain import MoveAction, MoveDecided, PlayerState
 from angzarr_player._gen.io.angzarr.examples.v1 import player_pb2
 from angzarr_player._gen.main import host
-from angzarr_player.default_player import DefaultPlayer
+from angzarr_player.default_player_aggregate import DefaultPlayerAggregate
 
 
 def unpacked(packed, message):
@@ -34,7 +34,7 @@ def unpacked(packed, message):
     return message
 
 
-class Standing(DefaultPlayer):
+class Standing(DefaultPlayerAggregate):
     """Stands on every hand, counting its decisions."""
 
     def decide_move(self, cmd, state, ctx):

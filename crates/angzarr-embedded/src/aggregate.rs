@@ -1,28 +1,32 @@
 //! What the kernel knows of an aggregate's types: its state and how its events
 //! fold into it.
 
+use angzarr_proto::Any;
 use coded_diagnostic::Diagnostic;
 
-use super::payload::Payload;
+use super::error::PayloadError;
+use super::payload::{type_name, Payload};
 use angzarr_router::PageContext;
 
 /// An aggregate's state: a domain type, registered as its component's anchor
-/// ([`State::Anchor`]): an aggregate's or a process manager's anchor is
-/// its event-sourced state (docs/design/component-options.md §1), so the
-/// anchor's full name is the state type its descriptor registers, and what
-/// a snapshot of it holds.
+/// ([`State::Anchor`]): an aggregate's anchor is its event-sourced state
+/// (docs/design/component-options.md §1), so the anchor's full name is the
+/// state type its descriptor registers, and what a snapshot of it holds.
 ///
 /// Snapshots are a framework optimisation, never business data
-/// (docs/design/snapshots.md): a state opts in by overriding
-/// [`State::snapshot`] and [`State::restore`], and offers itself with every
-/// answer; the kernel stores what is offered as the aggregate's
+/// (docs/design/snapshots.md). An aggregate is snapshotted only if its
+/// descriptor declares a state (decision 14.170): its state then
+/// implements [`State::snapshot`] and [`State::restore`], and offers itself
+/// with every answer; the kernel stores what is offered as the aggregate's
 /// [`SnapshotPolicy`](super::SnapshotPolicy) says, and starts a load from
 /// it only when [`Catalog::snapshot_usable`](super::Catalog::snapshot_usable)
-/// passes it and the state restores it. A state that keeps both defaults
-/// offers none and restores none, so its streams are always replayed from
-/// the start, a snapshot an earlier build of it stored ignored. angzarr's generator
-/// (`angzarr_build`) writes the impl, through
-/// [`markup::Snapshots`](super::markup::Snapshots).
+/// passes it and the state restores it. One declaring none is never
+/// snapshotted or cached, whatever its state offers, and a state that
+/// keeps both defaults offers none and restores none: either way its
+/// streams are always replayed from the start, a snapshot an earlier build
+/// of it stored ignored. angzarr's generator (`angzarr_build`) writes the
+/// impl, through [`markup::Snapshots`](super::markup::Snapshots), over the
+/// declared state.
 pub trait State: Default + Clone + Send + 'static {
     /// The component's anchor, the prost message the state is registered
     /// and snapshotted as.
@@ -41,8 +45,8 @@ pub trait State: Default + Clone + Send + 'static {
     /// builds a fresh instance, then restores it. A wire value need not be
     /// a valid state (a required field absent, an enum value the aggregate
     /// does not define, a broken invariant), so a restore may refuse it: a
-    /// snapshot the state refuses is not offered (docs/design/snapshots.md
-    /// section 3), and the load replays the stream from its first event.
+    /// snapshot the state refuses is logged and not offered
+    /// (docs/design/snapshots.md section 3), and the load replays the stream from its first event.
     /// The default refuses every snapshot ([`NotSnapshotted`]), so a state
     /// that takes none always replays. ([`Stream::resume`](super::Stream::resume),
     /// handed a snapshot directly, reports a refusal as the snapshot
@@ -51,6 +55,27 @@ pub trait State: Default + Clone + Send + 'static {
         Err(coded_diagnostic::Report::of(&NotSnapshotted::of::<
             Self::Anchor,
         >()))
+    }
+}
+
+/// `fresh` [restored](State::restore) from `any`, a snapshot's state.
+pub(crate) fn restored<S: State>(mut fresh: S, any: &Any) -> Result<S, PayloadError> {
+    use prost::{Message, Name};
+    let type_url = || any.type_url.clone();
+    if type_name(&any.type_url) != S::Anchor::full_name() {
+        let type_url = type_url();
+        return Err(PayloadError::UnknownType { type_url });
+    }
+    let anchor = S::Anchor::decode(any.value.clone()).map_err(|error| PayloadError::Decode {
+        type_url: type_url(),
+        error,
+    })?;
+    match fresh.restore(anchor) {
+        Ok(()) => Ok(fresh),
+        Err(reason) => Err(PayloadError::Invalid {
+            type_url: type_url(),
+            reason,
+        }),
     }
 }
 
@@ -105,8 +130,7 @@ impl Diagnostic for NotSnapshotted {
 /// - everything `'static` and `Send`.
 /// - **Declared by its proto, never its Rust** (ruling R9): its rules
 ///   version, its commands' and facts' `emits`, `refuses`, conflict modes
-///   and roots, its events' commuting and a process manager's starting
-///   types are its generated descriptor's, which it is registered with
+///   and roots, and its events' commuting are its generated descriptor's, which it is registered with
 ///   ([`Registry::aggregate`](super::Registry::aggregate),
 ///   [`Registry::register`](super::Registry::register)). [`Aggregate::NAME`]
 ///   is the type's key, held to the descriptor's.

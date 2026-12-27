@@ -1,10 +1,8 @@
 //! The shared handles and the read-side capabilities (coordinator slice C1):
 //! `Arc<T>` forwards the opt-in ports a reader holds
-//! (`ReadByCorrelation`, `ReadUntilTime`, `Watch`, `ReadStore`) and a
-//! relay holds (`Outbox`), `dyn DynReadUntilTime`
+//! (`ReadUntilTime`, `Watch`, `ReadStore`), `dyn DynReadUntilTime`
 //! is `ReadUntilTime`, `EventRead` is the read half of `EventStore` (a
-//! handle with no `write` is one), and `EditionKnown` says whether an
-//! edition exists without a write.
+//! handle with no `write` is one).
 //!
 //! Run over `MemoryStore`. The `Arc` tests re-run the ports' own contract
 //! on `Arc<MemoryStore>`: a forwarding that answers anything else than its
@@ -12,27 +10,20 @@
 
 #![cfg(not(target_arch = "wasm32"))]
 
-#[cfg(not(all(feature = "contract", feature = "memory")))]
+#[cfg(not(all(feature = "contract", feature = "memory", feature = "faulty")))]
 compile_error!("run `just test` (every feature)");
 
 use std::sync::Arc;
 
 use angzarr_ports::angzarr_proto::v1::Cover;
-use angzarr_ports::contract::{
-    self, at, correlated, created_page, edition_stream, main_stream, page,
-};
+use angzarr_ports::contract::{self, at, correlated, main_stream, page};
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{
-    DynReadUntilTime, EditionKnown, EventRead, EventStore, Head, ReadUntilTime, Slice, StoreError,
-    StreamRef, Watch, Write,
+    DynReadUntilTime, EventRead, EventStore, Head, ReadUntilTime, Slice, StoreError, StreamRef,
+    Write,
 };
 
 // ------------------------------------------------------------ Arc forwards
-
-#[tokio::test]
-async fn arc_forwards_read_by_correlation() {
-    contract::read_by_correlation_gives_one_book_per_stream(Arc::new(MemoryStore::new())).await;
-}
 
 #[tokio::test]
 async fn arc_forwards_read_until_time() {
@@ -46,6 +37,23 @@ async fn arc_forwards_watch_change_token() {
     contract::a_change_token_changes_when_its_own_store_commits(Arc::new(MemoryStore::new())).await;
     let a = Arc::new(MemoryStore::new());
     contract::a_change_token_changes_when_another_handle_commits((a.clone(), a)).await;
+}
+
+/// The hand-over is the target's own, through an `Arc` and as `dyn
+/// CommitNotify`: a follower of a signal nothing commits on would hear of
+/// nothing.
+#[tokio::test]
+async fn arc_and_dyn_forward_commit_follow() {
+    contract::a_follower_misses_no_commit_after_it_attached(Arc::new(MemoryStore::new())).await;
+    let store = MemoryStore::new();
+    let pushing: Arc<dyn angzarr_ports::CommitNotify> = Arc::new(store.clone());
+    let mut follower = pushing.follow();
+    let s = contract::main_stream("account", 1);
+    contract::append(&store, s, 0, &[contract::page(0, 1)])
+        .await
+        .unwrap();
+    let handed = follower.next().await;
+    assert_eq!(handed.len(), 1, "{handed:?}");
 }
 
 /// The push is the target's own: a wait through one `Arc` is woken by a
@@ -66,15 +74,6 @@ async fn arc_and_dyn_forward_commit_notify() {
         .expect("the commit wakes the wait through dyn");
 }
 
-/// Why: a host shares one store between its calls and its bus behind an
-/// `Arc`, and the bus relays from the store's outbox: the outbox through
-/// the handle is the store's own, drained in order and cleared.
-#[tokio::test]
-async fn arc_forwards_outbox() {
-    contract::the_outbox_drains_each_stream_in_order_and_clears(Arc::new(MemoryStore::new())).await;
-    contract::a_pending_entry_is_redelivered_until_cleared(Arc::new(MemoryStore::new())).await;
-}
-
 /// Why: a read unit begun through the shared handle is the store's own,
 /// one moment through any handle: a write through another `Arc` after it
 /// began is not seen in it.
@@ -90,15 +89,7 @@ async fn arc_forwards_read_store() {
 
 /// A generic reader, which is all `dyn` must satisfy.
 async fn until<R: ReadUntilTime + ?Sized>(r: &R, s: StreamRef<'_>) -> Slice {
-    r.read_until_time(s, &at(0)).await.unwrap()
-}
-
-async fn token<W: Watch + ?Sized>(w: &W) -> angzarr_ports::ChangeToken {
-    w.change_token().await.unwrap()
-}
-
-async fn known<E: EditionKnown + ?Sized>(e: &E, name: &str) -> bool {
-    e.edition_known(name).await.unwrap()
+    r.read_until_time(s, at(0)).await.unwrap()
 }
 
 #[tokio::test]
@@ -180,6 +171,10 @@ async fn an_event_read_head_is_the_stores_own_head() {
         ) -> Result<Vec<angzarr_ports::angzarr_proto::v1::EventPage>, StoreError> {
             EventStore::find_command(&self.0, stream, id).await
         }
+        async fn probe(&self) -> Result<(), StoreError> {
+            EventStore::probe(&self.0).await
+        }
+
         async fn covers(
             &self,
             aggregate: &str,
@@ -231,63 +226,15 @@ async fn a_read_only_handle_implements_event_read_without_write() {
     assert_eq!(covers, [s.to_cover()]);
 }
 
-// ------------------------------------------------------------ EditionKnown
-
-async fn fork(store: &MemoryStore, edition: &'static str) {
-    let main = main_stream("account", 1);
-    if EventStore::head(store, main).await.unwrap().next_sequence == 0 {
-        contract::append(store, main, 0, &[page(0, 1)])
-            .await
-            .unwrap();
-    }
-    let e = edition_stream("account", 1, edition);
-    contract::append(store, e, 1, &[created_page(1)])
-        .await
-        .unwrap();
-}
-
+/// Why: a host shares its store as an `Arc`. One that answered a test write
+/// itself, and did not ask the store it shares, would report a full disk
+/// writable.
 #[tokio::test]
-async fn an_unknown_edition_is_reported_unknown_by_the_capability() {
-    let store = MemoryStore::new();
-    assert!(!known(&store, "what-if").await, "nothing forked");
-    fork(&store, "what-if").await;
-    assert!(known(&store, "what-if").await, "a fork of it exists");
-    assert!(!known(&store, "other").await, "another name stays unknown");
-    assert!(!known(&store, "").await, "main has no name to be known by");
-    angzarr_ports::Editions::end_edition(&store, "what-if", &contract::ended_meta())
-        .await
-        .unwrap();
-    assert!(known(&store, "what-if").await, "an ended edition is known");
-}
-
-/// The unknown answer is a read, not a write: nothing is committed by it.
-#[tokio::test]
-async fn asking_if_an_edition_is_known_writes_nothing() {
-    let store = MemoryStore::new();
-    let before = token(&store).await;
-    known(&store, "what-if").await;
-    assert_eq!(token(&store).await, before);
-}
-
-/// A read-only store: knows its editions, holds no `Editions` (no ending).
-struct Names(&'static [&'static str]);
-
-impl EditionKnown for Names {
-    async fn edition_known(&self, name: &str) -> Result<bool, StoreError> {
-        Ok(self.0.contains(&name))
-    }
-}
-
-#[tokio::test]
-async fn arc_forwards_edition_known() {
-    let store = MemoryStore::new();
-    fork(&store, "what-if").await;
-    let shared = Arc::new(store);
-    assert!(known(&shared, "what-if").await);
-    assert!(!known(&shared, "other").await);
-    // an Arc of a type that is only `EditionKnown`: the forwarding asks the
-    // target, it does not derive the answer from `Editions`
-    let names = Arc::new(Names(&["a"]));
-    assert!(known(&names, "a").await);
-    assert!(!known(&names, "b").await);
+async fn an_arc_forwards_the_probe() {
+    use angzarr_ports::faulty::FaultyStore;
+    let store = Arc::new(FaultyStore::new(MemoryStore::new()));
+    let full = StoreError::unwritable(angzarr_ports::Cause::new("x-disk-full", []));
+    store.refuse_writes(Some(full.clone()));
+    assert_eq!(EventStore::probe(&store).await, Err(full));
+    assert_eq!(store.probes(), 1);
 }

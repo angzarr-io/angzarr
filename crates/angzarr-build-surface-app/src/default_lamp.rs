@@ -1,5 +1,5 @@
 //! DefaultLamp: the smallest aggregate. Its command cannot refuse, and it
-//! keeps its interface's `snapshot` and `restore`, so it takes no snapshots.
+//! declares no state, so it takes no snapshots (decision 14.170).
 //! It is aimed at a stream by its `Cover`, angzarr-proto's own type, and
 //! it keeps where and when it was lit, read from the page it folds.
 
@@ -31,7 +31,7 @@ impl Lamp for DefaultLamp {
 
     fn apply_switched_on(state: &mut Self, _event: &SwitchedOn, page: &PageContext<'_>) {
         state.on = true;
-        let recorded_at = page.meta.and_then(|meta| meta.recorded_at);
+        let recorded_at = page.recorded_at();
         state.lit = recorded_at.map(|at| (page.sequence.sequence, at));
     }
 

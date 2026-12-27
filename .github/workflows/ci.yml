@@ -6,11 +6,17 @@
 #
 # All logic is in just recipes; the jobs install tools and call them. The
 # spec is the angzarr-project cargo package (a git dependency, pinned by
-# Cargo.lock): angzarr-proto's build script reads its protos with protoc (3.21.12, ctxloom/ci's setup-protoc, the release zip
-# checked against its pinned sha256), on every runner.
+# Cargo.lock): angzarr-proto's build script reads its protos with protoc, the
+# image's or, on Windows and macOS, ctxloom/ci's setup-protoc's.
 #
 # Every action is pinned to a commit, its release in the comment; every tool
-# to a version.
+# to a version (.devcontainer/Containerfile; on Windows and macOS by
+# scripts/tool-versions.sh).
+#
+# A Linux job runs in our own image (.devcontainer/Containerfile), named by
+# the digest that dev-image.yml published, the same in every workflow (`just
+# dev-image::check`): --user is the runner's own uid, which owns the checkout,
+# and --init reaps the processes a test leaves behind.
 
 name: ci
 
@@ -29,32 +35,22 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: never
-  TOOLS: just@1.40.0,cargo-nextest@0.9.146,cargo-deny@0.20.2
-  MOLD_VERSION: '2.42.1'
 
 jobs:
   linux:
     name: gates (linux)
     runs-on: ubuntu-24.04
+    container: &dev_image
+      image: ghcr.io/angzarr-io/angzarr-dev@sha256:a7a87fb5778bfe79a00bf7a7b9f8c09d6adf4e3e42b8af9b95a31ec547eb5ef9
+      options: --user 1001 --init
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Toolchain (rust-toolchain.toml) and the Windows target
-        run: |
-          rustup show active-toolchain || rustup toolchain install
-          rustup target add x86_64-pc-windows-gnu
-      - name: Install mold (.cargo/config.toml links the Linux builds with -fuse-ld=mold)
-        uses: rui314/setup-mold@339e96b4ff1f3bd865856ba4cbbe8818a7acb038 # v1
-        with:
-          mold-version: ${{ env.MOLD_VERSION }}
-          make-default: false
-      - uses: ctxloom/ci/.github/actions/setup-protoc@fa01764571615bd3174313e84631bdd5c13a02e6 # main 2026-11-12, protoc 3.21.12 by checksum
-      - uses: taiki-e/install-action@1168f6810a3cb30a3514bf5756a3b7f0422c6df8 # v2.87.28
-        with:
-          tool: ${{ env.TOOLS }}
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+        with:
+          cache-bin: false
       - run: just build
       - run: just fmt-check
       - run: just lint
@@ -62,6 +58,7 @@ jobs:
       - run: just archlint
       - run: just lint-deps
       - run: just router-no-grpc
+      - run: just dev-image::check
       # `test` fetches the pinned nats-server the NATS adapter's tests spawn
       # (into target/) itself, before it builds a test (`test_setup`).
       - run: just test
@@ -87,12 +84,16 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The tools' versions (.devcontainer/Containerfile)
+        run: scripts/tool-versions.sh >> "$GITHUB_ENV"
       - name: Toolchain (rust-toolchain.toml)
         run: rustup show active-toolchain || rustup toolchain install
-      - uses: ctxloom/ci/.github/actions/setup-protoc@fa01764571615bd3174313e84631bdd5c13a02e6 # main 2026-11-12, protoc 3.21.12 by checksum
-      - uses: taiki-e/install-action@1168f6810a3cb30a3514bf5756a3b7f0422c6df8 # v2.87.28
+      - uses: ctxloom/ci/.github/actions/setup-protoc@fa01764571615bd3174313e84631bdd5c13a02e6 # main 2026-11-12, by checksum
         with:
-          tool: ${{ env.TOOLS }}
+          version: ${{ env.PROTOC_VERSION }}
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        with:
+          tool: just@${{ env.JUST_VERSION }},cargo-nextest@${{ env.NEXTEST_VERSION }},cargo-deny@${{ env.CARGO_DENY_VERSION }}
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
       - run: just build-portable
       - run: just test-portable
@@ -105,30 +106,15 @@ jobs:
   wasm:
     name: wasm32
     runs-on: ubuntu-24.04
+    container: *dev_image
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Toolchain (rust-toolchain.toml) and the wasm target
-        run: |
-          rustup show active-toolchain || rustup toolchain install
-          rustup target add wasm32-unknown-unknown
-      - name: Install mold
-        uses: rui314/setup-mold@339e96b4ff1f3bd865856ba4cbbe8818a7acb038 # v1
-        with:
-          mold-version: ${{ env.MOLD_VERSION }}
-          make-default: false
-      - uses: ctxloom/ci/.github/actions/setup-protoc@fa01764571615bd3174313e84631bdd5c13a02e6 # main 2026-11-12, protoc 3.21.12 by checksum
-      - uses: taiki-e/install-action@1168f6810a3cb30a3514bf5756a3b7f0422c6df8 # v2.87.28
-        with:
-          tool: just@1.40.0
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: '22'
-      - name: wasm-bindgen-test-runner
-        run: just -f crates/angzarr-ports/justfile tools
+          cache-bin: false
       - run: just wasm
       - run: just wasm-router
       - run: just wasm-router-test

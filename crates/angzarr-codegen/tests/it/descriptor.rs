@@ -47,14 +47,6 @@ fn aggregate(d: ComponentDescriptor) -> angzarr_proto::v1::AggregateDescriptor {
     }
 }
 
-/// The process manager arm of `d`.
-fn process_manager(d: ComponentDescriptor) -> angzarr_proto::v1::ProcessManagerDescriptor {
-    match d.kind {
-        Some(Kind::ProcessManager(p)) => p,
-        other => panic!("not a process manager: {other:?}"),
-    }
-}
-
 /// The policy arm of `d`.
 fn policy(d: ComponentDescriptor) -> angzarr_proto::v1::PolicyDescriptor {
     match d.kind {
@@ -73,12 +65,29 @@ fn projector(d: ComponentDescriptor) -> angzarr_proto::v1::ProjectorDescriptor {
 
 // C-0715
 #[test]
-fn a_policy_descriptor_names_its_derived_input_aggregate_and_its_output_aggregate() {
+fn a_policy_descriptor_names_its_derived_input_aggregate() {
     let d = descriptor("policy-order-inventory");
     assert_eq!(d.rules_version, VERSION);
     let policy = policy(d);
     assert_eq!(policy.input_aggregates, ["order"]);
-    assert_eq!(policy.output_aggregate, "inventory");
+}
+
+/// Why: a fact that any aggregate may take is sent with the aggregate of its
+/// sender's choice, which the descriptor's `sends`, bare type names, cannot
+/// say: the coordinator reads which of them these are from the descriptor.
+#[test]
+fn a_descriptor_names_the_sent_facts_that_any_aggregate_may_take() {
+    const HANDLED: &[&str] = &["handled/v1/handled.proto"];
+    let all = descriptors(&common::descriptors(HANDLED), HANDLED, VERSION).unwrap();
+    let shared = |name: &str| {
+        let found = all.iter().find(|d| d.name == name).expect(name);
+        policy(ComponentDescriptor::decode(found.encoded.as_slice()).unwrap()).shared_facts
+    };
+    assert_eq!(
+        shared("policy-order-journal"),
+        ["handled.notes.v1.RecordNote"]
+    );
+    assert_eq!(shared("policy-order-opening"), Vec::<String>::new());
 }
 
 // C-0535
@@ -98,34 +107,19 @@ fn the_generated_descriptor_carries_the_build_version_and_the_states_name() {
     );
 }
 
-// C-0716, C-0866
-#[test]
-fn a_process_manager_descriptor_names_its_aggregate_state_and_starting_types() {
-    let pm = process_manager(descriptor("pmg-fulfillment"));
-    assert_eq!(pm.aggregate, "fulfillment");
-    assert_eq!(
-        pm.state,
-        Some(StateDescriptor {
-            type_name: "fulfillment.FulfillmentState".to_string()
-        })
-    );
-    // C-0607: copied from the declaration, names and no type URL.
-    assert_eq!(pm.starting_types, ["fulfillment.PaymentCleared"]);
-}
-
 // C-0716
 #[test]
 fn each_kinds_descriptor_is_the_arm_of_its_kind() {
     let kind = |name: &str| match descriptor(name).kind {
         Some(Kind::Aggregate(_)) => "aggregate",
-        Some(Kind::ProcessManager(_)) => "process_manager",
         Some(Kind::Policy(_)) => "policy",
         Some(Kind::Projector(_)) => "projector",
         Some(Kind::Upcaster(_)) => "upcaster",
+        Some(Kind::Reactor(_)) => "reactor",
+        Some(Kind::Ingester(_)) => "ingester",
         None => "none",
     };
     assert_eq!(kind("order"), "aggregate");
-    assert_eq!(kind("pmg-fulfillment"), "process_manager");
     assert_eq!(kind("policy-order-inventory"), "policy");
     assert_eq!(kind("projector-order-summary-view"), "projector");
 }
@@ -136,12 +130,6 @@ fn a_projector_descriptor_lists_the_aggregates_of_the_events_it_names() {
     // Derived from the owner of the event it names, the order aggregate.
     let summary = projector(descriptor("projector-order-summary-view"));
     assert_eq!(summary.input_aggregates, ["order"]);
-}
-
-#[test]
-fn a_projector_descriptor_takes_an_unowned_events_aggregate_from_the_entrys_override() {
-    let audit = projector(descriptor("projector-audit-trail-view"));
-    assert_eq!(audit.input_aggregates, ["audit"]);
 }
 
 /// shipping.proto's descriptors: its components' sources are derived from
@@ -163,22 +151,13 @@ fn shipped(name: &str) -> ComponentDescriptor {
         .unwrap_or_else(|| panic!("no descriptor of {name}"))
 }
 
-/// The owner of an event may be declared in another file than the
-/// component naming it (decision 14.78: the one aggregate or process
-/// manager of the descriptor set folding it), and two events of one owner
-/// are one source.
+/// The owner of an event may be declared in another file than the component
+/// naming it (decision 14.78: the one aggregate of the descriptor set folding
+/// it), and two events of one owner are one source.
 #[test]
 fn a_policys_source_is_derived_from_an_owner_in_another_file() {
     let policy = policy(shipped("policy-order-shipping"));
     assert_eq!(policy.input_aggregates, ["order"]);
-    assert_eq!(policy.output_aggregate, "shipping");
-}
-
-/// A process manager owns the events it folds as an aggregate does.
-#[test]
-fn a_policys_source_is_a_process_managers_aggregate_when_it_owns_the_event() {
-    let policy = policy(shipped("policy-fulfillment-shipping"));
-    assert_eq!(policy.input_aggregates, ["fulfillment"]);
 }
 
 /// A projector's sources are each owner's aggregate once, in the order of the
@@ -192,14 +171,7 @@ fn a_projectors_sources_are_each_owners_aggregate_once_and_an_unowned_event_none
 #[test]
 fn only_the_files_asked_for_are_described() {
     let names: Vec<String> = shipping().into_iter().map(|d| d.name).collect();
-    assert_eq!(
-        names,
-        [
-            "policy-order-shipping",
-            "policy-fulfillment-shipping",
-            "projector-shipping-board"
-        ]
-    );
+    assert_eq!(names, ["policy-order-shipping", "projector-shipping-board"]);
 }
 
 #[test]
@@ -211,11 +183,10 @@ fn every_component_has_one_descriptor_in_declaration_order() {
     assert_eq!(
         all,
         s(&[
-            ("orders.v1.OrderState", "order"),
+            ("orders.v1.Order", "order"),
             ("orders.v1.OrderToInventoryPolicy", "policy-order-inventory"),
             ("orders.v1.OrderSummaryView", "projector-order-summary-view"),
-            ("orders.v1.AuditTrailView", "projector-audit-trail-view"),
-            ("fulfillment.FulfillmentState", "pmg-fulfillment"),
+            ("fulfillment.Fulfillment", "fulfillment"),
         ])
     );
 }
@@ -278,8 +249,7 @@ fn the_rust_build_layer_leaves_a_remote_aggregate_to_its_process() {
         [
             "policy-order-inventory",
             "projector-order-summary-view",
-            "projector-audit-trail-view",
-            "pmg-fulfillment"
+            "fulfillment"
         ]
     );
 }
@@ -288,13 +258,10 @@ fn the_rust_build_layer_leaves_a_remote_aggregate_to_its_process() {
 /// name, as a remote aggregate is by its aggregate.
 #[test]
 fn the_rust_build_layer_leaves_a_child_policy_or_projector_to_its_process() {
-    let remote = ["policy-order-inventory", "projector-audit-trail-view"];
+    let remote = ["policy-order-inventory", "projector-order-summary-view"];
     let source = descriptors_rs(&descriptors_set(), FILES, &remote, VERSION).unwrap();
     let names: Vec<String> = rust_entries(&source).into_iter().map(|e| e.0).collect();
-    assert_eq!(
-        names,
-        ["order", "projector-order-summary-view", "pmg-fulfillment"]
-    );
+    assert_eq!(names, ["order", "fulfillment"]);
 }
 
 fn order_app() -> PythonApp {
@@ -336,7 +303,7 @@ fn the_python_project_holds_its_components_generated_descriptor() {
     let order = generated().into_iter().find(|d| d.name == "order").unwrap();
     assert_eq!(python_bytes(&file.source), order.encoded);
     // The licence header is the one line past it: a comment, which Black
-    // leaves as it is (owner ruling 2026-10-31).
+    // leaves as it is (owner ruling).
     for line in file.source.lines().skip(1) {
         assert!(line.len() <= 88, "longer than Black's width: {line}");
     }

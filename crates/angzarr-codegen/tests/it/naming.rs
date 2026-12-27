@@ -1,6 +1,6 @@
 //! The naming fixture (`tests/fixtures/naming`): an aggregate whose names
 //! exercise the case conversions, whose command and fact each emit either
-//! of two events, and a policy to an aggregate nothing owns.
+//! of two events, and a policy to an aggregate generated elsewhere.
 
 use crate::common;
 
@@ -11,7 +11,7 @@ const NAMING: &str = "naming/v1/naming.proto";
 const BOTH: &[&str] = &[NAMING, "naming/v1/policy.proto"];
 
 fn files() -> Vec<ScaffoldFile> {
-    scaffold(&descriptors(BOTH), BOTH).unwrap()
+    scaffold(&descriptors(&[NAMING]), &[NAMING]).unwrap()
 }
 
 fn generated() -> String {
@@ -51,27 +51,6 @@ fn test_enum_values_lose_the_enums_screaming_cased_prefix() {
     assert!(!source.contains("DeliveryStatusShippedLate"), "{source}");
 }
 
-#[test]
-fn test_a_policy_to_an_aggregate_nothing_owns_is_not_scaffolded() {
-    let paths: Vec<String> = files().into_iter().map(|f| f.path).collect();
-    assert!(
-        !paths.iter().any(|p| p.starts_with("books_nowhere")),
-        "{paths:?}"
-    );
-}
-
-/// An aggregate's adapter is the kernel's aggregate and no process
-/// manager: it starts nothing.
-#[test]
-fn test_adapters_of_an_aggregate_implement_the_aggregate_only() {
-    let source = adapters(&descriptors(BOTH), BOTH, &[]).unwrap();
-    assert!(
-        source.contains("::angzarr_embedded::Aggregate for OrderBook<I> {"),
-        "{source}"
-    );
-    assert!(!source.contains("ProcessManager for"), "{source}");
-}
-
 /// A remote aggregate is served elsewhere (it is its command and event
 /// sets here), so its adapter implements no kernel aggregate.
 #[test]
@@ -90,7 +69,7 @@ fn test_adapters_fold_a_decision_and_a_fact_of_several_events() {
     let flat = source.replace([' ', '\n'], "");
     for expected in [
         ".fold(Emit::none(),",
-        "::std::vec![::angzarr_embedded::markup::pack_message(&event)]",
+        "::std::vec![::angzarr_embedded::markup::pack_message(event)]",
     ] {
         assert!(flat.contains(expected), "{expected}:\n{source}");
     }

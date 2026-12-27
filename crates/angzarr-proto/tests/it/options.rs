@@ -2,18 +2,15 @@
 //! generate `extend` declarations, so a code generator reads option values
 //! off the raw descriptor bytes, decoding each payload with the generated
 //! message (`ComponentOptions`, `CommandOptions`, `FactOptions`,
-//! `EventConsumer`, `ReasonOptions`) or as the scalar it is
-//! (`commutes_with`, a repeated string; `root`, a bool on a field). The
-//! extensions are numbered from 50100 (decision 14.100): 50100 to 50105
-//! here, 50107 to 50111 the codegen's own, and `root` 50112 (decision
-//! 14.150). A refusal carries no status:
-//! it is an OK answer (decision 14.124), and an event names the events it
-//! commutes with (decision 14.122).
+//! `ReasonOptions`) or as the scalar it is (`root` and `id_part`, a bool on a
+//! field). The extensions are numbered from 50100 (decision 14.100): 50100 to
+//! 50105 here, 50107 to 50111 the codegen's own.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use angzarr_proto::v1::ConflictMode;
+use file_system::Fs;
 use prost::Message;
 use prost_types::field_descriptor_proto::Type;
 use prost_types::FileDescriptorSet;
@@ -33,7 +30,7 @@ fn compiled(file: &str, out: &str) -> FileDescriptorSet {
         .status()
         .expect("run protoc");
     assert!(status.success(), "protoc failed on {file}");
-    FileDescriptorSet::decode(&*std::fs::read(out).expect("read descriptor set"))
+    FileDescriptorSet::decode(&*crate::real().read(&out).expect("read descriptor set"))
         .expect("decode descriptor set")
 }
 
@@ -77,19 +74,18 @@ fn the_extensions_are_numbered_from_50100() {
             Type::Message,
             ".io.angzarr.v1.FactOptions",
         ),
-        (
-            "event",
-            50103,
-            message,
-            Type::Message,
-            ".io.angzarr.v1.EventConsumer",
-        ),
-        ("commutes_with", 50104, message, Type::String, ""),
-        // A command's or fact's field naming its stream (decision 14.150),
-        // after the codegen's own 50107 to 50111.
+        // A command's or fact's field naming its stream (decision 14.150).
         (
             "root",
-            50112,
+            50103,
+            ".google.protobuf.FieldOptions",
+            Type::Bool,
+            "",
+        ),
+        // A fact's fields that say which fact it is, for its derived id.
+        (
+            "id_part",
+            50104,
             ".google.protobuf.FieldOptions",
             Type::Bool,
             "",

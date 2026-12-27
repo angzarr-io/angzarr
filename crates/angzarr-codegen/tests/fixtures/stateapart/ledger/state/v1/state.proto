@@ -1,0 +1,8 @@
+syntax = "proto3";
+
+// The ledger's state, versioned apart from its inputs (decision 14.170).
+package stateapart.ledger.state.v1;
+
+message LedgerState {
+  int64 total = 1;
+}

@@ -1,6 +1,7 @@
-// An aggregate whose anchor's domain type has no `Default` (a singular
+// An aggregate whose state's domain type has no `Default` (a singular
 // enum field, closed: its zero is no value), so its scaffold holds the
-// anchor's wire type; and a process manager, whose anchor does.
+// state's wire type; and an aggregate whose state does. Each declares its
+// state, so each is snapshotted (decision 14.170).
 syntax = "proto3";
 package gauge.v1;
 import "io/angzarr/v1/options.proto";
@@ -10,36 +11,54 @@ enum Mode {
   MODE_ON = 1;
 }
 
-message GaugeState {
+message Gauge {
   option (io.angzarr.v1.component) = {
     component_name: "gauge"
     aggregate: {aggregate: "gauge"}
   };
+  message Takes {
+    SwitchOn switch_on = 1;
+  }
+  message Keeps {
+    GaugeState gauge_state = 1;
+  }
+}
+
+message GaugeState {
   Mode mode = 1;
 }
 
 message SwitchOn {
-  option (io.angzarr.v1.command) = {
-    component: "gauge.v1.GaugeState"
-    emits: "gauge.v1.SwitchedOn"
-  };
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    SwitchedOn switched_on = 1;
+  }
 }
 
-message SwitchedOn {
-  option (io.angzarr.v1.event) = {component: "gauge.v1.GaugeState"};
-  option (io.angzarr.v1.event) = {component: "gauge.v1.ReadingState"};
-}
+message SwitchedOn {}
 
-// Started by the gauge's SwitchedOn, which it handles (decision 14.118).
-message ReadingState {
+message Reading {
   option (io.angzarr.v1.component) = {
-    component_name: "pmg-reading"
-    process_manager: {aggregate: "reading", starting_types: ["gauge.v1.SwitchedOn"]}
+    component_name: "reading"
+    aggregate: {aggregate: "reading"}
   };
+  message Takes {
+    TakeReading take_reading = 1;
+  }
+  message Keeps {
+    ReadingState reading_state = 1;
+  }
+}
 
+message ReadingState {
   uint32 readings = 1;
 }
 
-message ReadingStarted {
-  option (io.angzarr.v1.event) = {component: "gauge.v1.ReadingState"};
+message TakeReading {
+  option (io.angzarr.v1.fact) = {};
+  message Emits {
+    ReadingTaken reading_taken = 1;
+  }
 }
+
+message ReadingTaken {}

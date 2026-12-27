@@ -56,7 +56,7 @@ pub struct OrderState {
 impl From<OrderState> for crate::wire::shapes::order::v1::OrderState {
     fn from(value: OrderState) -> Self {
         crate::wire::shapes::order::v1::OrderState {
-            placed_at: value.placed_at,
+            placed_at: value.placed_at.map(::angzarr_embedded::WireTime::of),
             skus: value.skus,
             counts: value.counts,
             customer: value.customer.map(::angzarr_embedded::v1::Uuid::from),
@@ -69,7 +69,16 @@ impl TryFrom<crate::wire::shapes::order::v1::OrderState> for OrderState {
         value: crate::wire::shapes::order::v1::OrderState,
     ) -> Result<Self, Self::Error> {
         Ok(OrderState {
-            placed_at: value.placed_at,
+            placed_at: value
+                .placed_at
+                .map(|v| {
+                    ::angzarr_embedded::WireTime::time(&v)
+                        .ok_or(::angzarr_embedded::WireError::NotATime {
+                            message: "shapes.order.v1.OrderState",
+                            field: "placed_at",
+                        })
+                })
+                .transpose()?,
             skus: value.skus,
             counts: value.counts,
             customer: value.customer.map(CustomerId::from),
@@ -82,8 +91,8 @@ pub struct PlaceOrder {
     pub order: ::angzarr_embedded::v1::Uuid,
     pub customer: Option<CustomerId>,
     pub related: Vec<::angzarr_embedded::v1::Uuid>,
-    pub wait: ::prost_types::Duration,
-    pub grace: Option<::prost_types::Duration>,
+    pub wait: ::angzarr_embedded::SignedDuration,
+    pub grace: Option<::angzarr_embedded::SignedDuration>,
     pub payment: PlaceOrderPayment,
     pub pace: PlaceOrderSpeed,
 }
@@ -98,8 +107,8 @@ impl From<PlaceOrder> for crate::wire::shapes::order::v1::PlaceOrder {
             order: Some(value.order),
             customer: value.customer.map(::angzarr_embedded::v1::Uuid::from),
             related: value.related,
-            wait: Some(value.wait),
-            grace: value.grace,
+            wait: Some(::angzarr_embedded::WireTime::of(value.wait)),
+            grace: value.grace.map(::angzarr_embedded::WireTime::of),
             payment: Some(
                 match value.payment {
                     PlaceOrderPayment::Card(v) => {
@@ -122,7 +131,7 @@ impl From<PlaceOrder> for crate::wire::shapes::order::v1::PlaceOrder {
                     }
                     PlaceOrderPayment::DeferredUntil(v) => {
                         crate::wire::shapes::order::v1::place_order::Payment::DeferredUntil(
-                            v,
+                            ::angzarr_embedded::WireTime::of(v),
                         )
                     }
                 },
@@ -150,13 +159,28 @@ impl TryFrom<crate::wire::shapes::order::v1::PlaceOrder> for PlaceOrder {
                 })?,
             customer: value.customer.map(CustomerId::from),
             related: value.related,
-            wait: value
-                .wait
-                .ok_or(::angzarr_embedded::WireError::Missing {
+            wait: ::angzarr_embedded::WireTime::time(
+                    &value
+                        .wait
+                        .ok_or(::angzarr_embedded::WireError::Missing {
+                            message: "shapes.order.v1.PlaceOrder",
+                            field: "wait",
+                        })?,
+                )
+                .ok_or(::angzarr_embedded::WireError::NotATime {
                     message: "shapes.order.v1.PlaceOrder",
                     field: "wait",
                 })?,
-            grace: value.grace,
+            grace: value
+                .grace
+                .map(|v| {
+                    ::angzarr_embedded::WireTime::time(&v)
+                        .ok_or(::angzarr_embedded::WireError::NotATime {
+                            message: "shapes.order.v1.PlaceOrder",
+                            field: "grace",
+                        })
+                })
+                .transpose()?,
             payment: match value
                 .payment
                 .ok_or(::angzarr_embedded::WireError::Missing {
@@ -185,7 +209,15 @@ impl TryFrom<crate::wire::shapes::order::v1::PlaceOrder> for PlaceOrder {
                 }
                 crate::wire::shapes::order::v1::place_order::Payment::DeferredUntil(
                     v,
-                ) => PlaceOrderPayment::DeferredUntil(v),
+                ) => {
+                    PlaceOrderPayment::DeferredUntil(
+                        ::angzarr_embedded::WireTime::time(&v)
+                            .ok_or(::angzarr_embedded::WireError::NotATime {
+                                message: "shapes.order.v1.PlaceOrder",
+                                field: "deferred_until",
+                            })?,
+                    )
+                }
             },
             pace: PlaceOrderSpeed::try_from(value.pace)
                 .map_err(|value| ::angzarr_embedded::WireError::UnknownEnum {
@@ -364,7 +396,7 @@ impl TryFrom<crate::wire::shapes::order::v1::Label> for Label {
 pub struct OrderPlaced {
     pub items: Vec<crate::domain::catalog::Item>,
     pub customer: Option<CustomerId>,
-    pub wait: ::prost_types::Duration,
+    pub wait: ::angzarr_embedded::SignedDuration,
     pub at: Option<::angzarr_embedded::Timestamp>,
 }
 impl From<OrderPlaced> for crate::wire::shapes::order::v1::OrderPlaced {
@@ -376,8 +408,8 @@ impl From<OrderPlaced> for crate::wire::shapes::order::v1::OrderPlaced {
                 .map(crate::wire::shapes::catalog::v1::Item::from)
                 .collect(),
             customer: value.customer.map(::angzarr_embedded::v1::Uuid::from),
-            wait: Some(value.wait),
-            at: value.at,
+            wait: Some(::angzarr_embedded::WireTime::of(value.wait)),
+            at: value.at.map(::angzarr_embedded::WireTime::of),
         }
     }
 }
@@ -393,13 +425,28 @@ impl TryFrom<crate::wire::shapes::order::v1::OrderPlaced> for OrderPlaced {
                 .map(crate::domain::catalog::Item::try_from)
                 .collect::<Result<Vec<_>, _>>()?,
             customer: value.customer.map(CustomerId::from),
-            wait: value
-                .wait
-                .ok_or(::angzarr_embedded::WireError::Missing {
+            wait: ::angzarr_embedded::WireTime::time(
+                    &value
+                        .wait
+                        .ok_or(::angzarr_embedded::WireError::Missing {
+                            message: "shapes.order.v1.OrderPlaced",
+                            field: "wait",
+                        })?,
+                )
+                .ok_or(::angzarr_embedded::WireError::NotATime {
                     message: "shapes.order.v1.OrderPlaced",
                     field: "wait",
                 })?,
-            at: value.at,
+            at: value
+                .at
+                .map(|v| {
+                    ::angzarr_embedded::WireTime::time(&v)
+                        .ok_or(::angzarr_embedded::WireError::NotATime {
+                            message: "shapes.order.v1.OrderPlaced",
+                            field: "at",
+                        })
+                })
+                .transpose()?,
         })
     }
 }
@@ -427,11 +474,6 @@ pub use ::angzarr_embedded::markup::ProjectionContext;
 /// correlation, when it was recorded, rules version), the same at
 /// decide time and on replay.
 pub use ::angzarr_embedded::markup::PageContext;
-/// What a process manager rolls back with (decision 14.74): each
-/// step it completes paired, in code, with the undo that reverses
-/// it, and the rollback built from them, `Compensated`: the
-/// events it records and the undos it sends, in one write.
-pub use ::angzarr_embedded::markup::{Compensated, Compensation};
 /// What a command handler fails with, one of three:
 /// `Failed::Rejected`, one of the command's typed refusals, an OK
 /// answer the caller reads from the response body;
@@ -449,22 +491,22 @@ pub use ::angzarr_embedded::markup::{Compensated, Compensation};
 /// `command_id`); `ResourceExhausted` means wait longer before
 /// resending (a quota or a capacity limit was hit).
 pub use ::angzarr_embedded::markup::{Failed, RetryableStatus, Unrefusable};
-/// Why an aggregate's or a process manager's `restore` refuses a
-/// snapshot: a diagnostic key and its args, never text.
+/// Why an aggregate's `restore` refuses a snapshot: a diagnostic key
+/// and its args, never text.
 pub use ::angzarr_embedded::markup::Report;
 /// What a policy's reaction returns, built by value: `send` for an
-/// input naming its own stream by its `(root)` field, `send_to` with
+/// input naming its own stream by its `(root)` field; `send_to` with
 /// a root of its aggregate (`AggregateRoot`: `of` a UUID, or
-/// `natural` from a key) for one naming none. Each compiles only for
-/// what the policy's `sends` lists. A process manager's handler
-/// returns `Managed`: its own events (`record`) beside the same
-/// outputs.
-pub use ::angzarr_embedded::markup::{AggregateRoot, Managed, Outputs};
+/// `natural` from a key) for one naming none; `send_to_any` with a
+/// root of any aggregate for a fact that any may take; `delete` with
+/// the root of the stream to delete. Each compiles only for what the
+/// policy's `sends` lists.
+pub use ::angzarr_embedded::markup::{AggregateRoot, Outputs};
 /// A bug: a defect, never a business answer. The other class a
 /// handler fails with besides a typed refusal. A command handler
 /// fails with it as
 /// `Failed::Bug` (`Err(Bug::new("key").arg(..))?`), a fact handler,
-/// a policy, a process manager and a projector as their `Err`, since what they handle
+/// a policy and a projector as their `Err`, since what they handle
 /// already happened. A diagnostic key and its args, never text; it
 /// goes out as ANGZARR_REASON_UNHANDLED_HANDLER_ERROR, the key its
 /// `cause`, and the runtime alerts it and dead-letters the input at
@@ -478,6 +520,9 @@ pub struct Bug {
     /// The status it is retried under, when the handler marks it
     /// retryable; `None`, a bug dead-lettered at once.
     pub retryable: Option<::angzarr_embedded::markup::RetryableStatus>,
+    /// Whether it says that the author wrote no answer
+    /// ([`Bug::unwritten`]): it fails UNIMPLEMENTED.
+    unwritten: bool,
 }
 impl Bug {
     /// A bug keyed `key`, with no args yet, not retryable.
@@ -486,7 +531,15 @@ impl Bug {
             key,
             args: Vec::new(),
             retryable: None,
+            unwritten: false,
         }
+    }
+    /// What a handler fails with on an event of type `event_type`
+    /// that its author wrote no answer to: UNIMPLEMENTED, keyed
+    /// `answer-unwritten`, dead-lettered until the answer is written.
+    pub fn unwritten(event_type: &'static str) -> Bug {
+        let bug = Bug::new("answer-unwritten").arg("event_type", event_type);
+        Bug { unwritten: true, ..bug }
     }
     /// This bug with the arg `name` set to `value`.
     pub fn arg(mut self, name: &'static str, value: impl ToString) -> Bug {
@@ -538,6 +591,9 @@ impl ::core::convert::From<Bug> for Failed<Unrefusable> {
 impl ::core::convert::From<Bug> for ::angzarr_embedded::markup::Bug {
     fn from(bug: Bug) -> Self {
         let args = bug.args.into_iter().map(|(name, value)| (name.to_string(), value));
+        if bug.unwritten {
+            return ::angzarr_embedded::markup::Bug::unimplemented(bug.key, args);
+        }
         match bug.retryable {
             Some(status) => {
                 ::angzarr_embedded::markup::Bug::retryable(status, bug.key, args)
@@ -557,7 +613,7 @@ impl From<PlaceOrder> for OrderCommand {
     }
 }
 impl ::angzarr_embedded::Payload for OrderCommand {
-    fn to_any(&self) -> ::angzarr_embedded::Any {
+    fn into_any(self) -> ::angzarr_embedded::Any {
         match self {
             OrderCommand::PlaceOrder(value) => {
                 ::angzarr_embedded::markup::pack_message(value)
@@ -570,7 +626,9 @@ impl ::angzarr_embedded::Payload for OrderCommand {
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<
             PlaceOrder,
         >(any)? {
-            return Ok(OrderCommand::PlaceOrder(value));
+            return Ok(
+                OrderCommand::PlaceOrder(::std::sync::Arc::unwrap_or_clone(value)),
+            );
         }
         Err(::angzarr_embedded::PayloadError::UnknownType {
             type_url: any.type_url.clone(),
@@ -578,22 +636,6 @@ impl ::angzarr_embedded::Payload for OrderCommand {
     }
     fn type_urls() -> Vec<String> {
         [::angzarr_embedded::markup::type_url_of::<PlaceOrder>()].to_vec()
-    }
-}
-/// What a policy sends Order: its commands and facts, each in its arm. As a `markup::CommandTarget`, its aggregate and commands: the destination a process manager's compensation step names (decision 14.74).
-#[derive(Clone, Debug, PartialEq)]
-pub enum OrderOutput {
-    PlaceOrder(PlaceOrder),
-}
-impl ::angzarr_embedded::markup::CommandTarget for OrderOutput {
-    const AGGREGATE: &'static str = "orders";
-    fn command_types() -> Vec<String> {
-        vec!["shapes.order.v1.PlaceOrder".to_string()]
-    }
-}
-impl From<PlaceOrder> for OrderOutput {
-    fn from(value: PlaceOrder) -> Self {
-        OrderOutput::PlaceOrder(value)
     }
 }
 /// A root of a `orders` stream: what an input of it marking no root field is sent to, built from a UUID (`of`) or a natural key (`natural`), never bytes.
@@ -608,11 +650,12 @@ impl ::angzarr_embedded::markup::AggregateRoot for OrderRoot {
         &self.0
     }
 }
-/// What `PlaceOrder`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, and `then` a step deciding more on the state `S` once they are applied, failing as `PlaceOrder` does. All of it is one decision, committed in one write.
+/// What `PlaceOrder`'s decision records: exactly the events its `emits` lists, `Each` for several, in order, `AndEnd` the stream's end after them, and `then` a step deciding more on the state `S` once they are applied, failing as `PlaceOrder` does. All of it is one decision, committed in one write.
 #[derive(Debug)]
 pub enum PlaceOrderEmits<S> {
     OrderPlaced(OrderPlaced),
     Each(Vec<PlaceOrderEmits<S>>),
+    AndEnd(::std::boxed::Box<PlaceOrderEmits<S>>),
     Then(
         ::std::boxed::Box<PlaceOrderEmits<S>>,
         ::angzarr_embedded::markup::Continuation<S, PlaceOrderEmits<S>, OrderRefused>,
@@ -647,7 +690,24 @@ impl<S> PlaceOrderEmits<S> {
         PlaceOrderEmits::Then(::std::boxed::Box::new(self), step)
     }
 }
+impl<S> PlaceOrderEmits<S> {
+    /// These events, and then the stream's end: it keeps its events, its
+    /// handlers are told, and it takes no other command or fact. It is
+    /// not reopened, and nothing can be added to this answer.
+    pub fn and_end(self) -> ::angzarr_embedded::markup::Ended<PlaceOrderEmits<S>> {
+        ::angzarr_embedded::markup::Ended::of(
+            PlaceOrderEmits::AndEnd(::std::boxed::Box::new(self)),
+        )
+    }
+}
+impl<S> From<::angzarr_embedded::markup::Ended<PlaceOrderEmits<S>>>
+for PlaceOrderEmits<S> {
+    fn from(ended: ::angzarr_embedded::markup::Ended<PlaceOrderEmits<S>>) -> Self {
+        ended.into_answer()
+    }
+}
 impl ::angzarr_embedded::markup::Sendable for PlaceOrder {
+    const AGGREGATE: &'static str = "orders";
     const FACT: bool = false;
 }
 impl ::angzarr_embedded::markup::Unrooted for PlaceOrder {
@@ -664,7 +724,7 @@ impl From<OrderPlaced> for OrderEvent {
     }
 }
 impl ::angzarr_embedded::Payload for OrderEvent {
-    fn to_any(&self) -> ::angzarr_embedded::Any {
+    fn into_any(self) -> ::angzarr_embedded::Any {
         match self {
             OrderEvent::OrderPlaced(value) => {
                 ::angzarr_embedded::markup::pack_message(value)
@@ -677,7 +737,7 @@ impl ::angzarr_embedded::Payload for OrderEvent {
         if let Some(value) = ::angzarr_embedded::markup::decode_message::<
             OrderPlaced,
         >(any)? {
-            return Ok(OrderEvent::OrderPlaced(value));
+            return Ok(OrderEvent::OrderPlaced(::std::sync::Arc::unwrap_or_clone(value)));
         }
         Err(::angzarr_embedded::PayloadError::UnknownType {
             type_url: any.type_url.clone(),
@@ -707,7 +767,7 @@ impl ::core::convert::From<Bug> for Failed<OrderRefused> {
 /// This refusal, packed as the kernel answers it.
 impl ::core::convert::From<OrderRefused> for ::angzarr_embedded::markup::TypedRefusal {
     fn from(refusal: OrderRefused) -> Self {
-        ::angzarr_embedded::markup::TypedRefusal::of(&refusal)
+        ::angzarr_embedded::markup::TypedRefusal::of(refusal)
     }
 }
 /// Its code and its args, never English.
@@ -728,6 +788,140 @@ impl ::angzarr_embedded::coded_diagnostic::Diagnostic for OrderRefused {
             ::angzarr_embedded::coded_diagnostic::Arg::from(value.as_str()),
         ));
         args
+    }
+}
+/// Calls to `orders`: the coordinator of another program that has it, or of this one. It opens no connection and never sends again by itself.
+#[derive(Clone)]
+pub struct OrderClient(::angzarr_embedded::markup::Client);
+#[allow(
+    clippy::should_implement_trait,
+    clippy::too_many_lines,
+    clippy::wrong_self_convention
+)]
+impl OrderClient {
+    /// The client over `calls`: tonic's client, or the application itself.
+    pub fn new(
+        calls: impl ::angzarr_embedded::CommandHandlerCoordinatorService + 'static,
+    ) -> Self {
+        OrderClient(::angzarr_embedded::markup::Client::new(calls))
+    }
+    /// The command `PlaceOrder`.
+    pub fn place_order(&self, root: OrderRoot) -> PlaceOrderCall {
+        PlaceOrderCall {
+            call: self.0.call().to(root),
+            items: ::std::default::Default::default(),
+            order: ::std::default::Default::default(),
+            customer: ::std::default::Default::default(),
+            related: ::std::default::Default::default(),
+            wait: ::std::default::Default::default(),
+            grace: ::std::default::Default::default(),
+            payment: ::std::default::Default::default(),
+            pace: ::std::default::Default::default(),
+        }
+    }
+}
+/// What `PlaceOrder` answers: accepted, or one of its refusals.
+pub type PlaceOrderAnswer = ::angzarr_embedded::Answer<
+    ::angzarr_embedded::Accepted<OrderEvent>,
+    OrderRefused,
+>;
+/// A call of `PlaceOrder`: a step for each field, then `send` or `send_with`.
+#[must_use = "a call does nothing until it is sent"]
+pub struct PlaceOrderCall {
+    call: ::angzarr_embedded::markup::Call,
+    items: Vec<crate::domain::catalog::Item>,
+    order: Option<::angzarr_embedded::v1::Uuid>,
+    customer: Option<CustomerId>,
+    related: Vec<::angzarr_embedded::v1::Uuid>,
+    wait: Option<::angzarr_embedded::SignedDuration>,
+    grace: Option<::angzarr_embedded::SignedDuration>,
+    payment: Option<PlaceOrderPayment>,
+    pace: Option<PlaceOrderSpeed>,
+}
+#[allow(
+    clippy::should_implement_trait,
+    clippy::too_many_lines,
+    clippy::wrong_self_convention
+)]
+impl PlaceOrderCall {
+    pub fn items(mut self, value: Vec<crate::domain::catalog::Item>) -> Self {
+        self.items = value;
+        self
+    }
+    pub fn order(mut self, value: ::angzarr_embedded::v1::Uuid) -> Self {
+        self.order = Some(value);
+        self
+    }
+    pub fn customer(mut self, value: impl Into<Option<CustomerId>>) -> Self {
+        self.customer = value.into();
+        self
+    }
+    pub fn related(mut self, value: Vec<::angzarr_embedded::v1::Uuid>) -> Self {
+        self.related = value;
+        self
+    }
+    pub fn wait(mut self, value: ::angzarr_embedded::SignedDuration) -> Self {
+        self.wait = Some(value);
+        self
+    }
+    pub fn grace(
+        mut self,
+        value: impl Into<Option<::angzarr_embedded::SignedDuration>>,
+    ) -> Self {
+        self.grace = value.into();
+        self
+    }
+    pub fn payment(mut self, value: PlaceOrderPayment) -> Self {
+        self.payment = Some(value);
+        self
+    }
+    pub fn pace(mut self, value: PlaceOrderSpeed) -> Self {
+        self.pace = Some(value);
+        self
+    }
+    /// Sends it, decided once under `id`.
+    /// A field that it must have and that nobody gave is an error naming it, and
+    /// nothing is sent. An answer that has not come within `limit`, jiff's duration
+    /// or Rust's own, is a failure that says so: sending again under the same id is safe.
+    pub async fn send(
+        self,
+        id: impl Into<::angzarr_embedded::v1::Uuid>,
+        limit: impl Into<::angzarr_embedded::TimeLimit>,
+    ) -> Result<PlaceOrderAnswer, ::angzarr_embedded::KernelError> {
+        self.send_with(::angzarr_embedded::SendOptions::new(id, limit)).await
+    }
+    /// As `send`, with what else `options` says about the sending.
+    pub async fn send_with(
+        self,
+        options: ::angzarr_embedded::SendOptions<impl Into<::angzarr_embedded::v1::Uuid>>,
+    ) -> Result<PlaceOrderAnswer, ::angzarr_embedded::KernelError> {
+        let message = PlaceOrder {
+            items: self.items,
+            order: ::angzarr_embedded::markup::required(
+                "shapes.order.v1.PlaceOrder",
+                "order",
+                self.order,
+            )?,
+            customer: self.customer,
+            related: self.related,
+            wait: ::angzarr_embedded::markup::required(
+                "shapes.order.v1.PlaceOrder",
+                "wait",
+                self.wait,
+            )?,
+            grace: self.grace,
+            payment: ::angzarr_embedded::markup::required(
+                "shapes.order.v1.PlaceOrder",
+                "payment",
+                self.payment,
+            )?,
+            pace: ::angzarr_embedded::markup::required(
+                "shapes.order.v1.PlaceOrder",
+                "pace",
+                self.pace,
+            )?,
+        };
+        self.call.command(message, options).await
     }
 }
 /// The prost settings this layer is generated for, checked against
@@ -790,11 +984,11 @@ impl ::angzarr_embedded::markup::DomainMessage for OrderPlaced {
     }
 }
 
-/// Order: the interface of `shapes.order.v1.OrderState`, generated from its
-/// protos: its first implementation, `DefaultOrder`, is yours (`angzarr
-/// scaffold rust` writes it once), and the generated adapter
-/// (`adapters::Order`, generic over its implementation, `DefaultOrder` unless
-/// another is named) carries the markup and calls it.
+/// Order: the interface of `shapes.order.v1.Order`, generated from its protos:
+/// its first implementation, `DefaultOrder`, is yours (`angzarr scaffold rust`
+/// writes it once), and the generated adapter (`adapters::Order`, generic over
+/// its implementation, `DefaultOrder` unless another is named) carries the
+/// markup and calls it.
 ///
 /// The implementation is its state. Each handler is pure: it reads the state as
 /// folded so far (`&self`), its input and its `Context`, and returns its
@@ -803,10 +997,9 @@ impl ::angzarr_embedded::markup::DomainMessage for OrderPlaced {
 /// folds an event into the state, and only assigns it; its `PageContext` says
 /// where and when the event was recorded (its sequence and `EventMeta`).
 ///
-/// `snapshot` and `restore` are its snapshots, its state as the anchor's domain
-/// type, which angzarr-embedded stores as the anchor's wire type and resumes a
-/// fresh implementation from (`markup::Snapshots`). Their defaults take none;
-/// overriding both opts in.
+/// `snapshot` and `restore` are its snapshots, its state as its declared
+/// state's domain type, which angzarr-embedded stores as that type's wire type
+/// and resumes a fresh implementation from (`markup::Snapshots`).
 #[allow(clippy::result_large_err)]
 pub trait Order: Sized + ::core::default::Default + ::core::clone::Clone + ::core::fmt::Debug + ::core::marker::Send + ::core::marker::Sync + 'static {
     fn place_order(
@@ -817,14 +1010,7 @@ pub trait Order: Sized + ::core::default::Default + ::core::clone::Clone + ::cor
 
     fn apply_order_placed(state: &mut Self, event: &OrderPlaced, page: &PageContext<'_>);
 
-    fn snapshot(&self) -> Option<OrderState> {
-        None
-    }
+    fn snapshot(&self) -> Option<OrderState>;
 
-    fn restore(&mut self, state: OrderState) -> Result<(), Report> {
-        let _ = state;
-        Err(Report::of(&::angzarr_embedded::NotSnapshotted::of::<
-            <OrderState as ::angzarr_embedded::markup::DomainMessage>::Wire,
-        >()))
-    }
+    fn restore(&mut self, state: OrderState) -> Result<(), Report>;
 }

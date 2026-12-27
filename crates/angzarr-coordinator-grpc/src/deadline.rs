@@ -5,8 +5,9 @@
 //! `ANGZARR_REASON_DEADLINE_PASSED`, DEADLINE_EXCEEDED, its arg `deadline`
 //! the instant the deadline fell (the call's arrival plus its time, RFC 3339
 //! in UTC with a trailing `Z`; decision 14.156), and its handler is
-//! dropped. A streaming response is timed until its headers, not over its
-//! body.
+//! dropped. The arrival is the host's clock's, and the wait what passes on the
+//! host's time ([`Time::steady`]), whatever its clock is set to. A streaming
+//! response is timed until its headers, not over its body.
 //!
 //! tonic's server (0.14.9) keeps the caller's `grpc-timeout` as well, in a
 //! layer around every service that no setting of its builder removes and
@@ -21,16 +22,15 @@
 
 use std::convert::Infallible;
 use std::future::Future;
+use std::sync::Arc;
 use std::task::{Context, Poll};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
-use angzarr_coordinator_base::Coded;
-use angzarr_ports::BoxFuture;
-use angzarr_proto::v1::{reason_args, AngzarrReason};
+use angzarr_ports::{BoxFuture, Time, TimeLimit, Timestamp};
+use angzarr_proto::CodedError;
+use angzarr_proto_status::{call, to_status};
 use tonic::body::Body;
 use tonic::codegen::{http, Service};
-
-use crate::status::status;
 
 /// The header a caller's own deadline travels in (gRPC over HTTP/2).
 const GRPC_TIMEOUT: &str = "grpc-timeout";
@@ -41,13 +41,15 @@ pub(crate) struct Deadline<S> {
     inner: S,
     /// The listener's request timeout, if it has one.
     limit: Option<Duration>,
+    /// The host's time, the deadline's clock and timer.
+    time: Arc<dyn Time>,
 }
 
 impl<S> Deadline<S> {
     /// `inner`, each call cut at the shorter of its caller's deadline and
     /// `limit`.
-    pub(crate) fn new(inner: S, limit: Option<Duration>) -> Deadline<S> {
-        Deadline { inner, limit }
+    pub(crate) fn new(inner: S, limit: Option<Duration>, time: Arc<dyn Time>) -> Deadline<S> {
+        Deadline { inner, limit, time }
     }
 }
 
@@ -70,27 +72,32 @@ where
         let Some(within) = within else {
             return Box::pin(answer);
         };
-        match SystemTime::now().checked_add(within) {
-            Some(fell) => cut_at(answer, within, fell),
-            // Past the last instant a clock can name: no deadline at all.
-            None => Box::pin(answer),
-        }
+        let fell = self
+            .time
+            .now()
+            .checked_add(within)
+            .unwrap_or(Timestamp::MAX);
+        cut_at(answer, Arc::clone(&self.time), (within, fell))
     }
 }
 
-/// `answer`, or once `within` has passed, the answer that its deadline,
-/// `fell`, passed. The timer starts now, as the call arrives, not when the
-/// answer is first polled.
+/// `answer`, or once `within` has passed on `time`, the host's, the answer
+/// that the deadline `fell` passed. The wait is counted from the call's
+/// arrival, now, not from when the answer is first polled.
 fn cut_at<F>(
     answer: F,
-    within: Duration,
-    fell: SystemTime,
+    time: Arc<dyn Time>,
+    (within, fell): (Duration, Timestamp),
 ) -> BoxFuture<'static, Result<http::Response<Body>, Infallible>>
 where
     F: Future<Output = Result<http::Response<Body>, Infallible>> + Send + 'static,
 {
     let mut answer = Box::pin(answer);
-    let mut timer = Box::pin(tokio::time::sleep(within));
+    let arrived = time.steady();
+    let mut timer = Box::pin(async move {
+        let passed = time.steady().saturating_sub(arrived);
+        time.sleep(within.saturating_sub(passed)).await;
+    });
     Box::pin(std::future::poll_fn(move |cx| {
         if let Poll::Ready(answered) = answer.as_mut().poll(cx) {
             return Poll::Ready(answered);
@@ -101,13 +108,8 @@ where
 
 /// The answer to a call whose deadline, `fell`, passed:
 /// `ANGZARR_REASON_DEADLINE_PASSED` with the instant.
-fn deadline_passed(fell: SystemTime) -> http::Response<Body> {
-    let deadline = prost_types::Timestamp::from(fell).to_string();
-    let coded = Coded::spec(
-        AngzarrReason::DeadlinePassed,
-        [(reason_args::DEADLINE.to_string(), deadline)],
-    );
-    status(&coded).into_http()
+fn deadline_passed(fell: Timestamp) -> http::Response<Body> {
+    to_status(&CodedError::deadline_passed(fell)).into_http()
 }
 
 /// The shorter of two deadlines, or the one there is.
@@ -118,27 +120,12 @@ fn shorter(caller: Option<Duration>, limit: Option<Duration>) -> Option<Duration
     }
 }
 
-/// The caller's `grpc-timeout`, read as tonic's server reads it (at most
-/// eight digits, then `H`, `M`, `S`, `m`, `u` or `n`), so every deadline
-/// tonic keeps is kept here, for the same time. None when there is none or
-/// it cannot be read, as for tonic.
+/// The caller's `grpc-timeout`, read as tonic's server reads it, so every
+/// deadline tonic keeps is kept here, for the same time. None when there is
+/// none or it cannot be read, as for tonic.
 fn grpc_timeout(headers: &http::HeaderMap) -> Option<Duration> {
-    let value = headers.get(GRPC_TIMEOUT)?.to_str().ok()?;
-    let unit = value.chars().last()?;
-    let digits = &value[..value.len() - unit.len_utf8()];
-    if digits.len() > 8 {
-        return None;
-    }
-    let amount: u64 = digits.parse().ok()?;
-    match unit {
-        'H' => Some(Duration::from_secs(amount * 3600)),
-        'M' => Some(Duration::from_secs(amount * 60)),
-        'S' => Some(Duration::from_secs(amount)),
-        'm' => Some(Duration::from_millis(amount)),
-        'u' => Some(Duration::from_micros(amount)),
-        'n' => Some(Duration::from_nanos(amount)),
-        _ => None,
-    }
+    let sent = call::timeout(headers.get(GRPC_TIMEOUT)?.to_str().ok()?)?;
+    Some(TimeLimit::from(sent).into())
 }
 
 #[cfg(test)]

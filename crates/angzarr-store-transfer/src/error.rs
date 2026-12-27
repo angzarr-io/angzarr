@@ -3,12 +3,12 @@
 
 use std::fmt;
 
+use angzarr_ports::angzarr_proto::v1::AngzarrReason;
 use angzarr_ports::StoreError;
 use coded_diagnostic::{code, Arg, Diagnostic};
-use tidemark::MigrateError;
 
 /// Which stored row a refusal is about: its kind, its stream and where on
-/// the stream (a page's sequence, a position's handler, a letter's
+/// the stream (a page's sequence, a position's handler, a dead letter's
 /// place), each as data.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RowAt {
@@ -16,8 +16,8 @@ pub struct RowAt {
     pub kind: &'static str,
     /// The stream: `aggregate:edition:root`, the edition empty for main.
     pub stream: String,
-    /// Where on the stream: a page's sequence, a letter's sequence or
-    /// command id, a position's handler; empty for a snapshot.
+    /// Where on the stream: a page's sequence, a position's or a dead letter's
+    /// handler; empty for a snapshot.
     pub place: String,
 }
 
@@ -29,9 +29,6 @@ pub enum ExportError {
     /// The store's ledger is not exactly the build's migration set: a
     /// store older or newer than the build is not this build's shape.
     LedgerNotTheBuilds { applied: String, build: String },
-    /// The outbox holds pending entries: deliver them first (the plan's
-    /// D5 (a)).
-    PendingOutbox { entries: u64 },
     /// A stored row that does not decode as its message: the decoder's
     /// text.
     Undecodable {
@@ -96,7 +93,6 @@ impl Diagnostic for ExportError {
         match self {
             ExportError::Store(_) => code!("store"),
             ExportError::LedgerNotTheBuilds { .. } => code!("ledger-not-the-builds"),
-            ExportError::PendingOutbox { .. } => code!("pending-outbox"),
             ExportError::Undecodable { .. } => code!("undecodable"),
             ExportError::ReencodingDiffers { .. } => code!("reencoding-differs"),
             ExportError::UnresolvedType { .. } => code!("unresolved-type"),
@@ -115,7 +111,6 @@ impl Diagnostic for ExportError {
                 ("applied", Arg::from(applied.as_str())),
                 ("build", Arg::from(build.as_str())),
             ],
-            ExportError::PendingOutbox { entries } => vec![("entries", Arg::from(*entries))],
             ExportError::ReencodingDiffers { row, message } => {
                 let mut args = Vec::from(row_args(row));
                 args.push(("message", Arg::from(message.as_str())));
@@ -170,12 +165,11 @@ pub(crate) fn samples() -> Vec<ExportError> {
         place: "3".to_string(),
     };
     vec![
-        ExportError::Store(StoreError::EditionNameRequired),
+        ExportError::Store(StoreError::PurgeNotEnabled),
         ExportError::LedgerNotTheBuilds {
             applied: "1,2".to_string(),
             build: "1,2,3".to_string(),
         },
-        ExportError::PendingOutbox { entries: 2 },
         ExportError::Undecodable {
             row: row.clone(),
             message: "io.angzarr.v1.EventPage".to_string(),
@@ -213,24 +207,27 @@ pub(crate) fn samples() -> Vec<ExportError> {
     ]
 }
 
-/// Why an import, a check or an upgrade refuses. Nothing lands, and
-/// nothing is written, when one does. A line is the file's, from 1 (the
-/// header).
+/// Why an import or a check refuses. Nothing lands when one does. A line is
+/// the file's, from 1 (the header). A file that is not whole, or in a format
+/// this build does not read, and a store that is not empty are the
+/// specification's `ANGZARR_REASON_IMPORT_REFUSED`, naming the check.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ImportError {
     /// The input could not be read: the I/O error's kind and text.
     Read { kind: String, ext_err_txt: String },
     /// The first line is no header of this format.
     NotAnExport { line: u64 },
-    /// The file's version is not one this build reads (newer, older than
-    /// its oldest, or no integer), told from the header (line 1) before
-    /// any record is parsed; or a step failed (line 0).
-    Migrate { line: u64, cause: MigrateError },
-    /// A line that is no JSON, or no record of the file's version: the
-    /// parser's text.
+    /// The file's version, as its header writes it (`null` with none), is not
+    /// `current`, the one this build reads: told before any record is parsed.
+    OtherVersion { found: String, current: u32 },
+    /// A line that is no JSON, or no record: the parser's
+    /// text.
     Unparsable { line: u64, ext_err_txt: String },
     /// An `Any` whose type the descriptors cannot resolve.
     UnresolvedType { line: u64, type_url: String },
+    /// A row that names an edition, which nobody knows: a trial must not land
+    /// as the real history (ruling 417).
+    UnknownEdition { line: u64, edition: String },
     /// A message the descriptors cannot decode as the build's type: a
     /// field it does not know, a value of the wrong kind.
     Undecodable {
@@ -251,8 +248,6 @@ pub enum ImportError {
     Store(StoreError),
     /// The descriptors lack a message the format holds.
     MissingDescriptor { message: String },
-    /// The upgraded file could not be written.
-    Rewrite(ExportError),
 }
 
 impl fmt::Display for ImportError {
@@ -273,17 +268,20 @@ impl Diagnostic for ImportError {
     fn code(&self) -> &str {
         match self {
             ImportError::Read { .. } => code!("import-read"),
-            ImportError::NotAnExport { .. } => code!("import-not-an-export"),
-            ImportError::Migrate { .. } => code!("import-version"),
+            ImportError::NotAnExport { .. }
+            | ImportError::OtherVersion { .. }
+            | ImportError::Truncated { .. }
+            | ImportError::Store(StoreError::ImportTargetNotEmpty) => {
+                AngzarrReason::ImportRefused.as_str_name()
+            }
             ImportError::Unparsable { .. } => code!("import-unparsable"),
             ImportError::UnresolvedType { .. } => code!("import-unresolved-type"),
+            ImportError::UnknownEdition { .. } => code!("import-unknown-edition"),
             ImportError::Undecodable { .. } => code!("import-undecodable"),
-            ImportError::Truncated { .. } => code!("import-truncated"),
             ImportError::CountsDiffer { .. } => code!("import-counts-differ"),
             ImportError::LedgerNotTheBuilds { .. } => code!("import-ledger-not-the-builds"),
             ImportError::Store(_) => code!("import-store"),
             ImportError::MissingDescriptor { .. } => code!("import-missing-descriptor"),
-            ImportError::Rewrite(_) => code!("import-rewrite"),
         }
     }
 
@@ -293,10 +291,11 @@ impl Diagnostic for ImportError {
                 ("kind", Arg::from(kind.as_str())),
                 ("ext_err_txt", Arg::from(ext_err_txt.as_str())),
             ],
-            ImportError::NotAnExport { line } => vec![("line", Arg::from(*line))],
-            ImportError::Migrate { line, cause } => {
-                vec![("line", Arg::from(*line)), ("cause", Arg::nested(cause))]
+            ImportError::NotAnExport { .. } | ImportError::OtherVersion { .. } => {
+                vec![("check", Arg::from("export-format-unknown"))]
             }
+            ImportError::Truncated { .. } => vec![("check", Arg::from("export-incomplete"))],
+            ImportError::Store(e @ StoreError::ImportTargetNotEmpty) => Diagnostic::args(e),
             ImportError::Unparsable { line, ext_err_txt } => vec![
                 ("line", Arg::from(*line)),
                 ("ext_err_txt", Arg::from(ext_err_txt.as_str())),
@@ -304,6 +303,10 @@ impl Diagnostic for ImportError {
             ImportError::UnresolvedType { line, type_url } => vec![
                 ("line", Arg::from(*line)),
                 ("type_url", Arg::from(type_url.as_str())),
+            ],
+            ImportError::UnknownEdition { line, edition } => vec![
+                ("line", Arg::from(*line)),
+                ("edition", Arg::from(edition.as_str())),
             ],
             ImportError::Undecodable {
                 line,
@@ -314,10 +317,6 @@ impl Diagnostic for ImportError {
                 ("message", Arg::from(message.as_str())),
                 ("ext_err_txt", Arg::from(ext_err_txt.as_str())),
             ],
-            ImportError::Truncated { expected, found } => vec![
-                ("expected", Arg::from(*expected)),
-                ("found", Arg::from(*found)),
-            ],
             ImportError::CountsDiffer { stream } => vec![("stream", Arg::from(stream.as_str()))],
             ImportError::LedgerNotTheBuilds { applied, build } => vec![
                 ("applied", Arg::from(applied.as_str())),
@@ -327,7 +326,6 @@ impl Diagnostic for ImportError {
             ImportError::MissingDescriptor { message } => {
                 vec![("message", Arg::from(message.as_str()))]
             }
-            ImportError::Rewrite(e) => vec![("cause", Arg::nested(e))],
         }
     }
 }
@@ -341,16 +339,17 @@ pub(crate) fn import_samples() -> Vec<ImportError> {
             ext_err_txt: "failed to fill whole buffer".to_string(),
         },
         ImportError::NotAnExport { line: 1 },
-        ImportError::Migrate {
-            line: 1,
-            cause: MigrateError::TooNew {
-                found: 4,
-                current: 3,
-            },
+        ImportError::OtherVersion {
+            found: "7".to_string(),
+            current: 8,
         },
         ImportError::Unparsable {
             line: 2,
             ext_err_txt: "unknown field `domian`".to_string(),
+        },
+        ImportError::UnknownEdition {
+            line: 2,
+            edition: "what-if".to_string(),
         },
         ImportError::UnresolvedType {
             line: 2,
@@ -372,13 +371,10 @@ pub(crate) fn import_samples() -> Vec<ImportError> {
             applied: "1".to_string(),
             build: "1,2".to_string(),
         },
+        ImportError::Store(StoreError::PurgeNotEnabled),
         ImportError::Store(StoreError::ImportTargetNotEmpty),
         ImportError::MissingDescriptor {
             message: "io.angzarr.v1.Cover".to_string(),
         },
-        ImportError::Rewrite(ExportError::Write {
-            kind: "BrokenPipe".to_string(),
-            ext_err_txt: "Broken pipe (os error 32)".to_string(),
-        }),
     ]
 }

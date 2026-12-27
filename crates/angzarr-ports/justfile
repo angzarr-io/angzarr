@@ -17,9 +17,9 @@ check-untested: fmt-check build lint wasm build-tests
 # Run the tests, the wasm ones too: a failure here is a red test
 tests: test wasm-test
 
-# The wasm test runner, pinned to the wasm-bindgen in the workspace Cargo.lock (the CLI
-# and the library must match exactly). Installs into ~/.cargo/bin.
-WASM_BINDGEN := "0.2.129"
+# The wasm test runner is the workspace Cargo.lock's wasm-bindgen (the CLI and the
+# library must match exactly). Installs into ~/.cargo/bin.
+WASM_BINDGEN := `grep -A1 '^name = "wasm-bindgen"$' ../../Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p'`
 
 # Install the tools `check` needs beyond rustup's: wasm-bindgen-test-runner
 tools:
@@ -29,8 +29,6 @@ tools:
     if [ "$have" != "{{WASM_BINDGEN}}" ]; then
         cargo install --locked wasm-bindgen-cli --version {{WASM_BINDGEN}}
     fi
-    locked="$(grep -A1 '^name = "wasm-bindgen"$' ../../Cargo.lock | sed -n 's/^version = "\(.*\)"/\1/p')"
-    [ "$locked" = "{{WASM_BINDGEN}}" ] || { echo "Cargo.lock has wasm-bindgen $locked; WASM_BINDGEN is {{WASM_BINDGEN}}: bump them together" >&2; exit 1; }
 
 fmt:
     cargo fmt -p angzarr-ports

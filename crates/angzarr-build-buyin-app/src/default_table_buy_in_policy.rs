@@ -1,0 +1,28 @@
+//! DefaultTableBuyInPolicy: the scaffold of `TableBuyInPolicy`'s
+//! implementation, bodies written: a seat request starts the buy-in it
+//! names. A fact is never refused, so it has no refusal callback.
+
+use angzarr_embedded::v1::Uuid;
+
+use crate::domain::*;
+
+#[derive(Clone, Debug, Default)]
+pub struct DefaultTableBuyInPolicy;
+
+impl TableBuyInPolicy for DefaultTableBuyInPolicy {
+    fn seat_requested(
+        &self,
+        event: &SeatRequested,
+        ctx: &PolicyContext,
+    ) -> Result<Outputs<TableBuyInPolicySends>, Bug> {
+        let buy_in = BuyInRoot::of(Uuid {
+            value: event.buy_in.clone().into(),
+        });
+        let requested = RecordSeatRequested {
+            wallet: event.wallet.clone(),
+            cents: event.cents,
+            table: ctx.source_root().value.to_vec(),
+        };
+        Ok(Outputs::new().send_to(buy_in, requested))
+    }
+}

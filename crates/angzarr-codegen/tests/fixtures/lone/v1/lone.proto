@@ -4,29 +4,30 @@ syntax = "proto3";
 package lone.v1;
 import "io/angzarr/v1/options.proto";
 
-message SlotState {
+message Slot {
   option (io.angzarr.v1.component) = {
     component_name: "slots"
     aggregate: {aggregate: "slots"}
   };
+  message Takes {
+    Book book = 1;
+  }
 }
 
 message Book {
-  option (io.angzarr.v1.command) = {
-    component: "lone.v1.SlotState"
-    emits: "lone.v1.Booked"
-    refuses: "lone.v1.BookRefuses"
-  };
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    Booked booked = 1;
+  }
+  message Refuses {
+    BookRefuses book_refuses = 1;
+  }
 }
 
-message BookRefuses {
-}
+message BookRefuses {}
 
 // Folded by the slot, and projected by the view.
-message Booked {
-  option (io.angzarr.v1.event) = {component: "lone.v1.SlotState"};
-  option (io.angzarr.v1.event) = {component: "lone.v1.SlotView"};
-}
+message Booked {}
 
 // A projector of one source.
 message SlotView {
@@ -34,4 +35,7 @@ message SlotView {
     component_name: "projector-slot-view"
     projector: {}
   };
+  message Follows {
+    Booked booked = 1;
+  }
 }

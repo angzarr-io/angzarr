@@ -5,8 +5,7 @@
 //! lower-case ASCII letters, digits and `-`, starting with a letter; an
 //! empty or any other name fails generation
 //! ([`crate::MarkupError::ComponentName`]). There is no default and no per-kind
-//! formula. The generated code is named after the anchor message, less a state's
-//! `State` (Scheme A: `WalletState`'s interface and adapter are `Wallet`).
+//! formula. The generated code is named after the marker message.
 
 use crate::error::CodegenError;
 use crate::model;
@@ -15,9 +14,9 @@ use crate::model;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum NameKind {
     Aggregate,
-    ProcessManager,
     Policy,
     Projector,
+    Reactor,
 }
 
 /// Lower-case ASCII letters, digits and `-`, starting with a letter.
@@ -28,16 +27,24 @@ pub(crate) fn well_formed(name: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
 }
 
+/// An aggregate's name: ASCII letters, digits, `-` and `_`, starting with a
+/// letter.
+pub(crate) fn aggregate_well_formed(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_alphabetic())
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
 /// One component of a descriptor set and its name in an application.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct ComponentName {
-    /// The anchor message's full name, `io.angzarr.examples.v1.TableState`.
+    /// The marker message's full name, `io.angzarr.examples.v1.TableAggregate`.
     pub component: String,
     pub kind: NameKind,
     /// Its name in an application (its `component_name`).
     pub name: String,
-    /// The stream aggregate it owns: an aggregate's or a process manager's,
-    /// else empty.
+    /// The stream aggregate it owns: an aggregate's, else empty.
     pub aggregate: String,
 }
 
@@ -49,10 +56,10 @@ pub fn component_names(
     descriptor_set: &[u8],
     files: &[&str],
 ) -> Result<Vec<ComponentName>, CodegenError> {
-    Ok(model::components(descriptor_set, files, model::ALL_KINDS)?
+    Ok(model::components(descriptor_set, files)?
         .into_iter()
         .map(|c| ComponentName {
-            component: c.anchor.full_name().to_string(),
+            component: c.marker.full_name().to_string(),
             kind: c.kind.name_kind(),
             name: c.component_name,
             aggregate: c.aggregate,

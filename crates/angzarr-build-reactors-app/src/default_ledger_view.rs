@@ -7,20 +7,20 @@ use angzarr_build_reactors_payments_app::domain::PaymentTaken;
 
 use crate::domain::*;
 
-/// The projection the methods update.
+/// How many events this instance has projected.
 #[derive(Clone, Debug, Default)]
 pub struct DefaultLedgerView {
-    pub state: crate::wire::LedgerView,
+    pub projected: u64,
 }
 
 impl DefaultLedgerView {
     /// One line: `what` from the stream `ctx` names, and the count.
     fn seen(&mut self, what: &str, ctx: &ProjectionContext) {
-        self.state.seen += 1;
+        self.projected += 1;
         println!(
             "ledger: {what} from {} ({})",
             ctx.stream().aggregate,
-            self.state.seen
+            self.projected
         );
     }
 }

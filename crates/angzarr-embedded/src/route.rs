@@ -15,24 +15,27 @@
 //!   own `apply`, with the state's codec; the aggregate's handlers are
 //!   registered on it.
 
-use std::cell::RefCell;
 use std::fmt;
 use std::future::Future;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Arc;
+use std::task::Poll;
 
-use angzarr_ports::tombstone;
-use angzarr_proto::Any;
+use angzarr_coordinator_base::{flat_args, DiagnosticToWire};
+use angzarr_ports::{tombstone, BoxFuture};
+use angzarr_proto::{payload, Any};
 use angzarr_router::aggregate::AggregateDispatch;
 use angzarr_router::cpb;
-use angzarr_router::error::{CodedError, GrpcCode, HandlerError, Refusal};
+use angzarr_router::error::{
+    Code, CodedError, HandlerError, PayloadKind, Refusal, RetryableStatus,
+};
 use angzarr_router::rebuild::{FoldFailure, Rebuilder};
-use angzarr_router::PageContext;
-use coded_diagnostic::{Arg, Diagnostic, Report};
-use prost::Message;
+use angzarr_router::{Deadline, PageContext};
+use coded_diagnostic::{code, Arg, Diagnostic, Report};
 
-use super::aggregate::{Aggregate, State};
-use super::diagnostic::DiagnosticToWire;
+use super::aggregate::{restored, Aggregate, State};
 use super::error::PayloadError;
+use super::markup::TypedRefusal;
 use super::payload::{type_name, Payload};
 
 /// An aggregate's typed refusal of a command, as its caller receives it
@@ -42,8 +45,8 @@ use super::payload::{type_name, Payload};
 /// The refusing aggregate recorded nothing.
 ///
 /// An aggregate's handler in this process refused with a value (a generated
-/// aggregate's refusal or choice of refusals, a hand-written aggregate's own), which is kept
-/// beside the object, to match as a value ([`Rejected::rejection`]); a
+/// aggregate's refusal object, a hand-written aggregate's own), which its packed
+/// object still is, to match as a value ([`Rejected::rejection`]); a
 /// refusal from another process is its object alone. Two rejections are
 /// equal when their objects are. Its report is boxed, so a host's
 /// `Result<_, Failure<Rejected>>` stays under clippy's `result_large_err`
@@ -51,8 +54,7 @@ use super::payload::{type_name, Payload};
 #[derive(Clone, Debug)]
 pub struct Rejected {
     report: Box<Report>,
-    refusal: Any,
-    kept: Option<Kept>,
+    refusal: TypedRefusal,
 }
 
 impl PartialEq for Rejected {
@@ -61,44 +63,24 @@ impl PartialEq for Rejected {
     }
 }
 
-/// An aggregate's refusal as its handler made it: any value it offered.
-pub(crate) type Typed = Arc<dyn std::any::Any + Send + Sync>;
-
-/// A [`Typed`] refusal, kept in a [`Rejected`]: shown as `..`, since its
-/// report shows it.
-#[derive(Clone)]
-struct Kept(Typed);
-
-impl fmt::Debug for Kept {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("..")
-    }
-}
-
 impl Rejected {
     /// The typed refusal `refusal`, packed, as the kernel answers it.
     pub(crate) fn of(refusal: Any) -> Rejected {
         Rejected {
             report: Box::new(Report::new(type_name(&refusal.type_url).to_string())),
-            refusal,
-            kept: None,
-        }
-    }
-
-    /// The same rejection, keeping `typed`, the refusal its handler made.
-    pub(crate) fn kept(self, typed: Option<Typed>) -> Rejected {
-        Rejected {
-            kept: typed.map(Kept),
-            ..self
+            refusal: TypedRefusal::packing(refusal),
         }
     }
 
     /// The aggregate's own refusal, as its handler in this process made it,
-    /// if it is an `R`. `None` for a refusal from another process (its
+    /// if it is an `R`; or any that it made, as the [`TypedRefusal`] it is.
+    /// `None` for a refusal from another process (its
     /// object alone: [`Rejected::refusal_object`]), and for any other type.
     pub fn rejection<R: std::any::Any>(&self) -> Option<&R> {
-        let kept: &(dyn std::any::Any + Send + Sync) = &*self.kept.as_ref()?.0;
-        kept.downcast_ref::<R>()
+        let made = payload::object(self.refusal.packed())?;
+        let packed: &dyn std::any::Any = &self.refusal;
+        let beside = made.downcast_ref().map(|Beside(value)| value);
+        (beside.or_else(|| made.downcast_ref())).or_else(|| packed.downcast_ref())
     }
 
     /// The refusal as a report: its key.
@@ -106,15 +88,15 @@ impl Rejected {
         &self.report
     }
 
-    /// The typed refusal object, packed: what a refused policy's ReactToRefusal
+    /// The typed refusal object, packed: what a refused policy's HandleRefusal
     /// is handed.
     pub fn refusal_object(&self) -> &Any {
-        &self.refusal
+        self.refusal.packed()
     }
 
     /// The typed refusal object, as `T`, if it is one.
-    pub fn refusal<T: super::markup::DomainMessage>(&self) -> Option<T> {
-        super::markup::decode_message(&self.refusal).ok().flatten()
+    pub fn refusal<T: super::markup::DomainMessage>(&self) -> Option<Arc<T>> {
+        self.refusal.object()
     }
 }
 
@@ -134,56 +116,13 @@ impl Diagnostic for Rejected {
     }
 }
 
-/// Whether an event handler's failure `error` is its input that does not
-/// parse: under the one key for a payload that does not decode, whatever
-/// its kind (ANGZARR_REASON_PAYLOAD_UNDECODABLE, decision 14.160), or with
-/// it, or a payload's own decode failure ([`PayloadError::DECODE`]), as its
-/// `cause` (a typed handler's trigger, read as its generated adapter reads
-/// it, and its instance's history, as its state's fold reads it). Told by
-/// key alone, never by status: a handler's own error under any other key
-/// stays its bug. Such a failure fails the same on every run, so it is
-/// dead-lettered and its step done whatever
-/// [`OnHandlerFailure`](super::OnHandlerFailure) says (owner's ruling, 2026-12-14:
-/// bad parsing never retries).
-pub(crate) fn is_unparseable(error: &CodedError) -> bool {
-    let cause = error.extras.get(angzarr_proto::v1::reason_args::CAUSE);
-    unparsed(&error.code, cause.map(String::as_str))
-}
-
-/// [`is_unparseable`], of a failure as the kernel reports it: its code,
-/// and its `cause` arg.
-pub(crate) fn is_unparseable_report(failure: &Report) -> bool {
-    let cause = failure
-        .args()
-        .into_iter()
-        .find_map(|(name, arg)| match arg {
-            Arg::Str(cause) if name == angzarr_proto::v1::reason_args::CAUSE => Some(cause),
-            _ => None,
-        });
-    unparsed(failure.code(), cause.as_deref())
-}
-
-/// Whether `code`, or its `cause`, is the key of an input that does not
-/// parse.
-fn unparsed(code: &str, cause: Option<&str>) -> bool {
-    use angzarr_proto::v1::AngzarrReason;
-    let unparsed = [
-        AngzarrReason::PayloadUndecodable.as_str_name(),
-        PayloadError::DECODE,
-    ];
-    unparsed.contains(&code) || cause.is_some_and(|cause| unparsed.contains(&cause))
-}
-
 /// Whether the router's `error` is a fatal bug ([`class`](super::class):
 /// INTERNAL, UNKNOWN, DATA_LOSS). A handler's bug is
 /// ANGZARR_REASON_UNHANDLED_HANDLER_ERROR, its own code and args its
 /// `cause`; the router's own errors on malformed input are bugs too. The
-/// kernel dead-letters it by its code and args at once, and an event
-/// handler's position does as its failure setting says
-/// ([`OnHandlerFailure`](super::OnHandlerFailure)). A retryable bug is
-/// retried first, then dead-lettered.
+/// kernel never tries it again.
 pub(crate) fn is_handler_fault(error: &CodedError) -> bool {
-    super::error::class(error.grpc as i32) == super::error::Class::BugFatal
+    super::error::class(error.code as i32) == super::error::Class::BugFatal
 }
 
 /// A handler's failure as the kernel takes it (decision 14.163): only the
@@ -193,13 +132,11 @@ pub(crate) fn is_handler_fault(error: &CodedError) -> bool {
 /// answering either under a key of its own has a bug: INTERNAL
 /// ANGZARR_REASON_UNHANDLED_HANDLER_ERROR, its key the `cause` (the
 /// status's name when it has none), its args `cause.<arg>` and
-/// `cause.status` the status's name, dead-lettered at once and never run
-/// again as a race would be. An INVALID_ARGUMENT under a key of
+/// `cause.status` the status's name, never run again as a race would be. An INVALID_ARGUMENT under a key of
 /// `AngzarrReason` is the router's own answer, and it and every other
 /// failure are taken as answered: the router's one rule
 /// ([`angzarr_router::error::own_status`]), applied again here to a
-/// handler the router does not wrap (a remote one, a hand-written
-/// `DynHandler`).
+/// handler the router does not wrap (a remote one, one written by hand).
 pub(crate) fn from_handler(error: CodedError) -> CodedError {
     angzarr_router::error::own_status(error)
 }
@@ -210,71 +147,71 @@ pub(crate) fn from_handler(error: CodedError) -> CodedError {
 ///
 /// `rejection`, the refusal as the handler made it, is kept for the
 /// kernel's caller, typed ([`Rejected::rejection`]), when the kernel
-/// dispatched the handler in this process.
+/// dispatched the handler in this process. Whoever reads the refusal as a
+/// message is given what `refusal`'s bytes say.
 pub fn rejection<R: Send + Sync + 'static>(rejection: R, refusal: Any) -> HandlerError {
-    offer(rejection);
-    HandlerError::Refused(Refusal::new(refusal))
+    let type_url = refusal.type_url.clone();
+    let encode = move |_: &Beside<R>| refusal.value.clone().into();
+    let beside = Beside(rejection);
+    HandlerError::Refused(Refusal::new(payload::made(type_url, beside, None, encode)))
 }
 
-thread_local! {
-    /// The refusal kept for the dispatch being polled on this thread
-    /// ([`catching`]): `None` outside one; inside, what its handler
-    /// offered, if anything.
-    static CATCHING: RefCell<Option<Option<Typed>>> = const { RefCell::new(None) };
-}
+/// A handler's own value beside the refusal it travels as: a type of its own,
+/// so that it is never taken for that message, which nothing checks it says
+/// the same as.
+struct Beside<R>(R);
 
-/// Keep `rejection`, a handler's refusal as it made it, for the dispatch
-/// being polled ([`catching`]); outside one, nothing is kept.
-pub(crate) fn offer<R: std::any::Any + Send + Sync>(rejection: R) {
-    CATCHING.with(|catching| {
-        if let Some(slot) = catching.borrow_mut().as_mut() {
-            *slot = Some(Arc::new(rejection));
-        }
-    });
-}
-
-/// The dispatch to an aggregate's handlers `dispatch` makes, run, and the
-/// refusal its handler kept ([`offer`]) while it was made (a handler in
-/// process may run as its future is made) or polled: on whatever thread
-/// polls it, each poll sees only this dispatch's slot, so concurrent
-/// dispatches never share one.
-pub(crate) async fn catching<F: Future>(
-    dispatch: impl FnOnce() -> F,
-) -> (F::Output, Option<Typed>) {
-    let mut caught = None;
-    let work = {
-        let _catch = Catch::enter(&mut caught);
-        dispatch()
+/// What the call of business code `call` makes answers, a panic of it (in
+/// making it, or in any poll of it) answered as a crash
+/// ([`CodedError::panicked`]): it unwinds into no caller, and its caller
+/// tries it as it does any failure that may pass. A panicked call is not
+/// polled again. One whose destructor panics once it has answered is a crash
+/// too. One that is dropped before it has answered drops its work, whose panic is
+/// whoever drops it to catch ([`guarded`], [`crashes`]).
+pub(crate) async fn caught<T, F>(call: impl FnOnce() -> F) -> Result<T, CodedError>
+where
+    F: Future<Output = Result<T, CodedError>>,
+{
+    let Ok(mut work) = catch_unwind(AssertUnwindSafe(|| Box::pin(call()))) else {
+        return Err(CodedError::panicked());
     };
-    let mut work = std::pin::pin!(work);
-    let output = std::future::poll_fn(|cx| {
-        let _catch = Catch::enter(&mut caught);
-        work.as_mut().poll(cx)
+    let answered = std::future::poll_fn(|cx| {
+        catch_unwind(AssertUnwindSafe(|| work.as_mut().poll(cx)))
+            .unwrap_or_else(|_| Poll::Ready(Err(CodedError::panicked())))
     })
     .await;
-    (output, caught)
-}
-
-/// One poll's [`CATCHING`] slot: entered with what the dispatch caught so
-/// far, and on drop (a panic included) handed back, the slot of whatever
-/// was polling before restored.
-struct Catch<'c> {
-    caught: &'c mut Option<Typed>,
-    outer: Option<Option<Typed>>,
-}
-
-impl<'c> Catch<'c> {
-    fn enter(caught: &'c mut Option<Typed>) -> Catch<'c> {
-        let outer = CATCHING.with(|catching| catching.replace(Some(caught.take())));
-        Catch { caught, outer }
+    match crashes(work) {
+        true => Err(CodedError::panicked()),
+        false => answered,
     }
 }
 
-impl Drop for Catch<'_> {
+/// [`caught`], whose panic as it is dropped unanswered goes no further: whoever
+/// asked has left.
+pub(crate) async fn guarded<T, F>(call: impl FnOnce() -> F) -> Result<T, CodedError>
+where
+    F: Future<Output = Result<T, CodedError>>,
+{
+    let mut work = Contained(Some(Box::pin(caught(call))));
+    std::future::poll_fn(|cx| match work.0.as_mut() {
+        Some(work) => work.as_mut().poll(cx),
+        None => Poll::Ready(Err(CodedError::panicked())),
+    })
+    .await
+}
+
+/// What is dropped with no panic of it going further.
+struct Contained<W>(Option<W>);
+
+impl<W> Drop for Contained<W> {
     fn drop(&mut self) {
-        let ours = CATCHING.with(|catching| catching.replace(self.outer.take()));
-        *self.caught = ours.flatten();
+        let _crashed = crashes(self.0.take());
     }
+}
+
+/// Whether `work` panics as it is dropped, which goes no further.
+pub(crate) fn crashes<T>(work: T) -> bool {
+    catch_unwind(AssertUnwindSafe(|| drop(work))).is_err()
 }
 
 /// A handler's bug, as the router carries it (decision 14.37): INTERNAL
@@ -294,10 +231,10 @@ pub trait SpecKey: Copy {
     /// How its option says it surfaces.
     fn surface(self) -> Option<angzarr_proto::ReasonSurface>;
     /// The gRPC code it travels with: its declared status's
-    /// ([`GrpcCode::of_surface`]). A readiness key never travels as a
-    /// status, so it has none.
-    fn grpc(self) -> Option<GrpcCode> {
-        GrpcCode::of_surface(self.surface())
+    /// ([`angzarr_proto::ReasonSurface::status`]). A readiness key never
+    /// travels as a status, so it has none.
+    fn grpc(self) -> Option<Code> {
+        self.surface()?.status()
     }
 }
 
@@ -310,42 +247,19 @@ impl SpecKey for angzarr_proto::v1::AngzarrReason {
     }
 }
 
-/// The spec key `key` with its args `extras`, in the router's shape, under
-/// the status its option declares (decision 14.65). A readiness key is
-/// never answered so; it is INTERNAL here, the status of the bug answering
-/// it would be.
+/// The spec key `key` with its args, as a coded error under the status its
+/// option declares (decision 14.65; [`CodedError::surfaced`]).
 pub fn spec_coded(
     key: impl SpecKey,
-    extras: impl IntoIterator<Item = (String, String)>,
+    args: impl IntoIterator<Item = (String, String)>,
 ) -> CodedError {
-    CodedError {
-        code: key.key().to_string(),
-        extras: extras.into_iter().collect(),
-        grpc: key.grpc().unwrap_or(GrpcCode::Internal),
-    }
+    CodedError::surfaced(key.key(), key.surface(), args)
 }
 
 /// A pipeline rule's `verdict` ([`angzarr_coordinator_base::rules::Verdict`]), its
 /// spec key and args, in the router's shape ([`spec_coded`]).
 pub(crate) fn verdict(verdict: angzarr_coordinator_base::rules::Verdict) -> CodedError {
     spec_coded(verdict.reason, verdict.args)
-}
-
-/// A diagnostic's args as text pairs ([`angzarr_proto::v1::Diagnostic::flat_args`]):
-/// the flat form a coded error's extras and a transport's metadata carry
-/// (decision 14.37).
-pub(crate) fn flat_args(diagnostic: &dyn Diagnostic) -> Vec<(String, String)> {
-    diagnostic.to_wire().flat_args()
-}
-
-/// The router's `error` as a report: its key, its args.
-pub(crate) fn report(error: &CodedError) -> Report {
-    error
-        .extras
-        .iter()
-        .fold(Report::new(error.code.clone()), |report, (name, value)| {
-            report.arg(name.clone(), value.as_str())
-        })
 }
 
 // ------------------------------------------------------------- the table
@@ -366,12 +280,11 @@ pub(crate) fn table<D: Aggregate>(
     .with_rules_version(rules_version)
 }
 
-/// The rebuilder of a typed state `S` whose stream stores `E`, an
-/// aggregate's or a typed process manager's: folding each event, upcast by
-/// the kernel before it is handed over, through `apply` (a tombstone puts
-/// the state back to a fresh one from `fresh`), its state's type its
-/// anchor, with the state's codec: a delivered starting state restored
-/// onto a fresh state, and the state every answer carries, as its
+/// The rebuilder of a typed state `S` whose stream stores `E`, an aggregate's:
+/// folding each event, upcast by the kernel before it is handed over, through
+/// `apply` (a tombstone puts the state back to a fresh one from `fresh`), its
+/// state's type its anchor, with the state's codec: a delivered starting state
+/// restored onto a fresh state, and the state every answer carries, as its
 /// [`State::snapshot`] offers it.
 pub(crate) fn rebuilder<S: State, E: Payload + 'static>(
     fresh: Arc<dyn Fn() -> S + Send + Sync>,
@@ -388,35 +301,20 @@ pub(crate) fn rebuilder<S: State, E: Payload + 'static>(
                     *state = reset();
                     continue;
                 }
-                let Some(any) = angzarr_router::page_event(page) else {
+                let Some(any) = angzarr_router::stream_event(page) else {
                     continue;
                 };
-                let failed = |cause: &dyn Diagnostic| FoldFailure {
+                let event = E::from_any(any).map_err(|error| FoldFailure {
                     page_index: Some(index),
-                    cause: Some(cause.to_wire()),
-                };
-                let event = E::from_any(any).map_err(|e| failed(&e))?;
+                    cause: Some(unread(any, error)),
+                })?;
                 apply(state, &event, &PageContext::of(cover, page));
             }
             Ok(())
         })
         .with_state_type(&anchor)
         .with_state_codec(
-            move |any| {
-                if type_name(&any.type_url) != anchor {
-                    return Err(Box::new(PayloadError::UnknownType {
-                        type_url: any.type_url.clone(),
-                    }));
-                }
-                let wire =
-                    S::Anchor::decode(any.value.clone()).map_err(|error| PayloadError::Decode {
-                        type_url: any.type_url.clone(),
-                        error,
-                    })?;
-                let mut restored = restore_fresh();
-                restored.restore(wire).map_err(Box::new)?;
-                Ok(restored)
-            },
+            move |any| Ok(restored(restore_fresh(), any)?),
             |state: &S| {
                 state
                     .snapshot()
@@ -425,49 +323,87 @@ pub(crate) fn rebuilder<S: State, E: Payload + 'static>(
         )
 }
 
+/// Why the stored event `any` was not folded, `error` being why it was not
+/// read, as [`stored_event`] tells the two apart: its type not one that this
+/// release knows, or its content damaged.
+fn unread(any: &Any, error: PayloadError) -> angzarr_proto::v1::Diagnostic {
+    match error {
+        PayloadError::UnknownType { .. } => error.to_wire(),
+        damaged => super::markup::unreadable(PayloadKind::Event, any, Some(damaged)).diagnostic(),
+    }
+}
+
+/// The router's `error`, but for a stored event that was not read
+/// ([`unread`]), which is no bug of the fold: one that does not decode is lost
+/// data, and one of a type that this release does not know may pass, since a
+/// newer release may have recorded it.
+// @spec AGG-STATE-001
+fn stored_event(error: CodedError) -> CodedError {
+    use angzarr_proto::v1::{reason_args, AngzarrReason};
+    if error.key != AngzarrReason::FoldFailed.as_str_name() {
+        return error;
+    }
+    let why = error.args.get(reason_args::CAUSE).map(String::as_str);
+    let args = (error.args.iter()).filter_map(|(name, value)| {
+        let name = name.strip_prefix(reason_args::CAUSE)?.strip_prefix('.')?;
+        Some((name.to_string(), value.clone()))
+    });
+    match why {
+        Some(why) if why == AngzarrReason::PayloadUndecodable.as_str_name() => {
+            CodedError::spec(AngzarrReason::PayloadUndecodable, args)
+        }
+        Some(why @ code!("payload-unknown-type")) => {
+            CodedError::retryable_bug(RetryableStatus::Unavailable, why, args)
+        }
+        _ => error,
+    }
+}
+
 /// A typed aggregate's table, as the registry dispatches it: its answers as
-/// the router's, but one whose state offers no snapshot carries none. The
+/// the router's, but one whose state offers no snapshot carries none, and a
+/// stored event that was not read is told as what it is ([`stored_event`]). The
 /// router's codec answers a state with every answer, so the table's
 /// encodes one that offers none as an `Any` with no type URL, which no
 /// state is, and this drops it.
 pub(crate) struct Offering<S>(pub(crate) AggregateDispatch<S>);
 
-impl<S> angzarr_router::router::CommandHandler for Offering<S>
-where
-    AggregateDispatch<S>: angzarr_router::router::CommandHandler,
-{
-    fn name(&self) -> &str {
-        angzarr_router::router::CommandHandler::name(&self.0)
+impl<S> cpb::CommandHandlerService for Offering<S> {
+    fn handle<'a>(
+        &'a self,
+        req: &'a cpb::HandleRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
+        Box::pin(std::future::ready(
+            self.0
+                .handle(req)
+                .map_err(stored_event)
+                .map(|mut response| {
+                    if let Some(cpb::handle_response::Answer::Accepted(accepted)) =
+                        &mut response.answer
+                    {
+                        accepted.state = offered(accepted.state.take());
+                    }
+                    response
+                }),
+        ))
     }
 
-    fn command_types(&self) -> Vec<String> {
-        angzarr_router::router::CommandHandler::command_types(&self.0)
-    }
-
-    fn handle(
-        &self,
-        req: &cpb::HandleRequest,
-    ) -> impl Future<Output = Result<cpb::HandleResponse, CodedError>> + angzarr_ports::MaybeSend
-    {
-        std::future::ready(self.0.handle(req).map(|mut response| {
-            if let Some(cpb::handle_response::Answer::Accepted(accepted)) = &mut response.answer {
-                accepted.state = offered(accepted.state.take());
-            }
-            response
-        }))
-    }
-
-    fn record(
-        &self,
-        req: &cpb::RecordRequest,
-    ) -> impl Future<Output = Result<cpb::RecordResponse, CodedError>> + angzarr_ports::MaybeSend
-    {
-        std::future::ready(self.0.record(req).map(|mut response| {
-            if let Some(accepted) = &mut response.accepted {
-                accepted.state = offered(accepted.state.take());
-            }
-            response
-        }))
+    fn record<'a>(
+        &'a self,
+        req: &'a cpb::RecordRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
+        Box::pin(std::future::ready(
+            self.0
+                .record(req)
+                .map_err(stored_event)
+                .map(|mut response| {
+                    if let Some(accepted) = &mut response.accepted {
+                        accepted.state = offered(accepted.state.take());
+                    }
+                    response
+                }),
+        ))
     }
 }
 

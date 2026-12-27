@@ -1,10 +1,12 @@
 //! Test-only: angzarr's coordinator-contract tier run against
-//! angzarr-embedded's kernel. The tier's `.feature` files are the spec's,
+//! angzarr-embedded's kernel, over a store in memory, and, for the scenarios
+//! that speak of an application as its platform runs it, against an `App` of
+//! angzarr-embedded-host, over a SQLite file (`hosted.test.rs`). The tier's `.feature` files are the spec's,
 //! read through the `angzarr-project` package (a dev-dependency, pinned by
 //! Cargo.lock); the runner is `lib.test.rs`, and there is nothing to use
 //! here.
 //!
-//! Every scenario is either bound, its steps run against the kernel, or
+//! Every scenario is either bound, its steps run against either, or
 //! tagged ([`tags`](lib.test.rs)): a divergence (angzarr-embedded's
 //! execution model differs from the spec here, deliberately), an
 //! unsupported surface (angzarr-embedded has nothing of the kind), or

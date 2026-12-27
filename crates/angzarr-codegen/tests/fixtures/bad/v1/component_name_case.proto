@@ -3,7 +3,7 @@ package bad.v1;
 import "io/angzarr/v1/options.proto";
 
 // A component_name with a capital.
-message ThingState {
+message Thing {
   option (io.angzarr.v1.component) = {
     component_name: "Thing"
     aggregate: {aggregate: "things"}

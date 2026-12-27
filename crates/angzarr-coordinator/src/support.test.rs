@@ -20,7 +20,6 @@ pub fn block_on<T>(future: impl Future<Output = T>) -> T {
 // The gate's fixtures: an application's gate over a token table, an audit
 // sink that records everything it is given, and endpoints.
 
-use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -30,7 +29,7 @@ use angzarr_proto::v1::{
 };
 
 use crate::{
-    AdminOp, Allowlist, Arrival, AuditSink, BodyKind, Credential, Denied, Gate, Principal, Reach,
+    Allowlist, Arrival, AuditSink, BodyKind, Credential, Denied, Exposure, Gate, Principal, Reach,
     ReadOp, Served, Unauthenticated,
 };
 
@@ -119,9 +118,8 @@ pub struct TestGate {
 }
 
 impl TestGate {
-    /// Three tokens: `tok-fact` (a fact-only agent owning root 1), `tok-both`
-    /// (facts and commands, roots 1 and 2, reads events and correlated) and
-    /// `tok-admin` (may end an edition, and send nothing).
+    /// Two tokens: `tok-fact` (a fact-only agent owning root 1) and `tok-both`
+    /// (facts and commands, roots 1 and 2, reads events).
     pub fn new() -> TestGate {
         let entry = |token, name, roots: Vec<u8>, allowlist| Entry {
             token,
@@ -147,14 +145,7 @@ impl TestGate {
                     Allowlist::none()
                         .send(BodyKind::Fact, FACT)
                         .send(BodyKind::Command, COMMAND)
-                        .read(ReadOp::Events)
-                        .read(ReadOp::Correlated),
-                ),
-                entry(
-                    "tok-admin",
-                    "admin",
-                    vec![1],
-                    Allowlist::none().admin(AdminOp::EndEdition),
+                        .read(ReadOp::Events),
                 ),
             ],
             identified: AtomicUsize::new(0),
@@ -304,20 +295,16 @@ impl AuditSink<Agent> for Sink {
 }
 
 /// What serves aggregates: `table` to loopback, `lobby` to the network.
-pub fn served() -> BTreeMap<String, Reach> {
-    [
-        ("table".to_string(), Reach::Loopback),
-        ("lobby".to_string(), Reach::Ip),
-    ]
-    .into()
+pub fn served() -> Exposure {
+    Exposure::new([("table", Reach::Loopback), ("lobby", Reach::Ip)])
 }
 
-/// A served-by-map reads half, for the stream checks.
-pub struct Table(pub BTreeMap<String, Reach>);
+/// A reads half that is its exposure, for the stream checks.
+pub struct Table(pub Exposure);
 
 impl Served for Table {
-    fn reach(&self, aggregate: &str) -> Reach {
-        self.0.reach(aggregate)
+    fn exposure(&self) -> &Exposure {
+        &self.0
     }
 }
 
@@ -334,25 +321,25 @@ mod endpoint {
     use std::collections::BTreeSet;
     use std::sync::Mutex;
 
-    use angzarr_coordinator_base::{Answer, Answered, Code, Coded, Refusal};
+    use angzarr_coordinator_base::{Answer, Answered, Code, CodedError, Refusal};
     use angzarr_ports::BoxFuture;
     use angzarr_proto::v1::{CommandBook, EventBook, ReferenceBook, Uuid};
 
     use super::served;
-    use crate::{Commands, Reach, Served, Synced};
+    use crate::{Commands, Exposure, Served, Synced};
 
     /// An endpoint's own failure: its native unknown-aggregate, apart from a
     /// coded refusal.
     #[derive(Clone, Debug, PartialEq)]
     pub enum Failure {
         UnknownAggregate(String),
-        Coded(Coded),
+        Coded(CodedError),
     }
 
     impl Refusal for Failure {
-        fn coded(&self) -> Coded {
+        fn coded(&self) -> CodedError {
             match self {
-                Failure::UnknownAggregate(aggregate) => Coded::new(
+                Failure::UnknownAggregate(aggregate) => CodedError::new(
                     Code::NotFound,
                     "unknown-aggregate",
                     [("aggregate".to_string(), aggregate.clone())],
@@ -362,8 +349,8 @@ mod endpoint {
         }
     }
 
-    impl From<Coded> for Failure {
-        fn from(coded: Coded) -> Failure {
+    impl From<CodedError> for Failure {
+        fn from(coded: CodedError) -> Failure {
             Failure::Coded(coded)
         }
     }
@@ -372,11 +359,10 @@ mod endpoint {
     /// duplicate), refuses the command type [`REFUSED`] with its typed
     /// refusal, takes every operation, and records what it was given.
     pub struct Endpoint {
-        pub reach: std::collections::BTreeMap<String, Reach>,
+        pub exposure: Exposure,
         pub handled: Mutex<Vec<CommandBook>>,
         pub recorded: Mutex<Vec<ReferenceBook>>,
         pub synced: Mutex<Vec<Vec<String>>>,
-        pub ended: Mutex<Vec<String>>,
         seen: Mutex<BTreeSet<Vec<u8>>>,
     }
 
@@ -388,13 +374,12 @@ mod endpoint {
             Endpoint::serving(served())
         }
 
-        pub fn serving(reach: std::collections::BTreeMap<String, Reach>) -> Endpoint {
+        pub fn serving(exposure: Exposure) -> Endpoint {
             Endpoint {
-                reach,
+                exposure,
                 handled: Mutex::new(Vec::new()),
                 recorded: Mutex::new(Vec::new()),
                 synced: Mutex::new(Vec::new()),
-                ended: Mutex::new(Vec::new()),
                 seen: Mutex::new(BTreeSet::new()),
             }
         }
@@ -439,8 +424,8 @@ mod endpoint {
     }
 
     impl Served for Endpoint {
-        fn reach(&self, aggregate: &str) -> Reach {
-            self.reach.reach(aggregate)
+        fn exposure(&self) -> &Exposure {
+            &self.exposure
         }
     }
 
@@ -455,13 +440,6 @@ mod endpoint {
             Box::pin(async move { Ok(self.decide(book)) })
         }
 
-        fn handle_async<'a>(&'a self, book: CommandBook) -> BoxFuture<'a, Result<(), Failure>> {
-            Box::pin(async move {
-                self.handled.lock().unwrap().push(book);
-                Ok(())
-            })
-        }
-
         fn handle_sync<'a>(
             &'a self,
             book: CommandBook,
@@ -471,7 +449,7 @@ mod endpoint {
                 self.synced.lock().unwrap().push(projectors);
                 Ok(self.decide(book).map(|answered| Synced {
                     answered,
-                    projections: Vec::new(),
+                    results: Vec::new(),
                 }))
             })
         }
@@ -489,15 +467,8 @@ mod endpoint {
                 self.synced.lock().unwrap().push(projectors);
                 Ok(Synced {
                     answered: self.take(book),
-                    projections: Vec::new(),
+                    results: Vec::new(),
                 })
-            })
-        }
-
-        fn end_edition<'a>(&'a self, name: String) -> BoxFuture<'a, Result<(), Failure>> {
-            Box::pin(async move {
-                self.ended.lock().unwrap().push(name);
-                Ok(())
             })
         }
     }
@@ -507,8 +478,8 @@ mod endpoint {
     pub struct Bare(pub Endpoint);
 
     impl Served for Bare {
-        fn reach(&self, aggregate: &str) -> Reach {
-            self.0.reach(aggregate)
+        fn exposure(&self) -> &Exposure {
+            self.0.exposure()
         }
     }
 

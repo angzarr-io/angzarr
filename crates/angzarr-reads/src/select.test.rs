@@ -1,3 +1,4 @@
+use angzarr_proto::time::WireTime;
 use std::collections::BTreeSet;
 
 use angzarr_ports::contract;
@@ -83,43 +84,8 @@ fn a_page_with_no_recorded_time_is_not_as_of_any_time() {
 #[test]
 fn a_time_is_compared_to_the_nanosecond() {
     let mut page = contract::page(0, 1);
-    page.meta.as_mut().unwrap().recorded_at = Some(Timestamp {
-        seconds: 5,
-        nanos: 2,
-    });
-    let at = |nanos| Select::AsOfTime(Timestamp { seconds: 5, nanos });
+    page.meta.as_mut().unwrap().recorded_at = Some(WireTime::of(Timestamp::constant(5, 2)));
+    let at = |nanos| Select::AsOfTime(Timestamp::constant(5, nanos));
     assert!(at(2).keeps(&page));
     assert!(!at(1).keeps(&page));
-}
-
-/// Upcasting.md, section 7: a split's parts are the stored event n, so a selection
-/// keeps every part of n or none: a sequence selection is of plain
-/// sequences, and a book never holds part of a split.
-#[test]
-fn a_selection_keeps_every_part_of_a_split_or_none() {
-    let part = |sub| {
-        let mut page = contract::page(2, 1);
-        page.sequence = Some(angzarr_proto::v1::Sequence {
-            sequence: 2,
-            sub,
-            sub_count: (sub == 0).then_some(2),
-        });
-        page
-    };
-    let selections = [
-        Select::Range {
-            from: 2,
-            to: Some(3),
-        },
-        Select::Sequences([2].into_iter().collect()),
-        Select::AsOfSequence(2),
-    ];
-    for select in &selections {
-        assert!(
-            select.keeps(&part(0)) && select.keeps(&part(1)),
-            "{select:?}"
-        );
-    }
-    let past = Select::Range { from: 3, to: None };
-    assert!(!past.keeps(&part(0)) && !past.keeps(&part(1)));
 }

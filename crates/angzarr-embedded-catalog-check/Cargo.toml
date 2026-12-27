@@ -31,6 +31,11 @@ fluent-bundle = "0.16"
 # The directory of the source files the code scan reads, removed when its
 # guard drops.
 test-dir.workspace = true
+# The workspace's files and the scan's source files are reached through
+# rust-support's filesystem seam (CLAUDE.md, Layout): the real `Os`, on the
+# host's syscalls (`os`).
+file-system.workspace = true
+os.workspace = true
 
 [lints]
 workspace = true

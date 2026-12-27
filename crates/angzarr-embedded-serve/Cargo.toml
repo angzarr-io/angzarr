@@ -1,7 +1,7 @@
 [package]
 name = "angzarr-embedded-serve"
 version = "0.1.0"
-description = "Serves an embedded kernel over the coordinator edges: angzarr-coordinator-grpc's EditionAdminService, EventQueryService and EventStreamService over angzarr-embedded's kernel and store. Part of angzarr-embedded, angzarr's in-app runtime (embedded in your application, not a microcontroller); for the distributed system see angzarr core, https://github.com/angzarr-io/angzarr."
+description = "Serves an embedded kernel over the coordinator edges: angzarr-coordinator-grpc's CommandHandlerCoordinatorService, EventQueryService and EventStreamService over angzarr-embedded's kernel and store. Part of angzarr-embedded, angzarr's in-app runtime (embedded in your application, not a microcontroller); for the distributed system see angzarr core, https://github.com/angzarr-io/angzarr."
 edition = "2021"
 license = "Apache-2.0 OR BSD-3-Clause"
 publish.workspace = true
@@ -10,34 +10,45 @@ rust-version = "1.96"
 # Each dependency, with why:
 [dependencies]
 # The edge's halves and gate: Commands, Served, Reach, Gate, Coordinator,
-# NoCommands, Coded (the failure every half answers), and the read engine's
-# Upcast port (angzarr-coordinator-base's), which AppUpcast implements.
+# NoCommands, CodedError (the failure every half answers).
 angzarr-coordinator = { path = "../angzarr-coordinator" }
-# The edge itself and its server (EditionAdminService, EventQueryService,
-# EventStreamService): `commands` for EndEdition, `reads` for GetEvents and
+# The edge itself and its server (CommandHandlerCoordinatorService,
+# EventQueryService, EventStreamService): `commands` for Handle and Record, `reads` for GetEvents and
 # ListStreams, `subscribe` for Subscribe.
 angzarr-coordinator-grpc = { path = "../angzarr-coordinator-grpc", default-features = false, features = ["commands", "reads", "subscribe"] }
-# The kernel's vocabulary: KernelError, Failure, Malformed, Sampled, and
+# The kernel's vocabulary: KernelError, Failure, Malformed, and
 # the storage ports it re-exports.
 angzarr-embedded = { path = "../angzarr-embedded" }
-# The application served: App (its handle, record and EndEdition, under its
+# The application served: App (its handle and record, under its
 # own retries and wait), its exposure, which is the edge's reach, and its
-# registry's upcasters, which the read half's pages pass through.
+# upcasters, which the read half's pages pass through.
 angzarr-embedded-host = { path = "../angzarr-embedded-host" }
+# A failure of an operator's call as the gRPC status that carries it.
+angzarr-proto-status = { path = "../angzarr-proto-status" }
 # The read engine over the kernel's store, the read half's.
 angzarr-reads = { path = "../angzarr-reads" }
+# `stream::unfold` and `Stream`: an operator's call answered one by one, polled
+# by its connection, so that no task goes on for a caller who has left.
+futures-util = { version = "0.3", default-features = false }
+# The traits of the services an operator calls, their requests and statuses.
+tonic = { version = "0.14", default-features = false, features = ["codegen"] }
 
 # Each dev-dependency, with why:
 [dev-dependencies]
 # The kernel's in-memory store and its samples, the tests' store; the
 # tests' aggregate is a hand-written router CommandHandler (angzarr-router,
-# through angzarr-embedded).
-angzarr-embedded = { path = "../angzarr-embedded", features = ["test-support"] }
+# through angzarr-embedded). `purge`: a stream is deleted by a call in the tests,
+# and without it the kernel answers that deleting is not enabled.
+angzarr-embedded = { path = "../angzarr-embedded", features = ["purge", "test-support"] }
 # The services' clients the tests call the served edge through.
 angzarr-proto-transport-distributed = { path = "../angzarr-proto-transport-distributed" }
-# The served edge's runtime, and a loopback client's channel.
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
-tonic = { version = "0.14", default-features = false, features = ["channel", "codegen"] }
+# `CodedError` and `Deadline`, what a service's trait answers and takes
+# (dual_client.test.rs).
+angzarr-proto = { path = "../angzarr-proto" }
+# The served edge's runtime, and a loopback client's channel; and a server
+# of one service on its own listener (dual_client.test.rs).
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
+tonic = { version = "0.14", default-features = false, features = ["channel", "codegen", "router", "server"] }
 
 [lints]
 workspace = true

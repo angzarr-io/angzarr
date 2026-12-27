@@ -8,9 +8,9 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use angzarr_ports::runtime_readiness::RuntimeConditions;
-use angzarr_ports::Spawn;
+use angzarr_ports::{SignedDuration, Spawn, Time, TimeLimit};
 use angzarr_proto::v1::RuntimeCondition;
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{oneshot, watch};
 use tokio_stream::wrappers::TcpListenerStream;
 #[cfg(unix)]
@@ -129,7 +129,7 @@ impl Listener {
         IE: Into<Box<dyn std::error::Error + Send + Sync>> + 'static,
     {
         let serve: ServeIncoming = Box::new(move |running, service, tls, limits| {
-            running.serve(service, incoming, tls, limits)
+            running.serve(("incoming".to_string(), service), incoming, tls, limits)
         });
         Listener {
             address: Address::Incoming(Incoming(serve)),
@@ -153,18 +153,18 @@ impl Listener {
 
     /// How long a TLS handshake may take by default.
     #[cfg(feature = "tls")]
-    pub const DEFAULT_TLS_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
+    pub const DEFAULT_TLS_HANDSHAKE_TIMEOUT: SignedDuration = SignedDuration::from_secs(10);
     /// How long a connection is quiet before the server pings it, by
     /// default.
-    pub const DEFAULT_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(60);
+    pub const DEFAULT_KEEPALIVE_INTERVAL: SignedDuration = SignedDuration::from_secs(60);
     /// How long the server waits for a ping's acknowledgement, by default.
-    pub const DEFAULT_KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(20);
+    pub const DEFAULT_KEEPALIVE_TIMEOUT: SignedDuration = SignedDuration::from_secs(20);
     /// How long a connection may live by default, before its grace.
-    pub const DEFAULT_MAX_CONNECTION_AGE: Duration = Duration::from_secs(60 * 60);
+    pub const DEFAULT_MAX_CONNECTION_AGE: SignedDuration = SignedDuration::from_secs(60 * 60);
     /// The grace after a connection's age by default: 30 s, long enough for
     /// a unary call begun just before the age to end, short against the
     /// hour, and never zero (see [`Listener::max_connection_age_grace`]).
-    pub const DEFAULT_MAX_CONNECTION_AGE_GRACE: Duration = Duration::from_secs(30);
+    pub const DEFAULT_MAX_CONNECTION_AGE_GRACE: SignedDuration = SignedDuration::from_secs(30);
     /// How many streams one connection may have open at once by default
     /// (hyper's own default, which tonic would otherwise lift).
     pub const DEFAULT_MAX_CONCURRENT_STREAMS: u32 = 200;
@@ -173,11 +173,11 @@ impl Listener {
     /// `timeout` (default [`Listener::DEFAULT_TLS_HANDSHAKE_TIMEOUT`]): a
     /// client that connects and never says hello is not held open.
     /// It replaces any timeout set on the listener's `ServerTlsConfig`; a
-    /// listener without TLS has no handshake, so nothing to time. Needs the
-    /// `tls` feature.
+    /// listener without TLS has no handshake, so nothing to time. Zero is
+    /// refused at bind ([`ListenError::ZeroLimit`]). Needs the `tls` feature.
     #[cfg(feature = "tls")]
-    pub fn tls_handshake_timeout(mut self, timeout: Duration) -> Listener {
-        self.limits.tls_handshake_timeout = timeout;
+    pub fn tls_handshake_timeout(mut self, timeout: impl Into<TimeLimit>) -> Listener {
+        self.limits.tls_handshake_timeout = timeout.into().into();
         self
     }
 
@@ -187,10 +187,14 @@ impl Listener {
     /// [`Listener::DEFAULT_KEEPALIVE_TIMEOUT`]). A peer that is alive
     /// answers and is kept, however long it is idle; one that went silent
     /// (gone, stalled, or never speaking HTTP/2 past its preface) is closed.
-    /// `None` pings never, as tonic does by default.
-    pub fn keepalive(mut self, interval: Option<Duration>, timeout: Duration) -> Listener {
-        self.limits.keepalive_interval = interval;
-        self.limits.keepalive_timeout = timeout;
+    /// Zero for either is refused at bind ([`ListenError::ZeroLimit`]).
+    pub fn keepalive(
+        mut self,
+        interval: impl Into<TimeLimit>,
+        timeout: impl Into<TimeLimit>,
+    ) -> Listener {
+        self.limits.keepalive_interval = interval.into().into();
+        self.limits.keepalive_timeout = timeout.into().into();
         self
     }
 
@@ -205,8 +209,8 @@ impl Listener {
     /// connection when age plus grace has passed, so a call still in flight
     /// then is cut with a transport error (the client's next call opens a
     /// new connection). That is a known tonic bug, accepted here.
-    pub fn max_connection_age(mut self, age: Duration) -> Listener {
-        self.limits.max_connection_age = age;
+    pub fn max_connection_age(mut self, age: impl Into<TimeLimit>) -> Listener {
+        self.limits.max_connection_age = age.into().into();
         self
     }
 
@@ -216,8 +220,8 @@ impl Listener {
     /// connection's task once the age passes (`async fn resumed after
     /// completion`; under `panic = "abort"`, the process). A zero grace is
     /// refused at bind ([`ListenError::ZeroConnectionAgeGrace`]).
-    pub fn max_connection_age_grace(mut self, grace: Duration) -> Listener {
-        self.limits.max_connection_age_grace = grace;
+    pub fn max_connection_age_grace(mut self, grace: impl Into<TimeLimit>) -> Listener {
+        self.limits.max_connection_age_grace = grace.into().into();
         self
     }
 
@@ -230,9 +234,10 @@ impl Listener {
     /// tonic keeps a caller's `grpc-timeout` too, and where its own timer is
     /// seen first the answer is tonic's bare CANCELLED. A call with no
     /// `grpc-timeout` is always answered the key. A streaming response is
-    /// timed until its headers, not over its whole body.
-    pub fn request_timeout(mut self, timeout: Duration) -> Listener {
-        self.limits.request_timeout = Some(timeout);
+    /// timed until its headers, not over its whole body. Zero is refused at bind
+    /// ([`ListenError::ZeroLimit`]).
+    pub fn request_timeout(mut self, timeout: impl Into<TimeLimit>) -> Listener {
+        self.limits.request_timeout = Some(timeout.into().into());
         self
     }
 
@@ -262,12 +267,15 @@ impl Listener {
         })
     }
 
-    /// Refuse a zero connection-age grace, a loopback declaration on a
+    /// Refuse a zero connection-age grace, a time limit of zero, a loopback declaration on a
     /// bind that is not loopback, TLS on a Unix socket, and a TLS
     /// configuration the TLS layer rejects.
     fn check(&self) -> Result<(), ListenError> {
         if self.limits.max_connection_age_grace.is_zero() {
             return Err(ListenError::ZeroConnectionAgeGrace);
+        }
+        if let Some(limit) = self.limits.zero() {
+            return Err(ListenError::ZeroLimit { limit });
         }
         #[cfg(feature = "tls")]
         if let Some(config) = &self.tls {
@@ -401,8 +409,16 @@ pub struct Server {
     health: HealthReporter,
     listeners: Vec<Listener>,
     spawn: Arc<dyn Spawn>,
+    /// The host's time: each call's deadline and a shutdown's grace.
+    time: Arc<dyn Time>,
     /// The runtime's conditions, when given ([`Server::runtime`]).
     runtime: Option<RuntimeConditions>,
+    /// The server's stop ([`Running::stop`]): what serves for as long as the
+    /// server does ends by it.
+    pub(crate) stop: watch::Sender<bool>,
+    /// The first time of a service added that is zero, by its name: refused at
+    /// bind.
+    pub(crate) zero_time: Option<&'static str>,
 }
 
 impl Server {
@@ -410,15 +426,20 @@ impl Server {
     /// are each served on a task handed to `spawn`, the host's spawner: the
     /// host's executor, never one this crate looks up. tonic serves each
     /// connection on tokio from within that task, so `spawn` runs its tasks
-    /// on a tokio runtime (angzarr-embedded-host's `TokioSpawn`).
-    pub fn builder(spawn: Arc<dyn Spawn>) -> Server {
+    /// on a tokio runtime (angzarr-embedded-host's `TokioSpawn`). Every
+    /// wait the server keeps (a call's deadline, a shutdown's grace) is on
+    /// `time`, the host's.
+    pub fn builder(spawn: Arc<dyn Spawn>, time: Arc<dyn Time>) -> Server {
         let (health, service) = tonic_health::server::health_reporter();
         Server {
             routes: Routes::new(service),
             health,
             listeners: Vec::new(),
             spawn,
+            time,
             runtime: None,
+            stop: watch::Sender::new(false),
+            zero_time: None,
         }
     }
 
@@ -469,21 +490,25 @@ impl Server {
         for listener in &self.listeners {
             listener.check()?;
         }
+        if let Some(limit) = self.zero_time {
+            return Err(ListenError::ZeroLimit { limit });
+        }
         let conditions = self.runtime.clone().unwrap_or_default();
         let seen = conditions.version();
-        let applied = conditions.statuses();
-        crate::runtime::apply(&self.health, applied, None).await;
+        let served = crate::runtime::Served::new(self.health.clone(), conditions.clone());
+        served.set().await;
         let routes = self.routes.prepare();
-        let (stop, _) = watch::channel(false);
         let mut running = Running {
             bound: Bound {
                 endpoints: Vec::new(),
             },
             health: self.health,
             conditions,
-            stop,
+            served,
+            stop: self.stop,
             severance: Severance::new(),
             spawn: self.spawn,
+            time: self.time,
             tasks: Vec::new(),
             #[cfg(unix)]
             sockets: Vec::new(),
@@ -504,7 +529,8 @@ impl Server {
                     let (bound, socket) = uds::bind(&path)?;
                     running.sockets.push(socket);
                     let incoming = UnixListenerStream::new(bound);
-                    running.serve(service, incoming, tls, &listener.limits)?;
+                    let named = path.display().to_string();
+                    running.serve((named, service), incoming, tls, &listener.limits)?;
                     running
                         .bound
                         .endpoints
@@ -526,8 +552,8 @@ impl Server {
                     let addr = bound
                         .local_addr()
                         .map_err(ListenError::io("local-addr", addr))?;
-                    let incoming = TcpListenerStream::new(bound);
-                    running.serve(service, incoming, tls, &listener.limits)?;
+                    let incoming = TcpListenerStream::new(bound).map(undelayed);
+                    running.serve((addr.to_string(), service), incoming, tls, &listener.limits)?;
                     running
                         .bound
                         .endpoints
@@ -543,16 +569,22 @@ impl Server {
             }
         }
         if self.runtime.is_some() {
-            let follow = crate::runtime::follow(
-                running.health.clone(),
-                running.conditions.clone(),
-                (seen, applied),
-                running.stop.subscribe(),
-            );
+            let follow =
+                crate::runtime::follow(Arc::clone(&running.served), seen, running.stop.subscribe());
             running.spawn.spawn(Box::pin(follow));
         }
         Ok(running)
     }
+}
+
+/// `accepted`, each write to it sent at once. An answer is several small
+/// writes; held back until the peer acknowledges the one before (Nagle), each
+/// call would wait out the peer's delayed acknowledgement, 40 ms on Linux.
+/// One that cannot be set so is one that is gone, which its first read says.
+fn undelayed(accepted: std::io::Result<TcpStream>) -> std::io::Result<TcpStream> {
+    accepted.inspect(|connection| {
+        let _ = connection.set_nodelay(true);
+    })
 }
 
 /// What a `grpc.health.v1` status says: the service answers, or it does not.
@@ -592,7 +624,8 @@ impl Health {
 }
 
 /// A server that is serving. [`Running::shutdown`] stops it gracefully,
-/// health first, waiting for open calls however long they take;
+/// health first, waiting for open calls however long they take and for a
+/// subscriber that does not read however long it does not;
 /// [`Running::shutdown_within`] does the same for at most a grace, then
 /// ends every connection still open. Dropping it stops the listeners and
 /// ends every connection at once, not waiting for open calls, and removes
@@ -615,10 +648,14 @@ pub struct Running {
     health: HealthReporter,
     /// The runtime's conditions, whose statuses the health service serves.
     conditions: RuntimeConditions,
+    /// What the health service serves, set by whichever task changes it.
+    served: Arc<crate::runtime::Served>,
     stop: watch::Sender<bool>,
     severance: Severance,
     /// The host's spawner, which runs each listener's task.
     spawn: Arc<dyn Spawn>,
+    /// The host's time: each call's deadline and a shutdown's grace.
+    time: Arc<dyn Time>,
     /// Each listener's end: what its task sends when it ends; nothing,
     /// when the host's executor dropped it first.
     tasks: Vec<oneshot::Receiver<Result<(), tonic::transport::Error>>>,
@@ -627,11 +664,14 @@ pub struct Running {
 }
 
 impl Running {
-    /// Serve `service` on `incoming` until [`Running::stop`] fires, within
-    /// `limits`.
+    /// Serve `service` on `incoming`, the listener named `listener`, until
+    /// [`Running::stop`] fires, within `limits`. Its end is logged at error
+    /// as it ends, when it failed or the server still runs
+    /// ([`listener_ended`]); ended while the server runs, it turns the
+    /// server's health NOT_SERVING ([`crate::runtime::Served`]).
     fn serve<S, I, IO, IE>(
         &mut self,
-        service: S,
+        (listener, service): (String, S),
         incoming: I,
         tls: Option<&Tls>,
         limits: &Limits,
@@ -664,13 +704,21 @@ impl Running {
             _ => tonic::transport::Server::builder(),
         };
         let builder = limits.apply(builder);
-        let service = Deadline::new(service, limits.request_timeout);
+        let service = Deadline::new(service, limits.request_timeout, Arc::clone(&self.time));
         let lease = self.severance.lease();
         let incoming = incoming.map(move |io| io.map(|io| Severable::new(io, lease.clone())));
         let serving = builder.serve_with_incoming_shutdown(service, incoming, signal);
         let (ended, joined) = oneshot::channel();
+        let served = Arc::clone(&self.served);
+        let stopping = self.stop.subscribe();
         self.spawn.spawn(Box::pin(async move {
-            let _ = ended.send(serving.await);
+            let outcome = serving.await;
+            let early = !*stopping.borrow();
+            listener_ended(&listener, early, &outcome);
+            if early {
+                served.listener_ended().await;
+            }
+            let _ = ended.send(outcome);
         }));
         self.tasks.push(joined);
         Ok(())
@@ -689,23 +737,29 @@ impl Running {
     }
 
     /// Stop gracefully: health turns NOT_SERVING, the listeners stop
-    /// accepting, open calls finish, and the sockets are removed. Returns
+    /// accepting, every subscriber is told that the server stops, open calls
+    /// finish, and the sockets are removed. Returns
     /// when every listener has stopped and nothing the services hold is
-    /// left with the server, however long an open call takes; the first
-    /// listener that failed says why.
+    /// left with the server, however long an open call takes: a caller or a
+    /// subscriber that does not read what it was sent holds it up for as long,
+    /// so a host that has to be done by some time calls
+    /// [`Running::shutdown_within`]. The first
+    /// listener that failed says why (each one that failed was logged as
+    /// it ended, [`crate::LISTENER`]).
     pub async fn shutdown(self) -> Result<(), ListenError> {
         self.stop_within(None).await
     }
 
-    /// Stop as [`Running::shutdown`] does for at most `grace`, then end
+    /// Stop as [`Running::shutdown`] does for at most `grace` (on the
+    /// host's time, [`Server::builder`]), then end
     /// every connection still open: a call still in its handler is cut (its
     /// caller sees the connection fail), and its handler's future is
     /// dropped. Returns when every listener has stopped and nothing the
     /// services hold is left with the server, so a store a handler held is
     /// free once this returns; that takes `grace` and the moment the cut
     /// connections take to end, never a parked handler's time.
-    pub async fn shutdown_within(self, grace: Duration) -> Result<(), ListenError> {
-        self.stop_within(Some(grace)).await
+    pub async fn shutdown_within(self, grace: impl Into<TimeLimit>) -> Result<(), ListenError> {
+        self.stop_within(Some(grace.into().into())).await
     }
 
     /// Stop, ending every connection once `grace` (if any) has passed. The
@@ -714,19 +768,26 @@ impl Running {
     /// liveness stays SERVING through the drain, and is NOT_SERVING once
     /// the server has stopped (decision 14.164, `health.md` §2).
     async fn stop_within(mut self, grace: Option<Duration>) -> Result<(), ListenError> {
-        let before = self.conditions.statuses();
-        self.conditions.set(RuntimeCondition::Stopping, None);
-        let stopping = self.conditions.statuses();
-        crate::runtime::apply(&self.health, stopping, Some(before)).await;
+        self.conditions.set(RuntimeCondition::Stopping, "", None);
+        self.served.set().await;
         let _ = self.stop.send(true);
         let mut outcome = Ok(());
         match grace {
             None => self.stopped(&mut outcome).await,
             Some(grace) => {
-                if tokio::time::timeout(grace, self.stopped(&mut outcome))
+                let time = Arc::clone(&self.time);
+                let mut graced = time.sleep(grace);
+                let drained = {
+                    let mut stopped = std::pin::pin!(self.stopped(&mut outcome));
+                    std::future::poll_fn(|cx| {
+                        if std::future::Future::poll(stopped.as_mut(), cx).is_ready() {
+                            return std::task::Poll::Ready(true);
+                        }
+                        graced.as_mut().poll(cx).map(|()| false)
+                    })
                     .await
-                    .is_err()
-                {
+                };
+                if !drained {
                     self.severance.sever();
                     self.stopped(&mut outcome).await;
                 }
@@ -764,6 +825,25 @@ impl Running {
         }
         self.severance.released().await;
     }
+}
+
+/// The end of the listener named `listener`, `outcome` tonic's: logged at
+/// error under [`crate::LISTENER`] when the server still ran (`early`) or
+/// it failed. A listener stopped by the server's stop, cleanly, says
+/// nothing.
+fn listener_ended(listener: &str, early: bool, outcome: &Result<(), tonic::transport::Error>) {
+    let ext_err_txt = match outcome {
+        Ok(()) if !early => return,
+        Ok(()) => String::new(),
+        Err(error) => error.to_string(),
+    };
+    tracing::error!(
+        target: crate::LISTENER,
+        listener = %listener,
+        early,
+        ext_err_txt = %ext_err_txt,
+        "a listener ended",
+    );
 }
 
 #[cfg(test)]

@@ -5,11 +5,8 @@
 
 use crate::domain::*;
 
-/// The state the `apply_` methods fold: the anchor's domain type.
 #[derive(Clone, Debug, Default)]
-pub struct DefaultLedger {
-    pub state: LedgerState,
-}
+pub struct DefaultLedger;
 
 impl Ledger for DefaultLedger {
     fn post(&self, _cmd: &Post, _ctx: &Context) -> Result<PostEmits<Self>, Failed<PostRefuses>> {

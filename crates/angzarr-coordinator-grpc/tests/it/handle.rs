@@ -14,14 +14,13 @@ use crate::support;
 use std::os::unix::fs::PermissionsExt;
 use std::time::Duration;
 
-use angzarr_coordinator_grpc::error_info;
-use angzarr_proto::v1::{
-    CommandPage, DeliveryOutcome, EventPage, FactPage, ReferenceBook, Sequence,
-};
+use angzarr_proto::v1::{CommandPage, DeliveryOutcome, FactPage, ReferenceBook, Sequence};
+use angzarr_proto_status::from_status;
 use angzarr_proto_transport_distributed::v1::{command_result, Accepted, CommandResult};
 use counter::{
     bearing, command, command_of, commands, counted, cover, events, fact_of, from_sequence,
-    presenting, serve, AGGREGATE, LIMIT_REACHED, OTHER, OVERFLOW, READER, SEVEN, WRITER,
+    presenting, serve, since_a_time, AGGREGATE, LIMIT_REACHED, OTHER, OVERFLOW, READER, SEVEN,
+    WRITER,
 };
 use test_dir::TestDir;
 use tonic::Code;
@@ -93,7 +92,7 @@ async fn a_request_with_no_bearer_is_unauthenticated_and_writes_nothing() {
 
     assert_eq!(status.code(), Code::Unauthenticated);
     assert_eq!(
-        error_info(&status).expect("keyed").reason,
+        from_status(&status).key,
         "angzarr-coordinator-unauthenticated"
     );
     let seen = events(&channel, WRITER, from_sequence(7, 0)).await.unwrap();
@@ -120,7 +119,7 @@ async fn an_invalid_bearer_is_unauthenticated_and_writes_nothing() {
 
     assert_eq!(status.code(), Code::Unauthenticated);
     assert_eq!(
-        error_info(&status).expect("keyed").reason,
+        from_status(&status).key,
         "angzarr-coordinator-unauthenticated"
     );
     let seen = events(&channel, WRITER, from_sequence(7, 0)).await.unwrap();
@@ -143,7 +142,7 @@ async fn a_malformed_authorization_is_unauthenticated_before_the_gate() {
 
     assert_eq!(status.code(), Code::Unauthenticated);
     assert_eq!(
-        error_info(&status).expect("keyed").reason,
+        from_status(&status).key,
         "angzarr-coordinator-grpc-authorization-not-bearer"
     );
     assert!(
@@ -155,7 +154,7 @@ async fn a_malformed_authorization_is_unauthenticated_before_the_gate() {
 /// Why: the allowlist is closed. A body kind a principal may not send (a
 /// reader's command or fact) and a type it may not send (a writer's
 /// command or fact of an unlisted type) are each refused PERMISSION_DENIED
-/// naming the operation (decision 14.143; the owner's ruling 2026-12-10,
+/// naming the operation (decision 14.143; the owner's ruling,
 /// everywhere), the real reasons going to the audit sink, and nothing is
 /// written.
 #[tokio::test]
@@ -188,10 +187,10 @@ async fn a_body_the_allowlist_forbids_is_refused_and_writes_nothing() {
         );
     for (status, operation) in statuses {
         assert_eq!(status.code(), Code::PermissionDenied);
-        let info = error_info(&status).expect("keyed");
-        assert_eq!(info.reason, "angzarr-coordinator-permission-denied");
+        let info = from_status(&status);
+        assert_eq!(info.key, "angzarr-coordinator-permission-denied");
         assert_eq!(
-            info.metadata.get("operation").map(String::as_str),
+            info.args.get("operation").map(String::as_str),
             Some(operation)
         );
     }
@@ -212,6 +211,9 @@ async fn a_body_the_allowlist_forbids_is_refused_and_writes_nothing() {
 /// writes nothing, while another identity is unaffected.
 #[tokio::test]
 async fn a_request_after_still_valid_goes_false_is_refused() {
+    use angzarr_proto_transport_distributed::v1::event_query_service_client::EventQueryServiceClient;
+    use angzarr_proto_transport_distributed::v1::ListStreamsRequest;
+
     let dir = TestDir::new("handle-revoked");
     let harness = serve(socket(&dir)).await;
     let channel = support::uds(&harness.path).await;
@@ -228,13 +230,19 @@ async fn a_request_after_still_valid_goes_false_is_refused() {
 
     assert_eq!(status.code(), Code::Unauthenticated);
     assert_eq!(
-        error_info(&status).expect("keyed").reason,
+        from_status(&status).key,
         "angzarr-coordinator-unauthenticated"
     );
     // A read by the revoked identity is refused too, as a write is.
     let status = events(&channel, WRITER, from_sequence(7, 0))
         .await
         .expect_err("a revoked identity reads nothing");
+    assert_eq!(status.code(), Code::Unauthenticated);
+    let status = EventQueryServiceClient::new(channel.clone())
+        .list_streams(bearing(ListStreamsRequest { aggregate: None }, WRITER))
+        .await
+        .map(drop)
+        .expect_err("a revoked identity lists nothing");
     assert_eq!(status.code(), Code::Unauthenticated);
     // Only the first fact is in the stream; another identity still reads it.
     let seen = events(&channel, SEVEN, from_sequence(7, 0)).await.unwrap();
@@ -269,8 +277,8 @@ async fn a_duplicate_fact_is_a_duplicate_and_writes_no_page() {
 }
 
 /// Why: a read of a stream the gate does not give the principal is
-/// refused PERMISSION_DENIED (decision 14.143; the owner's ruling
-/// 2026-12-10, accepting that a caller can learn by probing which streams
+/// refused PERMISSION_DENIED (decision 14.143; the owner's
+/// ruling, accepting that a caller can learn by probing which streams
 /// exist), never answered as an absent stream it could take for "no
 /// events". An unauthenticated read is refused like a write.
 #[tokio::test]
@@ -291,10 +299,10 @@ async fn get_events_of_a_stream_the_gate_does_not_own_is_denied_and_needs_a_cred
         .await
         .expect_err("not seven's stream");
     assert_eq!(other.code(), Code::PermissionDenied);
-    let info = error_info(&other).expect("keyed");
-    assert_eq!(info.reason, "angzarr-coordinator-permission-denied");
+    let info = from_status(&other);
+    assert_eq!(info.key, "angzarr-coordinator-permission-denied");
     assert_eq!(
-        info.metadata.get("operation").map(String::as_str),
+        info.args.get("operation").map(String::as_str),
         Some("events")
     );
 
@@ -370,23 +378,6 @@ async fn a_refused_command_is_answered_ok_with_its_typed_refusal() {
     assert!(read[0].pages.is_empty(), "nothing was written");
 }
 
-/// C-0425: HandleAsync answers Empty, nothing of the decision; the command
-/// is processed (here, before the answer: the endpoint's choice).
-#[tokio::test]
-async fn handle_async_answers_empty_and_the_command_is_processed() {
-    let dir = TestDir::new("handle-async");
-    let harness = serve(socket(&dir)).await;
-    let channel = support::uds(&harness.path).await;
-
-    commands(&channel)
-        .handle_async(bearing(command(6, 1), WRITER))
-        .await
-        .expect("enqueued");
-
-    let read = events(&channel, WRITER, from_sequence(6, 0)).await.unwrap();
-    assert_eq!(read[0].pages.len(), 1);
-}
-
 /// C-1069: an input that names neither provenance arm is malformed:
 /// INVALID_ARGUMENT, whichever verb carries it, and nothing is written.
 #[tokio::test]
@@ -415,81 +406,12 @@ async fn an_input_with_no_provenance_is_invalid_argument() {
     for status in statuses {
         assert_eq!(status.code(), Code::InvalidArgument);
         assert_eq!(
-            error_info(&status).expect("keyed").reason,
+            from_status(&status).key,
             "angzarr-coordinator-no-provenance"
         );
     }
     let read = events(&channel, WRITER, from_sequence(3, 0)).await.unwrap();
     assert!(read[0].pages.is_empty(), "nothing was written");
-}
-
-/// C-1054, C-1055, C-1058: EndEdition ends every stream forked into the
-/// edition (one EditionEnded each, nothing removed); an edition with no
-/// fork is NOT_FOUND, and main (the empty name) cannot be ended. Only an
-/// administrator may end one: anyone else is refused PERMISSION_DENIED and
-/// nothing is written (C-1085, decision 14.143).
-#[tokio::test]
-async fn end_edition_ends_every_forked_stream_and_is_an_administrators() {
-    use angzarr_ports::contract::fork;
-    use angzarr_ports::{EventRead, StreamRef};
-    use angzarr_proto_transport_distributed::v1::edition_admin_service_client::EditionAdminServiceClient;
-    use angzarr_proto_transport_distributed::v1::EndEditionRequest;
-
-    let dir = TestDir::new("end-edition");
-    let harness = serve(socket(&dir)).await;
-    let channel = support::uds(&harness.path).await;
-    let root = angzarr_proto::uuid::Uuid::try_from(&cover(2).root.unwrap()).unwrap();
-    let stream = StreamRef {
-        aggregate: AGGREGATE,
-        root,
-        edition: Some("what-if"),
-    };
-    fork(&*harness.store, stream).await;
-    let mut admin = EditionAdminServiceClient::new(channel.clone());
-    let end = |name: &str| EndEditionRequest {
-        name: name.to_string(),
-    };
-
-    let denied = admin
-        .end_edition(bearing(end("what-if"), WRITER))
-        .await
-        .expect_err("not the writer's");
-    assert_eq!(denied.code(), Code::PermissionDenied);
-    assert_eq!(
-        error_info(&denied).map(|info| info.reason).as_deref(),
-        Some("angzarr-coordinator-permission-denied")
-    );
-    let untouched = EventRead::read(&*harness.store, stream, 0, None)
-        .await
-        .unwrap();
-    assert!(
-        !untouched.pages.iter().any(angzarr_ports::is_ended),
-        "nothing is written for a denied caller"
-    );
-    admin
-        .end_edition(bearing(end("what-if"), counter::ADMIN))
-        .await
-        .expect("ended");
-    let read = EventRead::read(&*harness.store, stream, 0, None)
-        .await
-        .unwrap();
-    let ended: Vec<&EventPage> = read
-        .pages
-        .iter()
-        .filter(|page| angzarr_ports::is_ended(page))
-        .collect();
-    assert_eq!(ended.len(), 1, "one EditionEnded: {:?}", read.pages);
-
-    let missing = admin
-        .end_edition(bearing(end("never"), counter::ADMIN))
-        .await
-        .expect_err("no such edition");
-    assert_eq!(missing.code(), Code::NotFound);
-    let main = admin
-        .end_edition(bearing(end(""), counter::ADMIN))
-        .await
-        .expect_err("main is unnamed");
-    assert_eq!(main.code(), Code::InvalidArgument);
 }
 
 /// C-0832, C-0957, C-1086, C-1220: ListStreams answers one stream per
@@ -530,8 +452,8 @@ async fn list_streams_answers_each_listable_stream_of_the_aggregate_asked() {
                 .expect("streamed")
                 .into_iter()
                 .map(|head| {
-                    let next = head.next_sequence.map(|at| at.sequence);
-                    (head.cover.unwrap_or_default(), next)
+                    let last = head.last_sequence.map(|at| at.sequence);
+                    (head.cover.unwrap_or_default(), last)
                 })
                 .collect();
             heads.sort_by_key(|(cover, _)| cover.root.clone().unwrap_or_default().value);
@@ -539,11 +461,15 @@ async fn list_streams_answers_each_listable_stream_of_the_aggregate_asked() {
         }
     };
 
-    let both = [(cover(7), Some(1)), (cover(8), Some(1))];
-    assert_eq!(list(None, WRITER).await, both, "each with its head");
+    let both = [(cover(7), Some(0)), (cover(8), Some(0))];
+    assert_eq!(
+        list(None, WRITER).await,
+        both,
+        "each with its last sequence"
+    );
     assert_eq!(list(Some(AGGREGATE), WRITER).await, both);
     assert_eq!(list(Some("payment"), WRITER).await, []);
-    assert_eq!(list(None, SEVEN).await, [(cover(7), Some(1))]);
+    assert_eq!(list(None, SEVEN).await, [(cover(7), Some(0))]);
     let mut q = EventQueryServiceClient::new(channel.clone());
     let denied = q
         .list_streams(bearing(ListStreamsRequest { aggregate: None }, READER))
@@ -552,7 +478,7 @@ async fn list_streams_answers_each_listable_stream_of_the_aggregate_asked() {
         .expect_err("a reader may not list");
     assert_eq!(denied.code(), Code::PermissionDenied);
     assert_eq!(
-        error_info(&denied).map(|info| info.reason).as_deref(),
+        Some(from_status(&denied).key.as_str()),
         Some("angzarr-coordinator-permission-denied")
     );
 }
@@ -601,17 +527,12 @@ async fn a_filtered_listing_is_not_audited_and_a_refused_one_is() {
 /// operation), never answering as if they had run.
 #[tokio::test]
 async fn the_other_rpcs_are_unimplemented_with_a_typed_status() {
-    use angzarr_proto_transport_distributed::v1::edition_admin_service_client::EditionAdminServiceClient;
     use angzarr_proto_transport_distributed::v1::event_query_service_client::EventQueryServiceClient;
-    use angzarr_proto_transport_distributed::v1::{
-        CorrelationQuery, ForkStreamRequest, ListEditionsRequest,
-    };
 
     let dir = TestDir::new("unimplemented");
     let harness = serve(socket(&dir)).await;
     let channel = support::uds(&harness.path).await;
     let mut q = EventQueryServiceClient::new(channel.clone());
-    let mut admin = EditionAdminServiceClient::new(channel.clone());
 
     let statuses = [
         (
@@ -621,22 +542,8 @@ async fn the_other_rpcs_are_unimplemented_with_a_typed_status() {
                 .unwrap_err(),
         ),
         (
-            "get_correlated_events",
-            q.get_correlated_events(bearing(CorrelationQuery::default(), WRITER))
-                .await
-                .unwrap_err(),
-        ),
-        (
-            "fork_stream",
-            admin
-                .fork_stream(bearing(ForkStreamRequest::default(), WRITER))
-                .await
-                .unwrap_err(),
-        ),
-        (
-            "list_editions",
-            admin
-                .list_editions(bearing(ListEditionsRequest::default(), WRITER))
+            "get_events_from_time",
+            q.get_events(bearing(since_a_time(7), WRITER))
                 .await
                 .unwrap_err(),
         ),
@@ -644,13 +551,10 @@ async fn the_other_rpcs_are_unimplemented_with_a_typed_status() {
 
     for (operation, status) in statuses {
         assert_eq!(status.code(), Code::Unimplemented, "{operation}");
-        let info = error_info(&status).expect("keyed");
+        let info = from_status(&status);
+        assert_eq!(info.key, "angzarr-coordinator-unimplemented", "{operation}");
         assert_eq!(
-            info.reason, "angzarr-coordinator-unimplemented",
-            "{operation}"
-        );
-        assert_eq!(
-            info.metadata.get("operation").map(String::as_str),
+            info.args.get("operation").map(String::as_str),
             Some(operation)
         );
     }

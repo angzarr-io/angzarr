@@ -1,8 +1,8 @@
 //! The stream key, what a read answers, and a position's key.
 
+use crate::time::Timestamp;
 use angzarr_proto::uuid::Uuid;
 use angzarr_proto::v1::{Cover, EventPage};
-use prost_types::Timestamp;
 
 use crate::error::StoreError;
 
@@ -136,8 +136,8 @@ impl Slice {
 /// `(handler, aggregate, edition, root)` key (ruling S3).
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Debug)]
 pub struct PositionKey<'a> {
-    /// The projector, policy or process manager whose position it is: each
-    /// event reader keeps one per stream it consumes.
+    /// The projector, policy or reactor whose position it is: each event
+    /// reader keeps one per stream it consumes.
     pub handler: &'a str,
     /// The stream it consumes.
     pub stream: StreamRef<'a>,

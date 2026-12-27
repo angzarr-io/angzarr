@@ -3,13 +3,12 @@
 # which imports the two aggregates' protos: their events are references,
 # read at their crates' public domain layers
 # (angzarr-build-reactors-orders-app, -payments-app); and the application
-# the four crates make, run, its host composing each crate's `register`
-# (the process manager's is angzarr-build-reactors-fulfillment-app's).
+# the three crates make, run, its host composing each crate's `register`.
 # Its test (tests/it/run.rs) runs the app's binary against this tree's crates.
 [package]
 name = "angzarr-build-reactors-app"
 version = "0.0.0"
-description = "Test-only: the reactors fixture's projector, generated alone in a crate of its own, and the app of four crates, run."
+description = "Test-only: the reactors fixture's projector, generated alone in a crate of its own, and the app of three crates, run."
 edition = "2024"
 authors = ["Benjamin Abbitt"]
 license = "Apache-2.0 OR BSD-3-Clause"
@@ -17,7 +16,6 @@ publish = false
 rust-version = "1.96"
 
 [dependencies]
-angzarr-build-reactors-fulfillment-app = { path = "../angzarr-build-reactors-fulfillment-app" }
 angzarr-build-reactors-orders-app = { path = "../angzarr-build-reactors-orders-app" }
 angzarr-build-reactors-payments-app = { path = "../angzarr-build-reactors-payments-app" }
 angzarr-embedded = { path = "../angzarr-embedded" }

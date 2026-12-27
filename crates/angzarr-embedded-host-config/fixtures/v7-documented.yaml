@@ -8,14 +8,9 @@ component:
     expose: loopback          # reachable through the host's listener from
                               # this machine; ip from the network; none (the
                               # default) from nowhere
-    scaffold:
-      snapshots: true         # `angzarr scaffold rust` writes its implementation
-                              # taking snapshots (false, the default: none)
   - name: policy-table-player
     kind: policy              # in-process too: main.rs registers it
     language: rust
-    on_handler_failure: halt  # its own failure setting, in place of
-    park_bound: 10            # `handlers`' (an event handler's alone)
   - name: player
     kind: aggregate
     language: python          # launched as `uv run --locked -m player.serve`
@@ -68,9 +63,9 @@ store:
   path: angzarr.db            # SQLite; `in_memory: true` for none on disk
   in_memory: false
   snapshots:                  # the snapshot role's storage policy
-    every: 1                  # the events a stream gains between the
-                              # snapshots stored of it: 1, every write, by
-                              # default; the newest only is kept
+    every: 50                 # the events a stream gains between the
+                              # snapshots stored of it: 100 by default;
+                              # the newest only is kept
     aggregate:
       table:
         every: 10             # an aggregate's own, in place of `every`
@@ -78,15 +73,8 @@ store:
                               # store's write lock this many lock waits
                               # is wedged: liveness fails (at least 2)
 
-handlers:
-  on_handler_failure: park    # an event handler's own failure, dead-lettered:
-                              # skip moves past it, park holds its stream,
-                              # halt stops the handler
-  park_bound: 100             # streams one handler may park (at least 1);
-                              # one more halts it
-
 retry:
-  max_retries: 3              # a retryable failure is retried this often
+  max_retries: 2              # a retryable failure is retried this often
                               # (0: never), then dead-lettered; waiting
   max_race_runs: 10           # a command that keeps losing its write to
                               # another write to its stream runs this often,
@@ -97,3 +85,6 @@ retry:
   multiplier: 2.0             # this many times longer each retry,
   max_backoff_ms: 5000        # at most this long,
   jitter: 0.2                 # less up to this fraction of it at random
+  suspend_after: 128          # an event handler stopped for good on this many
+                              # streams is suspended until an operator resumes
+                              # it (at least 1)

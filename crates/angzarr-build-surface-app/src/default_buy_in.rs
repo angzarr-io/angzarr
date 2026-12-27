@@ -1,6 +1,7 @@
 //! DefaultBuyIn: the buy-in, an aggregate, started by StartBuyIn; a
 //! lost hold or its expiry fails it.
 
+use crate::alarms::RecordAlarm;
 use crate::domain::*;
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -34,6 +35,14 @@ impl BuyIn for DefaultBuyIn {
         _fact: &BuyInExpired,
         _ctx: &Context,
     ) -> Result<BuyInExpiredEmits, Bug> {
+        Ok(BuyInFailed { short: 0 }.into())
+    }
+
+    fn record_alarm(
+        &self,
+        _fact: &RecordAlarm,
+        _ctx: &Context,
+    ) -> Result<BuyInRecordAlarmEmits, Bug> {
         Ok(BuyInFailed { short: 0 }.into())
     }
 

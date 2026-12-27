@@ -24,10 +24,8 @@ fn reads_errors_have_catalog_messages() {
     let expected: BTreeSet<String> = [
         "angzarr-reads-no-aggregate",
         "angzarr-reads-bad-root",
-        "angzarr-reads-empty-edition",
-        "angzarr-reads-bad-correlation",
+        "angzarr-reads-unknown-edition",
         "angzarr-reads-no-target",
-        "angzarr-reads-many-streams",
         "angzarr-reads-too-large",
     ]
     .into_iter()

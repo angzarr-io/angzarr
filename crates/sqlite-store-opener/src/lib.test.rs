@@ -8,7 +8,8 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use angzarr_ports::{ListStreams, StoreError};
+use angzarr_ports::angzarr_proto::v1::{Sequence, Snapshot};
+use angzarr_ports::{Append, EventStore, ListStreams, StoreError, StreamRef, Uuid, Write};
 use angzarr_store_sqlite::{connect, SqlError, SqliteStore};
 use coded_diagnostic::{code, Arg, Diagnostic};
 use file_system::{Fs, Os, Perms, Rooted};
@@ -58,9 +59,20 @@ impl Home {
         &self.path
     }
 
-    /// The opener on the home's filesystem.
+    /// The opener on the home's filesystem, backing a store up as a host
+    /// gives it to: on its time (here the inert one, at the epoch) and the
+    /// operating system's filesystem, where SQLite has the store.
     fn opener(&self) -> Opener {
-        Opener::new(Arc::clone(&self.rooted) as Arc<dyn Fs>, FILE)
+        let backer = connect::Backer {
+            time: Arc::new(angzarr_ports::time::Inert),
+            fs: Arc::new(Os::new(os::host(), Path::new("/")).unwrap()),
+        };
+        Opener::new(Arc::clone(&self.rooted) as Arc<dyn Fs>, FILE).with_settings(
+            connect::Settings {
+                backer: Some(backer),
+                ..connect::Settings::default()
+            },
+        )
     }
 
     fn exists(&self, path: &Path) -> bool {
@@ -88,25 +100,17 @@ impl Home {
 }
 
 /// A database on the embedded store's schema at `path`, written by
-/// `SqliteStore` itself (not the opener under test), closed, so the file
-/// holds everything. The store's connection closes on its own thread after
-/// the store is dropped, and the last connection's close checkpoints the log
-/// into the file and removes it: that removal is waited for, up to a
-/// deadline, as the sign the file is whole.
+/// `SqliteStore` itself (not the opener under test) and closed by it, so the
+/// file holds everything and no log is beside it. Closed, not dropped: a
+/// dropped store's connections close in no order, and where the last is a
+/// read-only one SQLite cannot move the log into the file.
 fn written(home: &Home, path: &Path) {
     home.mkdir(path.parent().unwrap());
     let real = home.real(path);
-    block_on(async { drop(direct(&real).await.unwrap()) });
+    block_on(async { direct(&real).await.unwrap().close().await.unwrap() });
     let mut wal = path.as_os_str().to_owned();
     wal.push("-wal");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(300);
-    while home.exists(Path::new(&wal)) {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the store's connection never closed: its log is still beside the file"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(1));
-    }
+    assert!(!home.exists(Path::new(&wal)), "closed, its log is gone");
 }
 
 /// An arg's value as text, a nested cause as its code.
@@ -116,6 +120,7 @@ fn text(arg: &Arg) -> String {
         Arg::Uint(n) => n.to_string(),
         Arg::Str(s) => s.clone(),
         Arg::Nested(cause) => cause.code().to_string(),
+        Arg::List(errors) => format!("[{}]", errors.len()),
     }
 }
 
@@ -220,6 +225,64 @@ fn test_the_openers_futures_are_send_so_a_server_can_spawn_them() {
     is_send(&opener.open_for_write(&path));
     is_send(&opener.open_existing(&path));
     is_send(&opener.check(&path));
+}
+
+/// Why: an application opens its store through the opener, whose settings
+/// carry the host's pragmas, not through the store crate. Were its stores
+/// not made to overwrite what they delete, each application's file would
+/// keep every snapshot it ever replaced, readable by whoever copies it.
+#[test]
+fn test_what_an_opened_store_replaces_is_not_in_its_closed_file() {
+    const OLD: &str = "replaced-snapshot-bytes";
+    let home = Home::new();
+    let path = store_in(home.path(), "p");
+    let pragmas = connect::Settings::default().options;
+    let opener = home.opener().with_settings(connect::Settings {
+        options: pragmas.pragma("secure_delete", "OFF"),
+        ..connect::Settings::default()
+    });
+    let held = |marker: &str| {
+        let file = home.read(&path);
+        file.windows(marker.len())
+            .any(|bytes| bytes == marker.as_bytes())
+    };
+    // Closed after each, so the file holds what the log held.
+    let keep = |rules: &str| {
+        block_on(async {
+            let store = to_write(&opener, &path).await.unwrap();
+            store.write(snapshot_alone(&snapshot(rules))).await.unwrap();
+            store.close().await.unwrap();
+        });
+    };
+    // Longer than a page, its end in an overflow page the next one frees.
+    keep(&format!("{}{OLD}", "x".repeat(10_000)));
+    assert!(held(OLD), "written");
+    keep("new");
+    assert!(!held(OLD), "replaced, and still in the file");
+}
+
+/// A snapshot at event 0 under `rules`.
+fn snapshot(rules: &str) -> Snapshot {
+    Snapshot {
+        sequence: Some(Sequence::at(0)),
+        rules_version: rules.to_string(),
+        ..Snapshot::default()
+    }
+}
+
+/// `snapshot` written for one stream with no event of its own.
+fn snapshot_alone(snapshot: &Snapshot) -> Write<'_> {
+    let stream = StreamRef::main("tasks", Uuid::from_bytes([1; 16]));
+    let events = Append {
+        stream,
+        expected: 0,
+        pages: &[],
+        snapshot: Some(snapshot),
+    };
+    Write {
+        events: Some(events),
+        ..Write::by("tasks")
+    }
 }
 
 // ------------------------------------- a store from before the embedded store
@@ -456,12 +519,13 @@ fn test_reading_an_existing_database_opens_it_read_only() {
 // (`<file>.pre-<applied level>-<UTC time>`); a store newer than the build,
 // and one from before the embedded store, are refused and left as they were.
 
-/// A store as an earlier build wrote one (migrations 1 to 4 applied, so 5
-/// is pending here), with two application streams beside its schema stream,
-/// closed so the file holds everything (its log empty).
-const BEFORE_0005: &[u8] = include_bytes!("../testdata/before-0005.db");
+/// A store as an earlier build wrote one (migrations 1 to 9 applied, so 10
+/// is pending here), noting the older format of its rows, with two application
+/// streams beside its schema stream, closed so the file holds everything (its
+/// log empty).
+const BEFORE_0010: &[u8] = include_bytes!("../testdata/before-0010.db");
 
-/// A store newer than this build: [`BEFORE_0005`] with a migration this
+/// A store newer than this build: one with migrations 1 to 4 and one that this
 /// build does not have (version 99) recorded as applied, added with
 /// Python's sqlite3 and closed (its log checkpointed and removed).
 const NEWER: &[u8] = include_bytes!("../testdata/newer.db");
@@ -487,7 +551,8 @@ async fn streams(store: &SqliteStore) -> usize {
 /// without opening it.
 fn ledger(home: &Home, path: &Path) -> Vec<u64> {
     block_on(angzarr_store_sqlite::connect::ledger_at(
-        &home.real(path),
+        &*home.rooted,
+        path,
         &Default::default(),
     ))
     .unwrap()
@@ -531,7 +596,7 @@ fn seeded(home: &Home, path: &Path, bytes: &[u8]) {
 fn test_reading_a_store_with_a_migration_pending_migrates_it_and_reads_it() {
     let home = Home::new();
     let path = store_in(home.path(), "jolly-mute-magma");
-    seeded(&home, &path, BEFORE_0005);
+    seeded(&home, &path, BEFORE_0010);
     let store = block_on(to_read(&home.opener(), &path))
         .expect("migrated, not refused")
         .expect("found");
@@ -547,14 +612,14 @@ fn test_reading_a_store_with_a_migration_pending_migrates_it_and_reads_it() {
 fn test_a_read_backs_a_pending_store_up_as_it_was_before_migrating_it() {
     let home = Home::new();
     let path = store_in(home.path(), "jolly-mute-magma");
-    seeded(&home, &path, BEFORE_0005);
+    seeded(&home, &path, BEFORE_0010);
     block_on(to_read(&home.opener(), &path))
         .expect("migrated")
         .expect("found");
-    let backup = the_backup(&home, &path, 4);
+    let backup = the_backup(&home, &path, 9);
     assert_eq!(
         ledger(&home, &backup),
-        [1, 2, 3, 4],
+        [1, 2, 3, 4, 5, 6, 7, 8, 9],
         "the store before migrating"
     );
 }
@@ -563,11 +628,11 @@ fn test_a_read_backs_a_pending_store_up_as_it_was_before_migrating_it() {
 fn test_a_write_backs_a_pending_store_up_before_migrating_it() {
     let home = Home::new();
     let path = store_in(home.path(), "jolly-mute-magma");
-    seeded(&home, &path, BEFORE_0005);
+    seeded(&home, &path, BEFORE_0010);
     let store = block_on(to_write(&home.opener(), &path)).expect("migrated");
     assert_eq!(block_on(streams(&store)), 3);
-    let backup = the_backup(&home, &path, 4);
-    assert_eq!(ledger(&home, &backup), [1, 2, 3, 4]);
+    let backup = the_backup(&home, &path, 9);
+    assert_eq!(ledger(&home, &backup), [1, 2, 3, 4, 5, 6, 7, 8, 9]);
 }
 
 #[test]
@@ -749,9 +814,13 @@ fn test_a_check_that_cannot_run_fails_with_the_stores_error() {
 fn test_checking_an_older_store_migrates_nothing_and_backs_nothing_up() {
     let home = Home::new();
     let path = store_in(home.path(), "jolly-mute-magma");
-    seeded(&home, &path, BEFORE_0005);
+    seeded(&home, &path, BEFORE_0010);
     assert_eq!(checked(&home, &path), Ok(Checked::Intact));
-    assert_eq!(ledger(&home, &path), [1, 2, 3, 4], "not migrated");
+    assert_eq!(
+        ledger(&home, &path),
+        [1, 2, 3, 4, 5, 6, 7, 8, 9],
+        "not migrated"
+    );
     assert_eq!(backups(&home, &path), Vec::<PathBuf>::new(), "no backup");
 }
 
@@ -798,7 +867,7 @@ fn sqlite_unavailable() -> &'static str {
 
 // ------------------------------------------------------------ private to its owner
 //
-// A store is its owner's alone (owner ruling, 2026-11-12): its directory
+// A store is its owner's alone (owner ruling): its directory
 // 0700, the file and the `-wal` and `-shm` SQLite keeps beside it 0600,
 // whatever the umask; an existing store open to others is made so on its
 // next open, to write or to read. On Windows no mode is set: the profile's
@@ -1015,7 +1084,8 @@ async fn direct(path: &Path) -> Result<SqliteStore, angzarr_ports::StoreError> {
 /// The store at the real `path`, opened read-only by the store crate's
 /// `connect` itself, not the opener under test.
 async fn direct_existing(path: &Path) -> Result<Option<SqliteStore>, angzarr_ports::StoreError> {
-    Ok(connect::to_read(path, &Default::default())
+    let fs = Os::new(os::host(), Path::new("/")).unwrap();
+    Ok(connect::to_read(&fs, path, &Default::default())
         .await?
         .map(SqliteStore::over))
 }
@@ -1055,9 +1125,9 @@ fn written_by_82f01b8(home: &Home, path: &Path) {
             .await
             .unwrap();
         for (version, checksum) in CHECKSUMS_82F01B8 {
-            sqlx::query(&format!(
+            sqlx::query(sqlx::AssertSqlSafe(format!(
                 "UPDATE _sqlx_migrations SET checksum = x'{checksum}' WHERE version = {version}"
-            ))
+            )))
             .execute(&mut conn)
             .await
             .unwrap();
@@ -1077,15 +1147,13 @@ fn written_by_82f01b8(home: &Home, path: &Path) {
 }
 
 /// Migrations 0008 and 0010 were rewritten in place after 82f01b8, so a
-/// store 82f01b8 wrote is one no open of this build reads or migrates:
-/// the way across is to export it with the build that wrote it and
-/// import the file into a fresh store with this one
-/// (angzarr-store-transfer). Every open, to write or to read, through the
+/// store 82f01b8 wrote is one no open of this build reads or migrates
+/// (ruling 415: only a fresh store helps). Every open, to write or to read, through the
 /// opener or `connect` with migrations refused, must say that under a
 /// stable code naming the lowest migration that differs, never with sqlx's
 /// own checksum error, and leave the file as it was.
 #[test]
-fn test_a_store_an_older_generation_wrote_is_refused_naming_the_crossing() {
+fn test_a_store_an_older_generation_wrote_is_refused_naming_the_migration() {
     let home = Home::new();
     let path = store_in(home.path(), "jolly-mute-magma");
     written_by_82f01b8(&home, &path);
@@ -1100,7 +1168,7 @@ fn test_a_store_an_older_generation_wrote_is_refused_naming_the_crossing() {
         block_on(connect::to_write(&home.real(&path), &refusing))
             .map(|c| drop(SqliteStore::over(c)))
             .map_err(OpenError::Store),
-        block_on(connect::to_read(&home.real(&path), &refusing))
+        block_on(connect::to_read(&*home.rooted, &path, &refusing))
             .map(|c| drop(c.map(SqliteStore::over)))
             .map_err(OpenError::Store),
     ];
@@ -1115,39 +1183,10 @@ fn test_a_store_an_older_generation_wrote_is_refused_naming_the_crossing() {
             "{error:?}"
         );
         assert_eq!(
-            args(&error),
-            [
-                ("version", "8".to_string()),
-                ("name", "editions".to_string())
-            ]
+            store_cause(&error).code(),
+            "ANGZARR_REASON_STORE_BEFORE_FIRST_RELEASE"
         );
     }
     assert_eq!(home.read(&path), before, "the file as it was");
     assert_eq!(backups(&home, &path), Vec::<PathBuf>::new(), "no backup");
-}
-
-/// What the refusal tells a person is the crossing: the en-US message of
-/// a changed migration names the export with the old build and the import
-/// into a fresh store.
-#[test]
-fn test_a_changed_migrations_message_names_the_export_and_import() {
-    let changed = StoreError::MigrationChanged {
-        version: 8,
-        name: "editions".to_string(),
-    };
-    let id = format!("{} =", Diagnostic::code(&changed));
-    let (_, text) = angzarr_ports::EN_US;
-    let message = text
-        .lines()
-        .find(|line| line.starts_with(&id))
-        .expect("the code in the en-US catalog");
-    for named in [
-        "export",
-        "import",
-        "fresh store",
-        "{ $version }",
-        "{ $name }",
-    ] {
-        assert!(message.contains(named), "{named}: {message}");
-    }
 }

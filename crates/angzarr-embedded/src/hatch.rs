@@ -1,30 +1,85 @@
-//! The escape hatch: a component written by hand, on the untyped kernel
-//! traits, registered by the name its proto gives it.
+//! The escape hatch: a component written by hand, on its service's
+//! generated trait, registered by the name its proto gives it.
 //!
 //! The proto is the only place a declaration lives (ruling R9). A
 //! component generated from it is registered as generated; one written by
 //! hand (an [`Aggregate`](super::Aggregate) and its router handlers,
-//! angzarr-router's `PolicyComponent` or `ProjectorHandler`) takes its
+//! a `cpb::PolicyService` or `cpb::ProjectorService`) takes its
 //! declarations from its generated descriptor, found by its component name
 //! in angzarr-build's `angzarr-descriptors.rs` table ([`GeneratedDescriptors`]):
 //! its kind, rules version, commands' `emits` and `refuses`, a policy's
-//! sources, output aggregate and `sends`, a projector's sources. What the
+//! sources and `sends`, a projector's sources. What the
 //! Rust says of itself is not read. Nothing narrows the hatch at compile
 //! time; the kernel's run-time checks (UNDECLARED_EVENT, UNDECLARED_REFUSAL,
 //! UNDECLARED_OUTPUT) hold it to that descriptor.
 //!
-//! - an aggregate or process manager: [`Registry::register`](super::Registry::register),
+//! - an aggregate: [`Registry::register`](super::Registry::register),
 //!   or, untyped, [`Registry::command_handler`](super::Registry::command_handler);
 //! - a policy: [`Registry::described_policy`](super::Registry::described_policy);
-//! - a projector: [`Registry::described_projector`](super::Registry::described_projector).
+//! - a projector: [`Registry::described_projector`](super::Registry::described_projector);
+//! - an ingester: [`Registry::described_ingester`](super::Registry::described_ingester).
+//!
+//! A service's calls are not `async fn`s: each takes its request and the
+//! time its caller leaves it, and answers a boxed future that may borrow
+//! both the component and the request, so the lifetimes are written out. A
+//! projector counting what it is handed, whole:
+//!
+//! ```
+//! use std::sync::atomic::{AtomicUsize, Ordering};
+//!
+//! use angzarr_embedded::angzarr_router::cpb::{ProjectRequest, ProjectResponse};
+//! use angzarr_embedded::v1::{component_descriptor, ComponentDescriptor, ProjectorDescriptor};
+//! use angzarr_embedded::{BoxFuture, CodedError, Deadline, ProjectorService, Registry};
+//!
+//! #[derive(Default)]
+//! struct Counter {
+//!     events: AtomicUsize,
+//! }
+//!
+//! impl ProjectorService for Counter {
+//!     fn project<'a>(
+//!         &'a self,
+//!         request: &'a ProjectRequest,
+//!         _deadline: Deadline,
+//!     ) -> BoxFuture<'a, Result<ProjectResponse, CodedError>> {
+//!         Box::pin(async move {
+//!             let book = request.events.as_ref();
+//!             let handed = book.map_or(0, |book| book.pages.len());
+//!             self.events.fetch_add(handed, Ordering::Relaxed);
+//!             Ok(ProjectResponse::default())
+//!         })
+//!     }
+//! }
+//!
+//! // An application reads it from its generated table (`GeneratedDescriptors`).
+//! let descriptor = ComponentDescriptor {
+//!     name: "projector-account-counter".to_string(),
+//!     rules_version: "v1".to_string(),
+//!     kind: Some(component_descriptor::Kind::Projector(ProjectorDescriptor {
+//!         input_aggregates: vec!["account".to_string()],
+//!         ..ProjectorDescriptor::default()
+//!     })),
+//! };
+//! let mut registry = Registry::new();
+//! registry.described_projector(descriptor, Counter::default())?;
+//! # Ok::<(), angzarr_embedded::Misconfigured>(())
+//! ```
+//!
+//! The calls a service gives a default are those the spec asks of some
+//! components alone (a policy's refusal
+//! callback): one that has to answer such a call and leaves it out is a bug
+//! naming the call, found when it is first asked.
 
-use std::future::Future;
+use std::sync::Arc;
 
-use angzarr_ports::MaybeSend;
-use angzarr_proto::v1::{component_descriptor, ComponentDescriptor, ComponentKind};
-use angzarr_router::cpb;
+use angzarr_ports::BoxFuture;
+use angzarr_proto::v1::{
+    component_descriptor, ComponentDescriptor, ComponentKind, IngesterDescriptor, PolicyDescriptor,
+    ProjectorDescriptor,
+};
+use angzarr_router::cpb::{ProjectRequest, ProjectResponse, ProjectorService};
 use angzarr_router::error::CodedError;
-use angzarr_router::router::{PolicyComponent, ProjectorHandler};
+use angzarr_router::Deadline;
 use prost::Message;
 
 use super::misconfigured::{kind_of, validate_descriptor, Misconfigured};
@@ -56,114 +111,118 @@ impl GeneratedDescriptors for [(&str, &[u8])] {
 
 /// `descriptor`, held to the coordinator's rules, when it is of
 /// `expected`'s kind.
-fn of_kind(descriptor: &ComponentDescriptor, expected: ComponentKind) -> Result<(), Misconfigured> {
+pub(crate) fn of_kind(
+    descriptor: &ComponentDescriptor,
+    expected: ComponentKind,
+) -> Result<(), Misconfigured> {
     validate_descriptor(descriptor)?;
     let kind = kind_of(descriptor);
     if kind == expected {
         return Ok(());
     }
-    Err(Misconfigured::DescriptorOfAnotherKind {
+    Err(Misconfigured::DescriptorNoKind {
         component: descriptor.name.clone(),
-        kind: kind.as_str_name().to_string(),
-        expected: expected.as_str_name().to_string(),
     })
 }
 
-/// A hand-written policy as its descriptor declares it: its name, input
-/// aggregates and `sends` the descriptor's, its reactions its own.
-pub(crate) struct DescribedPolicy<P> {
+/// What `descriptor`, a policy's, declares: refused for one of another
+/// kind, or one the coordinator's rules refuse.
+pub(crate) fn policy_of(
+    descriptor: &ComponentDescriptor,
+) -> Result<PolicyDescriptor, Misconfigured> {
+    of_kind(descriptor, ComponentKind::Policy)?;
+    let Some(component_descriptor::Kind::Policy(declared)) = &descriptor.kind else {
+        unreachable!("of_kind passed a policy's descriptor");
+    };
+    Ok(declared.clone())
+}
+
+/// What `descriptor`, a projector's, declares, as [`policy_of`].
+pub(crate) fn projector_of(
+    descriptor: &ComponentDescriptor,
+) -> Result<ProjectorDescriptor, Misconfigured> {
+    of_kind(descriptor, ComponentKind::Projector)?;
+    let Some(component_descriptor::Kind::Projector(declared)) = &descriptor.kind else {
+        unreachable!("of_kind passed a projector's descriptor");
+    };
+    Ok(declared.clone())
+}
+
+/// A projector as a runtime runs it: its component name and the service it
+/// serves (its generated trait, so one in this process and one in another
+/// are held alike). A clone is the same projector.
+#[derive(Clone)]
+pub struct Projector {
     name: String,
-    input_aggregates: Vec<String>,
-    sends: Vec<String>,
-    policy: P,
+    service: Arc<dyn ProjectorService>,
 }
 
-impl<P> DescribedPolicy<P> {
-    /// `policy` as `descriptor`, a policy's, declares it, with its output
-    /// aggregate.
-    pub(crate) fn new(
-        descriptor: ComponentDescriptor,
-        policy: P,
-    ) -> Result<(DescribedPolicy<P>, String), Misconfigured> {
-        of_kind(&descriptor, ComponentKind::Policy)?;
-        let Some(component_descriptor::Kind::Policy(declared)) = descriptor.kind else {
-            unreachable!("of_kind passed a policy's descriptor");
-        };
-        let described = DescribedPolicy {
-            name: descriptor.name,
-            input_aggregates: declared.input_aggregates,
-            sends: declared.sends,
-            policy,
-        };
-        Ok((described, declared.output_aggregate))
+impl Projector {
+    /// The projector `name`.
+    pub fn new(name: impl Into<String>, service: impl ProjectorService + 'static) -> Projector {
+        let name = name.into();
+        let of = name.clone();
+        Projector {
+            name,
+            service: Arc::new(Unpublished { of, service }),
+        }
     }
-}
 
-impl<P: PolicyComponent> PolicyComponent for DescribedPolicy<P> {
-    fn name(&self) -> &str {
+    /// Its component name.
+    pub fn name(&self) -> &str {
         &self.name
     }
 
-    fn input_aggregates(&self) -> &[String] {
-        &self.input_aggregates
-    }
-
-    fn sends(&self) -> &[String] {
-        &self.sends
-    }
-
-    fn react(
-        &self,
-        req: &cpb::ReactRequest,
-    ) -> impl Future<Output = Result<cpb::ReactResponse, CodedError>> + MaybeSend {
-        self.policy.react(req)
-    }
-
-    fn react_to_refusal(
-        &self,
-        req: &angzarr_router::pb::RefusedCommand,
-    ) -> impl Future<Output = Result<cpb::ReactResponse, CodedError>> + MaybeSend {
-        self.policy.react_to_refusal(req)
+    /// Its service.
+    pub(crate) fn service(&self) -> &Arc<dyn ProjectorService> {
+        &self.service
     }
 }
 
-/// A hand-written projector as its descriptor declares it: its name the
-/// descriptor's, its projection its own.
-pub(crate) struct DescribedProjector<P> {
-    name: String,
-    projector: P,
+/// A projector of name `of`, whose answers are held to what is done with them:
+/// nothing here publishes, so a message it answers to be published is its bug,
+/// INTERNAL `ANGZARR_REASON_UNDECLARED_OUTPUT` naming its type, and never
+/// dropped without a word.
+struct Unpublished<P> {
+    of: String,
+    service: P,
 }
 
-impl<P> DescribedProjector<P> {
-    /// `projector` as `descriptor`, a projector's, declares it, with its
-    /// sources.
-    pub(crate) fn new(
-        descriptor: ComponentDescriptor,
-        projector: P,
-    ) -> Result<(DescribedProjector<P>, Vec<String>), Misconfigured> {
-        of_kind(&descriptor, ComponentKind::Projector)?;
-        let Some(component_descriptor::Kind::Projector(declared)) = descriptor.kind else {
-            unreachable!("of_kind passed a projector's descriptor");
-        };
-        let described = DescribedProjector {
-            name: descriptor.name,
-            projector,
-        };
-        Ok((described, declared.input_aggregates))
+impl<P: ProjectorService> ProjectorService for Unpublished<P> {
+    fn project<'a>(
+        &'a self,
+        req: &'a ProjectRequest,
+        deadline: Deadline,
+    ) -> BoxFuture<'a, Result<ProjectResponse, CodedError>> {
+        use angzarr_proto::v1::{reason_args as args, AngzarrReason};
+        Box::pin(async move {
+            let answer = self.service.project(req, deadline).await?;
+            let Some(message) = answer.publish.first() else {
+                return Ok(answer);
+            };
+            let output_type = super::payload::type_name(&message.type_url).to_string();
+            let named = [
+                (args::COMPONENT.to_string(), self.of.clone()),
+                (args::OUTPUT_TYPE.to_string(), output_type),
+            ];
+            Err(super::route::spec_coded(
+                AngzarrReason::UndeclaredOutput,
+                named,
+            ))
+        })
     }
 }
 
-impl<P: ProjectorHandler> ProjectorHandler for DescribedProjector<P> {
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    fn dispatch(
-        &self,
-        req: &cpb::ProjectRequest,
-    ) -> impl Future<Output = Result<cpb::ProjectResponse, CodedError>> + MaybeSend {
-        self.projector.dispatch(req)
-    }
+/// What `descriptor`, an ingester's, declares (decision 14.173): refused
+/// for one of another kind, or one the coordinator's rules refuse.
+pub(crate) fn ingester_of(
+    descriptor: &ComponentDescriptor,
+) -> Result<IngesterDescriptor, Misconfigured> {
+    of_kind(descriptor, ComponentKind::Ingester)?;
+    let Some(component_descriptor::Kind::Ingester(declared)) = &descriptor.kind else {
+        unreachable!("of_kind passed an ingester's descriptor");
+    };
+    Ok(declared.clone())
 }
 
 #[cfg(test)]

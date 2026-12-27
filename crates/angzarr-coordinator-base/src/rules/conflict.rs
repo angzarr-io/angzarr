@@ -30,7 +30,7 @@ pub fn judge(
     }
 }
 
-/// A client's expected sequence `expected` that is not the stream's
+/// A command's expected sequence `expected` that is not the stream's
 /// `actual` head: ABORTED `ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH`
 /// naming both (decision 14.122), [`judge`]'s verdict.
 pub fn mismatch(expected: u64, actual: u64) -> Verdict {
@@ -48,15 +48,14 @@ pub fn mismatch(expected: u64, actual: u64) -> Verdict {
 /// declarations: under any mode but COMMUTATIVE, and for an empty window,
 /// there is nothing to check (`Ok(None)`); otherwise it is accepted when
 /// every pair of a window type and an answered type is declared commuting
-/// (`Ok(Some(pairs))`, the pairs checked, for the runtime to log), else
-/// ABORTED
-/// `ANGZARR_REASON_CONFLICT_NOT_COMMUTATIVE` naming the window's types and
-/// the answered ones, in order. An acceptance is never recorded on its
-/// events.
+/// (`Ok(Some(pairs))`, the pairs checked, for the runtime to log), else it is
+/// answered as a STRICT one is, the [`mismatch`] of what it `expected` and
+/// the `head`. An acceptance is never recorded on its events.
 pub fn commuting<D: Declarations + ?Sized>(
     declarations: &D,
     aggregate: &str,
     conflict: ConflictMode,
+    (expected, head): (u64, u64),
     window: &[String],
     answered: &[String],
 ) -> Result<Option<Vec<(String, String)>>, Verdict> {
@@ -69,13 +68,7 @@ pub fn commuting<D: Declarations + ?Sized>(
     if (pairs.iter()).all(|(w, a)| declarations.commute(aggregate, w, a)) {
         return Ok(Some(pairs));
     }
-    Err(Verdict::of(
-        AngzarrReason::ConflictNotCommutative,
-        [
-            (args::WINDOW_EVENT_TYPES, window.join(", ")),
-            (args::COMMAND_EVENT_TYPES, answered.join(", ")),
-        ],
-    ))
+    Err(mismatch(expected, head))
 }
 
 /// `names`, each once, in order.

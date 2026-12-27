@@ -2,20 +2,18 @@
 
 use std::io::Write;
 
-use angzarr_ports::angzarr_proto::v1::angzarr_dead_letter::Why;
-use angzarr_ports::angzarr_proto::v1::{
-    AngzarrDeadLetter, Cover, Diagnostic, EventPage, Snapshot, Uuid,
-};
+use angzarr_ports::angzarr_proto::v1::{Cover, Diagnostic, EventPage, Snapshot, Uuid};
 use angzarr_ports::{
-    AppliedMigration, DeadLetterAt, Export, ExportRow, Migration, Migrations, Replay, StreamRef,
+    AppliedMigration, Export, ExportRow, LetterFailure, Migration, Migrations, StreamRef,
+    Suspended, Why, WireTime,
 };
 use prost::{Message, Name};
 use prost_reflect::{DescriptorPool, DynamicMessage, MessageDescriptor, ReflectMessage, Value};
 
 use crate::error::{ExportError, RowAt};
 use crate::record::{
-    At, Count, DeadLetterRecord, DigestHeader, DigestLine, DigestRecord, End, Header, PageRecord,
-    PositionRecord, Record, ReplayRecord, SnapshotRecord, StreamCount, SuspensionRecord,
+    Count, DeadLetterRecord, DigestHeader, DigestLine, DigestRecord, End, FailureRecord, Header,
+    PageRecord, PositionRecord, Record, SnapshotRecord, StreamCount, SuspensionRecord, WhyRecord,
 };
 use crate::{DIGEST_FORMAT, FORMAT, SCHEMA_VERSION};
 
@@ -55,18 +53,29 @@ pub fn check_ledger(
     build: &[Migration],
     ledger: &[AppliedMigration],
 ) -> Result<Vec<u64>, ExportError> {
+    if let Some((applied, build)) = differing(build, ledger) {
+        return Err(ExportError::LedgerNotTheBuilds { applied, build });
+    }
+    Ok(ledger.iter().map(|r| r.version).collect())
+}
+
+/// The versions of `ledger` and of `build`, as a refusal lists them, unless
+/// the ledger is exactly the build's ([`check_ledger`]).
+pub(crate) fn differing(
+    build: &[Migration],
+    ledger: &[AppliedMigration],
+) -> Option<(String, String)> {
     let same = build.len() == ledger.len()
         && build
             .iter()
             .zip(ledger)
             .all(|(m, row)| m.version == row.version && m.checksum == row.checksum && row.success);
-    if !same {
-        return Err(ExportError::LedgerNotTheBuilds {
-            applied: listed(ledger.iter().map(|r| r.version)),
-            build: listed(build.iter().map(|m| m.version)),
-        });
-    }
-    Ok(ledger.iter().map(|r| r.version).collect())
+    (!same).then(|| {
+        (
+            listed(ledger.iter().map(|r| r.version)),
+            listed(build.iter().map(|m| m.version)),
+        )
+    })
 }
 
 /// Export `store` to `out`: the header, every row of its [`Export`] as a
@@ -80,39 +89,16 @@ where
 {
     let ledger = check_ledger(&store.migrations(), &store.applied().await?)?;
     let rows = store.export().await?;
-    write_file(&rows, store.backend(), ledger, pool, out)
-}
-
-/// `rows` written as a file of this build's version, from `store` (its
-/// backend) at `ledger`: the header, each row as a record, the end. Every
-/// row is checked first, and nothing is written unless all pass. What
-/// [`export`] writes, and [`upgrade`](crate::upgrade) too.
-pub(crate) fn write_file<W: Write>(
-    rows: &[ExportRow],
-    store: &str,
-    ledger: Vec<u64>,
-    pool: &DescriptorPool,
-    out: &mut W,
-) -> Result<End, ExportError> {
-    let pending = rows
-        .iter()
-        .filter(|row| matches!(row, ExportRow::Outbox(_)))
-        .count();
-    if pending > 0 {
-        return Err(ExportError::PendingOutbox {
-            entries: pending as u64,
-        });
-    }
     let writer = Writer::new(pool)?;
     let header = Record::Header(Header {
         format: FORMAT.to_string(),
         schema_version: SCHEMA_VERSION,
-        store: store.to_string(),
+        store: store.backend().to_string(),
         ledger,
     });
     let mut records = vec![header];
     let mut counts = Counts::default();
-    for row in rows {
+    for row in &rows {
         records.push(writer.record(row)?);
         counts.add(row, &writer)?;
     }
@@ -158,14 +144,6 @@ fn stream_text(cover: &Cover) -> String {
     }
 }
 
-/// Where a dead letter is, as a refusal names it.
-fn at_text(at: &DeadLetterAt) -> String {
-    match at {
-        DeadLetterAt::Sequence(n) => n.to_string(),
-        DeadLetterAt::Command(id) => id.to_string(),
-    }
-}
-
 /// Which row `row` is, for a refusal.
 fn row_at(row: &ExportRow) -> RowAt {
     let (kind, stream, place) = match row {
@@ -176,25 +154,14 @@ fn row_at(row: &ExportRow) -> RowAt {
         ExportRow::Position {
             stream, handler, ..
         } => ("position", stream, handler.clone()),
-        ExportRow::DeadLetter { stream, at, .. } => ("dead-letter", stream, at_text(at)),
-        ExportRow::Suspension(suspension) => {
+        ExportRow::DeadLetter { letter, .. } => {
+            ("dead-letter", &letter.stream, letter.handler.clone())
+        }
+        ExportRow::Suspension(Suspended { suspension, .. }) => {
             return RowAt {
                 kind: "suspension",
-                stream: format!(
-                    "{}:{}",
-                    suspension.aggregate,
-                    (suspension.root.as_ref())
-                        .map(ToString::to_string)
-                        .unwrap_or_default()
-                ),
-                place: suspension.component.clone().unwrap_or_default(),
-            }
-        }
-        ExportRow::Outbox(entry) => {
-            return RowAt {
-                kind: "outbox",
-                stream: String::new(),
-                place: entry.id.to_string(),
+                stream: stream_text(&suspension.scope()),
+                place: suspension.component.clone(),
             }
         }
     };
@@ -218,11 +185,10 @@ struct Writer<'p> {
     cover: MessageDescriptor,
     page: MessageDescriptor,
     snapshot: MessageDescriptor,
-    letter: MessageDescriptor,
+    reason: MessageDescriptor,
+    timestamp: MessageDescriptor,
     uuid: MessageDescriptor,
     any: MessageDescriptor,
-    timestamp: MessageDescriptor,
-    diagnostic: MessageDescriptor,
 }
 
 impl<'p> Writer<'p> {
@@ -236,11 +202,10 @@ impl<'p> Writer<'p> {
             cover: get(Cover::full_name())?,
             page: get(EventPage::full_name())?,
             snapshot: get(Snapshot::full_name())?,
-            letter: get(AngzarrDeadLetter::full_name())?,
+            reason: get(Diagnostic::full_name())?,
+            timestamp: get(TIMESTAMP.to_string())?,
             uuid: get(Uuid::full_name())?,
             any: get(ANY.to_string())?,
-            timestamp: get(TIMESTAMP.to_string())?,
-            diagnostic: get(Diagnostic::full_name())?,
         })
     }
 
@@ -265,70 +230,61 @@ impl<'p> Writer<'p> {
                 handler: handler.clone(),
                 next: Count(*next),
             }),
-            ExportRow::DeadLetter {
-                stream,
-                at: place,
-                stored,
-                id,
-                replays,
-                ..
-            } => Record::DeadLetter(DeadLetterRecord {
-                cover: self.cover(stream, &at)?,
-                at: match place {
-                    DeadLetterAt::Sequence(n) => At::Sequence(Count(*n)),
-                    DeadLetterAt::Command(id) => {
-                        let id: Uuid = (*id).into();
-                        At::CommandId(self.json(&self.uuid, &id.encode_to_vec(), &at)?)
-                    }
-                },
-                letter: self.stored::<AngzarrDeadLetter>(&self.letter, stored, &at)?,
-                id: Count(id.0),
-                replays: (replays.iter())
-                    .map(|replay| self.replay(replay, &at))
-                    .collect::<Result<_, _>>()?,
+            ExportRow::DeadLetter { letter, stored } => Record::DeadLetter(DeadLetterRecord {
+                cover: self.cover(&letter.stream, &at)?,
+                id: Count(letter.id.0),
+                handler: letter.handler.clone(),
+                handler_kind: letter.handler_kind.as_str_name().to_string(),
+                event: self.stored::<EventPage>(&self.page, stored, &at)?,
+                failures: letter.failures,
+                first: self.failure(&letter.first, &at)?,
+                latest: self.failure(&letter.latest, &at)?,
+                counts: letter.counts,
+                passes: letter.passes,
             }),
-            ExportRow::Suspension(suspension) => Record::Suspension(SuspensionRecord {
-                aggregate: suspension.aggregate.clone(),
-                root: match suspension.root {
-                    Some(root) => {
-                        let root: Uuid = root.into();
-                        Some(self.json(&self.uuid, &root.encode_to_vec(), &at)?)
-                    }
-                    None => None,
-                },
-                component: suspension.component.clone(),
-            }),
-            ExportRow::Outbox(_) => {
-                unreachable!("an export with a pending outbox is refused first")
+            ExportRow::Suspension(Suspended { suspension, since }) => {
+                Record::Suspension(SuspensionRecord {
+                    aggregate: suspension.aggregate.clone(),
+                    root: match suspension.stream() {
+                        Some(stream) => {
+                            let root: Uuid = stream.root.into();
+                            Some(self.json(&self.uuid, &root.encode_to_vec(), &at)?)
+                        }
+                        None => None,
+                    },
+                    edition: suspension.scope().edition,
+                    component: suspension.component.clone(),
+                    since: self.json(
+                        &self.timestamp,
+                        &prost_types::Timestamp::of(*since).encode_to_vec(),
+                        &at,
+                    )?,
+                })
             }
         })
     }
 
-    /// A letter's replay: its times as proto3 JSON `Timestamp`s, its
-    /// outcome by name, its why through the pool.
-    fn replay(&self, replay: &Replay, at: &dyn Fn() -> RowAt) -> Result<ReplayRecord, ExportError> {
-        let time = |t: &prost_types::Timestamp| self.json(&self.timestamp, &t.encode_to_vec(), at);
-        let mut record = ReplayRecord {
-            replayed_at: time(&replay.replayed_at)?,
-            outcome: replay.outcome.name().to_string(),
-            outcome_at: replay.outcome_at.as_ref().map(time).transpose()?,
-            reason: None,
-            refusal: None,
-            transport: None,
-        };
-        match &replay.why {
-            Some(Why::Reason(reason)) => {
-                record.reason = Some(self.json(&self.diagnostic, &reason.encode_to_vec(), at)?);
-            }
-            Some(Why::Refusal(any)) => {
-                record.refusal = Some(self.json(&self.any, &any.encode_to_vec(), at)?);
-            }
-            Some(Why::Transport(any)) => {
-                record.transport = Some(self.json(&self.any, &any.encode_to_vec(), at)?);
-            }
-            None => {}
-        }
-        Ok(record)
+    /// Why a dead letter's try failed, and when.
+    fn failure(
+        &self,
+        failure: &LetterFailure,
+        at: &dyn Fn() -> RowAt,
+    ) -> Result<FailureRecord, ExportError> {
+        Ok(FailureRecord {
+            at: self.json(
+                &self.timestamp,
+                &prost_types::Timestamp::of(failure.at).encode_to_vec(),
+                at,
+            )?,
+            why: match &failure.why {
+                Why::Reason(why) => {
+                    WhyRecord::Reason(self.json(&self.reason, &why.encode_to_vec(), at)?)
+                }
+                Why::Transport(why) => {
+                    WhyRecord::Transport(self.json(&self.any, &why.encode_to_vec(), at)?)
+                }
+            },
+        })
     }
 
     /// A cover, as proto3 JSON.
@@ -363,8 +319,8 @@ impl<'p> Writer<'p> {
 
     /// `bytes`, a message of `descriptor`, as proto3 JSON, refused if any
     /// field at any depth is unknown or any `Any` unresolved; an `Any`
-    /// whose bytes do not decode as its type is written raw
-    /// ([`crate::raw`]).
+    /// whose bytes do not decode as its type, or that JSON does not give
+    /// back, is written raw ([`crate::raw`]).
     fn json(
         &self,
         descriptor: &MessageDescriptor,
@@ -396,6 +352,26 @@ impl<'p> Writer<'p> {
             })?;
         }
         Ok(sorted(value))
+    }
+
+    /// A folded state, as proto3 JSON. A digest is compared and not imported: the
+    /// order that its encoder gave a map says nothing of the state, and is left out.
+    fn state(
+        &self,
+        state: &angzarr_ports::angzarr_proto::Any,
+        at: &dyn Fn() -> RowAt,
+    ) -> Result<serde_json::Value, ExportError> {
+        let mut any = DynamicMessage::new(self.any.clone());
+        crate::raw::set_any(&mut any, state.type_url.clone(), state.value.to_vec());
+        self.known(&any, &mut Vec::new(), at)?;
+        crate::raw::ordered(self.pool, &mut any).map_err(|ext_err_txt| {
+            ExportError::Unwritable {
+                row: at(),
+                message: ANY.to_string(),
+                ext_err_txt,
+            }
+        })?;
+        self.json(&self.any, &any.encode_to_vec(), at)
     }
 
     /// That `message` and everything in it is known: no unknown field, and
@@ -505,9 +481,9 @@ impl Counts {
         let stream = match row {
             ExportRow::Page { stream, .. }
             | ExportRow::Snapshot { stream, .. }
-            | ExportRow::Position { stream, .. }
-            | ExportRow::DeadLetter { stream, .. } => stream,
-            ExportRow::Suspension(_) | ExportRow::Outbox(_) => return Ok(()),
+            | ExportRow::Position { stream, .. } => stream,
+            ExportRow::DeadLetter { letter, .. } => &letter.stream,
+            ExportRow::Suspension(_) => return Ok(()),
         };
         if self.last.as_ref() != Some(stream) {
             self.streams.push(StreamCount {
@@ -533,7 +509,7 @@ impl Counts {
             }
             ExportRow::Position { .. } => count.positions.0 += 1,
             ExportRow::DeadLetter { .. } => count.dead_letters.0 += 1,
-            ExportRow::Suspension(_) | ExportRow::Outbox(_) => {}
+            ExportRow::Suspension(_) => {}
         }
         Ok(())
     }
@@ -578,7 +554,7 @@ pub fn write_digest<W: Write>(
             cover: writer.cover(&stream.cover, &at)?,
             head: Count(stream.head),
             state: match &stream.state {
-                Some(state) => Some(writer.json(&writer.any, &state.encode_to_vec(), &at)?),
+                Some(state) => Some(writer.state(state, &at)?),
                 None => None,
             },
         });

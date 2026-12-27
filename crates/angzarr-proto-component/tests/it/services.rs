@@ -42,13 +42,16 @@ fn every_component_service_has_a_generated_client_and_server() {
             describe => "Describe",
         }
         PolicyService, policy_service_server::PolicyServiceServer, policy_service_client::PolicyServiceClient {
-            react => "React", react_to_refusal => "ReactToRefusal",
-        }
-        ProcessManagerService, process_manager_service_server::ProcessManagerServiceServer, process_manager_service_client::ProcessManagerServiceClient {
-            react => "React", react_to_refusal => "ReactToRefusal",
+            react => "React", handle_refusal => "HandleRefusal",
         }
         ProjectorService, projector_service_server::ProjectorServiceServer, projector_service_client::ProjectorServiceClient {
             project => "Project",
+        }
+        ReactorService, reactor_service_server::ReactorServiceServer, reactor_service_client::ReactorServiceClient {
+            verdict => "Verdict", react => "React", handle_refusal => "HandleRefusal",
+        }
+        IngesterService, ingester_service_server::IngesterServiceServer, ingester_service_client::IngesterServiceClient {
+            read => "Read", positions => "Positions", advance => "Advance",
         }
         UpcasterService, upcaster_service_server::UpcasterServiceServer, upcaster_service_client::UpcasterServiceClient {
             upcast => "Upcast",
@@ -93,10 +96,8 @@ fn describe_takes_the_packages_empty_request_and_core_answers() {
     assert!(v1::DescribeRequest::default().encode_to_vec().is_empty());
 }
 
-#[test]
-fn the_rpcs_take_and_answer_the_packages_own_messages() {
-    // Decision 14.78: the handler layer's messages live beside the services
-    // that carry them; Describe alone answers core's descriptor.
+/// Each RPC of the package's services, with what it takes and answers.
+fn rpcs() -> BTreeMap<String, (String, String)> {
     let set = prost_types::FileDescriptorSet::decode(angzarr_proto_component::FILE_DESCRIPTOR_SET)
         .unwrap();
     let mut found = BTreeMap::new();
@@ -114,55 +115,75 @@ fn the_rpcs_take_and_answer_the_packages_own_messages() {
             }
         }
     }
-    let h = |m: &str| format!(".io.angzarr.component.v1.{m}");
-    let expected = BTreeMap::from([
+    found
+}
+
+#[test]
+fn the_rpcs_take_and_answer_the_packages_own_messages() {
+    // Decision 14.78: the handler layer's messages live beside the services
+    // that carry them; Describe alone answers core's descriptor.
+    // The package's own messages by their names alone; core's in full.
+    let expected = [
         (
-            "CommandHandlerService.Handle".to_string(),
-            (h("HandleRequest"), h("HandleResponse")),
+            "CommandHandlerService.Handle",
+            "HandleRequest",
+            "HandleResponse",
         ),
         (
-            "CommandHandlerService.Record".to_string(),
-            (h("RecordRequest"), h("RecordResponse")),
+            "CommandHandlerService.Record",
+            "RecordRequest",
+            "RecordResponse",
         ),
         (
-            "ProcessManagerService.React".to_string(),
-            (h("ProcessManagerRequest"), h("ProcessManagerResponse")),
+            "ComponentService.Describe",
+            "DescribeRequest",
+            ".io.angzarr.v1.ComponentDescriptor",
+        ),
+        ("PolicyService.React", "ReactRequest", "ReactResponse"),
+        (
+            "PolicyService.HandleRefusal",
+            ".io.angzarr.v1.RefusedCommand",
+            "HandleRefusalResponse",
         ),
         (
-            "ProcessManagerService.ReactToRefusal".to_string(),
-            (
-                h("ProcessManagerReactToRefusalRequest"),
-                h("ProcessManagerResponse"),
-            ),
+            "ProjectorService.Project",
+            "ProjectRequest",
+            "ProjectResponse",
+        ),
+        ("UpcasterService.Upcast", "UpcastRequest", "UpcastResponse"),
+        // Decision 14.173: a reactor's verdicts and effects.
+        (
+            "ReactorService.Verdict",
+            "VerdictRequest",
+            "VerdictResponse",
+        ),
+        ("ReactorService.React", "ReactorTrigger", "ReactorResponse"),
+        (
+            "ReactorService.HandleRefusal",
+            "ReactorRefusal",
+            "HandleRefusalResponse",
+        ),
+        // Decision 14.173: the ingester's pull and its position asks.
+        ("IngesterService.Read", "ReadRequest", "ReadResponse"),
+        (
+            "IngesterService.Positions",
+            "FeedPositionsRequest",
+            "FeedPositionsResponse",
         ),
         (
-            "ComponentService.Describe".to_string(),
-            (
-                ".io.angzarr.component.v1.DescribeRequest".to_string(),
-                ".io.angzarr.v1.ComponentDescriptor".to_string(),
-            ),
+            "IngesterService.Advance",
+            "FeedAdvanceRequest",
+            "FeedAdvanceResponse",
         ),
-        (
-            "PolicyService.React".to_string(),
-            (h("ReactRequest"), h("ReactResponse")),
-        ),
-        (
-            "PolicyService.ReactToRefusal".to_string(),
-            (
-                ".io.angzarr.v1.RefusedCommand".to_string(),
-                h("ReactResponse"),
-            ),
-        ),
-        (
-            "ProjectorService.Project".to_string(),
-            (h("ProjectRequest"), h("ProjectResponse")),
-        ),
-        (
-            "UpcasterService.Upcast".to_string(),
-            (h("UpcastRequest"), h("UpcastResponse")),
-        ),
-    ]);
-    assert_eq!(found, expected);
+    ];
+    let full = |name: &str| match name.starts_with('.') {
+        true => name.to_string(),
+        false => format!(".io.angzarr.component.v1.{name}"),
+    };
+    let expected: BTreeMap<_, _> = (expected.into_iter())
+        .map(|(rpc, takes, answers)| (rpc.to_string(), (full(takes), full(answers))))
+        .collect();
+    assert_eq!(rpcs(), expected);
 }
 
 #[test]
@@ -174,7 +195,7 @@ fn the_contract_imports_only_itself_and_core() {
         .iter()
         .filter(|f| f.package() == "io.angzarr.component.v1")
         .collect();
-    assert_eq!(ours.len(), 6, "the six services' files");
+    assert_eq!(ours.len(), 7, "the seven services' files");
     for file in ours {
         for import in &file.dependency {
             assert!(

@@ -22,10 +22,10 @@ fn one_projector_projects_several_source_aggregates() {
     };
     assert_eq!(projector.input_aggregates, ["wallet", "lamp"]);
     let port = TrailPort::default();
-    let registry = generated_with(Projectors {
+    let registry = Arc::new(generated_with(Projectors {
         lights: DefaultLights { port: port.clone() },
         ..Projectors::default()
-    });
+    }));
     let store = Mem::new();
     accept::<adapters::Wallet>(&store, &registry, 1, any(Open { bonus: 5 }), root()).unwrap();
     accept::<adapters::Lamp>(&store, &registry, 2, any(SwitchOn {}), root()).unwrap();

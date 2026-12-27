@@ -52,66 +52,68 @@ impl Arm {
     }
 }
 
-/// The name of what a policy sends `target` in its domain layer
-/// (`<Target>Output`): each of its inputs, commands and facts alike, as
-/// `PolicyReaction.outputs` carries them (decision 14.70).
-pub(crate) fn output_name(target: &crate::model::Component) -> String {
-    format!("{}Output", target.name)
-}
-
-/// What `policy` sends of `target`'s inputs: each its `sends` lists
-/// (decision 14.126), in the target's order. Its reactions return only
-/// these.
+/// What `sender`, a policy, sends to an aggregate its type names: each command
+/// and fact its `sends` lists (decision 14.126) that an aggregate of `pool`
+/// takes as its own, with the aggregate, in the order it lists them. Its
+/// outputs are these, the facts that any aggregate may take
+/// (`Component::shared`) and, when it lists one, a delete.
 pub(crate) fn sent<'a>(
-    policy: &'a crate::model::Component,
-    target: &'a crate::model::Component,
-) -> impl Iterator<Item = &'a crate::model::Input> {
-    target
-        .inputs
-        .iter()
-        .filter(|i| policy.sends.iter().any(|s| s == i.message.full_name()))
-}
-
-/// The commands `policy` sends whose refusal reaches its one callback
-/// (decisions 14.89, 14.95, 14.126): each sent command that declares a
-/// `refuses` type. A command naming none cannot refuse, and a fact is
-/// never refused.
-pub(crate) fn sent_refusals<'a>(
-    policy: &'a crate::model::Component,
-    target: &'a crate::model::Component,
-) -> impl Iterator<Item = &'a crate::model::Input> {
-    sent(policy, target).filter(|i| !i.fact && !i.refuses.is_empty())
-}
-
-/// The commands of the aggregates of `pool` a process manager sends whose
-/// refusal reaches its one callback (decision 14.140): each sent command
-/// that declares a `refuses` type, in the order its `sends` lists them.
-pub(crate) fn managed_refusals<'a>(
-    manager: &'a crate::model::Component,
+    sender: &'a crate::model::Component,
     pool: &'a [crate::model::Component],
-) -> impl Iterator<Item = &'a crate::model::Input> {
-    manager.sends.iter().filter_map(move |sends| {
+) -> impl Iterator<Item = (&'a crate::model::Component, &'a crate::model::Input)> {
+    sender.sends.iter().filter_map(move |sends| {
         (pool.iter())
             .filter(|c| c.kind == crate::model::ComponentKind::Aggregate)
-            .flat_map(|c| &c.inputs)
-            .find(|i| i.message.full_name() == sends && !i.fact && !i.refuses.is_empty())
+            .flat_map(|c| {
+                c.inputs
+                    .iter()
+                    .filter(|i| c.at_home(i))
+                    .map(move |i| (c, i))
+            })
+            .find(|(_, i)| i.message.full_name() == sends)
     })
 }
 
-/// The refusal messages the commands `policy` sends name, each once, in
+/// The commands `sender` sends that can come back to its one refusal
+/// callback, in the order its `sends` lists them (decisions 14.89, 14.126):
+/// each that declares a refusal (C-0861). A fact is never refused.
+pub(crate) fn returnable<'a>(
+    sender: &'a crate::model::Component,
+    pool: &'a [crate::model::Component],
+) -> impl Iterator<Item = &'a crate::model::Input> {
+    (sent(sender, pool).map(|(_, input)| input)).filter(|i| !i.refuses.is_empty())
+}
+
+/// The refusal messages the commands `sender` sends name, each once, in
 /// the order first named: the arms of its refusal choice (decisions 14.95,
 /// 14.126).
 pub(crate) fn sent_refusal_messages(
-    policy: &crate::model::Component,
-    target: &crate::model::Component,
+    sender: &crate::model::Component,
+    pool: &[crate::model::Component],
 ) -> Vec<MessageDescriptor> {
     let mut refusals: Vec<MessageDescriptor> = Vec::new();
-    for refusal in sent_refusals(policy, target).flat_map(|i| &i.refuses) {
+    for refusal in returnable(sender, pool).flat_map(|i| &i.refuses) {
         if !refusals.contains(refusal) {
             refusals.push(refusal.clone());
         }
     }
     refusals
+}
+
+/// What `sender`, a policy, may compensate a refusal with: each fact its
+/// `sends` lists that the aggregate it follows takes, in the order that
+/// aggregate declares them. The compensation goes to the stream whose event
+/// caused the refused command, so no other fact can be one.
+pub(crate) fn compensations<'a>(
+    sender: &'a crate::model::Component,
+    pool: &'a [crate::model::Component],
+) -> impl Iterator<Item = &'a MessageDescriptor> {
+    (sender.sources.first())
+        .and_then(|source| crate::model::owner(pool, source))
+        .into_iter()
+        .flat_map(|followed| followed.inputs.iter().filter(|input| input.fact))
+        .map(|input| &input.message)
+        .filter(|fact| (sender.sends.iter()).any(|sent| sent == fact.full_name()))
 }
 
 /// The name of the choice a command refusing several types refuses with
@@ -228,14 +230,21 @@ pub(crate) fn wrap(text: &str, width: usize) -> String {
     lines.join("\n")
 }
 
-/// The root type of `component`'s streams (`BuyInState`'s as `BuyInRoot`,
-/// its stem's): what a policy sends an input marking no root field to
+/// The root type of `component`'s streams (`BuyInAggregateRoot`): what a policy sends an input marking no root field to
 /// (decision 14.150).
 pub(crate) fn root_type_name(component: &crate::model::Component) -> String {
     format!("{}Root", component.name)
 }
 
-/// What `input`'s decision returns (`<Input>Emits`): exactly its emits.
-pub(crate) fn emits_name(input: &crate::model::Input) -> String {
-    format!("{}Emits", input.message.name())
+/// What `component`'s decision of `input` returns (`<Input>Emits`): exactly its
+/// emits. For a fact of another package the aggregate's name leads it: another
+/// aggregate may take it in the same package.
+pub(crate) fn emits_name(
+    component: &crate::model::Component,
+    input: &crate::model::Input,
+) -> String {
+    match component.at_home(input) {
+        true => format!("{}Emits", input.message.name()),
+        false => format!("{}{}Emits", component.name, input.message.name()),
+    }
 }

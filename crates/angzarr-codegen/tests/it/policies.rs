@@ -32,10 +32,10 @@ fn wiring() -> PolicyLayer {
 fn golden(path: &str, actual: &str) {
     let path = format!("{GOLDEN}/{path}");
     if std::env::var_os("ANGZARR_BLESS").is_some() {
-        std::fs::write(&path, actual).unwrap();
+        crate::common::write(&path, actual).unwrap();
         return;
     }
-    let expected = std::fs::read_to_string(&path).unwrap_or_else(|_| panic!("no {path}"));
+    let expected = crate::common::read_to_string(&path).unwrap_or_else(|_| panic!("no {path}"));
     assert_eq!(actual, expected, "{path}");
 }
 
@@ -77,6 +77,36 @@ fn test_a_policy_only_generation_emits_both_policies_of_a_two_way_pair_and_no_ag
     ));
 }
 
+/// Why: a reactor whose aggregates are generated in crates of their own can be
+/// generated in the wiring crate alone. Left out there, it is generated nowhere,
+/// and nothing said so: its author would wait for acts that nobody does.
+#[test]
+fn test_a_wiring_crate_generates_its_reactors_as_it_does_its_policies() {
+    let mut files = WIRING.to_vec();
+    files.push("wiring/reactors/v1/reactors.proto");
+    let layer = policies(&descriptors(&files), &files, DOMAIN, "1.0.0").expect("generated");
+    for (generated, named) in [
+        (&layer.domain, "pubtraitSlotRenewer:"),
+        (
+            &layer.domain,
+            "Sends<::ws::domain::Schedule>forSlotRenewerSends",
+        ),
+        (&layer.adapters, "pubstructSlotRenewer<"),
+        (
+            &layer.register,
+            "fnregister_slot_renewer<I:crate::domain::SlotRenewer>",
+        ),
+        (
+            &layer.register,
+            "register_slot_renewer::<crate::default_slot_renewer::DefaultSlotRenewer>(registry",
+        ),
+        (&layer.domain, "pubtraitApprovalsSchedulerPolicy:"),
+    ] {
+        let generated = squash(generated);
+        assert!(generated.contains(named), "{named} in {generated}");
+    }
+}
+
 /// Every type of the wiring layer is another crate's: each event, sent
 /// input, refused command and refusal at its package's domain layer, a
 /// compensation back to the source at the source's, never bare.
@@ -87,7 +117,7 @@ fn test_a_policy_only_layer_names_every_event_and_input_at_its_packages_domain_p
         "event:&::wa::domain::ApprovalRequested,",
         "event:&::ws::domain::Fired,",
         "Sends<::ws::domain::Schedule>forApprovalsSchedulerPolicySends",
-        "Sends<::wa::domain::RecordScheduleRefused>forApprovalsSchedulerPolicyRefusalSends",
+        "Sends<::wa::domain::RecordScheduleRefused>forApprovalsSchedulerPolicySends",
         "Sends<::wa::domain::RecordFired>forSchedulerApprovalsPolicySends",
         "pubenumApprovalsSchedulerPolicyCommand{Schedule(::ws::domain::Schedule)}",
         "pubenumApprovalsSchedulerPolicyRefusal{ScheduleRefused(::ws::domain::ScheduleRefused)}",
@@ -96,21 +126,21 @@ fn test_a_policy_only_layer_names_every_event_and_input_at_its_packages_domain_p
     }
 }
 
-/// A policy's adapter names its ends by their crates' domain layers, so the
+/// A policy's adapter names its source by its crate's domain layer, so the
 /// wiring crate needs neither aggregate crate's adapters.
 #[test]
-fn test_a_policy_only_adapter_names_its_ends_by_their_domain_layers() {
+fn test_a_policy_only_adapter_names_its_source_by_its_domain_layer() {
     let adapters = squash(&wiring().adapters);
     for ends in [
-        "typeSources=::wa::domain::ApprovalsEvent;typeTarget=::ws::domain::SchedulerOutput;",
-        "typeSources=::ws::domain::SchedulerEvent;typeTarget=::wa::domain::ApprovalsOutput;",
+        "typeSources=::wa::domain::ApprovalsEvent;",
+        "typeSources=::ws::domain::SchedulerEvent;",
     ] {
         assert!(adapters.contains(ends), "{ends} in {adapters}");
     }
     assert!(adapters.contains("usecrate::domain::*;"), "{adapters}");
 }
 
-/// A policy whose source no aggregate of the descriptor set owns fails the
+/// A policy whose event no aggregate of the descriptor set emits fails the
 /// generation: skipped, the wiring crate would compile and register less
 /// than it says.
 #[test]
@@ -122,9 +152,9 @@ fn test_a_policy_only_generation_refuses_an_end_no_component_owns() {
     let refused = policies(&descriptors(ORPHAN), ORPHAN, DOMAIN, "1.0.0").unwrap_err();
     assert_eq!(
         refused,
-        CodegenError::Markup(MarkupError::UnownedAggregate {
-            policy: "wiring.orphan.v1.ElsewherePolicy".to_string(),
-            aggregate: "elsewhere".to_string(),
+        CodegenError::Markup(MarkupError::EventWithoutSource {
+            component: "wiring.orphan.v1.ElsewherePolicy".to_string(),
+            event: "wiring.orphan.v1.SomethingHappened".to_string(),
         })
     );
 }

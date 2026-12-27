@@ -28,8 +28,8 @@ impl State for TallyState {
 }
 
 impl Payload for Count {
-    fn to_any(&self) -> Any {
-        pack(self)
+    fn into_any(self) -> Any {
+        pack(&self)
     }
 
     fn from_any(any: &Any) -> Result<Self, PayloadError> {
@@ -42,8 +42,8 @@ impl Payload for Count {
 }
 
 impl Payload for Counted {
-    fn to_any(&self) -> Any {
-        pack(self)
+    fn into_any(self) -> Any {
+        pack(&self)
     }
 
     fn from_any(any: &Any) -> Result<Self, PayloadError> {
@@ -75,7 +75,7 @@ impl Aggregate for Tally {
 /// The tally's handler, angzarr-router's table: every count counts.
 pub fn handlers(table: AggregateDispatch<TallyState>) -> AggregateDispatch<TallyState> {
     table.on_command(&Count::full_name(), |_, _, _| {
-        Ok(Emit::of([Counted {}.to_any()]))
+        Ok(Emit::of([Counted {}.into_any()]))
     })
 }
 

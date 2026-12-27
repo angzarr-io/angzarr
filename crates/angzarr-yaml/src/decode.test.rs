@@ -30,6 +30,7 @@ fn keyed(e: &DecodeError) -> (String, Vec<(String, String)>) {
                 Arg::Uint(n) => n.to_string(),
                 Arg::Int(n) => n.to_string(),
                 Arg::Nested(d) => d.code().to_string(),
+                Arg::List(errors) => format!("[{}]", errors.len()),
             };
             (name.to_string(), text)
         })
@@ -627,6 +628,31 @@ mod serde_bytes_like {
             }
             d.deserialize_bytes(V)
         }
+    }
+}
+
+/// Why (C-2106): 0 is a number like any other, so whoever wrote it for a type
+/// that takes none is told that the type begins at 1, and not that it is no
+/// number. A type that takes numbers below 0 begins nowhere.
+#[test]
+fn a_zero_that_the_type_does_not_take_is_told_where_the_type_begins() {
+    use std::num::{NonZeroI32, NonZeroU128, NonZeroU16, NonZeroU32, NonZeroU64, NonZeroU8};
+    let doc = |text: &str| doc(&format!("'{text}'\n"));
+    let asked = [
+        (decode::<NonZeroU8>(&doc("0")).unwrap_err(), "u8-from-1"),
+        (decode::<NonZeroU16>(&doc("0")).unwrap_err(), "u16-from-1"),
+        (decode::<NonZeroU32>(&doc("0")).unwrap_err(), "u32-from-1"),
+        (decode::<NonZeroU64>(&doc("0")).unwrap_err(), "u64-from-1"),
+        (decode::<NonZeroU128>(&doc("0")).unwrap_err(), "u128-from-1"),
+        (decode::<NonZeroU32>(&doc("x")).unwrap_err(), "u32"),
+        (decode::<NonZeroI32>(&doc("0")).unwrap_err(), "i32"),
+    ];
+    for (error, token) in asked {
+        let (_, args) = keyed(&error);
+        assert!(
+            args.contains(&("expected".into(), token.into())),
+            "{args:?}"
+        );
     }
 }
 

@@ -12,6 +12,10 @@ publish = false
 bytes = "1"
 prost = "0.14"
 prost-types = "0.14"
+# Instants and durations (`time`): what angzarr's public interface has for the
+# wire's `Timestamp` and `Duration`. no_std there, with no time zones and no
+# clock, so it stays wasm32-safe.
+jiff = { workspace = true }
 # UUID text form and v5 derivation for the generated `UUID` type. No default
 # features (no std, no RNG), so it stays wasm32-safe; `v5` adds sha1_smol.
 uuid = { version = "1", default-features = false, features = ["v5"] }
@@ -19,6 +23,13 @@ uuid = { version = "1", default-features = false, features = ["v5"] }
 # through its protobuf form.
 tidemark = { workspace = true }
 tidemark-prost = { workspace = true }
+
+# The filesystem `protos::write_include_dir` writes through, the one its
+# caller hands in (rust-support's seam, CLAUDE.md). Off wasm32 only, by
+# target, not a feature: it takes the host's syscalls (rustix, errno), which
+# have no wasm32-unknown-unknown build, and this crate must build for wasm32.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+file-system.workspace = true
 
 # No features, and no tonic (decision 1.12, restored by 14.64): the services
 # are angzarr-proto-component's and the transports' crates', beside this one.
@@ -30,6 +41,12 @@ prost-build = "0.14"
 angzarr-project.workspace = true
 # The protos tests' scratch directory (std alone).
 test-dir.workspace = true
+# The filesystem the protos tests hand write_include_dir: a re-rooted
+# temporary one (`Rooted::temp`), and `Recording` (test-support) over it, to
+# see that every write went through the seam.
+file-system = { workspace = true, features = ["test-support"] }
+# The host's syscalls, under the real filesystem the tests use.
+os.workspace = true
 
 # The shared crates' lints: the workspace's (the root Cargo.toml).
 [lints]

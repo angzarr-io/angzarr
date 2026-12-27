@@ -41,7 +41,7 @@ fn file<'a>(files: &'a [ScaffoldFile], path: &str) -> &'a ScaffoldFile {
         .unwrap_or_else(|| panic!("no {path}"))
 }
 
-const IMPL: &str = "src/angzarr_player/default_player.py";
+const IMPL: &str = "src/angzarr_player/default_player_aggregate.py";
 const INTERFACE: &str = "src/angzarr_player/_gen/logic.py";
 
 /// The package's root holds the user's files alone, written once; every
@@ -70,7 +70,7 @@ fn test_scaffold_python_writes_the_projects_files_each_with_its_owner() {
         "io/angzarr/__init__.py",
         "io/angzarr/examples/__init__.py",
         "io/angzarr/examples/v1/__init__.py",
-        "io/angzarr/examples/v1/player_angzarr.py",
+        "io/angzarr/examples/v1/player_aggregate_angzarr.py",
         "_descriptor.py",
         "_version.py",
         "domain.py",
@@ -103,13 +103,13 @@ fn test_scaffold_python_matches_the_golden_project() {
         let path = format!("{GOLDEN}/{}", f.path);
         if std::env::var_os("ANGZARR_BLESS").is_some() {
             if let Some(dir) = std::path::Path::new(&path).parent() {
-                std::fs::create_dir_all(dir).unwrap();
+                crate::common::create_dir_all(dir).unwrap();
             }
-            std::fs::write(&path, &f.source).unwrap();
+            crate::common::write(&path, &f.source).unwrap();
             continue;
         }
         let golden =
-            std::fs::read_to_string(&path).unwrap_or_else(|_| panic!("no golden {}", f.path));
+            crate::common::read_to_string(&path).unwrap_or_else(|_| panic!("no golden {}", f.path));
         assert_eq!(f.source, golden, "{}", f.path);
     }
 }
@@ -145,17 +145,17 @@ fn test_main_py_registers_the_logic_it_is_handed_with_its_generated_descriptor()
     let main = &file(&files, "src/angzarr_player/_gen/main.py").source;
     for expected in [
         "from ._descriptor import DESCRIPTOR\n",
-        "from .logic import Player\n",
-        "new_player_dispatch(player), DESCRIPTOR",
-        "def run(player: Player) -> None:",
+        "from .logic import PlayerAggregate\n",
+        "new_player_aggregate_dispatch(player_aggregate), DESCRIPTOR",
+        "def run(player_aggregate: PlayerAggregate) -> None:",
     ] {
         assert!(main.contains(expected), "{expected}:\n{main}");
     }
     let dunder = &file(&files, "src/angzarr_player/__main__.py").source;
     for expected in [
         "from ._gen.main import run\n",
-        "from .default_player import DefaultPlayer\n",
-        "    run(DefaultPlayer())\n",
+        "from .default_player_aggregate import DefaultPlayerAggregate\n",
+        "    run(DefaultPlayerAggregate())\n",
     ] {
         assert!(dunder.contains(expected), "{expected}:\n{dunder}");
     }
@@ -175,7 +175,7 @@ fn test_main_py_registers_the_logic_it_is_handed_with_its_generated_descriptor()
 fn test_the_interface_is_an_abc_of_the_required_methods_alone() {
     let files = player();
     let logic = &file(&files, INTERFACE).source;
-    let abc = &logic[logic.find("class Player(ABC):").expect("the ABC")..];
+    let abc = &logic[logic.find("class PlayerAggregate(ABC):").expect("the ABC")..];
     assert!(
         abc.contains("    @abstractmethod\n    def decide_move("),
         "{abc}"
@@ -189,13 +189,12 @@ fn test_the_interface_is_an_abc_of_the_required_methods_alone() {
     }
     let implementation = &file(&files, IMPL).source;
     assert!(
-        implementation.contains("class DefaultPlayer(Player):"),
+        implementation.contains("class DefaultPlayerAggregate(PlayerAggregate):"),
         "{implementation}"
     );
     for gone in ["on_refused_", "PlayerRefusals", "optional"] {
         assert!(!implementation.contains(gone), "{gone}:\n{implementation}");
     }
-    assert!(file(&files, IMPL).optional.is_empty());
 }
 
 #[test]
@@ -293,8 +292,8 @@ fn write_message_types(root: &std::path::Path, modules: &[String]) {
     for module in modules {
         for ext in ["py", "pyi"] {
             let path = root.join(format!("{PLAYER_GEN}/{module}_pb2.{ext}"));
-            let source = std::fs::read_to_string(&path).unwrap();
-            std::fs::write(&path, reroot_python(&source, &rules, &package(module))).unwrap();
+            let source = crate::common::read_to_string(&path).unwrap();
+            crate::common::write(&path, reroot_python(&source, &rules, &package(module))).unwrap();
         }
     }
 }
@@ -309,15 +308,15 @@ fn write_player_project(root: &std::path::Path) {
         .filter(|f| matches!(f.owner, Owner::User | Owner::Generated))
     {
         let path = root.join(&f.path);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, &f.source).unwrap();
+        crate::common::create_dir_all(path.parent().unwrap()).unwrap();
+        crate::common::write(path, &f.source).unwrap();
     }
     write_message_types(root, &buf_modules(&files));
-    std::fs::write(root.join("tests/test_player.py"), PLAYER_TESTS).unwrap();
+    crate::common::write(root.join("tests/test_player.py"), PLAYER_TESTS).unwrap();
 }
 
-/// The codegen contract, proved from angzarr's side (owner ruling
-/// 2026-12-12: proved on both sides). The player's project, generated,
+/// The codegen contract, proved from angzarr's side (owner
+/// ruling: proved on both sides). The player's project, generated,
 /// runs its user's tests in an environment of its own, angzarr-client
 /// installed there from the commit its pyproject.toml pins
 /// ([`angzarr_codegen::CLIENT_PYTHON_REV`]): a pinned client lacking or
@@ -480,10 +479,10 @@ from ._gen.domain import (
     MoveDecided,
     PlayerState,
 )
-from ._gen.logic import Player
+from ._gen.logic import PlayerAggregate
 
 
-class DefaultPlayer(Player):
+class DefaultPlayerAggregate(PlayerAggregate):
     def decide_move(self, cmd: DecideMove, state: PlayerState) -> list[MoveDecided]:
         action = MoveAction.HIT if cmd.total < 17 else MoveAction.STAND
         return [MoveDecided(table_root=cmd.table_root, round=cmd.round, seat=cmd.seat, action=action)]  # USER-WRITTEN
@@ -520,8 +519,6 @@ fn test_complete_adds_only_the_absent_required_methods_to_the_class() {
     // The user's helper is not the scaffold's; a fold of a message the
     // protos no longer declare is.
     assert_eq!(completion.notes.obsolete, ["apply_move_undone"]);
-    // An aggregate has no optional method to report.
-    assert_eq!(completion.notes.optional, Vec::<String>::new());
 }
 
 /// Kept, the file is never written: what it lacks is reported.
@@ -568,7 +565,7 @@ fn test_complete_refuses_a_python_file_without_the_class() {
         ),
         Err(CodegenError::Use(UseError::ScaffoldImplNotFound {
             path: IMPL.to_string(),
-            component: "io.angzarr.examples.v1.PlayerState".to_string(),
+            component: "io.angzarr.examples.v1.PlayerAggregate".to_string(),
         }))
     );
 }
@@ -612,7 +609,7 @@ fn test_reroot_python_moves_framework_imports_and_makes_the_projects_relative() 
 fn test_the_logic_takes_and_returns_the_aggregates_plain_types() {
     let files = player();
     let logic = &file(&files, INTERFACE).source;
-    assert!(logic.contains("class Player(ABC):"), "{logic}");
+    assert!(logic.contains("class PlayerAggregate(ABC):"), "{logic}");
     assert!(
         logic.contains(
             "    def decide_move(\n        self, cmd: DecideMove, state: PlayerState, ctx: CommandContext\n    ) -> list[MoveDecided]: ..."
@@ -861,7 +858,7 @@ fn test_scaffold_python_keeps_a_call_of_88_columns_on_one_line() {
 #[test]
 fn test_scaffold_python_wraps_the_interfaces_doc_at_79_columns() {
     let logic = basket_file("src/angzarr_store/_gen/logic.py");
-    // After the licence header's line (owner ruling 2026-10-31) and the
+    // After the licence header's line (owner ruling) and the
     // generated marker's.
     let mut lines = logic.lines();
     assert!(
@@ -989,20 +986,20 @@ fn test_an_event_several_commands_emit_gets_a_helper_named_for_each() {
 fn run_player_aggregate(script: &str) -> std::process::Output {
     let dir = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-from-command"));
     let client = dir.join("angzarr_client");
-    std::fs::create_dir_all(&client).unwrap();
-    std::fs::write(client.join("__init__.py"), "").unwrap();
-    std::fs::write(
+    crate::common::create_dir_all(&client).unwrap();
+    crate::common::write(client.join("__init__.py"), "").unwrap();
+    crate::common::write(
         client.join("router.py"),
         "class Bug(Exception): ...\nclass CommandContext: ...\nclass Rejection(Exception): ...\n",
     )
     .unwrap();
-    std::fs::write(
+    crate::common::write(
         dir.join("domain.py"),
         &file(&player(), PLAYER_DOMAIN).source,
     )
     .unwrap();
     let main = dir.join("check.py");
-    std::fs::write(
+    crate::common::write(
         &main,
         format!(
             "import sys\nsys.path.insert(0, {:?})\nfrom domain import *\n{script}",

@@ -2,8 +2,8 @@
 //! types, domain layer, adapters, descriptors and register() generated
 //! from its proto alone, over two aggregates generated in crates of their
 //! own, its implementation written here. Its `register` registers the
-//! projector only: the host (`src/main.rs`) composes it with the other
-//! three crates' own.
+//! projector only: the host (`src/main.rs`) composes it with the two
+//! aggregates' crates' own.
 
 pub mod wire {
     include!(concat!(env!("OUT_DIR"), "/reactors.ledger.v1.rs"));

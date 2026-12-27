@@ -1,6 +1,6 @@
-//! The snapshot storage policy's frequency: every write by default, every
-//! N events for every aggregate or for one, counted from the snapshot the
-//! load started from, or from the stream's start.
+//! The snapshot storage policy's frequency: every 100 events by default,
+//! every N events for every aggregate or for one, counted from the stream's
+//! stored snapshot, or from its start.
 
 use std::num::NonZeroU64;
 
@@ -10,13 +10,18 @@ fn n(events: u64) -> NonZeroU64 {
     NonZeroU64::new(events).expect("non-zero")
 }
 
+/// Why (ruling 337): a large state is not written again at each command.
 #[test]
-fn the_default_writes_at_every_write() {
+fn the_default_writes_once_a_hundred_events_are_gained() {
     let policy = SnapshotPolicy::default();
-    assert_eq!(policy, SnapshotPolicy::every_write());
-    assert_eq!(policy.events("wallet"), n(1));
-    assert!(policy.due("wallet", None, 0), "the stream's first event");
-    assert!(policy.due("wallet", Some(4), 5), "one event past its last");
+    assert_eq!(policy, SnapshotPolicy::every(n(100)));
+    assert!(!policy.due("wallet", None, 98));
+    assert!(policy.due("wallet", None, 99), "a hundred events, 0 to 99");
+    assert!(!policy.due("wallet", Some(4), 103));
+    assert!(
+        policy.due("wallet", Some(4), 104),
+        "a hundred past its last"
+    );
 }
 
 #[test]
@@ -53,7 +58,7 @@ fn a_domain_named_has_its_own_frequency_and_the_rest_the_policys() {
 fn a_sequence_at_or_before_the_snapshot_gains_nothing() {
     // A snapshot past the write's last event is never loaded (the load
     // reads the stream from 0 instead), but the count cannot wrap.
-    let policy = SnapshotPolicy::every_write();
+    let policy = SnapshotPolicy::every(n(1));
     assert!(!policy.due("wallet", Some(5), 5));
     assert!(!policy.due("wallet", Some(9), 5));
     assert!(policy.due("wallet", None, u64::MAX), "saturates");

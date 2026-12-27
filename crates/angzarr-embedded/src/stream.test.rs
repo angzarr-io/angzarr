@@ -6,12 +6,13 @@ use crate::v1::event_meta::Causation;
 use crate::v1::{EventMeta, EventPage, Snapshot};
 use crate::{
     assert_replay_fixtures, check_replay_fixtures, pack, Failure, KernelError, Malformed, Recovery,
-    ReplayError, ReplayFixture, StepError, StoreError, Stream,
+    ReplayError, ReplayFixture, StoreError, Stream, WireTime,
 };
 use angzarr_ports::Cause;
 use angzarr_proto::v1::AngzarrReason;
-use angzarr_router::error::{CodedError, GrpcCode};
+use angzarr_router::error::{Code, CodedError};
 use coded_diagnostic::{code, Report};
+use std::sync::Arc;
 
 use crate::toys::{
     account, at, command, command_id, cover, instant, registry, registry_with_upcasters, root,
@@ -28,7 +29,7 @@ fn meta(sequence: u64, rules: &str) -> EventMeta {
             )),
         })),
         correlation_id: Some(command_id(sequence as u128)),
-        recorded_at: Some(instant(sequence as i64)),
+        recorded_at: Some(WireTime::of(instant(sequence as i64))),
         rules_version: rules.to_string(),
     }
 }
@@ -83,7 +84,7 @@ fn replay_folds_each_event_and_keeps_the_version_that_decided_it() {
 /// it are gone and business code never sees it.
 #[test]
 fn replay_folds_a_tombstone_into_the_default_state() {
-    let mut pages = vec![angzarr_ports::tombstone::page(3)];
+    let mut pages = vec![angzarr_ports::tombstone::page(3, Default::default())];
     pages.push(page(4, pack(&account::Opened {})));
     pages.push(page(5, pack(&account::Deposited { cents: 7 })));
     let stream = replay(&pages).unwrap();
@@ -93,16 +94,16 @@ fn replay_folds_a_tombstone_into_the_default_state() {
     assert_eq!(stream.events().len(), 2, "the tombstone is no event");
 
     let mut again = log();
-    again.push(angzarr_ports::tombstone::page(3));
+    again.push(angzarr_ports::tombstone::page(3, Default::default()));
     again.push(page(4, pack(&account::Opened {})));
     let stream = replay(&again).unwrap();
     assert_eq!(stream.state().cents, 0, "what it closed over is forgotten");
     assert_eq!(stream.len(), 5);
 
     let second = [
-        angzarr_ports::tombstone::page(3),
+        angzarr_ports::tombstone::page(3, Default::default()),
         page(4, pack(&account::Opened {})),
-        angzarr_ports::tombstone::page(5),
+        angzarr_ports::tombstone::page(5, Default::default()),
     ];
     let stream = replay(&second).unwrap();
     assert_eq!(
@@ -112,7 +113,7 @@ fn replay_folds_a_tombstone_into_the_default_state() {
     );
 
     let mut stale = log();
-    stale.push(angzarr_ports::tombstone::page(1));
+    stale.push(angzarr_ports::tombstone::page(1, Default::default()));
     assert!(
         replay(&stale).is_err(),
         "a tombstone below the log is out of sequence"
@@ -132,14 +133,14 @@ fn replay_refuses_a_log_that_does_not_hold_together() {
     );
 
     let mut pages = log();
-    pages[2].meta.as_mut().unwrap().recorded_at = Some(instant(0));
+    pages[2].meta.as_mut().unwrap().recorded_at = Some(WireTime::of(instant(0)));
     assert_eq!(
         replay(&pages).err(),
         Some(KernelError::Replay(ReplayError::RecordedBackwards {
             sequence: 2
         }))
     );
-    pages[2].meta.as_mut().unwrap().recorded_at = Some(instant(1));
+    pages[2].meta.as_mut().unwrap().recorded_at = Some(WireTime::of(instant(1)));
     assert!(replay(&pages).is_ok(), "the same instant is not backwards");
 
     let mut pages = log();
@@ -306,24 +307,23 @@ fn a_book_decodes_as_its_aggregates_events() {
 #[test]
 fn a_decision_commits_only_to_the_stream_and_head_it_was_made_against() {
     let registry = registry();
-    let log = crate::MemoryDeadLetters::new();
     let mut a = Stream::<Account>::new(root(1), None).unwrap();
     let mut b = Stream::<Account>::new(root(2), None).unwrap();
-    let open = |n| command(cover("account", n), AccountCmd::Open.to_any());
-    a.execute(open(1), &registry, &at(1), &log).ready().unwrap();
+    let open = |n| command(cover("account", n), AccountCmd::Open.into_any());
+    a.execute(open(1), &registry, at(1)).ready().unwrap();
     // Another stream's book, as one at another head, is refused
     // ExpectedSequenceMismatch at this stream's head.
     assert_eq!(
-        mismatch(a.execute(open(2), &registry, &at(2), &log).ready().err()),
+        mismatch(a.execute(open(2), &registry, at(2)).ready().err()),
         Some((1, 1))
     );
     assert_eq!(
-        mismatch(b.execute(open(1), &registry, &at(2), &log).ready().err()),
+        mismatch(b.execute(open(1), &registry, at(2)).ready().err()),
         Some((0, 0))
     );
     assert_eq!(
         mismatch(
-            a.execute(open(1).expecting(0), &registry, &at(2), &log)
+            a.execute(open(1).expecting(0), &registry, at(2))
                 .ready()
                 .err()
         ),
@@ -332,10 +332,9 @@ fn a_decision_commits_only_to_the_stream_and_head_it_was_made_against() {
     );
     assert_eq!(
         a.execute(
-            command(cover("ledger", 1), AccountCmd::Open.to_any()),
+            command(cover("ledger", 1), AccountCmd::Open.into_any()),
             &registry,
-            &at(2),
-            &log
+            at(2)
         )
         .ready()
         .err(),
@@ -356,18 +355,14 @@ fn a_decision_commits_only_to_the_stream_and_head_it_was_made_against() {
     );
     assert_eq!(
         Stream::<Account>::new(root(1), Some(String::new())).err(),
-        Some(Malformed::EmptyEdition)
+        Some(Malformed::UnknownEdition {
+            edition: String::new()
+        })
     );
-    let deposit = || command(cover("account", 1), AccountCmd::Deposit(4).to_any()).id(9);
-    let applied = a
-        .execute(deposit(), &registry, &at(3), &log)
-        .ready()
-        .unwrap();
+    let deposit = || command(cover("account", 1), AccountCmd::Deposit(4).into_any()).id(9);
+    let applied = a.execute(deposit(), &registry, at(3)).ready().unwrap();
     assert!(matches!(applied, crate::Executed::Applied(e) if e.len() == 1));
-    let duplicate = a
-        .execute(deposit(), &registry, &at(4), &log)
-        .ready()
-        .unwrap();
+    let duplicate = a.execute(deposit(), &registry, at(4)).ready().unwrap();
     assert!(matches!(duplicate, crate::Executed::Duplicate(e)
         if e.len() == 1 && e[0].sequence() == 1));
     assert_eq!(a.state().cents, 4, "applied once");
@@ -597,47 +592,41 @@ fn a_handlers_code_says_how_to_recover_by_its_status() {
             KernelError::Router(CodedError::bug("PLAYER_BROKE", [])),
         ),
         // A handler's own code: under a business status the caller's to
-        // fix, under a bug's status a bug (the owner's ruling, 2026-10-29).
+        // fix, under a bug's status a bug (the owner's ruling).
         // Every status of the business set arrives as itself
-        // (angzarr-router's GrpcCode has each).
+        // (angzarr-router's Code has each).
         (
             Recovery::Business,
-            KernelError::Router(own(GrpcCode::InvalidArgument)),
+            KernelError::Router(own(Code::InvalidArgument)),
         ),
         (
             Recovery::Business,
-            KernelError::Router(own(GrpcCode::FailedPrecondition)),
+            KernelError::Router(own(Code::FailedPrecondition)),
+        ),
+        (Recovery::Business, KernelError::Router(own(Code::NotFound))),
+        (
+            Recovery::Business,
+            KernelError::Router(own(Code::AlreadyExists)),
         ),
         (
             Recovery::Business,
-            KernelError::Router(own(GrpcCode::NotFound)),
+            KernelError::Router(own(Code::OutOfRange)),
         ),
         (
             Recovery::Business,
-            KernelError::Router(own(GrpcCode::AlreadyExists)),
+            KernelError::Router(own(Code::PermissionDenied)),
         ),
-        (
-            Recovery::Business,
-            KernelError::Router(own(GrpcCode::OutOfRange)),
-        ),
-        (
-            Recovery::Business,
-            KernelError::Router(own(GrpcCode::PermissionDenied)),
-        ),
-        (Recovery::Bug, KernelError::Router(own(GrpcCode::Internal))),
-        (Recovery::Bug, KernelError::Router(own(GrpcCode::Unknown))),
-        (Recovery::Bug, KernelError::Router(own(GrpcCode::DataLoss))),
+        (Recovery::Bug, KernelError::Router(own(Code::Internal))),
+        (Recovery::Bug, KernelError::Router(own(Code::Unknown))),
+        (Recovery::Bug, KernelError::Router(own(Code::DataLoss))),
         // Under a retryable status, neither a refusal nor a bug: retried
-        // (the owner's ruling, 2026-10-29).
+        // (the owner's ruling).
         (
             Recovery::Retry,
-            KernelError::Router(own(GrpcCode::Unimplemented)),
+            KernelError::Router(own(Code::Unimplemented)),
         ),
-        (
-            Recovery::Retry,
-            KernelError::Router(own(GrpcCode::Unavailable)),
-        ),
-        (Recovery::Retry, KernelError::Router(own(GrpcCode::Aborted))),
+        (Recovery::Retry, KernelError::Router(own(Code::Unavailable))),
+        (Recovery::Retry, KernelError::Router(own(Code::Aborted))),
     ]);
 }
 
@@ -646,7 +635,7 @@ fn a_handlers_code_says_how_to_recover_by_its_status() {
 fn the_routers_codes_say_how_to_recover() {
     assert_recovers([
         // The router's own errors on malformed input are bugs, INTERNAL,
-        // never the sender's to fix (the owner's ruling, 2026-10-29).
+        // never the sender's to fix (the owner's ruling).
         (
             Recovery::Bug,
             KernelError::Router(router_own(AngzarrReason::NoRefusalHandler.as_str_name())),
@@ -663,48 +652,25 @@ fn the_routers_codes_say_how_to_recover() {
         // 14.95) but recovers as its status says.
         (
             Recovery::Business,
-            KernelError::Router(crate::spec_coded(AngzarrReason::EditionNotForked, [])),
+            KernelError::Router(crate::spec_coded(AngzarrReason::StreamEnded, [])),
         ),
     ]);
 }
 
 /// A failure says how to recover as its error does: a refusal is the
-/// caller's business, a chain's by its step's error.
+/// caller's business.
 #[test]
 fn a_failure_says_how_to_recover_as_its_error() {
     assert_eq!(
         Failure::Rejected(Malformed::NoCover).recovery(),
         Recovery::Business
     );
-    let downstream = |error| {
-        Failure::<Malformed>::Downstream(Box::new(crate::Downstream {
-            path: Vec::new(),
-            error,
-            dead_letters: Vec::new(),
-        }))
-    };
-    assert_eq!(
-        downstream(StepError::Rejected(Report::new("x-no"))).recovery(),
-        Recovery::Business
-    );
-    assert_eq!(
-        downstream(StepError::Kernel(KernelError::Malformed(
-            Malformed::NoCover
-        )))
-        .recovery(),
-        Recovery::Bug,
-        "a malformed policy book is the kernel's, not the caller's"
-    );
-    assert_eq!(
-        downstream(StepError::Kernel(unavailable())).recovery(),
-        Recovery::Retry
-    );
 }
 
 /// An error's `Display` is its code, then its args, ` name=value` each,
 /// a wrapped cause flattened as on the wire (`name=code`, then
 /// `name.arg=value`): never English (decision 14.37, the owner's
-/// clarification of 2026-10-29). English comes only from a catalog keyed
+/// clarification). English comes only from a catalog keyed
 /// by the code, where the error is shown.
 #[test]
 fn a_store_error_displays_as_its_angzarr_ports_code_and_args() {
@@ -779,28 +745,6 @@ fn errors_display_their_code_and_args_and_wrappers_their_cause_flattened() {
     let rejected = Failure::Rejected(crate::toys::Refused::Overdrawn { short: 3 });
     assert_eq!(rejected.code(), "toy-account-overdrawn");
     assert_eq!(rejected.to_string(), "toy-account-overdrawn short=3");
-    let step = StepError::Rejected(Report::of(&crate::toys::Refused::NotOpen));
-    assert_eq!(step.to_string(), "toy-account-not-open");
-    let step = StepError::Kernel(stale.clone());
-    assert_eq!(step.to_string(), text);
-    let downstream = Failure::<crate::toys::Refused>::Downstream(Box::new(crate::Downstream {
-        path: vec![],
-        error: step,
-        dead_letters: Vec::new(),
-    }));
-    assert_eq!(
-        downstream.to_string(),
-        format!(
-            concat!(
-                code!("downstream"),
-                " depth=0 error=",
-                code!("before-snapshot"),
-                " \
-             error.stream={at} error.first=4"
-            ),
-            at = at
-        )
-    );
     let upcast = crate::UpcastError::Payload(crate::PayloadError::UnknownType {
         type_url: "/a.B".to_string(),
     });
@@ -835,6 +779,7 @@ fn an_unreachable_handler_carries_its_cause_as_a_key() {
     let unreachable = KernelError::HandlerUnavailable {
         stream: Box::new(cover("account", 1)),
         cause: "not-running".to_string(),
+        ext_err_txt: None,
     };
     assert_eq!(unreachable.code(), "ANGZARR_REASON_HANDLER_UNAVAILABLE");
     assert!(unreachable
@@ -868,13 +813,6 @@ fn a_store_error_keeps_its_angzarr_ports_code_and_args() {
     assert!(matches!(&args[0].1, Arg::Str(s) if *s == format!("account/{}", root(1))));
     assert!(matches!(args[1].1, Arg::Uint(1)));
     assert!(matches!(args[2].1, Arg::Uint(2)));
-
-    let inner = StoreError::EditionNotForked {
-        stream: Box::new(crate::toys::cover_in("account", 1, "what-if")),
-    };
-    let not_forked = KernelError::Store(inner.clone());
-    assert_eq!(not_forked.code(), inner.code());
-    assert_eq!(not_forked.args().len(), 1);
 
     // The adapter's cause carries its own args (the driver's numeric code,
     // never its text: decision 14.37), nested under the cause's code.
@@ -975,17 +913,17 @@ fn an_aggregate_the_registry_lacks_cannot_be_replayed_or_snapshotted() {
 
 #[test]
 fn a_facts_events_read_back_with_its_origin() {
-    let registry = registry();
+    let registry = Arc::new(registry());
     let store = MemoryStore::new();
     crate::toys::record::<Account>(
         &store,
         &registry,
         crate::toys::fact(
             cover("account", 1),
-            crate::toys::AccountFact::PaymentReceived(3).to_any(),
+            crate::toys::AccountFact::PaymentReceived(3).into_any(),
             "pi_r",
         ),
-        &at(5),
+        at(5),
     )
     .unwrap();
     let pages = pages(&store, &cover("account", 1));
@@ -1004,7 +942,6 @@ fn a_facts_events_read_back_with_its_origin() {
 #[test]
 fn a_resumed_stream_decides_against_its_snapshot_and_the_events_after_it() {
     let registry = registry();
-    let log = crate::MemoryDeadLetters::new();
     let snapshot = Snapshot {
         sequence: Some(crate::v1::Sequence::at(1)),
         state: Some(pack(&account::AccountState {
@@ -1023,19 +960,20 @@ fn a_resumed_stream_decides_against_its_snapshot_and_the_events_after_it() {
     )
     .ready()
     .unwrap();
-    let withdraw = command(cover("account", 1), AccountCmd::Withdraw(149).to_any()).id(9);
-    let executed = stream.execute(withdraw, &registry, &at(9), &log).ready();
+    let withdraw = command(cover("account", 1), AccountCmd::Withdraw(149).into_any()).id(9);
+    let executed = stream.execute(withdraw, &registry, at(9)).ready();
     assert!(executed.is_ok(), "{:?}", executed.err());
     assert_eq!(stream.state().cents, 0, "150, less 149 and the fee");
 }
 
 /// A failure under a code of the handler's own (`PLAYER_BROKE`, one the
 /// router does not know), with status `grpc`.
-fn own(grpc: GrpcCode) -> CodedError {
+fn own(grpc: Code) -> CodedError {
     CodedError {
-        code: "PLAYER_BROKE".to_string(),
-        extras: Default::default(),
-        grpc,
+        errors: Vec::new(),
+        key: "PLAYER_BROKE".to_string(),
+        args: Default::default(),
+        code: grpc,
     }
 }
 
@@ -1043,8 +981,9 @@ fn own(grpc: GrpcCode) -> CodedError {
 /// INTERNAL.
 fn router_own(code: &str) -> CodedError {
     CodedError {
-        code: code.to_string(),
-        extras: Default::default(),
-        grpc: GrpcCode::Internal,
+        errors: Vec::new(),
+        key: code.to_string(),
+        args: Default::default(),
+        code: Code::Internal,
     }
 }

@@ -1,0 +1,317 @@
+//! What an application is built of, in one value: [`Settings`], filled once
+//! by the host's builder and shared by every kernel made over it.
+
+use std::collections::BTreeMap;
+use std::num::NonZeroU32;
+use std::sync::Arc;
+use std::time::Duration;
+
+#[cfg(feature = "opentelemetry")]
+use angzarr_ports::metrics::GlobalOpenTelemetry as DefaultMetrics;
+use angzarr_ports::metrics::Metrics;
+#[cfg(not(feature = "opentelemetry"))]
+use angzarr_ports::metrics::Unmeasured as DefaultMetrics;
+use angzarr_ports::time::Inert;
+use angzarr_ports::{SignedDuration, Spawn, Time, TimeLimit};
+
+use super::handle::{OnRetryable, DEFAULT_WINDOW_CAP};
+use super::publish::Publishes;
+use super::registry::Registry;
+use super::snapshot_policy::SnapshotPolicy;
+use super::state_cache::StateCache;
+
+/// How many streams an event handler stops at before it is suspended, unless the
+/// application says otherwise ([`Settings::suspend_after`]).
+pub const DEFAULT_SUSPEND_AFTER: NonZeroU32 = match NonZeroU32::new(128) {
+    Some(streams) => streams,
+    None => NonZeroU32::MIN,
+};
+
+/// What an application's kernels run on: the registry, how a step is
+/// retried, and what the
+/// host gives (its time, its broker, its metrics, its cache). Filled once,
+/// then shared, by `Arc`, by every [`Kernel`](crate::Kernel) made over it.
+pub struct Settings {
+    registry: Arc<Registry>,
+    retry: OnRetryable,
+    /// The host's time ([`Settings::time_with`]), else [`Inert`].
+    time: Arc<dyn Time>,
+    /// Whether the host gave its time: only a time that waits can time a
+    /// SIMPLE call.
+    timed: bool,
+    /// A SIMPLE call's deadline as set ([`Settings::sync_within`]); unset,
+    /// the default for its time ([`Settings::sync_deadline`]).
+    sync_deadline: Option<Option<SignedDuration>>,
+    /// How long a call of business logic may take ([`Settings::logic_within`]).
+    logic_within: Option<Duration>,
+    /// The same, of the components that have a limit of their own, by name
+    /// ([`Settings::component_within`]).
+    components_within: BTreeMap<String, Option<Duration>>,
+    /// The host's executor ([`Settings::spawn_on`]).
+    spawn: Option<Arc<dyn Spawn>>,
+    snapshots: SnapshotPolicy,
+    /// The streams' latest states, when the host keeps them
+    /// ([`Settings::state_cache`]).
+    cache: Option<StateCache>,
+    publish: Option<Arc<dyn Publishes>>,
+    window_cap: u64,
+    suspend_after: NonZeroU32,
+    metrics: Arc<dyn Metrics>,
+}
+
+impl Settings {
+    /// Over `registry`, every other setting its default.
+    pub fn new(registry: impl Into<Arc<Registry>>) -> Settings {
+        Settings {
+            registry: registry.into(),
+            retry: OnRetryable::default(),
+            time: Arc::new(Inert),
+            timed: false,
+            sync_deadline: None,
+            logic_within: None,
+            components_within: BTreeMap::new(),
+            spawn: None,
+            snapshots: SnapshotPolicy::default(),
+            cache: None,
+            publish: None,
+            window_cap: DEFAULT_WINDOW_CAP,
+            suspend_after: DEFAULT_SUSPEND_AFTER,
+            metrics: Arc::new(DefaultMetrics),
+        }
+    }
+
+    /// Measures through `metrics` (angzarr-ports' metrics port): each
+    /// input's causation depth for the aggregate that takes it, each
+    /// refusal per command and refusal type, and each publish given up per
+    /// aggregate and failure code. By default, with the
+    /// `opentelemetry` feature, the global OpenTelemetry meter provider's
+    /// (`angzarr_ports::metrics::GlobalOpenTelemetry`): an application
+    /// installs its provider (and so its exporter), or every measure is a
+    /// no-op; without the feature, nothing
+    /// (`angzarr_ports::metrics::Unmeasured`). A host holding its own
+    /// provider hands `angzarr_ports::metrics::OpenTelemetry::of(&provider)`.
+    pub fn metrics(mut self, metrics: Arc<dyn Metrics>) -> Settings {
+        self.metrics = metrics;
+        self
+    }
+
+    /// Judges a stale command's window against `cap` events: a window
+    /// longer is the mismatch in every conflict mode (pipeline.md §5).
+    /// [`DEFAULT_WINDOW_CAP`] unless told otherwise.
+    pub fn window_cap(mut self, cap: u64) -> Settings {
+        self.window_cap = cap;
+        self
+    }
+
+    /// Suspends an event handler whole once `streams` streams stand stopped by
+    /// its own failures, for good or by a crash (`suspension`'s module docs):
+    /// one number for every handler of the application, and for each on its own
+    /// streams alone. [`DEFAULT_SUSPEND_AFTER`] unless told otherwise.
+    pub fn suspend_after(mut self, streams: NonZeroU32) -> Settings {
+        self.suspend_after = streams;
+        self
+    }
+
+    /// Publishes each step's committed events to `publish`, right after
+    /// the step's write lands ([`crate::Publishes`]): what other processes
+    /// hear of a commit by. A publish that fails is tried again as the kernel retries
+    /// ([`Settings::on_retryable`]), then given up and reported
+    /// ([`crate::log::PUBLISH`], [`Settings::metrics`]); the commit stands.
+    /// None by default.
+    pub fn publish_to(mut self, publish: Arc<dyn Publishes>) -> Settings {
+        self.publish = Some(publish);
+        self
+    }
+
+    /// Retries what may pass as `retry` says ([`OnRetryable::default`] unless
+    /// told otherwise; `max_retries = 0` turns it off): a step whose caller
+    /// waits, then answers it; an event at its handler, then keeps its dead
+    /// letter. A failed publish of a step's
+    /// committed events is retried the same way, then reported
+    /// ([`Settings::publish_to`]).
+    pub fn on_retryable(mut self, retry: OnRetryable) -> Settings {
+        self.retry = retry;
+        self
+    }
+
+    /// Stores the snapshots each aggregate's state offers as `policy` says
+    /// (docs/design/snapshots.md §1): how many events a stream gains
+    /// between them, per aggregate (100 unless told otherwise).
+    pub fn snapshot_policy(mut self, policy: SnapshotPolicy) -> Settings {
+        self.snapshots = policy;
+        self
+    }
+
+    /// Holds the latest state of each aggregate stream it steps in `cache`, in
+    /// snapshot form, so the next step on the stream reads only the events
+    /// after it ([`StateCache`]; decision 14.166): filled on demand, within the
+    /// byte budget the host gave it. None unless given.
+    pub fn state_cache(mut self, cache: StateCache) -> Settings {
+        self.cache = Some(cache);
+        self
+    }
+
+    /// Waits out each backoff, times a SIMPLE call's deadline and draws
+    /// each jitter on `time`, the host's ([`Time`]). Until given, the
+    /// kernel runs on [`Inert`]: it waits for nothing (a retry runs at
+    /// once, no SIMPLE call is timed out) and never starts a thread, reads
+    /// the wall clock or keys a random source, so a kernel with no host
+    /// time is the same on every target and every run.
+    pub fn time_with(mut self, time: Arc<dyn Time>) -> Settings {
+        self.time = time;
+        self.timed = true;
+        self
+    }
+
+    /// Bounds a SIMPLE call's wait for the handlers it names
+    /// ([`Kernel::handle_sync`](crate::Kernel::handle_sync)) by `deadline`, timed on the kernel's
+    /// time, a duration of jiff's or of Rust's own ([`TimeLimit`]). Unset, it is
+    /// [`DEFAULT_SYNC_DEADLINE`](crate::DEFAULT_SYNC_DEADLINE) once the
+    /// host gives its time ([`Settings::time_with`]), and there is none without
+    /// one, whose sleeps end at once and would time out every handler that
+    /// does not answer at once.
+    pub fn sync_within(mut self, deadline: impl Into<TimeLimit>) -> Settings {
+        self.sync_deadline = Some(Some(deadline.into().into()));
+        self
+    }
+
+    /// Has a SIMPLE call wait for the handlers it names for as long as they
+    /// take, in place of [`Settings::sync_within`].
+    pub fn sync_without_limit(mut self) -> Settings {
+        self.sync_deadline = Some(None);
+        self
+    }
+
+    /// Gives a call of business logic up once it has run for `limit`: an
+    /// aggregate's, a policy's, a reactor's (its verdict and its effect
+    /// together) or a projector's. Until given, it is waited for as long as it
+    /// takes. Its caller is answered `ANGZARR_REASON_HANDLER_UNAVAILABLE`, to
+    /// send the same again; an event handler's event is its dead letter at once.
+    /// Whether the call did anything outside angzarr is not known then: it is
+    /// made again, as after a crash. A call that still runs has the component not
+    /// asked about the same stream until it has ended.
+    ///
+    /// It takes the host's time ([`Settings::time_with`]) and its executor
+    /// ([`Settings::spawn_on`]): without either there is no limit on a component
+    /// here. With both, each such call is a task of its own. Logic that blocks
+    /// its thread keeps that thread until it ends, so the executor needs more
+    /// than one; on a single thread only a call that waits is given up.
+    ///
+    /// An aggregate that another process has is waited for by a limit of its own
+    /// ([`Remote::limit`](crate::Remote::limit)).
+    pub fn logic_within(mut self, limit: impl Into<TimeLimit>) -> Settings {
+        self.logic_within = Some(limit.into().into());
+        self
+    }
+
+    /// Waits for a call of business logic for as long as it takes, in place of
+    /// [`Settings::logic_within`]. What one component is given of its own
+    /// ([`Settings::component_within`]) stays.
+    pub fn logic_without_limit(mut self) -> Settings {
+        self.logic_within = None;
+        self
+    }
+
+    /// [`Settings::logic_within`] of one `component` alone, by the name it is
+    /// registered as.
+    pub fn component_within(
+        mut self,
+        component: impl Into<String>,
+        limit: impl Into<TimeLimit>,
+    ) -> Settings {
+        let limit = limit.into().into();
+        self.components_within.insert(component.into(), Some(limit));
+        self
+    }
+
+    /// [`Settings::logic_without_limit`] of one `component` alone, in place of
+    /// [`Settings::component_within`].
+    pub fn component_without_limit(mut self, component: impl Into<String>) -> Settings {
+        self.components_within.insert(component.into(), None);
+        self
+    }
+
+    /// Runs on `spawn`, the host's executor, each call of business logic that
+    /// has a limit ([`Settings::logic_within`]). Until given, every call runs
+    /// where it is made, and none has a limit.
+    pub fn spawn_on(mut self, spawn: Arc<dyn Spawn>) -> Settings {
+        self.spawn = Some(spawn);
+        self
+    }
+
+    /// Every component the application runs.
+    pub fn registry(&self) -> &Registry {
+        &self.registry
+    }
+
+    /// The host's time, else [`Inert`] ([`Settings::time_with`]).
+    pub fn time(&self) -> &Arc<dyn Time> {
+        &self.time
+    }
+
+    /// What is measured through ([`Settings::metrics`], or its default).
+    pub fn measured_by(&self) -> &Arc<dyn Metrics> {
+        &self.metrics
+    }
+
+    /// The streams' latest states, if the host keeps them
+    /// ([`Settings::state_cache`]).
+    pub fn cache(&self) -> Option<&StateCache> {
+        self.cache.as_ref()
+    }
+
+    /// How a step's retryable failure is retried
+    /// ([`Settings::on_retryable`]).
+    pub fn retryable(&self) -> OnRetryable {
+        self.retry
+    }
+
+    /// Which of the snapshots each aggregate's state offers are stored.
+    pub fn snapshots(&self) -> &SnapshotPolicy {
+        &self.snapshots
+    }
+
+    /// How many events long a stale command's window may be before it is
+    /// the mismatch ([`Settings::window_cap`]).
+    pub fn window_capped_at(&self) -> u64 {
+        self.window_cap
+    }
+
+    /// How many streams stopped by an event handler suspend it
+    /// ([`Settings::suspend_after`]).
+    pub fn suspended_after(&self) -> NonZeroU32 {
+        self.suspend_after
+    }
+
+    /// How long a SIMPLE call waits for the handlers it names
+    /// ([`Settings::sync_within`]).
+    pub fn sync_deadline(&self) -> Option<SignedDuration> {
+        self.sync_deadline
+            .unwrap_or_else(|| self.timed.then_some(super::sync::DEFAULT_SYNC_DEADLINE))
+    }
+
+    /// How long a call of `component` may take, if there is a limit and a time
+    /// to measure it ([`Settings::component_within`],
+    /// [`Settings::logic_within`]).
+    pub(crate) fn limit_of(&self, component: &str) -> Option<Duration> {
+        let own = self.components_within.get(component);
+        let limit = own.copied().unwrap_or(self.logic_within);
+        limit.filter(|_| self.timed)
+    }
+
+    /// Whether the host gave its time ([`Settings::time_with`]).
+    pub(crate) fn is_timed(&self) -> bool {
+        self.timed
+    }
+
+    /// The host's executor ([`Settings::spawn_on`]).
+    pub(crate) fn spawner(&self) -> Option<&dyn Spawn> {
+        self.spawn.as_deref()
+    }
+
+    /// Where a step's committed events are published
+    /// ([`Settings::publish_to`]).
+    pub(crate) fn publishes(&self) -> Option<&dyn Publishes> {
+        self.publish.as_deref()
+    }
+}

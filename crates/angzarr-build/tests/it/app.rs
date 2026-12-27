@@ -114,7 +114,7 @@ fn all(action: &'static str) -> Vec<(String, &'static str)> {
 }
 
 fn read(root: &Path, path: &str) -> String {
-    std::fs::read_to_string(root.join(path)).unwrap_or_else(|e| panic!("{path}: {e}"))
+    crate::disk::read_to_string(root.join(path)).unwrap_or_else(|e| panic!("{path}: {e}"))
 }
 
 #[test]
@@ -125,7 +125,7 @@ fn scaffolding_an_app_writes_its_config_build_script_main_and_driver() {
         all("created")
     );
     for path in APP_FILES {
-        assert!(root.join(path).exists(), "{path}");
+        assert!(crate::disk::exists(root.join(path)), "{path}");
     }
 }
 
@@ -149,18 +149,18 @@ fn rescaffolding_never_overwrites_the_users_files_and_rewrites_the_clis_build_sc
     );
     let driver = "// mine\npub async fn drive(_: &angzarr_embedded_host::App) -> Result<(), Box<dyn std::error::Error>> { Ok(()) }\n";
     let main = format!("{}\npub mod mine;\n", read(&root, "src/main.rs"));
-    std::fs::write(root.join("angzarr.yaml"), &config).unwrap();
-    std::fs::write(root.join("src/driver.rs"), driver).unwrap();
-    std::fs::write(root.join("src/main.rs"), &main).unwrap();
+    crate::disk::write(root.join("angzarr.yaml"), &config).unwrap();
+    crate::disk::write(root.join("src/driver.rs"), driver).unwrap();
+    crate::disk::write(root.join("src/main.rs"), &main).unwrap();
     let build = read(&root, "build.rs");
-    std::fs::write(root.join("build.rs"), format!("{build}// edited\n")).unwrap();
+    crate::disk::write(root.join("build.rs"), format!("{build}// edited\n")).unwrap();
 
     // A different seed changes nothing of a config that exists.
     let other = AppSeed {
         in_memory: false,
         retry: RetrySeed {
             max_retries: Some(1),
-            max_race_runs: Some(1),
+            max_race_runs: Some(std::num::NonZeroU32::MIN),
         },
         ..seed()
     };
@@ -186,7 +186,7 @@ fn rescaffolding_never_overwrites_the_users_files_and_rewrites_the_clis_build_sc
 fn a_build_script_without_the_marker_is_refused() {
     let root = empty_dir();
     scaffold(&root, SHOP, &seed());
-    std::fs::write(root.join("build.rs"), "// mine\nfn main() {}\n").unwrap();
+    crate::disk::write(root.join("build.rs"), "// mine\nfn main() {}\n").unwrap();
     let refused = app_scaffold_into(
         &real_fs(),
         &root,
@@ -221,18 +221,17 @@ fn main_is_written_once_with_the_in_process_implementations() {
     ] {
         assert!(main.contains(module), "{module}:\n{main}");
     }
-    assert!(!main.contains("pub mod buy_in_state;"), "{main}");
     assert!(
         main.contains("include!(concat!(env!(\"OUT_DIR\"), \"/angzarr-app.rs\"));"),
         "{main}"
     );
     let config = read(&root, "angzarr.yaml").replace(
-        "  - name: pmg-buyin\n    kind: aggregate\n    language: rust\n",
-        "  - name: pmg-buyin\n    kind: aggregate\n    language: python\n    \
+        "  - name: buyin\n    kind: aggregate\n    language: rust\n",
+        "  - name: buyin\n    kind: aggregate\n    language: python\n    \
          entry: [angzarr-buyin]\n",
     );
     assert_ne!(config, read(&root, "angzarr.yaml"));
-    std::fs::write(root.join("angzarr.yaml"), &config).unwrap();
+    crate::disk::write(root.join("angzarr.yaml"), &config).unwrap();
     scaffold(&root, BUYIN, &seed());
     assert_eq!(read(&root, "src/main.rs"), main);
 }
@@ -245,7 +244,7 @@ fn a_manifests_drifted_pin_is_reported_and_the_manifest_kept() {
     scaffold(&root, SHOP, &seed());
     let rev = angzarr_build::ANGZARR_EMBEDDED_REV;
     let manifest = read(&root, "Cargo.toml").replace(rev, "0123abcd");
-    std::fs::write(root.join("Cargo.toml"), &manifest).unwrap();
+    crate::disk::write(root.join("Cargo.toml"), &manifest).unwrap();
     let done = scaffold(&root, SHOP, &seed());
     let drift = done
         .iter()
@@ -290,21 +289,21 @@ fn a_config_with_lints_is_refused_and_nothing_is_written() {
         ),
         "{refused:?}"
     );
-    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 0);
+    assert_eq!(crate::disk::entries(&root).unwrap().len(), 0);
 }
 
 #[test]
 fn app_into_writes_the_whole_layer_the_configs_remote_aggregates_as_command_and_event_sets() {
     let out = empty_dir();
     let config = out.join("angzarr.yaml");
-    std::fs::write(
+    crate::disk::write(
         &config,
-        "schema_version: 1\
+        "schema_version: 7\
          \ncomponent:\
          \n  - name: wallet\
          \n    kind: aggregate\
          \n    language: rust\
-         \n  - name: pmg-buyin\
+         \n  - name: buyin\
          \n    kind: aggregate\
          \n    language: python\
          \n",
@@ -326,24 +325,23 @@ fn app_into_writes_the_whole_layer_the_configs_remote_aggregates_as_command_and_
         "angzarr-register.rs",
         "angzarr-app.rs",
     ] {
-        assert!(out.join(file).exists(), "{file}");
+        assert!(crate::disk::exists(out.join(file)), "{file}");
     }
-    let layer = std::fs::read_to_string(out.join("angzarr-app.rs")).unwrap();
+    let layer = crate::disk::read_to_string(out.join("angzarr-app.rs")).unwrap();
     assert!(
         layer.contains("pub mod domain {\n    include!(concat!(env!(\"OUT_DIR\"), \"/buyin.v1.domain.rs\"));\n}"),
         "{layer}"
     );
-    let register = std::fs::read_to_string(out.join("angzarr-register.rs")).unwrap();
+    let register = crate::disk::read_to_string(out.join("angzarr-register.rs")).unwrap();
     assert!(register.contains("adapters::Wallet"), "{register}");
-    // The Python child's process manager, listed by its name, is its
-    // aggregate's command and event sets.
-    let adapters = std::fs::read_to_string(out.join("angzarr-adapters.rs")).unwrap();
+    // The Python child's aggregate is its command and event sets.
+    let adapters = crate::disk::read_to_string(out.join("angzarr-adapters.rs")).unwrap();
     assert!(
-        adapters.contains("`buyin.v1.BuyInState`, served by a child process"),
+        adapters.contains("`buyin.v1.BuyIn`, served by a child process"),
         "{adapters}"
     );
     assert!(
-        adapters.contains("`buyin.v1.WalletState`, delegating to"),
+        adapters.contains("`buyin.v1.Wallet`, delegating to"),
         "{adapters}"
     );
     assert!(
@@ -356,20 +354,20 @@ fn app_into_writes_the_whole_layer_the_configs_remote_aggregates_as_command_and_
 fn app_without_domain_into_writes_the_layer_but_the_wire_types_and_domain_layer() {
     let out = empty_dir();
     let config = out.join("angzarr.yaml");
-    std::fs::write(
+    crate::disk::write(
         &config,
-        "schema_version: 1\
+        "schema_version: 7\
          \ncomponent:\
          \n  - name: wallet\
          \n    kind: aggregate\
          \n    language: rust\
-         \n  - name: pmg-buyin\
+         \n  - name: buyin\
          \n    kind: aggregate\
          \n    language: python\
          \n",
     )
     .unwrap();
-    std::fs::write(
+    crate::disk::write(
         out.join("Cargo.toml"),
         "[package]\nname = \"x\"\n\n[package.metadata.angzarr.domain]\ncrate = \"buyin_proto\"\nwire = \"buyin_proto::v1\"\n",
     )
@@ -388,13 +386,16 @@ fn app_without_domain_into_writes_the_layer_but_the_wire_types_and_domain_layer(
         "angzarr-register.rs",
         "angzarr-app.rs",
     ] {
-        assert!(out.join(file).exists(), "{file}");
+        assert!(crate::disk::exists(out.join(file)), "{file}");
     }
     for file in ["buyin.v1.rs", "buyin.v1.domain.rs"] {
-        assert!(!out.join(file).exists(), "{file} is the domain crate's");
+        assert!(
+            !crate::disk::exists(out.join(file)),
+            "{file} is the domain crate's"
+        );
     }
     // The layer main.rs includes names the manifest's domain crate.
-    let layer = std::fs::read_to_string(out.join("angzarr-app.rs")).unwrap();
+    let layer = crate::disk::read_to_string(out.join("angzarr-app.rs")).unwrap();
     for expected in [
         "\npub use buyin_proto::domain;\n",
         "\npub use buyin_proto::v1 as wire;\n",
@@ -412,7 +413,7 @@ fn rescaffolding_follows_the_domain_crate_the_manifest_on_disk_names() {
         "\n[dependencies]\n",
         "\n[package.metadata.angzarr.domain]\ncrate = \"shop_proto\"\n\n[dependencies]\n",
     );
-    std::fs::write(root.join("Cargo.toml"), &manifest).unwrap();
+    crate::disk::write(root.join("Cargo.toml"), &manifest).unwrap();
     let done = scaffold(&root, SHOP, &seed());
     assert_eq!(
         actions(&root, &done),
@@ -441,7 +442,7 @@ fn rescaffolding_follows_the_domain_crate_the_manifest_on_disk_names() {
 #[test]
 fn a_config_that_cannot_be_read_is_an_error_not_a_new_config() {
     let root = empty_dir();
-    std::fs::create_dir_all(root.join("angzarr.yaml")).unwrap();
+    crate::disk::create_dir_all(root.join("angzarr.yaml")).unwrap();
     let refused = app_scaffold_into(
         &real_fs(),
         &root,
@@ -462,9 +463,9 @@ fn a_config_that_cannot_be_read_is_an_error_not_a_new_config() {
 fn lint_app_reads_the_config_file_and_reports_its_lints() {
     let root = empty_dir();
     let config = root.join("angzarr.yaml");
-    std::fs::write(
+    crate::disk::write(
         &config,
-        "schema_version: 1\ncomponent:\n  - name: ghost\n    kind: aggregate\n    language: rust\n",
+        "schema_version: 7\ncomponent:\n  - name: ghost\n    kind: aggregate\n    language: rust\n",
     )
     .unwrap();
     let linted = lint_app(
@@ -504,4 +505,67 @@ fn lint_app_reads_the_config_file_and_reports_its_lints() {
         ),
         Err(BuildError::Io { .. })
     ));
+}
+
+/// Why: a host config lists no reactor, so the application's generated main has
+/// no module of a reactor's first implementation. An adapter that named one would
+/// stop every such application whose protos hold a reactor from compiling.
+#[test]
+fn an_application_of_a_host_config_has_no_adapter_of_a_reactor() {
+    let root = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-app-reactor"));
+    booking_app(&root);
+    let adapters = crate::disk::read_to_string(root.join("out/angzarr-adapters.rs")).unwrap();
+    assert!(adapters.contains("crate::default_order::"), "{adapters}");
+    for reactor in ["shipment_booker", "parcel_labeller"] {
+        assert!(!adapters.contains(reactor), "{reactor}: {adapters}");
+    }
+}
+
+/// Why: a reactor that nothing runs acts on nothing, and its author would wait
+/// for it. So the build names each that it leaves out, and no other component.
+#[test]
+fn an_application_of_a_host_config_names_each_reactor_that_it_leaves_out() {
+    let root = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-app-reactor-named"));
+    let told = booking_app(&root);
+    let warnings = told
+        .iter()
+        .filter(|line| line.starts_with("cargo:warning="));
+    let left_out = |reactor: &str| {
+        format!(
+            "cargo:warning=the reactor {reactor} was left out, and nothing will run it: a host \
+             config lists no reactor; run it in an application that registers its components \
+             itself"
+        )
+    };
+    assert_eq!(
+        warnings.collect::<Vec<_>>(),
+        [
+            &left_out("booking.v1.ShipmentBooker"),
+            &left_out("booking.v1.ParcelLabeller"),
+        ]
+    );
+}
+
+/// The booking application's layer, of a host config, into `root`'s `out`: what
+/// it tells Cargo.
+fn booking_app(root: &TestDir) -> angzarr_build::Told {
+    let config = root.join("angzarr.yaml");
+    crate::disk::write(
+        &config,
+        "schema_version: 7\
+         \ncomponent:\
+         \n  - name: order\
+         \n    kind: aggregate\
+         \n    language: rust\
+         \n",
+    )
+    .unwrap();
+    app_into(
+        &into(&real_fs(), &root.join("out")),
+        &config,
+        &["booking/v1/booking.proto"],
+        &Includes::embedded(&[&fixtures()]),
+        "1.0.0",
+    )
+    .unwrap()
 }

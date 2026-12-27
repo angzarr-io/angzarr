@@ -7,39 +7,38 @@
 //! There is no store-wide position (decision 14.35): ordering is per
 //! stream, and a migrated database keeps no trace of the released
 //! adapter's commit position.
-//!
-//! **Editions are per-stream forks**: an edition stream is forked by its
-//! fork event as its first own event, at or below main's head, and reads
-//! main below the fork; any other first write to it is refused
-//! `EditionNotForked`. The `Editions` port (listing, ending by
-//! enumeration) and `EditionKnown` are the store's too, and the suite's
-//! edition sections run on it.
 
-use std::borrow::Cow;
+use angzarr_ports::{SignedDuration, TimeLimit, WireTime};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use angzarr_ports::angzarr_proto::v1::{Cover, EventBook, EventPage, Sequence};
+use angzarr_ports::angzarr_proto::v1::{Cover, EventPage};
 use angzarr_ports::contract::{
-    append, at, command, correlated, edition_stream, main_stream, page, snapshot,
+    append, at, command, correlated, edition_stream, main_stream, page, put_snapshot, snapshot,
 };
-#[cfg(feature = "purge")]
 use angzarr_ports::DeadLetterStore;
 use angzarr_ports::Purge;
 use angzarr_ports::{
-    Arg, ChangeCursor, Changed, Changes, CommitNotify, CommitWait, EventStore, Export, ExportRow,
-    Migrations, Outbox, PositionKey, PositionStore, ReadByCorrelation, ReadStore, ReadUnit,
-    ReadUntilTime, Slice, SnapshotStore, StoreError, StreamRef, Watch,
+    Arg, Cause, CommitNotify, CommitWait, EventStore, Export, ExportRow, Mark, Migrations,
+    PositionKey, PositionStore, ReadStore, ReadUnit, ReadUntilTime, Slice, SnapshotStore,
+    StoreError, StreamRef, Watch, Write,
 };
 use prost::Message;
 use sqlx::migrate::Migrator;
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
-use sqlx::{ConnectOptions, Connection, Sqlite, TransactionManager};
+use sqlx::{ConnectOptions, Connection, Sqlite};
+use sqlx_core::transaction::TransactionManager;
 
-use super::{into_wal, pause, SqliteStore, BUSY_TIMEOUT, MIGRATOR};
-use crate::test_database::{database, open, open_existing, open_in_memory, Database};
+use super::{into_wal, SqliteStore, BUSY_TIMEOUT, MIGRATOR};
+use crate::connect::BackupTarget;
+use crate::test_database::pause;
+use crate::test_database::{
+    backup_at, copy, database, exists, make_dir, open, open_existing, open_in_memory, read, real,
+    write, Database,
+};
 use crate::{Damage, Integrity};
 use angzarr_ports::coded_diagnostic::code;
+use file_system::Fs;
 
 /// The `tasks` stream `n`, on the main timeline.
 fn stream(n: u8) -> StreamRef<'static> {
@@ -85,7 +84,7 @@ async fn pair(path: &Path) -> (SqliteStore, SqliteStore) {
     (a, b)
 }
 
-/// The base section, edition rules included.
+/// The base section.
 mod base {
     use super::*;
     angzarr_ports::store_contract!(
@@ -124,41 +123,13 @@ mod purge {
 }
 
 /// Without the `purge` feature the store refuses every purge and keeps the
-/// stream (the owner's rule, 2026-12-12: the port is visible, no code that
+/// stream (the owner's rule: the port is visible, no code that
 /// removes history ships).
 #[cfg(not(feature = "purge"))]
 mod purge_not_enabled {
     use super::*;
     angzarr_ports::store_contract!(
         purge_not_enabled,
-        #[tokio::test],
-        open_in_memory().await.unwrap()
-    );
-}
-
-mod editions {
-    use super::*;
-    angzarr_ports::store_contract!(
-        editions,
-        #[tokio::test],
-        open_in_memory().await.unwrap()
-    );
-}
-
-mod editions_on_a_file {
-    use super::*;
-    angzarr_ports::store_contract!(
-        editions,
-        #[tokio::test],
-        open(&database()).await.unwrap()
-    );
-}
-
-#[cfg(feature = "purge")]
-mod editions_purge {
-    use super::*;
-    angzarr_ports::store_contract!(
-        editions_purge,
         #[tokio::test],
         open_in_memory().await.unwrap()
     );
@@ -199,15 +170,6 @@ mod shared_handles_read_purge {
     );
 }
 
-mod read_forks {
-    use super::*;
-    angzarr_ports::store_contract!(
-        read_forks,
-        #[tokio::test],
-        open_in_memory().await.unwrap()
-    );
-}
-
 mod watch {
     use super::*;
     angzarr_ports::store_contract!(
@@ -231,19 +193,20 @@ mod until_time {
     );
 }
 
-mod correlation {
+mod list_streams {
     use super::*;
     angzarr_ports::store_contract!(
-        correlation,
+        list_streams,
         #[tokio::test],
         open_in_memory().await.unwrap()
     );
 }
 
-mod list_streams {
+#[cfg(feature = "purge")]
+mod list_streams_purge {
     use super::*;
     angzarr_ports::store_contract!(
-        list_streams,
+        list_streams_purge,
         #[tokio::test],
         open_in_memory().await.unwrap()
     );
@@ -263,24 +226,6 @@ mod processed_purge {
     use super::*;
     angzarr_ports::store_contract!(
         processed_purge,
-        #[tokio::test],
-        open_in_memory().await.unwrap()
-    );
-}
-
-mod outbox {
-    use super::*;
-    angzarr_ports::store_contract!(
-        outbox,
-        #[tokio::test],
-        open_in_memory().await.unwrap()
-    );
-}
-
-mod outbox_watch {
-    use super::*;
-    angzarr_ports::store_contract!(
-        outbox_watch,
         #[tokio::test],
         open_in_memory().await.unwrap()
     );
@@ -356,15 +301,6 @@ mod import_on_a_file {
     angzarr_ports::store_contract!(import, #[tokio::test], open(&database()).await.unwrap());
 }
 
-mod import_dead_letters {
-    use super::*;
-    angzarr_ports::store_contract!(
-        import_dead_letters,
-        #[tokio::test],
-        open_in_memory().await.unwrap()
-    );
-}
-
 mod import_watch {
     use super::*;
     angzarr_ports::store_contract!(
@@ -410,10 +346,31 @@ mod shared_handles_notify {
     );
 }
 
+mod follow {
+    use super::*;
+    angzarr_ports::store_contract!(follow, #[tokio::test], open_in_memory().await.unwrap());
+}
+
+#[cfg(feature = "purge")]
+mod follow_purge {
+    use super::*;
+    angzarr_ports::store_contract!(follow_purge, #[tokio::test], open_in_memory().await.unwrap());
+}
+
+mod follow_letters {
+    use super::*;
+    angzarr_ports::store_contract!(follow_letters, #[tokio::test], open_in_memory().await.unwrap());
+}
+
+mod follow_import {
+    use super::*;
+    angzarr_ports::store_contract!(follow_import, #[tokio::test], open_in_memory().await.unwrap());
+}
+
 /// Two stores over the same connections to one new file at `path`, as a
 /// host shares them between the stores it wants woken together.
 async fn sharing(path: &Path) -> (SqliteStore, SqliteStore) {
-    let held = crate::connect::to_write(path, &crate::connect::Settings::default())
+    let held = crate::connect::to_write(path, &crate::test_database::settings())
         .await
         .unwrap();
     (SqliteStore::over(held.clone()), SqliteStore::over(held))
@@ -462,30 +419,23 @@ async fn a_commit_wakes_only_the_followers_of_its_connections() {
 
 #[cfg(feature = "purge")]
 /// Why: every kind of commit is pushed, not only a step's write: a
-/// snapshot, a purge, a dead letter drained or removed, an outbox entry
-/// cleared, each wakes a wait armed before it.
+/// snapshot, a purge, each wakes a wait armed before it.
 #[tokio::test]
 async fn every_kind_of_commit_is_pushed() {
     let store = open_in_memory().await.unwrap();
     let s = stream(1);
     append(&store, s, 0, &[page(0, 1)]).await.unwrap();
     let mut wait = store.next_commit();
-    store.write_snapshot(s, &snapshot(0, "v1")).await.unwrap();
+    put_snapshot(&store, s, &snapshot(0, "v1")).await.unwrap();
     assert!(resolved(&mut wait), "a snapshot");
     let mut wait = store.next_commit();
-    store.purge(s, 1).await.unwrap();
+    store.purge(s, 1, &Default::default()).await.unwrap();
     assert!(resolved(&mut wait), "a purge");
     let mut wait = store.next_commit();
-    store.drain_dead_letters(s).await.unwrap();
-    assert!(resolved(&mut wait), "a drain");
-    let mut wait = store.next_commit();
-    store.remove_dead_letters(&[]).await.unwrap();
-    assert!(resolved(&mut wait), "a removal");
-    let mut wait = store.next_commit();
-    store.clear("a", &[]).await.unwrap();
-    assert!(resolved(&mut wait), "a clear");
-    let mut wait = store.next_commit();
-    assert!(store.purge(s, 7).await.is_err(), "a stale purge is refused");
+    assert!(
+        store.purge(s, 7, &Default::default()).await.is_err(),
+        "a stale purge is refused"
+    );
     assert!(!resolved(&mut wait), "and pushes nothing");
 }
 
@@ -493,37 +443,9 @@ async fn every_kind_of_commit_is_pushed() {
 fn beside(path: &Path, suffix: &str) -> u64 {
     let mut name = path.as_os_str().to_os_string();
     name.push(suffix);
-    std::fs::metadata(PathBuf::from(name)).map_or(0, |meta| meta.len())
-}
-
-/// Why: the change feed's cursor names the feed it was taken from (its
-/// identity) and where it stood; a cursor of another feed, or of a position
-/// the feed does not hold, is told to start over (`Overflow`) rather than
-/// served as if it were this feed's, whatever position it names.
-#[tokio::test]
-async fn a_cursor_of_another_feed_overflows_and_this_feeds_own_is_served() {
-    let path = database();
-    let store = open(&path).await.unwrap();
-    let mine = store.changes_cursor().await.unwrap();
-    append(&store, stream(1), 0, &[page(0, 1)]).await.unwrap();
-    let Changed::Streams { changes, .. } = store.changed_since(&mine, 10).await.unwrap() else {
-        panic!("a cursor of this feed is served");
-    };
-    assert_eq!(changes.len(), 1);
-    let (identity, head) = store.conn.exec().await.unwrap().feed().await.unwrap();
-    for foreign in [
-        ChangeCursor::at(identity.wrapping_add(1), head),
-        ChangeCursor::at(0, 1),
-        ChangeCursor::at(1, 1),
-    ] {
-        assert!(
-            matches!(
-                store.changed_since(&foreign, 10).await.unwrap(),
-                Changed::Overflow { .. }
-            ),
-            "a cursor of another feed is never served as this one's"
-        );
-    }
+    real()
+        .metadata(&PathBuf::from(name))
+        .map_or(0, |meta| meta.len)
 }
 
 /// Why: a read unit's own connection is read-only, and a read-only close
@@ -611,7 +533,7 @@ async fn close_closes_nothing_while_a_connection_is_still_out() {
     append(&store, stream(1), 0, &[page(0, 1)]).await.unwrap();
     let pool = store.conn().connections().held().calls.clone();
     let out = store.connection().await.unwrap();
-    let closing = tokio::spawn(store.close());
+    let closing = tokio::spawn(async move { store.close().await });
     for _ in 0..50 {
         tokio::task::yield_now().await;
     }
@@ -641,8 +563,8 @@ async fn a_closed_store_has_checkpointed_its_wal_when_close_returns() {
     store.close().await.unwrap();
     assert_eq!(beside(&path, "-wal"), 0, "checkpointed and removed");
     let copy = database();
-    std::fs::create_dir_all(copy.parent().unwrap()).unwrap();
-    std::fs::copy(&path, &*copy).unwrap();
+    make_dir(copy.parent().unwrap());
+    self::copy(&path, &copy);
     let reopened = open(&copy).await.unwrap();
     assert_eq!(
         pages(&reopened, stream(1)).await.len(),
@@ -650,6 +572,35 @@ async fn a_closed_store_has_checkpointed_its_wal_when_close_returns() {
         "the file alone holds both"
     );
     reopened.close().await.unwrap();
+}
+
+/// Why: a host hands an application an `Arc` of its store and keeps one
+/// (the owner's ruling: the host closes what it opened). Its
+/// close works through its shared handle, whoever else still holds one,
+/// and checkpoints the WAL as a close of the only handle does.
+#[tokio::test]
+async fn a_shared_store_closes_through_any_handle() {
+    let path = database();
+    let store = std::sync::Arc::new(open(&path).await.unwrap());
+    let elsewhere = std::sync::Arc::clone(&store);
+    append(&store, stream(1), 0, &[page(0, 1)]).await.unwrap();
+    assert!(beside(&path, "-wal") > 0, "the commit is in the WAL");
+    store.close().await.unwrap();
+    assert_eq!(beside(&path, "-wal"), 0, "checkpointed and removed");
+    drop(elsewhere);
+}
+
+/// Why: readiness names the store a wedged write is about by the store's
+/// own name (decision 14.164), so an operator finds the file: a store on
+/// a file is named by its path, one in memory `:memory:`.
+#[tokio::test]
+async fn a_store_is_named_by_its_file_or_as_in_memory() {
+    let path = database();
+    let store = open(&path).await.unwrap();
+    assert_eq!(store.name(), path.display().to_string());
+    store.close().await.unwrap();
+    let memory = open_in_memory().await.unwrap();
+    assert_eq!(memory.name(), crate::IN_MEMORY);
 }
 
 /// Why: a store in memory closes too, and a closed file can be opened
@@ -675,13 +626,76 @@ async fn what_was_written_survives_reopening_the_file() {
         append(&store, s, 0, &[page(0, 1), page(1, 2)])
             .await
             .unwrap();
-        store.write_snapshot(s, &snapshot(1, "v1")).await.unwrap();
+        put_snapshot(&store, s, &snapshot(1, "v1")).await.unwrap();
     }
     let store = open(&path).await.unwrap();
     assert_eq!(pages(&store, s).await, [page(0, 1), page(1, 2)]);
     assert_eq!(store.read_snapshot(s).await, Ok(Some(snapshot(1, "v1"))));
     assert_eq!(store.covers("tasks").await, Ok(covers(&[s])));
     drop(store);
+}
+
+/// A store's identity is made once,
+/// when it is created, and read back the same across a reopen; another
+/// store's is another, and an import makes the importing store's again.
+/// An ingester, which keeps its own position in its feed, tells one history
+/// from another by it: an identity made per open would have it read its
+/// feed over at every restart, and one an import kept would let it go on
+/// from the position of a history the store no longer has.
+#[tokio::test]
+async fn a_store_keeps_its_identity_and_an_import_makes_another() {
+    use angzarr_ports::{Import, ImportRow};
+    let path = database();
+    let made = open(&path).await.unwrap().identity().await.unwrap();
+    assert!(made.is_some(), "made when the store is created");
+    let reopened = open(&path).await.unwrap();
+    assert_eq!(
+        reopened.identity().await.unwrap(),
+        made,
+        "kept across a reopen"
+    );
+    let other_path = database();
+    let other = open(&other_path).await.unwrap();
+    assert_ne!(other.identity().await.unwrap(), made, "another store's");
+    let before = other.identity().await.unwrap();
+    let rows = [ImportRow::Page {
+        stream: stream(1).to_cover(),
+        page: Box::new(page(0, 1)),
+    }];
+    other.import(&rows).await.unwrap();
+    let after = other.identity().await.unwrap();
+    assert!(after.is_some());
+    assert_ne!(after, before, "an import makes it again");
+}
+
+/// Why (silent-error audit F2): an identity row that is not a UUID's
+/// sixteen bytes (its CHECK bypassed: damage) is the store's damage, never
+/// "no identity". A store answering none for it would have its
+/// ingesters asked under none, so they could no longer
+/// tell this history from another's, and the damage would go unreported.
+#[tokio::test]
+async fn an_identity_row_not_sixteen_bytes_is_damage_not_no_identity() {
+    let path = database();
+    open(&path).await.unwrap().close().await.unwrap();
+    let mut conn = SqliteConnectOptions::new()
+        .filename(&*path)
+        .connect()
+        .await
+        .unwrap();
+    sqlx::raw_sql(
+        "PRAGMA ignore_check_constraints = ON; UPDATE store_identity SET identity = x'010203'",
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    conn.close().await.unwrap();
+    let store = open(&path).await.unwrap();
+
+    let read = store.identity().await;
+    let Err(StoreError::Damaged { cause }) = read else {
+        panic!("damage, not {read:?}");
+    };
+    assert_eq!(cause.code, code!("bad-identity"));
 }
 
 #[tokio::test]
@@ -741,16 +755,16 @@ async fn a_write_holds_no_transaction_open_after_it_returns() {
     drop((a, b));
 }
 
-/// Leave on a connection of `store`'s what sqlx leaves behind when a call
-/// is cancelled inside `begin_with("BEGIN IMMEDIATE")`: the `BEGIN` ran,
-/// the driver counts the connection at depth 1, and no `Transaction`
-/// exists to roll it back; then give the connection back to the pool, as
-/// the dropped call does. No timing.
+/// Leave on a connection of `store`'s a transaction nobody owns: a
+/// `BEGIN IMMEDIATE` begun by hand, the driver counting the connection at
+/// depth 1, and no `Transaction` to roll it back; then give the
+/// connection back to the pool, as a host's code that let go of it would.
+/// No timing.
 async fn orphan(store: &SqliteStore) {
     let mut conn = store.connection().await.unwrap();
     <Sqlite as sqlx::Database>::TransactionManager::begin(
         &mut *conn,
-        Some("BEGIN IMMEDIATE".into()),
+        Some(sqlx::SqlSafeStr::into_sql_str("BEGIN IMMEDIATE")),
     )
     .await
     .unwrap();
@@ -769,10 +783,9 @@ async fn orphaned(path: &Path) -> SqliteStore {
     store
 }
 
-/// A client that cancels a call drops the handler's future inside sqlx's
-/// `begin_with`, leaving a real `BEGIN IMMEDIATE` open on a connection with
-/// no owner: unended, it would hold the file's write lock and refuse every
-/// later `begin_with` on that connection ("attempted to call begin_with at
+/// Why: a connection given back holding a `BEGIN IMMEDIATE` nobody owns
+/// would, unended, hold the file's write lock and refuse every later
+/// `begin_with` on that connection ("attempted to call begin_with at
 /// non-zero transaction depth"). The pool rolls it back as the connection
 /// comes back, so the next write lands.
 #[tokio::test]
@@ -787,9 +800,9 @@ async fn a_write_after_an_orphaned_transaction_lands() {
     drop(reopened);
 }
 
-/// The same, reached the way a client reaches it: a write future dropped
-/// after each successive poll, so some drops fall inside `begin_with` and
-/// some elsewhere in the write. After every one the next write lands.
+/// Why: a client that cancels a call drops the handler's future at any
+/// point, some drops falling inside `begin_with` and some elsewhere in the
+/// write: after every one the next write lands.
 #[tokio::test]
 async fn a_write_dropped_after_any_poll_leaves_the_next_write_landing() {
     let path = database();
@@ -829,12 +842,85 @@ async fn a_write_dropped_after_any_poll_leaves_the_next_write_landing() {
     drop(store);
 }
 
+/// Why: a call cancelled inside sqlx's `begin_with`, its `BEGIN
+/// IMMEDIATE` sent and its answer never read, must leave its connection
+/// outside any transaction and the file's write lock free, by sqlx alone:
+/// the store queues no rollback of its own as it lets a connection go
+/// (`returns::Taken`), and every other writer would wait on the lock until
+/// its busy timeout. sqlx 0.9 rolls such a `BEGIN` back on the
+/// connection's own thread (sqlx-sqlite 0.9.1, `Command::Begin`, its
+/// answer unacknowledged; and `Transaction::begin` queues a rollback as it
+/// drops).
+///
+/// The interleaving is forced, not hoped for: the watcher holds the write
+/// lock, so the holder's thread, running the `BEGIN IMMEDIATE`, waits in
+/// SQLite's busy handler and cannot answer; the first poll sends the
+/// command (the holder's command channel is empty, so the send completes
+/// at once) and is pending. The call is dropped there, then the lock let
+/// go: the `BEGIN` runs with nobody to read its answer. A `SELECT 1` on
+/// the holder, which ends no transaction, answers only after the holder's
+/// thread has finished with the `BEGIN`, so the checks after it see the
+/// outcome, whatever the timing.
+#[tokio::test]
+async fn a_begin_cancelled_before_its_answer_lets_go_of_the_write_lock() {
+    let path = database();
+    let mut holder = SqliteConnectOptions::new()
+        .filename(&path)
+        .create_if_missing(true)
+        .busy_timeout(Duration::from_secs(60))
+        .connect()
+        .await
+        .unwrap();
+    let mut watcher = raw(&path).await;
+    sqlx::query("PRAGMA busy_timeout = 0")
+        .execute(&mut watcher)
+        .await
+        .unwrap();
+    let lock = watcher.begin_with("BEGIN IMMEDIATE").await.unwrap();
+    {
+        let mut begin = std::pin::pin!(holder.begin_with("BEGIN IMMEDIATE"));
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        assert!(
+            std::future::Future::poll(begin.as_mut(), &mut cx).is_pending(),
+            "the BEGIN waits on the watcher's lock, unanswered"
+        );
+    }
+    lock.rollback().await.unwrap();
+    let one: i64 = sqlx::query_scalar("SELECT 1")
+        .fetch_one(&mut holder)
+        .await
+        .unwrap();
+    assert_eq!(one, 1);
+    assert!(
+        !holder.is_in_transaction(),
+        "the cancelled BEGIN left no transaction on its connection"
+    );
+    assert!(
+        !write_lock_held(&mut watcher).await,
+        "the cancelled BEGIN let go of the write lock"
+    );
+    drop(holder);
+}
+
+/// Whether another connection holds the file's write lock, as `conn`
+/// (busy timeout 0) finds it: its own `BEGIN IMMEDIATE` refused busy.
+async fn write_lock_held(conn: &mut SqliteConnection) -> bool {
+    match conn.begin_with("BEGIN IMMEDIATE").await {
+        Ok(tx) => {
+            tx.rollback().await.unwrap();
+            false
+        }
+        Err(sqlx::Error::Database(busy)) if busy.code().as_deref() == Some("5") => true,
+        Err(other) => panic!("not refused busy: {other}"),
+    }
+}
+
 /// Why: a connection given back to the pool inside a transaction nobody
 /// owns would be handed, still inside it, to the next call, whose
 /// `begin_with` is then refused for good (and whose reads would see the
 /// orphan's uncommitted writes). A store in memory has one connection, so
 /// the next call takes that very one: it finds it outside any transaction,
-/// the default `health` probe reports healthy, and a write lands.
+/// and a write lands.
 #[tokio::test]
 async fn a_connection_given_back_inside_a_transaction_is_rolled_back_before_reuse() {
     let s = stream(1);
@@ -847,7 +933,6 @@ async fn a_connection_given_back_inside_a_transaction_is_rolled_back_before_reus
         "given back outside any transaction"
     );
     drop(conn);
-    assert_eq!(store.health().await, Ok(()));
     assert_eq!(append(&store, s, 0, &[page(0, 1)]).await, Ok(1));
 }
 
@@ -965,61 +1050,24 @@ async fn two_handles_writing_one_stream_at_once_land_one_and_refuse_the_other() 
     drop((a, b));
 }
 
-// ------------------------------------------------------------- editions
-
-/// A write to an edition stream that no fork event forked is outside
-/// input to an unforked stream, refused `EditionNotForked`, and nothing is
-/// written, in the edition or in main.
-#[tokio::test]
-async fn a_write_to_an_edition_stream_is_refused_not_forked() {
-    let store = open_in_memory().await.unwrap();
-    let main = stream(1);
-    let what_if = edition_stream("tasks", 1, "what-if");
-    assert_eq!(
-        append(&store, what_if, 0, &[page(0, 1)]).await,
-        Err(StoreError::EditionNotForked {
-            stream: Box::new(what_if.to_cover())
-        })
-    );
-    assert_eq!(store.read(main, 0, None).await, Ok(Slice::default()));
-    assert_eq!(store.covers("tasks").await, Ok(vec![]));
-}
-
-/// An unforked edition stream reads as main's: its events, its head.
-#[tokio::test]
-async fn an_edition_stream_reads_as_main() {
-    let store = open_in_memory().await.unwrap();
-    let main = stream(1);
-    let what_if = edition_stream("tasks", 1, "what-if");
-    append(&store, main, 0, &[page(0, 1), page(1, 2)])
-        .await
-        .unwrap();
-    let read = store.read(what_if, 0, None).await.unwrap();
-    assert_eq!(read.pages, [page(0, 1), page(1, 2)]);
-    assert_eq!(read.next_sequence, 2);
-    assert_eq!(
-        store.covers("tasks").await,
-        Ok(covers(&[main])),
-        "not listed: it has no event of its own"
-    );
-}
+// ------------------------------------------------------------- plans
 
 /// How SQLite plans `read`, a read of one stream, a row per step of the
 /// plan, on a migrated database.
-async fn plan_of(path: &Path, read: &impl sea_query_binder::SqlxBinder) -> Vec<String> {
+async fn plan_of(path: &Path, read: &impl sea_query::QueryStatementWriter) -> Vec<String> {
     let mut conn = raw(path).await;
     let (sql, values) = crate::statements::sqlite(read);
-    let explain = format!("EXPLAIN QUERY PLAN {sql}");
-    let rows = sqlx::query_as_with::<_, (i64, i64, i64, String), _>(&explain, values)
-        .fetch_all(&mut conn)
-        .await
-        .unwrap();
+    let explain = format!("EXPLAIN QUERY PLAN {}", sql.as_str());
+    let rows =
+        sqlx::query_as_with::<_, (i64, i64, i64, String), _>(sqlx::AssertSqlSafe(explain), values)
+            .fetch_all(&mut conn)
+            .await
+            .unwrap();
     rows.into_iter().map(|(.., detail)| detail).collect()
 }
 
 /// A read of one stream finds the stream's rows by its key, whatever its
-/// edition: the whole key (aggregate, edition, root) or an index on what it
-/// asks for, never a search of the whole aggregate, whose cost grows with
+/// edition: the whole key (aggregate, edition, root), never a search of the whole aggregate, whose cost grows with
 /// every other stream of it (a resume, which reads each stream, would
 /// then grow with the square of their number).
 #[tokio::test]
@@ -1037,12 +1085,8 @@ async fn a_read_of_one_stream_searches_that_stream_alone() {
         ),
         ("of_command", crate::statements::of_command(what_if, id)),
         (
-            "of_correlation",
-            crate::statements::of_correlation(what_if, id),
-        ),
-        (
             "until",
-            crate::statements::until(what_if, &Default::default()),
+            crate::statements::until(what_if, Default::default()),
         ),
     ];
     for (name, read) in reads {
@@ -1055,11 +1099,97 @@ async fn a_read_of_one_stream_searches_that_stream_alone() {
         for step in on_events {
             assert!(
                 step.starts_with("SEARCH events USING ")
-                    && (step.contains("domain=? AND edition=? AND root=?")
-                        || step.contains("correlation_id=?")),
+                    && step.contains("domain=? AND edition=? AND root=?"),
                 "{name} reads more than its stream: {step} (plan {plan:?})"
             );
         }
+    }
+}
+
+/// Why: whoever lists the streams, of one aggregate or of all, as a catch-up of
+/// each stream behind does, asks for the one after the last, once per stream. That
+/// is found by the last one's whole key: were it searched by its aggregate alone,
+/// each would walk past every stream before it, and the listing would grow with
+/// the square of their number.
+#[tokio::test]
+async fn the_next_stream_is_found_by_the_key_of_the_last() {
+    let database = database();
+    drop(open(&database).await.unwrap());
+    let last = crate::statements::stream_key(edition_stream("tasks", 1, "what-if"));
+    let listings = [
+        (Some("tasks"), "(domain=? AND (edition,root)>(?,?))"),
+        (None, "((domain,edition,root)>(?,?,?))"),
+    ];
+    for (aggregate, by) in listings {
+        let next = crate::statements::stream_after(aggregate, Some(&last));
+        let plan = plan_of(&database, &next).await;
+        let listed: Vec<&String> = plan.iter().filter(|step| step.contains(" s ")).collect();
+        assert!(
+            matches!(listed[..], [step] if step.starts_with("SEARCH s USING ") && step.ends_with(by)),
+            "{aggregate:?}: {plan:?}"
+        );
+        assert!(
+            !plan.iter().any(|step| step.contains("TEMP B-TREE")),
+            "{aggregate:?}, sorted by the key itself: {plan:?}"
+        );
+    }
+}
+
+/// Why: a person lists one handler's letters: it reads those by an index,
+/// already in the order it answers in.
+#[tokio::test]
+async fn a_handlers_letters_are_found_by_an_index_and_not_by_reading_them_all() {
+    let database = database();
+    drop(open(&database).await.unwrap());
+    let listed = crate::statements::letters(Some("order-ledger"), None, None, 9);
+    let plan = plan_of(&database, &listed).await;
+    let index = "SEARCH dead_letters USING INDEX dead_letters_by_handler (handler=?)";
+    assert_eq!(plan, [index], "no sort beside it");
+}
+
+/// Why (BUS-STUCK-005): the dead letter to put back next is looked for beside
+/// each open store, whose dead letters after a long outage are many, each with
+/// its event whole: the first is found by the index alone, and so is each after
+/// it, with no letter read.
+#[tokio::test]
+async fn the_next_letter_that_can_pass_is_found_by_its_index_alone() {
+    let database = database();
+    drop(open(&database).await.unwrap());
+    let after = (
+        angzarr_ports::Timestamp::UNIX_EPOCH,
+        angzarr_ports::LetterId(3),
+    );
+    for after in [None, Some(after)] {
+        let next = crate::statements::next_passing(after);
+        let plan = plan_of(&database, &next).await;
+        let index = "SEARCH dead_letters USING COVERING INDEX dead_letters_that_can_pass";
+        assert_eq!(
+            plan,
+            [format!("{index} (passing_at>?)")],
+            "no sort beside it"
+        );
+    }
+}
+
+/// Why: whether a handler is suspended is read at its every turn, and
+/// suspensions of single streams may be many. Each place that would hold it
+/// there is looked up by its whole key; by a part of one, every turn of every
+/// handler would read them all.
+#[tokio::test]
+async fn whether_a_handler_is_suspended_is_read_by_whole_keys() {
+    let database = database();
+    drop(open(&database).await.unwrap());
+    let what_if = edition_stream("tasks", 1, "what-if");
+    let read = crate::statements::suspended("summary", what_if);
+    let plan = plan_of(&database, &read).await;
+    let on_state: Vec<_> = (plan.iter())
+        .filter(|step| step.contains("runtime_state"))
+        .collect();
+    let whole = "(kind=? AND domain=? AND edition=? AND root=? AND component=?)";
+    assert!(!on_state.is_empty(), "{plan:?}");
+    for step in on_state {
+        let by_key = step.starts_with("SEARCH ") && step.ends_with(whole);
+        assert!(by_key, "{step} (plan {plan:?})");
     }
 }
 
@@ -1169,8 +1299,7 @@ async fn an_export_never_writes_the_source() {
     append(&store, stream(1), 0, &[page(0, 1), page(1, 2)])
         .await
         .unwrap();
-    store
-        .write_snapshot(stream(1), &snapshot(1, "v1"))
+    put_snapshot(&store, stream(1), &snapshot(1, "v1"))
         .await
         .unwrap();
     let copy = path.with_file_name("copy.db");
@@ -1181,16 +1310,16 @@ async fn an_export_never_writes_the_source() {
         .await
         .unwrap();
     conn.close().await.unwrap();
-    let before = std::fs::read(&copy).unwrap();
-    let modified = std::fs::metadata(&copy).unwrap().modified().unwrap();
+    let before = read(&copy);
+    let modified = real().metadata(&copy).unwrap().modified;
     {
         let source = open_existing(&copy).await.unwrap().unwrap();
         let rows = source.export().await.unwrap();
         assert_eq!(rows.len(), 3, "two pages and a snapshot: {rows:?}");
     }
-    assert_eq!(std::fs::read(&copy).unwrap(), before, "the file's bytes");
+    assert_eq!(read(&copy), before, "the file's bytes");
     assert_eq!(
-        std::fs::metadata(&copy).unwrap().modified().unwrap(),
+        real().metadata(&copy).unwrap().modified,
         modified,
         "the file's modification time"
     );
@@ -1205,7 +1334,10 @@ async fn the_builds_migration_set_is_what_an_open_applies() {
     assert_eq!(build, store.migrations());
     assert_eq!(
         build.iter().map(|m| m.version).collect::<Vec<_>>(),
-        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+        [
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
+            25, 26
+        ]
     );
     let ledger = store.applied().await.unwrap();
     assert_eq!(
@@ -1244,7 +1376,8 @@ async fn migrated_in_rollback_mode(path: &Path) {
         .connect()
         .await
         .unwrap();
-    MIGRATOR.run(&mut conn).await.unwrap();
+    let latest = *build_versions().last().unwrap();
+    (crate::migrations::run_to(&mut conn, None, &MIGRATOR, latest).await).unwrap();
     conn.close().await.unwrap();
     assert_eq!(journal_mode(path).await, "delete");
 }
@@ -1254,7 +1387,7 @@ async fn reading_a_store_never_written_finds_nothing_and_creates_nothing() {
     let path = database();
     assert!(matches!(open_existing(&path).await, Ok(None)));
     assert_eq!(tasks_in(&path).await, Ok(vec![]));
-    assert!(!path.exists());
+    assert!(!exists(&path));
     let nested = database().join("no-such-directory").join("state.db");
     assert!(matches!(open_existing(&nested).await, Ok(None)));
 }
@@ -1262,7 +1395,7 @@ async fn reading_a_store_never_written_finds_nothing_and_creates_nothing() {
 #[tokio::test]
 async fn reading_what_is_there_but_no_database_fails() {
     let dir = database();
-    std::fs::create_dir(&dir).unwrap();
+    make_dir(&dir);
     let opened = open_existing(&dir).await.map(drop);
     assert_eq!(
         opened.map_err(|e| code(&e)),
@@ -1286,9 +1419,8 @@ async fn reading_finds_what_was_written() {
 #[cfg(unix)]
 #[tokio::test]
 async fn a_read_only_file_in_a_read_only_directory_opens_for_reading() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = database();
-    std::fs::create_dir(&dir).unwrap();
+    make_dir(&dir);
     let path = dir.join("state.db");
     let s = stream(1);
     // The writer stays open, so its WAL files stay: without them SQLite
@@ -1298,7 +1430,9 @@ async fn a_read_only_file_in_a_read_only_directory_opens_for_reading() {
     let writer = open(&path).await.unwrap();
     append(&writer, s, 0, &[page(0, 1)]).await.unwrap();
     let mode = |path: &Path, mode| {
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap()
+        real()
+            .set_permissions(path, os::Mode::from_bits(mode))
+            .unwrap()
     };
     mode(&path, 0o444);
     mode(&dir, 0o555);
@@ -1357,12 +1491,12 @@ async fn reading_a_database_with_no_ledger_migrates_it_backing_it_up_first() {
 async fn created(path: &Path) -> SqliteConnection {
     let conn = SqliteConnectOptions::new()
         .filename(path)
-        .busy_timeout(BUSY_TIMEOUT)
+        .busy_timeout(TimeLimit::from(BUSY_TIMEOUT).into())
         .create_if_missing(true)
         .connect()
         .await
         .unwrap();
-    assert_eq!(std::fs::metadata(path).unwrap().len(), 0);
+    assert_eq!(real().metadata(path).unwrap().len, 0);
     conn
 }
 
@@ -1387,7 +1521,9 @@ async fn reading_a_file_created_but_not_yet_migrated_migrates_it() {
 }
 
 /// A read meeting a file its writer is migrating waits on the writer's
-/// lock, then finds nothing to apply, and opens it current.
+/// lock, then finds nothing to apply, and opens it current. One that will not
+/// wait is told that the store is in use, and one that comes after the commit has
+/// nothing to wait for: none is told that the file is not the store's.
 #[tokio::test]
 async fn reading_a_file_its_writer_is_migrating_waits_for_the_commit() {
     let path = database();
@@ -1396,23 +1532,35 @@ async fn reading_a_file_its_writer_is_migrating_waits_for_the_commit() {
         .await
         .unwrap();
     let mut tx = writer.begin_with("BEGIN IMMEDIATE").await.unwrap();
-    MIGRATOR.run_direct(&mut *tx).await.unwrap();
+    let all = build_versions();
+    let latest = *all.last().unwrap();
+    let migrated = crate::migrations::brought_up(&mut tx, &MIGRATOR, &all, latest);
+    migrated.await.unwrap();
+
+    let impatient = crate::connect::Settings {
+        busy_timeout: SignedDuration::from_millis(100),
+        ..crate::test_database::settings()
+    };
+    let refused = crate::connect::to_read(&real(), &path, &impatient).await;
+    // SQLite's own word (SQLITE_BUSY): the lock was reached, not a pool that gave
+    // up before it asked.
+    match refused.map(drop).unwrap_err() {
+        StoreError::Unavailable { cause, .. } => {
+            assert_eq!(cause.args, sqlite_said(5, "database is locked"));
+        }
+        other => panic!("at the lock: {other:?}"),
+    }
     let (read, ()) = tokio::join!(open_existing(&path), async {
+        // Whichever of the two is first, the read opens it.
         pause(Duration::from_millis(50)).await;
         tx.commit().await.unwrap();
     });
-    let store = read.unwrap().expect("the database its writer made");
-    assert_eq!(store.covers("tasks").await, Ok(vec![]));
-    assert_eq!(versions(&store.applied().await.unwrap()), build_versions());
-    drop((store, writer));
-}
-
-#[tokio::test]
-async fn a_pause_lasts_as_long_as_it_says() {
-    let started = Instant::now();
-    pause(Duration::from_millis(30)).await;
-    assert!(started.elapsed() >= Duration::from_millis(30));
-    pause(Duration::ZERO).await;
+    for read in [read, open_existing(&path).await] {
+        let store = read.unwrap().expect("the database its writer made");
+        assert_eq!(store.covers("tasks").await, Ok(vec![]));
+        assert_eq!(versions(&store.applied().await.unwrap()), build_versions());
+    }
+    drop(writer);
 }
 
 /// Each way a database's applied migrations can disagree with this build's
@@ -1543,7 +1691,11 @@ fn every_migration_runs_inside_the_open_transaction() {
     for migration in MIGRATOR.iter() {
         assert!(!migration.no_tx, "{}", migration.version);
         assert!(
-            !migration.sql.to_ascii_lowercase().contains("journal_mode"),
+            !migration
+                .sql
+                .as_str()
+                .to_ascii_lowercase()
+                .contains("journal_mode"),
             "{}",
             migration.version
         );
@@ -1552,32 +1704,11 @@ fn every_migration_runs_inside_the_open_transaction() {
 
 // ----------------------------------------- an existing database, migrated
 //
-// The plan for a database the released adapter (annals-store-sql) made,
-// taskloom's above all:
-//
-// - 0001 and 0002 are kept byte for byte: sqlx records each applied
-//   migration's checksum, and refuses a database whose applied migrations
-//   differ from the build's (`the_released_migrations_are_unchanged`).
-// - A new 0003 adds what the ports need: the positions table (handler,
-//   stream, next), the outbox table (id, origin, message, in commit then
-//   put order), and nullable `correlation_id` and `recorded_at` columns on
-//   `events`, with their indexes (by correlation; by stream and
-//   `recorded_at`).
-// - A Rust backfill step, run under the same `BEGIN IMMEDIATE` as the
-//   migration, decodes each stored page once to fill those two columns
-//   (SQL cannot read protobuf), and records that it ran, so a reopen scans
-//   nothing again.
-// - Every open migrates, to read or to write (the owner, 2026-10-31),
-//   backing the store up beside it first: a released database read is
-//   migrated by the read.
-// - A new 0004 drops 0002's store-wide commit position (decision 14.35:
-//   ordering is per stream, there is no global position): the
-//   `commit_position` table and `events.position` (SQLite's DROP COLUMN,
-//   3.35 and later). 0002 itself stays, byte for byte.
-// - A new 0005 rekeys 0003's outbox per stream (owner ruling 2026-10-31:
-//   no outbox sequence), carrying what is pending; 0003 stays as released.
-// - A new 0006 adds the `dead_letters` table (owner ruling 2026-10-31, Q5:
-//   dead letters are durable); 0001 to 0005 stay as released.
+// Every open migrates, to read or to write (the owner's ruling), and backs the
+// store up beside it first. What each migration does is in
+// migrations/sqlite/README.md. sqlx refuses a database whose applied migrations
+// differ from the build's, so a shipped one stays byte for byte
+// (`the_released_migrations_are_unchanged`).
 
 /// The tables of the database at `path`, and the columns of its `events`,
 /// each sorted.
@@ -1635,39 +1766,13 @@ async fn a_migrated_database_keeps_no_store_wide_position() {
     );
 }
 
-/// The owner's ruling R3 (2026-12-10): an outbox entry is a component's
-/// own and is cleared by its writes, so no table follows the edition
-/// streams a write of one touched. A migrated database holds no
-/// `outbox_edition_streams`, nor its index or trigger.
-#[tokio::test]
-async fn a_migrated_database_keeps_no_outbox_edition_streams() {
-    let path = database();
-    drop(open(&path).await.unwrap());
-    let mut conn = raw(&path).await;
-    let named: Vec<String> =
-        sqlx::query_scalar("SELECT name FROM sqlite_master WHERE name LIKE 'outbox_edition%'")
-            .fetch_all(&mut conn)
-            .await
-            .unwrap();
-    conn.close().await.unwrap();
-    assert_eq!(named, Vec::<String>::new());
-}
+/// The oldest schema a store can be opened from: the one whose stamp first
+/// notes the store's format.
+const NOTED: u64 = crate::stamp::STAMPED_FROM;
 
-/// The released schema: migrations 0001 and 0002, as the released adapter
-/// applied them.
-fn released() -> Migrator {
-    Migrator {
-        migrations: Cow::Owned(MIGRATOR.iter().take(2).cloned().collect()),
-        ..Migrator::DEFAULT
-    }
-}
-
-/// A database at `path` exactly as the released adapter left it: migrated
-/// to 0002, in WAL, holding `tasks` stream 1 with two events of correlation
-/// `0xC1`, committed in one append at commit position 1 (so the position's
-/// one row says 2, the next). The position is populated as the released
-/// adapter left it, so the migration dropping it drops real data.
-async fn released_database(path: &Path) -> Vec<EventPage> {
+/// A connection to a new database at `path` as an earlier release left it, at
+/// [`NOTED`], in WAL, with nothing in it.
+async fn earlier_release(path: &Path) -> SqliteConnection {
     let mut conn = SqliteConnectOptions::new()
         .filename(path)
         .create_if_missing(true)
@@ -1678,25 +1783,33 @@ async fn released_database(path: &Path) -> Vec<EventPage> {
         .execute(&mut conn)
         .await
         .unwrap();
-    released().run(&mut conn).await.unwrap();
+    crate::migrations::run_to(&mut conn, None, &MIGRATOR, NOTED)
+        .await
+        .unwrap();
+    conn
+}
+
+/// A database at `path` as an earlier release left it, holding `tasks` stream
+/// 1 with two events of correlation `0xC1`.
+async fn released_database(path: &Path) -> Vec<EventPage> {
+    let mut conn = earlier_release(path).await;
     let written = vec![correlated(0, 1, 0xC1), correlated(1, 2, 0xC1)];
     for (n, page) in [1u8, 2].into_iter().zip(&written) {
+        let (correlation_id, recorded_at) = crate::statements::meta_columns(page);
         sqlx::query(
-            "INSERT INTO events (domain, edition, root, sequence, command_id, page, position) \
-             VALUES ('tasks', '', ?, ?, ?, ?, 1)",
+            "INSERT INTO events (domain, edition, root, sequence, command_id, page, \
+             correlation_id, recorded_at, wire) VALUES ('tasks', '', ?, ?, ?, ?, ?, ?, 1)",
         )
         .bind(vec![1u8; 16])
         .bind(i64::try_from(page.plain_sequence()).unwrap())
         .bind(command(n).as_bytes().to_vec())
         .bind(page.encode_to_vec())
+        .bind(correlation_id)
+        .bind(recorded_at)
         .execute(&mut conn)
         .await
         .unwrap();
     }
-    sqlx::query("UPDATE commit_position SET next = 2")
-        .execute(&mut conn)
-        .await
-        .unwrap();
     conn.close().await.unwrap();
     written
 }
@@ -1730,34 +1843,18 @@ fn the_released_migrations_are_unchanged() {
     );
 }
 
-/// A database the released adapter made opens migrated, its events served
+/// A database that an earlier release left opens migrated, its events served
 /// by every port as if this adapter had written them: the pages back as
-/// written, found by correlation and by time (the backfilled columns), no
-/// handler positioned, the outbox empty, the stream continuing at its own
-/// next sequence; and the released commit position gone, table and column.
+/// written, found by time, no handler positioned, the stream continuing at its
+/// own next sequence.
 #[tokio::test]
-async fn a_database_at_the_released_schema_opens_migrated_and_reads_its_events_by_correlation_and_time(
-) {
+async fn a_database_of_an_earlier_release_opens_migrated_and_reads_its_events_by_time() {
     let path = database();
     let written = released_database(&path).await;
     let s = stream(1);
     let store = open(&path).await.unwrap();
     assert_eq!(pages(&store, s).await, written, "the pages as written");
-    let books = store
-        .read_by_correlation(Some("tasks"), None, command(0xC1))
-        .await
-        .unwrap();
-    assert_eq!(
-        books,
-        [EventBook {
-            cover: Some(s.to_cover()),
-            pages: written.clone(),
-            snapshot: None,
-            next_sequence: Some(Sequence::at(2)),
-        }],
-        "by correlation"
-    );
-    let until = store.read_until_time(s, &at(0)).await.unwrap();
+    let until = store.read_until_time(s, at(0)).await.unwrap();
     assert_eq!(until.pages, written[..1], "by time: the prefix");
     assert_eq!(until.next_sequence, 2);
     let key = PositionKey {
@@ -1765,7 +1862,6 @@ async fn a_database_at_the_released_schema_opens_migrated_and_reads_its_events_b
         stream: s,
     };
     assert_eq!(store.position(key).await, Ok(0), "no handler positioned");
-    assert_eq!(store.pending(10).await, Ok(vec![]), "the outbox empty");
     let next = correlated(2, 3, 0xC1);
     assert_eq!(
         append(&store, s, 2, std::slice::from_ref(&next)).await,
@@ -1773,16 +1869,8 @@ async fn a_database_at_the_released_schema_opens_migrated_and_reads_its_events_b
         "the stream continues at its own next sequence"
     );
     drop(store);
-    assert_no_store_wide_position(&schema(&path).await);
-    // Reopened, nothing is migrated or filled again, and all of it holds.
+    // Reopened, nothing is migrated again, and all of it holds.
     let store = open(&path).await.unwrap();
-    assert_eq!(
-        store
-            .read_by_correlation(Some("tasks"), None, command(0xC1))
-            .await
-            .map(|books| books.len()),
-        Ok(1)
-    );
     assert_eq!(
         pages(&store, s).await,
         [written.as_slice(), &[next]].concat(),
@@ -1791,10 +1879,10 @@ async fn a_database_at_the_released_schema_opens_migrated_and_reads_its_events_b
     drop(store);
 }
 
-/// A released database read is migrated by the read (the owner,
-/// 2026-10-31: every open migrates), backed up first at its level.
+/// A database of an earlier release, read, is migrated by the read (the
+/// owner: every open migrates), backed up first at its level.
 #[tokio::test]
-async fn a_database_read_at_the_released_schema_is_migrated_backed_up_first() {
+async fn a_database_of_an_earlier_release_is_migrated_by_a_read_backed_up_first() {
     let path = database();
     let written = released_database(&path).await;
     let store = open_existing(&path).await.unwrap().unwrap();
@@ -1808,8 +1896,12 @@ async fn a_database_read_at_the_released_schema_is_migrated_backed_up_first() {
         .unwrap()
         .to_string_lossy()
         .into_owned();
-    assert!(name.starts_with("state.db.pre-2-"), "{name}");
-    assert_eq!(versions(&raw_ledger(&backups[0]).await), [1, 2]);
+    assert!(
+        name.starts_with(&format!("state.db.pre-{NOTED}-")),
+        "{name}"
+    );
+    let kept = versions(&raw_ledger(&backups[0]).await);
+    assert_eq!(kept, (1..=NOTED).collect::<Vec<_>>());
 }
 
 // --------------------------------------------------------------- integrity
@@ -1849,8 +1941,8 @@ async fn checking_a_read_only_store_waits_on_no_writer() {
     let mut read_only = SqliteStore::on(
         crate::connect::file(
             options,
-            crate::Backups::At(path.to_path_buf()),
-            &crate::connect::Settings::default(),
+            crate::Backups::At(path.to_path_buf(), Some(crate::test_database::backer())),
+            &crate::test_database::settings(),
         )
         .await
         .unwrap(),
@@ -1882,11 +1974,11 @@ async fn damage_index(path: &Path, index: &str, tamper: impl FnOnce(&mut [u8])) 
         .await
         .unwrap();
     conn.close().await.unwrap();
-    let mut bytes = std::fs::read(path).unwrap();
+    let mut bytes = read(path);
     let start = usize::try_from((root - 1) * page_size).unwrap();
     let end = start + usize::try_from(page_size).unwrap();
     tamper(&mut bytes[start..end]);
-    std::fs::write(path, bytes).unwrap();
+    write(path, bytes);
 }
 
 /// A file holding one stream of two events, its index then changed by
@@ -1959,7 +2051,7 @@ async fn a_check_that_cannot_run_is_a_failure_not_damage() {
     let checked = match crate::connect::file(
         options,
         crate::Backups::Skip,
-        &crate::connect::Settings::default(),
+        &crate::test_database::settings(),
     )
     .await
     {
@@ -1993,11 +2085,11 @@ async fn damaged_copy(tamper: impl FnOnce(&mut Vec<u8>)) -> Database {
         .unwrap();
     conn.close().await.unwrap();
     let copy = database();
-    std::fs::copy(&original, &copy).unwrap();
+    self::copy(&original, &copy);
     drop(original);
-    let mut bytes = std::fs::read(&copy).unwrap();
+    let mut bytes = read(&copy);
     tamper(&mut bytes);
-    std::fs::write(&copy, bytes).unwrap();
+    write(&copy, bytes);
     copy
 }
 
@@ -2015,7 +2107,7 @@ async fn open_damaged(
     tamper: impl FnOnce(&mut Vec<u8>),
 ) -> Vec<(Option<&'static str>, Vec<(&'static str, Arg)>)> {
     let path = damaged_copy(tamper).await;
-    let before = std::fs::read(&path).unwrap();
+    let before = read(&path);
     let mut found = Vec::new();
     for opened in [
         open_existing(&path).await.map(drop),
@@ -2028,7 +2120,7 @@ async fn open_damaged(
         };
         found.push((code(&error), args));
     }
-    assert_eq!(std::fs::read(&path).unwrap(), before, "an open changed it");
+    assert_eq!(read(&path), before, "an open changed it");
     found
 }
 
@@ -2047,7 +2139,7 @@ async fn a_file_that_is_no_database_is_damaged_however_it_is_opened() {
     .await;
     // SQLite's numeric code travels as the cause's `errno` (SQLITE_NOTADB),
     // and its text verbatim as `ext_err_txt`: a third party's error, kept
-    // as it said it (the owner's ruling, 2026-10-29).
+    // as it said it (the owner's ruling).
     for (code, args) in found {
         assert_eq!(code, Some(code!("damaged-file")));
         assert_eq!(args, sqlite_said(26, "file is not a database"));
@@ -2083,9 +2175,11 @@ async fn a_database_whose_schema_is_beyond_reading_is_damaged_however_it_is_open
 
 /// What `integrity_at` says of `path`, and that it left the file as it was.
 async fn checked_at(path: &Path) -> Result<Option<Integrity>, StoreError> {
-    let before = std::fs::read(path).unwrap();
-    let checked = crate::connect::integrity_at(path, &Default::default()).await;
-    assert_eq!(std::fs::read(path).unwrap(), before, "a check changed it");
+    let before = read(path);
+    let checked =
+        crate::connect::integrity_at(&crate::test_database::real(), path, &Default::default())
+            .await;
+    assert_eq!(read(path), before, "a check changed it");
     checked
 }
 
@@ -2171,6 +2265,56 @@ async fn every_problem_the_check_finds_is_reported() {
     assert_eq!(problems.len(), 2, "{problems:?}");
 }
 
+/// Why (owner ruling): a snapshot that cannot be written fails
+/// the whole step. The snapshot's row, refused by the database after the
+/// events' were inserted, takes the events and the position with it: one transaction, not a snapshot written after the commit.
+#[tokio::test]
+async fn a_write_whose_snapshot_the_database_refuses_lands_nothing() {
+    let path = database();
+    let store = open(&path).await.unwrap();
+    let mut conn = raw(&path).await;
+    sqlx::query(
+        "CREATE TRIGGER no_snapshots BEFORE INSERT ON snapshots \
+         BEGIN SELECT RAISE(ABORT, 'no snapshot is taken'); END",
+    )
+    .execute(&mut conn)
+    .await
+    .unwrap();
+    conn.close().await.unwrap();
+    let (s, source) = (stream(1), stream(2));
+    let (pages_of_it, taken) = ([page(0, 1)], snapshot(0, "v1"));
+    let marks = [angzarr_ports::Mark {
+        stream: source,
+        expected: 0,
+        next: 1,
+    }];
+    let written = store
+        .write(angzarr_ports::Write {
+            marks: &marks,
+            events: Some(angzarr_ports::Append {
+                stream: s,
+                expected: 0,
+                pages: &pages_of_it,
+                snapshot: Some(&taken),
+            }),
+            ..angzarr_ports::Write::by("stepper")
+        })
+        .await;
+    assert_eq!(
+        written.as_ref().map_err(code),
+        Err(Some(code!("unavailable"))),
+        "{written:?}"
+    );
+    assert_eq!(pages(&store, s).await, [], "no event");
+    let key = PositionKey {
+        handler: "stepper",
+        stream: source,
+    };
+    assert_eq!(store.position(key).await, Ok(0), "no position");
+    assert_eq!(store.read_snapshot(s).await, Ok(None));
+    drop(store);
+}
+
 // ------------------------------------------------------------------ purge
 
 /// Why: where purge is not enabled the refusal is the build's, decided
@@ -2186,7 +2330,10 @@ async fn a_purge_where_it_is_not_enabled_sends_no_statement() {
         .await
         .unwrap();
     let before = store.round_trips();
-    assert_eq!(store.purge(s, 2).await, Err(StoreError::PurgeNotEnabled));
+    assert_eq!(
+        store.purge(s, 2, &Default::default()).await,
+        Err(StoreError::PurgeNotEnabled)
+    );
     assert_eq!(store.round_trips(), before, "no statement sent");
     assert_eq!(pages(&store, s).await, [page(0, 1), page(1, 2)]);
 }
@@ -2200,7 +2347,7 @@ async fn refusing_to_delete_snapshots(path: &Path, s: StreamRef<'_>) -> SqliteSt
     append(&store, s, 0, &[page(0, 1), page(1, 2)])
         .await
         .unwrap();
-    store.write_snapshot(s, &snapshot(1, "v1")).await.unwrap();
+    put_snapshot(&store, s, &snapshot(1, "v1")).await.unwrap();
     let mut conn = raw(path).await;
     sqlx::query(
         "CREATE TRIGGER keep_snapshots BEFORE DELETE ON snapshots \
@@ -2236,7 +2383,7 @@ async fn a_purge_that_fails_part_way_deletes_nothing() {
     let path = database();
     let s = stream(1);
     let store = refusing_to_delete_snapshots(&path, s).await;
-    let purged = store.purge(s, 2).await;
+    let purged = store.purge(s, 2, &Default::default()).await;
     assert_eq!(
         purged.as_ref().map_err(code),
         Err(Some(code!("unavailable"))),
@@ -2256,8 +2403,8 @@ async fn impatient(path: &Path) -> SqliteStore {
     SqliteStore::on(
         crate::connect::file(
             options,
-            crate::Backups::At(path.to_path_buf()),
-            &crate::connect::Settings::default(),
+            crate::Backups::At(path.to_path_buf(), Some(crate::test_database::backer())),
+            &crate::test_database::settings(),
         )
         .await
         .unwrap(),
@@ -2282,14 +2429,15 @@ async fn a_purge_racing_an_append_waits_for_it_then_is_refused() {
     let writing = inserting(&path, &page(1, 2)).await;
 
     let hasty = impatient(&path).await;
-    let refused = hasty.purge(s, read).await;
+    let refused = hasty.purge(s, read, &Default::default()).await;
     assert_eq!(
         refused.as_ref().map_err(code),
         Err(Some(code!("unavailable"))),
         "{refused:?}"
     );
 
-    let (purged, ()) = tokio::join!(purger.purge(s, read), async {
+    let meta = Default::default();
+    let (purged, ()) = tokio::join!(purger.purge(s, read, &meta), async {
         pause(Duration::from_millis(20)).await;
         end(writing, true).await
     });
@@ -2300,7 +2448,11 @@ async fn a_purge_racing_an_append_waits_for_it_then_is_refused() {
     );
     assert_eq!(pages(&writer, s).await, [page(0, 1), page(1, 2)]);
     assert_eq!(writer.covers("tasks").await, Ok(covers(&[s])));
-    assert_eq!(purger.purge(s, 2).await, Ok(2), "re-read, purged");
+    assert_eq!(
+        purger.purge(s, 2, &Default::default()).await,
+        Ok(2),
+        "re-read, purged"
+    );
     assert_eq!(
         writer.covers("tasks").await,
         Ok(covers(&[s])),
@@ -2370,7 +2522,8 @@ fn holds_together(slice: &Slice) {
             .pages
             .last()
             .and_then(|p| p.meta.as_ref())
-            .and_then(|m| m.recorded_at),
+            .and_then(|m| m.recorded_at)
+            .and_then(|at| at.time()),
         "{slice:?}"
     );
 }
@@ -2413,7 +2566,10 @@ async fn a_read_outside_a_unit_is_one_moment_across_a_purge() {
             )
             .await
             .unwrap();
-            writer.purge(stream(1), head + 2).await.unwrap();
+            writer
+                .purge(stream(1), head + 2, &Default::default())
+                .await
+                .unwrap();
         }
     })
     .await;
@@ -2473,24 +2629,6 @@ mod read_on_file {
         on_file(writable, checks::a_read_unit_sees_the_store_as_it_began).await;
     }
 
-    #[tokio::test]
-    async fn a_read_unit_refuses_an_unknown_edition_and_reads_an_unforked_stream_as_main() {
-        on_file(
-            writable,
-            checks::a_read_unit_refuses_an_unknown_edition_and_reads_an_unforked_stream_as_main,
-        )
-        .await;
-    }
-
-    #[tokio::test]
-    async fn a_read_only_stores_read_unit_refuses_an_unknown_edition() {
-        on_file(
-            read_only_store,
-            checks::a_read_unit_refuses_an_unknown_edition_and_reads_an_unforked_stream_as_main,
-        )
-        .await;
-    }
-
     #[cfg(feature = "purge")]
     #[tokio::test]
     async fn a_read_unit_keeps_a_stream_purged_after_it_began() {
@@ -2544,7 +2682,7 @@ async fn a_writer_waits_on_no_open_read_unit() {
         let mut first = writable_reader.begin_read().await.unwrap();
         let mut second = read_only_reader.begin_read().await.unwrap();
         assert_eq!(append(&hasty, s, 0, &[page(0, 1)]).await, Ok(1));
-        assert_eq!(hasty.purge(s, 1).await, Ok(1));
+        assert_eq!(hasty.purge(s, 1, &Default::default()).await, Ok(1));
         assert_eq!(first.covers("tasks").await, Ok(vec![]));
         assert_eq!(second.read(s, 0, None).await, Ok(Slice::default()));
     }
@@ -2639,8 +2777,7 @@ async fn a_change_token_holds_across_a_write_rolled_back_elsewhere() {
 async fn a_change_token_changes_when_a_snapshot_is_written() {
     let store = open_in_memory().await.unwrap();
     let before = store.change_token().await.unwrap();
-    store
-        .write_snapshot(stream(1), &snapshot(0, "v1"))
+    put_snapshot(&store, stream(1), &snapshot(0, "v1"))
         .await
         .unwrap();
     assert_ne!(store.change_token().await, Ok(before));
@@ -2655,8 +2792,7 @@ async fn purging_snapshots_removes_every_one_and_counts_them() {
     let store = open_in_memory().await.unwrap();
     for n in 1..=3 {
         append(&store, stream(n), 0, &[page(0, n)]).await.unwrap();
-        store
-            .write_snapshot(stream(n), &snapshot(0, "v1"))
+        put_snapshot(&store, stream(n), &snapshot(0, "v1"))
             .await
             .unwrap();
     }
@@ -2685,9 +2821,9 @@ async fn purging_an_empty_snapshot_table_removes_none() {
 async fn a_stream_snapshots_again_after_a_purge() {
     let store = open_in_memory().await.unwrap();
     let kept = snapshot(0, "v1");
-    store.write_snapshot(stream(1), &kept).await.unwrap();
+    put_snapshot(&store, stream(1), &kept).await.unwrap();
     store.purge_snapshots().await.unwrap();
-    store.write_snapshot(stream(1), &kept).await.unwrap();
+    put_snapshot(&store, stream(1), &kept).await.unwrap();
     assert_eq!(store.read_snapshot(stream(1)).await, Ok(Some(kept)));
 }
 
@@ -2716,7 +2852,7 @@ fn every_open_is_a_send_future() {
 fn every_purge_is_a_send_future() {
     drop(send(async {
         let store = open_in_memory().await?;
-        store.purge(stream(1), 0).await
+        store.purge(stream(1), 0, &Default::default()).await
     }));
 }
 
@@ -2753,67 +2889,124 @@ fn every_change_token_is_a_send_future() {
     }));
 }
 
-// ------------------------------------------------- forks and round trips
+// ------------------------------------------------- round trips
 
-/// A fork lands at its fork sequence, its own page's sequence, main's head
-/// or below it; past main's head it is a conflict. Once forked, a
-/// second fork is refused; main is never forked into; an empty write
-/// to an unforked edition stream checks main's head and writes nothing.
+/// Why (STORE-FORMAT-001, C-1810): a newer release may bring a file to its
+/// own form while this one has it open, by a migration or by a first write in
+/// a newer wire package. A write in the old form after that would be misread,
+/// so nothing is written, whatever the write; nor where the newer form has no
+/// stamp that this release can read, which no later try would find either.
 #[tokio::test]
-async fn a_fork_lands_at_or_below_mains_head_once() {
-    use angzarr_ports::contract::created_page;
-    let store = open_in_memory().await.unwrap();
-    let main = stream(1);
-    append(&store, main, 0, &[page(0, 1), page(1, 2)])
+async fn a_store_that_a_newer_release_updated_is_not_written() {
+    let places = Places::default();
+    for updated in [
+        "INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time) \
+         VALUES (9999, 'from a newer build', TRUE, x'00', 0)",
+        "UPDATE wire_stamp SET newest = newest + 1",
+        "ALTER TABLE wire_stamp RENAME TO formats",
+        "ALTER TABLE wire_stamp RENAME COLUMN newest TO latest",
+        "ALTER TABLE _sqlx_migrations RENAME COLUMN version TO number",
+    ] {
+        let path = places.next();
+        let store = open(&path).await.unwrap();
+        append(&store, stream(1), 0, &[page(0, 1)]).await.unwrap();
+        tamper(&path, updated).await;
+        let mark = Mark {
+            stream: stream(1),
+            expected: 0,
+            next: 1,
+        };
+        let refused = [
+            append(&store, stream(1), 1, &[page(1, 2)]).await.err(),
+            store.write(Write::marks("view", &[mark])).await.err(),
+            store.probe().await.err(),
+            store.rewrite_to_current().await.err(),
+        ];
+        let codes = refused.each_ref().map(|e| e.as_ref().map(StoreError::code));
+        assert_eq!(
+            codes,
+            [Some("ANGZARR_REASON_STORE_FORMAT_CHANGED"); 4],
+            "{updated}"
+        );
+        assert_eq!(store.head(stream(1)).await.unwrap().next_sequence, 1);
+        let view = PositionKey {
+            handler: "view",
+            stream: stream(1),
+        };
+        assert_eq!(store.position(view).await, Ok(0));
+        store.close().await.unwrap();
+    }
+}
+
+/// Why (C-1220): the listing reads no event, so an event that is damaged keeps
+/// no reader from seeing which streams there are, its own among them; and one
+/// whose only event it is is told from a deleted one all the same.
+#[cfg(feature = "purge")]
+#[tokio::test]
+async fn a_damaged_event_keeps_no_stream_out_of_the_listing() {
+    use angzarr_ports::{ListStreams as _, Purge as _};
+    let path = database();
+    let store = open(&path).await.unwrap();
+    for (root, events) in [(1, 1), (2, 1), (3, 2), (4, 2)] {
+        let pages: Vec<_> = (0..events).map(|at| page(at, 1)).collect();
+        append(&store, stream(root), 0, &pages).await.unwrap();
+    }
+    store
+        .purge(stream(4), 2, &Default::default())
         .await
         .unwrap();
-    let late = edition_stream("tasks", 1, "late");
-    assert_eq!(
-        append(&store, late, 3, &[created_page(3)]).await,
-        Err(StoreError::conflict(late, 3, 2)),
-        "past main's head"
+    tamper(&path, "UPDATE events SET page = x'ff'").await;
+    let read = store.read(stream(1), 0, None).await;
+    assert!(
+        matches!(read, Err(StoreError::Unreadable { .. })),
+        "{read:?}"
     );
-    assert_eq!(append(&store, late, 2, &[]).await, Ok(2), "an empty write");
-    assert_eq!(
-        append(&store, late, 1, &[]).await,
-        Err(StoreError::conflict(late, 1, 2))
-    );
-    let early = edition_stream("tasks", 1, "early");
-    assert_eq!(
-        append(&store, early, 1, &[created_page(1)]).await,
-        Ok(2),
-        "below main's head"
-    );
-    assert_eq!(
-        pages(&store, early).await,
-        [page(0, 1), created_page(1)],
-        "main below the fork, then its own"
-    );
-    assert_eq!(
-        append(&store, early, 2, &[created_page(2)]).await,
-        Err(StoreError::edition_already_forked(early))
-    );
-    assert_eq!(
-        append(&store, main, 2, &[created_page(2)]).await,
-        Err(StoreError::EditionNameRequired)
-    );
-    assert_eq!(append(&store, early, 2, &[page(2, 3)]).await, Ok(3));
-    assert_eq!(pages(&store, main).await, [page(0, 1), page(1, 2)]);
+    let listed = [(1, 1), (2, 1), (3, 2)].map(|(root, head)| (stream(root).to_cover(), head));
+    assert_eq!(store.list_streams(None).await, Ok(listed.to_vec()));
 }
 
 /// Every statement a handle sends is counted, `BEGIN` and `COMMIT`
-/// included: a write of one event to a stream is six (`BEGIN`, its head,
-/// the insert, the change feed's row and its trim, `COMMIT`); a read of it
-/// from 0 is one. There is no
+/// included: a write of one event to a stream is four (`BEGIN`, its head,
+/// the insert, `COMMIT`); a read of it from 0 is one. There is no
 /// store-wide position to raise (decision 14.35).
 #[tokio::test]
 async fn a_handle_counts_the_statements_it_sends() {
     let store = open_in_memory().await.unwrap();
     assert_eq!(store.round_trips(), 0);
     append(&store, stream(1), 0, &[page(0, 1)]).await.unwrap();
-    assert_eq!(store.round_trips(), 6);
+    assert_eq!(store.round_trips(), 4);
     store.read(stream(1), 0, None).await.unwrap();
-    assert_eq!(store.round_trips(), 7);
+    assert_eq!(store.round_trips(), 5);
+}
+
+/// Why: every command and every handled event is one write, so a statement
+/// more in judging it is paid on each. What a step costs is what it holds:
+/// `BEGIN` and `COMMIT`; two for its events,
+/// as above; one a mark, which moves it; two for a state, its version and
+/// itself.
+#[tokio::test]
+async fn a_step_is_judged_by_the_statements_that_land_it() {
+    let store = open_in_memory().await.unwrap();
+    let (trigger, own) = (stream(1), stream(2));
+    append(&store, trigger, 0, &[page(0, 1)]).await.unwrap();
+    let mark_of = |stream, expected| Mark {
+        stream,
+        expected,
+        next: expected + 1,
+    };
+    let cost = async |write: Write<'_>| {
+        let before = store.round_trips();
+        store.write(write).await.unwrap();
+        store.round_trips() - before
+    };
+    let marks = [mark_of(trigger, 0)];
+    assert_eq!(cost(Write::marks("wallet", &marks)).await, 3, "a mark");
+    let (marks, first) = ([mark_of(trigger, 1)], [page(0, 1)]);
+    let step = Write {
+        marks: &marks,
+        ..Write::append("wallet", own, 0, &first)
+    };
+    assert_eq!(cost(step).await, 5, "a whole step");
 }
 
 /// Why: a read to the end, from any sequence, is the range and the head
@@ -2851,305 +3044,206 @@ async fn a_read_to_the_end_of_an_empty_stream_has_head_zero() {
     }
 }
 
-// ---------------------------------------------- the outbox, per stream
-//
-// Owner ruling 2026-10-31 (Q7): the outbox orders by each stream's own event
-// sequence, with no outbox sequence and no order across streams. 0005 drops
-// 0003's `outbox.seq INTEGER PRIMARY KEY AUTOINCREMENT` (0003 stays as
-// released) and keys each entry by the stream its write appends to and
-// that write's first sequence, then its place in the write.
-
-/// The columns of the outbox at `path`, sorted, and whether SQLite counts
-/// for it (an AUTOINCREMENT in its definition, or a row of its in
-/// `sqlite_sequence`, which outlives 0003's table).
-async fn outbox_schema(path: &Path) -> (Vec<String>, bool) {
-    let mut conn = raw(path).await;
-    let columns = sqlx::query_scalar("SELECT name FROM pragma_table_info('outbox') ORDER BY name")
-        .fetch_all(&mut conn)
-        .await
-        .unwrap();
-    let definition: String = sqlx::query_scalar(
-        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'outbox'",
-    )
-    .fetch_one(&mut conn)
-    .await
-    .unwrap();
-    let counters: Vec<String> =
-        sqlx::query_scalar("SELECT name FROM sqlite_sequence WHERE name = 'outbox'")
-            .fetch_all(&mut conn)
-            .await
-            .unwrap_or_default();
-    conn.close().await.unwrap();
-    let counted = definition.to_ascii_uppercase().contains("AUTOINCREMENT") || !counters.is_empty();
-    (columns, counted)
-}
-
-/// A migrated store's outbox keeps no sequence of its own: no `seq`
-/// column, no AUTOINCREMENT counter; an entry is keyed by its write's
-/// stream and sequence.
-#[tokio::test]
-async fn the_outbox_keeps_no_sequence_of_its_own() {
-    let path = database();
-    drop(open(&path).await.unwrap());
-    let (columns, counted) = outbox_schema(&path).await;
-    assert!(!columns.iter().any(|c| c == "seq"), "{columns:?}");
-    assert!(!counted, "no AUTOINCREMENT counter");
-    for keyed in ["domain", "stream_edition", "root", "sequence", "place"] {
-        assert!(columns.iter().any(|c| c == keyed), "{keyed}: {columns:?}");
-    }
-}
-
-/// Entries pending in a database at 0004, keyed by 0003's `seq`, stay
-/// pending once 0005 has run, in their order, under no stream (their
-/// writes' streams were never recorded).
-#[tokio::test]
-async fn pending_entries_survive_the_outbox_rekeying() {
-    let path = database();
-    let mut conn = SqliteConnectOptions::new()
-        .filename(&*path)
-        .create_if_missing(true)
-        .connect()
-        .await
-        .unwrap();
-    Migrator {
-        migrations: Cow::Owned(MIGRATOR.iter().take(4).cloned().collect()),
-        ..Migrator::DEFAULT
-    }
-    .run(&mut conn)
-    .await
-    .unwrap();
-    let entries = [
-        angzarr_ports::contract::entry(3, "a", 1),
-        angzarr_ports::contract::entry(1, "b", 2),
-    ];
-    for entry in &entries {
-        sqlx::query("INSERT INTO outbox (id, origin, message, edition) VALUES (?, ?, ?, NULL)")
-            .bind(entry.id.as_bytes().to_vec())
-            .bind(&entry.origin)
-            .bind(entry.message.encode_to_vec())
-            .execute(&mut conn)
-            .await
-            .unwrap();
-    }
-    conn.close().await.unwrap();
-    let store = open(&path).await.unwrap();
-    // Written before entries kept their trigger: each names none.
-    let untriggered = entries.map(|entry| angzarr_ports::OutboxEntry {
-        trigger: Default::default(),
-        ..entry
-    });
-    assert_eq!(store.pending(10).await, Ok(untriggered.to_vec()));
-    drop(store);
-    assert!(
-        !outbox_schema(&path).await.0.iter().any(|c| c == "seq"),
-        "rekeyed"
-    );
-}
-
-/// Owner ruling 2026-10-31 on angzarr-ports' FLAG(O7): a write that
-/// appends no events but writes outbox entries (a policy's step) orders
-/// them on its trigger's stream, at the triggering event's sequence (the
-/// position it moves to, less one), then by their order in the write. The
-/// step's write is forced to land before the write of an earlier event of
-/// that stream, and still drains after it.
-#[tokio::test]
-async fn a_policy_steps_entries_order_on_its_triggers_stream() {
-    use angzarr_ports::contract::entry;
-    use angzarr_ports::{Mark, OutboxEntry, Write};
-    let store = open_in_memory().await.unwrap();
-    let a = main_stream("a", 1);
-    let appended = |at: u64, entries: &'static [u8]| {
-        let entries: Vec<OutboxEntry> = entries.iter().map(|n| entry(*n, "a", 1)).collect();
-        (at, entries)
-    };
-    let (at0, e0) = appended(0, &[10]);
-    let pages = [page(at0, 1)];
-    store
-        .write(Write {
-            outbox: &e0,
-            ..Write::append(a.aggregate, a, at0, &pages)
-        })
-        .await
-        .unwrap();
-    // The step for the event at sequence 2, landing first: its position on
-    // `a` moves to 3.
-    let step = [entry(30, "a", 1), entry(31, "a", 1)];
-    let marks = [Mark {
-        stream: a,
-        expected: 0,
-        next: 3,
-    }];
-    store
-        .write(Write {
-            marks: &marks,
-            outbox: &step,
-            ..Write::by("a")
-        })
-        .await
-        .unwrap();
-    let (at1, e1) = appended(1, &[20]);
-    let pages = [page(at1, 1), page(at1 + 1, 1)];
-    store
-        .write(Write {
-            outbox: &e1,
-            ..Write::append(a.aggregate, a, at1, &pages)
-        })
-        .await
-        .unwrap();
-    let pending = store.pending(10).await.unwrap();
-    let ids: Vec<_> = pending
-        .iter()
-        .filter(|e| e.origin == "a")
-        .map(|e| e.id)
-        .collect();
-    assert_eq!(
-        ids,
-        [
-            entry(10, "a", 1).id,
-            entry(20, "a", 1).id,
-            step[0].id,
-            step[1].id
-        ],
-        "on a's sequence: 0, 1, then the step's trigger at 2, in write order"
-    );
-}
-
 // ------------------------------------------------- dead letters, durable
-//
-// Owner ruling 2026-10-31 (Q5): dead letters are durable. 0006 adds the
-// `dead_letters` table, keyed by the stream a letter is about, its place
-// there (a sequence or a command id) and its component; 0001 to 0005 stay
-// as released.
 
-/// A database at 0005, holding events, opens migrated (backed up first),
-/// and keeps a dead letter written to it across a reopen.
+/// Why (Q5, C-1155): an operator finds an unhandled event, and how often it
+/// was tried, after the process that failed on it is gone.
 #[tokio::test]
-async fn a_database_before_dead_letters_opens_migrated_and_keeps_them() {
-    use angzarr_ports::contract::dead_letter;
-    use angzarr_ports::{DeadLetterAt, DeadLetterStore, Mark, Write};
+async fn a_dead_letter_is_kept_and_counted_on_across_a_reopen() {
+    use angzarr_ports::contract::{every_letter, fails, put_failure};
     let path = database();
-    let mut conn = SqliteConnectOptions::new()
-        .filename(&*path)
-        .create_if_missing(true)
-        .connect()
-        .await
-        .unwrap();
-    into_wal(&mut conn, crate::connect::WAL_ATTEMPTS)
-        .await
-        .unwrap();
-    Migrator {
-        migrations: Cow::Owned(MIGRATOR.iter().take(5).cloned().collect()),
-        ..Migrator::DEFAULT
-    }
-    .run(&mut conn)
-    .await
-    .unwrap();
-    conn.close().await.unwrap();
-    let s = stream(1);
-    {
+    let failure = fails(stream(1), 0, 3, 1);
+    for tries in [3, 6] {
         let store = open(&path).await.unwrap();
-        append(&store, s, 0, &[page(0, 1)]).await.unwrap();
+        put_failure(&store, "wallet", &failure).await.unwrap();
+        store.close().await.unwrap();
+        let store = open(&path).await.unwrap();
+        let mut letter = failure.letter("wallet", 1);
+        letter.failures = tries;
+        assert_eq!(every_letter(&store).await, [letter]);
+        store.close().await.unwrap();
     }
-    let store = open(&path).await.unwrap();
-    assert_eq!(versions(&store.applied().await.unwrap()), build_versions());
-    let letter = dead_letter(s, DeadLetterAt::Command(command(9)), "wallet", 3);
+}
+
+/// Why (C-1159, C-1477): a letter with no count, or a count with no letter,
+/// is an event reported wrongly for good. A write that dies between its
+/// statements and its commit leaves neither its letter nor its tries, and
+/// leaves the letter of a position it was moving.
+#[tokio::test]
+async fn a_failure_dropped_inside_its_write_leaves_neither_letter_nor_count() {
+    use crate::sqlite::stall::{Point, Then};
+    use angzarr_ports::contract::{every_letter, fails, put, put_failure};
+    let (store, stall) = open_in_memory().await.unwrap().stalled();
+    let s = stream(1);
+    let failure = fails(s, 0, 3, 1);
+    let mut kept = vec![];
+    for _ in 0..2 {
+        let held = stall.arm(Point::Write, Then::Continue);
+        let mut write = Box::pin(put_failure(&store, "wallet", &failure));
+        tokio::select! {
+            _ = &mut write => panic!("not held"),
+            () = held.reached.notified() => {}
+        }
+        drop(write);
+        assert_eq!(every_letter(&store).await, kept);
+        put_failure(&store, "wallet", &failure).await.unwrap();
+        kept = every_letter(&store).await;
+    }
+    assert_eq!(kept[0].failures, 6, "the two that landed");
+    let held = stall.arm(Point::Write, Then::Continue);
     let key = PositionKey {
         handler: "wallet",
         stream: s,
     };
-    let marks = [Mark {
-        stream: s,
-        expected: 0,
-        next: 1,
-    }];
-    store
-        .write(Write {
-            marks: &marks,
-            dead_letters: std::slice::from_ref(&letter),
-            ..Write::by("wallet")
-        })
+    let mut handled = Box::pin(put(&store, key, 1));
+    tokio::select! {
+        _ = &mut handled => panic!("not held"),
+        () = held.reached.notified() => {}
+    }
+    drop(handled);
+    assert_eq!(every_letter(&store).await, kept, "still not handled");
+}
+
+/// What a store with one dead letter, on stream 1, answers for it once its row
+/// is `damaged`.
+async fn read_damaged(damaged: &str) -> StoreError {
+    use angzarr_ports::contract::{fails, put_failure};
+    let path = database();
+    {
+        let store = open(&path).await.unwrap();
+        let failure = fails(stream(1), 0, 1, 1);
+        put_failure(&store, "wallet", &failure).await.unwrap();
+    }
+    let mut conn = raw(&path).await;
+    let damage = format!("UPDATE dead_letters SET {damaged}");
+    sqlx::query(sqlx::AssertSqlSafe(damage))
+        .execute(&mut conn)
         .await
         .unwrap();
-    drop(store);
+    conn.close().await.unwrap();
     let store = open(&path).await.unwrap();
-    assert_eq!(
-        store.dead_letters(s).await,
-        Ok(vec![letter]),
-        "kept on the file"
-    );
-    assert_eq!(store.position(key).await, Ok(1));
+    let listed = store.letters(None, None, None, 9).await;
+    listed.expect_err(damaged)
+}
+
+/// The column that `cause` says is damaged.
+#[track_caller]
+fn damaged_column(cause: &Cause) -> &str {
+    assert_eq!(cause.code, "angzarr-store-sqlite-bad-column", "{cause:?}");
+    match &cause.args[..] {
+        [("column", Arg::Str(column))] => column.as_str(),
+        args => panic!("the column alone: {args:?}"),
+    }
 }
 
 /// A stored letter that does not decode is the port's
-/// `DeadLetterUnreadable`, naming its stream: never an empty answer.
+/// `DeadLetterUnreadable`, naming its stream and the column: never an empty
+/// answer, nor one with a value made up for the damaged one, which an operator
+/// would act on, nor a store that is away, which he would wait for.
 #[tokio::test]
 async fn an_undecodable_dead_letter_is_unreadable() {
-    use angzarr_ports::contract::dead_letter;
-    use angzarr_ports::{DeadLetterAt, DeadLetterStore, Write};
-    let path = database();
-    let s = stream(1);
-    {
-        let store = open(&path).await.unwrap();
-        let letter = dead_letter(s, DeadLetterAt::Sequence(0), "wallet", 1);
-        store
-            .write(Write {
-                dead_letters: &[letter],
-                ..Write::by("wallet")
-            })
-            .await
-            .unwrap();
+    for (damaged, column) in [
+        ("event = x'ff'", "event"),
+        // An event without a sequence.
+        ("event = x''", "event"),
+        ("event = 7", "event"),
+        ("first_at = x'ff'", "first_at"),
+        ("latest_at = 'now'", "latest_at"),
+        ("latest_why = x'ff'", "latest_why"),
+        ("handler = x'ff'", "handler"),
+        ("handler_kind = 0", "handler_kind"),
+        ("handler_kind = 99", "handler_kind"),
+        ("handler_kind = 1099511627776", "handler_kind"),
+        ("handler_kind = 'policy'", "handler_kind"),
+        ("first_why_kind = 'refusal'", "first_why_kind"),
+        ("latest_why_kind = 'refusal'", "latest_why_kind"),
+        ("latest_why_kind = x'ff'", "latest_why_kind"),
+        ("failures = 4294967296", "failures"),
+        ("failures = 2.5", "failures"),
+        ("id = -1", "id"),
+    ] {
+        let refused = read_damaged(damaged).await;
+        assert_eq!(refused.stream(), Some(&stream(1).to_cover()), "{damaged}");
+        let StoreError::DeadLetterUnreadable { reason, .. } = &refused else {
+            panic!("{damaged}: {refused:?}");
+        };
+        assert_eq!(damaged_column(reason), column, "{damaged}");
     }
-    let mut conn = raw(&path).await;
-    sqlx::query("UPDATE dead_letters SET letter = x'ff'")
-        .execute(&mut conn)
-        .await
-        .unwrap();
-    conn.close().await.unwrap();
-    let store = open(&path).await.unwrap();
-    let refused = store.dead_letters(s).await.unwrap_err();
-    assert!(
-        matches!(refused, StoreError::DeadLetterUnreadable { .. }),
-        "{refused:?}"
-    );
-    assert_eq!(refused.stream(), Some(&s.to_cover()));
 }
 
-/// A stored place that is neither a sequence's eight bytes nor a command
-/// id's sixteen is the port's `DeadLetterUnreadable`, its cause this
-/// adapter's `angzarr-store-sqlite-bad-dead-letter-place`.
+/// Why: where the damage is in what names its stream, there is no stream to
+/// name; it is damage all the same, not a store that is away.
 #[tokio::test]
-async fn a_bad_dead_letter_place_is_unreadable() {
-    use angzarr_ports::contract::dead_letter;
-    use angzarr_ports::{DeadLetterAt, DeadLetterStore, Write};
-    let path = database();
-    let s = stream(1);
-    {
-        let store = open(&path).await.unwrap();
-        let letter = dead_letter(s, DeadLetterAt::Sequence(0), "wallet", 1);
-        store
-            .write(Write {
-                dead_letters: &[letter],
-                ..Write::by("wallet")
-            })
-            .await
-            .unwrap();
+async fn a_dead_letter_whose_streams_name_is_damaged_is_damage() {
+    for (damaged, column) in [
+        ("domain = x'ff'", "domain"),
+        ("edition = x'ff'", "edition"),
+        ("root = 7", "root"),
+    ] {
+        let refused = read_damaged(damaged).await;
+        let StoreError::Damaged { cause } = &refused else {
+            panic!("{damaged}: {refused:?}");
+        };
+        assert_eq!(damaged_column(cause), column, "{damaged}");
     }
-    let mut conn = raw(&path).await;
-    sqlx::query("UPDATE dead_letters SET at = x'0102'")
-        .execute(&mut conn)
+}
+
+/// A store whose stream 1 has an event and a snapshot, once the snapshot's row
+/// is `damaged` ("<column> = ..").
+async fn holding_damaged(damaged: &str) -> (Database, SqliteStore) {
+    let path = database();
+    let store = open(&path).await.unwrap();
+    append(&store, stream(1), 0, &[page(0, 1)]).await.unwrap();
+    put_snapshot(&store, stream(1), &snapshot(0, "v1"))
         .await
         .unwrap();
+    let mut conn = raw(&path).await;
+    let damage = format!("UPDATE snapshots SET {damaged}");
+    let damage = sqlx::query(sqlx::AssertSqlSafe(damage));
+    let done = damage.execute(&mut conn).await.unwrap();
+    assert_eq!(done.rows_affected(), 1, "{damaged}");
     conn.close().await.unwrap();
-    let store = open(&path).await.unwrap();
-    let StoreError::DeadLetterUnreadable { reason, .. } = store.dead_letters(s).await.unwrap_err()
-    else {
-        panic!("not unreadable");
+    (path, store)
+}
+
+/// Why: a value of a type that the store does not write there will be no other
+/// on the next try. Answered as a store that is away, it would hold up every
+/// command to its stream, and never be logged and passed over as a snapshot
+/// that cannot be read is (C-1603). The error names the column, and the store that
+/// holds it is no worse for it: it is written, and opened again.
+#[tokio::test]
+async fn a_snapshot_of_another_type_is_unreadable() {
+    for (column, value) in [("snapshot", "7"), ("wire", "x'ff'")] {
+        let damaged = format!("{column} = {value}");
+        let (path, store) = holding_damaged(&damaged).await;
+        let written = append(&store, stream(2), 0, &[page(0, 1)]).await;
+        assert_eq!(written, Ok(1), "{damaged}");
+        let again = open(&path).await.expect(&damaged);
+        for store in [store, again] {
+            let refused = store.read_snapshot(stream(1)).await.expect_err(&damaged);
+            assert_eq!(refused.stream(), Some(&stream(1).to_cover()), "{damaged}");
+            let StoreError::Unreadable { reason, .. } = &refused else {
+                panic!("{damaged}: {refused:?}");
+            };
+            assert_eq!(damaged_column(reason), column, "{damaged}");
+        }
+    }
+}
+
+/// Why: a row of another type leaves the stamp's newest unreadable, for the
+/// stamp takes it from the row. What the other rows say still holds: the store
+/// of a newer release is refused, as before.
+#[tokio::test]
+async fn a_newer_store_with_a_damaged_row_is_still_refused() {
+    let (path, store) = holding_damaged("wire = x'ff'").await;
+    store.close().await.unwrap();
+    tamper(&path, "UPDATE events SET wire = 2").await;
+    let refused = open(&path).await.map(drop);
+    let newer = StoreError::WireNewerThanBuild {
+        stamped: 2,
+        build: 1,
     };
-    assert_eq!(reason.code, code!("bad-dead-letter-place"));
-    assert_eq!(
-        reason.args,
-        [("kind", Arg::Uint(0)), ("length", Arg::Uint(2))]
-    );
+    assert_eq!(refused, Err(newer));
 }
 
 // --------------------------------- migrations and backups, through the ports
@@ -3189,15 +3283,18 @@ async fn raw_ledger(path: &Path) -> Vec<angzarr_ports::AppliedMigration> {
 /// share one).
 fn backups_of(path: &Path) -> Vec<PathBuf> {
     let prefix = format!("{}.pre-", path.file_name().unwrap().to_string_lossy());
-    let mut found: Vec<PathBuf> = std::fs::read_dir(path.parent().unwrap())
+    let (fs, dir) = (real(), path.parent().unwrap());
+    let mut found: Vec<PathBuf> = fs
+        .read_dir(dir)
         .unwrap()
-        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .into_iter()
+        .map(|entry| dir.join(entry.name))
         .filter(|p| {
             p.file_name()
                 .is_some_and(|n| n.to_string_lossy().starts_with(&prefix))
         })
         .collect();
-    found.sort_by_key(|p| std::fs::metadata(p).and_then(|m| m.modified()).ok());
+    found.sort_by_key(|p| fs.metadata(p).map(|m| m.modified).ok());
     found
 }
 
@@ -3213,14 +3310,16 @@ fn reversible_build() -> &'static Migrator {
                 version,
                 description.clone(),
                 MigrationType::ReversibleUp,
-                format!("CREATE TABLE {table} (x)").into(),
+                sqlx::SqlSafeStr::into_sql_str(sqlx::AssertSqlSafe(format!(
+                    "CREATE TABLE {table} (x)"
+                ))),
                 false,
             ));
             set.push(Migration::new(
                 version,
                 description,
                 MigrationType::ReversibleDown,
-                format!("DROP TABLE {table}").into(),
+                sqlx::SqlSafeStr::into_sql_str(sqlx::AssertSqlSafe(format!("DROP TABLE {table}"))),
                 false,
             ));
         }
@@ -3249,7 +3348,7 @@ impl Places {
 /// `migrator`, and close it.
 async fn with_content(path: &Path, migrator: &'static Migrator) {
     let store = SqliteStore::on(
-        crate::migrations::open_writing(path, migrator, true, &crate::connect::Settings::default())
+        crate::migrations::open_writing(path, migrator, true, &crate::test_database::settings())
             .await
             .unwrap(),
         migrator,
@@ -3262,7 +3361,10 @@ async fn with_content(path: &Path, migrator: &'static Migrator) {
 /// Run `sql` on the store at `path`, on a connection of the test's own.
 async fn tamper(path: &Path, sql: &str) {
     let mut conn = raw(path).await;
-    sqlx::query(sql).execute(&mut conn).await.unwrap();
+    sqlx::query(sqlx::AssertSqlSafe(sql))
+        .execute(&mut conn)
+        .await
+        .unwrap();
     conn.close().await.unwrap();
 }
 
@@ -3292,24 +3394,14 @@ impl angzarr_ports::contract::OpenFixture for Opens {
         crate::migrations::build(self.migrator)
     }
 
-    /// At the released schema, 0001 and 0002, holding the content.
+    /// As an earlier release left it, holding the content.
     async fn older(&self) -> PathBuf {
         let path = self.places.next();
-        let mut conn = SqliteConnectOptions::new()
-            .filename(&path)
-            .create_if_missing(true)
-            .connect()
-            .await
-            .unwrap();
-        sqlx::query("PRAGMA journal_mode = WAL")
-            .execute(&mut conn)
-            .await
-            .unwrap();
-        released().run(&mut conn).await.unwrap();
+        let mut conn = earlier_release(&path).await;
         let (stream, pages) = angzarr_ports::contract::migration_content();
         for (n, page) in (1u8..).zip(&pages) {
             sqlx::query(
-                "INSERT INTO events (domain, edition, root, sequence, command_id, page, position) \
+                "INSERT INTO events (domain, edition, root, sequence, command_id, page, wire) \
                  VALUES (?, '', ?, ?, ?, ?, 1)",
             )
             .bind(stream.aggregate)
@@ -3361,15 +3453,15 @@ impl angzarr_ports::contract::OpenFixture for Opens {
 
     async fn open(&self, at: &PathBuf) -> Result<SqliteStore, StoreError> {
         if self.reading {
-            crate::migrations::open_reading(at, self.migrator, &crate::connect::Settings::default())
+            crate::migrations::open_reading(at, self.migrator, &crate::test_database::settings())
                 .await
-                .map(|held| SqliteStore::on(held.expect("the store is there"), self.migrator))
+                .map(|held| SqliteStore::on(held, self.migrator))
         } else {
             crate::migrations::open_writing(
                 at,
                 self.migrator,
                 true,
-                &crate::connect::Settings::default(),
+                &crate::test_database::settings(),
             )
             .await
             .map(|held| SqliteStore::on(held, self.migrator))
@@ -3395,7 +3487,7 @@ struct Backups {
 
 impl angzarr_ports::contract::BackupFixture for Backups {
     type Store = SqliteStore;
-    type Target = PathBuf;
+    type Target = BackupTarget;
 
     async fn store(&self) -> SqliteStore {
         let path = self.places.next();
@@ -3403,22 +3495,22 @@ impl angzarr_ports::contract::BackupFixture for Backups {
         open(&path).await.unwrap()
     }
 
-    fn vacant(&self) -> PathBuf {
-        self.places.next().with_file_name("backup.db")
+    fn vacant(&self) -> BackupTarget {
+        backup_at(self.places.next().with_file_name("backup.db"))
     }
 
-    async fn occupied(&self) -> PathBuf {
+    async fn occupied(&self) -> BackupTarget {
         let path = self.places.next().with_file_name("backup.db");
-        std::fs::write(&path, b"keep").unwrap();
-        path
+        write(&path, b"keep");
+        backup_at(path)
     }
 
-    async fn occupied_intact(&self, target: &PathBuf) -> bool {
-        std::fs::read(target).is_ok_and(|kept| kept == b"keep")
+    async fn occupied_intact(&self, target: &BackupTarget) -> bool {
+        real().read(&target.path).is_ok_and(|kept| kept == b"keep")
     }
 
-    async fn open_backup(&self, target: &PathBuf) -> Result<SqliteStore, StoreError> {
-        open(target).await
+    async fn open_backup(&self, target: &BackupTarget) -> Result<SqliteStore, StoreError> {
+        open(&target.path).await
     }
 }
 
@@ -3535,10 +3627,10 @@ async fn an_open_told_not_to_migrate_refuses_a_store_with_migrations_pending() {
     let before = raw_ledger(&at).await;
     let refusing = Settings {
         migrate: Migrate::Refuse,
-        ..Settings::default()
+        ..crate::test_database::settings()
     };
     let written = to_write(&at, &refusing).await.map(drop);
-    let read = to_read(&at, &refusing).await.map(drop);
+    let read = to_read(&real(), &at, &refusing).await.map(drop);
     for refused in [written, read] {
         assert!(
             matches!(refused, Err(StoreError::MigrationsPending { pending }) if pending > 0),
@@ -3547,7 +3639,7 @@ async fn an_open_told_not_to_migrate_refuses_a_store_with_migrations_pending() {
     }
     assert_eq!(raw_ledger(&at).await, before, "nothing applied");
     assert_eq!(backups_of(&at), Vec::<PathBuf>::new(), "no backup taken");
-    to_write(&at, &Settings::default())
+    to_write(&at, &crate::test_database::settings())
         .await
         .unwrap()
         .close()
@@ -3564,12 +3656,12 @@ async fn a_backup_before_a_migration_goes_where_the_host_says() {
     use angzarr_ports::contract::OpenFixture;
     let opens = Opens::new(&MIGRATOR, false);
     let elsewhere = database();
-    std::fs::create_dir_all(elsewhere.parent().unwrap()).unwrap();
+    make_dir(elsewhere.parent().unwrap());
     let dir = elsewhere.parent().unwrap().to_path_buf();
     let (into, skipped) = (opens.older().await, opens.older().await);
     let into_dir = Settings {
         backups: Backup::Into(dir.clone()),
-        ..Settings::default()
+        ..crate::test_database::settings()
     };
     to_write(&into, &into_dir).await.unwrap().close().await;
     assert_eq!(backups_of(&into), Vec::<PathBuf>::new(), "none beside it");
@@ -3577,11 +3669,45 @@ async fn a_backup_before_a_migration_goes_where_the_host_says() {
     assert_eq!(backups_of(&moved).len(), 1, "one in the host's directory");
     let skipping = Settings {
         backups: Backup::Skip,
-        ..Settings::default()
+        ..crate::test_database::settings()
     };
     to_write(&skipped, &skipping).await.unwrap().close().await;
     assert_eq!(backups_of(&skipped), Vec::<PathBuf>::new(), "none taken");
     assert_eq!(backups_of(&moved).len(), 1, "and none in the directory");
+}
+
+/// Why: the backup before a migration is named by the host's time and
+/// made on its filesystem, never the store's own clock or disk. Given
+/// none, the store is migrated with no backup (the owner's ruling): the
+/// backup is the host's to ask for, and a host that hands no backer has
+/// not. Guards a migration refused for want of a backer, and a backup
+/// taken on the store's own clock or disk in its stead.
+#[tokio::test]
+async fn a_store_opened_with_no_backer_is_migrated_and_nothing_is_written_beside_it() {
+    use crate::connect::{to_write, Settings};
+    use angzarr_ports::contract::OpenFixture;
+    let opens = Opens::new(&MIGRATOR, false);
+    let older = opens.older().await;
+    assert!(raw_ledger(&older).await.len() < build_versions().len());
+    let unbacked = Settings {
+        backer: None,
+        ..crate::test_database::settings()
+    };
+    to_write(&older, &unbacked).await.unwrap().close().await;
+    let applied: Vec<u64> = (raw_ledger(&older).await.iter())
+        .map(|r| r.version)
+        .collect();
+    assert_eq!(applied, build_versions(), "every migration applied");
+    assert_eq!(backups_of(&older), Vec::<PathBuf>::new(), "none taken");
+    let own = older.file_name().unwrap().to_string_lossy().into_owned();
+    let beside: Vec<String> = real()
+        .read_dir(older.parent().unwrap())
+        .unwrap()
+        .into_iter()
+        .map(|entry| entry.name.to_string_lossy().into_owned())
+        .filter(|name| ![own.clone(), format!("{own}-wal"), format!("{own}-shm")].contains(name))
+        .collect();
+    assert_eq!(beside, Vec::<String>::new(), "nothing written beside it");
 }
 
 /// This build's set is the migrator's, none with a down, so no undo past
@@ -3627,10 +3753,12 @@ async fn the_ledger_is_sqlxs_record_read_whole() {
         .as_secs() as i64;
     for row in &ledger {
         assert!(row.success, "{row:?}");
-        assert!((row.installed_on.seconds - now).abs() < 120, "{row:?}");
+        assert!((row.installed_on.as_second() - now).abs() < 120, "{row:?}");
     }
     assert!(
-        ledger.iter().any(|r| r.execution_time > Duration::ZERO),
+        ledger
+            .iter()
+            .any(|r| r.execution_time > SignedDuration::ZERO),
         "{ledger:?}"
     );
     drop(store);
@@ -3651,7 +3779,7 @@ async fn a_backup_runs_on_a_read_only_store() {
     read_only(&path, true);
     let store = open_existing(&path).await.unwrap().unwrap();
     let dest = path.with_file_name("copy.db");
-    let backed = store.backup(&dest).await;
+    let backed = store.backup(&backup_at(&dest)).await;
     drop(store);
     read_only(&path, false);
     assert_eq!(backed, Ok(()));
@@ -3665,7 +3793,9 @@ async fn a_backup_whose_destination_cannot_be_made_is_refused_with_the_systems_w
     use angzarr_ports::Backup;
     let store = open_in_memory().await.unwrap();
     let dest = database().join("no-such-directory").join("copy.db");
-    let StoreError::BackupUncreatable { cause, .. } = store.backup(&dest).await.unwrap_err() else {
+    let StoreError::BackupUncreatable { cause, .. } =
+        store.backup(&backup_at(&dest)).await.unwrap_err()
+    else {
         panic!("not refused as a backup that cannot be created");
     };
     assert_eq!(cause.code, code!("backup-uncreatable"));
@@ -3673,7 +3803,7 @@ async fn a_backup_whose_destination_cannot_be_made_is_refused_with_the_systems_w
         cause.args.first(),
         Some(&("path", Arg::Str(dest.display().to_string())))
     );
-    assert!(!dest.exists());
+    assert!(!exists(&dest));
 }
 
 /// A store's ledger is read at its path without opening it, so nothing is
@@ -3682,16 +3812,17 @@ async fn a_backup_whose_destination_cannot_be_made_is_refused_with_the_systems_w
 async fn a_ledger_is_read_at_a_path_migrating_nothing() {
     let path = database();
     assert_eq!(
-        crate::connect::ledger_at(&path, &Default::default()).await,
+        crate::connect::ledger_at(&crate::test_database::real(), &path, &Default::default()).await,
         Ok(None)
     );
-    assert!(!path.exists());
+    assert!(!exists(&path));
     released_database(&path).await;
-    let ledger = crate::connect::ledger_at(&path, &Default::default())
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(versions(&ledger), [1, 2]);
+    let ledger =
+        crate::connect::ledger_at(&crate::test_database::real(), &path, &Default::default())
+            .await
+            .unwrap()
+            .unwrap();
+    assert_eq!(versions(&ledger), (1..=NOTED).collect::<Vec<_>>());
     assert_eq!(raw_ledger(&path).await, ledger, "migrated by nothing");
     assert_eq!(
         backups_of(&path),
@@ -3700,134 +3831,92 @@ async fn a_ledger_is_read_at_a_path_migrating_nothing() {
     );
 }
 
-#[cfg(feature = "purge")]
-mod changes {
-    use std::path::PathBuf;
-    use std::sync::Mutex;
-
-    use angzarr_ports::contract::changes::ChangesFixture;
-
-    use super::*;
-
-    /// A database file of its own, its handles connections to it, reopened
-    /// from the file; and the files of the other stores it made.
-    struct File {
-        path: crate::test_database::Database,
-        _held: Mutex<Vec<SqliteStore>>,
-        others: Mutex<Vec<crate::test_database::Database>>,
-    }
-
-    impl File {
-        fn new() -> File {
-            File {
-                path: database(),
-                _held: Mutex::new(Vec::new()),
-                others: Mutex::new(Vec::new()),
-            }
-        }
-
-        fn at(&self) -> PathBuf {
-            self.path.to_path_buf()
-        }
-    }
-
-    impl ChangesFixture for File {
-        type Store = SqliteStore;
-
-        async fn handle(&self) -> SqliteStore {
-            open(&self.at()).await.expect("the database opens")
-        }
-
-        async fn another(&self) -> SqliteStore {
-            let other = database();
-            let store = open(&other).await.expect("another database opens");
-            self.others.lock().unwrap().push(other);
-            store
-        }
-
-        async fn expire(&self) {
-            // Seventy thousand touches in one statement: past what the
-            // feed keeps.
-            let store = self.handle().await;
-            let aged = "INSERT INTO changes (domain, edition, root, purged) \
-                 SELECT 'aging', '', x'01010101010101010101010101010101', 0 FROM \
-                 (WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 70000) \
-                  SELECT i FROM n)";
-            let mut ex = store.conn.exec().await.unwrap();
-            sqlx::query(aged)
-                .execute(&mut *ex.conn)
-                .await
-                .expect("the feed is aged");
-            ex.execute(crate::statements::trim())
-                .await
-                .expect("and trimmed");
-        }
-
-        async fn reopen(&self) -> SqliteStore {
-            self.handle().await
-        }
-    }
-
-    angzarr_ports::changes_contract!(#[tokio::test], File::new());
-    angzarr_ports::changes_contract!(retention, #[tokio::test], File::new());
-    angzarr_ports::changes_contract!(editions, #[tokio::test], File::new());
+/// Why: a host with one filesystem for everything (a re-rooted one, whose
+/// paths are not the disk's) opens its store where that filesystem places
+/// it, and names the directory of its backups as that filesystem does:
+/// the backup is then beside the store. Guards the way angzarr-embedded-host's
+/// `run` opens its store.
+#[tokio::test]
+async fn a_backup_into_the_stores_directory_is_beside_it_on_a_re_rooted_filesystem() {
+    use crate::connect::{placed, to_write, Backer, Backup, Settings};
+    use file_system::Rooted;
+    use std::sync::Arc;
+    let rooted = Arc::new(Rooted::temp().unwrap());
+    let dir = Path::new("/stores");
+    rooted.create_dir_all(dir, os::Mode::DIR).unwrap();
+    let on_disk = placed(&*rooted, &dir.join("state.db")).unwrap();
+    released_database(&on_disk).await;
+    let settings = Settings {
+        backups: Backup::Into(dir.to_path_buf()),
+        backer: Some(Backer {
+            fs: Arc::clone(&rooted) as Arc<dyn Fs>,
+            ..crate::test_database::backer()
+        }),
+        ..Settings::default()
+    };
+    to_write(&on_disk, &settings).await.unwrap().close().await;
+    assert_eq!(backups_of(&on_disk).len(), 1);
 }
 
-/// A store that can serve a read is healthy: a probe that failed a working
-/// store would take a good daemon out of service.
+/// Why: the host is in control of every file the store touches: it, or a
+/// test, sees and replaces each by the filesystem it hands in. Guards a
+/// path form that looks on the real disk instead (it would find a store
+/// the host's filesystem does not have, or miss one it does) and a backup
+/// made there. What SQLite opens itself, the database and its log, it opens
+/// where the filesystem says the path is.
 #[tokio::test]
-async fn a_working_store_is_healthy() {
-    let path = database();
-    let store = open(&path).await.unwrap();
-    assert_eq!(store.health().await, Ok(()));
-}
+async fn every_file_the_store_touches_is_on_the_filesystem_the_host_gives() {
+    use crate::connect::{integrity_at, ledger_at, to_read, wire_stamp_at, Backer, Settings};
+    use angzarr_ports::Backup;
+    use file_system::{Call, Recording, Rooted};
+    use std::sync::Arc;
+    let rooted = Arc::new(Rooted::temp().unwrap());
+    let fs = Arc::new(Recording::over(Arc::clone(&rooted) as Arc<dyn Fs>));
+    let plain = Settings::default();
 
-/// The health probe must go to the backing file: a database whose events
-/// table is gone answers unavailable, not healthy, so the daemon reports
-/// the persistence it cannot use.
-#[tokio::test]
-async fn a_store_whose_database_is_broken_is_unavailable() {
-    let path = database();
-    let store = open(&path).await.unwrap();
-    tamper(&path, "DROP TABLE events").await;
-    assert!(
-        matches!(store.health().await, Err(StoreError::Unavailable { .. })),
-        "a broken database is unavailable"
-    );
-}
+    // On the real disk, and not on the host's filesystem: there is none.
+    let unseen = database();
+    released_database(&unseen).await;
+    let before = raw_ledger(&unseen).await;
+    assert!(to_read(&*fs, &unseen, &plain).await.unwrap().is_none());
+    assert_eq!(ledger_at(&*fs, &unseen, &plain).await, Ok(None));
+    assert_eq!(integrity_at(&*fs, &unseen, &plain).await, Ok(None));
+    assert_eq!(wire_stamp_at(&*fs, &unseen, &plain).await, Ok(None));
+    assert_eq!(raw_ledger(&unseen).await, before, "left as it was");
 
-/// Why: readiness counts every component's letters in one call
-/// (`letter_counts`), so one letter whose bytes no longer decode must not
-/// fail the count of every other: each component's readiness would be
-/// unanswerable. It is counted against the component it is kept under, as
-/// the receiver, and every other letter counted as ever.
-#[tokio::test]
-async fn one_undecodable_letter_never_fails_the_letter_counts() {
-    use angzarr_ports::contract::dead_letter;
-    use angzarr_ports::{DeadLetterAt, DeadLetterStore, Write};
-    let path = database();
-    let s = stream(1);
-    {
-        let store = open(&path).await.unwrap();
-        let letters = [
-            dead_letter(s, DeadLetterAt::Sequence(0), "wallet", 1),
-            dead_letter(s, DeadLetterAt::Sequence(1), "wallet", 2),
-        ];
-        store
-            .write(Write {
-                dead_letters: &letters,
-                ..Write::by("wallet")
-            })
-            .await
-            .unwrap();
-    }
-    let mut conn = raw(&path).await;
-    sqlx::query("UPDATE dead_letters SET letter = x'ff' WHERE at = x'0000000000000000'")
-        .execute(&mut conn)
-        .await
-        .unwrap();
-    conn.close().await.unwrap();
-    let store = open(&path).await.unwrap();
-    let counts = store.letter_counts().await.expect("counted");
-    assert_eq!(counts.of("wallet").unreplayed_letters, 2, "both counted");
+    // On the host's filesystem: each finds it there. The backup before the
+    // read's migration is the backer's, on its own filesystem.
+    let at = Path::new("/state.db");
+    let on_disk = rooted.real_path(at).unwrap();
+    released_database(&on_disk).await;
+    let backing = Arc::new(Recording::over(Arc::new(real())));
+    let settings = Settings {
+        backer: Some(Backer {
+            fs: Arc::clone(&backing) as Arc<dyn Fs>,
+            ..crate::test_database::backer()
+        }),
+        ..Settings::default()
+    };
+    let ledger = ledger_at(&*fs, at, &plain).await.unwrap().unwrap();
+    assert_eq!(versions(&ledger), (1..=NOTED).collect::<Vec<_>>());
+    let store = SqliteStore::over(to_read(&*fs, at, &settings).await.unwrap().unwrap());
+    let backups = backups_of(&on_disk);
+    assert_eq!(backups.len(), 1, "one backup, beside the store");
+    assert_eq!(backing.calls(), [Call::Create(backups[0].clone())]);
+    let checked = integrity_at(&*fs, at, &plain).await;
+    assert_eq!(checked, Ok(Some(Integrity::Intact)));
+    let stamp = wire_stamp_at(&*fs, at, &plain).await.unwrap();
+    assert!(stamp.is_some(), "the migrated store is stamped");
+    assert_eq!(fs.calls(), [], "a read makes and removes nothing");
+
+    let copy = PathBuf::from("/copy.db");
+    let target = BackupTarget {
+        fs: Arc::clone(&fs) as Arc<dyn Fs>,
+        path: copy.clone(),
+    };
+    assert_eq!(store.backup(&target).await, Ok(()));
+    store.close().await.unwrap();
+    assert_eq!(fs.calls(), [Call::Create(copy.clone())]);
+    assert!(rooted.exists(&copy).unwrap(), "on the host's filesystem");
+    assert!(!exists(&copy), "and not on the real disk");
 }

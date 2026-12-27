@@ -33,42 +33,23 @@ impl BodyKind {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ReadOp {
     Events,
-    Correlated,
     ListStreams,
     Subscribe,
 }
 
 impl ReadOp {
-    /// As an arg: `"events"`, `"correlated"`, `"list_streams"` or
-    /// `"subscribe"`.
+    /// As an arg: `"events"`, `"list_streams"` or `"subscribe"`.
     pub fn as_str(&self) -> &'static str {
         match self {
             ReadOp::Events => "events",
-            ReadOp::Correlated => "correlated",
             ReadOp::ListStreams => "list_streams",
             ReadOp::Subscribe => "subscribe",
         }
     }
 }
 
-/// An administration operation a principal may do.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub enum AdminOp {
-    /// `EndEdition`: end every stream of an edition.
-    EndEdition,
-}
-
-impl AdminOp {
-    /// As an arg: `"end_edition"`.
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            AdminOp::EndEdition => "end_edition",
-        }
-    }
-}
-
-/// The closed set: (body kind, type URL) pairs a principal may send, the
-/// read operations it may use, and the administration it may do. Empty by
+/// The closed set: (body kind, type URL) pairs a principal may send, and
+/// the read operations it may use. Empty by
 /// default (nothing is allowed);
 /// a type URL is matched exactly, with no pattern, prefix or case folding.
 /// Built by the application's `identify` for the principal it returns, and
@@ -79,7 +60,6 @@ pub struct Allowlist {
     unrestricted: bool,
     send: BTreeSet<(BodyKind, String)>,
     reads: BTreeSet<ReadOp>,
-    admin: BTreeSet<AdminOp>,
 }
 
 impl Allowlist {
@@ -106,12 +86,6 @@ impl Allowlist {
     /// Also allow the read operation `op`.
     pub fn read(mut self, op: ReadOp) -> Allowlist {
         self.reads.insert(op);
-        self
-    }
-
-    /// Also allow the administration operation `op`.
-    pub fn admin(mut self, op: AdminOp) -> Allowlist {
-        self.admin.insert(op);
         self
     }
 
@@ -164,17 +138,6 @@ impl Allowlist {
             Ok(())
         } else {
             Err(Denied::SelectionNotAllowed {
-                operation: op.as_str(),
-            })
-        }
-    }
-
-    /// Whether the administration operation `op` may be done.
-    pub fn permits_admin(&self, op: AdminOp) -> Result<(), Denied> {
-        if self.unrestricted || self.admin.contains(&op) {
-            Ok(())
-        } else {
-            Err(Denied::AdminNotAllowed {
                 operation: op.as_str(),
             })
         }

@@ -4,3 +4,4 @@
 mod digest;
 mod export;
 mod import;
+mod same_bytes;

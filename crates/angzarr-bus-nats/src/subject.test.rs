@@ -89,3 +89,26 @@ fn a_subject_not_ours_names_no_stream() {
         assert_eq!(stream("angzarr", subject), None, "{subject}");
     }
 }
+
+/// Why: an answer goes nowhere on the command bus, and to every inbox, one whose
+/// name begins as the prefix does among them.
+#[test]
+fn a_subject_is_under_a_prefix_by_its_whole_tokens() {
+    assert!(is_under("a.commands", "a.commands.~run._.~01.Handle"));
+    assert!(!is_under("a.commands", "a.commands-inbox.1"));
+    assert!(!is_under("a.commands", "_INBOX.1"));
+}
+
+/// Why: a receiver of one stream listens for each call of the service on it and
+/// for no other stream, and the call is the subject's last token alone, so what
+/// is before it names the stream.
+#[test]
+fn a_calls_subject_is_its_streams_and_the_calls_name() {
+    let stream = cover("run", None, Some(vec![1]));
+    let call = of_call("commands", &stream, "io.test.Service/HandleSync");
+    assert_eq!(call, "commands.~run._.~01.HandleSync");
+    assert_eq!(
+        command_subject("commands", &stream),
+        "commands.~run._.~01.*"
+    );
+}

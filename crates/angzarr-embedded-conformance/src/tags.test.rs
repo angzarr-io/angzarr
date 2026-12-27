@@ -10,6 +10,9 @@
 //!   scenario drives, so its scenario cannot pass.
 //! - `unbound_*`: angzarr-embedded may well satisfy it, but no step binding
 //!   drives it yet, so its scenario cannot pass.
+//! - `pending_*`: the spec decided it, and a later piece of the master
+//!   sequence builds it: the tag's `why` names the piece, which binds the
+//!   scenario and drops the tag.
 //!
 //! No kind promises a pass. The tagged scenarios run on their own after the
 //! rest ([`angzarr_scenario_tags::stale`]): one that passes fails the run,
@@ -17,65 +20,12 @@
 //! embedded does not meet it, make the binding that let it pass assert what
 //! its line says.
 //!
-//! A tag names a scenario by its ID (`C-0558`) or one row of an outline's
-//! examples, counted from 1 across its tables (`C-0558#4`). The rules are
+//! A tag names a scenario by its ID (`C-1114`) or one row of an outline's
+//! examples, counted from 1 across its tables (`C-1114#4`). The rules are
 //! angzarr-scenario-tags'; this module holds the coordinator-contract
 //! tier's tags.
 
-pub(crate) use angzarr_scenario_tags::{id, key, stale, values, Ended, Ending, Tag, Tier};
-
-/// The command chain runs in process and waits to settle. A command
-/// commits on its own stream; each policy step after it is its own atomic
-/// write to one stream, with the policy's position on its source, run
-/// before the call returns. No command is ever queued: there is no
-/// HandleAsync, no command waiting for its component to register, and no
-/// mode chooses how much of the chain a caller waits for: every caller
-/// waits for all of it, a SIMPLE call (`Kernel::handle_sync`, whose named
-/// projectors' projections it answers too) as a DECISION call. A step left
-/// undone (a crash, a failed store) is run by position when its stream's
-/// next event arrives, or at a catch-up an operator triggers
-/// (`Kernel::catch_up`), and deduplicated by its derived command id. angzarr
-/// runs the same steps asynchronously, from a queue of commands.
-///
-/// The bus (`Bus`, in `bus.rs`) is the other path and is not this
-/// divergence: it delivers stored EVENTS asynchronously to the projectors
-/// and policies the registry does not hold, from the store's positions,
-/// retried and dead-lettered by the hub's policy. It carries no command, so
-/// the scenarios of an asynchronous command stay tagged.
-const IN_PROCESS_CHAIN: Tag = Tag {
-    name: "divergence_in_process_chain",
-    why: "commands run in process and the caller waits for all of the chain, whatever the mode: no command is queued, so no asynchronous command exists (the bus delivers events, not commands)",
-};
-
-/// The chain writes no transient outbox. Each step of a command's chain is
-/// delivered in process, so it writes no outbox entry; its positions say
-/// what is still owed. Its command ids are the derived ones, so the audit
-/// record is identical.
-///
-/// A policy served on a bus (`Kernel::react_served`, in `served.rs`) is the
-/// exception and does write one: its stamped outputs, with the policy's
-/// position past the trigger, in one write, relayed in process at once and
-/// cleared, the pending ones relayed when the policy is next served. The
-/// scenarios below that name an outbox entry across a crash or a deleted
-/// edition are driven by a coordinator the runner does not host, and none
-/// has a step that serves a policy on a bus yet.
-const NO_OUTBOX: Tag = Tag {
-    name: "divergence_no_outbox",
-    why: "the command chain delivers each step in process and writes no outbox entry (positions say what is owed); only a policy served on a bus writes one, and no step drives that path",
-};
-
-/// No edition administration RPC. Editions are core (the kernel reads
-/// and writes them, refuses an input to a stream not forked or ended, and
-/// ends an edition, `Kernel::end_edition`), but ForkStream and ListEditions
-/// are the distributed transport's (docs/design/edition-meta-events.md):
-/// angzarr-embedded serves neither. An application forks a stream, and
-/// lists its editions, through its store. EndEdition is served by
-/// angzarr-embedded-serve, through angzarr-coordinator-grpc's edge, over
-/// the kernel's (C-1085).
-const NO_EDITION_ADMIN: Tag = Tag {
-    name: "unsupported_edition_admin",
-    why: "the edition administration RPCs ForkStream and ListEditions are the distributed transport's: angzarr-embedded serves neither (EndEdition is Kernel::end_edition, served by angzarr-embedded-serve)",
-};
+pub(crate) use angzarr_scenario_tags::{key, stale, values, Ended, Ending, Tag, Tier};
 
 /// A query is never answered with a snapshot. angzarr-embedded-serve
 /// serves GetEvents and Subscribe through angzarr-reads' engine, whose
@@ -88,31 +38,18 @@ const NO_QUERY_SNAPSHOT: Tag = Tag {
     why: "the read engine (angzarr-reads) never answers a query with a snapshot: every book starts at sequence 0 or the query's lower bound, so no snapshot is offered, judged by the rules version or cut at a temporal point",
 };
 
-/// No correlation read is served. angzarr-coordinator-grpc's edge answers
-/// GetCorrelatedEvents and a Subscribe naming a correlation
-/// (`CorrelationFrom`) UNIMPLEMENTED, malformed or not: neither the query
-/// nor the subscription of a correlation's streams exists to drive.
-const NO_CORRELATION_READS: Tag = Tag {
-    name: "unsupported_correlation_reads",
-    why: "GetCorrelatedEvents and Subscribe's CorrelationFrom are answered UNIMPLEMENTED by angzarr-coordinator-grpc's edge, which angzarr-embedded-serve serves",
+/// What an operator measures of the dead letters (MANAGE-MEASURE-001).
+const PENDING_DLQ_MEASURES: Tag = Tag {
+    name: "pending_dlq_measures",
+    why: "no handler's dead letters are counted, nor their age told, on the meter that the host hands in",
 };
 
-/// The DLQ admin in process: angzarr-embedded answers its calls as the
-/// kernel's (`Kernel::list_dead_letters`, `dead_letter`,
-/// `delete_dead_letter`, `replay_dead_letter`), not as DlqAdminService, so
-/// it has no caller to deny, keeps no publisher's DeadLetterEnvelope, and
-/// pages by id with no filter or page token to parse.
-const DLQ_ADMIN_IN_PROCESS: Tag = Tag {
-    name: "divergence_dlq_admin_in_process",
-    why: "the DLQ admin is the kernel's, in process, not DlqAdminService: no caller to deny, no DeadLetterEnvelope, no filter or page token (it pages by id)",
-};
-
-/// A replay reaches an event handler the registry runs; a handler a bus
-/// serves is no receiver the in-process replay knows, so its letter's
-/// replay is recorded FAILED, receiver unknown.
-const NO_BUS_REPLAY: Tag = Tag {
-    name: "unsupported_bus_replay",
-    why: "a replay reaches a handler the registry runs; a bus-served handler is no receiver of the in-process replay",
+/// An ingester's fact that fails is reported and stops its feed until the
+/// next serve, the ingester's position left before the record: no
+/// dead letter is kept of it (ruling 430).
+const NO_INGESTER_LETTER: Tag = Tag {
+    name: "divergence_no_ingester_letter",
+    why: "no fact has a dead letter (ruling 430): one that fails is reported and stops its feed until the next serve, held by angzarr-embedded's ingester.test.rs",
 };
 
 /// No CloudEvents output: angzarr-embedded publishes nothing to a sink.
@@ -121,19 +58,11 @@ const NO_CLOUDEVENTS: Tag = Tag {
     why: "no CloudEvents sink: nothing is published outside the process",
 };
 
-/// No payload is stored by reference (a claim check), so none can fail to
-/// be retrieved.
-const NO_CLAIM_CHECK: Tag = Tag {
-    name: "unsupported_claim_check",
-    why: "no payload is stored by reference",
-};
-
-/// The host's component discovery (a child described once serving, its
-/// descriptor validated) and a component's serving status drive a child
-/// process: no binding runs one here yet. The host's own tests pin them.
-const UNBOUND_HOST: Tag = Tag {
-    name: "unbound_host",
-    why: "the host's: a child's discovery and serving status; no binding runs a child process yet",
+/// The router's own tests hold these.
+const UNBOUND_ROUTER: Tag = Tag {
+    name: "unbound_router",
+    why: "the router's: it answers for a type that no handler takes, before business logic; \
+          this runner stands in for the router and the business logic at once",
 };
 
 /// The embedded runtime takes a component's shape (its name, kind and
@@ -149,162 +78,16 @@ const SHAPE_AT_START: Tag = Tag {
     why: "embedded takes a component's shape only at start (decision 14.157)",
 };
 
-/// The fold is business code's: angzarr-router's `Rebuilder` folds the
-/// book the kernel assembles. The kernel's part, the book (its usable
-/// snapshot, only the pages after it, its next_sequence), is bound:
-/// C-0287 and C-0295 to C-0298 (`steps/state_building.test.rs`). No runner
-/// runs these: angzarr-router-conformance runs the handler-contract tier
-/// only, whose fold scenarios are its own (handling.feature's C-0688 and
-/// C-0670's fold rows, counter_dispatch.feature's C-0698), and this tier's
-/// business code is scripted, with no typed state to fold. Two would not
-/// pass against the router as written: C-0293 asks
-/// ANGZARR_REASON_PAYLOAD_UNDECODABLE, kind `event`, for an event whose
-/// bytes do not decode, where the handler-contract tier (C-0698) and the
-/// router answer ANGZARR_REASON_FOLD_FAILED; and C-0294's missing required field has no
-/// proto3 meaning.
-const UNBOUND_FOLD: Tag = Tag {
-    name: "unbound_router_fold",
-    why: "the fold is business code's (angzarr-router's Rebuilder), and no runner runs these: the router's runs the handler-contract tier only, and this tier's scripted business code folds no typed state",
-};
-
-const UNBOUND: Tag = Tag {
-    name: "unbound",
-    why: "no step binding drives it yet",
-};
-
-/// Wire versioning (decision 14.113) is a persistent store's and the
-/// spec's: angzarr-store-sqlite stamps a store with its package, tells a
-/// legacy one by the shape of its rows and refuses one it cannot read
-/// (`stamp`, `probe::detect_wire`, under its own tests), and the
-/// frozen-package and breaking gates are angzarr-project's (`proto-frozen`,
-/// `proto-breaking`). This runner runs the kernel over angzarr-ports'
-/// MemoryStore, which keeps no rows to stamp or open, and no binding drives
-/// a SQLite store or a proto gate.
-const UNBOUND_WIRE_VERSIONING: Tag = Tag {
-    name: "unbound_wire_versioning",
-    why: "the stamp, legacy detection and refusals are angzarr-store-sqlite's and the frozen and breaking gates angzarr-project's; this runner's in-memory store keeps no rows to stamp, and no binding drives a SQLite store or a proto gate",
-};
-
-/// A process manager is handed one stored event per step: the kernel runs
-/// one step per trigger (its instance read, its answer written with the
-/// trigger's position), so a book of several events never reaches one.
-/// Each event's own cause is bound by C-0559 and C-1079.
-const DIVERGENCE_PM_ONE_EVENT: Tag = Tag {
-    name: "divergence_pm_one_event_per_step",
-    why: "the kernel hands a process manager one stored event per step, never a book of several; each event's own cause is bound (C-0559, C-1079)",
-};
-
-/// A process manager's step held for a transient cause: its instance's
-/// stream not forked in the trigger's edition (decision 14.152). The
-/// kernel refuses the step before business code and holds the position,
-/// as it holds a fact's sender; the longer, transient bound at which the
-/// trigger is dead-lettered and the position moves on is built with
-/// policies on their own tasks (task gloomy-widget).
-const UNBOUND_PM_TRANSIENT: Tag = Tag {
-    name: "unbound_pm_transient",
-    why: "the transient bound is built with policies on their own tasks (gloomy-widget): a process manager's step whose instance is not forked in the edition holds its position and is never dead-lettered yet",
-};
-
-/// A fact failing for a transient cause, retried within the longer bound,
-/// then dead-lettered as `rejected_fact` (decisions 14.148 and 14.149):
-/// the kernel parks a fact its destination's bug fails at the retry cap
-/// (decision 14.147); the transient bound is built with policies on their
-/// own tasks (task gloomy-widget).
-const SLICE_7D_FACT_STALL: Tag = Tag {
-    name: "unbound_fact_stall",
-    why: "transient bound built with policies on their own tasks (gloomy-widget)",
-};
-
-/// A component's admission (decision 14.156): its bounded inbox, shedding
-/// a call that finds it full (`ANGZARR_REASON_COMPONENT_BUSY`), its stop,
-/// serving what it accepted and refusing what comes after
-/// (`ANGZARR_REASON_COMPONENT_STOPPED`), a caller's deadline
-/// (`ANGZARR_REASON_DEADLINE_PASSED`), and a step whose write has begun
-/// completed though its caller is gone, are the local dispatcher's, slice
-/// S2 of components on their own tasks (task gloomy-widget), which the
-/// components are served through from S4 and S5. Until then a call is its
-/// caller's own future, run in process: it has no inbox to fill, no stop
-/// to find and no deadline, and nothing completes a write its caller
-/// dropped. A call dropped before its write begins is bound (C-1124#2).
-const UNBOUND_COMPONENT_TASKS: Tag = Tag {
-    name: "unbound_component_tasks",
-    why: "the inbox, the stop and the caller's deadline are the local dispatcher's (slice S2 of components on their own tasks, gloomy-widget), which components are served through from S4 and S5: until then a call is its caller's own future, with no inbox, no stop, no deadline, and nothing to complete a begun write its caller dropped",
-};
-
-/// angzarr-embedded takes no event book from outside: every book it hands
-/// a handler it builds itself, from the store, splicing its upcaster's
-/// answer (angzarr-proto's `split::splice`), which refuses a split not
-/// answered whole as the upcaster's rule bug (C-0821#3). No surface
-/// receives a book it could refuse ANGZARR_REASON_SPLIT_INCOMPLETE.
-const NO_BOOK_INPUT: Tag = Tag {
-    name: "unsupported_book_input",
-    why: "no surface takes an event book from outside: every book is built by the kernel's own upcast splice, which refuses a split not answered whole as the upcaster's rule bug",
-};
-
-/// A policy's rooted output (decision 14.150): the generated sender
-/// derives its root from its field, which this business-blind tier never
-/// runs.
+/// A message sent to the root that its `(root)` field gives.
 const UNBOUND_ROOT_FIELD: Tag = Tag {
     name: "unbound_root_field",
-    why: "R9: a generated policy derives a rooted output's root from its field (markup::Outputs::send over the generated Rooted, bound in angzarr-codegen as C-1100, and run end to end on generated code in angzarr-build-surface-app's roots tests); this business-blind tier scripts its policies' outputs on the wire, so no generated sender runs here",
+    why: "the root is worked out from the field by the code generated for the message's type, and this runner's policies answer with messages that have none; held by angzarr-embedded's outputs.test.rs",
 };
 
-/// An outline whose step is a placeholder named with a space
-/// (`<destination failure>`): the runner leaves it unsubstituted, so the
-/// step reaches the bindings as `<destination failure>` and none matches.
-/// A one-word name would be substituted; the spec's to rename.
-const SPACED_PLACEHOLDER: Tag = Tag {
-    name: "unbound_spaced_placeholder",
-    why: "the outline's step is a placeholder named with a space, which the runner leaves unsubstituted, so no binding can match it",
-};
-
-/// The failure setting (SKIP, PARK, HALT; decision 14.163) is built for
-/// every event handler and bound in handler_failure.test.rs; these
-/// scenarios drive what no binding drives yet: an outbox relay's rejection
-/// after the policy's position moved past (C-1168), and a destination
-/// router that cannot decode a policy's fact (C-1145).
-const UNBOUND_FAILURE_SETTING: Tag = Tag {
-    name: "unbound_failure_setting",
-    why: "the failure setting (SKIP, PARK, HALT; decision 14.163) is built for every event handler; this scenario's outbox relay or destination decode failure is not bound yet",
-};
-
-/// The DLQ admin (decisions 14.132 and 14.162), served in process and
-/// held by angzarr-embedded's own tests (`dlq_admin.test.rs`), not yet
-/// bound to this scenario: its admin store is set up as a distributed
-/// deployment's, by id rows, or its redrive is a step not bound yet.
-const UNBOUND_DLQ_ADMIN: Tag = Tag {
-    name: "unbound_dlq_admin",
-    why: "the in-process DLQ admin (decisions 14.132 and 14.162) is held by angzarr-embedded's dlq_admin tests; this scenario's admin store by id rows, or its redrive step, is not bound yet",
-};
-
-/// A runtime's own liveness and readiness (decision 14.164) asked of its
-/// host's health service and readiness admin: the runtime's conditions are
-/// the App's (`App::runtime_conditions`, set by its start, its shutdown and
-/// its calls' store outcomes) and the statuses angzarr-coordinator-grpc's
-/// `Server::runtime` serves from them, each proved by those crates' own
-/// tests (`tests/it/runtime_health.rs`, `runtime_health.test.rs`,
-/// `bus.test.rs`); this runner drives the kernel over a store and binds no
-/// App, listener or health service.
-const UNBOUND_RUNTIME_HEALTH: Tag = Tag {
-    name: "unbound_runtime_health",
-    why: "a runtime's health statuses and runtime readiness (decision 14.164) are an App's served by a bound listener, proved by angzarr-coordinator-grpc's and angzarr-embedded-host's own tests; this runner drives the kernel and binds neither",
-};
-
-/// What decision 14.164 asks of an App beyond reporting its conditions
-/// that is built: the failed write retained and retried until it commits
-/// (C-1188: `angzarr_embedded::Retained`, the App's calls), no new
-/// delivery while unwritable (C-1190: the App's bus), the gauge of
-/// halted handlers (C-1195), and a store damaged alerted and conditioned
-/// by the App's store (`Observed`) and never dead-lettered for, its step
-/// held or its output owed to be run again (C-1192:
-/// `handle_retries.test.rs`, `bus.test.rs`), each proved by
-/// angzarr-embedded's and angzarr-embedded-host's own tests
-/// (`retained.test.rs`, `observed.test.rs`, `app.test.rs`, `bus.test.rs`,
-/// `failures.test.rs`); this runner drives the kernel over a store and
-/// binds no App, bus, meter or alert.
-const UNBOUND_APP_RUNTIME_HEALTH: Tag = Tag {
-    name: "unbound_app_runtime_health",
-    why: "decision 14.164's retained write retry, delivery pause while unwritable, halted-handler gauge and letter-free damaged store are an App's, proved by angzarr-embedded's and angzarr-embedded-host's own tests; this runner drives the kernel and binds no App",
+/// An operator told, from the start, that a store cannot be written.
+const PENDING_FULL_AT_START: Tag = Tag {
+    name: "pending_full_at_start",
+    why: "a full disk is met by the first write to it, and a start writes nothing, so nobody is alerted until something is sent",
 };
 
 /// What decision 14.164 asks of a runtime beyond reporting its conditions,
@@ -316,253 +99,397 @@ const UNBUILT_RUNTIME_HEALTH: Tag = Tag {
     why: "decision 14.164's coordinator conditions are not built in angzarr-embedded yet",
 };
 
-/// An operator's suspension of a handler at one root or a whole aggregate
-/// (decision 14.163), and SUSPENDED: built in its own unit of work.
-const UNBOUND_SUSPENSION: Tag = Tag {
-    name: "unbound_suspension",
-    why: "an operator's suspension of a handler (decision 14.163) is its own unit of work",
-};
-
 /// The readiness admin service, ReadinessAdminService (decision 14.162,
-/// A1): built in its own unit of work. Readiness itself is read through
-/// the host, `App::readiness` (readiness.feature).
+/// A1), beyond how one component stands (`Kernel::component_readiness`).
 const UNBOUND_READINESS_ADMIN: Tag = Tag {
     name: "unbound_readiness_admin_service",
-    why: "ReadinessAdminService (decision 14.162, A1) is its own unit of work; readiness is read through App::readiness",
+    why: "not built until somebody asks (ruling 529): ListComponentReadiness answers UNIMPLEMENTED, and an operator asks how one component stands",
 };
 
-/// A start sends the outbox entries a crash left unsent (decision
-/// 14.166), and lists no stream; but the relay reads each entry's trigger
-/// event, one event by its sequence, to build the trigger book a refused
-/// output's letter and its causation are placed by.
-const DIVERGENCE_RELAY_READS_TRIGGER: Tag = Tag {
-    name: "divergence_relay_reads_trigger",
-    why: "the start's relay reads each unsent entry's one trigger event, by its sequence, to place a refused output's letter; it lists no stream",
+/// Decision 14.167's admin application: a component's registration with
+/// it, its reflection of what each component serves, its forwarding and
+/// its leases, and the embedded host's internal admin API. None is built
+/// in angzarr-embedded yet; its suspension admin is the
+/// kernel's, in process.
+const UNBUILT_ADMIN_APPLICATION: Tag = Tag {
+    name: "unbound_admin_application",
+    why: "decision 14.167's admin application (registration, reflection, forwarding, leases) and the embedded host's internal admin API are not built in angzarr-embedded yet",
 };
 
-/// C-1207's Then has a restart hand an event that arrived while the
-/// handler was halted; decision 14.166 rules that a restart hands nothing
-/// (the event waits for its stream's next event or a triggered catch-up).
-/// The scenario predates the ruling and awaits the owner's rewording.
-const RESTART_HANDS_NOTHING: Tag = Tag {
-    name: "unbound_c1207_restart_hands_nothing",
-    why: "C-1207 expects a restart to hand order-9's event; decision 14.166 rules a restart hands nothing",
+/// Decision 14.168's event receiver scenarios (event_receiver.feature): built
+/// in angzarr-embedded and held to it by angzarr-embedded's own
+/// tests (`handle.test.rs`, `event_handler.test.rs`), but their Background (an inventory aggregate
+/// refusing StockShort, an order policy, a fulfillment aggregate and an order
+/// projector) and their steps are not bound by this runner yet.
+const UNBOUND_RECEIVER: Tag = Tag {
+    name: "unbound_event_receiver",
+    why: "event_receiver.feature's Background and steps (an order policy, a fulfillment aggregate and an order projector over an inventory aggregate) are not bound by this runner yet; angzarr-embedded's own tests hold decision 14.168's receiver rules",
 };
 
-/// The kernel hands a projector a stream's owed events as one book; a
-/// failure of the book holds the stream at the book's first event, not at
-/// the event inside it the business code failed on.
-const DIVERGENCE_BOOK_HELD_AT_START: Tag = Tag {
-    name: "divergence_projector_book_held_at_its_start",
-    why: "a projector is handed a stream's owed events as one book, and a failure holds the stream at the book's first event, not at the event that failed inside it",
+/// The time from which a handler that its platform gives one handles events
+/// (catch_up.feature).
+const PENDING_START_TIME: Tag = Tag {
+    name: "pending_start_time",
+    why: "not built: no handler is given a start time, so each has every event of a stream",
 };
 
-/// A served handler catching a stream up when an event of it arrives
-/// (bus-interface.md §16.4) is the bus's own unit of work.
-const UNBOUND_SERVED_CATCH_UP: Tag = Tag {
-    name: "unbound_served_catch_up",
-    why: "a served handler's catch-up on an arriving event is the bus's unit of work (decision 14.166)",
+/// A store that a handler finds away between an event's commit and its handing.
+const UNBOUND_STORE_AWAY: Tag = Tag {
+    name: "unbound_store_away",
+    why: "nothing here takes the App's SQLite store away from its handlers and gives it back; held by angzarr-embedded's tries.test.rs over a store in memory",
+};
+
+/// A broker as a feed (NATS): an event settled once handled or given up, read
+/// again from the store when its bytes are damaged. A broker here is a
+/// server this runner does not have; the rows that need none are bound.
+const PENDING_BROKER_FEED: Tag = Tag {
+    name: "pending_broker_feed",
+    why: "piece K7 (NATS as a feed): a broker is not a dependency of this runner, and its feed is rewritten by that piece",
+};
+
+/// A handler in another process fed by a coordinator's stream
+/// (`Subscribe`, followed), from its own positions.
+const PENDING_REMOTE_FEED: Tag = Tag {
+    name: "pending_remote_feed",
+    why:
+        "piece K6 (gRPC's feed): no handler in another process is fed by a coordinator's stream yet",
+};
+
+/// Events a broker could not be sent, kept and published in order when it
+/// is back.
+const PENDING_PUBLISH_OUTBOX: Tag = Tag {
+    name: "pending_publish_outbox",
+    why: "piece C2 (PublishOutbox): events a broker did not take are not kept",
+};
+
+/// A build without the feature `purge`.
+const NOT_A_DELETE_BUILD_HERE: Tag = Tag {
+    name: "unbound_plain_build",
+    why: "this runner's kernel is built with `purge`; `just plain-purge` runs an application built without it",
+};
+
+/// A delete that waits for the handlers it names.
+const PENDING_DELETE_WAITS: Tag = Tag {
+    name: "pending_delete_waits",
+    why: "not built: a delete that names handlers to be waited for is refused, UNIMPLEMENTED",
+};
+
+/// What a delete would take, asked for before it.
+const PENDING_DELETE_PREVIEW: Tag = Tag {
+    name: "pending_delete_preview",
+    why: "not built: no call answers what a delete of a stream would take",
+};
+
+/// A state that cannot be turned into bytes.
+const STATE_ALWAYS_BYTES: Tag = Tag {
+    name: "divergence_state_always_bytes",
+    why: "it cannot happen: a state is a protobuf message, whose encoding has no failure, or comes from its component as bytes",
+};
+
+/// A stream read from a time.
+const PENDING_FROM_TIME: Tag = Tag {
+    name: "pending_from_time",
+    why: "not built: a query from a time is answered UNIMPLEMENTED",
+};
+
+/// Events left unhandled, with no letter, while a handler's own process, or what
+/// feeds it, is away.
+const PENDING_HOLDS: Tag = Tag {
+    name: "pending_handler_holds",
+    why: "not built: no letter while the handler's own process is away",
+};
+
+/// A handler that handles one stream at a time.
+const UNBOUND_ONE_STREAM: Tag = Tag {
+    name: "unbound_one_stream",
+    why: "no host says how many streams a handler handles at once: each handles eight (angzarr-embedded's event_handlers.rs)",
+};
+
+/// What the spec parks (`@parked`): nothing is built for it until it is needed.
+const PARKED: Tag = Tag {
+    name: "unsupported_parked",
+    why: "the spec parks it (@parked): nothing is built for it until its revival condition holds",
+};
+
+/// A subscription held open while the store commits.
+const UNBOUND_SUBSCRIPTION: Tag = Tag {
+    name: "unbound_subscription",
+    why: "no step keeps a subscription open while the store commits; held by angzarr-coordinator-grpc's subscribe tests",
+};
+
+/// What an application does beyond what its host hands it (C-2100).
+const UNBOUND_HANDED: Tag = Tag {
+    name: "unbound_handed",
+    why: "nothing here watches what a process opens, starts, listens on or reads of its environment; each crate's own tests count what it does with what it was handed",
+};
+
+/// An application with no store.
+const UNBOUND_STORE_GIVEN: Tag = Tag {
+    name: "unbound_store_given",
+    why: "an App cannot be made without the store of its aggregates: it is an argument of App::builder, so nothing answers ANGZARR_REASON_AGGREGATE_NO_STORE",
+};
+
+/// A policy's answer to an event whose stream another process deleted
+/// meanwhile.
+const CONTRADICTED: Tag = Tag {
+    name: "unbound_contradicted",
+    why: "it says that nothing of the answer is sent, and C-1464, which the code meets, that its command is sent all the same: the owner's to decide",
+};
+
+/// A machine that loses its power.
+const UNBOUND_POWER_LOSS: Tag = Tag {
+    name: "unbound_power_loss",
+    why: "a step ends the application's process, never the machine's power, and what the system had not written yet then stays; held by SQLite, which the store leaves at synchronous=FULL",
+};
+
+/// An export with a write in the middle of it.
+const UNBOUND_EXPORT_MOMENT: Tag = Tag {
+    name: "unbound_export_moment",
+    why: "an export is read whole, in one read of the store, before a line of it is written, so no step can write in the middle of it; held by angzarr-store-sqlite's sqlite.test.rs",
+};
+
+/// What an export leaves out, told to whoever asked for it.
+const PENDING_EXPORT_SAYS: Tag = Tag {
+    name: "pending_export_says",
+    why: "not built: an export says nothing of the tables that a projector keeps for itself in the store's file, which it does not hold",
+};
+
+/// A store keeps the snapshot that was written last. The kernel writes one with
+/// the events it is taken after, so an older one is never the last.
+const PENDING_OLDER_SNAPSHOT: Tag = Tag {
+    name: "pending_older_snapshot",
+    why: "a store keeps the snapshot written last and judges no sequence (angzarr-ports' contract), so an older one written by hand replaces a newer",
+};
+
+/// An unfit store or export, told by the reasons that the spec gives it.
+const PENDING_STORE_REASONS: Tag = Tag {
+    name: "pending_store_reasons",
+    why: "not built: no store says what of an older one has no place in this release, not every store an App is given is judged before one is updated, and one that was away is not judged when it is back",
+};
+
+/// While no description of an upcaster sidecar is held, only an old payload is
+/// to wait.
+const PENDING_CURRENT_TYPES_GO_ON: Tag = Tag {
+    name: "pending_current_types_go_on",
+    why: "while no checked description of an aggregate's upcaster sidecar is held, every payload waits, those of its current types too",
+};
+
+/// A row for another kind of handler than its scenario's steps script: a policy
+/// and a reactor have one script (`policy.test.rs`), which has a stream deleted
+/// before a policy's answer alone; a projector another (`projecting.test.rs`).
+const UNBOUND_HANDLER_KIND: Tag = Tag {
+    name: "unbound_handler_kind",
+    why: "no step scripts this row's kind of handler for this scenario yet; its row of the kind that one does script is bound",
 };
 
 /// Every tagged scenario, by ID or outline row, in the tier's file order.
 const TAGGED: &[(&str, Tag)] = &[
-    // answer_declarations.feature
-    // component_admission.feature
-    ("C-1119", UNBOUND_COMPONENT_TASKS),
-    ("C-1120", UNBOUND_COMPONENT_TASKS),
-    ("C-1121", UNBOUND_COMPONENT_TASKS),
-    // The bus pulls a subscription only within its credit and sheds
-    // nothing (angzarr-bus's contract, credit_bounds_what_is_in_flight); no
-    // step holds a bus subscription full yet.
-    ("C-1122", UNBOUND),
-    ("C-1123", UNBOUND_COMPONENT_TASKS),
-    ("C-1124#1", UNBOUND_COMPONENT_TASKS),
-    ("C-1125", UNBOUND_COMPONENT_TASKS),
-    // component_discovery.feature
-    ("C-0561", UNBOUND_HOST),
-    ("C-0562", UNBOUND_HOST),
-    ("C-0563", UNBOUND_HOST),
-    ("C-1127", SHAPE_AT_START),
-    ("C-0564", UNBOUND_HOST),
-    ("C-0687", UNBOUND_HOST),
-    ("C-0836", UNBOUND_HOST),
-    ("C-0566", UNBOUND_HOST),
-    ("C-0567", UNBOUND_HOST),
+    // admin.feature
+    ("C-1222", UNBUILT_ADMIN_APPLICATION),
+    ("C-1223", UNBUILT_ADMIN_APPLICATION),
+    ("C-1224", UNBUILT_ADMIN_APPLICATION),
+    ("C-1226", UNBUILT_ADMIN_APPLICATION),
+    ("C-1227", UNBUILT_ADMIN_APPLICATION),
+    ("C-1228", UNBUILT_ADMIN_APPLICATION),
+    ("C-1229", UNBUILT_ADMIN_APPLICATION),
+    // application.feature
+    ("C-2100", UNBOUND_HANDED),
+    ("C-2103#2", PARKED),
+    ("C-2103#3", PARKED),
+    ("C-2103#4", PARKED),
+    ("C-2103#5", PARKED),
+    ("C-2103#6", PARKED),
+    ("C-2104#4", PARKED),
+    ("C-2104#5", PARKED),
+    ("C-2306#4", PARKED),
+    ("C-2306#5", PARKED),
+    ("C-2106#4", UNBOUND_STORE_GIVEN),
+    ("C-2107#1", PENDING_FULL_AT_START),
+    ("C-2107#2", PARKED),
+    ("C-2107#3", PARKED),
+    ("C-2107#4", PARKED),
+    ("C-2107#5", PARKED),
+    ("C-2108", PENDING_STORE_REASONS),
     // catch_up.feature
-    ("C-1217#2", DIVERGENCE_BOOK_HELD_AT_START),
-    ("C-1217#3", DIVERGENCE_BOOK_HELD_AT_START),
+    ("C-1215#2", UNBOUND_HANDLER_KIND),
+    ("C-1215#3", UNBOUND_HANDLER_KIND),
+    ("C-1217#2", UNBOUND_HANDLER_KIND),
+    ("C-1217#3", UNBOUND_HANDLER_KIND),
+    ("C-1449", PENDING_START_TIME),
+    ("C-1450", PENDING_START_TIME),
+    ("C-1476", PENDING_BROKER_FEED),
+    ("C-1510", PENDING_BROKER_FEED),
+    ("C-1511", PENDING_BROKER_FEED),
+    ("C-1218#4", PARKED),
+    ("C-1518", PENDING_REMOTE_FEED),
+    ("C-1532", PENDING_BROKER_FEED),
+    // component_admission.feature
+    ("C-2114", PARKED),
+    // component_discovery.feature
+    ("C-0561", PARKED),
+    ("C-0562", PARKED),
+    ("C-0563", PARKED),
+    ("C-1127", SHAPE_AT_START),
+    ("C-0564", PARKED),
+    ("C-0687", PARKED),
+    ("C-0836", PARKED),
+    ("C-0566", PARKED),
     // concurrency.feature
-    ("C-1009", IN_PROCESS_CHAIN),
-    ("C-0460", UNBOUND),
     // dead_letter_queue.feature
-    ("C-0996", IN_PROCESS_CHAIN),
-    ("C-0738", IN_PROCESS_CHAIN),
-    ("C-0744", IN_PROCESS_CHAIN),
-    ("C-0447", NO_CLAIM_CHECK),
-    ("C-0732", IN_PROCESS_CHAIN),
-    ("C-0733", IN_PROCESS_CHAIN),
-    // dlq_admin.feature
-    ("C-0802", DLQ_ADMIN_IN_PROCESS),
-    ("C-1029", UNBOUND_DLQ_ADMIN),
-    ("C-0804", UNBOUND_DLQ_ADMIN),
-    ("C-1030", DLQ_ADMIN_IN_PROCESS),
-    ("C-1031", UNBOUND_DLQ_ADMIN),
-    ("C-1032", DLQ_ADMIN_IN_PROCESS),
-    ("C-1142", UNBOUND_DLQ_ADMIN),
-    ("C-1153", UNBOUND_DLQ_ADMIN),
-    ("C-1154#1", DLQ_ADMIN_IN_PROCESS),
-    ("C-1154#2", DLQ_ADMIN_IN_PROCESS),
-    ("C-1154#3", DLQ_ADMIN_IN_PROCESS),
-    ("C-1154#4", DLQ_ADMIN_IN_PROCESS),
-    ("C-1155", UNBOUND_DLQ_ADMIN),
-    // edition_forks.feature
-    ("C-1051", SLICE_7D_FACT_STALL),
-    ("C-1110", UNBOUND_PM_TRANSIENT),
-    ("C-0628", NO_EDITION_ADMIN),
-    ("C-0812", NO_EDITION_ADMIN),
-    ("C-0817#2", NO_CORRELATION_READS),
-    ("C-0814", NO_EDITION_ADMIN),
-    ("C-0636", NO_EDITION_ADMIN),
-    ("C-1057", NO_EDITION_ADMIN),
-    // edition_propagation.feature
+    ("C-0802#4", UNBOUND_HANDLER_KIND),
+    ("C-1155#2", UNBOUND_HANDLER_KIND),
+    ("C-1155#3", UNBOUND_HANDLER_KIND),
+    ("C-2250", PENDING_DLQ_MEASURES),
+    // delivery_configurations.feature
+    ("C-1265#2", PENDING_BROKER_FEED),
+    ("C-1265#3", PENDING_REMOTE_FEED),
+    ("C-1265#4", PARKED),
+    ("C-1266#1", PENDING_BROKER_FEED),
+    ("C-1266#2", PENDING_BROKER_FEED),
+    ("C-1266#3", PENDING_REMOTE_FEED),
+    ("C-1475#2", PENDING_REMOTE_FEED),
+    ("C-1475#3", PENDING_BROKER_FEED),
+    ("C-1483", PENDING_BROKER_FEED),
+    // ended_streams.feature
+    // event_receiver.feature
+    ("C-1238", UNBOUND_RECEIVER),
     // fact_flow.feature
+    ("C-0682", UNBOUND_ROUTER),
+    ("C-0786#8", PARKED),
+    ("C-0786#9", PARKED),
+    ("C-1600#9", PARKED),
     // handler_failure.feature
-    ("C-1160#1", SPACED_PLACEHOLDER),
-    ("C-1160#2", SPACED_PLACEHOLDER),
-    ("C-1207", RESTART_HANDS_NOTHING),
-    ("C-1166#1", SPACED_PLACEHOLDER),
-    ("C-1166#2", SPACED_PLACEHOLDER),
-    ("C-1166#3", SPACED_PLACEHOLDER),
-    ("C-1166#4", SPACED_PLACEHOLDER),
-    ("C-1168", UNBOUND_FAILURE_SETTING),
+    ("C-2123#6", PARKED),
+    ("C-2123#7", PARKED),
+    ("C-2123#8", PARKED),
+    ("C-2123#9", PARKED),
+    ("C-2123#10", PARKED),
+    ("C-2123#11", PARKED),
+    ("C-2123#12", PARKED),
+    ("C-2123#13", PARKED),
+    ("C-2123#14", PARKED),
+    ("C-2123#15", PARKED),
+    ("C-2123#16", PARKED),
+    ("C-2123#17", PARKED),
+    ("C-1170#3", UNBOUND_HANDLER_KIND),
+    ("C-1170#4", UNBOUND_HANDLER_KIND),
+    ("C-1170#5", UNBOUND_HANDLER_KIND),
+    ("C-1170#6", UNBOUND_HANDLER_KIND),
+    ("C-1158#2", UNBOUND_HANDLER_KIND),
+    ("C-1158#3", UNBOUND_HANDLER_KIND),
+    ("C-1159#4", UNBOUND_HANDLER_KIND),
+    ("C-1159#5", UNBOUND_HANDLER_KIND),
+    ("C-1160#2", UNBOUND_HANDLER_KIND),
+    ("C-1160#3", UNBOUND_HANDLER_KIND),
+    ("C-1519", PENDING_REMOTE_FEED),
+    ("C-1485#3", PARKED),
+    ("C-1485#4", PARKED),
+    ("C-2256#3", UNBOUND_HANDLER_KIND),
+    ("C-2256#4", UNBOUND_HANDLER_KIND),
+    ("C-1717#5", PARKED),
+    ("C-1717#6", PARKED),
+    ("C-1717#7", PARKED),
+    ("C-1717#8", PARKED),
+    ("C-1166#4", PARKED),
+    ("C-1166#5", PARKED),
+    ("C-1166#6", PARKED),
+    ("C-1165#4", UNBOUND_HANDLER_KIND),
+    ("C-2288", UNBOUND_STORE_AWAY),
+    ("C-1540", PENDING_HOLDS),
+    ("C-1549", PENDING_HOLDS),
+    ("C-1506", PENDING_PUBLISH_OUTBOX),
+    ("C-2305", PENDING_CURRENT_TYPES_GO_ON),
+    // handler_sources.feature
+    ("C-1452", PENDING_REMOTE_FEED),
     // handler_suspension.feature
-    ("C-1176", UNBOUND_SUSPENSION),
-    ("C-1177", UNBOUND_SUSPENSION),
-    ("C-1178#1", UNBOUND_SUSPENSION),
-    ("C-1178#2", UNBOUND_SUSPENSION),
-    ("C-1178#3", UNBOUND_SUSPENSION),
-    ("C-1179", UNBOUND_SUSPENSION),
-    ("C-1180#1", UNBOUND_SUSPENSION),
-    ("C-1180#2", UNBOUND_SUSPENSION),
-    ("C-1181", UNBOUND_SUSPENSION),
-    ("C-1182", UNBOUND_SUSPENSION),
-    ("C-1183#1", UNBOUND_SUSPENSION),
-    ("C-1183#2", UNBOUND_SUSPENSION),
-    ("C-1209", UNBOUND_SUSPENSION),
-    ("C-1210", UNBOUND_SUSPENSION),
+    ("C-1176", PARKED),
+    ("C-1177", PARKED),
+    ("C-1179", PARKED),
+    ("C-1180", PARKED),
+    ("C-1183", PARKED),
+    ("C-1178", PARKED),
+    ("C-1905#5", UNBOUND_HANDLER_KIND),
+    ("C-1905#6", UNBOUND_HANDLER_KIND),
+    ("C-2287#2", UNBOUND_HANDLER_KIND),
+    ("C-2287#3", UNBOUND_HANDLER_KIND),
+    ("C-2282", PARKED),
+    // ingester_delivery.feature
+    ("C-1300", NO_INGESTER_LETTER),
+    // per_call_delivery.feature
+    ("C-1466#2", PARKED),
     // policy_addressing.feature
+    ("C-0656#3", UNBOUND_ROOT_FIELD),
+    ("C-1349", NOT_A_DELETE_BUILD_HERE),
     // policy_facts.feature
-    ("C-0977", SLICE_7D_FACT_STALL),
-    ("C-1097", UNBOUND_DLQ_ADMIN),
-    ("C-1098", SLICE_7D_FACT_STALL),
-    ("C-1099", SLICE_7D_FACT_STALL),
-    ("C-1145#1", UNBOUND),
-    ("C-1145#2", UNBOUND_FAILURE_SETTING),
-    ("C-1145#3", UNBOUND_FAILURE_SETTING),
-    // policy_refusal.feature
-    ("C-0616", NO_OUTBOX),
-    // process_manager_delivery.feature
-    ("C-1000", DIVERGENCE_RELAY_READS_TRIGGER),
-    ("C-1077", DIVERGENCE_PM_ONE_EVENT),
     // processed_state.feature
+    ("C-1445", PENDING_DELETE_PREVIEW),
+    ("C-1813", NOT_A_DELETE_BUILD_HERE),
     // projector_delivery.feature
-    ("C-0838", UNBOUND),
     ("C-0841", NO_CLOUDEVENTS),
-    ("C-0842", NO_CLOUDEVENTS),
+    ("C-2261", NO_CLOUDEVENTS),
+    // reactor_delivery.feature
     // readiness.feature
-    // A replay recorded applied or failed is the DLQ admin's; deleting a
-    // letter from the store is bound (C-1131).
-    ("C-1130", NO_BUS_REPLAY),
-    ("C-1132", NO_BUS_REPLAY),
-    ("C-1184", UNBOUND_SUSPENSION),
-    ("C-1221", UNBOUND_SERVED_CATCH_UP),
+    ("C-1184", PARKED),
+    ("C-1523", PENDING_HOLDS),
     // readiness_admin.feature
     ("C-1149", UNBOUND_READINESS_ADMIN),
-    ("C-1150", UNBOUND_READINESS_ADMIN),
-    ("C-1151", UNBOUND_READINESS_ADMIN),
-    ("C-1152#1", UNBOUND_READINESS_ADMIN),
-    ("C-1152#2", UNBOUND_READINESS_ADMIN),
-    // root_fields.feature
-    ("C-1104", UNBOUND_ROOT_FIELD),
-    ("C-1107", IN_PROCESS_CHAIN),
+    ("C-1529", UNBOUND_READINESS_ADMIN),
     // rules_version.feature
-    ("C-0554#1", NO_QUERY_SNAPSHOT),
-    ("C-0555#1", NO_QUERY_SNAPSHOT),
-    ("C-0560#1", NO_QUERY_SNAPSHOT),
+    ("C-1435#1", STATE_ALWAYS_BYTES),
     // runtime_health.feature
-    ("C-1185", UNBOUND_RUNTIME_HEALTH),
-    ("C-1186", UNBOUND_RUNTIME_HEALTH),
-    ("C-1187", UNBOUND_RUNTIME_HEALTH),
-    ("C-1188", UNBOUND_APP_RUNTIME_HEALTH),
-    ("C-1189", UNBOUND_RUNTIME_HEALTH),
-    ("C-1190", UNBOUND_APP_RUNTIME_HEALTH),
-    ("C-1191#1", UNBOUND_RUNTIME_HEALTH),
-    ("C-1191#2", UNBOUND_RUNTIME_HEALTH),
-    ("C-1191#3", UNBOUND_RUNTIME_HEALTH),
-    ("C-1192", UNBOUND_APP_RUNTIME_HEALTH),
-    ("C-1195", UNBOUND_APP_RUNTIME_HEALTH),
-    ("C-1196", UNBOUND_RUNTIME_HEALTH),
+    ("C-1186", PARKED),
+    ("C-1195", PARKED),
     ("C-1197", UNBUILT_RUNTIME_HEALTH),
     ("C-1198", UNBUILT_RUNTIME_HEALTH),
-    ("C-1199", UNBOUND_RUNTIME_HEALTH),
-    ("C-1200", UNBOUND_RUNTIME_HEALTH),
-    // state_building.feature
-    ("C-0281", UNBOUND_FOLD),
-    ("C-0282", UNBOUND_FOLD),
-    ("C-0283", UNBOUND_FOLD),
-    ("C-0284", UNBOUND_FOLD),
-    ("C-0285", UNBOUND_FOLD),
-    ("C-0286", UNBOUND_FOLD),
-    ("C-0288", UNBOUND_FOLD),
-    ("C-0289", UNBOUND_FOLD),
-    ("C-0290", UNBOUND_FOLD),
-    ("C-0291", UNBOUND_FOLD),
-    ("C-0292", UNBOUND_FOLD),
-    ("C-0293", UNBOUND_FOLD),
-    ("C-0294", UNBOUND_FOLD),
-    ("C-0299", UNBOUND_FOLD),
-    ("C-0300", UNBOUND_FOLD),
-    ("C-0301", UNBOUND_FOLD),
-    ("C-0302", UNBOUND_FOLD),
+    ("C-1541#2", PARKED),
+    ("C-1541#3", PARKED),
+    // store_failure.feature
+    ("C-1187#2", PARKED),
+    // store_keeping.feature
+    ("C-1800#2", UNBOUND_POWER_LOSS),
+    ("C-1800#3", UNBOUND_POWER_LOSS),
+    ("C-1803#3", CONTRADICTED),
+    ("C-1520", PENDING_REMOTE_FEED),
+    ("C-0569#2", PENDING_OLDER_SNAPSHOT),
+    // store_transfer.feature
+    ("C-1814", UNBOUND_EXPORT_MOMENT),
+    ("C-2267", PENDING_EXPORT_SAYS),
     // subscriptions.feature
-    ("C-0827", NO_CORRELATION_READS),
-    ("C-0828", NO_CORRELATION_READS),
-    ("C-0829", NO_CORRELATION_READS),
-    ("C-0830#4", NO_CORRELATION_READS),
-    ("C-0830#5", NO_CORRELATION_READS),
-    ("C-0830#6", NO_CORRELATION_READS),
-    ("C-0830#7", NO_CORRELATION_READS),
-    ("C-0830#8", NO_CORRELATION_READS),
-    ("C-0831#2", NO_CORRELATION_READS),
+    ("C-1516", UNBOUND_SUBSCRIPTION),
+    ("C-0956", UNBOUND_SUBSCRIPTION),
+    ("C-1517", PARKED),
+    ("C-0822", UNBOUND_SUBSCRIPTION),
+    ("C-0953", UNBOUND_SUBSCRIPTION),
+    ("C-0824", UNBOUND_SUBSCRIPTION),
+    ("C-0825", UNBOUND_SUBSCRIPTION),
     // sync_modes.feature
-    ("C-0425", IN_PROCESS_CHAIN),
-    ("C-0427", IN_PROCESS_CHAIN),
-    ("C-0429", IN_PROCESS_CHAIN),
+    ("C-1474#2", PENDING_BROKER_FEED),
+    ("C-1522#1", UNBOUND_ONE_STREAM),
+    ("C-1522#2", PARKED),
+    ("C-1458#2", PARKED),
+    ("C-2257", PENDING_DELETE_WAITS),
     // temporal_query.feature
+    ("C-2121#6", PENDING_FROM_TIME),
     ("C-0402", NO_QUERY_SNAPSHOT),
     ("C-0404", NO_QUERY_SNAPSHOT),
     ("C-0405", NO_QUERY_SNAPSHOT),
     // upcasting.feature
-    ("C-0586", UNBOUND),
-    ("C-1007", NO_BOOK_INPUT),
+    ("C-0586#4", PARKED),
+    ("C-0586#5", PARKED),
+    ("C-0586#6", PARKED),
+    ("C-0681", PARKED),
+    ("C-1114", PENDING_CURRENT_TYPES_GO_ON),
     // wire_versioning.feature
-    ("C-0883", UNBOUND_WIRE_VERSIONING),
-    ("C-0884", UNBOUND_WIRE_VERSIONING),
-    ("C-0885", UNBOUND_WIRE_VERSIONING),
-    ("C-0886", UNBOUND_WIRE_VERSIONING),
-    ("C-0887", UNBOUND_WIRE_VERSIONING),
-    ("C-0888", UNBOUND_WIRE_VERSIONING),
-    ("C-0889", UNBOUND_WIRE_VERSIONING),
-    ("C-0890", UNBOUND_WIRE_VERSIONING),
-    ("C-0891", UNBOUND_WIRE_VERSIONING),
-    ("C-0892", UNBOUND_WIRE_VERSIONING),
-    ("C-0893", UNBOUND_WIRE_VERSIONING),
+    ("C-1807#3", PARKED),
+    ("C-1194", PENDING_STORE_REASONS),
+    ("C-1808", PENDING_STORE_REASONS),
+    ("C-1809", PENDING_STORE_REASONS),
 ];
 
-/// The coordinator-contract tier's tags, of the three kinds.
+/// The coordinator-contract tier's tags, of the four kinds.
 pub(crate) const TIER: Tier = Tier {
     name: "coordinator-contract",
-    kinds: &["divergence_", "unsupported_", "unbound"],
+    kinds: &["divergence_", "unsupported_", "unbound", "pending_"],
     tagged: TAGGED,
 };
 

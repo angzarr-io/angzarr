@@ -8,12 +8,16 @@
 //! `ANGZARR_REASON_NOT_ITS_STREAM` before business code: one entity's
 //! events recorded on another's stream are never undone.
 
+use crate::Settings;
+use std::sync::Arc;
 use std::sync::Mutex;
 
 use angzarr_proto::ids::compute_root;
+use angzarr_router::cpb::CommandHandlerService;
 use angzarr_router::cpb::{self, HandleRequest, HandleResponse, RecordRequest, RecordResponse};
-use angzarr_router::error::{CodedError, GrpcCode};
-use angzarr_router::router::CommandHandler;
+use angzarr_router::error::{Code, CodedError};
+use angzarr_router::send::BoxFuture;
+use angzarr_router::Deadline;
 
 use crate::toys::prelude::*;
 use crate::toys::{at, coded, command, fact, Edit};
@@ -21,7 +25,7 @@ use crate::v1::{
     component_descriptor, reason_args, AggregateDescriptor, AngzarrReason, CommandDescriptor,
     ComponentDescriptor, Cover, FactDescriptor, RootField, RootKind, StateDescriptor, Uuid,
 };
-use crate::{Any, Failure, Kernel, MemoryDeadLetters, Registry};
+use crate::{Any, Failure, Kernel, Registry};
 
 const RESERVE_STOCK: &str = "toy.inventory.v1.ReserveStock";
 const STOCK_COUNTED: &str = "toy.inventory.v1.StockCounted";
@@ -41,34 +45,38 @@ fn event(full_name: &str) -> Any {
     }
 }
 
-impl CommandHandler for &'static Inventory {
-    fn name(&self) -> &str {
-        "inventory"
-    }
-
-    fn command_types(&self) -> Vec<String> {
-        vec![RESERVE_STOCK.to_string()]
-    }
-
-    async fn handle(&self, _: &HandleRequest) -> Result<HandleResponse, CodedError> {
-        *self.delivered.lock().unwrap() += 1;
-        Ok(HandleResponse {
-            answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
-                events: vec![event(STOCK_RESERVED)],
-                state: None,
-            })),
-            rules_version: VERSION.to_string(),
+impl CommandHandlerService for &'static Inventory {
+    fn handle<'a>(
+        &'a self,
+        _: &'a HandleRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<HandleResponse, CodedError>> {
+        Box::pin(async move {
+            *self.delivered.lock().unwrap() += 1;
+            Ok(HandleResponse {
+                answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {
+                    events: vec![event(STOCK_RESERVED)],
+                    state: None,
+                })),
+                rules_version: VERSION.to_string(),
+            })
         })
     }
 
-    async fn record(&self, _: &RecordRequest) -> Result<RecordResponse, CodedError> {
-        *self.delivered.lock().unwrap() += 1;
-        Ok(RecordResponse {
-            accepted: Some(cpb::Accepted {
-                events: vec![event(STOCK_RECORDED)],
-                state: None,
-            }),
-            rules_version: VERSION.to_string(),
+    fn record<'a>(
+        &'a self,
+        _: &'a RecordRequest,
+        _deadline: Deadline,
+    ) -> BoxFuture<'a, Result<RecordResponse, CodedError>> {
+        Box::pin(async move {
+            *self.delivered.lock().unwrap() += 1;
+            Ok(RecordResponse {
+                accepted: Some(cpb::Accepted {
+                    events: vec![event(STOCK_RECORDED)],
+                    state: None,
+                }),
+                rules_version: VERSION.to_string(),
+            })
         })
     }
 }
@@ -101,13 +109,14 @@ fn descriptor() -> ComponentDescriptor {
                     number: 3,
                     kind: RootKind::Uuid.into(),
                 }),
+                id_parts: Vec::new(),
             }],
             ..AggregateDescriptor::default()
         })),
     }
 }
 
-fn registered() -> (&'static Inventory, Registry) {
+fn registered() -> (&'static Inventory, Arc<Registry>) {
     let inventory: &'static Inventory = Box::leak(Box::new(Inventory {
         delivered: Mutex::new(0),
     }));
@@ -115,6 +124,7 @@ fn registered() -> (&'static Inventory, Registry) {
     registry
         .command_handler("inventory", inventory, descriptor())
         .unwrap();
+    let registry = Arc::new(registry);
     (inventory, registry)
 }
 
@@ -164,12 +174,35 @@ fn assert_not_its_stream<R: std::fmt::Debug>(
     key: &str,
 ) {
     let coded = coded(failure);
-    assert_eq!(coded.code, AngzarrReason::NotItsStream.as_str_name());
-    assert_eq!(coded.grpc, GrpcCode::InvalidArgument);
-    let arg = |name: &str| coded.extras.get(name).cloned().unwrap_or_default();
+    assert_eq!(coded.key, AngzarrReason::NotItsStream.as_str_name());
+    assert_eq!(coded.code, Code::InvalidArgument);
+    let arg = |name: &str| coded.args.get(name).cloned().unwrap_or_default();
     assert_eq!(arg(reason_args::STREAM), crate::error::cover_text(stream));
     assert_eq!(arg(reason_args::INPUT_TYPE), input);
     assert_eq!(arg(reason_args::KEY), key);
+}
+
+/// Why (AGG-RECORD-002): a natural key can be a person's address. Its sender, who
+/// wrote it, is answered with it; a log is read by others, and kept.
+#[test]
+fn the_key_that_a_message_holds_is_answered_and_not_logged() {
+    let (_, registry) = registered();
+    let store = MemoryStore::new();
+    let kernel = Kernel::new(Settings::new(registry));
+    let to = stream(natural("SKU-7"));
+    let book = command(to.clone(), reserve_stock("ann@example.com")).id(1);
+    let (logged, when) = (crate::testing::Logged::new(), at(10));
+    let handled = logged.during(kernel.handle_any(&store, book, when));
+    let failure = handled.ready().expect_err("refused");
+    assert_not_its_stream(&failure, &to, RESERVE_STOCK, "ann@example.com");
+    let [line] = &logged.of(crate::log::COMMAND)[..] else {
+        panic!("one line");
+    };
+    let reason = AngzarrReason::NotItsStream.as_str_name();
+    let stream = crate::error::cover_text(&to);
+    let error = format!("{reason} input_type={RESERVE_STOCK} stream={stream}");
+    assert_eq!(line.field(crate::log::REASON), Some(reason));
+    assert_eq!(line.field(crate::log::ERROR), Some(&*error));
 }
 
 /// C-1105: a command whose natural key names another stream is refused
@@ -178,11 +211,11 @@ fn assert_not_its_stream<R: std::fmt::Debug>(
 fn a_command_sent_to_a_stream_its_key_does_not_name_is_not_its_stream() {
     let (inventory, registry) = registered();
     let store = MemoryStore::new();
-    let kernel = Kernel::new(&registry);
+    let kernel = Kernel::new(Settings::new(registry.clone()));
     let to = stream(natural("SKU-7"));
     let book = command(to.clone(), reserve_stock("SKU-42")).id(1);
     let failure = kernel
-        .handle_any(&store, book, &at(10))
+        .handle_any(&store, book, at(10))
         .ready()
         .expect_err("refused");
     assert_not_its_stream(&failure, &to, RESERVE_STOCK, "SKU-42");
@@ -199,11 +232,11 @@ fn a_command_sent_to_a_stream_its_key_does_not_name_is_not_its_stream() {
 fn a_command_with_an_empty_key_is_not_another_keys_stream() {
     let (inventory, registry) = registered();
     let store = MemoryStore::new();
-    let kernel = Kernel::new(&registry);
+    let kernel = Kernel::new(Settings::new(registry.clone()));
     let to = stream(natural("SKU-42"));
     let book = command(to.clone(), reserve_stock("")).id(1);
     let failure = kernel
-        .handle_any(&store, book, &at(10))
+        .handle_any(&store, book, at(10))
         .ready()
         .expect_err("refused");
     assert_not_its_stream(&failure, &to, RESERVE_STOCK, "");
@@ -216,12 +249,11 @@ fn a_command_with_an_empty_key_is_not_another_keys_stream() {
 fn a_fact_sent_to_a_stream_its_uuid_field_does_not_name_is_not_its_stream() {
     let (inventory, registry) = registered();
     let store = MemoryStore::new();
-    let log = MemoryDeadLetters::new();
-    let kernel = Kernel::new(&registry).log_with(&log);
+    let kernel = Kernel::new(Settings::new(registry.clone()));
     let bin = Uuid::from_bytes([0x70; 16]);
     let to = stream(Uuid::from_bytes([0x71; 16]));
     let book = fact(to.clone(), stock_counted(&bin), "count-1");
-    let Err(failure) = kernel.record_any(&store, book, &at(10)).ready() else {
+    let Err(failure) = kernel.record_any(&store, book, at(10)).ready() else {
         panic!("refused, not recorded");
     };
     assert_not_its_stream(&failure, &to, STOCK_COUNTED, &bin.to_string());
@@ -235,17 +267,17 @@ fn a_fact_sent_to_a_stream_its_uuid_field_does_not_name_is_not_its_stream() {
 fn an_input_sent_to_the_stream_its_field_names_is_handled() {
     let (inventory, registry) = registered();
     let store = MemoryStore::new();
-    let kernel = Kernel::new(&registry);
+    let kernel = Kernel::new(Settings::new(registry.clone()));
     let to = stream(natural("SKU-42"));
     let book = command(to.clone(), reserve_stock("SKU-42")).id(1);
     kernel
-        .handle_any(&store, book, &at(10))
+        .handle_any(&store, book, at(10))
         .ready()
         .expect("handled");
     let bin = Uuid::from_bytes([0x70; 16]);
     let binned = stream(bin.clone());
     let book = fact(binned.clone(), stock_counted(&bin), "count-1");
-    let Ok(_) = kernel.record_any(&store, book, &at(11)).ready() else {
+    let Ok(_) = kernel.record_any(&store, book, at(11)).ready() else {
         panic!("recorded");
     };
     assert_eq!(*inventory.delivered.lock().unwrap(), 2);

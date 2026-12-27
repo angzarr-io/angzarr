@@ -1,8 +1,8 @@
 //! Why a component could not be registered, and the one validator that
-//! decides it (decision 14.65, the owner's ruling on decision 21 of the
-//! 2026-10-31 run): an aggregate, policy or projector registered in Rust and a
+//! decides it (decision 14.65, the owner's ruling): an aggregate, policy or projector registered in Rust and a
 //! child's descriptor are held to the same rules, each refusal under a spec
-//! key, verbatim, with that key's args (decision 14.60).
+//! key, verbatim, with that key's args (decision 14.60), but for a time limit of zero
+//! ([`Misconfigured::ZeroLimit`]).
 
 use std::fmt;
 
@@ -15,12 +15,11 @@ use coded_diagnostic::{Arg, Diagnostic};
 /// registration answers one of these; none panics.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Misconfigured {
-    /// `aggregate` is registered already: `ANGZARR_REASON_DUPLICATE_COMPONENT`,
-    /// naming it as the one registered and the one refused.
-    AlreadyRegistered { aggregate: String },
-    /// A policy or a projector named `component` is registered already:
-    /// `ANGZARR_REASON_DUPLICATE_COMPONENT`, as an aggregate's is.
-    ComponentRegistered { component: String },
+    /// A component named `component` (an aggregate, or a reader: a policy,
+    /// reactor, projector or ingester) is registered already:
+    /// `ANGZARR_REASON_DUPLICATE_COMPONENT`, naming it as the one registered
+    /// and the one refused.
+    DuplicateComponent { component: String },
     /// An upcaster is given for `aggregate`, which is not registered:
     /// `ANGZARR_REASON_UPCASTER_UNKNOWN_AGGREGATE`.
     UpcasterUnknownAggregate { aggregate: String },
@@ -30,29 +29,33 @@ pub enum Misconfigured {
     /// An empty rules version: every event is stamped with it, so it must
     /// say something. `ANGZARR_REASON_MISSING_RULES_VERSION`.
     MissingRulesVersion { component: String },
-    /// A descriptor that says no kind (its `kind` oneof unset), or the
+    /// A descriptor that says no kind (its `kind` oneof unset), the
     /// upcaster arm, which only an upcaster sidecar answers and never a
-    /// component registered for dispatch (decision 14.155):
-    /// `ANGZARR_REASON_DESCRIPTOR_NO_KIND`.
+    /// component registered for dispatch (decision 14.155), or another
+    /// kind than the registration's (a policy registered by an
+    /// aggregate's): `ANGZARR_REASON_DESCRIPTOR_NO_KIND`, naming
+    /// `component`; the kinds are the registration's and the descriptor's
+    /// to read (decision 14.157).
     DescriptorNoKind { component: String },
-    /// An aggregate or process manager naming no aggregate:
+    /// An aggregate naming no aggregate:
     /// `ANGZARR_REASON_DESCRIPTOR_NO_AGGREGATE`.
     DescriptorNoAggregate { component: String, kind: String },
     /// A component (`component`, as it is registered; `kind`, its kind)
     /// given the descriptor of another component of its kind: one naming
-    /// another aggregate, output aggregate or sources than its code reads
+    /// another aggregate, other sources or other outputs than its code reads
     /// or sends to (decision 14.157):
     /// `ANGZARR_REASON_DESCRIPTOR_NOT_ITS_COMPONENT`.
     DescriptorNotItsComponent { component: String, kind: String },
-    /// An aggregate or process manager with no state (or a state with no
-    /// type): `ANGZARR_REASON_MISSING_STATE_TYPE`.
-    MissingStateType { component: String, kind: String },
     /// A policy or a projector that names no aggregate it reads: there is no
     /// wildcard aggregate (decision 14.53). `ANGZARR_REASON_NO_INPUT_AGGREGATE`.
     NoInputAggregate { component: String, kind: String },
-    /// A policy with no output aggregate:
-    /// `ANGZARR_REASON_POLICY_NO_OUTPUT_AGGREGATE`.
-    PolicyNoOutputAggregate { component: String },
+    /// A policy or a reactor, `component`, handles the events of `aggregate`,
+    /// which is neither here nor reached over a connection handed in: it would
+    /// never run. `ANGZARR_REASON_INPUT_AGGREGATE_ABSENT`.
+    InputAggregateAbsent {
+        component: String,
+        aggregate: String,
+    },
     /// A policy or projector here, `component`, handles the events of
     /// `aggregate`, a remote aggregate ([`Registry::remote`](super::Registry::remote)):
     /// a remote aggregate's events are its coordinator's, never written or
@@ -62,11 +65,6 @@ pub enum Misconfigured {
         aggregate: String,
         component: String,
     },
-    /// A policy subscribed on a bus with its positions kept in memory
-    /// (`Subscription::ephemeral`): a policy's position must move with its
-    /// outputs in the store's one write, which a position in memory cannot
-    /// (bus-interface.md section 17). `ANGZARR_REASON_POSITIONS_NOT_ATOMIC`.
-    EphemeralPolicy { component: String },
     /// A hand-written component registered by a name its generated
     /// descriptors do not hold ([`GeneratedDescriptors`](super::GeneratedDescriptors)):
     /// its proto declares no component of that name.
@@ -79,25 +77,13 @@ pub enum Misconfigured {
         component: String,
         ext_err_txt: String,
     },
-    /// A hand-written component registered by a descriptor of another kind
-    /// (`kind`) than its own (`expected`): a policy by an aggregate's, say.
-    /// `ANGZARR_REASON_DESCRIPTOR_NO_KIND`, naming `component`: the kinds
-    /// are the registration's and the descriptor's to read (decision
-    /// 14.157).
-    DescriptorOfAnotherKind {
-        component: String,
-        kind: String,
-        expected: String,
-    },
-    /// An upcaster sidecar of `component` (of `aggregate`) that describes
-    /// itself as another component's (`described_component`) or another
-    /// aggregate's (`described_aggregate`) upcaster (decision 14.155):
+    /// An upcaster sidecar of `component` that describes itself as no
+    /// component's or another's (`described_component`) upcaster (decision
+    /// 14.155):
     /// `ANGZARR_REASON_UPCASTER_NOT_ITS_COMPONENT`.
     UpcasterNotItsComponent {
         component: String,
-        aggregate: String,
         described_component: String,
-        described_aggregate: String,
     },
     /// An upcaster of `component` with a rule taking one of its current
     /// types, `from_type`: `ANGZARR_REASON_UPCAST_FROM_CURRENT_TYPE`.
@@ -121,17 +107,23 @@ pub enum Misconfigured {
         from_type: String,
         to_type: String,
     },
+    /// An ingester, `component`, whose sends name `output_type`, a command
+    /// an aggregate here takes (decision 14.173): an ingester records facts
+    /// only. `ANGZARR_REASON_UNDECLARED_OUTPUT`, naming it and the command.
+    IngesterSendsCommand {
+        component: String,
+        output_type: String,
+    },
     /// An application started with no spawner ([`Spawn`](super::Spawn)):
     /// its tasks run on the host's executor only, and angzarr starts none
     /// of its own. `ANGZARR_REASON_NO_EXECUTOR`.
     NoSpawner,
-    /// A store the application resumes at start refused its open, `cause`
-    /// the store's refusal, whatever its class: migrations pending, a
-    /// backup it cannot create, damage, or a file it may not open
-    /// (decision 14.164, `health.md` §5: refused at open, the start fails
-    /// and the runtime never reports ready). The spec keys no reason for
-    /// it, being no call's answer: `angzarr-embedded-store-refused`.
-    StoreRefused { cause: angzarr_ports::StoreError },
+    /// A time limit of zero, which would give every call up almost at once:
+    /// `limit` is what set it, and of which component, as
+    /// `component_within(payment)`. What turns a limit off is a method of its own
+    /// ([`Settings::logic_without_limit`](super::Settings::logic_without_limit)).
+    /// The spec has no key for it.
+    ZeroLimit { limit: String },
 }
 
 impl fmt::Display for Misconfigured {
@@ -146,29 +138,25 @@ impl Diagnostic for Misconfigured {
     fn code(&self) -> &str {
         use Misconfigured as M;
         let key = match self {
-            M::StoreRefused { .. } => return coded_diagnostic::code!("store-refused"),
-            M::AlreadyRegistered { .. } | M::ComponentRegistered { .. } => {
-                AngzarrReason::DuplicateComponent
-            }
+            M::ZeroLimit { .. } => return coded_diagnostic::code!("zero-limit"),
+            M::DuplicateComponent { .. } => AngzarrReason::DuplicateComponent,
             M::UpcasterUnknownAggregate { .. } => AngzarrReason::UpcasterUnknownAggregate,
             M::UpcasterForAnotherAggregate { .. } => AngzarrReason::UpcasterOtherAggregate,
             M::MissingRulesVersion { .. } => AngzarrReason::MissingRulesVersion,
             M::DescriptorNoKind { .. } => AngzarrReason::DescriptorNoKind,
             M::DescriptorNoAggregate { .. } => AngzarrReason::DescriptorNoAggregate,
             M::DescriptorNotItsComponent { .. } => AngzarrReason::DescriptorNotItsComponent,
-            M::MissingStateType { .. } => AngzarrReason::MissingStateType,
             M::NoInputAggregate { .. } => AngzarrReason::NoInputAggregate,
-            M::PolicyNoOutputAggregate { .. } => AngzarrReason::PolicyNoOutputAggregate,
+            M::InputAggregateAbsent { .. } => AngzarrReason::InputAggregateAbsent,
             M::RemoteSource { .. } => AngzarrReason::RemoteSource,
-            M::EphemeralPolicy { .. } => AngzarrReason::PositionsNotAtomic,
             M::UnknownComponent { .. } => AngzarrReason::ComponentNotDeclared,
             M::DescriptorUndecodable { .. } => AngzarrReason::DescriptorUndecodable,
-            M::DescriptorOfAnotherKind { .. } => AngzarrReason::DescriptorNoKind,
             M::UpcasterNotItsComponent { .. } => AngzarrReason::UpcasterNotItsComponent,
             M::UpcastFromCurrentType { .. } => AngzarrReason::UpcastFromCurrentType,
             M::UpcastRuleDuplicate { .. } => AngzarrReason::UpcastRuleDuplicate,
             M::UpcastChainNotCurrent { .. } => AngzarrReason::UpcastChainNotCurrent,
             M::NoSpawner => AngzarrReason::NoExecutor,
+            M::IngesterSendsCommand { .. } => AngzarrReason::UndeclaredOutput,
         };
         key.as_str_name()
     }
@@ -177,32 +165,36 @@ impl Diagnostic for Misconfigured {
         use Misconfigured as M;
         let text = |name, value: &str| (name, Arg::from(value));
         match self {
-            M::AlreadyRegistered { aggregate: name }
-            | M::ComponentRegistered { component: name } => {
-                vec![text(args::REGISTERED, name), text(args::REFUSED, name)]
+            M::DuplicateComponent { component } => {
+                vec![
+                    text(args::REGISTERED, component),
+                    text(args::REFUSED, component),
+                ]
             }
-            M::UpcasterUnknownAggregate { aggregate } => vec![text(args::AGGREGATE, aggregate)],
+            M::UpcasterUnknownAggregate { aggregate } => vec![text(args::COMPONENT, aggregate)],
             M::UpcasterForAnotherAggregate {
                 aggregate,
                 upcaster,
             } => {
                 vec![
-                    text(args::AGGREGATE, aggregate),
+                    text(args::COMPONENT, aggregate),
                     text(args::UPCASTER, upcaster),
                 ]
             }
-            M::MissingRulesVersion { component }
-            | M::DescriptorNoKind { component }
-            | M::DescriptorOfAnotherKind { component, .. }
-            | M::PolicyNoOutputAggregate { component } => vec![text(args::COMPONENT, component)],
+            M::MissingRulesVersion { component } | M::DescriptorNoKind { component } => {
+                vec![text(args::COMPONENT, component)]
+            }
             M::DescriptorNoAggregate { component, kind }
             | M::DescriptorNotItsComponent { component, kind }
-            | M::MissingStateType { component, kind }
             | M::NoInputAggregate { component, kind } => vec![
                 text(args::COMPONENT, component),
                 text(args::COMPONENT_KIND, kind),
             ],
-            M::RemoteSource {
+            M::InputAggregateAbsent {
+                component,
+                aggregate,
+            }
+            | M::RemoteSource {
                 aggregate,
                 component,
             } => {
@@ -211,7 +203,7 @@ impl Diagnostic for Misconfigured {
                     text(args::AGGREGATE, aggregate),
                 ]
             }
-            M::EphemeralPolicy { component } | M::UnknownComponent { component } => {
+            M::UnknownComponent { component } => {
                 vec![text(args::COMPONENT, component)]
             }
             M::DescriptorUndecodable {
@@ -223,14 +215,10 @@ impl Diagnostic for Misconfigured {
             ],
             M::UpcasterNotItsComponent {
                 component,
-                aggregate,
                 described_component,
-                described_aggregate,
             } => vec![
                 text(args::COMPONENT, component),
-                text(args::AGGREGATE, aggregate),
                 text(args::DESCRIBED_COMPONENT, described_component),
-                text(args::DESCRIBED_AGGREGATE, described_aggregate),
             ],
             M::UpcastFromCurrentType {
                 component,
@@ -253,7 +241,14 @@ impl Diagnostic for Misconfigured {
                 text(args::TO_TYPE, to_type),
             ],
             M::NoSpawner => Vec::new(),
-            M::StoreRefused { cause } => vec![("cause", Arg::nested(cause))],
+            M::ZeroLimit { limit } => vec![text("limit", limit)],
+            M::IngesterSendsCommand {
+                component,
+                output_type,
+            } => vec![
+                text(args::COMPONENT, component),
+                text(args::OUTPUT_TYPE, output_type),
+            ],
         }
     }
 }
@@ -264,20 +259,22 @@ pub fn kind_of(descriptor: &ComponentDescriptor) -> ComponentKind {
     use component_descriptor::Kind;
     match &descriptor.kind {
         Some(Kind::Aggregate(_)) => ComponentKind::Aggregate,
-        Some(Kind::ProcessManager(_)) => ComponentKind::ProcessManager,
         Some(Kind::Policy(_)) => ComponentKind::Policy,
         Some(Kind::Projector(_)) => ComponentKind::Projector,
         Some(Kind::Upcaster(_)) => ComponentKind::Upcaster,
+        Some(Kind::Reactor(_)) => ComponentKind::Reactor,
+        Some(Kind::Ingester(_)) => ComponentKind::Ingester,
         None => ComponentKind::Unspecified,
     }
 }
 
 /// `descriptor`, held to the coordinator's rules
-/// (docs/design/component-descriptors.md §4), in order: a rules version; a
-/// kind of component dispatched to, so neither none nor the upcaster arm,
-/// a sidecar's (decision 14.155); an aggregate's or a process manager's aggregate and state type; a
-/// policy's input and output aggregates; a projector's input aggregates. The one
-/// check every component meets: a Rust registration's descriptor as a
+/// (docs/design/component-descriptors.md §4), in order: a rules version; a kind
+/// of component dispatched to, so neither none nor the upcaster arm, a
+/// sidecar's (decision 14.155); an aggregate's aggregate; a policy's, a
+/// projector's and a reactor's input aggregates (decision 14.173). A state is
+/// never required: one declaring none is never snapshotted (decision 14.170).
+/// The one check every component meets: a Rust registration's descriptor as a
 /// child's (decision 14.65).
 pub fn validate_descriptor(descriptor: &ComponentDescriptor) -> Result<(), Misconfigured> {
     use component_descriptor::Kind;
@@ -288,24 +285,18 @@ pub fn validate_descriptor(descriptor: &ComponentDescriptor) -> Result<(), Misco
             component: component(),
         });
     }
-    let (aggregate, state) = match &descriptor.kind {
+    let aggregate = match &descriptor.kind {
         None | Some(Kind::Upcaster(_)) => {
             return Err(Misconfigured::DescriptorNoKind {
                 component: component(),
             })
         }
-        Some(Kind::Aggregate(a)) => (&a.aggregate, a.state.as_ref()),
-        Some(Kind::ProcessManager(pm)) => (&pm.aggregate, pm.state.as_ref()),
+        Some(Kind::Aggregate(a)) => &a.aggregate,
         Some(Kind::Policy(policy)) => {
             if policy.input_aggregates.is_empty() {
                 return Err(Misconfigured::NoInputAggregate {
                     component: component(),
                     kind: kind_name(),
-                });
-            }
-            if policy.output_aggregate.is_empty() {
-                return Err(Misconfigured::PolicyNoOutputAggregate {
-                    component: component(),
                 });
             }
             return Ok(());
@@ -319,15 +310,22 @@ pub fn validate_descriptor(descriptor: &ComponentDescriptor) -> Result<(), Misco
             }
             return Ok(());
         }
+        Some(Kind::Reactor(reactor)) => {
+            if reactor.input_aggregates.is_empty() {
+                return Err(Misconfigured::NoInputAggregate {
+                    component: component(),
+                    kind: kind_name(),
+                });
+            }
+            return Ok(());
+        }
+        // An ingester has no sources (an outside feed wakes it) and no
+        // aggregate; what its sends name is held to the catalog when it is
+        // registered ([`Registry::described_ingester`](super::Registry::described_ingester)).
+        Some(Kind::Ingester(_)) => return Ok(()),
     };
     if aggregate.is_empty() {
         return Err(Misconfigured::DescriptorNoAggregate {
-            component: component(),
-            kind: kind_name(),
-        });
-    }
-    if state.is_none_or(|s| s.type_name.is_empty()) {
-        return Err(Misconfigured::MissingStateType {
             component: component(),
             kind: kind_name(),
         });

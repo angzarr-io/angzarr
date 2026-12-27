@@ -7,21 +7,23 @@
 //! reads alone behind the same service, with no application and no command
 //! half (query_server.feature). Bound here: upcasting's queries (C-0585,
 //! C-1004, C-1116), the standalone server (C-0588, C-0589), the snapshot
-//! rule's queries answered with no snapshot (rules_version.feature),
-//! temporal queries answered with none (temporal_query.feature) and a
-//! query in an edition (C-0634, C-0817).
+//! rule's queries answered with no snapshot (rules_version.feature) and
+//! temporal queries answered with none (temporal_query.feature).
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use angzarr_coordinator::{Allowlist, BodyKind, NoCommands, Reach, ReadOp};
-use angzarr_coordinator_grpc::{error_info, ServedReads};
-use angzarr_embedded::angzarr_router::error::GrpcCode;
+use angzarr_coordinator::{
+    Allowlist, Arrival, BodyKind, Credential, Exposure, Gate, NoCommands, Principal, Reach, ReadOp,
+    Unauthenticated,
+};
+use angzarr_coordinator_grpc::ServedReads;
+use angzarr_embedded::angzarr_ports::BoxFuture;
 use angzarr_embedded::testing::MemoryStore;
 use angzarr_embedded::v1::{Cover, EventBook, EventMeta, EventPage, Sequence};
-use angzarr_embedded::{Registry, Timestamp};
-use angzarr_embedded_host::{App, OneStore, TokioSpawn};
+use angzarr_embedded::{Registry, Timestamp, WireTime};
+use angzarr_embedded_host::{App, TokioSpawn, TokioTime};
 use angzarr_embedded_serve::{edge, reads};
+use angzarr_proto_status::from_status;
 use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_server::CommandHandlerCoordinatorService;
 use angzarr_proto_transport_distributed::v1::event_query_service_server::EventQueryService;
 use angzarr_proto_transport_distributed::v1::temporal_query::PointInTime;
@@ -31,9 +33,8 @@ use tokio::runtime::Runtime;
 use tonic::codegen::tokio_stream::StreamExt as _;
 use tonic::{Request, Status};
 
+use crate::tests::answer::Answered;
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
-use crate::tests::edition_admin::Allowed;
-use crate::tests::editions::in_edition;
 use crate::tests::policy::bare;
 use crate::tests::world::Coordinator as World;
 
@@ -47,14 +48,18 @@ pub(crate) struct Queried {
     /// the times its events were recorded at are given.
     untimed: Option<(Cover, u64)>,
     /// The last query's answer: its books, or the status it was refused.
-    answered: Option<Result<Vec<EventBook>, Status>>,
+    pub(crate) answered: Option<Result<Vec<EventBook>, Status>>,
+    /// The books that it was given before any status.
+    pub(crate) given: Vec<EventBook>,
+    /// What the platform loaded from the application that it runs.
+    pub(crate) loaded: Vec<EventPage>,
     /// The status the last command sent to the query server was refused.
     refused: Option<Status>,
 }
 
 /// The application the world's store and registry make, as an embedded
 /// application serving its reads runs it.
-pub(crate) type Served = App<OneStore<MemoryStore>>;
+pub(crate) type Served = App<Arc<MemoryStore>>;
 
 /// A runtime for served calls.
 pub(crate) fn runtime() -> Runtime {
@@ -69,19 +74,21 @@ pub(crate) fn runtime() -> Runtime {
 pub(crate) fn app_of(runtime: &Runtime, store: &MemoryStore, registry: Registry) -> Arc<Served> {
     let spawn = Arc::new(TokioSpawn::new(runtime.handle().clone()));
     let started = runtime.block_on(async {
-        App::builder(OneStore::new(store.clone()), registry)
-            .spawn_on(spawn)
-            .start()
-            .await
+        App::builder(
+            Arc::new(store.clone()),
+            registry,
+            angzarr_embedded_host::TokioTime::new(),
+        )
+        .spawn_on(spawn)
+        .start()
+        .await
     });
     Arc::new(started.expect("the app starts"))
 }
 
 /// `aggregates`, each served to every arrival.
-pub(crate) fn served_to_all(aggregates: &[&str]) -> BTreeMap<String, Reach> {
-    (aggregates.iter())
-        .map(|aggregate| (aggregate.to_string(), Reach::Ip))
-        .collect()
+pub(crate) fn served_to_all(aggregates: &[&str]) -> Exposure {
+    Exposure::new(aggregates.iter().map(|aggregate| (*aggregate, Reach::Ip)))
 }
 
 /// The read half a query of `aggregate` reaches: the world's application's,
@@ -97,31 +104,41 @@ fn read_half(w: &World, runtime: &Runtime, aggregate: &str) -> ServedReads<Memor
 
 /// GetEvents of the pages of `cover` that `selection` selects, from a
 /// client allowed to read events: what it is answered, kept.
-fn query_of(w: &mut World, cover: Cover, selection: Option<query::Selection>) {
+pub(crate) fn query_of(w: &mut World, cover: Cover, selection: Option<query::Selection>) {
     let runtime = runtime();
     let served = read_half(w, &runtime, &cover.aggregate);
     let answered = runtime.block_on(async {
         let gate = Allowed(Allowlist::none().read(ReadOp::Events));
-        let edge = edge(NoCommands, served, gate, Arc::new(TokioSpawn::current()));
+        let edge = edge(
+            NoCommands,
+            served,
+            gate,
+            Arc::new(TokioSpawn::current()),
+            Arc::new(TokioTime::new()),
+        );
         let request = Request::new(Query {
             cover: Some(cover),
             selection,
-            correlation_id: None,
         });
         let books = edge.get_events(request).await?.into_inner();
-        books.collect::<Result<Vec<EventBook>, Status>>().await
+        Ok(books.collect::<Vec<Result<EventBook, Status>>>().await)
     });
-    w.queried.answered = Some(answered);
+    let each: Vec<Result<EventBook, Status>> =
+        answered.unwrap_or_else(|refused| vec![Err(refused)]);
+    let given = each.iter().map_while(|book| book.as_ref().ok());
+    w.queried.given = given.cloned().collect();
+    w.queried.answered = Some(each.into_iter().collect());
 }
 
-/// Every page of `cover` as a client's query of it is answered.
-pub(crate) fn query_pages(w: &mut World, cover: Cover) -> Vec<EventPage> {
+/// What a query of all events of `cover` is refused with.
+pub(crate) fn refused_query(w: &mut World, cover: Cover) -> Answered {
     query_of(w, cover, None);
-    pages(w)
+    let answered = w.queried.answered.take().expect("a query");
+    Answered::of_status(&answered.expect_err("the query is refused"))
 }
 
 /// The last query's books.
-fn books(w: &World) -> &[EventBook] {
+pub(crate) fn books(w: &World) -> &[EventBook] {
     match w.queried.answered.as_ref().expect("a query") {
         Ok(books) => books,
         Err(status) => panic!("the query was refused: {status:?}"),
@@ -129,7 +146,7 @@ fn books(w: &World) -> &[EventBook] {
 }
 
 /// The last query's pages, in order.
-fn pages(w: &World) -> Vec<EventPage> {
+pub(crate) fn pages(w: &World) -> Vec<EventPage> {
     (books(w).iter())
         .flat_map(|book| book.pages.clone())
         .collect()
@@ -141,13 +158,34 @@ fn sequences(w: &World) -> Vec<u64> {
 }
 
 /// A temporal query of `point`.
-fn as_of(point: PointInTime) -> Option<query::Selection> {
+pub(crate) fn as_of(point: PointInTime) -> Option<query::Selection> {
     Some(query::Selection::Temporal(TemporalQuery {
         point_in_time: Some(point),
     }))
 }
 
 // ---------------------------------------------------------------- givens
+
+/// A gate giving every caller one allowlist.
+#[derive(Clone)]
+pub(crate) struct Allowed(pub(crate) Allowlist);
+
+impl Gate for Allowed {
+    type Identity = ();
+
+    fn identify<'a>(
+        &'a self,
+        _arrival: Arrival,
+        _credential: Option<&'a Credential>,
+    ) -> BoxFuture<'a, Result<Principal<()>, Unauthenticated>> {
+        let allowlist = self.0.clone();
+        Box::pin(async move { Ok(Principal::new((), allowlist)) })
+    }
+
+    fn owns(&self, _identity: &(), _cover: &Cover) -> bool {
+        true
+    }
+}
 
 /// This module's steps, bound.
 pub(crate) const STEPS: &[Binding<World>] = &[
@@ -162,13 +200,6 @@ pub(crate) const STEPS: &[Binding<World>] = &[
         r#"^the answering query server holds no registration for the "(\w+)" aggregate$"#,
         |w, c| {
             holds_no_registration(w, c.arg(0));
-            done()
-        },
-    ),
-    given(
-        r#"^a second "order" instance at rules version "[^"]+" behind its own coordinator$"#,
-        |w, _| {
-            second_instance(w);
             done()
         },
     ),
@@ -208,30 +239,9 @@ pub(crate) const STEPS: &[Binding<World>] = &[
         },
     ),
     when(
-        r#"^a client's query for the events of order "([\w-]+)" is answered by the coordinator of the instance at "([^"]+)"$"#,
-        |w, c| {
-            answered_by_instance(w, c.arg(0), c.arg(1));
-            done()
-        },
-    ),
-    when(
         r#"^I query the aggregate as of (?:sequence (\d+)|time "([^"]+)")$"#,
         |w, c| {
             query_as_of(w, c.arg(0), c.arg(1));
-            done()
-        },
-    ),
-    when(
-        r#"^"([\w-]+)" "([\w-]+)" is queried in edition "([\w-]+)"$"#,
-        |w, c| {
-            queried_in_edition(w, c.arg(0), c.arg(1), c.arg(2));
-            done()
-        },
-    ),
-    when(
-        r#"^a client queries the events of "([\w-]+)" "([\w-]+)" in edition "([\w-]+)"$"#,
-        |w, c| {
-            client_queries_in_edition(w, c.arg(0), c.arg(1), c.arg(2));
             done()
         },
     ),
@@ -243,19 +253,25 @@ pub(crate) const STEPS: &[Binding<World>] = &[
         },
     ),
     then(
-        r"^the result carries an? (\w+) event at sequence (\d+)$",
+        r"^the result carries an? (\w+) event at sequence (\d+), and no (\w+)$",
         |w, c| {
             carries_event_at(w, c.arg(0), c.arg(1));
+            let all = pages(w);
+            let old = (all.iter())
+                .filter_map(angzarr_embedded::angzarr_router::page_event)
+                .find(|event| bare(event) == c.text(2));
+            assert_eq!(old, None);
             done()
         },
     ),
-    then(
-        r"^the (\w+) event at sequence (\d+) is part 0 and carries no part count$",
-        |w, c| {
-            unsplit(w, c.arg(0), c.arg(1));
-            done()
-        },
-    ),
+    then(r"^the stored event is still an? (\w+)$", |w, c| {
+        let stored = w.pages(&w.order());
+        let stored = (stored.iter())
+            .filter_map(angzarr_embedded::angzarr_router::page_event)
+            .map(bare);
+        assert_eq!(stored.collect::<Vec<_>>(), [c.text(0)]);
+        done()
+    }),
     then(
         r#"^the result carries order "([\w-]+)"'s events as stored$"#,
         |w, c| {
@@ -289,13 +305,6 @@ pub(crate) const STEPS: &[Binding<World>] = &[
         },
     ),
     then(
-        r#"^the result is main's (\d+) events of "([\w-]+)" "([\w-]+)"$"#,
-        |w, c| {
-            main_events(w, c.arg(0), c.arg(1), c.arg(2));
-            done()
-        },
-    ),
-    then(
         r#"^the command is refused UNIMPLEMENTED with reason (\w+) and arg aggregate "(\w+)"$"#,
         |w, c| {
             command_refused(w, c.arg(0), c.arg(1));
@@ -312,11 +321,10 @@ fn holds_no_registration(w: &mut World, aggregate: String) {
     w.absent.insert(aggregate);
 }
 
-/// Each instance is registered, at its version, when it answers.
-fn second_instance(_w: &mut World) {}
-
 /// The events are written when the times they were recorded at are given.
 fn order_with_events(w: &mut World, last: u64) {
+    // A stream of its own: a scenario may name another.
+    w.speak_of("the aggregate");
     w.queried.untimed = Some((w.order(), last));
 }
 
@@ -324,13 +332,11 @@ fn recorded_minutes_apart(w: &mut World, start: String) {
     let (cover, last) = w.queried.untimed.take().expect("the events");
     let start: Timestamp = start.parse().expect("an RFC 3339 instant");
     for n in 0..=last {
-        let recorded_at = Timestamp {
-            seconds: start.seconds + 60 * i64::try_from(n).expect("small"),
-            nanos: 0,
-        };
+        let recorded_at =
+            Timestamp::constant(start.as_second() + 60 * i64::try_from(n).expect("small"), 0);
         let meta = EventMeta {
             correlation_id: cover.root.clone(),
-            recorded_at: Some(recorded_at),
+            recorded_at: Some(WireTime::of(recorded_at)),
             ..EventMeta::default()
         };
         w.write_recorded(&cover, "ItemAdded", meta);
@@ -339,7 +345,7 @@ fn recorded_minutes_apart(w: &mut World, start: String) {
 
 /// A snapshot the registered aggregate could start from: its state type,
 /// its rules version.
-fn aggregate_snapshot(w: &mut World, at: u64) {
+pub(crate) fn aggregate_snapshot(w: &mut World, at: u64) {
     let cover = w.order();
     let order = w.aggregate("order");
     let (state, version) = (order.state_type.clone(), order.rules_version.clone());
@@ -363,11 +369,6 @@ fn client_queries_as_of(w: &mut World, order: String, at: String) {
     query_of(w, cover, point.and_then(as_of));
 }
 
-fn answered_by_instance(w: &mut World, order: String, version: String) {
-    w.registered_at("order", &version);
-    client_queries(w, order);
-}
-
 fn query_as_of(w: &mut World, at: String, time: String) {
     let point = match at.parse() {
         Ok(at) => PointInTime::AsOfSequence(Sequence::at(at)),
@@ -375,15 +376,6 @@ fn query_as_of(w: &mut World, at: String, time: String) {
     };
     let cover = w.order();
     query_of(w, cover, as_of(point));
-}
-
-fn queried_in_edition(w: &mut World, aggregate: String, root: String, edition: String) {
-    let cover = in_edition(&w.cover(&aggregate, &root), Some(&edition));
-    query_of(w, cover, None);
-}
-
-fn client_queries_in_edition(w: &mut World, aggregate: String, root: String, edition: String) {
-    queried_in_edition(w, aggregate, root, edition);
 }
 
 fn sends_to_query_server(w: &mut World, order: String) {
@@ -394,7 +386,13 @@ fn sends_to_query_server(w: &mut World, order: String) {
     let served = read_half(w, &runtime, &cover.aggregate);
     let refused = runtime.block_on(async {
         let gate = Allowed(Allowlist::none().send(BodyKind::Command, type_url));
-        let edge = edge(NoCommands, served, gate, Arc::new(TokioSpawn::current()));
+        let edge = edge(
+            NoCommands,
+            served,
+            gate,
+            Arc::new(TokioSpawn::current()),
+            Arc::new(TokioTime::new()),
+        );
         edge.handle(Request::new(book)).await.err()
     });
     w.queried.refused = refused;
@@ -412,18 +410,6 @@ fn carries_event_at(w: &mut World, event: String, sequence: u64) {
         .map(bare)
         .collect();
     assert_eq!(at, [event], "{pages:?}");
-}
-
-/// A stored event no rule takes is answered whole: part 0, with no part
-/// count, which only a split's first part carries.
-fn unsplit(w: &mut World, event: String, sequence: u64) {
-    let pages = pages(w);
-    let page = (pages.iter())
-        .find(|page| page.plain_sequence() == sequence)
-        .expect("the page");
-    let payload = angzarr_embedded::angzarr_router::page_event(page).map(bare);
-    assert_eq!(payload, Some(event));
-    assert_eq!(page.sequence, Some(Sequence::at(sequence)), "{page:?}");
 }
 
 fn carries_as_stored(w: &mut World, order: String) {
@@ -454,25 +440,10 @@ fn folds_as_replay(w: &mut World, last: u64) {
     assert_eq!(pages(w), stored[..=last as usize]);
 }
 
-fn main_events(w: &mut World, count: usize, aggregate: String, root: String) {
-    let main = w.pages(&w.cover(&aggregate, &root));
-    assert_eq!(main.len(), count);
-    assert_eq!(pages(w), main);
-}
-
-/// The status the last query was refused with, if a query was made: the
-/// scenario's "the request is refused", which an EndEdition scenario reads
-/// as its own (`steps/editions.test.rs`).
-pub(crate) fn refused_with(w: &World) -> Option<GrpcCode> {
-    let answered = w.queried.answered.as_ref()?;
-    let status = answered.as_ref().expect_err("refused");
-    Some(GrpcCode::from_wire(status.code() as i32).expect("a gRPC code"))
-}
-
 fn command_refused(w: &mut World, reason: String, aggregate: String) {
     let status = w.queried.refused.as_ref().expect("refused");
     assert_eq!(status.code(), tonic::Code::Unimplemented, "{status:?}");
-    let info = error_info(status).expect("its error info");
-    assert_eq!(info.reason, reason);
-    assert_eq!(info.metadata.get("aggregate"), Some(&aggregate));
+    let info = from_status(status);
+    assert_eq!(info.key, reason);
+    assert_eq!(info.args.get("aggregate"), Some(&aggregate));
 }

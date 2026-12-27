@@ -60,7 +60,6 @@ map-not-a-mapping = map over "{ $key }": not a mapping
 map-not-a-sequence = map over "{ $key }": not a sequence
 map-item = { $key }[{ $index }]: { $error }
 step-root-not-a-mapping = the step left the root not a mapping
-retired = { $at }: "{ $was }" is no longer read; write "{ $now }" in its place
 
 ## Migration chains.
 
@@ -73,7 +72,14 @@ chain-gap = { $kind } migrations: no step from version { $from } to { $to }
 ## (string, u16, mapping, null, ...) or the text that was read.
 
 decode-type = `{ $key_path }`: expected a { $expected }, found a { $found }
-decode-scalar = `{ $key_path }`: "{ $found }" is not a { $expected }
+decode-scalar = `{ $key_path }`: { $expected ->
+    [u8-from-1] { $found } is too small, the number must be at least 1
+    [u16-from-1] { $found } is too small, the number must be at least 1
+    [u32-from-1] { $found } is too small, the number must be at least 1
+    [u64-from-1] { $found } is too small, the number must be at least 1
+    [u128-from-1] { $found } is too small, the number must be at least 1
+   *[other] "{ $found }" is not a { $expected }
+}
 decode-unknown-key = `{ $key_path }`: unknown key "{ $found }" (the keys are: { $expected })
 decode-missing-key = `{ $key_path }`: the key "{ $expected }" is { $found ->
     [absent] missing
@@ -82,13 +88,6 @@ decode-missing-key = `{ $key_path }`: the key "{ $expected }" is { $found ->
 decode-unknown-variant = `{ $key_path }`: unknown variant "{ $found }" (the variants are: { $expected })
 decode-length = `{ $key_path }`: expected { $expected } items, found { $found }
 decode-invalid = `{ $key_path }`: "{ $found }" is not a valid { $expected }: { $ext_err_txt }
-
-## Writing upgrades back (--write-upgrades). $path is the file; $cause is
-## the file system's own error, rendered by its own message.
-
-write-back-read = { $path } could not be read, so it was not upgraded: { $cause }
-write-back-backup = { $path } could not be written, so the file it backs up was not upgraded: { $cause }
-write-back-write = { $path } could not be replaced with its upgrade: { $cause }
 
 ## Editing a document in place. $path is the key path, written dotted, or
 ## "the root".

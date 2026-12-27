@@ -13,7 +13,7 @@
 use std::collections::BTreeMap;
 
 use angzarr_proto::Any;
-use prost::{Message, Name};
+use prost::Name;
 
 use coded_diagnostic::Report;
 
@@ -22,8 +22,10 @@ use super::wire::WireError;
 
 /// An aggregate's events, commands or facts, as `Any`.
 pub trait Payload: Sized {
-    /// Pack this value as the message for its current type: [`pack`].
-    fn to_any(&self) -> Any;
+    /// This value as the message for its current type: [`pack`], or
+    /// [`markup::pack_message`](super::markup::pack_message), which keeps the
+    /// object for whoever reads it in this process.
+    fn into_any(self) -> Any;
 
     /// Unpack a payload of one of the current types. Any other type URL is
     /// [`PayloadError::UnknownType`], never skipped: an older type must be
@@ -38,8 +40,8 @@ pub trait Payload: Sized {
 /// An aggregate that takes no facts (`type Fact = Infallible`): nothing to pack,
 /// and every payload refused as [`PayloadError::UnknownType`].
 impl Payload for std::convert::Infallible {
-    fn to_any(&self) -> Any {
-        match *self {}
+    fn into_any(self) -> Any {
+        match self {}
     }
 
     fn from_any(any: &Any) -> Result<Self, PayloadError> {
@@ -55,7 +57,7 @@ impl Payload for std::convert::Infallible {
 
 /// `message` as an `Any` whose type URL is its [`Name::type_url`]
 /// (`/pkg.v1.Foo`, as angzarr writes them).
-pub fn pack<M: Message + Name>(message: &M) -> Any {
+pub fn pack<M: prost::Message + Name>(message: &M) -> Any {
     Any {
         type_url: M::type_url(),
         value: message.encode_to_vec().into(),
@@ -68,7 +70,7 @@ pub fn pack<M: Message + Name>(message: &M) -> Any {
 /// the domain type cannot hold is [`PayloadError::Invalid`].
 pub fn decode_as<W, D>(any: &Any) -> Result<D, PayloadError>
 where
-    W: Message + Default,
+    W: prost::Message + Default,
     D: TryFrom<W, Error = WireError>,
 {
     let wire = W::decode(any.value.clone()).map_err(|error| PayloadError::Decode {
@@ -117,7 +119,7 @@ impl<E: 'static> Decoder<E> {
     }
 
     /// Decode `M`'s type URL as `M`, then `wrap` it.
-    pub fn on<M: Message + Name + Default + 'static>(mut self, wrap: fn(M) -> E) -> Self {
+    pub fn on<M: prost::Message + Name + Default + 'static>(mut self, wrap: fn(M) -> E) -> Self {
         self.by_name.insert(
             M::full_name(),
             Box::new(move |bytes| M::decode(bytes).map(wrap)),
@@ -132,7 +134,7 @@ impl<E: 'static> Decoder<E> {
                 type_url: any.type_url.clone(),
             }
         })?;
-        decode(any.value.clone()).map_err(|error| PayloadError::Decode {
+        decode(any.value.clone().into()).map_err(|error| PayloadError::Decode {
             type_url: any.type_url.clone(),
             error,
         })

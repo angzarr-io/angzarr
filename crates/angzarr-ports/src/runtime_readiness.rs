@@ -1,19 +1,20 @@
 //! The runtime's own readiness (decision 14.164; angzarr-project's
 //! `health.md` §1 to §3): [`RuntimeConditions`], the set of
 //! `RuntimeCondition`s that hold for a runtime (an angzarr-embedded
-//! application, a distributed coordinator), each with the last failure
-//! seen that set or kept it, and the three `grpc.health.v1` statuses that
+//! application, a distributed coordinator), a store's for each store that it
+//! holds for, with the last failure seen that set or kept it, and the three `grpc.health.v1` statuses that
 //! follow from it ([`Statuses`]).
 //!
 //! - `angzarr-liveness` ([`LIVENESS_SERVICE`]) is NOT_SERVING only while a
 //!   condition a restart mends holds: `STORE_LOST` or `WRITER_WEDGED`
 //!   ([`is_liveness`]).
-//! - `angzarr-readiness` ([`READINESS_SERVICE`]) is NOT_SERVING while any
-//!   condition holds, a liveness one included: the runtime is drained.
+//! - `angzarr-readiness` ([`READINESS_SERVICE`]) is NOT_SERVING only while
+//!   the runtime has not started, stops, or has no component's logic
+//!   ([`drains`]).
 //! - `""`, the overall status, is NOT_SERVING whenever either is.
 //!
-//! A component's conditions (BEHIND, DEGRADED, HALTED, ...) are never
-//! here: they never drain the runtime ([`crate::readiness`]).
+//! A store in trouble is reported and never drains the runtime, which
+//! answers "try again" meanwhile. No event handler's failure is a condition.
 //!
 //! The handle is shared (`Clone`): the runtime sets and clears conditions,
 //! and whoever serves its health reads them now ([`RuntimeConditions::readiness`])
@@ -35,16 +36,25 @@ use angzarr_proto::v1::{Diagnostic, RuntimeCondition, RuntimeFailure, RuntimeRea
 pub const LIVENESS_SERVICE: &str = "angzarr-liveness";
 
 /// The grpc.health service name of a runtime's readiness: NOT_SERVING
-/// while any of its conditions holds. The child protocol's
+/// while a condition that [`drains`] it holds. The child protocol's
 /// `ChildProtocol.readiness_service`.
 pub const READINESS_SERVICE: &str = "angzarr-readiness";
 
-/// Whether `condition` takes liveness down as well as readiness: a store
-/// lost for good, or a writer of this process wedged (`health.md` §3).
+/// Whether `condition` takes liveness down: a store lost until a restart, or
+/// a writer of this process wedged.
 pub fn is_liveness(condition: RuntimeCondition) -> bool {
     matches!(
         condition,
         RuntimeCondition::StoreLost | RuntimeCondition::WriterWedged
+    )
+}
+
+/// Whether `condition` takes readiness down: the runtime has not started,
+/// stops, or has no component's logic.
+pub fn drains(condition: RuntimeCondition) -> bool {
+    matches!(
+        condition,
+        RuntimeCondition::Starting | RuntimeCondition::Stopping | RuntimeCondition::Unregistered
     )
 }
 
@@ -62,9 +72,11 @@ pub struct Statuses {
 /// What [`RuntimeConditions`] holds.
 #[derive(Default)]
 struct State {
-    /// Each condition that holds, by its number, with the failure that set
-    /// or last kept it (none for STARTING and STOPPING).
-    held: BTreeMap<i32, Option<Diagnostic>>,
+    /// Each condition that holds, by its number, for each store that it holds for,
+    /// by its name (empty for the runtime as a whole), with the failure that set or
+    /// last kept it (none for STARTING and STOPPING). A condition held for none is
+    /// not in it.
+    held: BTreeMap<i32, BTreeMap<String, Option<Diagnostic>>>,
     /// Bumped at each change.
     version: u64,
     /// The watchers waiting for a change.
@@ -97,7 +109,7 @@ impl RuntimeConditions {
     /// STARTING held: bound, not yet started and resumed.
     pub fn starting() -> RuntimeConditions {
         let conditions = RuntimeConditions::new();
-        conditions.set(RuntimeCondition::Starting, None);
+        conditions.set(RuntimeCondition::Starting, "", None);
         conditions
     }
 
@@ -105,45 +117,63 @@ impl RuntimeConditions {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// `condition` holds, `failure` the last failure seen that set or kept
-    /// it. A change (the condition new, or its failure another) wakes every
-    /// watcher; setting what already holds as it is changes nothing.
-    pub fn set(&self, condition: RuntimeCondition, failure: Option<Diagnostic>) {
+    /// `condition` holds for the store named `store` (empty: for the runtime as a
+    /// whole), `failure` the last failure seen that set or kept it there. A change
+    /// (the condition new there, or its failure another) wakes every watcher;
+    /// setting what already holds as it is changes nothing.
+    pub fn set(&self, condition: RuntimeCondition, store: &str, failure: Option<Diagnostic>) {
         let mut state = self.state();
-        let key = condition as i32;
-        if state.held.get(&key) == Some(&failure) {
+        let stores = state.held.entry(condition as i32).or_default();
+        if stores.get(store) == Some(&failure) {
             return;
         }
-        state.held.insert(key, failure);
+        stores.insert(store.to_string(), failure);
         changed(&mut state);
     }
 
-    /// `condition` no longer holds. Clearing one that does not hold
-    /// changes nothing.
-    pub fn clear(&self, condition: RuntimeCondition) {
+    /// `condition` no longer holds for the store named `store` (empty: for the
+    /// runtime as a whole). Clearing one that does not hold there changes nothing.
+    pub fn clear(&self, condition: RuntimeCondition, store: &str) {
         let mut state = self.state();
-        if state.held.remove(&(condition as i32)).is_some() {
+        let key = condition as i32;
+        let Some(stores) = state.held.get_mut(&key) else {
+            return;
+        };
+        let cleared = stores.remove(store).is_some();
+        if stores.is_empty() {
+            state.held.remove(&key);
+        }
+        if cleared {
             changed(&mut state);
         }
     }
 
-    /// Whether `condition` holds.
+    /// Whether `condition` holds, for whichever store.
     pub fn holds(&self, condition: RuntimeCondition) -> bool {
         self.state().held.contains_key(&(condition as i32))
     }
 
+    /// Whether `condition` holds for the store named `store`.
+    pub fn holds_for(&self, condition: RuntimeCondition, store: &str) -> bool {
+        let state = self.state();
+        let stores = state.held.get(&(condition as i32));
+        stores.is_some_and(|stores| stores.contains_key(store))
+    }
+
     /// The runtime's readiness now: the conditions that hold, in
-    /// `RuntimeCondition`'s order, and each one's failure where it has one.
+    /// `RuntimeCondition`'s order, and each one's failure where it has one: one for
+    /// each store that it holds for, in the order of their names.
     pub fn readiness(&self) -> RuntimeReadiness {
         let state = self.state();
         RuntimeReadiness {
             conditions: state.held.keys().copied().collect(),
             failures: (state.held.iter())
-                .filter_map(|(condition, failure)| {
-                    failure.clone().map(|cause| RuntimeFailure {
-                        condition: *condition,
-                        cause: Some(cause),
-                    })
+                .flat_map(|(condition, stores)| stores.iter().map(move |held| (condition, held)))
+                .filter(|(_, (_, failure))| failure.is_some())
+                .map(|(condition, (store, failure))| RuntimeFailure {
+                    condition: *condition,
+                    cause: failure.clone(),
+                    store: store.clone(),
                 })
                 .collect(),
         }
@@ -152,9 +182,10 @@ impl RuntimeConditions {
     /// The three statuses that follow from the conditions now.
     pub fn statuses(&self) -> Statuses {
         let state = self.state();
-        let liveness = !(state.held.keys())
-            .any(|held| RuntimeCondition::try_from(*held).is_ok_and(is_liveness));
-        let readiness = state.held.is_empty();
+        let none = |takes_down: fn(RuntimeCondition) -> bool| {
+            !(state.held.keys()).any(|held| RuntimeCondition::try_from(*held).is_ok_and(takes_down))
+        };
+        let (liveness, readiness) = (none(is_liveness), none(drains));
         Statuses {
             liveness,
             readiness,

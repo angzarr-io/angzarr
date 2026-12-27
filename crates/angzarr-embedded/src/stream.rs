@@ -1,17 +1,17 @@
 //! A stream: an append-only log of stamped events and the state folded from
 //! it.
 
+use crate::{Timestamp, WireTime};
 use angzarr_ports::tombstone;
+use angzarr_ports::StoredInstant;
 use angzarr_proto::v1::event_meta::Causation;
 use angzarr_proto::v1::{Cover, EventBook, EventMeta, EventPage, FactOrigin, Snapshot, Uuid};
 use coded_diagnostic::Report;
-use prost::{Message, Name};
-use prost_types::Timestamp;
 
-use super::aggregate::{Aggregate, State};
-use super::check::Malformed;
-use super::error::{unreadable, KernelError, PayloadError, ReplayError};
-use super::payload::{pack, type_name, Payload};
+use super::aggregate::{restored, Aggregate, State};
+use super::check::{known_edition, Malformed};
+use super::error::{unreadable, KernelError, ReplayError};
+use super::payload::{pack, Payload};
 use super::registry::Registry;
 use angzarr_router::PageContext;
 
@@ -22,8 +22,7 @@ use angzarr_router::PageContext;
 /// [`Envelope::decode`] of a page its aggregate's upcaster has answered.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Envelope<E> {
-    /// Its identity: the stored event's sequence, and its part when an
-    /// upcast split it (decision 14.123).
+    /// Its identity in its stream.
     pub(crate) at: angzarr_proto::v1::Sequence,
     pub(crate) causation: Causation,
     /// The causation's command id, either arm: always well formed.
@@ -35,15 +34,9 @@ pub struct Envelope<E> {
 }
 
 impl<E> Envelope<E> {
-    /// The plain sequence of the stored event it is, or is a part of.
+    /// The plain sequence of the stored event it is.
     pub fn sequence(&self) -> u64 {
         self.at.sequence
-    }
-
-    /// `EventPage.sequence`: the stored event's sequence, with its part
-    /// and, on part 0 of a split, the part count.
-    pub fn at(&self) -> angzarr_proto::v1::Sequence {
-        self.at
     }
 
     /// Its direct cause (angzarr's `EventMeta.causation`): the producing
@@ -59,8 +52,8 @@ impl<E> Envelope<E> {
         &self.causation
     }
 
-    /// The producing command's id, what deduplication finds: a command's,
-    /// a fact's derived id, or a reaction's.
+    /// The producing input's id, what deduplication finds
+    /// ([`Causation::input_id`]).
     pub fn command_id(&self) -> &Uuid {
         &self.command_id
     }
@@ -77,7 +70,7 @@ impl<E> Envelope<E> {
                 Some(angzarr_proto::v1::fact_cause::Provenance::External(origin)) => Some(origin),
                 _ => None,
             },
-            Causation::Command(_) | Causation::Event(_) => None,
+            Causation::Command(_) | Causation::Request(_) => None,
         }
     }
 
@@ -101,7 +94,7 @@ impl<E> Envelope<E> {
         EventMeta {
             causation: Some(self.causation.clone()),
             correlation_id: Some(self.correlation_id.clone()),
-            recorded_at: Some(self.recorded_at),
+            recorded_at: Some(WireTime::of(self.recorded_at)),
             rules_version: self.rules_version.clone(),
         }
     }
@@ -110,66 +103,37 @@ impl<E> Envelope<E> {
     /// what the store appends and an angzarr reader is served.
     pub fn page(&self) -> EventPage
     where
-        E: Payload,
+        E: Payload + Clone,
     {
         EventPage {
-            body: Some(angzarr_proto::v1::event_page::Body::Event(
-                self.event.to_any(),
-            )),
             meta: Some(self.meta()),
+            body: Some(angzarr_proto::v1::event_page::Body::Event(
+                self.event.clone().into_any(),
+            )),
             sequence: Some(self.at),
         }
     }
 
-    /// A page of `stream` as its aggregate's upcaster answered it (a stored
-    /// event upcast, or one of its split's parts, decision 14.123), read
-    /// back: its meta checked complete
+    /// A page of `stream` as its aggregate's upcaster answered it, read back: its meta checked complete
     /// ([`ReplayError::IncompleteMeta`](super::ReplayError::IncompleteMeta)
     /// otherwise) and its payload decoded as `E`, as it is: nothing is
     /// upcast here (decision 14.39: the one upcaster is the aggregate's
     /// port, [`Catalog::upcast_pages`](super::Catalog::upcast_pages)). A
     /// type `E` does not decode is [`KernelError::Unreadable`] naming its
     /// type URL: replay is strict.
-    pub fn decode(stream: &Cover, page: &EventPage) -> Result<Vec<Envelope<E>>, KernelError>
+    pub fn decode(stream: &Cover, page: &EventPage) -> Result<Envelope<E>, KernelError>
     where
         E: Payload,
     {
-        let meta = Envelope::<()>::stored_meta(page)?;
-        Envelope::parts(stream, &meta, std::slice::from_ref(page))
-    }
-
-    /// The meta of `page`, a stored one, checked complete.
-    fn stored_meta(page: &EventPage) -> Result<Envelope<()>, KernelError> {
-        Envelope::stamped(
-            page.plain_sequence(),
-            page.meta.clone().unwrap_or_default(),
-            (),
-        )
-        .map_err(KernelError::Replay)
-    }
-
-    /// `parts`, a stored page's upcast, each decoded as `E` under `meta`,
-    /// at its own sequence.
-    fn parts(
-        stream: &Cover,
-        meta: &Envelope<()>,
-        parts: &[EventPage],
-    ) -> Result<Vec<Envelope<E>>, KernelError>
-    where
-        E: Payload,
-    {
-        let unreadable = |reason: Report| unreadable(stream, meta.at.sequence, reason);
-        parts
-            .iter()
-            .map(|part| {
-                let payload = angzarr_router::page_event(part)
-                    .cloned()
-                    .unwrap_or_default();
-                let event = E::from_any(&payload).map_err(|e| unreadable(Report::of(&e)))?;
-                let at = part.sequence.unwrap_or(meta.at);
-                Ok(Envelope { at, ..meta.clone() }.with(event))
-            })
-            .collect()
+        let sequence = page.plain_sequence();
+        let meta = Envelope::stamped(sequence, page.meta.clone().unwrap_or_default(), ())
+            .map_err(KernelError::Replay)?;
+        let payload = angzarr_router::stream_event(page)
+            .cloned()
+            .unwrap_or_default();
+        let event = E::from_any(&payload)
+            .map_err(|error| unreadable(stream, sequence, Report::of(&error)))?;
+        Ok(meta.with(event))
     }
 
     /// Event `sequence` of `event` with `meta`, its required fields checked
@@ -183,18 +147,16 @@ impl<E> Envelope<E> {
     ) -> Result<Envelope<E>, ReplayError> {
         let incomplete = |field| ReplayError::IncompleteMeta { sequence, field };
         let causation = meta.causation.ok_or_else(|| incomplete("causation"))?;
-        let command_id = match &causation {
-            Causation::Command(cause) => cause.command_id.clone(),
-            Causation::Fact(cause) => cause.fact_id.clone(),
-            Causation::Event(_) => None,
-        }
-        .filter(Uuid::is_well_formed)
-        .ok_or_else(|| incomplete("causation"))?;
+        let command_id = (causation.input_id())
+            .filter(|id| id.is_well_formed())
+            .cloned()
+            .ok_or_else(|| incomplete("causation"))?;
         let correlation_id = meta
             .correlation_id
             .filter(Uuid::is_well_formed)
             .ok_or_else(|| incomplete("correlation_id"))?;
         let recorded_at = meta.recorded_at.ok_or_else(|| incomplete("recorded_at"))?;
+        let recorded_at = recorded_at.nearest();
         Ok(Envelope {
             at: angzarr_proto::v1::Sequence::at(sequence),
             causation,
@@ -222,20 +184,14 @@ impl<E> Envelope<E> {
 
 /// What a history's pages are: as the store holds them, or as the
 /// aggregate's upcast port answered them (decision 14.39: a sidecar the
-/// kernel awaits, or the in-process upcaster under the same contract),
-/// each stored event in its place as its parts. Only an upcast history is
+/// kernel awaits, or the in-process upcaster under the same contract).
+/// Only an upcast history is
 /// folded; one upcast already is never upcast again.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) enum Read {
     #[default]
     Stored,
     Upcast,
-}
-
-/// Whether `page`, one of a port's answer, is a split's part after its
-/// first: it shares the sequence of the part before it.
-fn is_later_part(page: &EventPage) -> bool {
-    page.sequence.is_some_and(|at| at.sub > 0)
 }
 
 /// An aggregate's event log and the state folded from it, under one cover
@@ -255,9 +211,8 @@ pub struct Stream<D: Aggregate> {
     base: D::State,
     events: Vec<Envelope<D::Event>>,
     /// The next event's sequence (the head): one past the last stored
-    /// event folded, a framework meta-event (an edition stream's fork)
-    /// included, which holds a sequence and is no event. A split event's
-    /// parts share its one sequence.
+    /// event folded, a framework meta-event
+    /// included, which holds a sequence and is no event.
     next: u64,
     state: D::State,
     /// The last event's `recorded_at`: the floor for the next.
@@ -266,7 +221,7 @@ pub struct Stream<D: Aggregate> {
 
 impl<D: Aggregate> Stream<D> {
     /// An empty `D` stream: `root` in `edition` (`None`: main). Refuses a
-    /// root that is not 16 bytes and a set empty edition, as [`check`](super::check)
+    /// root that is not 16 bytes and a named edition, as [`check`](super::check)
     /// would.
     pub fn new(root: Uuid, edition: Option<String>) -> Result<Stream<D>, Malformed> {
         if !root.is_well_formed() {
@@ -274,14 +229,13 @@ impl<D: Aggregate> Stream<D> {
                 len: root.value.len(),
             });
         }
-        if edition.as_deref() == Some("") {
-            return Err(Malformed::EmptyEdition);
-        }
-        Ok(Stream::empty(Cover {
+        let cover = Cover {
             aggregate: D::NAME.to_string(),
             root: Some(root),
             edition,
-        }))
+        };
+        known_edition(&cover)?;
+        Ok(Stream::empty(cover))
     }
 
     fn empty(cover: Cover) -> Stream<D> {
@@ -325,15 +279,11 @@ impl<D: Aggregate> Stream<D> {
 
     /// Fold `pages`, as the aggregate's upcast port answered them, onto
     /// the end of the stream, each checked as [`Stream::replay`] says. A
-    /// framework meta-event (an edition stream's fork) holds its sequence
+    /// framework meta-event holds its sequence
     /// and is never folded: business code never sees one (decision 14.106).
     fn fold(&mut self, pages: &[EventPage], registry: &Registry) -> Result<(), KernelError> {
         Self::registered(registry)?;
         for (index, page) in pages.iter().enumerate() {
-            if is_later_part(page) {
-                self.fold_later_part(index, page)?;
-                continue;
-            }
             // A tombstone (a purge's) closes the stream: what was folded
             // before it is gone and the state is the factory's again,
             // before the next event; business code never sees it. It may
@@ -358,37 +308,19 @@ impl<D: Aggregate> Stream<D> {
                 }));
             }
             self.next = page.plain_sequence() + 1;
-            if angzarr_router::page_event(page).is_none() {
+            if angzarr_router::stream_event(page).is_none() {
                 continue;
             }
-            for envelope in Envelope::decode(&self.cover, page)? {
-                self.fold_one(envelope)?;
-            }
+            self.fold_one(Envelope::decode(&self.cover, page)?)?;
         }
         Ok(())
     }
 
-    /// Fold `page`, the `index`-th, a split's part after its first, in:
-    /// the event it is a part of is the one folded last.
-    fn fold_later_part(&mut self, index: usize, page: &EventPage) -> Result<(), KernelError> {
-        if page.plain_sequence() + 1 != self.next {
-            return Err(KernelError::Replay(ReplayError::OutOfSequence {
-                index,
-                found: page.plain_sequence(),
-            }));
-        }
-        for envelope in Envelope::decode(&self.cover, page)? {
-            self.fold_one(envelope)?;
-        }
-        Ok(())
-    }
-
-    /// Fold one decoded event, or part, in, its `recorded_at` checked no
+    /// Fold one decoded event in, its `recorded_at` checked no
     /// earlier than the event's before it.
     fn fold_one(&mut self, envelope: Envelope<D::Event>) -> Result<(), KernelError> {
         if let Some(last) = self.last_recorded_at {
-            let at = envelope.recorded_at;
-            if (at.seconds, at.nanos) < (last.seconds, last.nanos) {
+            if envelope.recorded_at < last {
                 return Err(KernelError::Replay(ReplayError::RecordedBackwards {
                     sequence: envelope.sequence(),
                 }));
@@ -475,8 +407,8 @@ impl<D: Aggregate> Stream<D> {
         Self::registered(registry)?;
         let mut envelopes = Vec::with_capacity(book.pages.len());
         for page in &book.pages {
-            if angzarr_router::page_event(page).is_some() && !tombstone::is(page) {
-                envelopes.extend(Envelope::decode(&cover, page)?);
+            if angzarr_router::stream_event(page).is_some() && !tombstone::is(page) {
+                envelopes.push(Envelope::decode(&cover, page)?);
             }
         }
         Ok(envelopes)
@@ -512,28 +444,8 @@ impl<D: Aggregate> Stream<D> {
     ) -> Result<Stream<D>, KernelError> {
         Self::check_aggregate(&cover)?;
         let any = snapshot.state.clone().unwrap_or_default();
-        let state = if type_name(&any.type_url) == <D::State as State>::Anchor::full_name() {
-            <D::State as State>::Anchor::decode(any.value.clone())
-                .map_err(|error| PayloadError::Decode {
-                    type_url: any.type_url.clone(),
-                    error,
-                })
-                .and_then(|wire| {
-                    let mut state = registry.fresh::<D>();
-                    state
-                        .restore(wire)
-                        .map(|()| state)
-                        .map_err(|reason| PayloadError::Invalid {
-                            type_url: any.type_url.clone(),
-                            reason,
-                        })
-                })
-        } else {
-            Err(PayloadError::UnknownType {
-                type_url: any.type_url.clone(),
-            })
-        }
-        .map_err(|e| unreadable(&cover, snapshot.plain_sequence(), Report::of(&e)))?;
+        let state = restored(registry.fresh::<D>(), &any)
+            .map_err(|e| unreadable(&cover, snapshot.plain_sequence(), Report::of(&e)))?;
         let mut stream = Stream {
             cover,
             first: snapshot.plain_sequence() + 1,
@@ -602,8 +514,7 @@ impl<D: Aggregate> Stream<D> {
     }
 
     /// The number of stored pages, which is also the next event's sequence
-    /// (the head): the events (a split event's parts counting once), and an
-    /// edition stream's fork.
+    /// (the head): the events, and any meta-event.
     pub fn len(&self) -> u64 {
         self.next
     }

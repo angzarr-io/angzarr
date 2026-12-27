@@ -6,7 +6,10 @@
 //!   which language, what is exposed, the retry and store settings) and the
 //!   user's to edit from then on; `Cargo.toml`, the crate's manifest, with
 //!   angzarr-embedded pinned at [`ANGZARR_EMBEDDED_REV`] (an existing one
-//!   judged against it for drift); `src/main.rs` (the generated layer
+//!   judged against it for drift) and the `dev` and `test` profiles of
+//!   this repository's root (the app's own crates at opt-level 0, its
+//!   dependencies at 2, no debug info), the app's to change, and no
+//!   `release` profile, the app's own choice; `src/main.rs` (the generated layer
 //!   included from `OUT_DIR`, [`app_layer`], a module per in-process
 //!   component's implementation, the driver's, and an async `main` running
 //!   the host with the generated `register()`, which registers the
@@ -32,7 +35,8 @@ use std::fmt;
 
 use angzarr_embedded_host_config::angzarr_yaml::{self, Value};
 use angzarr_embedded_host_config::{
-    ComponentConfig, ComponentKindConfig as Kind, Expose, FILE_NAME, HostConfig, KEY,
+    ComponentConfig, ComponentKindConfig as Kind, Expose, FILE_NAME, HostConfig, KEY, Language,
+    Languages, Placement, Unplaced,
 };
 use angzarr_proto::v1::AngzarrReason;
 use coded_diagnostic::{Arg, Diagnostic, Report, code};
@@ -40,13 +44,13 @@ use serde::Deserialize;
 
 use crate::error::{AppError, CodegenError, text, texts};
 use crate::model::{self, Component, ComponentKind};
-use crate::scaffold::{Owner, ScaffoldConfig, ScaffoldFile};
+use crate::scaffold::{Owner, ScaffoldFile};
 use crate::warnings::Warning;
 
 /// The angzarr-embedded commit a generated application's `Cargo.toml` pins
 /// (its kernel, which re-exports the diagnostics, its markup and its host): the one this generator's output is
 /// written against.
-pub const ANGZARR_EMBEDDED_REV: &str = "d1dbf309d5aa526befe2811f3e1c271572877f1b";
+pub const ANGZARR_EMBEDDED_REV: &str = "4e93c1e3d02f06b736decdfaaca76d89013ddc59";
 /// Where [`ANGZARR_EMBEDDED_REV`] is fetched from.
 pub const ANGZARR_EMBEDDED_GIT: &str = "https://github.com/angzarr-io/angzarr";
 /// Where angzarr-build is fetched from when a seed names no other source.
@@ -57,7 +61,7 @@ pub const ANGZARR_BUILD_GIT: &str = "https://github.com/angzarr-io/angzarr";
 /// change to what the generated build script calls moves it, in a later
 /// commit, to a pushed commit that has the change; a release moves it to
 /// the release's commit.
-pub const ANGZARR_BUILD_REV: &str = "d1dbf309d5aa526befe2811f3e1c271572877f1b";
+pub const ANGZARR_BUILD_REV: &str = "4e93c1e3d02f06b736decdfaaca76d89013ddc59";
 
 /// From how far a command may reach an aggregate through the host's listener
 /// (the host config's `expose`); not exposed is the default and is not
@@ -76,8 +80,9 @@ pub enum Exposure {
 pub struct RetrySeed {
     /// `max_retries`.
     pub max_retries: Option<u32>,
-    /// `max_race_runs`: 0 hands a lost race back as the store's conflict.
-    pub max_race_runs: Option<u32>,
+    /// `max_race_runs`: the race re-run cap, the first run included; at
+    /// least 1 (the host refuses 0 when it loads the config).
+    pub max_race_runs: Option<std::num::NonZeroU32>,
 }
 
 /// What `angzarr scaffold app` writes a new host config and manifest from.
@@ -153,7 +158,7 @@ pub fn app(
     config: Option<&str>,
     manifest: Option<&str>,
 ) -> Result<Vec<ScaffoldFile>, CodegenError> {
-    let components = model::components(descriptor_set, files, model::ALL_KINDS)?;
+    let components = model::components(descriptor_set, files)?;
     let config_text = match config {
         Some(text) => text.to_string(),
         None => crate::headed(FILE_NAME, seeded_config(&components, seed)),
@@ -258,20 +263,6 @@ fn manifest_domain(text: &str) -> Result<Option<DomainCrate>, AppError> {
     Ok(manifest_angzarr(text)?.and_then(|a| a.domain))
 }
 
-/// The scaffold's configuration the host config `config` (`angzarr.yaml`)
-/// gives ([`ScaffoldConfig`]): the components whose entry's
-/// `scaffold.snapshots` is set, in the config's order. A config that does
-/// not load is [`AppError::Config`].
-pub fn host_scaffold(config: &str) -> Result<ScaffoldConfig, CodegenError> {
-    let snapshots = read(config)?
-        .components
-        .into_iter()
-        .filter(|c| c.scaffold.snapshots)
-        .map(|c| c.name)
-        .collect();
-    Ok(ScaffoldConfig { snapshots })
-}
-
 /// The manifest's `[package.metadata.angzarr]`: angzarr-build's own
 /// configuration, if it has any.
 #[derive(Deserialize)]
@@ -347,27 +338,21 @@ pub fn in_process_components(config: &str) -> Result<Vec<String>, CodegenError> 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum AppLint {
     /// A component no component of the protos is: an `aggregate` no aggregate
-    /// or process manager is named, a `policy` no policy is (`kind` its
-    /// config kind). `ANGZARR_REASON_COMPONENT_NOT_DECLARED`.
+    /// is named, a `policy` no policy is (`kind` its config kind).
+    /// `ANGZARR_REASON_COMPONENT_NOT_DECLARED`.
     UnknownComponent { name: String, kind: String },
     /// Two components of one name, whatever their kinds.
     /// `ANGZARR_REASON_DUPLICATE_COMPONENT`.
     DuplicateComponent { name: String },
-    /// An aggregate or process manager of the protos (`kind`), by its
-    /// component name, which the config does not list.
-    /// `ANGZARR_REASON_REGISTERED_NOT_CONFIGURED`.
+    /// An aggregate of the protos (`kind`), by its component name, which the
+    /// config does not list. `ANGZARR_REASON_REGISTERED_NOT_CONFIGURED`.
     UnlistedAggregate { aggregate: String, kind: String },
     /// A policy the config lists whose source aggregate no component of the
     /// application owns: nothing would ever trigger it.
     /// `ANGZARR_REASON_INPUT_AGGREGATE_ABSENT`.
     PolicySourceAbsent { policy: String, aggregate: String },
-    /// A policy the config lists whose target aggregate no component of the
-    /// application owns, in process or declared remote: its commands would
-    /// go nowhere. `ANGZARR_REASON_OUTPUT_AGGREGATE_ABSENT`.
-    PolicyTargetAbsent { policy: String, aggregate: String },
-    /// An `expose` on what is not an aggregate: a policy, projector,
-    /// upcaster or process manager (`kind`).
-    /// `ANGZARR_REASON_EXPOSED_NOT_AGGREGATE`.
+    /// An `expose` on what is not an aggregate: a policy, projector or upcaster
+    /// (`kind`). `ANGZARR_REASON_EXPOSED_NOT_AGGREGATE`.
     NotExposable { name: String, kind: String },
     /// A component in a language the host has no launch for, and no
     /// `launch`.
@@ -391,7 +376,6 @@ impl Diagnostic for AppLint {
             AppLint::DuplicateComponent { .. } => K::DuplicateComponent,
             AppLint::UnlistedAggregate { .. } => K::RegisteredNotConfigured,
             AppLint::PolicySourceAbsent { .. } => K::InputAggregateAbsent,
-            AppLint::PolicyTargetAbsent { .. } => K::OutputAggregateAbsent,
             AppLint::NotExposable { .. } => K::ExposedNotAggregate,
             AppLint::UnknownLanguage { .. } => return code!("app-unknown-language"),
             AppLint::EmptyLaunch { .. } => return code!("app-empty-launch"),
@@ -419,8 +403,7 @@ impl Diagnostic for AppLint {
             | AppLint::NotExposable { name, kind } => {
                 named(&[(args::COMPONENT, name), (args::COMPONENT_KIND, kind)])
             }
-            AppLint::PolicySourceAbsent { policy, aggregate }
-            | AppLint::PolicyTargetAbsent { policy, aggregate } => {
+            AppLint::PolicySourceAbsent { policy, aggregate } => {
                 named(&[(args::COMPONENT, policy), (args::AGGREGATE, aggregate)])
             }
             AppLint::EmptyLaunch { name } => texts![name],
@@ -445,10 +428,6 @@ pub fn app_lint_samples() -> Vec<Box<dyn Diagnostic>> {
             kind: text("component_kind"),
         }),
         Box::new(AppLint::PolicySourceAbsent {
-            policy: text("component"),
-            aggregate: text("aggregate"),
-        }),
-        Box::new(AppLint::PolicyTargetAbsent {
             policy: text("component"),
             aggregate: text("aggregate"),
         }),
@@ -482,11 +461,10 @@ pub fn lint_app(
     descriptor_set: &[u8],
     files: &[&str],
 ) -> Result<Linted, CodegenError> {
-    let (components, mut warnings) = model::declarations(descriptor_set, files)?;
-    warnings.extend(crate::warnings::of_all(&components));
+    let components = model::components(descriptor_set, files)?;
     Ok(Linted {
+        warnings: crate::warnings::warnings(descriptor_set, files)?,
         lints: lint(&read(config)?, &components),
-        warnings,
     })
 }
 
@@ -501,14 +479,20 @@ pub(crate) fn read(text: &str) -> Result<HostConfig, AppError> {
     })
 }
 
-/// In the application's process: in Rust, with no `launch`.
-fn in_process(component: &ComponentConfig) -> bool {
-    component.launch.is_none() && component.language == "rust"
+/// Where `component` runs, by the host's own table of built-in languages.
+/// One the table lacks is the application's to load, when it starts: to
+/// the generator, a child with no default launch.
+fn placement(component: &ComponentConfig) -> Result<Placement, Unplaced> {
+    let name = &component.language;
+    match Languages::builtin().get(name) {
+        Some(language) => language.placement(component),
+        None => Language::child(name).placement(component),
+    }
 }
 
-/// A language the host launches with no `launch` given.
-fn has_default_launch(language: &str) -> bool {
-    language == "python"
+/// In the application's process.
+fn in_process(component: &ComponentConfig) -> bool {
+    placement(component) == Ok(Placement::InProcess)
 }
 
 /// `kind`'s `ComponentKind` name, a `component_kind` arg's value: a
@@ -524,12 +508,14 @@ fn kind_name(kind: Kind) -> &'static str {
     .as_str_name()
 }
 
-/// The kind a component of the protos is listed as in a host config.
-fn config_kind(kind: ComponentKind) -> Kind {
+/// The kind a component of the protos is listed as in a host config: none for
+/// a reactor, which a host config has no kind for.
+fn config_kind(kind: ComponentKind) -> Option<Kind> {
     match kind {
-        ComponentKind::Aggregate | ComponentKind::ProcessManager => Kind::Aggregate,
-        ComponentKind::Policy => Kind::Policy,
-        ComponentKind::Projector => Kind::Projector,
+        ComponentKind::Aggregate => Some(Kind::Aggregate),
+        ComponentKind::Policy => Some(Kind::Policy),
+        ComponentKind::Projector => Some(Kind::Projector),
+        ComponentKind::Reactor => None,
     }
 }
 
@@ -538,7 +524,7 @@ fn config_kind(kind: ComponentKind) -> Kind {
 fn listed<'a>(components: &'a [Component], kind: Kind, name: &str) -> Option<&'a Component> {
     components
         .iter()
-        .find(|c| config_kind(c.kind) == kind && c.component_name == name)
+        .find(|c| config_kind(c.kind) == Some(kind) && c.component_name == name)
 }
 
 fn lint(config: &HostConfig, components: &[Component]) -> Vec<AppLint> {
@@ -566,19 +552,11 @@ fn lint(config: &HostConfig, components: &[Component]) -> Vec<AppLint> {
             kind: listed.kind.as_str().to_string(),
         };
         match listed.kind {
-            Kind::Aggregate => match self::listed(components, Kind::Aggregate, &listed.name) {
-                None => lints.push(unknown()),
-                Some(pm)
-                    if pm.kind == ComponentKind::ProcessManager
-                        && listed.expose != Expose::None =>
-                {
-                    lints.push(AppLint::NotExposable {
-                        name: listed.name.clone(),
-                        kind: pm.kind.component_kind().to_string(),
-                    });
+            Kind::Aggregate => {
+                if self::listed(components, Kind::Aggregate, &listed.name).is_none() {
+                    lints.push(unknown());
                 }
-                Some(_) => {}
-            },
+            }
             Kind::Policy => match self::listed(components, Kind::Policy, &listed.name) {
                 None => lints.push(unknown()),
                 Some(policy) => {
@@ -589,12 +567,6 @@ fn lint(config: &HostConfig, components: &[Component]) -> Vec<AppLint> {
                                 aggregate: source.clone(),
                             });
                         }
-                    }
-                    if !aggregates.contains(&policy.output_aggregate.as_str()) {
-                        lints.push(AppLint::PolicyTargetAbsent {
-                            policy: listed.name.clone(),
-                            aggregate: policy.output_aggregate.clone(),
-                        });
                     }
                 }
             },
@@ -608,19 +580,21 @@ fn lint(config: &HostConfig, components: &[Component]) -> Vec<AppLint> {
                 kind: kind_name(listed.kind).to_string(),
             });
         }
-        match &listed.launch {
-            Some(launch) if launch.is_empty() => lints.push(AppLint::EmptyLaunch {
+        match placement(listed) {
+            Ok(_) => {}
+            Err(Unplaced::EmptyLaunch) => lints.push(AppLint::EmptyLaunch {
                 name: listed.name.clone(),
             }),
-            None if listed.language != "rust" && !has_default_launch(&listed.language) => lints
-                .push(AppLint::UnknownLanguage {
-                    name: listed.name.clone(),
-                    language: listed.language.clone(),
-                }),
-            _ => {}
+            Err(Unplaced::NoLaunch) => lints.push(AppLint::UnknownLanguage {
+                name: listed.name.clone(),
+                language: listed.language.clone(),
+            }),
         }
     }
-    for component in components.iter().filter(|c| c.kind.is_stateful()) {
+    for component in components
+        .iter()
+        .filter(|c| c.kind == ComponentKind::Aggregate)
+    {
         let listed = config
             .components
             .iter()
@@ -647,11 +621,10 @@ struct Entry {
 }
 
 impl Entry {
-    /// `component`'s entry in its seeded language: by its name, an aggregate's
+    /// `component`'s entry, of `kind`, in its seeded language: by its name, an aggregate's
     /// also by its aggregate; its Python project its aggregate's, else its name
     /// (as `scaffold python --aggregate` names it).
-    fn of(component: &Component, seed: &AppSeed) -> Entry {
-        let kind = config_kind(component.kind);
+    fn of(component: &Component, kind: Kind, seed: &AppSeed) -> Entry {
         let by = if kind == Kind::Aggregate {
             &component.aggregate
         } else {
@@ -730,7 +703,10 @@ fn seeded_config(components: &[Component], seed: &AppSeed) -> String {
     ];
     let retry: Vec<(String, Value)> = [
         ("max_retries", seed.retry.max_retries),
-        ("max_race_runs", seed.retry.max_race_runs),
+        (
+            "max_race_runs",
+            seed.retry.max_race_runs.map(|runs| runs.get()),
+        ),
     ]
     .into_iter()
     .filter_map(|(key, value)| value.map(|v| pair(key, Value::scalar(v.to_string()))))
@@ -755,16 +731,16 @@ fn pair(key: &str, value: Value) -> (String, Value) {
 }
 
 /// The entries a seed makes for `components`, in the config's order: every
-/// aggregate and process manager (Rust, or a Python child for an aggregate the
-/// seed names); every policy both of whose aggregates are among them; every
-/// projector all of whose sources are (a Python child's too: the host
-/// records its events), each in Rust; then each name the seed gives that
-/// is none of them, and each exposure naming nothing listed, for the lint
-/// to name.
+/// aggregate (Rust, or a Python child for an aggregate the seed names); every
+/// policy both of whose aggregates are among them; every projector all of whose
+/// sources are (a Python child's too: the host records its events), each in
+/// Rust; then each name the seed gives that is none of them, and each exposure
+/// naming nothing listed, for the lint to name.
 fn seeded_entries(components: &[Component], seed: &AppSeed) -> Vec<Entry> {
     let runs = |c: &Component| match c.kind {
-        ComponentKind::Aggregate | ComponentKind::ProcessManager => true,
+        ComponentKind::Aggregate => true,
         ComponentKind::Policy => c.is_connected(components),
+        ComponentKind::Reactor => false,
         ComponentKind::Projector => {
             !c.sources.is_empty()
                 && c.sources
@@ -777,10 +753,11 @@ fn seeded_entries(components: &[Component], seed: &AppSeed) -> Vec<Entry> {
         .flat_map(|kind| {
             components
                 .iter()
-                .filter(move |c| config_kind(c.kind) == kind)
+                .filter(move |c| config_kind(c.kind) == Some(kind))
+                .map(move |c| (c, kind))
         })
-        .filter(|c| runs(c))
-        .map(|c| Entry::of(c, seed))
+        .filter(|(c, _)| runs(c))
+        .map(|(c, kind)| Entry::of(c, kind, seed))
         .collect();
     for (name, language) in &seed.languages {
         let known =
@@ -813,8 +790,8 @@ fn package_name(name: &str) -> String {
 
 /// The seed's manifest: angzarr-embedded's crates and angzarr-proto (the
 /// wire types name io.angzarr.v1's messages as its) at
-/// [`ANGZARR_EMBEDDED_REV`], prost and tokio, and angzarr-build for the
-/// build script.
+/// [`ANGZARR_EMBEDDED_REV`], prost and tokio, angzarr-build for the build
+/// script, and [`PROFILES`].
 fn manifest(seed: &AppSeed) -> String {
     let embedded =
         format!("{{ git = \"{ANGZARR_EMBEDDED_GIT}\", rev = \"{ANGZARR_EMBEDDED_REV}\" }}");
@@ -841,12 +818,39 @@ fn manifest(seed: &AppSeed) -> String {
          tokio = {{ version = \"1\", features = [\"macros\", \"rt-multi-thread\"] }}\n\
          \n\
          [build-dependencies]\n\
-         angzarr-build = {build}\n",
+         angzarr-build = {build}\n\
+         {PROFILES}",
         name = seed.name,
         package = package_name(&seed.name),
         domain = seed.domain.as_ref().map(domain_table).unwrap_or_default(),
     )
 }
+
+/// A generated manifest's profiles: this repository's root `dev` and
+/// `test` profiles, repeated (the owner's ruling), so a generated app builds
+/// as fast as this workspace does; no `release` profile, the app's own.
+const PROFILES: &str = "\n\
+# Fast dev and test builds: the app's own crates at opt-level 0, every\n\
+# dependency at opt-level 2, built once and reused, and no debug info.\n\
+# These profiles are the app's: change them as it needs. Release is\n\
+# left to the app.\n\
+[profile.dev]\n\
+opt-level = 0\n\
+debug = 0\n\
+strip = true\n\
+incremental = true\n\
+\n\
+[profile.dev.package.\"*\"]\n\
+opt-level = 2\n\
+\n\
+[profile.test]\n\
+opt-level = 0\n\
+debug = 0\n\
+strip = true\n\
+incremental = true\n\
+\n\
+[profile.test.package.\"*\"]\n\
+opt-level = 2\n";
 
 /// The manifest's table naming `domain`, a blank line before it.
 fn domain_table(domain: &DomainCrate) -> String {
@@ -928,7 +932,7 @@ fn build_script(files: &[&str], includes: &[String], domain: Option<&DomainCrate
 fn driver(name: &str) -> String {
     format!(
         "//! What {name} does once it is up. Written once by `angzarr scaffold app`\n\
-         //! and yours: send commands with `app.handle(book, &sampled).await`, read\n\
+         //! and yours: send commands with `app.handle(book).await`, read\n\
          //! a stream with `app.events(&cover).await`.\n\
          \n\
          use angzarr_embedded_host::App;\n\
@@ -987,15 +991,41 @@ fn main_rs(name: &str, components: &[Component], config: &HostConfig) -> String 
              angzarr_embedded_host::runtime_socket_dir(runtime).unwrap_or_else(|| \"{SOCKET_FALLBACK}\".into())\n\
          }}\n\
          \n\
+         /// The filesystem the application's files are on: the operating system's, a\n\
+         /// relative path the working directory's.\n\
+         fn files() -> std::sync::Arc<dyn angzarr_embedded_host::file_system::Fs> {{\n    \
+             use angzarr_embedded_host::{{file_system::Os, os}};\n    \
+             let cwd = std::env::current_dir().expect(\"a working directory\");\n    \
+             std::sync::Arc::new(Os::new(os::host(), &cwd).expect(\"an absolute working directory\"))\n\
+         }}\n\
+         \n\
+         /// How long the stop waits for work in hand before it is cut short.\n\
+         const STOP_WITHIN: std::time::Duration = std::time::Duration::from_secs(10);\n\
+         \n\
          /// Runs the application, then its driver, on tokio's runtime (the App is\n\
          /// async, on the caller's). That runtime is the host's executor: angzarr\n\
          /// hands the tasks it starts to its spawner and starts no runtime of its\n\
-         /// own. Dropping the application stops the children.\n\
+         /// own. The files, the spawner and the time are the host's too, each given\n\
+         /// here. Once the driver returns, however it ends, the application is shut\n\
+         /// down and awaited: its bus drained, its children stopped, its store\n\
+         /// closed (its write-ahead log checkpointed). The driver's failure comes\n\
+         /// first, then the store's.\n\
          #[tokio::main]\n\
          async fn main() -> Result<(), Box<dyn std::error::Error>> {{\n    \
-             let spawn = std::sync::Arc::new(angzarr_embedded_host::TokioSpawn::current());\n    \
-             let app = angzarr_embedded_host::run(\"angzarr.yaml\", socket_dir(), spawn, register).await?;\n    \
-             driver::drive(&app).await\n\
+             let app = angzarr_embedded_host::run(\n        \
+                 \"angzarr.yaml\",\n        \
+                 socket_dir(),\n        \
+                 files(),\n        \
+                 std::sync::Arc::new(angzarr_embedded_host::TokioSpawn::current()),\n        \
+                 angzarr_embedded_host::TokioTime::new(),\n        \
+                 register,\n    \
+             )\n    \
+             .await?;\n    \
+             let driven = driver::drive(&app).await;\n    \
+             let stopped = app.shutdown(STOP_WITHIN).await;\n    \
+             driven?;\n    \
+             stopped.stores?;\n    \
+             Ok(())\n\
          }}\n",
     )
 }
