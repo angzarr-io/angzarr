@@ -135,6 +135,8 @@ pub(crate) struct Disk {
     /// The stream of each letter that landed.
     letters: Mutex<Vec<Cover>>,
     blind: AtomicU32,
+    /// The next read of events waits for this, once it has them.
+    slow: Mutex<Option<oneshot::Receiver<()>>>,
     panicking: AtomicBool,
 }
 
@@ -163,6 +165,14 @@ impl Disk {
     /// The hub's next `times` reads of a position fail.
     pub(crate) fn hide_positions(&self, times: u32) {
         self.blind.store(times, Ordering::Relaxed);
+    }
+
+    /// The next read of events has what there is as it is made, and answers once this
+    /// is sent to, or dropped.
+    pub(crate) fn slow_read(&self) -> oneshot::Sender<()> {
+        let (open, gate) = oneshot::channel();
+        *locked(&self.slow) = Some(gate);
+        open
     }
 
     /// The hub's next read of a position panics.
@@ -310,6 +320,10 @@ impl EventStore for Disk {
             if *of == stream.to_cover() {
                 (read.pages).retain(|page| !lost.contains(&page.plain_sequence()));
             }
+        }
+        let gate = locked(&self.slow).take();
+        if let Some(gate) = gate {
+            let _ = gate.await;
         }
         Ok(read)
     }

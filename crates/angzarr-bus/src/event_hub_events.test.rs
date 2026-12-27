@@ -887,6 +887,8 @@ struct Anything {
     behind: bool,
     /// The streams left so by a person.
     left: BTreeSet<u8>,
+    /// How far each stream would go, had the saves landed that failed.
+    failed: BTreeMap<u8, u64>,
 }
 
 impl Anything {
@@ -902,6 +904,7 @@ impl Anything {
             late: Vec::new(),
             known: BTreeMap::new(),
             left: BTreeSet::new(),
+            failed: BTreeMap::new(),
             world,
             hub,
             broker,
@@ -980,6 +983,24 @@ impl Anything {
         }
     }
 
+    /// A save fails after its caller left, and is told of, now or late, for nobody
+    /// knows that it did.
+    fn fails(&mut self, root: u8) {
+        let from = self.world.disk.head(root);
+        let head = from + 1 + self.drawn(3);
+        let failed = self.failed.entry(root).or_default();
+        *failed = head.max(*failed);
+        let stream = key(root).cover().clone();
+        let touched = Touched {
+            from,
+            ..Touched::at(stream, head)
+        };
+        match self.drawn(3) {
+            0 => self.late.push(touched),
+            _ => self.rings(&[touched]),
+        }
+    }
+
     /// Somebody calls for events there are, and goes on waiting or leaves.
     fn calls(&mut self, root: u8) {
         let head = self.world.disk.head(root) + 1;
@@ -1011,7 +1032,7 @@ impl Anything {
 
     /// One thing that can happen to the ledger of `root`, or in the hub.
     fn happens(&mut self, root: u8) {
-        match self.drawn(18) {
+        match self.drawn(19) {
             0..4 => {
                 let count = 1 + self.drawn(3);
                 self.world.disk.commit(root, count);
@@ -1038,6 +1059,7 @@ impl Anything {
             13 => self.sends_again(),
             14 => self.pass(3 * SECOND),
             15 if self.behind => self.meddles(root),
+            16 => self.fails(root),
             _ => self.pass(Duration::ZERO),
         }
     }
@@ -1051,6 +1073,13 @@ impl Anything {
         }
         let late = std::mem::take(&mut self.late);
         self.rings(&late);
+        // A save that failed is waited for until the stream's next one.
+        for (root, head) in std::mem::take(&mut self.failed) {
+            if self.world.disk.head(root) < head {
+                self.world.disk.commit(root, 1);
+                self.tells(false);
+            }
+        }
         for _ in 0..8 {
             self.pass(60 * SECOND);
             self.sends_again();
@@ -1079,8 +1108,8 @@ impl Anything {
 
 /// Why: the events of a stream are given in order, each once and none lost,
 /// however commits, turns, calls, messages, drops past the limit, failures,
-/// letters, suspensions, moved positions and deletes, told of late too, fall
-/// together. The tests above force the orders somebody thought of; this forces
+/// letters, suspensions, moved positions, deletes and saves that failed with nobody
+/// to say so, told of late too, fall together. The tests above force the orders somebody thought of; this forces
 /// thousands that nobody did. That a book runs on from the position is held by
 /// the handler itself, at every book, and by the broker that no message is
 /// answered with nothing saved. When nothing is left to do, and before anything
@@ -1222,6 +1251,36 @@ fn a_save_that_never_landed_may_be_told_of_after_the_one_in_its_place() {
     world.pass(Duration::from_secs(1_000));
     assert_eq!(world.ledger.books_of(1), [[3]]);
     assert_eq!(world.ledger.held(), []);
+}
+
+/// Why (ruling 592): a second save fails while the store is read that shows the first
+/// to have failed, and is told of before the read ends. The stream is owed that save
+/// from then on; were it forgotten with the first, nothing could ever show that it
+/// failed, and the stream would be tried on after every save that follows.
+#[test]
+fn a_save_that_fails_while_the_store_is_read_is_not_waited_for_either() {
+    let mut world = World::one_a_call();
+    let (_hub, told) = level(&world);
+    told.wrote(&[unanswered(3, 6)]);
+    world.run();
+    world.disk.commit(1, 1);
+    told.wrote(&[saved(3)]);
+    let answers = world.disk.slow_read();
+    world.pass(Duration::from_secs(1_000));
+    assert_eq!(world.disk.position(1), 4, "and the end is being read");
+    told.wrote(&[unanswered(4, 6)]);
+    world.run();
+    drop(answers);
+    world.pass(Duration::from_secs(1_000));
+    world.disk.commit(1, 1);
+    told.wrote(&[saved(4)]);
+    world.pass(Duration::from_secs(1_000));
+    assert_eq!(world.ledger.books_of(1), [[3], [4]]);
+    assert_eq!(
+        world.ledger.held().len(),
+        1,
+        "before the first save after it"
+    );
 }
 
 /// Why: who waits for an event of the save is not told that it is handled, for the
