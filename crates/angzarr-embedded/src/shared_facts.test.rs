@@ -264,8 +264,7 @@ impl cpb::UpcasterService for Sidecar {
     ) -> crate::angzarr_router::send::BoxFuture<'a, Result<Vec<cpb::UpcastResponse>, CodedError>>
     {
         if self.away.load(Ordering::SeqCst) {
-            let unavailable = crate::angzarr_router::error::RetryableStatus::Unavailable;
-            let away = CodedError::retryable_bug(unavailable, "test-away", []);
+            let away = super::direct_tests::unanswered("shelf", "not-running");
             return Box::pin(std::future::ready(Err(away)));
         }
         self.upcaster.upcast(call, within)

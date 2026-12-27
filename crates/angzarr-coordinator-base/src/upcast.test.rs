@@ -1,7 +1,8 @@
 use std::sync::Mutex;
 
+use angzarr_proto::unreachable;
 use angzarr_proto::v1::event_page::Body;
-use angzarr_proto::v1::{EventMeta, EventPage, MetaEvent, Sequence};
+use angzarr_proto::v1::{reason_args, EventMeta, EventPage, MetaEvent, Sequence};
 use angzarr_proto_component::v1::NoSequence;
 
 use super::*;
@@ -338,46 +339,42 @@ fn a_lone_answer_that_is_not_one_no_sequence_entry_is_a_rule_bug() {
     }
 }
 
-/// Why: the status decides a retry (decision 14.37): an upcaster that cannot
-/// be reached is asked again, its key and args the cause; one that failed
-/// its rule never is, and is named with the type it was sent.
+/// Why (upcasting.md, sections 5 and 6): an upcaster that gave no answer is asked
+/// again, its key and args the cause: whoever waits can tell one that was not
+/// reached from one that broke off. One that answered, with whatever status, has
+/// failed its rule, and is named with the type it was sent: asked again, it would
+/// fail the same.
 #[test]
-fn an_upcasters_failure_is_unavailable_or_its_rules_by_its_status() {
-    let failed = |code, key: &str| {
-        let args = [("errno".to_string(), "111".to_string())];
-        CodedError::new(code, key, args)
-    };
-    let down = failed(Code::Unavailable, "annals-upcaster-io");
-    let unavailable = UpcastError::Unavailable {
-        cause: Report::new("annals-upcaster-io").arg("errno", "111"),
-    };
-    let port = Scripted::answering(Err(down.clone()));
-    assert_eq!(through(&port, &[page(0, "A1")]), Err(unavailable.clone()));
-    let port = Scripted::answering(Err(down));
-    assert_eq!(
-        input_through(&port, &any("Cmd1", 1)),
-        Err(unavailable.clone())
-    );
-
-    // Every retryable status, not UNAVAILABLE alone: a sidecar that is
-    // overloaded, or a call that did not finish, is asked again.
-    for code in [
-        Code::ResourceExhausted,
-        Code::DeadlineExceeded,
-        Code::Cancelled,
+fn an_upcaster_that_gave_no_answer_is_unavailable_and_any_status_of_its_own_its_rules_failure() {
+    let cause = |cause: &str| [(reason_args::CAUSE.to_string(), cause.to_string())];
+    let unanswered = |why| CodedError::spec(AngzarrReason::HandlerUnavailable, cause(why));
+    for down in [
+        unanswered(unreachable::NOT_RUNNING),
+        unanswered(unreachable::BROKEN_OFF),
+        unanswered(unreachable::TIMEOUT),
+        CodedError::panicked(),
+        CodedError::spec(AngzarrReason::FormatUnsupported, []),
     ] {
-        let port = Scripted::answering(Err(failed(code, "annals-upcaster-io")));
-        assert_eq!(
-            through(&port, &[page(0, "A1")]),
-            Err(unavailable.clone()),
-            "{code:?}"
-        );
+        let mut told = Report::new(down.key.clone());
+        for (name, value) in &down.args {
+            told = told.arg(name.clone(), value.clone());
+        }
+        let unavailable = UpcastError::Unavailable { cause: told };
+        let port = Scripted::answering(Err(down.clone()));
+        assert_eq!(through(&port, &[page(0, "A1")]), Err(unavailable.clone()));
+        let port = Scripted::answering(Err(down));
+        assert_eq!(input_through(&port, &any("Cmd1", 1)), Err(unavailable));
     }
 
-    // ABORTED is the runtime's alone to answer (decision 14.163): an
-    // upcaster's is its bug, as every other component's is.
-    for code in [Code::Internal, Code::InvalidArgument, Code::Aborted] {
-        let error = failed(code, "player-upcast-bad-version");
+    for code in [
+        Code::Internal,
+        Code::InvalidArgument,
+        Code::Aborted,
+        Code::Unavailable,
+        Code::ResourceExhausted,
+        Code::DeadlineExceeded,
+    ] {
+        let error = CodedError::new(code, "player-upcast-bad-version", []);
         let port = Scripted::answering(Err(error.clone()));
         let source = "test.A1".to_string();
         assert_eq!(
@@ -386,7 +383,8 @@ fn an_upcasters_failure_is_unavailable_or_its_rules_by_its_status() {
                 at: Some(0),
                 source,
                 error
-            })
+            }),
+            "{code:?}"
         );
     }
 }

@@ -60,7 +60,7 @@ async fn each_message_of_a_handler_leaves_a_line_as_it_arrives() {
     let failed = line(
         Level::WARN,
         "failed",
-        AngzarrReason::UnhandledHandlerError.as_str_name(),
+        AngzarrReason::HandlerUnavailable.as_str_name(),
     );
     assert_eq!(told(&logged, &away), [failed, accepted()]);
     let lines = logged.of(log::COMMAND);

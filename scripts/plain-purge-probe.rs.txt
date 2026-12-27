@@ -70,6 +70,7 @@ fn page(sequence: u64) -> EventPage {
             rules_version: "v1".to_string(),
         }),
         sequence: Some(Sequence::at(sequence)),
+        serialization: None,
     }
 }
 
@@ -86,6 +87,7 @@ fn snapshot() -> Snapshot {
             value: vec![1].into(),
         }),
         rules_version: "v1".to_string(),
+        serialization: None,
     }
 }
 
@@ -190,12 +192,13 @@ impl cpb::CommandHandlerService for Happens {
         Box::pin(std::future::ready(Ok(cpb::HandleResponse {
             answer: Some(cpb::handle_response::Answer::Accepted(accepted)),
             rules_version: "v1".to_string(),
+            serialization: None,
         })))
     }
 
     fn record<'a>(
         &'a self,
-        _: &'a cpb::RecordRequest,
+        _: &'a cpb::RecordCall,
         _: Deadline,
     ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
         unreachable!("no fact is sent")

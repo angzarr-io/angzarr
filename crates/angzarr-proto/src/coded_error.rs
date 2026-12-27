@@ -205,6 +205,12 @@ impl CodedError {
         )
     }
 
+    /// Whether this is [`CodedError::panicked`]'s, whoever tells of it.
+    pub fn is_crash(&self) -> bool {
+        let cause = self.args.get(reason_args::CAUSE);
+        cause.is_some_and(|cause| cause == AngzarrReason::HandlerPanicked.as_str_name())
+    }
+
     /// `call` (its gRPC path, `package.Service/Method`), which the service
     /// does not implement: UNIMPLEMENTED, as a gRPC server without the
     /// method answers, and naming the call, so that a service passing on
@@ -259,6 +265,21 @@ impl CodedError {
             code => code,
         };
         CodedError { code, ..self }
+    }
+
+    /// This error, answered by business logic, as the runtime takes it.
+    /// `ANGZARR_REASON_HANDLER_UNAVAILABLE` says of a component that it gave no
+    /// answer, which only who called it can say. Logic that answers it, as where
+    /// it passes on what another service told it, was reached and failed: a bug
+    /// under the same status, that key its cause.
+    pub fn of_logic(self) -> Self {
+        if self.key != AngzarrReason::HandlerUnavailable.as_str_name() {
+            return self;
+        }
+        CodedError {
+            code: self.code,
+            ..Self::bug(&self.key, self.args).with_errors(self.errors)
+        }
     }
 
     /// A call not answered by its deadline, the instant `fell`:

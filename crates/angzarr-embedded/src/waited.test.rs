@@ -245,7 +245,7 @@ async fn a_message_back_that_fails_is_the_handlers_failure() {
     let [outcome] = world.waits_for([POLICY], order(10)).await;
     assert!(why(POLICY, &outcome)
         .values()
-        .any(|value| value == "test-away"));
+        .any(|value| value == "ANGZARR_REASON_HANDLER_UNAVAILABLE"));
     assert_eq!(world.recorded("stock", 7), [20], "sent all the same");
 }
 

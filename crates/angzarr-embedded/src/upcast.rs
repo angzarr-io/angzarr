@@ -49,6 +49,8 @@
 //! checks every upcaster again against its aggregate's current types as
 //! they are then.
 
+use std::panic::{catch_unwind, AssertUnwindSafe};
+
 use angzarr_coordinator_base::DiagnosticToWire as _;
 use angzarr_proto::v1::UpcastRule;
 use angzarr_proto::Any;
@@ -68,13 +70,18 @@ pub type UpcastFn = RuleFn<UpcastError>;
 
 impl UpcasterService for Upcaster {
     /// [`Upcaster::dispatch`], at once; a failure INTERNAL under its own
-    /// code, one to retry ([`UpcastError::Unavailable`]) UNAVAILABLE.
+    /// code, one to retry ([`UpcastError::Unavailable`]) UNAVAILABLE; a panic of a
+    /// rule a crash ([`CodedError::panicked`]), as of one in another process.
     fn upcast<'a>(
         &'a self,
         call: &'a UpcastCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<Vec<UpcastResponse>, CodedError>> {
-        let answer = self.dispatch(call).map_err(|error| {
+        let answered = catch_unwind(AssertUnwindSafe(|| self.dispatch(call)));
+        let Ok(answered) = answered else {
+            return Box::pin(std::future::ready(Err(CodedError::panicked())));
+        };
+        let answer = answered.map_err(|error| {
             let code = match error {
                 UpcastError::Unavailable { .. } => Code::Unavailable,
                 _ => Code::Internal,

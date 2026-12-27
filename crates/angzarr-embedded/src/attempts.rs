@@ -8,10 +8,14 @@
 //!   logic in this process that hangs, the handler's or a target's
 //!   ([`super::watched`]).
 //! - **What the handler needs being away** is no failure of the event
-//!   ([`Ended::Away`]): the store, damaged and lost included, or an upcaster
-//!   that cannot be reached. The hub holds the stream and goes on by itself.
+//!   ([`Ended::Away`]): the store, damaged and lost included, or the handler's own
+//!   logic or an upcaster that cannot be reached. The hub holds the stream and
+//!   goes on by itself. No try is counted, and those counted before stay so
+//!   ([`RuntimeMemory`](crate::RuntimeMemory)), so that an event that ends its
+//!   logic's process each time is given up after its few tries.
 //!   What a message's target meets is so only where it is the store's for every
-//!   stream: damage is the target's failure ([`Attempts::sending`]).
+//!   stream: damage, and a target's logic that is away, are the target's failure
+//!   ([`Attempts::sending`]).
 //! - **Any other failure** is the event's ([`Tried`]): its dead letter says how
 //!   often, and why the first time and the last. One for good, and a crash,
 //!   counts towards suspending the handler ([`super::suspension`]).
@@ -25,7 +29,7 @@ use angzarr_bus::{Failed, Lost as _, Outcome, Report};
 use angzarr_ports::{LetterFailure, Why};
 use angzarr_proto::v1::{AngzarrReason, Cover, Diagnostic};
 
-use super::error::{crashed, fault_of_kernel, KernelError, Recovery, UpcastError};
+use super::error::{crashed, fault_of_kernel, logic_away, KernelError, Recovery};
 use super::event_handler::Telling;
 use super::handle::Kernel;
 use super::store::StoreError;
@@ -63,6 +67,13 @@ impl Ended {
             (away @ Ended::Away(_), _) | (_, away) => away,
         }
     }
+}
+
+/// The failed tries of an event that were counted before.
+#[derive(Clone, Debug)]
+pub(crate) struct Before {
+    tries: NonZeroU32,
+    first: LetterFailure,
 }
 
 /// The failed tries of an event, or of what it needed.
@@ -111,18 +122,22 @@ impl Attempts<'_> {
 
     /// The tries of one call, none made yet.
     pub(crate) fn tries(&self) -> Tries<'_> {
+        let memory = self.kernel.memory();
         Tries {
             of: self,
             away,
-            failed: None,
+            waited: 0,
+            failed: memory.tried(self.handler, self.stream, self.sequence),
         }
     }
 
     /// [`Attempts::tries`], of a message to its target.
     pub(crate) fn sending(&self) -> Tries<'_> {
         Tries {
+            of: self,
             away: away_at_target,
-            ..self.tries()
+            waited: 0,
+            failed: None,
         }
     }
 
@@ -146,7 +161,9 @@ pub(crate) struct Tries<'a> {
     of: &'a Attempts<'a>,
     /// Whether an error says that what is needed is away.
     away: fn(&KernelError) -> bool,
-    failed: Option<Tried>,
+    /// How often in a row it was.
+    waited: u32,
+    failed: Option<Before>,
 }
 
 impl Tries<'_> {
@@ -155,47 +172,86 @@ impl Tries<'_> {
     ///
     /// # Errors
     ///
-    /// The tries are over: the failure will not pass, or it was the last.
+    /// The tries are over: the failure will not pass, or it was the last; or what
+    /// is needed is still away after as many.
     pub(crate) async fn again(&mut self, error: KernelError) -> Result<(), Ended> {
         let kernel = self.of.kernel;
         self.of.tell(&error, Outcome::Tried);
+        let away = (self.away)(&error);
+        let before = match away {
+            true => None,
+            false => self.failed.take(),
+        };
+        let tried = self.tried(error, before);
+        let retry = kernel.retryable();
+        let made = match away {
+            true => self.waited.saturating_add(1),
+            false => tried.tries.get(),
+        };
+        let over = !tried.passes || kernel.hangs(&tried.error);
+        if over || made > retry.max_retries {
+            return Err(self.ended(
+                away,
+                Tried {
+                    tries: NonZeroU32::new(made).unwrap_or(NonZeroU32::MIN),
+                    ..tried
+                },
+            ));
+        }
+        self.waited = 0;
+        match away {
+            true => self.waited = made,
+            false => {
+                self.failed = Some(Before {
+                    tries: tried.tries,
+                    first: tried.first,
+                })
+            }
+        }
+        kernel.time().backoff(&retry.backoff, made - 1).await;
+        Ok(())
+    }
+
+    /// The try that failed with `error`, after those that did `before`.
+    fn tried(&self, error: KernelError, before: Option<Before>) -> Tried {
         let latest = LetterFailure {
-            at: kernel.time().now(),
+            at: self.of.kernel.time().now(),
             why: Why::Reason(reason(&error)),
         };
-        let (tries, first) = match self.failed.take() {
+        let (tries, first) = match before {
             None => (NonZeroU32::MIN, latest.clone()),
             Some(before) => (before.tries.saturating_add(1), before.first),
         };
         let passes = may_pass(&error);
-        let counts = !passes || crashed(&error);
-        let retry = kernel.retryable();
-        let over = !passes || kernel.hangs(&error);
-        if over || tries.get() > retry.max_retries {
-            let away = (self.away)(&error);
-            let tried = Box::new(Tried {
-                tries,
-                first,
-                latest,
-                error,
-                counts,
-                passes,
-            });
-            return Err(match away {
-                true => Ended::Away(tried),
-                false => Ended::Failed(tried),
-            });
-        }
-        kernel.time().backoff(&retry.backoff, tries.get() - 1).await;
-        self.failed = Some(Tried {
+        Tried {
             tries,
             first,
             latest,
-            error,
-            counts,
+            counts: !passes || crashed(&error),
             passes,
-        });
-        Ok(())
+            error,
+        }
+    }
+
+    /// The tries over, with `tried`. Where what is needed is `away`, those that
+    /// were counted are kept for when the event is handed again.
+    fn ended(&mut self, away: bool, tried: Tried) -> Ended {
+        let Attempts {
+            kernel,
+            handler,
+            stream,
+            sequence,
+            ..
+        } = self.of;
+        if !away {
+            return Ended::Failed(Box::new(tried));
+        }
+        if let Some(before) = self.failed.take() {
+            kernel
+                .memory()
+                .keep_tried((handler, stream, *sequence), before);
+        }
+        Ended::Away(Box::new(tried))
     }
 }
 
@@ -208,12 +264,9 @@ pub(crate) fn may_pass(error: &KernelError) -> bool {
 
 /// Whether `error` says that what a handler needs is away, which is no failure
 /// of the event it was at.
+// @spec BUS-AWAY-001
 fn away(error: &KernelError) -> bool {
-    match error {
-        KernelError::Store(_) => true,
-        KernelError::Upcast { error, .. } => matches!(error, UpcastError::Unavailable { .. }),
-        _ => false,
-    }
+    matches!(error, KernelError::Store(_)) || logic_away(error)
 }
 
 /// [`away`], of an error that a message's target met: of the store's, only that
@@ -225,7 +278,8 @@ fn away_at_target(error: &KernelError) -> bool {
         KernelError::Store(error) => {
             error.is_lost() || matches!(error.first(), StoreError::Unavailable { .. })
         }
-        error => away(error),
+        // Its upcaster, which the stream needs whoever sends to it.
+        error => matches!(error, KernelError::Upcast { .. }) && away(error),
     }
 }
 

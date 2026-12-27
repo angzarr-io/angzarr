@@ -4,6 +4,7 @@
 use crate::angzarr_router::cpb::{
     self, upcast_request, upcast_response, UpcastCall, UpcastRequest, UpcastResponse,
 };
+use crate::angzarr_router::error::CodedError;
 use crate::toys::prelude::*;
 use crate::v1::{event_page, EventMeta, EventPage};
 use crate::Settings;
@@ -785,6 +786,29 @@ fn an_in_process_upcaster_moves_pages_no_rule_names_through_uncopied() {
         kept,
         "the pages no rule names are moved through, their payloads uncopied"
     );
+}
+
+/// Why (PLATFORM-FAIL-001: the same in this process and another): a rule that
+/// panics has crashed, which may pass, as an upcaster's process that ends has.
+/// Unwound, it would take the handler's own task with it.
+#[test]
+fn a_rule_that_panics_is_the_upcasters_crash() {
+    let upcaster = Upcaster::new("u", "account").on_event(
+        "toy.account.v0.Credited",
+        "toy.account.v1.Deposited",
+        |_| panic!("the rule panics"),
+    );
+    let mut registry = Registry::new();
+    crate::toys::register::<Account>(&mut registry, upcaster).unwrap();
+    let old = page(0, pack(&account::v0::Credited { euros: 1 }));
+    let met = ready(registry.catalog().upcast_pages("account", vec![old]));
+    let Err(crate::UpcastError::Unavailable { cause }) = met else {
+        panic!("{met:?}");
+    };
+    let panicked = CodedError::panicked();
+    let told = coded_diagnostic::Report::new(panicked.key);
+    let why = "ANGZARR_REASON_HANDLER_PANICKED";
+    assert_eq!(cause, told.arg("cause", why));
 }
 
 /// What the registry lists for a typed aggregate is its in-process

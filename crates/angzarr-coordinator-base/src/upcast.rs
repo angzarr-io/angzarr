@@ -21,14 +21,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use angzarr_ports::tombstone;
-use angzarr_proto::v1::{event_page, EventPage, Serialization, UpcastRule};
+use angzarr_proto::v1::{event_page, AngzarrReason, EventPage, Serialization, UpcastRule};
 use angzarr_proto::{Any, BoxFuture, Deadline, MaybeSend, MaybeSync};
 use angzarr_proto_component::v1::{
     upcast_request, upcast_response, UpcastCall, UpcastRequest, UpcastResponse, UpcasterService,
 };
 use coded_diagnostic::{code, Arg, Diagnostic, Report};
 
-use crate::{class, Class, CodedError};
+use crate::CodedError;
 
 /// How an upcaster's answer breaks the contract (upcasting.md, sections 5
 /// and 6).
@@ -114,11 +114,12 @@ impl Routes {
 /// Why a payload could not be upcast.
 #[derive(Clone, Debug, PartialEq)]
 pub enum UpcastError {
-    /// The upcaster could not be reached, or answered a retryable status
-    /// ([`class`]): its failure as a report (code and args). Retry.
+    /// The upcaster did not answer: it was not reached, it ended or broke off
+    /// before the end, it ran out of its time, or it crashed. Its failure as a
+    /// report (code and args). Retry.
     Unavailable { cause: Report },
-    /// The upcaster refused under any other status: the failure of the rule
-    /// it ran, a bug. `at` is the sequence of the event that it fails on, and
+    /// The upcaster answered a status, whichever: the failure of the rule it
+    /// ran, a bug. `at` is the sequence of the event that it fails on, and
     /// `source` the type it was sent. `at` is `None` for a lone payload, and where it
     /// failed on several events and on none of them alone (a request over the size
     /// that the transport takes, a rule that failed once): `source` is then only the
@@ -328,8 +329,9 @@ async fn failed_on(
 }
 
 /// `upcaster`'s answer to `payloads`, the first of type `from`, at the
-/// sequence `at` if it is an event. Its error is retried where its status is
-/// retryable, else the failure of the rule it ran.
+/// sequence `at` if it is an event. A status that it answers itself is the failure
+/// of the rule it ran, whatever its code (upcasting.md section 5): only a call
+/// that it did not answer is made again.
 async fn ask(
     upcaster: &dyn UpcasterService,
     (at, from): (Option<u64>, &str),
@@ -338,21 +340,28 @@ async fn ask(
     let call = UpcastCall { payloads };
     match upcaster.upcast(&call, Deadline::NONE).await {
         Ok(answer) => Ok(answer),
-        Err(error) => Err(match class(error.code as i32) {
-            Class::BugRetryable => UpcastError::Unavailable {
-                cause: report(error),
-            },
-            // ABORTED among them: it is the runtime's alone to answer
-            // (decision 14.163), so a component's is its bug.
-            Class::BugFatal | Class::BusinessFatal | Class::BusinessImmediate => {
-                UpcastError::Failed {
-                    at,
-                    source: from.to_string(),
-                    error,
-                }
-            }
+        Err(error) if is_unanswered(&error) => Err(UpcastError::Unavailable {
+            cause: report(error),
+        }),
+        Err(error) => Err(UpcastError::Failed {
+            at,
+            source: from.to_string(),
+            error,
         }),
     }
+}
+
+/// Whether `error` says that the upcaster gave no answer, as whoever called it
+/// says it, or that it crashed; or that it has not the format of what it was sent.
+fn is_unanswered(error: &CodedError) -> bool {
+    let of_the_caller = [
+        AngzarrReason::HandlerUnavailable,
+        AngzarrReason::FormatUnsupported,
+    ];
+    of_the_caller
+        .iter()
+        .any(|key| error.key == key.as_str_name())
+        || error.is_crash()
 }
 
 /// `error`'s key and args as a report.

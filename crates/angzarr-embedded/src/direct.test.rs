@@ -16,12 +16,13 @@ use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::BoxFuture;
 #[cfg(feature = "purge")]
 use angzarr_ports::Purge as _;
+use angzarr_proto::unreachable;
 use angzarr_proto_transport_distributed::v1::CatchUpOutcome;
 use prost::Name as _;
 
 use crate::angzarr_router::cpb::handle_response::Answer as Decision;
 use crate::angzarr_router::cpb::{self, CommandHandlerService, PolicyService};
-use crate::angzarr_router::error::{AngzarrReason, Code, CodedError, RetryableStatus};
+use crate::angzarr_router::error::{AngzarrReason, Code, CodedError};
 use crate::angzarr_router::policy::{caused_by, command, fact};
 use crate::angzarr_router::Deadline;
 use crate::event_handler::tests::{Clock, Scripted, View, PROJECTOR, RETRY};
@@ -145,11 +146,7 @@ impl Desk {
             })),
             Does::Panics => panic!("the target's code panics"),
             Does::Refuses => Ok(Decision::Refused(message(&aggregate, "No", value))),
-            Does::Away => Err(CodedError::retryable_bug(
-                RetryableStatus::Unavailable,
-                "test-away",
-                [],
-            )),
+            Does::Away => Err(unanswered(&aggregate, unreachable::NOT_RUNNING)),
             Does::Hangs => std::future::pending().await,
             Does::Fails(status, key) => Err(CodedError {
                 errors: Vec::new(),
@@ -275,6 +272,17 @@ pub(super) enum Fails {
     With(Code, &'static str),
     /// It panics.
     Panics,
+    /// It gives no answer, for this cause.
+    Unanswered(&'static str),
+}
+
+/// What whoever calls `component`, in another process, is told where it gives no
+/// answer.
+pub(super) fn unanswered(component: &str, cause: &str) -> CodedError {
+    use crate::v1::{reason_args as args, AngzarrReason};
+    let args = [(args::AGGREGATE, component), (args::CAUSE, cause)];
+    let args = args.map(|(name, value)| (name.to_string(), value.to_string()));
+    CodedError::spec(AngzarrReason::HandlerUnavailable, args)
 }
 
 impl Fails {
@@ -284,6 +292,7 @@ impl Fails {
         match next {
             Some(Fails::With(status, key)) => Err(CodedError::new(status, key, [])),
             Some(Fails::Panics) => panic!("the handler's code panics"),
+            Some(Fails::Unanswered(cause)) => Err(unanswered("notes", cause)),
             None => Ok(()),
         }
     }

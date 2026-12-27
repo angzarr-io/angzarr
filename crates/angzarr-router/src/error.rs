@@ -284,14 +284,15 @@ impl<T, E: std::error::Error + 'static> BugExt<T> for Result<T, E> {
 /// The single handler-error mapping where nothing may refuse (a fact's
 /// handling, a policy, a projector, an upcaster): coded errors pass through
 /// carrying their resolved gRPC code, but a handler's own INVALID_ARGUMENT or
-/// ABORTED, which is its bug ([`own_status`]); a [`Refusal`] is the bug it is
+/// ABORTED, which is its bug ([`own_status`]), or its word that somebody could
+/// not be reached ([`CodedError::of_logic`]); a [`Refusal`] is the bug it is
 /// there, its key the cause; unclassified errors become
 /// ANGZARR_REASON_UNHANDLED_HANDLER_ERROR (INTERNAL) with no cause, their text
 /// left to the handler's own log.
 pub fn map_handler_error(err: HandlerError) -> CodedError {
     match err {
         HandlerError::Refused(refusal) => refusal.as_bug(),
-        HandlerError::Coded(coded) => own_status(coded),
+        HandlerError::Coded(coded) => own_status(coded.of_logic()),
         HandlerError::Other(escaped) => {
             tracing::error!(
                 code = AngzarrReason::UnhandledHandlerError.as_str_name(),

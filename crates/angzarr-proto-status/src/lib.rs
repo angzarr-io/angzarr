@@ -25,9 +25,11 @@
 //!   the key and every other arg arrive as they are. This is the outermost
 //!   layer: a third party's text (`ext_err_txt`) is verbatim everywhere
 //!   inside, and adapted here to what carries it;
-//! - **a request or an answer** past 4 MiB, tonic's default, is refused
-//!   OUT_OF_RANGE. A host raises it on the tonic client it hands the
-//!   generated client (`max_decoding_message_size`), and on the server.
+//! - **a message** past 4 MiB, tonic's default, is refused OUT_OF_RANGE by the
+//!   end that is sent it. Whoever makes the tonic client that the generated
+//!   client is handed, or the tonic server, lifts it there
+//!   (`max_decoding_message_size`): between angzarr's own processes it is lifted
+//!   at both ends, for an event may be larger.
 //!
 //! [`call`] is what the generated gRPC client and server of every service's
 //! trait (angzarr-proto's `build_services.rs`) do around that conversion.

@@ -14,7 +14,7 @@
 //! - **A handler stopped so on too many streams** is suspended by the write of
 //!   that dead letter, and is handed nothing of any stream ([`super::suspension`]).
 //!   The host is told of it apart, once.
-//! - **What the handler needs being away** (the store, an upcaster) is no
+//! - **What the handler needs being away** (the store, its logic, an upcaster) is no
 //!   failure of the event: the hub holds the stream and goes on by itself, for
 //!   as long as it takes. No dead letter is written, and the host is told each time.
 //! - **An event whose handling runs past its limit** is the dead letter at once.
@@ -509,7 +509,11 @@ impl<S: Store + Purge + 'static> Handler for EventHandler<S> {
             if let Some(held) = self.held_by_a_call(&book, page) {
                 return held;
             }
-            match self.stepped(&book, page).await {
+            let stepped = self.stepped(&book, page).await;
+            if !matches!(stepped, Handled::Away(..)) {
+                (self.kernel.memory()).forget_tried(self.name(), book.stream.cover());
+            }
+            match stepped {
                 Handled::Away(error, tries) if self.refused(&error) => {
                     self.once_writable(&book, page, (error, tries)).await
                 }

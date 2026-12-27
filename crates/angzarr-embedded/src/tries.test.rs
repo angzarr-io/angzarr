@@ -13,9 +13,12 @@ use crate::toys::cover;
 use crate::StoreError;
 use angzarr_ports::faulty::Fault;
 use angzarr_ports::Cause;
+use angzarr_proto::unreachable;
 use angzarr_proto_transport_distributed::v1::CatchUpOutcome;
 
 const UNHANDLED: &str = "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR";
+const UNAVAILABLE: &str = "ANGZARR_REASON_HANDLER_UNAVAILABLE";
+/// A failure that may pass, as its logic says.
 const AWAY: Fails = Fails::With(Code::Unavailable, "test-away");
 
 /// All that comes by itself has come.
@@ -122,8 +125,9 @@ async fn a_start_tries_no_failed_event() {
 async fn a_message_is_sent_three_times_and_then_its_event_waits() {
     let full = |key| Does::Fails(Code::Unavailable, key);
     for (reactor, how, last) in [
-        (false, Does::Away, UNHANDLED),
-        (true, Does::Away, UNHANDLED),
+        // Its target's logic is no thing that every event of the handler needs.
+        (false, Does::Away, UNAVAILABLE),
+        (true, Does::Away, UNAVAILABLE),
         (false, Does::Panics, UNHANDLED),
         (
             false,
@@ -449,6 +453,86 @@ async fn a_stream_that_cannot_be_read_is_alerted_after_a_few_holds() {
     left_alone(&live).await;
     assert_eq!(alerted(&world)[..4], [false, false, true, true]);
     assert_eq!(world.stands_at(1), 2);
+}
+
+/// Why (C-2362, C-1540): an event whose call broke off is one failed try, and
+/// while the logic cannot be reached none is made of it. Counted, the time that
+/// a process takes to start again would use up an event's tries; forgotten, no
+/// event that ends the process would ever have had them.
+// @spec BUS-AWAY-001
+#[tokio::test(start_paused = true)]
+async fn while_its_logic_is_away_an_events_tries_are_neither_counted_nor_forgotten() {
+    use Fails::Unanswered;
+    for reactor in [false, true] {
+        for gone in [
+            unreachable::NOT_RUNNING,
+            unreachable::NOT_SERVING,
+            unreachable::TRANSPORT,
+        ] {
+            let broken = std::iter::once(Unanswered(unreachable::BROKEN_OFF));
+            // A few tries of the runtime's own, more than once.
+            let away = std::iter::repeat_n(Unanswered(gone), 7);
+            let handler = noting().failing(broken.chain(away));
+            let handler = if reactor { handler.reactor() } else { handler };
+            let world = World::usual([handler]);
+            let live = world.started().await;
+            world.records("order", 1, 10).await;
+            left_alone(&live).await;
+            assert_eq!(world.asked(POLICY).len(), 9, "{gone}: with no event more");
+            assert_eq!(world.letters(), [], "{gone}");
+            assert_eq!(world.stands_at(1), 1, "{gone}");
+            assert_eq!(world.recorded("stock", 7), [10], "{gone}");
+            assert!(world.alerts() > 0, "{gone}: a person is told");
+        }
+    }
+}
+
+/// Why (C-2378): an event that ends its logic's process each time is given again
+/// each time the process is back. Its tries begun anew then, it would end the
+/// process for ever, and nobody would be told which event does.
+// @spec PLATFORM-CALL-002
+#[tokio::test(start_paused = true)]
+async fn an_event_that_ends_its_logic_each_time_is_given_up_after_three_tries() {
+    use Fails::Unanswered;
+    let ends = [
+        Unanswered(unreachable::BROKEN_OFF),
+        Unanswered(unreachable::NOT_RUNNING),
+        Unanswered(unreachable::NOT_RUNNING),
+        Unanswered(unreachable::NOT_RUNNING),
+        Unanswered(unreachable::NOT_SERVING),
+    ];
+    let world = World::usual([noting().failing([ends; 3].concat())]);
+    let live = world.started().await;
+    world.records("order", 1, 10).await;
+    left_alone(&live).await;
+    assert_eq!(
+        world.asked(POLICY).len(),
+        11,
+        "none once it broke off thrice"
+    );
+    assert_eq!(world.letter(), (0, UNAVAILABLE.to_string(), 3));
+    assert_eq!(world.stands_at(1), 0);
+
+    // What is left of the script: away once more, which counts for nothing, and
+    // the event's tries begin anew, its letter being what counts on.
+    world.records("order", 1, 11).await;
+    left_alone(&live).await;
+    assert_eq!(world.recorded("stock", 7), [10, 11]);
+    assert_eq!(world.letters(), []);
+}
+
+/// Why (C-2306): logic that was reached and did not answer in its time is tried
+/// again as a crash is, a few times: it is not away, and to wait for it without
+/// end would hide an event that it never gets through.
+#[tokio::test(start_paused = true)]
+async fn logic_that_does_not_answer_in_its_time_was_tried() {
+    let late = Fails::Unanswered(unreachable::TIMEOUT);
+    let world = World::usual([noting().failing([late; 3])]);
+    let live = world.started().await;
+    world.records("order", 1, 10).await;
+    left_alone(&live).await;
+    assert_eq!(world.asked(POLICY).len(), 3);
+    assert_eq!(world.letter(), (0, UNAVAILABLE.to_string(), 3));
 }
 
 /// Whether a person was told, at each time that the stream was held.

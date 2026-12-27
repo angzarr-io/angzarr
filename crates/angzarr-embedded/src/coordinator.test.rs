@@ -1560,9 +1560,8 @@ mod upcasting {
             >,
         > {
             Box::pin(std::future::ready(Err(
-                crate::angzarr_router::error::CodedError::new(
-                    crate::angzarr_router::error::Code::Unavailable,
-                    "toy-sidecar-down",
+                crate::angzarr_router::error::CodedError::spec(
+                    crate::v1::AngzarrReason::HandlerUnavailable,
                     [],
                 ),
             )))

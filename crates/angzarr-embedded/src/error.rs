@@ -22,6 +22,8 @@ use std::fmt;
 
 use angzarr_coordinator_base::{by_recovery, flat_args, DiagnosticToWire as _, Refusal as _};
 use angzarr_ports::StoreError;
+use angzarr_proto::unreachable;
+use angzarr_proto::v1::reason_args::CAUSE;
 use angzarr_proto::v1::{Cover, Uuid};
 use coded_diagnostic::{code, Arg, Diagnostic, Report};
 
@@ -653,13 +655,61 @@ enum CodedAs<'a> {
     Wrapped(&'a str),
 }
 
-/// Whether `error` says that business code crashed.
+/// Whether `error` says that business code crashed: it panicked, or its call was
+/// begun and broke off, as when its process ends (PLATFORM-CALL-002). An
+/// upcaster's crash is one too.
 pub(crate) fn crashed(error: &KernelError) -> bool {
-    use angzarr_proto::v1::{reason_args::CAUSE, AngzarrReason::HandlerPanicked};
-    let KernelError::Router(coded) = error else {
-        return false;
-    };
-    (coded.args.get(CAUSE)).is_some_and(|cause| cause == HandlerPanicked.as_str_name())
+    use angzarr_proto::v1::AngzarrReason::HandlerPanicked;
+    match error {
+        KernelError::Router(coded) if coded.is_crash() => true,
+        KernelError::Upcast {
+            error: UpcastError::Unavailable { cause },
+            ..
+        } if cause_of(cause).as_deref() == Some(HandlerPanicked.as_str_name()) => true,
+        error => unanswered(error).as_deref() == Some(unreachable::BROKEN_OFF),
+    }
+}
+
+/// Whether `error` says that business logic, an upcaster's among it, was away:
+/// nothing was sent to it, or nothing that it could read
+/// (`ANGZARR_REASON_FORMAT_UNSUPPORTED`). It handled nothing, so no try was made
+/// of what it was wanted for.
+pub(crate) fn logic_away(error: &KernelError) -> bool {
+    let unread = angzarr_proto::v1::AngzarrReason::FormatUnsupported.as_str_name();
+    match error {
+        KernelError::Router(coded) if coded.key == unread => true,
+        KernelError::Upcast {
+            error: UpcastError::Unavailable { cause },
+            ..
+        } if [unread, code!("upcaster-undescribed")].contains(&cause.code()) => true,
+        error => unanswered(error).is_some_and(|cause| unreachable::is_away(&cause)),
+    }
+}
+
+/// Why business logic gave no answer (`ANGZARR_REASON_HANDLER_UNAVAILABLE`'s
+/// `cause`, [`unreachable`]), where `error` says that it gave none.
+fn unanswered(error: &KernelError) -> Option<String> {
+    let key = angzarr_proto::v1::AngzarrReason::HandlerUnavailable.as_str_name();
+    match error {
+        KernelError::HandlerUnavailable { cause, .. } => Some(cause.clone()),
+        KernelError::Router(coded) if coded.key == key => coded.args.get(CAUSE).cloned(),
+        KernelError::Upcast {
+            error: UpcastError::Unavailable { cause },
+            ..
+        } if cause.code() == key => cause_of(cause),
+        _ => None,
+    }
+}
+
+/// The text of `report`'s arg `cause`.
+fn cause_of(report: &Report) -> Option<String> {
+    report
+        .args()
+        .into_iter()
+        .find_map(|(arg, value)| match value {
+            Arg::Str(text) if arg == CAUSE => Some(text),
+            _ => None,
+        })
 }
 
 /// What to do about the router's error: its status decides its class

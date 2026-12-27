@@ -109,9 +109,10 @@ where
     })
 }
 
-/// `parts`, one thing, sent by `call` through `rpc`, a stream of tonic's
-/// client that is closed after the last, and answered by `deadline`, which
-/// counts from now ([`only`], [`every`]).
+/// `parts`, one thing for business logic to handle, sent by `call` through
+/// `rpc`, a stream of tonic's client that is closed after the last, and answered
+/// by `deadline`, which counts from now ([`only`], [`every`]). What the logic
+/// itself answers never says that it was not reached ([`CodedError::of_logic`]).
 pub fn send<'a, Req, Resp, Asked>(
     time: &'a dyn Time,
     call: Call<'a>,
@@ -131,16 +132,13 @@ where
         parts: parts.into_iter(),
         begun: Arc::clone(&begun),
     };
-    timed(
-        time,
-        deadline,
-        Request::new(sending),
-        rpc,
-        move |status| match begun.load(Ordering::Acquire) {
-            true => ended(call, status, BROKEN_OFF),
-            false => ended(call, status, TRANSPORT),
-        },
-    )
+    timed(time, deadline, Request::new(sending), rpc, move |status| {
+        let cause = match begun.load(Ordering::Acquire) {
+            true => BROKEN_OFF,
+            false => TRANSPORT,
+        };
+        not_reached(call, status, cause).unwrap_or_else(|| said(call, status).of_logic())
+    })
 }
 
 /// `request` through `rpc`, a status it comes to read by `failed`, or the
@@ -310,18 +308,19 @@ pub fn timeout(text: &str) -> Option<SignedDuration> {
 
 /// `status`, what `call` came to, as its caller is told (the module's docs).
 pub fn failed(call: Call<'_>, status: &Status) -> CodedError {
-    ended(call, status, TRANSPORT)
+    not_reached(call, status, TRANSPORT).unwrap_or_else(|| said(call, status))
 }
 
-/// [`failed`], a status that the service did not send being `cause`'s.
-fn ended(call: Call<'_>, status: &Status, cause: &str) -> CodedError {
-    if let Some(text) = unreached(status) {
-        let mut error = unavailable(call.component, cause);
-        error
-            .args
-            .insert(reason_args::EXT_ERR_TXT.to_string(), text);
-        return error;
-    }
+/// `status` where the service did not send it: `call` unanswered, for `cause`.
+fn not_reached(call: Call<'_>, status: &Status, cause: &str) -> Option<CodedError> {
+    let text = unreached(status)?;
+    let mut error = unavailable(call.component, cause);
+    (error.args).insert(reason_args::EXT_ERR_TXT.to_string(), text);
+    Some(error)
+}
+
+/// `status`, the service's own, as the caller of `call` is told.
+fn said(call: Call<'_>, status: &Status) -> CodedError {
     let mut error = from_status(status);
     if error.code == Code::Unimplemented && details_of(status).is_empty() {
         error.args.extend(CodedError::missing(call.path).args);
