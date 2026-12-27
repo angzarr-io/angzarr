@@ -1122,3 +1122,138 @@ fn whatever_happens_every_event_is_given_in_order_and_none_is_lost() {
         }
     }
 }
+
+// ------------------------------------------------- a save that never landed
+
+/// A handler level with the three events of ledger 1, and what tells its hub.
+fn level(world: &World) -> (Hub<super::fixture::Ledger>, CommitSignal) {
+    let told = CommitSignal::new();
+    let hub = world.start_with(1, told.follow(), &world.disk);
+    world.disk.commit(1, 3);
+    world.disk.put(1, 3);
+    (hub, told)
+}
+
+/// A save of ledger 1's events from `from` to `head` whose caller left: nobody knows
+/// whether it landed.
+fn unanswered(from: u64, head: u64) -> Touched {
+    Touched {
+        from,
+        ..Touched::at(key(1).cover().clone(), head)
+    }
+}
+
+/// The save of ledger 1's event at `sequence` lands, and is told of.
+fn saved(sequence: u64) -> Touched {
+    Touched::wrote(key(1).cover().clone(), &[event(sequence)])
+}
+
+/// Why (ruling 592): a save of three events fails after its caller left, and the
+/// stream's next one writes a single event. The handler handles it; were it still owed
+/// the three, it would be tried again until the stream had grown that far, with an
+/// error logged each time. However the two are told of: apart, or as one.
+#[test]
+fn a_save_that_never_landed_is_waited_for_until_the_next_one_only() {
+    for apart in [true, false] {
+        for mut world in [World::one_a_call(), World::new()] {
+            let (_hub, told) = level(&world);
+            told.wrote(&[unanswered(3, 6)]);
+            if apart {
+                world.run();
+                assert_eq!(world.ledger.held().len(), 1, "it may be there yet");
+            }
+            world.disk.commit(1, 1);
+            told.wrote(&[saved(3)]);
+            world.pass(Duration::from_secs(1_000));
+            assert_eq!(world.ledger.books_of(1), [[3]]);
+            let tries = world.ledger.held().len();
+            assert_eq!(tries, usize::from(apart), "no try after that");
+            world.pass(Duration::from_secs(1_000));
+            assert_eq!(world.ledger.held().len(), tries);
+
+            world.disk.commit(1, 1);
+            told.wrote(&[saved(4)]);
+            world.run();
+            assert_eq!(world.disk.position(1), 5, "and it goes on");
+        }
+    }
+}
+
+/// Why (ruling 592): what is told of while the handler works is not lost with the
+/// claim that is given up. Told out of their order, the later saves are handled all
+/// the same.
+#[test]
+fn no_saved_event_is_missed_beside_one_that_never_landed() {
+    for told_of in [[3, 4], [4, 3]] {
+        for mut world in [World::one_a_call(), World::new()] {
+            let (_hub, told) = level(&world);
+            world.disk.commit(1, 2);
+            let open = world.ledger.waits_on(1);
+            told.wrote(&[saved(told_of[0])]);
+            world.run();
+            told.wrote(&[unanswered(3, 6)]);
+            world.run();
+            told.wrote(&[saved(told_of[1])]);
+            world.run();
+            drop(open);
+            world.pass(Duration::from_secs(1_000));
+            assert_eq!(world.ledger.books_of(1).concat(), [3, 4]);
+            assert_eq!(world.ledger.held(), []);
+        }
+    }
+}
+
+/// Why (ruling 592): the failed save may be told of late, and more than once, while the
+/// handler works on the very event that has its place. What the turn in hand finds says
+/// nothing of a save it was not told of, and the next turn has to know it still.
+#[test]
+fn a_save_that_never_landed_may_be_told_of_after_the_one_in_its_place() {
+    let mut world = World::one_a_call();
+    let (_hub, told) = level(&world);
+    world.disk.commit(1, 1);
+    let open = world.ledger.waits_on(1);
+    told.wrote(&[saved(3)]);
+    world.run();
+    told.wrote(&[unanswered(3, 6)]);
+    world.run();
+    drop(open);
+    world.run();
+    told.wrote(&[unanswered(3, 6)]);
+    world.pass(Duration::from_secs(1_000));
+    assert_eq!(world.ledger.books_of(1), [[3]]);
+    assert_eq!(world.ledger.held(), []);
+}
+
+/// Why: who waits for an event of the save is not told that it is handled, for the
+/// store holds none; nor is he, or anybody, kept waiting for good.
+#[test]
+fn who_asks_for_an_event_that_never_landed_is_told_to_try_later() {
+    let mut world = World::one_a_call();
+    let (hub, told) = level(&world);
+    world.disk.commit(1, 1);
+    told.wrote(&[saved(3)]);
+    told.wrote(&[unanswered(3, 6)]);
+    let asked = world
+        .pool
+        .spawn_watched(hub.call(&key(1), 6, Deadline::NONE));
+    world.run();
+    let answered = asked.take().expect("it is answered");
+    assert!(matches!(answered.expect("told").turned, Turned::Away(_)));
+    assert_eq!(world.disk.position(1), 4);
+}
+
+/// Why (C-1192): a save that did land, its caller gone, is handled whole, by a
+/// handler that takes one event at a time too: it stands within that save after each,
+/// and nothing there says that the save failed.
+#[test]
+fn a_save_that_landed_with_its_caller_gone_is_handled_whole() {
+    for mut world in [World::one_a_call(), World::new()] {
+        let (_hub, told) = level(&world);
+        world.disk.commit(1, 3);
+        told.wrote(&[unanswered(3, 6)]);
+        world.run();
+        assert_eq!(world.ledger.books_of(1).concat(), [3, 4, 5]);
+        assert_eq!(world.disk.position(1), 6);
+        assert_eq!(world.ledger.held(), []);
+    }
+}

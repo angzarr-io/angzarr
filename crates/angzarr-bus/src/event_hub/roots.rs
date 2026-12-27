@@ -12,6 +12,11 @@
 //! ([`Roots::let_go`]). A stream at rest leaves nothing, but for one number where
 //! its handler stands at an event it was handed ([`Roots::handing`]).
 //!
+//! **A save may be told of that never landed**: its caller left, and nobody knows how
+//! it ended. It is remembered from its first event on ([`Roots::told`]) until the
+//! handler is past it, or the store ends within it, which says that another save has
+//! its place ([`Roots::goes_to`]).
+//!
 //! It holds one rule for the messages, [`Answer::Done`]'s: the position past the
 //! event is saved, or the dead letter of an event before it is. So while an instance has a
 //! stream its messages wait, and how the turn ended says which are answered
@@ -74,6 +79,15 @@ impl<T> Root<T> {
     }
 }
 
+/// A save told of whose last events did not come: there was no room for them, or they
+/// may not be stored.
+struct Unseen {
+    /// From its first event to its head.
+    save: Range<u64>,
+    /// The store was read since it was last told of, and has another in its place.
+    failed: bool,
+}
+
 /// See the module.
 pub(super) struct Roots<T> {
     roots: HashMap<StreamKey, Root<T>>,
@@ -82,6 +96,8 @@ pub(super) struct Roots<T> {
     /// One past the last event that the handler was handed of a stream, for as
     /// long as its position is not known to be past it ([`Roots::handing`]).
     handed: HashMap<StreamKey, u64>,
+    /// Of each stream the one that goes furthest.
+    unseen: HashMap<StreamKey, Unseen>,
 }
 
 impl<T> Roots<T> {
@@ -90,6 +106,7 @@ impl<T> Roots<T> {
             roots: HashMap::new(),
             kept: 0,
             handed: HashMap::new(),
+            unseen: HashMap::new(),
         }
     }
 
@@ -97,6 +114,7 @@ impl<T> Roots<T> {
     /// room. A purge's tombstone stands for every event before it, those that come
     /// after it too.
     pub(super) fn told(&mut self, stream: &StreamKey, touched: &Touched) {
+        self.claimed(stream, touched);
         if touched.pages.is_empty() && !self.roots.contains_key(stream) {
             return;
         }
@@ -122,6 +140,43 @@ impl<T> Roots<T> {
                 self.kept -= again.map_or(0, |page| page.size());
             }
         }
+    }
+
+    /// `touched` is remembered if the last of the events that it says were written did
+    /// not come, unless one that goes further is.
+    fn claimed(&mut self, stream: &StreamKey, touched: &Touched) {
+        let Touched { from, head, .. } = *touched;
+        let came = (touched.pages.last()).map_or(from, |page| page.plain_sequence() + 1);
+        if came >= head {
+            return;
+        }
+        let unseen = self.unseen.entry(stream.clone()).or_insert(Unseen {
+            save: from..head,
+            failed: false,
+        });
+        unseen.failed = false;
+        if (unseen.save.end, from) < (head, unseen.save.start) {
+            unseen.save = from..head;
+        }
+    }
+
+    /// How far `stream` goes, which was `told` to go there and which a read found to
+    /// `end`. A save lands whole or not at all, and is told of once it has ended: a
+    /// store that ends within one has another in its place, and goes to `end`. One
+    /// that ends where the save was to begin says nothing yet.
+    pub(super) fn goes_to(&mut self, stream: &StreamKey, told: u64, end: u64) -> u64 {
+        let Some(Unseen { save, failed }) = self.unseen.get_mut(stream) else {
+            return told;
+        };
+        *failed = save.start < end && end < save.end && told <= save.end;
+        if !*failed {
+            return told;
+        }
+        let root = self.root(stream);
+        // Saves told of since then came with their events.
+        let last = root.pages.last_key_value();
+        root.told = last.map_or(end, |(sequence, _)| end.max(sequence + 1));
+        end
     }
 
     /// The events of `stream` below `position` are not to be given from here any
@@ -163,14 +218,22 @@ impl<T> Roots<T> {
     }
 
     /// The handler stands at `position` of `stream`: nothing that it was handed
-    /// before it is given again.
+    /// before it is given again, and a save that ends there has all landed.
     fn stands(&mut self, stream: &StreamKey, position: u64) {
+        self.settled(stream, |unseen| unseen.save.end <= position);
         if self
             .handed
             .get(stream)
             .is_some_and(|handed| *handed <= position)
         {
             self.handed.remove(stream);
+        }
+    }
+
+    /// The save told of on `stream` is forgotten if it `is` over.
+    fn settled(&mut self, stream: &StreamKey, is: impl FnOnce(&Unseen) -> bool) {
+        if self.unseen.get(stream).is_some_and(is) {
+            self.unseen.remove(stream);
         }
     }
 
@@ -234,9 +297,17 @@ impl<T> Roots<T> {
     /// The turn on `stream` ended so. The tickets to answer now. What no later
     /// turn is to give is dropped: a stream at rest may never have another.
     pub(super) fn end(&mut self, stream: &StreamKey, how: &Ended) -> Vec<T> {
-        if let Ended::At { next, .. } = how {
-            self.passed(stream, *next);
-            self.stands(stream, *next);
+        match how {
+            Ended::At { next, end } => {
+                self.passed(stream, *next);
+                self.stands(stream, *next);
+                self.settled(stream, |unseen| unseen.failed && *end == Some(*next));
+            }
+            Ended::Stopped { let_go, .. } => {
+                self.settled(stream, |unseen| unseen.save.end <= let_go.end);
+            }
+            Ended::Paused { .. } => self.settled(stream, |_| true),
+            Ended::Away { .. } => {}
         }
         let root = self.root(stream);
         let waiting = match how {

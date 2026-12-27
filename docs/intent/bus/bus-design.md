@@ -124,7 +124,9 @@ by itself, but the application reports the damage until it is restarted (Store).
 An event that the bus was told of and that the store does not show, with nothing after it, proves no loss. The save may have failed after its
 caller left, or a copy of the store may be behind. The stream waits and is tried again, with no dead
 letter, and is reported as any stream that is held; the store is not reported as damaged. So a loss at the very end of a stream is not
-told from this.
+told from this. The waiting ends with the stream's next save. If the store then ends within what the failed save was to write,
+another save has taken its place: a save lands whole or not at all. The handler has then handled all there is, and nothing is tried
+again.
 
 **Messages sent directly.** The messages of one answer have no order among them. If one fails, the others are sent all the same, and
 only that one is tried again. Only a delete goes last, once the others are answered. If a message still fails, the

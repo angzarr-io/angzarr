@@ -21,7 +21,8 @@ pub(super) const PAGE: u64 = 64;
 /// event it was told of, by a commit or by a [`Feed`](super::Feed), shows in a
 /// read that begins afterwards. Where one does not, and nothing later shows
 /// either, no loss is proved: its commit failed once its caller had left, or this is
-/// a copy that lags. Its stream is held until the store has it. An event that is
+/// a copy that lags. Its stream is held until the store has it, or until the store
+/// ends within that commit, another having its place. An event that is
 /// absent though a later one is there is lost, and the store damaged.
 pub struct Events<S> {
     store: Arc<S>,
@@ -71,22 +72,22 @@ impl<S> Events<S> {
 }
 
 impl<S: EventRead> Events<S> {
-    /// `stream`'s next events from the position `from`, at most `most`. The
-    /// hub was `told` that the stream has events up to there, so an end before
-    /// it is no end yet.
+    /// `stream`'s next events from the position `from`, at most `most`. `goes_to`
+    /// says how far the stream goes as the hub was told, given where the store has
+    /// its end: an end before that is no end yet.
     ///
     /// # Errors
     ///
     /// The store's own, and two for an event at `from` that it does not hold, which
     /// no read of it says: [`StoreError::Damaged`] where the stream goes on past it
     /// in the store, and [`StoreError::Unavailable`], as of a store that cannot
-    /// answer for now, where only who `told` of it says so.
+    /// answer for now, where only who told of it says so.
     pub(super) async fn book(
         &self,
         stream: &StreamKey,
         from: u64,
         most: u64,
-        told: u64,
+        goes_to: impl FnOnce(u64) -> u64,
     ) -> Result<Read, StoreError> {
         let mut at = from;
         let mut span = most;
@@ -112,7 +113,7 @@ impl<S: EventRead> Events<S> {
                 if from < end {
                     return Err(lost(stream, from));
                 }
-                return match from < told {
+                return match from < goes_to(end) {
                     true => Err(StoreError::transient(missing(stream, from))),
                     false => Ok(Read::End),
                 };

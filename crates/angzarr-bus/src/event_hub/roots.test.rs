@@ -307,3 +307,36 @@ fn an_event_told_of_after_its_delete_is_not_kept() {
     let given: Vec<u64> = given.iter().map(EventPage::plain_sequence).collect();
     assert_eq!(given, [8]);
 }
+
+/// Why (ruling 592): a save that nobody has the events of is remembered for each stream.
+/// One entry that outlives it for every stream that ever had one fills the memory.
+#[test]
+fn a_save_whose_events_did_not_come_is_forgotten_with_its_turn() {
+    let claim = |from, head| Touched {
+        from,
+        ..Touched::at(ledger(1), head)
+    };
+    let stop = |head| Ended::Stopped {
+        let_go: 0..head,
+        error: CodedError::panicked(),
+    };
+    // It landed; it did not; its first event is a dead letter; the handler is paused.
+    for (ended, forgotten) in [
+        (at(3), true),
+        (at(1), true),
+        (stop(3), true),
+        (Ended::Paused { at: 0 }, true),
+        (stop(2), false),
+        (away(Duration::ZERO), false),
+    ] {
+        let mut roots = Roots::<char>::new();
+        roots.told(&key(1), &claim(0, 3));
+        roots.begin(&key(1));
+        assert_eq!(roots.goes_to(&key(1), 3, 0), 3, "it may be there yet");
+        assert_eq!(roots.goes_to(&key(1), 3, 1), 1, "another has its place");
+        assert_eq!(roots.goes_to(&key(1), 4, 1), 4, "more was told of");
+        assert_eq!(roots.goes_to(&key(1), 3, 1), 1);
+        roots.end(&key(1), &ended);
+        assert_eq!(roots.unseen.is_empty(), forgotten, "{ended:?}");
+    }
+}
