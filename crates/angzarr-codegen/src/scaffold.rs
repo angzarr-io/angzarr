@@ -147,6 +147,17 @@ pub fn scaffold_with(
     let mut out = Vec::new();
     for component in scaffolded {
         let home = implemented_in(component, &pool, &paths);
+        // Its types would else be named as this crate's own.
+        let nowhere = home
+            .package()
+            .filter(|package| !domain.is_empty() && !paths.domain.contains_key(*package));
+        if let Some(package) = nowhere {
+            return Err(UseError::NoDomainPath {
+                package: package.to_string(),
+                message: component.marker.full_name().to_string(),
+            }
+            .into());
+        }
         let methods = interface_methods(component, &pool, home, &paths)?;
         let stubs: Vec<&Method> = methods.iter().filter(|m| m.default.is_none()).collect();
         out.push(ScaffoldFile::new(
@@ -1317,10 +1328,10 @@ fn adapters_module(mut markup: Vec<&str>, layers: TokenStream, files: &[&str]) -
                handler delegating to the component's interface (the domain layer's \
                trait) on its implementation (the user's). An aggregate's handlers fail \
                with the generated layer's `Failed`, whose size is not the \
-               application's to choose.";
+               application's to choose, and are as long as what it declares.";
     let source = file(quote! {
         #[doc = #doc]
-        #[allow(clippy::result_large_err)]
+        #[allow(clippy::excessive_nesting, clippy::result_large_err, clippy::too_many_lines)]
         pub mod adapters {
             #[allow(unused_imports)]
             use #root::markup::{#(#markup),*};

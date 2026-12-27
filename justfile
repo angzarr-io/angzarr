@@ -133,6 +133,7 @@ _lint:
     if [ -z "${GATE_FEATURES:-}" ]; then
         scripts/plain-lint.sh
     fi
+    scripts/scaffold-pins.sh
     just licence-check
 
 # Hold every crate to licences.tsv: its Cargo `license` (Apache-2.0 OR
@@ -190,6 +191,7 @@ selftest:
     @{{justfile_directory()}}/gates/selftest/affected.selftest.sh
     @{{justfile_directory()}}/gates/selftest/plain-purge-check.selftest.sh
     @{{justfile_directory()}}/gates/selftest/router-no-grpc-check.selftest.sh
+    @{{justfile_directory()}}/gates/selftest/scaffold-pins.selftest.sh
     @{{justfile_directory()}}/gates/selftest/nats-server-fetch.selftest.sh
     @{{justfile_directory()}}/gates/selftest/nats-server-gate.selftest.sh
     @{{justfile_directory()}}/gates/selftest/jobserver.selftest.sh

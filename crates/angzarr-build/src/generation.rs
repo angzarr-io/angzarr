@@ -84,8 +84,9 @@ impl Generation {
     }
 
     /// Takes the types of the proto package `package` from the Rust path `at`, whose
-    /// modules `wire` and `domain` hold them: for a crate that hands out nothing, or
-    /// to choose between two that do.
+    /// modules `wire` and `domain` hold them: for a crate that hands out nothing, to
+    /// choose between two that do, or where `Cargo.toml` renames the dependency (or it
+    /// names its library otherwise than itself), so that this crate calls it `::words`.
     pub fn package(mut self, package: impl Into<String>, at: impl Into<String>) -> Generation {
         self.packages.insert(package.into(), at.into());
         self
@@ -108,6 +109,8 @@ impl Generation {
 
     /// Generates the Protobuf types alone (and their JSON, where that is asked for):
     /// for messages that hold what has no domain type, such as `google.protobuf.Any`.
+    /// It is so of the whole crate: beside an aggregate, such messages take a crate of
+    /// their own.
     pub fn wire_only(mut self) -> Generation {
         self.wire_only = true;
         self
@@ -347,6 +350,7 @@ impl Read {
         let roots = Roots::of(generation, out, of, handed)?;
         let (_, mut own) = roots.read(out, &protos, (FOR_PROST, true))?;
         own.retain(|file| protos.contains(&file.name));
+        all_packaged(&own)?;
         let mut inputs = protos.clone();
         // A file beside one that is read may import from a directory not seen yet.
         let (bytes, all) = loop {
@@ -401,7 +405,8 @@ pub(crate) fn are_all(fs: &dyn Fs, root: &Path, protos: &[&str]) -> bool {
 }
 
 /// Every `.proto` below `dir`, by the name that it is imported by, sorted, angzarr's
-/// and Google's left out.
+/// and Google's left out. A linked directory is one as any other, but for a link back
+/// to where it was come from.
 fn below(fs: &dyn Fs, dir: &Path) -> Result<Vec<String>, BuildError> {
     let none = || BuildError::NoProtos {
         path: dir.display().to_string(),
@@ -410,18 +415,22 @@ fn below(fs: &dyn Fs, dir: &Path) -> Result<Vec<String>, BuildError> {
         return Err(none());
     }
     let mut protos = Vec::new();
-    let mut dirs = vec![PathBuf::new()];
-    while let Some(at) = dirs.pop() {
+    // Each with where it and those above it really are.
+    let mut dirs = vec![(PathBuf::new(), vec![canonical(fs, dir)?])];
+    while let Some((at, above)) = dirs.pop() {
         let entries = fs
             .read_dir(&dir.join(&at))
             .map_err(|e| io(&dir.join(&at), &e))?;
         for entry in entries {
             let path = at.join(&entry.name);
             let name = path.to_string_lossy().replace('\\', "/");
-            match entry.kind {
-                Kind::Dir => dirs.push(path),
-                _ if name.ends_with(".proto") && !known(&name) => protos.push(name),
-                _ => {}
+            if entry.kind == Kind::Dir || is_dir(fs, &dir.join(&path)) {
+                let real = canonical(fs, &dir.join(&path))?;
+                if !above.contains(&real) {
+                    dirs.push((path, [&above[..], &[real]].concat()));
+                }
+            } else if name.ends_with(".proto") && !known(&name) {
+                protos.push(name);
             }
         }
     }
@@ -430,6 +439,26 @@ fn below(fs: &dyn Fs, dir: &Path) -> Result<Vec<String>, BuildError> {
         true => Err(none()),
         false => Ok(protos),
     }
+}
+
+/// Where `path` really is, its links followed.
+fn canonical(fs: &dyn Fs, path: &Path) -> Result<PathBuf, BuildError> {
+    fs.canonicalize(path).map_err(|e| io(path, &e))
+}
+
+/// Whether `path` leads to a directory; a link to nothing does not.
+fn is_dir(fs: &dyn Fs, path: &Path) -> bool {
+    fs.metadata(path).is_ok_and(|meta| meta.kind == Kind::Dir)
+}
+
+/// Refuses the first of `files` that names no package.
+pub(crate) fn all_packaged(files: &[FileRead]) -> Result<(), BuildError> {
+    let bare = files.iter().find(|file| file.package.is_empty());
+    bare.map_or(Ok(()), |file| {
+        Err(BuildError::NoPackage {
+            proto: file.name.clone(),
+        })
+    })
 }
 
 /// What the application's `angzarr.yaml` says of its components, where the crate has
@@ -757,7 +786,9 @@ pub(crate) fn located_in_crate(
     let files = angzarr_codegen::files_read(descriptor_set).map_err(BuildError::Codegen)?;
     let own = files.into_iter();
     let own = own.filter(|file| protos.contains(&file.name.as_str()));
-    let own: BTreeSet<String> = own.map(|file| file.package).collect();
+    let own: Vec<FileRead> = own.collect();
+    all_packaged(&own)?;
+    let own: BTreeSet<String> = own.into_iter().map(|file| file.package).collect();
     let own: Vec<String> = own.into_iter().collect();
     let layers = layers_of(descriptor_set, protos, &own)?;
     Ok(located(&own, own.len() == 1, layers.len() <= 1))

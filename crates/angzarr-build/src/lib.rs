@@ -31,6 +31,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use angzarr_proto::v1::AngzarrReason;
 use coded_diagnostic::{Arg, Diagnostic, catalog, code};
 use file_system::{Fs, Kind, Perms};
 use os::Mode;
@@ -166,7 +167,8 @@ fn tell(told: &mut Told, lines: Told) {
 ///   have no types: `domain` holds their interfaces.
 /// - **An application with an `angzarr.yaml`** beside its `Cargo.toml` has registered
 ///   what that lists in process, and an aggregate that a child process serves is only
-///   named, as what a policy sends to.
+///   named, as what a policy sends to. Cargo cannot watch for a file that is not there:
+///   after adding one to a crate that was built, change `build.rs` too, or `touch` it.
 ///
 /// Cargo runs the build script again when a proto is added, changed or removed.
 /// [`Generation`] says what is otherwise in another layout.
@@ -204,6 +206,11 @@ fn manifest_dir() -> PathBuf {
     std::env::var_os("CARGO_MANIFEST_DIR")
         .map(PathBuf::from)
         .unwrap_or_default()
+}
+
+/// What to do with a message that holds what has no domain type.
+fn wire_only() -> coded_diagnostic::Report {
+    coded_diagnostic::Report::new(code!("no-domain-type"))
 }
 
 /// What a build says of `reactor`, which an application of a host config leaves
@@ -1036,6 +1043,9 @@ pub enum BuildError {
     OwnRootHoldsAngzarrOptions { root: String },
     /// There is no `.proto` below `path`, or no such directory.
     NoProtos { path: String },
+    /// `proto` names no package: another file, or crate, would have no name for its
+    /// types.
+    NoPackage { proto: String },
     /// The types of `package` are in two crates, `first` and `second`: which of them a
     /// message holds would be anyone's guess.
     PackageInTwoCrates {
@@ -1070,7 +1080,13 @@ impl fmt::Display for BuildError {
 impl fmt::Debug for BuildError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            BuildError::Codegen(error) => fmt::Display::fmt(&English(catalog_of(error), error), f),
+            BuildError::Codegen(error) => {
+                fmt::Display::fmt(&English(catalog_of(error), error), f)?;
+                if error.code() == AngzarrReason::WellKnownTypeUnmapped.as_str_name() {
+                    write!(f, ". {}", English(EN_US.1, &wire_only()))?;
+                }
+                Ok(())
+            }
             _ => fmt::Display::fmt(&English(EN_US.1, self), f),
         }
     }
@@ -1105,6 +1121,7 @@ impl Diagnostic for BuildError {
                 code!("own-root-holds-angzarr-options")
             }
             BuildError::NoProtos { .. } => code!("no-protos"),
+            BuildError::NoPackage { .. } => code!("no-package"),
             BuildError::PackageInTwoCrates { .. } => code!("package-in-two-crates"),
             BuildError::ProtoOfNobody { .. } => code!("proto-of-nobody"),
             BuildError::NotDeclared { .. } => code!("not-declared"),
@@ -1146,7 +1163,9 @@ impl Diagnostic for BuildError {
                 ("first", first.as_str().into()),
                 ("second", second.as_str().into()),
             ],
-            BuildError::ProtoOfNobody { proto } => vec![("proto", proto.as_str().into())],
+            BuildError::ProtoOfNobody { proto } | BuildError::NoPackage { proto } => {
+                vec![("proto", proto.as_str().into())]
+            }
             BuildError::NotDeclared { name } => vec![("name", name.as_str().into())],
             BuildError::Codegen(error) => error.args(),
         }
@@ -1171,6 +1190,7 @@ pub fn diagnostic_samples() -> Vec<Box<dyn Diagnostic>> {
         "generated-unmarked-fix"
     ))));
     samples.push(Box::new(reactor_left_out("x")));
+    samples.push(Box::new(wire_only()));
     samples
 }
 
@@ -1197,6 +1217,7 @@ fn error_samples() -> Vec<BuildError> {
         BuildError::NoVendoredOptions { root: s() },
         BuildError::OwnRootHoldsAngzarrOptions { root: s() },
         BuildError::NoProtos { path: s() },
+        BuildError::NoPackage { proto: s() },
         BuildError::PackageInTwoCrates {
             package: s(),
             first: s(),

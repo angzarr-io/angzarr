@@ -52,6 +52,48 @@ fn every_proto_below_the_directory_is_generated() {
     }
 }
 
+/// Why: a team that keeps its protos in one place links them into each crate. A link
+/// passed over would leave its types out, and say nothing of it. One that leads back
+/// up would be read for ever.
+#[cfg(unix)]
+#[test]
+fn protos_below_a_linked_directory_are_generated() {
+    let project = shop("string what = 1;");
+    project.proto(
+        "kept",
+        "words/v1/words.proto",
+        "words.v1",
+        "message Name {}",
+    );
+    let link = |to: &str, at: &str| {
+        std::os::unix::fs::symlink(project.path(to), project.path(at)).unwrap();
+    };
+    link("kept/proto/words", "shop/proto/words");
+    link("shop/proto", "shop/proto/shop/again");
+    let made = project.generate("shop", &[]);
+    assert!(made.source.contains("pub struct Name"), "{}", made.source);
+    let listed = made
+        .source
+        .lines()
+        .find(|line| line.contains("words.proto"));
+    assert_eq!(listed.unwrap().matches(".proto").count(), 2, "{listed:?}");
+}
+
+/// Why: a type is found by its package, in this crate and in every other. A proto
+/// that names none would be a module without a name, which nobody can import.
+#[test]
+fn a_proto_without_a_package_is_refused() {
+    let project = shop("string what = 1;");
+    project.put(
+        "shop/proto/bare.proto",
+        "syntax = \"proto3\"; message Name {}",
+    );
+    let refused = BuildError::NoPackage {
+        proto: "bare.proto".to_string(),
+    };
+    assert_eq!(project.refusal("shop", &[]), refused);
+}
+
 /// Why: Cargo runs a build script again for what it names and for nothing else. A
 /// proto added is in no list yet, so the directory is named; one of another crate's
 /// that was read is named by itself. What the build writes is not: it would run at
@@ -279,6 +321,23 @@ fn a_dependencys_own_imports_need_no_dependency_of_its_user() {
     assert_eq!(project.refusal("view", &[&shop]), refused);
 }
 
+/// Why: a message that holds a dependency's holds what that one holds too, of a package
+/// that its author never named and no crate of his `[dependencies]` generates: the
+/// dependency says where that is.
+#[test]
+fn what_a_dependencys_message_holds_of_a_third_crate_is_found_through_it() {
+    let project = Project::new();
+    words(&project);
+    let words = project.generate("words", &[]);
+    project.proto("shop", "shop/v1/shop.proto", "shop.v1", &order_of_words());
+    let shop = project.generate("shop", &[&words]);
+    let own = "import \"shop/v1/shop.proto\"; message Slip { shop.v1.Placed placed = 1; }";
+    project.proto("till", "till/v1/till.proto", "till.v1", own);
+    let till = project.generate("till", &[&shop]);
+    let slip = "pub struct Slip {\n    pub placed: ::shop::domain::Placed,";
+    assert!(till.source.contains(slip), "{}", till.source);
+}
+
 /// Why: a proto taken out of a crate is no longer its to hand on; a copy left in the
 /// output directory, which Cargo keeps, would still be found by another build.
 #[test]
@@ -438,6 +497,9 @@ fn a_crate_may_have_the_protobuf_types_alone() {
     project.proto("words", "words/v1/words.proto", "words.v1", any);
     let refused = project.refusal("words", &[]);
     assert_eq!(refused.code(), "ANGZARR_REASON_WELL_KNOWN_TYPE_UNMAPPED");
+    let said = format!("{refused:?}");
+    assert!(said.contains("google.protobuf.Any"), "{said}");
+    assert!(said.contains("wire_only"), "what to do about it: {said}");
     let words = Generation::new().wire_only().json();
     let words = project.build("words", words, &[]).unwrap();
     assert!(words.source.contains("pub struct Name"), "{}", words.source);

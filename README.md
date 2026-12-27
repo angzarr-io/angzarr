@@ -133,6 +133,8 @@ angzarr scaffold app -I protos --dir shop shop/v1/cart.proto shop/v1/stock.proto
 # A component that the protos gained later: its file, which you then declare in main.rs
 # and list in angzarr.yaml. --missing adds the functions that a file lacks.
 angzarr scaffold rust -I protos --src shop/src shop/v1/cart.proto shop/v1/stock.proto
+# A handler in a crate of its own, of another crate's events: say which crate has them.
+angzarr scaffold rust -I tell/proto -I shop/proto --package shop.v1=::shop --src tell/src tell/v1/board.proto
 # The host config against the protos: exit 49 when they disagree.
 angzarr lint app -I protos --config shop/angzarr.yaml shop/v1/cart.proto shop/v1/stock.proto
 

@@ -465,8 +465,10 @@ pub(crate) fn build_markup(
     }
     for (package, declared) in types_alone(&pool, descriptor_set, files)? {
         hold(&mut packages, declared.clone());
-        let kept = &mut packages.entry(package).or_default().kept_elsewhere;
-        for message in declared.messages {
+        let kept = &mut packages.entry(package.clone()).or_default().kept_elsewhere;
+        // One of another package that these hold is that package's.
+        let own = |message: &MessageDescriptor| message.package_name() == package;
+        for message in declared.messages.into_iter().filter(own) {
             add(kept, message);
         }
     }

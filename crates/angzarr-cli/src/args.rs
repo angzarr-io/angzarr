@@ -116,6 +116,10 @@ pub(crate) struct Rust {
     /// The crate's source directory.
     #[arg(long, value_name = "DIR", default_value = "src")]
     pub(crate) src: PathBuf,
+    /// The crate that has the types of a proto package which these components
+    /// follow or send to, as Rust names it, e.g. `shop.v1=::shop`. Repeatable.
+    #[arg(long = "package", value_name = "PACKAGE=CRATE")]
+    pub(crate) packages: Vec<String>,
     /// Add the functions that an existing file lacks, and change nothing else.
     #[arg(long)]
     pub(crate) missing: bool,

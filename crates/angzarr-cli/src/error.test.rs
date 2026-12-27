@@ -9,6 +9,9 @@ use super::*;
 fn samples() -> Vec<CliError> {
     let text = str::to_string;
     vec![
+        CliError::PackageMalformed {
+            value: text("value"),
+        },
         CliError::ExposeMalformed {
             value: text("value"),
         },
@@ -53,6 +56,7 @@ fn every_failure_has_a_message_that_uses_exactly_its_args() {
     let fixes = [
         code!("expose-malformed-fix"),
         code!("language-malformed-fix"),
+        code!("package-malformed-fix"),
         code!("probe-no-input-fix"),
         code!("options-without-effect-fix"),
     ];
@@ -102,6 +106,7 @@ fn a_refusal_a_finding_and_a_breakage_end_the_program_differently() {
         let expected = match error {
             CliError::ExposeMalformed { .. }
             | CliError::LanguageMalformed { .. }
+            | CliError::PackageMalformed { .. }
             | CliError::ProbeNotListed { .. }
             | CliError::ProbeNoInput { .. } => Exit::REFUSED,
             CliError::Lints { .. } => Exit::FATAL_FINDINGS,

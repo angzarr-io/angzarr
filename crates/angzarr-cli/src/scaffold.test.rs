@@ -25,6 +25,19 @@ fn an_exposure_is_a_component_and_how_far_it_is_reached() {
     }
 }
 
+/// A crate that is not named would be written into the file as no path at all.
+#[test]
+fn a_package_is_named_with_the_crate_that_has_it() {
+    let shop = ("shop.v1".to_string(), "::shop".to_string());
+    assert_eq!(package("shop.v1=::shop"), Ok(shop));
+    for value in ["shop.v1", "shop.v1=", "=::shop"] {
+        let refused = CliError::PackageMalformed {
+            value: value.to_string(),
+        };
+        assert_eq!(package(value), Err(refused));
+    }
+}
+
 #[test]
 fn a_language_is_a_component_and_what_it_is_written_in() {
     let python = ("wallet".to_string(), "python".to_string());

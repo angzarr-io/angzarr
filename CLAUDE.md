@@ -76,7 +76,10 @@ runtime is retired and to be brought back (README, "Retired").
 - The codegen constants `ANGZARR_EMBEDDED_REV` and `ANGZARR_BUILD_REV` name a
   commit already on main: a generated app is an external consumer. Move them in
   a later commit, and only when generated output changes
-  (`ANGZARR_BLESS=1 cargo test -p angzarr-codegen` rewrites every golden).
+  (`ANGZARR_BLESS=1 cargo test -p angzarr-codegen` rewrites every golden). What a
+  scaffolded app calls that they lack is listed as `not-at-the-pins` beside them;
+  `just lint` (`scripts/scaffold-pins.sh`) fails on an unlisted one, and on the list
+  itself in a change made after main has it.
 - **A shipped migration is never edited, even pre-release** (not even a
   comment: its checksum is in every consumer's ledger, and a changed one is
   refused at open). A schema change is a new migration after the last one;

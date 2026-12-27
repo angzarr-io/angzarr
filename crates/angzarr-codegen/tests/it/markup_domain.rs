@@ -578,6 +578,33 @@ fn test_a_package_of_types_alone_has_every_type_of_it() {
     );
 }
 
+/// Why: a type has one layer, its own package's. A package of types alone that wrote
+/// what another's message needs would do it for a type that is not there, and not
+/// compile (surface-app's `parts` and `units` are compiled).
+// @spec GEN-DECLARE-001
+#[test]
+fn test_a_package_of_types_alone_has_nothing_of_the_types_that_it_holds() {
+    let units = r#"syntax = "proto3"; package units.v1; message Money { int64 cents = 1; }"#;
+    let parts = r#"syntax = "proto3"; package parts.v1; import "units/v1/units.proto";
+        message Price { units.v1.Money each = 1; }"#;
+    let files = &["parts/v1/parts.proto", "units/v1/units.proto"];
+    let set = common::descriptors_of(&[(files[0], parts), (files[1], units)], files);
+    let wire = [
+        ("parts.v1", "crate::wire::parts"),
+        ("units.v1", "crate::wire::units"),
+    ];
+    let domain = [
+        ("parts.v1", "crate::domain::parts"),
+        ("units.v1", "crate::domain::units"),
+    ];
+    let layers = markup_domain_with(&set, files, &wire, &domain).unwrap();
+    let mut both = layers.iter().map(|layer| squash(&layer.source));
+    let (parts, units) = (both.next().unwrap(), both.next().unwrap());
+    assert!(parts.contains("DomainMessageforPrice{"), "{parts}");
+    assert!(!parts.contains("DomainMessageforMoney{"), "{parts}");
+    assert!(units.contains("DomainMessageforMoney{"), "{units}");
+}
+
 #[test]
 fn test_markup_domain_refuses_an_aggregate_taking_a_message_that_is_no_input() {
     assert_eq!(

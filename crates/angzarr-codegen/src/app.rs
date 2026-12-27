@@ -46,6 +46,11 @@ use crate::model::{self, Component, ComponentKind};
 use crate::scaffold::{Owner, ScaffoldFile};
 use crate::warnings::Warning;
 
+// What a scaffolded application calls and the pinned commits below do not have yet.
+// A gate (scripts/scaffold-pins.sh) holds this to them: a call is listed in the commit
+// that adds it, and the next change after that one is on main moves the pins and empties
+// the list.
+// not-at-the-pins: angzarr_build::generate angzarr_build::Generation angzarr_embedded::include_generated
 /// The angzarr-embedded commit a generated application's `Cargo.toml` pins
 /// (its kernel, which re-exports the diagnostics, its markup and its host): the one this generator's output is
 /// written against.

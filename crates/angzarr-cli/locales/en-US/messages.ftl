@@ -7,6 +7,8 @@ expose-malformed = --expose { $value } is not <name>=loopback or <name>=ip
 expose-malformed-fix = name an aggregate's component and how far it may be reached, e.g. --expose player=loopback
 language-malformed = --language { $value } is not <name>=<language>
 language-malformed-fix = name the component as its protos do, and its language, e.g. --language player=python
+package-malformed = --package { $value } is not <package>=<crate>
+package-malformed-fix = name the proto package and the crate that has its types, as Rust names it, e.g. --package shop.v1=::shop
 lints = { $config } does not fit its protos ({ $count ->
     [one] 1 problem
    *[other] { $count } problems
