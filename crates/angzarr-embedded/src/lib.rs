@@ -140,6 +140,7 @@ mod root;
 mod route;
 mod settings;
 mod snapshot_policy;
+mod start_time;
 mod state_cache;
 mod store;
 mod stream;
@@ -268,7 +269,8 @@ pub use handle::catch_up::{catch_up_unopened, CatchUp, CatchUpError};
 pub use handle::deletes::delete_unopened;
 pub use handle::ends::end_unopened;
 pub use handle::{
-    hasher_draw, Kernel, OnRetryable, DEFAULT_METRICS, DEFAULT_RACE_RUNS, DEFAULT_WINDOW_CAP,
+    hasher_draw, Kernel, OnRetryable, DEFAULT_MAX_HOPS, DEFAULT_METRICS, DEFAULT_RACE_RUNS,
+    DEFAULT_WINDOW_CAP,
 };
 pub use hatch::{GeneratedDescriptors, Projector};
 pub use ingester::{Ingest, Ingesting};

@@ -759,7 +759,7 @@ fn stamped(
     let produced = Produced {
         causation: Some(trigger.clone()),
         component: policy.to_string(),
-        depth: trigger_meta.depth() + 1,
+        depth: trigger_meta.depth().saturating_add(1),
     };
     let mut places = Places::default();
     (outputs.into_iter())

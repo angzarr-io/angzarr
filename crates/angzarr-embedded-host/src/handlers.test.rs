@@ -19,7 +19,9 @@ use angzarr_embedded::angzarr_router::Deadline;
 use angzarr_embedded::v1::{
     component_descriptor, ComponentDescriptor, ProjectorDescriptor, RuntimeCondition,
 };
-use angzarr_embedded::{Any, Backoff, Letter, OnRetryable, Registry, Spawn, StoreError};
+use angzarr_embedded::{
+    Any, Backoff, Letter, Misconfigured, OnRetryable, Registry, Spawn, StoreError, Timestamp,
+};
 use angzarr_ports::faulty::FaultyStore;
 use angzarr_ports::memory::MemoryStore;
 use tokio::sync::Notify;
@@ -514,4 +516,30 @@ async fn a_clock_set_forward_and_back_changes_no_wait_between_tries() {
     clock.advance(TICK);
     begun(&view, 2).await;
     app.shutdown(Duration::ZERO).await;
+}
+
+/// Why (ruling 580): a start time under a name that is misspelt would hold nothing,
+/// and the handler would act on the whole history. A projector needs that history,
+/// and an aggregate handles no events: neither has one.
+#[tokio::test]
+async fn a_start_time_for_what_is_no_policy_or_reactor_is_refused_at_start() {
+    let policy = seating_descriptor().name;
+    let cases = [
+        (&*policy, true),
+        ("policy-table-plaeyr", false),
+        (VIEW, false),
+        ("table", false),
+    ];
+    for (component, taken) in cases {
+        let store = Arc::new(MemoryStore::new());
+        let registry = registered(&View::default());
+        let app = App::builder(store, registry, crate::TokioTime::new())
+            .spawn_on(current())
+            .component_handles_from(component, Timestamp::UNIX_EPOCH);
+        let refused = app.start().await.err().map(|error| error.to_string());
+        let component = component.to_string();
+        let named = Misconfigured::UnknownComponent { component }.to_string();
+        assert_eq!(refused.is_none(), taken, "{refused:?}");
+        assert!(refused.is_none_or(|refused| refused.contains(&named)));
+    }
 }

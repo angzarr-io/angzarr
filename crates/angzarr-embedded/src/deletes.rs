@@ -17,7 +17,7 @@ use angzarr_ports::StoredInstant;
 use angzarr_ports::{tombstone, BoxFuture, Purge};
 use angzarr_proto::v1::{
     command_cause, event_meta::Causation, AngzarrReason, CommandCause, DeleteStreamRequest,
-    RequestCause,
+    Produced, RequestCause,
 };
 use angzarr_proto_transport_distributed::v1::{
     delete_stream_response::Outcome, DeleteStreamResponse, Deleted, MovedOn, NoSuchStream,
@@ -76,7 +76,10 @@ impl Kernel {
     /// The one stream that `request` names deleted
     /// (`StreamAdminService.DeleteStream`): deleted now or before, moved on
     /// from the sequence that was expected, or never there. Its mark names the
-    /// request as its cause, and is recorded at the kernel's time. In a build without the `purge` feature a stream
+    /// request as its cause, or, for an event handler of another process
+    /// (`produced`), the event that led to it, so that its hops are counted on
+    /// (HANDLER-SEND-003). That is believed, as on a command: who may say it is the
+    /// deployment's to enforce. The mark is recorded at the kernel's time. In a build without the `purge` feature a stream
     /// that holds events keeps them, and a deleted one is so still. An
     /// operator's act, told in one line of the log (`crate::log::ACTS`).
     ///
@@ -116,7 +119,11 @@ impl Kernel {
             return Err(coded(&unknown_aggregate(&stream.aggregate)));
         }
         let expected = request.expected_sequence.map(|expected| expected.sequence);
-        let cause = asked_by(id, request.correlation_id.as_ref());
+        let correlation = request.correlation_id.as_ref();
+        let cause = match &request.produced {
+            Some(produced) => sent_by((id, correlation.unwrap_or(id)), produced.clone()),
+            None => asked_by(id, correlation),
+        };
         let now = self.time().now();
         let mut port = self.port(store);
         let deleted = self.deleted(&mut port, (stream, expected), (cause, now));
@@ -275,6 +282,10 @@ fn checked(request: &DeleteStreamRequest) -> Result<(&Cover, &Uuid), CodedError>
         request.correlation_id.as_ref(),
     );
     let named = named_in(asked, malformed)?;
+    let from_nobody = |produced| crate::check::cause_named(produced).is_err();
+    if request.produced.as_ref().is_some_and(from_nobody) {
+        return Err(malformed("produced"));
+    }
     match request.handlers.is_empty() {
         true => Ok(named),
         false => Err(CodedError::from_diagnostic(
@@ -484,19 +495,25 @@ impl Run<'_> {
 
 /// The meta of `delete`, a handler's: the event it answers is its cause.
 fn caused_by(delete: &Identified) -> EventMeta {
-    let provenance = delete.produced().cloned();
+    let ids = (delete.command_id(), delete.correlation_id());
+    sent_by(ids, delete.produced().cloned().unwrap_or_default())
+}
+
+/// The meta of a delete that an event handler sent, its id and its correlation `ids`,
+/// here or in another process: as that of a command that it sends.
+fn sent_by((id, correlation): (&Uuid, &Uuid), produced: Produced) -> EventMeta {
     EventMeta {
         causation: Some(Causation::Command(CommandCause {
-            command_id: Some(delete.command_id().clone()),
-            provenance: provenance.map(command_cause::Provenance::Produced),
+            command_id: Some(id.clone()),
+            provenance: Some(command_cause::Provenance::Produced(produced)),
         })),
-        correlation_id: Some(delete.correlation_id().clone()),
+        correlation_id: Some(correlation.clone()),
         ..EventMeta::default()
     }
 }
 
 /// `delete` handed to the coordinator that has its stream, as anyone asks for
-/// one: its id the request's. It is given up where `limit`, if any, ends first.
+/// one: its id the request's, and with what led to it. It is given up where `limit`, if any, ends first.
 async fn deleted_elsewhere(
     elsewhere: &dyn StreamAdminService,
     delete: &Identified,
@@ -506,6 +523,7 @@ async fn deleted_elsewhere(
         stream: Some(delete.cover().clone()),
         request_id: Some(delete.command_id().clone()),
         correlation_id: Some(delete.correlation_id().clone()),
+        produced: delete.produced().cloned(),
         ..DeleteStreamRequest::default()
     };
     let asked = elsewhere.delete_stream(&request, Deadline::NONE);

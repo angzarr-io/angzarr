@@ -6,13 +6,14 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
 
+use angzarr_coordinator_base::rules::DEFAULT_MAX_HOPS;
 #[cfg(feature = "opentelemetry")]
 use angzarr_ports::metrics::GlobalOpenTelemetry as DefaultMetrics;
 use angzarr_ports::metrics::Metrics;
 #[cfg(not(feature = "opentelemetry"))]
 use angzarr_ports::metrics::Unmeasured as DefaultMetrics;
 use angzarr_ports::time::Inert;
-use angzarr_ports::{SignedDuration, Spawn, Time, TimeLimit};
+use angzarr_ports::{SignedDuration, Spawn, Time, TimeLimit, Timestamp};
 
 use super::handle::{OnRetryable, DEFAULT_WINDOW_CAP};
 use super::publish::Publishes;
@@ -34,6 +35,8 @@ pub const DEFAULT_SUSPEND_AFTER: NonZeroU32 = match NonZeroU32::new(128) {
 pub struct Settings {
     registry: Arc<Registry>,
     retry: OnRetryable,
+    /// How long a chain of reactions may be ([`Settings::max_hops`]).
+    max_hops: NonZeroU32,
     /// The host's time ([`Settings::time_with`]), else [`Inert`].
     time: Arc<dyn Time>,
     /// Whether the host gave its time: only a time that waits can time a
@@ -47,6 +50,9 @@ pub struct Settings {
     /// The same, of the components that have a limit of their own, by name
     /// ([`Settings::component_within`]).
     components_within: BTreeMap<String, Option<Duration>>,
+    /// The policies and reactors that have a start time, by name
+    /// ([`Settings::component_handles_from`]).
+    start_times: BTreeMap<String, Timestamp>,
     /// The host's executor ([`Settings::spawn_on`]).
     spawn: Option<Arc<dyn Spawn>>,
     snapshots: SnapshotPolicy,
@@ -65,11 +71,13 @@ impl Settings {
         Settings {
             registry: registry.into(),
             retry: OnRetryable::default(),
+            max_hops: DEFAULT_MAX_HOPS,
             time: Arc::new(Inert),
             timed: false,
             sync_deadline: None,
             logic_within: None,
             components_within: BTreeMap::new(),
+            start_times: BTreeMap::new(),
             spawn: None,
             snapshots: SnapshotPolicy::default(),
             cache: None,
@@ -131,6 +139,24 @@ impl Settings {
     /// ([`Settings::publish_to`]).
     pub fn on_retryable(mut self, retry: OnRetryable) -> Settings {
         self.retry = retry;
+        self
+    }
+
+    /// Stops a chain of reactions after `hops` (HANDLER-SEND-003): a command, a fact
+    /// or a delete that a policy or a reactor sends is one hop further than the event
+    /// it answers, and a client's command and an outside fact are at 0. An answer with a message
+    /// further than `hops` is not sent, and its event is a dead letter at once, under
+    /// `ANGZARR_REASON_HOP_COUNT_EXCEEDED`. One number for the whole application,
+    /// [`DEFAULT_MAX_HOPS`] unless told otherwise.
+    ///
+    /// A chain that is meant to be longer needs a higher one. With one so high that
+    /// no chain reaches it, handlers whose messages lead back to each other go on for
+    /// ever, and fill the store.
+    ///
+    /// **Warning:** the limit bounds how long a chain is, not how many messages it
+    /// sends. Handlers that send two for each event may double them at each hop.
+    pub fn max_hops(mut self, hops: NonZeroU32) -> Settings {
+        self.max_hops = hops;
         self
     }
 
@@ -231,6 +257,32 @@ impl Settings {
         self
     }
 
+    /// Has the policy or reactor `component`, by the name it is registered as, begin a
+    /// stream that is new to it at the first event recorded at `start` or after
+    /// (event-receivers.md §1.1): one that must not act on old events. Until given, it
+    /// is handed the whole history, as a projector is, which takes no start time.
+    ///
+    /// It is a fixed instant, the same at every start of the application. The time of
+    /// each start in its place passes over whatever was recorded while the application
+    /// was down, of each stream new to the component.
+    ///
+    /// A name that is no policy's or reactor's here, a projector's or a misspelt one,
+    /// has no effect, and [`Kernel::new`](crate::Kernel::new) does not say so. A host
+    /// that starts an App (`angzarr-embedded-host`) is refused it at the start.
+    ///
+    /// **Warning:** give it before the component first runs. Given later, a stream whose
+    /// very first event for that component is on the DLQ, and older than `start`, counts
+    /// as new: that event is passed over, and is never handled. Its dead letter
+    /// disappears once a later event of the stream is handled. Nothing prevents it.
+    pub fn component_handles_from(
+        mut self,
+        component: impl Into<String>,
+        start: Timestamp,
+    ) -> Settings {
+        self.start_times.insert(component.into(), start);
+        self
+    }
+
     /// Runs on `spawn`, the host's executor, each call of business logic that
     /// has a limit ([`Settings::logic_within`]). Until given, every call runs
     /// where it is made, and none has a limit.
@@ -283,6 +335,12 @@ impl Settings {
         self.suspend_after
     }
 
+    /// How many hops a message may be from what began its chain
+    /// ([`Settings::max_hops`]).
+    pub(crate) fn hop_limit(&self) -> NonZeroU32 {
+        self.max_hops
+    }
+
     /// How long a SIMPLE call waits for the handlers it names
     /// ([`Settings::sync_within`]).
     pub fn sync_deadline(&self) -> Option<SignedDuration> {
@@ -297,6 +355,12 @@ impl Settings {
         let own = self.components_within.get(component);
         let limit = own.copied().unwrap_or(self.logic_within);
         limit.filter(|_| self.timed)
+    }
+
+    /// The start time of `component`, if it has one
+    /// ([`Settings::component_handles_from`]).
+    pub(crate) fn start_time(&self, component: &str) -> Option<Timestamp> {
+        self.start_times.get(component).copied()
     }
 
     /// Whether the host gave its time ([`Settings::time_with`]).

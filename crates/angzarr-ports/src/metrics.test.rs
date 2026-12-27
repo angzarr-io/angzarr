@@ -1,7 +1,7 @@
 use super::*;
 
-/// Why: a scenario reads back what a runtime measured (C-0988, C-0993,
-/// C-1059), so the recorder keeps each measure, in order, and counts a
+/// Why: a scenario reads back what a runtime measured (C-0988,
+/// C-0993), so the recorder keeps each measure, in order, and counts a
 /// refusal per command and refusal type only.
 #[test]
 fn a_recorder_keeps_every_measure_and_counts_per_type_pair() {

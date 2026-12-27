@@ -636,9 +636,19 @@ impl World {
     }
 
     pub(super) fn over(
+        registry: Registry,
+        retries: u32,
+        rules: impl IntoIterator<Item = Rule>,
+    ) -> World {
+        World::set(registry, retries, rules, |settings| settings)
+    }
+
+    /// [`World::over`], its platform setting what `set` does too.
+    pub(super) fn set(
         mut registry: Registry,
         retries: u32,
         rules: impl IntoIterator<Item = Rule>,
+        set: impl FnOnce(Settings) -> Settings,
     ) -> World {
         let desk = Arc::new(Desk::default());
         for name in ["order", "stock"] {
@@ -670,7 +680,7 @@ impl World {
         World {
             desk,
             store: Arc::new(FaultyStore::new(MemoryStore::new())),
-            kernel: Kernel::new(settings),
+            kernel: Kernel::new(set(settings)),
             reports: crate::toys::Reports::new(),
             asked,
         }

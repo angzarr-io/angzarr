@@ -117,7 +117,7 @@ use.
 ## What the platform does for alarms
 **History.** A policy that sets alarms and is new to an application with history goes through the old events, and each old
 deadline fires at once, often before the cancel that follows it. The comparison makes that harmless. A platform that does not want it
-can set a start time (Bus), before the day the policy is added by more than the longest deadline.
+can give that policy a start time (Bus), before the day the policy is added by more than the longest deadline.
 
 **After a crash.** An order that nobody pays has no next event of its own: the alarm was to cause it. So where a stop or a crash cut
 off an alarm on its way, from the policy that sets it to Delivery, only an operator brings it for certain, or the application at its start, for the streams whose own events show that something is due; whoever does it has
@@ -149,7 +149,8 @@ An alarm does not start a program that is closed.
   computer that worked out the instant and the one that runs the clock disagree about the time.
 - **Order between alarms** of different targets.
 - **Silence after a cancel** that crossed the firing, or that another handler sent than the one that set the alarm.
-- **Repetition or calendars.** At each firing's event the policy sets the next alarm.
+- **Repetition or calendars.** At each firing's event the policy sets the next alarm. Each firing begins a new chain of reactions,
+  so the limit on a chain's hops (Bus, *When it fails*) never stops an alarm that is set again and again.
 
 ## Decisions
 | Decision | Refused | Why |

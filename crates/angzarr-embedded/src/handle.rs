@@ -42,11 +42,10 @@
 //!   and the event is the dead letter: nothing says that any message was sent,
 //!   and the position stays before it.
 //!
-//! Which policies run is the registry's one list ([`Registry::policy`]). A
-//! chain has no step cap and no depth limit (rule A21): each output's
-//! provenance carries its causation depth, one more than its trigger's, and
-//! cycles are the generator's static check (a cycle warning over `sends` and
-//! subscriptions).
+//! Which policies run is the registry's one list ([`Registry::policy`]). Each
+//! output's provenance carries its causation depth, one more than its trigger's,
+//! and an answer with one past the limit ([`Settings::max_hops`]) is refused whole:
+//! so a chain without end stops, whatever its handlers are declared to send.
 //!
 //! [compensation]: https://github.com/angzarr-io/angzarr/blob/main/docs/prior-art.md#compensating-transaction
 //! [saga log]: https://github.com/angzarr-io/angzarr/blob/main/docs/prior-art.md#saga-log
@@ -94,7 +93,9 @@ use angzarr_ports::{Backoff, Purge, SignedDuration, Time};
 
 /// The caps the kernel judges by unless told otherwise: the pipeline's
 /// ([`angzarr_coordinator_base::rules`]).
-pub use angzarr_coordinator_base::rules::{DEFAULT_RACE_RUNS, DEFAULT_WINDOW_CAP};
+pub use angzarr_coordinator_base::rules::{
+    DEFAULT_MAX_HOPS, DEFAULT_RACE_RUNS, DEFAULT_WINDOW_CAP,
+};
 
 /// What the kernel does with a failure that may pass (decision 14.37: one that
 /// is neither a business refusal nor a bug, the kernel's
@@ -950,7 +951,7 @@ impl<'k> Run<'k> {
     }
 
     /// [`decide`], measured: the input's causation depth for the aggregate
-    /// taking it (rule A21: no chain is capped, a runaway shows here), and
+    /// taking it (how near a chain comes to its limit shows here), and
     /// its refusal per command and refusal type (rule A13: a refusal is an
     /// OK answer, so no status metric shows it). Only a decision this
     /// kernel makes is measured; a forwarded input is its coordinator's.
@@ -1430,10 +1431,25 @@ impl<'k> Run<'k> {
         (orders.into_iter().map(|order| self.checked(order))).collect()
     }
 
-    /// `order`, one of [`Run::sound`]'s.
+    /// `order`, one of [`Run::sound`]'s, or a refusal's compensation.
     fn checked(&self, order: Order) -> Result<Checked, KernelError> {
         let checked = order.check(self.kernel.registry().catalog());
-        checked.map_err(|malformed| malformed_output(&order.input, malformed))
+        let checked = checked.map_err(|malformed| malformed_output(&order.input, malformed))?;
+        self.within_hops(&checked)?;
+        Ok(checked)
+    }
+
+    /// Whether the chain that `message` goes on with is no longer than the platform
+    /// allows ([`Settings::max_hops`]).
+    // @spec HANDLER-SEND-003
+    fn within_hops(&self, message: &Checked) -> Result<(), KernelError> {
+        let Some(produced) = message.body().produced() else {
+            return Ok(());
+        };
+        let output_type = type_name(&message.payload().type_url);
+        let limit = self.kernel.settings().hop_limit();
+        let within = angzarr_coordinator_base::rules::hops(produced, output_type, limit);
+        within.map_err(|past| KernelError::Router(route::verdict(past)))
     }
 
     /// `command`, a handler's message, as a step of its own, as

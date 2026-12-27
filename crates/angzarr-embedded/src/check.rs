@@ -418,9 +418,15 @@ fn identity_checked(
     let Some(produced) = body.produced() else {
         return id.ok_or(Malformed::NoCommandId);
     };
-    let cause = produced.causation.clone().unwrap_or_default();
-    ids::trigger_key(&cause, &produced.component).map_err(Malformed::BadCause)?;
+    cause_named(produced)?;
     id.ok_or(Malformed::ProducedWithoutId)
+}
+
+/// `produced` names an event and a handler that an id can be derived of.
+pub(crate) fn cause_named(produced: &Produced) -> Result<(), Malformed> {
+    let cause = produced.causation.clone().unwrap_or_default();
+    let key = ids::trigger_key(&cause, &produced.component);
+    key.map(drop).map_err(Malformed::BadCause)
 }
 
 /// The book's cover, and its root: an aggregate here or a remote one's, a

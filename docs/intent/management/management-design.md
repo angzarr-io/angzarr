@@ -59,7 +59,7 @@ it is safe to ask again. Only what waits behind a dead letter that was handled g
 
 **Backfill** gives a handler all that it is behind on, for one stream or for each. That includes streams that it never began,
 and those that ended or were deleted while it was away: a delete is found by the mark that it left. A handler that sends or acts does so for
-every old event, from its start time on if it has one. A backfill of all compares every stream, so it runs only when asked. A stream that
+every old event, from its start time on if the platform gave that policy or reactor one. A backfill of all compares every stream, so it runs only when asked. A stream that
 is suspended is left as it is.
 
 **Suspend** *(planned)*. A suspension holds from the moment it is saved. A call that already runs may still finish. Operators share it: any of them can end it. A stream can also be suspended together with its

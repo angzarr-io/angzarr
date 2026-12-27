@@ -140,6 +140,8 @@ pub(crate) struct Coordinator {
     /// How many streams may stop a handler before it is suspended, where the
     /// scenario's platform says.
     pub(crate) suspend_after: Option<NonZeroU32>,
+    /// How long a chain of reactions may be, where the scenario's platform says.
+    pub(crate) max_hops: Option<NonZeroU32>,
     pub(crate) waits: Arc<Waits>,
     /// Inputs given, not yet handled.
     pub(crate) pending: Vec<Input>,
@@ -563,6 +565,7 @@ impl Coordinator {
             built_here: None,
             retry: OnRetryable::default(),
             suspend_after: None,
+            max_hops: None,
             waits: Arc::new(Waits::at(angzarr_embedded::Timestamp::UNIX_EPOCH)),
             pending: Vec::new(),
             handled: Vec::new(),
@@ -1237,6 +1240,10 @@ impl Coordinator {
         };
         let settings = match self.suspend_after {
             Some(streams) => settings.suspend_after(streams),
+            None => settings,
+        };
+        let settings = match self.max_hops {
+            Some(hops) => settings.max_hops(hops),
             None => settings,
         };
         let settings = match &self.snapshots {

@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use angzarr_embedded::angzarr_bus::{StopHandle, stop};
-use angzarr_embedded::angzarr_router::page_event;
+use angzarr_embedded::angzarr_router::{EventMetaExt as _, page_event};
 use angzarr_embedded::coded_diagnostic::Diagnostic as _;
 use angzarr_embedded::markup::{AggregateRoot as _, pack_message};
 use angzarr_embedded::v1::{CommandBook, Cover, Uuid};
@@ -102,6 +102,13 @@ impl Started {
         type_name(&last.type_url).to_string()
     }
 
+    /// The hop count of each event of `stream`.
+    async fn hops(&self, stream: &Cover) -> Vec<u32> {
+        let pages = self.app.events(stream).await.expect("the stream reads");
+        let meta = pages.iter().filter_map(|page| page.meta.as_ref());
+        meta.map(|meta| meta.depth()).collect()
+    }
+
     /// The alarms in the list, by name.
     async fn listed(&self) -> Vec<String> {
         let read = "SELECT alarm_id FROM \"projector-scheduler-list\"";
@@ -168,6 +175,38 @@ async fn an_alarm_outlives_a_stop_in_the_event_stores_file() {
     shop.app.quiet().await;
     assert_eq!(shop.listed().await, Vec::<String>::new());
     assert_eq!(*clock.reported.lock().expect("reported"), []);
+    clock.stops().await;
+    shop.stops().await;
+}
+
+/// Why (ruling 594): the clock tells the scheduler as a client does, so what follows
+/// an alarm that goes off is counted anew. Counted on, each round of an alarm that
+/// sets itself again would be some hops further, and past the limit it would never
+/// go off again.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_follows_an_alarm_is_counted_anew() {
+    let dir = TestDir::new("angzarr-scheduler-app-hosted");
+    let shop = Started::on(&dir.path().join("shop.db")).await;
+    let order = order();
+    shop.places(&order).await;
+    let clock = shop.ticking();
+    until("the order is cancelled", || async {
+        shop.last(&order).await == "shop.v1.OrderCancelled"
+    })
+    .await;
+    let schedule = Cover {
+        aggregate: "scheduler".to_string(),
+        root: Some(scheduler_of(&order).uuid().clone()),
+        edition: None,
+    };
+    let set_and_gone_off = shop.hops(&schedule).await;
+    assert_eq!(
+        set_and_gone_off,
+        [1, 0],
+        "set by a policy, told by the clock"
+    );
+    let placed_and_cancelled = shop.hops(&order).await;
+    assert_eq!(placed_and_cancelled, [0, 1]);
     clock.stops().await;
     shop.stops().await;
 }
