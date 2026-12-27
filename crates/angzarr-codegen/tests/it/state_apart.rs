@@ -1,8 +1,8 @@
-//! A stateful component's declared state (decision 14.170): the message its
+//! An aggregate's declared state (decision 14.170): the message its
 //! declaration's `state` names, in any package, is what its events fold
 //! into and what it is snapshotted as, while its anchor, a marker, keeps
 //! its inputs' package and every option naming it. Declaring a state is the
-//! one opt-in to snapshots: a component declaring none has no snapshot
+//! one opt-in to snapshots: an aggregate declaring none has no snapshot
 //! methods and no state in its descriptor.
 
 use crate::common;

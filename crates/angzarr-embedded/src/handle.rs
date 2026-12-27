@@ -611,8 +611,8 @@ impl Kernel {
     /// outlasts the deadline ([`Settings::sync_within`]), has that as its result.
     /// Resent with the same command id, the call is a DUPLICATE
     /// whose named projectors are handed the command's events from their
-    /// positions: one past them is handed nothing, its projection covering
-    /// them by its position alone.
+    /// positions: one past them is handed nothing: its position says that
+    /// it is done with them.
     pub async fn handle_sync<S: Store>(
         &self,
         store: &S,
