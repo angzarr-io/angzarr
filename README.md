@@ -140,7 +140,10 @@ angzarr lint app -I protos --config shop/angzarr.yaml shop/v1/cart.proto shop/v1
 # config, which buf and uv are run for.
 angzarr scaffold app -I protos --dir till --language cart=python shop/v1/cart.proto
 angzarr scaffold python -I protos --dir till/cart --component cart shop/v1/cart.proto
-# That child, launched as the application launches it and taken through the child protocol.
+# That child, launched as the application launches it and taken through the child
+# protocol. For a Python child this ends in a failed `serving` step, exit code 32: the
+# angzarr-client that the project is pinned to does not serve the health name
+# `angzarr-readiness`, which the protocol asks for.
 angzarr probe cart --config till/angzarr.yaml --command /shop.v1.AddLine
 ```
 
