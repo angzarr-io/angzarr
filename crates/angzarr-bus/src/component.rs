@@ -230,8 +230,7 @@ pub enum Outcome {
     /// Forgotten the same way, for `error`, by a step that let go of the stream's
     /// events `let_go`, the component's position the first of them: what was told
     /// of those while it ran is told of nothing new, and starts no other step,
-    /// unless something waits for one ([`Step::awaited`]). One who told of no head
-    /// at all may have told of a later event, and is not let go. A call that
+    /// unless something waits for one ([`Step::awaited`]). A call that
     /// waited is asked about ([`Step::stopped`]).
     Stopped {
         let_go: Range<u64>,

@@ -11,10 +11,7 @@
 //!   happens, nor anything that waits for one: the process died there.
 //! - [`Broker`]: a [`Feed`]'s other end. Each message is unanswered until the
 //!   hub answers it, and an answer [`Answer::Done`] is checked, as it is
-//!   given, against the store: the position is past the event, or a letter of
-//!   the handler's landed on its stream since the message was sent on
-//!   this connection. The letter
-//!   itself may be gone by then: the next turn waits for no answer.
+//!   given, against the store: the position is past the event.
 //! - [`World`]: them together, on a pool the test runs.
 
 use angzarr_proto::time::SignedDuration;
@@ -41,8 +38,8 @@ use angzarr_proto::{Any, CodedError};
 use futures_channel::oneshot;
 
 use super::{
-    positions_of, start, Answer, Book, Events, Feed, Handled, Handler, Hub, Notice, Parts,
-    StreamKey, Turned,
+    positions_of, start, Answer, Book, Brought, Events, Feed, Handled, Handler, Hub, Notice, Parts,
+    StreamKey, Turned, Unreadable,
 };
 use crate::component::fixture::{some, ManualTime, COMPONENT};
 use crate::component::local_pool::{locked, LocalPool, Watched};
@@ -132,12 +129,14 @@ pub(crate) struct Disk {
     pub(crate) faulty: FaultyStore<MemoryStore>,
     fuse: Arc<Fuse>,
     reads: Mutex<Vec<(Cover, u64, Option<u64>)>>,
+    /// The furthest the handler stood on each stream that a person has put it on.
+    stood: Mutex<BTreeMap<Vec<u8>, u64>>,
     lost: Mutex<Option<(Cover, Range<u64>)>>,
-    /// The stream of each letter that landed.
-    letters: Mutex<Vec<Cover>>,
     blind: AtomicU32,
     /// The next read of events waits for this, once it has them.
     slow: Mutex<Option<oneshot::Receiver<()>>>,
+    /// As of [`Disk::hang_position`].
+    hanging: Mutex<Option<oneshot::Receiver<()>>>,
     panicking: AtomicBool,
 }
 
@@ -173,6 +172,13 @@ impl Disk {
     pub(crate) fn slow_read(&self) -> oneshot::Sender<()> {
         let (open, gate) = oneshot::channel();
         *locked(&self.slow) = Some(gate);
+        open
+    }
+
+    /// The hub's next read of a position answers once this is sent to, or dropped.
+    pub(crate) fn hang_position(&self) -> oneshot::Sender<()> {
+        let (open, gate) = oneshot::channel();
+        *locked(&self.hanging) = Some(gate);
         open
     }
 
@@ -239,13 +245,19 @@ impl Disk {
 
     /// Another copy of the handler, or a person, puts the handler there.
     pub(crate) fn put(&self, root: u8, next: u64) {
+        {
+            let mut stood = locked(&self.stood);
+            let stood = stood.entry(root_of(&ledger(root))).or_default();
+            *stood = self.position(root).max(*stood);
+        }
         put_in(self.plain(), &ledger(root), next);
     }
 
-    /// How many letters landed on `stream` so far.
-    pub(crate) fn landed_on(&self, stream: &Cover) -> usize {
-        let letters = locked(&self.letters);
-        letters.iter().filter(|one| *one == stream).count()
+    /// The furthest the handler has stood on `stream`: a person may put it back,
+    /// and what it handled before that was handled.
+    fn furthest(&self, stream: &Cover) -> u64 {
+        let stood = locked(&self.stood).get(&root_of(stream)).copied();
+        position_in(self.plain(), stream).max(stood.unwrap_or_default())
     }
 
     /// The letter of the handler on the ledger of `root`.
@@ -303,10 +315,7 @@ pub(crate) fn put_in(store: &MemoryStore, stream: &Cover, next: u64) {
 impl EventStore for Disk {
     async fn write(&self, write: Write<'_>) -> Result<Written, StoreError> {
         self.fuse.burn().await;
-        let failed = write.failure.map(|failed| failed.stream.to_cover());
-        let written = EventStore::write(&self.faulty, write).await?;
-        locked(&self.letters).extend(failed);
-        Ok(written)
+        EventStore::write(&self.faulty, write).await
     }
 
     async fn read(
@@ -350,6 +359,10 @@ impl PositionStore for Disk {
     async fn position(&self, key: PositionKey<'_>) -> Result<u64, StoreError> {
         if self.panicking.swap(false, Ordering::Relaxed) {
             panic!("the test's own: a position that panics");
+        }
+        let gate = locked(&self.hanging).take();
+        if let Some(gate) = gate {
+            let _ = gate.await;
         }
         let hidden = |times: u32| times.checked_sub(1);
         let order = Ordering::Relaxed;
@@ -709,22 +722,48 @@ impl Handler for Ledger {
 
 /// One message of the broker's, by its number.
 struct Message {
-    stream: Cover,
-    head: u64,
-    /// What its stream had when it was made: what one that does not say its
-    /// head stands for.
-    had: u64,
-    page: Option<EventPage>,
-    /// How many letters had landed on its stream when it was first sent on the
-    /// connection there is.
-    letters: usize,
+    /// The event it says it is of; none, it says nothing that can be read.
+    of: Option<(Cover, u64)>,
+    body: Body,
+}
+
+enum Body {
+    /// It names its event and does not carry it.
+    Bare,
+    Whole(Box<EventPage>),
+    Damaged,
+}
+
+impl Message {
+    /// It, sent as the message `number`.
+    fn brought(&self, number: usize) -> Brought<usize> {
+        let of = self.of.as_ref().map(|(stream, sequence)| {
+            let stream = StreamKey::try_from(stream).expect("a stream");
+            (stream, *sequence)
+        });
+        let page = match &self.body {
+            Body::Damaged => None,
+            Body::Bare => Some(None),
+            Body::Whole(page) => Some(Some(EventPage::clone(page))),
+        };
+        match (of, page) {
+            (Some((stream, sequence)), Some(page)) => Brought::Notice(Notice {
+                stream,
+                head: sequence + 1,
+                pages: page.into_iter().collect(),
+                ticket: Some(number),
+            }),
+            (event, _) => Brought::Unreadable(Unreadable {
+                event,
+                ticket: number,
+            }),
+        }
+    }
 }
 
 #[derive(Default)]
 struct Mail {
     messages: Vec<Message>,
-    /// The handler is suspended there: its messages need nothing saved.
-    paused: BTreeSet<Vec<u8>>,
     /// To be sent, in order.
     unsent: VecDeque<usize>,
     /// Sent, or to be sent, and not answered done.
@@ -759,24 +798,26 @@ impl Broker {
         self.send(&ledger(root), sequence, Some(event(sequence)))
     }
 
-    pub(crate) fn send(&self, stream: &Cover, sequence: u64, page: Option<EventPage>) -> usize {
-        self.send_at(stream, sequence + 1, page)
+    /// The same, what the message carries being damaged.
+    pub(crate) fn publish_damaged(&self, root: u8, sequence: u64) -> usize {
+        self.put(Some((ledger(root), sequence)), Body::Damaged)
     }
 
-    /// A message of `stream` that says its head is `head`, 0 if it does not
-    /// know it. Its number.
-    pub(crate) fn send_at(&self, stream: &Cover, head: u64, page: Option<EventPage>) -> usize {
+    /// A message of which nothing can be read, its event's name neither.
+    pub(crate) fn send_nameless(&self) -> usize {
+        self.put(None, Body::Damaged)
+    }
+
+    pub(crate) fn send(&self, stream: &Cover, sequence: u64, page: Option<EventPage>) -> usize {
+        let body = page.map_or(Body::Bare, |page| Body::Whole(Box::new(page)));
+        self.put(Some((stream.clone(), sequence)), body)
+    }
+
+    fn put(&self, of: Option<(Cover, u64)>, body: Body) -> usize {
         let (number, waiting) = {
-            let had = head_in(self.disk.plain(), stream);
             let mut mail = locked(&self.mail);
             let number = mail.messages.len();
-            mail.messages.push(Message {
-                stream: stream.clone(),
-                head,
-                had,
-                page,
-                letters: self.disk.landed_on(stream),
-            });
+            mail.messages.push(Message { of, body });
             mail.unsent.push_back(number);
             mail.unanswered.insert(number);
             (number, mail.waiting.take())
@@ -791,19 +832,20 @@ impl Broker {
         let waiting = {
             let mut mail = locked(&self.mail);
             mail.unsent = mail.unanswered.iter().copied().collect();
-            // As a feed must: one sent again carries no event.
-            let Mail {
-                messages, unsent, ..
-            } = &mut *mail;
-            unsent.iter().for_each(|again| messages[*again].page = None);
             mail.waiting.take()
         };
         waiting.into_iter().for_each(Waker::wake);
     }
 
-    /// The handler is suspended on the ledger of `root`.
-    pub(crate) fn pause(&self, root: u8) {
-        locked(&self.mail).paused.insert(root_of(&ledger(root)));
+    /// The message `number`, not answered done, is sent again: its delay is over.
+    pub(crate) fn bring_again(&self, number: usize) {
+        let waiting = {
+            let mut mail = locked(&self.mail);
+            assert!(mail.unanswered.contains(&number), "it is forgotten");
+            mail.unsent.push_back(number);
+            mail.waiting.take()
+        };
+        waiting.into_iter().for_each(Waker::wake);
     }
 
     /// The connection breaks.
@@ -833,30 +875,17 @@ impl Broker {
 
     /// A new connection.
     pub(crate) fn connect(self: &Arc<Self>) -> Connection {
-        for message in &mut locked(&self.mail).messages {
-            message.letters = self.disk.landed_on(&message.stream);
-        }
         self.send_again();
         Connection(Arc::clone(self))
     }
 
-    /// The one promise: a message answered done is behind the position, or a
-    /// letter landed on its stream since it was sent. Nobody owes a stream that
-    /// the handler does not read, or one of an edition.
+    /// The one promise: a message answered done is behind the position.
     fn hold_to(&self, message: &Message) {
-        let stream = &message.stream;
-        if stream.aggregate == UNREAD || stream.unknown_edition().is_some() {
-            return;
-        }
-        let position = position_in(self.disk.plain(), &message.stream);
-        let due = match message.head {
-            0 => message.had,
-            head => head,
-        };
+        let (stream, sequence) = message.of.as_ref().expect("done, and of no event");
+        let position = self.disk.furthest(stream);
         assert!(
-            position >= due || self.disk.landed_on(&message.stream) > message.letters,
-            "answered done to {}, with nothing saved: {position}",
-            due
+            position > *sequence,
+            "answered done to {sequence}, with nothing saved: {position}",
         );
     }
 }
@@ -868,7 +897,7 @@ impl Feed for Connection {
     type Ticket = usize;
     type Error = StoreError;
 
-    async fn next(&self) -> Result<Notice<usize>, StoreError> {
+    async fn next(&self) -> Result<Brought<usize>, StoreError> {
         std::future::poll_fn(|cx| {
             let mut mail = locked(&self.0.mail);
             if let Some(error) = mail.failing.take() {
@@ -878,13 +907,7 @@ impl Feed for Connection {
                 mail.waiting = Some(cx.waker().clone());
                 return Poll::Pending;
             };
-            let message = &mail.messages[number];
-            Poll::Ready(Ok(Notice {
-                stream: StreamKey::try_from(&message.stream).expect("a stream"),
-                head: message.head,
-                pages: message.page.clone().into_iter().collect(),
-                ticket: Some(number),
-            }))
+            Poll::Ready(Ok(mail.messages[number].brought(number)))
         })
         .await
     }
@@ -893,10 +916,7 @@ impl Feed for Connection {
         self.0.disk.fuse.burn().await;
         let mut mail = locked(&self.0.mail);
         if answer == Answer::Done {
-            let message = &mail.messages[number];
-            if !mail.paused.contains(&root_of(&message.stream)) {
-                self.0.hold_to(message);
-            }
+            self.0.hold_to(&mail.messages[number]);
             mail.unanswered.remove(&number);
         }
         mail.answers.push((number, answer));
@@ -915,6 +935,10 @@ pub(crate) struct World {
     pub(crate) ledger: Arc<Ledger>,
     pub(crate) fuse: Arc<Fuse>,
 }
+
+/// What a message that waits for a person or for its stream's next event is asked
+/// for again after: the curve's longest.
+pub(crate) const LATER: Answer = Answer::Again(RETRY.max);
 
 /// The curve the hub is given: a second, then twice as long each time.
 pub(crate) const RETRY: Backoff = Backoff {
@@ -945,6 +969,21 @@ impl World {
         };
         world.ledger = Arc::new(ledger);
         world
+    }
+
+    /// Another copy of the handler: a process of its own, over the same disk.
+    pub(crate) fn copy(&self) -> World {
+        let ledger = Ledger {
+            one_a_call: self.ledger.one_a_call,
+            ..Ledger::new(Arc::clone(&self.disk))
+        };
+        World {
+            pool: LocalPool::new(),
+            time: Arc::clone(&self.time),
+            ledger: Arc::new(ledger),
+            fuse: Arc::clone(&self.fuse),
+            disk: Arc::clone(&self.disk),
+        }
     }
 
     /// The hub, told by the store's own commits, on `instances` instances.

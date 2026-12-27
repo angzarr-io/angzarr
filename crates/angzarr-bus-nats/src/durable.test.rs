@@ -6,7 +6,7 @@ use angzarr_proto::Any;
 
 use super::*;
 
-const SUBJECT: &str = "angzarr.~ledger._.~07";
+const SUBJECT: &str = "angzarr.~ledger._.~07070707070707070707070707070707";
 
 fn event(sequence: u64) -> EventPage {
     EventPage {
@@ -17,14 +17,14 @@ fn event(sequence: u64) -> EventPage {
     }
 }
 
-fn message(id: Option<&str>, payload: Vec<u8>) -> async_nats::Message {
+fn message(subject: &str, id: Option<&str>, payload: Vec<u8>) -> async_nats::Message {
     let headers = id.map(|id| {
         let mut headers = async_nats::HeaderMap::new();
         headers.insert(async_nats::header::NATS_MESSAGE_ID, id);
         headers
     });
     async_nats::Message {
-        subject: SUBJECT.into(),
+        subject: subject.into(),
         reply: None,
         length: payload.len(),
         payload: payload.into(),
@@ -34,12 +34,13 @@ fn message(id: Option<&str>, payload: Vec<u8>) -> async_nats::Message {
     }
 }
 
-/// Why: the hub is told of an event by where it stands, and is handed the
-/// message's copy only if it is that event. Bytes that decode as something
-/// else (no bytes at all are a page with nothing in it) must never be handed
-/// as the event the store has.
+/// Why: the hub is handed the message's copy as the event the store has, so it may
+/// be that event only. Bytes that decode as something
+/// else (no bytes at all are a page with nothing in it) must never be handed.
+/// What names the event is read whatever is wrong with its bytes, so that a copy
+/// of a handled event can be let go of.
 #[test]
-fn a_message_tells_where_its_event_stands_and_carries_only_that_event() {
+fn a_message_gives_its_event_or_says_which_it_cannot_give() {
     let ours = subject::message_id(SUBJECT, 4);
     let whole = event(4).encode_to_vec();
     let nameless = EventPage {
@@ -50,23 +51,45 @@ fn a_message_tells_where_its_event_stands_and_carries_only_that_event() {
         body: None,
         ..event(4)
     };
+    let last = event(u64::MAX);
     let cases = [
-        (Some(&*ours), whole.clone(), (5, Some(event(4)))),
-        (None, whole.clone(), (5, Some(event(4)))),
-        (Some("another's id"), whole, (5, Some(event(4)))),
-        (Some(&*ours), vec![0xff], (5, None)),
-        (Some(&*ours), Vec::new(), (5, None)),
-        (Some(&*ours), nameless.encode_to_vec(), (5, None)),
-        (Some(&*ours), hollow.encode_to_vec(), (5, None)),
-        (Some(&*ours), event(6).encode_to_vec(), (5, None)),
-        (None, vec![0xff], (0, None)),
-        (
-            None,
-            event(u64::MAX).encode_to_vec(),
-            (u64::MAX, Some(event(u64::MAX))),
-        ),
+        (Some(&*ours), whole.clone(), Ok(event(4))),
+        (None, whole.clone(), Ok(event(4))),
+        (Some("another's id"), whole, Ok(event(4))),
+        (None, last.encode_to_vec(), Ok(last)),
+        (Some(&*ours), vec![0xff], Err(Some(4))),
+        (Some(&*ours), Vec::new(), Err(Some(4))),
+        (Some(&*ours), nameless.encode_to_vec(), Err(Some(4))),
+        (Some(&*ours), hollow.encode_to_vec(), Err(Some(4))),
+        (Some(&*ours), event(6).encode_to_vec(), Err(Some(4))),
+        (None, vec![0xff], Err(None)),
     ];
-    for (id, payload, tells) in cases {
-        assert_eq!(told(&message(id, payload)), tells, "{id:?}");
+    for (id, payload, gives) in cases {
+        let of = |stream: &StreamKey| {
+            assert_eq!(subject::of("angzarr", stream.cover()), SUBJECT);
+        };
+        let read = match read("angzarr", &message(SUBJECT, id, payload)) {
+            Ok((stream, page)) => {
+                of(&stream);
+                Ok(page)
+            }
+            Err(event) => Err(event.map(|(stream, sequence)| {
+                of(&stream);
+                sequence
+            })),
+        };
+        assert_eq!(read, gives, "{id:?}");
+    }
+}
+
+/// Why: another writer's message on the feed's own subjects names no stream of
+/// ours, nor does one that names an edition, which nobody knows (ruling 417). Its
+/// event, whole as it is, must be handed to nobody.
+#[test]
+fn a_message_whose_subject_names_no_stream_gives_nothing() {
+    let edition = SUBJECT.replace("._.", ".~what-if.");
+    for subject in ["angzarr.~ledger._.~07", "angzarr.ledger", &edition] {
+        let read = read("angzarr", &message(subject, None, event(4).encode_to_vec()));
+        assert!(matches!(read, Err(None)), "{subject}");
     }
 }

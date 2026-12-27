@@ -53,14 +53,13 @@ fn assert_all_handled(world: &World, point: u32) {
     }
 }
 
-/// Why: a message is answered done only after its position or a letter is
-/// saved, with a crash at every point between. One stream is away twice and
-/// gets events during its hold and under its running step; one is long; one is
-/// given up twice. Whenever the process dies, the broker's unanswered messages
-/// and the store's letters together say every stream that is owed; and each of
-/// those is handled to its end with its next event.
+/// Why (BUS-FEED-003, C-2369): the answer is no part of the handler's write, so a
+/// process can die between them. Wherever it dies, the broker still has each
+/// message whose event is not handled, and the next start is brought them: it
+/// handles every stream to its end, with no further event of any and nothing told
+/// of by anybody else.
 #[test]
-fn a_message_is_answered_done_only_after_its_position_or_a_letter_is_saved() {
+fn a_message_is_answered_done_only_after_its_event_is_handled() {
     let story = |world: &mut World| {
         let broker = Broker::new(&world.disk);
         let hub = world.start_fed(2);
@@ -99,15 +98,6 @@ fn a_message_is_answered_done_only_after_its_position_or_a_letter_is_saved() {
         let positions: Vec<u64> = ROOTS.map(|root| world.disk.position(root)).collect();
         let hub = world.start_fed(2);
         let _attached = world.attach(&hub, &broker);
-        world.run();
-        for root in ROOTS {
-            let owed = world.disk.position(root) < world.disk.head(root);
-            let said = world.disk.letter(root).is_some();
-            assert_eq!(owed, said, "{root}, dead before {point}");
-            let next = world.disk.head(root);
-            world.disk.commit(root, 1);
-            broker.publish(root, next);
-        }
         world.run();
         world.pass(LONG);
         assert_all_handled(world, point);

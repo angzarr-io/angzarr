@@ -1,0 +1,164 @@
+//! What a scaffold's arguments say, and how its files are shown.
+
+use angzarr_build::PinDrift;
+use file_system::Rooted;
+use os::Mode;
+
+use super::*;
+
+/// An exposure other than the two would silently leave an aggregate closed,
+/// or open it wider than was asked.
+#[test]
+fn an_exposure_is_a_component_and_how_far_it_is_reached() {
+    let named = |name: &str, how| Ok((name.to_string(), how));
+    assert_eq!(
+        exposure("wallet=loopback"),
+        named("wallet", Exposure::Loopback)
+    );
+    assert_eq!(exposure("wallet=ip"), named("wallet", Exposure::Ip));
+    for value in ["wallet", "wallet=", "wallet=world", "=ip", "=loopback"] {
+        let refused = CliError::ExposeMalformed {
+            value: value.to_string(),
+        };
+        assert_eq!(exposure(value), Err(refused));
+    }
+}
+
+#[test]
+fn a_language_is_a_component_and_what_it_is_written_in() {
+    let python = ("wallet".to_string(), "python".to_string());
+    assert_eq!(language("wallet=python"), Ok(python));
+    for value in ["wallet", "wallet=", "=python"] {
+        let refused = CliError::LanguageMalformed {
+            value: value.to_string(),
+        };
+        assert_eq!(language(value), Err(refused));
+    }
+}
+
+/// A build script runs in its own project, so an include written as the
+/// command's reader named it would be looked for in the wrong place.
+#[test]
+fn an_include_is_named_from_the_project_that_reads_it() {
+    let fs = Rooted::temp().unwrap();
+    let seen = |root: &str, include: &str| seen_from(&fs, Path::new(root), include).unwrap();
+    assert_eq!(seen("shop", "protos"), "../protos");
+    assert_eq!(seen("apps/shop", "./protos/v1"), "../../protos/v1");
+    assert_eq!(seen("shop", "shop/protos"), "protos");
+    assert_eq!(seen("shop", "shop"), ".");
+    assert_eq!(seen(".", "protos"), "protos");
+    assert_eq!(seen("shop", "/protos"), "/protos");
+}
+
+/// A project reached through a link is where the link leads, which is where its
+/// `..` is taken from: a name put together from the words alone leads nowhere.
+#[test]
+fn an_include_of_a_project_behind_a_link_is_named_from_where_it_is() {
+    let fs = Rooted::temp().unwrap();
+    let deep = Path::new("/deep/a/b");
+    fs.create_dir_all(deep, Mode::DIR).unwrap();
+    fs.create_dir_all(Path::new("/protos"), Mode::DIR).unwrap();
+    fs.symlink_dir(deep, Path::new("/link")).unwrap();
+    let seen = |root: &str| seen_from(&fs, Path::new(root), "protos").unwrap();
+    assert_eq!(seen("link"), "../../../protos");
+    assert_eq!(seen("link/new/app"), "../../../../../protos");
+}
+
+/// The project is named after its directory, as cargo names one, also when
+/// that is given as `.`.
+#[test]
+fn a_projects_name_is_its_directorys() {
+    let fs = Rooted::temp().unwrap();
+    let name = |dir: &str| directory_name(&fs, Path::new(dir)).unwrap();
+    assert_eq!(name("/apps/shop"), "shop");
+    assert_eq!(name("/apps/shop/."), "shop");
+    assert_eq!(name("/"), "application");
+}
+
+/// buf is handed what the project was scaffolded from, unless a repository is
+/// named.
+#[test]
+fn a_python_projects_protos_are_the_repository_named_or_the_includes() {
+    let mut args = Python {
+        protos: crate::args::Protos {
+            protos: vec!["p.proto".to_string()],
+            includes: vec!["protos".to_string(), "more".to_string()],
+        },
+        component: "player".to_string(),
+        dir: PathBuf::from("player"),
+        proto_git: None,
+        proto_ref: None,
+        rules_version: "1".to_string(),
+        missing: false,
+        no_lock: true,
+    };
+    assert_eq!(proto_input(&args), ProtoInput::Includes);
+    args.proto_git = Some("https://example.org/protos".to_string());
+    args.proto_ref = Some("abc".to_string());
+    let git = ProtoInput::Git {
+        url: "https://example.org/protos".to_string(),
+        rev: "abc".to_string(),
+    };
+    assert_eq!(proto_input(&args), git);
+}
+
+/// An include that holds angzarr's own protos is where they are read from:
+/// protoc refuses two copies.
+#[test]
+fn angzarrs_protos_are_the_includes_copy_where_one_has_it() {
+    let fs = Rooted::temp().unwrap();
+    let includes = ["/mine".to_string(), "/spec".to_string()];
+    let own = ["/mine", "/spec"];
+    let imports = Imports::of(&fs, &includes);
+    assert_eq!(imports.includes(), Includes::embedded(&own));
+    let dir = Path::new("/spec/io/angzarr/v1");
+    fs.create_dir_all(dir, Mode::DIR).unwrap();
+    let perms = file_system::Perms::Exact(Mode::FILE);
+    fs.write_atomic(&dir.join("options.proto"), b"", perms)
+        .unwrap();
+    let imports = Imports::of(&fs, &includes);
+    assert_eq!(imports.includes(), Includes::vendored(&["/mine"], "/spec"));
+}
+
+/// A run over a project tells its author what is theirs to do, under the file
+/// to do it in.
+#[test]
+fn each_file_is_shown_with_what_is_to_do_in_it() {
+    let kept = Scaffolded::Kept {
+        path: PathBuf::from("./src/default_player.rs"),
+        notes: Notes {
+            lacks: vec!["add".to_string(), "drop".to_string()],
+            obsolete: vec!["hold".to_string()],
+            drift: vec![PinDrift {
+                dependency: "angzarr-client".to_string(),
+                pinned: "abc".to_string(),
+                cli: "def".to_string(),
+            }],
+        },
+    };
+    let done = vec![
+        Scaffolded::Created(PathBuf::from("build.rs")),
+        Scaffolded::Regenerated(PathBuf::from("a")),
+        Scaffolded::Completed {
+            path: PathBuf::from("b"),
+            notes: Notes::default(),
+        },
+        Scaffolded::Obsolete(PathBuf::from("c")),
+        Scaffolded::Deleted(PathBuf::from("d")),
+        kept,
+    ];
+    let mut out = Vec::new();
+    Files::of(done).value.text(&mut out).unwrap();
+    let expected = "\
+created      build.rs
+regenerated  a
+completed    b
+obsolete     c
+deleted      d
+kept         src/default_player.rs
+               lacks: add, drop
+               no longer declared: hold
+               angzarr-client is pinned at abc; this program generates for def
+";
+    assert_eq!(String::from_utf8(out).unwrap(), expected);
+}

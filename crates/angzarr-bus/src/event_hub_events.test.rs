@@ -6,17 +6,18 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use angzarr_ports::{CommitNotify as _, CommitSignal, Follower, Touched};
+use angzarr_ports::{CommitNotify as _, CommitSignal, Follower, StoreError, Touched};
 use angzarr_proto::v1::{Cover, EventPage, Uuid};
 use futures_channel::oneshot;
 
 use super::fixture::{event, failure, key, Broker, Does, Seen, World};
-use super::{Hub, Turned};
+use super::{Answer, Brought, Feed, Hub, Notice, Turned};
 use crate::component::fixture::poll_once;
+use crate::component::local_pool::locked;
 use crate::component::Deadline;
 
 const SECOND: Duration = Duration::from_secs(1);
@@ -590,7 +591,11 @@ fn an_event_given_up_may_be_again_wherever_it_comes_from() {
         world.run();
         assert_eq!(world.ledger.again_on(1), [true], "read for the next one");
         match comes_itself {
-            true => broker.publish_whole(1, 0),
+            true => {
+                // Nothing new: it waits for the next try.
+                world.pass(60 * SECOND);
+                broker.publish_whole(1, 0)
+            }
             false => {
                 world.disk.commit(1, 1);
                 broker.publish_whole(1, 2)
@@ -604,11 +609,13 @@ fn an_event_given_up_may_be_again_wherever_it_comes_from() {
     }
 }
 
-/// Why (ruling 528): what a broker sends again after a crash is what a crash cut
-/// off. Such a message carries no event ([`Notice::pages`](super::Notice)), so
-/// it is read, and may be again; the one sent first carries its own, and is not.
+/// Why (rulings 528, 617): behind a broker another copy may have been handed an
+/// event before its message comes here for the first time, and a message brought
+/// again keeps its event. Neither is anything new to this hub's memory, so whoever
+/// sends for one looks for what was done. A hub that nobody shares its events with,
+/// as one fed by another process's stream, needs no such look.
 #[test]
-fn an_event_whose_message_is_sent_again_after_a_crash_may_be_again() {
+fn an_event_that_a_broker_brought_may_always_be_again() {
     let mut world = World::one_a_call();
     let broker = Broker::new(&world.disk);
     world.disk.commit(1, 1);
@@ -617,15 +624,49 @@ fn an_event_whose_message_is_sent_again_after_a_crash_may_be_again() {
     broker.publish_whole(1, 0);
     world.fuse.cut(0);
     world.run();
-    assert_eq!(world.ledger.again_on(1), [false]);
+    assert_eq!(world.ledger.again_on(1), [true], "the first time");
     assert_eq!(world.disk.position(1), 0, "it died before its write");
 
     world.crash();
     let hub = world.start_fed(1);
     let _attached = world.attach(&hub, &broker);
     world.run();
-    assert_eq!(world.ledger.again_on(1), [true]);
+    assert_eq!(world.ledger.again_on(1), [true], "brought again");
     assert_eq!(world.disk.position(1), 1);
+    assert_eq!(world.disk.reads(), [], "it kept its event");
+
+    let mut world = World::one_a_call();
+    world.disk.commit(1, 1);
+    let hub = world.start_fed(1);
+    let feed = Unanswered(Mutex::new(Some(event(0))));
+    let _attached = world.pool.spawn_watched(hub.attach(feed));
+    world.run();
+    assert_eq!(world.ledger.again_on(1), [false], "no broker");
+}
+
+/// Another process's stream of events, with one event of root 1: it expects no
+/// answer.
+struct Unanswered(Mutex<Option<EventPage>>);
+
+impl Feed for Unanswered {
+    type Ticket = ();
+    type Error = StoreError;
+
+    async fn next(&self) -> Result<Brought<()>, StoreError> {
+        let Some(page) = locked(&self.0).take() else {
+            return std::future::pending().await;
+        };
+        Ok(Brought::Notice(Notice {
+            stream: key(1),
+            head: page.plain_sequence() + 1,
+            pages: vec![page],
+            ticket: None,
+        }))
+    }
+
+    async fn answer(&self, (): (), _: Answer) -> Result<(), StoreError> {
+        Ok(())
+    }
 }
 
 // ------------------------------------------------ what is over leaves nothing
@@ -709,40 +750,6 @@ fn an_event_that_the_store_no_longer_has_is_not_given_again() {
 }
 
 // ------------------------------------------ what a call says and does not say
-
-/// Why: a message that names no sequence stands for all its stream has, and a
-/// call whose events are handled already has not looked at that. Taken for the
-/// stream's end, the call's answer would have the message answered with its
-/// event given to nobody; and if the process then ends, nothing brings it again.
-#[test]
-fn a_call_that_looked_at_nothing_answers_no_message_without_a_sequence() {
-    for mut world in kinds() {
-        let broker = Broker::new(&world.disk);
-        let busy = world.ledger.waits_on(2);
-        world.disk.commit(1, 6);
-        world.disk.put(1, 5);
-        world.disk.commit(2, 1);
-        let hub = world.start_fed(1);
-        let _attached = world.attach(&hub, &broker);
-        broker.publish_whole(2, 0);
-        world.run();
-        let unnumbered = broker.send_at(key(1).cover(), 0, None);
-        world.run();
-        let called = hub.call(&key(1), 5, Deadline::NONE);
-        let called = world.pool.spawn_watched(called);
-        let gate = world.ledger.waits_on(1);
-        world.run();
-        drop(busy);
-        world.run();
-        let called = called.take().expect("answered").expect("by the step");
-        assert_eq!(called.turned, Turned::To { next: 5 });
-        assert_eq!(world.ledger.books_of(1), [[5]], "it is at it");
-        assert_eq!(broker.unanswered(), [unnumbered]);
-        drop(gate);
-        world.run();
-        assert_eq!(broker.unanswered(), []);
-    }
-}
 
 /// Why (C-2296, C-1485): a call takes several turns where it asks for several
 /// events. One that comes between two of them waits behind the next, and is let
@@ -830,15 +837,16 @@ fn may_be_tried_again(seen: &[Seen], before: usize, again: usize) -> bool {
     let told = |of: &[Seen]| of.iter().any(|one| matches!(one, Seen::Told { .. }));
     let came_to = between.iter().find(|one| is_end(one));
     let moved = between.contains(&Seen::Moved);
+    let heard_before = |at: usize| {
+        let heard = seen[..at].iter().rposition(|one| *one == Seen::Heard);
+        heard.map_or(0, |heard| heard + 1)
+    };
     match came_to {
         Some(Seen::Handled(next)) => moved || then >= *next,
-        // Gone from the store, unless a person moved the position.
-        Some(Seen::Refused) => moved || then > first || told(between),
+        // Gone from the store, unless a person moved the position. A message that
+        // the hub hears after the refusal may bring the event once more.
+        Some(Seen::Refused) => moved || then > first || told(&seen[heard_before(before)..again]),
         Some(Seen::GaveUp) => {
-            let heard_before = |at: usize| {
-                let heard = seen[..at].iter().rposition(|one| *one == Seen::Heard);
-                heard.map_or(0, |heard| heard + 1)
-            };
             let writes = between
                 .iter()
                 .position(|one| matches!(one, Seen::Writes(_)));
@@ -1026,7 +1034,6 @@ impl Anything {
             return;
         }
         let paused = self.drawn(2) == 0;
-        self.broker.pause(root);
         self.world.ledger.pause(root, paused);
     }
 
@@ -1053,8 +1060,12 @@ impl Anything {
             10 => self.deletes(root, true),
             11 => self.calls(root),
             12 => {
-                self.sees(root, Seen::Told { any: true });
-                self.broker.send_at(key(root).cover(), 0, None);
+                let head = self.world.disk.head(root);
+                if head > 0 {
+                    let sequence = self.drawn(head);
+                    self.sees(root, Seen::Told { any: true });
+                    self.broker.publish_whole(root, sequence);
+                }
             }
             13 => self.sends_again(),
             14 => self.pass(3 * SECOND),

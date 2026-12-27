@@ -17,6 +17,7 @@ use std::fmt;
 
 use angzarr_ports::coded_diagnostic::{self, code, Diagnostic};
 use angzarr_ports::{Arg, Cause, StoreError};
+use sqlx::postgres::PgDatabaseError;
 
 /// The database's own failures, as causes.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -133,6 +134,13 @@ pub(crate) trait Driven: fmt::Display {
         None
     }
 
+    /// Whether the server refused a statement because it was prepared before the
+    /// schema changed: the driver has dropped it by then, so the next try prepares it
+    /// anew.
+    fn stale(&self) -> bool {
+        false
+    }
+
     /// Its text, verbatim: the server's own message, when it is the
     /// server's.
     fn text(&self) -> String {
@@ -148,6 +156,14 @@ impl Driven for sqlx::Error {
         (self.as_database_error())
             .and_then(|e| e.code())
             .map(|code| code.into_owned())
+    }
+
+    /// By the server's routine: of its SQLSTATE (`0A000`) is whatever the server
+    /// does not support, too.
+    fn stale(&self) -> bool {
+        (self.as_database_error())
+            .and_then(|error| error.try_downcast_ref::<PgDatabaseError>())
+            .is_some_and(|error| error.routine() == Some("RevalidateCachedQuery"))
     }
 
     fn text(&self) -> String {
@@ -231,18 +247,18 @@ pub(crate) enum Class {
 pub(crate) fn class(sqlstate: &str) -> Class {
     match sqlstate {
         // lock_not_available, object_in_use; query_canceled, idle_session_timeout;
-        // idle_in_transaction_session_timeout; out_of_memory,
+        // idle_in_transaction_session_timeout, transaction_timeout; out_of_memory,
         // too_many_connections, configuration_limit_exceeded; unique_violation,
         // of a row that another writer made since: the next try finds it.
-        "55P03" | "55006" | "57014" | "57P05" | "25P03" | "53200" | "53300" | "53400" | "23505" => {
-            Class::Transient
-        }
+        "55P03" | "55006" | "57014" | "57P05" | "25P03" | "25P04" | "53200" | "53300" | "53400"
+        | "23505" => Class::Transient,
         // undefined_table, undefined_column.
         "42P01" | "42703" => Class::FormatChanged,
         // data_corrupted, index_corrupted.
         "XX001" | "XX002" => Class::Damaged,
         state => match state.get(..2) {
-            // transaction_rollback: a deadlock, a serialization failure.
+            // transaction_rollback: a deadlock, a serialization failure, an event
+            // that does not run its stream on (`0001_schema.sql`).
             Some("40") => Class::Transient,
             // data_exception; integrity_constraint_violation;
             // program_limit_exceeded.
@@ -264,7 +280,11 @@ pub(crate) fn refused(error: &sqlx::Error) -> bool {
 /// SQLSTATE and the text.
 pub(crate) fn unavailable(error: impl Driven) -> StoreError {
     let sqlstate = error.sqlstate();
-    let class = (sqlstate.as_deref()).map_or_else(|| error.unanswered(), class);
+    let class = match sqlstate {
+        Some(_) if error.stale() => Class::Transient,
+        Some(state) => class(&state),
+        None => error.unanswered(),
+    };
     failed(class, &error)
 }
 

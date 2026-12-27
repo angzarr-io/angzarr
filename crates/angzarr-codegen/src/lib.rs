@@ -111,8 +111,8 @@ pub const EN_US: (&str, &str) = (
     include_str!(concat!(env!("OUT_DIR"), "/en-US.ftl")),
 );
 pub use python::{
-    CLIENT_PYTHON_GIT, CLIENT_PYTHON_REV, ProtoInput, PythonApp, python_reroots, reroot_python,
-    scaffold_python,
+    CLIENT_PYTHON_GIT, CLIENT_PYTHON_REV, ProtoInput, PythonApp, python_protos, python_reroots,
+    reroot_python, scaffold_python,
 };
 pub use register::{register, register_only, register_with};
 pub use scaffold::{

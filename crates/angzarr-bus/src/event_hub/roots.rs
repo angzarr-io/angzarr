@@ -21,22 +21,20 @@
 //! entry that can stay on a stream at rest, until the stream has grown that far.
 //!
 //! It holds one rule for the messages, [`Answer::Done`]'s: the position past the
-//! event is saved, or the dead letter of an event before it is. So while an instance has a
-//! stream its messages wait, and how the turn ended says which are answered
-//! ([`Roots::end`]). One that comes during the turn waits for the next, which
-//! being told of the stream brings: the dead letter may be gone by then, and a
-//! crash before the message's own event would leave nothing that brings it.
-//!
-//! A message that does not say its head ([`Notice::head`](super::Notice::head))
-//! stands for all its stream has: it is answered by a turn that began after it
-//! came and reached the end of the store.
+//! event is saved. So while an instance has a stream its messages wait, and how the
+//! turn ended says which are done; a turn that handled nothing sends all of them
+//! back ([`Roots::end`]). After such a turn it remembers when the next try is due: a
+//! message that comes sooner is given back at once, and keeps no place among those that
+//! its feed may hold ([`Roots::pause`]).
 
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use angzarr_ports::{tombstone, Touched};
+use angzarr_proto::time::TimeLimit;
 use angzarr_proto::v1::EventPage;
 
 use super::reader::Ended;
@@ -48,17 +46,47 @@ use crate::component::Cancellation;
 /// its turn.
 const KEPT: usize = 1 << 20;
 
-/// Where the ticket of a message that does not say its head is kept: after every
-/// one that does.
-const UNNUMBERED: u64 = u64::MAX;
+/// A stream that a broker keeps the events of, and that waits for its next try. Lost
+/// with the process, it costs one try.
+struct Pause {
+    /// The furthest head let go by a turn that stopped: an event past it is new.
+    head: u64,
+    /// Where the handler stood, if that is known: past it, the stream goes on.
+    at: Option<u64>,
+    /// When the next try is due, by [`Time::steady`](angzarr_ports::Time::steady), and
+    /// how long that was from when it was set.
+    due: Duration,
+    delay: Duration,
+    /// What the handler needs is away, and the hub itself tries again when it is due.
+    held: bool,
+}
+
+/// How a message is answered that comes while its stream waits for its next try.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Early {
+    /// How long until then.
+    pub(super) left: Duration,
+    /// The stream is held: it is told of the event all the same, for that try.
+    pub(super) held: bool,
+}
+
+impl Pause {
+    /// What is left of it at `now`, the handler being at `next`. A turn that handled
+    /// nothing, a caller's whose event was handled before, changes nothing.
+    fn gone_on(self, next: u64, now: Duration) -> Option<Pause> {
+        if self.at.is_some_and(|at| next <= at) {
+            return Some(self);
+        }
+        let due = self.due.min(now);
+        (next < self.head).then_some(Pause { due, ..self })
+    }
+}
 
 /// One stream.
 struct Root<T> {
     /// Each message not answered, by the head it told of: the ticket of its
     /// last delivery.
     tickets: BTreeMap<u64, T>,
-    /// Those that first came while an instance has the stream.
-    since: BTreeMap<u64, T>,
     /// The events that came and that the position, as it was last read, is not
     /// past, by sequence.
     pages: BTreeMap<u64, Arc<EventPage>>,
@@ -75,13 +103,6 @@ struct Root<T> {
     running: bool,
 }
 
-impl<T> Root<T> {
-    /// Whether a message waits.
-    fn awaited(&self) -> bool {
-        !self.tickets.is_empty() || !self.since.is_empty()
-    }
-}
-
 /// See the module.
 pub(super) struct Roots<T> {
     roots: HashMap<StreamKey, Root<T>>,
@@ -94,6 +115,10 @@ pub(super) struct Roots<T> {
     /// come (there was no room for them, or they may not be stored), from its first
     /// event on.
     unseen: HashMap<StreamKey, Range<u64>>,
+    /// Each stream that waits for its next try, or was let go further than it has come.
+    pauses: HashMap<StreamKey, Pause>,
+    /// A broker brings the events ([`Roots::came`]).
+    brokered: bool,
 }
 
 impl<T> Roots<T> {
@@ -103,6 +128,8 @@ impl<T> Roots<T> {
             kept: 0,
             handed: HashMap::new(),
             unseen: HashMap::new(),
+            pauses: HashMap::new(),
+            brokered: false,
         }
     }
 
@@ -187,27 +214,28 @@ impl<T> Roots<T> {
     }
 
     /// The handler stands at `position` of `stream`, and is to be given what
-    /// follows: the first event that waits there, if one does, and whether
-    /// somebody told of the stream who is to have it read to its end. An event a
+    /// follows: the first event that waits there, if one does. An event a
     /// purge deleted is not missing: its tombstone stands for it.
-    pub(super) fn waiting(&mut self, stream: &StreamKey, position: u64) -> (Option<u64>, bool) {
+    pub(super) fn waiting(&mut self, stream: &StreamKey, position: u64) -> Option<u64> {
         self.passed(stream, position);
         self.stands(stream, position);
-        let root = self.root(stream);
-        let first = root.pages.first_key_value();
-        let first = first.map(|(sequence, page)| match tombstone::is(page) {
+        let first = self.root(stream).pages.first_key_value();
+        first.map(|(sequence, page)| match tombstone::is(page) {
             true => position,
             false => *sequence,
-        });
-        (first, root.tickets.contains_key(&UNNUMBERED))
+        })
     }
 
-    /// The handler is about to be handed `events` of `stream`: whether it has been
-    /// handed the first of them before. That is remembered for as long as it is
-    /// not past them, though nothing else is kept of the stream: they may come
-    /// again from anywhere. So it is one number for each stream that holds it
-    /// up, a dead letter's among them.
+    /// The handler is about to be handed `events` of `stream`: whether it may have been
+    /// handed the first of them before. Of a broker's event that is always so: another
+    /// copy may have had it, and nothing is remembered. What a hub with no broker handed
+    /// is remembered for as long as it is not past them, though nothing else is kept of
+    /// the stream: they may come again from anywhere. So it is one number for each
+    /// stream that holds it up, a dead letter's among them.
     pub(super) fn handing(&mut self, stream: &StreamKey, events: Range<u64>) -> bool {
+        if self.brokered {
+            return true;
+        }
         let handed = self.handed.entry(stream.clone()).or_default();
         let before = events.start < *handed;
         *handed = events.end.max(*handed);
@@ -253,30 +281,58 @@ impl<T> Roots<T> {
         self.root(stream).before
     }
 
-    /// A message came: `stream` has events up to `head`. Its `ticket` is kept,
-    /// in place of the one of an earlier delivery.
+    /// A broker's message came: `stream` has events up to `head`. Its `ticket` is
+    /// kept, in place of the one of an earlier delivery.
     pub(super) fn came(&mut self, stream: &StreamKey, head: u64, ticket: T) {
-        let root = self.root(stream);
-        let head = match head {
-            0 => UNNUMBERED,
-            head => head,
+        self.brokered = true;
+        self.root(stream).tickets.insert(head, ticket);
+    }
+
+    /// Whether a broker's message of `stream`, which has events up to `head`, is given
+    /// back at `now`, and how: the stream is held, or it stopped and this is nothing new
+    /// ([`Pause`]). Never for longer than the delay, whatever the clock says.
+    pub(super) fn pause(&self, stream: &StreamKey, head: u64, now: Duration) -> Option<Early> {
+        let pause = self.pauses.get(stream)?;
+        let (left, held) = (pause.due.saturating_sub(now).min(pause.delay), pause.held);
+        let waits = held || head <= pause.head;
+        (waits && !left.is_zero()).then_some(Early { left, held })
+    }
+
+    /// A turn on `stream` ended so at `now`: when the next try is due, `later` if it
+    /// stopped. Once the stream goes on nothing is waited for, and what was let go of
+    /// it is still nothing new.
+    fn rests(&mut self, stream: &StreamKey, how: &Ended, now: Duration, later: Duration) {
+        // One that nobody asked for a whole delay after it was due: another copy has it.
+        (self.pauses).retain(|_, pause| pause.due.saturating_add(pause.delay) > now);
+        let before = self.pauses.remove(stream);
+        let head = before.as_ref().map_or(0, |pause| pause.head);
+        let waits = |head, at, delay, held| Pause {
+            head,
+            at,
+            due: now.saturating_add(delay),
+            delay,
+            held,
         };
-        // One that waited when the turn began is the turn's, sent again or not;
-        // which is not known of one that names no event.
-        let again = head != UNNUMBERED && root.tickets.contains_key(&head);
-        let tickets = match root.running && !again {
-            true => &mut root.since,
-            false => &mut root.tickets,
+        let pause = match how {
+            Ended::Stopped { let_go, .. } => {
+                let head = head.max(let_go.end);
+                Some(waits(head, Some(let_go.start), later, false))
+            }
+            Ended::Away { at, after, .. } => {
+                let after = TimeLimit::from(*after).into();
+                Some(waits(head, *at, after, true))
+            }
+            Ended::Paused { .. } => before,
+            Ended::At { next, .. } => before.and_then(|pause| pause.gone_on(*next, now)),
         };
-        tickets.insert(head, ticket);
+        pause.into_iter().for_each(|pause| {
+            self.pauses.insert(stream.clone(), pause);
+        });
     }
 
     /// An instance has `stream` from now on.
     pub(super) fn begin(&mut self, stream: &StreamKey) {
-        let root = self.root(stream);
-        root.running = true;
-        let since = std::mem::take(&mut root.since);
-        root.tickets.extend(since);
+        self.root(stream).running = true;
     }
 
     /// A step on `stream` begins. Its events go up to what is given at least: what
@@ -290,29 +346,26 @@ impl<T> Roots<T> {
         (root.before, root.writing.clone(), Arc::clone(&root.deleted))
     }
 
-    /// The turn on `stream` ended so. The tickets to answer now. What no later
-    /// turn is to give is dropped: a stream at rest may never have another.
-    pub(super) fn end(&mut self, stream: &StreamKey, how: &Ended) -> Vec<T> {
+    /// The turn on `stream` ended so at `now`, and if it stopped, its next try is
+    /// `later`. The tickets to answer now. What no later turn is to give is dropped: a
+    /// stream at rest may never have another.
+    pub(super) fn end(
+        &mut self,
+        stream: &StreamKey,
+        how: &Ended,
+        now: Duration,
+        later: Duration,
+    ) -> Vec<T> {
+        if self.brokered {
+            self.rests(stream, how, now, later);
+        }
         if let Ended::At { next, .. } = how {
             self.passed(stream, *next);
             self.stands(stream, *next);
         }
         let root = self.root(stream);
         let waiting = match how {
-            Ended::At { next, end } => {
-                let whole = root.tickets.remove(&UNNUMBERED);
-                let since = std::mem::take(&mut root.since);
-                root.tickets.extend(since);
-                let mut waiting = root.tickets.split_off(&(next + 1));
-                // Nobody looked, or there is more: it waits on.
-                let ended = end.is_some_and(|end| *next >= end);
-                match (whole, ended) {
-                    (Some(whole), true) => root.tickets.extend([(UNNUMBERED, whole)]),
-                    (Some(whole), false) => drop(waiting.entry(UNNUMBERED).or_insert(whole)),
-                    (None, _) => {}
-                }
-                waiting
-            }
+            Ended::At { next, .. } => root.tickets.split_off(&(next + 1)),
             Ended::Stopped { .. } | Ended::Paused { .. } | Ended::Away { .. } => BTreeMap::new(),
         };
         let answered = std::mem::replace(&mut root.tickets, waiting);
@@ -335,7 +388,9 @@ impl<T> Roots<T> {
     pub(super) fn stopped(&mut self, stream: &StreamKey, let_go: &Range<u64>) -> bool {
         self.passed(stream, let_go.end);
         self.settle(stream);
-        self.roots.get(stream).is_some_and(Root::awaited)
+        self.roots
+            .get(stream)
+            .is_some_and(|root| !root.tickets.is_empty())
     }
 
     /// Forget `stream` if nothing is kept of it.
@@ -343,7 +398,7 @@ impl<T> Roots<T> {
         let empty = self
             .roots
             .get(stream)
-            .is_some_and(|root| !root.awaited() && root.pages.is_empty() && !root.running);
+            .is_some_and(|root| root.tickets.is_empty() && root.pages.is_empty() && !root.running);
         if empty {
             self.roots.remove(stream);
         }
@@ -353,7 +408,6 @@ impl<T> Roots<T> {
         let root = self.roots.entry(stream.clone());
         root.or_insert_with(|| Root {
             tickets: BTreeMap::new(),
-            since: BTreeMap::new(),
             pages: BTreeMap::new(),
             told: 0,
             before: 0,

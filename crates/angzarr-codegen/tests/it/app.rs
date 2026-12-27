@@ -638,7 +638,7 @@ fn an_existing_config_with_lints_is_refused() {
 }
 
 fn lints(config: &str, files: &[&str]) -> Vec<AppLint> {
-    lint_app(config, &descriptors(BLACKJACK), files)
+    lint_app("angzarr.yaml", config, &descriptors(BLACKJACK), files)
         .unwrap()
         .lints
 }
@@ -646,9 +646,14 @@ fn lints(config: &str, files: &[&str]) -> Vec<AppLint> {
 #[test]
 fn the_generated_configs_have_no_lints() {
     assert_eq!(
-        lint_app(&golden("shop", "angzarr.yaml"), &descriptors(SHOP), SHOP)
-            .unwrap()
-            .lints,
+        lint_app(
+            "angzarr.yaml",
+            &golden("shop", "angzarr.yaml"),
+            &descriptors(SHOP),
+            SHOP
+        )
+        .unwrap()
+        .lints,
         []
     );
     assert_eq!(lints(&golden("blackjack", "angzarr.yaml"), BLACKJACK), []);
@@ -781,7 +786,7 @@ fn lint_app_flags_a_policys_target_that_is_not_in_the_app_as_unlisted() {
                 \n    language: rust\
                 \n";
     assert_eq!(
-        lint_app(base, &set, files).unwrap().lints,
+        lint_app("angzarr.yaml", base, &set, files).unwrap().lints,
         [AppLint::UnlistedAggregate {
             aggregate: "wallet".to_string(),
             kind: "COMPONENT_KIND_AGGREGATE".to_string(),
@@ -791,7 +796,12 @@ fn lint_app_flags_a_policys_target_that_is_not_in_the_app_as_unlisted() {
     let remote = format!(
         "{base}  - name: wallet\n    kind: aggregate\n    language: go\n    launch: [./bin/wallet]\n"
     );
-    assert_eq!(lint_app(&remote, &set, files).unwrap().lints, []);
+    assert_eq!(
+        lint_app("angzarr.yaml", &remote, &set, files)
+            .unwrap()
+            .lints,
+        []
+    );
 }
 
 #[test]
@@ -941,7 +951,7 @@ fn lint_app_refuses_what_is_not_the_hosts_config() {
             "supervision.call_timeout_ms",
         ),
     ] {
-        let refused = lint_app(config, &descriptors(BLACKJACK), BLACKJACK);
+        let refused = lint_app("angzarr.yaml", config, &descriptors(BLACKJACK), BLACKJACK);
         assert!(
             matches!(&refused, Err(e @ CodegenError::App(AppError::Config { .. }))
                 if e.to_string().contains(&format!("problem.key_path={key_path} "))),
@@ -956,7 +966,7 @@ fn lint_app_refuses_what_is_not_the_hosts_config() {
     ] {
         assert!(
             matches!(
-                lint_app(config, &descriptors(BLACKJACK), BLACKJACK),
+                lint_app("angzarr.yaml", config, &descriptors(BLACKJACK), BLACKJACK),
                 Err(CodegenError::App(AppError::Config { .. }))
             ),
             "{config}"
@@ -975,7 +985,7 @@ fn an_unstamped_config_lints_as_the_current_one_and_an_older_is_refused() {
     assert_eq!(lints(&unstamped, BLACKJACK), []);
     let older = stamped.replace("\nschema_version: 7\n", "\nschema_version: 6\n");
     assert!(matches!(
-        lint_app(&older, &descriptors(BLACKJACK), BLACKJACK),
+        lint_app("angzarr.yaml", &older, &descriptors(BLACKJACK), BLACKJACK),
         Err(CodegenError::App(AppError::Config { .. }))
     ));
 }

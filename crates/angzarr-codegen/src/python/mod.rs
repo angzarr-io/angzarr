@@ -104,9 +104,10 @@ pub enum ProtoInput {
     /// A git repository at a revision, the protos under its `proto`, as
     /// angzarr-project lays them out.
     Git { url: String, rev: String },
-    /// A directory, relative to the project root (where buf runs) or
-    /// absolute.
-    Directory(String),
+    /// The protos of each `angzarr scaffold python` run, as protoc read them
+    /// from its includes: the run hands them to buf, with angzarr's own,
+    /// which buf could not find beside protos that only import them.
+    Includes,
 }
 
 /// One Python component's project.
@@ -205,6 +206,32 @@ pub fn scaffold_python(
     files: &[&str],
     app: &PythonApp,
 ) -> Result<Vec<ScaffoldFile>, CodegenError> {
+    let units = served_units(descriptor_set, files, app)?;
+    let project = Project::new(app, &units);
+    let mut out = project.files(descriptor_set, files)?;
+    out.extend(units.iter().flat_map(|unit| project.unit_files(unit)));
+    out.extend(project.package_markers());
+    out.sort_by(|a, b| a.path.cmp(&b.path));
+    Ok(crate::headed_files(out))
+}
+
+/// The protos whose message types `app`'s project holds: those that declare
+/// its component or that they import, never angzarr's own.
+pub fn python_protos(
+    descriptor_set: &[u8],
+    files: &[&str],
+    app: &PythonApp,
+) -> Result<Vec<String>, CodegenError> {
+    let units = served_units(descriptor_set, files, app)?;
+    Ok(proto_paths(&units).into_iter().collect())
+}
+
+/// What `app`'s project serves, of the components declared in `files`.
+fn served_units(
+    descriptor_set: &[u8],
+    files: &[&str],
+    app: &PythonApp,
+) -> Result<Vec<Unit>, CodegenError> {
     let pool = model::pool_components(descriptor_set)?;
     let components: Vec<Component> = model::components(descriptor_set, files)?
         .into_iter()
@@ -222,12 +249,7 @@ pub fn scaffold_python(
         .map(|c| unit(c, &pool))
         .collect::<Result<Vec<_>, _>>()?;
     refuse_python_names(&units)?;
-    let project = Project::new(app, &units);
-    let mut out = project.files(descriptor_set, files)?;
-    out.extend(units.iter().flat_map(|unit| project.unit_files(unit)));
-    out.extend(project.package_markers());
-    out.sort_by(|a, b| a.path.cmp(&b.path));
-    Ok(crate::headed_files(out))
+    Ok(units)
 }
 
 /// Refuses a type the units reach whose local name the generated domain

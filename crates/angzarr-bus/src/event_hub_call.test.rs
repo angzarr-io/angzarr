@@ -540,32 +540,6 @@ fn who_asks_for_an_event_after_the_failure_hears_of_that_event() {
     }
 }
 
-/// Why: a message can name its stream alone, and need no answer. It stands for
-/// whatever the stream has: coming while the letter of an event is written, it may
-/// be all that tells of the next one, and nothing else brings that again.
-#[test]
-fn a_wake_that_names_no_event_is_not_let_go_with_the_failure() {
-    let mut world = World::one_a_call();
-    let (open, gate) = oneshot::channel();
-    (world.ledger).next_on(1, Does::GivesUpInTheWrite(gate, "bad-event"));
-    world.disk.commit(1, 5);
-    world.disk.put(1, 5);
-    let hub = world.start_fed(1);
-    let stream = || key(1).cover().clone();
-    world.disk.commit(1, 1);
-    let tell = |touched| hub.running.notices().tell(touched).expect("it runs");
-    tell(Touched::wrote(stream(), &[event(5)]));
-    world.run();
-    world.disk.commit(1, 1);
-    // Beside one that names an event let go.
-    tell(Touched::at(stream(), 0));
-    tell(Touched::at(stream(), 6));
-    world.run();
-    open.send(()).expect("it waits");
-    world.run();
-    assert_eq!(world.ledger.books_of(1), [[5], [5], [6]]);
-}
-
 // ------------------------------------------------- a caller that leaves
 
 /// Why: a caller that leaves cuts its step short, and with it nothing else:

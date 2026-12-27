@@ -65,6 +65,8 @@ impl Diagnostic for AppError {
     fn related(&self) -> Vec<&dyn Diagnostic> {
         match self {
             AppError::Refused { more, .. } => more.iter().map(|lint| lint as _).collect(),
+            // The spec's message names the path alone.
+            AppError::Config { cause, .. } => vec![cause],
             _ => Vec::new(),
         }
     }
@@ -75,7 +77,7 @@ pub(super) fn samples() -> Vec<AppError> {
     vec![
         // The reader's own error, so no other crate's code is spelled here;
         // its path the arg's name.
-        match crate::app::read("[]").expect_err("a sequence is no host config") {
+        match crate::app::read("path", "[]").expect_err("a sequence is no host config") {
             AppError::Config { cause, .. } => AppError::Config {
                 path: text("path"),
                 cause,

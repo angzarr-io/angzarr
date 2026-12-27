@@ -264,3 +264,19 @@ async fn stores_in_two_schemas_of_one_database_are_apart() {
         .expect("the other store is changed");
     over(&one).await;
 }
+
+/// A column's type is changed under a connection that has a statement prepared: the
+/// server refuses that statement once inside a transaction, and prepared anew it
+/// runs. An operator is told nothing for it.
+#[tokio::test]
+async fn a_statement_prepared_before_a_change_of_the_schema_passes() {
+    let database = Database::new().await;
+    let store = over(&database.pool(1).await).await;
+    let covers = async || store.begin_read().await?.covers("t").await;
+    covers().await.expect("prepared");
+    database
+        .run("ALTER TABLE events ALTER COLUMN edition TYPE VARCHAR COLLATE \"C\"")
+        .await;
+    assert_eq!(class(covers().await), Unavailability::Transient);
+    covers().await.expect("prepared anew");
+}

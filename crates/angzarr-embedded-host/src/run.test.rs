@@ -131,6 +131,27 @@ async fn every_file_the_app_touches_is_on_the_filesystem_the_host_gives() {
     }
 }
 
+/// An application opens the database beside its config, not in the directory
+/// it was started from (ruling 632): the working directory here is the
+/// crate's, and it is an operator's or a service manager's to choose.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_relative_store_path_is_opened_in_the_configs_folder() {
+    let dir = TestDir::new("angzarr-host-app");
+    let path = written(&dir, "store:\n  path: beside-its-config.db\n");
+    let app = run(
+        &path,
+        SOCKETS,
+        crate::disk::given(),
+        crate::counted::current(),
+        crate::TokioTime::new(),
+        nothing,
+    )
+    .await
+    .unwrap();
+    app.shutdown(std::time::Duration::ZERO).await;
+    assert!(crate::disk::exists(dir.join("beside-its-config.db")));
+}
+
 /// A kernel of the app's settings retries a step's retryable failure as the
 /// config's `retry` says, and suspends a handler at its `suspend_after`, the
 /// defaults (the kernel's) when it is left out: retrying is on with no config.

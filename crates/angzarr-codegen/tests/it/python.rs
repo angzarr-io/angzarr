@@ -746,7 +746,7 @@ const BASKET: &[&str] = &["pyshop/v1/mood.proto", "pyshop/v1/basket.proto"];
 fn basket_app() -> PythonApp {
     PythonApp {
         aggregate: "store".to_string(),
-        protos: ProtoInput::Directory("proto".to_string()),
+        protos: ProtoInput::Includes,
         rules_version: "0.1.0".to_string(),
     }
 }
@@ -832,18 +832,26 @@ fn test_scaffold_python_converts_an_optional_enum_absent_as_none() {
     }
 }
 
-/// A directory input's paths are buf's `--path`s: relative to where buf
-/// runs (the project root), so each is under the directory, as the
-/// directory itself is.
+/// buf is handed each run's protos: a directory would have to hold angzarr's
+/// protos beside the author's for buf to find what they import. So the file
+/// names no input, and says where one comes from.
 #[test]
-fn test_scaffold_python_generates_every_aggregate_file_its_messages_reach() {
+fn test_a_project_of_local_protos_names_no_input_of_bufs() {
     let buf = basket_file("buf.gen.yaml");
-    assert!(
-        buf.contains(
-            "  - directory: proto\n    paths:\n      - proto/pyshop/v1/basket.proto\n      \
-             - proto/pyshop/v1/mood.proto\nplugins:"
-        ),
-        "{buf}"
+    assert!(!buf.contains("inputs:"), "{buf}");
+    assert!(buf.contains("# them to buf: run that again"), "{buf}");
+}
+
+#[test]
+fn test_a_python_projects_protos_are_every_file_its_messages_reach() {
+    let protos = angzarr_codegen::python_protos(
+        &descriptors(BASKET),
+        &["pyshop/v1/basket.proto"],
+        &basket_app(),
+    );
+    assert_eq!(
+        protos.unwrap(),
+        ["pyshop/v1/basket.proto", "pyshop/v1/mood.proto"]
     );
 }
 

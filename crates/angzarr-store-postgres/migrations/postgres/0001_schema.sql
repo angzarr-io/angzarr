@@ -125,14 +125,16 @@ CREATE TABLE bulk_load (
     id BIGINT PRIMARY KEY CHECK (id = 1)
 );
 
--- A stream runs on by one from 0, whoever inserts.
+-- A stream runs on by one from 0, whoever inserts. A store's write is refused only
+-- where a writer that takes none of its locks came between its reading the stream
+-- and its insert: a serialization failure, so that it is tried again and reads anew.
 CREATE FUNCTION events_run_on() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
     IF NEW.sequence <> (SELECT COALESCE(MAX(sequence) + 1, 0) FROM events
                         WHERE domain = NEW.domain AND edition = NEW.edition
                             AND root = NEW.root)
         AND NOT EXISTS (SELECT 1 FROM bulk_load) THEN
-        RAISE EXCEPTION 'sequence-not-contiguous' USING ERRCODE = 'check_violation';
+        RAISE EXCEPTION 'sequence-not-contiguous' USING ERRCODE = 'serialization_failure';
     END IF;
     RETURN NEW;
 END

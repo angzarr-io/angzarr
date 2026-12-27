@@ -267,7 +267,7 @@ fn the_rust_build_layer_leaves_a_child_policy_or_projector_to_its_process() {
 fn order_app() -> PythonApp {
     PythonApp {
         aggregate: "order".to_string(),
-        protos: ProtoInput::Directory("proto".to_string()),
+        protos: ProtoInput::Includes,
         rules_version: VERSION.to_string(),
     }
 }

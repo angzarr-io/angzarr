@@ -12,7 +12,8 @@ use coded_diagnostic::{code, Diagnostic};
 use super::*;
 use crate::config::{ComponentConfig, ComponentKindConfig, Languages};
 use crate::fake_child::{
-    aggregate, config, health, kind, mode, HEALTH_ENV, INPUT_ENV, KIND_ENV, SOCKETS,
+    aggregate, config, health, kind, mode, CONTROL_ENV, EOF_MARK_ENV, HEALTH_ENV, HUNG, INPUT_ENV,
+    KIND_ENV, SOCKETS,
 };
 
 fn any(type_url: &str) -> Any {
@@ -38,6 +39,11 @@ fn with(mut component: ComponentConfig, env: &[(&str, &str)]) -> ComponentConfig
             .map(|(name, value)| (name.to_string(), value.to_string())),
     );
     component
+}
+
+/// A caller that never gives a probe up.
+fn never() -> impl Future<Output = ()> {
+    std::future::pending()
 }
 
 /// `component` probed with `input` on tokio's clock, as an application
@@ -71,7 +77,7 @@ fn probed_on(
             std::sync::Arc::new(crate::TokioSpawn::new(runtime.handle().clone())),
             time,
         ),
-        input,
+        (input, never()),
     ))
 }
 
@@ -153,7 +159,10 @@ async fn the_probe_runs_on_the_callers_runtime() {
             std::sync::Arc::new(crate::TokioSpawn::current()),
             std::sync::Arc::new(crate::TokioTime::new()),
         ),
-        command("player", any("/examples.blackjack.SitDown")),
+        (
+            command("player", any("/examples.blackjack.SitDown")),
+            never(),
+        ),
     )
     .await;
     assert!(probed.passed(), "{probed:?}");
@@ -185,7 +194,10 @@ fn the_probe_waits_on_its_callers_time() {
             std::sync::Arc::new(crate::TokioSpawn::new(runtime.handle().clone())),
             time.clone(),
         ),
-        command("player", any("/examples.blackjack.SitDown")),
+        (
+            command("player", any("/examples.blackjack.SitDown")),
+            never(),
+        ),
     );
     let bounded = async { tokio::time::timeout(std::time::Duration::from_secs(20), probing).await };
     let probed = runtime
@@ -298,7 +310,10 @@ fn a_child_not_serving_fails_the_serving_step() {
             std::sync::Arc::new(crate::TokioSpawn::new(runtime.handle().clone())),
             std::sync::Arc::new(crate::TokioTime::new()),
         ),
-        command("player", any("/examples.blackjack.SitDown")),
+        (
+            command("player", any("/examples.blackjack.SitDown")),
+            never(),
+        ),
     );
     let bounded = async { tokio::time::timeout(std::time::Duration::from_secs(60), probing).await };
     let probed = runtime
@@ -308,6 +323,18 @@ fn a_child_not_serving_fails_the_serving_step() {
         outcomes(&probed),
         expect(1, Some("EMBEDDED_REASON_CHILD_NOT_SERVING")),
         "{probed:?}"
+    );
+    // It did not run out of time: it ended, and how is said.
+    let Outcome::Failed(why) = &probed.steps[1].1 else {
+        panic!("{probed:?}");
+    };
+    let related: Vec<String> = why.related().iter().map(|d| d.to_string()).collect();
+    assert_eq!(
+        related,
+        [concat!(
+            env!("CARGO_PKG_NAME"),
+            "-exited-early component=player status=3"
+        )]
     );
 }
 
@@ -466,9 +493,12 @@ fn client_pythons_child_shim_passes_every_step() {
             std::sync::Arc::new(crate::TokioSpawn::new(runtime.handle().clone())),
             std::sync::Arc::new(crate::TokioTime::new()),
         ),
-        command(
-            "player",
-            any("type.googleapis.com/io.angzarr.examples.v1.DecideMove"),
+        (
+            command(
+                "player",
+                any("type.googleapis.com/io.angzarr.examples.v1.DecideMove"),
+            ),
+            never(),
         ),
     ));
     assert_eq!(outcomes(&probed), expect(5, None), "{probed:?}");
@@ -536,4 +566,72 @@ fn a_probes_input_is_on_its_root_of_the_type_given() {
         (payload.type_url.as_str(), &payload.value[..]),
         ("/x.Seated", &[2u8][..])
     );
+}
+
+/// A child that dies as it is described was launched and served: it is the
+/// describe step that its author looks at.
+#[test]
+fn a_child_lost_as_it_is_described_fails_the_describe_step() {
+    let lost = HostError::DescribeUnreached {
+        aggregate: "player".to_string(),
+        ext_err_txt: "transport error".to_string(),
+    };
+    assert_eq!(failed_at(&lost), Step::Describe);
+}
+
+/// A probe that its caller gives up (a program told to end) ends its child as
+/// any other does, by its stdin first: a child left behind holds its socket and
+/// whatever it opened. The step under way says so; a step not reached did not
+/// run.
+#[test]
+fn a_probe_given_up_ends_its_child_as_at_its_normal_end() {
+    let hang = command("player", any("/examples.blackjack.Hang"));
+    let cases = [(mode::SILENT, 1, "serving"), (mode::SERVE, 3, "handle")];
+    for (mode, passed, step) in cases {
+        let dir = test_dir::TestDir::new("angzarr-embedded-host-given-up");
+        let (mark, control) = (dir.join("mark"), dir.join("control"));
+        let child = with(
+            aggregate("player", "player", mode),
+            &[
+                (EOF_MARK_ENV, mark.to_str().unwrap()),
+                (CONTROL_ENV, control.to_str().unwrap()),
+            ],
+        );
+        let runtime = crate::fake_child::runtime();
+        let listener = {
+            let _in_runtime = runtime.enter();
+            tokio::net::UnixListener::bind(&control).unwrap()
+        };
+        // The word to give up comes once the child has its call: a silent one
+        // has none, and is given up at once.
+        let given_up = async {
+            if mode == mode::SERVE {
+                let (mut control, _) = listener.accept().await.unwrap();
+                let mut byte = [0];
+                tokio::io::AsyncReadExt::read_exact(&mut control, &mut byte)
+                    .await
+                    .unwrap();
+                assert_eq!(byte[0], HUNG);
+            }
+        };
+        let probed = runtime.block_on(probe(
+            &child,
+            &Languages::builtin(),
+            &generous(),
+            Path::new(SOCKETS),
+            std::sync::Arc::new(crate::ToStderr),
+            (
+                crate::disk::given(),
+                std::sync::Arc::new(crate::TokioSpawn::new(runtime.handle().clone())),
+                std::sync::Arc::new(crate::TokioTime::new()),
+            ),
+            (hang.clone(), given_up),
+        ));
+        let code = coded_diagnostic::code!("probe-stopped");
+        assert_eq!(outcomes(&probed), expect(passed, Some(code)), "{probed:?}");
+        let said = format!("{probed:?}");
+        assert!(said.contains(step), "{said}");
+        let ended = crate::disk::read_to_string(&mark).unwrap();
+        assert_eq!(ended.lines().count(), 1, "it ended on its stdin's end");
+    }
 }

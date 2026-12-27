@@ -103,9 +103,18 @@
 //!
 //! **Positions are angzarr's, never the broker's.** Where a handler is in a
 //! stream is its own position, kept with it. A durable consumer remembers only
-//! which messages the server has yet to bring: a message is answered once the
-//! handler's position past its event is saved, or the dead letter of an event before
-//! it, and one that comes again is dropped by the position.
+//! which messages the server has yet to bring: a message is answered done once the
+//! handler's position past its event is saved, and one that comes again after that is
+//! dropped by the position. Whatever else becomes of its event (it failed, it waits
+//! behind one that did, its handler is suspended), the server keeps the message and
+//! brings it again.
+//!
+//! **Several copies of a handler** open one consumer, named after the component
+//! alone ([`NatsTransport::feed`]), and the server gives each message to one of
+//! them. For as long as a copy works on an event, or holds it waiting for its turn,
+//! its feed says so to the server, which otherwise gives the message to
+//! another after [`Settings::ack_wait`]. What a copy that died or stopped had not
+//! answered goes to another after that wait, and no sooner.
 //!
 //! **What JetStream adds, kept here and out of the port:**
 //! - one subject per stream, `<prefix>.<aggregate>.<edition>.<root>`
@@ -122,29 +131,42 @@
 //! **On the server** a message is the event page's protobuf, its event under
 //! its type URL.
 //!
-//! **What it cannot read.** A message whose body is no event page still names
-//! its stream and sequence, by its subject and its id, so the hub is told of
-//! the event and reads it from the store. One whose subject this adapter does
-//! not write names nothing, and one that names an edition a stream that nobody
-//! knows: such a message is terminated, never told, and logged at warn under
-//! [`TERMINATED`], naming its subject (`subject`) and the JetStream stream
-//! (`stream`).
+//! **What it cannot read** is a copy that says nothing of its event, which may be
+//! whole in the store: it is no failure of the event's. Such a message is asked for
+//! again, as often as it comes, and logged at warn under [`UNREADABLE`], naming its
+//! subject (`subject`) and the JetStream stream (`stream`). The event itself is handed
+//! from the store once a later one of its stream shows that it is missing. The
+//! message's subject and id name its event still, so it is done once that is handled.
+//! One whose subject this adapter does not write names none, nor does one of an
+//! edition, a stream that nobody knows: it comes again until the stream lets it go
+//! ([`Settings::max_age`]) or the host's [`Settings::max_deliver`] ends it.
 //!
 //! ## What a handler can miss
 //!
-//! The stream keeps a message for [`Settings::max_age`], an hour by default,
+//! The stream keeps a message for [`Settings::max_age`], seven days by default,
 //! whether or not every consumer has had it. One that goes first is never told
 //! of, and nothing says so: no error, no dead letter, no log. Its event is in the
 //! store, and its handler is given it with the next event of its stream; a
 //! stream that never has another stays behind. So the retention is
 //! - **how long a handler may be away.** One that returns later is brought what
 //!   the stream still holds, whether its consumer was kept or made again;
-//! - **how far behind an attached handler may be.** While its window is full
-//!   ([`Settings::window`]) the server brings it nothing more, and what waits
-//!   there grows old. A slow handler misses events though it was never away.
+//! - **how far behind an attached handler may be**: what waits for its turn, or
+//!   behind an event that failed, grows old too. A slow handler misses events though
+//!   it was never away.
 //!
 //! A host sets it above the longest absence and the longest delay it expects,
-//! and [`Settings::max_bytes`] to hold as much.
+//! and [`Settings::max_bytes`], if it sets one, to hold as much.
+//!
+//! ## When the window is full
+//!
+//! A message that was brought and is not done holds a place in its consumer's window
+//! ([`Settings::window`]), one that waits out a delay as well. So the events behind
+//! one that failed fill it, of that stream and of all the others that stopped. While
+//! it is full the server brings the handler **nothing new, of any stream**, whichever
+//! copy asks, and says so to nobody; what it brought before it goes on bringing again,
+//! each at its time. It goes on once one is done: the event that failed is handled, or
+//! skipped by a person. How many places are taken is the consumer's
+//! `num_ack_pending`, for the host to watch.
 //!
 //! # Dependencies
 //!
@@ -157,14 +179,15 @@
 //! - `async-nats`, NATS's official Rust client (owner ruling:
 //!   JetStream is embedded's bus), on its `jetstream` feature, TLS by
 //!   `ring`.
-//! - `tokio` (`sync`): the feed's lock over the consumer's messages;
+//! - `tokio` (`sync`): the feed's lock over the consumer's messages, held while
+//!   one is waited for;
 //!   async-nats runs on tokio already.
 //! - `futures-util`: `StreamExt::next` over the messages that async-nats
 //!   yields as a `futures` stream, and the calls that a receiver has under way.
 //! - `prost`: the protobuf bytes of what a message carries.
 //! - `tracing` (the workspace's): a message on the feed's subjects that it
-//!   cannot read is terminated with no caller to answer, so the
-//!   termination is a `tracing` event under [`TERMINATED`], for whatever
+//!   cannot read is nobody's failure and has no caller, so it
+//!   is a `tracing` event under [`UNREADABLE`], for whatever
 //!   subscriber the application installs (none, no output).
 //!
 //! [NATS]: https://github.com/angzarr-io/angzarr/blob/main/docs/prior-art.md#nats
@@ -174,13 +197,16 @@
 mod commands;
 mod durable;
 mod error;
+mod pulls;
 mod receiver;
 mod sender;
 mod subject;
 
-use angzarr_proto::time::{SignedDuration, TimeLimit};
+use std::sync::Arc;
 
-use angzarr_bus::{Publish, Scope};
+use angzarr_bus::event_hub::Prefetch;
+use angzarr_bus::{Publish, Scope, Time};
+use angzarr_proto::time::{SignedDuration, TimeLimit};
 use angzarr_proto::v1::{Cover, EventPage};
 use async_nats::connection::State;
 use async_nats::jetstream::consumer::{pull, AckPolicy, DeliverPolicy};
@@ -195,6 +221,8 @@ pub use receiver::{CommandReceiver, Commands};
 pub use sender::CommandSender;
 pub use subject::command_subject;
 
+use pulls::Pulls;
+
 /// This crate's en-US messages, its name first: what an edge's catalog
 /// embeds to render its diagnostics.
 pub const EN_US: (&str, &str) = (
@@ -203,18 +231,14 @@ pub const EN_US: (&str, &str) = (
 );
 
 /// The `tracing` target of a message on the feed's subjects that it
-/// terminated, not one it can read.
-pub const TERMINATED: &str = "angzarr_bus_nats::terminated";
+/// cannot read.
+pub const UNREADABLE: &str = "angzarr_bus_nats::unreadable";
 
-/// How long the stream keeps a message by default: the feed is live, and
-/// a subscriber behind it is filled from the store when an event of the
-/// stream arrives.
-const MAX_AGE: SignedDuration = SignedDuration::from_secs(60 * 60);
+/// How long the stream keeps a message by default: a handler that was away over a
+/// long weekend is brought what it missed.
+const MAX_AGE: SignedDuration = SignedDuration::from_hours(7 * 24);
 
-/// The stream's size by default.
-const MAX_BYTES: i64 = 256 * 1024 * 1024;
-
-/// Where the adapter keeps events on the server, and how a session
+/// Where the adapter keeps events on the server, and how a component
 /// consumes them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
@@ -223,22 +247,40 @@ pub struct Settings {
     /// The subjects' first token: every event is under `<prefix>.>`.
     pub prefix: String,
     /// How long the server waits for a message's answer before it sends it
-    /// again ([`AckWait`]). Only what a handler has, or what waits for its
-    /// turn, is unanswered for long: a held root's messages are not. Each time
-    /// they come again they cost their bytes and no more.
+    /// again, to any copy of the handler ([`AckWait`]). What a handler has, and what
+    /// waits for its turn, may take longer: the feed says so in time. So it is how
+    /// long the events wait that a copy had when it died or stopped. 30 seconds by
+    /// default.
     ///
     /// [`AckWait`]: https://docs.nats.io/learn/jetstream/acknowledgment
     pub ack_wait: SignedDuration,
-    /// How many messages of a consumer may be unanswered at once: at it the
-    /// server sends nothing more, of any stream, until one is answered
-    /// ([`MaxAckPending`]). It bounds what a hub holds of the consumer, too.
-    /// 1,000 by default.
+    /// How many messages of a consumer, brought to any of its copies, may be not
+    /// done at once ([`MaxAckPending`]): at it the server sends nothing new, of any
+    /// stream ([when the window is full](crate#when-the-window-is-full)). It is
+    /// to be more than the events that wait behind failed ones at any time, for they
+    /// all have a place in it. 100,000 by default.
     ///
     /// [`MaxAckPending`]: https://docs.nats.io/nats-concepts/jetstream/consumers
     pub window: usize,
+    /// How many of the consumer's messages one copy holds unanswered at most
+    /// ([`Prefetch`]), 256 by default. The [`window`](Settings::window) is of all copies
+    /// together, and of what waits at the server for its next delivery as well.
+    pub prefetch: Prefetch,
+    /// How often a message may be brought before the server drops it for this
+    /// consumer ([`MaxDeliver`]), telling none of the copies; `-1` for no limit, the
+    /// default. The event of a message that is dropped is not handled, and waits for the
+    /// next of its stream. **A limit drops events that nothing is wrong with.** Every
+    /// delivery counts, and not only a try of an event that fails: each time one is
+    /// brought that waits behind a failed event, whose stream is suspended or whose
+    /// handler's store or target is away, or that came to an older copy which does not
+    /// read it. In an outage that is once in each of the hub's pauses. The server has
+    /// no dead letter queue to put such a message on.
+    ///
+    /// [`MaxDeliver`]: https://docs.nats.io/nats-concepts/jetstream/consumers
+    pub max_deliver: i64,
     /// How long the server keeps a consumer nobody asks for messages
-    /// ([`InactiveThreshold`]): a session that never returns leaves none for
-    /// ever. One that is attached is asked all the time, however quiet its
+    /// ([`InactiveThreshold`]): a component that is never started again leaves none
+    /// for ever. One that is attached is asked all the time, however quiet its
     /// streams are. By default as long as [`max_age`](Settings::max_age)'s: a
     /// consumer made anew after that begins with all the stream holds, which
     /// is what the old one had yet to bring. Zero for ever.
@@ -247,14 +289,16 @@ pub struct Settings {
     pub idle: SignedDuration,
     /// The stream's size limit in bytes, `-1` for none: at it, a publish is
     /// refused (the event stays committed, read from the store as a
-    /// failed publish's is: [`Publish`]). 256 MiB by default.
+    /// failed publish's is: [`Publish`]). None by default: what [`max_age`](Settings::max_age)
+    /// keeps depends on how much is published, and the server's own limit of what
+    /// JetStream stores holds.
     pub max_bytes: i64,
     /// The stream's limit in messages, `-1` for none: at it, a publish is
     /// refused.
     pub max_messages: i64,
     /// How long a message is kept, zero for ever: older ones are removed,
     /// read by a consumer or not, and nothing says so ([what a handler can
-    /// miss](crate#what-a-handler-can-miss)). An hour by default: the stream is
+    /// miss](crate#what-a-handler-can-miss)). Seven days by default: the stream is
     /// the live feed, not the log.
     pub max_age: SignedDuration,
     /// How many servers of a cluster keep each message (at most 5). 1 by
@@ -288,9 +332,11 @@ impl Default for Settings {
             stream: "ANGZARR".to_string(),
             prefix: "angzarr".to_string(),
             ack_wait: SignedDuration::from_secs(30),
-            window: 1000,
+            window: 100_000,
+            prefetch: Prefetch::default(),
+            max_deliver: -1,
             idle: MAX_AGE,
-            max_bytes: MAX_BYTES,
+            max_bytes: -1,
             max_messages: -1,
             max_age: MAX_AGE,
             replicas: 1,
@@ -361,20 +407,29 @@ impl NatsTransport {
     }
 
     /// Open the messages of `consumer`, the durable consumer of that name, of
-    /// `scope`'s streams: what [`Hub::attach`] takes. The name is the host's:
-    /// the component and its instance, of letters, digits, `-` and `_`. One
-    /// process at a time reads one name; the server would [split its
-    /// messages](https://docs.nats.io/learn/jetstream/worker-pool) between
-    /// two.
+    /// `scope`'s streams: what [`Hub::attach`] takes. The name is the
+    /// component's alone, of letters, digits, `-` and `_`: its copies all open the
+    /// same one, and the server [splits its
+    /// messages](https://docs.nats.io/learn/jetstream/worker-pool) between them. Two
+    /// names would each be brought every event. `time` is what the feed waits on to
+    /// tell the server that its messages are worked on ([`Feed::keep`]).
+    ///
+    /// [`Feed::keep`]: angzarr_bus::event_hub::Feed::keep
     ///
     /// Where the server has no such consumer, one is made that begins with
     /// everything the stream still holds; the handler's positions drop what it
     /// has handled. Where it has, the consumer keeps its place and is brought
-    /// to the settings ([`Settings`], and `scope`), and to no limit of
-    /// deliveries. What it does not bring, being before that place, is read
-    /// from the store when its stream next has an event, as any gap is: a
-    /// message dropped at a limit the consumer had, or one of an aggregate that
-    /// is new in `scope`.
+    /// to the settings ([`Settings`], and `scope`). What it does not bring, being before
+    /// that place, is read from the store when its stream next has an event, as any gap
+    /// is: a message dropped at a limit the consumer had, or one of an aggregate that is
+    /// new in `scope`.
+    ///
+    /// **In a rollout the last to call this says what the consumer brings, to all
+    /// copies.** An old copy that opens its feed again after a new one did narrows it to
+    /// its own `scope`. What is published for the new aggregate from then on, until a new
+    /// copy opens its feed again, is brought to none: it waits for its stream's next event
+    /// after that, or for a backfill. So once the last old copy is gone, a new one opens
+    /// its feed again, if an old one did meanwhile.
     ///
     /// Once this returns, what is published is delivered, if the handler comes to
     /// it while the stream [still holds it](crate#what-a-handler-can-miss).
@@ -388,7 +443,12 @@ impl NatsTransport {
     /// removes it first.
     ///
     /// [`Hub::attach`]: angzarr_bus::event_hub::Hub::attach
-    pub async fn feed(&self, consumer: &str, scope: &Scope) -> Result<DurableFeed, NatsError> {
+    pub async fn feed(
+        &self,
+        consumer: &str,
+        scope: &Scope,
+        time: Arc<dyn Time>,
+    ) -> Result<DurableFeed, NatsError> {
         let failed = |error: &dyn std::fmt::Display| NatsError::Consumer {
             subscription: consumer.to_string(),
             ext_err_txt: error.to_string(),
@@ -397,18 +457,24 @@ impl NatsTransport {
         let config = self.durable(consumer, scope);
         let opened = self.context.create_consumer_on_stream(config, stream).await;
         let opened: jetstream::consumer::PullConsumer = opened.map_err(|error| failed(&error))?;
-        let pulling = opened.stream().max_messages_per_batch(self.settings.window);
-        let messages = pulling.messages().await.map_err(|error| failed(&error))?;
+        // As the server has it: it puts its own in place of none.
+        let ack_wait = opened.cached_info().config.ack_wait;
+        let (prefetch, statistics) = (self.settings.prefetch, self.context.client().statistics());
+        let pulls = Pulls::of(opened, prefetch, statistics, Arc::clone(&time));
         Ok(DurableFeed {
             consumer: consumer.to_string(),
             prefix: self.settings.prefix.clone(),
             stream: stream.clone(),
-            messages: tokio::sync::Mutex::new(messages),
+            pulls: tokio::sync::Mutex::new(pulls),
+            held: Arc::default(),
+            // Two may be late, or lost, before the third says it.
+            every: ack_wait / 3,
+            time,
         })
     }
 
     /// Remove the durable consumer named `consumer`, which will not be opened
-    /// again: its session has ended. One that is not there is removed already.
+    /// again: its component is no more, in any copy. One that is not there is removed already.
     /// A feed of it that is open fails.
     ///
     /// # Errors
@@ -439,9 +505,7 @@ impl NatsTransport {
             deliver_policy: DeliverPolicy::All,
             ack_policy: AckPolicy::Explicit,
             ack_wait: TimeLimit::from(self.settings.ack_wait).into(),
-            // At a limit the server drops the message for this consumer, and
-            // tells nobody who listens.
-            max_deliver: -1,
+            max_deliver: self.settings.max_deliver,
             max_ack_pending: i64::try_from(self.settings.window).unwrap_or(i64::MAX),
             inactive_threshold: TimeLimit::from(self.settings.idle).into(),
             filter_subjects: aggregates

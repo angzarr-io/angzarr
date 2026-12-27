@@ -228,20 +228,20 @@ pub(super) fn proto_paths(units: &[Unit]) -> BTreeSet<String> {
 
 pub(super) fn buf_gen(app: &PythonApp, served: &str, units: &[Unit]) -> String {
     let package = app.package();
-    // A git input's paths are under its `proto`; a directory's are buf's
-    // `--path`s, relative to where buf runs (the project root), as the
-    // directory is.
-    let (input, under) = match &app.protos {
-        ProtoInput::Git { url, rev } => (
-            format!("  - git_repo: {url}\n    ref: {rev}\n    subdir: proto\n"),
-            String::new(),
-        ),
-        ProtoInput::Directory(dir) => (format!("  - directory: {dir}\n"), format!("{dir}/")),
+    let inputs = match &app.protos {
+        ProtoInput::Git { url, rev } => {
+            let paths: String = (proto_paths(units).iter())
+                .map(|p| format!("      - {p}\n"))
+                .collect();
+            format!(
+                "inputs:\n  - git_repo: {url}\n    ref: {rev}\n    subdir: proto\n    paths:\n{paths}"
+            )
+        }
+        ProtoInput::Includes => "\
+             # Its input is the protos that `angzarr scaffold python` read, which hands\n\
+             # them to buf: run that again after a change of them.\n"
+            .to_string(),
     };
-    let paths: String = proto_paths(units)
-        .iter()
-        .map(|p| format!("      - {under}{p}\n"))
-        .collect();
     format!(
         "{GENERATED}#\n\
          # {}'s message types (pb2 and pyi) into\n\
@@ -249,7 +249,7 @@ pub(super) fn buf_gen(app: &PythonApp, served: &str, units: &[Unit]) -> String {
          # angzarr's own (those are angzarr_client.proto's). The dispatch beside them\n\
          # is the angzarr CLI's, and so is the rerooting of their imports.\n\
          version: v2\n\
-         inputs:\n{input}    paths:\n{paths}\
+         {inputs}\
          plugins:\n\
          \x20 - remote: buf.build/protocolbuffers/python:v35.1\n    out: src/{package}/_gen\n\
          \x20 - remote: buf.build/protocolbuffers/pyi:v35.1\n    out: src/{package}/_gen\n",

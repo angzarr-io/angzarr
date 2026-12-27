@@ -17,6 +17,7 @@ members = [
     "crates/angzarr-build-wiring-scheduler-app",
     "crates/angzarr-bus",
     "crates/angzarr-bus-nats",
+    "crates/angzarr-cli",
     "crates/angzarr-codegen",
     "crates/angzarr-coordinator",
     "crates/angzarr-coordinator-base",
@@ -73,10 +74,11 @@ angzarr-embedded-host-config = { path = "crates/angzarr-embedded-host-config" }
 # (`cargo local-pins`), as for any other dependency.
 angzarr-project = { git = "https://github.com/angzarr-io/angzarr-project", rev = "34cff005514b0c29f652e626ca902983173cdf1f" }
 # rust-support (github.com/benjaminabbitt/rust-support), the generic substrate: localizable
-# errors, their rendering at the driving edge, a test's scratch directory, and the
+# errors, their rendering at the driving edge and what a command line adds to it, a test's scratch directory, and the
 # platform seams (os, file-system) the SQLite store's opener opens files through. One
 # commit of one repository, pinned by full hash.
 coded-diagnostic = { git = "https://github.com/benjaminabbitt/rust-support", rev = "b0581c82042d8f7442bb191257454423dc3fc94f" }
+cli-support = { git = "https://github.com/benjaminabbitt/rust-support", rev = "b0581c82042d8f7442bb191257454423dc3fc94f" }
 presentation = { git = "https://github.com/benjaminabbitt/rust-support", rev = "b0581c82042d8f7442bb191257454423dc3fc94f" }
 test-dir = { git = "https://github.com/benjaminabbitt/rust-support", rev = "b0581c82042d8f7442bb191257454423dc3fc94f" }
 os = { git = "https://github.com/benjaminabbitt/rust-support", rev = "b0581c82042d8f7442bb191257454423dc3fc94f" }
