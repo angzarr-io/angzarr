@@ -194,9 +194,10 @@ fn a_missing_event_has_its_message() {
     assert_eq!(coded_diagnostic::catalog::check(name, text, &samples), []);
 }
 
-/// Why (ruling 436): a stream with a hole has lost an event. Handing what
+/// Why (ruling 436, C-1192): a stream with a hole has lost an event. Handing what
 /// follows it would skip one in silence: the stream is held at the hole, its
-/// host told at every attempt, and tried again, since a store may be restored.
+/// host told at every attempt that the store is damaged, and tried again, since a
+/// store may be restored.
 #[test]
 fn a_missing_event_holds_its_stream_and_is_never_skipped() {
     let mut world = World::new();
@@ -207,7 +208,7 @@ fn a_missing_event_holds_its_stream_and_is_never_skipped() {
     world.run();
     world.pass(SECOND);
     assert!(world.ledger.books().is_empty());
-    let missing = |failures| (Some(0), MISSING.to_string(), failures);
+    let missing = |failures| (Some(0), "angzarr-ports-store-damaged".to_string(), failures);
     assert_eq!(world.ledger.held(), [missing(1), missing(2)]);
     assert_eq!(world.disk.letter(1), None, "there is no event to keep");
 

@@ -11,13 +11,11 @@ use std::ops::Range;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use angzarr_ports::{BoxFuture, EventRead, MaybeSend, SignedDuration, StoreError, Time, Touched};
-use angzarr_proto::google::rpc::Code;
-use angzarr_proto::v1::{reason_args, Cover, EventPage};
+use angzarr_proto::v1::{Cover, EventPage};
 use angzarr_proto::CodedError;
 
 use super::events::{Pages, Read, PAGE};
 use super::roots::Roots;
-use super::MISSING;
 use super::{Answer, Book, Called, Events, Handled, Handler, Positions, StreamKey, Turned};
 use crate::component::{
     unless_panicked, Answered, Asked, Behind, Cancellation, Hold, Outcome, Step,
@@ -217,7 +215,6 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
             return at(None);
         }
         match self.next(stream, position, task).await.map_err(coded)? {
-            Read::Missing(sequence) => Err(missing(sequence)),
             Read::End => at(Some(position)),
             Read::Book(book, seen) => self.hand(stream, position, task, (book, seen)).await,
         }
@@ -250,7 +247,6 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
             match self.events.book(stream, position, span, task.told).await? {
                 Read::Book(read, end) => (book, seen) = (read, end),
                 Read::End => {}
-                Read::Missing(sequence) => return Ok(Read::Missing(sequence)),
             }
         }
         let room = (most as usize).saturating_sub(book.pages.len());
@@ -366,12 +362,6 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
             return (ended, answered);
         }
     }
-}
-
-/// The event at `sequence` is lost, or not there yet.
-fn missing(sequence: u64) -> CodedError {
-    let sequence = (reason_args::SEQUENCE.to_string(), sequence.to_string());
-    CodedError::new(Code::DataLoss, MISSING, [sequence])
 }
 
 /// How many attempts in a row had failed when `hold` was made.

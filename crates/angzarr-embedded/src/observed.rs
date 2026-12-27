@@ -10,7 +10,7 @@
 //! | a read fails in the unwritable class | STORE_UNREADABLE set |
 //! | a read is answered | STORE_UNREADABLE cleared |
 //! | any call meets the store lost ([`StoreError::Lost`]), or changed by a newer release ([`StoreError::FormatChanged`]) | STORE_LOST set (liveness), and alerted |
-//! | any call meets damage ([`StoreError::Damaged`]) | STORE_DAMAGED set, and alerted |
+//! | any call meets damage ([`StoreError::Damaged`]), or a handler an event that is absent ([`EventHandler`](crate::EventHandler)) | STORE_DAMAGED set, and alerted |
 //! | watched writes answer contention past the wedge bound, none of this process's holding the lock | STORE_LOCKED set ([`WriteWatch`]) |
 //! | a watched write commits | STORE_LOCKED cleared |
 //!
@@ -167,9 +167,7 @@ impl<S> Observed<S> {
         let store = self.watch.store();
         match condition {
             RuntimeCondition::Unwritable => return self.watch.refused(error),
-            RuntimeCondition::StoreDamaged => {
-                store_in_trouble(store, InTrouble::Damaged, error.code(), error);
-            }
+            RuntimeCondition::StoreDamaged => return damaged(&self.conditions, store, error),
             RuntimeCondition::StoreLost => {
                 store_in_trouble(store, InTrouble::Lost, error.code(), error);
                 self.watch.medium().gone();
@@ -178,6 +176,14 @@ impl<S> Observed<S> {
         }
         (self.conditions).set(condition, store, Some(error.to_wire()));
     }
+}
+
+/// The damage `error` was met in the store named `store`: STORE_DAMAGED set, and
+/// alerted.
+pub(crate) fn damaged(conditions: &RuntimeConditions, store: &str, error: &StoreError) {
+    store_in_trouble(store, InTrouble::Damaged, error.code(), error);
+    let damaged = RuntimeCondition::StoreDamaged;
+    conditions.set(damaged, store, Some(error.to_wire()));
 }
 
 /// The condition `error`, one error alone, sets: `unwritable` for the

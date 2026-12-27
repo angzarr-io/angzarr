@@ -116,7 +116,7 @@ is asked for its format again first; if that has changed, the application stops 
 | **Busy**: others are writing | Try again later | Tried again | Nothing |
 | **Cannot be written now**: disk full, or server away | Try again later | Given nothing new until it is over, but for one try at a time (below) | No restart needed |
 | **Too large**: one step leaves more than the store takes | Do not repeat | A dead letter, as for any permanent failure | The component's error |
-| **Damaged**: the database says that its own file is broken | It is the store's fault; do not repeat | Wait, with no dead letter | A repair is needed |
+| **Damaged**: the database says that its own file is broken, or an event that a handler needs is absent, though a later one was recorded | It is the store's fault; do not repeat | Wait, with no dead letter | A repair is needed |
 | **Lost for good**: the file was replaced, or a save failed half-way | Try again after the restart | Left as at a crash | A restart is needed |
 
 A dead letter for damage would blame a handler for the store's fault. The work goes on by itself once the store can be used again (Bus). An event that

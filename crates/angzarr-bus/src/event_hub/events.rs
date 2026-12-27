@@ -3,11 +3,11 @@
 
 use std::sync::Arc;
 
-use angzarr_ports::{tombstone, EventRead, StoreError};
+use angzarr_ports::{tombstone, Arg, Cause, EventRead, StoreError};
 use angzarr_proto::payload;
-use angzarr_proto::v1::EventPage;
+use angzarr_proto::v1::{reason_args, EventPage};
 
-use super::StreamKey;
+use super::{StreamKey, MISSING};
 
 /// How many events are read at once, and so the most a book holds: one turn
 /// of a stream that is far behind, before the others have theirs.
@@ -30,8 +30,6 @@ pub struct Events<S> {
 pub(super) enum Read {
     /// Nothing: the position is the stream's end.
     End,
-    /// The event at this sequence should be there, and is not.
-    Missing(u64),
     /// These events, and how far the stream goes as far as was read.
     Book(Pages, u64),
 }
@@ -75,6 +73,11 @@ impl<S: EventRead> Events<S> {
     /// `stream`'s next events from the position `from`, at most `most`. The
     /// hub was `told` that the stream has events up to there, so an end before
     /// it is a miss.
+    ///
+    /// # Errors
+    ///
+    /// The store's own, and [`StoreError::Damaged`] where it does not hold the event
+    /// at `from`, though the stream goes on past it: no read of the store says so.
     pub(super) async fn book(
         &self,
         stream: &StreamKey,
@@ -95,15 +98,18 @@ impl<S: EventRead> Events<S> {
                 let mut book = Pages::from(from);
                 book.add(run.map(payload::shared));
                 book.read = true;
-                return Ok(match book.pages.is_empty() {
-                    true => Read::Missing(from),
-                    false => Read::Book(book, end),
-                });
+                return match book.pages.is_empty() {
+                    true => Err(missing(from)),
+                    false => Ok(Read::Book(book, end)),
+                };
             }
             if end <= to {
                 // A purge leaves its tombstone, so an end past `from` with
                 // nothing before it is events lost.
-                return Ok(ended(from, told.max(end)));
+                return match from < told.max(end) {
+                    true => Err(missing(from)),
+                    false => Ok(Read::End),
+                };
             }
             // No event here and one further on: a purge deleted these.
             (at, span) = (to, PAGE);
@@ -111,12 +117,12 @@ impl<S: EventRead> Events<S> {
     }
 }
 
-/// Nothing at `from`: the end, unless there is `told` to be more.
-fn ended(from: u64, told: u64) -> Read {
-    if from < told {
-        return Read::Missing(from);
+/// The store lost the event at `sequence`, or does not show it yet.
+fn missing(sequence: u64) -> StoreError {
+    let sequence = (reason_args::SEQUENCE, Arg::Uint(sequence));
+    StoreError::Damaged {
+        cause: Cause::new(MISSING, [sequence]),
     }
-    Read::End
 }
 
 /// `pages` of a stream, from `start` on, as far as each follows the one before
