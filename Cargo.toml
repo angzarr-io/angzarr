@@ -42,6 +42,7 @@ members = [
     "crates/angzarr-scheduler-shop-app",
     "crates/angzarr-store-remote",
     "crates/angzarr-store-sql",
+    "crates/angzarr-store-postgres",
     "crates/angzarr-store-sqlite",
     "crates/angzarr-store-transfer",
     "crates/angzarr-yaml",

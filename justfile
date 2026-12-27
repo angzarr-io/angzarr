@@ -130,6 +130,10 @@ _lint:
     features=()
     for extra in ${GATE_FEATURES:-}; do features+=(--features "$extra"); done
     cargo clippy "${terse[@]}" --workspace --all-targets ${features[@]+"${features[@]}"} -- -D warnings
+    # angzarr-store-postgres's integration tests, behind its `server` feature:
+    # they need a server to run (`just test-postgres`), never to build.
+    cargo clippy "${terse[@]}" -p angzarr-store-postgres --all-targets \
+        --features "angzarr-store-postgres/server ${GATE_FEATURES:+angzarr-store-postgres/purge}" -- -D warnings
     if [ -z "${GATE_FEATURES:-}" ]; then
         scripts/plain-lint.sh
     fi
@@ -256,6 +260,15 @@ wasm-router-test:
 [no-exit-message]
 test-pkg +packages: (_require-nextest "test-pkg")
     @just _run test-pkg "{{packages}}" tests just _tests {{packages}}
+
+# angzarr-store-postgres's integration tests (its tests/it: the ports'
+# conformance suite, its races, its migrations and its connections), plain and
+# with `purge`, against a Postgres in a container. CONTAINER_ENGINE picks podman
+# (the default) or docker. Its `server` feature gates them, so that `test` needs no
+# container engine.
+[no-exit-message]
+test-postgres: (_require-nextest "test-postgres")
+    @just _run test-postgres angzarr-store-postgres tests scripts/test-postgres.sh
 
 # The tests a feature compiles out (`cfg(not(feature = "X"))` in a crate's
 # tests), which `test`'s build of the whole workspace, its dev-dependencies'

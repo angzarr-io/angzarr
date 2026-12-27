@@ -605,7 +605,7 @@ async fn a_call_that_waits_for_a_stopped_projector_is_answered_that_it_does_not_
     let answered = world.commit_sync(1).await.expect("accepted");
     let why = crate::toys::why_failed(&answered.results[0]);
     assert_eq!(why["cause"], "ANGZARR_REASON_COMPONENT_STOPPED");
-    assert_eq!(view.handed(), []);
+    assert_eq!(view.handed(), [0; 0]);
     assert_eq!(pages(&*world.store, &account()).len(), 1, "it is recorded");
 }
 

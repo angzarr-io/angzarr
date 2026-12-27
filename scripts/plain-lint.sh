@@ -35,7 +35,7 @@ cd "$root"
 # `purge` everywhere, angzarr-embedded's `opentelemetry` and
 # angzarr-coordinator-grpc's `tls` and `subscribe`.
 groups=(
-    "angzarr-ports angzarr-store-sqlite angzarr-embedded angzarr-embedded-host|--no-default-features --features angzarr-ports/contract,angzarr-ports/memory"
+    "angzarr-ports angzarr-store-sqlite angzarr-store-postgres angzarr-embedded angzarr-embedded-host|--no-default-features --features angzarr-ports/contract,angzarr-ports/memory"
     "angzarr-coordinator-grpc|"
 )
 

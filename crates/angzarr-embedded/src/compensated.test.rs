@@ -42,7 +42,7 @@ fn both(compensation: fn() -> Option<crate::Any>) -> [(Rule, Arc<AtomicUsize>); 
 fn stands_once(world: &World, told: &AtomicUsize, order: &[u64]) {
     assert_eq!(world.desk.reached(&cover("stock", 7)).len(), 1, "sent once");
     assert_eq!(told.load(Ordering::SeqCst), 1, "told once");
-    assert_eq!(world.recorded("stock", 7), []);
+    assert_eq!(world.recorded("stock", 7), [0; 0]);
     assert_eq!(world.recorded("stock", 9), [10]);
     assert_eq!(world.recorded("order", 1), order);
     assert_eq!(world.stands_at(1), order.len() as u64);

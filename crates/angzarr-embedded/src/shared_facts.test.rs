@@ -87,7 +87,7 @@ async fn a_shared_fact_goes_to_the_aggregate_that_its_sender_names() {
         live.quiet().await;
         assert_eq!(world.recorded("stock", 7), [1], "reactor: {reactor}");
         assert_eq!(world.recorded("order", 3), [2], "reactor: {reactor}");
-        assert_eq!(world.recorded("order", 7), [], "reactor: {reactor}");
+        assert_eq!(world.recorded("order", 7), [0; 0], "reactor: {reactor}");
         assert_eq!(world.letters(), []);
         assert_eq!(world.stands_at(1), 1);
     }
@@ -117,7 +117,7 @@ async fn a_shared_fact_that_its_aggregate_does_not_take_is_told_of_and_passed_ov
         live.quiet().await;
 
         assert_eq!(world.recorded("stock", 7), [2], "{to}: the rest is sent");
-        assert_eq!(world.recorded(to, 5), [], "{to}");
+        assert_eq!(world.recorded(to, 5), [0; 0], "{to}");
         assert_eq!(world.letters(), [], "{to}");
         assert_eq!(world.stands_at(1), 2, "{to}");
         assert_eq!(world.asked(POLICY), [10, 11], "{to}");
@@ -379,7 +379,7 @@ async fn waits(world: &World, logged: &crate::testing::Logged) {
     let away = world.catches_up(1).await.expect_err("the upcaster is away");
     let reason = AngzarrReason::UpcasterUnavailable.as_str_name();
     assert_eq!(coded_diagnostic::Diagnostic::code(&away), reason);
-    assert_eq!(world.recorded("shelf", 5), []);
+    assert_eq!(world.recorded("shelf", 5), [0; 0]);
     assert_eq!(world.recorded("stock", 7), [2]);
     assert_eq!(told(logged, tracing::Level::ERROR), 0);
     assert_eq!(world.letters(), []);

@@ -603,6 +603,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "angzarr-store-postgres"
+version = "0.1.0"
+dependencies = [
+ "angzarr-ports",
+ "angzarr-store-sql",
+ "coded-diagnostic",
+ "sea-query",
+ "sea-query-sqlx",
+ "sqlx",
+ "sqlx-core",
+ "tokio",
+]
+
+[[package]]
 name = "angzarr-store-remote"
 version = "0.1.0"
 dependencies = [
@@ -3369,6 +3383,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "sqlx-core",
+ "sqlx-postgres",
  "sqlx-sqlite",
  "syn 2.0.119",
  "thiserror 2.0.21",

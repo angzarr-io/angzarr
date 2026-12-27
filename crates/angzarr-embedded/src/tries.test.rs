@@ -383,7 +383,7 @@ async fn a_mended_refusal_callback_is_told_again_and_nothing_is_recorded_twice()
         assert_eq!(world.caught_up(1).await, CatchUpOutcome::CaughtUp);
         assert_eq!(world.asked(POLICY), [10, 10]);
         assert_eq!(*told.lock().unwrap(), [true, true], "of the refusal, again");
-        assert_eq!(world.recorded("stock", 7), []);
+        assert_eq!(world.recorded("stock", 7), [0; 0]);
         assert_eq!(world.recorded("stock", 8), [10], "once");
         assert_eq!((world.stands_at(1), world.letters()), (1, vec![]));
     }
@@ -512,5 +512,5 @@ async fn a_crash_on_a_clients_command_is_alerted_once_a_call() {
         assert_eq!(alerts[calls - 1].field("component"), Some("order"));
     }
     assert_eq!(world.letters(), []);
-    assert_eq!(world.recorded("order", 1), []);
+    assert_eq!(world.recorded("order", 1), [0; 0]);
 }

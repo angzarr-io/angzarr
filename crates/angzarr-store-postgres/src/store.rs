@@ -1,0 +1,815 @@
+//! Postgres: the SQL stores' statements and what they do on a connection
+//! (angzarr-store-sql), run by sqlx over the host's pool
+//! ([`PostgresConnections`]); the schema created by `migrations/postgres/`, run
+//! only when the host or a deploy step asks
+//! ([`PostgresSchema`](crate::PostgresSchema)).
+//!
+//! More than one process may write to the database, so who comes first is the
+//! database's to say. A write is one READ COMMITTED transaction, begun and
+//! committed inside the call. Before it reads anything it waits for the
+//! database's locks on what it decides on ([`Locks`]), for at most
+//! [`Settings::lock_timeout`]; every statement after that reads what the writer
+//! before it left. So a stream is as long as the write expects, or the write is
+//! refused, whichever process the other writer is in; writes on other streams do
+//! not wait. The events' primary key and a trigger hold a stream dense under
+//! whatever else inserts. A deadlock, or a wait too long, is transient: the call
+//! is retried.
+//!
+//! A read of more than one statement, and a read unit, run in one
+//! `REPEATABLE READ READ ONLY` transaction, one moment; a read of one statement
+//! runs by itself.
+//!
+//! A commit is handed to the followers of every store over the same connections,
+//! in this process only ([`CommitNotify`]).
+
+use std::collections::BTreeMap;
+use std::ops::{Deref, DerefMut};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use angzarr_ports::angzarr_proto::v1::{Cover, EventMeta, EventPage, Snapshot};
+use angzarr_ports::{
+    Cause, CommitNotify, CommitSignal, CommitWait, DeadLetterStore, EventStore, Export, ExportRow,
+    Follower, Head, Import, ImportRow, Imported, Letter, LetterId, ListStreams, PositionKey,
+    PositionStore, Processed, ReadStore, ReadUnit, ReadUntilTime, RuntimeStore, SignedDuration,
+    Slice, SnapshotStore, StoreError, StreamRef, Suspended, Suspension, Timestamp, Touched, Uuid,
+    WireVersion, Write, Written,
+};
+use angzarr_store_sql::{Dialect, Listed, Session, SqlStatement};
+use sea_query::{Cond, Condition, Expr, SimpleExpr};
+use sqlx::pool::PoolConnection;
+use sqlx::postgres::{PgConnection, PgPool, PgRow};
+use sqlx::{AssertSqlSafe, Postgres, Row, Transaction};
+
+use crate::error::{
+    bad_column, bad_identity, bad_root, unasked, unavailable, unconnected, undecodable,
+};
+use crate::statements;
+
+/// Postgres's words in the SQL stores' statements, and this crate's errors in
+/// their answers.
+pub struct PostgresDialect;
+
+impl Dialect for PostgresDialect {
+    const RANDOM_IDENTITY: &'static str = "uuid_send(gen_random_uuid())";
+    const PAYLOAD_FORMAT: Option<&'static str> = Some("protobuf");
+
+    fn next_id() -> SimpleExpr {
+        Expr::cust("DEFAULT")
+    }
+
+    fn page_holds(marker: Vec<u8>) -> Condition {
+        Cond::all().add(Expr::cust_with_values("position($1 IN page) > 0", [marker]))
+    }
+
+    fn unavailable(error: sqlx::Error) -> StoreError {
+        unavailable(error)
+    }
+
+    fn unbuildable(error: sea_query::error::Error) -> StoreError {
+        unavailable(error)
+    }
+
+    fn bad_root(length: usize) -> StoreError {
+        bad_root(length)
+    }
+
+    fn bad_identity(length: Option<usize>) -> StoreError {
+        bad_identity(length)
+    }
+
+    fn undecodable(detail: String) -> Cause {
+        undecodable(detail)
+    }
+
+    fn bad_column(column: &str) -> Cause {
+        bad_column(column)
+    }
+}
+
+/// How long a write waits for another's locks, unless the host says
+/// ([`Settings::lock_timeout`]). A write holds its locks for milliseconds; five
+/// seconds outlasts a queue of many writers', and is short enough that a lock held
+/// by something stuck surfaces as an error (transient: the call is retried)
+/// rather than a hang.
+pub const LOCK_TIMEOUT: SignedDuration = SignedDuration::from_secs(5);
+
+/// What the host sets of a store's behaviour.
+#[derive(Clone, Debug)]
+pub struct Settings {
+    /// How long a write waits for another's locks ([`LOCK_TIMEOUT`]).
+    pub lock_timeout: SignedDuration,
+}
+
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings {
+            lock_timeout: LOCK_TIMEOUT,
+        }
+    }
+}
+
+/// The host's pool, as the stores over it share it: the pool, and the
+/// commit signal every store over these connections (or clones of them)
+/// pushes its commits to. A store opens no connection of its own: it takes
+/// the pool's, and a read unit holds one of them until it ends.
+#[derive(Clone)]
+pub struct PostgresConnections {
+    pool: PgPool,
+    signal: CommitSignal,
+}
+
+impl PostgresConnections {
+    /// The connections of `pool`, the host's, with a commit signal of
+    /// their own.
+    pub fn new(pool: PgPool) -> PostgresConnections {
+        PostgresConnections {
+            pool,
+            signal: CommitSignal::new(),
+        }
+    }
+
+    /// The pool, as the host gave it.
+    pub fn pool(&self) -> &PgPool {
+        &self.pool
+    }
+
+    /// A connection of the pool.
+    pub(crate) async fn acquire(&self) -> Result<PoolConnection<Postgres>, StoreError> {
+        let taken = self.pool.acquire().await;
+        taken.map_err(|error| self.unconnected(error))
+    }
+
+    /// A transaction on a connection of the pool, begun by `begin`.
+    pub(crate) async fn begin(
+        &self,
+        begin: String,
+    ) -> Result<Transaction<'static, Postgres>, StoreError> {
+        let begun = self.pool.begin_with(AssertSqlSafe(begin)).await;
+        begun.map_err(|error| self.unconnected(error))
+    }
+
+    fn unconnected(&self, error: sqlx::Error) -> StoreError {
+        let more = self.pool.size() < self.pool.options().get_max_connections();
+        unconnected(error, more)
+    }
+
+    /// What an operator finds the database by: its server and its name, and no
+    /// user or password.
+    fn name(&self) -> String {
+        let options = self.pool.connect_options();
+        let database = (options.get_database()).unwrap_or_else(|| options.get_username());
+        format!(
+            "postgres://{}:{}/{database}",
+            options.get_host(),
+            options.get_port()
+        )
+    }
+}
+
+/// The `BEGIN` of a read of one moment: its first read fixes the moment that
+/// every later one reads.
+const READ_MOMENT: &str = "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY";
+
+/// What a write waits for before it reads: a lock of the database's by name for
+/// each thing it decides on, shared or its own, held until its transaction ends.
+/// Always waited for in this order, so that no two writes wait for each other:
+/// - the format, shared by every write, a migrator's and an import's alone;
+/// - each position, then each stream, by name: a position that a write moves or
+///   fails at is its alone, and so is the stream it appends to or deletes. The
+///   stream of a failure is shared, so that no delete of it comes between;
+/// - the dead letters, alone, where one is kept or its handler resumed: they are
+///   counted towards suspending the handler, and their ids grow in the order that
+///   they are committed in.
+pub(crate) struct Locks {
+    names: Vec<String>,
+    alone: Vec<bool>,
+}
+
+impl Locks {
+    const FORMAT: &'static str = "angzarr format";
+    const DEAD_LETTERS: &'static str = "angzarr dead letters";
+
+    fn on(name: &str, alone: bool) -> Locks {
+        Locks {
+            names: vec![name.to_string()],
+            alone: vec![alone],
+        }
+    }
+
+    /// Of a write that decides on nothing it reads but the format.
+    fn shared() -> Locks {
+        Locks::on(Locks::FORMAT, false)
+    }
+
+    /// The whole store's.
+    pub(crate) fn whole() -> Locks {
+        Locks::on(Locks::FORMAT, true)
+    }
+
+    fn and(mut self, name: &str, alone: bool) -> Locks {
+        self.names.push(name.to_string());
+        self.alone.push(alone);
+        self
+    }
+
+    fn of(write: &Write<'_>) -> Locks {
+        let failed = write.failure.as_ref().map(|failed| failed.stream);
+        let positions = (write.marks.iter().map(|mark| mark.stream)).chain(failed);
+        let mut own: BTreeMap<String, bool> = positions
+            .map(|stream| (named("angzarr position", write.owner, stream), true))
+            .collect();
+        own.extend(failed.map(|stream| (stream_name(stream), false)));
+        own.extend((write.events.as_ref()).map(|append| (stream_name(append.stream), true)));
+        let all = (own.iter()).fold(Locks::shared(), |all, (name, alone)| all.and(name, *alone));
+        match failed {
+            Some(_) => all.and(Locks::DEAD_LETTERS, true),
+            None => all,
+        }
+    }
+}
+
+/// The name of the lock on `stream`.
+fn stream_name(stream: StreamRef<'_>) -> String {
+    named("angzarr stream", "", stream)
+}
+
+/// The name of the lock on `handler`'s `what` on `stream`: each part that can hold
+/// anything follows its length, so that no two are one name.
+fn named(what: &str, handler: &str, stream: StreamRef<'_>) -> String {
+    let edition = stream.edition.unwrap_or("");
+    format!(
+        "{what} {}:{handler} {}:{} {}:{edition} {}",
+        handler.len(),
+        stream.aggregate.len(),
+        stream.aggregate,
+        edition.len(),
+        stream.root,
+    )
+}
+
+/// `locks` waited for on `conn` and held until its transaction ends.
+pub(crate) async fn locked(conn: &mut PgConnection, locks: Locks) -> Result<(), StoreError> {
+    sqlx::query(statements::LOCKS)
+        .bind(locks.names)
+        .bind(locks.alone)
+        .execute(conn)
+        .await
+        .map(drop)
+        .map_err(unavailable)
+}
+
+/// A store in one Postgres database: a handle over the host's connections
+/// ([`PostgresConnections`]), opened only on a schema the build knows and
+/// with nothing pending ([`PostgresStore::open`]).
+pub struct PostgresStore {
+    conn: Conn,
+    name: String,
+}
+
+/// A handle's connections and settings, with the count of statements this
+/// handle sent through them.
+struct Conn {
+    held: PostgresConnections,
+    settings: Settings,
+    /// The build's highest migration.
+    latest: i64,
+    sent: AtomicU64,
+}
+
+impl PostgresStore {
+    /// The store over `connections`, the host's, refused unless the
+    /// database's schema is exactly the build's: a migration pending is
+    /// [`StoreError::MigrationsPending`] (Postgres never migrates on open:
+    /// [`PostgresSchema`](crate::PostgresSchema) runs them), and whatever the
+    /// ports' `validate` refuses (a newer store, a migration failed, changed or
+    /// missing) is refused as it says; so are rows of a newer wire package and
+    /// tables that are not the migrations'. Nothing is changed.
+    pub async fn open(
+        connections: PostgresConnections,
+        settings: Settings,
+    ) -> Result<PostgresStore, StoreError> {
+        let latest = crate::migrations::current(&connections).await?;
+        Ok(PostgresStore {
+            name: connections.name(),
+            conn: Conn {
+                held: connections,
+                settings,
+                latest,
+                sent: AtomicU64::new(0),
+            },
+        })
+    }
+
+    /// How many statements this handle has sent the server (`BEGIN` and
+    /// `COMMIT` included): what a command costs in round trips.
+    pub fn round_trips(&self) -> u64 {
+        self.conn.sent.load(Ordering::Relaxed)
+    }
+
+    /// The store's connections.
+    pub(crate) fn connections(&self) -> &PostgresConnections {
+        &self.conn.held
+    }
+}
+
+/// Statements run in a transaction.
+type Within<'a> = Exec<'a, Tx>;
+
+/// A transaction that has its connection of the pool to itself. Dropped, it is
+/// rolled back.
+struct Tx(Transaction<'static, Postgres>);
+
+impl Deref for Tx {
+    type Target = PgConnection;
+
+    fn deref(&self) -> &PgConnection {
+        &self.0
+    }
+}
+
+impl DerefMut for Tx {
+    fn deref_mut(&mut self) -> &mut PgConnection {
+        &mut self.0
+    }
+}
+
+impl Conn {
+    /// `conn`'s statements, added to this handle's count.
+    fn on<C>(&self, conn: C) -> Exec<'_, C> {
+        Exec {
+            conn,
+            sent: &self.sent,
+            touched: Vec::new(),
+        }
+    }
+
+    /// A connection of the pool, outside any transaction.
+    async fn exec(&self) -> Result<Exec<'_, PoolConnection<Postgres>>, StoreError> {
+        Ok(self.on(self.held.acquire().await?))
+    }
+
+    async fn begin(&self, begin: String) -> Result<Within<'_>, StoreError> {
+        self.sent.fetch_add(1, Ordering::Relaxed);
+        Ok(self.on(Tx(self.held.begin(begin).await?)))
+    }
+
+    /// `body` in one write transaction under `locks`, refused where the store is
+    /// no longer in the build's format, committed once it succeeds, and the commit
+    /// then handed with the streams it touched to the followers of every store
+    /// over these connections. Rolled back however else it ends: an error
+    /// returned, by a `ROLLBACK` before the call answers, so its locks are let go
+    /// at once; a panic, or this future dropped before the commit, by dropping the
+    /// transaction, whose `ROLLBACK` sqlx sends before the connection serves
+    /// again.
+    async fn written<T>(
+        &self,
+        locks: Locks,
+        body: impl AsyncFnOnce(&mut Within<'_>) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        let signal = self.held.signal.clone();
+        self.committed(locks, body, move |touched| signal.wrote(&touched))
+            .await
+    }
+
+    /// [`Conn::written`], `tell` given the streams touched once it is committed.
+    ///
+    /// The `COMMIT` runs in a task of the host's runtime, as sqlx's own return of a
+    /// connection to its pool does, and that task tells: a caller that leaves
+    /// meanwhile stops neither. Where no answer to it came, the commit may have
+    /// landed: the streams are told without their events, so that a follower reads
+    /// what is there.
+    async fn committed<T>(
+        &self,
+        locks: Locks,
+        body: impl AsyncFnOnce(&mut Within<'_>) -> Result<T, StoreError>,
+        tell: impl FnOnce(Vec<Touched>) + Send + 'static,
+    ) -> Result<T, StoreError> {
+        let mut ex = self.begin(self.begin_write()).await?;
+        let done = async {
+            ex.count();
+            locked(&mut ex.conn, locks).await?;
+            self.known(&mut ex).await?;
+            body(&mut ex).await
+        };
+        let done = done.await;
+        ex.count();
+        let (Tx(tx), mut touched) = (ex.conn, ex.touched);
+        let done = match done {
+            Ok(done) => done,
+            Err(refused) => {
+                // Fails, harmlessly, where the connection is gone: the pool
+                // drops it.
+                let _ = tx.rollback().await;
+                return Err(refused);
+            }
+        };
+        let committing = async move {
+            let ended = tx.commit().await;
+            if !matches!(ended, Err(sqlx::Error::Database(_))) {
+                if ended.is_err() {
+                    touched.iter_mut().for_each(|one| one.pages.clear());
+                }
+                tell(touched);
+            }
+            ended
+        };
+        let ended = sqlx_core::rt::spawn(committing).await;
+        ended.map(|()| done).map_err(unavailable)
+    }
+
+    /// The `BEGIN` of a write: READ COMMITTED, its waits on a lock bounded.
+    fn begin_write(&self) -> String {
+        format!(
+            "BEGIN ISOLATION LEVEL READ COMMITTED; SET LOCAL lock_timeout = {}",
+            self.settings.lock_timeout.as_millis().max(1)
+        )
+    }
+
+    /// Refused where a newer release has brought the store to its own format:
+    /// asked under the format's lock, so none does between this and the commit.
+    async fn known(&self, ex: &mut Within<'_>) -> Result<(), StoreError> {
+        let rows = ex.asked(statements::format()).await.map_err(unasked)?;
+        let row = rows.first().ok_or(StoreError::FormatChanged)?;
+        let applied: Option<i64> = row.try_get(0).map_err(unavailable)?;
+        let wire: Option<i64> = row.try_get(1).map_err(unavailable)?;
+        let newer = |found: Option<i64>, known: i64| found.is_some_and(|found| found > known);
+        match newer(applied, self.latest) || newer(wire, i64::from(WireVersion::CURRENT.0)) {
+            true => Err(StoreError::FormatChanged),
+            false => Ok(()),
+        }
+    }
+
+    /// `body` in one read transaction, so its reads are one moment.
+    async fn moment<T>(
+        &self,
+        body: impl AsyncFnOnce(&mut Within<'_>) -> Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        let mut ex = self.begin(READ_MOMENT.to_string()).await?;
+        body(&mut ex).await
+    }
+}
+
+/// Statements run on one connection, each counted.
+struct Exec<'a, C> {
+    conn: C,
+    sent: &'a AtomicU64,
+    /// The streams its commit hands to the store's followers.
+    touched: Vec<Touched>,
+}
+
+impl<C> Exec<'_, C> {
+    fn count(&self) {
+        self.sent.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+impl<C> Exec<'_, C>
+where
+    C: DerefMut<Target = PgConnection> + Send,
+{
+    /// The rows `statement` answers, or why the server answers none.
+    async fn asked(&mut self, statement: impl SqlStatement) -> Result<Vec<PgRow>, sqlx::Error> {
+        let (sql, values) = statements::postgres(&statement);
+        self.count();
+        sqlx::query_with(sql, values)
+            .fetch_all(&mut *self.conn)
+            .await
+    }
+}
+
+/// What the SQL stores do on a connection, Postgres's part.
+impl<C> Session for Exec<'_, C>
+where
+    C: DerefMut<Target = PgConnection> + Send,
+{
+    type Dialect = PostgresDialect;
+    type Row = PgRow;
+
+    async fn rows(&mut self, statement: impl SqlStatement) -> Result<Vec<PgRow>, StoreError> {
+        self.asked(statement).await.map_err(unavailable)
+    }
+
+    async fn execute(&mut self, statement: impl SqlStatement) -> Result<u64, StoreError> {
+        let (sql, values) = statements::postgres(&statement);
+        self.count();
+        let done = sqlx::query_with(sql, values)
+            .execute(&mut *self.conn)
+            .await
+            .map_err(unavailable)?;
+        Ok(done.rows_affected())
+    }
+
+    fn touch(&mut self, stream: StreamRef<'_>, written: &[EventPage]) {
+        self.touched
+            .push(Touched::wrote(stream.to_cover(), written));
+    }
+
+    /// One statement ([`statements::streams`]), one moment.
+    async fn streams(&mut self, aggregate: Option<&str>) -> Result<Vec<Listed>, StoreError> {
+        let rows = self.rows(statements::streams(aggregate)).await?;
+        (rows.iter())
+            .map(|row| Ok(Listed::of::<PostgresDialect>(row)?.1))
+            .collect()
+    }
+}
+
+// ------------------------------------------------------------ the ports
+
+impl angzarr_ports::Store for PostgresStore {
+    fn runtime_store(&self) -> &impl angzarr_ports::RuntimeStore {
+        self
+    }
+}
+
+impl EventStore for PostgresStore {
+    /// Its server and database (`postgres://host:port/database`), with no user
+    /// or password: what an operator finds it by.
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    async fn identity(&self) -> Result<Option<Uuid>, StoreError> {
+        self.conn.exec().await?.identity().await.map(Some)
+    }
+
+    /// One transaction, begun and committed inside the call, that has its
+    /// stream, its positions and its dead letters to itself ([`Locks`]): the
+    /// stream's length checked against `expected`, its pages inserted and its
+    /// snapshot replaced, the positions moved, and the event its owner failed on
+    /// kept as its dead letter, the owner suspended if it is one too many.
+    /// Nothing is held open after it returns; a failure lands nothing.
+    async fn write(&self, write: Write<'_>) -> Result<Written, StoreError> {
+        self.conn
+            .written(Locks::of(&write), async |ex| ex.write(&write).await)
+            .await
+    }
+
+    /// One statement when the read runs to the end, whatever `from`; otherwise
+    /// the range and the head in one read transaction, so they are one moment.
+    async fn read(
+        &self,
+        stream: StreamRef<'_>,
+        from: u64,
+        to: Option<u64>,
+    ) -> Result<Slice, StoreError> {
+        if to.is_none() {
+            return self.conn.exec().await?.read_to_end(stream, from).await;
+        }
+        self.conn
+            .moment(async |moment| moment.read(stream, from, to).await)
+            .await
+    }
+
+    async fn head(&self, stream: StreamRef<'_>) -> Result<Head, StoreError> {
+        self.conn.exec().await?.head(stream).await
+    }
+
+    async fn find_command(
+        &self,
+        stream: StreamRef<'_>,
+        command_id: Uuid,
+    ) -> Result<Vec<EventPage>, StoreError> {
+        self.conn
+            .exec()
+            .await?
+            .find_command(stream, command_id)
+            .await
+    }
+
+    /// The store's identity changed and changed back, committed: a full disk, a
+    /// server gone or one that only reads fails it. No follower is told, for
+    /// nothing changed.
+    async fn probe(&self) -> Result<(), StoreError> {
+        let tested = async |ex: &mut Within<'_>| {
+            let identity = ex.identity().await?;
+            ex.tested(identity).await
+        };
+        self.conn.committed(Locks::shared(), tested, drop).await
+    }
+
+    async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
+        self.conn.exec().await?.covers(aggregate).await
+    }
+}
+
+impl SnapshotStore for PostgresStore {
+    async fn read_snapshot(&self, stream: StreamRef<'_>) -> Result<Option<Snapshot>, StoreError> {
+        self.conn.exec().await?.read_snapshot(stream).await
+    }
+}
+
+impl PositionStore for PostgresStore {
+    async fn position(&self, key: PositionKey<'_>) -> Result<u64, StoreError> {
+        self.conn.exec().await?.position(key).await
+    }
+}
+
+#[cfg(feature = "purge")]
+impl angzarr_ports::Purge for PostgresStore {
+    /// One transaction that has the stream to itself, as an append's: it lands
+    /// wholly before or wholly after any write to the stream, or not at all.
+    ///
+    /// No read answers what it removed, but the bytes are the server's to
+    /// overwrite: they stay in its files until a vacuum, in its write-ahead log
+    /// and in every copy made of them until those go.
+    async fn purge(
+        &self,
+        stream: StreamRef<'_>,
+        expected: u64,
+        meta: &EventMeta,
+    ) -> Result<u64, StoreError> {
+        self.conn
+            .written(
+                Locks::shared().and(&stream_name(stream), true),
+                async |ex| ex.purge(stream, expected, meta).await,
+            )
+            .await
+    }
+}
+
+/// Without the `purge` feature purge is not enabled: the port refuses
+/// ([`StoreError::PurgeNotEnabled`]) with no statement sent, and the
+/// statements that remove history are not compiled.
+#[cfg(not(feature = "purge"))]
+impl angzarr_ports::Purge for PostgresStore {
+    async fn purge(
+        &self,
+        _stream: StreamRef<'_>,
+        _expected: u64,
+        _meta: &EventMeta,
+    ) -> Result<u64, StoreError> {
+        Err(StoreError::PurgeNotEnabled)
+    }
+}
+
+impl DeadLetterStore for PostgresStore {
+    async fn letters(
+        &self,
+        handler: Option<&str>,
+        stream: Option<StreamRef<'_>>,
+        after: Option<LetterId>,
+        limit: usize,
+    ) -> Result<Vec<Letter>, StoreError> {
+        let mut ex = self.conn.exec().await?;
+        ex.letters(handler, stream, after, limit).await
+    }
+
+    async fn next_passing(
+        &self,
+        after: Option<(Timestamp, LetterId)>,
+    ) -> Result<Option<(Timestamp, LetterId)>, StoreError> {
+        self.conn.exec().await?.next_passing(after).await
+    }
+}
+
+impl RuntimeStore for PostgresStore {
+    async fn suspend(&self, suspended: &Suspended) -> Result<(), StoreError> {
+        self.conn
+            .written(Locks::shared(), async |ex| ex.suspend(suspended).await)
+            .await
+    }
+
+    /// Alone with the dead letters: a failure that counts lands before it and is
+    /// counted no more, or after it.
+    async fn resume_suspension(&self, suspension: &Suspension) -> Result<(), StoreError> {
+        self.conn
+            .written(Locks::shared().and(Locks::DEAD_LETTERS, true), async |ex| {
+                ex.resume(suspension).await
+            })
+            .await
+    }
+
+    async fn suspensions(&self, component: &str) -> Result<Vec<Suspended>, StoreError> {
+        let mut ex = self.conn.exec().await?;
+        ex.suspensions(statements::suspensions_of(component)).await
+    }
+
+    async fn is_suspended(
+        &self,
+        component: &str,
+        stream: StreamRef<'_>,
+    ) -> Result<bool, StoreError> {
+        self.conn
+            .exec()
+            .await?
+            .is_suspended(component, stream)
+            .await
+    }
+}
+
+impl ReadStore for PostgresStore {
+    type Reads<'s> = PostgresRead<'s>;
+
+    /// A read transaction on one connection of the pool, its first read at
+    /// once: the unit's moment is that read's. The unit holds the connection until
+    /// it is dropped; the handle goes on serving writes and reads on the pool's
+    /// others.
+    async fn begin_read(&self) -> Result<PostgresRead<'_>, StoreError> {
+        let mut ex = self.conn.begin(READ_MOMENT.to_string()).await?;
+        ex.rows(statements::store_identity()).await?;
+        Ok(PostgresRead { ex })
+    }
+}
+
+/// A read-only unit: one `REPEATABLE READ` transaction, seeing the
+/// database as it began. Dropped, it ends, having written nothing, and its
+/// connection goes back to the pool, sqlx sending its `ROLLBACK` first.
+pub struct PostgresRead<'s> {
+    ex: Within<'s>,
+}
+
+impl ReadUnit for PostgresRead<'_> {
+    async fn covers(&mut self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
+        self.ex.covers(aggregate).await
+    }
+
+    async fn read(
+        &mut self,
+        stream: StreamRef<'_>,
+        from: u64,
+        to: Option<u64>,
+    ) -> Result<Slice, StoreError> {
+        self.ex.read(stream, from, to).await
+    }
+
+    async fn read_snapshot(
+        &mut self,
+        stream: StreamRef<'_>,
+    ) -> Result<Option<Snapshot>, StoreError> {
+        self.ex.read_snapshot(stream).await
+    }
+}
+
+impl CommitNotify for PostgresStore {
+    /// Every commit through any store over these connections (the host
+    /// shares them, or clones of them, between the stores it wants woken
+    /// together). A commit over other connections, this process's or another's,
+    /// does not reach it: the process that commits also publishes, and the bus
+    /// takes that to the others.
+    fn next_commit(&self) -> CommitWait {
+        self.connections().signal.wait()
+    }
+
+    fn follow(&self) -> Follower {
+        self.connections().signal.follow()
+    }
+}
+
+impl ReadUntilTime for PostgresStore {
+    /// The prefix recorded at or before `until`, and the stream's head, in
+    /// one read transaction.
+    async fn read_until_time(
+        &self,
+        stream: StreamRef<'_>,
+        until: Timestamp,
+    ) -> Result<Slice, StoreError> {
+        self.conn
+            .moment(async |moment| moment.read_until(stream, until).await)
+            .await
+    }
+}
+
+impl ListStreams for PostgresStore {
+    async fn list_streams(&self, aggregate: Option<&str>) -> Result<Vec<(Cover, u64)>, StoreError> {
+        self.conn.exec().await?.list_streams(aggregate).await
+    }
+}
+
+impl Processed for PostgresStore {
+    async fn processed(&self, handler: &str) -> Result<Vec<(Cover, u64)>, StoreError> {
+        self.conn.exec().await?.processed(handler).await
+    }
+}
+
+impl Import for PostgresStore {
+    /// The rows judged whole ([`angzarr_ports::import::plan`]), then one
+    /// transaction that has the whole store to itself: found empty and every row
+    /// landed, or nothing is.
+    async fn import(&self, rows: &[ImportRow]) -> Result<Imported, StoreError> {
+        let plan = angzarr_ports::import::plan(rows)?;
+        self.conn
+            .written(Locks::whole(), async |ex| {
+                ex.land_import(&plan).await?;
+                ex.rows(statements::dead_letter_ids_past_held()).await?;
+                Ok(plan.imported)
+            })
+            .await
+    }
+}
+
+impl Export for PostgresStore {
+    fn backend(&self) -> &str {
+        env!("CARGO_PKG_NAME")
+    }
+
+    /// Every table's rows in one read transaction, gathered by stream in the
+    /// key's order, then the suspensions in their order. Pages, snapshots and dead
+    /// letters are given as their columns hold them.
+    async fn export(&self) -> Result<Vec<ExportRow>, StoreError> {
+        self.conn.moment(async |moment| moment.export().await).await
+    }
+}
+
+#[cfg(test)]
+#[path = "store.test.rs"]
+mod tests;

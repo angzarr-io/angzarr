@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# `just test-postgres`: angzarr-store-postgres's integration tests, in both
+# flavours, against one Postgres in a container of its own, removed at the end.
+# CONTAINER_ENGINE picks podman (the default) or docker.
+#
+# The tests are given the server's port (ANGZARR_TEST_POSTGRES_PORT), make a
+# database each, and start nothing.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+cd "$root"
+engine=${CONTAINER_ENGINE:-podman}
+
+# Nothing of it outlives the run, so it need not be on disk to be committed. Tried
+# again: a rootless engine can pick a host port that another program just took.
+server=angzarr-test-postgres-$$
+trap '"$engine" rm --force --volumes "$server" > /dev/null 2>&1' EXIT
+for try in 1 2 3 4 5; do
+    "$engine" run --detach --name "$server" --publish 127.0.0.1::5432 \
+        --env POSTGRES_PASSWORD=postgres docker.io/library/postgres:16 \
+        -c max_connections=500 -c fsync=off && break
+    "$engine" rm --force --volumes "$server"
+    [ "$try" -lt 5 ] || exit 1
+done
+
+# Over TCP: the image's first server, which only makes the cluster, listens on
+# none.
+for _ in $(seq 120); do
+    "$engine" exec "$server" pg_isready --quiet --host 127.0.0.1 && ready=1 && break
+    sleep 0.5
+done
+[ "${ready:-}" = 1 ] || { "$engine" logs "$server"; echo "Postgres does not answer"; exit 1; }
+address=$("$engine" port "$server" 5432)
+export ANGZARR_TEST_POSTGRES_PORT=${address##*:}
+
+echo "against $engine's postgres:16"
+for features in server server,purge; do
+    gates/jobserver.sh cargo nextest run --hide-progress-bar --no-fail-fast \
+        --package angzarr-store-postgres --features "$features"
+done

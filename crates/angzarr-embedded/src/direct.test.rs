@@ -875,7 +875,7 @@ async fn a_refusal_is_answered_before_its_event_counts_as_handled() {
     world.records("order", 1, 11).await;
     live.quiet().await;
     assert_eq!(world.recorded("order", 1), [10, 11, 99], "declined, once");
-    assert_eq!(world.recorded("stock", 7), []);
+    assert_eq!(world.recorded("stock", 7), [0; 0]);
     assert_eq!(world.stands_at(1), 3);
 }
 
@@ -902,7 +902,7 @@ async fn after_a_crash_between_two_messages_nothing_is_recorded_twice() {
     let live = world.started().await;
     live.quiet().await;
     assert_eq!(world.asked(POLICY), [10], "a start tries nothing itself");
-    assert_eq!(world.recorded("stock", 8), []);
+    assert_eq!(world.recorded("stock", 8), [0; 0]);
 
     world.records("order", 1, 11).await;
     live.quiet().await;
@@ -944,7 +944,7 @@ async fn after_a_crash_behind_a_compensation_everything_stands_once() {
         let live = world.started().await;
         world.records("order", 1, 11).await;
         live.quiet().await;
-        assert_eq!(world.recorded("stock", 7), [], "{kind}");
+        assert_eq!(world.recorded("stock", 7), [0; 0], "{kind}");
         assert_eq!(world.recorded("stock", 9), [10], "{kind}");
         assert_eq!(world.recorded("order", 1), [10, 99, 11], "{kind}");
         assert_eq!(world.stands_at(1), 3, "{kind}");
@@ -1033,7 +1033,7 @@ async fn a_status_is_no_answer_to_a_command_and_its_event_is_not_handled() {
         world.records("order", 1, 10).await;
         assert_eq!(world.caught_up(1).await, CatchUpOutcome::Failed, "{key}");
         assert_eq!(world.stands_at(1), 0, "{key}");
-        assert_eq!(world.recorded("stock", 7), [], "{key}");
+        assert_eq!(world.recorded("stock", 7), [0; 0], "{key}");
         world.desk.answers(&stock, []);
         world.records("order", 1, 11).await;
         live.quiet().await;
@@ -1140,7 +1140,7 @@ async fn a_stop_ends_in_time_whatever_the_target_does() {
     world.records("order", 1, 10).await;
     live.handlers.shutdown(HOUR).await;
     assert_eq!(world.stands_at(1), 0);
-    assert_eq!(world.recorded("stock", 7), []);
+    assert_eq!(world.recorded("stock", 7), [0; 0]);
 }
 
 // ------------------------------------------------------------ there and back

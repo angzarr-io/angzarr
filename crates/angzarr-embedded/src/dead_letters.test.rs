@@ -404,7 +404,7 @@ async fn a_letter_whose_handler_does_not_run_is_left_as_it_is() {
         .map(|(name, value)| (name.to_string(), value.to_string())),
     );
     assert_eq!(*why, expected.diagnostic());
-    assert_eq!(view.handed(), []);
+    assert_eq!(view.handed(), [0; 0]);
     assert_eq!(world.letters(), [letter]);
 }
 
@@ -529,7 +529,7 @@ async fn a_call_that_names_no_letter_changes_nothing_and_says_so() {
     assert_eq!(logged.during(none).await, Ok(vec![]));
     let said = ("every one of nobody".to_string(), "none".to_string());
     assert_eq!(acts(&logged), [said]);
-    assert_eq!(view.handed(), []);
+    assert_eq!(view.handed(), [0; 0]);
     assert_eq!(world.letters(), [letter]);
 }
 

@@ -292,7 +292,7 @@ async fn a_new_failure_starts_the_whole_age_again() {
     passes(&clock, HOUR / 2).await;
     assert_eq!(
         view.handed(),
-        [],
+        [0; 0],
         "an hour after the failure before the latest"
     );
     passes(&clock, HOUR / 2).await;
@@ -375,7 +375,7 @@ async fn a_dead_letter_that_met_a_store_away_has_another_turn_and_holds_up_no_ot
     let before = store.passing_reads();
     store.fail_read(1);
     passes(&clock, HOUR).await;
-    assert_eq!(view.handed(), [], "nothing could be read");
+    assert_eq!(view.handed(), [0; 0], "nothing could be read");
     assert_eq!(store.passing_reads(), before + 1);
     assert_eq!(next_wake(&clock), Some(HOUR + Duration::from_secs(1)));
     passes(&clock, Duration::from_secs(1)).await;
@@ -472,7 +472,7 @@ async fn many_due_together_come_one_after_the_other_and_none_after_a_stop() {
     };
     tokio::join!(stopped, meanwhile);
     settled().await;
-    assert_eq!(view.handed(), [], "the fifth is not begun");
+    assert_eq!(view.handed(), [0; 0], "the fifth is not begun");
     assert_eq!(letters(&store).await, [4, 5]);
     assert_eq!(living.0.load(Ordering::SeqCst), 0, "no task is left");
 }
