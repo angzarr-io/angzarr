@@ -111,6 +111,11 @@ checks need the `wasm32-unknown-unknown` target; the router's wasm32 test
 (`just wasm-router-test`) and core's per-crate checks
 (`just core::check-shared-crates`) also need wasm-bindgen-test-runner and node.
 
+All of these tools, at the versions CI uses, are in the Linux dev image
+(`.devcontainer/Containerfile`), which a dev container opens. With podman (or
+docker, by `CONTAINER_ENGINE=docker`), git, just and versionator alone on the
+machine, `just dev-image::run <recipe>` builds it and runs a recipe in it.
+
 ## Versions and tags
 
 The workspace has one version, `VERSION`, and one tag for the whole tree,

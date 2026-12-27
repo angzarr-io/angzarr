@@ -2,9 +2,10 @@
 # platform). The git-hook gates (fmt, test, test-staged = the staged crates,
 # test-commit, push-check, mutants-*, lint-deps, secrets-scan-staged) are
 # gates/gates.just, parameterised below for all crates. Core's own recipes
-# (per-crate justfiles) are the `core` module: `just core::check-shared-crates`.
-# Needs protoc on PATH and network access to github.com (the angzarr-project package
-# is a git dependency).
+# (per-crate justfiles) are the `core` module: `just core::check-shared-crates`;
+# the Linux dev image's are `dev-image` (`just dev-image::run <recipe>`).
+# Needs protoc on PATH and network access to github.com (the angzarr-project
+# package is a git dependency).
 
 # Git for Windows' bash by path: a bare `bash` is System32's WSL launcher, which the
 # process search finds first and which fails on a host without a distribution.
@@ -12,6 +13,7 @@ set windows-shell := ["C:/Program Files/Git/bin/bash.exe", "-cu"]
 
 import 'gates/gates.just'
 mod core 'just/core.just'
+mod dev-image 'just/dev-image.just'
 
 # Mutation kill-rate thresholds, percent, by path prefix (longest wins):
 # every crate 90 (angzarr-codegen 100), one prefix for the crates under
@@ -62,7 +64,12 @@ default:
 # code that removes history) and the `purge` feature with every other
 # optional capability (`purge_flavour`; the owner's rule: both are built and
 # released, and CI runs every suite in both).
-check: fmt-check lint lint-purge archlint lint-deps plain-purge router-no-grpc test test-purge selftest
+check: fmt-check lint lint-purge archlint lint-deps _dev-image-check plain-purge router-no-grpc test test-purge selftest
+
+# `check` cannot name a module's recipe as a dependency.
+[no-exit-message]
+_dev-image-check:
+    @just dev-image::check
 
 # The default build refuses every purge and keeps all history: on
 # angzarr-embedded, angzarr-embedded-host and angzarr-store-sqlite built
@@ -169,7 +176,8 @@ wasm:
 # workspace member's place in the mutation pass (a group, a threshold, its
 # sources), and the pre-push gate's shared mutation lock, and the gates'
 # joining of the machine jobserver (gates/jobserver.sh), and the test gates'
-# fetch of the nats-server before they test a crate that spawns it (`test_setup`).
+# fetch of the nats-server before they test a crate that spawns it (`test_setup`),
+# and the dev image's name and pin check (just/dev-image.just; needs versionator).
 [no-exit-message]
 selftest:
     @{{justfile_directory()}}/gates/selftest/drop-worktree.selftest.sh
@@ -185,13 +193,14 @@ selftest:
     @{{justfile_directory()}}/gates/selftest/nats-server-fetch.selftest.sh
     @{{justfile_directory()}}/gates/selftest/nats-server-gate.selftest.sh
     @{{justfile_directory()}}/gates/selftest/jobserver.selftest.sh
+    @{{justfile_directory()}}/gates/selftest/dev-image.selftest.sh
 
 # Wire lefthook's git hooks into the repository's .git/hooks. Worktrees share
 # .git/hooks, so this is once per clone, and again whenever lefthook.yml or
-# gates/lefthook.yml names a hook not installed yet. Needs lefthook (1.13.6)
-# and gitleaks (v8), both by `go install`; cargo-nextest, cargo-deny and
-# cargo-mutants by `cargo install <name> --locked`; jq, flock, setsid, ps
-# and pkill. cargo-local-pins (its README) for the pin hooks, which pass
+# gates/lefthook.yml names a hook not installed yet. Needs lefthook, gitleaks,
+# cargo-nextest and cargo-deny, at the versions of .devcontainer/Containerfile
+# (whose image has them), and jq, flock, setsid, ps and pkill; cargo-mutants,
+# for `mutants-staged` alone, by `cargo install cargo-mutants --locked`. cargo-local-pins (its README) for the pin hooks, which pass
 # without it.
 hooks-install:
     lefthook install

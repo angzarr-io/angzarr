@@ -12,8 +12,8 @@ Angzarr uses [versionator](https://github.com/benjaminabbitt/versionator) for se
 ### View Current Version
 
 ```bash
-versionator version
-# Output: 0.1.0
+versionator output version
+# Output: 0.5.1
 ```
 
 ### Increment Version
@@ -40,15 +40,27 @@ versionator major decrement
 ### Create Git Tag
 
 ```bash
-# Create tag v0.1.0 for current version
-versionator tag
+# Create tag v0.5.1 for the current version, and no release branch
+versionator release --no-branch
 
 # With custom message
-versionator tag -m "Release 0.1.0 - Initial public release"
-
-# Force overwrite existing tag
-versionator tag --force
+versionator release --no-branch --message "Release 0.5.1"
 ```
+
+## The dev image's tag
+
+`just dev-image::name` prints the name and tag of the Linux dev image
+(`.devcontainer/Containerfile`) for the tree as it stands:
+
+| The tree | The tag |
+|----------|---------|
+| the commit tagged `v<VERSION>`, unchanged | `v0.5.1` |
+| any other commit | `v0.5.1-dev.20261227002917.g0dc9077` (the commit's UTC time and hash) |
+| a tracked file changed | the same, then `.dirty` |
+
+versionator renders the tag, from templates of the recipe's own: a registry's
+tag may not hold the `+` of a SemVer build, so the hash is in the pre-release.
+Git is asked whether HEAD is the release: versionator takes any tag for one.
 
 ## Emit Version Files
 
