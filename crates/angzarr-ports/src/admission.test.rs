@@ -60,7 +60,6 @@ fn learn(need: Need<'_>, facts: &mut Facts) {
     match need {
         Need::Length(_) => facts.length = Some(0),
         Need::Position(_) => facts.positions.push(0),
-        Need::StateVersion(_) => facts.state_version = Some(0),
         Need::Standing(_) => facts.standing = Some(0),
         Need::Purged(_) => facts.purged = Some(0),
     }
@@ -71,7 +70,6 @@ fn of(need: Need<'_>) -> (&'static str, StreamRef<'_>) {
     match need {
         Need::Length(stream) => ("length", stream),
         Need::Position(mark) => ("position", mark.stream),
-        Need::StateVersion(kept) => ("state", kept.stream),
         Need::Standing(failed) => ("standing", failed.stream),
         Need::Purged(failed) => ("purged", failed.stream),
     }
@@ -117,18 +115,11 @@ fn an_ordinary_step_is_judged_by_its_length_and_its_position() {
 fn a_whole_step_asks_in_the_order_it_is_judged() {
     let own = StreamRef::in_edition("wallet", "early", uuid(1));
     let trigger = StreamRef::in_edition("order", "early", uuid(1));
-    let state = angzarr_proto::v1::Snapshot::default();
     let (failed_on, why) = (event(0), why());
-    let kept = StateWrite {
-        stream: trigger,
-        expected: 0,
-        state: &state,
-    };
     let (pages, marks) = ([event(0)], [mark(own), mark(trigger)]);
     let step = Write {
         marks: &marks,
         failure: Some(failed(trigger, &failed_on, &why)),
-        reactor_state: Some(kept),
         ..Write::append(OWNER, own, 0, &pages)
     };
     assert_eq!(
@@ -137,10 +128,9 @@ fn a_whole_step_asks_in_the_order_it_is_judged() {
             ("length", own),
             ("position", own),
             ("position", trigger),
-            ("state", trigger),
             ("standing", trigger),
             ("purged", trigger),
         ],
-        "nothing is asked of the streams its marks and its state name"
+        "nothing is asked of the streams its marks name"
     );
 }

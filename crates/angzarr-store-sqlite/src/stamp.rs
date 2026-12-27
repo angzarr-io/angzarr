@@ -1,6 +1,6 @@
 //! The wire stamp (decision 14.113, docs/design/wire-versioning.md in
-//! angzarr-project): the version of the wire package that wrote each page,
-//! snapshot and reactor's state, and the store's `wire_stamp` row of the oldest and newest.
+//! angzarr-project): the version of the wire package that wrote each page
+//! and snapshot, and the store's `wire_stamp` row of the oldest and newest.
 //!
 //! Migration 0009 adds the columns, marking every row it finds unstamped;
 //! [`backfill`] then runs once, under the migration's lock, and stamps a
@@ -19,9 +19,9 @@ use sqlx::sqlite::{SqliteConnection, SqliteRow};
 use sqlx::Row;
 
 use crate::error::{unasked, unavailable};
-use crate::schema::{KeepsSnapshots, ReactorStates, Snapshots};
+use crate::schema::Snapshots;
 use crate::sqlite::{SqliteDialect, MIGRATOR};
-use crate::statements::{SnapshotKey, StoredKey};
+use crate::statements::StoredKey;
 use crate::{rows, schema, statements};
 
 /// The migration that adds the stamp: once it is applied, a migration runs
@@ -37,7 +37,6 @@ const WIRE_BACKFILL: &str = "wire-stamp";
 pub struct WireRewritten {
     pub pages: u64,
     pub snapshots: u64,
-    pub reactor_states: u64,
 }
 
 async fn has_table(conn: &mut SqliteConnection, table: impl Iden) -> Result<bool, StoreError> {
@@ -45,14 +44,13 @@ async fn has_table(conn: &mut SqliteConnection, table: impl Iden) -> Result<bool
     Ok(counted(conn, named).await? > 0)
 }
 
-/// The key and stored bytes of a row of one of the snapshots' statements.
-fn snapshot_row(row: &SqliteRow) -> Result<(SnapshotKey, Vec<u8>), StoreError> {
+/// The key and stored bytes of a row of a snapshots' statement.
+fn snapshot_row(row: &SqliteRow) -> Result<(StoredKey, Vec<u8>), StoreError> {
     let aggregate: String = row.try_get(0).map_err(unavailable)?;
     let edition: String = row.try_get(1).map_err(unavailable)?;
     let root: Vec<u8> = row.try_get(2).map_err(unavailable)?;
-    let reactor: String = row.try_get(3).map_err(unavailable)?;
-    let bytes: Vec<u8> = row.try_get(4).map_err(unavailable)?;
-    Ok((((aggregate, edition, root), reactor), bytes))
+    let bytes: Vec<u8> = row.try_get(3).map_err(unavailable)?;
+    Ok(((aggregate, edition, root), bytes))
 }
 
 /// The stream at `key`.
@@ -137,7 +135,6 @@ async fn newest_of_rows(conn: &mut SqliteConnection) -> Result<i64, StoreError> 
     let rows = [
         statements::newest_wire(schema::Events::Table, schema::Events::Wire),
         statements::newest_wire(Snapshots::Table, Snapshots::Wire),
-        statements::newest_wire(ReactorStates::Table, ReactorStates::Wire),
     ];
     for of_table in rows {
         let (sql, values) = statements::sqlite(&of_table);
@@ -202,35 +199,32 @@ pub(crate) async fn check(conn: &mut SqliteConnection) -> Result<(), StoreError>
     }
 }
 
-/// Re-encode every snapshot of `T` an older package wrote as the current
+/// Re-encode every snapshot an older package wrote as the current
 /// one: how many.
-async fn rewrite_snapshots<T: KeepsSnapshots>(
-    conn: &mut SqliteConnection,
-) -> Result<u64, StoreError> {
+async fn rewrite_snapshots(conn: &mut SqliteConnection) -> Result<u64, StoreError> {
     let current = i64::from(WireVersion::CURRENT.0);
-    let (sql, values) = statements::sqlite(&statements::snapshots_not_of::<T>(current));
+    let (sql, values) = statements::sqlite(&statements::snapshots_not_of(current));
     let rows = sqlx::query_with(sql, values)
         .fetch_all(&mut *conn)
         .await
         .map_err(unavailable)?;
     for row in &rows {
         let (key, bytes) = snapshot_row(row)?;
-        let wire: i64 = row.try_get(5).map_err(unavailable)?;
-        let snapshot = rows::snapshot(&cover_of(&key.0)?, wire, &bytes)?;
-        let rewrite = statements::rewrite_snapshot::<T>(key, snapshot.encode_to_vec(), current);
+        let wire: i64 = row.try_get(4).map_err(unavailable)?;
+        let snapshot = rows::snapshot(&cover_of(&key)?, wire, &bytes)?;
+        let rewrite = statements::rewrite_snapshot(key, snapshot.encode_to_vec(), current);
         run(conn, rewrite).await?;
     }
     Ok(rows.len() as u64)
 }
 
-/// Re-encode every old page, snapshot and reactor's state as the current
+/// Re-encode every old page and snapshot as the current
 /// package and raise the stamp's `oldest`, in `conn`'s write transaction.
 pub(crate) async fn rewrite(conn: &mut SqliteConnection) -> Result<WireRewritten, StoreError> {
     let current = i64::from(WireVersion::CURRENT.0);
     let mut done = WireRewritten {
         pages: 0,
         snapshots: 0,
-        reactor_states: 0,
     };
     let (sql, values) = statements::sqlite(&statements::pages_not_of(current));
     let pages = sqlx::query_with(sql, values)
@@ -251,8 +245,7 @@ pub(crate) async fn rewrite(conn: &mut SqliteConnection) -> Result<WireRewritten
         run(conn, rewrite).await?;
         done.pages += 1;
     }
-    done.snapshots = rewrite_snapshots::<Snapshots>(conn).await?;
-    done.reactor_states = rewrite_snapshots::<ReactorStates>(conn).await?;
+    done.snapshots = rewrite_snapshots(conn).await?;
     run(conn, statements::raise_stamp(current)).await?;
     Ok(done)
 }

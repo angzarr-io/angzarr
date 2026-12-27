@@ -63,12 +63,11 @@ async fn contention_sets_nothing() {
 
 /// Every refusal a write is answered for a race it lost, which the store
 /// is sure of.
-fn races_lost() -> [StoreError; 3] {
+fn races_lost() -> [StoreError; 2] {
     let stream = StreamRef::main("order", Uuid::from_bytes([1; 16]));
     [
         StoreError::conflict(stream, 0, 1),
         StoreError::position_moved("order-mailer", stream, 0, 1),
-        StoreError::reactor_state_moved("order-mailer", stream, 1, 2),
     ]
 }
 
@@ -362,14 +361,6 @@ impl SnapshotStore for Refusing {
         self.refused()?;
         self.store.read_snapshot(stream).await
     }
-
-    async fn read_reactor_state(
-        &self,
-        key: angzarr_ports::PositionKey<'_>,
-    ) -> Result<angzarr_ports::ReactorState, StoreError> {
-        self.refused()?;
-        self.store.read_reactor_state(key).await
-    }
 }
 
 impl angzarr_ports::PositionStore for Refusing {
@@ -498,31 +489,6 @@ async fn a_bus_read_the_medium_refuses_sets_unreadable_until_one_is_answered() {
         assert!(bus_read(&store, read).await, "{read:?} answered");
         assert!(conditions.readiness().conditions.is_empty(), "{read:?}");
     }
-}
-
-/// WHY: a step reads its reactor's state before it answers. A medium that
-/// refuses that read, unobserved, leaves a runtime that can run no reactor
-/// reporting ready; one answered clears it, as every read does.
-#[tokio::test]
-async fn a_reactors_state_the_medium_refuses_sets_unreadable_until_one_is_answered() {
-    let (store, conditions) = observed_shared();
-    let key = angzarr_ports::PositionKey {
-        handler: "mailer",
-        stream: StreamRef::main("order", Uuid::from_bytes([1; 16])),
-    };
-    let refusal = StoreError::unwritable(cause());
-    store.inner().refuse(Some(refusal.clone()));
-    assert_eq!(store.read_reactor_state(key).await, Err(refusal));
-    assert_eq!(
-        conditions.readiness().conditions,
-        vec![RuntimeCondition::StoreUnreadable as i32]
-    );
-    store.inner().refuse(None);
-    assert_eq!(
-        store.read_reactor_state(key).await,
-        Ok(angzarr_ports::ReactorState::default())
-    );
-    assert!(conditions.readiness().conditions.is_empty());
 }
 
 /// WHY: a handler reads its position before it is handed anything. A medium

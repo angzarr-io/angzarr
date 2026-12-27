@@ -192,7 +192,7 @@ async fn a_target_that_fails_for_good_is_sent_the_message_once() {
     }
 }
 
-/// Why (C-1456, C-1526): a write larger than the store takes is refused every
+/// Why (C-1526): a write larger than the store takes is refused every
 /// time, and says nothing of the store, which takes others: it is the failure
 /// of the one whose write it is, the handler's or its target's, at once.
 #[tokio::test(start_paused = true)]

@@ -161,7 +161,6 @@ struct Tally {
     head: u64,
     snapshot: Option<u64>,
     positions: u64,
-    reactor_states: u64,
     dead_letters: u64,
 }
 
@@ -194,7 +193,6 @@ fn held_to_end(records: &[(u64, Record)]) -> Result<(), ImportError> {
             head: count.head.0,
             snapshot: count.snapshot.map(|Count(s)| s),
             positions: count.positions.0,
-            reactor_states: count.reactor_states.0,
             dead_letters: count.dead_letters.0,
         };
         let key = count.cover.to_string();
@@ -224,7 +222,6 @@ fn tally(
             t.snapshot = Some(sequence_of(&s.snapshot));
         }),
         Record::Position(p) => (&p.cover, &|t: &mut Tally| t.positions += 1),
-        Record::ReactorState(r) => (&r.cover, &|t: &mut Tally| t.reactor_states += 1),
         Record::DeadLetter(d) => (&d.cover, &|t: &mut Tally| t.dead_letters += 1),
         Record::Suspension(_) => return Ok(()),
         Record::Header(_) => return Err(unparsable(line, "a second `header`".to_string())),
@@ -327,11 +324,6 @@ impl<'p> Decoder<'p> {
                 stream: self.stream(&p.cover, line)?,
                 handler: p.handler.clone(),
                 next: p.next.0,
-            },
-            Record::ReactorState(r) => ImportRow::ReactorState {
-                stream: self.stream(&r.cover, line)?,
-                reactor: r.reactor.clone(),
-                state: self.message(&self.snapshot, &r.state, line)?,
             },
             Record::DeadLetter(d) => ImportRow::DeadLetter(Box::new(self.letter(d, line)?)),
             Record::Suspension(s) => ImportRow::Suspension(Suspended {

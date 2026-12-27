@@ -28,15 +28,13 @@ use angzarr_proto::v1::AngzarrReason;
 use crate::{flat_args, Code, CodedError, DiagnosticToWire, Refusal};
 
 /// The status of a store error that is not a spec key. A race lost (a
-/// stream's length, a handler's position or a reactor's state another
+/// stream's length, a handler's position another
 /// instance moved) is ABORTED. What is not listed is a bug or damage (INTERNAL): a
 /// discontinuous append, a write holding another component's row, a store
 /// a migration left dirty, changed or short of a version.
 fn status(error: &StoreError) -> Code {
     match error {
-        StoreError::Conflict { .. }
-        | StoreError::PositionMoved { .. }
-        | StoreError::ReactorStateMoved { .. } => Code::Aborted,
+        StoreError::Conflict { .. } | StoreError::PositionMoved { .. } => Code::Aborted,
         StoreError::MalformedStream { .. }
         | StoreError::MigrationUnknown { .. }
         | StoreError::MigrationIrreversible { .. }

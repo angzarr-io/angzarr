@@ -185,7 +185,7 @@ async fn a_run_below_the_stamps_migration_stamps_nothing() {
 /// applied it records this checksum and refuses a build whose file differs
 /// ([`StoreError::MigrationChanged`]). A change to the schema is a
 /// new migration after the last one, pinned here as it is added.
-const PINNED: [(&str, &str); 25] = [
+const PINNED: [(&str, &str); 26] = [
     (
         "0001_initial_schema.sql",
         "33a399da7876fc3cc923efd4afaf686628fa44897cbd8ddffb1412a8687a1fbaf14a1e3abbd2d39e6c2b25b78e6f9ee7",
@@ -284,6 +284,10 @@ const PINNED: [(&str, &str); 25] = [
     (
         "0025_failures_that_can_pass.sql",
         "cce36615b6d8618745340c9bbc559300d8c464b5612b332b2017e989fbe1a6cf1b32f4fbc0e063a62355e815796d6e82",
+    ),
+    (
+        "0026_no_reactor_states.sql",
+        "cec71939ab53ab3f1a46821ca029f0e5c937b03c34673406c420e4a5825b1e02436a5f4b8a6a80af4433c28c4f2ea5a8",
     ),
 ];
 
@@ -553,7 +557,7 @@ async fn a_populated_store_of_every_consumers_level_keeps_its_history_and_no_let
         let store = crate::test_database::open(&path).await.unwrap();
         let ledger = angzarr_ports::Migrations::applied(&store).await.unwrap();
         let levels: Vec<u64> = ledger.iter().map(|r| r.version).collect();
-        assert_eq!(levels, (1..=25).collect::<Vec<_>>(), "from {level}");
+        assert_eq!(levels, (1..=26).collect::<Vec<_>>(), "from {level}");
         let stream = root("order", 1);
         let events = store.read(stream, 0, None).await.unwrap();
         assert_eq!(events.pages, [page(0, 1), page(1, 1)], "from {level}");
@@ -630,6 +634,61 @@ async fn an_upgrade_takes_the_change_feed_and_leaves_the_events() {
     let left = "SELECT name FROM sqlite_master WHERE name IN ('changes', 'feed', 'feed_cursors')";
     let left: Vec<String> = sqlx::query_scalar(left).fetch_all(&mut conn).await.unwrap();
     assert!(left.is_empty(), "{left:?}");
+}
+
+/// Why: a store that a build of 0019 to 0025 made may hold what a reactor kept,
+/// which nothing reads. An upgrade takes it, table and triggers, and takes nothing
+/// of the reactor's position, the stream's events or its snapshot.
+#[tokio::test]
+async fn an_upgrade_takes_what_a_reactor_kept_and_leaves_the_rest() {
+    use angzarr_ports::contract::{page, snapshot};
+    use angzarr_ports::{EventStore, PositionKey, PositionStore, SnapshotStore};
+    use prost::Message;
+    let path = database();
+    let mut conn = shipped_to(&path, 25).await;
+    let (stream, own) = (root("order", 1), snapshot(0, "own"));
+    let rows = [
+        (
+            "INSERT INTO events (domain, edition, root, sequence, page, wire) \
+             VALUES (?, ?, ?, ?, ?, 1)",
+            0,
+            page(0, 1).encode_to_vec(),
+        ),
+        (
+            "INSERT INTO snapshots (domain, edition, root, wire, snapshot) VALUES (?, ?, ?, ?, ?)",
+            1,
+            own.encode_to_vec(),
+        ),
+        (
+            "INSERT INTO positions (domain, edition, root, next, handler) \
+             VALUES (?, ?, ?, ?, CAST(? AS TEXT))",
+            1,
+            LEDGER.into(),
+        ),
+        (
+            "INSERT INTO reactor_states (domain, edition, root, version, reactor, state, wire) \
+             VALUES (?, ?, ?, ?, CAST(? AS TEXT), x'', 1)",
+            1,
+            LEDGER.into(),
+        ),
+    ];
+    for (sql, n, bytes) in rows {
+        put_row(&mut conn, sql, stream, n, bytes).await;
+    }
+    sqlx::Connection::close(conn).await.unwrap();
+
+    let store = crate::test_database::open(&path).await.unwrap();
+
+    let events = store.read(stream, 0, None).await.unwrap();
+    assert_eq!(events.pages, [page(0, 1)]);
+    assert_eq!(store.read_snapshot(stream).await, Ok(Some(own)));
+    let handler = LEDGER;
+    let at = store.position(PositionKey { handler, stream }).await;
+    assert_eq!(at, Ok(1));
+    let left = "SELECT name FROM sqlite_master WHERE name LIKE '%reactor%'";
+    let mut conn = connected(&path).await;
+    let left: Vec<String> = sqlx::query_scalar(left).fetch_all(&mut conn).await.unwrap();
+    assert_eq!(left, Vec::<String>::new());
 }
 
 /// Lay down in `conn`, a store of a build before a suspension named its

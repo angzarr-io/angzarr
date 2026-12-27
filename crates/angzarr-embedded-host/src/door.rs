@@ -32,8 +32,8 @@ use std::task::{Context, Poll};
 use angzarr_embedded::angzarr_bus::{self, Fired, Stop, StopHandle};
 use angzarr_embedded::angzarr_ports::Uuid;
 use angzarr_embedded::angzarr_ports::{
-    BoxFuture, EventStore, Head, PositionKey, PositionStore, Purge, ReactorState, RuntimeStore,
-    Slice, SnapshotStore, Store, StreamRef, Write, Written,
+    BoxFuture, EventStore, Head, PositionKey, PositionStore, Purge, RuntimeStore, Slice,
+    SnapshotStore, Store, StreamRef, Write, Written,
 };
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::v1::{Cover, EventMeta, EventPage, Snapshot};
@@ -573,10 +573,6 @@ impl<S: EventStore + Send + Sync> EventStore for AtDoor<S> {
 impl<S: SnapshotStore + Send + Sync> SnapshotStore for AtDoor<S> {
     async fn read_snapshot(&self, stream: StreamRef<'_>) -> Result<Option<Snapshot>, StoreError> {
         self.store.read_snapshot(stream).await
-    }
-
-    async fn read_reactor_state(&self, key: PositionKey<'_>) -> Result<ReactorState, StoreError> {
-        self.store.read_reactor_state(key).await
     }
 }
 

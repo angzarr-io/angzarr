@@ -21,7 +21,7 @@ use angzarr_ports::Purge;
 use angzarr_ports::{
     Arg, Cause, CommitNotify, CommitWait, EventStore, Export, ExportRow, Mark, Migrations,
     PositionKey, PositionStore, ReadStore, ReadUnit, ReadUntilTime, Slice, SnapshotStore,
-    StateWrite, StoreError, StreamRef, Watch, Write,
+    StoreError, StreamRef, Watch, Write,
 };
 use prost::Message;
 use sqlx::migrate::Migrator;
@@ -1336,7 +1336,7 @@ async fn the_builds_migration_set_is_what_an_open_applies() {
         build.iter().map(|m| m.version).collect::<Vec<_>>(),
         [
             1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
-            25
+            25, 26
         ]
     );
     let ledger = store.applied().await.unwrap();
@@ -2811,35 +2811,6 @@ async fn purging_snapshots_removes_every_one_and_counts_them() {
     assert_eq!(store.purge_snapshots().await, Ok(0), "nothing left");
 }
 
-/// Why: a snapshot is a cache, made again from its stream's events; a
-/// reactor's state is a record nothing makes again. Dropping the cache must
-/// leave it, whole and uncounted.
-#[tokio::test]
-async fn purging_snapshots_keeps_every_reactors_state() {
-    let store = open_in_memory().await.unwrap();
-    let key = PositionKey {
-        handler: "mailer",
-        stream: stream(1),
-    };
-    let state = snapshot(0, "state");
-    put_snapshot(&store, stream(1), &snapshot(0, "v1"))
-        .await
-        .unwrap();
-    let write = angzarr_ports::Write {
-        reactor_state: Some(angzarr_ports::StateWrite {
-            stream: key.stream,
-            expected: 0,
-            state: &state,
-        }),
-        ..angzarr_ports::Write::by(key.handler)
-    };
-    store.write(write).await.unwrap();
-    assert_eq!(store.purge_snapshots().await, Ok(1), "the snapshot alone");
-    assert_eq!(store.read_snapshot(stream(1)).await, Ok(None));
-    let kept = store.read_reactor_state(key).await.unwrap();
-    assert_eq!(kept.state, Some(state));
-}
-
 #[tokio::test]
 async fn purging_an_empty_snapshot_table_removes_none() {
     let store = open_in_memory().await.unwrap();
@@ -3018,7 +2989,6 @@ async fn a_step_is_judged_by_the_statements_that_land_it() {
     let store = open_in_memory().await.unwrap();
     let (trigger, own) = (stream(1), stream(2));
     append(&store, trigger, 0, &[page(0, 1)]).await.unwrap();
-    let state = snapshot(0, "asked");
     let mark_of = |stream, expected| Mark {
         stream,
         expected,
@@ -3034,14 +3004,9 @@ async fn a_step_is_judged_by_the_statements_that_land_it() {
     let (marks, first) = ([mark_of(trigger, 1)], [page(0, 1)]);
     let step = Write {
         marks: &marks,
-        reactor_state: Some(StateWrite {
-            stream: trigger,
-            expected: 0,
-            state: &state,
-        }),
         ..Write::append("wallet", own, 0, &first)
     };
-    assert_eq!(cost(step).await, 7, "a whole step");
+    assert_eq!(cost(step).await, 5, "a whole step");
 }
 
 /// Why: a read to the end, from any sequence, is the range and the head
@@ -3223,24 +3188,17 @@ async fn a_dead_letter_whose_streams_name_is_damaged_is_damage() {
     }
 }
 
-/// A store whose stream 1 has a snapshot, and the state of its reactor
-/// "mailer", once their rows are `damaged` ("<table> SET <column> = ..").
+/// A store whose stream 1 has an event and a snapshot, once the snapshot's row
+/// is `damaged` ("<column> = ..").
 async fn holding_damaged(damaged: &str) -> (Database, SqliteStore) {
     let path = database();
     let store = open(&path).await.unwrap();
-    let state = snapshot(0, "v1");
-    put_snapshot(&store, stream(1), &state).await.unwrap();
-    let write = angzarr_ports::Write {
-        reactor_state: Some(angzarr_ports::StateWrite {
-            stream: stream(1),
-            expected: 0,
-            state: &state,
-        }),
-        ..angzarr_ports::Write::by("mailer")
-    };
-    store.write(write).await.unwrap();
+    append(&store, stream(1), 0, &[page(0, 1)]).await.unwrap();
+    put_snapshot(&store, stream(1), &snapshot(0, "v1"))
+        .await
+        .unwrap();
     let mut conn = raw(&path).await;
-    let damage = format!("UPDATE {damaged}");
+    let damage = format!("UPDATE snapshots SET {damaged}");
     let damage = sqlx::query(sqlx::AssertSqlSafe(damage));
     let done = damage.execute(&mut conn).await.unwrap();
     assert_eq!(done.rows_affected(), 1, "{damaged}");
@@ -3251,40 +3209,18 @@ async fn holding_damaged(damaged: &str) -> (Database, SqliteStore) {
 /// Why: a value of a type that the store does not write there will be no other
 /// on the next try. Answered as a store that is away, it would hold up every
 /// command to its stream, and never be logged and passed over as a snapshot
-/// that cannot be read is (C-1603). A reactor's state is a record nothing makes
-/// again, so there it is the error, naming the column. The store that holds it
-/// is no worse for it: it is written, and opened again.
+/// that cannot be read is (C-1603). The error names the column, and the store that
+/// holds it is no worse for it: it is written, and opened again.
 #[tokio::test]
-async fn a_snapshot_or_a_reactors_state_of_another_type_is_unreadable() {
-    let key = PositionKey {
-        handler: "mailer",
-        stream: stream(1),
-    };
-    for (table, column) in [
-        ("snapshots", "snapshot"),
-        ("snapshots", "wire"),
-        ("reactor_states", "state"),
-        ("reactor_states", "wire"),
-        ("reactor_states", "version"),
-    ] {
-        let value = match column {
-            "snapshot" | "state" => "7",
-            _ => "x'ff'",
-        };
-        let damaged = format!("{table} SET {column} = {value}");
+async fn a_snapshot_of_another_type_is_unreadable() {
+    for (column, value) in [("snapshot", "7"), ("wire", "x'ff'")] {
+        let damaged = format!("{column} = {value}");
         let (path, store) = holding_damaged(&damaged).await;
         let written = append(&store, stream(2), 0, &[page(0, 1)]).await;
         assert_eq!(written, Ok(1), "{damaged}");
         let again = open(&path).await.expect(&damaged);
         for store in [store, again] {
-            let read = store.read_snapshot(stream(1)).await.map(drop);
-            let state = store.read_reactor_state(key).await.map(drop);
-            let (hurt, whole) = match table {
-                "snapshots" => (read, state),
-                _ => (state, read),
-            };
-            assert_eq!(whole, Ok(()), "{damaged}");
-            let refused = hurt.expect_err(&damaged);
+            let refused = store.read_snapshot(stream(1)).await.expect_err(&damaged);
             assert_eq!(refused.stream(), Some(&stream(1).to_cover()), "{damaged}");
             let StoreError::Unreadable { reason, .. } = &refused else {
                 panic!("{damaged}: {refused:?}");
@@ -3299,9 +3235,9 @@ async fn a_snapshot_or_a_reactors_state_of_another_type_is_unreadable() {
 /// of a newer release is refused, as before.
 #[tokio::test]
 async fn a_newer_store_with_a_damaged_row_is_still_refused() {
-    let (path, store) = holding_damaged("snapshots SET wire = x'ff'").await;
+    let (path, store) = holding_damaged("wire = x'ff'").await;
     store.close().await.unwrap();
-    tamper(&path, "UPDATE reactor_states SET wire = 2").await;
+    tamper(&path, "UPDATE events SET wire = 2").await;
     let refused = open(&path).await.map(drop);
     let newer = StoreError::WireNewerThanBuild {
         stamped: 2,

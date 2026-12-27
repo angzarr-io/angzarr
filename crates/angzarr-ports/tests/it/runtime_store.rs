@@ -425,13 +425,6 @@ impl angzarr_ports::SnapshotStore for Kept {
     ) -> Result<Option<angzarr_ports::angzarr_proto::v1::Snapshot>, StoreError> {
         self.events.read_snapshot(stream).await
     }
-
-    async fn read_reactor_state(
-        &self,
-        key: angzarr_ports::PositionKey<'_>,
-    ) -> Result<angzarr_ports::ReactorState, StoreError> {
-        self.events.read_reactor_state(key).await
-    }
 }
 
 impl angzarr_ports::PositionStore for Kept {
