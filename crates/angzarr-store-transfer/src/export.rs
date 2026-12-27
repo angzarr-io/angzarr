@@ -332,8 +332,8 @@ impl<'p> Writer<'p> {
 
     /// `bytes`, a message of `descriptor`, as proto3 JSON, refused if any
     /// field at any depth is unknown or any `Any` unresolved; an `Any`
-    /// whose bytes do not decode as its type, or that holds a value which
-    /// JSON has no form for, is written raw ([`crate::raw`]).
+    /// whose bytes do not decode as its type, or that JSON does not give
+    /// back, is written raw ([`crate::raw`]).
     fn json(
         &self,
         descriptor: &MessageDescriptor,
@@ -365,6 +365,26 @@ impl<'p> Writer<'p> {
             })?;
         }
         Ok(sorted(value))
+    }
+
+    /// A folded state, as proto3 JSON. A digest is compared and not imported: the
+    /// order that its encoder gave a map says nothing of the state, and is left out.
+    fn state(
+        &self,
+        state: &angzarr_ports::angzarr_proto::Any,
+        at: &dyn Fn() -> RowAt,
+    ) -> Result<serde_json::Value, ExportError> {
+        let mut any = DynamicMessage::new(self.any.clone());
+        crate::raw::set_any(&mut any, state.type_url.clone(), state.value.to_vec());
+        self.known(&any, &mut Vec::new(), at)?;
+        crate::raw::ordered(self.pool, &mut any).map_err(|ext_err_txt| {
+            ExportError::Unwritable {
+                row: at(),
+                message: ANY.to_string(),
+                ext_err_txt,
+            }
+        })?;
+        self.json(&self.any, &any.encode_to_vec(), at)
     }
 
     /// That `message` and everything in it is known: no unknown field, and
@@ -550,7 +570,7 @@ pub fn write_digest<W: Write>(
             cover: writer.cover(&stream.cover, &at)?,
             head: Count(stream.head),
             state: match &stream.state {
-                Some(state) => Some(writer.json(&writer.any, &state.encode_to_vec(), &at)?),
+                Some(state) => Some(writer.state(state, &at)?),
                 None => None,
             },
         });

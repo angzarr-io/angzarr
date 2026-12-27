@@ -14,12 +14,13 @@ use angzarr_ports::{
     StreamRef, Suspended, Suspension, Timestamp, Why,
 };
 use prost::{Message, Name};
-use prost_reflect::{DescriptorPool, DynamicMessage, MessageDescriptor};
+use prost_reflect::{DescriptorPool, MessageDescriptor};
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Value};
 
 use crate::error::ImportError;
 use crate::export::{differing, TIMESTAMP};
+use crate::raw::{read as read_message, Unread};
 use crate::record::{Count, DeadLetterRecord, FailureRecord, Record, SuspensionRecord, WhyRecord};
 use crate::{FORMAT, SCHEMA_VERSION};
 
@@ -414,17 +415,15 @@ impl<'p> Decoder<'p> {
         json: &Value,
         line: u64,
     ) -> Result<M, ImportError> {
-        let mut stand_ins = json.clone();
-        crate::raw::unmarked(self.pool, descriptor, &mut stand_ins)
-            .map_err(|type_url| ImportError::UnresolvedType { line, type_url })?;
         let undecodable = |ext_err_txt: String| ImportError::Undecodable {
             line,
             message: descriptor.full_name().to_string(),
             ext_err_txt,
         };
-        let mut dynamic = DynamicMessage::deserialize(descriptor.clone(), stand_ins)
-            .map_err(|e| undecodable(e.to_string()))?;
-        crate::raw::restored(self.pool, &mut dynamic, &mut json.clone()).map_err(undecodable)?;
+        let dynamic = read_message(self.pool, descriptor, json).map_err(|e| match e {
+            Unread::Unresolved(type_url) => ImportError::UnresolvedType { line, type_url },
+            Unread::Undecodable(text) => undecodable(text),
+        })?;
         M::decode(dynamic.encode_to_vec().as_slice()).map_err(|e| undecodable(e.to_string()))
     }
 }

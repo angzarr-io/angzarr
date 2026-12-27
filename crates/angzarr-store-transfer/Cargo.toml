@@ -23,9 +23,10 @@ prost-types = "0.14"
 # angzarr-proto stays prost-only.
 prost-reflect = { version = "0.16", features = ["serde"] }
 # The JSONL format's records: serde structs (serde_json's own traits, with
-# their derive).
+# their derive). `float_roundtrip`: without it a `double` is read back up to a
+# digit off what was written.
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["float_roundtrip"] }
 
 [dev-dependencies]
 # The tests export MemoryStore, its snapshot put there by the contract

@@ -41,12 +41,15 @@
 //!   is.
 //! - **A payload that has no JSON is written raw** (the owner's
 //!   ruling): an `Any` of a type the pool names whose bytes do not decode
-//!   as it, or that holds a value proto3's JSON has no form for (an instant
-//!   before the year 0001, a duration past 10,000 years), wherever it sits, is `{"@type": type_url, "@undecodable":
+//!   as it, that holds a value proto3's JSON has no form for (an instant
+//!   before the year 0001, a duration past 10,000 years), or whose JSON would be
+//!   read back as other bytes (a field written twice, a `Value` with no kind, a map
+//!   not in the order of its keys), wherever it sits, is `{"@type": type_url, "@undecodable":
 //!   base64}`, its type URL and its stored bytes in base64 (as proto3
 //!   JSON writes `bytes`), never refusing the export nor dropping the
 //!   row; an import lands it byte for byte. Raw bytes that are not base64
-//!   refuse the import.
+//!   refuse the import. What is raw is carried as it is: a build whose fields are
+//!   renumbered reads it as its own bytes, not by name.
 //! - **A suspension is the runtime's operational state** (decision
 //!   14.165), never an event: carried so a store moved keeps what
 //!   suspended its handlers. It is no stream's, so the `end` counts it
@@ -70,7 +73,7 @@
 //! writes a header, `{"header": {"format": "angzarr-fold-digest",
 //! "schema_version": N}}`, then one line per stream, `{"cover": Cover,
 //! "head": "h", "state": Any}` ([`record::DigestLine`]), in the same JSON
-//! mapping, keys sorted. [`compare_digests`] decodes both through the
+//! mapping, keys sorted, whatever order the state's encoder gave a map. [`compare_digests`] decodes both through the
 //! descriptors and compares them stream by stream ([`DigestVerdict`]); it
 //! refuses a digest of another version. An aggregate that takes
 //! no snapshot (a marked-up aggregate with no `snapshot = ..`) has no form
@@ -92,8 +95,8 @@
 //! re-encode to its own bytes (prost drops a field it does not know: the
 //! row would lose it), an `Any` whose type no descriptor names, and a
 //! message holding a field its descriptor does not know, at any depth.
-//! An `Any` whose bytes do not decode as its type, or that holds a value which
-//! JSON has no form for, is no refusal: it is written raw.
+//! An `Any` whose bytes do not decode as its type, or that JSON does not give
+//! back, is no refusal: it is written raw.
 //! Business payloads are expanded through the descriptors the app gives
 //! ([`descriptor_pool`]), so the app's `FileDescriptorSet` is part of an
 //! export (D3 (a)).
