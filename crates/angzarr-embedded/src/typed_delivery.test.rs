@@ -755,7 +755,7 @@ fn a_refusal_paired_with_another_value_reads_as_its_own_bytes() {
     let angzarr_router::error::HandlerError::Refused(refusal) = refused else {
         panic!("a refusal: {refused:?}");
     };
-    let refused = crate::Rejected::of(refusal.into_packed());
+    let refused = crate::Rejected::of(crate::toys::plain(refusal.into_packed()));
     let read = refused.refusal::<Tally>().expect("a Tally");
     assert_eq!((read.by, read.made), (4, Made::Decoded));
     assert_eq!(refused.rejection::<Tally>(), Some(&value));

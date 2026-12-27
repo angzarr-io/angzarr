@@ -18,9 +18,9 @@ use angzarr_proto::v1::{CommandPage, DeliveryOutcome, FactPage, ReferenceBook, S
 use angzarr_proto_status::from_status;
 use angzarr_proto_transport_distributed::v1::{command_result, Accepted, CommandResult};
 use counter::{
-    bearing, command, command_of, commands, counted, cover, events, fact_of, from_sequence,
-    presenting, serve, since_a_time, AGGREGATE, LIMIT_REACHED, OTHER, OVERFLOW, READER, SEVEN,
-    WRITER,
+    a_format, bearing, command, command_of, commands, counted, cover, events, fact_of,
+    from_sequence, in_a_format, presenting, serve, since_a_time, AGGREGATE, LIMIT_REACHED, OTHER,
+    OVERFLOW, READER, SEVEN, WRITER,
 };
 use test_dir::TestDir;
 use tonic::Code;
@@ -362,11 +362,12 @@ async fn a_refused_command_is_answered_ok_with_its_typed_refusal() {
     let channel = support::uds(&harness.path).await;
 
     let answer = commands(&channel)
-        .handle(bearing(command_of(5, OVERFLOW, 1), WRITER))
+        .handle(bearing(in_a_format(command_of(5, OVERFLOW, 1)), WRITER))
         .await
         .expect("the call does not fail")
         .into_inner();
 
+    assert_eq!(answer.serialization, a_format());
     match answer.answer {
         Some(command_result::Answer::Refused(refusal)) => {
             assert_eq!(refusal.type_url, LIMIT_REACHED);

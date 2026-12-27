@@ -37,11 +37,12 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use angzarr_coordinator_base::Written;
 use angzarr_proto::ids::{callback_output_id, reaction_id, Placed};
 use angzarr_proto::v1::{
     command_page, fact_page, CommandBook, CommandPage, ComponentDescriptor, ComponentKind, Cover,
     DeleteStreamRequest, EventBook, EventMeta, EventRef, FactPage, Produced, ReferenceBook,
-    RefusedCommand, Sequence, StreamDeleted, StreamEnded, Uuid,
+    RefusedCommand, Sequence, Serialization, StreamDeleted, StreamEnded, Uuid,
 };
 use angzarr_proto::Any;
 use angzarr_router::cpb;
@@ -227,7 +228,7 @@ fn address(
     output: cpb::Output,
 ) -> Result<(Cover, OutputBody), CodedError> {
     use angzarr_proto::v1::reason_args as args;
-    let body = output_body(output.body)?;
+    let body = output_body(output.body, output.serialization)?;
     let output_type = type_name(&body.payload().type_url).to_string();
     if output_type == DeleteStreamRequest::full_name() {
         return delete_address(declared, trigger, (output.cover, body));
@@ -274,7 +275,7 @@ fn delete_address(
     let OutputBody::Command(payload) = &body else {
         return Err(malformed("body"));
     };
-    let request = <DeleteStreamRequest as prost::Message>::decode(&payload.value[..]);
+    let request = <DeleteStreamRequest as prost::Message>::decode(&payload.payload.value[..]);
     let request = request.map_err(|_| malformed("body"))?;
     let stream = request.stream.unwrap_or_default();
     let faults = [
@@ -293,11 +294,18 @@ fn delete_address(
 
 /// An output's `body`: one with neither arm ([`OutputNoBody`]) is its
 /// sender's bug.
-fn output_body(body: Option<cpb::output::Body>) -> Result<OutputBody, CodedError> {
+fn output_body(
+    body: Option<cpb::output::Body>,
+    serialization: Option<Serialization>,
+) -> Result<OutputBody, CodedError> {
     use coded_diagnostic::Diagnostic as _;
+    let written = |payload| Written {
+        payload,
+        serialization,
+    };
     match body {
-        Some(cpb::output::Body::Command(any)) => Ok(OutputBody::Command(any)),
-        Some(cpb::output::Body::Fact(any)) => Ok(OutputBody::Fact(any)),
+        Some(cpb::output::Body::Command(any)) => Ok(OutputBody::Command(written(any))),
+        Some(cpb::output::Body::Fact(any)) => Ok(OutputBody::Fact(written(any))),
         None => Err(CodedError::bug(OutputNoBody.code(), [])),
     }
 }
@@ -306,15 +314,15 @@ fn output_body(body: Option<cpb::output::Body>) -> Result<OutputBody, CodedError
 /// destination's Handle; a fact for its Record.
 #[derive(Clone, PartialEq, Debug)]
 pub(crate) enum OutputBody {
-    Command(angzarr_proto::Any),
-    Fact(angzarr_proto::Any),
+    Command(Written),
+    Fact(Written),
 }
 
 impl OutputBody {
     /// The payload, either arm.
     pub(crate) fn payload(&self) -> &angzarr_proto::Any {
         match self {
-            OutputBody::Command(any) | OutputBody::Fact(any) => any,
+            OutputBody::Command(written) | OutputBody::Fact(written) => &written.payload,
         }
     }
 }
@@ -445,15 +453,15 @@ impl<D: Aggregate> EventSource for D {
 /// The request a refusal callback is handed for `command`, as delivered,
 /// sent for `trigger` and refused with `refusal`.
 pub(crate) fn refusal_request(
-    refusal: &Any,
+    refusal: &Written,
     trigger: &EventBook,
     command: Option<CommandBook>,
 ) -> RefusedCommand {
     RefusedCommand {
         trigger: Some(trigger.clone()),
         command,
-        refusal: Some(refusal.clone()),
-        serialization: None,
+        refusal: Some(refusal.payload.clone()),
+        serialization: refusal.serialization.clone(),
     }
 }
 
@@ -768,24 +776,24 @@ fn stamped(
             let id = places.next(&cover, &body, &id);
             let correlation_id = correlation_id.clone();
             let input = match body {
-                OutputBody::Command(payload) => Input::Command(CommandBook {
+                OutputBody::Command(written) => Input::Command(CommandBook {
                     cover: Some(cover),
                     page: Some(CommandPage {
-                        payload: Some(payload),
+                        payload: Some(written.payload),
                         provenance: Some(command_page::Provenance::Produced(produced.clone())),
                         command_id: id,
                         correlation_id,
-                        serialization: None,
+                        serialization: written.serialization,
                     }),
                 }),
-                OutputBody::Fact(payload) => Input::Fact(ReferenceBook {
+                OutputBody::Fact(written) => Input::Fact(ReferenceBook {
                     cover: Some(cover),
                     page: Some(FactPage {
-                        payload: Some(payload),
+                        payload: Some(written.payload),
                         provenance: Some(fact_page::Provenance::Produced(produced.clone())),
                         fact_id: id,
                         correlation_id,
-                        serialization: None,
+                        serialization: written.serialization,
                     }),
                 }),
             };
@@ -841,10 +849,10 @@ pub(crate) fn compensation(
     catalog: &Catalog,
     refused: &Uuid,
     (trigger, trigger_meta): (&EventRef, &EventMeta),
-    fact: Any,
+    fact: Written,
 ) -> Result<Option<Order>, CodedError> {
     let cover = trigger.stream.clone().unwrap_or_default();
-    let payload_type = type_name(&fact.type_url).to_string();
+    let payload_type = type_name(&fact.payload.type_url).to_string();
     angzarr_coordinator_base::rules::output(declared.name, declared.sends, &payload_type)
         .map_err(super::route::verdict)?;
     if !catalog.takes_fact(&cover.aggregate, &payload_type) {

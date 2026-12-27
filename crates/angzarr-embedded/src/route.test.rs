@@ -93,7 +93,7 @@ fn a_refusal_goes_out_as_its_object_and_reads_back_keyed_by_its_type() {
     };
     assert_eq!(refusal.packed(), &object);
     assert_eq!(refusal.key(), "toy.meter.v1.MeterSealed");
-    let read = Rejected::of(object.clone());
+    let read = Rejected::of(crate::toys::plain(object.clone()));
     assert_eq!(read.code(), "toy.meter.v1.MeterSealed");
     assert!(read.args().is_empty(), "a refusal's object is its detail");
     assert_eq!(read.to_string(), "toy.meter.v1.MeterSealed");
@@ -167,10 +167,10 @@ fn a_stream_of_distinct_child_codes_leaks_nothing() {
     use coded_diagnostic::Diagnostic;
 
     let answered = |n: usize| {
-        let rejected = super::Rejected::of(Any {
+        let rejected = super::Rejected::of(crate::toys::plain(Any {
             type_url: format!("type.googleapis.com/child.v1.Refused{n}"),
             value: n.to_string().into_bytes().into(),
-        });
+        }));
         let shown = (
             rejected.to_string(),
             rejected.code().len(),
@@ -215,8 +215,8 @@ fn a_rejection_is_compared_and_shown_by_its_object_wherever_it_was_made() {
     let HandlerError::Refused(made) = super::rejection(short, of("toy-account-overdrawn")) else {
         panic!("a refusal");
     };
-    let made = super::Rejected::of(made.into_packed());
-    let of = |code: &str| super::Rejected::of(of(code));
+    let made = super::Rejected::of(crate::toys::plain(made.into_packed()));
+    let of = |code: &str| super::Rejected::of(crate::toys::plain(of(code)));
     let bare = of("toy-account-overdrawn");
     assert_eq!(bare, made, "the same refusal");
     assert_ne!(bare, of("toy-account-not-open"));

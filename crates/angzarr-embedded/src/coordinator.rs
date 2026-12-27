@@ -52,7 +52,7 @@ use std::sync::Arc;
 
 use angzarr_proto::v1::{
     event_page, ConflictMode, Cover, DeliveryOutcome, EventBook, EventMeta, EventPage, Sequence,
-    Snapshot, StreamEnded,
+    Serialization, Snapshot, StreamEnded,
 };
 use angzarr_router::cpb;
 use angzarr_router::error::{AngzarrReason, CodedError};
@@ -604,20 +604,26 @@ pub(crate) async fn decide(
             reported: answered.rules_version().to_string(),
         }));
     }
-    let (accepted, rules_version) = match answered {
+    let (
+        Kept {
+            answer,
+            serialization,
+        },
+        rules_version,
+    ) = match answered {
         Answer::Accepted(accepted, rules_version) => (accepted, rules_version),
         Answer::Refused(refusal, _) => {
-            if let Err(undeclared) = declared(command, registry, &refusal) {
+            if let Err(undeclared) = declared(command, registry, &refusal.payload) {
                 return Err(failed(command, undeclared));
             }
             return Err(Failure::Rejected(Rejected::of(refusal)));
         }
     };
-    if let Err(undeclared) = emitted(command, &request, registry, &accepted.events) {
+    if let Err(undeclared) = emitted(command, &request, registry, &answer.events) {
         return Err(failed(command, undeclared));
     }
-    commuting(command, registry, &accepted.events).map_err(kernel)?;
-    let mut accepted = accepted;
+    commuting(command, registry, &answer.events).map_err(kernel)?;
+    let mut accepted = answer;
     match registry.catalog().state(aggregate) {
         // Declaring no state, it is never snapshotted: a state answered
         // anyway is not checked, written or cached (decision 14.170).
@@ -635,6 +641,10 @@ pub(crate) async fn decide(
         }
     }
     let meta = request.context().event_meta(&rules_version);
+    let accepted = Kept {
+        answer: accepted,
+        serialization,
+    };
     let mut decided = stamped(accepted, rules_version, command.head, &meta);
     decided.history = history;
     Ok(decided)
@@ -708,8 +718,14 @@ fn commuting(command: &Contextual, registry: &Registry, events: &[Any]) -> Resul
 /// What a handler answered: accepted (its events and state, under the
 /// rules version it reported) or, for a command, refused.
 enum Answer {
-    Accepted(cpb::Accepted, String),
-    Refused(Any, String),
+    Accepted(Kept, String),
+    Refused(Written, String),
+}
+
+/// An answer's events and state, and how the bytes of all of them were made.
+struct Kept {
+    answer: cpb::Accepted,
+    serialization: Option<Serialization>,
 }
 
 impl Answer {
@@ -750,26 +766,35 @@ impl Request {
                 let response = response.map_err(|error| {
                     error.of_required(cpb::command_handler_service_calls::HANDLE)
                 })?;
-                match response.answer {
-                    Some(cpb::handle_response::Answer::Refused(refusal)) => {
-                        Answer::Refused(refusal, response.rules_version)
+                let (serialization, version) = (response.serialization, response.rules_version);
+                let answer = match response.answer {
+                    Some(cpb::handle_response::Answer::Refused(payload)) => {
+                        let refusal = Written {
+                            payload,
+                            serialization,
+                        };
+                        return Ok(Answer::Refused(refusal, version));
                     }
-                    Some(cpb::handle_response::Answer::Accepted(accepted)) => {
-                        Answer::Accepted(accepted, response.rules_version)
-                    }
-                    None => Answer::Accepted(cpb::Accepted::default(), response.rules_version),
-                }
+                    Some(cpb::handle_response::Answer::Accepted(accepted)) => accepted,
+                    None => cpb::Accepted::default(),
+                };
+                let accepted = Kept {
+                    answer,
+                    serialization,
+                };
+                Answer::Accepted(accepted, version)
             }
             Request::Record(request) => {
                 let response = handler.record(request, Deadline::NONE).await?;
-                Answer::Accepted(
-                    response.accepted.unwrap_or_default(),
-                    response.rules_version,
-                )
+                let accepted = Kept {
+                    answer: response.accepted.unwrap_or_default(),
+                    serialization: response.serialization,
+                };
+                Answer::Accepted(accepted, response.rules_version)
             }
         };
         if let Answer::Accepted(accepted, _) = &answer {
-            payload::encode(&accepted.events);
+            payload::encode(&accepted.answer.events);
         }
         Ok(answer)
     }
@@ -794,25 +819,29 @@ fn failed(command: &Contextual, error: CodedError) -> Failure<Rejected> {
 /// them, under the rules version it reported. The one that ends the stream,
 /// always the last ([`emitted`]), is recorded as an end is, and no snapshot
 /// covers it.
-fn stamped(accepted: cpb::Accepted, rules_version: String, head: u64, meta: &EventMeta) -> Decided {
+fn stamped(accepted: Kept, rules_version: String, head: u64, meta: &EventMeta) -> Decided {
+    let Kept {
+        answer,
+        serialization,
+    } = accepted;
     let pages: Vec<EventPage> = (head..)
-        .zip(accepted.events)
+        .zip(answer.events)
         .map(|(sequence, event)| match type_name(&event.type_url) {
             name if name == StreamEnded::full_name() => ends::page(sequence, meta.clone()),
             _ => EventPage {
                 body: Some(angzarr_proto::v1::event_page::Body::Event(event)),
                 meta: Some(meta.clone()),
                 sequence: Some(Sequence::at(sequence)),
-                serialization: None,
+                serialization: serialization.clone(),
             },
         })
         .collect();
-    let snapshot = match (pages.last(), accepted.state) {
+    let snapshot = match (pages.last(), answer.state) {
         (Some(last), Some(state)) if !ends::is(last) => Some(Snapshot {
             sequence: last.sequence,
             state: Some(state),
             rules_version,
-            serialization: None,
+            serialization,
         }),
         _ => None,
     };
@@ -951,11 +980,14 @@ pub(crate) async fn forward(
         }
     };
     let answered = within(limit, command.cover(), route::guarded(sending)).await;
-    match answered.map(|result| result.answer) {
-        Ok(Some(command_result::Answer::Refused(refusal))) => {
-            Err(Failure::Rejected(Rejected::of(refusal)))
+    match answered.map(|result| (result.answer, result.serialization)) {
+        Ok((Some(command_result::Answer::Refused(payload)), serialization)) => {
+            Err(Failure::Rejected(Rejected::of(Written {
+                payload,
+                serialization,
+            })))
         }
-        Ok(answer) => {
+        Ok((answer, _)) => {
             // An answer with neither arm is accepted with nothing.
             let accepted = match answer {
                 Some(command_result::Answer::Accepted(accepted)) => accepted,

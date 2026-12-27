@@ -111,17 +111,21 @@ impl<R: Stores<Key = ()>> CommandHandlerCoordinatorService for App<R> {
     ) -> BoxFuture<'a, Result<CommandResult, CodedError>> {
         Box::pin(async move {
             let call = App::handle(self, book.clone());
-            let answer = match within(self.time(), deadline, call).await? {
+            Ok(match within(self.time(), deadline, call).await? {
                 Answer::Accepted(handled) => {
-                    command_result::Answer::Accepted(accepted(&handled, book.cover.clone()))
+                    let accepted = accepted(&handled, book.cover.clone());
+                    CommandResult {
+                        answer: Some(command_result::Answer::Accepted(accepted)),
+                        serialization: None,
+                    }
                 }
                 Answer::Refused(rejected) => {
-                    command_result::Answer::Refused(rejected.refusal_object().clone())
+                    let refusal = rejected.written();
+                    CommandResult {
+                        answer: Some(command_result::Answer::Refused(refusal.payload)),
+                        serialization: refusal.serialization,
+                    }
                 }
-            };
-            Ok(CommandResult {
-                answer: Some(answer),
-                serialization: None,
             })
         })
     }
@@ -135,17 +139,21 @@ impl<R: Stores<Key = ()>> CommandHandlerCoordinatorService for App<R> {
             let book = request.command.clone().unwrap_or_default();
             let cover = book.cover.clone();
             let call = App::handle_sync(self, book, &request.handlers);
-            let answer = match within(self.time(), deadline, call).await? {
+            Ok(match within(self.time(), deadline, call).await? {
                 Answer::Accepted(synced) => {
-                    command_sync_result::Answer::Accepted(accepted_sync(synced, cover))
+                    let accepted = accepted_sync(synced, cover);
+                    CommandSyncResult {
+                        answer: Some(command_sync_result::Answer::Accepted(accepted)),
+                        serialization: None,
+                    }
                 }
                 Answer::Refused(rejected) => {
-                    command_sync_result::Answer::Refused(rejected.refusal_object().clone())
+                    let refusal = rejected.written();
+                    CommandSyncResult {
+                        answer: Some(command_sync_result::Answer::Refused(refusal.payload)),
+                        serialization: refusal.serialization,
+                    }
                 }
-            };
-            Ok(CommandSyncResult {
-                answer: Some(answer),
-                serialization: None,
             })
         })
     }

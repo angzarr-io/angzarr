@@ -660,6 +660,14 @@ pub fn handlers<D: Toy>() -> impl FnOnce(AggregateDispatch<D::State>) -> Aggrega
     }
 }
 
+/// `payload`, written as Protobuf's bytes.
+pub fn plain(payload: crate::Any) -> angzarr_coordinator_base::Written {
+    angzarr_coordinator_base::Written {
+        payload,
+        serialization: None,
+    }
+}
+
 /// Toy `D`'s decision on command `any` over `state`, as the router hands
 /// it: its events, or its refusal.
 fn decided<D: Toy>(

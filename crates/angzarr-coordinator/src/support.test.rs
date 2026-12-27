@@ -321,7 +321,7 @@ mod endpoint {
     use std::collections::BTreeSet;
     use std::sync::Mutex;
 
-    use angzarr_coordinator_base::{Answer, Answered, Code, CodedError, Refusal};
+    use angzarr_coordinator_base::{Answer, Answered, Code, CodedError, Refusal, Written};
     use angzarr_ports::BoxFuture;
     use angzarr_proto::v1::{CommandBook, EventBook, ReferenceBook, Uuid};
 
@@ -407,7 +407,10 @@ mod endpoint {
             };
             self.handled.lock().unwrap().push(book);
             match page.payload {
-                Some(payload) if payload.type_url == REFUSED => Answer::Refused(payload),
+                Some(payload) if payload.type_url == REFUSED => Answer::Refused(Written {
+                    payload,
+                    serialization: page.serialization,
+                }),
                 _ => Answer::Accepted(self.answer(page.command_id.as_ref(), events)),
             }
         }

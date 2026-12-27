@@ -1,4 +1,4 @@
-use angzarr_proto::v1::{Cover, DeliveryOutcome, EventBook, Sequence};
+use angzarr_proto::v1::{Cover, DeliveryOutcome, EventBook, Sequence, Serialization};
 
 use angzarr_proto::Any;
 
@@ -48,10 +48,15 @@ fn an_unreported_answer_is_unspecified() {
     );
 }
 
-fn refusal() -> Any {
-    Any {
-        type_url: "type.googleapis.com/test.v1.InsufficientFunds".to_string(),
-        value: vec![1].into(),
+fn refusal() -> Written {
+    Written {
+        payload: Any {
+            type_url: "type.googleapis.com/test.v1.InsufficientFunds".to_string(),
+            value: vec![1].into(),
+        },
+        serialization: Some(Serialization {
+            format: "a-format".to_string(),
+        }),
     }
 }
 

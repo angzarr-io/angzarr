@@ -44,18 +44,19 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use angzarr_bus::event_hub::{StreamKey, Turned};
+use angzarr_coordinator_base::Written;
 use angzarr_ports::{BoxFuture, SignedDuration, StoreError, StreamRef, Time, TimeLimit};
 use angzarr_proto::v1::handler_result::Outcome;
 use angzarr_proto::v1::{
     reason_args, AlreadyHandled, AngzarrReason, Cover, EventBook, EventPage, HandlerAnswer,
     HandlerResult, SentMessage, Uuid,
 };
-use angzarr_proto::Any;
 use angzarr_router::error::{Code, CodedError};
 use angzarr_router::Deadline;
 
 use super::answer::Handled;
 use super::attempts::reason;
+use super::check::Identified;
 use super::error::{cover_text, KernelError};
 use super::event_handler::{coded, Answered};
 use super::event_handlers::Runs;
@@ -308,31 +309,28 @@ impl Hearers {
         self.recorded = pages;
     }
 
-    /// The message in hand, `payload` to the stream `cover`, was answered:
+    /// The message in hand, `message`, was answered:
     /// `refused` so, or it recorded what it did.
-    pub(crate) fn answered(&mut self, (cover, payload): (&Cover, &Any), refused: Option<Any>) {
+    pub(crate) fn answered(&mut self, message: &Identified, refused: Option<Written>) {
         let recorded = std::mem::take(&mut self.recorded);
         let at = recorded.iter().map(EventPage::plain_sequence);
         self.told.back.extend(at);
+        let (refused, refused_serialization) = match refused {
+            Some(refusal) => (Some(refusal.payload), refusal.serialization),
+            None => (None, None),
+        };
         self.told.answer.sent.push(SentMessage {
-            cover: Some(cover.clone()),
-            payload: Some(payload.clone()),
             recorded,
             refused,
-            refused_serialization: None,
-            serialization: None,
+            refused_serialization,
+            ..sent(message)
         });
     }
 
-    /// `payload` is to be sent to the stream `cover`, and nobody waits for its
-    /// answer.
-    pub(crate) fn decided(&mut self, (cover, payload): (&Cover, &Any)) {
+    /// `message` is to be sent, and nobody waits for its answer.
+    pub(crate) fn decided(&mut self, message: &Identified) {
         self.told.away = true;
-        self.told.answer.sent.push(SentMessage {
-            cover: Some(cover.clone()),
-            payload: Some(payload.clone()),
-            ..SentMessage::default()
-        });
+        self.told.answer.sent.push(sent(message));
     }
 
     /// They are told.
@@ -345,6 +343,17 @@ impl Hearers {
             };
             one.hear(&self.handler, self.sequence, told);
         }
+    }
+}
+
+/// `message` as those who wait are told that it was sent.
+fn sent(message: &Identified) -> SentMessage {
+    let written = message.written();
+    SentMessage {
+        cover: Some(message.cover().clone()),
+        payload: Some(written.payload),
+        serialization: written.serialization,
+        ..SentMessage::default()
     }
 }
 

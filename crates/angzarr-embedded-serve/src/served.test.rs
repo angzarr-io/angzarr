@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use angzarr_coordinator::angzarr_coordinator_base::{Answer, Code};
+use angzarr_coordinator::angzarr_coordinator_base::{Answer, Code, Written};
 use angzarr_coordinator::{Commands, Exposure, Reach, Served};
 use angzarr_embedded::angzarr_router::cpb;
 use angzarr_embedded::angzarr_router::cpb::{CommandHandlerService, ProjectorService};
@@ -258,6 +258,14 @@ pub(crate) fn fact(n: u8) -> ReferenceBook {
     }
 }
 
+/// The refusal of a table that is full.
+fn refused_full<A>() -> Answer<A> {
+    Answer::Refused(Written {
+        payload: any(TABLE_FULL),
+        serialization: None,
+    })
+}
+
 /// The payload type names of `pages`.
 fn types(pages: &[EventPage]) -> Vec<String> {
     pages
@@ -292,7 +300,7 @@ async fn a_command_is_handled_by_the_app_accepted_or_refused() {
     );
 
     let refused = served.handle(command(2, OVERFILL)).await.expect("answered");
-    assert_eq!(refused, Answer::Refused(any(TABLE_FULL)));
+    assert_eq!(refused, refused_full());
     assert!(app.events(&cover(2)).await.unwrap().is_empty());
 }
 
@@ -376,7 +384,7 @@ async fn handle_sync_answers_the_named_projectors_results() {
     assert_eq!(projectors(&synced.results), [SUMMARY]);
 
     let refused = served.handle_sync(command(2, OVERFILL), twice).await;
-    assert_eq!(refused.expect("answered"), Answer::Refused(any(TABLE_FULL)));
+    assert_eq!(refused.expect("answered"), refused_full());
 
     let none = served.handle_sync(command(3, SEAT), Vec::new()).await;
     let none = none.expect_err("no projector named");

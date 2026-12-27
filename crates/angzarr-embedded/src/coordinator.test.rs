@@ -2589,3 +2589,30 @@ mod undecoded_by_the_logic {
         assert_eq!(pages(&store, &cover("order", 1)).len(), 4);
     }
 }
+
+/// Why: the events and the snapshot of one answer are read again years later, by
+/// code that must know how their bytes were made; a snapshot that did not say it
+/// would be read as Protobuf's.
+#[test]
+fn an_answers_events_and_state_are_kept_as_they_were_written() {
+    let any = |name: &str| crate::Any {
+        type_url: format!("type.googleapis.com/toy.v1.{name}"),
+        ..Default::default()
+    };
+    let serialization = Some(crate::v1::Serialization {
+        format: "a-format".to_string(),
+    });
+    let answer = super::Kept {
+        answer: angzarr_router::cpb::Accepted {
+            events: vec![any("Done"), any("Done")],
+            state: Some(any("State")),
+        },
+        serialization: serialization.clone(),
+    };
+    let decided = super::stamped(answer, "1".to_string(), 0, &Default::default());
+    let events = decided.pages.into_iter().map(|page| page.serialization);
+    let kept: Vec<_> = events
+        .chain(decided.snapshot.map(|snapshot| snapshot.serialization))
+        .collect();
+    assert_eq!(kept, vec![serialization; 3]);
+}

@@ -174,7 +174,8 @@ impl CommandHandlerService for OfDesk {
             Ok(cpb::HandleResponse {
                 answer: Some(decided.await?),
                 rules_version: "1".to_string(),
-                serialization: None,
+                // As the message was written.
+                serialization: page.serialization,
             })
         })
     }
@@ -195,7 +196,8 @@ impl CommandHandlerService for OfDesk {
             Ok(cpb::RecordResponse {
                 accepted: Some(accepted),
                 rules_version: "1".to_string(),
-                serialization: None,
+                // As the message was written.
+                serialization: page.serialization,
             })
         })
     }
@@ -410,7 +412,7 @@ impl Rule {
         Fails::next(&self.fails_told)?;
         Ok(cpb::HandleRefusalResponse {
             compensation,
-            serialization: None,
+            serialization: refused.serialization.clone(),
         })
     }
 
