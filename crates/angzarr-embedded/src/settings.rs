@@ -243,6 +243,10 @@ impl Settings {
     /// It is a fixed instant, the same at every start of the application. The time of
     /// each start in its place passes over whatever was recorded while the application
     /// was down, of each stream new to the component.
+    ///
+    /// **Warning:** give it before the component first runs. Given later, a stream whose
+    /// very first event for that component is on the DLQ, and older than `start`, counts
+    /// as new: that event is passed over, and is never handled. Nothing prevents it.
     pub fn component_handles_from(
         mut self,
         component: impl Into<String>,

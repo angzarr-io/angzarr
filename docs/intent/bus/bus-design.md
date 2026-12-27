@@ -86,6 +86,9 @@ at its first event, so a new handler acts on history too. The platform can give 
 time** of its own, a fixed date, the same at every start; then a stream begins at the first event recorded at that date or
 after it. A projector has none: it needs the whole history.
 
+**Warning.** Give a start time before the handler first runs. Given later, a stream whose very first event for that handler is
+on the DLQ, and older than the start time, counts as new: that event is passed over, and is never handled. Nothing prevents it.
+
 **When it counts as handled.** The handler has answered, and each message it sent was answered by its target, a
 delete too. So a later event's message cannot overtake an earlier one's. After each event the coordinator sees
 to a caller who waits for that stream, if there is one. If something else moved the position meanwhile, the answer is not saved, and the

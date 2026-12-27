@@ -201,6 +201,10 @@ impl<R: Stores> AppBuilder<R> {
     /// whole history. A stream that it has begun goes on from its position. Any other
     /// name is refused at start ([`Misconfigured::UnknownComponent`]), a projector's
     /// too, which needs the whole history.
+    ///
+    /// **Warning:** give it before the component first runs. Given later, a stream whose
+    /// very first event for that component is on the DLQ, and older than `start`, counts
+    /// as new: that event is passed over, and is never handled. Nothing prevents it.
     pub fn component_handles_from(
         mut self,
         component: impl Into<String>,

@@ -108,6 +108,37 @@ async fn the_first_event_handed_can_leave_a_dead_letter() {
     assert_eq!((world.position(POLICY), world.letters()), (4, vec![]));
 }
 
+/// Why (ruling 586): the warning that a start time is given before the policy first
+/// runs. Nothing prevents what this shows, a cost that was accepted: only the DLQ
+/// knows that the policy began this stream, and no part but the bus asks the DLQ. Who
+/// gives the start time later is told where it is documented that the event is lost.
+#[tokio::test(start_paused = true)]
+async fn given_later_it_passes_over_a_first_event_that_is_on_the_dlq() {
+    let failed = Scripted::failing([bug()]);
+    let before = World::reacting(&failed);
+    let hub = before.hub(POLICY);
+    before.commit(1).await;
+    hub.quiet().await;
+    assert_eq!((failed.handed(), before.letters().len()), (vec![0], 1));
+    drop(hub);
+
+    let policy = Scripted::default();
+    let world = World {
+        store: before.store,
+        ..beginning(&policy, 10)
+    };
+    let hub = world.hub(POLICY);
+    world.commit(2).await;
+    world.commit(10).await;
+    hub.quiet().await;
+    assert_eq!(
+        policy.handed(),
+        [2],
+        "neither the one that failed nor the next"
+    );
+    assert_eq!((world.position(POLICY), world.letters()), (3, vec![]));
+}
+
 /// Why (BUS-FEED-004): the event that a message brings costs no read of the store. A
 /// start time leaves that so for every stream that began since; and what is older is
 /// looked for once, however long the history is.
