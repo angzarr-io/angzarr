@@ -55,13 +55,15 @@ pub const WAL_ATTEMPTS: usize = 20;
 /// store's guarantees were written for.
 #[derive(Clone, Debug)]
 pub struct Settings {
-    /// Connections for the store's calls ([`CONNECTIONS`]).
+    /// Connections for the store's calls ([`CONNECTIONS`]). Zero is refused
+    /// at open ([`StoreError::ZeroSetting`]).
     pub connections: u32,
-    /// Read-only connections for its read units ([`READERS`]).
+    /// Read-only connections for its read units ([`READERS`]). Zero is refused
+    /// as zero connections are.
     pub readers: u32,
     /// SQLite's busy timeout on every connection, and how long a call
-    /// waits for one of a pool's connections ([`BUSY_TIMEOUT`]); a negative
-    /// one is none.
+    /// waits for one of a pool's connections ([`BUSY_TIMEOUT`]). Zero, as a
+    /// negative one is, is refused as zero connections are.
     pub busy_timeout: SignedDuration,
     /// Tries at moving a file into WAL ([`WAL_ATTEMPTS`]).
     pub wal_attempts: usize,
@@ -88,6 +90,25 @@ impl Settings {
     /// The busy timeout, as sqlx takes it.
     pub(crate) fn waits(&self) -> Duration {
         TimeLimit::from(self.busy_timeout).into()
+    }
+
+    /// The busy timeout ([`Settings::waits`]) that a store's connections are made
+    /// with. Refused at zero: no connection would be waited for as long as it
+    /// takes to make it.
+    fn waiting(&self) -> Result<Duration, StoreError> {
+        let wait = self.waits();
+        nonzero("busy_timeout", wait.is_zero())?;
+        Ok(wait)
+    }
+}
+
+/// `setting`, refused where it is `zero`.
+fn nonzero(setting: &str, zero: bool) -> Result<(), StoreError> {
+    match zero {
+        true => Err(StoreError::ZeroSetting {
+            setting: setting.to_string(),
+        }),
+        false => Ok(()),
     }
 }
 
@@ -213,6 +234,9 @@ pub struct BackupTarget {
 /// nothing pending, and a new one, take no backup. Settings that refuse
 /// migrations ([`Migrate::Refuse`]) refuse a store with any pending
 /// ([`StoreError::MigrationsPending`]), untouched.
+///
+/// Refused, no file made: a setting of zero with which a store would never
+/// answer ([`StoreError::ZeroSetting`]).
 ///
 /// Refused, and left as it was: a store a newer build migrated
 /// (`angzarr-ports-store-newer-than-build`), one a migration failed in
@@ -381,13 +405,16 @@ pub async fn wire_stamp_at(
 
 /// Every connection to the file `options` opens, made now: the calls'
 /// pool, the read units' read-only pool, and the watch's one, sized and
-/// waited for as `settings` say; backups written as `backups` says.
+/// waited for as `settings` say; backups written as `backups` says. Refused
+/// before any is made: settings that are zero where a store needs one.
 pub(crate) async fn file(
     options: SqliteConnectOptions,
     backups: Backups,
     settings: &Settings,
 ) -> Result<SqliteConnections, StoreError> {
-    let wait = settings.waits();
+    let wait = settings.waiting()?;
+    nonzero("connections", settings.connections == 0)?;
+    nonzero("readers", settings.readers == 0)?;
     #[cfg(test)]
     let opened = Arc::new(AtomicU64::new(0));
     let make = |max, options| {
@@ -418,7 +445,7 @@ pub(crate) async fn memory(
     let opened = Arc::new(AtomicU64::new(0));
     let only = held(
         1,
-        settings.waits(),
+        settings.waiting()?,
         options,
         #[cfg(test)]
         Arc::clone(&opened),

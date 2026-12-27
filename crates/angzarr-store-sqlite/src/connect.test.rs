@@ -8,10 +8,13 @@ use angzarr_ports::SignedDuration;
 use sqlx::sqlite::SqlitePool;
 
 use angzarr_ports::contract::{append, main_stream, page, put_snapshot, snapshot};
-use angzarr_ports::{EventStore, Write};
+use angzarr_ports::{EventStore, Recovery, StoreError, Write};
 
-use super::{to_write, Journal, Settings, BUSY_TIMEOUT, CONNECTIONS, READERS, WAL_ATTEMPTS};
-use crate::test_database::{database, holding, open};
+use super::{
+    in_memory, to_read, to_write, Journal, Settings, BUSY_TIMEOUT, CONNECTIONS, READERS,
+    WAL_ATTEMPTS,
+};
+use crate::test_database::{database, holding, open, real};
 use crate::{SqliteConnections, SqliteStore};
 
 /// `sql`'s one integer answer, on a connection of `pool`.
@@ -49,6 +52,52 @@ async fn the_hosts_settings_size_the_pools_and_make_each_connection() {
         assert_eq!(answer(pool, "PRAGMA cache_size").await, -1234);
     }
     held.close().await;
+}
+
+/// Why: a busy timeout of zero is also a wait of zero for one of the store's
+/// connections, so no file would open, a free one included, and the answer would be
+/// one that passes, tried again for ever; no connection at all, for calls or for
+/// read units, would be a panic. Each is refused at the open, by name and for good,
+/// and makes no file. A negative timeout is none, as zero is.
+#[tokio::test]
+async fn a_setting_of_zero_that_never_works_is_refused_by_name() {
+    let waits = |busy_timeout| Settings {
+        busy_timeout,
+        ..Settings::default()
+    };
+    let (none, negative) = (SignedDuration::ZERO, SignedDuration::from_secs(-1));
+    let no_calls = Settings {
+        connections: 0,
+        ..Settings::default()
+    };
+    let no_readers = Settings {
+        readers: 0,
+        ..Settings::default()
+    };
+    let zeros = [
+        ("busy_timeout", waits(none)),
+        ("busy_timeout", waits(negative)),
+        ("connections", no_calls),
+        ("readers", no_readers),
+    ];
+    let made = database();
+    let held = to_write(&made, &Settings::default()).await.unwrap();
+    held.close().await;
+    for (setting, settings) in zeros {
+        let refusal = StoreError::ZeroSetting {
+            setting: setting.to_string(),
+        };
+        assert_eq!(refusal.recovery(), Recovery::Invalid);
+        let path = database();
+        let written = to_write(&path, &settings).await.map(drop);
+        assert_eq!(written, Err(refusal.clone()), "to write");
+        assert!(!path.exists(), "{setting}: no file made");
+        let read = to_read(&real(), &made, &settings).await.map(drop);
+        assert_eq!(read, Err(refusal), "to read");
+    }
+    let refused = in_memory(&waits(none)).await.map(drop);
+    let named = |e| matches!(e, StoreError::ZeroSetting { setting } if setting == "busy_timeout");
+    assert!(refused.is_err_and(named), "in memory");
 }
 
 /// `PRAGMA secure_delete` as each connection a store made with `settings`
