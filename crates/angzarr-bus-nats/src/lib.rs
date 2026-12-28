@@ -211,16 +211,18 @@ mod subject;
 
 use std::sync::Arc;
 
-use angzarr_bus::event_hub::Prefetch;
+use angzarr_bus::event_hub::{AnyFeed, Feeds, Prefetch};
 use angzarr_bus::{Publish, Scope, Time};
 use angzarr_proto::time::{SignedDuration, TimeLimit};
 use angzarr_proto::v1::{Cover, EventPage};
+use angzarr_proto::BoxFuture;
 use async_nats::connection::State;
 use async_nats::jetstream::consumer::{pull, AckPolicy, DeliverPolicy};
 use async_nats::jetstream::context::{PublishAckFuture, PublishError, PublishErrorKind};
 pub use async_nats::jetstream::stream::StorageType;
 use async_nats::jetstream::stream::{self, DiscardPolicy};
 use async_nats::jetstream::{self, message::PublishMessage, ErrorCode};
+use coded_diagnostic::Report;
 use prost::Message as _;
 
 pub use durable::{DurableFeed, Ticket};
@@ -360,6 +362,21 @@ impl Default for Settings {
 pub struct NatsTransport {
     context: jetstream::Context,
     settings: Settings,
+}
+
+/// The feed of each handler ([`NatsTransport::feed`]), its consumer named as it is.
+impl Feeds for NatsTransport {
+    fn open<'a>(
+        &'a self,
+        component: &'a str,
+        scope: &'a Scope,
+        time: Arc<dyn Time>,
+    ) -> BoxFuture<'a, Result<AnyFeed, Report>> {
+        Box::pin(async move {
+            let opened = self.feed(component, scope, time).await;
+            (opened.map(AnyFeed::new)).map_err(|error| Report::of(&error))
+        })
+    }
 }
 
 /// Its settings: the context shows nothing of use.

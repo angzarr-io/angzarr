@@ -150,6 +150,7 @@
 //!
 //! [sequential convoy]: https://github.com/angzarr-io/angzarr/blob/main/docs/prior-art.md#sequential-convoy
 
+mod any_feed;
 mod events;
 mod feed;
 mod key;
@@ -175,6 +176,7 @@ use crate::{RetryPolicy, StopHandle};
 /// Why a store fails the hub that does not hold the event to be handed next.
 const MISSING: &str = coded_diagnostic::code!("predecessor-missing");
 
+pub use any_feed::{AnyFeed, AnyTicket, Feeds};
 pub use events::Events;
 pub use feed::{Answer, Brought, Feed, Notice, Prefetch, Unreadable};
 pub use key::StreamKey;
@@ -203,6 +205,18 @@ pub trait Handler: MaybeSend + MaybeSync + 'static {
     /// that is kept, at every turn. Nothing tells of its end: the stream is
     /// read again with its next event, or when somebody asks for it.
     fn paused<'a>(&'a self, stream: &'a StreamKey) -> BoxFuture<'a, Result<bool, StoreError>>;
+
+    /// The hub was told that `stream` is deleted, by its event at `at`, and the handler,
+    /// paused on it at `position`, is not handed that. What it keeps of the events
+    /// before is to go all the same, where no store does that for it. By default nothing.
+    fn deleted<'a>(
+        &'a self,
+        stream: &'a StreamKey,
+        (position, at): (u64, u64),
+    ) -> BoxFuture<'a, Result<(), StoreError>> {
+        let _ = (stream, position, at);
+        Box::pin(std::future::ready(Ok(())))
+    }
 
     /// The handler's whole step for `book`: its business code, with its short
     /// tries, its outputs, and its one write, which holds

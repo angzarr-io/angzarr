@@ -43,7 +43,7 @@ use angzarr_bus::event_hub::{
 use angzarr_bus::{Failed, Outcome, Report};
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::{
-    tombstone, Backoff, BoxFuture, DeadLetterStore, FailedEvent, Purge, Time, Write,
+    tombstone, Backoff, BoxFuture, DeadLetterStore, FailedEvent, Mark, Purge, Time, Write,
 };
 use angzarr_proto::v1::{AngzarrReason, ComponentKind, Cover, EventPage};
 use angzarr_router::error::{Code, CodedError};
@@ -64,6 +64,7 @@ use super::open_calls::Step;
 use super::projector::project_request;
 use super::registry::PolicyEntry;
 use super::route;
+use super::sources::Sources;
 use super::start_time::StartTime;
 use super::store::{Store, StoreError};
 use super::suspension;
@@ -295,8 +296,40 @@ impl<S: Store + Purge + DeadLetterStore + 'static> EventHandler<S> {
     /// next turn finds it there ([`StartTime::passes`]).
     async fn passes(&self, stream: &StreamKey, page: &EventPage) -> Result<bool, StoreError> {
         match &self.start {
-            Some(start) => start.passes(&*self.store, stream, page).await,
+            Some(start) => {
+                let events = Sources::new(&*self.store, &self.kernel);
+                start.passes(&events, stream, page).await
+            }
             None => Ok(false),
+        }
+    }
+
+    fn is_elsewhere(&self, stream: &StreamKey) -> bool {
+        let registry = self.kernel.registry();
+        registry.elsewhere(&stream.cover().aggregate).is_some()
+    }
+
+    /// Where `page`, the first of `book`, is a delete that another process made of
+    /// events which this handler was not past: its position at the delete, which is to
+    /// be saved before the delete is handed ([`Self::forgotten`]).
+    fn mark_of_the_deleted<'a>(&self, book: &'a Book, page: &EventPage) -> Option<Mark<'a>> {
+        if !tombstone::is(page) || !self.is_elsewhere(&book.stream) {
+            return None;
+        }
+        let mark = book.mark(page.plain_sequence())?;
+        mark.moves().then_some(mark)
+    }
+
+    /// `deleted` saved, the handler's position moved to a delete that another process
+    /// made: its dead letter of an event before that goes with it, whatever becomes of
+    /// the delete here. The process that deletes a stream of its own store wipes it
+    /// there; this store hears of it by the event alone. A copy that is at such an
+    /// event now can keep no dead letter of it any more: its write is refused.
+    async fn forgotten(&self, deleted: Mark<'_>) -> Result<(), StoreError> {
+        match self.positions.save(&[deleted]).await {
+            // Another copy was here first, and the stream is looked at again.
+            Err(error) if matches!(error.first(), StoreError::PositionMoved { .. }) => Ok(()),
+            saved => saved,
         }
     }
 
@@ -501,9 +534,12 @@ impl<S: Store + Purge + DeadLetterStore + 'static> EventHandler<S> {
         stored: &EventPage,
         (attempts, tried): (&Attempts<'_>, Tried),
     ) -> Handled<Answered> {
-        // The hub was told that the event is deleted: the store refuses its dead letter,
-        // which is logged as any write refused is.
+        // Where the hub was told that the event is deleted, the store refuses its dead
+        // letter, which is logged as any write refused is; but only of its own streams.
         let mark = book.mark(book.next());
+        if mark.is_none() && self.is_elsewhere(&book.stream) {
+            return Handled::Moved;
+        }
         let position = mark.map_or(attempts.sequence, |mark| match &self.start {
             Some(start) => start.expected(&mark),
             None => mark.expected,
@@ -622,6 +658,24 @@ impl<S: Store + Purge + DeadLetterStore + 'static> Handler for EventHandler<S> {
         Box::pin(suspension::holds(&*self.store, self.name(), stream.at()))
     }
 
+    fn deleted<'a>(
+        &'a self,
+        stream: &'a StreamKey,
+        (position, at): (u64, u64),
+    ) -> BoxFuture<'a, Result<(), StoreError>> {
+        Box::pin(async move {
+            if !self.is_elsewhere(stream) {
+                return Ok(());
+            }
+            let mark = Mark {
+                stream: stream.at(),
+                expected: position,
+                next: at,
+            };
+            self.forgotten(mark).await
+        })
+    }
+
     fn handle(&self, book: Book) -> BoxFuture<'_, Handled<Answered>> {
         Box::pin(async move {
             if let Err(full) = self.writable(&book.stream, None).await {
@@ -635,6 +689,12 @@ impl<S: Store + Purge + DeadLetterStore + 'static> Handler for EventHandler<S> {
                 Ok(false) => {}
                 Ok(true) => return Handled::Moved,
                 Err(error) => return Handled::Away(self.coded(&error), 1),
+            }
+            if let Some(deleted) = self.mark_of_the_deleted(&book, page) {
+                return match self.forgotten(deleted).await {
+                    Ok(()) => Handled::Moved,
+                    Err(error) => Handled::Away(self.coded(&error), 1),
+                };
             }
             book.begun();
             if let Some(held) = self.held_by_a_call(&book, page) {

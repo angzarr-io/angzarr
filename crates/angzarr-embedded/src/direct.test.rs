@@ -446,9 +446,9 @@ impl PolicyService for Rule {
         _: Deadline,
     ) -> crate::angzarr_router::send::BoxFuture<'a, Result<cpb::ReactResponse, CodedError>> {
         Box::pin(async move {
-            let outputs = self.reacts_to(req.events.as_ref())?;
+            let outputs = self.reacts_to(req.events.as_ref());
             self.worked().await;
-            Ok(cpb::ReactResponse { outputs })
+            Ok(cpb::ReactResponse { outputs: outputs? })
         })
     }
 
@@ -469,9 +469,9 @@ impl cpb::ReactorService for Rule {
         _: Deadline,
     ) -> crate::angzarr_router::send::BoxFuture<'a, Result<cpb::ReactorResponse, CodedError>> {
         Box::pin(async move {
-            let outputs = self.reacts_to(req.trigger.as_ref())?;
+            let outputs = self.reacts_to(req.trigger.as_ref());
             self.worked().await;
-            Ok(cpb::ReactorResponse { outputs })
+            Ok(cpb::ReactorResponse { outputs: outputs? })
         })
     }
 
@@ -622,6 +622,11 @@ impl Live {
         for task in tasks {
             let _ended = task.await;
         }
+    }
+
+    /// Its host stops it, and waits for nothing.
+    pub(super) async fn stops(&self) {
+        self.handlers.shutdown(Duration::ZERO).await;
     }
 
     /// Everything the events led to is done, or is held for good: a wait that

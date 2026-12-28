@@ -588,6 +588,7 @@ impl Coordinator {
                     Report::Suspended { subscription } => {
                         locked(&alerted).push(subscription.to_string());
                     }
+                    Report::Disconnected { .. } => {}
                 }
             }),
             policies: Vec::new(),

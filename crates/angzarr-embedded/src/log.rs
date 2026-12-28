@@ -116,6 +116,11 @@
 //!   ([`SUBSCRIPTION`]) and the store, by the host's name for it
 //!   ([`STORE_NAME`]). It is handed nothing there until an operator resumes it.
 //!
+//! - the connection an event handler's events come over, down
+//!   (`angzarr_bus::Report::Disconnected`): under [`BUS`], naming the handler
+//!   ([`SUBSCRIPTION`]), the store ([`STORE_NAME`]) and why ([`REASON`], [`ERROR`]);
+//!   at warn for the few quick tries to make it again, and at error from then on.
+//!
 //! - a dead letter that the host's timer put back by its age
 //!   ([`Kernel::put_back_by_age`](crate::Kernel::put_back_by_age)), once its event
 //!   was handed out: at info under [`BUS`], naming the handler ([`SUBSCRIPTION`]),
@@ -1070,6 +1075,31 @@ pub fn handler_suspended(store: &str, name: &str) {
         store = %store,
         subscription = %name,
         "a handler failed on too many streams: it is suspended until an operator resumes it",
+    );
+}
+
+/// The connection that event handler `name`'s events come over to the store the host
+/// names `store` is down for `cause`, and is made again: under [`BUS`], at error, an
+/// `alert`, once the quick tries are spent, else at warn.
+pub fn handler_disconnected((store, name): (&str, &str), cause: &Report, alert: bool) {
+    if alert {
+        tracing::error!(
+            target: BUS,
+            store = %store,
+            subscription = %name,
+            reason = %cause.code(),
+            error = %cause,
+            "a handler's events do not come: its connection is made again",
+        );
+        return;
+    }
+    tracing::warn!(
+        target: BUS,
+        store = %store,
+        subscription = %name,
+        reason = %cause.code(),
+        error = %cause,
+        "a handler's events do not come: its connection is made again",
     );
 }
 

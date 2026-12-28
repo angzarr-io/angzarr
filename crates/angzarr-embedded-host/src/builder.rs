@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use angzarr_coordinator::Exposure;
+use angzarr_embedded::angzarr_bus::event_hub::Feeds;
 use angzarr_embedded::angzarr_ports::metrics::Metrics;
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_embedded::{
@@ -140,6 +141,17 @@ impl<R: Stores> AppBuilder<R> {
     /// [`PUBLISHER`]: angzarr_embedded::PUBLISHER
     pub fn publish_to(mut self, publish: Arc<dyn Publishes + Send + Sync>) -> AppBuilder<R> {
         self.settings = self.settings.publish_to(publish);
+        self
+    }
+
+    /// What brings the event handlers here the events of `aggregates` from outside the
+    /// process ([`Settings::fed_by`], where a warning is): those of another program's,
+    /// registered as elsewhere and read there ([`Remote::events`]), or those that
+    /// another copy of the application commits to the same store. None until given.
+    ///
+    /// [`Remote::events`]: angzarr_embedded::Remote::events
+    pub fn fed_by(mut self, aggregates: &[&str], feeds: Arc<dyn Feeds>) -> AppBuilder<R> {
+        self.settings = self.settings.fed_by(aggregates, feeds);
         self
     }
 
@@ -503,6 +515,6 @@ impl<R: Stores> App<R> {
         if let Some(after) = &self.put_back_after {
             after.admitted().map_err(|refused| Report::of(&refused))?;
         }
-        EventHandlers::admitted(self.registry()).map_err(|refused| Report::of(&refused))
+        EventHandlers::admitted(&self.opening.settings).map_err(|refused| Report::of(&refused))
     }
 }

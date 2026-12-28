@@ -849,7 +849,8 @@ fn a_policy_of_an_aggregate_registered_nowhere_is_not_admitted() {
         .on_event("shipping", "shipping.v1.Sent", |_, _| Ok(vec![]));
     let mut registry = crate::toys::registry();
     registry.dispatch_policy(policy).unwrap();
-    let refused = EventHandlers::admitted(&registry).expect_err("it would never run");
+    let refused =
+        EventHandlers::admitted(&crate::Settings::new(registry)).expect_err("it would never run");
     assert_eq!(refused.code(), "ANGZARR_REASON_INPUT_AGGREGATE_ABSENT");
     let args: Vec<_> = (refused.args().into_iter())
         .map(|(name, value)| match value {

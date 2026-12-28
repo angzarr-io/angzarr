@@ -2,6 +2,10 @@
 //! store's commits ([`EventHandlers`]). Beside them runs the publisher, where the
 //! host publishes ([`crate::Settings::publish_to`]).
 //!
+//! Their events come from outside the process besides, where the host says from where
+//! ([`crate::Settings::fed_by`]): those of another program's aggregates, and those
+//! that another user of the store commits.
+//!
 //! No call runs a handler. A call's answer is its own commit; what the handlers
 //! make of it comes after, and one that is slow or held delays neither the
 //! caller nor another handler. A caller that needs it waits by name:
@@ -22,11 +26,14 @@
 //! handed when its stream is next heard of. Who waits for a handler then is
 //! answered that it is stopped, as its steps are cut off.
 
+use std::convert::Infallible;
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use angzarr_bus::event_hub::{self, Called, Events, Handler, Hub, Parts, Positions, StreamKey};
+use angzarr_bus::event_hub::{
+    self, AnyFeed, Called, Events, Handler, Hub, Parts, Positions, StreamKey,
+};
 use angzarr_bus::{Stop, StopHandle};
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::{
@@ -36,14 +43,17 @@ use angzarr_ports::{
 use angzarr_proto::v1::{reason_args, AngzarrReason};
 use angzarr_router::error::CodedError;
 use angzarr_router::Deadline;
-use futures_util::future::Shared;
+use coded_diagnostic::Report as Cause;
+use futures_util::future::{join_all, Shared};
 use futures_util::FutureExt as _;
 
 use super::event_handler::{Answered, EventHandler, Telling};
+use super::feeds::Keeping;
 use super::handle::Kernel;
 use super::misconfigured::Misconfigured;
 use super::publish::{Publishing, PUBLISHER};
-use super::registry::Registry;
+use super::settings::Settings;
+use super::sources::Sources;
 
 /// How many streams one handler works on at once.
 pub(crate) const INSTANCES: NonZeroUsize = match NonZeroUsize::new(8) {
@@ -72,6 +82,9 @@ pub(crate) trait Runs: MaybeSend + MaybeSync {
 
     /// [`Hub::quiet`].
     fn quiet(&self) -> BoxFuture<'static, u64>;
+
+    /// [`Hub::attach`]; at its end at once, where it is stopped.
+    fn attach(&self, feed: AnyFeed) -> BoxFuture<'static, Result<(), Cause>>;
 
     /// [`Hub::cut`], fired. Again, it does nothing.
     fn cut(&self);
@@ -181,6 +194,13 @@ impl<H: Runnable> Runs for Running<H> {
         self.hub(|on| Box::pin(on.hub.quiet()), now(0))
     }
 
+    fn attach(&self, feed: AnyFeed) -> BoxFuture<'static, Result<(), Cause>> {
+        let on = |on: &Started<H>| -> BoxFuture<'static, Result<(), Cause>> {
+            Box::pin(on.hub.attach(feed))
+        };
+        self.hub(on, now(Ok(())))
+    }
+
     fn cut(&self) {
         // The hub's answers first: they say more.
         if let Some(steps) = self.hub(|on| Some(on.hub.cut()), None) {
@@ -221,7 +241,7 @@ struct Starting<'a, S> {
     kernel: &'a Kernel,
     on: &'a OnTasks<'a>,
     time: Arc<dyn Time>,
-    events: Arc<Events<S>>,
+    events: Arc<Events<Sources<Arc<S>>>>,
     commits: &'a dyn Fn() -> Follower,
 }
 
@@ -264,21 +284,26 @@ pub struct EventHandlers {
     /// Each, by its name. Kept once they are stopped: a call under way that comes to its wait only
     /// then is told so ([`Runs::call`]).
     pub(crate) running: Vec<(String, Arc<dyn Runs>)>,
+    /// Ends the connections that bring them events from outside ([`super::feeds`]).
+    disconnect: StopHandle,
+    /// Once every one of those has ended.
+    disconnected: Shared<BoxFuture<'static, ()>>,
     time: Arc<dyn Time>,
 }
 
 impl EventHandlers {
-    /// Whether every event handler of `registry` can run over a store of its
+    /// Whether every event handler of `settings`' registry can run over a store of its
     /// application: asked before any store is opened.
     ///
     /// # Errors
     ///
     /// A policy with nothing to handle
-    /// ([`Misconfigured::NoInputAggregate`]) or of an aggregate registered
-    /// nowhere ([`Misconfigured::InputAggregateAbsent`]), or a handler of an aggregate of
-    /// another application, whose events no store here holds
-    /// ([`Misconfigured::RemoteSource`]).
-    pub fn admitted(registry: &Registry) -> Result<(), Misconfigured> {
+    /// ([`Misconfigured::NoInputAggregate`]), or of an aggregate registered
+    /// nowhere; and a handler of an aggregate elsewhere whose events are not both read
+    /// ([`Remote::events`](crate::Remote::events)) and fed
+    /// ([`Settings::fed_by`]) ([`Misconfigured::InputAggregateAbsent`]).
+    pub fn admitted(settings: &Settings) -> Result<(), Misconfigured> {
+        let registry = settings.registry();
         let mut policies = registry.all_policies();
         if let Some(owner) = policies.find(|owner| owner.sources().is_empty()) {
             return Err(Misconfigured::NoInputAggregate {
@@ -286,29 +311,25 @@ impl EventHandlers {
                 kind: owner.kind.as_str_name().to_string(),
             });
         }
-        let reacting = registry
-            .all_policies()
-            .map(|owner| (owner.name(), owner.sources()));
-        let projecting = (registry.projectors().iter()).map(|one| (&*one.name, &one.sources[..]));
         let catalog = registry.catalog();
-        for (name, sources) in reacting.chain(projecting) {
-            if let Some(remote) = sources.iter().find(|source| catalog.is_remote(source)) {
-                return Err(Misconfigured::RemoteSource {
-                    aggregate: remote.clone(),
-                    component: name.to_string(),
-                });
-            }
+        let comes = |source: &String| {
+            let fed = settings.fed().iter().any(|by| by.brings(source));
+            fed && registry.events_elsewhere(source).is_some()
+        };
+        let absent = |source: &&String| !catalog.is_here(source) && !comes(source);
+        let elsewhere = |source: &&String| catalog.is_remote(source) && !comes(source);
+        let reacting = (registry.all_policies())
+            .map(|owner| (owner.name(), owner.sources().iter().find(absent)));
+        let projecting = (registry.projectors().iter())
+            .map(|one| (&*one.name, one.sources.iter().find(elsewhere)));
+        let mut refused = reacting.chain(projecting);
+        match refused.find_map(|(name, source)| Some((name, source?))) {
+            Some((component, aggregate)) => Err(Misconfigured::InputAggregateAbsent {
+                component: component.to_string(),
+                aggregate: aggregate.clone(),
+            }),
+            None => Ok(()),
         }
-        let absent = |source: &&String| !catalog.is_here(source);
-        for owner in registry.all_policies() {
-            if let Some(aggregate) = owner.sources().iter().find(absent) {
-                return Err(Misconfigured::InputAggregateAbsent {
-                    component: owner.name().to_string(),
-                    aggregate: aggregate.clone(),
-                });
-            }
-        }
-        Ok(())
     }
 
     /// Every event handler of `kernel`'s registry started over `store`, and
@@ -336,11 +357,12 @@ impl EventHandlers {
     where
         S: Store + Purge + DeadLetterStore + 'static,
     {
+        let sources = Sources::new(Arc::clone(store), kernel);
         let starting = Starting {
             kernel,
             on,
             time,
-            events: Arc::new(Events::new(Arc::clone(store))),
+            events: Arc::new(Events::new(Arc::new(sources))),
             commits,
         };
         let handlers = EventHandler::all(kernel, store).into_iter();
@@ -353,11 +375,29 @@ impl EventHandlers {
             starting.begun(name, handler, positions)
         });
         let mut running: Vec<_> = handlers.collect();
+        let (disconnect, stop) = angzarr_bus::stop();
+        let keeping = Keeping {
+            kernel,
+            retry: on.retry,
+            time: &starting.time,
+            told: &on.told,
+            stop: &stop,
+        };
+        let connections = (running.iter()).flat_map(|(name, runs)| keeping.of(name, runs));
+        let connections = connections.map(|kept| spawned(on.spawn, kept));
+        let disconnected = join_all(connections.collect::<Vec<_>>()).map(drop);
+        let disconnected: BoxFuture<'static, ()> = Box::pin(disconnected);
+        let disconnected = disconnected.shared();
         if let Some((publishing, positions)) = Publishing::of(kernel, store, &on.told) {
             running.push(starting.begun(PUBLISHER.to_string(), publishing, positions));
         }
         let time = starting.time;
-        EventHandlers { running, time }
+        EventHandlers {
+            running,
+            disconnect,
+            disconnected,
+            time,
+        }
     }
 
     /// Wait until no handler owes anything, nor the publisher: every event is handled, and every
@@ -392,10 +432,22 @@ impl EventHandlers {
         }
         // Whatever ended the wait, what runs now had its time.
         self.running.iter().for_each(|(_, runs)| runs.cut());
+        self.disconnect.fire();
         for (_, runs) in &self.running {
             runs.stop().await;
         }
+        self.disconnected.clone().await;
     }
+}
+
+/// `task` run by `spawn`: once it has ended, finished or dropped.
+fn spawned(spawn: &dyn Spawn, task: BoxFuture<'static, ()>) -> BoxFuture<'static, ()> {
+    let (running, ended) = futures_channel::oneshot::channel::<Infallible>();
+    spawn.spawn(Box::pin(async move {
+        let _running = running;
+        task.await;
+    }));
+    Box::pin(ended.map(drop))
 }
 
 /// Wait for whichever of the two is first.

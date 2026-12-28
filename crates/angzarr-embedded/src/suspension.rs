@@ -100,8 +100,8 @@ impl Kernel {
     /// the condition that says so; none of either for an aggregate. It reads, and
     /// neither writes nor hands on anything.
     ///
-    /// It does not say that a connection is lost: the events of a handler that
-    /// this runtime runs come from the store beside it. Nor does it say how far
+    /// It says too that a connection its events come over is down
+    /// ([`Settings::fed_by`](crate::Settings::fed_by)). It does not say how far
     /// the handler is behind, or on what it failed, which its dead letters do.
     ///
     /// # Errors
@@ -124,10 +124,14 @@ impl Kernel {
         let held = store.runtime_store().suspensions(component).await;
         let held = held.map_err(|error| error.coded())?;
         let suspended = (!held.is_empty()).then_some(ReadinessCondition::Suspended);
+        let disconnected =
+            (self.memory().is_disconnected(component)).then_some(ReadinessCondition::Disconnected);
         Ok(ComponentReadiness {
             component: component.to_string(),
             component_kind: kind.into(),
-            conditions: suspended.into_iter().map(i32::from).collect(),
+            conditions: (suspended.into_iter().chain(disconnected))
+                .map(i32::from)
+                .collect(),
             suspensions: held.into_iter().map(reported).collect(),
         })
     }

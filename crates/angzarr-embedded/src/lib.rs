@@ -117,6 +117,7 @@ mod error;
 mod event_handler;
 mod event_handlers;
 mod failures;
+mod feeds;
 mod fixture;
 mod handle;
 mod hatch;
@@ -140,6 +141,7 @@ mod remote;
 mod route;
 mod settings;
 mod snapshot_policy;
+mod sources;
 mod start_time;
 mod state_cache;
 mod store;
@@ -674,10 +676,6 @@ pub(crate) fn misconfigured_samples() -> Vec<Misconfigured> {
         Misconfigured::NoInputAggregate {
             component: "balances".to_string(),
             kind: kind(v1::ComponentKind::Projector),
-        },
-        Misconfigured::RemoteSource {
-            aggregate: component(),
-            component: "bookkeeping".to_string(),
         },
         Misconfigured::UpcasterNotItsComponent {
             component: component(),

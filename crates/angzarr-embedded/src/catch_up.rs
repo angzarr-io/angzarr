@@ -45,6 +45,7 @@ use coded_diagnostic::{Arg, Diagnostic};
 use super::*;
 use crate::error::cover_text;
 use crate::event_handlers::Runs;
+use crate::sources::Sources;
 use crate::PUBLISHER;
 
 /// Why a catch-up was refused, under the spec's keys
@@ -220,10 +221,16 @@ impl Kernel {
             .collect();
         let at = |cover: &Cover| positions.get(&key(cover)).copied().unwrap_or_default();
         let mut behind = Vec::new();
+        let events = Sources::new(store, self);
         for source in &sources {
-            for cover in store.covers(source).await.map_err(unavailable)? {
+            for cover in EventRead::covers(&events, source)
+                .await
+                .map_err(unavailable)?
+            {
                 let stream = StreamRef::try_from(&cover).map_err(unavailable)?;
-                let head = store.head(stream).await.map_err(unavailable)?;
+                let head = EventRead::head(&events, stream)
+                    .await
+                    .map_err(unavailable)?;
                 if head.next_sequence > at(&cover) {
                     behind.push(cover);
                 }
@@ -392,7 +399,10 @@ where
         let mut port = self.kernel.port(&*self.store);
         let name = &self.component;
         let from = port.position(name, &cover).await.map_err(unavailable)?;
-        let head = port.head(&cover).await.map_err(unavailable)?;
+        let events = Sources::new(&*self.store, &self.kernel);
+        let head = StreamRef::try_from(&cover).map_err(unavailable)?;
+        let head = EventRead::head(&events, head).await;
+        let head = head.map_err(unavailable)?.next_sequence;
         let Some(runs) = self.kernel.memory().on_tasks(name) else {
             // The registry has it, or the call was refused.
             return Err(CatchUpError::Away(stopped(name)));

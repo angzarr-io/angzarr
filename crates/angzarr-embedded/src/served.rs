@@ -83,6 +83,11 @@ mod tests;
 #[path = "direct.test.rs"]
 mod direct_tests;
 
+// A handler of an aggregate that another process has, or fed by a broker.
+#[cfg(test)]
+#[path = "feeds.test.rs"]
+mod feeds_tests;
+
 // A delete that a policy sends.
 #[cfg(test)]
 #[path = "answered_deletes.test.rs"]

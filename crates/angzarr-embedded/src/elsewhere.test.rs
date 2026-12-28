@@ -15,9 +15,7 @@ use std::sync::{Arc, Mutex};
 
 use angzarr_proto_transport_distributed::v1 as wire;
 use angzarr_router::cpb::CommandHandlerService;
-use angzarr_router::cpb::{
-    self, HandleCall, HandleResponse, ProjectRequest, ProjectResponse, RecordCall, RecordResponse,
-};
+use angzarr_router::cpb::{self, HandleCall, HandleResponse, RecordCall, RecordResponse};
 use angzarr_router::error::CodedError;
 use angzarr_router::policy::PolicyDispatch;
 use angzarr_router::send::BoxFuture;
@@ -551,103 +549,6 @@ fn a_policy_step_into_a_remote_aggregate_goes_to_its_coordinator() {
     assert_eq!(covers, [Some(cover("till", 1))]);
     assert_eq!(position(&store, "till-bank", &cover("till", 1)), 1);
     assert!(pages(&store, &cover("bank", 1)).is_empty());
-}
-
-/// A policy of the till's events, into nothing it ever reaches.
-fn till_policy(name: &str, source: &str) -> PolicyDispatch {
-    PolicyDispatch::new(name).on_event(source, RUNG, |_, _| Ok(vec![]))
-}
-
-/// A projector, as the generated `ProjectorService`, that projects nothing.
-struct Quiet;
-
-impl angzarr_router::cpb::ProjectorService for Quiet {
-    fn project<'a>(
-        &'a self,
-        _: &'a ProjectRequest,
-        _deadline: Deadline,
-    ) -> BoxFuture<'a, Result<ProjectResponse, CodedError>> {
-        Box::pin(async move { Ok(ProjectResponse::default()) })
-    }
-}
-
-impl crate::toys::Named for Quiet {
-    fn name(&self) -> &str {
-        "quiet"
-    }
-}
-
-/// Remote stays remote (owner ruling): a remote aggregate's events are its
-/// coordinator's, never written here, so a policy here of them would
-/// never run. Registering one after the aggregate is routed remote is
-/// refused, naming both.
-#[test]
-fn a_policy_of_a_remote_aggregates_events_is_refused() {
-    let coordinator = FakeCoordinator::answering(Reply::Events(DeliveryOutcome::Applied, vec![]));
-    let mut registry = registry_with(&coordinator);
-    let refused = registry
-        .dispatch_policy(till_policy("bank-till", "bank"))
-        .err()
-        .map(|e| e.to_string());
-    assert_eq!(
-        refused.as_deref(),
-        Some("ANGZARR_REASON_REMOTE_SOURCE component=bank-till aggregate=bank")
-    );
-}
-
-/// The same, a projector of a remote aggregate's events, among its sources.
-#[test]
-fn a_projector_of_a_remote_aggregates_events_is_refused() {
-    let coordinator = FakeCoordinator::answering(Reply::Events(DeliveryOutcome::Applied, vec![]));
-    let mut registry = registry_with(&coordinator);
-    let refused = registry
-        .handler_projector(&["till", "bank"], Quiet)
-        .err()
-        .map(|e| e.to_string());
-    assert_eq!(
-        refused.as_deref(),
-        Some("ANGZARR_REASON_REMOTE_SOURCE component=quiet aggregate=bank")
-    );
-}
-
-/// In either order: routing an aggregate remote once a policy or projector
-/// here handles its events is refused, naming the aggregate and the
-/// component; a policy of a local aggregate is not.
-#[test]
-fn routing_remote_an_aggregate_whose_events_a_component_here_handles_is_refused() {
-    let coordinator = FakeCoordinator::answering(Reply::Events(DeliveryOutcome::Applied, vec![]));
-    let mut registry = Registry::new();
-    registry
-        .dispatch_policy(till_policy("bank-till", "bank"))
-        .unwrap();
-    registry
-        .handler_projector(&["till", "ledger"], Quiet)
-        .unwrap();
-    registry
-        .dispatch_policy(till_policy("till-till", "till"))
-        .unwrap();
-    assert_eq!(
-        registry
-            .remote("bank", Remote::new(coordinator.clone()))
-            .err(),
-        Some(Misconfigured::RemoteSource {
-            aggregate: "bank".to_string(),
-            component: "bank-till".to_string(),
-        })
-    );
-    assert_eq!(
-        registry
-            .remote("ledger", Remote::new(coordinator.clone()))
-            .err(),
-        Some(Misconfigured::RemoteSource {
-            aggregate: "ledger".to_string(),
-            component: "quiet".to_string(),
-        })
-    );
-    assert!(registry
-        .remote("vault", Remote::new(coordinator.clone()))
-        .is_ok());
-    assert!(registry.elsewhere("bank").is_none(), "not routed remote");
 }
 
 /// Remote defaults are the remote coordinator's (owner ruling): a command the

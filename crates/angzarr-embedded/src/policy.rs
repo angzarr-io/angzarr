@@ -390,10 +390,10 @@ impl<D: Aggregate> CommandTarget for D {
 /// impl Ingests<Seated> for Player {} // a fact a policy may send it
 /// ```
 ///
-/// A remote aggregate ([`Registry::remote`](super::Registry::remote)) is
-/// never a policy's source here: its events are its coordinator's, and
-/// registering such a policy is refused
-/// ([`Misconfigured::RemoteSource`](super::Misconfigured::RemoteSource)).
+/// A remote aggregate ([`Registry::remote`](super::Registry::remote)) is a
+/// policy's source here where its events are read and fed from its own process
+/// ([`Remote::events`](super::Remote::events),
+/// [`Settings::fed_by`](super::Settings::fed_by)).
 ///
 /// Its `AGGREGATE` is [`CommandTarget::AGGREGATE`]'s twin: for a type that is
 /// both (every [`Aggregate`]), name the one meant,

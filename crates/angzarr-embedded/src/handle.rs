@@ -55,6 +55,7 @@ use std::convert::Infallible;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
+use angzarr_bus::event_hub::StreamKey;
 use angzarr_coordinator_base::Written;
 use angzarr_proto::v1::{
     AngzarrReason, CommandBook, Cover, EventBook, EventMeta, EventPage, EventRef, ReferenceBook,
@@ -80,6 +81,7 @@ use super::registry::{PolicyEntry, Registry};
 use super::route::{self, Rejected};
 use super::settings::Settings;
 use super::snapshot_policy::SnapshotPolicy;
+use super::sources::any_caused_by;
 use super::state_cache::StateCache;
 use super::store::StreamRef;
 use super::store::{Store, StoreError, StorePort};
@@ -90,7 +92,7 @@ use angzarr_ports::metrics::GlobalOpenTelemetry;
 use angzarr_ports::metrics::Metrics;
 #[cfg(not(feature = "opentelemetry"))]
 use angzarr_ports::metrics::Unmeasured;
-use angzarr_ports::{Backoff, Purge, SignedDuration, Time};
+use angzarr_ports::{Backoff, DynEventRead, Purge, SignedDuration, Time};
 
 /// The caps the kernel judges by unless told otherwise: the pipeline's
 /// ([`angzarr_coordinator_base::rules`]).
@@ -920,6 +922,32 @@ struct Turn<'a> {
     compensates: bool,
 }
 
+/// Whether `port` has an event in `stream` that one of `ids` produced.
+async fn is_any_recorded<S: Store>(
+    port: &mut StorePort<'_, S>,
+    stream: &Cover,
+    ids: &[Uuid],
+) -> Result<bool, StoreError> {
+    for id in ids {
+        if !port.find_command(stream, id).await?.is_empty() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether `events` has one, after `turn`'s, that one of `ids` produced: a process
+/// elsewhere answers its events, and is not asked for an id.
+async fn caused_elsewhere(
+    events: &dyn DynEventRead,
+    turn: Turn<'_>,
+    ids: &[Uuid],
+) -> Result<bool, StoreError> {
+    let after = (turn.event.pages.last()).map_or(0, |page| page.plain_sequence() + 1);
+    let stream = StreamKey::try_from(turn.tries.stream)?;
+    any_caused_by(events, (&stream, after), ids).await
+}
+
 impl<'k> Run<'k> {
     fn new(kernel: &'k Kernel, now: Timestamp) -> Run<'k> {
         Run {
@@ -1210,21 +1238,20 @@ impl<'k> Run<'k> {
         if !turn.again || message.arm() != Arm::Command {
             return Ok(false);
         }
-        let (stream, catalog) = (turn.tries.stream, self.kernel.registry().catalog());
+        let (stream, registry) = (turn.tries.stream, self.kernel.registry());
         let declared = turn.policy.declared();
-        for id in compensation_ids(declared, catalog, message.command_id(), stream) {
-            let mut tries = turn.tries.tries();
-            let recorded = loop {
-                match port.find_command(stream, &id).await {
-                    Ok(events) => break events,
-                    Err(error) => tries.again(KernelError::Store(error)).await?,
-                }
+        let ids = compensation_ids(declared, registry.catalog(), message.command_id(), stream);
+        let mut tries = turn.tries.tries();
+        loop {
+            let found = match registry.events_elsewhere(&stream.aggregate) {
+                Some(events) => caused_elsewhere(events, turn, &ids).await,
+                None => is_any_recorded(port, stream, &ids).await,
             };
-            if !recorded.is_empty() {
-                return Ok(true);
+            match found {
+                Ok(found) => return Ok(found),
+                Err(error) => tries.again(KernelError::Store(error)).await?,
             }
         }
-        Ok(false)
     }
 
     /// `message`, of `turn`'s event, as a step of its own, sent a few times

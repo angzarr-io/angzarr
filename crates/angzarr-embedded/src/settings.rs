@@ -6,6 +6,7 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
 
+use angzarr_bus::event_hub::Feeds;
 use angzarr_coordinator_base::rules::DEFAULT_MAX_HOPS;
 #[cfg(feature = "opentelemetry")]
 use angzarr_ports::metrics::GlobalOpenTelemetry as DefaultMetrics;
@@ -15,6 +16,7 @@ use angzarr_ports::metrics::Unmeasured as DefaultMetrics;
 use angzarr_ports::time::Inert;
 use angzarr_ports::{SignedDuration, Spawn, Time, TimeLimit, Timestamp};
 
+use super::feeds::FedBy;
 use super::handle::{OnRetryable, DEFAULT_WINDOW_CAP};
 use super::publish::Publishes;
 use super::registry::Registry;
@@ -60,6 +62,7 @@ pub struct Settings {
     /// ([`Settings::state_cache`]).
     cache: Option<StateCache>,
     publish: Option<Arc<dyn Publishes>>,
+    fed: Vec<FedBy>,
     window_cap: u64,
     suspend_after: NonZeroU32,
     metrics: Arc<dyn Metrics>,
@@ -82,6 +85,7 @@ impl Settings {
             snapshots: SnapshotPolicy::default(),
             cache: None,
             publish: None,
+            fed: Vec::new(),
             window_cap: DEFAULT_WINDOW_CAP,
             suspend_after: DEFAULT_SUSPEND_AFTER,
             metrics: Arc::new(DefaultMetrics),
@@ -132,6 +136,28 @@ impl Settings {
     /// streams sent from its first event, once the stream has another.
     pub fn publish_to(mut self, publish: Arc<dyn Publishes>) -> Settings {
         self.publish = Some(publish);
+        self
+    }
+
+    /// The events of `aggregates` come to the event handlers here through `feeds`: a
+    /// broker's driver, or another process's own stream of them
+    /// ([`Feeds`]). What they carry are the events of one store: this one's, whose
+    /// other users commit there too, or, for aggregates that are elsewhere
+    /// ([`Registry::remote`]), the one that [`Remote::events`](crate::Remote::events)
+    /// reads.
+    ///
+    /// Each handler has a connection of its own, opened under its name: copies of the
+    /// application share a broker's events between them, and whichever saves its
+    /// position first has handled the event. One that is down is made again after a
+    /// delay, as often as it takes, and the host is told
+    /// ([`Report::Disconnected`](angzarr_bus::Report::Disconnected)). May be called again
+    /// for the aggregates of another place; those of one broker belong in one call, for
+    /// it knows a handler by its name.
+    ///
+    /// **Warning:** an application of several stores gives each store's handlers the
+    /// same names, so a broker would split the events between the stores.
+    pub fn fed_by(mut self, aggregates: &[&str], feeds: Arc<dyn Feeds>) -> Settings {
+        self.fed.push(FedBy::new(aggregates, feeds));
         self
     }
 
@@ -373,6 +399,11 @@ impl Settings {
     /// The host's executor ([`Settings::spawn_on`]).
     pub(crate) fn spawner(&self) -> Option<&dyn Spawn> {
         self.spawn.as_deref()
+    }
+
+    /// What brings events from outside ([`Settings::fed_by`]).
+    pub(crate) fn fed(&self) -> &[FedBy] {
+        &self.fed
     }
 
     /// Where what is committed is published ([`Settings::publish_to`]).

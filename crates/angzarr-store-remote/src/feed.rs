@@ -2,31 +2,36 @@
 //! brought to a hub of this one.
 
 use std::convert::Infallible;
+use std::future::{poll_fn, Future};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
+use std::task::Poll;
 
-use angzarr_bus::event_hub::{Answer, Brought, Feed, Notice, StreamKey};
-use angzarr_ports::StoreError;
+use angzarr_bus::coded_diagnostic::Report;
+use angzarr_bus::event_hub::{Answer, AnyFeed, Brought, Feed, Feeds, Notice, StreamKey};
+use angzarr_bus::Scope;
+use angzarr_ports::{BoxFuture, StoreError, Time};
 use angzarr_proto::v1::EventBook;
 use angzarr_proto_transport_distributed::v1::{subscribe_response, SubscribeResponse};
 use tokio::sync::Mutex;
 use tonic::service::Interceptor;
-use tonic::Streaming;
+use tonic::{Status, Streaming};
 
 use crate::remote::{ended, unavailable};
 use crate::RemoteStore;
 
-/// One subscription to the events of one aggregate
-/// (`EventStreamService.Subscribe`), as a [`Feed`]: what commits once it is
-/// open. A handler of several aggregates has one of these for each, all
-/// attached to its one hub.
+/// A subscription to the events of each aggregate of a scope
+/// (`EventStreamService.Subscribe`), as one [`Feed`]: what commits once it is
+/// open.
 ///
 /// **It asks for nothing older**, whatever the handler missed. An event past
 /// the handler's position makes the hub read that stream from the position,
 /// and no other. A stream with no later event, one that was purged while the
 /// handler was away among them, waits for one, or for management's backfill.
 ///
-/// It lives as long as the call. However that ends (the writer gone, a caller
-/// revoked, a subscriber too slow), the attachment ends with why, and the
-/// host opens another when it will: nothing here waits or tries again. What
+/// It lives as long as every one of its calls. However one of them ends (the writer
+/// gone, a caller revoked, a subscriber too slow), the attachment ends with why, and
+/// another is opened ([`Feeds`]): nothing here waits or tries again. What
 /// is sent twice for it the hub drops.
 ///
 /// **The host's channel needs HTTP/2 keepalive**
@@ -47,23 +52,66 @@ use crate::RemoteStore;
 /// is to read that same store, the [`RemoteStore`] this was opened on. The
 /// writer awaits no answer: a handler's positions are its own.
 pub struct SubscribeFeed {
-    answers: Mutex<Streaming<SubscribeResponse>>,
+    calls: Vec<Mutex<Streaming<SubscribeResponse>>>,
+    /// Which of them is heard first next: a busy one keeps no other from its turn.
+    first: AtomicUsize,
 }
 
 impl SubscribeFeed {
-    /// Subscribe to `aggregate` at `store`: what commits there once this has
-    /// answered.
+    /// Subscribe to the aggregates of `scope` at `store`: what commits there once this
+    /// has answered.
     ///
     /// # Errors
     ///
-    /// The writer is not reached, or refuses the subscription.
+    /// The writer is not reached, or refuses a subscription.
     pub async fn open<I: Interceptor + Clone>(
         store: &RemoteStore<I>,
-        aggregate: &str,
+        scope: &Scope,
     ) -> Result<SubscribeFeed, StoreError> {
-        let answers = store.subscribe(aggregate).await?;
-        Ok(SubscribeFeed {
-            answers: Mutex::new(answers),
+        let mut calls = Vec::new();
+        for aggregate in scope.aggregates() {
+            calls.push(Mutex::new(store.subscribe(aggregate).await?));
+        }
+        let first = AtomicUsize::new(0);
+        Ok(SubscribeFeed { calls, first })
+    }
+
+    /// The next answer of whichever call has one first.
+    async fn heard(&self) -> Result<Option<SubscribeResponse>, Status> {
+        let first = self.first.fetch_add(1, Ordering::Relaxed) % self.calls.len();
+        let (after, before) = (&self.calls[first..], &self.calls[..first]);
+        // Dropped, a call's wait loses nothing.
+        let waits = after.iter().chain(before);
+        let mut waits: Vec<_> = waits
+            .map(|call| Box::pin(async { call.lock().await.message().await }))
+            .collect();
+        poll_fn(|cx| {
+            let ready = waits
+                .iter_mut()
+                .find_map(|wait| match wait.as_mut().poll(cx) {
+                    Poll::Ready(answer) => Some(answer),
+                    Poll::Pending => None,
+                });
+            ready.map_or(Poll::Pending, Poll::Ready)
+        })
+        .await
+    }
+}
+
+impl<I> Feeds for RemoteStore<I>
+where
+    I: Interceptor + Clone + Send + Sync + 'static,
+{
+    /// A [`SubscribeFeed`]: every handler hears every event, whatever its name.
+    fn open<'a>(
+        &'a self,
+        _: &'a str,
+        scope: &'a Scope,
+        _: Arc<dyn Time>,
+    ) -> BoxFuture<'a, Result<AnyFeed, Report>> {
+        Box::pin(async move {
+            let opened = SubscribeFeed::open(self, scope).await;
+            (opened.map(AnyFeed::new)).map_err(|error| Report::of(&error))
         })
     }
 }
@@ -73,7 +121,7 @@ impl Feed for SubscribeFeed {
     type Error = StoreError;
 
     async fn next(&self) -> Result<Brought<Infallible>, StoreError> {
-        let answer = self.answers.lock().await.message().await;
+        let answer = self.heard().await;
         let answer = answer.map_err(|status| unavailable(&status))?;
         match answer.and_then(|answer| answer.what) {
             Some(subscribe_response::What::Events(book)) => Ok(Brought::Notice(told(book)?)),

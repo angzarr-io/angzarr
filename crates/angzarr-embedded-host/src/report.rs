@@ -1,7 +1,7 @@
 //! What an [`App`](crate::App) tells its host as it runs: what its event
 //! handlers report of each event ([`Report`]), to the callback the host gave
 //! ([`AppBuilder::on_serve_report`](crate::AppBuilder::on_serve_report)).
-//! Each failure, and each suspension, is logged too, whatever the callback
+//! Each failure, each suspension and each connection lost is logged too, whatever the callback
 //! ([`logged`]).
 
 use angzarr_embedded::SignedDuration;
@@ -44,7 +44,8 @@ pub(crate) fn unheard() -> OnReport {
 }
 
 /// `host`, the host's report callback, what it is told logged first
-/// (`angzarr_embedded::log::item_failed` and `handler_suspended`), so no alert
+/// (`angzarr_embedded::log::item_failed`, `handler_suspended` and
+/// `handler_disconnected`), so no alert
 /// rests on the callback: a host that gave none is told nothing.
 pub(crate) fn logged(host: OnReport) -> OnReport {
     Arc::new(move |report: &Report<'_>| {
@@ -58,6 +59,13 @@ pub(crate) fn logged(host: OnReport) -> OnReport {
             }
             angzarr_bus::Report::Suspended { subscription } => {
                 angzarr_embedded::log::handler_suspended(store, subscription);
+            }
+            angzarr_bus::Report::Disconnected {
+                subscription,
+                cause,
+                alert,
+            } => {
+                angzarr_embedded::log::handler_disconnected((store, subscription), cause, *alert);
             }
         }
         host(report);
