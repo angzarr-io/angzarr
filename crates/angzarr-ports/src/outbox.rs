@@ -2,7 +2,14 @@
 //! which entries a step makes and which go with it. What an entry is, and when a store
 //! keeps and removes them, is the port's ([`EventStore`](crate::EventStore)).
 
-use crate::time::Timestamp;
+use std::collections::BTreeSet;
+use std::ops::Range;
+
+use angzarr_proto::v1::EventPage;
+
+use crate::store::Write;
+use crate::stream::StreamRef;
+use crate::time::{StoredInstant as _, Timestamp};
 
 /// How many events a write answers for each hearer ([`Written::waiting`]), lowest first.
 /// For each, and not for the stream: after an hour without a broker the lowest of a stream
@@ -32,3 +39,143 @@ pub struct Waiting {
     /// that: there may be more ([`EventStore::waiting`](crate::EventStore::waiting)).
     pub events: Vec<u64>,
 }
+
+/// The entries of one hearer for a run of a stream's events.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Entries<'a> {
+    pub stream: StreamRef<'a>,
+    pub hearer: &'a str,
+    pub events: Range<u64>,
+}
+
+/// What a write does to the outbox ([`step`]). A store that has a transaction makes it
+/// there; one that has none removes only once the rest has landed.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct Step<'a> {
+    /// The entries that go.
+    pub gone: Vec<Entries<'a>>,
+    /// The entries that come, by hearer, lowest first: none of what goes in the same write.
+    pub made: Vec<Entries<'a>>,
+    /// Those the write answers for, by name ([`Written::waiting`]); nobody, if it saves no
+    /// event.
+    ///
+    /// [`Written::waiting`]: crate::Written::waiting
+    pub asked: Vec<&'a str>,
+}
+
+/// What `write` does to the outbox, whatever the store holds.
+pub fn step<'a>(write: &Write<'a>) -> Step<'a> {
+    let own = |stream, events| Entries {
+        stream,
+        hearer: write.owner,
+        events,
+    };
+    let marks = (write.marks.iter()).map(|mark| own(mark.stream, 0..mark.next));
+    let failed = write.failure.iter();
+    let failed = failed.map(|one| own(one.stream, one.position..one.position + 1));
+    let taken = (write.taken.iter()).map(|(stream, events)| own(*stream, events.clone()));
+    let gone: Vec<_> = marks.chain(failed).chain(taken).collect();
+    let Some(append) = write.events.filter(|events| !events.pages.is_empty()) else {
+        return Step {
+            gone,
+            ..Step::default()
+        };
+    };
+    let goes = |hearer: &str, sequence| {
+        let of_it = |one: &&Entries<'_>| one.stream == append.stream && one.hearer == hearer;
+        (gone.iter().filter(of_it)).any(|one| one.events.contains(&sequence))
+    };
+    let made = made(append.stream, append.pages, append.hearers, goes);
+    Step {
+        made,
+        asked: names(append.stream, append.hearers).into_iter().collect(),
+        gone,
+    }
+}
+
+/// The entries that a purge's `tombstone` on `stream` has. Those of the events that it
+/// removes go, whoever they are for.
+pub fn of_tombstone<'a>(
+    stream: StreamRef<'a>,
+    tombstone: &EventPage,
+    hearers: &[Hearer<'a>],
+) -> Vec<Entries<'a>> {
+    made(stream, std::slice::from_ref(tombstone), hearers, |_, _| {
+        false
+    })
+}
+
+/// Those of `hearers` who follow `stream`'s aggregate, each once.
+fn names<'a>(stream: StreamRef<'_>, hearers: &[Hearer<'a>]) -> BTreeSet<&'a str> {
+    let follow = hearers
+        .iter()
+        .filter(|one| one.aggregate == stream.aggregate);
+    follow.map(|one| one.name).collect()
+}
+
+/// An entry for each of `pages` and each who has to hear of it, but those that `goes` names.
+fn made<'a>(
+    stream: StreamRef<'a>,
+    pages: &[EventPage],
+    hearers: &[Hearer<'a>],
+    goes: impl Fn(&str, u64) -> bool,
+) -> Vec<Entries<'a>> {
+    let mut made: Vec<Entries<'a>> = Vec::new();
+    for name in names(stream, hearers) {
+        let of_it = |one: &&Hearer<'_>| one.name == name && one.aggregate == stream.aggregate;
+        let of_it: Vec<_> = hearers.iter().filter(of_it).collect();
+        let hears = |page: &&EventPage| of_it.iter().any(|one| one.has_to_hear_of(page));
+        let sequences = pages.iter().filter(hears).map(EventPage::plain_sequence);
+        for sequence in sequences.filter(|sequence| !goes(name, *sequence)) {
+            match made.last_mut() {
+                Some(run) if run.hearer == name && run.events.end == sequence => {
+                    run.events.end += 1;
+                }
+                _ => made.push(Entries {
+                    stream,
+                    hearer: name,
+                    events: sequence..sequence + 1,
+                }),
+            }
+        }
+    }
+    made
+}
+
+impl Hearer<'_> {
+    /// Whether `page`, an event of its aggregate, was not recorded before its start time.
+    fn has_to_hear_of(&self, page: &EventPage) -> bool {
+        let recorded = page
+            .meta
+            .as_ref()
+            .and_then(|meta| meta.recorded_at.as_ref());
+        match (self.from, recorded) {
+            (Some(from), Some(recorded)) => recorded.nearest() >= from,
+            _ => true,
+        }
+    }
+}
+
+/// `rows`, an entry each, by hearer and lowest first, as a write answers them: a page for
+/// each.
+pub fn pages(rows: impl IntoIterator<Item = (String, u64)>) -> Vec<Waiting> {
+    let mut waiting: Vec<Waiting> = Vec::new();
+    for (hearer, sequence) in rows {
+        match waiting.last_mut() {
+            Some(one) if one.hearer == hearer => {
+                if one.events.len() < WAITING_PAGE {
+                    one.events.push(sequence);
+                }
+            }
+            _ => waiting.push(Waiting {
+                hearer,
+                events: vec![sequence],
+            }),
+        }
+    }
+    waiting
+}
+
+#[cfg(test)]
+#[path = "outbox.test.rs"]
+mod tests;

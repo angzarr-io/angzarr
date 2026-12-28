@@ -28,6 +28,7 @@ use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use angzarr_ports::angzarr_proto::v1::{Cover, EventMeta, EventPage, Snapshot};
+use angzarr_ports::outbox::Step;
 use angzarr_ports::{
     Cause, CommitNotify, CommitSignal, CommitWait, DeadLetterStore, EventStore, Export, ExportRow,
     Follower, Head, Import, ImportRow, Imported, Letter, LetterId, ListStreams, PositionKey,
@@ -551,6 +552,22 @@ where
         locked(&mut self.conn, Locks::on(Locks::DEAD_LETTERS, true)).await
     }
 
+    /// One statement, and so one round trip ([`statements::made_and_waiting`]).
+    async fn made_and_waiting(
+        &mut self,
+        stream: StreamRef<'_>,
+        step: &Step<'_>,
+    ) -> Result<Vec<(String, u64)>, StoreError> {
+        let joined = statements::made_and_waiting(stream, &step.made, &step.asked);
+        if let Some(joined) = joined.map_err(PostgresDialect::unbuildable)? {
+            return self.entries(joined).await;
+        }
+        match statements::waiting_for_each(stream, &step.asked) {
+            Some(waiting) => self.entries(waiting).await,
+            None => Ok(Vec::new()),
+        }
+    }
+
     /// One statement ([`statements::streams`]), one moment.
     async fn streams(&mut self, aggregate: Option<&str>) -> Result<Vec<Listed>, StoreError> {
         let rows = self.rows(statements::streams(aggregate)).await?;
@@ -640,21 +657,23 @@ impl EventStore for PostgresStore {
 
     async fn open_streams(
         &self,
-        _hearer: &str,
-        _after: Option<StreamRef<'_>>,
-        _limit: usize,
+        hearer: &str,
+        after: Option<StreamRef<'_>>,
+        limit: usize,
     ) -> Result<Vec<(Cover, u64)>, StoreError> {
-        Ok(Vec::new())
+        let mut ex = self.conn.exec().await?;
+        ex.open_streams(hearer, after, limit).await
     }
 
     async fn waiting(
         &self,
-        _stream: StreamRef<'_>,
-        _hearer: &str,
-        _from: u64,
-        _limit: usize,
+        stream: StreamRef<'_>,
+        hearer: &str,
+        from: u64,
+        limit: usize,
     ) -> Result<Vec<u64>, StoreError> {
-        Ok(Vec::new())
+        let mut ex = self.conn.exec().await?;
+        ex.waiting(stream, hearer, from, limit).await
     }
 }
 
@@ -683,12 +702,12 @@ impl angzarr_ports::Purge for PostgresStore {
         stream: StreamRef<'_>,
         expected: u64,
         meta: &EventMeta,
-        _hearers: &[angzarr_ports::Hearer<'_>],
+        hearers: &[angzarr_ports::Hearer<'_>],
     ) -> Result<u64, StoreError> {
         self.conn
             .written(
                 Locks::shared().and(&stream_name(stream), true),
-                async |ex| ex.purge(stream, expected, meta).await,
+                async |ex| ex.purge(stream, expected, meta, hearers).await,
             )
             .await
     }

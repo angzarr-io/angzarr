@@ -2,8 +2,8 @@
 //! implements, each check on a database of its own. Not run: `watch`,
 //! `shared_handles_watch`, `dead_letters_watch` and `import_watch`, `backup`,
 //! `migrate_on_open_backup` (the store has neither port), `migrate_on_open` (an
-//! open never migrates: `migrations.rs` holds its refusal) and `migrate_to` (the
-//! set is one migration, with no down).
+//! open never migrates: `migrations.rs` holds its refusal) and `migrate_to` (no
+//! migration of the set has a down).
 
 use crate::server::{pair, sharing, store};
 

@@ -20,7 +20,7 @@ pub enum Record {
     Position(PositionRecord),
     /// A dead letter on a stream.
     DeadLetter(DeadLetterRecord),
-    /// An event's row in the outbox: somebody may still have to hear of it.
+    /// Somebody has yet to have an event.
     Outbox(OutboxRecord),
     /// A suspension in place: the runtime's operational state.
     Suspension(SuspensionRecord),

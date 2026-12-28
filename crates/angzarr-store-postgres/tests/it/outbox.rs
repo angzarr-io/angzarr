@@ -107,3 +107,24 @@ async fn an_upgrade_adds_an_empty_outbox_and_leaves_the_events() {
     let open = store.open_streams("a", None, 10).await;
     assert_eq!(open, Ok(vec![(s.to_cover(), 2)]));
 }
+
+/// Why: every command that a handler hears of adds entries and is answered what waits. On
+/// a server each statement is a round trip while the command holds its stream, so the two
+/// are one, however many hear.
+#[tokio::test]
+async fn a_save_answers_what_waits_in_the_round_trip_that_adds_its_entries() {
+    let database = Database::new().await;
+    let store = database.open().await;
+    let names: Vec<String> = (0..300).map(|n| format!("h{n:03}")).collect();
+    let hearers: Vec<Hearer<'_>> = (names.iter()).map(|name| Hearer { name, ..A }).collect();
+    let mut trips = Vec::new();
+    for (n, hearers) in [(1, &[][..]), (2, &[A][..]), (3, &hearers[..])] {
+        let (s, pages) = (main_stream("account", n), [page(0, 1)]);
+        let before = store.round_trips();
+        let write = heard(Write::append("account", s, 0, &pages), hearers);
+        let written = store.write(write).await.expect("saved");
+        assert_eq!(written.waiting.len(), hearers.len());
+        trips.push(store.round_trips() - before);
+    }
+    assert_eq!(trips, [trips[0], trips[0] + 1, trips[0] + 1]);
+}

@@ -41,7 +41,7 @@ pub(crate) enum SqliteMaster {
 }
 
 /// Each table of the store's, at the build's last migration, with its columns.
-pub(crate) const TABLES: [(&str, &[&str]); 9] = [
+pub(crate) const TABLES: [(&str, &[&str]); 10] = [
     ("backfills", &["name", "done"]),
     ("bulk_load", &["id"]),
     (
@@ -79,6 +79,10 @@ pub(crate) const TABLES: [(&str, &[&str]); 9] = [
             "parent",
             "wire",
         ],
+    ),
+    (
+        "outbox",
+        &["hearer", "domain", "edition", "root", "sequence"],
     ),
     (
         "positions",

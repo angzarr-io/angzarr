@@ -1342,7 +1342,7 @@ async fn the_builds_migration_set_is_what_an_open_applies() {
         build.iter().map(|m| m.version).collect::<Vec<_>>(),
         [
             1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
-            25, 26
+            25, 26, 27
         ]
     );
     let ledger = store.applied().await.unwrap();
@@ -2989,8 +2989,8 @@ async fn a_handle_counts_the_statements_it_sends() {
 /// Why: every command and every handled event is one write, so a statement
 /// more in judging it is paid on each. What a step costs is what it holds:
 /// `BEGIN` and `COMMIT`; two for its events,
-/// as above; one a mark, which moves it; two for a state, its version and
-/// itself.
+/// as above; two a mark, which moves it and takes the entries that it passes; two for a
+/// state, its version and itself.
 #[tokio::test]
 async fn a_step_is_judged_by_the_statements_that_land_it() {
     let store = open_in_memory().await.unwrap();
@@ -3007,13 +3007,13 @@ async fn a_step_is_judged_by_the_statements_that_land_it() {
         store.round_trips() - before
     };
     let marks = [mark_of(trigger, 0)];
-    assert_eq!(cost(Write::marks("wallet", &marks)).await, 3, "a mark");
+    assert_eq!(cost(Write::marks("wallet", &marks)).await, 4, "a mark");
     let (marks, first) = ([mark_of(trigger, 1)], [page(0, 1)]);
     let step = Write {
         marks: &marks,
         ..Write::append("wallet", own, 0, &first)
     };
-    assert_eq!(cost(step).await, 5, "a whole step");
+    assert_eq!(cost(step).await, 6, "a whole step");
 }
 
 /// Why: a read to the end, from any sequence, is the range and the head

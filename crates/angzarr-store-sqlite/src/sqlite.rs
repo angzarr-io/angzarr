@@ -963,21 +963,23 @@ impl EventStore for SqliteStore {
 
     async fn open_streams(
         &self,
-        _hearer: &str,
-        _after: Option<StreamRef<'_>>,
-        _limit: usize,
+        hearer: &str,
+        after: Option<StreamRef<'_>>,
+        limit: usize,
     ) -> Result<Vec<(Cover, u64)>, StoreError> {
-        Ok(Vec::new())
+        let mut ex = self.conn.exec().await?;
+        ex.open_streams(hearer, after, limit).await
     }
 
     async fn waiting(
         &self,
-        _stream: StreamRef<'_>,
-        _hearer: &str,
-        _from: u64,
-        _limit: usize,
+        stream: StreamRef<'_>,
+        hearer: &str,
+        from: u64,
+        limit: usize,
     ) -> Result<Vec<u64>, StoreError> {
-        Ok(Vec::new())
+        let mut ex = self.conn.exec().await?;
+        ex.waiting(stream, hearer, from, limit).await
     }
 }
 
@@ -1011,11 +1013,11 @@ impl angzarr_ports::Purge for SqliteStore {
         stream: StreamRef<'_>,
         expected: u64,
         meta: &EventMeta,
-        _hearers: &[angzarr_ports::Hearer<'_>],
+        hearers: &[angzarr_ports::Hearer<'_>],
     ) -> Result<u64, StoreError> {
         self.conn
             .erased(async |ex| {
-                let deleted = ex.purge(stream, expected, meta).await?;
+                let deleted = ex.purge(stream, expected, meta, hearers).await?;
                 self.midway(Point::Purge).await;
                 Ok(deleted)
             })

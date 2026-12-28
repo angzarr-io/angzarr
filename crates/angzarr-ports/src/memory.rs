@@ -35,6 +35,9 @@ use crate::admission::{self, Facts, Halt, Landing, Need};
 use crate::error::StoreError;
 use crate::migrate::{plan_run, plan_undo, AppliedMigration, Backup, Migration, Migrations};
 use crate::notify::{CommitNotify, CommitSignal, CommitWait, Follower, Touched};
+#[cfg(feature = "purge")]
+use crate::outbox::Hearer;
+use crate::outbox::{self as rules, Waiting};
 use crate::runtime_store::{RuntimeStore, Suspended, Suspension};
 use crate::store::{
     ChangeToken, DeadLetterStore, EventStore, Export, ExportRow, FailedEvent, Import, ImportRow,
@@ -44,6 +47,9 @@ use crate::store::{
 use crate::stream::{cover, key, Key, PositionKey, Slice, StreamRef};
 use crate::time::{StoredInstant as _, Timestamp};
 use crate::tombstone;
+use outbox::Outbox;
+
+mod outbox;
 
 /// A position's place: the stream, then the handler.
 type PositionPlace = (Key, String);
@@ -190,6 +196,8 @@ struct Data {
     /// Each handler's dead letter on each stream, keyed as its position there
     /// is.
     dead_letters: Arc<BTreeMap<PositionPlace, Letter>>,
+    /// Who has yet to have which event.
+    outbox: Arc<Outbox>,
     /// Each suspension in place, and since when.
     suspensions: Arc<BTreeMap<Suspension, Timestamp>>,
     /// The last dead letter id given: the next dead letter kept takes the one after,
@@ -357,8 +365,28 @@ impl Data {
             .collect()
     }
 
+    /// What `write` does to the outbox, and what then waits on the stream it wrote.
+    fn keep_outbox(&mut self, write: &Write<'_>) -> Vec<Waiting> {
+        let step = rules::step(write);
+        if !step.gone.is_empty() || !step.made.is_empty() {
+            let outbox = Arc::make_mut(&mut self.outbox);
+            step.gone.iter().for_each(|entries| outbox.remove(entries));
+            step.made.iter().for_each(|entries| outbox.add(entries));
+        }
+        let Some(events) = write.events else {
+            return Vec::new();
+        };
+        let k = key(events.stream);
+        let waits = step.asked.iter().flat_map(|hearer| {
+            let of_it = self.outbox.of(&k, hearer, 0);
+            of_it.map(|sequence| ((*hearer).to_string(), sequence))
+        });
+        rules::pages(waits)
+    }
+
     /// Stream `k`'s rows: its pages, its snapshot, the positions on
-    /// it by handler, the dead letters on it by handler.
+    /// it by handler, the dead letters on it by handler, its entries in the outbox by
+    /// hearer.
     fn export_stream(&self, k: &Key) -> Vec<ExportRow> {
         let stream = cover(k);
         let mut rows: Vec<ExportRow> = self
@@ -389,6 +417,13 @@ impl Data {
                     stored: letter.event.encode_to_vec(),
                 }),
         );
+        rows.extend(
+            (self.outbox.on(k)).map(|(hearer, sequence)| ExportRow::Outbox {
+                stream: stream.clone(),
+                hearer: hearer.clone(),
+                sequence,
+            }),
+        );
         rows
     }
 
@@ -400,7 +435,8 @@ impl Data {
     /// changed only if it holds a row of `k`, so a purge
     /// copies no collection it leaves as it was.
     #[cfg(feature = "purge")]
-    fn purge(&mut self, k: &Key, meta: &EventMeta) -> u64 {
+    fn purge(&mut self, stream: StreamRef<'_>, meta: &EventMeta, hearers: &[Hearer<'_>]) -> u64 {
+        let k = &key(stream);
         let held = self.streams.get(k).filter(|log| !log.is_empty());
         if held.is_some_and(|log| !log.has_events_after_tombstone()) {
             return 0;
@@ -419,8 +455,15 @@ impl Data {
         let head = log.len() as u64;
         let streams = Arc::make_mut(&mut self.streams);
         let log = Arc::make_mut(streams.get_mut(k).expect("held above"));
+        let from = log.last_tombstone().map_or(0, |at| at as u64 + 1);
         let removed = log.empty_after_tombstone();
-        log.push(tombstone::page(head, meta.clone()));
+        let tombstone = tombstone::page(head, meta.clone());
+        let outbox = Arc::make_mut(&mut self.outbox);
+        outbox.remove_all(stream, &(from..head));
+        for entries in &rules::of_tombstone(stream, &tombstone, hearers) {
+            outbox.add(entries);
+        }
+        log.push(tombstone);
         removed
     }
 }
@@ -541,8 +584,9 @@ impl State {
 
     /// Purge stream `k` (see `Data::purge`), its commands with it.
     #[cfg(feature = "purge")]
-    fn purge(&mut self, k: &Key, meta: &EventMeta) -> u64 {
-        let removed = Arc::make_mut(&mut self.data).purge(k, meta);
+    fn purge(&mut self, stream: StreamRef<'_>, meta: &EventMeta, hearers: &[Hearer<'_>]) -> u64 {
+        let k = &key(stream);
+        let removed = Arc::make_mut(&mut self.data).purge(stream, meta, hearers);
         // What is left of the stream is its tombstones.
         let mut by_id: BTreeMap<Uuid, Vec<usize>> = BTreeMap::new();
         for page in self.data.log(k).iter() {
@@ -636,6 +680,7 @@ impl EventStore for MemoryStore {
             && snapshot.is_none()
             && write.marks.is_empty()
             && write.failure.is_none()
+            && write.taken.is_empty()
         {
             return Ok(Written {
                 next_sequence,
@@ -650,11 +695,12 @@ impl EventStore for MemoryStore {
             Arc::make_mut(&mut data.snapshots).insert(k, snapshot);
         }
         let suspended = data.land_step(&write);
+        let waiting = data.keep_outbox(&write);
         self.committed(state);
         Ok(Written {
             next_sequence,
             suspended,
-            waiting: Vec::new(),
+            waiting,
         })
     }
 
@@ -686,21 +732,25 @@ impl EventStore for MemoryStore {
 
     async fn open_streams(
         &self,
-        _hearer: &str,
-        _after: Option<StreamRef<'_>>,
-        _limit: usize,
+        hearer: &str,
+        after: Option<StreamRef<'_>>,
+        limit: usize,
     ) -> Result<Vec<(Cover, u64)>, StoreError> {
-        Ok(Vec::new())
+        let state = self.lock();
+        let open = state.data.outbox.open(hearer, after.map(key));
+        Ok(open.take(limit).collect())
     }
 
     async fn waiting(
         &self,
-        _stream: StreamRef<'_>,
-        _hearer: &str,
-        _from: u64,
-        _limit: usize,
+        stream: StreamRef<'_>,
+        hearer: &str,
+        from: u64,
+        limit: usize,
     ) -> Result<Vec<u64>, StoreError> {
-        Ok(Vec::new())
+        let state = self.lock();
+        let waits = state.data.outbox.of(&key(stream), hearer, from);
+        Ok(waits.take(limit).collect())
     }
 }
 
@@ -778,15 +828,14 @@ impl crate::Purge for MemoryStore {
         stream: StreamRef<'_>,
         expected: u64,
         meta: &EventMeta,
-        _hearers: &[crate::Hearer<'_>],
+        hearers: &[crate::Hearer<'_>],
     ) -> Result<u64, StoreError> {
-        let k = key(stream);
         let mut state = self.lock();
-        let head = state.data.log(&k).len() as u64;
+        let head = state.data.log(&key(stream)).len() as u64;
         if head != expected {
             return Err(StoreError::conflict(stream, expected, head));
         }
-        let deleted = state.purge(&k, meta);
+        let deleted = state.purge(stream, meta, hearers);
         self.committed(state);
         Ok(deleted)
     }
@@ -1055,6 +1104,10 @@ impl Import for MemoryStore {
         for letter in &plan.dead_letters {
             let stream = StreamRef::try_from(&letter.stream)?;
             letters.insert((key(stream), letter.handler.clone()), letter.clone());
+        }
+        let outbox = Arc::make_mut(&mut data.outbox);
+        for entries in &plan.outbox {
+            outbox.add(&entries.of()?);
         }
         for suspended in &plan.suspensions {
             data.suspend(&suspended.suspension, suspended.since);

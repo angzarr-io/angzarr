@@ -5,6 +5,8 @@
 //! ([`LOCKS`]), the look at the catalog ([`MADE_IN`]), and the migrations' DDL,
 //! whose text sqlx's ledger checksums.
 
+use angzarr_ports::outbox::Entries;
+use angzarr_ports::StreamRef;
 use sea_query::{
     Alias, CommonTableExpression, Expr, ExprTrait, Func, Iden, IntoTableRef, JoinType, Order,
     PostgresQueryBuilder, Query, QueryStatementWriter, SelectStatement, UnionType, WithClause,
@@ -13,7 +15,7 @@ use sea_query::{
 use sea_query_sqlx::SqlxValues;
 use sqlx::{AssertSqlSafe, SqlSafeStr, SqlStr};
 
-use crate::schema::{DeadLetters, Events, Keyed, PgTables, SqlxMigrations, WireStamp};
+use crate::schema::{DeadLetters, Events, Keyed, Outbox, PgTables, SqlxMigrations, WireStamp};
 
 pub(crate) use angzarr_store_sql::statements::*;
 
@@ -129,6 +131,35 @@ fn least(aggregate: Option<&str>) -> SelectStatement {
         select.order_by(column, Order::Asc);
     }
     select.limit(1).to_owned()
+}
+
+/// Rows `(hearer, sequence)`: what `made` adds to the outbox, and the lowest of what
+/// waited on `stream` before for each of `hearers`, in one statement. Its second part does
+/// not see its first, which answers for itself.
+pub(crate) fn made_and_waiting(
+    stream: StreamRef<'_>,
+    made: &[Entries<'_>],
+    hearers: &[&str],
+) -> Result<Option<WithQuery>, sea_query::error::Error> {
+    let (Some(insert), Some(before)) = (add_entries(made), waiting_for_each(stream, hearers))
+    else {
+        return Ok(None);
+    };
+    let entry = [Outbox::Hearer, Outbox::Sequence];
+    let mut insert = insert?;
+    insert.returning(Query::returning().columns(entry));
+    let name = Alias::new("made");
+    let added = CommonTableExpression::new()
+        .query(insert)
+        .columns(entry)
+        .table_name(name.clone())
+        .to_owned();
+    let all = Query::select()
+        .columns(entry)
+        .from(name)
+        .union(UnionType::All, before)
+        .to_owned();
+    Ok(Some(all.with(WithClause::new().cte(added).to_owned())))
 }
 
 /// Row `(version, newest)`: the store's highest migration, and the newest wire
