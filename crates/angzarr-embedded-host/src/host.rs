@@ -812,8 +812,9 @@ pub(crate) fn described_well(
 /// the lock that [`Host::register`] registers under. Refused, the old
 /// registration kept, when the registry refuses it ([`HostError::Register`]) or
 /// it describes another component than the first did
-/// ([`HostError::DescriptorChanged`]): another name or kind, or a policy or
-/// projector declared otherwise, which the kernel routes by for good.
+/// ([`HostError::DescriptorChanged`]: another name or kind), or a policy or
+/// projector declared otherwise ([`HostError::Rerouted`]), which the kernel routes
+/// by for good.
 pub(crate) fn registered_by(
     (component, kind): (&str, ComponentKindConfig),
     link: &Link,
@@ -821,13 +822,8 @@ pub(crate) fn registered_by(
     first: bool,
 ) -> Result<(), HostError> {
     let mut registered = link.registered();
-    if !first && !same_component(kind, &registered.descriptor, descriptor) {
-        let kind = |d| angzarr_embedded::kind_of(d).as_str_name().to_string();
-        return Err(HostError::DescriptorChanged {
-            aggregate: component.to_string(),
-            registered: kind(&registered.descriptor),
-            described: kind(descriptor),
-        });
+    if !first {
+        same_component((component, kind), &registered.descriptor, descriptor)?;
     }
     if let Some(description) = &registered.description {
         let replaced = description.replace(descriptor.clone());
@@ -839,25 +835,34 @@ pub(crate) fn registered_by(
     Ok(())
 }
 
-/// Whether `described`, a restarted child's descriptor, is of the same
-/// component as `registered`, the one its component was registered by: the
-/// same name and kind, and for a policy or a projector the same whole
-/// declaration (its inputs, its outputs), which its registration routes by.
+/// Refuses `described`, a restarted process's descriptor, unless it is of the same
+/// component as `registered`, the one that `component` was registered by: the same
+/// name and kind, and for a policy or a projector, whose whole declaration (its
+/// inputs, its outputs) is its routing, the same declaration.
 fn same_component(
-    kind: ComponentKindConfig,
+    (component, kind): (&str, ComponentKindConfig),
     registered: &pb::ComponentDescriptor,
     described: &pb::ComponentDescriptor,
-) -> bool {
-    let routed = match kind {
-        // A reader's whole kind is its routing: its inputs and output.
-        ComponentKindConfig::Policy | ComponentKindConfig::Projector => {
-            registered.kind == described.kind
-        }
-        ComponentKindConfig::Aggregate | ComponentKindConfig::Upcaster => true,
-    };
-    routed
-        && registered.name == described.name
-        && angzarr_embedded::kind_of(registered) == angzarr_embedded::kind_of(described)
+) -> Result<(), HostError> {
+    let named = |d| angzarr_embedded::kind_of(d).as_str_name().to_string();
+    if registered.name != described.name || named(registered) != named(described) {
+        return Err(HostError::DescriptorChanged {
+            aggregate: component.to_string(),
+            registered: named(registered),
+            described: named(described),
+        });
+    }
+    let reader = matches!(
+        kind,
+        ComponentKindConfig::Policy | ComponentKindConfig::Projector
+    );
+    match reader && registered.kind != described.kind {
+        true => Err(HostError::Rerouted {
+            component: component.to_string(),
+            kind: named(described),
+        }),
+        false => Ok(()),
+    }
 }
 
 /// Sends SIGTERM to `child`, unless it has been reaped.

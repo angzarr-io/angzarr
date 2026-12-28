@@ -433,12 +433,22 @@ async fn a_process_that_comes_back_as_another_component_is_refused() {
 }
 
 /// What a process says of itself when it is back that cannot be taken: another
-/// kind, and for a policy other routing (C-1127), which its application registers
-/// as it is built. Each is an alert, so that the program can begin anew.
-// @spec C-1127
+/// kind, and for a policy other routing, which its application registers as it is
+/// built. Each is an alert under a reason of its own.
+///
+/// Why: other routing is an ordinary release, taken once the coordinator is started
+/// anew. An operator told that he deployed a wrong component would look for the
+/// fault where there is none.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_process_back_with_another_shape_is_refused() {
-    for changed in [owning("order"), following(&["order", "stock"])] {
+    let cases = [
+        (owning("order"), "ANGZARR_REASON_DESCRIPTOR_NO_KIND"),
+        (
+            following(&["order", "stock"]),
+            "angzarr-embedded-host-rerouted",
+        ),
+    ];
+    for (changed, reason) in cases {
         let (socket, _) = files();
         let first = orders("1.4.2", following(&["order"]));
         let first = Process::describing(first, Some(&socket), None);
@@ -449,8 +459,7 @@ async fn a_process_back_with_another_shape_is_refused() {
         drop(first);
         assert_eq!(told.next().await, "withdrawn");
         let _second = Process::describing(orders("1.5.0", changed), Some(&socket), None);
-        let refused = told.next_but_tries().await;
-        assert!(refused.starts_with("refused"), "{refused}");
+        assert_eq!(told.next_but_tries().await, format!("refused {reason}"));
     }
 }
 

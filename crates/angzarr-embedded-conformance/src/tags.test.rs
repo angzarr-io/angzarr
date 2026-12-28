@@ -69,7 +69,8 @@ const UNBOUND_ROUTER: Tag = Tag {
 /// routing) only when it starts: its kernel routes by it for good. A
 /// restarted child describing another component than its first child did
 /// is refused (`ANGZARR_REASON_DESCRIPTOR_NOT_ITS_COMPONENT`, or
-/// `ANGZARR_REASON_DESCRIPTOR_NO_KIND` for another kind), stopped, and the
+/// `ANGZARR_REASON_DESCRIPTOR_NO_KIND` for another kind, or as rerouted for a
+/// policy or projector of other routing), stopped, and the
 /// component stays registered as the first child described it (C-1128,
 /// angzarr-embedded-host's). A distributed coordinator takes a reconnected
 /// business process's new description instead (decision 14.10).
