@@ -29,6 +29,7 @@ use angzarr_proto_transport_distributed::v1::replay_dead_letters_request::Which;
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::business::{rejection, Business};
 use crate::tests::dead_letter_queue::puts_back;
+use crate::tests::failed_messages::away;
 use crate::tests::policies::quoted;
 use crate::tests::policy::{bare, locked, payload, Arm};
 use crate::tests::world::{package, placed, root, Coordinator};
@@ -36,8 +37,7 @@ use crate::tests::world::{package, placed, root, Coordinator};
 /// What kept an effect's messages from all being handled, in C-1709's rows, and
 /// the one of them that no crash is.
 const STOPPED: &str = "what stopped it";
-const UNREACHED: &str =
-    "shipping could not be reached, so the event left a dead letter after a few tries";
+const UNREACHED: &str = "shipping could not be reached for \"ShipmentBooked\", so the event waited";
 
 /// This module's steps, bound.
 pub(crate) const STEPS: &[Binding<Coordinator>] = &[
@@ -160,7 +160,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                 let first = the_one(w).first.clone().expect("what it answers first");
                 assert_eq!(first.output, c.text(0));
                 if w.row[STOPPED] == UNREACHED {
-                    return left_a_letter(w).await;
+                    return waited(w).await;
                 }
                 let name = the_one(w).name.clone();
                 booked(w, &name);
@@ -176,11 +176,8 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                 the_reactor(w, name).answers = Some(quoted(c.text(1)));
                 locked(&the_one(w).outside).asked.clear();
                 begin(w);
-                if w.row[STOPPED] != UNREACHED {
-                    return deliver(w, name).await;
-                }
                 w.business("shipping").turns_away(None);
-                puts_back(w, Some(Which::Handler(name.to_string()))).await;
+                deliver(w, name).await;
             })
         },
     ),
@@ -956,17 +953,13 @@ fn booked(w: &Coordinator, name: &str) {
 
 /// The trigger handed to the scenario's reactor for the first time, while
 /// shipping cannot be reached.
-async fn left_a_letter(w: &mut Coordinator) {
-    let away = CodedError {
-        code: Code::Unavailable,
-        ..CodedError::bug("SHIPPING_AWAY", [])
-    };
+async fn waited(w: &mut Coordinator) {
     let to = output_stream(w, the_one(w)).root.expect("a root");
-    w.business("shipping").turns_away(Some((to, away)));
+    w.business("shipping").turns_away(Some((to, away())));
     let name = the_one(w).name.clone();
     deliver(w, &name).await;
     assert_eq!(w.business("shipping").delivered().len(), 3, "a few tries");
-    assert_eq!(w.letters().len(), 1);
+    assert_eq!(w.letters(), []);
     assert_eq!(locked(&the_one(w).outside).records.len(), 1, "booked once");
 }
 

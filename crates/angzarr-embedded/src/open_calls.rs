@@ -309,6 +309,15 @@ impl Step {
         self.beside.store(false, Ordering::Relaxed);
     }
 
+    /// Its logic answered with it: it is no suspect any more.
+    pub(crate) fn outlived(&self) {
+        let step = self.of.step;
+        self.calls.changed(|state| {
+            state.suspects.retain(|(_, suspect)| *suspect != step);
+            state.turns.retain(|(_, whose)| *whose != step);
+        });
+    }
+
     pub(crate) fn calls(&self) -> &OpenCalls {
         &self.calls
     }
@@ -321,11 +330,7 @@ impl Step {
 
 impl Drop for Step {
     fn drop(&mut self) {
-        let step = self.of.step;
-        self.calls.changed(|state| {
-            state.suspects.retain(|(_, suspect)| *suspect != step);
-            state.turns.retain(|(_, whose)| *whose != step);
-        });
+        self.outlived();
     }
 }
 

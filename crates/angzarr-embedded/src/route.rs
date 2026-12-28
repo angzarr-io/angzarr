@@ -23,7 +23,7 @@ use std::task::Poll;
 
 use angzarr_coordinator_base::{flat_args, DiagnosticToWire, Written};
 use angzarr_ports::{tombstone, BoxFuture};
-use angzarr_proto::v1::Serialization;
+use angzarr_proto::v1::{AngzarrReason, Serialization};
 use angzarr_proto::{payload, Any};
 use angzarr_router::aggregate::AggregateDispatch;
 use angzarr_router::cpb;
@@ -153,7 +153,17 @@ pub(crate) fn is_handler_fault(error: &CodedError) -> bool {
 /// failure are taken as answered: the router's one rule
 /// ([`angzarr_router::error::own_status`]), applied again here to a
 /// handler the router does not wrap (a remote one, one written by hand).
+///
+/// Nor is it a coordinator's word, that the handler was not given the message
+/// ([`CodedError::of_logic`]). `ANGZARR_REASON_HANDLER_UNAVAILABLE` is taken as
+/// answered: a remote handler's client says it here of one that it did not reach.
 pub(crate) fn from_handler(error: CodedError) -> CodedError {
+    let of_its_client = error.key == AngzarrReason::HandlerUnavailable.as_str_name();
+    let error = if of_its_client {
+        error
+    } else {
+        error.of_logic()
+    };
     angzarr_router::error::own_status(error)
 }
 

@@ -324,6 +324,7 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
             deleted,
             again: read || handed,
             brokered,
+            waited: task.failures > 0,
         };
         match self.handler.handle(book).await {
             Handled::To { next, answer } if next > position && next <= whole => {

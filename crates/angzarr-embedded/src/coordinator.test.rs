@@ -2320,6 +2320,7 @@ mod undecoded_by_the_logic {
     //! A snapshot that the business logic decodes itself, and cannot: a
     //! hand-written aggregate's here, as one of another process or another
     //! language is (C-1603; aggregates-design.md, "A snapshot").
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex, PoisonError};
 
     use crate::angzarr_router::cpb;
@@ -2328,29 +2329,42 @@ mod undecoded_by_the_logic {
     use crate::angzarr_router::Deadline;
     use crate::toys::prelude::*;
     use crate::toys::{at, command, cover, fact, Edit};
-    use crate::{Failure, Kernel, KernelError, Registry, Settings};
+    use crate::{Description, Failure, Kernel, KernelError, Registry, Settings};
     use angzarr_ports::faulty::{At, FaultyStore};
     use angzarr_proto::v1 as pb;
 
     const VERSION: &str = "1.4.2";
+    const NEXT: &str = "1.4.3";
     const STATE: &str = "io.angzarr.v1.Sequence";
+    const REFUSAL: &str = "orders.v1.Full";
 
     /// What a delivery was made of: the snapshot's sequence, and the events'.
     type Handed = (Option<u64>, Vec<u64>);
 
     /// A hand-written aggregate, whose state is how many events it was built
     /// from: it decodes a snapshot itself, and answers one that it cannot as
-    /// the router does. Bent, it answers so whatever it is handed.
+    /// the router does. Bent, it answers so whatever it is handed. Full, it
+    /// refuses a command that it is handed a snapshot with.
     #[derive(Clone, Default)]
     struct Counts {
         handed: Arc<Mutex<Vec<Handed>>>,
         bent: bool,
+        full: bool,
+        released: Arc<AtomicBool>,
     }
 
     impl Counts {
         fn handed(&self) -> Vec<Handed> {
             let handed = self.handed.lock();
             handed.unwrap_or_else(PoisonError::into_inner).clone()
+        }
+
+        /// The version it answers under: the next one, once that is released.
+        fn version(&self) -> String {
+            match self.released.load(Ordering::SeqCst) {
+                true => NEXT.to_string(),
+                false => VERSION.to_string(),
+            }
         }
 
         fn decide(&self, history: Option<&pb::EventBook>) -> Result<cpb::Accepted, CodedError> {
@@ -2391,10 +2405,18 @@ mod undecoded_by_the_logic {
             _: Deadline,
         ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
             let accepted = self.decide(Some(&request.history));
+            let refused = self.full && request.history.snapshot.is_some();
             Box::pin(std::future::ready(accepted.map(|accepted| {
+                let answer = match refused {
+                    true => cpb::handle_response::Answer::Refused(crate::Any {
+                        type_url: format!("/{REFUSAL}"),
+                        value: Default::default(),
+                    }),
+                    false => cpb::handle_response::Answer::Accepted(accepted),
+                };
                 cpb::HandleResponse {
-                    answer: Some(cpb::handle_response::Answer::Accepted(accepted)),
-                    rules_version: VERSION.to_string(),
+                    answer: Some(answer),
+                    rules_version: self.version(),
                     serialization: None,
                 }
             })))
@@ -2409,40 +2431,56 @@ mod undecoded_by_the_logic {
             Box::pin(std::future::ready(accepted.map(|accepted| {
                 cpb::RecordResponse {
                     accepted: Some(accepted),
-                    rules_version: VERSION.to_string(),
+                    rules_version: self.version(),
                     serialization: None,
                 }
             })))
         }
     }
 
-    fn registry(counts: &Counts) -> Arc<Registry> {
+    /// The order's descriptor, of a build of `version`.
+    fn descriptor(version: &str) -> pb::ComponentDescriptor {
         let added = &["orders.v1.ItemAdded"];
         let kind = pb::component_descriptor::Kind::Aggregate(pb::AggregateDescriptor {
             aggregate: "order".to_string(),
             state: Some(pb::StateDescriptor {
                 type_name: STATE.to_string(),
             }),
-            commands: vec![crate::toys::emitting("orders.v1.AddItem", added)],
+            commands: vec![pb::CommandDescriptor {
+                refuses: vec![REFUSAL.to_string()],
+                ..crate::toys::emitting("orders.v1.AddItem", added)
+            }],
             facts: vec![crate::toys::recording("orders.v1.ItemReturned", added)],
             ..Default::default()
         });
-        let descriptor = pb::ComponentDescriptor {
+        pb::ComponentDescriptor {
             name: "order".to_string(),
-            rules_version: VERSION.to_string(),
+            rules_version: version.to_string(),
             kind: Some(kind),
-        };
+        }
+    }
+
+    fn registry(counts: &Counts) -> Arc<Registry> {
+        described(counts).0
+    }
+
+    /// `counts` registered, and what describes it again.
+    fn described(counts: &Counts) -> (Arc<Registry>, Description) {
         let mut registry = Registry::new();
-        let registered = registry.command_handler("order", counts.clone(), descriptor);
-        registered.expect("registers");
-        Arc::new(registry)
+        let registered = registry.described_handler("order", counts.clone(), descriptor(VERSION));
+        let description = registered.expect("registers");
+        (Arc::new(registry), description)
     }
 
     /// A kernel of `counts` alone, with a snapshot due after three events and
     /// a state cache.
     fn kernel(counts: &Counts) -> Kernel {
+        kernel_over(registry(counts))
+    }
+
+    fn kernel_over(registry: Arc<Registry>) -> Kernel {
         let three = std::num::NonZeroU64::new(3).unwrap();
-        let settings = Settings::new(registry(counts))
+        let settings = Settings::new(registry)
             .on_retryable(crate::toys::no_retries())
             .snapshot_policy(crate::SnapshotPolicy::every(three))
             .state_cache(crate::StateCache::new(64 * 1024));
@@ -2466,6 +2504,12 @@ mod undecoded_by_the_logic {
 
     /// Order 1 of three events, and a snapshot of it at 1 that is no message.
     fn undecodable() -> FaultyStore<MemoryStore> {
+        three_events(b"\xff".to_vec())
+    }
+
+    /// Order 1 of three events, and a snapshot of it at 1, by the version before,
+    /// whose state's bytes are `state`.
+    fn three_events(state: Vec<u8>) -> FaultyStore<MemoryStore> {
         let store = FaultyStore::new(MemoryStore::new());
         let before = Kernel::new(Settings::new(registry(&Counts::default())));
         for id in 1..=3 {
@@ -2475,7 +2519,7 @@ mod undecoded_by_the_logic {
             sequence: Some(pb::Sequence::at(1)),
             state: Some(crate::Any {
                 type_url: format!("/{STATE}"),
-                value: b"\xff".to_vec().into(),
+                value: state.into(),
             }),
             rules_version: VERSION.to_string(),
             serialization: None,
@@ -2568,6 +2612,73 @@ mod undecoded_by_the_logic {
             assert_eq!(bent.handed(), asked);
             assert_eq!(pages(&store, &cover("order", 1)).len(), before);
         }
+    }
+
+    /// Order 1 of three events and a snapshot at 1, whose component is replaced
+    /// by its next version once a step has read the snapshot and is reading the
+    /// events after it: as a process is that ends and is back.
+    fn released_meanwhile(counts: &Counts) -> (Kernel, FaultyStore<MemoryStore>) {
+        // A state that no count of the events would give.
+        let old = prost::Message::encode_to_vec(&pb::Sequence::at(100));
+        let store = three_events(old);
+        let (registry, description) = described(counts);
+        let released = Arc::clone(&counts.released);
+        store.before_nth(At::Read, 1, move |_| {
+            released.store(true, Ordering::SeqCst);
+            description.replace(descriptor(NEXT)).expect("taken");
+        });
+        (kernel_over(registry), store)
+    }
+
+    /// The stored snapshot of order 1: its version, and the count it holds.
+    fn counted(store: &FaultyStore<MemoryStore>) -> Option<(String, u64)> {
+        let order = cover("order", 1);
+        let kept = store.inner().read_snapshot(sref(&order)).ready().unwrap()?;
+        let state: pb::Sequence = prost::Message::decode(kept.state?.value).unwrap();
+        Some((kept.rules_version, state.sequence))
+    }
+
+    /// Why (ruling 249): any other build may work the state out differently, so
+    /// one that decides on the state of the one before may take what it would
+    /// refuse, and its answer would be kept under its own version, for every
+    /// command after it. The process may be replaced at any moment, so also
+    /// between the reading of the snapshot and the call.
+    #[test]
+    fn a_new_version_never_decides_on_the_state_of_the_one_before() {
+        for recorded in [false, true] {
+            let counts = Counts::default();
+            let (kernel, store) = released_meanwhile(&counts);
+            if recorded {
+                let returned = crate::Any {
+                    type_url: "/orders.v1.ItemReturned".to_string(),
+                    value: Default::default(),
+                };
+                let book = fact(cover("order", 1), returned, "return-1");
+                let answered = kernel.record_any(&store, book, at(20)).ready();
+                drop(answered.expect("recorded"));
+            } else {
+                sends(&kernel, &store, 4).expect("accepted");
+            }
+            let handed = counts.handed();
+            let last = handed.last();
+            assert_eq!(last, Some(&(None, vec![0, 1, 2])), "a fact: {recorded}");
+            assert_eq!(counted(&store), Some((NEXT.to_string(), 4)));
+            assert_eq!(pages(&store, &cover("order", 1)).len(), 4);
+        }
+    }
+
+    /// Why: a refusal is final, so one that the state of the version before led to
+    /// would turn away what the new version takes.
+    #[test]
+    fn a_new_version_never_refuses_on_the_state_of_the_one_before() {
+        let counts = Counts {
+            full: true,
+            ..Counts::default()
+        };
+        let (kernel, store) = released_meanwhile(&counts);
+        sends(&kernel, &store, 4).expect("accepted");
+        let asked = [(Some(1), vec![2]), (None, vec![0, 1, 2])];
+        assert_eq!(counts.handed(), asked);
     }
 
     /// Why: the same command may land from another process between the two

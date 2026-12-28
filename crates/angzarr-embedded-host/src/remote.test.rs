@@ -4,11 +4,14 @@ use angzarr_embedded::{class, Class};
 use angzarr_proto::google::rpc;
 use angzarr_proto::v1::reason_args as args;
 use angzarr_proto::Any;
+use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_client::CommandHandlerCoordinatorServiceClient;
+use angzarr_proto_transport_distributed::v1::CommandHandlerCoordinatorService as _;
 use prost::Message;
 use tonic::Code;
 use tonic_types::pb::{ErrorInfo, Status as RpcStatus};
 
 use super::*;
+use crate::RemoteCoordinator;
 
 /// `status` as the generated client reads one from `component`'s child.
 fn answered(component: &str, status: &tonic::Status) -> CodedError {
@@ -20,7 +23,8 @@ fn answered(component: &str, status: &tonic::Status) -> CodedError {
 /// source is the transport's error.
 pub(crate) fn refused_connection() -> tonic::Status {
     let mut refused = tonic::Status::unavailable("tcp connect error");
-    refused.set_source(Arc::new(std::io::Error::other("connection refused")));
+    let text = "connection refused".into();
+    refused.set_source(Arc::new(tonic::ConnectError(text)));
     refused
 }
 
@@ -990,8 +994,7 @@ async fn a_call_that_reached_nobody_says_that_nothing_was_sent() {
     let addr = listener.local_addr().unwrap();
     drop(listener);
     let link = Arc::new(Link::default());
-    let channel = tonic::transport::Endpoint::from_shared(format!("http://{addr}")).unwrap();
-    *link.channel.write().unwrap() = Ok(channel.connect_lazy());
+    *link.channel.write().unwrap() = Ok(lazily(addr));
     let descriptor = Default::default();
     let policy = RemotePolicyHandler::new("player".to_string(), descriptor, link, timed(LONG));
     let error = policy.react(&book_of("account"), Deadline::NONE).await;
@@ -999,6 +1002,25 @@ async fn a_call_that_reached_nobody_says_that_nothing_was_sent() {
     let cause = error.args.get(args::CAUSE).map(String::as_str);
     assert_eq!(cause, Some(causes::TRANSPORT), "{error}");
     assert!(causes::is_away(causes::TRANSPORT));
+    assert_eq!(asked_elsewhere(lazily(addr)).await, causes::TRANSPORT);
+}
+
+/// The connection to `addr`, made at the first call.
+fn lazily(addr: std::net::SocketAddr) -> Channel {
+    let endpoint = tonic::transport::Endpoint::from_shared(format!("http://{addr}"));
+    endpoint.unwrap().connect_lazy()
+}
+
+/// Why a command to the coordinator of another process, over `channel`, had no
+/// answer.
+async fn asked_elsewhere(channel: Channel) -> String {
+    let client = CommandHandlerCoordinatorServiceClient::new(channel);
+    let elsewhere = RemoteCoordinator::new("player", client, Arc::new(crate::TokioTime::new()));
+    let command = angzarr_proto::v1::CommandBook::default();
+    let answered = elsewhere.handle(&command, Deadline::NONE).await;
+    let error = answered.expect_err("it has no answer");
+    assert_eq!(error.key, "ANGZARR_REASON_HANDLER_UNAVAILABLE");
+    error.args[args::CAUSE].clone()
 }
 
 /// An HTTP/2 frame of a `kind` with no flag, on `stream`.
@@ -1075,42 +1097,49 @@ async fn a_call_that_the_server_says_it_never_processed_was_not_begun() {
         let error = error.expect_err("it was not answered");
         let said = error.args.get(args::CAUSE).map(String::as_str);
         assert_eq!(said, Some(cause), "{frames:?}: {error}");
+        // The same of a message to a target in another process (C-2455): one that ends
+        // its program each time would be sent it for ever, were it taken for away.
+        let asked = asked_elsewhere(ends_with(frames.clone()).await).await;
+        assert_eq!(asked, cause, "elsewhere, {frames:?}");
     }
 }
 
-/// Why: logic that passes on that another service was not reached was reached
-/// itself. Taken at its word, it would count as away, and its event be given
-/// again without end with nobody told what fails.
+/// Why: logic that passes on that another service was not reached, or is busy, was
+/// reached itself. Taken at its word, it would count as away, and its event, or that of
+/// the message sent to it, be given again without end with nobody told what fails.
 #[tokio::test]
 async fn logic_that_says_that_somebody_is_away_is_not_away_itself() {
-    struct PassesOn;
+    struct PassesOn(CodedError);
     impl ProjectorService for PassesOn {
         fn project<'a>(
             &'a self,
             _: &'a cpb::ProjectRequest,
             _: Deadline,
         ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
-            let error = unavailable("its-own-need", causes::TRANSPORT);
-            Box::pin(std::future::ready(Err(error)))
+            Box::pin(std::future::ready(Err(self.0.clone())))
         }
     }
     use angzarr_proto_component::v1::projector_service_server::ProjectorServiceServer;
-    let served = ProjectorServiceServer::new(projector_service_grpc::Server(Arc::new(PassesOn)));
-    let link = child(tonic::service::Routes::new(served)).await;
-    let descriptor = Default::default();
-    let remote = RemoteProjectorHandler::new("view".to_string(), descriptor, link, timed(LONG));
-    let error = remote.project(&Default::default(), Deadline::NONE).await;
-    let error = error.expect_err("it fails");
-    assert_eq!(
-        error,
-        unavailable("its-own-need", causes::TRANSPORT).of_logic()
-    );
-    assert_eq!(error.key, "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR");
-    assert_eq!(
-        error.code,
-        rpc::Code::Unavailable,
-        "it may pass, all the same"
-    );
+    for reason in [
+        AngzarrReason::HandlerUnavailable,
+        AngzarrReason::ComponentBusy,
+        AngzarrReason::ComponentStopped,
+        AngzarrReason::StoreUnavailable,
+        AngzarrReason::StoreLost,
+        AngzarrReason::UpcasterUnavailable,
+    ] {
+        let need = [(args::COMPONENT.to_string(), "its-own-need".to_string())];
+        let passes_on = Arc::new(PassesOn(CodedError::spec(reason, need.clone())));
+        let served = ProjectorServiceServer::new(projector_service_grpc::Server(passes_on));
+        let link = child(tonic::service::Routes::new(served)).await;
+        let descriptor = Default::default();
+        let remote = RemoteProjectorHandler::new("view".to_string(), descriptor, link, timed(LONG));
+        let error = remote.project(&Default::default(), Deadline::NONE).await;
+        let bug = CodedError::bug(reason.as_str_name(), need);
+        let code = rpc::Code::Unavailable;
+        let want = CodedError { code, ..bug };
+        assert_eq!(error.expect_err("it fails"), want, "it may pass");
+    }
 }
 
 /// Why (handler-contract.md section 9): what a store holds, its logic can be

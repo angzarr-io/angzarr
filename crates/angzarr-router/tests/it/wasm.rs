@@ -100,6 +100,7 @@ impl ProjectorService for RcProjector {
                     type_url: across_an_await(Rc::clone(&self.0)).await,
                     value: Default::default(),
                 }],
+                ..cpb::ProjectResponse::default()
             })
         })
     }

@@ -269,11 +269,21 @@ impl CodedError {
 
     /// This error, answered by business logic, as the runtime takes it.
     /// `ANGZARR_REASON_HANDLER_UNAVAILABLE` says of a component that it gave no
-    /// answer, which only who called it can say. Logic that answers it, as where
-    /// it passes on what another service told it, was reached and failed: a bug
-    /// under the same status, that key its cause.
+    /// answer, which only who called it can say, and a coordinator that is busy or
+    /// stopping, or without its store or its upcaster, says that it did not give its
+    /// logic the message. Logic that answers one of these, as where it passes on what
+    /// another service told it, was reached and failed: a bug under the same status,
+    /// that key its cause.
     pub fn of_logic(self) -> Self {
-        if self.key != AngzarrReason::HandlerUnavailable.as_str_name() {
+        let of_others = [
+            AngzarrReason::HandlerUnavailable,
+            AngzarrReason::ComponentBusy,
+            AngzarrReason::ComponentStopped,
+            AngzarrReason::StoreUnavailable,
+            AngzarrReason::StoreLost,
+            AngzarrReason::UpcasterUnavailable,
+        ];
+        if !of_others.iter().any(|one| self.key == one.as_str_name()) {
             return self;
         }
         CodedError {

@@ -126,7 +126,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     given(
-        r#"^(?:the projector "(\w+)" answered UNAVAILABLE for an event of order "[\w-]+"|"inventory", the target of a command of the policy "(\w+)", could not be reached) at (\d\d:\d\d), and left a dead letter$"#,
+        r#"^(?:the projector "(\w+)" answered UNAVAILABLE for an event of order "[\w-]+"|"inventory", the target of a command of the policy "(\w+)", answered UNAVAILABLE from its business logic) at (\d\d:\d\d), and left a dead letter$"#,
         |w, c| {
             Box::pin(async move {
                 match c.text(0) {

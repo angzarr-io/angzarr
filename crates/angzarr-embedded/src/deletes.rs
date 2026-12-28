@@ -458,7 +458,7 @@ impl Run<'_> {
         let (Some(stream), Some(_)) = (&turn.event.cover, event) else {
             return Ok(false);
         };
-        let mut tries = turn.tries.sending();
+        let mut tries = turn.tries.sending(None);
         loop {
             match last_of(port, stream).await {
                 Ok((_, last)) => return Ok(last.as_ref().is_some_and(tombstone::is)),
@@ -477,7 +477,7 @@ impl Run<'_> {
         turn: Turn<'_>,
         delete: &Identified,
     ) -> Result<(), Ended> {
-        let mut tries = turn.tries.sending();
+        let mut tries = turn.tries.sending(Some(delete.command_id()));
         loop {
             match self.delete_once(port, delete).await {
                 Ok(()) => return Ok(()),

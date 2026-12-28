@@ -18,7 +18,7 @@ use angzarr_embedded::angzarr_proto_transport_distributed::v1::{
     DeleteStreamResponse, EndStreamRequest, EndStreamResponse, HandleSyncRequest,
     RecordSyncRequest, StreamAdminService,
 };
-use angzarr_embedded::angzarr_router::error::{Code, CodedError};
+use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::angzarr_router::Deadline;
 use angzarr_embedded::v1::{
@@ -28,6 +28,7 @@ use angzarr_embedded::Registry;
 use angzarr_embedded::Remote;
 use angzarr_embedded_host::{RemoteCoordinator, TokioSpawn};
 use angzarr_embedded_serve::{edge, reads, serve, ServedApp};
+use angzarr_proto_status::call::{unavailable, TRANSPORT};
 use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_client::CommandHandlerCoordinatorServiceClient;
 use angzarr_proto_transport_distributed::v1::event_query_service_client::EventQueryServiceClient;
 use angzarr_proto_transport_distributed::v1::event_stream_service_client::EventStreamServiceClient;
@@ -170,10 +171,8 @@ impl Reached {
     fn connects(&self) -> Result<(), CodedError> {
         match self.away.load(Ordering::SeqCst) {
             false => Ok(()),
-            true => Err(CodedError {
-                code: Code::Unavailable,
-                ..CodedError::bug("NO_CONNECTION", [])
-            }),
+            // As its client says where there is none.
+            true => Err(unavailable(&self.aggregate, TRANSPORT)),
         }
     }
 

@@ -95,6 +95,7 @@ mod tests {
             }),
             state: Some(state),
             rules_version: catalog.rules_version("orders").expect("registered"),
+            ..Snapshot::default()
         };
         let orders = snapshot(pack(&State::snapshot(&placed()).expect("it offers one")));
         assert!(catalog.snapshot_usable("orders", &orders));

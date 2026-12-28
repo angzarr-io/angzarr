@@ -127,7 +127,7 @@ async fn no_delete_goes_while_a_message_beside_it_failed() {
     let world = World::of([rule]);
     world.records("stock", 8, 5).await;
     let stock = cover("stock", 7);
-    world.desk.answers(&stock, [Does::Away]);
+    world.desk.answers(&stock, [Does::Late]);
     let live = world.started().await;
     world.records("order", 1, 10).await;
     live.quiet().await;
@@ -1073,6 +1073,25 @@ async fn a_delete_elsewhere_that_nothing_was_given_for_fails_for_good() {
     assert!(said.contains("deletes-elsewhere-not-given"), "{said}");
     assert!(said.contains("bank"), "{said}");
     assert_eq!(world.asked(POLICY), [10], "asked once");
+}
+
+/// Why (C-1726, ruling 690): a delete asks its target as any message does, so one that
+/// did not take it holds the event up for as long as it is away, with no dead letter.
+#[tokio::test(start_paused = true)]
+async fn a_delete_whose_target_is_away_waits_with_no_dead_letter() {
+    let stopped = || Err(CodedError::spec(AngzarrReason::ComponentStopped, []));
+    let bank = Bank::answering([stopped(), stopped(), stopped(), Ok(deleted())]);
+    let world = World::over(
+        with(&bank),
+        0,
+        [answering(|| vec![deletes(cover("bank", 3))])],
+    );
+    let live = world.started().await;
+    world.records("order", 1, 10).await;
+    live.quiet().await;
+    assert_eq!(world.letters(), []);
+    assert_eq!(world.stands_at(1), 1, "deleted, and then handled");
+    assert_eq!(bank.asked().len(), 4);
 }
 
 /// Why (C-1713, C-1726): nothing may say that a stream is gone that is not. A

@@ -6,11 +6,11 @@ use std::sync::Arc;
 
 use angzarr_embedded::angzarr_ports::RuntimeStore as _;
 use angzarr_embedded::angzarr_router::error::{Code, CodedError, PayloadKind};
-use angzarr_embedded::testing::block_on_ready;
+use angzarr_embedded::testing::{block_on_ready, Fault};
 use angzarr_embedded::v1::{
     ComponentKind, ComponentReadiness, Cover, EventBook, EventPage, ReadinessCondition, Suspension,
 };
-use angzarr_embedded::{Timestamp, WireTime};
+use angzarr_embedded::{OnRetryable, Timestamp, WireTime};
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::business::rejection;
@@ -22,7 +22,7 @@ use crate::tests::processed::{handed, Projected};
 use crate::tests::projecting::run_inline;
 use crate::tests::scheduler::{hour, since_epoch};
 use crate::tests::suspension::{suspended, suspended_by, suspends_after};
-use crate::tests::world::{package, root, Coordinator, Waits};
+use crate::tests::world::{package, Coordinator, Waits};
 
 /// An order that a scenario does not speak of.
 const ELSE: &str = "another order";
@@ -46,7 +46,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     given(
-        r#"^(every one of the few tries failed UNAVAILABLE|the event could not be decoded|it answered with a message it does not declare, which is a permanent failure|it failed on the refusal of a command it sent|the target of its command stayed away for the few tries|the target of its command failed on it for good), for an event of order "([\w-]+)"$"#,
+        r#"^(every one of the few tries failed UNAVAILABLE|the event could not be decoded|it answered with a message it does not declare, which is a permanent failure|it failed on the refusal of a command it sent|the target of its command lost its race at every one of the few tries|the target of its command failed on it for good), for an event of order "([\w-]+)"$"#,
         |w, c| {
             Box::pin(async move {
                 let order = w.cover("order", c.text(1));
@@ -278,9 +278,13 @@ fn fails_by_its_command(w: &mut Coordinator, how: &str) {
             inventory.every(|answer| answer.refuse = Some(refusal));
             locked(&script).translation = Some(Translation::Fails(internal(UNHANDLED)));
         }
-        "the target of its command stayed away for the few tries" => {
-            let away = unavailable("ANGZARR_REASON_HANDLER_UNAVAILABLE");
-            inventory.turns_away(Some((root(STOCK), away)));
+        "the target of its command lost its race at every one of the few tries" => {
+            // After the event's own write.
+            let retry = OnRetryable::default();
+            let runs = retry.max_race_runs.get() * (1 + retry.max_retries);
+            let lost = std::iter::repeat_n(Fault::Conflict, runs as usize);
+            let faults = std::iter::once(Fault::Sound).chain(lost);
+            w.started().store.fail(faults);
         }
         "the target of its command failed on it for good" => {
             inventory.every(|answer| answer.refuse = Some(internal(UNHANDLED).into()));
@@ -297,7 +301,7 @@ pub(crate) fn unavailable(reason: &str) -> CodedError {
 }
 
 /// How the component `name` stands, asked of the application, and kept.
-async fn asks(w: &mut Coordinator, name: &str) {
+pub(crate) async fn asks(w: &mut Coordinator, name: &str) {
     let answered = match w.hosted.is_some() {
         true => {
             let running = w.started();
@@ -316,7 +320,7 @@ async fn asks(w: &mut Coordinator, name: &str) {
 /// The last answer is that the handler `name` is suspended whole since each of
 /// `since`, of which there is one or none, and has no other condition.
 #[track_caller]
-fn stands(w: &Coordinator, name: &str, since: &[Timestamp]) {
+pub(crate) fn stands(w: &Coordinator, name: &str, since: &[Timestamp]) {
     let answered: &ComponentReadiness = (w.stands.last().expect("asked").as_ref()).expect("told");
     let whole = |since: &Timestamp| Suspension {
         component: name.to_string(),

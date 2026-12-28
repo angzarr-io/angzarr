@@ -75,6 +75,8 @@ pub(super) enum Does {
     Away,
     /// Its program ends with the call open.
     Ends,
+    /// It is given the message, and does not answer in time.
+    Late,
     /// It never answers.
     Hangs,
     /// It takes the message once another target has one to take so too.
@@ -124,7 +126,7 @@ impl Desk {
         to.cloned().collect()
     }
 
-    async fn decided(
+    pub(super) async fn decided(
         &self,
         (stream, value, id): (Option<Cover>, &Any, Option<Uuid>),
     ) -> Result<Decision, CodedError> {
@@ -150,6 +152,7 @@ impl Desk {
             Does::Refuses => Ok(Decision::Refused(message(&aggregate, "No", value))),
             Does::Away => Err(unanswered(&aggregate, unreachable::NOT_RUNNING)),
             Does::Ends => Err(unanswered(&aggregate, unreachable::BROKEN_OFF)),
+            Does::Late => Err(unanswered(&aggregate, unreachable::TIMEOUT)),
             Does::Hangs => std::future::pending().await,
             Does::Fails(status, key) => Err(CodedError {
                 errors: Vec::new(),
@@ -241,7 +244,7 @@ pub(super) fn aggregate(aggregate: &str, shared: Option<&str>) -> ComponentDescr
 /// What a policy makes of an event, by its value and its stream.
 type Reacts = Box<dyn Fn(u64, &Cover) -> Vec<cpb::Output> + Send + Sync>;
 /// A message of a value, to a stream of an aggregate.
-type Message = fn(&str, u128, u64) -> cpb::Output;
+pub(super) type Message = fn(&str, u128, u64) -> cpb::Output;
 /// What it compensates a command that came back with.
 type Refused = Box<dyn Fn(&RefusedCommand) -> Option<Any> + Send + Sync>;
 
@@ -867,7 +870,7 @@ async fn an_earlier_events_messages_are_answered_before_a_later_event_is_handed(
     let live = world.started().await;
     world.records("order", 1, 10).await;
     world.records("order", 1, 11).await;
-    assert_eq!(world.caught_up(1).await, CatchUpOutcome::Failed);
+    (world.catches_up(1).await).expect_err("its target is away");
     assert!(!world.asked(POLICY).contains(&11), "the later one waits");
     assert_eq!(world.stands_at(1), 0);
 
@@ -901,7 +904,7 @@ async fn a_refusal_is_answered_before_its_event_counts_as_handled() {
     let away = std::iter::repeat_n(Does::Away, 9);
     (world.desk).answers(&order, std::iter::once(Does::Takes).chain(away));
     world.records("order", 1, 10).await;
-    assert_eq!(world.caught_up(1).await, CatchUpOutcome::Failed);
+    (world.catches_up(1).await).expect_err("its target is away");
     assert_eq!(world.stands_at(1), 0, "not past the order's event");
 
     world.desk.answers(&order, []);
