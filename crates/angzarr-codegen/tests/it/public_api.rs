@@ -44,6 +44,7 @@ const ALLOWED: &[&str] = &[
     "angzarr_embedded::SignedDuration",
     "angzarr_embedded::TimeLimit",
     "angzarr_embedded::Timestamp",
+    "angzarr_embedded::Unwritten",
     "angzarr_embedded::WireError",
     "angzarr_embedded::WireError::Missing",
     "angzarr_embedded::WireError::NotATime",
@@ -152,6 +153,7 @@ const ALLOWED: &[&str] = &[
     "angzarr_embedded::v1::StreamEnded",
     "angzarr_embedded::v1::Uuid",
     "angzarr_embedded::v1::Uuid::from",
+    "angzarr_embedded::unwritten",
 ];
 
 /// Every path into a crate named `angzarr_embedded*` in `tokens`, a `use`

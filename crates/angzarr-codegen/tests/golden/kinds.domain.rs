@@ -548,6 +548,9 @@ pub use ::angzarr_embedded::markup::PageContext;
 /// `command_id`); `ResourceExhausted` means wait longer before
 /// resending (a quota or a capacity limit was hit).
 pub use ::angzarr_embedded::markup::{Failed, RetryableStatus, Unrefusable};
+/// The marker of a function that its author has not written: it warns when it is
+/// built, and fails when it is run.
+pub use ::angzarr_embedded::unwritten;
 /// Why an aggregate's `restore` refuses a snapshot: a diagnostic key
 /// and its args, never text.
 pub use ::angzarr_embedded::markup::Report;
@@ -628,6 +631,13 @@ impl ::angzarr_embedded::coded_diagnostic::Diagnostic for Bug {
     }
     fn args(&self) -> Vec<(&str, ::angzarr_embedded::coded_diagnostic::Arg)> {
         self.args.iter().map(|(name, value)| (*name, value.as_str().into())).collect()
+    }
+}
+/// What a function that has the marker `unwritten!` fails with.
+impl ::angzarr_embedded::Unwritten for Bug {
+    fn unwritten(at: &'static str) -> Bug {
+        let bug = Bug::new("answer-unwritten").arg("at", at);
+        Bug { unwritten: true, ..bug }
     }
 }
 /// A command handler's bug, as it fails: `Failed::Bug`, or
@@ -2900,7 +2910,8 @@ pub trait Audit: Sized + ::core::default::Default + ::core::clone::Clone + ::cor
 ///
 /// `stream_deleted` and `stream_ended` answer the delete and the end of a
 /// stream it follows. Until it is written, each fails as unimplemented, and
-/// leaves a dead letter: with nothing to do, say so in one line.
+/// leaves a dead letter: `angzarr scaffold rust --missing` adds both, each with
+/// the one line to delete where nothing is to be done.
 #[allow(clippy::result_large_err)]
 pub trait LedgerView: ::core::marker::Send + 'static {
     fn posted(
@@ -2945,7 +2956,8 @@ pub trait LedgerView: ::core::marker::Send + 'static {
 ///
 /// `stream_deleted` and `stream_ended` answer the delete and the end of a
 /// stream it follows. Until it is written, each fails as unimplemented, and
-/// leaves a dead letter: with nothing to do, say so in one line.
+/// leaves a dead letter: `angzarr scaffold rust --missing` adds both, each with
+/// the one line to delete where nothing is to be done.
 #[allow(clippy::result_large_err)]
 pub trait Tally: ::core::marker::Send + 'static {
     fn posted(
@@ -3093,7 +3105,8 @@ impl LedgerAuditPolicyRefusal {
 ///
 /// `stream_deleted` and `stream_ended` answer the delete and the end of a
 /// stream it follows. Until it is written, each fails as unimplemented, and
-/// leaves a dead letter: with nothing to do, say so in one line.
+/// leaves a dead letter: `angzarr scaffold rust --missing` adds both, each with
+/// the one line to delete where nothing is to be done.
 #[allow(clippy::result_large_err)]
 pub trait LedgerAuditPolicy: Sized + ::core::marker::Send + ::core::marker::Sync + 'static {
     fn noted(

@@ -672,6 +672,37 @@ impl<X> Failed<X> {
     }
 }
 
+/// What a command handler that its author has not written fails with: a bug that says
+/// where it is.
+impl<X> crate::Unwritten for Failed<X> {
+    fn unwritten(at: &'static str) -> Self {
+        Failed::bug(&AnswerUnwritten { at })
+    }
+}
+
+/// The failure of a command handler that has the marker `unwritten!`, `at` its file and
+/// line.
+#[derive(Debug)]
+pub(crate) struct AnswerUnwritten {
+    pub(crate) at: &'static str,
+}
+
+impl fmt::Display for AnswerUnwritten {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        coded_diagnostic::display(self, f)
+    }
+}
+
+impl coded_diagnostic::Diagnostic for AnswerUnwritten {
+    fn code(&self) -> &str {
+        coded_diagnostic::code!("answer-unwritten")
+    }
+
+    fn args(&self) -> Vec<(&str, coded_diagnostic::Arg)> {
+        vec![("at", self.at.into())]
+    }
+}
+
 /// A refusal: a handler's `Err` (or `?`) of what it refuses with.
 impl<X> From<X> for Failed<X> {
     fn from(rejection: X) -> Self {

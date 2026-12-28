@@ -229,7 +229,7 @@ fn test_the_json_apps_json_is_golden_round_trips_and_agrees_with_prost_reflect()
 /// `app`'s components, the scaffold of today's protos written fresh into
 /// its `src` (never committed: its `.gitignore`), type-check against
 /// angzarr-embedded and angzarr-router with the layer its `build.rs`
-/// generates. The scaffold's bodies are `todo!()`s, so nothing runs.
+/// generates. The scaffold's bodies are not written, so nothing runs.
 fn assert_scaffold_type_checks(
     app: &Path,
     protos: &[&str],

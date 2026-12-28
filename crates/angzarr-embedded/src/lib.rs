@@ -148,6 +148,7 @@ mod suspension;
 mod sync;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
+mod unwritten;
 mod upcast;
 mod upcast_rules;
 mod watched;
@@ -306,6 +307,7 @@ pub use stream::execute::Executed;
 pub use stream::{Envelope, Stream};
 pub use suspension::resume_unopened;
 pub use sync::{HandledSync, DEFAULT_SYNC_DEADLINE};
+pub use unwritten::Unwritten;
 pub use upcast::{UpcastFn, Upcaster};
 pub use upcast_rules::{UpcasterDescription, UpcasterReadiness};
 pub use wedge::{
@@ -363,6 +365,9 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
     samples.push(Box::new(markup::RootError::Underived {
         input_type: "toy.wallet.v1.Hold".to_string(),
         ext_err_txt: "an aggregate never contains ':'".to_string(),
+    }));
+    samples.push(Box::new(markup::AnswerUnwritten {
+        at: "src/default_wallet.rs:12",
     }));
     samples.push(Box::new(NotSnapshotted {
         anchor: "toy.wallet.v1.WalletState".to_string(),

@@ -754,14 +754,6 @@ fn test_the_scaffold_takes_snapshots_of_a_declared_state() {
         "{}",
         order.source
     );
-    assert!(
-        order.source.contains(
-            "//! `--missing` adds the required methods it lacks, each `todo!()` but\n\
-             //! `snapshot` and `restore`, which take snapshots of `state`.\n"
-        ),
-        "{}",
-        order.source
-    );
     let catalog = files
         .iter()
         .find(|f| f.path == "default_catalog.rs")
@@ -774,14 +766,11 @@ fn test_the_scaffold_takes_snapshots_of_a_declared_state() {
     assert!(!catalog.source.contains("fn restore"), "{}", catalog.source);
 }
 
-/// `source` without its snapshot methods and their note: what an
+/// `source` without its snapshot methods: what an
 /// implementation written before they were required is.
 fn without_snapshots(source: &str) -> String {
     let start = source.find("\n    fn snapshot(").expect("a snapshot");
-    format!("{}}}\n", &source[..start]).replace(
-        " each `todo!()` but\n//! `snapshot` and `restore`, which take snapshots of `state`.",
-        " each `todo!()`.",
-    )
+    format!("{}}}\n", &source[..start])
 }
 
 /// A declared state whose domain type has no `Default` is held as its wire
@@ -814,13 +803,6 @@ fn test_a_wire_held_state_is_scaffolded_with_todo_snapshots() {
         "{}",
         gauge.source
     );
-    assert!(
-        gauge
-            .source
-            .contains("//! `--missing` adds the required methods it lacks, each `todo!()`.\n"),
-        "{}",
-        gauge.source
-    );
     let reading = files
         .iter()
         .find(|f| f.path == "default_reading.rs")
@@ -847,13 +829,7 @@ fn test_complete_adds_the_required_snapshot_methods() {
     let fresh = default_order(&files);
     let mine = without_snapshots(&fresh.source);
     let completed = complete(fresh, &mine, Existing::Complete).unwrap();
-    assert_eq!(
-        completed.completed.as_deref().map(|c| c.replace(
-            " each `todo!()`.",
-            " each `todo!()` but\n//! `snapshot` and `restore`, which take snapshots of `state`."
-        )),
-        Some(fresh.source.clone()),
-    );
+    assert_eq!(completed.completed, Some(fresh.source.clone()),);
     assert_eq!(completed.notes, Notes::default());
     let kept = complete(fresh, &mine, Existing::Keep).unwrap();
     assert_eq!(kept.completed, None);

@@ -140,10 +140,15 @@ fn a_scaffold_has_every_function_that_the_author_must_write() {
             "order_placed_verdict",
             "order_placed",
             "refused_verdict",
-            "refused"
+            "refused",
+            "stream_deleted",
+            "stream_ended"
         ]
     );
-    assert_eq!(methods("default_parcel_labeller.rs"), ["order_placed"]);
+    assert_eq!(
+        methods("default_parcel_labeller.rs"),
+        ["order_placed", "stream_deleted", "stream_ended"]
+    );
 }
 
 /// Why: the registry asks an idempotent reactor for no verdict and any other

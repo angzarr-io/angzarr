@@ -9,7 +9,7 @@ use crate::common;
 
 use angzarr_codegen::{
     CodegenError, ProtoInput, PythonApp, ScaffoldFile, UseError, adapters_with, markup_domain_with,
-    scaffold, scaffold_python,
+    scaffold_python,
 };
 use common::*;
 
@@ -53,8 +53,7 @@ fn ending<'a>(files: &'a [ScaffoldFile], suffix: &str) -> &'a str {
 
 /// A handler whose author wrote no answer to a delete must not pass over it:
 /// what it made of the stream would stay. The function is there with a default
-/// that fails UNIMPLEMENTED, so the delete leaves a dead letter, and the
-/// scaffold writes none, so nobody answers it by accident.
+/// that fails UNIMPLEMENTED, so the delete leaves a dead letter.
 #[test]
 fn a_rust_handlers_delete_and_end_fail_as_unwritten_until_written() {
     let domain = layer("handled.v1");
@@ -72,9 +71,6 @@ fn a_rust_handlers_delete_and_end_fail_as_unwritten_until_written() {
     let unimplemented =
         "ifbug.unwritten{return::angzarr_embedded::markup::Bug::unimplemented(bug.key,args);}";
     assert!(domain.contains(unimplemented), "{domain}");
-    for file in scaffold(&descriptors(FILES), FILES).unwrap() {
-        assert!(!file.source.contains("fn stream_"), "{}", file.source);
-    }
 }
 
 /// The adapter hands the delete and the end to those functions, and answers
@@ -101,7 +97,8 @@ fn a_rust_adapter_answers_an_unnamed_event_with_nothing_to_do() {
 
 /// The Python logic's delete and end raise `NotImplementedError` until they
 /// are written, naming the event, and are not abstract: a class without them
-/// still instantiates.
+/// still instantiates. The author's first file asks about both, and what is below the
+/// one line to delete does nothing (ruling 628).
 #[test]
 fn a_python_handlers_delete_and_end_fail_as_unwritten_until_written() {
     let policy = python("policy-order-opening").unwrap();
@@ -123,7 +120,18 @@ for answer, event in (
 ";
     run_logic(ending(&policy, "_gen/domain.py"), logic, script);
     let implementation = ending(&policy, "default_order_opening_policy.py");
-    assert!(!implementation.contains("def stream_"), "{implementation}");
+    let answers = "        # Copies of a deleted stream are yours to erase.\n        \
+                   raise NotImplementedError(\"Nothing to do on a delete? Delete this line.\")\n        \
+                   return []\n";
+    assert!(implementation.contains(answers), "{implementation}");
+    let settled = (implementation.lines())
+        .filter(|line| !line.contains("Delete this line."))
+        .collect::<Vec<_>>()
+        .join("\n");
+    for left in ["def stream_deleted(", "def stream_ended("] {
+        let body = &settled[settled.find(left).unwrap()..];
+        assert!(body.contains("        return []"), "{settled}");
+    }
     let dispatch = ending(&policy, "order_opening_policy_angzarr.py");
     let board = python("projector-order-board").unwrap();
     let projector = ending(&board, "order_board_angzarr.py");

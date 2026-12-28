@@ -142,8 +142,33 @@ fn test_a_projectors_logic_projects_each_event_of_every_source_asynchronously() 
             "class DefaultLedgerView(LedgerView):",
             "async def project_posted(self, event: Posted, ctx: PageContext) -> None: \
              raise NotImplementedError # TODO: project Posted",
+            "async def stream_deleted(self, ctx: PageContext) -> None: \
+             # Copies of a deleted stream are yours to erase. \
+             raise NotImplementedError(\"Nothing to do on a delete? Delete this line.\") \
+             return None",
+            "async def stream_ended(self, ctx: PageContext) -> None: \
+             raise NotImplementedError(\"Nothing to do at an end? Delete this line.\") \
+             return None",
         ],
     );
+}
+
+/// Why: a delete and an end are handed the same context and nothing else, so
+/// `--missing` tells them apart by name: a class that answers one of them is given
+/// the other, and one that answers both nothing.
+#[test]
+fn test_complete_tells_a_delete_from_an_end() {
+    let files = view();
+    let fresh = implementation(&files);
+    let end = fresh.source.find("    async def stream_ended(").unwrap();
+    let mine = &fresh.source[..end];
+    let kept = complete(fresh, mine, Existing::Keep).unwrap();
+    assert_eq!(kept.notes.lacks, ["stream_ended"]);
+    let completed = complete(fresh, mine, Existing::Complete).unwrap().completed;
+    let completed = completed.expect("the end is added");
+    assert_eq!(completed.matches("def stream_ended(").count(), 1);
+    let whole = complete(fresh, &completed, Existing::Complete).unwrap();
+    assert_eq!((whole.completed, whole.notes), Default::default());
 }
 
 /// Why (ruling 676): one policy or projector may be served several times, each child
@@ -1205,11 +1230,8 @@ fn test_complete_finds_a_policys_refusal_callback_by_its_name() {
     let without = fresh.source.replace(&format!("\n{callback}"), "");
     assert_ne!(without, fresh.source);
     let added = complete(&fresh, &without, Existing::Complete).unwrap();
-    assert_eq!(
-        added.completed,
-        Some(format!("{without}\n{callback}")),
-        "{without}"
-    );
+    let added = added.completed.expect("the callback is added");
+    assert_eq!(added, format!("{without}\n{callback}"));
     let aliased = fresh.source.replace(
         "command: SeatPlayer, refusal: TableFull,",
         "command: TableCommand, refusal: TableRefusal,",

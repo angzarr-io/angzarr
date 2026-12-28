@@ -60,6 +60,22 @@ fn an_unwritten_delete_or_end_fails_the_policy_and_the_projector() {
     }
 }
 
+/// Why (ruling 636): what the marker `unwritten!` fails with is unimplemented, as a
+/// function that was left out is: a dead letter at once, never tried again, and it
+/// says which line to replace. A command's sender is told the same.
+#[test]
+fn a_marked_function_fails_as_unwritten_and_says_where() {
+    let at = "src/default_wallet.rs:12";
+    let bug: angzarr_embedded::markup::Bug =
+        <Bug as angzarr_embedded::Unwritten>::unwritten(at).into();
+    let args = [("at".to_string(), at.to_string())];
+    let unimplemented = angzarr_embedded::markup::Bug::unimplemented("answer-unwritten", args);
+    assert_eq!(format!("{bug:?}"), format!("{unimplemented:?}"));
+    let refused = <Failed<Unrefusable> as angzarr_embedded::Unwritten>::unwritten(at);
+    assert!(matches!(refused, Failed::Bug(_)), "{refused:?}");
+    is_unwritten(&format!("{refused:?}"), at);
+}
+
 #[test]
 fn an_event_no_handler_names_is_nothing_to_do() {
     let expired = any(BuyInFailed { short: 1 });

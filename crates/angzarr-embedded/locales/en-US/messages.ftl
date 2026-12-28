@@ -74,6 +74,7 @@ wire-unknown-enum = { $message }.{ $field } holds { $value }, which no variant d
 wire-not-a-time = { $message }.{ $field } holds a time that is none, or an instant past the last that can be held, 9999-12-30T22:00Z
 upcast-unavailable = the upcaster sidecar is not serving ({ $cause }): retry
 upcast-rule = the upcast rule from { $source } failed: { $error }
+answer-unwritten = the command's handler is not written yet: { $at } has the line to replace
 upcast-answer-keys = the upcaster answered other keys than the payloads asked: each page's sequence once, or one unsequenced payload for a lone one
 upcast-answer-type = the upcaster answered a { $from_type } with a { $answered }, which its rules do not produce from it
 upcaster-undescribed = aggregate { $aggregate }'s upcaster sidecar is not described yet: it upcasts nothing until it is

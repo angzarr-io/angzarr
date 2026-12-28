@@ -114,7 +114,10 @@ declares it. The generated Python has no function for it *(planned)*.
 **A shred, a delete and an end** reach every handler of the stream. Its generated interface has a function for a delete and one
 for an end, and, where an event that it follows holds a marked field, one for the shred *(planned)*. Each fails with
 "unimplemented" until the author writes it. So the project builds, and the first one leaves a dead letter and an alert. This
-default is generated code, not a starter file, so it is there too when a marked field comes later. A reactor's verdict on a delete or an end
+default is generated code, not a starter file, so it is there too when a marked field comes later. The starter file has both
+functions too, and `--missing` adds them to a file that lacks one: each is **one line to delete**, whose text says so, over code that does
+nothing. Until it is deleted that line fails when it is run; in Rust it also shows as a warning at each build
+(`unwritten!`). Every other function that the author has not written, and that can fail, has the same line in Rust. A reactor's verdict on a delete or an end
 may be left unwritten without that, and is then *deliver*; what it costs, Handlers says. A shred where no followed
 event holds a marked field is passed over `[proposed]`.
 
