@@ -121,8 +121,8 @@ pub enum Misconfigured {
     /// its tasks run on the host's executor only, and angzarr starts none
     /// of its own. `ANGZARR_REASON_NO_EXECUTOR`.
     NoSpawner,
-    /// A time limit of zero, which would give every call up almost at once:
-    /// `limit` is what set it, and of which component, as
+    /// A limit of zero, which would let nothing through, neither a call nor what a
+    /// policy sends: `limit` is what set it, and of which component, as
     /// `component_within(payment)`. What turns a limit off is a method of its own
     /// ([`Settings::logic_without_limit`](super::Settings::logic_without_limit)).
     /// The spec has no key for it.

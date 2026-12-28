@@ -197,7 +197,7 @@ impl Context {
 /// domain layer emits the impl beside each domain type; a prost message
 /// does not implement it, so a handler or applier taking a wire type does
 /// not compile.
-pub trait DomainMessage: Clone + Send + Sync + Sized + 'static {
+pub trait DomainMessage: Clone + std::fmt::Debug + Send + Sync + Sized + 'static {
     /// The prost message: its [`prost::Name`] is the type URL the router
     /// routes by.
     type Wire: prost::Message + prost::Name + Default;

@@ -1,6 +1,5 @@
 //! Each choice that the crate makes for an application, and what replaces it.
 
-use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -71,22 +70,23 @@ async fn an_applications_tasks_run_where_its_host_says() {
 /// both heard: the second must not undo the first.
 #[tokio::test]
 async fn every_other_setting_is_the_apps_own() {
-    let none = NonZeroU32::new(1).unwrap();
     let heard = Arc::new(AtomicUsize::new(0));
     let (first, second) = (Arc::clone(&heard), Arc::clone(&heard));
     let app = in_memory()
         .settings(move |app| {
             first.fetch_add(1, Ordering::SeqCst);
-            app.logic_within(Duration::ZERO)
+            app.logic_without_limit()
         })
         .settings(move |app| {
             second.fetch_add(1, Ordering::SeqCst);
-            app.max_hops(none)
+            app.max_hops(0)
         });
     let refused = app.with(components()).start().await;
     let refused = refused.err().expect("a limit of zero").to_string();
-    assert!(refused.contains("logic_within"), "{refused}");
+    assert!(refused.contains("max_hops"), "{refused}");
     assert_eq!(heard.load(Ordering::SeqCst), 2);
+    let app = in_memory().settings(|app| app.max_hops(0).max_hops(20));
+    started(app).await.stop().await.unwrap();
 }
 
 /// Why: a host that migrates its file itself must be able to say so; the settings of the

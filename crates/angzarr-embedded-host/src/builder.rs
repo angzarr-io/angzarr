@@ -59,6 +59,8 @@ pub struct AppBuilder<R: Stores> {
     /// The components that have a limit of their own
     /// ([`AppBuilder::component_within`]).
     pub(crate) components_within: BTreeMap<String, Option<Duration>>,
+    /// The hop limit was given as zero.
+    pub(crate) no_hops: bool,
     /// The policies and reactors that have a start time
     /// ([`AppBuilder::component_handles_from`]).
     pub(crate) start_times: BTreeMap<String, Timestamp>,
@@ -293,8 +295,13 @@ impl<R: Stores> AppBuilder<R> {
     ///
     /// **Warning:** the limit bounds how long a chain is, not how many messages it
     /// sends. Handlers that send two for each event may double them at each hop.
-    pub fn max_hops(mut self, hops: NonZeroU32) -> AppBuilder<R> {
-        self.settings = self.settings.max_hops(hops);
+    /// Zero is refused at start ([`Misconfigured::ZeroLimit`]).
+    pub fn max_hops(mut self, hops: u32) -> AppBuilder<R> {
+        let given = NonZeroU32::new(hops);
+        self.no_hops = given.is_none();
+        if let Some(hops) = given {
+            self.settings = self.settings.max_hops(hops);
+        }
         self
     }
 
@@ -439,9 +446,13 @@ impl<R: Stores> AppBuilder<R> {
             ),
         ];
         let whole = whole.map(|(limit, set)| (limit.to_string(), set));
+        let hops = (
+            "max_hops".to_string(),
+            self.no_hops.then_some(Duration::ZERO),
+        );
         let each = self.components_within.iter();
         let each = each.map(|(name, set)| (format!("component_within({name})"), *set));
-        let mut limits = whole.into_iter().chain(each);
+        let mut limits = whole.into_iter().chain([hops]).chain(each);
         let (limit, _) = limits.find(|(_, set)| *set == Some(Duration::ZERO))?;
         Some(Misconfigured::ZeroLimit { limit })
     }

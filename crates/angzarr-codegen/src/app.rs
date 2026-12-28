@@ -53,7 +53,7 @@ use crate::warnings::Warning;
 // A gate (scripts/scaffold-pins.sh) holds this to them: a call is listed in the commit
 // that adds it, and the next change after that one is on main moves the pins and empties
 // the list.
-// not-at-the-pins: angzarr_app::on_file angzarr_app::in_memory
+// not-at-the-pins: angzarr_app::on_file angzarr_app::in_memory angzarr_app::App angzarr_app::AppError
 /// The angzarr-embedded commit a generated application's `Cargo.toml` pins
 /// (its kernel, which re-exports the diagnostics, its markup and its host): the one this generator's output is
 /// written against.
@@ -568,21 +568,19 @@ fn lint(config: &HostConfig, components: &[Component]) -> Vec<AppLint> {
                     lints.push(unknown());
                 }
             }
-            Kind::Policy => match self::listed(components, Kind::Policy, &listed.name) {
-                None => lints.push(unknown()),
-                Some(policy) => {
-                    for source in &policy.sources {
-                        if !aggregates.contains(&source.as_str()) {
-                            lints.push(AppLint::PolicySourceAbsent {
-                                policy: listed.name.clone(),
-                                aggregate: source.clone(),
-                            });
-                        }
-                    }
+            // Another name may be one of the program's own (`with_name`); a misspelt
+            // one leaves its policy unlisted.
+            Kind::Policy => {
+                let policy = self::listed(components, Kind::Policy, &listed.name);
+                let sources = policy.into_iter().flat_map(|policy| &policy.sources);
+                for source in sources.filter(|source| !aggregates.contains(&source.as_str())) {
+                    lints.push(AppLint::PolicySourceAbsent {
+                        policy: listed.name.clone(),
+                        aggregate: source.clone(),
+                    });
                 }
-            },
-            // A projector or an upcaster may be written by hand: its name
-            // is its own.
+            }
+            // So may a projector's or an upcaster's, which may be written by hand too.
             Kind::Projector | Kind::Upcaster => {}
         }
         if listed.kind != Kind::Aggregate && listed.expose != Expose::None {
@@ -964,7 +962,7 @@ fn main_alone(seed: &AppSeed, modules: &str, given: &str, served: &[&Component])
     };
     let client = (served.iter())
         .find(|c| c.kind == ComponentKind::Aggregate)
-        .map(|c| format!(" Its commands: `{}Client::new(&app)`.", c.name))
+        .map(|c| format!(" Its commands: `{}Client::new(app)`.", c.name))
         .unwrap_or_default();
     format!(
         "//! {name} on angzarr-embedded, one program in Rust. Written once by `angzarr\n\
@@ -976,18 +974,22 @@ fn main_alone(seed: &AppSeed, modules: &str, given: &str, served: &[&Component])
          \n\
          {modules}\
          \n\
-         /// Starts the application, its events in {whereabouts}, and stops it once everything below\n\
-         /// is done. What else can be said of a start is in angzarr_app's documentation.\n\
+         /// Starts the application, its events in {whereabouts}, does its [`work`], and stops it,\n\
+         /// however that ended. What else can be said of a start is in angzarr_app's documentation.\n\
          #[tokio::main]\n\
-         async fn main() -> Result<(), Box<dyn std::error::Error>> {{\n    \
+         async fn main() -> Result<(), angzarr_app::AppError> {{\n    \
              let app = {on}\n        \
                  .with(Components {{{given}}})\n        \
                  .start()\n        \
-                 .await?;\n\
-         \n    \
-             // What the application does goes here.{client}\n\
-         \n    \
+                 .await?;\n    \
+             let done = work(&app).await;\n    \
              app.stop().await?;\n    \
+             done\n\
+         }}\n\
+         \n\
+         /// What the application does.{client}\n\
+         async fn work(app: &angzarr_app::App) -> Result<(), angzarr_app::AppError> {{\n    \
+             let _ = app;\n    \
              Ok(())\n\
          }}\n",
         name = seed.name

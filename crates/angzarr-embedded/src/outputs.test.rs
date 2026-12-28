@@ -297,7 +297,15 @@ fn outputs_are_equal_when_they_send_the_same_in_the_same_order() {
         both(),
         new().send_to(bin(), StockCounted).send(reserve("a"))
     );
+    let elsewhere = InventoryRoot::of(Uuid::from_bytes([8; 16]));
+    assert_ne!(
+        new().send_to(bin(), StockCounted),
+        new().send_to(elsewhere, StockCounted)
+    );
     assert_ne!(new().send(reserve("")), new());
-    assert!(format!("{:?}", both()).contains("ReserveStock"));
+    // What a failed comparison prints is read, not decoded.
+    let told = format!("{:?}", both());
+    assert!(told.contains("ReserveStock { sku: \"a\" }"), "{told}");
+    assert!(told.contains("StockCounted"), "{told}");
     assert!(format!("{:?}", new().send(reserve(""))).contains("sku"));
 }

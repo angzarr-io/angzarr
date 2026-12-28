@@ -11,10 +11,10 @@ use angzarr_build_buyin_app::{
 
 pub mod driver;
 
-/// Starts the application, its events in buyin.db, and stops it once everything below
-/// is done. What else can be said of a start is in angzarr_app's documentation.
+/// Starts the application, its events in buyin.db, does its [`work`], and stops it,
+/// however that ended. What else can be said of a start is in angzarr_app's documentation.
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+async fn main() -> Result<(), angzarr_app::AppError> {
     let app = angzarr_app::on_file("buyin.db")
         .with(Components {
             wallet: default_wallet::DefaultWallet::default(),
@@ -27,10 +27,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         })
         .start()
         .await?;
-
-    // What the application does goes here. Its commands: `WalletClient::new(&app)`.
-    driver::drive(&app).await?;
-
+    let done = work(&app).await;
     app.stop().await?;
+    done
+}
+
+/// What the application does. Its commands: `WalletClient::new(app)`.
+async fn work(app: &angzarr_app::App) -> Result<(), angzarr_app::AppError> {
+    driver::drive(app).await?;
     Ok(())
 }

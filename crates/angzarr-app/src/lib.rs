@@ -1,11 +1,14 @@
 //! Starts an angzarr application that is written in Rust.
 //!
 //! ```no_run
+//! # use angzarr_build_buyin_app::domain::{WalletClient, WalletRoot};
+//! # use angzarr_embedded::{Answer, markup::AggregateRoot as _};
 //! # use angzarr_build_buyin_app::{Components, default_buy_in::DefaultBuyIn};
 //! # use angzarr_build_buyin_app::{default_buy_in_wallet_policy::*, default_table::*};
 //! # use angzarr_build_buyin_app::{default_table_buy_in_policy::*, default_wallet::*};
 //! # use angzarr_build_buyin_app::{default_wallet_buy_in_policy::*, default_wallet_table_policy::*};
-//! # async fn started() -> Result<(), Box<dyn std::error::Error>> {
+//! # #[tokio::main]
+//! # async fn main() -> Result<(), angzarr_app::AppError> {
 //! # let components = Components {
 //! #     buy_in: DefaultBuyIn::default(),
 //! #     buy_in_wallet_policy: DefaultBuyInWalletPolicy,
@@ -19,9 +22,21 @@
 //!     .with(components) // the generated `Components { .. }`
 //!     .start()
 //!     .await?;
+//! let done = work(&app).await; // what the application does
 //! app.stop().await?;
-//! # Ok(())
+//! done
 //! # }
+//!
+//! // The generated `<Aggregate>Client` sends an aggregate's commands.
+//! async fn work(app: &angzarr_app::App) -> Result<(), angzarr_app::AppError> {
+//!     let alice = WalletRoot::natural("alice")?;
+//!     let deposit = WalletClient::new(app).deposit(alice).cents(500);
+//!     match deposit.send([1; 16]).await? {
+//!         Answer::Accepted(_) => println!("in the wallet"),
+//!         Answer::Refused(why) => println!("refused: {why:?}"),
+//!     }
+//!     Ok(())
+//! }
 //! ```
 //!
 //! angzarr's other crates open nothing, start nothing and read no clock: their host
@@ -34,7 +49,7 @@
 //! | the store | SQLite in the file given, made if there is none, a copy put beside it before a migration | [`Starting::store`] |
 //! | tasks | the tokio runtime that it is started on | [`Starting::spawn_on`] |
 //! | the time | tokio's timer, and the system's clock | [`Starting::time`] |
-//! | how long a client's call may take | 30 seconds | [`Starting::calls_within`]; for one call, `SendOptions::within` |
+//! | how long a client's call may take | 30 seconds, as any client's ([`Client`]) | [`Starting::calls_within`]; for one call, `SendOptions::within` |
 //! | how long a stop waits for work in hand | 10 seconds | [`Starting::stop_within`] |
 //! | everything else | what `App::builder` says | [`Starting::settings`] |
 //!
@@ -56,13 +71,11 @@ use angzarr_embedded::{
     KernelError, Misconfigured, Register, Registry, Spawn, StoreError, Time, TimeLimit,
     coded_diagnostic::Report,
 };
+pub use angzarr_embedded_host::AppError;
 use angzarr_embedded_host::file_system::{Fs, Os};
 use angzarr_embedded_host::{AppBuilder, HostError, TokioSpawn, TokioTime, os};
 use angzarr_store_sqlite::connect::{self, Backer, Settings};
 use angzarr_store_sqlite::{SqliteConnections, SqliteStore};
-
-/// How long a client's call may take.
-const CALLS_WITHIN: Duration = Duration::from_secs(30);
 
 /// How long a stop waits for work in hand.
 const STOP_WITHIN: Duration = Duration::from_secs(10);
@@ -93,7 +106,8 @@ pub struct Starting {
     store: Settings,
     spawn: Option<Arc<dyn Spawn>>,
     time: Option<Arc<dyn Time>>,
-    calls_within: TimeLimit,
+    /// A client's own until said.
+    calls_within: Option<TimeLimit>,
     stop_within: TimeLimit,
     settings: Change,
 }
@@ -107,7 +121,7 @@ impl Starting {
             store: Settings::default(),
             spawn: None,
             time: None,
-            calls_within: CALLS_WITHIN.into(),
+            calls_within: None,
             stop_within: STOP_WITHIN.into(),
             settings: Box::new(|app| app),
         }
@@ -149,7 +163,7 @@ impl Starting {
     /// How long a call of a client of this application (`WalletClient::new(&app)`) may
     /// take. For one call it is said with the call (`SendOptions::within`).
     pub fn calls_within(mut self, limit: impl Into<TimeLimit>) -> Starting {
-        self.calls_within = limit.into();
+        self.calls_within = Some(limit.into());
         self
     }
 
@@ -163,7 +177,7 @@ impl Starting {
     }
 
     /// Everything else that an application can be told, as `App::builder` names it:
-    /// `.settings(|app| app.max_hops(hops))`. Called again, it changes more.
+    /// `.settings(|app| app.max_hops(20))`. Called again, it changes more.
     pub fn settings(
         mut self,
         change: impl FnOnce(AppBuilder<Arc<SqliteStore>>) -> AppBuilder<Arc<SqliteStore>>
@@ -233,14 +247,17 @@ async fn opened(
 #[derive(Clone)]
 pub struct App {
     app: Arc<angzarr_embedded_host::App>,
-    calls_within: TimeLimit,
+    calls_within: Option<TimeLimit>,
     stop_within: TimeLimit,
 }
 
 impl App {
     /// Stops it in order: no call is taken any more, what is under way is finished, for as
-    /// long as [`Starting::stop_within`] says, and the store is closed. An application that
-    /// is dropped instead loses nothing that it answered, and leaves what it had in hand.
+    /// long as [`Starting::stop_within`] says, and the store is closed.
+    ///
+    /// **Warning:** a program that ends without it, by a `?` in `main` before the stop,
+    /// loses nothing that it recorded, but leaves its handlers where they were: what they
+    /// had not handled waits for a catch-up, and a reactor that was cut short acts again.
     pub async fn stop(&self) -> Result<(), StoreError> {
         let stopped = self.app.shutdown(self.stop_within).await;
         let closed = self.app.store().close().await;
@@ -259,6 +276,10 @@ impl Deref for App {
 /// The application, as a generated client calls it: `WalletClient::new(&app)`.
 impl From<&App> for Client {
     fn from(app: &App) -> Client {
-        Client::new(Arc::clone(&app.app)).within(app.calls_within)
+        let client = Client::new(Arc::clone(&app.app));
+        match app.calls_within {
+            Some(limit) => client.within(limit),
+            None => client,
+        }
     }
 }

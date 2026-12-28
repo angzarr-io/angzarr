@@ -235,12 +235,37 @@ pub struct Outputs<M> {
 }
 
 /// One output, packed.
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone)]
 struct Sent {
     aggregate: &'static str,
     root: Uuid,
     payload: angzarr_proto::Any,
     fact: bool,
+    /// The message in words, for who compares two answers.
+    told: fn(&angzarr_proto::Any) -> String,
+}
+
+/// The message of `payload`, a `C`, as `C` prints itself.
+fn told<C: DomainMessage>(payload: &angzarr_proto::Any) -> String {
+    match super::markup::decode_message::<C>(payload) {
+        Ok(Some(message)) => format!("{message:?}"),
+        _ => format!("{payload:?}"),
+    }
+}
+
+impl PartialEq for Sent {
+    fn eq(&self, other: &Self) -> bool {
+        // Whether it is a fact goes with its type.
+        let stream = (self.aggregate, &self.root) == (other.aggregate, &other.root);
+        stream && self.payload == other.payload
+    }
+}
+
+impl std::fmt::Debug for Sent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let message = (self.told)(&self.payload);
+        write!(f, "{message} to {}/{}", self.aggregate, self.root)
+    }
 }
 
 /// `payload` for `aggregate`'s stream at `root`, as a fact or a command.
@@ -327,6 +352,7 @@ impl<M> Outputs<M> {
             root: root.uuid().clone(),
             payload: pack_message(fact),
             fact: true,
+            told: told::<C>,
         });
         self
     }
@@ -350,6 +376,7 @@ impl<M> Outputs<M> {
             root: root.uuid().clone(),
             payload: super::pack(&request),
             fact: false,
+            told: |_| "a delete".to_string(),
         });
         self
     }
@@ -387,6 +414,7 @@ impl<M> Outputs<M> {
             root,
             payload: pack_message(input),
             fact: C::FACT,
+            told: told::<C>,
         });
         self
     }

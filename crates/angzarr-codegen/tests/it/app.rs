@@ -547,7 +547,7 @@ fn the_generated_main_is_code_this_workspace_compiles_and_runs() {
 }
 
 /// Why: the same for the form without a config, whose compiled and run copy is the
-/// buy-in app's `src/on_file.rs`, all of it but the line that calls its driver.
+/// buy-in app's `src/on_file.rs`, all of it but what its `work` does.
 #[test]
 fn the_generated_main_without_a_config_is_code_this_workspace_compiles_and_runs() {
     const BUYIN: &[&str] = &[
@@ -558,7 +558,8 @@ fn the_generated_main_without_a_config_is_code_this_workspace_compiles_and_runs(
     let of = |main: &str| {
         let from = main.find("/// Starts the application").expect("its main");
         let main = main[from..].lines();
-        let kept: Vec<&str> = main.filter(|line| !line.contains("driver::")).collect();
+        let work = |line: &&str| line.contains("driver::") || line.contains("let _ = app;");
+        let kept: Vec<&str> = main.filter(|line| !work(line)).collect();
         kept.join("\n")
     };
     let files = app(&descriptors(BUYIN), BUYIN, &seed("buyin"), None, None).unwrap();
@@ -767,8 +768,11 @@ fn lint_app_flags_an_unknown_component_a_duplicate_and_every_unlisted_one() {
     );
 }
 
+/// Why: a policy that is given once more under a name of its own (`with_name`) needs an
+/// entry of its own, which the start demands. A misspelt name is still found: the policy
+/// that it was meant for is not listed.
 #[test]
-fn lint_app_flags_a_policy_component_the_protos_do_not_declare() {
+fn lint_app_takes_a_policy_under_a_name_of_its_own() {
     let config = "schema_version: 7\
                   \ncomponent:\
                   \n  - name: table\
@@ -777,7 +781,7 @@ fn lint_app_flags_a_policy_component_the_protos_do_not_declare() {
                   \n  - name: player\
                   \n    kind: aggregate\
                   \n    language: python\
-                  \n  - name: dealer-table-policy\
+                  \n  - name: policy-table-player-far\
                   \n    kind: policy\
                   \n    language: python\
                   \n  - name: policy-table-player\
@@ -787,12 +791,11 @@ fn lint_app_flags_a_policy_component_the_protos_do_not_declare() {
                   \n    kind: policy\
                   \n    language: rust\
                   \n";
+    assert_eq!(lints(config, TABLE_AND_PLAYER), []);
+    let misspelt = config.replace("table-player\n", "tabel-player\n");
     assert_eq!(
-        lints(config, TABLE_AND_PLAYER),
-        [AppLint::UnknownComponent {
-            name: "dealer-table-policy".to_string(),
-            kind: "policy".to_string(),
-        }]
+        lints(&misspelt, TABLE_AND_PLAYER),
+        [unlisted("policy-table-player", "POLICY")]
     );
 }
 

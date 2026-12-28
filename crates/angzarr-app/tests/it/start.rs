@@ -1,10 +1,15 @@
 //! What an author sees of starting and stopping an application.
 
-use angzarr_app::{in_memory, on_file};
+use angzarr_app::{AppError, in_memory, on_file};
 use angzarr_build_buyin_app::adapters;
 use angzarr_build_buyin_app::default_buy_in_wallet_policy::DefaultBuyInWalletPolicy;
 use angzarr_build_buyin_app::default_table::DefaultTable;
 use angzarr_build_buyin_app::default_wallet::DefaultWallet;
+use angzarr_embedded::{
+    CommandBookExt as _, Scope,
+    angzarr_proto::Any,
+    v1::{CommandBook, Cover, Uuid},
+};
 use angzarr_embedded_host::HostError;
 use test_dir::TestDir;
 
@@ -129,4 +134,33 @@ async fn a_component_left_out_loses_nothing_and_is_missed_by_name() {
     let app = started(on_file(&file)).await;
     assert_eq!(balance(&app).await, 500);
     app.stop().await.expect("closed");
+}
+
+/// Why: what goes wrong after the start ends in `main` as well, whichever call it came
+/// from. An author reads a sentence there; and of an error of his own, what it says.
+#[tokio::test]
+async fn an_error_after_the_start_is_read_as_a_sentence() {
+    let wallet = Cover {
+        aggregate: "wallet".to_string(),
+        root: Some(Uuid::from_bytes([1; 16])),
+        edition: None,
+    };
+    let app = in_memory().start().await.expect("nothing is wrong yet");
+    let told = |error: AppError| format!("{error:?}");
+    let sent = told(deposit(&app, 1, 500).await.unwrap_err().into());
+    let whole = CommandBook::command(wallet.clone(), Any::default()).with_id([1; 16].into());
+    let handled = told(app.handle(whole).await.unwrap_err().into());
+    let caught_up = app.catch_up("nobody", Scope::Stream(wallet)).await;
+    let caught_up = told(caught_up.err().expect("no such handler").into());
+    app.stop().await.expect("closed");
+    let stopped = told(deposit(&app, 1, 500).await.unwrap_err().into());
+    for told in [&sent, &handled, &caught_up, &stopped] {
+        assert!(
+            !told.contains("ANGZARR_REASON") && !told.contains("angzarr-"),
+            "{told}"
+        );
+        assert!(told.contains(' ') && !told.contains("CodedError"), "{told}");
+    }
+    let own = std::io::Error::other("the printer is on fire");
+    assert_eq!(told(own.into()), "the printer is on fire");
 }

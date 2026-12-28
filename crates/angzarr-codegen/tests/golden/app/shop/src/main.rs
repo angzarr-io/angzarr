@@ -8,19 +8,23 @@ angzarr_embedded::include_generated!();
 
 pub mod default_cart;
 
-/// Starts the application, its events in shop.db, and stops it once everything below
-/// is done. What else can be said of a start is in angzarr_app's documentation.
+/// Starts the application, its events in shop.db, does its [`work`], and stops it,
+/// however that ended. What else can be said of a start is in angzarr_app's documentation.
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+async fn main() -> Result<(), angzarr_app::AppError> {
     let app = angzarr_app::on_file("shop.db")
         .with(Components {
             cart: default_cart::DefaultCart::default(),
         })
         .start()
         .await?;
-
-    // What the application does goes here. Its commands: `CartClient::new(&app)`.
-
+    let done = work(&app).await;
     app.stop().await?;
+    done
+}
+
+/// What the application does. Its commands: `CartClient::new(app)`.
+async fn work(app: &angzarr_app::App) -> Result<(), angzarr_app::AppError> {
+    let _ = app;
     Ok(())
 }

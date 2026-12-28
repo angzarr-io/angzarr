@@ -903,7 +903,7 @@ impl Coordinator {
             None => builder,
         };
         let builder = match max_hops {
-            Some(hops) => builder.max_hops(hops),
+            Some(hops) => builder.max_hops(hops.get()),
             None => builder,
         };
         let builder = match hosted.logic_within {

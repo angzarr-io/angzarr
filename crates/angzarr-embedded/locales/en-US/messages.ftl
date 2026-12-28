@@ -42,7 +42,7 @@ malformed-fact-id-not-derived = the fact's id is not the one derived from its ex
 
 compensation-no-fact-of = a refusal is compensated with { $payload_type }, which is no fact of { $aggregate }, the aggregate whose event caused the refused command
 output-of-another-event = an output names { $named } as its cause, not the event it was answered to, { $handed }
-zero-limit = the time limit { $limit } is zero, which would give every call up almost at once: give it a time
+zero-limit = the limit { $limit } is zero, which would let nothing through: give it more, or leave it out
 policy-output-no-body = an output holds neither a command nor a fact
 malformed-delete = the delete is malformed in its { $field }
 malformed-end = the request to end a stream is malformed in its { $field }

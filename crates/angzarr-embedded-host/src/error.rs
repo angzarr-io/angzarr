@@ -7,10 +7,11 @@
 //! [`CodedError`]: angzarr_router::error::CodedError
 //! [`RemoteCommandHandler`]: crate::RemoteCommandHandler
 
+use std::convert::Infallible;
 use std::fmt;
 
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::StreamCatchUp;
-use angzarr_embedded::CatchUpError;
+use angzarr_embedded::{CatchUpError, Failure};
 use angzarr_proto::v1::{reason_args as core_args, AngzarrReason};
 use coded_diagnostic::{code, Arg, Diagnostic, Report};
 // A child's failures are the local-process transport's keys (decision
@@ -236,16 +237,80 @@ pub(crate) fn component_kind(kind: crate::config::ComponentKindConfig) -> &'stat
 /// English, from the catalog that has its code; one that none has, its code and args.
 impl fmt::Debug for HostError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let line = format!("{} =", self.code());
-        let catalogs = [
-            crate::EN_US.1,
-            angzarr_embedded::EN_US.1,
-            angzarr_proto::REASONS_EN_US.1,
-            angzarr_proto_transport_embedded::REASONS_EN_US.1,
+        english(self, f)
+    }
+}
+
+/// `error` in English, from the catalog that has its code; one that none has, its code
+/// and args.
+fn english(error: &dyn Diagnostic, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    let line = format!("{} =", error.code());
+    let catalogs = [
+        crate::EN_US.1,
+        angzarr_embedded::EN_US.1,
+        angzarr_embedded::angzarr_ports::EN_US.1,
+        angzarr_proto::REASONS_EN_US.1,
+        angzarr_proto_transport_embedded::REASONS_EN_US.1,
+        angzarr_proto_transport_distributed::REASONS_EN_US.1,
+    ];
+    let has = |ftl: &&str| ftl.lines().any(|it| it.starts_with(&line));
+    let ftl = catalogs.into_iter().find(has).unwrap_or_default();
+    coded_diagnostic::catalog::render(ftl, error, f)
+}
+
+/// What an application's `main` returns: any error, as `?` hands it on, angzarr's or the
+/// application's own. A `main` prints it with `Debug`, which is a sentence here: the
+/// English of an error of angzarr's, whichever call of the application it came from, and
+/// what any other says of itself.
+pub struct AppError(Box<dyn std::error::Error>);
+
+impl<E: Into<Box<dyn std::error::Error>>> From<E> for AppError {
+    fn from(error: E) -> AppError {
+        AppError(error.into())
+    }
+}
+
+/// `error`, if it is an `E` of angzarr's.
+fn coded<'a, E: Diagnostic + std::error::Error + 'static>(
+    error: &'a (dyn std::error::Error + 'static),
+) -> Option<&'a dyn Diagnostic> {
+    error
+        .downcast_ref::<E>()
+        .map(|error| error as &dyn Diagnostic)
+}
+
+/// Why a command, or a fact, that the application was handed failed.
+fn failed<'a>(error: &'a (dyn std::error::Error + 'static)) -> Option<&'a dyn Diagnostic> {
+    match error.downcast_ref::<Failure<Infallible>>()? {
+        Failure::Rejected(never) => match *never {},
+        Failure::Kernel(error) => Some(error),
+    }
+}
+
+impl fmt::Debug for AppError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        use angzarr_embedded::{
+            markup::RootError, KernelError, Misconfigured, PayloadError, StoreError,
+        };
+        let known = [
+            coded::<HostError>,
+            coded::<NotCaughtUp>,
+            coded::<KernelError>,
+            failed,
+            coded::<StoreError>,
+            coded::<CatchUpError>,
+            coded::<Misconfigured>,
+            coded::<PayloadError>,
+            coded::<RootError>,
         ];
-        let has = |ftl: &&str| ftl.lines().any(|it| it.starts_with(&line));
-        let ftl = catalogs.into_iter().find(has).unwrap_or_default();
-        coded_diagnostic::catalog::render(ftl, self, f)
+        let error = &*self.0;
+        if let Some(coded) = error.downcast_ref::<angzarr_proto::CodedError>() {
+            return english(&KernelError::Router(coded.clone()), f);
+        }
+        match known.into_iter().find_map(|coded| coded(error)) {
+            Some(error) => english(error, f),
+            None => fmt::Display::fmt(error, f),
+        }
     }
 }
 
