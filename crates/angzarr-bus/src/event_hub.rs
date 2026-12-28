@@ -158,6 +158,8 @@ mod publisher;
 mod reader;
 mod roots;
 
+use std::any::TypeId;
+use std::convert::Infallible;
 use std::future::Future;
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -182,7 +184,7 @@ pub use positions::{positions_of, Positions};
 pub use publisher::Publisher;
 
 use feed::{attached, Taker};
-use reader::{Mail, Reader, Through};
+use reader::{locked, Mail, Reader, Through};
 use roots::Roots;
 
 /// An event handler as the hub runs it. Its instances share it.
@@ -338,6 +340,11 @@ impl Book {
     /// handler may take.
     pub fn begun(&self) {
         self.cancellation.close();
+    }
+
+    /// The handler's position as it was read, at the first of its events.
+    pub fn position(&self) -> u64 {
+        self.position
     }
 
     /// The position once every page is handled.
@@ -570,7 +577,9 @@ impl<H: Handler> Hub<H> {
         self.running.lost()
     }
 
-    /// Take what `feed` brings, and answer it, until the hub has stopped. The host runs the future; it borrows nothing of the hub.
+    /// Take what `feed` brings, and answer it, until the hub has stopped. From here on
+    /// the hub is a broker's ([`Book::is_brokered`]), if the feed can have tickets: so a
+    /// host attaches one before it serves its operators. The host runs the future; it borrows nothing of the hub.
     /// Dropped, it is a connection lost: what it left unanswered the feed
     /// brings again.
     ///
@@ -581,6 +590,9 @@ impl<H: Handler> Hub<H> {
         &self,
         feed: F,
     ) -> impl Future<Output = Result<(), F::Error>> + MaybeSend + 'static {
+        if TypeId::of::<F::Ticket>() != TypeId::of::<Infallible>() {
+            locked(&self.mail).is_a_brokers();
+        }
         let taker = Taker {
             handler: Arc::clone(&self.handler),
             positions: Arc::clone(&self.positions),

@@ -196,6 +196,7 @@ impl OpenCalls {
         Step {
             calls: self.clone(),
             of,
+            ended_it,
             beside: AtomicBool::new(false),
         }
     }
@@ -288,6 +289,8 @@ impl Drop for Begun<'_> {
 pub(crate) struct Step {
     calls: OpenCalls,
     of: OfStep,
+    /// Its event has its dead letter for ending the program.
+    ended_it: bool,
     /// Its last crash was one of several events.
     beside: AtomicBool,
 }
@@ -296,6 +299,11 @@ impl Step {
     /// Whether it is given alone.
     pub(crate) fn is_suspect(&self) -> bool {
         self.calls.state().is_suspect(self.of.step)
+    }
+
+    /// Whether another step of its event would be a suspect's from the start.
+    pub(crate) fn is_known(&self) -> bool {
+        self.ended_it
     }
 
     /// Whether its program ended with others open beside it, so that this is no try

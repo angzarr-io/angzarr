@@ -117,7 +117,8 @@ impl Default for Prefetch {
 /// A broker's driver is held to this by the suite of the module `contract` (feature
 /// `contract`), which its own tests run.
 pub trait Feed: MaybeSend + MaybeSync {
-    /// What one message is answered by.
+    /// What one message is answered by: [`Infallible`] for a feed that takes no answers,
+    /// which is no broker's.
     type Ticket: MaybeSend;
     /// Why the connection failed.
     type Error: Diagnostic + MaybeSend;

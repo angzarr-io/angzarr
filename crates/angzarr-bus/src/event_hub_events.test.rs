@@ -4,6 +4,7 @@
 //! that the hub made, in a build with `purge` as in one without.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::convert::Infallible;
 use std::future::Future;
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Mutex};
@@ -649,10 +650,10 @@ fn an_event_that_a_broker_brought_may_always_be_again() {
 struct Unanswered(Mutex<Option<EventPage>>);
 
 impl Feed for Unanswered {
-    type Ticket = ();
+    type Ticket = Infallible;
     type Error = StoreError;
 
-    async fn next(&self) -> Result<Brought<()>, StoreError> {
+    async fn next(&self) -> Result<Brought<Infallible>, StoreError> {
         let Some(page) = locked(&self.0).take() else {
             return std::future::pending().await;
         };
@@ -664,8 +665,8 @@ impl Feed for Unanswered {
         }))
     }
 
-    async fn answer(&self, (): (), _: Answer) -> Result<(), StoreError> {
-        Ok(())
+    async fn answer(&self, ticket: Infallible, _: Answer) -> Result<(), StoreError> {
+        match ticket {}
     }
 }
 

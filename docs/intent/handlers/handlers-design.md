@@ -75,17 +75,17 @@ perhaps with messages. The author writes one verdict for each event that the rea
 If asking fails, nothing is done, and that is an ordinary failure. A reactor whose act does no harm twice
 may declare itself idempotent, and is not asked. A slow act can be done twice too, if the platform gives up the call meanwhile. So the act is handed an [idempotency key](../../prior-art.md#idempotency-key), the same for every try of one event, by which the outside can recognise it.
 
-**Of several copies of a reactor, one acts** *(planned)*. Two copies can come to one event at the same time (Bus). Both would hear
+**Of several copies of a reactor, one acts.** Two copies can come to one event at the same time (Bus). Both would hear
 that nothing was done yet, and both would act. So a copy first records its **start** beside the reactor's position in that stream: the
 event's sequence and the time. The write holds only if the position still stands before the event and no other start is open. This is the intent of
 [intent and reconciliation](../../prior-art.md#write-ahead-intent), and the verdict the reconciliation. Only then is the verdict asked for, and
 after it the act done. The position's own write closes the start.
 - **A copy that finds a start open** asks for no verdict and does nothing. It has the broker bring the event again, which counts as no try.
-- **An act that answered with a failure** closes its own start, since that copy is done with it. The next try asks for the verdict as always.
+- **An act that answered with a failure** closes its own start, since that copy is done with it. The next try, by whichever copy the broker gives the event to, asks for the verdict as always. Each copy counts the tries it made itself `[proposed]`.
 - **An act that gave no answer**, because its call was given up at the limit or broke off, keeps its start until that is too old, for this copy too. It may
   still be going on outside, and the next verdict should see how it ended. The cost: that long a wait for the stream, each time.
 - **A copy that died** leaves its start open. Once it is older than the limits of the verdict and the act together and ten seconds more, 70 seconds unless the platform sets other limits, another copy replaces it, again
-  only if nobody was faster, and asks for the verdict. A copy still at work, as on the messages after its act, renews its start. The time is the store's, so the copies' clocks need not agree `[proposed]`.
+  only if nobody was faster, and asks for the verdict. A copy still at work, as on the messages after its act, renews its start. The time is the store server's, so the copies' clocks need not agree `[proposed]`.
 
 A reactor that is declared idempotent records no start, and neither does one in a single program, where there is never a second copy. The cost: one
 small write more before each act, and after a copy's death its event waits until the start is too old. What stays: a copy that was held up for longer than
@@ -206,7 +206,7 @@ cut off, hears only when an operator has it brought up to date, since the stream
 | angzarr alone keeps every position | A projector may keep its own | One way to be told and to catch up. The position is saved after the answer, so an event may come twice but is never lost |
 | What joins several aggregates is an aggregate | A kind of its own that hears events and sends messages (a [process manager](../../prior-art.md#process-manager), a [saga](../../prior-art.md#saga)) | Such a kind sends on a decision that is not saved yet; after a crash or a failure it may decide differently, and both messages stand. Here the decision is an event first. The cost: a policy more, and people look for the kind they know |
 | Wrapped events are a policy, run by the coordinator of the aggregate that is fed *(planned)* | A way into the aggregate of their own | Order, tries, dead letters and position are a policy's already. The cost: a fact that led to no event may be judged twice |
-| Of several copies of a reactor, only the one that recorded its start acts *(planned)* | Leave it to the idempotency key; bind each stream to a copy; ask for a verdict only where a start is found open | Not every outside system knows a key, and two payments are real harm. A stream bound to a copy waits for that copy, and has to be moved at every change. A verdict left out saves a question, but a store that was restored from an older copy knows nothing of the acts done since, and only the outside does |
+| Of several copies of a reactor, only the one that recorded its start acts | Leave it to the idempotency key; bind each stream to a copy; ask for a verdict only where a start is found open | Not every outside system knows a key, and two payments are real harm. A stream bound to a copy waits for that copy, and has to be moved at every change. A verdict left out saves a question, but a store that was restored from an older copy knows nothing of the acts done since, and only the outside does |
 | A reactor does one act for each event | Several, each with a key of its own | Two reactors already keep two acts apart. The cost: one more reactor |
 | A handler's delete goes last, a policy's of its own stream too | Send it with the other messages | The delete would take the rest of the answer with it. The cost: while the target cannot be reached, or cannot delete, the handler waits on that stream |
 | What a reactor has to remember is a fact | angzarr keeps a state for each reactor and stream | An aggregate records it already, in order, where all can read it. The cost: a message, and an event more |

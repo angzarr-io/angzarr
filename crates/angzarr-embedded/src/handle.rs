@@ -1295,7 +1295,7 @@ impl<'k> Run<'k> {
             let (left, orders): (Vec<_>, Vec<_>) = orders.into_iter().partition(to_nobody);
             Ok((run.sound(orders)?, left, already_done))
         };
-        let (orders, left, already_done) = turn.tries.trying(reacted).await?;
+        let (orders, left, already_done) = turn.tries.asking(reacted).await?;
         if let Some(hearers) = &mut self.hearers {
             hearers.already_done(already_done);
         }
@@ -1438,7 +1438,7 @@ impl<'k> Run<'k> {
             let order = order.map_err(KernelError::Router)?;
             order.map(|order| self.checked(order)).transpose()
         };
-        turn.tries.trying(refused).await
+        turn.tries.asking(refused).await
     }
 
     /// `orders`, an answer's, checked as the kernel checks any input: the first

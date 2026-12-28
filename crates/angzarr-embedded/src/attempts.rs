@@ -23,10 +23,15 @@
 //! - **A program that ended with several events open** has cost none of them a try
 //!   ([`super::open_calls`]): each is given again alone, by its step.
 //!
+//! - **A reactor under a start** ([`super::starts`]) is asked once in a step: a
+//!   failure that may pass ends it as what is away does, the try counted, and the
+//!   event's next try is made by the copy that is given it next.
+//!
 //! Each try that fails is told to the host (`angzarr_bus::Outcome::Tried`).
 
 use std::future::Future;
 use std::num::NonZeroU32;
+use std::sync::Arc;
 
 use angzarr_bus::{Failed, Lost as _, Outcome, Report};
 use angzarr_ports::{LetterFailure, MaybeSend, Why};
@@ -37,6 +42,7 @@ use super::error::{broke_off, crashed, ended, fault_of_kernel, logic_away, Kerne
 use super::event_handler::Telling;
 use super::handle::Kernel;
 use super::open_calls::Step;
+use super::starts::{is_at_work, Acting};
 use super::store::StoreError;
 use super::watched::watched;
 use crate::DiagnosticToWire as _;
@@ -108,6 +114,9 @@ pub(crate) struct Attempts<'a> {
     pub(crate) told: Option<&'a Telling>,
     /// The step they are of, as the calls that are open know it.
     pub(crate) step: &'a Step,
+    /// The effect that a reactor's start is for, where the step is under one
+    /// ([`super::starts`]).
+    pub(crate) acting: Option<&'a Arc<Acting>>,
 }
 
 impl Attempts<'_> {
@@ -151,6 +160,7 @@ impl Attempts<'_> {
         Tries {
             of: self,
             away,
+            acting: None,
             waited: 0,
             failed: memory.tried(self.handler, self.stream, self.sequence),
         }
@@ -161,17 +171,45 @@ impl Attempts<'_> {
         Tries {
             of: self,
             away: away_at_target,
+            acting: None,
             waited: 0,
             failed: None,
         }
     }
 
     /// What `call` answers, tried a few times.
-    pub(crate) async fn trying<T, Call>(&self, mut call: impl FnMut() -> Call) -> Result<T, Ended>
+    pub(crate) async fn trying<T, Call>(&self, call: impl FnMut() -> Call) -> Result<T, Ended>
     where
         Call: Future<Output = Result<T, KernelError>>,
     {
-        let mut tries = self.tries();
+        self.tried(self.tries(), call).await
+    }
+
+    /// [`Attempts::trying`], `call` the handler's own: under a reactor's start, once,
+    /// the event's next try being its next step's.
+    pub(crate) async fn asking<T, Call>(&self, call: impl FnMut() -> Call) -> Result<T, Ended>
+    where
+        Call: Future<Output = Result<T, KernelError>>,
+    {
+        let acting = self.acting.map(|acting| &**acting);
+        self.tried(
+            Tries {
+                acting,
+                ..self.tries()
+            },
+            call,
+        )
+        .await
+    }
+
+    async fn tried<T, Call>(
+        &self,
+        mut tries: Tries<'_>,
+        mut call: impl FnMut() -> Call,
+    ) -> Result<T, Ended>
+    where
+        Call: Future<Output = Result<T, KernelError>>,
+    {
         loop {
             match call().await {
                 Ok(answer) => return Ok(answer),
@@ -186,6 +224,8 @@ pub(crate) struct Tries<'a> {
     of: &'a Attempts<'a>,
     /// Whether an error says that what is needed is away.
     away: fn(&KernelError) -> bool,
+    /// Where they are a reactor's under a start, which each failure ends: one is made.
+    acting: Option<&'a Acting>,
     /// How often in a row it was.
     waited: u32,
     failed: Option<Before>,
@@ -201,8 +241,13 @@ impl Tries<'_> {
     /// is needed is still away after as many.
     pub(crate) async fn again(&mut self, error: KernelError) -> Result<(), Ended> {
         let kernel = self.of.kernel;
-        if self.of.step.was_beside() && broke_off(&error) {
-            // No try of its event, which is given again alone.
+        if let Some(acting) = self.acting {
+            acting.failed(&error);
+        }
+        let unmade = matches!(&error, KernelError::Router(coded) if is_at_work(coded));
+        if unmade || self.of.step.was_beside() && broke_off(&error) {
+            // No try of its event, which another copy may have by now, or which is
+            // given again alone.
             let tried = self.tried(error, None);
             return Err(self.ended(true, tried));
         }
@@ -234,9 +279,16 @@ impl Tries<'_> {
             false => {
                 self.failed = Some(Before {
                     tries: tried.tries,
-                    first: tried.first,
+                    first: tried.first.clone(),
                 })
             }
+        }
+        if self.acting.is_some() {
+            let tried = Tried {
+                tries: NonZeroU32::MIN,
+                ..tried
+            };
+            return Err(self.ended(true, tried));
         }
         kernel.time().backoff(&retry.backoff, made - 1).await;
         Ok(())

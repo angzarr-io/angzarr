@@ -122,6 +122,11 @@ impl Watch<'_> {
     }
 }
 
+/// Whether business logic gave no answer for `cause`: its time was over.
+pub(crate) fn is_past_limit(cause: &str) -> bool {
+    [PAST_LIMIT, STILL_RUNNING].contains(&cause)
+}
+
 /// `component` had not answered about `stream` when whoever asked it stopped
 /// waiting.
 pub(crate) fn late(component: &str, stream: &Cover) -> CodedError {

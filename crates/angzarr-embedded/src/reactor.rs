@@ -9,7 +9,8 @@
 //! (`Kernel::react_served`), its outputs
 //! checked, addressed and stamped as a policy's and sent before the
 //! position moves past the trigger. Nothing is written
-//! before the effect. The step is handed one stored event at a time, so a verdict and an effect are each one
+//! before the effect, but for its start where a broker feeds several copies
+//! ([`super::starts`]). The step is handed one stored event at a time, so a verdict and an effect are each one
 //! trigger's. What differs is [`Reacting`], what the step calls in place of
 //! a policy's React and HandleRefusal:
 //!
@@ -60,6 +61,7 @@ use super::hatch::of_kind;
 use super::markup::{PolicyContext, Received};
 use super::misconfigured::Misconfigured;
 use super::policy::{or_no_callback, Refused};
+use super::starts::Acting;
 
 /// What a reactor's function reads beside its event or its refusal: all that a
 /// policy's reads ([`PolicyContext`]), and the key ([`ReactorContext::key`]).
@@ -159,6 +161,8 @@ pub(crate) struct Reacting {
     effects: Arc<dyn cpb::ReactorService>,
     /// Who its verdict is asked of: `effects`, or [`Delivers`].
     verdict: Arc<dyn cpb::ReactorService>,
+    /// Declared idempotent.
+    idempotent: bool,
 }
 
 /// What a policy or a reactor answered an event.
@@ -228,6 +232,7 @@ impl Reacting {
             name: descriptor.name,
             effects,
             verdict,
+            idempotent,
         };
         Ok((reacting, declared))
     }
@@ -258,7 +263,7 @@ impl PolicyService for Reacting {
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::ReactResponse, CodedError>> {
         Box::pin(async move {
-            let outputs = self.reacted(req).await?.outputs;
+            let outputs = self.reacted(req, None).await?.outputs;
             Ok(cpb::ReactResponse { outputs })
         })
     }
@@ -268,16 +273,26 @@ impl PolicyService for Reacting {
         req: &'a RefusedCommand,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::HandleRefusalResponse, CodedError>> {
-        Box::pin(self.refused(req))
+        Box::pin(self.refused(req, None))
     }
 }
 
 impl Reacting {
+    /// Whether several copies may act on one event at once, as it declares.
+    pub(crate) fn is_idempotent(&self) -> bool {
+        self.idempotent
+    }
+
     /// The verdict on the event `req` hands, then its effect
     /// (`ReactorService.React`) on DELIVER, or the verdict's outputs on SKIP.
     /// An event of an edition is refused before either
-    /// ([`angzarr_router::known_edition`]).
-    pub(crate) async fn reacted(&self, req: &cpb::ReactRequest) -> Result<Reaction, CodedError> {
+    /// ([`angzarr_router::known_edition`]). Under a start, the effect is run by its
+    /// `acting` ([`acted`]).
+    pub(crate) async fn reacted(
+        &self,
+        req: &cpb::ReactRequest,
+        acting: Option<&Acting>,
+    ) -> Result<Reaction, CodedError> {
         angzarr_router::known_edition([req.events.as_ref().and_then(|b| b.cover.as_ref())])?;
         let trigger = cpb::ReactorTrigger {
             key: trigger_key(req.events.as_ref(), &self.name),
@@ -287,7 +302,10 @@ impl Reacting {
         let already_done = skipped.is_some();
         let outputs = match skipped {
             Some(outputs) => outputs,
-            None => self.effects.react(&trigger, Deadline::NONE).await?.outputs,
+            None => {
+                let effect = self.effects.react(&trigger, Deadline::NONE);
+                acted(acting, effect).await?.outputs
+            }
         };
         Ok(Reaction {
             outputs,
@@ -299,9 +317,10 @@ impl Reacting {
     /// (`ReactorService.HandleRefusal`) on DELIVER, or on SKIP the compensation
     /// that the verdict brings ([`skipped`]). Refused as an event is, if the
     /// command's stream or its trigger's names an edition.
-    async fn refused(
+    pub(crate) async fn refused(
         &self,
         req: &RefusedCommand,
+        acting: Option<&Acting>,
     ) -> Result<cpb::HandleRefusalResponse, CodedError> {
         let command = req.command.as_ref().and_then(|book| book.cover.as_ref());
         let trigger = req.trigger.as_ref().and_then(|book| book.cover.as_ref());
@@ -312,8 +331,8 @@ impl Reacting {
         };
         match self.judged(Cause::Refusal(refusal.clone())).await? {
             None => {
-                let answered = self.effects.handle_refusal(&refusal, Deadline::NONE).await;
-                answered.map_err(|error| {
+                let effect = self.effects.handle_refusal(&refusal, Deadline::NONE);
+                acted(acting, effect).await.map_err(|error| {
                     let callback = cpb::reactor_service_calls::HANDLE_REFUSAL;
                     or_no_callback(error, callback, req)
                 })
@@ -322,6 +341,20 @@ impl Reacting {
                 .map_err(|()| verdict_invalid(&self.name, cpb::ReactorVerdict::Skip)),
         }
     }
+}
+
+/// What `effect` answers, begun only while the start that `acting` is of holds.
+async fn acted<T>(
+    acting: Option<&Acting>,
+    effect: impl std::future::Future<Output = Result<T, CodedError>>,
+) -> Result<T, CodedError> {
+    let Some(acting) = acting else {
+        return effect.await;
+    };
+    acting.begins()?;
+    let answered = effect.await?;
+    acting.answered();
+    Ok(answered)
 }
 
 /// The compensation in `outputs`, a SKIP's on a refusal (reactors.md §5): none,

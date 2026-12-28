@@ -1,0 +1,1055 @@
+//! Several copies of one reactor behind a broker (HANDLER-ACT-002), each on a hub of
+//! its own over one store: who asks, who acts, and when the next may.
+//!
+//! The clock is tokio's, stopped: it moves only when every task waits. Each copy has
+//! one of its own that goes by it, and that a test sets ahead. No race is waited for:
+//! a copy is held at the point that its script names, and the other brought the event
+//! meanwhile.
+
+use std::collections::VecDeque;
+use std::num::{NonZeroU32, NonZeroUsize};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use angzarr_bus::event_hub::{start, Answer, Brought, Events, Feed, Hub, Notice, Parts, Turned};
+use angzarr_bus::Outcome;
+use angzarr_ports::faulty::{At, Fault, FaultyStore};
+use angzarr_ports::{Backoff, BoxFuture, CommitNotify as _, StoreError};
+use angzarr_proto::unreachable::{BROKEN_OFF, TIMEOUT};
+use tokio::sync::{mpsc, Notify};
+use tokio::task::AbortHandle;
+use tokio::time::Instant;
+
+use super::AnotherAtWork;
+use crate::angzarr_router::cpb;
+use crate::angzarr_router::error::CodedError;
+use crate::angzarr_router::policy::{caused_by, command};
+use crate::angzarr_router::Deadline;
+use crate::event_handler::tests::{account, away, bug, key, Heard};
+use crate::event_handler::EventHandler;
+use crate::toys::prelude::*;
+use crate::toys::{
+    at, cover, ledger, ledger_root, letters, nth, pages, registry, Account, AccountCmd,
+};
+use crate::v1::{reason_args as args, AngzarrReason, Cover, EventBook};
+use crate::{Kernel, OnRetryable, Payload as _, Settings, Timestamp};
+use angzarr_proto::v1::{component_descriptor, ComponentDescriptor, ReactorDescriptor};
+use coded_diagnostic::Diagnostic as _;
+
+const BOOKER: &str = "reactor-carrier";
+/// How long a start holds with the limits that these tests set none of.
+const HOLDS: Duration = Duration::from_secs(70);
+/// How soon a message comes again, at the latest.
+const RETURN: Duration = Duration::from_secs(5);
+
+/// The pauses of a hub and of the kernel.
+const PAUSE: Backoff = Backoff {
+    initial: angzarr_ports::SignedDuration::from_secs(1),
+    multiplier: 2.0,
+    max: angzarr_ports::SignedDuration::from_secs(4),
+    jitter: 0.0,
+};
+
+fn secs(secs: u64) -> Duration {
+    Duration::from_secs(secs)
+}
+
+/// What an effect does; one with no script books, and says so.
+enum Act {
+    /// It answers with this, nothing booked.
+    Fails(CodedError),
+    /// It books, and its caller hears this.
+    BooksUnheard(CodedError),
+    /// It books once it is let go.
+    Waits(Arc<Notify>),
+    /// It books, and answers once it is let go.
+    BooksThenWaits(Arc<Notify>),
+}
+
+/// The carrier, which all the copies book at.
+#[derive(Default)]
+struct Carrier {
+    /// Which copy asked whether the event at which sequence was booked, and what it
+    /// heard.
+    asked: Vec<(usize, u64, bool)>,
+    booked: Vec<(usize, u64)>,
+    /// The cancelled bookings.
+    cancelled: Vec<usize>,
+    acts: VecDeque<Act>,
+    /// A verdict is given once this is let go.
+    verdict: Option<Arc<Notify>>,
+    /// The same of a cancelling.
+    cancels: Option<Arc<Notify>>,
+}
+
+#[derive(Clone, Default)]
+struct Outside(Arc<Mutex<Carrier>>);
+
+impl Outside {
+    fn at(&self) -> MutexGuard<'_, Carrier> {
+        self.0.lock().unwrap()
+    }
+
+    fn next_acts(&self, acts: impl IntoIterator<Item = Act>) {
+        self.at().acts.extend(acts);
+    }
+
+    fn asked(&self) -> Vec<usize> {
+        self.at().asked.iter().map(|(copy, ..)| *copy).collect()
+    }
+
+    fn bookings(&self) -> Vec<(usize, u64)> {
+        self.at().booked.clone()
+    }
+}
+
+/// The reactor's logic in one copy.
+struct Booker {
+    copy: usize,
+    outside: Outside,
+    /// It orders something that is refused, too.
+    refused: bool,
+}
+
+/// The sequence of the event `book` hands.
+fn sequence(book: Option<&EventBook>) -> u64 {
+    book.expect("a book").pages[0].plain_sequence()
+}
+
+impl Booker {
+    /// What it reports of the event at `sequence`.
+    fn outputs(&self, sequence: u64) -> Vec<cpb::Output> {
+        let record = crate::pack(&ledger::Record {
+            source_sequence: sequence,
+            cents: 1,
+        });
+        let mut outputs = vec![command(Some(ledger_root()), record)];
+        if self.refused {
+            // Nobody opened it.
+            let other = cover("account", 2).root;
+            outputs.push(command(other, AccountCmd::Deposit(1).into_any()));
+        }
+        caused_by(outputs, crate::v1::Sequence::at(sequence))
+    }
+
+    async fn react(&self, sequence: u64) -> Result<cpb::ReactorResponse, CodedError> {
+        let booked = || self.outside.at().booked.push((self.copy, sequence));
+        let act = self.outside.at().acts.pop_front();
+        match act {
+            None => booked(),
+            Some(Act::Fails(error)) => return Err(error),
+            Some(Act::BooksUnheard(error)) => {
+                booked();
+                return Err(error);
+            }
+            Some(Act::Waits(until)) => {
+                until.notified().await;
+                booked();
+            }
+            Some(Act::BooksThenWaits(until)) => {
+                booked();
+                until.notified().await;
+            }
+        }
+        let outputs = self.outputs(sequence);
+        Ok(cpb::ReactorResponse { outputs })
+    }
+
+    async fn verdict(&self, cause: &cpb::verdict_request::Cause) -> cpb::VerdictResponse {
+        let cpb::verdict_request::Cause::Trigger(trigger) = cause else {
+            return cpb::VerdictResponse {
+                verdict: cpb::ReactorVerdict::Deliver.into(),
+                outputs: Vec::new(),
+            };
+        };
+        let sequence = sequence(trigger.trigger.as_ref());
+        let (done, until) = {
+            let mut outside = self.outside.at();
+            let done = outside.booked.iter().any(|(_, booked)| *booked == sequence);
+            outside.asked.push((self.copy, sequence, done));
+            (done, outside.verdict.take())
+        };
+        if let Some(until) = until {
+            until.notified().await;
+        }
+        let (verdict, outputs) = match done {
+            true => (cpb::ReactorVerdict::Skip, self.outputs(sequence)),
+            false => (cpb::ReactorVerdict::Deliver, Vec::new()),
+        };
+        cpb::VerdictResponse {
+            verdict: verdict.into(),
+            outputs,
+        }
+    }
+
+    async fn cancel(&self) -> cpb::HandleRefusalResponse {
+        let until = self.outside.at().cancels.take();
+        if let Some(until) = until {
+            until.notified().await;
+        }
+        self.outside.at().cancelled.push(self.copy);
+        cpb::HandleRefusalResponse::default()
+    }
+}
+
+impl cpb::ReactorService for Booker {
+    fn react<'a>(
+        &'a self,
+        request: &'a cpb::ReactorTrigger,
+        _: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ReactorResponse, CodedError>> {
+        Box::pin(Booker::react(self, sequence(request.trigger.as_ref())))
+    }
+
+    fn verdict<'a>(
+        &'a self,
+        request: &'a cpb::VerdictRequest,
+        _: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::VerdictResponse, CodedError>> {
+        let cause = request.cause.as_ref().expect("a cause");
+        Box::pin(async move { Ok(Booker::verdict(self, cause).await) })
+    }
+
+    fn handle_refusal<'a>(
+        &'a self,
+        _: &'a cpb::ReactorRefusal,
+        _: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::HandleRefusalResponse, CodedError>> {
+        Box::pin(async move { Ok(self.cancel().await) })
+    }
+}
+
+fn descriptor(idempotent: bool) -> ComponentDescriptor {
+    ComponentDescriptor {
+        name: BOOKER.to_string(),
+        rules_version: crate::toys::TOY_RULES.to_string(),
+        kind: Some(component_descriptor::Kind::Reactor(ReactorDescriptor {
+            input_aggregates: vec!["account".to_string()],
+            sends: crate::toys::sends!(ledger::Record, crate::toys::account::cmd::Deposit).to_vec(),
+            idempotent,
+            shared_facts: Vec::new(),
+        })),
+    }
+}
+
+/// The error a program answers its caller with that gave no answer, for `cause`.
+fn unanswered(cause: &str) -> CodedError {
+    let args = [(args::AGGREGATE, BOOKER), (args::CAUSE, cause)];
+    let args = args.map(|(name, value)| (name.to_string(), value.to_string()));
+    CodedError::spec(AngzarrReason::HandlerUnavailable, args)
+}
+
+/// One copy's clocks: tokio's, and what the test set them ahead.
+struct Clocks {
+    from: Instant,
+    ahead: Mutex<(Duration, Duration)>,
+}
+
+impl Clocks {
+    /// The wall clock set ahead by `wall`, the steady one by `steady`.
+    fn jump(&self, wall: Duration, steady: Duration) {
+        let mut ahead = self.ahead.lock().unwrap();
+        *ahead = (ahead.0 + wall, ahead.1 + steady);
+    }
+}
+
+impl crate::Time for Clocks {
+    fn sleep(&self, span: Duration) -> BoxFuture<'_, ()> {
+        Box::pin(tokio::time::sleep(span))
+    }
+
+    fn draw(&self) -> f64 {
+        0.5
+    }
+
+    fn now(&self) -> Timestamp {
+        let since = self.from.elapsed() + self.ahead.lock().unwrap().0;
+        Timestamp::UNIX_EPOCH
+            + angzarr_ports::SignedDuration::from(angzarr_ports::TimeLimit::from(since))
+    }
+
+    fn steady(&self) -> Duration {
+        self.from.elapsed() + self.ahead.lock().unwrap().1
+    }
+}
+
+/// A program: its tasks, which end with it.
+#[derive(Clone, Default)]
+struct Program(Arc<Mutex<Vec<AbortHandle>>>);
+
+impl angzarr_ports::Spawn for Program {
+    fn spawn(&self, task: BoxFuture<'static, ()>) {
+        let task = tokio::spawn(task);
+        self.0.lock().unwrap().push(task.abort_handle());
+    }
+}
+
+impl Program {
+    fn ends(&self) {
+        let tasks = std::mem::take(&mut *self.0.lock().unwrap());
+        tasks.iter().for_each(AbortHandle::abort);
+    }
+}
+
+type Faulty = FaultyStore<MemoryStore>;
+
+/// One copy of the reactor.
+struct One {
+    store: Arc<Faulty>,
+    clocks: Arc<Clocks>,
+    program: Program,
+    hub: Hub<EventHandler<Faulty>>,
+    bring: mpsc::UnboundedSender<u64>,
+    answers: Arc<Mutex<Vec<(u64, Answer)>>>,
+    told: Heard,
+}
+
+impl One {
+    /// The broker brings it the event at `sequence`, and it does what it will.
+    async fn brought(&self, sequence: u64) {
+        self.bring.send(sequence).unwrap();
+        settled().await;
+    }
+
+    /// The same, as a broker does until the event is done or `span` is over.
+    async fn brought_for(&self, sequence: u64, span: Duration) {
+        let from = Instant::now();
+        while !self.is_done(sequence) && from.elapsed() < span {
+            self.brought(sequence).await;
+            tokio::time::sleep(secs(1)).await;
+        }
+    }
+
+    fn is_done(&self, sequence: u64) -> bool {
+        let answers = self.answers.lock().unwrap();
+        answers.contains(&(sequence, Answer::Done))
+    }
+
+    /// The outcomes that its host was told of.
+    fn told(&self) -> Vec<Outcome> {
+        self.told
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(_, one)| *one)
+            .collect()
+    }
+
+    /// Its program ends in the middle of whatever it is at.
+    fn dies(&self) {
+        self.program.ends();
+    }
+
+    /// What ends it as its store is asked something, which nothing is answered to.
+    fn ends(&self) -> impl FnOnce(&MemoryStore) + Send + 'static {
+        let program = self.program.clone();
+        move |_| {
+            program.ends();
+            panic!("the test's own: its program ended");
+        }
+    }
+}
+
+/// Everything that can go on without the clock has.
+async fn settled() {
+    tokio::time::sleep(Duration::from_millis(1)).await;
+}
+
+struct Broker {
+    /// What was committed, each event of which its message carries.
+    store: MemoryStore,
+    messages: tokio::sync::Mutex<mpsc::UnboundedReceiver<u64>>,
+    answers: Arc<Mutex<Vec<(u64, Answer)>>>,
+}
+
+impl Feed for Broker {
+    type Ticket = u64;
+    type Error = StoreError;
+
+    async fn next(&self) -> Result<Brought<u64>, StoreError> {
+        let next = self.messages.lock().await.recv().await;
+        let Some(sequence) = next else {
+            return std::future::pending().await;
+        };
+        let mut events = pages(&self.store, &account());
+        events.retain(|page| page.plain_sequence() == sequence);
+        Ok(Brought::Notice(Notice {
+            stream: key(),
+            head: sequence + 1,
+            pages: events,
+            ticket: Some(sequence),
+        }))
+    }
+
+    async fn answer(&self, ticket: u64, answer: Answer) -> Result<(), StoreError> {
+        self.answers.lock().unwrap().push((ticket, answer));
+        Ok(())
+    }
+}
+
+/// The account's store, and the carrier.
+#[derive(Default)]
+struct World {
+    store: MemoryStore,
+    outside: Outside,
+    refused: bool,
+    idempotent: bool,
+}
+
+impl World {
+    /// The account's first `events`, committed.
+    async fn with(events: u128) -> World {
+        let world = World::default();
+        for n in 1..=events {
+            world.commits(n).await;
+        }
+        world
+    }
+
+    async fn commits(&self, n: u128) {
+        let kernel = Kernel::new(Settings::new(registry()));
+        let handled = kernel.handle::<Account, _>(&self.store, nth(n), at(n as i64));
+        crate::toys::accepted(handled.await.expect("handled"));
+    }
+
+    async fn deletes(&self) {
+        let kernel = Kernel::new(Settings::new(registry()));
+        let stream = account();
+        let purged = crate::StreamRef::try_from(&stream).expect("a stream");
+        let id = crate::toys::command_id(40);
+        let head = pages(&self.store, &stream).len() as u64;
+        let deleted = kernel.purge(&self.store, purged, head, &id, at(9)).await;
+        deleted.expect("deleted");
+    }
+
+    /// Its copy `copy`, fed by a broker.
+    fn copy(&self, copy: usize, set: impl FnOnce(Settings) -> Settings) -> One {
+        self.fed(copy, true, set)
+    }
+
+    fn fed(&self, copy: usize, brokered: bool, set: impl FnOnce(Settings) -> Settings) -> One {
+        let mut registry = registry();
+        let booker = Booker {
+            copy,
+            outside: self.outside.clone(),
+            refused: self.refused,
+        };
+        let descriptor = descriptor(self.idempotent);
+        let registered = match self.idempotent {
+            true => registry.idempotent_reactor(descriptor, booker),
+            false => registry.reactor(descriptor, booker),
+        };
+        registered.unwrap();
+        let clocks = Arc::new(Clocks {
+            from: Instant::now(),
+            ahead: Mutex::default(),
+        });
+        let program = Program::default();
+        let settings = Settings::new(registry)
+            .on_retryable(OnRetryable {
+                max_retries: 2,
+                backoff: PAUSE,
+                ..OnRetryable::default()
+            })
+            .time_with(Arc::clone(&clocks) as Arc<dyn crate::Time>)
+            .spawn_on(Arc::new(program.clone()));
+        let kernel = Kernel::new(set(settings));
+        let store = Arc::new(FaultyStore::new(self.store.clone()));
+        let told = Heard::default();
+        let heard = Arc::clone(&told);
+        let handler = EventHandler::all(&kernel, &store).remove(0);
+        let handler = handler.telling(Arc::new(move |report: &angzarr_bus::Report<'_>| {
+            if let angzarr_bus::Report::Failed(failed) = report {
+                let said = (failed.stream.clone(), failed.outcome);
+                heard.lock().unwrap().push(said);
+            }
+        }));
+        let parts = Parts {
+            positions: handler.positions(),
+            handler: Arc::new(handler),
+            events: Arc::new(Events::new(Arc::clone(&store))),
+            commits: match brokered {
+                // Another process's commits: this copy hears of none.
+                true => MemoryStore::new().follow(),
+                false => self.store.follow(),
+            },
+            instances: NonZeroUsize::MIN,
+            retry: PAUSE,
+        };
+        let time = Arc::clone(&clocks) as Arc<dyn crate::Time>;
+        let hub = start(BOOKER, parts, &program, time);
+        let (bring, messages) = mpsc::unbounded_channel();
+        let answers = Arc::default();
+        if brokered {
+            let feed = Broker {
+                store: self.store.clone(),
+                messages: tokio::sync::Mutex::new(messages),
+                answers: Arc::clone(&answers),
+            };
+            let attached = hub.attach(feed);
+            let attached = Box::pin(async move { drop(attached.await) });
+            angzarr_ports::Spawn::spawn(&program, attached);
+        }
+        One {
+            store,
+            clocks,
+            program,
+            hub,
+            bring,
+            answers,
+            told,
+        }
+    }
+
+    fn two(&self) -> (One, One) {
+        (self.copy(1, |set| set), self.copy(2, |set| set))
+    }
+
+    fn position(&self) -> u64 {
+        crate::toys::position(&self.store, BOOKER, &account())
+    }
+
+    /// The sequences that the ledger holds a record of.
+    fn recorded(&self) -> usize {
+        let ledger = Cover {
+            aggregate: "ledger".to_string(),
+            root: Some(ledger_root()),
+            edition: None,
+        };
+        pages(&self.store, &ledger).len()
+    }
+}
+
+/// A gate, and an act that waits at it.
+fn gate(act: fn(Arc<Notify>) -> Act) -> (Arc<Notify>, Act) {
+    let gate = Arc::new(Notify::new());
+    (Arc::clone(&gate), act(gate))
+}
+
+/// Why (C-2420): both hear from their verdicts that nothing was booked yet, and book.
+#[tokio::test(start_paused = true)]
+async fn of_two_copies_at_one_event_one_asks_and_acts() {
+    let world = World::with(1).await;
+    // Whoever asks first hears that nothing is booked, and does not go on yet.
+    let heard = Arc::new(Notify::new());
+    world.outside.at().verdict = Some(Arc::clone(&heard));
+    let (one, two) = world.two();
+    one.bring.send(0).unwrap();
+    two.bring.send(0).unwrap();
+    settled().await;
+    heard.notify_one();
+    one.brought_for(0, RETURN).await;
+    two.brought_for(0, RETURN).await;
+    assert_eq!(world.outside.asked().len(), 1);
+    assert_eq!(world.outside.bookings().len(), 1);
+    assert_eq!((world.position(), world.recorded()), (1, 1));
+    assert!(one.is_done(0) && two.is_done(0));
+}
+
+/// Why (C-2421): the event is in good hands, so the second copy says nothing of it to
+/// its host; and the broker has to bring it again, for the first copy may die. The
+/// stream's next event waits behind this one the same way.
+#[tokio::test(start_paused = true)]
+async fn a_copy_that_finds_another_at_work_leaves_the_stream_to_it() {
+    for sequence in [0, 1] {
+        let world = World::with(2).await;
+        let (gate, waits) = gate(Act::Waits);
+        world.outside.next_acts([waits]);
+        let (one, two) = world.two();
+        one.brought(0).await;
+        two.brought_for(sequence, secs(20)).await;
+        assert_eq!(world.outside.asked(), [1]);
+        let answers = two.answers.lock().unwrap().clone();
+        assert!(answers.len() > 5, "at once, each time: {answers:?}");
+        for (_, answer) in answers {
+            let Answer::Again(after) = answer else {
+                panic!("not done: {answer:?}");
+            };
+            let longest = angzarr_ports::SignedDuration::from_secs(5);
+            assert!(after <= longest, "the usual pause: {after:?}");
+        }
+        assert_eq!(two.told(), [], "no failure of anything");
+        assert_eq!(letters(&world.store), []);
+
+        gate.notify_one();
+        two.brought_for(sequence, secs(20)).await;
+        two.brought_for(1, secs(30)).await;
+        assert_eq!(world.position(), 2);
+        let mut booked = world.outside.bookings();
+        booked.sort_by_key(|(_, sequence)| *sequence);
+        assert_eq!(booked.first(), Some(&(1, 0)));
+        assert_eq!(booked.len(), 2, "each once: {booked:?}");
+    }
+}
+
+/// Why (C-2422): an answer says that the effect is over, so nobody has to wait 70
+/// seconds for it: a carrier that is away for one copy's machine is there for another's.
+#[tokio::test(start_paused = true)]
+async fn after_an_answer_that_the_act_failed_another_copy_asks_at_once() {
+    for (failure, kept) in [(away(), 0), (bug(), 1)] {
+        let world = World::with(1).await;
+        world.outside.next_acts([Act::Fails(failure)]);
+        let (one, two) = world.two();
+        one.brought(0).await;
+        assert_eq!(world.outside.asked(), [1]);
+        assert_eq!(letters(&world.store).len(), kept);
+        one.dies();
+        two.brought(0).await;
+        assert_eq!(world.outside.asked(), [1, 2]);
+        assert_eq!(world.outside.bookings(), [(2, 0)]);
+        assert_eq!(
+            letters(&world.store),
+            [],
+            "handled, its dead letter is gone"
+        );
+    }
+}
+
+/// Why (C-2437): a call that broke off, or was given up, says nothing of the booking,
+/// which the carrier may still be making. Asked too early, the verdict says that there
+/// is none, and there are two.
+#[tokio::test(start_paused = true)]
+async fn an_act_without_an_answer_is_tried_by_nobody_while_it_may_go_on() {
+    for cause in [BROKEN_OFF, TIMEOUT] {
+        for same in [true, false] {
+            let world = World::with(1).await;
+            let unheard = Act::BooksUnheard(unanswered(cause));
+            world.outside.next_acts([unheard]);
+            let (one, two) = world.two();
+            one.brought(0).await;
+            assert_eq!(world.outside.asked(), [1]);
+            let next = if same { &one } else { &two };
+            next.brought_for(0, HOLDS - secs(2)).await;
+            assert_eq!(world.outside.asked(), [1], "{cause}, {same}");
+            let tried = one
+                .told()
+                .iter()
+                .filter(|one| **one == Outcome::Tried)
+                .count();
+            assert_eq!(tried, 1, "the one try that got no answer");
+            assert_eq!(two.told(), []);
+            assert_eq!(letters(&world.store), []);
+
+            next.brought_for(0, secs(10)).await;
+            assert_eq!(world.outside.asked().len(), 2, "{cause}, {same}");
+            assert_eq!(world.outside.bookings().len(), 1, "the verdict says so");
+            assert_eq!((world.position(), world.recorded()), (1, 1));
+        }
+    }
+}
+
+/// Why: the tries of an event are counted though each is a step of its own: an effect
+/// that never answers would be tried for good, 70 seconds apart. With the last its dead
+/// letter is kept at once.
+#[tokio::test(start_paused = true)]
+async fn the_last_try_without_an_answer_leaves_the_dead_letter_at_once() {
+    let world = World::with(1).await;
+    let broken = || Act::Fails(unanswered(BROKEN_OFF));
+    world.outside.next_acts([broken(), broken(), broken()]);
+    let one = world.copy(1, |set| set);
+    one.brought_for(0, HOLDS * 2 - secs(5)).await;
+    assert_eq!(world.outside.asked().len(), 2);
+    assert_eq!(letters(&world.store), []);
+    one.brought_for(0, secs(15)).await;
+    assert_eq!(world.outside.asked().len(), 3);
+    let kept = letters(&world.store);
+    assert_eq!(kept[0].failures, NonZeroU32::new(3).unwrap().get());
+}
+
+/// Why (C-2438): the dead letter came sooner than the effect can be known to be over.
+/// Whoever has it tried again before that is not asked to wait and to try once more: the
+/// broker brings the events that wait, and one of them has it tried in its time.
+#[tokio::test(start_paused = true)]
+async fn a_dead_letter_of_an_act_without_an_answer_is_tried_once_it_is_over() {
+    for put_back in [true, false] {
+        let world = World::with(1).await;
+        let unheard = Act::BooksUnheard(unanswered(BROKEN_OFF));
+        world.outside.next_acts([unheard]);
+        let one = world.copy(1, |set| set.on_retryable(crate::toys::no_retries()));
+        one.brought(0).await;
+        let kept = letters(&world.store);
+        assert_eq!(kept.len(), 1);
+        let told = one.told();
+        let latest = match put_back {
+            true => {
+                let turned = one.hub.put_back(&key(), 0).await.expect("answered").turned;
+                assert_eq!(told_at_work(&turned), Some(()), "{turned:?}");
+                0
+            }
+            false => {
+                world.commits(2).await;
+                1
+            }
+        };
+        one.brought_for(latest, HOLDS - secs(5)).await;
+        assert_eq!(world.outside.asked(), [1], "nothing is asked");
+        assert_eq!(letters(&world.store), kept, "it stays as it is");
+        assert_eq!(one.told(), told, "and no try is counted");
+
+        one.brought_for(latest, secs(15)).await;
+        assert_eq!(world.outside.asked()[..2], [1, 1]);
+        assert_eq!(world.position(), latest + 1);
+        assert_eq!(letters(&world.store), []);
+    }
+}
+
+/// `()` where `turned` says that another copy is at work.
+fn told_at_work(turned: &Turned) -> Option<()> {
+    match turned {
+        Turned::Away(error) if error.key == AnotherAtWork.code() => Some(()),
+        _ => None,
+    }
+}
+
+/// Why (C-2423): a program ends with nothing said. The verdict alone knows whether it
+/// had booked; and it is asked though nobody tells of the event again but the broker.
+#[tokio::test(start_paused = true)]
+async fn a_copy_takes_over_from_one_that_died_once_its_start_is_over() {
+    let before: fn(Arc<Notify>) -> Act = Act::Waits;
+    let after: fn(Arc<Notify>) -> Act = Act::BooksThenWaits;
+    for (act, done) in [(before, false), (after, true)] {
+        let world = World::with(1).await;
+        let (_never, waits) = gate(act);
+        world.outside.next_acts([waits]);
+        let (one, two) = world.two();
+        one.brought(0).await;
+        one.dies();
+        two.brought_for(0, HOLDS - secs(2)).await;
+        assert_eq!(world.outside.asked(), [1]);
+        two.brought_for(0, secs(10)).await;
+        assert_eq!(world.outside.at().asked.last(), Some(&(2, 0, done)));
+        assert_eq!(world.outside.bookings().len(), 1);
+        assert_eq!((world.position(), world.recorded()), (1, 1));
+    }
+}
+
+/// Why: a program can end before it has asked anything, right after it wrote that it
+/// begins; and before that, which leaves nothing to wait for.
+#[tokio::test(start_paused = true)]
+async fn one_that_died_before_it_asked_is_waited_for_only_if_it_had_begun() {
+    for begun in [true, false] {
+        let world = World::with(1).await;
+        world.outside.at().verdict = Some(Arc::new(Notify::new()));
+        let (one, two) = world.two();
+        if begun {
+            one.brought(0).await;
+        } else {
+            one.store.before(At::Start, one.ends());
+            one.brought(0).await;
+            world.outside.at().verdict = None;
+        }
+        one.dies();
+        let asked = world.outside.asked();
+        two.brought_for(0, secs(5)).await;
+        let took_over = world.outside.asked().len() > asked.len();
+        assert_eq!(took_over, !begun);
+        two.brought_for(0, HOLDS).await;
+        assert_eq!(world.outside.bookings(), [(2, 0)]);
+    }
+}
+
+/// Why (C-2424): both find the dead copy's start over, and both would take its place.
+/// The third begins while the second is about to, having read the same.
+#[tokio::test(start_paused = true)]
+async fn of_two_that_would_take_over_one_does() {
+    let world = World::with(1).await;
+    let (_never, waits) = gate(Act::Waits);
+    let (gate, works) = gate(Act::Waits);
+    world.outside.next_acts([waits, works]);
+    let (one, two) = world.two();
+    let three = world.copy(3, |set| set);
+    one.brought(0).await;
+    one.dies();
+    tokio::time::sleep(HOLDS).await;
+    let bring = three.bring.clone();
+    two.store.before(At::Start, move |_| bring.send(0).unwrap());
+    two.brought(0).await;
+    settled().await;
+    assert!(two.store.ran(At::Start), "both came to it");
+    assert_eq!(world.outside.asked().len(), 2, "one took over");
+    gate.notify_one();
+    two.brought_for(0, RETURN).await;
+    three.brought_for(0, RETURN).await;
+    assert_eq!(world.outside.asked().len(), 2);
+    assert_eq!(world.outside.bookings().len(), 1);
+}
+
+/// Why (C-2425): it says itself that it may act twice at once, so nothing is written
+/// for it and nobody waits.
+#[tokio::test(start_paused = true)]
+async fn copies_of_an_idempotent_reactor_do_not_wait_for_each_other() {
+    let world = World {
+        idempotent: true,
+        ..World::with(1).await
+    };
+    let (gate, waits) = gate(Act::Waits);
+    world.outside.next_acts([waits]);
+    let (one, two) = world.two();
+    for copy in [&one, &two] {
+        copy.store
+            .before(At::Start, |_| panic!("the test's own: it has none"));
+    }
+    one.brought(0).await;
+    two.brought(0).await;
+    assert_eq!(world.outside.bookings(), [(2, 0)]);
+    gate.notify_one();
+    settled().await;
+    assert!(!one.store.ran(At::Start) && !two.store.ran(At::Start));
+}
+
+/// Why (C-2426, and the cost): a single program has one copy. It writes nothing before
+/// it asks, and after a crash its event waits for nothing.
+#[tokio::test(start_paused = true)]
+async fn a_reactor_that_no_broker_feeds_writes_no_start() {
+    let world = World::with(0).await;
+    let (_never, waits) = gate(Act::Waits);
+    world.outside.next_acts([waits]);
+    let one = world.fed(1, false, |set| set);
+    one.store
+        .before(At::Start, |_| panic!("the test's own: it has none"));
+    world.commits(1).await;
+    settled().await;
+    assert_eq!(world.outside.asked(), [1]);
+    one.dies();
+    let again = world.fed(2, false, |set| set);
+    world.commits(2).await;
+    settled().await;
+    assert_eq!(world.outside.asked(), [1, 2, 2]);
+    assert_eq!(world.position(), 2);
+    drop(again);
+}
+
+/// Why (the cost): what one event costs a copy behind a broker beside what it cost
+/// before: the start, and nothing to end it, for the position's write does.
+#[tokio::test(start_paused = true)]
+async fn an_event_handled_costs_one_write_more() {
+    let world = World::with(1).await;
+    let one = world.copy(1, |set| set);
+    one.store
+        .before_nth(At::Start, 2, |_| panic!("the test's own: a second"));
+    one.brought(0).await;
+    assert_eq!(world.position(), 1);
+    assert!(!one.store.ran(At::Start), "one of the two was asked for");
+    let writes = one.store.writes().len();
+    assert_eq!(writes, 2, "the ledger's record, and the position");
+}
+
+/// Why (C-2427): a start that ended while its copy is at work has another act beside
+/// it. What takes long is after the booking (the ledger does not answer; what follows a
+/// refusal), or the booking itself, where no limit is set.
+#[tokio::test(start_paused = true)]
+async fn a_copy_at_work_keeps_its_start_however_long_that_takes() {
+    for what in ["message", "refusal", "act"] {
+        let world = World {
+            refused: what == "refusal",
+            ..World::with(1).await
+        };
+        let hour = Arc::new(Notify::new());
+        match what {
+            "refusal" => world.outside.at().cancels = Some(Arc::clone(&hour)),
+            "act" => world.outside.next_acts([Act::Waits(Arc::clone(&hour))]),
+            _ => {}
+        }
+        let slow = OnRetryable {
+            max_retries: 100,
+            ..OnRetryable::default()
+        };
+        let one = world.copy(1, |set| set.on_retryable(slow).logic_without_limit());
+        if what == "message" {
+            let away = std::iter::repeat_with(|| Fault::Unavailable).take(60);
+            one.store.fail(away);
+        }
+        let two = world.copy(2, |set| set);
+        one.brought(0).await;
+        two.brought_for(0, secs(200)).await;
+        assert_eq!(world.outside.asked(), [1], "{what}");
+        assert_eq!(two.told(), []);
+        hour.notify_one();
+        two.brought_for(0, secs(400)).await;
+        assert_eq!(world.outside.bookings(), [(1, 0)], "{what}");
+        assert_eq!(world.position(), 1, "{what}");
+        assert_eq!(
+            world.outside.at().cancelled.len(),
+            usize::from(what == "refusal")
+        );
+    }
+}
+
+/// Why (C-2428): the first copy writes nothing for an event that is deleted, so no
+/// position ends its start, and the delete would wait 70 seconds for nobody.
+#[tokio::test(start_paused = true)]
+async fn a_stream_deleted_meanwhile_does_not_hold_the_delete_up() {
+    let world = World::with(1).await;
+    let (gate, waits) = gate(Act::Waits);
+    world.outside.next_acts([waits]);
+    let (one, two) = world.two();
+    one.brought(0).await;
+    world.deletes().await;
+    let delete = pages(&world.store, &account())[0].plain_sequence();
+    // It ends its start, and its program ends as it is to begin at the delete.
+    one.store.before_nth(At::Start, 2, one.ends());
+    one.bring.send(delete).unwrap();
+    settled().await;
+    gate.notify_one();
+    settled().await;
+    assert!(one.store.ran(At::Start));
+    assert_eq!((world.outside.asked(), world.position()), (vec![1], 0));
+    two.brought(delete).await;
+    assert_eq!(world.outside.asked(), [1, 2], "at once");
+    assert_eq!(world.position(), delete + 1);
+}
+
+/// Why (C-2429): nobody brings an operator's event again but himself, so he has to hear
+/// that it is not lost and not failed. Asked before any message came, the copy knows
+/// that others may be at work, for its feed is attached.
+#[tokio::test(start_paused = true)]
+async fn an_operator_is_told_that_another_copy_is_at_work() {
+    let world = World::with(1).await;
+    let (gate, waits) = gate(Act::Waits);
+    world.outside.next_acts([waits]);
+    let (one, two) = world.two();
+    one.brought(0).await;
+    let turned = two.hub.backfill(&key(), 0).await.expect("answered").turned;
+    assert_eq!(told_at_work(&turned), Some(()), "{turned:?}");
+    assert_eq!(world.outside.asked(), [1]);
+    gate.notify_one();
+    settled().await;
+    let turned = two.hub.backfill(&key(), 0).await.expect("answered").turned;
+    assert_eq!(turned, Turned::To { next: 1 });
+}
+
+/// Why: what an operator has caught up is acted on as any event is, and a broker may
+/// give it to another copy at the same moment.
+#[tokio::test(start_paused = true)]
+async fn an_operators_catch_up_begins_as_any_step_does() {
+    let world = World::with(1).await;
+    let (gate, waits) = gate(Act::Waits);
+    world.outside.next_acts([waits]);
+    let (one, two) = world.two();
+    let asked = tokio::spawn(one.hub.backfill(&key(), 0));
+    settled().await;
+    two.brought_for(0, RETURN).await;
+    assert_eq!(world.outside.asked(), [1]);
+    gate.notify_one();
+    let turned = asked.await.unwrap().expect("answered").turned;
+    assert_eq!(turned, Turned::To { next: 1 });
+}
+
+/// Why: a clock set ahead has a start over too soon. The copy that is replaced must not
+/// go on: its answer comes late, and what it would report is the other's to say.
+#[tokio::test(start_paused = true)]
+async fn a_copy_that_was_replaced_drops_its_work() {
+    let world = World::with(1).await;
+    let (first, waits) = gate(Act::Waits);
+    let (second, works) = gate(Act::Waits);
+    world.outside.next_acts([waits, works]);
+    let one = world.copy(1, |set| set.logic_without_limit());
+    let two = world.copy(2, |set| set.logic_without_limit());
+    one.brought(0).await;
+    two.clocks.jump(HOLDS * 2, Duration::ZERO);
+    two.brought(0).await;
+    assert_eq!(world.outside.asked(), [1, 2], "it took over");
+    one.brought_for(0, HOLDS).await;
+    first.notify_one();
+    settled().await;
+    assert_eq!(world.outside.bookings(), [], "the first was dropped");
+    assert_eq!((world.position(), one.told()), (0, vec![]));
+    second.notify_one();
+    settled().await;
+    assert_eq!(world.outside.bookings(), [(2, 0)]);
+    assert_eq!((world.position(), world.recorded()), (1, 1));
+}
+
+/// Why: a machine that was held up between the verdict and the effect finds its start
+/// over: another copy may have asked since, and be acting.
+#[tokio::test(start_paused = true)]
+async fn an_act_is_not_begun_once_its_start_is_over() {
+    let world = World::with(1).await;
+    let verdict = Arc::new(Notify::new());
+    world.outside.at().verdict = Some(Arc::clone(&verdict));
+    let one = world.copy(1, |set| set);
+    one.brought(0).await;
+    one.clocks.jump(HOLDS, HOLDS);
+    verdict.notify_one();
+    settled().await;
+    assert_eq!(world.outside.bookings(), []);
+    assert_eq!(one.told(), [], "no try failed");
+    one.brought_for(0, RETURN).await;
+    assert_eq!(world.outside.asked(), [1, 1]);
+    assert_eq!(world.outside.bookings(), [(1, 0)]);
+}
+
+/// Why: with its store away a copy cannot say that it begins, so it does not; nor does
+/// one that is at work stop because its store does not answer for a while.
+#[tokio::test(start_paused = true)]
+async fn a_store_that_is_away_lets_nobody_begin_and_stops_nobody() {
+    let world = World::with(1).await;
+    let (gate, waits) = gate(Act::Waits);
+    world.outside.next_acts([waits]);
+    let one = world.copy(1, |set| set.logic_without_limit());
+    let gone = || StoreError::unwritable(angzarr_ports::Cause::new("toy-away", []));
+    one.store.refuse_writes(Some(gone()));
+    one.brought(0).await;
+    assert_eq!(world.outside.asked(), [0_usize; 0]);
+    one.store.refuse_writes(None);
+    one.brought_for(0, RETURN).await;
+    assert_eq!(world.outside.asked(), [1]);
+
+    let two = world.copy(2, |set| set);
+    tokio::time::sleep(secs(50)).await;
+    one.store.refuse_writes(Some(gone()));
+    tokio::time::sleep(secs(15)).await;
+    one.store.refuse_writes(None);
+    two.brought_for(0, secs(100)).await;
+    assert_eq!(world.outside.asked(), [1], "it went on with its start");
+    gate.notify_one();
+    settled().await;
+    assert_eq!(world.position(), 1);
+}
+
+/// Why: the effect is done and its position could not be saved. The start ends with the
+/// step, so the next copy hears from its verdict that it was, and saves it.
+#[tokio::test(start_paused = true)]
+async fn an_act_whose_position_was_not_saved_is_found_done() {
+    let world = World::with(1).await;
+    let (one, two) = world.two();
+    let unsaved = std::iter::repeat_with(|| Fault::Unavailable).take(3);
+    one.store.fail(std::iter::once(Fault::Sound).chain(unsaved));
+    one.brought(0).await;
+    tokio::time::sleep(secs(3)).await;
+    one.dies();
+    assert_eq!(world.position(), 0);
+    two.brought_for(0, RETURN).await;
+    assert_eq!(world.outside.at().asked, [(1, 0, false), (2, 0, true)]);
+    assert_eq!(world.outside.bookings(), [(1, 0)]);
+    assert_eq!((world.position(), world.recorded()), (1, 1));
+}
+
+/// Why: a stop waits for the step in hand, which ends as any does; one that is cut off
+/// leaves its start, for its effect may go on: the next copy asks once it cannot.
+#[tokio::test(start_paused = true)]
+async fn a_stop_ends_the_work_and_one_cut_off_keeps_its_start() {
+    for cut in [false, true] {
+        let world = World::with(1).await;
+        let (gate, waits) = gate(Act::BooksThenWaits);
+        world.outside.next_acts([waits]);
+        let (one, two) = world.two();
+        one.brought(0).await;
+        let cuts = one.hub.cut();
+        let stopped = tokio::spawn(one.hub.stop());
+        settled().await;
+        assert!(!stopped.is_finished(), "it waits for the step");
+        match cut {
+            true => cuts.fire(),
+            false => gate.notify_one(),
+        }
+        stopped.await.unwrap();
+        assert_eq!(world.position(), u64::from(!cut));
+        two.brought_for(0, HOLDS - secs(5)).await;
+        assert_eq!(world.outside.asked(), [1]);
+        two.brought_for(0, secs(10)).await;
+        let asked: &[usize] = if cut { &[1, 2] } else { &[1] };
+        assert_eq!(world.outside.asked(), asked);
+        assert_eq!(world.outside.bookings(), [(1, 0)]);
+    }
+}
