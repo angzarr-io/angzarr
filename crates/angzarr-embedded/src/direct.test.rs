@@ -1300,3 +1300,18 @@ async fn chains_that_come_back_and_cross_end_while_callers_wait() {
         assert_eq!(all, each, "root {n}: each step of both chains, once");
     }
 }
+
+/// A reactor is served by no program alone yet.
+///
+/// Why: served as the policy that it runs as here, it would never be asked its
+/// verdict, and an effect would run twice.
+#[test]
+fn a_reactor_alone_is_no_logic_to_serve() {
+    let rule = Rule::new(("told", "order"), |_, _| Vec::new()).reactor();
+    let descriptor = reactor_descriptor(&rule);
+    let mut registry = Registry::new();
+    let added = registry.reactor(descriptor.clone(), rule);
+    added.expect("registered");
+    assert_eq!(registry.descriptors(), [descriptor]);
+    assert!(registry.logic().is_none());
+}

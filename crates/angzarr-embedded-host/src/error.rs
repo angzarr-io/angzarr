@@ -133,9 +133,13 @@ pub enum HostError {
         aggregate: String,
         cause: angzarr_embedded::Misconfigured,
     },
+    /// A policy or a projector that is back follows or sends otherwise than it
+    /// was registered to: an ordinary release, which the host takes only when it
+    /// starts, since the kernel routes by it for good. It is given no work until
+    /// then. `kind` is its `ComponentKind` name.
+    Rerouted { component: String, kind: String },
     /// A restarted child described another component than its first
-    /// child did: another name or kind, or a policy or projector of other
-    /// inputs. It is not published; the host
+    /// child did: another name or kind. It is not published; the host
     /// takes such a change only when it starts (decision 14.157). The kinds
     /// are `ComponentKind` names: the one `registered` (the first child's)
     /// and the one `described`. Another kind is
@@ -251,6 +255,7 @@ impl Diagnostic for HostError {
             HostError::ConfigUnreadable { .. } => return code!("config-unreadable"),
             HostError::Store { .. } => return code!("store"),
             HostError::RuntimeGone => return code!("runtime-gone"),
+            HostError::Rerouted { .. } => return code!("rerouted"),
             HostError::NoLaunch { .. } => return E::NoLaunch.as_str_name(),
             HostError::EmptyLaunch { .. } => return E::LaunchEmpty.as_str_name(),
             HostError::UnknownLanguage { .. } => return E::LanguageNotLoaded.as_str_name(),
@@ -307,7 +312,8 @@ impl Diagnostic for HostError {
                 let upcaster = angzarr_proto::v1::ComponentKind::Upcaster;
                 kinded(d, upcaster.as_str_name())
             }
-            HostError::NotExposable { aggregate: d, kind }
+            HostError::Rerouted { component: d, kind }
+            | HostError::NotExposable { aggregate: d, kind }
             | HostError::NotRegistered { aggregate: d, kind }
             | HostError::NotListed { aggregate: d, kind } => kinded(d, kind),
             HostError::UpcastsUnregistered { aggregate, .. } => {
@@ -522,6 +528,10 @@ fn component_samples() -> Vec<HostError> {
             aggregate: d(),
             registered: "COMPONENT_KIND_AGGREGATE".to_string(),
             described: "COMPONENT_KIND_POLICY".to_string(),
+        },
+        HostError::Rerouted {
+            component: d(),
+            kind: "COMPONENT_KIND_POLICY".to_string(),
         },
         HostError::ExitStatus {
             component: d(),

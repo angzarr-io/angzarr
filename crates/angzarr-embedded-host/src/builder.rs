@@ -73,8 +73,14 @@ pub struct AppBuilder<R: Stores> {
 }
 
 impl<R: Stores> AppBuilder<R> {
-    /// The remote components' host: none until given ([`Host::none`]).
+    /// The remote components' host: none until given ([`Host::none`]). With one
+    /// that a process is attached to ([`Host::attach`]) come the runtime's
+    /// conditions, which that process is among: ask for them
+    /// ([`AppBuilder::runtime_conditions`]) after this.
     pub fn host(mut self, host: Host) -> AppBuilder<R> {
+        if let Some(conditions) = &host.conditions {
+            self.conditions = conditions.clone();
+        }
         self.host = host;
         self
     }

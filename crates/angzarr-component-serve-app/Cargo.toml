@@ -1,0 +1,37 @@
+# The example of a distributed application: a shop whose four components are four
+# programs, each served to a coordinator of its own by angzarr-component-serve.
+# Its tests (tests/it) start the programs as Kubernetes would, attach to them, and
+# run the shop.
+[package]
+name = "angzarr-component-serve-app"
+version = "0.0.0"
+description = "Test-only: the example shop, whose order, stock, policy between them and projector of reservations are a program each."
+edition = "2024"
+authors = ["Benjamin Abbitt"]
+license = "Apache-2.0 OR BSD-3-Clause"
+publish = false
+rust-version = "1.96"
+
+[dependencies]
+angzarr-component-serve = { path = "../angzarr-component-serve" }
+angzarr-embedded = { path = "../angzarr-embedded" }
+prost.workspace = true
+# Each program's own runtime.
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+
+[build-dependencies]
+angzarr-build.workspace = true
+
+[dev-dependencies]
+# The coordinator's side: `Host::attach`, and an App over what was attached to,
+# its streams in memory.
+angzarr-embedded = { path = "../angzarr-embedded", features = ["test-support"] }
+angzarr-embedded-host = { path = "../angzarr-embedded-host" }
+# SIGTERM, as Kubernetes stops a program.
+libc.workspace = true
+test-dir.workspace = true
+# The address of a program on TCP.
+tonic = { version = "0.14", default-features = false, features = ["channel"] }
+
+[lints]
+workspace = true

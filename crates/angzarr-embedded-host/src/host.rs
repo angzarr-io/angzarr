@@ -112,6 +112,7 @@ use coded_diagnostic::Report;
 use file_system::Fs;
 
 use angzarr_embedded::angzarr_ports::metrics::Metrics;
+use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_embedded::angzarr_ports::BoxFuture;
 use angzarr_embedded::{Misconfigured, Registry, Spawn, Time};
 use angzarr_proto::v1 as pb;
@@ -161,12 +162,15 @@ pub enum ChildExit {
     /// No child was running (it had exited and was waiting to be
     /// restarted).
     NotRunning,
+    /// It was a process that something else runs, attached to
+    /// ([`Host::attach`]): let go of, and left as it was.
+    LetGo,
 }
 
 impl ChildExit {
     /// How it ended, as an arg: `exited` (with a status), `signalled`
-    /// (exited by itself, a signal its end), `terminated`, `killed` or
-    /// `not-running`.
+    /// (exited by itself, a signal its end), `terminated`, `killed`,
+    /// `not-running` or `let-go`.
     pub fn ended(self) -> &'static str {
         match self {
             ChildExit::Exited(Some(_)) => "exited",
@@ -174,6 +178,7 @@ impl ChildExit {
             ChildExit::Terminated => "terminated",
             ChildExit::Killed => "killed",
             ChildExit::NotRunning => "not-running",
+            ChildExit::LetGo => "let-go",
         }
     }
 }
@@ -183,6 +188,9 @@ impl ChildExit {
 /// [`Host::shutdown`] waits.
 pub struct Host {
     aggregates: Vec<Supervised>,
+    /// The runtime's conditions that a process attached to is among
+    /// ([`Host::attach`]): none for children.
+    pub(crate) conditions: Option<RuntimeConditions>,
 }
 
 /// A [`Host`] about to start ([`Host::launcher`]): its config, the
@@ -334,7 +342,7 @@ struct Launched {
 
 /// What a remote component is handed back as, by its kind.
 #[derive(Clone)]
-enum Hosted {
+pub(crate) enum Hosted {
     Aggregate(RemoteCommandHandler),
     Policy(RemotePolicyHandler),
     Projector(RemoteProjectorHandler),
@@ -342,18 +350,18 @@ enum Hosted {
 }
 
 /// One remote component under supervision.
-struct Supervised {
+pub(crate) struct Supervised {
     /// Its `component` entry name.
-    name: String,
-    hosted: Hosted,
+    pub(crate) name: String,
+    pub(crate) hosted: Hosted,
     /// Tells the supervisor to stop the child; taken when sent.
-    stop: Mutex<Option<oneshot::Sender<()>>>,
+    pub(crate) stop: Mutex<Option<oneshot::Sender<()>>>,
     /// How the child ended, once the supervisor has stopped it.
-    ended: tokio::sync::Mutex<End>,
+    pub(crate) ended: tokio::sync::Mutex<End>,
 }
 
 /// How a child ended, as its supervisor says it once.
-enum End {
+pub(crate) enum End {
     Awaited(oneshot::Receiver<ChildExit>),
     Known(ChildExit),
 }
@@ -442,6 +450,30 @@ impl Host {
     pub fn none() -> Host {
         Host {
             aggregates: Vec::new(),
+            conditions: None,
+        }
+    }
+
+    /// The component `name`, whose business process something else runs, as
+    /// Kubernetes does, and which serves at `place`: to be attached to
+    /// ([`Attach::start`](crate::Attach::start)), never started, stopped or
+    /// restarted. The platform names the component; what kind it is, and its
+    /// version, the process says ([`crate::attach`]). `time` is the host's, which
+    /// its pauses and the limit of its calls are measured on.
+    pub fn attach(
+        name: impl Into<String>,
+        place: crate::Place,
+        time: impl Time + 'static,
+    ) -> crate::Attach {
+        crate::Attach::new(name.into(), place, Arc::new(time))
+    }
+
+    /// The host of one component whose process was attached to, among
+    /// `conditions`.
+    pub(crate) fn attached(component: Supervised, conditions: RuntimeConditions) -> Host {
+        Host {
+            aggregates: vec![component],
+            conditions: Some(conditions),
         }
     }
 
@@ -684,7 +716,7 @@ fn register_sidecar(
 /// What a remote component of `kind` is handed back as, from its `parts`
 /// (its name, descriptor, link, call timeout and time) and, for an
 /// upcaster, the aggregate it `upcasts`.
-fn hosted(
+pub(crate) fn hosted(
     kind: ComponentKindConfig,
     parts: (String, pb::ComponentDescriptor, Arc<Link>, Timed),
     upcasts: String,
@@ -759,25 +791,78 @@ fn its_component(
     })
 }
 
-/// Whether `described`, a restarted child's descriptor, is of the same
-/// component as `registered`, the one its component was registered by: the
-/// same name and kind, and for a policy or a projector the same whole
-/// declaration (its inputs, its outputs), which its registration routes by.
+/// Refuses a `descriptor` that fails the coordinator's validation, or is of
+/// another component than `component` ([`HostError::Descriptor`]).
+pub(crate) fn described_well(
+    component: &str,
+    descriptor: &pb::ComponentDescriptor,
+) -> Result<(), HostError> {
+    angzarr_embedded::validate_descriptor(descriptor)
+        .and_then(|()| its_component(component, descriptor))
+        .map_err(|cause| HostError::Descriptor {
+            aggregate: component.to_string(),
+            cause,
+        })
+}
+
+/// `component`, of `kind`, registered through `link` by `descriptor`, its
+/// process's answer to `Describe`: the `first` is the one it is registered by; a
+/// later one replaces it, its registered aggregate's descriptor replaced whole
+/// ([`Description::replace`](angzarr_embedded::Description::replace)), under
+/// the lock that [`Host::register`] registers under. Refused, the old
+/// registration kept, when the registry refuses it ([`HostError::Register`]) or
+/// it describes another component than the first did
+/// ([`HostError::DescriptorChanged`]: another name or kind), or a policy or
+/// projector declared otherwise ([`HostError::Rerouted`]), which the kernel routes
+/// by for good.
+pub(crate) fn registered_by(
+    (component, kind): (&str, ComponentKindConfig),
+    link: &Link,
+    descriptor: &pb::ComponentDescriptor,
+    first: bool,
+) -> Result<(), HostError> {
+    let mut registered = link.registered();
+    if !first {
+        same_component((component, kind), &registered.descriptor, descriptor)?;
+    }
+    if let Some(description) = &registered.description {
+        let replaced = description.replace(descriptor.clone());
+        replaced.map_err(|cause| HostError::Register {
+            cause: Report::of(&cause),
+        })?;
+    }
+    registered.descriptor = descriptor.clone();
+    Ok(())
+}
+
+/// Refuses `described`, a restarted process's descriptor, unless it is of the same
+/// component as `registered`, the one that `component` was registered by: the same
+/// name and kind, and for a policy or a projector, whose whole declaration (its
+/// inputs, its outputs) is its routing, the same declaration.
 fn same_component(
-    kind: ComponentKindConfig,
+    (component, kind): (&str, ComponentKindConfig),
     registered: &pb::ComponentDescriptor,
     described: &pb::ComponentDescriptor,
-) -> bool {
-    let routed = match kind {
-        // A reader's whole kind is its routing: its inputs and output.
-        ComponentKindConfig::Policy | ComponentKindConfig::Projector => {
-            registered.kind == described.kind
-        }
-        ComponentKindConfig::Aggregate | ComponentKindConfig::Upcaster => true,
-    };
-    routed
-        && registered.name == described.name
-        && angzarr_embedded::kind_of(registered) == angzarr_embedded::kind_of(described)
+) -> Result<(), HostError> {
+    let named = |d| angzarr_embedded::kind_of(d).as_str_name().to_string();
+    if registered.name != described.name || named(registered) != named(described) {
+        return Err(HostError::DescriptorChanged {
+            aggregate: component.to_string(),
+            registered: named(registered),
+            described: named(described),
+        });
+    }
+    let reader = matches!(
+        kind,
+        ComponentKindConfig::Policy | ComponentKindConfig::Projector
+    );
+    match reader && registered.kind != described.kind {
+        true => Err(HostError::Rerouted {
+            component: component.to_string(),
+            kind: named(described),
+        }),
+        false => Ok(()),
+    }
 }
 
 /// Sends SIGTERM to `child`, unless it has been reaped.
@@ -1140,8 +1225,14 @@ pub enum SupervisorEvent<'a> {
     /// restart backoff's delay.
     RelaunchFailed(&'a HostError),
     /// A running child that breaks the protocol was stopped, and none is
-    /// launched again: why.
+    /// launched again; or the description of a process attached to
+    /// ([`Host::attach`]) was refused, and it is given no work until it is
+    /// replaced: why.
     Misconfigured(&'a HostError),
+    /// A process attached to ([`Host::attach`]) could not be asked for its
+    /// description: why, and whether the quick tries are spent, so that this one
+    /// is an alert. Another try follows.
+    NotDescribed { error: &'a HostError, alert: bool },
     /// The restart backoff's delay before the next launch, as the
     /// supervisor begins to wait it out.
     RestartDelayed(Duration),
@@ -1336,7 +1427,7 @@ impl Supervisor {
         loop {
             let seen = tokio::select! {
                 _ = child.child.wait() => {
-                    self.set_channel(Err(causes::NOT_RUNNING));
+                    self.withdraw(causes::NOT_RUNNING);
                     return Ended::Exited;
                 }
                 _ = &mut *stop => return Ended::Stopped(self.stopped(child).await),
@@ -1428,22 +1519,13 @@ impl Supervisor {
     /// it ended. A call in flight on it fails retryably, and is never sent
     /// again. Its socket file goes when it is dropped.
     async fn stopped(&self, child: &mut Up) -> ChildExit {
-        self.set_channel(Err(causes::NOT_RUNNING));
+        self.withdraw(causes::NOT_RUNNING);
         self.stop_child(child).await
     }
 
-    /// Registers a child by `descriptor`, its answer to `Describe` (an upcaster
-    /// sidecar, described once it is SERVING, is left as it is:
-    /// [`Supervisor::describe_sidecar`]): the `first` child's is the one its
-    /// component is registered by; a restarted child's replaces it, its
-    /// registered aggregate's descriptor replaced whole
-    /// ([`Description::replace`](angzarr_embedded::Description::replace)),
-    /// under the lock [`Host::register`] registers under, before the child is
-    /// published. Refused, the old registration kept, when the registry refuses
-    /// it ([`HostError::Register`]) or it describes another component than the
-    /// first child did ([`HostError::DescriptorChanged`]): another name or
-    /// kind, or a policy or projector declared otherwise, which the kernel
-    /// routes by for good.
+    /// Registers a child by `descriptor`, its answer to `Describe`, before it is
+    /// published ([`registered_by`]); an upcaster sidecar, described once it is
+    /// SERVING, is left as it is ([`Supervisor::describe_sidecar`]).
     fn registered_by(
         &self,
         descriptor: &pb::ComponentDescriptor,
@@ -1452,24 +1534,8 @@ impl Supervisor {
         if self.kind == ComponentKindConfig::Upcaster {
             return Ok(());
         }
-        let mut registered = self.link.registered();
-        if !first && !same_component(self.kind, &registered.descriptor, descriptor) {
-            let kind = |d| angzarr_embedded::kind_of(d).as_str_name().to_string();
-            return Err(HostError::DescriptorChanged {
-                aggregate: self.aggregate.clone(),
-                registered: kind(&registered.descriptor),
-                described: kind(descriptor),
-            });
-        }
-        if let Some(description) = &registered.description {
-            description
-                .replace(descriptor.clone())
-                .map_err(|cause| HostError::Register {
-                    cause: coded_diagnostic::Report::of(&cause),
-                })?;
-        }
-        registered.descriptor = descriptor.clone();
-        Ok(())
+        let of = (self.aggregate.as_str(), self.kind);
+        registered_by(of, &self.link, descriptor, first)
     }
 
     /// Publishes `channel`, the running child `serving`, counting it, and
@@ -1478,26 +1544,20 @@ impl Supervisor {
     async fn serve(&self, serving: bool, channel: &tonic::transport::Channel) {
         match serving {
             true => {
-                self.set_channel(Ok(channel.clone()));
-                self.link.generation.send_modify(|n| *n += 1);
+                self.link.publish(channel.clone());
                 self.describe_sidecar(channel).await;
             }
-            false => self.set_channel(Err(causes::NOT_SERVING)),
+            false => self.withdraw(causes::NOT_SERVING),
         }
         self.told(SupervisorEvent::Applied(serving)).await;
     }
 
-    /// Sets the child's connection; withdrawn, an upcaster sidecar's
+    /// Withdraws the child's connection, for `cause`; an upcaster sidecar's
     /// description goes with it, to be described again before it is asked
     /// anything (decision 14.155, C-1113).
-    fn set_channel(&self, channel: Result<tonic::transport::Channel, &'static str>) {
-        let withdrawn = channel.is_err();
-        *self
-            .link
-            .channel
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = channel;
-        if withdrawn && self.kind == ComponentKindConfig::Upcaster {
+    fn withdraw(&self, cause: &'static str) {
+        self.link.withdraw(cause);
+        if self.kind == ComponentKindConfig::Upcaster {
             let mut registered = self.link.registered();
             registered.descriptor = pb::ComponentDescriptor::default();
             if let Some(upcaster) = &registered.upcaster {
@@ -1594,7 +1654,6 @@ impl Supervisor {
         &self,
         stopped: impl Future<Output = ()>,
     ) -> Result<Up, (HostError, ChildExit)> {
-        let aggregate = || self.aggregate.clone();
         let unstarted = |e| (self.unstarted(&e), ChildExit::NotRunning);
         let socket =
             SocketFile::fresh(Arc::clone(&self.fs), &self.socket_dir).map_err(unstarted)?;
@@ -1659,12 +1718,7 @@ impl Supervisor {
                 .await
                 .map_err(|status| described_not(&self.aggregate, &status))?;
             check_kind(&self.aggregate, self.kind, &descriptor)?;
-            angzarr_embedded::validate_descriptor(&descriptor)
-                .and_then(|()| its_component(&self.aggregate, &descriptor))
-                .map_err(|cause| HostError::Descriptor {
-                    aggregate: aggregate(),
-                    cause,
-                })?;
+            described_well(&self.aggregate, &descriptor)?;
             Ok((channel, descriptor, watch))
         };
         let reached = unless_stopped((stopped, &served), &self.aggregate, reached).await;

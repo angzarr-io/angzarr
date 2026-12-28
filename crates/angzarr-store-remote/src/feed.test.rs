@@ -4,7 +4,8 @@ use std::convert::Infallible;
 
 use angzarr_bus::event_hub::{Brought, Feed, Notice, StreamKey};
 use angzarr_ports::contract::page;
-use angzarr_proto::v1::{Cover, EventBook, Sequence, Uuid};
+use angzarr_ports::EventRead as _;
+use angzarr_proto::v1::{event_page, Cover, EventBook, Sequence, Uuid};
 use angzarr_proto_transport_distributed::v1::AggregateFrom;
 
 use super::SubscribeFeed;
@@ -148,4 +149,27 @@ async fn a_book_of_no_stream_is_a_failure() {
     let feed = fed(vec![book(nameless, 0..1)], Then::Hold).await;
     let refused = soon(feed.next()).await.expect_err("no stream");
     assert_eq!(refused.code(), "angzarr-ports-store-malformed-stream");
+}
+
+/// Why (ruling 255): a handler elsewhere is told of, and reads again, whatever
+/// the writer's store took. gRPC's own limit of 4 MiB at either call would end
+/// the subscription at a large event, for every other stream too.
+#[tokio::test]
+async fn an_event_of_ten_mebibytes_is_told_of_and_read() {
+    let mut large = book(session(1), 0..1);
+    large.pages[0].body = Some(event_page::Body::Event(angzarr_proto::Any {
+        type_url: "/test.session.v1.Large".to_string(),
+        value: vec![7; 10 << 20].into(),
+    }));
+    let writer = Writer::default();
+    writer.holds(session(1), large.pages.clone());
+    writer.answers(vec![large.clone()], Then::Hold);
+    let store = writer.serve().await;
+    let feed = SubscribeFeed::open(&store, "session").await;
+    let notice = noticed(&feed.expect("subscribed")).await;
+    assert!(notice.pages == large.pages, "told of");
+    let of = session(1);
+    let stream = angzarr_ports::StreamRef::try_from(&of).unwrap();
+    let read = store.read(stream, 0, None);
+    assert!(read.await.expect("read").pages == large.pages, "read");
 }

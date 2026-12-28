@@ -214,4 +214,4 @@ impl<R: Stores<Key = ()> + 'static> SuspensionAdminService for Suspensions<R> {
 
 #[cfg(test)]
 #[path = "admin.test.rs"]
-mod tests;
+pub(crate) mod tests;

@@ -289,7 +289,7 @@ pub use observed::{Observed, ObservedReads};
 pub use payload::{decode_as, pack, type_name, Decoder, Payload};
 pub use policy::{no_refusal_handler, CommandTarget, EventSource, Order, Policy, Refused};
 pub use publish::{PublishFailure, Publishes};
-pub use registry::{Registry, UpcastersChecked};
+pub use registry::{Logic, Registry, UpcastersChecked};
 pub use remote::Remote;
 pub use route::{rejection, spec_coded, Rejected, SpecKey};
 pub use settings::{Settings, DEFAULT_SUSPEND_AFTER};

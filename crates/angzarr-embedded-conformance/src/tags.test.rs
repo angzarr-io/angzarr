@@ -69,7 +69,8 @@ const UNBOUND_ROUTER: Tag = Tag {
 /// routing) only when it starts: its kernel routes by it for good. A
 /// restarted child describing another component than its first child did
 /// is refused (`ANGZARR_REASON_DESCRIPTOR_NOT_ITS_COMPONENT`, or
-/// `ANGZARR_REASON_DESCRIPTOR_NO_KIND` for another kind), stopped, and the
+/// `ANGZARR_REASON_DESCRIPTOR_NO_KIND` for another kind, or as rerouted for a
+/// policy or projector of other routing), stopped, and the
 /// component stays registered as the first child described it (C-1128,
 /// angzarr-embedded-host's). A distributed coordinator takes a reconnected
 /// business process's new description instead (decision 14.10).
@@ -91,12 +92,13 @@ const PENDING_FULL_AT_START: Tag = Tag {
 };
 
 /// What decision 14.164 asks of a runtime beyond reporting its conditions,
-/// not built in angzarr-embedded yet: the distributed coordinator's own
-/// conditions (C-1197, C-1198: no embedded component answers Describe
-/// late, and no sidecar's reach is a runtime condition there).
+/// not shown by this runner: the distributed coordinator's own conditions. A
+/// process that describes itself late is one that angzarr-embedded-host attaches
+/// to, whose attach.test.rs holds C-1197, and this runner attaches to none; no
+/// sidecar's reach is a runtime condition (C-1198).
 const UNBUILT_RUNTIME_HEALTH: Tag = Tag {
     name: "unbound_runtime_health_unbuilt",
-    why: "decision 14.164's coordinator conditions are not built in angzarr-embedded yet",
+    why: "this runner attaches to no process (C-1197 is held by angzarr-embedded-host's attach.test.rs), and no sidecar's reach is a runtime condition yet",
 };
 
 /// The readiness admin service, ReadinessAdminService (decision 14.162,

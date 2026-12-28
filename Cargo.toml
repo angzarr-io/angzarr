@@ -20,6 +20,8 @@ members = [
     "crates/angzarr-bus-rabbitmq",
     "crates/angzarr-cli",
     "crates/angzarr-codegen",
+    "crates/angzarr-component-serve",
+    "crates/angzarr-component-serve-app",
     "crates/angzarr-coordinator",
     "crates/angzarr-coordinator-base",
     "crates/angzarr-coordinator-grpc",
