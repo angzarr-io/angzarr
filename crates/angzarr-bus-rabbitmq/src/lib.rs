@@ -461,7 +461,7 @@ impl RabbitTransport {
         })?;
         Ok(RabbitFeed {
             queue,
-            _channel: channel,
+            channel,
             messages: Mutex::new(messages),
         })
     }

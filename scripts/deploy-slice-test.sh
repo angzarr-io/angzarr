@@ -24,7 +24,7 @@ rc=0
 for bus; do
     cluster run scripts/deploy-shop.sh remove
     cluster run scripts/deploy-shop.sh install "$tag" "$bus"
-    export ANGZARR_TEST_BUS=$bus
+    export ANGZARR_TEST_BUS=$bus ANGZARR_TEST_ENGINE=$engine
     cluster run gates/jobserver.sh cargo nextest run --cargo-quiet --hide-progress-bar --no-capture \
         --package angzarr-coordinator-app --features cluster -E 'test(/^cluster::/)' || rc=$?
     if [ "$rc" -ne 0 ]; then

@@ -10,20 +10,23 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 helm=${HELM:-helm}
 components=(agg-order agg-stock policy-order-stock projector-stock-reservations)
-declare -A urls=([nats]=nats://nats.default:4222 [rabbitmq]=amqp://angzarr:angzarr@rabbitmq.default:5672) # gitleaks:allow
+declare -A schemes=([nats]=nats [rabbitmq]=amqp) ports=([nats]=4222 [rabbitmq]=5672)
 
 secret() { kubectl --namespace shop create secret generic "$1" --from-literal "url=$2"; }
 
 case "$1" in
     install)
-        tag=$2 bus=${urls[$3]}
+        tag=$2 scheme=${schemes[$3]}
+        # As its operator writes the address: the login percent-encoded.
+        login=$(kubectl get secret broker-login --output json \
+            | jq --raw-output '.data | map_values(@base64d | @uri) | "\(.user):\(.password)"')
         # What the broker still had for a shop of the same names would be this one's.
         kubectl delete "statefulset/$3" "persistentvolumeclaim/data-$3-0" --ignore-not-found
         kubectl apply --filename "deploy/cluster/servers/$3.yaml"
         kubectl rollout status "statefulset/$3" --timeout 120s
         kubectl create namespace shop
         kubectl label namespace shop pod-security.kubernetes.io/enforce=restricted
-        secret event-bus "$bus"
+        secret event-bus "$scheme://$login@$3.default:${ports[$3]}"
         images=(--set "coordinator.tag=$tag")
         for component in "${components[@]}"; do
             for statement in "drop database if exists \"$component\" with (force)" "create database \"$component\""; do

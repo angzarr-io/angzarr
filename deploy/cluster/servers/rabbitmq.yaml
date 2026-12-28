@@ -1,5 +1,5 @@
 # For tests alone: one RabbitMQ from its plain image, its queues gone with the
-# cluster.
+# cluster. Its login is in the Secret broker-login, which `just deploy::services` makes.
 apiVersion: v1
 kind: Service
 metadata:
@@ -33,9 +33,15 @@ spec:
           env:
             # The image's user, guest, may call from the pod itself alone.
             - name: RABBITMQ_DEFAULT_USER
-              value: angzarr
+              valueFrom:
+                secretKeyRef:
+                  name: broker-login
+                  key: user
             - name: RABBITMQ_DEFAULT_PASS
-              value: angzarr
+              valueFrom:
+                secretKeyRef:
+                  name: broker-login
+                  key: password
           ports:
             - name: amqp
               containerPort: 5672

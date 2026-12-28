@@ -46,6 +46,31 @@ fn pods(namespace: &str, app: &str) -> BTreeSet<String> {
     running.collect()
 }
 
+/// Both programs of `app`'s pod ended by SIGKILL, on its node: they are told nothing, and
+/// their containers are started anew.
+fn killed(app: &str) {
+    let script = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../scripts/deploy-cluster.sh"
+    );
+    let killed = Command::new(script)
+        .args([&given("ENGINE"), "kill", app])
+        .status();
+    assert!(killed.expect("the script runs").success(), "{app}");
+}
+
+/// How often the containers of `app` were started again.
+fn restarts(app: &str) -> u32 {
+    let of = format!("app.kubernetes.io/name={app}");
+    let what = "jsonpath={.items[*].status.initContainerStatuses[*].restartCount} \
+                {.items[*].status.containerStatuses[*].restartCount}";
+    let listed = kubectl("shop", &["get", "pods", "--selector", &of, "-o", what]);
+    let counts = listed.split_whitespace();
+    counts
+        .map(|count| count.parse::<u32>().expect("a count"))
+        .sum()
+}
+
 /// `resource`, of `app`, brought to `copies`, and no pod left if that is none.
 async fn scaled(namespace: &str, resource: &str, copies: u8) {
     let copies = copies.to_string();
@@ -185,18 +210,6 @@ impl Cluster {
         assert_eq!(stream, wanted, "{item}, each once");
     }
 
-    /// How long after a release its orders may take to be reserved. A copy that is
-    /// drained leaves nothing that waits for its broker to give it up. RabbitMQ brings
-    /// what met a stock that was away for a moment only after its queue's one delay, 72
-    /// seconds, if the copy that would have tried it again was replaced
-    /// (`angzarr_bus_rabbitmq::Settings::again_after`).
-    fn catches_up_within(&self) -> Duration {
-        match self.broker.as_str() {
-            "rabbitmq" => Duration::from_secs(90),
-            _ => Duration::from_secs(20),
-        }
-    }
-
     /// No handler has given an event up, nor has the broker.
     async fn no_dead_letter(&self) {
         assert_eq!(dead_letters(self.policy, POLICY).await, 0);
@@ -249,22 +262,55 @@ async fn a_short_order_is_told(cluster: &mut Cluster) {
 
 async fn a_killed_policy_handles_each_order_once(cluster: &mut Cluster) {
     cluster.callers.receives("chair", 1000).await;
-    let before = pods("shop", POLICY);
     for n in 11..=30 {
         cluster.callers.orders(n, "chair", n).await;
         if n == 20 {
-            let killed = ["delete", "pod", "--force", "--grace-period", "0"];
-            let selected = ["--selector", "app.kubernetes.io/name=policy-order-stock"];
-            kubectl("shop", &[&killed[..], &selected[..]].concat());
+            killed(POLICY);
         }
     }
     let wanted: Vec<u32> = (11..=30).collect();
     cluster.reserved("chair", &wanted).await;
-    assert!(before.is_disjoint(&pods("shop", POLICY)), "it was killed");
+    assert!(restarts(POLICY) >= 2, "both of its programs were killed");
     cluster.no_dead_letter().await;
     cluster.shown(
         3,
-        "the policy's pod killed among 20 orders: another took over, each order reserved once",
+        "the policy's pod killed among 20 orders, and started anew: each order reserved once",
+    );
+}
+
+/// Why: a machine that dies, or runs out of memory, tells no program to finish. An order
+/// that the shop has accepted is accepted, whatever ends then. The broker is stopped so
+/// that some are stored and not published at that moment for certain: with it there, the
+/// moment is so short that a kill among 400 orders missed it.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "waits for the event outbox: a coordinator publishes an event after it is \
+            stored, and one killed in between publishes it only with its stream's next \
+            event, which these orders never have"]
+async fn an_aggregate_killed_among_orders_loses_none() {
+    let mut cluster = Cluster::open().await;
+    cluster.callers.receives("desk", 1_000_000).await;
+    let wanted: Vec<u32> = (5001..=5060).collect();
+    for n in &wanted {
+        match n {
+            5021 => cluster.broker_scaled(0).await,
+            5041 => {
+                killed("agg-order");
+                cluster.broker_scaled(1).await;
+            }
+            _ => {}
+        }
+        cluster.callers.orders(*n, "desk", *n).await;
+    }
+    cluster.reserved("desk", &wanted).await;
+    assert!(
+        restarts("agg-order") >= 2,
+        "both of its programs were killed"
+    );
+    cluster.no_dead_letter().await;
+    cluster.shown(
+        7,
+        "the orders' pod killed among 60 orders, 20 of them not published yet, and started \
+         anew: each reserved once",
     );
 }
 
@@ -334,7 +380,8 @@ async fn a_release_under_load_loses_nothing(cluster: &mut Cluster) {
     }
     cluster.no_dead_letter().await;
     let caught_up = over.elapsed();
-    assert!(caught_up < cluster.catches_up_within(), "{caught_up:?}");
+    // Less than either broker takes to give up a copy, or holds back what one gave back.
+    assert!(caught_up < Duration::from_secs(20), "{caught_up:?}");
     // A call that goes to a pod that is gone is not refused: it waits for a minute.
     assert!(longest < Duration::from_secs(10), "one took {longest:?}");
     let (count, longest) = (n - 100, longest.as_millis());

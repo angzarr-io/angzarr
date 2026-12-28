@@ -1,5 +1,6 @@
 # For tests alone: one NATS with JetStream from its plain image, its streams gone
-# with the cluster.
+# with the cluster. Its login is in the Secret broker-login, which
+# `just deploy::services` makes.
 apiVersion: v1
 kind: Service
 metadata:
@@ -30,7 +31,18 @@ spec:
       containers:
         - name: nats
           image: docker.io/library/nats:2.14.10
-          args: ["--jetstream", "--store_dir", "/data", "--http_port", "8222"]
+          args: ["--jetstream", "--store_dir", "/data", "--http_port", "8222", "--user", "$(NATS_USER)", "--pass", "$(NATS_PASS)"]
+          env:
+            - name: NATS_USER
+              valueFrom:
+                secretKeyRef:
+                  name: broker-login
+                  key: user
+            - name: NATS_PASS
+              valueFrom:
+                secretKeyRef:
+                  name: broker-login
+                  key: password
           ports:
             - name: nats
               containerPort: 4222

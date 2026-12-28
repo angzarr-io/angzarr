@@ -24,8 +24,9 @@ echo "postgres: reached by name"
 exec 3<> /dev/tcp/nats/4222
 IFS= read -r -t 10 info <&3 || fail "nats says nothing"
 [[ $info == INFO*'"jetstream":true'* ]] || fail "nats is without JetStream: $info"
+[[ $info == *'"auth_required":true'* ]] || fail "nats demands no login: $info"
 exec 3>&-
-echo "nats: reached by name, with JetStream"
+echo "nats: reached by name, with JetStream, behind a login"
 
 exec 3<> /dev/tcp/rabbitmq/5672
 printf 'AMQP\0\0\x9\x1' >&3

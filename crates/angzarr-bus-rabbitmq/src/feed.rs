@@ -6,7 +6,7 @@
 use std::sync::Arc;
 
 use angzarr_bus::event_hub::{Answer, Brought, Feed, Notice, Unreadable};
-use futures_util::StreamExt as _;
+use futures_util::{FutureExt as _, StreamExt as _};
 use lapin::message::Delivery;
 use lapin::options::BasicNackOptions;
 use lapin::{Acker, Channel, Consumer};
@@ -14,6 +14,9 @@ use prost::bytes::Bytes;
 use tokio::sync::Mutex;
 
 use crate::{message, RabbitError};
+
+/// AMQP's word for an end without a failure.
+const GOODBYE: u16 = 200;
 
 /// The messages of a handler's queue: what tells a hub of another process's events
 /// ([`Hub::attach`](angzarr_bus::event_hub::Hub::attach)). Opened by
@@ -27,9 +30,22 @@ use crate::{message, RabbitError};
 /// for as long as that is connected, up to 30 days.
 pub struct RabbitFeed {
     pub(crate) queue: String,
-    /// Closed with the feed, which gives back what had no answer.
-    pub(crate) _channel: Channel,
+    /// Closed with the feed, which gives back what had no answer ([`RabbitFeed::drop`]).
+    pub(crate) channel: Channel,
     pub(crate) messages: Mutex<Consumer>,
+}
+
+impl Drop for RabbitFeed {
+    /// The channel is closed, and its consumer not cancelled first, as the client would do.
+    /// A message on its way to a consumer that is cancelled is given back as if the
+    /// handler had asked for it again, and waits for the queue's whole delay
+    /// ([`Settings::again_after`](crate::Settings::again_after)); one on its way to a
+    /// channel that closes is another copy's at once. The close is sent as it is first
+    /// polled, and nobody waits for the server's word.
+    fn drop(&mut self) {
+        let closed = self.channel.close(GOODBYE, "the feed is let go".into());
+        drop(closed.now_or_never());
+    }
 }
 
 /// What a message is answered by. Until it is, or its feed is dropped, the server gives the

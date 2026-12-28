@@ -13,6 +13,7 @@ mod alone;
 mod contract;
 mod copies;
 mod door;
+mod leaving;
 mod loss;
 mod queue;
 mod server;

@@ -93,6 +93,10 @@ _services:
     cluster() { scripts/deploy-cluster.sh '{{engine}}' "$@"; }
     mapfile -t images < <(sed -n 's/^ *image: //p' deploy/cluster/servers/*.yaml)
     cluster load "${images[@]}"
+    # Another password for each cluster, with what an address has a meaning for.
+    cluster run kubectl get secret broker-login > /dev/null 2>&1 \
+        || cluster run kubectl create secret generic broker-login --from-literal user=angzarr \
+            --from-literal "password=$(od -An -N 12 -tx1 /dev/urandom | tr -d ' \n')/@+%"
     for manifest in deploy/cluster/servers/*.yaml; do cluster run kubectl apply --filename "$manifest"; done
     for service in postgres nats rabbitmq; do
         cluster run kubectl rollout status --timeout 180s "statefulset/$service"
