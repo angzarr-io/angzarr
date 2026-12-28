@@ -33,7 +33,7 @@ The first two cost the same however long the history is.
 **Two measurements** *(planned)*. For each handler angzarr also reports, without being asked, how many dead letters it has, and how old the
 oldest is. They go out through [OpenTelemetry](../../prior-art.md#opentelemetry), on the meter that the platform hands in. So a missed alert
 still shows. How far a handler is behind is shown nowhere, since that would compare every stream. The cost:
-nobody can see that a quiet stream waits, short of having it brought up to date.
+nobody can see that a quiet stream waits for a handler that was added later, short of having it brought up to date.
 
 Every component's coordinator follows the stream of shreds. There it is looked at, replayed and backfilled like a handler *(planned)*.
 
@@ -67,7 +67,7 @@ aggregate, and a resume ends only the suspension it names.
 
 **Suspended by the bus.** The bus sets a suspension itself (a [circuit breaker](../../prior-art.md#circuit-breaker)) when too many streams of a handler are stopped by permanent
 failures or crashes (Bus); an operator resumes the handler once the corrected release runs. Meanwhile nothing can be replayed.
-A resume looks for nothing: the handler takes up what it missed on a stream at that stream's next event, or at a backfill.
+A resume looks for nothing: the handler takes up what it missed on a stream at that stream's next event, at the program's next start *(planned)*, or at a backfill.
 
 **Forget a handler** *(planned)* removes all that is kept under the name of one that no longer exists: positions, dead letters
 and suspensions. Until it is built, the dead letters of such a handler stay. Events are not touched. It is

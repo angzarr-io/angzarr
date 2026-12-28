@@ -23,6 +23,7 @@ rules are in the feature files, as `@STORE-...`. What `[proposed]`, `[open]`, `[
 | **Events** | each stream | the stream is deleted, and with it what *Deleting a stream* names |
 | **Newest [snapshot](../../prior-art.md#snapshot)** | each stream whose aggregate declares a state | a newer one, or a shred of a subject with a value in it |
 | **Position** | each handler and stream | replaced; it outlasts its stream |
+| **[Outbox](../../prior-art.md#transactional-outbox)** *(planned)* | each event that somebody may still have to hear of: only which event it is | all who have to hear have handled it, or have it as a dead letter ([Bus](../bus/bus-design.md#the-outbox)); or its stream is deleted |
 | **Dead letters**, the bus's DLQ | each event that a handler failed on | it is handled, or its stream is deleted |
 | **Sensitive values**, encrypted, and an index of where each subject's are *(planned)* | whatever holds one | what holds them goes; an event's also by a shred, while its index entry stays |
 | **Suspensions** | what an operator set, and the bus's own | an operator changes it |
@@ -46,10 +47,13 @@ Only a snapshot may be missing, since it merely saves reading: the rest is then 
 
 | Step | In its one write |
 |---|---|
-| An aggregate decides | Its events, their sensitive values and index entries, and a snapshot if one is due |
-| A policy, projector or reactor has handled an event | Its position. The event's dead letter goes, if there was one |
-| A handler has failed on an event for good | The dead letter, with the event in it. The position stays before the event |
+| An aggregate decides | Its events, a row in the outbox for each *(planned)*, their sensitive values and index entries, and a snapshot if one is due |
+| A policy, projector or reactor has handled an event | Its position. The event's dead letter goes, if there was one, and the outbox rows that nobody needs any more *(planned)* |
+| A handler has failed on an event for good | The dead letter, with the event in it. The position stays before the event, and its outbox row goes if nobody else needs it *(planned)* |
 | A handler is about to send a message with a sensitive value *(planned)* | The value. It goes in the write that moves the position past the event that caused the message |
+
+A row in the outbox is keyed to its event, in a table of its own. So there is none for an event that was not saved, and none is left for one
+that was deleted.
 
 A shred is one such write for each stream: the shred event, the snapshot dropped, and the values deleted *(planned)*.
 
@@ -78,7 +82,8 @@ too: a write that was answered as saved survives a crash, a reader sees every wr
 what was deleted cannot be read again. The shared tests check a driver as a whole, with its cache.
 
 **Moving to another.** An export is one whole store as it stood at one moment, as text. A business message kept as JSON goes out as it is, and one in a format of the platform's own as its raw bytes `[proposed]`. An import puts it into an empty store, all or nothing, and
-gives the same store again: everything in *What is kept*, dead letters with their ids, deleted marks, and each event in the format it was written in.
+gives the same store again: everything in *What is kept*, dead letters with their ids, deleted marks, and each event in the format it was written in. The outbox's rows go along, and an import makes none of its own `[proposed]`,
+so what had still to be handled is handled at the first start on the new store, and old history is not given again.
 - An import into a store that holds anything is refused, since two histories cannot be merged.
 - Keys are never in an export, so a value whose key was destroyed stays unreadable. *(planned)*
 - A store moves whole, and cannot be split among components on the way.
@@ -156,14 +161,14 @@ Only a **delete build** holds the code that removes events. Any other build says
 is already deleted is answered as deleted, in every build. A shred removes no event, only sensitive values, and does so in every build. The stream of shreds cannot be deleted.
 
 **What goes, in one write**, whether the stream has ended or not:
-- its events and its snapshot;
+- its events, with their outbox rows *(planned)*, and its snapshot;
 - the dead letters about its events, which hold those events;
 - the sensitive values of all these, with their index entries, and those of messages that its events caused and that were sent directly *(planned)*.
 
 Where there is no stream, nothing is deleted, no mark is left, and the answer says so: a
 mistyped root must stay usable.
 
-**What stays** is a deleted mark, each handler's position, and suspensions. A handler whose position is before the mark has still
+**What stays** is a deleted mark, with a row of its own in the outbox until every handler of the program was told *(planned)*, each handler's position, and suspensions. A handler whose position is before the mark has still
 to be told; if it then fails on the delete, that leaves a dead letter as any event does. The write waits for nobody, since one handler that is away would hold it up for ever. Whoever asks may wait for handlers to say that they have
 heard. Deleting again changes nothing.
 
@@ -192,7 +197,7 @@ broker still keeps, in its DLQ too, and dead letters that a monitoring tool took
 
 ## Relies on
 - **Aggregates**: *Repeats and conflicts* (AGG-SEQ-002), *State, snapshots and old events* (AGG-STATE-002), *Ended and deleted streams* (AGG-DELETE-001).
-- **The bus**: *The DLQ* (BUS-STUCK-002, -003) for dead letters, *Stops and crashes* (BUS-RUN-005), *A handler asked again* (BUS-ORDER-003), *When something is away* (BUS-AWAY-001).
+- **The bus**: *The DLQ* (BUS-STUCK-002, -003) for dead letters, *Stops and crashes* and *The outbox* (BUS-RUN-005), *A handler asked again* (BUS-ORDER-003), *When something is away* (BUS-AWAY-001).
 - **Handlers**: *Deletes, ends and shreds* (HANDLER-DELETE-001), which clears records in another store.
 - **Management**: *Looking*, for the look before a delete.
 - **Sealing**: *Where a value is* (SEAL-VALUE-003), *The shred* (SEAL-REMAINS-001).

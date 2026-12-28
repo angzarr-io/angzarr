@@ -22,6 +22,7 @@ rules are in the feature files, as `@BUS-...`. What `[proposed]`, `[open]`, `[in
 | **Behind** | Said of a handler whose position is not at the end of a stream, whatever the reason. |
 | **DLQ** | Short for [dead letter queue](../../prior-art.md#dead-letter-queue). Where the bus puts what a handler failed on, for whoever watches. |
 | **Dead letter** | One entry in the DLQ: the event that failed, with the cause. |
+| **Outbox** *(planned)* | A small table beside the events. A row in it says that somebody may still have to hear of that event ([transactional outbox](../../prior-art.md#transactional-outbox)). |
 
 ## How it works
 
@@ -65,13 +66,13 @@ is given, what happens when step 4 or 5 fails, and what is left when the process
 
 ### What sets it going
 A commit in the same process, a gRPC message from the process that has the store, or a message from a broker, each with its
-events; or an operator's replay or backfill. None is
+events; an operator's replay or backfill; or, at the program's start, a row of the outbox *(planned)*. None is
 trusted to say where the handler stands; the position does. So an event that comes twice, late or out of order does no
 harm.
 
 **While the handler is busy** with a stream, that stream's later events stay with the bus. A broker keeps them itself, and
 angzarr holds no copy. The in-process bus keeps them in memory, up to a limit; past it, it drops them, and they are read later as a
-gap. It lets go of them too when the event before them goes on the DLQ. Nothing is saved for them, since the event store has them.
+gap. It lets go of them too when the event before them goes on the DLQ. None is lost: the event store has them, and their rows in the outbox stay.
 
 **Several copies of a handler** *(planned)* share its events, and no stream belongs to a copy. That takes a broker, and one store for the handler's records that all of them reach. What a copy did is saved only if
 the position still stands where that copy read it. So if two work on one event, the first to finish is saved; the other drops
@@ -116,7 +117,8 @@ failed event.
 
 **What comes next.** The stream's next event finds the handler behind. That is a gap like any other: the failed event is given first, then the
 others in order. So the order holds, and an outage mends itself on every stream that goes on. A quiet stream stays
-behind until an operator acts, or its dead letter is put back by age. An event that fails again counts on the same dead
+behind until an operator acts, or its dead letter is put back by age. If later events wait behind the failed one, the
+program's next start has it given again too *(planned)* (*The outbox*). An event that fails again counts on the same dead
 letter, and alerts again.
 
 **One mechanism.** An operator has the same two ways to move things on:
@@ -192,19 +194,24 @@ was one try, as for any transient. So it is when a call to another process break
 away, nothing more is counted *(planned)*. If both share a process, both are gone: there is no dead letter and no alert, and the
 event is given again as after any crash (*Stops and crashes*).
 
+**Warning.** So an event that makes a handler bring the whole program down does so again at every start *(planned)*, until a
+corrected release runs. Nothing else in that program works meanwhile. In a program that is built to end at a panic, any
+panic of a handler does this. Nothing prevents it, and it is seen at once. In a process of its own, only that process goes down:
+the event is a dead letter after its tries, and everything else goes on.
+
 **A call given up** at its deadline may still be running.
 - *In the application's own process*, no other call for that stream begins until it ends. So there is no second try,
   and the event goes on the DLQ at once.
 - *In another process*, the bus cannot see whether it has ended. The next try may run beside it, so logic must stop
   when it is told that its call is over.
 
-Logic that may hang, or bring its process down, belongs in a child process.
+Logic that may hang, or bring its process down, belongs in a process of its own, such as a child.
 
 **Suspended** *(planned)*. An operator can stop a handler on one stream, or on all streams of one aggregate. The suspension holds
 from the moment it is saved. Nothing is given or replayed there.
 
 **Resumed.** A resume looks for nothing. The handler takes up what it missed on a stream when that stream next has an event,
-or when an operator has it brought up to date.
+when the program next starts *(planned)*, or when an operator has it brought up to date.
 
 **Taken down by its own failures** (BUS-STUCK-006). When 128 streams of one handler are stopped now, each by a permanent
 failure or a crash, something is wrong for all of them, most likely the release. The bus then suspends that handler on
@@ -246,7 +253,7 @@ fails, it is a dead letter of its own, and 5 still counts as handled. If event 8
 7 given ahead of it, the dead letter left with that, and a replay finds nothing to put back. A stop or a crash cuts this
 work off like any other (*Stops and crashes*). One more case leaves the rest waiting: a backfill has just handled 5, its operator
 left before 6, and a replay of 5 that was asked for meanwhile finds it handled. A replay that hands nothing starts nothing, so 6 and
-7 then wait for the stream's next event or a backfill.
+7 then wait for the stream's next event, the program's next start or a backfill.
 
 **Put back by age** (BUS-STUCK-005). A platform may set an age; none is set at first. The dead letter of a transient whose
 last failure is that old is then put back by itself, again and again until it is handled, and what waits behind it follows. That of a permanent
@@ -301,14 +308,52 @@ Between processes it is the same, and no broker is part of it.
 
 **An orderly stop.** The bus works on for the time the platform allows, and then cuts off what still runs.
 
-**No list of what waits is saved, and nothing looks for it** at a start, a connection or a resume. What a stop or a crash cuts off is still in
-the store. It is given at its stream's next event, or when an operator has the handler brought up to date. The same holds for:
-- what a second process on the same store recorded;
-- what was recorded before a handler was added, or while a handler in another process was away, unless a broker still has it;
+**What they cut off goes on by itself** *(planned)*: at the program's next start, or with the stream's next event if that
+comes first. Nobody has to ask for it, and no further event is needed. That holds for handlers, for what is sent to a broker, for alarms, and for a delete or an end.
+
+### The outbox
+*Planned.*
+
+**One row for each event.** It is saved in the same write as the event (Store), and says only that somebody may still have to hear of
+it. It names no handler and copies nothing: who has heard is told by the positions already. So whoever sent the command is
+answered once events and rows are saved. No handler is waited for unless he names it, and no broker: one that is away stops no command.
+
+**Who has to hear**: the handlers of this program that follow the aggregate, and what sends its events to
+a broker, if there is one. An aggregate that has neither gets no rows. A handler in another process is not among them: the broker keeps the event for it, and without a
+broker it waits for the stream's next event, or a backfill.
+
+**When a row goes.** Once each of those is past the event by its position, or has the event as a dead letter. It goes in the write that saves the last of
+these, so nothing is written for it alone. Then:
+
+| The event | Its row |
+|---|---|
+| was handled, or passed over because the author names no such type | goes |
+| is a dead letter | goes. The dead letter alone does not bring it back at a start |
+| waits behind a dead letter | stays. The start gives the failed event first, then those behind it. So a corrected release also mends a quiet stream on which later events wait |
+| waits because the handler is suspended | stays, until the handler was resumed and has handled it |
+| waits because something is away | stays |
+| is older than the start time of a policy or reactor | does not wait for that one |
+| is of a deleted stream | goes with the event. The delete itself is an event with a row, so its handlers are told |
+
+**A start** opens no stream to look whether something waits. It reads the rows, at most 256 at a time, and has those streams taken up like any others: from the
+handler's position, in order, a reactor's verdict first. The next rows are read once each of these streams has had a turn, however that ended, so what is away holds up only
+its own. Meanwhile the program takes calls. A new event waits behind at most 256 of these streams, however many there are.
+Between streams there is no order, as everywhere. A store that is opened later has its rows read then `[proposed]`.
+
+**With a stream's next event** nothing more is needed: what is missing before it is a gap, as always.
+
+**Sending to a broker**, with several copies of a program on one store. Before it sends, a copy takes a lock on that stream's sending, reads how far the
+sending has got, sends what follows in order, and saves the new position. The others wait or leave the stream to it. So
+two copies never send one event side by side. A copy that dies loses its lock with its connection. One second sending remains: the
+broker has the event, and the copy could not save that. Then the event is sent again, and every handler skips it by its position.
+
+**What no row brings:**
+- what was recorded before a handler was added, once everyone else has handled it. The stream's next event brings it, or a backfill;
+- what another program on the same store recorded and its own handlers have finished with, for a handler that only this one has;
 - what a broker dropped because of its age or amount.
 
-The cost: a crash loses the passing on of an event, and nothing shows that its stream waits. A stream that has ended or was deleted
-has no next event, so there only a backfill tells the handler. Until then a projector's own table may show what was deleted.
+The costs: a little more work for each write; a handler that is suspended for long gathers rows, and each start reads them; and if a copy is gone for good, what
+it left on a quiet stream waits until any copy starts.
 
 ## Transports
 
@@ -321,7 +366,7 @@ every failed one raises an alert.
 | Who uses it | A handler beside the store; or one in another process, over a gRPC connection *(planned)* | Handlers in other processes |
 | How a handler hears | Each commit hands over its events; over gRPC, the store's owner passes them on | A durable consumer for each handler (a [durable subscriber](../../prior-art.md#durable-subscriber)), named by the platform, and shared by the handler's copies |
 | Who keeps events while a handler is busy | The bus, in memory, up to a limit | The broker |
-| Events a handler missed while away | Given at the stream's next event, or at a backfill | Brought again, unless they are past the age or amount that the platform lets the broker keep |
+| Events a handler missed while away | Beside the store: given at the program's next start *(planned)*, or the stream's next event. In another process: given at the stream's next event, or at a backfill | Brought again, unless they are past the age or amount that the platform lets the broker keep |
 
 **A broker must be durable** *(planned)*: it keeps an event for each handler until that handler's coordinator says "done",
 within the limits of age and amount that the platform sets. [NATS](../../prior-art.md#nats) and RabbitMQ are the first; others are added
@@ -358,7 +403,7 @@ message to another target is new, and both stand. What makes a message the same 
 
 | Decision | Refused | Why, and what it costs |
 |---|---|---|
-| On the DLQ after a few tries, and nothing tried by itself after it | Try for ever, more and more slowly | Waiting work needs saved notes, a schedule and limits of its own. A quiet stream stays behind until an operator acts, or its dead letter is put back by age. The number of tries is one for the whole application; no handler can have its own. |
+| On the DLQ after a few tries, and nothing tried by itself after it | Try for ever, more and more slowly | Waiting work needs saved notes, a schedule and limits of its own. A quiet stream stays behind until an operator acts, its dead letter is put back by age, or, if later events wait there, the program starts again. The number of tries is one for the whole application; no handler can have its own. |
 | The rejected event itself goes on the DLQ, though the store still has it | Only its name | Who watches sees the event and the cause in one place, as in a broker's own queue. The cost: it exists twice, and a copy that went to a broker or a monitoring tool stays there after a delete. |
 | A dead letter leaves by itself once it is handled | A flag "processed", which an operator clears; a call to discard one; choosing by error code | Nobody has to tidy it. Discarding would not let the stream go on, since the event is still in the store. The cost: a repaired failure is only in the log. |
 | The bus manages its DLQ, and a broker its own | A management service for dead letters, over every bus | A broker's tools do it already. The cost: what a broker set aside because its readers died is seen and moved back with other tools than angzarr's dead letters. |
@@ -368,10 +413,12 @@ message to another target is new, and both stand. What makes a message the same 
 | A failed event is given again before the next one, after a permanent failure too | Go on without it; or hold the stream until someone starts it again: an operator, as in [Marten](../../prior-art.md#marten), or the application, as in [Axon](../../prior-art.md#axon) | Going on would break the order. A corrected release mends busy streams by itself. Each new event asks for the failed one again. |
 | 128 streams stopped by permanent failures or crashes take the handler down; outages never do | Never stop a handler; count every failure | One bad release cannot put an event of every stream on the DLQ, or repeat a wrong act without end. After an outage nobody is needed. The cost: once it is down, the good streams wait too, until an operator resumes it; and a failure that the logic calls a transient never counts, nor does a hang, so a handler that always hangs is never suspended. [Axon](../../prior-art.md#axon) and [Marten](../../prior-art.md#marten) draw the line elsewhere: in Axon a full queue, of 1,024 unless changed, makes one segment wait and try again by itself; Marten stops at 1,000 in the store, or at more than half of one batch and at least 20. |
 | A message more than 100 hops from the beginning is not sent, and its event goes on the DLQ | Only measure how far a chain has come; look for rings among the declarations when the application starts | A ring fills the store until somebody looks at the measure. A ring among the declarations may be meant, as in a game, and only the logic knows that it ends. The mail standard, [RFC 5321, section 6.3](https://www.rfc-editor.org/rfc/rfc5321.html#section-6.3), counts the same way and names at least 100; [AWS Lambda](https://docs.aws.amazon.com/lambda/latest/dg/invocation-recursion.html) stops at about 16, and hands the event to its dead letter queue if there is one. The cost: a stream stands until somebody acts, and work that is meant to take more than 100 hops needs a higher limit, or an alarm in between. |
-| A position for each stream | One saved place for all events, read on from there, as [Marten](../../prior-art.md#marten) does; or one by time for each slice of the streams, as [Akka](../../prior-art.md#akka) does | Order is kept within a stream only, so a stuck stream holds up no other. One place needs one order over all streams, which a shared database gives only with extra work. The cost: only comparing every stream shows which of them wait. |
-| Nothing saves or searches for the streams that wait | A list saved with every write, or at an orderly stop; comparing every stream at a start | Events and positions are saved already, and a stream's next event brings all that is missing. A list is one more thing to write and to keep right, and a comparison would load everything just when everything restarts. The cost stands under *Stops and crashes*. |
-| An event that ends the process waits for a corrected release, until events can be blanked (Store) | Suspend before the start; count the crashes and stop by itself | What is stored is never rewritten, and an aggregate loads the event again with the next command. The cost: until the release the application goes down each time the event is given or loaded. |
-| A handler that a crash cut off is asked again | Save its messages first and send them afterwards (an [outbox](../../prior-art.md#transactional-outbox)) | A policy decides from its saved event alone, and what joins several aggregates records its decision before a policy sends (Handlers). So the same message is sent again, and its id stops the repeat. The costs: a policy that a new release has changed meanwhile leaves both messages standing; and a target that is away holds the whole source stream. |
+| A position for each stream | One saved place for all events, read on from there, as [Marten](../../prior-art.md#marten) does; or one by time for each slice of the streams, as [Akka](../../prior-art.md#akka) does | Order is kept within a stream only, so a stuck stream holds up no other. One place needs one order over all streams, which a shared database gives only with extra work. The cost: positions alone do not show which streams wait, short of comparing every one; the outbox does that *(planned)*. |
+| One row for each event says that somebody may still have to hear of it *(planned)* | Nothing saved, so that what a crash cut off waits for the stream's next event or an operator; comparing every stream at a start; a row for each handler; a count kept in memory, and a delete of its own | Without it a quiet, an ended or a deleted stream waits, and nothing shows it. A comparison would load everything just when everything restarts. A row for each handler says again what its position says, and a delete of its own is one more save for each event. The cost stands under *The outbox*. |
+| The outbox is read at a start and with a stream's next event *(planned)* | Look at fixed times; let the copies watch each other | Nothing runs while nothing happens. The cost: what a copy that is gone left on a quiet stream waits for the next start. |
+| A sending copy locks the stream *(planned)* | Lock single rows, and pass over those that another copy has | The second copy would send event 6 while the first is still sending 5. The cost: a connection to the database is held while the broker answers. |
+| An event that ends the whole program is given again at every start, until a corrected release runs or events can be blanked (Store) | Suspend before the start; leave the event out after three starts that ended with it | It is seen at once, and nothing is added. Counting takes one more save before each event that a start gives, and an aggregate loads the event again with the next command anyway. The cost: until the release nothing in that program works. Logic that may do this belongs in a process of its own. |
+| A handler that a crash cut off is asked again | Save its messages first and send them afterwards, an outbox for messages beside the one for events | A policy decides from its saved event alone, and what joins several aggregates records its decision before a policy sends (Handlers). So the same message is sent again, and its id stops the repeat. The costs: a policy that a new release has changed meanwhile leaves both messages standing; and a target that is away holds the whole source stream. |
 | A handler in another process may do without a broker *(planned)* | Always a broker | The same bus and the same rules serve both. What is recorded while it is away waits for the stream's next event. |
 | Give one event in each call | Several in one book | A failure belongs to one event. Catching up takes more calls. |
 | Give the event that came with the message, and read the event store only for a gap | Read the event store for every event | Reading each time would swamp the store as handlers and events grow. The cost: the bus has two ways to come by an event, and both must give the same. |
