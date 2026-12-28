@@ -17,6 +17,7 @@ members = [
     "crates/angzarr-build-wiring-scheduler-app",
     "crates/angzarr-bus",
     "crates/angzarr-bus-nats",
+    "crates/angzarr-bus-rabbitmq",
     "crates/angzarr-cli",
     "crates/angzarr-codegen",
     "crates/angzarr-component-serve",

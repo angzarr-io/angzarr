@@ -177,6 +177,18 @@ fn a_changed_description_is_keyed_by_whether_its_kind_changed() {
             ("component_kind", "COMPONENT_KIND_AGGREGATE".to_string())
         ]
     );
+    let rerouted = HostError::Rerouted {
+        component: "order".to_string(),
+        kind: "COMPONENT_KIND_POLICY".to_string(),
+    };
+    assert_eq!(rerouted.code(), "angzarr-embedded-host-rerouted");
+    assert_eq!(
+        texts(&rerouted),
+        [
+            ("component", "order".to_string()),
+            ("component_kind", "COMPONENT_KIND_POLICY".to_string())
+        ]
+    );
     let kind = changed("COMPONENT_KIND_POLICY");
     assert_eq!(kind.code(), "ANGZARR_REASON_DESCRIPTOR_NO_KIND");
     assert_eq!(texts(&kind), [("component", "order".to_string())]);

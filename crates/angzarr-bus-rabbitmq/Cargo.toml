@@ -1,0 +1,45 @@
+[package]
+name = "angzarr-bus-rabbitmq"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0 OR BSD-3-Clause"
+description = "angzarr's RabbitMQ adapter: the publish side, and the feed that tells an event handler's hub of another process's events, over quorum queues, native only"
+repository = "https://github.com/angzarr-io/angzarr"
+publish = false
+
+# A member of the workspace, with every package field set here: nothing is
+# inherited. Native only: lapin needs the system's sockets, so no wasm32 build,
+# and angzarr-embedded's core never depends on it (an application wires it in).
+
+# `server`: the integration tests (tests/it), which need a RabbitMQ server, off by
+# default so that `just test` needs no container engine; `just test-rabbitmq`
+# starts one in a container and turns it on.
+[features]
+server = []
+
+# Each dependency's reason is in the crate's docs (src/lib.rs, "Dependencies").
+[dependencies]
+angzarr-bus = { path = "../angzarr-bus" }
+angzarr-proto = { path = "../angzarr-proto" }
+coded-diagnostic = { workspace = true }
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+# No runtime and no TLS of its own: the host's connection has both.
+lapin = { version = "4.13.1", default-features = false }
+prost = "0.14"
+tokio = { version = "1", features = ["sync"] }
+tracing = { workspace = true }
+
+[build-dependencies]
+coded-diagnostic = { workspace = true, features = ["build"] }
+
+# `contract`: what a broker's driver is held to, run in tests/it/contract.rs.
+# angzarr-ports for the store the tests' hubs read. lapin's `tokio`: the runtime of
+# the connections that the tests open.
+[dev-dependencies]
+angzarr-bus = { path = "../angzarr-bus", features = ["contract"] }
+angzarr-ports = { path = "../angzarr-ports", features = ["memory"] }
+lapin = { version = "4.13.1", default-features = false, features = ["tokio"] }
+tokio = { version = "1", features = ["io-util", "macros", "net", "process", "rt", "rt-multi-thread", "time"] }
+
+[lints]
+workspace = true

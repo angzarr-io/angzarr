@@ -12,6 +12,7 @@ probe-stopped = the probe of component "{ $component }" was stopped before its {
 describe = component "{ $aggregate }": Describe failed with gRPC code { $grpc_code }: { $cause }
 describe-unreached = component "{ $aggregate }": Describe did not reach its child ({ $ext_err_txt })
 runtime-gone = the host's executor dropped a task of its start before it ended: its runtime shut down while it started
+rerouted = component "{ $component }", a { $component_kind }, is back in a version that follows or sends something else: it gets no work until the program that calls it is started anew, which then takes the new version
 probe-refused = the probe's command to component "{ $component }" was refused ({ $type_url }): the handle step needs an input the child handles
 config-unreadable = the config { $path } could not be read ({ $kind }: { $ext_err_txt })
 store = the store could not be opened: { $cause }

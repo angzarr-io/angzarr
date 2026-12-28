@@ -40,6 +40,9 @@ allow = [
   # synthez-codegen), a normal dependency of the test-only
   # angzarr-scenario-tags crate.
   "BlueOak-1.0.0",
+  # BSD 2-Clause: permissive. Reached only through the RabbitMQ driver
+  # (angzarr-bus-rabbitmq), by lapin's amq-protocol crates.
+  "BSD-2-Clause",
   "BSD-3-Clause",
   "BSL-1.0",
   "ISC",

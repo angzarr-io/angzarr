@@ -21,7 +21,7 @@ Every crate is `crates/<crate-name>`; the name prefix says the family:
 
 | Family | Crates | What it is |
 |--------|--------|------------|
-| core | `angzarr-proto*`, `-ports`, `-bus`, `-bus-nats`, `-store-remote`, `-coordinator*`, `-reads`, `-yaml`, `-store-transfer`, `-scenario-tags` | the wire contract, the storage and bus ports and their adapters (NATS, a remote store over gRPC), the pipeline rules every runtime judges by, the coordinators' building blocks, shared libraries, and the spec tiers' scenario tags (test-only) |
+| core | `angzarr-proto*`, `-ports`, `-bus`, `-bus-nats`, `-bus-rabbitmq`, `-store-remote`, `-coordinator*`, `-reads`, `-yaml`, `-store-transfer`, `-scenario-tags` | the wire contract, the storage and bus ports and their adapters (NATS, RabbitMQ, a remote store over gRPC), the pipeline rules every runtime judges by, the coordinators' building blocks, shared libraries, and the spec tiers' scenario tags (test-only) |
 | router | `angzarr-router`, `angzarr-router-conformance` | the client router every runtime dispatches through |
 | embedded | `angzarr-embedded*`, `angzarr-store-sqlite`, `sqlite-store-opener` | the in-process runtime: a small deterministic event-sourcing kernel inside an application's process, its host, and its server over the coordinator edges |
 | scheduler | `angzarr-scheduler*` | alarms, for an application that wants them, and the test-only application that runs them |
@@ -33,7 +33,7 @@ a git dependency pinned by full commit in the root `Cargo.toml`.
 
 `tools/archlint` checks architecture rules (`just archlint`): the layers of the
 router's crates (`archlint.toml`), that nothing depends on the scheduler
-(`archlint-scheduler.toml`) or on the NATS adapter (`archlint-bus-nats.toml`), the
+(`archlint-scheduler.toml`) or on a broker's adapter (`archlint-bus-nats.toml`), the
 test-only crates that run them aside, and that no crate reads a clock or starts a
 timer of its own (`archlint-time.toml`). The specification (protos and features) is the
 `angzarr-project` cargo package, a git dependency pinned by full commit. `docs/`
@@ -96,6 +96,7 @@ fields, the `LICENSE-*` files and this table to it.
 | `archlint` | module-level architecture rules for a workspace |
 | `angzarr-store-remote` | the broker-free Subscribe client: a feed of the bus's hub over Subscribe, EventRead over GetEvents and ListStreams |
 | `angzarr-bus-nats` | the NATS adapter: the command bus, and over JetStream the publish side and an event hub's feed (native only) |
+| `angzarr-bus-rabbitmq` | the RabbitMQ adapter: the publish side and the feed of an event hub, over quorum queues (native only) |
 <!-- END licences.sh -->
 
 ## Building
@@ -178,12 +179,13 @@ tag. A crate that is later published gets `<crate>-vX.Y.Z` for it alone.
 Components spread over machines, each beside a coordinator of its own, are
 planned ([Where it runs](docs/high-level-design.md#where-it-runs)). Parts of it
 are here already: the coordinators' gRPC server (`angzarr-coordinator-grpc`), the
-NATS adapter (`angzarr-bus-nats`) and the client that reads another program's
-store (`angzarr-store-remote`), by either of which an application's handlers follow the
-aggregates of another program (`AppBuilder::fed_by`), and what a business program's `main` calls to serve
-one component to its coordinator (`angzarr-component-serve`; an example of four such
-programs is `crates/angzarr-component-serve-app`). An earlier runtime, on another design, is kept in
-the archive under the tag
+adapters of NATS (`angzarr-bus-nats`) and RabbitMQ (`angzarr-bus-rabbitmq`) and the
+client that reads another program's store (`angzarr-store-remote`), by any of which an
+application's handlers follow the aggregates of another program
+(`AppBuilder::fed_by`), and what a business program's `main` calls to serve one
+component to its coordinator (`angzarr-component-serve`; an example of four such
+programs is `crates/angzarr-component-serve-app`). An earlier runtime, on another
+design, is kept in the archive under the tag
 [`distributed-runtime-final`](https://github.com/angzarr-io/angzarr-legacy/tree/distributed-runtime-final).
 
 ## Other languages

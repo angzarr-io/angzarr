@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# `just test-rabbitmq`: angzarr-bus-rabbitmq's integration tests, against one
+# RabbitMQ in a container of its own, removed at the end. CONTAINER_ENGINE picks
+# podman (the default) or docker.
+#
+# The tests are given the server's port, its container and the engine
+# (ANGZARR_TEST_RABBITMQ_*), and make an exchange each. Those that stop or
+# starve the server (`alone::`) run after all others, one at a time.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+cd "$root"
+engine=${CONTAINER_ENGINE:-podman}
+image=docker.io/library/rabbitmq:4.4.2
+
+# Tried again: a rootless engine can pick a host port that another program just took.
+server=angzarr-test-rabbitmq-$$
+trap '"$engine" rm --force --volumes "$server" > /dev/null 2>&1' EXIT
+for try in 1 2 3 4 5; do
+    "$engine" run --detach --name "$server" --publish 127.0.0.1::5672 "$image" && break
+    "$engine" rm --force --volumes "$server"
+    [ "$try" -lt 5 ] || exit 1
+done
+
+# As the server's own user: root's first call would write the cookie that the
+# server then cannot read.
+for _ in $(seq 120); do
+    "$engine" exec --user rabbitmq "$server" rabbitmq-diagnostics -q check_port_listener 5672 \
+        > /dev/null 2>&1 && ready=1 && break
+    sleep 0.5
+done
+[ "${ready:-}" = 1 ] || { "$engine" logs "$server"; echo "RabbitMQ does not answer"; exit 1; }
+address=$("$engine" port "$server" 5672)
+export ANGZARR_TEST_RABBITMQ_PORT=${address##*:}
+export ANGZARR_TEST_RABBITMQ_CONTAINER=$server
+export ANGZARR_TEST_RABBITMQ_ENGINE=$engine
+
+echo "against $engine's $image"
+tests() {
+    gates/jobserver.sh cargo nextest run --hide-progress-bar --no-fail-fast \
+        --package angzarr-bus-rabbitmq --features server "$@"
+}
+rc=0
+tests -E 'not test(/^alone::/)' || rc=$?
+tests --test-threads 1 -E 'test(/^alone::/)' || rc=$?
+exit "$rc"

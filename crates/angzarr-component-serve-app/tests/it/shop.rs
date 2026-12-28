@@ -162,17 +162,21 @@ async fn the_shop_runs_as_four_programs() {
     assert_eq!(written, ["reserved 3 of lamp"], "the refused one is none");
 }
 
-/// A program that is told no place says so and fails.
+/// A program that is told no place it can serve at fails, and says in words what is
+/// to be set, and to what.
 ///
-/// Why: a deployment that forgot it must see that at once, not a program that runs
-/// and does nothing.
+/// Why: a deployment that got it wrong must see that at once, in the log, not a
+/// program that runs and does nothing, nor the name of a type in its source.
 #[test]
 fn a_program_told_no_place_fails() {
-    let mut program = Program::told(env!("CARGO_BIN_EXE_agg-order"), "");
+    let mut program = Program::told(env!("CARGO_BIN_EXE_agg-order"), "orders:50051");
     let ended = program.child.wait().expect("waited for");
     let mut said = String::new();
     let mut errors = program.child.stderr.take().expect("piped");
     errors.read_to_string(&mut said).expect("read");
     assert_eq!(ended.code(), Some(1));
-    assert!(said.contains("NoPlace"), "{said}");
+    let wanted = "Error: ANGZARR_SOCKET is \"orders:50051\", where nothing can be served: \
+                  it takes the absolute path of a socket, as /run/orders/orders.sock, \
+                  or an IP address with a port, as 0.0.0.0:50051, and no host name\n";
+    assert_eq!(said, wanted);
 }

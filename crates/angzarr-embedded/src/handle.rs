@@ -968,8 +968,11 @@ impl<'k> Run<'k> {
     /// OK answer, so no status metric shows it). Only a decision this
     /// kernel makes is measured; a forwarded input is its coordinator's.
     /// Answered with what it was decided on: a snapshot that the logic cannot
-    /// decode is left out, and the input decided once more on the events alone
-    /// ([`Contextual::without_its_snapshot`]).
+    /// decode, which is logged ([`log::snapshot_unread`]), or that a build of
+    /// another version made ([`Contextual::snapshot_superseded`]), is left out,
+    /// and the input decided once more on the events alone
+    /// ([`Contextual::without_its_snapshot`]). A failure that is tried again
+    /// loads the stream anew by itself.
     async fn decided<S: Store>(
         &self,
         port: &mut StorePort<'_, S>,
@@ -983,8 +986,14 @@ impl<'k> Run<'k> {
             .measured_by()
             .causation_depth(input.aggregate(), input.depth());
         let mut decided = decide(&contextual, self.now, registry, watch).await;
-        if let Some(why) = contextual.snapshot_undecoded(&decided) {
-            contextual = contextual.without_its_snapshot(&why, port).await?;
+        let superseded = contextual.snapshot_superseded(registry)
+            && !matches!(&decided, Err(failure) if retried(failure));
+        let undecoded = contextual.snapshot_undecoded(&decided);
+        if let Some(why) = undecoded.as_ref().filter(|_| !superseded) {
+            log::snapshot_unread(contextual.command.cover(), why);
+        }
+        if superseded || undecoded.is_some() {
+            contextual = contextual.without_its_snapshot(port).await?;
             decided = decide(&contextual, self.now, registry, watch).await;
         }
         if let Err(Failure::Rejected(rejected)) = &decided {

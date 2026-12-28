@@ -221,20 +221,28 @@ impl Contextual {
         (self.snapshot.is_some() && undecoded).then(|| KernelError::Router(error.clone()))
     }
 
-    /// This command, to be decided again on its stream's events alone, `why`
-    /// being that its logic cannot decode the snapshot: that is logged
-    /// ([`log::snapshot_unread`]), the state cache forgets the stream, and its
+    /// Whether it holds a snapshot that `registry` has no more use for: its
+    /// component has been replaced since the load, by a build of another version,
+    /// which may work the state out differently (ruling 249). Asked once the
+    /// logic has answered, since a component is registered anew before it gets
+    /// work, and whichever build answered is registered by then.
+    pub(crate) fn snapshot_superseded(&self, registry: &Registry) -> bool {
+        let catalog = registry.catalog();
+        (self.snapshot.as_ref())
+            .is_some_and(|held| !catalog.snapshot_usable(self.command.aggregate(), held))
+    }
+
+    /// This command, to be decided again on its stream's events alone: the
+    /// state cache forgets the stream, and its
     /// events are read from the first, up to the head that the command was
     /// judged at. One that landed since is met as any other is, at the write.
     /// The stream then counts as having no stored snapshot, so a new one comes
     /// due.
     pub(crate) async fn without_its_snapshot<S: Store>(
         self,
-        why: &KernelError,
         port: &mut StorePort<'_, S>,
     ) -> Result<Contextual, Failure<Rejected>> {
         let stream = self.command.cover();
-        log::snapshot_unread(stream, why);
         port.forget_state(stream);
         let read = port.read_from(stream, 0).await;
         let mut pages = read

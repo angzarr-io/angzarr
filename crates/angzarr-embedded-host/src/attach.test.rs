@@ -433,12 +433,22 @@ async fn a_process_that_comes_back_as_another_component_is_refused() {
 }
 
 /// What a process says of itself when it is back that cannot be taken: another
-/// kind, and for a policy other routing (C-1127), which its application registers
-/// as it is built. Each is an alert, so that the program can begin anew.
-// @spec C-1127
+/// kind, and for a policy other routing, which its application registers as it is
+/// built. Each is an alert under a reason of its own.
+///
+/// Why: other routing is an ordinary release, taken once the coordinator is started
+/// anew. An operator told that he deployed a wrong component would look for the
+/// fault where there is none.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_process_back_with_another_shape_is_refused() {
-    for changed in [owning("order"), following(&["order", "stock"])] {
+    let cases = [
+        (owning("order"), "ANGZARR_REASON_DESCRIPTOR_NO_KIND"),
+        (
+            following(&["order", "stock"]),
+            "angzarr-embedded-host-rerouted",
+        ),
+    ];
+    for (changed, reason) in cases {
         let (socket, _) = files();
         let first = orders("1.4.2", following(&["order"]));
         let first = Process::describing(first, Some(&socket), None);
@@ -449,8 +459,7 @@ async fn a_process_back_with_another_shape_is_refused() {
         drop(first);
         assert_eq!(told.next().await, "withdrawn");
         let _second = Process::describing(orders("1.5.0", changed), Some(&socket), None);
-        let refused = told.next_but_tries().await;
-        assert!(refused.starts_with("refused"), "{refused}");
+        assert_eq!(told.next_but_tries().await, format!("refused {reason}"));
     }
 }
 
@@ -569,6 +578,135 @@ async fn a_slow_description_is_waited_for_and_then_asked_again() {
     let host = attached.expect("in time").expect("ran").expect("attached");
     assert_eq!(told.next().await, "published");
     assert!(host.handler("order").is_some());
+}
+
+/// What stands between a coordinator and `to`, and can go silent: from then on it
+/// carries nothing either way and says nothing, as a network does whose other
+/// machine has vanished.
+async fn silenced(to: SocketAddr) -> (SocketAddr, Arc<Semaphore>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await;
+    let listener = listener.expect("bound");
+    let at = listener.local_addr().expect("an address");
+    let silence = Arc::new(Semaphore::new(0));
+    let falls = Arc::clone(&silence);
+    tokio::spawn(async move {
+        let (mut near, _) = listener.accept().await.expect("accepted");
+        let mut far = tokio::net::TcpStream::connect(to).await.expect("reached");
+        tokio::select! {
+            _ = tokio::io::copy_bidirectional(&mut near, &mut far) => {}
+            _ = falls.acquire() => std::future::pending().await,
+        }
+    });
+    (at, silence)
+}
+
+/// A machine that vanishes while it is called is noticed after about a minute, with
+/// nothing set: its component is withdrawn, and dialled anew.
+///
+/// Why: nothing closes such a connection. Every call on it would run out its time,
+/// and the component stay ready, for ever.
+#[tokio::test]
+async fn a_machine_that_vanished_is_noticed_by_itself() {
+    let process = Process::describing(orders("1.4.2", owning("order")), None, None);
+    let (at, silence) = silenced(process.at.expect("on a port")).await;
+    let endpoint = Endpoint::from_shared(format!("http://{at}")).expect("an address");
+    let attach = Host::attach("orders", Place::address(endpoint), ManualClock::new());
+    let (attach, mut told) = observed(attach);
+    let host = attach.start().await.expect("attached");
+    assert_eq!(told.next().await, "published");
+    silence.add_permits(1);
+    tokio::task::yield_now().await;
+
+    // tokio's clock goes on by itself while nothing is to be done: to the ping,
+    // then to the end of its time.
+    tokio::time::pause();
+    let began = tokio::time::Instant::now();
+    let call = tokio::spawn(async move { commanded(&host).await });
+    let withdrawn = tokio::time::timeout(Duration::from_secs(600), told.0.recv()).await;
+    let withdrawn = withdrawn.expect("noticed").expect("still observed");
+    assert_eq!(withdrawn, "withdrawn");
+    let after = began.elapsed().as_secs();
+    assert!((45..=61).contains(&after), "after {after} s");
+    let failed = call.await.expect("ran").expect_err("cut off");
+    assert!(crate::is_retryable(&failed), "{failed:?}");
+}
+
+/// An address that answers no dial is given up at the limit of a call, and dialled
+/// again.
+///
+/// Why: a firewall that drops what it does not let through answers nothing. The
+/// system itself waits two minutes and more for it, and nobody would be told
+/// meanwhile.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dial_that_nobody_answers_is_given_up() {
+    let socket = tokio::net::TcpSocket::new_v4().expect("a socket");
+    socket
+        .bind("127.0.0.1:0".parse().expect("an address"))
+        .expect("bound");
+    let listener = socket.listen(1).expect("listening");
+    let at = listener.local_addr().expect("an address");
+    // Once its queue is full, the system leaves every further dial unanswered.
+    let mut waiting = Vec::new();
+    while let Ok(queued) = std::net::TcpStream::connect_timeout(&at, Duration::from_millis(200)) {
+        waiting.push(queued);
+    }
+    let endpoint = Endpoint::from_shared(format!("http://{at}")).expect("an address");
+    let clock = ManualClock::new();
+    let attach = Host::attach("orders", Place::address(endpoint), Arc::clone(&clock));
+    let (attach, mut told) = observed(attach.call_within(Duration::from_secs(5)));
+    let attached = tokio::spawn(attach.start());
+    clock.advance(Duration::from_secs(5));
+    assert_eq!(told.next().await, "tried");
+    attached.abort();
+}
+
+/// A process that is refused is asked once: its connection is held, and only its end
+/// has the place asked again.
+///
+/// Why: it will say the same until it is replaced. Asked again and again, it would
+/// raise an alert each time for one deployment gone wrong.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_process_is_asked_again_only_once_it_is_gone() {
+    let (socket, _) = files();
+    let refused = Process::describing(orders("", owning("order")), Some(&socket), None);
+    let clock = ManualClock::new();
+    let attach = Host::attach("orders", Place::socket(&*socket), Arc::clone(&clock));
+    let (attach, mut told) = observed(attach);
+    let attached = tokio::spawn(attach.start());
+    let reason = "refused ANGZARR_REASON_MISSING_RULES_VERSION";
+    assert_eq!(told.next().await, reason);
+    // A pause before another try would be a sleep on the clock.
+    let paused = async {
+        while clock.wakes().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    };
+    let paused = tokio::time::timeout(Duration::from_millis(100), paused).await;
+    assert!(paused.is_err(), "it is not asked again");
+    assert_eq!(refused.asked(), 1);
+
+    drop(refused);
+    clock.advance(RETRY.max.unsigned_abs());
+    assert_eq!(told.next().await, "tried", "gone, it is asked for again");
+    attached.abort();
+}
+
+/// What a platform that sets nothing gets: a call has 30 seconds, as in the design,
+/// and eleven tries, in about half a minute, come before the first alert.
+///
+/// Why: with a shorter limit a slow decision is cut and made again for ever; with
+/// longer pauses a process that is back waits for them.
+#[test]
+fn a_platform_that_sets_nothing_has_the_designs_limits() {
+    let attach = Host::attach("orders", Place::socket("/none"), ManualClock::new());
+    assert_eq!(attach.call_within, Duration::from_secs(30));
+    assert_eq!(attach.retry.initial, SignedDuration::from_millis(100));
+    assert_eq!(attach.retry.max, SignedDuration::from_secs(10));
+    let pauses = (0..).map(|pause| attach.retry.base(pause));
+    let quick: Vec<_> = pauses.take_while(|base| *base < attach.retry.max).collect();
+    assert_eq!(quick.len() + 1, 11, "tries before the first alert");
+    let spent: Duration = quick.iter().map(|pause| pause.unsigned_abs()).sum();
+    assert!((15..=35).contains(&spent.as_secs()), "{spent:?}");
 }
 
 /// Every task is the host's: with a spawner of its own given, none runs on the

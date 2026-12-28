@@ -7,8 +7,9 @@ use angzarr_embedded::Misconfigured;
 use angzarr_embedded::v1::ComponentDescriptor;
 use coded_diagnostic::{Arg, Diagnostic, code};
 
-/// Why a program does not serve its component.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// Why a program does not serve its component. Its `Debug`, which a `main` that
+/// returns it prints, is its en-US message, and its `Display` its code and args.
+#[derive(Clone, PartialEq, Eq)]
 pub enum ServeError {
     /// The registry refused what was registered: answered as its error, its code
     /// and args.
@@ -17,7 +18,7 @@ pub enum ServeError {
     /// of all, with commas between them.
     NotOneComponent { registered: String },
     /// `place` is where nothing can be served: neither the absolute path of a
-    /// socket nor an address with a port; empty where none was given.
+    /// socket nor an IP address with a port; empty where none was given.
     NoPlace { place: String },
     /// The place could not be listened on, or its listener failed: answered as the
     /// server's error, its code and args.
@@ -39,6 +40,19 @@ impl ServeError {
 impl fmt::Display for ServeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         coded_diagnostic::display(self, f)
+    }
+}
+
+impl fmt::Debug for ServeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let messages = [
+            crate::EN_US,
+            angzarr_embedded::EN_US,
+            angzarr_coordinator_grpc::EN_US,
+            angzarr_proto::REASONS_EN_US,
+        ];
+        let messages = messages.map(|(_, messages)| messages).join("\n");
+        coded_diagnostic::catalog::render(&messages, self, f)
     }
 }
 

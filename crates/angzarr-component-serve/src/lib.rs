@@ -22,7 +22,7 @@
 //!
 //! The library reads no environment, hears no signal and starts no runtime by
 //! itself: `main` hands in where to serve and when to stop. Its tasks and its time
-//! are those of the tokio runtime that it is awaited on, until others are given.
+//! are those of the tokio runtime that it is awaited on.
 //!
 //! It ends when it is told to, never when its input does: a container's is empty
 //! from the start. The host that launches a child ends one so too, by the signal
@@ -39,7 +39,7 @@ use angzarr_coordinator_grpc::{Listener, Server};
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::{Deadline, cpb};
 use angzarr_embedded::v1::ComponentDescriptor;
-use angzarr_embedded::{BoxFuture, Logic, Misconfigured, Registry, Spawn, Time, TimeLimit};
+use angzarr_embedded::{BoxFuture, Logic, Misconfigured, Registry, TimeLimit};
 use angzarr_embedded_host::{TokioSpawn, TokioTime};
 use angzarr_proto_component::v1::command_handler_service_server::CommandHandlerServiceServer;
 use angzarr_proto_component::v1::component_service_server::ComponentServiceServer;
@@ -64,8 +64,6 @@ pub struct Component {
     descriptor: ComponentDescriptor,
     logic: Logic,
     stop_within: TimeLimit,
-    spawn: Option<Arc<dyn Spawn>>,
-    time: Option<Arc<dyn Time>>,
 }
 
 impl Component {
@@ -87,8 +85,6 @@ impl Component {
                 descriptor: descriptor.clone(),
                 logic,
                 stop_within: STOP_WITHIN.into(),
-                spawn: None,
-                time: None,
             }),
             (several, _) => Err(ServeError::not_one(several)),
         }
@@ -101,25 +97,12 @@ impl Component {
         self
     }
 
-    /// The program's spawner, for the server's tasks: until given, the runtime's
-    /// that [`Component::serve`] is awaited on.
-    pub fn spawn_on(mut self, spawn: Arc<dyn Spawn>) -> Component {
-        self.spawn = Some(spawn);
-        self
-    }
-
-    /// The program's time, for a call's deadline and the stop's: until given,
-    /// tokio's timer and the system's clock.
-    pub fn time_with(mut self, time: Arc<dyn Time>) -> Component {
-        self.time = Some(time);
-        self
-    }
-
     /// Serves the component `at` a place until `stop` ends, then lets the calls
     /// under way end. `at` is what the program was told, in `ANGZARR_SOCKET`: the
     /// absolute path of a Unix socket, in a directory that is this user's alone,
     /// made if it is missing; or an address with a port, as `0.0.0.0:50051`, which
-    /// anyone who reaches it may call.
+    /// anyone who reaches it may call. It takes no host name: a program listens on
+    /// its own machine, and a name is for whoever calls it.
     ///
     /// # Errors
     ///
@@ -128,15 +111,15 @@ impl Component {
     ///
     /// # Panics
     ///
-    /// Outside a tokio runtime, unless it was given a spawner.
+    /// Outside a tokio runtime.
     pub async fn serve(
         self,
         at: Option<OsString>,
         stop: impl Future<Output = ()>,
     ) -> Result<(), ServeError> {
         let listener = listener(at.unwrap_or_default())?;
-        let spawn = (self.spawn).unwrap_or_else(|| Arc::new(TokioSpawn::current()));
-        let time = self.time.unwrap_or_else(|| Arc::new(TokioTime::new()));
+        let spawn = Arc::new(TokioSpawn::current());
+        let time = Arc::new(TokioTime::new());
         let describes = component_service_grpc::Server(Arc::new(Describes(self.descriptor)));
         let server =
             Server::builder(spawn, time).add_service(ComponentServiceServer::new(describes));

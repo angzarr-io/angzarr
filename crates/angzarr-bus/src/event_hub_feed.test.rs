@@ -233,7 +233,7 @@ fn a_message_that_comes_while_an_event_is_given_up_is_asked_for_again() {
 
     open.send(()).expect("it waits");
     world.run();
-    assert_eq!(broker.answers(), [(2, LATER), (1, LATER)]);
+    assert_eq!(broker.answers(), [(0, LATER), (2, LATER), (1, LATER)]);
     assert_eq!(world.ledger.books_of(1), [[0]], "one round of tries");
 }
 
@@ -258,12 +258,11 @@ fn a_message_that_comes_as_the_step_ends_is_answered() {
     assert_eq!(world.ledger.books_of(1).len(), 1);
 }
 
-/// Why: a broker sends an unanswered message again after its ack wait, each
-/// time as a new delivery, and a window counts messages and not deliveries. A
-/// stream busy or waiting for an hour would keep them all. The last delivery
-/// is the one an answer still reaches; it alone is kept.
+/// Why: a broker sends an unanswered message again after its ack wait, or has the
+/// event twice, and the hub cannot tell which. An answer too many reaches nobody; one too
+/// few leaves a place in the window taken. The handler is given the event once all the same.
 #[test]
-fn a_message_sent_again_and_again_keeps_one_ticket() {
+fn a_message_sent_again_and_again_is_answered_each_time() {
     let mut world = World::new();
     let broker = Broker::new(&world.disk);
     let hub = world.start_fed(1);
@@ -278,7 +277,8 @@ fn a_message_sent_again_and_again_keeps_one_ticket() {
     drop(gate);
     world.run();
     assert_eq!(broker.unanswered(), []);
-    assert_eq!(broker.answers().len(), 2, "one for each message");
+    assert_eq!(broker.answers().len(), 2 * 101, "one for each delivery");
+    assert_eq!(world.ledger.books_of(1).len(), 1);
 }
 
 /// Why: a position that cannot be read says nothing of what is saved.

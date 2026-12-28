@@ -11,7 +11,7 @@ use std::time::Duration;
 use angzarr_bus::contract::Broker;
 use angzarr_bus::event_hub::{Answer, Brought, Feed, Notice, Prefetch, StreamKey, Unreadable};
 use angzarr_bus::{Scope, Time};
-use angzarr_ports::{BoxFuture, StoreError, Timestamp};
+use angzarr_ports::{BoxFuture, SignedDuration, StoreError, Timestamp};
 use angzarr_proto::time::TimeLimit;
 use angzarr_proto::v1::{Cover, EventPage};
 use tokio::sync::Notify;
@@ -33,8 +33,9 @@ pub enum Flaw {
     NeverAgain,
     /// What a copy had is forgotten once it was sent to it.
     SentIsDone,
-    /// What is done comes again.
+    /// What is done comes again, or counts as with its copy.
     DoneIsKept,
+    DoneIsHeld,
     /// Each copy is given every message, or one of them all.
     Broadcast,
     OneHasAll,
@@ -150,6 +151,8 @@ impl Model {
 
 impl Broker for Model {
     type Feed = Copy;
+
+    async fn made(&mut self, _: SignedDuration) {}
 
     async fn copy(&self, scope: &Scope, prefetch: Prefetch) -> Copy {
         let mut state = self.0.state();
@@ -336,11 +339,14 @@ impl Feed for Copy {
         let has = |flaw| self.broker.has(flaw);
         let mut state = self.broker.state();
         let forgotten = match answer {
-            Answer::Done => !has(Flaw::DoneIsKept),
+            Answer::Done => !has(Flaw::DoneIsKept) && !has(Flaw::DoneIsHeld),
             Answer::Again(_) => has(Flaw::NeverAgain),
         };
         if forgotten {
             state.messages.remove(&ticket);
+        }
+        if answer == Answer::Done && has(Flaw::DoneIsHeld) {
+            return Ok(());
         }
         let after = match answer {
             Answer::Again(after) if !has(Flaw::TooSoon) => TimeLimit::from(after).into(),

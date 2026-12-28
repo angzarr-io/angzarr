@@ -308,7 +308,7 @@ A transport carries events, writes and reads their bytes, keeps no positions and
 breaks, it connects again until it succeeds, whatever the cause, a refused credential included. After a few quick tries
 every failed one raises an alert.
 
-| | The in-process bus | A broker: NATS, RabbitMQ *(planned)* |
+| | The in-process bus | A broker: NATS, RabbitMQ |
 |---|---|---|
 | Who uses it | A handler beside the store; or one in another process, over a gRPC connection | Handlers in other processes |
 | How a handler hears | Each commit hands over its events; over gRPC, the store's owner passes them on | A durable consumer for each handler (a [durable subscriber](../../prior-art.md#durable-subscriber)), named by the platform, and shared by the handler's copies |
@@ -316,7 +316,7 @@ every failed one raises an alert.
 | Events a handler missed while away | Given at the stream's next event, or at a backfill | Brought again, unless they are past the age or amount that the platform lets the broker keep |
 
 **A broker must be durable**: it keeps an event for each handler until that handler's coordinator says "done",
-within the limits of age and amount that the platform sets. [NATS](../../prior-art.md#nats) and RabbitMQ *(planned)* are the first; others are added
+within the limits of age and amount that the platform sets. [NATS](../../prior-art.md#nats) and RabbitMQ are the first; others are added
 as they are needed, and each passes the same shared tests.
 
 **How events reach a broker.** The process that has the store runs a *publisher* beside its handlers: one more reader of every stream, with a
@@ -334,7 +334,14 @@ suspended handler, one of an aggregate that only a newer copy of the handler rea
 first. If it is handled now, the later one follows at once, without a further event of the stream. A stream that stopped is tried once a
 pause: what the broker brings before the next try is due goes back until then, and is no try. An event that is new, or put back, causes a try at once.
 NATS has no DLQ of its own: past its limit of deliveries it drops the event for that handler, so by default it has no limit.
-The costs: events stand on the broker's DLQ that never failed themselves, and a long suspension or outage fills that DLQ, since each time one is brought counts.
+On RabbitMQ, 4.3 or later, an event that is asked for again waits in its queue for one delay, the same for all of them: the longest that the bus asks for `[proposed]`. The
+broker has no delay for one message alone. The pauses hold all the same, since the bus itself tries again what waits for something that is away.
+A handler that was repaired or resumed may wait for up to that delay for what already waited; a new event is brought at once and has its stream go on, and a replay does not wait either.
+Events that waited come before new ones, so with more of them than the copies can take in one delay, hundreds of thousands, the good streams wait too.
+Asking again never counts against RabbitMQ's limit. Its DLQ has only what it brought, 20 times and more unless its operator says otherwise, to copies that ended without an answer.
+**angzarr tells nobody of such an event**: no alert, no dead letter of its own. Its stream goes on with its next event, or a backfill. An operator sees it as the length of the queue `<exchange>.<handler>.dead-letters`, in
+RabbitMQ's own tools or its measurements, and sets an alarm on any length above none; each message there names its event in its headers.
+The costs, where each time one is brought counts: events stand on the broker's DLQ that never failed themselves, and a long suspension or outage fills that DLQ.
 
 **How much one copy holds**. At most 256 of a broker's events that are not finished, unless the platform says otherwise: the *prefetch*, one
 setting, the same for every broker. The rest is there for the other copies. An event whose stream is not tried yet goes back to the
@@ -342,7 +349,8 @@ broker at once, so streams that wait take no places from the others. The cost: t
 
 **An old copy that connects again during a release** *(planned)* sets what the broker brings to what the old release reads. If the new one reads an
 aggregate more, its copies are not brought that aggregate's events until one of them connects again. What was recorded in between waits for its stream's
-next event, or a backfill.
+next event, or a backfill. RabbitMQ is only ever told to bring more, so there nothing is missed; what no copy reads any more comes back again and again until an operator
+removes its binding.
 
 ## A handler asked again
 
@@ -389,3 +397,4 @@ message to another target is new, and both stand. What makes a message the same 
   the platform hands in* (PLATFORM-GIVEN-001).
 - **Code generation:** *What an author declares*, for the types a handler names; *What is made from it*, for passing over the others.
 - **NATS:** a durable consumer brings again what was not answered ([JetStream](../../prior-art.md#nats) documentation, Consumers).
+- **RabbitMQ:** a [quorum queue](https://www.rabbitmq.com/docs/quorum-queues) brings again what was not answered, and keeps what is given back for the queue's delay.

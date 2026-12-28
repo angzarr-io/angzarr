@@ -84,9 +84,9 @@ impl Pause {
 
 /// One stream.
 struct Root<T> {
-    /// Each message not answered, by the head it told of: the ticket of its
-    /// last delivery.
-    tickets: BTreeMap<u64, T>,
+    /// The tickets of the messages not answered, by the head they told of: more than one
+    /// of an event that is on the broker twice, or whose message was brought again.
+    tickets: BTreeMap<u64, Vec<T>>,
     /// The events that came and that the position, as it was last read, is not
     /// past, by sequence.
     pages: BTreeMap<u64, Arc<EventPage>>,
@@ -295,10 +295,14 @@ impl<T> Roots<T> {
     }
 
     /// A broker's message came: `stream` has events up to `head`. Its `ticket` is
-    /// kept, in place of the one of an earlier delivery.
+    /// kept beside any that came before it for the same event.
     pub(super) fn came(&mut self, stream: &StreamKey, head: u64, ticket: T) {
         self.brokered = true;
-        self.root(stream).tickets.insert(head, ticket);
+        self.root(stream)
+            .tickets
+            .entry(head)
+            .or_default()
+            .push(ticket);
     }
 
     /// Whether a broker's message of `stream`, which has events up to `head`, is given
@@ -383,7 +387,7 @@ impl<T> Roots<T> {
         };
         let answered = std::mem::replace(&mut root.tickets, waiting);
         self.dropped(stream);
-        answered.into_values().collect()
+        answered.into_values().flatten().collect()
     }
 
     /// The turn on `stream` did not end: nobody knows what it did, and every
