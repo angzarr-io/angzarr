@@ -119,9 +119,9 @@ use crate::notify::{CommitNotify, Follower, Touched};
 use crate::runtime_store::Suspended;
 use crate::store::Purge;
 use crate::store::{
-    Append, DeadLetterStore, EventStore, Export, ExportRow, FailedEvent, Import, ImportRow,
+    Append, Begun, DeadLetterStore, EventStore, Export, ExportRow, FailedEvent, Import, ImportRow,
     Imported, Letter, LetterFailure, LetterId, ListStreams, Mark, PositionStore, Processed,
-    ReadStore, ReadUnit, ReadUntilTime, Start, Store, Watch, Why, Write, Written,
+    ReadStore, ReadUnit, ReadUntilTime, Start, Started, Store, Watch, Why, Write, Written,
 };
 use crate::stream::{PositionKey, StreamRef};
 #[cfg(feature = "purge")]
@@ -1087,6 +1087,19 @@ fn begins(key: PositionKey<'_>, position: u64) -> Start<'_> {
     }
 }
 
+/// What `store` answers `start`: the start, or none where another's or none is there.
+async fn begun<S: Store>(store: &S, start: Start<'_>) -> Result<Option<Started>, StoreError> {
+    store.start(start).await.map(Begun::here)
+}
+
+/// How long the start that refuses `start` holds yet, as `store` says it.
+async fn left<S: Store>(store: &S, start: Start<'_>) -> SignedDuration {
+    match store.start(start).await.unwrap() {
+        Begun::Elsewhere(left) => left,
+        Begun::Here(started) => panic!("nothing refused it: {started:?}"),
+    }
+}
+
 /// `start`, over at once.
 fn over(start: Start<'_>) -> Start<'_> {
     Start {
@@ -1101,25 +1114,30 @@ fn over(start: Start<'_>) -> Start<'_> {
 /// on with its own nor end the other's.
 pub async fn a_reactors_start_is_one_copys_until_it_is_over<S: Store>(store: S) {
     let begin = begins(key("reactor-bank", main_stream("order", 1)), 0);
-    let first = store.start(begin).await.unwrap();
+    let first = begun(&store, begin).await.unwrap();
     let mine = Start {
         started: Some(first.expect("nobody is at work")),
         ..begin
     };
-    assert_eq!(store.start(begin).await, Ok(None), "it holds");
-    assert_eq!(store.start(mine).await, Ok(first), "its copy goes on");
-    assert_eq!(store.start(over(mine)).await, Ok(first), "and ends it");
+    assert_eq!(begun(&store, begin).await, Ok(None), "it holds");
+    assert_eq!(begun(&store, mine).await, Ok(first), "its copy goes on");
+    assert_eq!(begun(&store, over(mine)).await, Ok(first), "and ends it");
     assert_eq!(
-        store.start(mine).await,
+        begun(&store, mine).await,
         Ok(first),
         "one that is over and that nobody replaced is still its copy's"
     );
-    assert_eq!(store.start(over(mine)).await, Ok(first));
-    let second = store.start(begin).await.unwrap();
+    assert_eq!(begun(&store, over(mine)).await, Ok(first));
+    let second = begun(&store, begin).await.unwrap();
     assert!(second.is_some_and(|second| Some(second) != first));
-    assert_eq!(store.start(mine).await, Ok(None), "another replaced it");
-    assert_eq!(store.start(over(mine)).await, Ok(None), "nor does it end");
-    assert_eq!(store.start(begin).await, Ok(None), "the other's");
+    assert_eq!(begun(&store, mine).await, Ok(None), "another replaced it");
+    assert_eq!(begun(&store, over(mine)).await, Ok(None), "nor does it end");
+    assert_eq!(begun(&store, begin).await, Ok(None), "the other's");
+    for refused in [begin, mine] {
+        let left = left(&store, refused).await;
+        let told = left > SignedDuration::ZERO && left <= HOLDS;
+        assert!(told, "how long whoever waits has to: {left:?}");
+    }
 }
 
 /// A start is made only where the reactor stands: a copy that read its position before
@@ -1129,22 +1147,28 @@ pub async fn a_reactors_start_is_one_copys_until_it_is_over<S: Store>(store: S) 
 pub async fn a_start_ends_as_its_reactors_position_moves<S: Store>(store: S) {
     let k = key("reactor-bank", main_stream("order", 1));
     put(&store, k, 3).await.unwrap();
-    assert_eq!(store.start(begins(k, 2)).await, Ok(None), "done already");
-    assert_eq!(store.start(begins(k, 4)).await, Ok(None), "not there yet");
-    let started = store.start(begins(k, 3)).await.unwrap();
+    assert_eq!(begun(&store, begins(k, 2)).await, Ok(None), "done already");
+    assert_eq!(begun(&store, begins(k, 4)).await, Ok(None), "not there yet");
+    let none = left(&store, begins(k, 2)).await;
+    assert_eq!(none, SignedDuration::ZERO, "nobody is at work");
+    let started = begun(&store, begins(k, 3)).await.unwrap();
     assert!(started.is_some());
     let stays = [mark(k, 3, 3)];
     store.write(Write::marks(k.handler, &stays)).await.unwrap();
-    assert_eq!(store.start(begins(k, 3)).await, Ok(None), "it holds still");
+    assert_eq!(
+        begun(&store, begins(k, 3)).await,
+        Ok(None),
+        "it holds still"
+    );
     put(&store, k, 4).await.unwrap();
     for position in [3, 4] {
         let mine = Start {
             started,
             ..begins(k, position)
         };
-        assert_eq!(store.start(mine).await, Ok(None), "ended, at {position}");
+        assert_eq!(begun(&store, mine).await, Ok(None), "ended, at {position}");
     }
-    assert!(store.start(begins(k, 4)).await.unwrap().is_some());
+    assert!(begun(&store, begins(k, 4)).await.unwrap().is_some());
 }
 
 /// A stream that a reactor has begun at and handled nothing of is one that it has no
@@ -1152,14 +1176,14 @@ pub async fn a_start_ends_as_its_reactors_position_moves<S: Store>(store: S) {
 /// starts of its own.
 pub async fn a_start_is_no_position<S: Store>(store: S) {
     let k = key("reactor-bank", main_stream("order", 1));
-    assert!(store.start(begins(k, 0)).await.unwrap().is_some());
+    assert!(begun(&store, begins(k, 0)).await.unwrap().is_some());
     assert_eq!(next_of(&store, k).await, Ok(0));
     for other in [
         key("reactor-post", k.stream),
         key(k.handler, main_stream("order", 2)),
         key(k.handler, edition_stream("order", 1, "what-if")),
     ] {
-        assert!(store.start(begins(other, 0)).await.unwrap().is_some());
+        assert!(begun(&store, begins(other, 0)).await.unwrap().is_some());
     }
     let first = [mark(k, 0, 1)];
     store.write(Write::marks(k.handler, &first)).await.unwrap();
@@ -1175,15 +1199,21 @@ pub async fn a_start_is_over_by_its_callers_time<S: Store>(store: S) {
         now: Timestamp::constant(1 + seconds, 0),
         ..begin
     };
-    let started = store.start(begin).await.unwrap();
+    let started = begun(&store, begin).await.unwrap();
     let mine = Start {
         started,
         ..after(3600)
     };
-    assert_eq!(store.start(mine).await, Ok(started), "goes on");
-    assert_eq!(store.start(after(3600)).await, Ok(None), "it holds anew");
-    assert_eq!(store.start(after(7199)).await, Ok(None), "a second is left");
-    assert!(store.start(after(7200)).await.unwrap().is_some(), "over");
+    assert_eq!(begun(&store, mine).await, Ok(started), "goes on");
+    assert_eq!(begun(&store, after(3600)).await, Ok(None), "it holds anew");
+    assert_eq!(
+        begun(&store, after(7199)).await,
+        Ok(None),
+        "a second is left"
+    );
+    let second = left(&store, after(7199)).await;
+    assert_eq!(second, SignedDuration::from_secs(1), "as it says");
+    assert!(begun(&store, after(7200)).await.unwrap().is_some(), "over");
 }
 
 /// One thing wrong with a write, and what refuses it for that alone.
@@ -1452,7 +1482,7 @@ pub async fn two_instances_racing_on_one_position_land_one<S: Store>((a, b): (S,
 /// begins, and the other is told that it did not.
 pub async fn two_copies_beginning_at_one_event_begin_one<S: Store>((a, b): (S, S)) {
     let begin = begins(key("reactor-bank", main_stream("order", 1)), 0);
-    let (first, second) = futures_join(a.start(begin), b.start(begin)).await;
+    let (first, second) = futures_join(begun(&a, begin), begun(&b, begin)).await;
     let begun = [first.unwrap(), second.unwrap()];
     assert_eq!(begun.iter().flatten().count(), 1, "{begun:?}");
 }
@@ -2730,7 +2760,7 @@ where
     S: Store + Processed,
 {
     let begin = begins(key("reactor-bank", main_stream("order", 1)), 0);
-    assert!(store.start(begin).await.unwrap().is_some());
+    assert!(begun(&store, begin).await.unwrap().is_some());
     assert_eq!(store.processed("reactor-bank").await, Ok(vec![]));
 }
 
@@ -2866,11 +2896,11 @@ where
     let stream = main_stream("order", 1);
     append(&store, stream, 0, &[page(0, 1)]).await.unwrap();
     let begin = begins(key("reactor-bank", stream), 0);
-    let started = store.start(begin).await.unwrap();
+    let started = begun(&store, begin).await.unwrap();
     let failure = fails(stream, 0, 1, 1);
     put_failure(&store, "reactor-bank", &failure).await.unwrap();
-    assert_eq!(store.start(begin).await, Ok(None), "it holds");
-    assert_eq!(store.start(Start { started, ..begin }).await, Ok(started));
+    assert_eq!(begun(&store, begin).await, Ok(None), "it holds");
+    assert_eq!(begun(&store, Start { started, ..begin }).await, Ok(started));
     assert_eq!(every_letter(&store).await.len(), 1);
 }
 
@@ -3941,7 +3971,7 @@ where
     S: Store + Export,
 {
     let begin = begins(key("reactor-bank", main_stream("order", 1)), 0);
-    assert!(store.start(begin).await.unwrap().is_some());
+    assert!(begun(&store, begin).await.unwrap().is_some());
     assert_eq!(export_of(&store, "a start").await, []);
 }
 

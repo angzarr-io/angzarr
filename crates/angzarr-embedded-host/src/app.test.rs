@@ -1794,7 +1794,7 @@ mod wedge {
         async fn start(
             &self,
             start: angzarr_ports::Start<'_>,
-        ) -> Result<Option<angzarr_ports::Started>, StoreError> {
+        ) -> Result<angzarr_ports::Begun, StoreError> {
             self.store.start(start).await
         }
     }

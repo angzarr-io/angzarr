@@ -28,14 +28,14 @@ use std::sync::Arc;
 use angzarr_ports::angzarr_proto::v1::{Cover, EventMeta, EventPage, Snapshot};
 use angzarr_ports::angzarr_proto::wire::WireVersion;
 use angzarr_ports::migrate::latest;
-use angzarr_ports::{BoxFuture, LockHeld, WriteLockHook};
 use angzarr_ports::{
-    Cause, ChangeToken, CommitNotify, CommitSignal, CommitWait, DeadLetterStore, EventStore,
+    Begun, Cause, ChangeToken, CommitNotify, CommitSignal, CommitWait, DeadLetterStore, EventStore,
     Export, ExportRow, Follower, Head, Import, ImportRow, Imported, Letter, LetterId, ListStreams,
     PositionKey, PositionStore, Processed, ReadStore, ReadUnit, ReadUntilTime, RuntimeStore,
-    SignedDuration, Slice, SnapshotStore, Start, Started, StoreError, StreamRef, Suspended,
-    Suspension, TimeLimit, Timestamp, Touched, Uuid, Watch, WireStamp, Write, Written,
+    SignedDuration, Slice, SnapshotStore, Start, StoreError, StreamRef, Suspended, Suspension,
+    TimeLimit, Timestamp, Touched, Uuid, Watch, WireStamp, Write, Written,
 };
+use angzarr_ports::{BoxFuture, LockHeld, WriteLockHook};
 use angzarr_store_sql::{Dialect, Listed, Session, SqlStatement};
 use sea_query::{Alias, Cond, Condition, Expr, ExprTrait as _, Func, SimpleExpr};
 use sqlx::migrate::Migrator;
@@ -979,7 +979,7 @@ impl PositionStore for SqliteStore {
 
     /// One statement in a write transaction, by [`Start::now`]: this database has no
     /// clock but its caller's.
-    async fn start(&self, start: Start<'_>) -> Result<Option<Started>, StoreError> {
+    async fn start(&self, start: Start<'_>) -> Result<Begun, StoreError> {
         self.conn.written(async |ex| ex.start(&start).await).await
     }
 }

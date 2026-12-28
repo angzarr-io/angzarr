@@ -37,9 +37,9 @@ use crate::migrate::{plan_run, plan_undo, AppliedMigration, Backup, Migration, M
 use crate::notify::{CommitNotify, CommitSignal, CommitWait, Follower, Touched};
 use crate::runtime_store::{RuntimeStore, Suspended, Suspension};
 use crate::store::{
-    ChangeToken, DeadLetterStore, EventStore, Export, ExportRow, FailedEvent, Import, ImportRow,
-    Imported, Letter, LetterId, ListStreams, PositionStore, Processed, ReadStore, ReadUnit,
-    ReadUntilTime, SnapshotStore, Start, Started, Watch, Write, Written,
+    Begun, ChangeToken, DeadLetterStore, EventStore, Export, ExportRow, FailedEvent, Import,
+    ImportRow, Imported, Letter, LetterId, ListStreams, PositionStore, Processed, ReadStore,
+    ReadUnit, ReadUntilTime, SnapshotStore, Start, Started, Watch, Write, Written,
 };
 use crate::stream::{cover, key, Key, PositionKey, Slice, StreamRef};
 use crate::time::{SignedDuration, StoredInstant as _, Timestamp};
@@ -237,21 +237,26 @@ impl Data {
     }
 
     /// `start` as [`PositionStore::start`] has it.
-    fn start(&mut self, start: Start<'_>) -> Option<Started> {
+    fn start(&mut self, start: Start<'_>) -> Begun {
         let at = place(start.key);
         if self.positions.get(&at).copied().unwrap_or_default() != start.position {
-            return None;
+            return Begun::Elsewhere(SignedDuration::ZERO);
         }
         let (last, until) = self.starts.get(&at).copied().unwrap_or_default();
         let started = match (start.started, until) {
             (Some(started), Some(_)) if started == last => started,
             (None, until) if until.is_none_or(|until| until <= start.now) => Started(last.0 + 1),
-            _ => return None,
+            (_, until) => {
+                let left = until.map_or(SignedDuration::ZERO, |until| {
+                    until.duration_since(start.now)
+                });
+                return Begun::Elsewhere(left.max(SignedDuration::ZERO));
+            }
         };
         let holds = SignedDuration::from_nanos(start.holds_nanos());
         let until = start.now.saturating_add(holds).unwrap_or(Timestamp::MAX);
         Arc::make_mut(&mut self.starts).insert(at, (started, Some(until)));
-        Some(started)
+        Begun::Here(started)
     }
 
     /// Suspend `handler` whole, since `since`, if as many as `limit` of its
@@ -773,10 +778,10 @@ impl PositionStore for MemoryStore {
             .unwrap_or_default())
     }
 
-    async fn start(&self, start: Start<'_>) -> Result<Option<Started>, StoreError> {
+    async fn start(&self, start: Start<'_>) -> Result<Begun, StoreError> {
         let mut state = self.lock();
         let started = Arc::make_mut(&mut state.data).start(start);
-        if started.is_some() {
+        if started.here().is_some() {
             self.committed(state);
         }
         Ok(started)

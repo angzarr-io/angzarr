@@ -166,7 +166,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use angzarr_ports::{
-    Backoff, BoxFuture, EventRead, Follower, Mark, MaybeSend, MaybeSync, Spawn, StoreError, Time,
+    Backoff, BoxFuture, EventRead, Follower, Mark, MaybeSend, MaybeSync, SignedDuration, Spawn,
+    StoreError, Time,
 };
 use angzarr_proto::v1::{Cover, EventPage};
 use angzarr_proto::CodedError;
@@ -249,6 +250,11 @@ pub enum Handled<A = ()> {
     /// the stream and tries again by itself. With it, how many tries of the
     /// handler's own failed in the step, at least one.
     Away(CodedError, u32),
+    /// Another copy of the handler is at work on the event, for no longer than this,
+    /// if that is known (more than none). Nothing landed, and nothing failed: only
+    /// whoever asked is told, with this error. The hub holds the stream as for
+    /// [`Handled::Away`], and tries again when that time is up at the latest.
+    Elsewhere(CodedError, SignedDuration),
     /// The event at the handler's position is given up for now, for this: its
     /// dead letter has landed, and the position stays. It is handed again once the
     /// stream is told of again.

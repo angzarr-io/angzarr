@@ -70,7 +70,7 @@ impl PositionStore for RcStore {
     async fn start(
         &self,
         start: angzarr_ports::Start<'_>,
-    ) -> Result<Option<angzarr_ports::Started>, StoreError> {
+    ) -> Result<angzarr_ports::Begun, StoreError> {
         self.0.start(start).await
     }
 }

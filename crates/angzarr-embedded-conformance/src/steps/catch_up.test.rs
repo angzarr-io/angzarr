@@ -553,7 +553,7 @@ impl PositionStore for Yielding {
     async fn start(
         &self,
         start: angzarr_embedded::angzarr_ports::Start<'_>,
-    ) -> Result<Option<angzarr_embedded::angzarr_ports::Started>, StoreError> {
+    ) -> Result<angzarr_embedded::angzarr_ports::Begun, StoreError> {
         self.store.start(start).await
     }
 }

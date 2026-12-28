@@ -81,15 +81,16 @@ event's sequence and the time. The write holds only if the position still stands
 [intent and reconciliation](../../prior-art.md#write-ahead-intent), and the verdict the reconciliation. Only then is the verdict asked for, and
 after it the act done. The position's own write closes the start.
 - **A copy that finds a start open** asks for no verdict and does nothing. It has the broker bring the event again, which counts as no try.
-- **An act that answered with a failure** closes its own start, since that copy is done with it. The next try, by whichever copy the broker gives the event to, asks for the verdict as always. Each copy counts the tries it made itself `[proposed]`.
+- **An act that answered with a failure** closes its own start, since that copy is done with it. The next try, by whichever copy the broker gives the event to, asks for the verdict as always. Each copy counts only the tries it made itself, so several copies may make more in all than are set `[proposed]`.
 - **An act that gave no answer**, because its call was given up at the limit or broke off, keeps its start until that is too old, for this copy too. It may
   still be going on outside, and the next verdict should see how it ended. The cost: that long a wait for the stream, each time.
 - **A copy that died** leaves its start open. Once it is older than the limits of the verdict and the act together and ten seconds more, 70 seconds unless the platform sets other limits, another copy replaces it, again
-  only if nobody was faster, and asks for the verdict. A copy still at work, as on the messages after its act, renews its start. The time is the store server's, so the copies' clocks need not agree `[proposed]`.
+  only if nobody was faster, and asks for the verdict. A copy still at work, as on the messages after its act, renews its start each time that a third of it is gone.
+  A copy that waits tries again when the start runs out, at the latest. The time is the store server's, so the copies' clocks need not agree `[proposed]`. SQLite goes by the copy's own: one file is on one machine, which has one clock.
 
 A reactor that is declared idempotent records no start, and neither does one in a single program, where there is never a second copy. The cost: one
-small write more before each act, and after a copy's death its event waits until the start is too old. What stays: a copy that was held up for longer than
-that time and then goes on may still act beside its successor; the idempotency key is for that.
+small write more before each act, and after a copy's death its event waits until the start is too old. What stays: a copy that was held up in the middle of its act for longer than
+that time and then goes on may still act beside its successor, and so may one whose act has no time limit, if the store is away for longer than what is left of its start, 46 seconds at least; the idempotency key is for that.
 
 **The verdict on a delete or an end may be left out**, and is then *deliver*, since most reactors do nothing outside for one. The cost: an author
 who does act outside on a delete, and forgets its verdict, may do that act twice after a crash.

@@ -42,8 +42,8 @@ use coded_diagnostic::code;
 
 use crate::notify::{CommitNotify, CommitWait, Follower};
 use crate::store::{
-    ChangeToken, DeadLetterStore, EventStore, Letter, LetterId, ListStreams, PositionStore,
-    Processed, ReadStore, ReadUnit, SnapshotStore, Start, Started, Watch, Write, Written,
+    Begun, ChangeToken, DeadLetterStore, EventStore, Letter, LetterId, ListStreams, PositionStore,
+    Processed, ReadStore, ReadUnit, SnapshotStore, Start, Watch, Write, Written,
 };
 use crate::stream::{PositionKey, Slice, StreamRef};
 use crate::{Cause, StoreError, Timestamp, Uuid};
@@ -607,7 +607,7 @@ impl<S: PositionStore> PositionStore for FaultyStore<S> {
     /// The store underneath's: refused while the medium refuses
     /// ([`FaultyStore::refuse_writes`]), and by no scripted fault, which is a
     /// write's.
-    async fn start(&self, start: Start<'_>) -> Result<Option<Started>, StoreError> {
+    async fn start(&self, start: Start<'_>) -> Result<Begun, StoreError> {
         self.interleave(At::Start);
         self.medium_takes_writes()?;
         self.inner.start(start).await

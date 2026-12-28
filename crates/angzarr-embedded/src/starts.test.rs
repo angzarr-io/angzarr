@@ -394,6 +394,8 @@ struct World {
     outside: Outside,
     refused: bool,
     idempotent: bool,
+    /// The pauses of its copies, where a test needs others than [`PAUSE`].
+    pause: Option<Backoff>,
 }
 
 impl World {
@@ -445,10 +447,11 @@ impl World {
             ahead: Mutex::default(),
         });
         let program = Program::default();
+        let pause = self.pause.unwrap_or(PAUSE);
         let settings = Settings::new(registry)
             .on_retryable(OnRetryable {
                 max_retries: 2,
-                backoff: PAUSE,
+                backoff: pause,
                 ..OnRetryable::default()
             })
             .time_with(Arc::clone(&clocks) as Arc<dyn crate::Time>)
@@ -474,7 +477,7 @@ impl World {
                 false => self.store.follow(),
             },
             instances: NonZeroUsize::MIN,
-            retry: PAUSE,
+            retry: pause,
         };
         let time = Arc::clone(&clocks) as Arc<dyn crate::Time>;
         let hub = start(BOOKER, parts, &program, time);
@@ -961,22 +964,77 @@ async fn a_copy_that_was_replaced_drops_its_work() {
 }
 
 /// Why: a machine that was held up between the verdict and the effect finds its start
-/// over: another copy may have asked since, and be acting.
+/// over: another copy may have asked since, and be acting. One that was suspended knows
+/// it by the wall clock alone, for its steady one stood still.
 #[tokio::test(start_paused = true)]
 async fn an_act_is_not_begun_once_its_start_is_over() {
-    let world = World::with(1).await;
-    let verdict = Arc::new(Notify::new());
-    world.outside.at().verdict = Some(Arc::clone(&verdict));
-    let one = world.copy(1, |set| set);
+    for steady in [HOLDS, Duration::ZERO] {
+        let world = World::with(1).await;
+        let verdict = Arc::new(Notify::new());
+        world.outside.at().verdict = Some(Arc::clone(&verdict));
+        let one = world.copy(1, |set| set);
+        one.brought(0).await;
+        one.clocks.jump(HOLDS, steady);
+        verdict.notify_one();
+        settled().await;
+        assert_eq!(world.outside.bookings(), []);
+        assert_eq!(one.told(), [], "no try failed");
+        one.brought_for(0, RETURN).await;
+        assert_eq!(world.outside.asked(), [1, 1]);
+        assert_eq!(world.outside.bookings(), [(1, 0)]);
+    }
+}
+
+/// Why: the copy at work cannot say that it still is while the database is away, and
+/// the other asks as soon as it is back. Its start has to last over that: it was
+/// renewed well before, and is renewed at once when that is possible again.
+#[tokio::test(start_paused = true)]
+async fn a_database_away_at_a_renewal_does_not_let_two_act() {
+    for back in [62, 68, 75, 90] {
+        let world = World::with(1).await;
+        let (gate, waits) = gate(Act::Waits);
+        world.outside.next_acts([waits]);
+        let one = world.copy(1, |set| set.logic_without_limit());
+        let two = world.copy(2, |set| set.logic_without_limit());
+        one.brought(0).await;
+        tokio::time::sleep(secs(55)).await;
+        let away = || StoreError::unwritable(angzarr_ports::Cause::new("toy-away", []));
+        for copy in [&one, &two] {
+            copy.store.refuse_writes(Some(away()));
+        }
+        two.brought_for(0, secs(back - 55)).await;
+        for copy in [&one, &two] {
+            copy.store.refuse_writes(None);
+        }
+        two.brought_for(0, secs(200)).await;
+        assert_eq!(world.outside.asked(), [1], "back at {back}");
+        gate.notify_one();
+        settled().await;
+        assert_eq!(world.outside.bookings(), [(1, 0)]);
+    }
+}
+
+/// Why: the pauses of a copy that waits grow to a minute, and the start of one that died
+/// ends within one of them: the event would wait for that minute too. It is brought
+/// once, so that nothing but the copy's own next try is what takes over.
+#[tokio::test(start_paused = true)]
+async fn a_copy_takes_over_as_soon_as_the_start_is_over() {
+    let mut world = World::with(1).await;
+    world.pause = Some(Backoff {
+        max: angzarr_ports::SignedDuration::from_secs(60),
+        ..PAUSE
+    });
+    let (_never, waits) = gate(Act::Waits);
+    world.outside.next_acts([waits]);
+    let (one, two) = world.two();
     one.brought(0).await;
-    one.clocks.jump(HOLDS, HOLDS);
-    verdict.notify_one();
-    settled().await;
-    assert_eq!(world.outside.bookings(), []);
-    assert_eq!(one.told(), [], "no try failed");
-    one.brought_for(0, RETURN).await;
-    assert_eq!(world.outside.asked(), [1, 1]);
-    assert_eq!(world.outside.bookings(), [(1, 0)]);
+    two.brought(0).await;
+    one.dies();
+    tokio::time::sleep(HOLDS - secs(1)).await;
+    assert_eq!(world.outside.asked(), [1]);
+    tokio::time::sleep(secs(2)).await;
+    assert_eq!(world.outside.asked(), [1, 2]);
+    assert_eq!(world.outside.bookings(), [(2, 0)]);
 }
 
 /// Why: with its store away a copy cannot say that it begins, so it does not; nor does

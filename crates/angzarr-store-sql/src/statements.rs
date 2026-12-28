@@ -279,6 +279,17 @@ pub fn renew_start<D: Dialect>(start: &Start<'_>, started: Started) -> UpdateSta
         .to_owned()
 }
 
+/// Row `(left)`: how many nanoseconds the start at `start`'s place holds yet, less than
+/// none once it is over; no row where there is none.
+pub fn start_left<D: Dialect>(start: &Start<'_>) -> SelectStatement {
+    Query::select()
+        .expr(Expr::col(Positions::StartUntil).sub(D::clock(start.now)))
+        .from(Positions::Table)
+        .cond_where(position_of(start.key))
+        .cond_where(Expr::col(Positions::StartUntil).is_not_null())
+        .to_owned()
+}
+
 /// The time until when `start` holds, as its column has it.
 fn holds_until<D: Dialect>(start: &Start<'_>) -> SimpleExpr {
     D::clock(start.now).add(start.holds_nanos())

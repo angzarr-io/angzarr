@@ -312,7 +312,7 @@ mod dedup {
         async fn start(
             &self,
             start: angzarr_ports::Start<'_>,
-        ) -> Result<Option<angzarr_ports::Started>, crate::StoreError> {
+        ) -> Result<angzarr_ports::Begun, crate::StoreError> {
             self.store.start(start).await
         }
     }
@@ -2272,7 +2272,7 @@ mod rules_version {
         async fn start(
             &self,
             start: angzarr_ports::Start<'_>,
-        ) -> Result<Option<angzarr_ports::Started>, crate::StoreError> {
+        ) -> Result<angzarr_ports::Begun, crate::StoreError> {
             self.store.start(start).await
         }
     }

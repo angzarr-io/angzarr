@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use angzarr_ports::contract::{append, every_letter, fails, main_stream, mark, page, put_failure};
 use angzarr_ports::{
-    CommitNotify, EventStore, Import, ImportRow, PositionKey, PositionStore, RuntimeStore,
+    Begun, CommitNotify, EventStore, Import, ImportRow, PositionKey, PositionStore, RuntimeStore,
     SignedDuration, Start, StoreError, StreamRef, Timestamp, Unavailability, Write, Written,
 };
 use angzarr_store_postgres::sqlx::{self, PgConnection};
@@ -514,7 +514,7 @@ async fn two_copies_of_a_reactor_begin_one() {
                 now: Timestamp::UNIX_EPOCH,
                 holds: SignedDuration::from_hours(1),
             };
-            store.start(start).await.expect("answers")
+            store.start(start).await.expect("answers").here()
         };
         let (first, second) = held.race(begin, begin).await;
         assert!(first.is_some() && second.is_none(), "{first:?} {second:?}");
@@ -542,13 +542,16 @@ async fn a_reactors_start_is_over_by_the_servers_clock() {
         now: Timestamp::MAX,
         ..begin
     };
-    let started = store.start(begin).await.expect("begun");
-    assert_eq!(store.start(ahead).await.expect("asked"), None);
+    let started = store.start(begin).await.expect("begun").here();
+    let Begun::Elsewhere(left) = store.start(ahead).await.expect("asked") else {
+        panic!("it holds");
+    };
+    assert!(left > SignedDuration::ZERO && left <= hour, "{left:?}");
     let ended = Start {
         started,
         holds: SignedDuration::ZERO,
         ..ahead
     };
-    assert_eq!(store.start(ended).await.expect("ended"), started);
-    assert!(store.start(begin).await.expect("begun").is_some());
+    assert_eq!(store.start(ended).await.expect("ended").here(), started);
+    assert!(store.start(begin).await.expect("begun").here().is_some());
 }

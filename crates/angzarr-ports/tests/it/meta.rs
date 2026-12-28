@@ -29,11 +29,11 @@ use angzarr_ports::contract;
 use angzarr_ports::memory::{MemoryRead, MemoryStore};
 use angzarr_ports::Purge;
 use angzarr_ports::{
-    Append, ChangeToken, CommitNotify, CommitSignal, CommitWait, DeadLetterStore, EventStore,
-    Export, ExportRow, FailedEvent, Follower, Head, Import, ImportRow, Imported, Letter, LetterId,
-    ListStreams, Mark, PositionKey, PositionStore, Processed, ReadStore, ReadUnit, ReadUntilTime,
-    Slice, SnapshotStore, Start, Started, StoreError, StreamRef, Touched, Uuid, Watch, Write,
-    Written,
+    Append, Begun, ChangeToken, CommitNotify, CommitSignal, CommitWait, DeadLetterStore,
+    EventStore, Export, ExportRow, FailedEvent, Follower, Head, Import, ImportRow, Imported,
+    Letter, LetterId, ListStreams, Mark, PositionKey, PositionStore, Processed, ReadStore,
+    ReadUnit, ReadUntilTime, Slice, SnapshotStore, Start, Started, StoreError, StreamRef, Touched,
+    Uuid, Watch, Write, Written,
 };
 
 /// What a [`Broken`] store gets wrong: one bug each.
@@ -95,6 +95,8 @@ enum Bug {
     StartIsAPosition,
     /// A start holds until its copy ends it, whatever the time.
     StartOutlivesItsTime,
+    /// Whoever waits for a start is not told for how long.
+    StartSaysNoTime,
     /// A failure frees the start beside it.
     FailureFreesTheStart,
     /// A snapshot write lands an event on its stream too.
@@ -1069,7 +1071,7 @@ impl PositionStore for Broken {
         self.inner.position(self.position_key(key)).await
     }
 
-    async fn start(&self, start: Start<'_>) -> Result<Option<Started>, StoreError> {
+    async fn start(&self, start: Start<'_>) -> Result<Begun, StoreError> {
         let mut bent = Start {
             key: self.position_key(start.key),
             ..start
@@ -1080,9 +1082,10 @@ impl PositionStore for Broken {
         if self.is(Bug::StartOutlivesItsTime) {
             bent.now = contract::at(1);
         }
-        let started = self.inner.start(bent).await?;
+        let answer = self.inner.start(bent).await?;
+        let started = answer.here();
         let another = Some(Started(i64::MAX));
-        Ok(match (self.bug, started, start.started) {
+        let bent = match (self.bug, started, start.started) {
             (Bug::StartHoldsNobodyBack, None, None) => another,
             (Bug::StartGoesOnReplaced, None, went_on) => went_on,
             (Bug::FailureFreesTheStart, None, None) if !self.listed().await?.is_empty() => another,
@@ -1092,6 +1095,11 @@ impl PositionStore for Broken {
                 started
             }
             _ => started,
+        };
+        Ok(match (self.bug, bent, answer) {
+            (_, Some(started), _) => Begun::Here(started),
+            (Bug::StartSaysNoTime, ..) => Begun::Elsewhere(SignedDuration::ZERO),
+            (_, None, answer) => answer,
         })
     }
 }
@@ -2142,6 +2150,7 @@ fn the_start_checks_catch_one_that_is_nobodys_or_outlives_its_event() {
         broken,
         StartHoldsNobodyBack,
         StartGoesOnReplaced,
+        StartSaysNoTime,
     );
     catches!(
         a_start_ends_as_its_reactors_position_moves,
@@ -2152,7 +2161,8 @@ fn the_start_checks_catch_one_that_is_nobodys_or_outlives_its_event() {
     catches!(
         a_start_is_over_by_its_callers_time,
         broken,
-        StartOutlivesItsTime
+        StartOutlivesItsTime,
+        StartSaysNoTime,
     );
     catches!(
         a_start_is_no_position,
@@ -3056,7 +3066,7 @@ mod migrations {
         async fn start(
             &self,
             start: angzarr_ports::Start<'_>,
-        ) -> Result<Option<angzarr_ports::Started>, StoreError> {
+        ) -> Result<angzarr_ports::Begun, StoreError> {
             self.data.start(start).await
         }
     }

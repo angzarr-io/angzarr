@@ -398,7 +398,7 @@ pub trait PositionStore: MaybeSend + MaybeSync {
     /// ([`Start::started`]) goes on to hold: one atomic call, and no handling step's
     /// [`Write`].
     ///
-    /// It answers the start, or none, having changed nothing:
+    /// It answers the start; or [`Begun::Elsewhere`], having changed nothing:
     /// - where the handler no longer stands at [`Start::position`];
     /// - to one who begins, where another holds, whoever began it;
     /// - to one who goes on, where that start is no longer the one there. One whose
@@ -411,7 +411,7 @@ pub trait PositionStore: MaybeSend + MaybeSync {
     fn start(
         &self,
         start: Start<'_>,
-    ) -> impl Future<Output = Result<Option<Started>, StoreError>> + MaybeSend;
+    ) -> impl Future<Output = Result<Begun, StoreError>> + MaybeSend;
 }
 
 /// A reactor's start at the event that it stands at: which of its copies is at work
@@ -440,6 +440,26 @@ pub struct Start<'a> {
 /// ([`PositionStore::start`]).
 #[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
 pub struct Started(pub i64);
+
+/// What a store answers a [`Start`] ([`PositionStore::start`]).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Begun {
+    /// It is the caller's: begun, or gone on with.
+    Here(Started),
+    /// It is not. Whichever start is there holds for this long yet, by the clock that
+    /// says when it is over: none, where none holds.
+    Elsewhere(SignedDuration),
+}
+
+impl Begun {
+    /// The caller's start, if it has one.
+    pub fn here(self) -> Option<Started> {
+        match self {
+            Begun::Here(started) => Some(started),
+            Begun::Elsewhere(_) => None,
+        }
+    }
+}
 
 impl Start<'_> {
     /// [`Start::holds`] in nanoseconds: at least none, and at most 50 years, so that
@@ -984,7 +1004,7 @@ impl<T: PositionStore + ?Sized> PositionStore for Arc<T> {
     fn start(
         &self,
         start: Start<'_>,
-    ) -> impl Future<Output = Result<Option<Started>, StoreError>> + MaybeSend {
+    ) -> impl Future<Output = Result<Begun, StoreError>> + MaybeSend {
         (**self).start(start)
     }
 }

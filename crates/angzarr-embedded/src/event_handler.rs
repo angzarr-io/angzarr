@@ -43,7 +43,8 @@ use angzarr_bus::event_hub::{
 use angzarr_bus::{Failed, Outcome, Report};
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::{
-    tombstone, Backoff, BoxFuture, DeadLetterStore, FailedEvent, Mark, Purge, Time, Write,
+    tombstone, Backoff, BoxFuture, DeadLetterStore, FailedEvent, Mark, Purge, SignedDuration, Time,
+    Write,
 };
 use angzarr_proto::v1::{AngzarrReason, ComponentKind, Cover, EventPage};
 use angzarr_router::error::{Code, CodedError};
@@ -368,27 +369,33 @@ impl<S: Store + Purge + DeadLetterStore + 'static> EventHandler<S> {
             handler: self.name(),
         };
         let held = match starts.begin(book.stream.at(), self.stands(book)).await {
-            Ok(Some(held)) => held,
-            Ok(None) => return self.not_begun(book).await,
+            Ok(Ok(held)) => held,
+            Ok(Err(left)) => return self.not_begun(book, left).await,
             Err(error) => return Handled::Away(self.coded(&error), 1),
         };
         let work = pin!(self.stepped(book, page, (step, Some(held.acting()))));
         let handled = match select(work, pin!(held.kept())).await {
             Either::Left((handled, _)) => handled,
-            Either::Right(((), _)) => return self.not_begun(book).await,
+            Either::Right((left, _)) => return self.not_begun(book, left).await,
         };
         if !matches!(handled, Handled::To { .. }) {
             held.end().await;
         }
-        handled
+        match handled {
+            // It ran out before its effect was begun.
+            Handled::Away(error, _) if is_at_work(&error) => {
+                Handled::Elsewhere(error, SignedDuration::ZERO)
+            }
+            handled => handled,
+        }
     }
 
     /// What `book` comes to where its reactor could not begin, or lost its start:
-    /// another copy has handled the event, or is at work on it.
-    async fn not_begun(&self, book: &Book) -> Handled<Answered> {
+    /// another copy has handled the event, or is at work on it, for `left` at most.
+    async fn not_begun(&self, book: &Book, left: SignedDuration) -> Handled<Answered> {
         match self.positions.position(&book.stream).await {
             Ok(next) if next != book.position() => Handled::Moved,
-            Ok(_) => Handled::Away(at_work(), 1),
+            Ok(_) => Handled::Elsewhere(at_work(), left),
             Err(error) => Handled::Away(self.coded(&error), 1),
         }
     }
@@ -445,9 +452,10 @@ impl<S: Store + Purge + DeadLetterStore + 'static> EventHandler<S> {
                     }
                 }
                 // Another copy is at it. It is found to be a suspect again.
-                Handled::Away(error, tries) if is_at_work(&error) && step.is_known() => {
-                    return Handled::Away(error, tries);
+                Handled::Elsewhere(error, left) if step.is_known() => {
+                    return Handled::Elsewhere(error, left);
                 }
+                Handled::Elsewhere(error, _) if step.is_suspect() => (error, 1),
                 Handled::Away(error, tries) if step.is_suspect() => (error, tries),
                 handled => return handled,
             };
@@ -700,7 +708,7 @@ impl<S: Store + Purge + DeadLetterStore + 'static> Handler for EventHandler<S> {
                 return self.after_the_suspects(&book, &step).await;
             }
             let handled = self.given_alone(&book, page, &step).await;
-            if !matches!(handled, Handled::Away(..)) {
+            if !matches!(handled, Handled::Away(..) | Handled::Elsewhere(..)) {
                 (self.kernel.memory()).forget_tried(self.name(), book.stream.cover());
             }
             handled

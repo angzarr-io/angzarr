@@ -5,7 +5,8 @@
 //! - **It is begun** ([`Starts::begin`]) before the verdict is asked, in the store of
 //!   the reactor's positions, and holds for as long as the verdict and the effect may
 //!   take, and [`TO_STOP`] more. While it holds, no other copy is at work there.
-//! - **It goes on** ([`Held::kept`]) for as long as this copy is at work.
+//! - **It goes on** ([`Held::kept`]) for as long as this copy is at work. A copy that
+//!   finds it there is told how long it holds yet, and tries again then at the latest.
 //! - **It ends** with the write that moves the position, at no cost of its own, or by
 //!   [`Held::end`] where the step ends otherwise: another copy may begin at once.
 //! - **It stays** where the effect gave no answer ([`Acting::is_open`]): the effect may
@@ -23,7 +24,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use angzarr_ports::{
-    PositionKey, PositionStore, SignedDuration, Start, StoreError, StreamRef, Time,
+    Begun, PositionKey, PositionStore, SignedDuration, Start, StoreError, StreamRef, Time,
+    Timestamp,
 };
 use angzarr_proto::time::TimeLimit;
 use angzarr_router::error::{Code, CodedError};
@@ -41,6 +43,10 @@ const TO_STOP: Duration = Duration::from_secs(10);
 /// take that have the default one.
 const UNLIMITED: Duration = Duration::from_secs(60);
 
+/// How soon a copy at work asks its store again that did not answer: soon enough for
+/// its start to outlast a database that was away for less than two thirds of its time.
+const AGAIN: Duration = Duration::from_secs(1);
+
 /// How one reactor's copy begins at its events.
 pub(crate) struct Starts<'a, S> {
     pub(crate) store: &'a S,
@@ -50,18 +56,18 @@ pub(crate) struct Starts<'a, S> {
 
 impl<'a, S: PositionStore> Starts<'a, S> {
     /// Begin at the event that the reactor stands at on `stream`, its position
-    /// `position` as the store has it. None, where another copy is at work there, or
-    /// the position has moved.
+    /// `position` as the store has it. If another copy is at work there, how long it may
+    /// be yet; none, if the position has moved.
     pub(crate) async fn begin(
         &self,
         stream: StreamRef<'a>,
         position: u64,
-    ) -> Result<Option<Held<'a, S>>, StoreError> {
+    ) -> Result<Result<Held<'a, S>, SignedDuration>, StoreError> {
         let limit = self.settings.limit_of(self.handler);
         let works = limit.map_or(UNLIMITED, |limit| limit.saturating_mul(2));
         let time = Arc::clone(self.settings.time());
         // Counted from before the write, however long that takes.
-        let over = time.steady().saturating_add(works + TO_STOP);
+        let over = Over::after(&*time, works + TO_STOP);
         let start = Start {
             key: PositionKey {
                 handler: self.handler,
@@ -72,15 +78,18 @@ impl<'a, S: PositionStore> Starts<'a, S> {
             now: time.now(),
             holds: TimeLimit::from(works + TO_STOP).into(),
         };
-        let started = self.store.start(start).await?;
-        Ok(started.map(|started| Held {
+        let started = match self.store.start(start).await? {
+            Begun::Here(started) => started,
+            Begun::Elsewhere(left) => return Ok(Err(left)),
+        };
+        Ok(Ok(Held {
             store: self.store,
             settings: self.settings,
             start: Start {
                 started: Some(started),
                 ..start
             },
-            works,
+            holds: works + TO_STOP,
             acting: Arc::new(Acting {
                 time,
                 state: Mutex::new(State { over, open: false }),
@@ -95,8 +104,8 @@ pub(crate) struct Held<'a, S> {
     settings: &'a Settings,
     /// As it goes on.
     start: Start<'a>,
-    /// How long the verdict and the effect may take.
-    works: Duration,
+    /// For how long it holds each time.
+    holds: Duration,
     acting: Arc<Acting>,
 }
 
@@ -106,37 +115,32 @@ impl<S: PositionStore> Held<'_, S> {
         &self.acting
     }
 
-    /// Goes on with the start, each time that the verdict and the effect have had
-    /// their time. Resolves once another copy has replaced it: this one's work is to
-    /// be dropped. A store that does not answer is asked again: who is at work loses
-    /// nothing by it but, in the end, the start.
-    pub(crate) async fn kept(&self) {
+    /// Goes on with the start, each time that a third of it is gone. Resolves, with how
+    /// long the other may be at work, once another copy has replaced it: this one's work
+    /// is to be dropped. A store that does not answer is asked again every [`AGAIN`]: who
+    /// is at work loses nothing by it but, in the end, the start.
+    pub(crate) async fn kept(&self) -> SignedDuration {
         let time = &self.acting.time;
         if !self.settings.is_timed() {
             // No time passes that it could be over after.
             return std::future::pending().await;
         }
-        let mut failed = 0;
-        time.sleep(self.works).await;
+        let mut next = self.holds / 3;
         loop {
-            let over = time.steady().saturating_add(self.works + TO_STOP);
+            time.sleep(next).await;
+            let over = Over::after(&**time, self.holds);
             let now = time.now();
-            match self.store.start(Start { now, ..self.start }).await {
-                Ok(Some(_)) => {
+            next = match self.store.start(Start { now, ..self.start }).await {
+                Ok(Begun::Here(_)) => {
                     self.acting.state().over = over;
-                    failed = 0;
-                    time.sleep(self.works).await;
+                    self.holds / 3
                 }
-                Ok(None) => {
-                    self.acting.state().over = Duration::ZERO;
-                    return;
+                Ok(Begun::Elsewhere(left)) => {
+                    self.acting.state().over = Over::NOW;
+                    return left;
                 }
-                Err(_) => {
-                    let backoff = &self.settings.retryable().backoff;
-                    time.backoff(backoff, failed).await;
-                    failed = failed.saturating_add(1);
-                }
-            }
+                Err(_) => AGAIN,
+            };
         }
     }
 
@@ -145,7 +149,7 @@ impl<S: PositionStore> Held<'_, S> {
     /// start is over in its time.
     pub(crate) async fn end(&self) {
         // A call that was given up may still run here: it begins no effect now.
-        self.acting.state().over = Duration::ZERO;
+        self.acting.state().over = Over::NOW;
         if self.acting.is_open() {
             return;
         }
@@ -166,10 +170,37 @@ pub(crate) struct Acting {
 }
 
 struct State {
-    /// When the start is over, by this copy's steady clock.
-    over: Duration,
+    over: Over,
     /// An effect was begun that has given no answer.
     open: bool,
+}
+
+/// When a start is over, by this copy's clocks: by either, for the steady one may stand
+/// still while the machine is suspended, and the other may be set back.
+#[derive(Clone, Copy)]
+struct Over {
+    steady: Duration,
+    wall: Timestamp,
+}
+
+impl Over {
+    /// It is over.
+    const NOW: Over = Over {
+        steady: Duration::ZERO,
+        wall: Timestamp::MIN,
+    };
+
+    fn after(time: &dyn Time, holds: Duration) -> Over {
+        let wall = time.now().saturating_add(holds);
+        Over {
+            steady: time.steady().saturating_add(holds),
+            wall: wall.unwrap_or(Timestamp::MAX),
+        }
+    }
+
+    fn is_past(&self, time: &dyn Time) -> bool {
+        self.steady <= time.steady() || self.wall <= time.now()
+    }
 }
 
 impl Acting {
@@ -181,12 +212,11 @@ impl Acting {
     ///
     /// # Errors
     ///
-    /// The start is over by this copy's own clock, so that another may be at work:
+    /// The start is over by one of this copy's own clocks, so that another may be at work:
     /// the effect is not to be begun.
     pub(crate) fn begins(&self) -> Result<(), CodedError> {
-        let now = self.time.steady();
         let mut state = self.state();
-        if state.over <= now {
+        if state.over.is_past(&*self.time) {
             return Err(at_work());
         }
         state.open = true;
