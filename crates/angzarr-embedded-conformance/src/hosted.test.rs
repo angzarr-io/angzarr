@@ -27,7 +27,6 @@ use std::sync::{Arc, Mutex};
 use std::task::Poll;
 use std::time::Duration;
 
-use angzarr_bus_nats::NatsTransport;
 use angzarr_coordinator::{Exposure, Reach};
 use angzarr_embedded::angzarr_ports::faulty::{At, INJECTED};
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
@@ -52,6 +51,7 @@ use test_dir::TestDir;
 use tokio::runtime::{Handle, Runtime};
 use tokio::task::JoinHandle;
 
+use crate::tests::apart::Events;
 use crate::tests::clock::ManualClock;
 use crate::tests::hold::Hold;
 use crate::tests::policy::locked;
@@ -66,7 +66,7 @@ const HOSTED: &[&str] = &[
     "C-1069#5", "C-1120", "C-1124", "C-1125", "C-1138", "C-1185", "C-1188", "C-1189", "C-1190",
     "C-1191", "C-1192", "C-1193", "C-1199", "C-1210", "C-1276", "C-1435", "C-1449", "C-1450",
     "C-1265", "C-1266", "C-1452", "C-1475", "C-1474#2", "C-1485", "C-1494#2", "C-1494#3", "C-1503",
-    "C-1504", "C-1506#1", "C-1518", "C-1519", "C-1520", "C-1532", "C-1530", "C-1531", "C-1535",
+    "C-1504", "C-1506", "C-1518", "C-1519", "C-1520", "C-1532", "C-1530", "C-1531", "C-1535",
     "C-1536", "C-1538", "C-1541#1", "C-1547", "C-1725", "C-1727", "C-1800#1", "C-1801", "C-1802",
     "C-1803", "C-1804", "C-1805", "C-1806", "C-1807", "C-1810", "C-1811", "C-1812", "C-1816",
     "C-1920", "C-1921", "C-1922", "C-1923", "C-1924", "C-1925", "C-1926", "C-1927", "C-1928",
@@ -133,7 +133,7 @@ pub(crate) struct Hosted {
     /// How long the platform waits for a coordinator elsewhere, if it says.
     pub(crate) elsewhere_within: Option<Duration>,
     /// The event bus that it publishes to, if a Given says.
-    pub(crate) publishes_to: Option<NatsTransport>,
+    pub(crate) publishes_to: Option<Events>,
     /// The projector that is held in the middle of an event, if a Given says
     /// ([`Hosted::overtaken`]).
     pub(crate) overtakes: Option<(String, Arc<Midway>)>,
@@ -921,7 +921,7 @@ impl Coordinator {
             None => builder,
         };
         let builder = match hosted.publishes_to.clone() {
-            Some(events) => builder.publish_to(Arc::new(events)),
+            Some(events) => builder.publish_to(events),
             None => builder,
         };
         let builder = match hosted.component_within.clone() {

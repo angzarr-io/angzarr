@@ -14,7 +14,9 @@
 //!   sequence builds it: the tag's `why` names the piece, which binds the
 //!   scenario and drops the tag.
 //!
-//! No kind promises a pass. The tagged scenarios run on their own after the
+//! - `run_*`: bound, and run by a recipe of its own, which has the server it needs.
+//!
+//! No kind promises a pass here. The tagged scenarios run on their own after the
 //! rest ([`angzarr_scenario_tags::stale`]): one that passes fails the run,
 //! naming its tag, which no longer holds: bind its scenario, or, if
 //! embedded does not meet it, make the binding that let it pass assert what
@@ -141,10 +143,11 @@ const UNBOUND_BROKER_TOLD: Tag = Tag {
     why: "nothing here sees what a broker is told of an event, or damages its copy; angzarr-bus's contract holds a feed to it, which angzarr-bus-nats runs on a real server (tests/it/contract.rs)",
 };
 
-/// A scenario's row over RabbitMQ.
-const PENDING_RABBITMQ: Tag = Tag {
-    name: "pending_rabbitmq",
-    why: "this runner has no RabbitMQ server; the row over NATS holds the publisher to the same",
+/// A scenario's row over RabbitMQ, bound, and run where there is a server
+/// ([`crate::tests::over_rabbitmq`]).
+pub(crate) const RUN_OVER_RABBITMQ: Tag = Tag {
+    name: "run_over_rabbitmq",
+    why: "it needs a RabbitMQ server, which this run has none of: `just test-rabbitmq` starts one and runs the row",
 };
 
 /// A build without the feature `purge`.
@@ -358,7 +361,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1511", UNBOUND_BROKER_TOLD),
     ("C-1218#4", PARKED),
     ("C-1218#5", PARKED),
-    ("C-1532#2", PENDING_RABBITMQ),
+    ("C-1532#2", RUN_OVER_RABBITMQ),
     ("C-2431", PARKED),
     ("C-2432", PARKED),
     ("C-2433", PARKED),
@@ -399,11 +402,11 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2387", PARKED),
     ("C-2388", PARKED),
     ("C-2389", PARKED),
-    ("C-1265#5", PARKED),
-    ("C-1265#6", PARKED),
-    ("C-1266#4", PARKED),
-    ("C-1266#5", PARKED),
-    ("C-1475#4", PARKED),
+    ("C-1265#5", RUN_OVER_RABBITMQ),
+    ("C-1265#6", RUN_OVER_RABBITMQ),
+    ("C-1266#4", RUN_OVER_RABBITMQ),
+    ("C-1266#5", RUN_OVER_RABBITMQ),
+    ("C-1475#4", RUN_OVER_RABBITMQ),
     ("C-1483", UNBOUND_BROKER_TOLD),
     // ended_streams.feature
     // event_receiver.feature
@@ -457,7 +460,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2288", UNBOUND_STORE_AWAY),
     ("C-1540", PENDING_HOLDS),
     ("C-1549", PENDING_HOLDS),
-    ("C-1506#2", PENDING_RABBITMQ),
+    ("C-1506#2", RUN_OVER_RABBITMQ),
     ("C-2305", PENDING_CURRENT_TYPES_GO_ON),
     // handler_sources.feature
     // handler_suspension.feature
@@ -568,7 +571,7 @@ const TAGGED: &[(&str, Tag)] = &[
 /// The coordinator-contract tier's tags, of the four kinds.
 pub(crate) const TIER: Tier = Tier {
     name: "coordinator-contract",
-    kinds: &["divergence_", "unsupported_", "unbound", "pending_"],
+    kinds: &["divergence_", "unsupported_", "unbound", "pending_", "run_"],
     tagged: TAGGED,
 };
 

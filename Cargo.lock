@@ -445,6 +445,7 @@ name = "angzarr-embedded-conformance"
 version = "0.1.0"
 dependencies = [
  "angzarr-bus-nats",
+ "angzarr-bus-rabbitmq",
  "angzarr-coordinator",
  "angzarr-coordinator-grpc",
  "angzarr-embedded",
@@ -465,6 +466,7 @@ dependencies = [
  "file-system",
  "http-body",
  "hyper-util",
+ "lapin",
  "os",
  "prost",
  "prost-types",

@@ -49,6 +49,8 @@ pub(crate) struct Apps {
     /// reaches the aggregate that this process sends to over it.
     pub(crate) bus: Option<crate::tests::buses::Bus>,
     pub(crate) sends_over: Option<crate::tests::buses::SentOver>,
+    /// The event bus over RabbitMQ, where a scenario sees what it was sent.
+    pub(crate) rabbit: Option<crate::tests::rabbit::Rabbit>,
     /// Commands on their way over it.
     pub(crate) sent: Vec<crate::tests::buses::Sent>,
     /// Why its platform is told that it does not start.

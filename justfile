@@ -136,6 +136,7 @@ _lint:
         --features "angzarr-store-postgres/server ${GATE_FEATURES:+angzarr-store-postgres/purge}" -- -D warnings
     # angzarr-bus-rabbitmq's, for the same reason (`just test-rabbitmq`).
     cargo clippy "${terse[@]}" -p angzarr-bus-rabbitmq --all-targets --features server -- -D warnings
+    cargo clippy "${terse[@]}" -p angzarr-embedded-conformance --all-targets --features rabbitmq -- -D warnings
     if [ -z "${GATE_FEATURES:-}" ]; then
         scripts/plain-lint.sh
     fi
@@ -275,7 +276,8 @@ test-postgres: (_require-nextest "test-postgres")
     @just _run test-postgres angzarr-store-postgres tests scripts/test-postgres.sh
 
 # angzarr-bus-rabbitmq's integration tests (its tests/it: the bus contract, and what
-# RabbitMQ alone can go wrong in), against a RabbitMQ in a container.
+# RabbitMQ alone can go wrong in), and the coordinator contract's rows over RabbitMQ
+# (angzarr-embedded-conformance's `rabbitmq`), against a RabbitMQ in a container.
 # CONTAINER_ENGINE picks podman (the default) or docker. Its `server` feature gates
 # them, so that `test` needs no container engine.
 [no-exit-message]

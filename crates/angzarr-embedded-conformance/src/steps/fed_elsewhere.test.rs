@@ -237,6 +237,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         |w, c| {
             let bus = w.row["event bus"].clone();
             follows_orders(w, c.text(0), "in another process", &bus);
+            w.ran_apart(c.text(0), "order");
             done()
         },
     ),

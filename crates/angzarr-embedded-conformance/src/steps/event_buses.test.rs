@@ -1,6 +1,8 @@
 //! What an application puts on its event bus for the handlers of other processes
-//! (C-1506), over a real nats-server ([`crate::tests::buses`]).
+//! (C-1506), over a real nats-server ([`crate::tests::buses`]) or RabbitMQ
+//! ([`crate::tests::rabbit`]).
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use angzarr_embedded::angzarr_bus::Outcome;
@@ -11,6 +13,7 @@ use crate::tests::bind::{done, given, then, when, Binding};
 use crate::tests::buses::Bus;
 use crate::tests::hosted::until;
 use crate::tests::policy::locked;
+use crate::tests::rabbit::Rabbit;
 use crate::tests::server::NatsServer;
 use crate::tests::world::Coordinator;
 
@@ -22,11 +25,22 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     given(
         r"^a runtime that publishes its events to <event bus>, a broker, which is away$",
         |w, _| {
-            w.holds_for("event bus", "NATS");
-            let mut bus = Bus::joined_by(w, NatsServer::start());
-            w.hosted().publishes_to = Some(bus.this.events(w));
-            bus.server_goes();
-            w.apps.bus = Some(bus);
+            match w.row["event bus"].as_str() {
+                "NATS" => {
+                    let mut bus = Bus::joined_by(w, NatsServer::start());
+                    w.hosted().publishes_to = Some(Arc::new(bus.this.events(w)));
+                    bus.server_goes();
+                    w.apps.bus = Some(bus);
+                }
+                "RabbitMQ" => {
+                    let bus = Rabbit::joined_by(w);
+                    bus.witnesses(w, "order");
+                    bus.goes(w);
+                    w.hosted().publishes_to = Some(bus.this.clone());
+                    w.apps.rabbit = Some(bus);
+                }
+                other => panic!("no such event bus: {other}"),
+            }
             // The publisher is not done until the broker is back.
             w.hosted().settles = false;
             done()
@@ -59,9 +73,14 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     when(r"^the broker comes back$", |w, _| {
-        let mut bus = w.apps.bus.take().expect("a bus");
-        bus.server_comes_back(w);
-        w.apps.bus = Some(bus);
+        if let Some(mut bus) = w.apps.bus.take() {
+            bus.server_comes_back(w);
+            w.apps.bus = Some(bus);
+        }
+        if let Some(bus) = w.apps.rabbit.take() {
+            bus.comes_back(w);
+            w.apps.rabbit = Some(bus);
+        }
         // It waits for its next try.
         w.hosted().clock.advance_ending(A_PAUSE);
         w.hosted().settles = true;
@@ -71,11 +90,13 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     then(
         r"^the broker is sent the order's three events, once each, in sequence order$",
         |w, _| {
-            let bus = w.apps.bus.take().expect("a bus");
             let stored = w.pages(&w.cover("order", "order-1"));
             assert_eq!(stored.len(), 3);
-            assert_eq!(bus.this.sent(w), stored);
-            w.apps.bus = Some(bus);
+            let sent = match (w.apps.bus.take(), w.apps.rabbit.take()) {
+                (Some(bus), _) => bus.this.sent(w),
+                (None, bus) => bus.expect("a bus").sent(w),
+            };
+            assert_eq!(sent, stored);
             done()
         },
     ),

@@ -11,9 +11,10 @@ use std::sync::{Arc, Mutex};
 use angzarr_coordinator::{Allowlist, BodyKind, ReadOp};
 use angzarr_coordinator_grpc::Running;
 use angzarr_embedded::angzarr_bus::event_hub::Feeds;
+use angzarr_embedded::angzarr_bus::{Scope, Time};
 use angzarr_embedded::v1::Cover;
 use angzarr_embedded::v1::ReadinessCondition;
-use angzarr_embedded::{Letter, Registry, Remote};
+use angzarr_embedded::{Letter, Publishes, Registry, Remote};
 use angzarr_embedded_host::{AppBuilder, RemoteCoordinator};
 use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_client::CommandHandlerCoordinatorServiceClient;
 use angzarr_store_remote::RemoteStore;
@@ -31,8 +32,12 @@ use crate::tests::clock::ManualClock;
 use crate::tests::hosted::{until, until_passing, Store, TEN_SECONDS};
 use crate::tests::policy::locked;
 use crate::tests::processes::connected;
+use crate::tests::rabbit::Rabbit;
 use crate::tests::server::NatsServer;
 use crate::tests::world::Coordinator;
+
+/// What an App puts its events on.
+pub(crate) type Events = Arc<dyn Publishes + Send + Sync>;
 
 /// The other process, and what joins it to the scenario's own.
 pub(crate) struct Apart {
@@ -146,7 +151,8 @@ impl Coordinator {
     /// `runs` says, and `bus` carries their events. Its store publishes to the
     /// broker, if that is one, whoever is fed by it.
     pub(crate) fn configured_as(&mut self, runs: &str, bus: &str) {
-        let events = match bus {
+        let mut rabbit = None;
+        let events: Option<Events> = match bus {
             "the in-process bus" => None,
             "NATS" => {
                 let joined = match self.apps.bus.take() {
@@ -155,7 +161,11 @@ impl Coordinator {
                 };
                 let events = joined.this.events(self);
                 self.apps.bus = Some(joined);
-                Some(events)
+                Some(Arc::new(events))
+            }
+            "RabbitMQ" => {
+                let joined = rabbit.insert(Rabbit::joined_by(self));
+                Some(Arc::clone(&joined.this) as Events)
             }
             other => panic!("no such event bus: {other}"),
         };
@@ -164,11 +174,28 @@ impl Coordinator {
             "in another process" => Some(Apart::new(self)),
             other => panic!("handlers do not run {other}"),
         };
-        if let (Some(apart), Some(bus), Some(_)) = (&mut self.apps.apart, &self.apps.bus, &events) {
-            let feeds = bus.events_for(&mut apart.world);
-            apart.broker = Some(Arc::new(feeds));
+        if let (Some(apart), Some(_)) = (&mut self.apps.apart, &events) {
+            apart.broker = Some(match (&rabbit, &self.apps.bus) {
+                (Some(rabbit), _) => rabbit.events_for(&mut apart.world),
+                (None, bus) => {
+                    let bus = bus.as_ref().expect("a broker");
+                    Arc::new(bus.events_for(&mut apart.world))
+                }
+            });
         }
         self.hosted().publishes_to = events;
+    }
+
+    /// The handler `name` of `aggregate` was connected to its broker before now, which
+    /// keeps for it what comes from then on.
+    pub(crate) fn ran_apart(&mut self, name: &str, aggregate: &str) {
+        let time: Arc<dyn Time> = Arc::clone(&self.hosted().clock) as Arc<dyn Time>;
+        let apart = self.apart();
+        let feeds = apart.broker.clone().expect("a broker");
+        let scope = Scope::aggregate(aggregate);
+        let opened = feeds.open(name, &scope, time);
+        let opened = apart.world.hosted().block_outside(opened);
+        opened.map(drop).expect("connected");
     }
 
     /// The process that has the handlers.
