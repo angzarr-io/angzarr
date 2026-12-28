@@ -86,6 +86,11 @@ mod ends;
 #[path = "closing.test.rs"]
 mod closing;
 
+// An author's own tests, by the harness and a context of a root.
+#[cfg(test)]
+#[path = "harness.test.rs"]
+mod harness;
+
 // The generated clients, to an application of this program and of another.
 #[cfg(test)]
 #[path = "client.test.rs"]

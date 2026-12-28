@@ -283,3 +283,21 @@ fn a_delete_names_the_stream_of_its_root() {
     assert_eq!(request, wanted);
     assert_eq!(outputs[0].cover, wanted.stream);
 }
+
+/// Why: a test compares what a policy sends with what it should. The order is part of
+/// it, and an answer that names no stream is not one that sends nothing: it fails.
+#[test]
+fn outputs_are_equal_when_they_send_the_same_in_the_same_order() {
+    let bin = || InventoryRoot::of(Uuid::from_bytes([7; 16]));
+    let reserve = |sku: &str| ReserveStock { sku: sku.into() };
+    let new = Outputs::<Restocking>::new;
+    let both = || new().send(reserve("a")).send_to(bin(), StockCounted);
+    assert_eq!(both(), both());
+    assert_ne!(
+        both(),
+        new().send_to(bin(), StockCounted).send(reserve("a"))
+    );
+    assert_ne!(new().send(reserve("")), new());
+    assert!(format!("{:?}", both()).contains("ReserveStock"));
+    assert!(format!("{:?}", new().send(reserve(""))).contains("sku"));
+}

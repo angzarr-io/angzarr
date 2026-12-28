@@ -56,7 +56,7 @@ use super::catalog::Catalog;
 use super::check::{check, Arm, Checked, Input, Malformed};
 use super::handle::deletes::{is_named, Undeletable};
 use super::hatch::policy_of;
-use super::markup::{DomainMessage, PolicyContext, Received};
+use super::markup::{AggregateRoot, DomainMessage, PolicyContext, Received};
 use super::misconfigured::Misconfigured;
 use super::payload::{type_name, Payload};
 use crate::DiagnosticToWire as _;
@@ -534,6 +534,15 @@ impl Refused {
             cause,
             meta,
         }
+    }
+
+    /// A refusal for a callback's own unit tests, of what the first event of the
+    /// stream that `root` names led to. The callback is handed the command and its
+    /// refusal beside it.
+    pub fn about<R: AggregateRoot>(root: &R) -> Refused {
+        let trigger = PolicyContext::about(root).trigger().clone();
+        let (command, meta) = (CommandBook::default(), EventMeta::default());
+        Refused::new(command, Any::default(), trigger, meta)
     }
 
     /// The same, `event` having led to the command.

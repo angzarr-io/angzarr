@@ -57,7 +57,7 @@ use angzarr_router::error::CodedError;
 use angzarr_router::Deadline;
 
 use super::hatch::of_kind;
-use super::markup::{DomainMessage, PolicyContext, Received};
+use super::markup::{AggregateRoot, DomainMessage, PolicyContext, Received};
 use super::misconfigured::Misconfigured;
 use super::policy::{or_no_callback, Cause as Because, Refused};
 
@@ -77,6 +77,12 @@ impl ReactorContext {
     pub fn new(of: PolicyContext, key: Uuid) -> ReactorContext {
         let event = Some(Any::default());
         ReactorContext { of, key, event }
+    }
+
+    /// A context for a reactor's own unit tests: of the first event of the stream
+    /// that `root` names ([`PolicyContext::about`]).
+    pub fn about<R: AggregateRoot>(root: &R) -> ReactorContext {
+        ReactorContext::new(PolicyContext::about(root), root.uuid().clone())
     }
 
     /// The same, of `event`.

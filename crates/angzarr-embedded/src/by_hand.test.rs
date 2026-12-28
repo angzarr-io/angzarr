@@ -5,62 +5,16 @@
 use std::collections::BTreeSet;
 use std::future::Future;
 use std::sync::{Arc, Condvar, Mutex};
-use std::task::{Poll, Waker};
+use std::task::Poll;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use angzarr_ports::{BoxFuture, Spawn, Time, Timestamp};
+use angzarr_ports::manual_time::ManualTime;
+use angzarr_ports::{BoxFuture, Spawn};
 use tokio::sync::watch;
 
 use crate::v1::Cover;
 use crate::Settings;
-
-/// A time that stands still until it is moved.
-#[derive(Default)]
-pub(crate) struct ByHand(Mutex<Moved>);
-
-#[derive(Default)]
-struct Moved {
-    passed: Duration,
-    waiting: Vec<Waker>,
-}
-
-impl ByHand {
-    pub(crate) fn pass(&self, span: Duration) {
-        let waiting = {
-            let mut moved = self.0.lock().unwrap();
-            moved.passed += span;
-            std::mem::take(&mut moved.waiting)
-        };
-        waiting.into_iter().for_each(Waker::wake);
-    }
-}
-
-impl Time for ByHand {
-    fn sleep(&self, after: Duration) -> BoxFuture<'_, ()> {
-        let ends = self.steady().saturating_add(after);
-        Box::pin(std::future::poll_fn(move |cx| {
-            let mut moved = self.0.lock().unwrap();
-            if moved.passed >= ends {
-                return Poll::Ready(());
-            }
-            moved.waiting.push(cx.waker().clone());
-            Poll::Pending
-        }))
-    }
-
-    fn now(&self) -> Timestamp {
-        Timestamp::UNIX_EPOCH + self.steady()
-    }
-
-    fn steady(&self) -> Duration {
-        self.0.lock().unwrap().passed
-    }
-
-    fn draw(&self) -> f64 {
-        0.5
-    }
-}
 
 /// An executor that gives each task a thread of its own.
 #[derive(Default)]
@@ -162,7 +116,7 @@ impl Hold {
 /// The host of a test.
 #[derive(Clone, Default)]
 pub(crate) struct Host {
-    pub(crate) time: Arc<ByHand>,
+    pub(crate) time: Arc<ManualTime>,
     pub(crate) threads: Arc<Threads>,
 }
 

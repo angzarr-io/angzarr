@@ -7,12 +7,10 @@ use std::sync::Arc;
 
 use angzarr_embedded::markup::{AsyncProjector as _, ProjectionContext, Received};
 use angzarr_embedded::testing::{Attended, block_on_ready};
-use angzarr_embedded::v1::{
-    Cover, EventPage, EventRef, MetaEvent, Sequence, Uuid, event_page, meta_event,
-};
+use angzarr_embedded::v1::{Cover, EventPage, MetaEvent, Sequence, Uuid, event_page, meta_event};
 use angzarr_embedded::{
     Any, EventStore as _, Kernel, Policy as _, PositionKey, PositionStore as _, Purge as _,
-    Registry, Settings, StreamRef, Timestamp, Write,
+    Registry, Settings, StreamRef, Write,
 };
 
 use crate::adapters;
@@ -30,11 +28,11 @@ fn event(name: &str) -> Any {
 }
 
 fn policy_context() -> PolicyContext {
-    PolicyContext::new(EventRef::default(), root(), Timestamp::default())
+    PolicyContext::about(&WalletRoot::of(root()))
 }
 
 fn projection_context() -> ProjectionContext {
-    ProjectionContext::new(Cover::default(), 0, Timestamp::default())
+    ProjectionContext::about(&WalletRoot::of(root()))
 }
 
 /// `failure` names the event that no answer was written to.

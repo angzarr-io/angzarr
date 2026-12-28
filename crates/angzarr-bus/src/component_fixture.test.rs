@@ -4,7 +4,7 @@
 //! - [`Gated`]: each call waits on a gate the test opens, and what started,
 //!   finished or was dropped unfinished is recorded: so a test sees which
 //!   instance ran what, and when. Each book comes to what the test scripted.
-//! - [`ManualTime`]: the host's [`Time`], moved only by the test.
+//! - [`ManualTime`]: the host's time, moved only by the test.
 //! - [`Rig`]: the three together, with the signal that tells of streams.
 
 use angzarr_proto::time::TimeLimit;
@@ -17,7 +17,8 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use angzarr_ports::{BoxFuture, CommitSignal, Time, Timestamp, Touched};
+pub(crate) use angzarr_ports::manual_time::ManualTime;
+use angzarr_ports::{BoxFuture, CommitSignal, Touched};
 use angzarr_proto::google::rpc::Code;
 use angzarr_proto::v1::{Cover, Uuid};
 use angzarr_proto::CodedError;
@@ -287,80 +288,6 @@ impl Step for Gated {
                 outcome,
             }
         })
-    }
-}
-
-/// The host's time in a test: it stands still until the test moves it, and
-/// a sleep ends when it has moved that far since the sleep was made.
-#[derive(Default)]
-pub(crate) struct ManualTime {
-    state: Mutex<Moved>,
-}
-
-#[derive(Default)]
-struct Moved {
-    /// How far it has moved: what a sleep is measured on.
-    passed: Duration,
-    /// What the wall clock was set back by.
-    set_back: Duration,
-    asked: Vec<Duration>,
-    waiting: Vec<Waker>,
-}
-
-/// Where the clock stands when a test starts, so that it can be set back.
-const START: Duration = Duration::from_secs(1_000_000);
-
-impl ManualTime {
-    /// The spans slept for, in order.
-    pub(crate) fn asked(&self) -> Vec<Duration> {
-        locked(&self.state).asked.clone()
-    }
-
-    /// Time passes.
-    pub(crate) fn pass(&self, span: Duration) {
-        let waiting = {
-            let mut state = locked(&self.state);
-            state.passed += span;
-            std::mem::take(&mut state.waiting)
-        };
-        waiting.into_iter().for_each(Waker::wake);
-    }
-
-    /// The wall clock is set back, as an operator or NTP sets it; what sleeps
-    /// sleeps on.
-    pub(crate) fn set_back(&self, span: Duration) {
-        locked(&self.state).set_back += span;
-    }
-}
-
-impl Time for ManualTime {
-    fn sleep(&self, after: Duration) -> BoxFuture<'_, ()> {
-        let ends = {
-            let mut state = locked(&self.state);
-            state.asked.push(after);
-            state.passed.saturating_add(after)
-        };
-        Box::pin(std::future::poll_fn(move |cx| {
-            let mut state = locked(&self.state);
-            if state.passed >= ends {
-                return Poll::Ready(());
-            }
-            state.waiting.push(cx.waker().clone());
-            Poll::Pending
-        }))
-    }
-
-    fn now(&self) -> Timestamp {
-        let state = locked(&self.state);
-        Timestamp::UNIX_EPOCH + START + state.passed - state.set_back
-    }
-
-    fn steady(&self) -> Duration {
-        locked(&self.state).passed
-    }
-
-    fn draw(&self) -> f64 {
-        0.5
     }
 }
 

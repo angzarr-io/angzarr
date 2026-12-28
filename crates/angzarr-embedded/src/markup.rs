@@ -79,7 +79,9 @@ use std::sync::Arc;
 
 use angzarr_proto::v1::event_meta::Causation;
 use angzarr_proto::v1::{reason_args as args, AngzarrReason};
-use angzarr_proto::v1::{Cover, EventBook, EventMeta, EventRef, FactOrigin, StreamEnded, Uuid};
+use angzarr_proto::v1::{
+    Cover, EventBook, EventMeta, EventRef, FactOrigin, Sequence, StreamEnded, Uuid,
+};
 use angzarr_proto::{ids, payload, Any};
 use angzarr_router::cpb;
 use angzarr_router::error::{HandlerError, PayloadKind};
@@ -880,6 +882,16 @@ impl PolicyContext {
         PolicyContext::of(trigger, meta)
     }
 
+    /// A context for a policy's own unit tests: of the first event of the stream
+    /// that `root` names, its instant the Unix epoch.
+    pub fn about<R: AggregateRoot>(root: &R) -> Self {
+        let trigger = EventRef {
+            stream: Some(root.stream()),
+            sequence: Some(Sequence::at(0)),
+        };
+        PolicyContext::new(trigger, root.uuid().clone(), Timestamp::UNIX_EPOCH)
+    }
+
     /// The context of the event `trigger` names, delivered with `meta`:
     /// how the kernel builds it from the committed event.
     pub fn of(trigger: EventRef, meta: EventMeta) -> Self {
@@ -1160,6 +1172,12 @@ impl ProjectionContext {
             ..EventMeta::default()
         };
         ProjectionContext::of(stream, sequence, meta)
+    }
+
+    /// A context for a projector's own unit tests: of the first event of the stream
+    /// that `root` names, its instant the Unix epoch.
+    pub fn about<R: AggregateRoot>(root: &R) -> Self {
+        ProjectionContext::new(root.stream(), 0, Timestamp::UNIX_EPOCH)
     }
 
     /// The context of event `sequence` of `stream`, delivered with `meta`:

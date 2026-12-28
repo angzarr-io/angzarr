@@ -235,6 +235,7 @@ pub struct Outputs<M> {
 }
 
 /// One output, packed.
+#[derive(Clone, PartialEq, Debug)]
 struct Sent {
     aggregate: &'static str,
     root: Uuid,
@@ -266,6 +267,23 @@ impl<M> Default for Outputs<M> {
             sent: Vec::new(),
             failed: None,
             declared: PhantomData,
+        }
+    }
+}
+
+/// The same messages to the same streams, in the same order: what a test of a
+/// policy or a reactor compares its answer with.
+impl<M> PartialEq for Outputs<M> {
+    fn eq(&self, other: &Self) -> bool {
+        (&self.sent, &self.failed) == (&other.sent, &other.failed)
+    }
+}
+
+impl<M> std::fmt::Debug for Outputs<M> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.failed {
+            None => f.debug_list().entries(&self.sent).finish(),
+            Some(failed) => f.debug_tuple("Outputs").field(failed).finish(),
         }
     }
 }

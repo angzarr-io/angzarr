@@ -46,7 +46,7 @@
 //!
 //! - `memory`: [`memory::MemoryStore`], a real backend in memory, held to
 //!   every section of the suite: for tests, games, and anything that needs
-//!   no durability.
+//!   no durability. With it [`manual_time::ManualTime`], a clock that a test moves.
 //! - `contract`: the conformance suite, [`contract`] and
 //!   [`store_contract!`]. A store whose handles share nothing runs its
 //!   `base` section and leaves the shared-handles capability out
@@ -109,6 +109,8 @@ pub mod runtime_readiness;
 pub mod contract;
 #[cfg(feature = "faulty")]
 pub mod faulty;
+#[cfg(feature = "memory")]
+pub mod manual_time;
 #[cfg(feature = "memory")]
 pub mod memory;
 

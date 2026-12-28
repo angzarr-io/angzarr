@@ -6,6 +6,7 @@ use angzarr_proto::time::{SignedDuration, TimeLimit};
 use std::time::Duration;
 
 use angzarr_coordinator::{Exposure, Reach};
+use angzarr_ports::manual_time::ManualTime;
 use angzarr_ports::{BoxFuture, CommitSignal};
 use angzarr_proto::payload;
 use angzarr_proto::v1::{event_page, EventPage, Sequence, Uuid as WireUuid};
@@ -414,49 +415,6 @@ fn one_held() -> Follow {
     held(1, Duration::from_secs(3600))
 }
 
-/// The host's time as a test's own hand moves it: a wait ends when the test
-/// lets as long pass.
-#[derive(Default)]
-struct ByHand(std::sync::Mutex<Vec<(Duration, tokio::sync::oneshot::Sender<()>)>>);
-
-impl ByHand {
-    /// `span` passes: every wait begun that is no longer than it is over.
-    fn pass(&self, span: Duration) {
-        let mut waits = self.0.lock().unwrap();
-        let begun = std::mem::take(&mut *waits);
-        let (over, left): (Vec<_>, Vec<_>) =
-            begun.into_iter().partition(|(after, _)| *after <= span);
-        *waits = left;
-        for (_, over) in over {
-            let _ = over.send(());
-        }
-    }
-}
-
-impl Time for ByHand {
-    fn sleep(&self, after: Duration) -> BoxFuture<'_, ()> {
-        let (over, passed) = tokio::sync::oneshot::channel();
-        self.0.lock().unwrap().push((after, over));
-        Box::pin(async move {
-            if passed.await.is_err() {
-                std::future::pending::<()>().await;
-            }
-        })
-    }
-
-    fn now(&self) -> angzarr_ports::Timestamp {
-        angzarr_ports::Timestamp::UNIX_EPOCH
-    }
-
-    fn steady(&self) -> Duration {
-        Duration::ZERO
-    }
-
-    fn draw(&self) -> f64 {
-        0.5
-    }
-}
-
 /// A gate of one caller, who owns every stream until it is revoked, or until
 /// they are taken away.
 #[derive(Clone, Default)]
@@ -494,7 +452,7 @@ async fn subscribed<G: Gate<Identity = ()> + 'static>(
     gate: G,
     request: SubscribeRequest,
 ) -> Subscribed<G> {
-    let (held, time) = (Arc::new(Held::default()), Arc::new(ByHand::default()));
+    let (held, time) = (Arc::new(Held::default()), Arc::new(ManualTime::default()));
     let commits = reads.commits.clone();
     let coordinator = angzarr_coordinator::Coordinator::new((), reads, gate);
     let edge = Edge::new(Arc::new(coordinator), held.clone(), time.clone()).with_follow(one_held());
@@ -512,7 +470,7 @@ async fn subscribed<G: Gate<Identity = ()> + 'static>(
 
 struct Subscribed<G: Gate> {
     edge: Edge<(), Paged, G>,
-    time: Arc<ByHand>,
+    time: Arc<ManualTime>,
     commits: CommitSignal,
     stream: super::Answers,
     task: BoxFuture<'static, ()>,
