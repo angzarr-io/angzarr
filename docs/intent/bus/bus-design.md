@@ -319,6 +319,14 @@ every failed one raises an alert.
 within the limits of age and amount that the platform sets. [NATS](../../prior-art.md#nats) and RabbitMQ are the first; others are added
 as they are needed, and each passes the same shared tests.
 
+**How events reach a broker.** The process that has the store runs a *publisher* beside its handlers: one more reader of every stream, with a
+position in each, which says what the broker has. It is told of each commit as they are, with its events, so no call waits for the
+broker and the event store is read only for a gap. While the broker is away it tries on, and gives nothing up: every event is sent in its stream's
+order once the broker is back. After a crash what was not sent goes out with the stream's next event, or as an operator has the publisher
+backfilled, by its name, `angzarr.publisher` `[proposed]`. An event sent before the position was saved is sent again, and dropped by the broker or by the handler's position.
+The event is sent in its current form. One that cannot be brought to it, or that is larger than the broker takes, is announced without its
+content, and its handler reads it from the event store.
+
 **When a broker is told "done"** *(planned)*. Only when the event is handled. Otherwise the answer is no (a nack), and the
 broker brings the event again, up to its own limit; then it goes on the broker's DLQ. That holds for an event that failed, one too damaged to read, one of a
 suspended handler, one of an aggregate that only a newer copy of the handler reads, and one that waits behind a failed event. For the last, the failed event is read from the event store and tried

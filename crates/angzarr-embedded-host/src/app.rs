@@ -204,7 +204,6 @@ impl<R: Stores> App<R> {
             logic_within: Some(crate::builder::LOGIC_WITHIN),
             components_within: BTreeMap::new(),
             start_times: BTreeMap::new(),
-            publish: None,
             put_back_after: None,
             room: crate::door::ROOM,
         }

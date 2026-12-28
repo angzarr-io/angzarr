@@ -1,197 +1,339 @@
-//! Why: the live feed carries what the store committed, and only that, in
-//! commit order; a broker that will not take a publish never undoes or
-//! fails the commit, since the store holds what it did not take. A publish
-//! that fails is retried as the kernel retries, then reported (the owner's
-//! ruling).
+//! Why: other processes hear of a commit by the broker alone. What is committed
+//! reaches it once the store has it, each stream in order, however long it is away,
+//! and nobody who writes waits for it. What the publisher's position is worth over a
+//! crash is angzarr-bus's tests'; over a real server, angzarr-bus-nats's.
+//!
+//! The clock is tokio's, stopped: it moves only when every task waits.
 
-use crate::toys::Declares as _;
-use crate::Settings;
-use angzarr_proto::time::SignedDuration;
-use std::sync::Arc;
-use std::sync::Mutex;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use angzarr_ports::memory::MemoryStore;
-use angzarr_ports::metrics::Recorder as Measured;
+use angzarr_bus::{Outcome, Report};
+use angzarr_ports::faulty::FaultyStore;
+use angzarr_ports::metrics::Recorder;
+use angzarr_ports::BoxFuture;
+use angzarr_proto_transport_distributed::v1::CatchUpOutcome;
+use coded_diagnostic::Diagnostic;
 
-use crate::testing::Ready as _;
-use crate::toys::{
-    at, command, cover, opened, pages, registry, Account, AccountCmd, Bookkeeping, BrokerDown,
-    Edit as _,
-};
-use crate::v1::Cover;
-use crate::{Kernel, Payload as _};
+use super::PUBLISHER;
+use crate::angzarr_router::{cpb, error::CodedError, Deadline};
+use crate::event_handler::tests::{account, Books, Scripted, View, World};
+use crate::event_handlers::tests::reads;
+use crate::toys::prelude::*;
+use crate::toys::{self, ledger_root, registry, BrokerDown, Named};
+use crate::v1::{event_page::Body, Cover, EventPage, Sequence};
+use crate::{pack, Any, Misconfigured, OnRetryable, Registry, Settings};
 
-/// A broker that records what it is given, and whether the store held each
-/// page when it was published.
-struct Recorder {
-    store: Arc<MemoryStore>,
-    failing: bool,
-    published: Mutex<Vec<(Cover, Vec<u64>, bool)>>,
+const HOUR: Duration = Duration::from_secs(3600);
+
+/// A broker: what it took, in order, and whether it takes anything.
+#[derive(Clone, Default)]
+struct Broker(Arc<Mutex<Holds>>);
+
+#[derive(Default)]
+struct Holds {
+    taken: Vec<(Cover, EventPage)>,
+    /// It refuses so many tries first.
+    refuses: usize,
+    /// It does not answer.
+    hangs: bool,
 }
 
-impl Recorder {
-    fn new(store: &Arc<MemoryStore>, failing: bool) -> Recorder {
-        Recorder {
-            store: Arc::clone(store),
-            failing,
-            published: Mutex::default(),
-        }
+impl Broker {
+    fn refusing(tries: usize) -> Broker {
+        let broker = Broker::default();
+        broker.0.lock().unwrap().refuses = tries;
+        broker
     }
 
-    fn published(&self) -> Vec<(Cover, Vec<u64>, bool)> {
-        self.published.lock().unwrap().clone()
+    fn hangs(&self, hangs: bool) {
+        self.0.lock().unwrap().hangs = hangs;
+    }
+
+    /// The events of `stream` that it took.
+    fn pages_of(&self, stream: &Cover) -> Vec<EventPage> {
+        let holds = self.0.lock().unwrap();
+        let of = holds.taken.iter().filter(|(on, _)| on == stream);
+        of.map(|(_, page)| page.clone()).collect()
+    }
+
+    fn sequences_of(&self, stream: &Cover) -> Vec<u64> {
+        let pages = self.pages_of(stream);
+        pages.iter().map(EventPage::plain_sequence).collect()
     }
 }
 
-impl angzarr_bus::Publish for Recorder {
+impl angzarr_bus::Publish for Broker {
     type Error = BrokerDown;
 
-    fn publish<'a>(
+    async fn publish<'a>(
         &'a self,
         stream: &'a Cover,
-        published: &'a [crate::v1::EventPage],
-    ) -> impl std::future::Future<Output = Result<(), Self::Error>> + angzarr_ports::MaybeSend + 'a
-    {
-        let held = pages(&self.store, stream);
-        let committed = (published.iter()).all(|page| held.contains(page));
-        let sequences = published.iter().map(|page| page.plain_sequence()).collect();
-        (self.published.lock().unwrap()).push((stream.clone(), sequences, committed));
-        std::future::ready(match self.failing {
-            true => Err(BrokerDown::at(
-                published
-                    .first()
-                    .map_or(0, crate::v1::EventPage::plain_sequence),
-            )),
-            false => Ok(()),
-        })
+        pages: &'a [EventPage],
+    ) -> Result<(), BrokerDown> {
+        while self.0.lock().unwrap().hangs {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        let mut holds = self.0.lock().unwrap();
+        if holds.refuses > 0 {
+            holds.refuses -= 1;
+            return Err(BrokerDown::at(pages[0].plain_sequence()));
+        }
+        let taken = pages.iter().map(|page| (stream.clone(), page.clone()));
+        holds.taken.extend(taken.collect::<Vec<_>>());
+        Ok(())
     }
 }
 
-fn deposit() -> crate::v1::CommandBook {
-    command(cover("account", 1), AccountCmd::Deposit(5).into_any()).id(7)
+/// An application of the account, publishing to `broker`.
+fn publishing(broker: &Broker, set: impl FnOnce(Settings) -> Settings) -> World {
+    let to = Arc::new(broker.clone());
+    World::new(registry(), |settings| set(settings.publish_to(to)))
+}
+
+fn deposited(cents: i64) -> Any {
+    pack(&toys::account::Deposited { cents })
 }
 
 fn ledger() -> Cover {
     Cover {
         aggregate: "ledger".to_string(),
-        root: Some(crate::toys::ledger_root()),
+        root: Some(ledger_root()),
         edition: None,
     }
 }
 
-#[test]
-fn every_step_is_published_after_its_commit_in_commit_order() {
+/// Why: a broker that is slow, or hangs, must cost no caller and no other handler
+/// anything: their commit is the store's. It has each event, a policy's step's too,
+/// whole and in its stream's order, once it answers.
+#[tokio::test(start_paused = true)]
+async fn nobody_who_writes_waits_for_the_broker_which_has_each_stream_in_order() {
+    let (broker, policy) = (Broker::default(), Scripted::default());
     let mut registry = registry();
-    registry.declared_policy(Bookkeeping).unwrap();
-    let registry = Arc::new(registry);
-    let store = Arc::new(MemoryStore::new());
-    opened(&store, &registry, 1, 0);
-    let recorder = Arc::new(Recorder::new(&store, false));
-    let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone()).publish_to(recorder.clone()),
-    ));
-    let account_head = pages(&store, &cover("account", 1)).len() as u64;
-    kernel
-        .handle::<Account, _>(&store, deposit(), at(30))
-        .ready()
-        .unwrap();
-    let ledger_head = pages(&store, &ledger()).len() as u64;
+    registry.component_policy(Books(policy)).unwrap();
+    let to = Arc::new(broker.clone());
+    let world = World::new(registry, |settings| settings.publish_to(to));
+    let handlers = world.running().await;
+    broker.hangs(true);
+    let began = tokio::time::Instant::now();
+    for n in 1..=3 {
+        world.commit(n).await;
+    }
+    assert_eq!(began.elapsed(), Duration::ZERO, "no caller waited");
+    let waited = tokio::time::timeout(HOUR, handlers.quiet()).await;
+    assert!(waited.is_err(), "the broker is at the first");
     assert_eq!(
-        recorder.published(),
-        [
-            (cover("account", 1), vec![account_head], true),
-            (ledger(), vec![ledger_head - 1], true),
-        ],
-        "the command's events, then its policy step's, each once committed"
+        pages(&*world.store, &ledger()).len(),
+        3,
+        "the policy went on"
     );
-}
+    assert_eq!(broker.pages_of(&account()), []);
 
-/// Waits that end at once, each kept; no jitter.
-#[derive(Default)]
-struct Waits(Mutex<Vec<Duration>>);
-
-impl crate::Time for Waits {
-    fn sleep(&self, backoff: Duration) -> angzarr_ports::BoxFuture<'_, ()> {
-        self.0.lock().unwrap().push(backoff);
-        Box::pin(std::future::ready(()))
-    }
-
-    fn draw(&self) -> f64 {
-        0.0
-    }
-
-    fn now(&self) -> crate::Timestamp {
-        crate::Timestamp::UNIX_EPOCH
-    }
-
-    fn steady(&self) -> Duration {
-        Duration::ZERO
+    broker.hangs(false);
+    handlers.quiet().await;
+    for stream in [account(), ledger()] {
+        assert_eq!(broker.pages_of(&stream), pages(&*world.store, &stream));
     }
 }
 
-/// Why: the kernel hands the store port its own seams, so a publish the
-/// broker refuses is retried with the kernel's retry settings, waited out
-/// on the kernel's timer, and, given up, logged and counted through the
-/// kernel's metrics; and the commit stands.
-#[test]
-fn a_publish_the_broker_refuses_leaves_the_commit_standing_and_is_reported_through_the_kernel() {
-    let registry = Arc::new(registry());
-    let store = Arc::new(MemoryStore::new());
-    opened(&store, &registry, 1, 0);
-    let recorder = Arc::new(Recorder::new(&store, true));
-    let (waits, measured) = (Arc::new(Waits::default()), Arc::new(Measured::new()));
-    let retry = crate::OnRetryable {
-        max_retries: 1,
-        backoff: crate::Backoff {
-            initial: SignedDuration::from_millis(5),
-            jitter: 0.0,
-            ..crate::OnRetryable::default().backoff
-        },
-        ..crate::OnRetryable::default()
-    };
-    let kernel = crate::testing::Attended::new(Kernel::new(
-        Settings::new(registry.clone())
-            .publish_to(recorder.clone())
-            .on_retryable(retry)
-            .time_with(waits.clone())
-            .metrics(measured.clone()),
-    ));
-    let before = pages(&store, &cover("account", 1)).len();
-    let logged = crate::testing::Logged::new();
-    let handled = tracing::dispatcher::with_default(&logged.dispatch(), || {
-        kernel
-            .handle::<Account, _>(&store, deposit(), at(30))
-            .ready()
+/// Why (C-1506, ruling 36): an outage outlasts any count of tries, and an event
+/// given up in it would never reach a handler whose stream has no other. Each failed
+/// try is told and counted, an alert once the quick ones are spent; it is no
+/// failure of the event, so nothing is on the DLQ. The other stream is not held up
+/// by its neighbour's place in the line, and all goes on by itself.
+#[tokio::test(start_paused = true)]
+async fn an_outage_is_waited_out_told_and_leaves_no_dead_letter() {
+    let (broker, measured) = (Broker::refusing(5), Arc::new(Recorder::new()));
+    let world = publishing(&broker, |settings| {
+        settings
+            .metrics(measured.clone())
+            .on_retryable(OnRetryable::default())
     });
-    assert!(handled.is_ok(), "the commit stands");
-    assert_eq!(pages(&store, &cover("account", 1)).len(), before + 1);
-    assert_eq!(recorder.published().len(), 2, "tried, and tried again");
-    assert_eq!(*waits.0.lock().unwrap(), [Duration::from_millis(5)]);
-    let given_up = logged.of(crate::log::PUBLISH);
-    assert_eq!(given_up.len(), 1, "{given_up:?}");
-    assert_eq!(given_up[0].field(crate::log::ATTEMPTS), Some("2"));
-    assert_eq!(measured.publish_failures("account", BrokerDown::CODE), 1);
+    let heard = Arc::new(Mutex::new(Vec::new()));
+    let told = Arc::clone(&heard);
+    let handlers = (world.telling(Arc::new(move |report: &Report<'_>| {
+        let Report::Failed(failed) = report else {
+            panic!("it is never suspended");
+        };
+        let of = (failed.subscription.clone(), failed.stream.clone());
+        let what = (
+            failed.sequence,
+            Diagnostic::code(&failed.cause).to_string(),
+            failed.outcome,
+        );
+        told.lock().unwrap().push((of, what));
+    })))
+    .await;
+    for n in 1..=3 {
+        world.commit(n).await;
+    }
+    handlers.quiet().await;
+    assert_eq!(broker.sequences_of(&account()), [0, 1, 2]);
+    assert_eq!(world.letters(), []);
+    let quick = OnRetryable::default().max_retries;
+    let each = (1..=5).map(|tries| {
+        let alert = tries > quick;
+        let of = (PUBLISHER.to_string(), account());
+        let what = (
+            Some(0),
+            BrokerDown::CODE.to_string(),
+            Outcome::Held { alert },
+        );
+        (of, what)
+    });
+    assert_eq!(*heard.lock().unwrap(), each.collect::<Vec<_>>());
+    assert_eq!(measured.publish_failures("account", BrokerDown::CODE), 5);
 }
 
-/// Why: the kernel holds a broker as `&dyn Publishes`, so the broker's
+/// Why (ruling 442, C-1477): a store that was read for every event published would
+/// be read as often as it is written. What the publisher was told of comes with its
+/// commit. What a crash left is behind its position: it goes out before the
+/// stream's next event, or as an operator asks, and that alone is read.
+#[tokio::test(start_paused = true)]
+async fn the_store_is_read_only_for_what_a_crash_left_unsent() {
+    let broker = Broker::refusing(usize::MAX);
+    let world = publishing(&broker, |settings| settings);
+    let store = Arc::new(FaultyStore::new(Arc::clone(&world.store)));
+    let handlers = world.running_over(&store).await;
+    let read = reads(&store);
+    world.commit(1).await;
+    world.commit(2).await;
+    let waited = tokio::time::timeout(HOUR, handlers.quiet()).await;
+    assert!(waited.is_err(), "it goes on trying");
+    assert_eq!(
+        read.load(Ordering::SeqCst),
+        0,
+        "its events came with their commits"
+    );
+    // The process ends.
+    drop(handlers);
+    broker.0.lock().unwrap().refuses = 0;
+
+    let handlers = world.running_over(&store).await;
+    world.commit(3).await;
+    handlers.quiet().await;
+    assert_eq!(broker.sequences_of(&account()), [0, 1, 2]);
+    assert_eq!(read.load(Ordering::SeqCst), 1, "the two that were left");
+    assert_eq!(world.position(PUBLISHER), 3);
+}
+
+/// Why (C-1477): a stream that is never written again has no next event to bring what
+/// a crash left with it, so an operator can ask for it, by the publisher's name.
+#[tokio::test(start_paused = true)]
+async fn an_operator_has_what_a_crash_left_sent() {
+    let broker = Broker::default();
+    let world = publishing(&broker, |settings| settings);
+    world.commit(1).await;
+    let _handlers = world.running().await;
+    assert_eq!(world.catch_up(PUBLISHER).await, [CatchUpOutcome::CaughtUp]);
+    assert_eq!(broker.sequences_of(&account()), [0]);
+
+    let nowhere = World::new(registry(), |settings| settings);
+    let every = crate::toys::every_behind();
+    let asked = (nowhere.kernel).catch_up(&*nowhere.store, PUBLISHER, every);
+    let refused = asked.await.err().map(|refused| refused.to_string());
+    let said = "ANGZARR_REASON_COMPONENT_NOT_FOUND component=angzarr.publisher";
+    assert_eq!(refused.as_deref(), Some(said));
+}
+
+/// Why: a handler in another process has no upcaster of this store's aggregates, so
+/// it would be given an old event in a form that it does not know. One that cannot
+/// be put in its present form holds nothing up: its handler is told of it, reads it
+/// here, and meets the failure at that event alone.
+#[tokio::test(start_paused = true)]
+async fn an_old_event_is_sent_in_its_present_form_or_announced() {
+    let old = pack(&toys::account::v0::Credited { euros: 2 });
+    let damaged = Any {
+        value: vec![0xff].into(),
+        ..old.clone()
+    };
+    let page = |sequence, event| EventPage {
+        sequence: Some(Sequence::at(sequence)),
+        body: Some(Body::Event(event)),
+        ..EventPage::default()
+    };
+    let stored = [page(0, old), page(1, damaged), page(2, deposited(7))];
+    let broker = Broker::default();
+    let mut upcasts = Registry::new();
+    toys::register::<toys::Account>(&mut upcasts, toys::account_upcaster()).unwrap();
+    let to = Arc::new(broker.clone());
+    let world = World::new(upcasts, |settings| settings.publish_to(to));
+    let handlers = world.running().await;
+    let stream = account();
+    let write = Write::append("account", sref(&stream), 0, &stored);
+    world.store.write(write).await.expect("written");
+    handlers.quiet().await;
+    let [present, _, last] = &stored;
+    let present = EventPage {
+        body: Some(Body::Event(deposited(200))),
+        ..present.clone()
+    };
+    let sent = [present, stored[1].announced(), last.clone()];
+    assert_eq!(broker.pages_of(&stream), sent);
+}
+
+/// Why (the bus's "Deletes"): a handler in another process forgets a stream only if
+/// it is told of its delete, as of any event. What had not been sent is gone, and is
+/// waited for by nothing.
+#[cfg(feature = "purge")]
+#[tokio::test(start_paused = true)]
+async fn a_delete_is_sent_as_any_event_and_waits_for_nothing_it_took() {
+    let broker = Broker::refusing(2);
+    let world = publishing(&broker, |settings| settings);
+    let handlers = world.running().await;
+    world.commit(1).await;
+    world.commit(2).await;
+    let (stream, request) = (account(), toys::command_id(40));
+    let purged = (world.kernel).purge(&*world.store, sref(&stream), 2, &request, toys::at(40));
+    assert_eq!(purged.await, Ok(2));
+    handlers.quiet().await;
+    assert_eq!(broker.sequences_of(&stream), [2]);
+    assert_eq!(broker.pages_of(&stream), pages(&*world.store, &stream));
+}
+
+/// Why: the publisher keeps its positions by a name, as a handler does. A component
+/// of that name would share them, and each would skip what the other had.
+#[test]
+fn no_component_can_have_the_publishers_name() {
+    struct Taken(View);
+    impl Named for Taken {
+        fn name(&self) -> &str {
+            PUBLISHER
+        }
+    }
+    impl cpb::ProjectorService for Taken {
+        fn project<'a>(
+            &'a self,
+            request: &'a cpb::ProjectRequest,
+            within: Deadline,
+        ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
+            self.0.project(request, within)
+        }
+    }
+    let taken = Taken(View(Scripted::default()));
+    let refused = registry().handler_projector(&["account"], taken).err();
+    let duplicate = Misconfigured::DuplicateComponent {
+        component: PUBLISHER.to_string(),
+    };
+    assert_eq!(refused, Some(duplicate));
+}
+
+/// Why: the settings hold a broker as `&dyn Publishes`, so the broker's
 /// typed error is erased there, once; erased, it keeps what its reader
 /// needs: its code and args (the report's reason and error) and its
 /// `source` chain (the client library's own error under it).
 #[test]
 fn a_brokers_error_is_erased_with_its_code_args_and_source() {
     let store = Arc::new(MemoryStore::new());
-    opened(&store, &Arc::new(registry()), 1, 0);
-    let account = cover("account", 1);
-    let committed = pages(&store, &account);
-    let recorder = Recorder::new(&store, true);
-    let publishes: &dyn crate::Publishes = &recorder;
+    crate::toys::opened(&store, &Arc::new(registry()), 1, 0);
+    let committed = pages(&store, &account());
+    let broker = Broker::refusing(1);
+    let publishes: &dyn crate::Publishes = &broker;
+    let account = account();
     let failed = publishes.publish_committed(&account, &committed).ready();
     let failure = failed.expect_err("the broker refused");
-    assert_eq!(
-        coded_diagnostic::Diagnostic::code(&*failure),
-        BrokerDown::CODE
-    );
+    assert_eq!(Diagnostic::code(&*failure), BrokerDown::CODE);
     assert_eq!(failure.to_string(), "toy-broker-down sequence=0");
     let source = std::error::Error::source(&*failure).map(ToString::to_string);
     assert_eq!(source.as_deref(), Some("connection refused"));

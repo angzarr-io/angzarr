@@ -162,6 +162,8 @@ struct Script<S> {
     /// Test writes made.
     probes: u32,
     hooks: Vec<Hook<S>>,
+    /// What the next write's answer waits for.
+    late: Option<crate::BoxFuture<'static, ()>>,
     writes: Vec<WriteRecord>,
     attempts: u32,
     reads: u32,
@@ -188,6 +190,7 @@ impl<S> Default for Script<S> {
             refusing: None,
             probes: 0,
             hooks: Vec::new(),
+            late: None,
             writes: Vec::new(),
             attempts: 0,
             reads: 0,
@@ -203,6 +206,17 @@ impl<S> Default for Script<S> {
             failing_passing: 0,
         }
     }
+}
+
+/// `written`, once `late` has ended.
+async fn late_after(
+    written: Result<Written, StoreError>,
+    late: Option<crate::BoxFuture<'static, ()>>,
+) -> Result<Written, StoreError> {
+    if let Some(until) = late {
+        until.await;
+    }
+    written
 }
 
 /// `inner`, failing what a test says. Clones share the one store
@@ -308,6 +322,12 @@ impl<S> FaultyStore<S> {
             skip: nth.max(1) - 1,
             run: Box::new(meanwhile),
         });
+    }
+
+    /// The next write is answered once `until` has ended, and lands before: whoever
+    /// is told of a commit may be done with it before its writer goes on.
+    pub fn answer_late(&self, until: impl std::future::Future<Output = ()> + Send + 'static) {
+        self.script().late = Some(Box::pin(until));
     }
 
     /// Whether every interleaving set to run `at` has run.
@@ -507,7 +527,8 @@ impl<S: crate::Store> crate::Store for FaultyStore<S> {
 
 impl<S: EventStore> EventStore for FaultyStore<S> {
     async fn write(&self, write: Write<'_>) -> Result<Written, StoreError> {
-        self.scripted_write(write, None).await
+        let late = self.script().late.take();
+        late_after(self.scripted_write(write, None).await, late).await
     }
 
     /// The store underneath's hooked write, faulted as [`EventStore::write`]
@@ -517,7 +538,8 @@ impl<S: EventStore> EventStore for FaultyStore<S> {
         write: Write<'_>,
         hook: &dyn crate::WriteLockHook,
     ) -> Result<Written, StoreError> {
-        self.scripted_write(write, Some(hook)).await
+        let late = self.script().late.take();
+        late_after(self.scripted_write(write, Some(hook)).await, late).await
     }
 
     /// The store underneath's lock wait.

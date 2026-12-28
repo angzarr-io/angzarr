@@ -38,7 +38,6 @@
 use angzarr_proto::v1::{Cover, EventMeta, EventPage, Snapshot, Uuid};
 
 use super::log;
-use super::publish::Publishing;
 use super::snapshot_policy::StepState;
 use super::state_cache::StateCache;
 
@@ -61,19 +60,13 @@ pub use angzarr_ports::Purge;
 /// `None`, a step's write as one [`Write`].
 pub(crate) struct StorePort<'s, S> {
     store: &'s S,
-    /// Where a step's committed events are published, if anywhere.
-    publish: Option<Publishing<'s>>,
     /// The streams' latest states, when the kernel keeps them.
     cache: Option<&'s StateCache>,
 }
 
 impl<'s, S> StorePort<'s, S> {
-    pub(crate) fn new(store: &'s S, publish: Option<Publishing<'s>>) -> StorePort<'s, S> {
-        StorePort {
-            store,
-            publish,
-            cache: None,
-        }
+    pub(crate) fn new(store: &'s S) -> StorePort<'s, S> {
+        StorePort { store, cache: None }
     }
 
     /// This port, keeping the streams' latest states in `cache`.
@@ -108,36 +101,13 @@ impl<'s, S> StorePort<'s, S> {
             cache.forget(stream);
         }
     }
-
-    /// `pages`, just committed on `stream`, published, when the kernel
-    /// publishes ([`Publishing::committed`]: a failed publish retried as
-    /// the kernel retries). The commit stands whatever the publish
-    /// answers, so here is where a publish given up is decided, and
-    /// reported, once: logged ([`log::publish_given_up`]) and counted
-    /// (`Metrics::publish_failed`). Its events still reach a handler
-    /// from the store (`crate::publish`).
-    async fn published(&mut self, stream: &Cover, pages: &[EventPage]) {
-        let (Some(publishing), Some(first), Some(last)) =
-            (self.publish, pages.first(), pages.last())
-        else {
-            return;
-        };
-        if let Err(given_up) = publishing.committed(stream, pages).await {
-            let sequences = (first.plain_sequence(), last.plain_sequence());
-            let failure = &*given_up.failure;
-            log::publish_given_up(stream, sequences, given_up.attempts, failure);
-            (publishing.metrics).publish_failed(&stream.aggregate, failure.code());
-        };
-    }
 }
 
 impl<S: Store> StorePort<'_, S> {
     /// One step's write: `pages` to `stream` at `expected`, as the stream's
     /// aggregate's, with the state they leave it in when it is due to be
     /// stored; once it lands, that state kept in the cache (never before:
-    /// a refused write leaves the cache as it was) and the pages published (when the kernel
-    /// publishes, [`crate::Publishes`]: retried, and reported once given
-    /// up, the write standing). Refused as too large with a snapshot in it, it
+    /// a refused write leaves the cache as it was). Refused as too large with a snapshot in it, it
     /// is made once more without, on the same condition, and the snapshot's
     /// absence logged ([`log::snapshot_left_out`]). Answers the stream's new
     /// length.
@@ -171,8 +141,6 @@ impl<S: Store> StorePort<'_, S> {
         };
         let stored = due.map(Snapshot::plain_sequence).or(state.since);
         self.keep_state(stream, state.snapshot, stored);
-        // Committed: the write stands whatever the publish answers.
-        self.published(stream, pages).await;
         Ok(written.next_sequence.unwrap_or(expected))
     }
 
@@ -186,8 +154,7 @@ impl<S: Store> StorePort<'_, S> {
             .await
     }
 
-    /// [`Purge::purge`] of `stream`, and what a commit leads to: the state kept
-    /// of it is forgotten, and the mark it left published. Without the `purge`
+    /// [`Purge::purge`] of `stream`: the state kept of it is forgotten. Without the `purge`
     /// feature it is refused, the store not asked, and the code that removes
     /// history is not compiled in.
     #[cfg(feature = "purge")]
@@ -203,10 +170,6 @@ impl<S: Store> StorePort<'_, S> {
         let at = StreamRef::try_from(stream)?;
         let removed = self.store.purge(at, expected, meta).await?;
         self.forget_state(stream);
-        if removed > 0 {
-            let mark = angzarr_ports::tombstone::page(expected, meta.clone());
-            self.published(stream, &[mark]).await;
-        }
         Ok(removed)
     }
 
@@ -261,7 +224,3 @@ impl<S: Store> StorePort<'_, S> {
         self.store.position(PositionKey { handler, stream }).await
     }
 }
-
-#[cfg(test)]
-#[path = "store.test.rs"]
-mod tests;

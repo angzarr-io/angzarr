@@ -6,12 +6,17 @@ use angzarr_ports::{MaybeSend, MaybeSync};
 use angzarr_proto::v1::{Cover, EventPage};
 
 /// Puts committed events on the live feed other processes hear of a commit
-/// by. Whatever triggers a publish is the caller's and not the port's: the
-/// kernel, right after its commit, or a [`Publisher`](crate::event_hub::Publisher)
-/// that follows the store. A commit is in the store before it is published, so
-/// a publish that fails, or never happens (a crash between the two), loses
-/// nothing: a handler reaches the event from the store when a later one of its
-/// stream arrives.
+/// by. A [`Publisher`](crate::event_hub::Publisher) that follows the store calls
+/// it, never the step that commits. A commit is in the store before it is
+/// published, so a publish that fails, or never happens (a crash between the
+/// two), loses nothing: a handler reaches the event from the store when a later
+/// one of its stream arrives.
+///
+/// **An event announced.** A page may have a sequence and no content
+/// ([`EventPage::announced`]): it says that the event is there, and its driver
+/// brings it as a [`Notice`](crate::event_hub::Notice) with no page, so that its
+/// handler reads it from its source. A driver announces so by itself an event that
+/// is larger than its broker takes.
 pub trait Publish: MaybeSend + MaybeSync {
     /// Why it failed.
     type Error;

@@ -149,11 +149,10 @@ const PENDING_REMOTE_FEED: Tag = Tag {
         "piece K6 (gRPC's feed): no handler in another process is fed by a coordinator's stream yet",
 };
 
-/// Events a broker could not be sent, kept and published in order when it
-/// is back.
-const PENDING_PUBLISH_OUTBOX: Tag = Tag {
-    name: "pending_publish_outbox",
-    why: "piece C2 (PublishOutbox): events a broker did not take are not kept",
+/// A scenario's row over RabbitMQ.
+const PENDING_RABBITMQ: Tag = Tag {
+    name: "pending_rabbitmq",
+    why: "this runner has no RabbitMQ server; the row over NATS holds the publisher to the same",
 };
 
 /// A build without the feature `purge`.
@@ -476,7 +475,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2288", UNBOUND_STORE_AWAY),
     ("C-1540", PENDING_HOLDS),
     ("C-1549", PENDING_HOLDS),
-    ("C-1506", PENDING_PUBLISH_OUTBOX),
+    ("C-1506#2", PENDING_RABBITMQ),
     ("C-2305", PENDING_CURRENT_TYPES_GO_ON),
     // handler_sources.feature
     ("C-1452", PENDING_REMOTE_FEED),

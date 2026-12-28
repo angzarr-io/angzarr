@@ -80,7 +80,7 @@ fn root_of(stream: &Cover) -> u8 {
     root.value[0]
 }
 
-fn page(sequence: u64) -> EventPage {
+pub fn page(sequence: u64) -> EventPage {
     EventPage {
         sequence: Some(Sequence::at(sequence)),
         body: Some(event_page::Body::Event(Any {
@@ -191,7 +191,11 @@ impl World {
 
     /// The same, a publish waiting `answer` for the server's answer.
     pub async fn answered_within(answer: Duration, settings: Settings) -> World {
-        let server = NatsServer::start();
+        World::on(NatsServer::start(), answer, settings).await
+    }
+
+    /// The same, on `server`.
+    pub async fn on(server: NatsServer, answer: Duration, settings: Settings) -> World {
         let door = Door::to(&server).await;
         let (client, is_up) = connected(door.url()).await;
         let context = jetstream::context::ContextBuilder::new()
@@ -242,9 +246,16 @@ impl World {
         let head = EventStore::head(store, stream.at()).await.expect("read");
         let sequences = head.next_sequence..head.next_sequence + count;
         let pages: Vec<EventPage> = (sequences.clone().map(page)).collect();
-        let write = Write::append(LEDGER, stream.at(), sequences.start, &pages);
-        store.write(write).await.expect("committed");
+        self.append(root, &pages).await;
         sequences
+    }
+
+    /// `pages`, the next on the stream of `root`, committed.
+    pub async fn append(&self, root: u8, pages: &[EventPage]) {
+        let stream = StreamKey::try_from(&ledger(root)).expect("a stream");
+        let write = Write::append(LEDGER, stream.at(), pages[0].plain_sequence(), pages);
+        let written = self.store.inner().write(write).await;
+        written.expect("committed");
     }
 
     /// The events of `root` at `sequences`, put on the server.

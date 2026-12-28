@@ -27,18 +27,19 @@ use std::sync::{Arc, Mutex};
 use std::task::Poll;
 use std::time::Duration;
 
+use angzarr_bus_nats::NatsTransport;
 use angzarr_coordinator::{Exposure, Reach};
 use angzarr_embedded::angzarr_ports::faulty::{At, INJECTED};
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_embedded::angzarr_ports::Cause;
 use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::testing::{FaultyStore, Logged};
-use angzarr_embedded::v1::{CommandBook, Cover, EventPage};
+use angzarr_embedded::v1::{CommandBook, Cover};
 use angzarr_embedded::Backoff;
 use angzarr_embedded::{
     Answer, Failure, HandledSync, Input, Registry, Spawn, StoreError, Time, Timestamp,
 };
-use angzarr_embedded::{PositionKey, PositionStore as _, PublishFailure, Publishes, StreamRef};
+use angzarr_embedded::{PositionKey, PositionStore as _, StreamRef};
 use angzarr_embedded_host::report::Report;
 use angzarr_embedded_host::{App, AppBuilder, HostError};
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
@@ -64,15 +65,15 @@ const HOSTED: &[&str] = &[
     "C-0677", "C-0808", "C-0838", "C-0880", "C-0883", "C-0884", "C-0886", "C-0887", "C-0965",
     "C-1069#5", "C-1120", "C-1124", "C-1125", "C-1138", "C-1185", "C-1188", "C-1189", "C-1190",
     "C-1191", "C-1192", "C-1193", "C-1199", "C-1210", "C-1276", "C-1435", "C-1449", "C-1450",
-    "C-1475#1", "C-1485", "C-1494#2", "C-1494#3", "C-1503", "C-1504", "C-1530", "C-1531", "C-1535",
-    "C-1536", "C-1538", "C-1541#1", "C-1547", "C-1725", "C-1727", "C-1800#1", "C-1801", "C-1802",
-    "C-1803", "C-1804", "C-1805", "C-1806", "C-1807", "C-1810", "C-1811", "C-1812", "C-1816",
-    "C-1920", "C-1921", "C-1922", "C-1923", "C-1924", "C-1925", "C-1926", "C-1927", "C-1928",
-    "C-1929", "C-1930", "C-1931", "C-1932", "C-1933", "C-1934", "C-2101", "C-2102", "C-2103#1",
-    "C-2104", "C-2105", "C-2106", "C-2109", "C-2110", "C-2111", "C-2112", "C-2113", "C-2120",
-    "C-2123", "C-2251", "C-2264", "C-2265", "C-2266", "C-2268", "C-2269", "C-2272", "C-2294",
-    "C-2300", "C-2301", "C-2302", "C-2303", "C-2304", "C-2306", "C-2307", "C-2308", "C-2309",
-    "C-2311", "C-2314",
+    "C-1475#1", "C-1485", "C-1494#2", "C-1494#3", "C-1503", "C-1504", "C-1506#1", "C-1530",
+    "C-1531", "C-1535", "C-1536", "C-1538", "C-1541#1", "C-1547", "C-1725", "C-1727", "C-1800#1",
+    "C-1801", "C-1802", "C-1803", "C-1804", "C-1805", "C-1806", "C-1807", "C-1810", "C-1811",
+    "C-1812", "C-1816", "C-1920", "C-1921", "C-1922", "C-1923", "C-1924", "C-1925", "C-1926",
+    "C-1927", "C-1928", "C-1929", "C-1930", "C-1931", "C-1932", "C-1933", "C-1934", "C-2101",
+    "C-2102", "C-2103#1", "C-2104", "C-2105", "C-2106", "C-2109", "C-2110", "C-2111", "C-2112",
+    "C-2113", "C-2120", "C-2123", "C-2251", "C-2264", "C-2265", "C-2266", "C-2268", "C-2269",
+    "C-2272", "C-2294", "C-2300", "C-2301", "C-2302", "C-2303", "C-2304", "C-2306", "C-2307",
+    "C-2308", "C-2309", "C-2311", "C-2314",
 ];
 
 /// How long a wait lasts before it fails the scenario: for an application
@@ -130,8 +131,10 @@ pub(crate) struct Hosted {
     pub(crate) waits_between_tries: bool,
     /// How long the platform waits for a coordinator elsewhere, if it says.
     pub(crate) elsewhere_within: Option<Duration>,
-    /// The projector that goes on to what a call recorded, from where it is held,
-    /// before the call takes up its wait, if a Given says.
+    /// The event bus that it publishes to, if a Given says.
+    pub(crate) publishes_to: Option<NatsTransport>,
+    /// The projector that is held in the middle of an event, if a Given says
+    /// ([`Hosted::overtaken`]).
     pub(crate) overtakes: Option<(String, Arc<Midway>)>,
     /// The handler that is still at work, or never done, when the time of a call
     /// that names it has passed, if a Given says ([`Coordinator::outlasted`]).
@@ -227,39 +230,6 @@ impl Spawn for Tasks {
             let _living = living;
             logged.during(running).await;
         }));
-    }
-}
-
-/// The App's broker, which a call publishes to between its write and its wait:
-/// it takes what follows a stream's first event once `projector`, let go from
-/// where it is `held`, has handled it.
-struct Overtaken {
-    projector: String,
-    held: Arc<Midway>,
-    store: Arc<Store>,
-}
-
-impl Publishes for Overtaken {
-    fn publish_committed<'a>(
-        &'a self,
-        stream: &'a Cover,
-        pages: &'a [EventPage],
-    ) -> BoxFuture<'a, Result<(), Box<dyn PublishFailure + 'a>>> {
-        Box::pin(async move {
-            let last = pages.last().expect("an event").plain_sequence();
-            if last == 0 {
-                return Ok(());
-            }
-            self.held.goes_on.notify_one();
-            let key = PositionKey {
-                handler: &self.projector,
-                stream: StreamRef::try_from(stream).expect("a stream"),
-            };
-            while self.store.position(key).await.expect("a position") <= last {
-                tokio::time::sleep(Duration::from_millis(1)).await;
-            }
-            Ok(())
-        })
     }
 }
 
@@ -409,6 +379,7 @@ impl Hosted {
             put_back_after: None,
             waits_between_tries: false,
             elsewhere_within: None,
+            publishes_to: None,
             overtakes: None,
             outlasts: None,
             next_hangs: None,
@@ -456,6 +427,24 @@ impl Hosted {
         work: impl Future<Output = T> + Send + 'static,
     ) -> JoinHandle<T> {
         self.outside.spawn(work)
+    }
+
+    /// The projector that is held goes on to what the next call records, and is done
+    /// with it before the call takes up its wait: the store's answer comes then.
+    pub(crate) fn overtaken(&self, stream: Cover, last: u64) {
+        let (handler, held) = self.overtakes.clone().expect("it is held");
+        let store = self.running().store.clone();
+        self.running().store.answer_late(async move {
+            held.goes_on.notify_one();
+            let stream = StreamRef::try_from(&stream).expect("a stream");
+            let key = PositionKey {
+                handler: &handler,
+                stream,
+            };
+            while store.position(key).await.expect("a position") <= last {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        });
     }
 
     /// The run in hand.
@@ -914,12 +903,8 @@ impl Coordinator {
             Some(age) => builder.put_back_after(age),
             None => builder,
         };
-        let builder = match hosted.overtakes.clone() {
-            Some((projector, held)) => builder.publish_to(Arc::new(Overtaken {
-                projector,
-                held,
-                store: Arc::clone(&store),
-            })),
+        let builder = match hosted.publishes_to.clone() {
+            Some(events) => builder.publish_to(Arc::new(events)),
             None => builder,
         };
         let builder = match hosted.component_within.clone() {

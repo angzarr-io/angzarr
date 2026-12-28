@@ -71,16 +71,6 @@
 //!   on what the store holds now; `given_up`: at the race re-run cap): at
 //!   warn, `given_up` at error.
 //!
-//! - a publish of a step's committed events given up (the owner's
-//!   ruling): tried again as the kernel retries a step, it failed at
-//!   its last attempt too ([`crate::Publishes`]). The commit stands and
-//!   nothing is dead-lettered, so it is logged at error under [`PUBLISH`],
-//!   once, naming the stream, the first and last sequence not published
-//!   ([`FIRST`], [`LAST`]), the attempts, the first included
-//!   ([`ATTEMPTS`]), and the broker's error: its code ([`REASON`]) and its
-//!   code and args ([`ERROR`]). The kernel's metrics count it too
-//!   (`angzarr_ports::metrics::Metrics::publish_failed`).
-//!
 //! - damage found in the store while running (decision 14.164): the alert,
 //!   at error under [`STORE`], naming the store's failure: its code
 //!   ([`REASON`]) and its code and args ([`ERROR`]). The runtime's
@@ -193,8 +183,6 @@ pub const COMMAND: &str = "angzarr_embedded::command";
 pub const UPCASTER: &str = "angzarr_embedded::upcaster";
 /// The target of a store write refused for contention.
 pub const CONTENTION: &str = "angzarr_embedded::contention";
-/// The target of a publish of committed events given up.
-pub const PUBLISH: &str = "angzarr_embedded::publish";
 /// The target of damage found in the store while running, and of a snapshot
 /// that it does not take.
 pub const STORE: &str = "angzarr_embedded::store";
@@ -268,15 +256,10 @@ pub const ACTUAL: &str = "actual";
 /// or fact that arrived (`accepted`, `repeated`, `refused`, `sequence_error`,
 /// `failed` or `unanswered`).
 pub const OUTCOME: &str = "outcome";
-/// The field naming the first sequence of the events a publish given up
-/// carried, or a message recorded.
+/// The field naming the first sequence of the events that a message recorded.
 pub const FIRST: &str = "first";
-/// The field naming the last sequence of the events a publish given up
-/// carried, or a message recorded.
+/// The field naming the last sequence of the events that a message recorded.
 pub const LAST: &str = "last";
-/// The field naming how many times a publish was tried, the first
-/// included.
-pub const ATTEMPTS: &str = "attempts";
 /// The field naming a failure: its code then its args, as its `Display` writes
 /// them (`coded_diagnostic::display`); of a message or an event that failed, and
 /// of a snapshot, without a value out of a payload.
@@ -755,27 +738,6 @@ pub(crate) fn upcaster_refused(sidecar: &str, aggregate: &str, refusal: &dyn Dia
         aggregate = %aggregate,
         reason = %refusal.code(),
         "an upcaster sidecar's description refused",
-    );
-}
-
-/// `stream`'s events from sequence `first` to `last`, committed and not
-/// published: their publish given up after `attempts`, the first
-/// included, the last failing with `failure`, the broker's error.
-pub(crate) fn publish_given_up(
-    stream: &Cover,
-    (first, last): (u64, u64),
-    attempts: u32,
-    failure: &dyn Diagnostic,
-) {
-    tracing::error!(
-        target: PUBLISH,
-        stream = %cover_text(stream),
-        first,
-        last,
-        attempts,
-        reason = %failure.code(),
-        error = %failure,
-        "a publish of committed events given up",
     );
 }
 

@@ -62,8 +62,6 @@ pub struct AppBuilder<R: Stores> {
     /// The policies and reactors that have a start time
     /// ([`AppBuilder::component_handles_from`]).
     pub(crate) start_times: BTreeMap<String, Timestamp>,
-    /// Where what is recorded is published ([`AppBuilder::publish_to`]).
-    pub(crate) publish: Option<Arc<dyn Publishes>>,
     /// The age that dead letters are put back at
     /// ([`AppBuilder::put_back_after`]).
     pub(crate) put_back_after: Option<PutBackAfter<R::Store>>,
@@ -132,13 +130,16 @@ impl<R: Stores> AppBuilder<R> {
         self
     }
 
-    /// Where each step's committed events are published, right after its
-    /// write lands ([`Settings::publish_to`]: a publish that fails retried
-    /// as the kernel retries, then reported): a broker, say.
-    /// Nowhere until given. One that a stop's time does not suffice for is given
-    /// up on ([`App::shutdown`]).
+    /// The broker's driver that what is committed is published through, for the
+    /// handlers of other processes ([`Settings::publish_to`], where a warning is). No
+    /// call waits for it, and it is tried for as long as it is away, told as a handler
+    /// that is held ([`AppBuilder::on_serve_report`]), under the name [`PUBLISHER`]. What
+    /// is left at a stop is sent with its stream's next event, or as an operator asks
+    /// ([`App::catch_up`]). Nowhere until given.
+    ///
+    /// [`PUBLISHER`]: angzarr_embedded::PUBLISHER
     pub fn publish_to(mut self, publish: Arc<dyn Publishes + Send + Sync>) -> AppBuilder<R> {
-        self.publish = Some(publish);
+        self.settings = self.settings.publish_to(publish);
         self
     }
 
@@ -378,10 +379,6 @@ impl<R: Stores> AppBuilder<R> {
             spawn: Arc::clone(&spawn),
             may_block: self.may_block,
         }));
-        let door = Door::new(self.room, self.publish.is_some());
-        if let Some(publisher) = self.publish {
-            settings = settings.publish_to(door.hurried(publisher));
-        }
         for launched in self.host.names() {
             settings = settings.component_without_limit(launched);
         }
@@ -411,7 +408,7 @@ impl<R: Stores> AppBuilder<R> {
             put_back_after: self.put_back_after,
             exposure: self.exposure,
             opened: Mutex::new(Vec::new()),
-            door,
+            door: Door::new(self.room),
             stopping: Default::default(),
             closed: Default::default(),
         };

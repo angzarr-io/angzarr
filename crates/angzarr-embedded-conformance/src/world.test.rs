@@ -163,7 +163,7 @@ pub(crate) struct Coordinator {
     /// Each failure the bus reported, in order: a reaction's failure is
     /// no caller's answer (decision 14.171), so a step reads it here, as
     /// a host's observer sees it.
-    failed: std::sync::Arc<Mutex<Vec<angzarr_embedded::angzarr_bus::Failed>>>,
+    pub(crate) failed: std::sync::Arc<Mutex<Vec<angzarr_embedded::angzarr_bus::Failed>>>,
     /// The observer telling [`Coordinator::failed`].
     pub(crate) told: angzarr_embedded::Telling,
     pub(crate) policies: Vec<PolicyDef>,

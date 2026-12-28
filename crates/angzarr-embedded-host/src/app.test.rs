@@ -1534,6 +1534,7 @@ mod hosted {
             app.handle(sit_down(1)).await,
             Ok(Answer::Accepted(_))
         ));
+        app.quiet().await;
         assert_eq!(*published.0.lock().unwrap(), [player()]);
         assert_eq!(metrics.depths("player"), [0]);
         assert_eq!(

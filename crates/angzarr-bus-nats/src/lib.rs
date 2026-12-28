@@ -141,6 +141,13 @@
 //! edition, a stream that nobody knows: it comes again until the stream lets it go
 //! ([`Settings::max_age`]) or the host's [`Settings::max_deliver`] ends it.
 //!
+//! ## An event that is too large
+//!
+//! The server takes no message above its `max_payload`, headers included. Such an
+//! event is announced: its message has the page's sequence and nothing else, and its
+//! feed tells of it without a page. Its handler reads it from its source, as any event
+//! that is missing, so it waits where the source is away.
+//!
 //! ## What a handler can miss
 //!
 //! The stream keeps a message for [`Settings::max_age`], seven days by default,
@@ -210,6 +217,7 @@ use angzarr_proto::time::{SignedDuration, TimeLimit};
 use angzarr_proto::v1::{Cover, EventPage};
 use async_nats::connection::State;
 use async_nats::jetstream::consumer::{pull, AckPolicy, DeliverPolicy};
+use async_nats::jetstream::context::{PublishAckFuture, PublishError, PublishErrorKind};
 pub use async_nats::jetstream::stream::StorageType;
 use async_nats::jetstream::stream::{self, DiscardPolicy};
 use async_nats::jetstream::{self, message::PublishMessage, ErrorCode};
@@ -532,6 +540,9 @@ impl Publish for NatsTransport {
     /// stored after its successors at the next attempt ([the order
     /// trap](https://docs.nats.io/learn/jetstream/advanced-publishing)).
     ///
+    /// One that is larger than the server's `max_payload` is announced, under the
+    /// same id ([an event that is too large](crate#an-event-that-is-too-large)).
+    ///
     /// While the client is not connected it fails at once. The client would
     /// keep the message to send later, and the caller would wait out the
     /// context's timeout to learn what is known already, with every other
@@ -543,25 +554,43 @@ impl Publish for NatsTransport {
         pages: &'a [EventPage],
     ) -> Result<(), NatsError> {
         let subject = subject::of(&self.settings.prefix, stream);
-        let failed = |sequence: u64, error: &dyn std::fmt::Display| NatsError::Publish {
-            subject: subject.clone(),
-            sequence,
-            ext_err_txt: error.to_string(),
-        };
         for page in pages {
             let sequence = page.plain_sequence();
+            let failed = |error: &dyn std::fmt::Display| NatsError::Publish {
+                subject: subject.clone(),
+                sequence,
+                ext_err_txt: error.to_string(),
+            };
             let connection = self.context.client().connection_state();
             if connection != State::Connected {
-                return Err(failed(sequence, &connection));
+                return Err(failed(&connection));
             }
-            let outgoing = PublishMessage::build()
-                .payload(page.encode_to_vec().into())
-                .message_id(subject::message_id(&subject, sequence));
-            let sent = self.context.send_publish(subject.clone(), outgoing).await;
-            let stored = sent.map_err(|error| failed(sequence, &error))?;
-            stored.await.map_err(|error| failed(sequence, &error))?;
+            let sent = match self.sent(&subject, page).await {
+                Err(error) if error.kind() == PublishErrorKind::MaxPayloadExceeded => {
+                    self.sent(&subject, &page.announced()).await
+                }
+                sent => sent,
+            };
+            let stored = sent.map_err(|error| failed(&error))?;
+            stored.await.map_err(|error| failed(&error))?;
         }
         Ok(())
+    }
+}
+
+impl NatsTransport {
+    /// `page` on its way to `subject`. The client compares its size, headers
+    /// included, with what the server takes, before it sends anything.
+    async fn sent(
+        &self,
+        subject: &str,
+        page: &EventPage,
+    ) -> Result<PublishAckFuture, PublishError> {
+        let outgoing = PublishMessage::build()
+            .payload(page.encode_to_vec().into())
+            .message_id(subject::message_id(subject, page.plain_sequence()));
+        let sent = self.context.send_publish(subject.to_string(), outgoing);
+        sent.await
     }
 }
 

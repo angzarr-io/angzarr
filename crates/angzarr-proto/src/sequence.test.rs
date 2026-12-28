@@ -27,6 +27,24 @@ fn a_page_answers_the_plain_sequence_of_its_stored_event() {
     assert_eq!(v1::EventPage::default().plain_sequence(), 0);
 }
 
+/// Why: an event told of without its content must still say which one it is, and
+/// nothing that a receiver could take for the event itself.
+#[test]
+fn an_announced_page_keeps_its_sequence_and_nothing_else() {
+    let page = v1::EventPage {
+        sequence: Some(v1::Sequence::at(4)),
+        meta: Some(v1::EventMeta::default()),
+        body: Some(v1::event_page::Body::Event(crate::Any::default())),
+        ..Default::default()
+    };
+    let sequence = Some(v1::Sequence::at(4));
+    let alone = v1::EventPage {
+        sequence,
+        ..Default::default()
+    };
+    assert_eq!(page.announced(), alone);
+}
+
 /// What waits in memory has a limit of bytes (C-2297). The names in an event's
 /// metadata are as long as their writer made them, and an event that is still the
 /// object it was made from is as large as any other: left out of its size, either

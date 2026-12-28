@@ -112,12 +112,9 @@ pub use angzarr_coordinator_base::rules::{
 /// `jitter` of it), its draw the host's ([`Time::draw`]). On by default;
 /// `max_retries = 0` turns it off: one call, and given up.
 ///
-/// A publish of a step's committed events that fails
-/// ([`Settings::publish_to`]) is tried again the same way: up to
-/// `max_retries` more times, each after its backoff (by default two,
-/// after about 0.1 and 0.2 s, each a fifth either side), the step's
-/// answer waiting; then given up and reported, the commit standing
-/// (`crate::publish`).
+/// An event that a broker does not take ([`Settings::publish_to`]) is never given
+/// up: `max_retries` is how many of its tries fail before the host is told with an
+/// alert.
 ///
 /// A command or fact that loses the race at its write (another write to
 /// its stream landed between its load and its append) is run again on the
@@ -228,23 +225,9 @@ impl Kernel {
         self.settings.window_capped_at()
     }
 
-    /// Where and how this kernel publishes a step's committed events, if it
-    /// publishes ([`Settings::publish_to`]): retried with its retry settings
-    /// on its timer, a publish given up counted by its metrics.
-    pub(crate) fn publishing(&self) -> Option<crate::publish::Publishing<'_>> {
-        let to = self.settings.publishes()?;
-        Some(crate::publish::Publishing {
-            to,
-            retry: self.retryable(),
-            time: self.time(),
-            metrics: self.measured_by(),
-        })
-    }
-
-    /// The store port of a call on `store`: where the kernel publishes, and
-    /// the state cache it keeps.
+    /// The store port of a call on `store`, with the state cache the kernel keeps.
     pub(crate) fn port<'s, S>(&'s self, store: &'s S) -> StorePort<'s, S> {
-        StorePort::new(store, self.publishing()).cached(self.cache.as_ref())
+        StorePort::new(store).cached(self.cache.as_ref())
     }
 
     /// Which of the snapshots each aggregate's state offers this kernel stores.

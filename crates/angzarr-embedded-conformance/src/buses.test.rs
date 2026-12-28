@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use angzarr_bus_nats::{CommandReceiver, CommandSender};
+use angzarr_bus_nats::{CommandReceiver, CommandSender, NatsTransport, Settings};
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::{
     command_result, Accepted, AcceptedSync, CommandHandlerCoordinatorService, CommandResult,
     CommandSyncResult, HandleSyncRequest, RecordSyncRequest,
@@ -15,10 +15,12 @@ use angzarr_embedded::angzarr_proto_transport_distributed::v1::{
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::angzarr_router::Deadline;
-use angzarr_embedded::v1::{CommandBook, Cover, DeliveryOutcome, ReferenceBook};
+use angzarr_embedded::v1::{CommandBook, Cover, DeliveryOutcome, EventPage, ReferenceBook};
 use angzarr_embedded::{Registry, Remote};
 use angzarr_embedded_host::App;
 use async_nats::connection::State;
+use async_nats::jetstream;
+use prost::Message as _;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tonic::codegen::tokio_stream::StreamExt as _;
@@ -33,7 +35,7 @@ use crate::tests::world::Coordinator;
 /// on it.
 pub(crate) const LIMIT: usize = 16 * 1024;
 
-/// The server of a scenario's command buses, and who joined it.
+/// The server of a scenario's buses, and who joined it.
 pub(crate) struct Bus {
     server: Option<NatsServer>,
     door: Door,
@@ -139,22 +141,37 @@ impl Bus {
     /// The server goes away, and comes back: every process saw it go, and is
     /// connected again.
     pub(crate) fn server_goes_and_comes_back(&mut self, w: &mut Coordinator) {
-        let clients = self.clients();
-        let all = |state: State| clients.iter().all(|c| c.connection_state() == state);
+        self.server_goes();
+        self.server_comes_back(w);
+    }
+
+    /// The server goes away, and every process saw it go.
+    pub(crate) fn server_goes(&mut self) {
         self.door.leads_nowhere();
-        let mut server = self.server.take().expect("a server");
-        server.stop();
-        until("the processes lost the server", || all(State::Disconnected));
-        let server = server.start_again();
+        self.server.as_mut().expect("a server").stop();
+        self.all_are("the processes lost the server", State::Disconnected);
+    }
+
+    /// It comes back on what it kept, and every process is connected again.
+    pub(crate) fn server_comes_back(&mut self, w: &mut Coordinator) {
+        let server = self.server.take().expect("a server").start_again();
         self.door.leads_to(&server);
-        until("the processes are connected again", || {
-            all(State::Connected)
-        });
         self.server = Some(server);
-        for client in &clients {
+        self.all_are("the processes are connected again", State::Connected);
+        for client in &self.clients() {
             // What each listens for is known to the server again.
             w.hosted().block_outside(round_trip(client));
         }
+    }
+}
+
+impl Bus {
+    /// Every process is `state`, soon.
+    fn all_are(&self, what: &str, state: State) {
+        let clients = self.clients();
+        until(what, || {
+            clients.iter().all(|c| c.connection_state() == state)
+        });
     }
 }
 
@@ -179,6 +196,34 @@ impl Joined {
             taken: None,
             listening: None,
         }
+    }
+
+    /// The process's event bus, its JetStream stream made.
+    pub(crate) fn events(&self, w: &mut Coordinator) -> NatsTransport {
+        w.hosted().block_outside(async {
+            // A try while the server is away ends soon.
+            let context = jetstream::context::ContextBuilder::new()
+                .timeout(Duration::from_millis(500))
+                .build(self.client.clone());
+            let events = NatsTransport::with_context(context, Settings::default());
+            events.ensure_stream().await.expect("its stream");
+            events
+        })
+    }
+
+    /// Every message of the event bus, in the order that the server took them.
+    pub(crate) fn sent(&self, w: &mut Coordinator) -> Vec<EventPage> {
+        w.hosted().block_outside(async {
+            let context = jetstream::new(self.client.clone());
+            let stream = context.get_stream(Settings::default().stream).await;
+            let stream = stream.expect("the stream");
+            let mut sent = Vec::new();
+            for at in 1..=stream.cached_info().state.last_sequence {
+                let message = stream.get_raw_message(at).await.expect("a message");
+                sent.push(EventPage::decode(message.payload).expect("a page"));
+            }
+            sent
+        })
     }
 
     /// What reaches `aggregate` from the process of `w`.

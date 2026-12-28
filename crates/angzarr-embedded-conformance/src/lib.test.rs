@@ -99,6 +99,8 @@ pub(crate) mod delivery_configurations;
 mod earlier_release;
 #[path = "steps/ended_streams.test.rs"]
 pub(crate) mod ended_streams;
+#[path = "steps/event_buses.test.rs"]
+mod event_buses;
 #[path = "steps/facts.test.rs"]
 mod facts;
 #[path = "steps/failed_messages.test.rs"]
@@ -256,6 +258,7 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
         how_it_stands::STEPS,
         put_back_by_age::STEPS,
         late_copies::STEPS,
+        event_buses::STEPS,
         facts::STEPS,
         failed_messages::STEPS,
         handler_failure::STEPS,

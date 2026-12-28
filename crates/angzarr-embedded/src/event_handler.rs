@@ -55,6 +55,7 @@ use futures_util::future::{select, Either};
 use super::attempts::{Attempts, Ended, Tried};
 use super::disk_waits::{DiskWaits, Found};
 use super::error::{ended_by, fault_of_kernel, on_write, KernelError};
+use super::event_handlers::{Runnable, INSTANCES};
 use super::handle::{Kernel, Reacted};
 use super::hatch::Projector;
 use super::log;
@@ -600,6 +601,12 @@ impl Receives {
     }
 }
 
+impl<S: Store + Purge + DeadLetterStore + 'static> Runnable for EventHandler<S> {
+    fn unsaved<'a>(&'a self, stream: &'a StreamKey, head: u64) -> BoxFuture<'a, Called<Answered>> {
+        Box::pin(EventHandler::unsaved(self, stream, head, INSTANCES.get()))
+    }
+}
+
 impl<S: Store + Purge + DeadLetterStore + 'static> Handler for EventHandler<S> {
     type Answer = Answered;
 
@@ -655,18 +662,10 @@ impl<S: Store + Purge + DeadLetterStore + 'static> Handler for EventHandler<S> {
         if error.key == GivenAlone.code() {
             return;
         }
-        let why = fault_of_kernel(&KernelError::Router(error.clone()));
-        told(&Report::Failed(&Failed {
-            subscription: self.name().to_string(),
-            stream: stream.cover().clone(),
-            sequence: next,
-            cause: why.cause,
-            status: why.status,
-            // The few quick tries first.
-            outcome: Outcome::Held {
-                alert: failures > self.kernel.retryable().max_retries,
-            },
-        }));
+        // The few quick tries first.
+        let alert = failures > self.kernel.retryable().max_retries;
+        let failed = held(self.name(), (stream, next), error, alert);
+        told(&Report::Failed(&failed));
     }
 
     fn coded(&self, error: &StoreError) -> CodedError {
@@ -676,6 +675,25 @@ impl<S: Store + Purge + DeadLetterStore + 'static> Handler for EventHandler<S> {
             }
         }
         coded(&KernelError::Store(error.clone()))
+    }
+}
+
+/// What the host is told as `handler` waits for what is away, for `error`, `next` its
+/// place on `stream`.
+pub(crate) fn held(
+    handler: &str,
+    (stream, next): (&StreamKey, Option<u64>),
+    error: &CodedError,
+    alert: bool,
+) -> Failed {
+    let why = fault_of_kernel(&KernelError::Router(error.clone()));
+    Failed {
+        subscription: handler.to_string(),
+        stream: stream.cover().clone(),
+        sequence: next,
+        cause: why.cause,
+        status: why.status,
+        outcome: Outcome::Held { alert },
     }
 }
 

@@ -120,12 +120,16 @@ impl Settings {
         self
     }
 
-    /// Publishes each step's committed events to `publish`, right after
-    /// the step's write lands ([`crate::Publishes`]): what other processes
-    /// hear of a commit by. A publish that fails is tried again as the kernel retries
-    /// ([`Settings::on_retryable`]), then given up and reported
-    /// ([`crate::log::PUBLISH`], [`Settings::metrics`]); the commit stands.
-    /// None by default.
+    /// Publishes what is committed through `publish` ([`crate::Publishes`]), a
+    /// broker's driver: what other processes hear of a commit by. The publisher runs
+    /// beside the store's event handlers ([`crate::EventHandlers`]): no call waits for
+    /// it, each stream is sent in order, and while the broker is away it goes on trying
+    /// for as long as it takes, telling the host as of a handler that is held. What it
+    /// has sent is its position on each stream, in the store, under
+    /// [`crate::PUBLISHER`]. Nowhere by default.
+    ///
+    /// **Warning:** a store that has events before this is first given has each of its
+    /// streams sent from its first event, once the stream has another.
     pub fn publish_to(mut self, publish: Arc<dyn Publishes>) -> Settings {
         self.publish = Some(publish);
         self
@@ -134,9 +138,7 @@ impl Settings {
     /// Retries what may pass as `retry` says ([`OnRetryable::default`] unless
     /// told otherwise; `max_retries = 0` turns it off): a step whose caller
     /// waits, then answers it; an event at its handler, then keeps its dead
-    /// letter. A failed publish of a step's
-    /// committed events is retried the same way, then reported
-    /// ([`Settings::publish_to`]).
+    /// letter.
     pub fn on_retryable(mut self, retry: OnRetryable) -> Settings {
         self.retry = retry;
         self
@@ -373,9 +375,8 @@ impl Settings {
         self.spawn.as_deref()
     }
 
-    /// Where a step's committed events are published
-    /// ([`Settings::publish_to`]).
-    pub(crate) fn publishes(&self) -> Option<&dyn Publishes> {
-        self.publish.as_deref()
+    /// Where what is committed is published ([`Settings::publish_to`]).
+    pub(crate) fn publishes(&self) -> Option<&Arc<dyn Publishes>> {
+        self.publish.as_ref()
     }
 }

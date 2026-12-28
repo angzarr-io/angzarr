@@ -522,12 +522,13 @@ impl Catalog {
     }
 
     /// Refused when a component here is named `name`: an aggregate's, a reader or
-    /// an ingester. Its platform knows each by its name, and a reader's
+    /// an ingester, or the publisher ([`PUBLISHER`](super::PUBLISHER)). Its platform knows each by its name, and a reader's
     /// position is keyed by it, so two readers of one name would share one
     /// position, each skipping the events the other handled.
     pub(crate) fn unnamed(&self, name: &str) -> Result<(), Misconfigured> {
         let ingests = |(ingester, _): &Sending| ingester == name;
-        match self.owns_as(name)
+        match name == super::PUBLISHER
+            || self.owns_as(name)
             || self.reader_kind(name).is_some()
             || self.ingesters.read().iter().any(ingests)
         {
