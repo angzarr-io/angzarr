@@ -142,6 +142,7 @@ async fn stepped<S: crate::Store + angzarr_ports::DeadLetterStore + angzarr_port
         told: None,
         step: &step,
         acting: None,
+        has_waited: false,
     };
     let (at, sampled) = ((&account, page), at_clock());
     let step = kernel.react_served(store, policy, at, (sampled, &tries, false));

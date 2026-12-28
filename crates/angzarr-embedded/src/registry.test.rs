@@ -945,6 +945,7 @@ fn refuses(
         told: None,
         step: &calls.step((policy.name(), &stream), false),
         acting: None,
+        has_waited: false,
     };
     crate::toys::ready(policy.handle_refusal(refused, &tries)).expect_err("refused")
 }

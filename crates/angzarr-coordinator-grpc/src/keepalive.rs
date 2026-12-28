@@ -12,6 +12,10 @@ use tonic::transport::Endpoint;
 /// call on it with it. That is a crash of the logic, as the end of its process
 /// is.
 ///
+/// It says nothing of a machine that is silent already when it is connected to: the
+/// host sets `Endpoint::connect_timeout` too, shorter than a call's limit. Without it
+/// that call ends at its limit, as one that the component was given and did not answer.
+///
 /// A local child process is watched by its health instead, and a listener of a
 /// coordinator's own has [`Listener::keepalive`](crate::Listener::keepalive).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

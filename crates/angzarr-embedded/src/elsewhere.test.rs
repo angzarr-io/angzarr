@@ -857,28 +857,25 @@ fn a_command_that_did_not_arrive_says_in_the_transports_words_why() {
     assert!(told.contains("connection refused"), "{told}");
 }
 
-/// Why: the same, where nobody waits for the answer: the dead letter is all that
-/// an operator has of a policy's command that did not arrive.
+/// Why: the same, where nobody waits for the answer: the alert is all that an
+/// operator has of a policy's command that did not arrive.
 #[test]
-fn a_dead_letter_for_a_target_that_is_away_keeps_the_transports_words() {
+fn the_alert_of_a_target_that_is_away_keeps_the_transports_words() {
     let coordinator = FakeCoordinator::answering(Reply::Failed(out_of_reach()));
     let mut registry = registry_with(&coordinator);
     registry.dispatch_policy(till_to_bank()).unwrap();
     let settings = Settings::new(registry).on_retryable(crate::toys::no_retries());
     let store = MemoryStore::new();
     let ring = command(cover("till", 1), any("/toy.till.v1.Ring"));
+    let reports = crate::toys::Reports::new();
     crate::testing::Attended::new(Kernel::new(settings))
+        .told(reports.told())
         .handle_any(&store, ring, at(1))
         .ready()
         .expect("the till's command is taken");
-    let letter = crate::toys::one_letter(&store);
-    let crate::Why::Reason(reason) = &letter.latest.why else {
-        panic!("a reason: {letter:?}")
-    };
-    assert_eq!(reason.code, "ANGZARR_REASON_HANDLER_UNAVAILABLE");
-    let text = ("ext_err_txt".to_string(), "connection refused".to_string());
-    assert!(
-        reason.flat_args().into_iter().any(|arg| arg == text),
-        "{reason:?}"
-    );
+    assert_eq!(crate::toys::letters(&store), []);
+    let failed = reports.of("till-bank");
+    let cause = &failed.last().expect("told of").cause;
+    assert_eq!(cause.code(), "ANGZARR_REASON_HANDLER_UNAVAILABLE");
+    assert!(cause.to_string().contains("connection refused"), "{cause}");
 }

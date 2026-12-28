@@ -2,7 +2,9 @@
 
 use std::num::NonZeroU32;
 
-use angzarr_ports::{LetterFailure, Why};
+use angzarr_ports::{Cause, LetterFailure, StoreError, Unavailability, Why};
+use angzarr_proto::unreachable;
+use angzarr_proto::v1::{reason_args, AngzarrReason};
 
 use super::{Ended, KernelError, Tried};
 use crate::angzarr_router::error::{Code, CodedError};
@@ -19,6 +21,7 @@ fn failed(times: u32, first: &str, latest: &str) -> Ended {
         latest: failure(latest),
         error: KernelError::Router(CodedError::new(Code::Internal, latest, [])),
         counts: false,
+        at_target: false,
         passes: false,
     }))
 }
@@ -82,18 +85,157 @@ fn an_event_can_pass_only_if_each_of_its_messages_can() {
     }
 }
 
-/// Why (C-2288): an event is not failed while what it needs is away, whatever
-/// else went wrong with it: it is handed again by itself, which a letter would
-/// say it is not.
+/// `error`, which says that something is away.
+fn away(error: KernelError) -> Ended {
+    match failed(1, "x", "x") {
+        Ended::Failed(tried) | Ended::Away(tried) => {
+            Ended::Away(Box::new(Tried { error, ..*tried }))
+        }
+    }
+}
+
+fn target_away() -> Ended {
+    let stopped = CodedError::spec(AngzarrReason::ComponentStopped, []);
+    away(KernelError::Router(stopped))
+}
+
+/// Why (C-2456): a message whose tries are over will not mend with the target that
+/// another one waits for, and nobody would hear of it before that one is back.
 #[test]
-fn what_is_away_is_told_over_any_failure() {
-    let away = || match failed(1, "x", "x") {
-        Ended::Failed(tried) | Ended::Away(tried) => Ended::Away(tried),
+fn a_failure_is_told_over_a_target_that_is_away() {
+    for both in [
+        target_away().and(failed(1, "a", "a")),
+        failed(1, "a", "a").and(target_away()),
+    ] {
+        assert!(matches!(both, Ended::Failed(_)), "{both:?}");
+    }
+    let both = target_away().and(target_away());
+    assert!(matches!(both, Ended::Away(_)), "{both:?}");
+}
+
+/// Why (HANDLER-ACT-002): a copy that lost its start says nothing of the event any
+/// more. Were its other message's failure told, it would keep a dead letter of an event
+/// that the copy at work there may handle.
+#[test]
+fn another_copy_at_work_is_told_over_any_failure() {
+    let at_work = || away(KernelError::Router(crate::starts::at_work()));
+    for both in [
+        at_work().and(failed(1, "a", "a")),
+        failed(1, "a", "a").and(at_work()),
+        at_work().and(target_away()),
+        target_away().and(at_work()),
+    ] {
+        let Ended::Away(tried) = both else {
+            panic!("no failure: {both:?}");
+        };
+        assert!(tried.is_told_first(), "{tried:?}");
+    }
+}
+
+/// Why (PLATFORM-CALL-002): an event whose own logic ended with it is a suspect, and is
+/// given alone. A target that is away for its other message clears it of nothing.
+#[test]
+fn the_handlers_own_logic_is_told_over_a_target_that_is_away() {
+    let at_target = || match target_away() {
+        Ended::Away(tried) => Ended::Away(Box::new(Tried {
+            at_target: true,
+            ..*tried
+        })),
+        failed => failed,
     };
     for both in [
-        away().and(failed(1, "a", "a")),
-        failed(1, "a", "a").and(away()),
+        target_away().and(at_target()),
+        at_target().and(target_away()),
+    ] {
+        let Ended::Away(tried) = both else {
+            panic!("no failure: {both:?}");
+        };
+        assert!(!tried.at_target);
+    }
+}
+
+/// Why (C-2288): an event is not failed while the store is away, whatever else went
+/// wrong with it: it is handed again by itself, and no dead letter can be kept.
+#[test]
+fn the_store_being_away_is_told_over_any_failure() {
+    let store_away = || {
+        away(KernelError::Store(StoreError::Unavailable {
+            class: Unavailability::Transient,
+            cause: Cause::new("test-locked", []),
+        }))
+    };
+    for both in [
+        store_away().and(failed(1, "a", "a")),
+        failed(1, "a", "a").and(store_away()),
     ] {
         assert!(matches!(both, Ended::Away(_)), "{both:?}");
+    }
+}
+
+/// Why (C-2457, C-2455, ruling 690): what a target's coordinator elsewhere answers is
+/// all that says whether its logic was given the message. Taken for away, one that
+/// crashes on it would be sent it for ever; not taken for it, a restart there leaves
+/// a dead letter for each event.
+// @spec BUS-AWAY-001
+#[test]
+fn a_target_is_away_if_its_logic_was_not_given_the_message() {
+    use AngzarrReason::{
+        ComponentBusy, ComponentStopped, DeadlinePassed, FormatUnsupported, HandlerUnavailable,
+        StoreDamaged, StoreLost, StoreUnavailable, UnhandledHandlerError,
+    };
+    for (reason, cause, want) in [
+        (ComponentBusy, "", true),
+        (ComponentStopped, "", true),
+        (StoreUnavailable, "locked", true),
+        (StoreLost, "gone", true),
+        (StoreDamaged, "torn", false),
+        (FormatUnsupported, "", true),
+        (HandlerUnavailable, unreachable::NOT_RUNNING, true),
+        (HandlerUnavailable, unreachable::TRANSPORT, true),
+        (HandlerUnavailable, unreachable::BROKEN_OFF, false),
+        (HandlerUnavailable, unreachable::TIMEOUT, false),
+        (DeadlinePassed, "", false),
+        (UnhandledHandlerError, "", false),
+    ] {
+        let args = [(reason_args::CAUSE.to_string(), cause.to_string())];
+        let error = KernelError::Router(CodedError::spec(reason, args));
+        assert_eq!(super::away_at_target(&error), want, "{error:?}");
+    }
+}
+
+/// Why (ruling 690): as of a target's logic, of its upcaster: one that crashes on the
+/// target's events would have the message sent for ever, were it taken for away. Only
+/// the cause says so, never a name: an aggregate named for a timeout would leave a dead
+/// letter for each event of a restart.
+// @spec BUS-AWAY-001
+#[test]
+fn a_targets_upcaster_is_away_if_it_was_not_given_the_event() {
+    let unavailable = AngzarrReason::HandlerUnavailable;
+    let crashed = AngzarrReason::UnhandledHandlerError;
+    let panicked = AngzarrReason::HandlerPanicked.as_str_name();
+    for (key, cause, want, ends) in [
+        (unavailable, unreachable::NOT_RUNNING, true, false),
+        (unavailable, unreachable::BROKEN_OFF, false, true),
+        (unavailable, unreachable::TIMEOUT, false, false),
+        (crashed, panicked, false, false),
+    ] {
+        for name in ["stock", "session-timeout", "broken-off"] {
+            let error = KernelError::Upcast {
+                stream: Box::new(crate::toys::cover(name, 1)),
+                error: crate::UpcastError::Unavailable {
+                    cause: coded_diagnostic::Report::new(key.as_str_name())
+                        .arg(reason_args::CAUSE, cause),
+                },
+            };
+            let answered = KernelError::Router(error.as_coded().expect("an answer"));
+            for error in [&error, &answered] {
+                assert_eq!(super::away_at_target(error), want, "{error:?}");
+                let latest = LetterFailure {
+                    at: crate::toys::instant(1),
+                    why: Why::Reason(super::reason(error)),
+                };
+                assert_eq!(crate::error::ended_at(&latest), ends, "{error:?}");
+            }
+        }
     }
 }

@@ -13,9 +13,10 @@
 //! - one whose service could not be reached is
 //!   `ANGZARR_REASON_HANDLER_UNAVAILABLE` for the component, `cause`
 //!   [`TRANSPORT`], the transport's own text verbatim as `ext_err_txt`;
-//! - a stream ([`send`]) that had begun to be sent and ended without the
-//!   service's own close is the same under `cause` [`BROKEN_OFF`]: whether
-//!   anything had been sent, this side knows, and what the service did with
+//! - one that had begun to be sent and ended without the service's own close is
+//!   the same under `cause` [`BROKEN_OFF`]: whether anything had been sent, this
+//!   side knows, of a stream ([`send`]) by itself and of a single request
+//!   ([`ask`]) by whether there was a connection; and what the service did with
 //!   it, nobody (handler-contract.md section 9). An answer whose close is
 //!   missing is one. One that the server says it never processed had not
 //!   begun for all that: HTTP/2 tells of each, in the `GOAWAY` of a server
@@ -57,7 +58,7 @@ use angzarr_proto::v1::{reason_args, AngzarrReason};
 use angzarr_proto::{CodedError, Deadline};
 use prost::Message;
 use tonic::codegen::tokio_stream::{self, Stream};
-use tonic::{Request, Response, Status, Streaming};
+use tonic::{ConnectError, Request, Response, Status, Streaming};
 
 pub use angzarr_ports::Time;
 
@@ -131,7 +132,7 @@ where
 /// `parts`, one thing for business logic to handle, sent by `call` through
 /// `rpc`, a stream of tonic's client that is closed after the last, and answered
 /// by `deadline`, which counts from now ([`only`], [`every`]). What the logic
-/// itself answers never says that it was not reached ([`CodedError::of_logic`]).
+/// itself answers never says that it was not given them ([`CodedError::of_logic`]).
 pub fn send<'a, Req, Resp, Asked>(
     time: &'a dyn Time,
     call: Call<'a>,
@@ -328,7 +329,11 @@ pub fn timeout(text: &str) -> Option<SignedDuration> {
 
 /// `status`, what `call` came to, as its caller is told (the module's docs).
 pub fn failed(call: Call<'_>, status: &Status) -> CodedError {
-    not_reached(call, status, TRANSPORT).unwrap_or_else(|| said(call, status))
+    let cause = match never_connected(status) || never_processed(status) {
+        true => TRANSPORT,
+        false => BROKEN_OFF,
+    };
+    not_reached(call, status, cause).unwrap_or_else(|| said(call, status))
 }
 
 /// `status` where the service did not send it: `call` unanswered, for `cause`.
@@ -339,12 +344,23 @@ fn not_reached(call: Call<'_>, status: &Status, cause: &str) -> Option<CodedErro
     Some(error)
 }
 
+/// Whether there was no connection for the call that `status` ended, which says so
+/// as its source ([`ConnectError`]).
+fn never_connected(status: &Status) -> bool {
+    causes_of(status).any(|error| error.is::<ConnectError>())
+}
+
+/// What `status` came of, where no server sent it, the first cause last.
+fn causes_of(status: &Status) -> impl Iterator<Item = &(dyn std::error::Error + 'static)> {
+    let first = std::error::Error::source(status);
+    std::iter::successors(first, |error| error.source())
+}
+
 /// Whether the server said of the call that `status` ended that it processed
 /// nothing of it. h2's error, whose text is all that tonic hands on of it
 /// without a dependency on h2, is the transport's cause.
 fn never_processed(status: &Status) -> bool {
-    let first = std::error::Error::source(status);
-    std::iter::successors(first, |error| error.source()).any(|error| {
+    causes_of(status).any(|error| {
         let said = error.to_string();
         said.starts_with(PAST_THE_LAST) || said == REFUSED
     })

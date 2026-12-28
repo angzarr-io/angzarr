@@ -6,7 +6,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::command_result;
-use angzarr_embedded::angzarr_proto_transport_distributed::v1::replay_dead_letters_request::Which;
 use angzarr_embedded::angzarr_router::error::{Code, CodedError};
 use angzarr_embedded::v1::{Cover, DeliveryOutcome};
 use angzarr_embedded::Any;
@@ -16,6 +15,7 @@ use crate::tests::apps::{records_each, sends};
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::buses::{Other, To, LIMIT};
 use crate::tests::business::Refusal;
+use crate::tests::failed_messages::{goes_on_by_itself, outlasts_its_target, waits};
 use crate::tests::hosted::{until, SAFETY_NET};
 use crate::tests::outcomes::reason_of;
 use crate::tests::policy::{locked, payload, Arm, Translation};
@@ -83,22 +83,18 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         |w, _| {
             let stopped = w.other(0).joined.stops();
             ends(w.elsewhere(0), stopped);
+            outlasts_its_target(w);
             done()
         },
     ),
     then(
-        r#"^after three tries the event leaves a dead letter with an alert, and once a process listens and the dead letter is put back, "([\w-]+)" records it once$"#,
+        r#"^the event waits, with an alert and no dead letter, and once a process listens "([\w-]+)" records it once$"#,
         |w, c| {
-            let letters = w.letters();
-            let [letter] = &letters[..] else {
-                panic!("one letter: {letters:?}");
-            };
-            assert_eq!(letter.failures, 3);
-            assert_eq!(w.alerts().len(), 1, "{:?}", w.alerts());
-            passes(w, false);
+            until("an alert", || !w.alerts().is_empty());
+            waits(w);
             let stream = w.cover("inventory", c.text(0));
             w.other(0).listens(&stream);
-            put_back(w);
+            goes_on_by_itself(w);
             passes(w, true);
             recorded_elsewhere(w, 0, "inventory", c.text(0));
             done()
@@ -415,21 +411,6 @@ fn ends<T>(w: &mut Coordinator, task: tokio::task::JoinHandle<T>) -> T {
     let net = async { tokio::time::timeout(SAFETY_NET, task).await };
     let ended = w.hosted().block_outside(net);
     ended.expect("it ends").expect("it does not panic")
-}
-
-/// The policy's dead letters put back, and all that leads to.
-fn put_back(w: &mut Coordinator) {
-    let policy = w.policies.last().expect("the policy").name.clone();
-    let app = Arc::clone(&w.started().app);
-    let asked = async move {
-        let put_back = app.put_back(&(), Some(Which::Handler(policy))).await;
-        let mut put_back = put_back.expect("the store answers");
-        while let Some(one) = put_back.next().await {
-            one.expect("it is put back");
-        }
-    };
-    w.started().block_on("the dead letter is put back", asked);
-    w.settled();
 }
 
 /// Whether the policy is past the order's event: then nothing is on the DLQ.
