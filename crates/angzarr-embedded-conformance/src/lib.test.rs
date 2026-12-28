@@ -69,6 +69,8 @@ pub(crate) mod apps;
 mod arrivals;
 #[path = "steps/asked_deletes.test.rs"]
 pub(crate) mod asked_deletes;
+#[path = "steps/away_targets.test.rs"]
+pub(crate) mod away_targets;
 #[path = "steps/begun_writes.test.rs"]
 pub(crate) mod begun_writes;
 #[path = "steps/business_failures.test.rs"]
@@ -257,6 +259,7 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
         put_back_by_age::STEPS,
         late_copies::STEPS,
         facts::STEPS,
+        away_targets::STEPS,
         failed_messages::STEPS,
         handler_failure::STEPS,
         handler_kinds::STEPS,

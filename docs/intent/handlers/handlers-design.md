@@ -184,7 +184,7 @@ states a sequence, or names handlers to wait for, is the handler's error. The lo
 stream* and *deleted before* count as done. Two costs, both only when an answer is sent again after a crash: a stream that did
 not exist, and was created meanwhile, is deleted then; and a command of the same answer to the deleted stream raises an alert for
 nothing. A build that cannot delete does not send it, and only logs that, which is easily
-overlooked. If only the target's build cannot, or the target cannot be reached, the event goes on the DLQ, and its stream waits (Bus).
+overlooked. If only the target's build cannot, the event goes on the DLQ, and its stream waits. While the target is away, the event waits, with no dead letter (Bus).
 
 **Told of an end.** An end comes after all other events but a later shred, so the handler knows that nothing more will come.
 Nothing is cleared.

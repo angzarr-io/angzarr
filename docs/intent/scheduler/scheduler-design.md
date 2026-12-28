@@ -123,8 +123,9 @@ can give that policy a start time (Bus), before the day the policy is added by m
 off an alarm on its way, from the policy that sets it to Delivery, only an operator brings it for certain, or the application at its start, for the streams whose own events show that something is due; whoever does it has
 these handlers and the list brought up to date (Bus, *Stops and crashes*).
 
-**Dead letters of transients** wait for an operator in the same way, if the scheduler or a target is away for longer than a few
-tries. So whoever uses alarms has the platform put them back by age, where the setting policies run and where Delivery runs.
+**Dead letters of transients** wait for an operator in the same way, if the scheduler or a target failed on a message at each
+of the few tries. So whoever uses alarms has the platform put them back by age, where the setting policies run and where
+Delivery runs. While the scheduler or a target is only away, the event waits and goes on by itself.
 
 **The list's storage.** The list has tables of its own, in the event store's file or database or in another (Store). Its
 positions, which say how far it has read each stream, stand with the handler's records. They are backed up and moved

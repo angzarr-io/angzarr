@@ -307,6 +307,8 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         assert_eq!(target.aggregate, c.text(0));
         let unreached = (target.root.expect("a root"), away());
         w.business(c.text(0)).turns_away(Some(unreached));
+        // What tells it waits for as long as it takes.
+        w.hosted().settles = false;
         done()
     }),
     given(
@@ -357,6 +359,11 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         done()
     }),
     when(r"^(\d\d:\d\d) is reached$", |w, c| {
+        if !w.hosted().settles {
+            // Before the clock goes on, or the call would run out of its time.
+            reaches(w, "10:15");
+            until("the one that is away is tried", || is_tried(w));
+        }
         reaches(w, c.text(0));
         done()
     }),
@@ -583,6 +590,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                 assert_eq!(told(w), [], "it is noticed by the pause's end");
                 passes(w, within);
             }
+            until("it is told", || !told_of(w, c.text(0), "pay").is_empty());
             assert_eq!(told_of(w, c.text(0), "pay").len(), 1);
             if let Some(trouble) = w.row.get("trouble").cloned() {
                 was_in_trouble(w, &trouble);
@@ -754,10 +762,13 @@ fn ticking(w: &mut Coordinator) -> &crate::tests::ticking::Ticking {
 /// of its look is done.
 fn rests(w: &mut Coordinator) {
     let copy = w.apps.alarms.copy.take();
+    let settles = w.hosted().settles;
     for running in copy.iter().chain([w.started()]) {
         let ticking = running.ticking.as_ref().expect("the scheduler's clock");
         ticking.rests();
-        running.block_on("the handlers' work", running.app.quiet());
+        if settles {
+            running.block_on("the handlers' work", running.app.quiet());
+        }
     }
     w.apps.alarms.copy = copy;
 }
@@ -1020,9 +1031,15 @@ fn was_in_trouble(w: &mut Coordinator, trouble: &str) {
         return;
     }
     assert_eq!(reported, []);
+    assert!(is_tried(w));
     let target = w.apps.alarms.target.clone().expect("an alarm");
-    assert!(told(w).iter().any(|told| told.target == target));
     assert_eq!(w.pages(&target), []);
+}
+
+/// Whether the target of the alarm last set was sent its fact.
+fn is_tried(w: &Coordinator) -> bool {
+    let target = w.apps.alarms.target.as_ref().expect("an alarm");
+    told(w).iter().any(|told| told.target == *target)
 }
 
 // ------------------------------------------------- why an alarm is due twice

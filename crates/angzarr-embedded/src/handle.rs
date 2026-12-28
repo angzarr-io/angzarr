@@ -1261,7 +1261,7 @@ impl<'k> Run<'k> {
         turn: Turn<'_>,
         message: &Identified,
     ) -> Result<Sent, Ended> {
-        let mut tries = turn.tries.sending();
+        let mut tries = turn.tries.sending(Some(message.command_id()));
         loop {
             match self.sent(port, turn, message).await {
                 Ok(sent) => return Ok(sent),

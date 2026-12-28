@@ -722,6 +722,20 @@ pub(crate) fn logic_away(error: &KernelError) -> bool {
     }
 }
 
+/// [`logic_away`], of an upcaster's as a coordinator elsewhere answers it
+/// ([`UpcastError::coded`]): it did not crash, and did not run out of its time.
+pub(crate) fn upcaster_away(coded: &CodedError) -> bool {
+    use angzarr_proto::v1::AngzarrReason::{HandlerPanicked, UpcasterUnavailable};
+    let given = [
+        unreachable::BROKEN_OFF,
+        unreachable::TIMEOUT,
+        HandlerPanicked.as_str_name(),
+    ];
+    let mut args = coded.args.values();
+    coded.key == UpcasterUnavailable.as_str_name()
+        && !args.any(|arg| given.iter().any(|cause| arg.contains(cause)))
+}
+
 /// Why business logic gave no answer (`ANGZARR_REASON_HANDLER_UNAVAILABLE`'s
 /// `cause`, [`unreachable`]), where `error` says that it gave none.
 fn unanswered(error: &KernelError) -> Option<String> {

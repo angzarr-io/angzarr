@@ -86,7 +86,7 @@ async fn a_compensated_command_is_not_sent_again_with_its_dead_letter() {
         let world = World::of([rule]);
         world.desk.answers(&cover("stock", 7), [Does::Refuses]);
         // For the event's own commit, and for its compensation's.
-        world.desk.answers(&cover("stock", 9), [Does::Away; 2]);
+        world.desk.answers(&cover("stock", 9), [Does::Late; 2]);
         let live = world.started().await;
         world.records("order", 1, 10).await;
         live.quiet().await;

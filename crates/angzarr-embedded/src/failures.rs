@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
-use angzarr_proto::v1::{Cover, EventPage};
+use angzarr_proto::v1::{Cover, EventPage, Uuid};
 
 use crate::attempts::Before;
 use crate::event_handlers::Runs;
@@ -34,11 +34,13 @@ pub struct RuntimeMemory {
     listening: Mutex<Vec<Weak<Listening>>>,
 }
 
-/// The tries counted of `stream`'s event at `sequence` at `handler`.
+/// The tries counted of `stream`'s event at `sequence` at `handler`, or of a
+/// `message` that it led to.
 struct Counted {
     handler: String,
     stream: Cover,
     sequence: u64,
+    message: Option<Uuid>,
     before: Before,
 }
 
@@ -97,26 +99,39 @@ impl RuntimeMemory {
             .collect()
     }
 
-    /// The tries counted of `stream`'s event at `sequence` at `handler`, kept
-    /// while what it needs was away.
-    pub(crate) fn tried(&self, handler: &str, stream: &Cover, sequence: u64) -> Option<Before> {
+    /// The tries counted of `stream`'s event at `sequence` at `handler`, or of
+    /// `message`, which the event led to, kept while what it needs was away.
+    pub(crate) fn tried(
+        &self,
+        (handler, stream, sequence): (&str, &Cover, u64),
+        message: Option<&Uuid>,
+    ) -> Option<Before> {
         let tried = self.tried.lock().unwrap_or_else(PoisonError::into_inner);
         let mut tried = tried.iter();
         let kept = tried.find(|kept| {
             (&*kept.handler, &kept.stream, kept.sequence) == (handler, stream, sequence)
+                && kept.message.as_ref() == message
         })?;
         Some(kept.before.clone())
     }
 
     /// `before` kept for [`RuntimeMemory::tried`].
-    pub(crate) fn keep_tried(&self, at: (&str, &Cover, u64), before: Before) {
-        let (handler, stream, sequence) = at;
-        self.forget_tried(handler, stream);
+    pub(crate) fn keep_tried(
+        &self,
+        (handler, stream, sequence): (&str, &Cover, u64),
+        message: Option<Uuid>,
+        before: Before,
+    ) {
         let mut tried = self.tried.lock().unwrap_or_else(PoisonError::into_inner);
+        tried.retain(|kept| {
+            let of = (&*kept.handler, &kept.stream);
+            of != (handler, stream) || (kept.sequence == sequence && kept.message != message)
+        });
         tried.push(Counted {
             handler: handler.to_string(),
             stream: stream.clone(),
             sequence,
+            message,
             before,
         });
     }

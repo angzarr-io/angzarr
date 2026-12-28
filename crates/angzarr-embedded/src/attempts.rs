@@ -7,18 +7,20 @@
 //!   lost to its cap among them. Any other ends the tries at once, and so does
 //!   logic in this process that hangs, the handler's or a target's
 //!   ([`super::watched`]).
-//! - **What the handler needs being away** is no failure of the event
-//!   ([`Ended::Away`]): the store, damaged and lost included, or the handler's own
-//!   logic or an upcaster that cannot be reached. The hub holds the stream and
-//!   goes on by itself. No try is counted, and those counted before stay so
-//!   ([`RuntimeMemory`](crate::RuntimeMemory)), so that an event that ends its
-//!   logic's process each time is given up after its few tries.
-//!   What a message's target meets is so only where it is the store's for every
-//!   stream: damage, and a target's logic that is away, are the target's failure
-//!   ([`Attempts::sending`]).
+//! - **What the event needs being away** is no failure of it
+//!   ([`Ended::Away`]): the store, damaged and lost included, the handler's own
+//!   logic or an upcaster that cannot be reached, or the target of a message, if
+//!   its logic was not given the message ([`Attempts::sending`]). The hub holds the
+//!   stream and goes on by itself. No try is counted, and those counted before stay
+//!   so, each message's its own ([`RuntimeMemory`](crate::RuntimeMemory)), so that
+//!   an event that ends its logic's process each time, or a message its target's, is
+//!   given up after its few tries.
+//!   Of a target's store only what is so for every stream is away: damage is the
+//!   target's failure.
 //! - **Any other failure** is the event's ([`Tried`]): its dead letter says how
 //!   often, and why the first time and the last. One for good, and a crash,
-//!   counts towards suspending the handler ([`super::suspension`]).
+//!   counts towards suspending the handler ([`super::suspension`]). It is told over
+//!   a target that is away for another message of the event ([`Ended::and`]).
 //!
 //! - **A program that ended with several events open** has cost none of them a try
 //!   ([`super::open_calls`]): each is given again alone, by its step.
@@ -30,10 +32,12 @@ use std::num::NonZeroU32;
 
 use angzarr_bus::{Failed, Lost as _, Outcome, Report};
 use angzarr_ports::{LetterFailure, MaybeSend, Why};
-use angzarr_proto::v1::{AngzarrReason, Cover, Diagnostic};
+use angzarr_proto::v1::{AngzarrReason, Cover, Diagnostic, Uuid};
 use angzarr_router::error::CodedError;
 
-use super::error::{broke_off, crashed, ended, fault_of_kernel, logic_away, KernelError, Recovery};
+use super::error::{
+    broke_off, crashed, ended, fault_of_kernel, logic_away, upcaster_away, KernelError, Recovery,
+};
 use super::event_handler::Telling;
 use super::handle::Kernel;
 use super::open_calls::Step;
@@ -59,8 +63,9 @@ impl Ended {
         }
     }
 
-    /// This and `other`, of two messages the one event led to: what is away is
-    /// told over any failure, and failures are added up.
+    /// This and `other`, of two messages the one event led to: a failure, which no
+    /// wait mends any more, is told over a target that is away, and failures are added
+    /// up. The store being away is told over all, a dead letter being kept there too.
     pub(crate) fn and(self, other: Ended) -> Ended {
         match (self, other) {
             (Ended::Failed(one), Ended::Failed(other)) => Ended::Failed(Box::new(Tried {
@@ -70,7 +75,8 @@ impl Ended {
                 passes: one.passes && other.passes,
                 ..*other
             })),
-            (away @ Ended::Away(_), _) | (_, away) => away,
+            (Ended::Away(one), _) | (_, Ended::Away(one)) if one.is_stores() => Ended::Away(one),
+            (failed @ Ended::Failed(_), _) | (_, failed) => failed,
         }
     }
 }
@@ -96,6 +102,15 @@ pub(crate) struct Tried {
     /// Whether it can pass by itself ([`may_pass`]), so that its dead letter is put
     /// back by its age; of several messages' failures, whether every one can.
     pub(crate) passes: bool,
+    /// Whether it was met at the target of a message, the handler having answered.
+    pub(crate) at_target: bool,
+}
+
+impl Tried {
+    /// Whether it is the store of this process that failed.
+    fn is_stores(&self) -> bool {
+        matches!(self.error, KernelError::Store(_))
+    }
 }
 
 /// The event `sequence` of `stream` at the handler registered as `handler`:
@@ -147,22 +162,23 @@ impl Attempts<'_> {
 
     /// The tries of one call, none made yet.
     pub(crate) fn tries(&self) -> Tries<'_> {
-        let memory = self.kernel.memory();
+        self.tries_of(None, away)
+    }
+
+    /// [`Attempts::tries`], of `message` to its target; of none, of what is asked of
+    /// the store before a message goes.
+    pub(crate) fn sending(&self, message: Option<&Uuid>) -> Tries<'_> {
+        self.tries_of(message.cloned(), away_at_target)
+    }
+
+    fn tries_of(&self, message: Option<Uuid>, away: fn(&KernelError) -> bool) -> Tries<'_> {
+        let at = (self.handler, self.stream, self.sequence);
         Tries {
             of: self,
             away,
             waited: 0,
-            failed: memory.tried(self.handler, self.stream, self.sequence),
-        }
-    }
-
-    /// [`Attempts::tries`], of a message to its target.
-    pub(crate) fn sending(&self) -> Tries<'_> {
-        Tries {
-            of: self,
-            away: away_at_target,
-            waited: 0,
-            failed: None,
+            failed: self.kernel.memory().tried(at, message.as_ref()),
+            message,
         }
     }
 
@@ -189,6 +205,8 @@ pub(crate) struct Tries<'a> {
     /// How often in a row it was.
     waited: u32,
     failed: Option<Before>,
+    /// The message that is sent; none, it is the handler's own call.
+    message: Option<Uuid>,
 }
 
 impl Tries<'_> {
@@ -260,6 +278,7 @@ impl Tries<'_> {
             counts: !passes || crashed(&error),
             passes,
             error,
+            at_target: self.message.is_some(),
         }
     }
 
@@ -279,7 +298,7 @@ impl Tries<'_> {
         if let Some(before) = self.failed.take() {
             kernel
                 .memory()
-                .keep_tried((handler, stream, *sequence), before);
+                .keep_tried((handler, stream, *sequence), self.message.clone(), before);
         }
         Ended::Away(Box::new(tried))
     }
@@ -299,18 +318,33 @@ fn away(error: &KernelError) -> bool {
     matches!(error, KernelError::Store(_)) || logic_away(error)
 }
 
-/// [`away`], of an error that a message's target met: of the store's, only that
-/// it does not answer or is lost, for whoever asks. Damage is what the target
-/// met in a stream of its own, and no wait mends it (BUS-AWAY-001: the target of
-/// a message is not something that every event needs).
+/// Whether `error`, met at a message's target, says that the target is away: its
+/// logic was not given the message. Of the store's, only that it does not answer or
+/// is lost, for whoever asks: damage is what the target met in a stream of its own,
+/// and no wait mends it.
+// @spec BUS-AWAY-001
 fn away_at_target(error: &KernelError) -> bool {
     match error {
         KernelError::Store(error) => {
             error.is_lost() || matches!(error.first(), StoreError::Unavailable { .. })
         }
-        // Its upcaster, which the stream needs whoever sends to it.
-        error => matches!(error, KernelError::Upcast { .. }) && away(error),
+        error => logic_away(error) || turned_away(error),
     }
+}
+
+/// Whether `error` is the word of a target's coordinator, elsewhere or at the door of
+/// a host, that it did not take the message.
+fn turned_away(error: &KernelError) -> bool {
+    let KernelError::Router(coded) = error else {
+        return false;
+    };
+    let away = [
+        AngzarrReason::ComponentBusy,
+        AngzarrReason::ComponentStopped,
+        AngzarrReason::StoreUnavailable,
+        AngzarrReason::StoreLost,
+    ];
+    away.iter().any(|reason| coded.key == reason.as_str_name()) || upcaster_away(coded)
 }
 
 /// `error` as a dead letter says why: the key the spec spells and its args, as a

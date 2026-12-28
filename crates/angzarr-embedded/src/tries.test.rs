@@ -6,7 +6,8 @@
 //! would try again by itself has tried many times over.
 
 use super::direct_tests::{
-    closes, does, message, notes, noting, three, Does, Fails, Live, Rule, World, HOUR, POLICY,
+    closes, does, message, notes, noting, three, Does, Fails, Live, Message, Rule, World, HOUR,
+    POLICY,
 };
 use crate::angzarr_router::error::Code;
 use crate::toys::cover;
@@ -14,6 +15,7 @@ use crate::StoreError;
 use angzarr_ports::faulty::Fault;
 use angzarr_ports::Cause;
 use angzarr_proto::unreachable;
+use angzarr_proto_transport_distributed::v1::replay_dead_letters_request::Which;
 use angzarr_proto_transport_distributed::v1::CatchUpOutcome;
 
 const UNHANDLED: &str = "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR";
@@ -117,28 +119,19 @@ async fn a_start_tries_no_failed_event() {
     }
 }
 
-/// Why (C-1166, C-2289, C-0981): a message its target cannot take is sent
-/// three times under one id, and the handler asked nothing meanwhile, a
+/// Why (C-1166, C-2289, C-0981): a message that its target was given and failed on
+/// is sent three times under one id, and the handler asked nothing meanwhile, a
 /// reactor's verdict neither: it would run an effect in the world again. Then
 /// it is the event that waits. The other messages are there, once.
 #[tokio::test(start_paused = true)]
 async fn a_message_is_sent_three_times_and_then_its_event_waits() {
-    let full = |key| Does::Fails(Code::Unavailable, key);
+    let transient = Does::Fails(Code::Unavailable, "test-away");
     for (reactor, how, last) in [
-        // Its target's logic is no thing that every event of the handler needs.
-        (false, Does::Away, UNAVAILABLE),
-        (true, Does::Away, UNAVAILABLE),
+        (false, transient, "test-away"),
+        (true, transient, "test-away"),
         (false, Does::Panics, UNHANDLED),
-        (
-            false,
-            full("ANGZARR_REASON_COMPONENT_BUSY"),
-            "ANGZARR_REASON_COMPONENT_BUSY",
-        ),
-        (
-            false,
-            full("ANGZARR_REASON_COMPONENT_STOPPED"),
-            "ANGZARR_REASON_COMPONENT_STOPPED",
-        ),
+        (false, Does::Ends, UNAVAILABLE),
+        (false, Does::Late, UNAVAILABLE),
     ] {
         let rule = if reactor { three().reactor() } else { three() };
         let verdicts = std::sync::Arc::clone(&rule.verdicts);
@@ -168,6 +161,177 @@ async fn a_message_is_sent_three_times_and_then_its_event_waits() {
         }
         assert_eq!(world.desk.reached(&eighth)[3].id, reached[0].id);
         assert_eq!(world.stands_at(1), 2);
+    }
+}
+
+/// Why (C-2457, ruling 690): a target whose logic was not given the message says
+/// nothing of the message. With a dead letter for each event that met it, a restart
+/// or a peak there would leave work for an operator. The event waits for as long as
+/// it takes, a person is told, and it goes on with no event more.
+// @spec BUS-AWAY-001
+#[tokio::test(start_paused = true)]
+async fn while_the_target_of_its_message_is_away_an_event_waits() {
+    let turned_away = |key| Does::Fails(Code::Unavailable, key);
+    for (reactor, message, how) in [
+        (false, does as Message, Does::Away),
+        (true, does, Does::Away),
+        (false, notes, Does::Away),
+        (false, does, turned_away("ANGZARR_REASON_COMPONENT_BUSY")),
+        (
+            false,
+            notes,
+            turned_away("ANGZARR_REASON_COMPONENT_STOPPED"),
+        ),
+        (true, does, turned_away("ANGZARR_REASON_COMPONENT_STOPPED")),
+    ] {
+        let case = format!("reactor: {reactor}, {how:?}");
+        let to_stock = move |value, _: &crate::v1::Cover| vec![message("stock", 7, value)];
+        let rule = Rule::new((POLICY, "order"), to_stock);
+        let world = World::usual([if reactor { rule.reactor() } else { rule }]);
+        let stock = cover("stock", 7);
+        world.desk.answers(&stock, [how; 10_000]);
+        let live = world.started().await;
+        world.records("order", 1, 10).await;
+        world.records("order", 1, 11).await;
+        tokio::time::sleep(6 * HOUR).await;
+        assert_eq!(world.letters(), [], "{case}");
+        assert_eq!(world.stands_at(1), 0, "{case}: not past it");
+        let alerted = alerted(&world);
+        assert!(alerted.len() > 100, "{case}: it is tried on and on");
+        assert!(alerted.iter().all(|alert| *alert), "{case}");
+
+        world.desk.answers(&stock, []);
+        left_alone(&live).await;
+        assert_eq!(world.recorded("stock", 7), [10, 11], "{case}: each once");
+        assert_eq!(world.stands_at(1), 2, "{case}");
+        let reached = world.desk.reached(&stock);
+        let first = |one: &&super::direct_tests::Reached| one.value == 10;
+        assert!(reached
+            .iter()
+            .filter(first)
+            .all(|one| one.id == reached[0].id));
+    }
+}
+
+/// Why (C-2458): a policy sends to several targets. One that is away holds up the
+/// streams whose events need it, and no other.
+// @spec BUS-AWAY-001
+#[tokio::test(start_paused = true)]
+async fn a_target_that_is_away_holds_up_only_the_streams_that_need_it() {
+    let to = |value, _: &crate::v1::Cover| vec![does("stock", u128::from(value), value)];
+    let world = World::usual([Rule::new((POLICY, "order"), to)]);
+    (world.desk).answers(&cover("stock", 7), [Does::Away; 10_000]);
+    let live = world.started().await;
+    world.records("order", 1, 7).await;
+    world.records("order", 2, 8).await;
+    tokio::time::sleep(HOUR).await;
+    assert_eq!(world.recorded("stock", 8), [8]);
+    assert_eq!((world.stands_at(1), world.stands_at(2)), (0, 1));
+    assert_eq!(world.letters(), []);
+    live.crash().await;
+}
+
+/// Why (C-2455): a command that brings its target down meets, sent again, a target
+/// that is away, and then takes it down once more. Were the tries begun anew each
+/// time, that would go on for ever, and nobody would be told which event it is.
+/// Those of one message are not another's: the second command here fails twice
+/// alone, and is then taken.
+// @spec BUS-STUCK-002
+#[tokio::test(start_paused = true)]
+async fn a_command_that_ends_its_target_each_time_is_given_up_after_three_tries() {
+    let round = [vec![Does::Ends], vec![Does::Away; 4]].concat();
+    for ends in [Does::Ends, Does::Panics, Does::Late] {
+        let world = World::usual([three()]);
+        let (eighth, ninth) = (cover("stock", 8), cover("stock", 9));
+        let rounds = [round.clone(), round.clone(), vec![ends]].concat();
+        world.desk.answers(&eighth, rounds.clone());
+        world.desk.answers(&ninth, [Does::Panics; 2]);
+        let live = world.started().await;
+        world.records("order", 1, 10).await;
+        left_alone(&live).await;
+        let reached = world.desk.reached(&eighth).len();
+        assert_eq!(reached, rounds.len(), "{ends:?}: and no more");
+        let (at, _, failures) = world.letter();
+        assert_eq!((at, failures), (0, 3), "{ends:?}");
+        assert_eq!(world.recorded("stock", 9), [10], "{ends:?}");
+
+        // What was counted went into the letter: an operator's try begins anew.
+        world.desk.answers(&eighth, [Does::Ends; 2]);
+        assert_eq!(world.caught_up(1).await, CatchUpOutcome::CaughtUp);
+        assert_eq!(world.recorded("stock", 8), [10], "{ends:?}");
+        assert_eq!(world.letters(), [], "{ends:?}");
+    }
+}
+
+/// Why: an operator who puts an event back, or brings a stream up to date, while the
+/// target of its message is away is told what is away, as where the handler's own logic
+/// is, and not that the event failed again. The dead letter stands as it was, for the
+/// next call.
+// @spec BUS-AWAY-001
+#[tokio::test(start_paused = true)]
+async fn a_put_back_and_a_backfill_say_that_the_target_is_away() {
+    for targets in [true, false] {
+        let gone = Fails::Unanswered(unreachable::NOT_RUNNING);
+        let own = [vec![AWAY; 3], vec![gone; 6]].concat();
+        let rule = if targets {
+            three()
+        } else {
+            three().failing(own)
+        };
+        let world = World::usual([rule]);
+        if targets {
+            let does = [vec![Does::Ends; 3], vec![Does::Away; 6]].concat();
+            world.desk.answers(&cover("stock", 8), does);
+        }
+        let live = world.started().await;
+        world.records("order", 1, 10).await;
+        left_alone(&live).await;
+        let letter = world.letter();
+        assert_eq!(letter.2, 3, "of a target: {targets}");
+
+        let back = async || {
+            let which = Some(Which::Handler(POLICY.to_string()));
+            let mut back = (world.kernel.put_back(&*world.store, which).await).expect("put back");
+            back.next().await.expect("the one letter")
+        };
+        let told = back().await.expect_err("not handled");
+        assert_eq!(told.key, UNAVAILABLE, "of a target: {targets}");
+        let ended = world.catches_up(1).await.expect_err("not handled");
+        assert!(ended.to_string().contains(UNAVAILABLE), "{ended}");
+        assert_eq!(world.letter(), letter, "of a target: {targets}");
+        assert_eq!(world.stands_at(1), 0, "of a target: {targets}");
+
+        back().await.expect("handled");
+        left_alone(&live).await;
+        assert_eq!(world.letters(), [], "of a target: {targets}");
+        assert_eq!(world.recorded("stock", 8), [10], "of a target: {targets}");
+    }
+}
+
+/// Why (C-2456): what cannot mend by itself would wait unseen for as long as another
+/// target is away. So it is where a message's tries are over: with the other away for
+/// long, it would be sent three times more in each round, for ever.
+// @spec BUS-STUCK-002
+#[tokio::test(start_paused = true)]
+async fn a_message_that_failed_ends_its_event_though_another_target_is_away() {
+    let wrong = Does::Fails(Code::Internal, "test-wrong");
+    for (fails, reason, times) in [(wrong, "test-wrong", 1), (Does::Ends, UNAVAILABLE, 3)] {
+        for (failing, away) in [(7, 9), (9, 7)] {
+            let world = World::usual([three()]);
+            world
+                .desk
+                .answers(&cover("stock", failing), [fails; 10_000]);
+            world
+                .desk
+                .answers(&cover("stock", away), [Does::Away; 10_000]);
+            let live = world.started().await;
+            world.records("order", 1, 10).await;
+            left_alone(&live).await;
+            assert_eq!(world.letter(), (0, reason.to_string(), times));
+            assert_eq!(world.asked(POLICY), [10], "at once");
+            assert_eq!(world.alerts(), 1);
+            assert_eq!(world.recorded("stock", 8), [10]);
+        }
     }
 }
 

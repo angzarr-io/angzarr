@@ -13,7 +13,7 @@ use cucumber::codegen::Regex;
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::business::{Answer, Delivered};
 use crate::tests::command_buses::joins;
-use crate::tests::failed_messages::from_orders;
+use crate::tests::failed_messages::{away, from_orders, goes_on_by_itself, outlasts_its_target};
 use crate::tests::outcomes::reason_of;
 use crate::tests::policies::{arm_of, of_its_rows_kind, reaction, reacts, Header};
 use crate::tests::policy::{bare, locked, Arm, Reaction, Root};
@@ -59,6 +59,9 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                 if w.apps.bus.is_none() {
                     connected(w, false);
                 }
+                if w.hosted.is_some() {
+                    outlasts_its_target(w);
+                }
                 for event in [c.text(1), c.text(2)] {
                     records(w, c.text(0), event).await;
                 }
@@ -75,6 +78,9 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                     None => connected(w, true),
                 }
                 records(w, c.text(1), c.text(2)).await;
+                if w.hosted.is_some() {
+                    goes_on_by_itself(w);
+                }
             })
         },
     ),
@@ -346,13 +352,7 @@ fn connected(w: &mut Coordinator, connected: bool) {
 
 /// Whether `aggregate`'s business process can be reached.
 pub(crate) fn reached(w: &mut Coordinator, aggregate: &str, reached: bool) {
-    let away = CodedError {
-        errors: Vec::new(),
-        key: format!("{aggregate}-away"),
-        args: Default::default(),
-        code: Code::Unavailable,
-    };
-    let refuse = (!reached).then(|| away.into());
+    let refuse = (!reached).then(|| away().into());
     w.business(aggregate).every(|answer| answer.refuse = refuse);
 }
 

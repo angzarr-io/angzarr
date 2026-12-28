@@ -399,7 +399,7 @@ async fn a_shared_fact_that_its_aggregate_has_already_is_not_judged_again() {
         world.desk.answers(&cover("stock", 7), [Does::Away; 99]);
         let live = world.started().await;
         world.records("order", 1, 10).await;
-        assert_eq!(world.caught_up(1).await, CatchUpOutcome::Failed);
+        (world.catches_up(1).await).expect_err("the stock is away");
         assert_eq!(world.recorded("shelf", 5), [1], "the shelf has its fact");
         live.crash().await;
 
@@ -447,7 +447,7 @@ async fn a_fact_that_nobody_took_is_told_of_once_with_who_sent_it_and_why() {
             _ => || vec![rings("nowhere", 5, 1), rings("stock", 7, 2)],
         };
         let world = World::over(registry(not_taken()), 0, [answering(reactor, answer)]);
-        world.desk.answers(&cover("stock", 7), [Does::Away; 99]);
+        world.desk.answers(&cover("stock", 7), [Does::Late; 99]);
         let live = world.started().await;
         let logged = crate::testing::Logged::new();
         let _here = tracing::dispatcher::set_default(&logged.dispatch());
