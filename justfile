@@ -134,6 +134,8 @@ _lint:
     # they need a server to run (`just test-postgres`), never to build.
     cargo clippy "${terse[@]}" -p angzarr-store-postgres --all-targets \
         --features "angzarr-store-postgres/server ${GATE_FEATURES:+angzarr-store-postgres/purge}" -- -D warnings
+    # angzarr-bus-rabbitmq's, for the same reason (`just test-rabbitmq`).
+    cargo clippy "${terse[@]}" -p angzarr-bus-rabbitmq --all-targets --features server -- -D warnings
     if [ -z "${GATE_FEATURES:-}" ]; then
         scripts/plain-lint.sh
     fi
@@ -229,7 +231,7 @@ local-pins-checkout flag:
 # tools/archlint), then CLAUDE.md's one-trait rule: no `pub trait` name
 # declared by more than one crate, over every crate; and that no product code
 # has a clock or a timer of its own (archlint-time.toml), over every crate; and
-# that nothing depends on the scheduler or on the NATS adapter, test-only crates
+# that nothing depends on the scheduler or on a broker's adapter, test-only crates
 # aside (archlint-scheduler.toml, archlint-bus-nats.toml), over every crate.
 archlint:
     cargo run -q -p archlint -- --package angzarr-router --package angzarr-router-conformance
@@ -269,6 +271,14 @@ test-pkg +packages: (_require-nextest "test-pkg")
 [no-exit-message]
 test-postgres: (_require-nextest "test-postgres")
     @just _run test-postgres angzarr-store-postgres tests scripts/test-postgres.sh
+
+# angzarr-bus-rabbitmq's integration tests (its tests/it: the bus contract, and what
+# RabbitMQ alone can go wrong in), against a RabbitMQ in a container.
+# CONTAINER_ENGINE picks podman (the default) or docker. Its `server` feature gates
+# them, so that `test` needs no container engine.
+[no-exit-message]
+test-rabbitmq: (_require-nextest "test-rabbitmq")
+    @just _run test-rabbitmq angzarr-bus-rabbitmq tests scripts/test-rabbitmq.sh
 
 # The tests a feature compiles out (`cfg(not(feature = "X"))` in a crate's
 # tests), which `test`'s build of the whole workspace, its dev-dependencies'

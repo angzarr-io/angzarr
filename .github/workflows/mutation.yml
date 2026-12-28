@@ -57,7 +57,7 @@ jobs:
           GROUP_TABLE: |
             [
               {"name": "ports", "crates": "angzarr-ports"},
-              {"name": "bus", "crates": "angzarr-bus angzarr-bus-nats"},
+              {"name": "bus", "crates": "angzarr-bus angzarr-bus-nats angzarr-bus-rabbitmq"},
               {"name": "yaml", "crates": "angzarr-yaml"},
               {"name": "store-transfer", "crates": "angzarr-store-transfer"},
               {"name": "coordinator-base", "crates": "angzarr-coordinator-base"},

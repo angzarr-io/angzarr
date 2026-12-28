@@ -1,9 +1,9 @@
 # The bus stays open to others than NATS (ruling 532), checked by `just archlint`
 # over every crate and tool of the workspace: how a bus carries is its own, and each
 # meets angzarr at the ports of angzarr-bus and at
-# `CommandHandlerCoordinatorService`. So no crate knows the NATS adapter, in code or
+# `CommandHandlerCoordinatorService`. So no crate knows the NATS adapter or RabbitMQ's, in code or
 # in a manifest, dev-dependencies included, whatever name the manifest gives it: an
-# application wires it in. Excepted is the crate that runs the specification's
+# application wires one in. Excepted for NATS is the crate that runs the specification's
 # scenarios, over a real server where they ask for one. A file of its own, as
 # archlint.toml's rules hold for the router's crates alone.
 
@@ -16,3 +16,10 @@ except = [
     "angzarr_embedded_conformance::**",
 ]
 deny = ["angzarr_bus_nats::**"]
+
+[[rule]]
+name = "the-rabbitmq-adapter-is-one-bus-of-many"
+why = "a bus is an application's choice: nothing else of angzarr's depends on angzarr-bus-rabbitmq"
+from = ["**"]
+except = ["angzarr_bus_rabbitmq::**"]
+deny = ["angzarr_bus_rabbitmq::**"]

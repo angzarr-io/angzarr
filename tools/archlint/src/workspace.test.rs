@@ -307,12 +307,13 @@ fn a_manifest_that_names_the_scheduler_is_refused_under_any_name() {
 }
 
 /// Why (ruling 532): how a bus carries is its own. A crate of angzarr's that knew the
-/// NATS adapter, in its tests too, would be written against one bus, and every
-/// other would have to be like it.
+/// adapter of NATS, or RabbitMQ's, in its tests too, would be written against one bus, and
+/// every other would have to be like it.
 #[test]
-fn a_manifest_that_names_the_nats_adapter_is_refused_under_any_name() {
+fn a_manifest_that_names_a_brokers_adapter_is_refused_under_any_name() {
     let rules = include_str!("../../../archlint-bus-nats.toml");
     assert_refused(rules, "angzarr-bus-nats");
+    assert_refused(rules, "angzarr-bus-rabbitmq");
 }
 
 /// Why: a rule names a crate's module by the crate's own name. Code that reaches

@@ -325,7 +325,9 @@ suspended handler, one of an aggregate that only a newer copy of the handler rea
 first. If it is handled now, the later one follows at once, without a further event of the stream. A stream that stopped is tried once a
 pause: what the broker brings before the next try is due goes back until then, and is no try. An event that is new, or put back, causes a try at once.
 NATS has no DLQ of its own: past its limit of deliveries it drops the event for that handler, so by default it has no limit.
-The costs: events stand on the broker's DLQ that never failed themselves, and a long suspension or outage fills that DLQ, since each time one is brought counts.
+On RabbitMQ, 4.4 or later, an event that is asked for again is put at the end of its queue as a new message, with the time it is due `[proposed]`: the broker has no
+delay for one message that is given back. So asking again never counts against its limit, and its DLQ has only what it brought, 20 times and more unless its operator says otherwise, to copies that ended without an answer.
+The costs, where each time one is brought counts: events stand on the broker's DLQ that never failed themselves, and a long suspension or outage fills that DLQ.
 
 **How much one copy holds** *(planned)*. At most 256 of a broker's events that are not finished, unless the platform says otherwise: the *prefetch*, one
 setting, the same for every broker. The rest is there for the other copies. An event whose stream is not tried yet goes back to the
@@ -333,7 +335,8 @@ broker at once, so streams that wait take no places from the others. The cost: t
 
 **An old copy that connects again during a release** *(planned)* sets what the broker brings to what the old release reads. If the new one reads an
 aggregate more, its copies are not brought that aggregate's events until one of them connects again. What was recorded in between waits for its stream's
-next event, or a backfill.
+next event, or a backfill. RabbitMQ is only ever told to bring more, so there nothing is missed; what no copy reads any more comes back again and again until an operator
+removes its binding.
 
 ## A handler asked again
 
@@ -380,3 +383,4 @@ message to another target is new, and both stand. What makes a message the same 
   the platform hands in* (PLATFORM-GIVEN-001).
 - **Code generation:** *What an author declares*, for the types a handler names; *What is made from it*, for passing over the others.
 - **NATS:** a durable consumer brings again what was not answered ([JetStream](../../prior-art.md#nats) documentation, Consumers).
+- **RabbitMQ:** a [quorum queue](https://www.rabbitmq.com/docs/quorum-queues) brings again what was not answered, and keeps a message back until its time.
