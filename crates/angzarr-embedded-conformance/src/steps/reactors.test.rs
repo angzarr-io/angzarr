@@ -11,6 +11,7 @@
 //! unless a given put it elsewhere.
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use angzarr_embedded::angzarr_router::cpb;
 use angzarr_embedded::angzarr_router::cpb::ReactorService;
@@ -26,12 +27,17 @@ use angzarr_embedded::{Any, Registry, StreamRef};
 
 use angzarr_proto_transport_distributed::v1::replay_dead_letters_request::Which;
 
+use crate::tests::apps::records_each;
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::business::{rejection, Business};
 use crate::tests::dead_letter_queue::puts_back;
 use crate::tests::policies::quoted;
 use crate::tests::policy::{bare, locked, payload, Arm};
+use crate::tests::processed::Midway;
 use crate::tests::world::{package, placed, root, Coordinator};
+
+/// The order of a scenario that names none.
+const ORDER: &str = "order-1";
 
 /// What kept an effect's messages from all being handled, in C-1709's rows, and
 /// the one of them that no crash is.
@@ -41,6 +47,43 @@ const UNREACHED: &str =
 
 /// This module's steps, bound.
 pub(crate) const STEPS: &[Binding<Coordinator>] = &[
+    // C-2426
+    given(
+        r#"^"(\w+)" runs in one program with its aggregate, its events carried by <event bus>$"#,
+        |w, c| {
+            assert!(!reactor(w, c.text(0)).idempotent);
+            assert_eq!(w.row["event bus"], "the in-process bus");
+            // One App, on its own bus.
+            w.hosted();
+            done()
+        },
+    ),
+    given(
+        r#"^the program crashed while "(\w+)" was at work on the order's "(\w+)"$"#,
+        |w, c| Box::pin(async move { crashed_at_work(w, c.text(0), c.text(1)).await }),
+    ),
+    when(
+        r"^the program has started again, and the order records its next event$",
+        |w, _| {
+            Box::pin(async move {
+                w.business("order").sent("RecordLater");
+                w.hosted().settles = true;
+                records_each(w, &[(ORDER, "RecordLater")]).await;
+            })
+        },
+    ),
+    then(
+        r#"^"(\w+)" is asked for its verdict on "OrderPlaced" at once$"#,
+        |w, c| {
+            let asked: Vec<_> = (locked(&reactor(w, c.text(0)).outside).asked.iter())
+                .map(|(at, _, answer)| (*at, answer.clone()))
+                .collect();
+            let both = [0, 0, 1].map(|at| (at, Answered::Deliver));
+            assert_eq!(asked, both, "again, and then the new one");
+            assert_eq!(w.hosted().clock.elapsed(), Duration::ZERO, "nothing waited");
+            done()
+        },
+    ),
     given(
         r#"^a reactor "(\w+)" that books a carrier for each "(\w+)" of aggregate "([\w-]+)" and records "(\w+)" on aggregate "([\w-]+)"$"#,
         |w, c| {
@@ -481,6 +524,8 @@ struct Seen {
     effects: Vec<Option<Uuid>>,
     /// The carrier the booking names, outside.
     carrier: String,
+    /// Where the next effect stays before it has done anything, if it does.
+    stays: Option<Arc<Midway>>,
     /// The carrier each SKIP's output named.
     carried: Vec<String>,
     /// How many records existed when the scenario's when began.
@@ -658,6 +703,11 @@ impl ReactorService for Instance {
             let (_, at, name) = trigger_of(&book);
             locked(&self.handed).push(at);
             let key = req.key.clone();
+            let stays = self.seen().stays.take();
+            if let Some(midway) = stays {
+                midway.reached.notify_one();
+                midway.goes_on.notified().await;
+            }
             let outputs = self.outputs(&book);
             let mut seen = self.seen();
             if name == self.effect.on {
@@ -1072,6 +1122,23 @@ fn begin(w: &mut Coordinator) {
         seen.records_before = seen.records.len();
         seen.effects_before = seen.effects.len();
     }
+}
+
+/// The program of the reactor `name` ends in the middle of its effect for the `event`
+/// that the order recorded, nothing booked yet.
+async fn crashed_at_work(w: &mut Coordinator, name: &str, event: &str) {
+    let midway = Arc::<Midway>::default();
+    locked(&reactor(w, name).outside).stays = Some(Arc::clone(&midway));
+    let command = format!("Record{event}");
+    w.business("order").sent(&command);
+    w.started();
+    w.hosted().settles = false;
+    records_each(w, &[(ORDER, &command)]).await;
+    let running = w.hosted().running();
+    running.block_on("the reactor is at work", midway.reached.notified());
+    w.hosted().crash();
+    let seen = locked(&reactor(w, name).outside);
+    assert_eq!((seen.asked.len(), seen.records.len()), (1, 0));
 }
 
 async fn delivered(w: &mut Coordinator, name: String) {

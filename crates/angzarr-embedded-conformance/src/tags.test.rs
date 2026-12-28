@@ -218,6 +218,12 @@ const UNBOUND_COPIES_OF_LOGIC: Tag = Tag {
     why: "no App is fed by a broker, so no step gives two copies a child process each; held by angzarr-embedded's given_alone.test.rs, which feeds a handler as a broker does and hears what each message is answered",
 };
 
+/// Copies of a reactor that compete for its events.
+const UNBOUND_COPIES_OF_A_REACTOR: Tag = Tag {
+    name: "unbound_copies_of_a_reactor",
+    why: "no App is fed by a broker, so no step has two copies compete; held by angzarr-embedded's starts.test.rs, which feeds copies on one store as a broker does, and whose tests name these scenarios",
+};
+
 /// What a handler is told of a refusal once its event's stream is deleted, or where the
 /// stream's end led to the command.
 const PENDING_REFUSAL_OF_DELETED: Tag = Tag {
@@ -516,18 +522,17 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0841", NO_CLOUDEVENTS),
     ("C-2261", NO_CLOUDEVENTS),
     // reactor_delivery.feature
-    ("C-2420", PARKED),
-    ("C-2421", PARKED),
-    ("C-2422", PARKED),
-    ("C-2437", PARKED),
-    ("C-2438", PARKED),
-    ("C-2423", PARKED),
-    ("C-2424", PARKED),
-    ("C-2425", PARKED),
-    ("C-2426", PARKED),
-    ("C-2427", PARKED),
-    ("C-2428", PARKED),
-    ("C-2429", PARKED),
+    ("C-2420", UNBOUND_COPIES_OF_A_REACTOR),
+    ("C-2421", UNBOUND_COPIES_OF_A_REACTOR),
+    ("C-2422", UNBOUND_COPIES_OF_A_REACTOR),
+    ("C-2437", UNBOUND_COPIES_OF_A_REACTOR),
+    ("C-2438", UNBOUND_COPIES_OF_A_REACTOR),
+    ("C-2423", UNBOUND_COPIES_OF_A_REACTOR),
+    ("C-2424", UNBOUND_COPIES_OF_A_REACTOR),
+    ("C-2425", UNBOUND_COPIES_OF_A_REACTOR),
+    ("C-2427", UNBOUND_COPIES_OF_A_REACTOR),
+    ("C-2428", UNBOUND_COPIES_OF_A_REACTOR),
+    ("C-2429", UNBOUND_COPIES_OF_A_REACTOR),
     // readiness.feature
     ("C-1184", PARKED),
     ("C-1523", PENDING_HOLDS),
