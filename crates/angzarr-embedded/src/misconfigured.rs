@@ -2,7 +2,7 @@
 //! decides it (decision 14.65, the owner's ruling): an aggregate, policy or projector registered in Rust and a
 //! child's descriptor are held to the same rules, each refusal under a spec
 //! key, verbatim, with that key's args (decision 14.60), but for a time limit of zero
-//! ([`Misconfigured::ZeroLimit`]).
+//! ([`Misconfigured::ZeroLimit`]) and an empty name ([`Misconfigured::Unnamed`]).
 
 use std::fmt;
 
@@ -20,6 +20,9 @@ pub enum Misconfigured {
     /// `ANGZARR_REASON_DUPLICATE_COMPONENT`, naming it as the one registered
     /// and the one refused.
     DuplicateComponent { component: String },
+    /// A component is given an empty name
+    /// ([`Registry::with_name`](super::Registry::with_name)).
+    Unnamed,
     /// An upcaster is given for `aggregate`, which is not registered:
     /// `ANGZARR_REASON_UPCASTER_UNKNOWN_AGGREGATE`.
     UpcasterUnknownAggregate { aggregate: String },
@@ -139,6 +142,7 @@ impl Diagnostic for Misconfigured {
         use Misconfigured as M;
         let key = match self {
             M::ZeroLimit { .. } => return coded_diagnostic::code!("zero-limit"),
+            M::Unnamed => return coded_diagnostic::code!("unnamed"),
             M::DuplicateComponent { .. } => AngzarrReason::DuplicateComponent,
             M::UpcasterUnknownAggregate { .. } => AngzarrReason::UpcasterUnknownAggregate,
             M::UpcasterForAnotherAggregate { .. } => AngzarrReason::UpcasterOtherAggregate,
@@ -181,6 +185,7 @@ impl Diagnostic for Misconfigured {
                     text(args::UPCASTER, upcaster),
                 ]
             }
+            M::Unnamed => Vec::new(),
             M::MissingRulesVersion { component } | M::DescriptorNoKind { component } => {
                 vec![text(args::COMPONENT, component)]
             }

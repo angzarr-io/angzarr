@@ -1401,6 +1401,23 @@ pub fn decode_message<T: DomainMessage>(any: &Any) -> Result<Option<Arc<T>>, Pay
     payload::read(any, decode).map(Some)
 }
 
+/// The event that led to what a handler is told of, as the `T` that its author asks
+/// for: none where its stream was deleted meanwhile. One of another type, or one that
+/// does not decode, is a fault, and no delete.
+pub(crate) fn event_of<T: DomainMessage>(
+    event: Option<&Any>,
+) -> Result<Option<Arc<T>>, PayloadError> {
+    let Some(event) = event else {
+        return Ok(None);
+    };
+    match decode_message(event)? {
+        Some(event) => Ok(Some(event)),
+        None => Err(PayloadError::UnknownType {
+            type_url: event.type_url.clone(),
+        }),
+    }
+}
+
 /// A generated aggregate's handlers, as angzarr-router dispatches them: what
 /// its adapter generates, each handler
 /// registered on the router's table for the aggregate (`on_command`,

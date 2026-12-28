@@ -212,11 +212,22 @@ impl Registry {
     /// its own. The name is what its positions and dead letters are kept under, so
     /// a later one finds none of them. An aggregate has no second name: its name
     /// is where its streams are.
+    ///
+    /// **Warning:** a reactor under a new name acts again on everything old: for it no
+    /// event was handled yet. Each stream's whole history is handed to it with the
+    /// stream's next event, or by a catch-up. Where that must not be, say from which
+    /// instant on it handles events
+    /// ([`Settings::component_handles_from`](super::Settings::component_handles_from)),
+    /// before it first runs. In an application with an angzarr.yaml the name needs an
+    /// entry there too.
     pub fn with_name(
         &mut self,
         name: &str,
         component: impl RegisterAs,
     ) -> Result<&mut Self, Misconfigured> {
+        if name.is_empty() {
+            return Err(Misconfigured::Unnamed);
+        }
         component.register_as(name, self)?;
         Ok(self)
     }

@@ -17,3 +17,4 @@ config-unreadable = the config { $path } could not be read ({ $kind }: { $ext_er
 store = the store { $store } could not be opened: { $cause }
 wedged-write-factor-too-small = { $key_path } is { $factor }: the wedge bound is at least { $least } lock waits
 put-back-after-zero = dead letters cannot be put back after no time at all: the age to put one back at is above zero
+not-caught-up = not everything was caught up: { $left }

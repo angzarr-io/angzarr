@@ -83,3 +83,4 @@ writer-wedged = a write to the store { $store } has held its write lock past the
 
 stopped-unwritable = the runtime stopped while its store took no writes
 others-given-alone = other events of the handler, which were open together when their program ended, are given one by one first
+unnamed = a component was given an empty name: its positions and its dead letters are kept under its name

@@ -849,6 +849,13 @@ fn handler_context() -> TokenStream {
             }
         }
 
+        /// What a handler asked for and cannot be read (`ctx.event::<T>()?`).
+        impl ::core::convert::From<#root::PayloadError> for Bug {
+            fn from(cause: #root::PayloadError) -> Bug {
+                Bug::new("event-unreadable").arg("cause", cause)
+            }
+        }
+
         /// A command handler's bug, as it fails: `Failed::Bug`, or
         /// `Failed::RetryableBug` under its status when it is retryable.
         impl ::core::convert::From<Bug> for Failed<Unrefusable> {

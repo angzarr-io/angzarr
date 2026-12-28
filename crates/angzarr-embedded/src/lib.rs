@@ -409,6 +409,7 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
     // started without the host's spawner, neither a registration nor a
     // descriptor.
     samples.push(Box::new(Misconfigured::NoSpawner));
+    samples.push(Box::new(Misconfigured::Unnamed));
     samples.push(Box::new(Misconfigured::ZeroLimit {
         limit: "component_within(bookkeeping)".to_string(),
     }));

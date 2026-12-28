@@ -130,9 +130,12 @@ fn the_refused_callback_compensates_with_the_sources_own_fact() {
 fn a_callback_answers_or_fails() {
     let funds = hold_refused(30, any(InsufficientFunds { short: 20 }));
     assert_eq!(answer(&funds), Ok(lost(20)));
-    let closed = hold_refused(30, any(WalletClosed {}));
-    let error = answer(&closed).expect_err("a refusal it has no fact for");
-    assert_eq!(error.code(), "surface-untranslated");
+    // The event that it asks for is none of its: its fault, and so its letter.
+    let closed = hold_refused(30, any(WalletClosed {})).because_of(HoldLost { short: 1 });
+    let error = answer(&closed).expect_err("another event than it asks for");
+    assert_eq!(error.code(), "event-unreadable");
+    let cause = &error.args[0].1;
+    assert!(cause.contains("payload-unknown-type"), "{cause}");
 }
 
 /// Why (rulings 678 and 680, C-2298): the refusal comes with the whole event, so

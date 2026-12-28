@@ -632,6 +632,12 @@ impl ::angzarr_embedded::Unwritten for Bug {
         Bug { unwritten: true, ..bug }
     }
 }
+/// What a handler asked for and cannot be read (`ctx.event::<T>()?`).
+impl ::core::convert::From<::angzarr_embedded::PayloadError> for Bug {
+    fn from(cause: ::angzarr_embedded::PayloadError) -> Bug {
+        Bug::new("event-unreadable").arg("cause", cause)
+    }
+}
 /// A command handler's bug, as it fails: `Failed::Bug`, or
 /// `Failed::RetryableBug` under its status when it is retryable.
 impl ::core::convert::From<Bug> for Failed<Unrefusable> {

@@ -103,6 +103,20 @@ async fn an_event_that_cannot_be_read_fails_the_reading() {
     );
 }
 
+/// WHY: after a delete a stream's history starts with angzarr's own mark, which is no
+/// event of the aggregate's: taken for one, a deleted stream could never be read again.
+#[tokio::test]
+async fn a_deleted_stream_is_read_from_after_its_delete() {
+    let app = counting(&[(1, 1, 2)]).await;
+    let mut pages = app.events(&stream(1)).await.expect("read");
+    pages[0] = angzarr_ports::tombstone::page(0, Default::default());
+    let events = angzarr_embedded::decode_events::<TallyEvent>(&stream(1), &pages);
+    let read: Vec<_> = (events.expect("read").iter())
+        .map(|event| event.sequence())
+        .collect();
+    assert_eq!(read, [1]);
+}
+
 /// WHY: a command made from a state must be decided on that state. One the
 /// stream moved past is shaped again from what it is now: sent as first
 /// shaped, it would double a count that is no longer there.

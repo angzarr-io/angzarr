@@ -115,8 +115,8 @@ use angzarr_embedded::{
 use angzarr_embedded::{Answer, HandledSync, Timestamp};
 use angzarr_proto::v1::{reason_args, AngzarrReason, RuntimeCondition, RuntimeReadiness};
 use angzarr_proto_transport_distributed::v1::{
-    DeleteStreamResponse, EndStreamRequest, EndStreamResponse, ListDeadLettersRequest,
-    ListDeadLettersResponse, ResumeSuspensionRequest, StreamCatchUp,
+    CatchUpOutcome, DeleteStreamResponse, EndStreamRequest, EndStreamResponse,
+    ListDeadLettersRequest, ListDeadLettersResponse, ResumeSuspensionRequest, StreamCatchUp,
 };
 use angzarr_store_sqlite::SqliteStore;
 use coded_diagnostic::Report;
@@ -124,7 +124,7 @@ use coded_diagnostic::Report;
 pub use crate::builder::AppBuilder;
 use crate::by_age::PutBackAfter;
 use crate::door::{AtDoor, Call, CutOff, Door};
-use crate::error::HostError;
+use crate::error::{HostError, NotCaughtUp};
 use crate::host::{ChildExit, Host};
 use crate::open::{Open, Opening, Slot};
 use crate::spawn::{off_worker, OffWorker};
@@ -956,9 +956,10 @@ impl<R: Stores<Key = ()>> App<R> {
     ///
     /// # Errors
     ///
-    /// The first of a handler that could not be caught up, once the others had
-    /// their turn. What was handed stays handled.
-    pub async fn catch_up_all(&self) -> Result<Vec<(String, StreamCatchUp)>, CatchUpError> {
+    /// [`NotCaughtUp`], once every handler had its turn, where a stream or a handler did
+    /// not come through: it names each, and holds what did. What was handed stays
+    /// handled.
+    pub async fn catch_up_all(&self) -> Result<Vec<(String, StreamCatchUp)>, NotCaughtUp> {
         self.catch_up_all_but(&[]).await
     }
 
@@ -971,32 +972,44 @@ impl<R: Stores<Key = ()>> App<R> {
     pub async fn catch_up_all_but(
         &self,
         left_out: &[&str],
-    ) -> Result<Vec<(String, StreamCatchUp)>, CatchUpError> {
+    ) -> Result<Vec<(String, StreamCatchUp)>, NotCaughtUp> {
         let handlers: Vec<&str> = self.registry().event_handlers().collect();
-        if let Some(unknown) = left_out.iter().find(|name| !handlers.contains(name)) {
+        let mut left = NotCaughtUp {
+            caught_up: Vec::new(),
+            behind: Vec::new(),
+            failed: Vec::new(),
+        };
+        for unknown in left_out.iter().filter(|name| !handlers.contains(name)) {
             let component = unknown.to_string();
-            return Err(CatchUpError::ComponentNotFound { component });
+            let error = CatchUpError::ComponentNotFound { component };
+            left.failed.push((unknown.to_string(), error));
         }
-        let (mut caught, mut failed) = (Vec::new(), None);
+        if !left.failed.is_empty() {
+            return Err(left);
+        }
         for handler in handlers.iter().filter(|name| !left_out.contains(name)) {
-            if let Err(error) = self.caught_up(handler, &mut caught).await {
-                failed.get_or_insert(error);
+            if let Err(error) = self.caught_up(handler, &mut left).await {
+                left.failed.push((handler.to_string(), error));
             }
         }
-        failed.map_or(Ok(caught), Err)
+        match left.behind.is_empty() && left.failed.is_empty() {
+            true => Ok(left.caught_up),
+            false => Err(left),
+        }
     }
 
-    /// `handler` caught up on every stream that it is behind on, each told to
-    /// `caught`.
-    async fn caught_up(
-        &self,
-        handler: &str,
-        caught: &mut Vec<(String, StreamCatchUp)>,
-    ) -> Result<(), CatchUpError> {
+    /// `handler` caught up on every stream that it is behind on, each told to `left` as
+    /// it ended.
+    async fn caught_up(&self, handler: &str, left: &mut NotCaughtUp) -> Result<(), CatchUpError> {
         let behind = Scope::Behind(CatchUpBehind::default());
         let mut streams = self.catch_up(handler, behind).await?;
         while let Some(stream) = streams.next().await {
-            caught.push((handler.to_string(), stream?));
+            let stream = stream?;
+            let ended = match stream.outcome() {
+                CatchUpOutcome::CaughtUp | CatchUpOutcome::Level => &mut left.caught_up,
+                _ => &mut left.behind,
+            };
+            ended.push((handler.to_string(), stream));
         }
         Ok(())
     }

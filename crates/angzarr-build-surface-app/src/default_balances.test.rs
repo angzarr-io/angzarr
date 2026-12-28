@@ -261,6 +261,11 @@ fn one_projector_stands_twice_each_with_its_own_name_and_value() {
             if component == "projector-balances-far"),
         "{refused:?}"
     );
+    // With no name it would keep its positions where nobody looks for them.
+    let nameless = adapters::Balances(DefaultBalances::default());
+    let refused = registry.with_name("", nameless).err();
+    let unnamed = angzarr_embedded::Misconfigured::Unnamed;
+    assert_eq!(refused, Some(unnamed));
     far.fail.store(true, Ordering::SeqCst);
 
     let registry = Arc::new(registry);

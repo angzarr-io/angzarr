@@ -100,13 +100,16 @@ impl ReactorContext {
         }
     }
 
-    /// The event, whole, if it is a `T`: for a refusal, the one that led to the
+    /// The event, whole, as the `T` that it is: for a refusal, the one that led to the
     /// refused command, and none where its stream was deleted meanwhile
     /// ([`event_deleted`](ReactorContext::event_deleted)), for a deleted stream's
     /// contents are given to nobody.
-    pub fn event<T: DomainMessage>(&self) -> Option<Arc<T>> {
-        let event = self.event.as_ref()?;
-        super::markup::decode_message(event).ok().flatten()
+    ///
+    /// # Errors
+    ///
+    /// The event is of another type, or cannot be read: a fault of the program.
+    pub fn event<T: DomainMessage>(&self) -> Result<Option<Arc<T>>, super::PayloadError> {
+        super::markup::event_of(self.event.as_ref())
     }
 
     /// Whether the stream of the event was deleted before the reactor was told of

@@ -511,10 +511,9 @@ impl Cause {
         }
     }
 
-    /// The event, as a `T`, if it is one.
-    pub(crate) fn event<T: DomainMessage>(&self) -> Option<Arc<T>> {
-        let event = self.event.as_ref()?;
-        super::markup::decode_message(event).ok().flatten()
+    /// The event, as a `T`.
+    pub(crate) fn event<T: DomainMessage>(&self) -> Result<Option<Arc<T>>, super::PayloadError> {
+        super::markup::event_of(self.event.as_ref())
     }
 }
 
@@ -629,12 +628,17 @@ impl Refused {
         super::markup::decode_message(self.refusal_object())
     }
 
-    /// The event that led to the refused command, whole, if it is a `T`; none
+    /// The event that led to the refused command, whole, as the `T` that it is; none
     /// where its stream was deleted meanwhile
     /// ([`event_deleted`](Refused::event_deleted)), for a deleted stream's
     /// contents are given to nobody. An end or a delete that led to it is such an
     /// event too, and holds nothing.
-    pub fn event<T: DomainMessage>(&self) -> Option<Arc<T>> {
+    ///
+    /// # Errors
+    ///
+    /// The event is of another type, or cannot be read: a fault of the program, which
+    /// `?` hands on as its [`Bug`](super::markup::Bug).
+    pub fn event<T: DomainMessage>(&self) -> Result<Option<Arc<T>>, super::PayloadError> {
         self.cause.event()
     }
 

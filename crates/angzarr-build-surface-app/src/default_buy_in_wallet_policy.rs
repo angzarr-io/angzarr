@@ -55,13 +55,13 @@ impl BuyInWalletPolicy for DefaultBuyInWalletPolicy {
             BuyInWalletPolicyRefusal::InsufficientFunds(InsufficientFunds { short }) => {
                 Ok(Some(HoldLost { short }))
             }
-            BuyInWalletPolicyRefusal::WalletClosed(_) => match ctx.event::<BuyInStarted>() {
-                Some(started) => Ok(Some(HoldLost {
+            // None where the buy-in was deleted meanwhile.
+            BuyInWalletPolicyRefusal::WalletClosed(_) => {
+                let started = ctx.event::<BuyInStarted>()?;
+                Ok(started.map(|started| HoldLost {
                     short: started.cents,
-                })),
-                None if ctx.event_deleted() => Ok(None),
-                None => Err(Bug::new("surface-untranslated")),
-            },
+                }))
+            }
         }
     }
 }

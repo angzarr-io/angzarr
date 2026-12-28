@@ -9,6 +9,8 @@
 
 use std::fmt;
 
+use angzarr_embedded::angzarr_proto_transport_distributed::v1::StreamCatchUp;
+use angzarr_embedded::CatchUpError;
 use angzarr_proto::v1::{reason_args as core_args, AngzarrReason};
 use coded_diagnostic::{code, Arg, Diagnostic, Report};
 // A child's failures are the local-process transport's keys (decision
@@ -473,10 +475,61 @@ impl HostError {
 
 impl std::error::Error for HostError {}
 
+/// What a catch-up of every handler left behind ([`App::catch_up_all`](crate::App::catch_up_all)),
+/// each of them having had its turn. Each entry names its handler first.
+#[derive(Clone, PartialEq)]
+pub struct NotCaughtUp {
+    /// The streams that came through all the same.
+    pub caught_up: Vec<(String, StreamCatchUp)>,
+    /// The streams on which the handler failed again, or is suspended.
+    pub behind: Vec<(String, StreamCatchUp)>,
+    /// The handlers that could not be caught up at all, or not to the end, and why.
+    pub failed: Vec<(String, CatchUpError)>,
+}
+
+impl fmt::Display for NotCaughtUp {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        coded_diagnostic::display(self, f)
+    }
+}
+
+/// Its English, as a [`HostError`]'s.
+impl fmt::Debug for NotCaughtUp {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        coded_diagnostic::catalog::render(crate::EN_US.1, self, f)
+    }
+}
+
+impl std::error::Error for NotCaughtUp {}
+
+impl Diagnostic for NotCaughtUp {
+    fn code(&self) -> &str {
+        code!("not-caught-up")
+    }
+
+    fn args(&self) -> Vec<(&str, Arg)> {
+        let behind = self.behind.iter().map(|(handler, stream)| {
+            let outcome = stream.outcome().as_str_name();
+            let cover = stream.cover.clone().unwrap_or_default();
+            let root = cover.root.unwrap_or_default();
+            format!("{handler} on {}/{root} ({outcome})", cover.aggregate)
+        });
+        let failed = (self.failed.iter()).map(|(handler, why)| format!("{handler} ({why})"));
+        let left: Vec<String> = behind.chain(failed).collect();
+        vec![("left", left.join(", ").into())]
+    }
+}
+
 /// One value of every error this module defines, each variant once.
 pub(crate) fn diagnostic_samples() -> Vec<Box<dyn Diagnostic>> {
     let host = component_samples().into_iter().chain(host_samples());
-    host.map(|e| Box::new(e) as _).collect()
+    let left = NotCaughtUp {
+        caught_up: Vec::new(),
+        behind: Vec::new(),
+        failed: Vec::new(),
+    };
+    let left = std::iter::once(Box::new(left) as _);
+    host.map(|e| Box::new(e) as _).chain(left).collect()
 }
 
 /// Each [`HostError`] variant about one component, which it names.

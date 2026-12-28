@@ -1054,18 +1054,29 @@ fn what_a_generated_reactor_reads_is_read_from_the_services_messages() {
     assert_eq!(*refused.refusal_object(), event);
     assert_eq!(*refused.trigger(), of);
     assert_eq!(refused.meta().recorded_at, Some(WireTime::of(at(7))));
-    let deposited = Some(Arc::new(domain::Record {
+    let deposited = Ok(Some(Arc::new(domain::Record {
         source_sequence: 0,
         cents: 5,
-    }));
+    })));
     assert_eq!(ReactorContext::from(&refusal).event(), deposited);
     assert_eq!(ReactorContext::from(&trigger).event(), deposited);
     assert_eq!(refused.event(), deposited);
-    assert_eq!(
-        refused.event::<domain::Refusal>(),
-        None,
-        "it is of another type"
-    );
+    // To ask for another type is the author's fault, not a delete.
+    let another = crate::PayloadError::UnknownType {
+        type_url: event.type_url.clone(),
+    };
+    assert_eq!(refused.event::<domain::Refusal>(), Err(another));
+    // So is an event that cannot be read a fault, and not a delete.
+    let mut broken = trigger.clone();
+    let page = &mut broken.trigger.as_mut().expect("its book").pages[0];
+    page.body = Some(crate::v1::event_page::Body::Event(crate::Any {
+        value: vec![0xff].into(),
+        ..event.clone()
+    }));
+    let read = ReactorContext::from(&broken).event::<domain::Record>();
+    assert!(matches!(read, Err(crate::PayloadError::Decode { .. })));
+    let deleted = ReactorContext::from(&trigger).because_deleted();
+    assert_eq!(deleted.event::<domain::Record>(), Ok(None));
     assert!(!refused.event_deleted() && !ReactorContext::from(&refusal).event_deleted());
     // An answer to a trigger that names nothing is nobody's panic.
     let empty = cpb::ReactorTrigger::default();

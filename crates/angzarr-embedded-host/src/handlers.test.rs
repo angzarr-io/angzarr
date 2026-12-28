@@ -334,35 +334,55 @@ async fn every_handler_is_caught_up_but_the_one_left_out() {
     let view = View::default();
     let app = running(&store, registered(&view), current()).await;
     let policy = seating_descriptor().name;
+    app.shutdown(Duration::ZERO).await;
+    let stopped = app.catch_up_all().await.expect_err("it is stopped");
+    let asked: Vec<&str> = (stopped.failed.iter())
+        .map(|(handler, _)| handler.as_str())
+        .collect();
+    assert_eq!(asked, [VIEW, &policy], "one that fails holds up no other");
+
+    let app = running(&store, registered(&view), current()).await;
     let refused = app.catch_up_all_but(&["policy-seeting"]).await;
+    let refused = refused.expect_err("nobody has the name");
     let unknown = CatchUpError::ComponentNotFound {
         component: "policy-seeting".to_string(),
     };
-    assert_eq!(refused, Err(unknown));
+    assert_eq!(refused.failed, [("policy-seeting".to_string(), unknown)]);
     app.quiet().await;
     assert!(view.seen().is_empty(), "nothing was handed");
 
     view.failing.store(true, Ordering::SeqCst);
-    let caught = app.catch_up_all_but(&[&policy]).await.expect("caught up");
+    let left = app.catch_up_all_but(&[&policy]).await;
+    let left = left.expect_err("the view fails");
     let ended = |caught: &[(String, StreamCatchUp)]| -> Vec<_> {
         (caught.iter())
             .map(|(handler, stream)| (handler.clone(), stream.outcome()))
             .collect()
     };
-    assert_eq!(ended(&caught), [(VIEW.to_string(), CatchUpOutcome::Failed)]);
+    let failed = [(VIEW.to_string(), CatchUpOutcome::Failed)];
+    assert_eq!(ended(&left.behind), failed);
+    assert_eq!((left.caught_up, left.failed), (vec![], vec![]));
     assert_eq!(pages(&store, &cover("player")).len(), 0, "left out");
 
-    let caught = app.catch_up_all().await.expect("caught up");
-    let both = [
-        (VIEW.to_string(), CatchUpOutcome::Failed),
-        (policy, CatchUpOutcome::CaughtUp),
-    ];
-    assert_eq!(ended(&caught), both);
+    let left = app.catch_up_all().await.expect_err("the view fails");
+    assert_eq!(ended(&left.behind), failed);
+    let through = [(policy.clone(), CatchUpOutcome::CaughtUp)];
+    assert_eq!(ended(&left.caught_up), through);
+    let told = format!("{left:?}");
+    let root = cover("table").root.expect("a root");
+    let one = format!("{VIEW} on table/{root} (CATCH_UP_OUTCOME_FAILED)");
+    assert!(told.starts_with("not everything was caught up: "), "{told}");
+    assert!(told.contains(&one), "{told}");
     app.quiet().await;
     assert_eq!(pages(&store, &cover("player")).len(), 2);
+
+    view.failing.store(false, Ordering::SeqCst);
+    let caught = app.catch_up_all().await.expect("nothing fails");
+    let through = (VIEW.to_string(), CatchUpOutcome::CaughtUp);
+    let both = [through.clone(), through];
+    assert_eq!(ended(&caught), both, "the table and the player");
+
     app.shutdown(Duration::ZERO).await;
-    let stopped = app.catch_up_all().await;
-    assert!(stopped.is_err(), "{stopped:?}");
 }
 
 /// Why: a host that has shut its App down and dropped it may move, back up or delete the
