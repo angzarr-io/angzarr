@@ -6,14 +6,16 @@
 //! derived from it, an empty one refused) or `Unrooted` (none: a typed root of its aggregate,
 //! `<Aggregate>Root`, built from a UUID or a natural key, never bytes).
 
-use angzarr_proto::v1::RootKind;
+use std::collections::BTreeSet;
+
 use proc_macro2::TokenStream;
 use prost_reflect::MessageDescriptor;
 use quote::{format_ident, quote};
 
 use crate::common::{emits_name, message_name, root_type_name};
-use crate::model::{Component, Input, Root};
+use crate::model::{Component, Input, Root, RootKind};
 use crate::rust::{Member, ident, prost_field, root};
+use crate::scaffold::refusal_type;
 
 /// Every input's emits enum, the aggregate's root type and each input's
 /// sending impls.
@@ -37,7 +39,8 @@ pub(crate) fn shared_fact(fact: &prost_reflect::MessageDescriptor) -> TokenStrea
 }
 
 /// Each event that an input of `component` may record, an arm beside `Each`,
-/// `AndEnd` and, for a command, `Then`, over its state `S`; and a command's only refusal, named beside
+/// `AndEnd` and, for a command, `Then`, over its state `S`, and `I`, the list that
+/// it is collected from; and a command's only refusal, named beside
 /// that state and the types `O` and `F` of the function `then`.
 pub(crate) fn members(component: &Component) -> impl Iterator<Item = Member> {
     component.inputs.iter().flat_map(|input| {
@@ -48,8 +51,8 @@ pub(crate) fn members(component: &Component) -> impl Iterator<Item = Member> {
             own,
         };
         let arms: &[&str] = match input.fact {
-            true => &["Each", "AndEnd"],
-            false => &["Each", "AndEnd", "Then", "S"],
+            true => &["Each", "AndEnd", "I"],
+            false => &["Each", "AndEnd", "Then", "S", "I"],
         };
         let events = input.emits.iter().map(move |event| member(event, arms));
         let only = match input.refuses.as_slice() {
@@ -64,9 +67,13 @@ pub(crate) fn members(component: &Component) -> impl Iterator<Item = Member> {
 /// lists, `Each` for several in order, `AndEnd` for these and then the stream's
 /// end, which no `emits` lists, and, for a command, `Then`: these,
 /// then a step deciding more on the state `S` once they are applied, which
-/// fails as the command does. A fact's has no step.
+/// fails as the command does. A fact's has no step. An input alike another that its
+/// aggregate names earlier ([`first_alike`]) has that one's, under a name of its own.
 fn emits_enum(component: &Component, input: &Input) -> TokenStream {
     let name = format_ident!("{}", emits_name(component, input));
+    if let Some(first) = first_alike(component, input) {
+        return alias(&name, component, input, first);
+    }
     let events: Vec<syn::Ident> = input
         .emits
         .iter()
@@ -75,6 +82,7 @@ fn emits_enum(component: &Component, input: &Input) -> TokenStream {
     let message = input.message.name();
     if input.fact {
         let ended = ending(&name, &quote!());
+        let collected = collected(&name, &events, &quote!());
         let doc = format!(
             " What `{message}` records: exactly the events its `emits` lists, \
              `Each` for several, in order, and `AndEnd` the stream's end after them."
@@ -104,10 +112,12 @@ fn emits_enum(component: &Component, input: &Input) -> TokenStream {
                 }
             }
 
+            #collected
+
             #ended
         };
     }
-    let refusal = match crate::scaffold::refusal_type(input) {
+    let refusal = match refusal_type(input) {
         Some(refusal) => {
             let refusal = ident(&refusal);
             quote!(#refusal)
@@ -126,6 +136,7 @@ fn emits_enum(component: &Component, input: &Input) -> TokenStream {
         quote!(#root::markup)
     };
     let ended = ending(&name, &quote!(<S>));
+    let collected = collected(&name, &events, &quote!(<S>));
     quote! {
         #[doc = #doc]
         #[derive(Debug)]
@@ -170,8 +181,68 @@ fn emits_enum(component: &Component, input: &Input) -> TokenStream {
             }
         }
 
+        #collected
+
         #ended
     }
+}
+
+/// The first input that `component` names before `input` whose decision returns the
+/// same: a command as `input` is, or a fact, with the same events, in whatever order
+/// either lists them, and the same refusals, which a command's step fails with. The
+/// order is that of the aggregate's Takes, so an input added after them renames none.
+fn first_alike<'a>(component: &'a Component, input: &Input) -> Option<&'a Input> {
+    let events = |input: &Input| -> BTreeSet<String> {
+        (input
+            .emits
+            .iter()
+            .map(|event| event.full_name().to_string()))
+        .collect()
+    };
+    let alike = |other: &&Input| {
+        other.fact == input.fact
+            && refusal_type(other) == refusal_type(input)
+            && events(other) == events(input)
+    };
+    let mut before = (component.inputs.iter()).take_while(|other| other.message != input.message);
+    before.find(alike)
+}
+
+/// `name`, what `input` records, as another name of what `first` does.
+fn alias(name: &syn::Ident, component: &Component, input: &Input, first: &Input) -> TokenStream {
+    let (message, other) = (input.message.name(), first.message.name());
+    let doc = format!(" What `{message}` records: the same events as `{other}`, by the same type.");
+    let first = format_ident!("{}", emits_name(component, first));
+    match input.fact {
+        true => quote! {
+            #[doc = #doc]
+            pub type #name = #first;
+        },
+        false => quote! {
+            #[doc = #doc]
+            pub type #name<S> = #first<S>;
+        },
+    }
+}
+
+// @spec GEN-ANSWER-001
+/// The emits enum `name` of each `events`' list, and of a list of its own: `Each`, in
+/// order. Of nothing else, an end or an event that its `emits` does not list among
+/// them, so what may be recorded is held where the application is built.
+/// `state` its parameter, if it has one.
+fn collected(name: &syn::Ident, events: &[syn::Ident], state: &TokenStream) -> TokenStream {
+    let lists = (events.iter()).map(|event| (quote!(#event), quote!(.map(#name::#event))));
+    let lists = lists.chain([(quote!(#name #state), quote!())]);
+    let lists = lists.map(|(item, answered)| {
+        quote! {
+            impl #state ::core::iter::FromIterator<#item> for #name #state {
+                fn from_iter<I: IntoIterator<Item = #item>>(events: I) -> Self {
+                    #name::Each(events.into_iter() #answered.collect())
+                }
+            }
+        }
+    });
+    quote!(#(#lists)*)
 }
 
 /// How the emits enum `answer` ends its stream: `and_end`, whose answer nothing is
@@ -234,7 +305,9 @@ pub(crate) fn derived_root(aggregate: &str, field: &Root) -> TokenStream {
     let name = field.field.name();
     match field.kind {
         RootKind::Uuid => quote!(#root::markup::uuid_root::<Self>(#name, &self.#f)),
-        _ => quote!(#root::markup::natural_root::<Self>(#aggregate, #name, &self.#f)),
+        RootKind::NaturalKey => {
+            quote!(#root::markup::natural_root::<Self>(#aggregate, #name, &self.#f))
+        }
     }
 }
 

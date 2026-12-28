@@ -16,6 +16,14 @@ fn answered(component: &str, status: &tonic::Status) -> CodedError {
     angzarr_proto_status::call::failed(angzarr_proto_status::call::Call { component, path }, status)
 }
 
+/// What tonic gives where nothing listens: a status that no server sent, whose
+/// source is the transport's error.
+pub(crate) fn refused_connection() -> tonic::Status {
+    let mut refused = tonic::Status::unavailable("tcp connect error");
+    refused.set_source(Arc::new(std::io::Error::other("connection refused")));
+    refused
+}
+
 /// A status as a child answers it: code and message, and its details the
 /// encoded `google.rpc.Status` carrying them again with the details.
 pub(crate) fn status_with_details(code: Code, message: &str, details: Vec<Any>) -> tonic::Status {
@@ -88,7 +96,7 @@ fn the_error_info_is_found_after_another_detail_too() {
 
 #[test]
 fn an_unavailable_status_is_retryable() {
-    let coded = answered("player", &tonic::Status::unavailable("connection refused"));
+    let coded = answered("player", &refused_connection());
     assert_eq!(
         coded.key,
         angzarr_proto::v1::AngzarrReason::HandlerUnavailable.as_str_name()
@@ -344,18 +352,16 @@ fn a_childs_bug_status_keeps_its_reason() {
 }
 
 /// The retried statuses keep their class (decision 14.37): a child's
-/// UNAVAILABLE with no details is unavailability; one it sent with its
-/// reason, and a DEADLINE_EXCEEDED, RESOURCE_EXHAUSTED or UNIMPLEMENTED,
+/// UNAVAILABLE with no details is a failure that no one classified, its own and
+/// not the connection's; one it sent with its reason, and a DEADLINE_EXCEEDED, RESOURCE_EXHAUSTED or UNIMPLEMENTED,
 /// keeps the reason, a retryable bug; an ABORTED keeps the reason, a
 /// business answer to return at once.
 #[test]
 fn a_childs_retryable_status_keeps_its_class() {
     let bare = answered("player", &tonic::Status::unavailable("gone"));
-    assert_eq!(
-        bare.key,
-        angzarr_proto::v1::AngzarrReason::HandlerUnavailable.as_str_name()
-    );
-    assert!(is_retryable(&bare));
+    assert_eq!(bare.key, AngzarrReason::UnhandledHandlerError.as_str_name());
+    assert!(!is_retryable(&bare), "it was reached");
+    assert_eq!(class(bare.code as i32), Class::BugRetryable);
     for code in [
         Code::Unavailable,
         Code::DeadlineExceeded,
@@ -639,8 +645,8 @@ macro_rules! tells {
 }
 
 tells!(CommandHandlerService:
-    handle(cpb::HandleRequest) -> cpb::HandleResponse,
-    record(cpb::RecordRequest) -> cpb::RecordResponse,
+    handle(cpb::HandleCall) -> cpb::HandleResponse,
+    record(cpb::RecordCall) -> cpb::RecordResponse,
 );
 tells!(PolicyService:
     react(cpb::ReactRequest) -> cpb::ReactResponse,
@@ -649,7 +655,7 @@ tells!(PolicyService:
 tells!(ProjectorService:
     project(cpb::ProjectRequest) -> cpb::ProjectResponse,
 );
-tells!(UpcasterService: upcast(cpb::UpcastRequest) -> cpb::UpcastResponse);
+tells!(UpcasterService: upcast(cpb::UpcastCall) -> Vec<cpb::UpcastResponse>);
 
 /// [`Told`], every service of it served.
 fn all_of(told: &Arc<Told>) -> tonic::service::Routes {
@@ -712,7 +718,7 @@ async fn every_call_asked_of_a_remote_component_hands_on_its_deadline() {
 /// A message whose encoding panics.
 pub(crate) fn unwritable() -> Any {
     let type_url = "/test.table.v1.Unwritable".to_string();
-    angzarr_proto::payload::made(type_url, (), None, |()| panic!("it cannot be encoded"))
+    angzarr_proto::payload::made(type_url, (), |()| panic!("it cannot be encoded"))
 }
 
 /// A call that a service holds until the test lets it go, so that whatever
@@ -761,11 +767,11 @@ struct Unwritable(Held);
 impl CommandHandlerService for Unwritable {
     fn handle<'a>(
         &'a self,
-        req: &'a cpb::HandleRequest,
+        req: &'a cpb::HandleCall,
         _: Deadline,
     ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
         Box::pin(async move {
-            if req.command.is_some() {
+            if req.recorded_at.is_some() {
                 self.0.answer().await;
                 return Ok(Default::default());
             }
@@ -779,7 +785,7 @@ impl CommandHandlerService for Unwritable {
 
     fn record<'a>(
         &'a self,
-        _: &'a cpb::RecordRequest,
+        _: &'a cpb::RecordCall,
         _: Deadline,
     ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
         unreachable!("what it is sent cannot be encoded")
@@ -800,20 +806,20 @@ async fn a_message_that_cannot_be_encoded_is_a_crash_of_its_own_call_alone() {
     let aggregate =
         RemoteCommandHandler::new("table".to_string(), Default::default(), link, timed(LONG));
 
-    let held = cpb::HandleRequest {
-        command: Some(pb::CommandBook::default()),
+    let held = cpb::HandleCall {
+        recorded_at: Some(Default::default()),
         ..Default::default()
     };
-    let refused = cpb::HandleRequest::default();
+    let refused = cpb::HandleCall::default();
     let page = pb::FactPage {
         payload: Some(unwritable()),
         ..Default::default()
     };
-    let unsent = cpb::RecordRequest {
-        fact: Some(pb::ReferenceBook {
+    let unsent = cpb::RecordCall {
+        fact: pb::ReferenceBook {
             page: Some(page),
             ..Default::default()
-        }),
+        },
         ..Default::default()
     };
     let others = async {
@@ -826,4 +832,334 @@ async fn a_message_that_cannot_be_encoded_is_a_crash_of_its_own_call_alone() {
     let crash = || Some(CodedError::panicked());
     assert_eq!(others, (crash(), crash()));
     assert_eq!(held, Ok(Default::default()));
+}
+
+/// How logic that is not angzarr's ends the stream that it answers on.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Ends {
+    /// With this status.
+    Closed(Code),
+    /// Its side is over, and no status came.
+    Unclosed,
+    /// The stream is reset, as when its process ends.
+    Cut,
+}
+
+/// A service that answers any call with `messages` and then ends it so.
+#[derive(Clone)]
+struct Raw {
+    messages: Vec<Vec<u8>>,
+    ends: Ends,
+}
+
+/// [`Raw`]'s answer on its way.
+struct Answering {
+    messages: std::vec::IntoIter<Vec<u8>>,
+    ends: Option<Ends>,
+}
+
+impl tonic::codegen::Body for Answering {
+    type Data = tonic::codegen::Bytes;
+    type Error = std::io::Error;
+
+    fn poll_frame(
+        mut self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<hyper::body::Frame<Self::Data>, Self::Error>>> {
+        use hyper::body::Frame;
+        if let Some(message) = self.messages.next() {
+            let length = u32::try_from(message.len()).expect("a small message");
+            let framed = [&[0][..], &length.to_be_bytes(), &message].concat();
+            return std::task::Poll::Ready(Some(Ok(Frame::data(framed.into()))));
+        }
+        std::task::Poll::Ready(match self.ends.take() {
+            Some(Ends::Closed(code)) => {
+                let trailers = tonic::Status::new(code, "")
+                    .into_http::<()>()
+                    .headers()
+                    .clone();
+                Some(Ok(Frame::trailers(trailers)))
+            }
+            Some(Ends::Cut) => Some(Err(std::io::Error::other("the process ended"))),
+            Some(Ends::Unclosed) | None => None,
+        })
+    }
+}
+
+impl tonic::server::NamedService for Raw {
+    const NAME: &'static str = "io.angzarr.component.v1.UpcasterService";
+}
+
+impl tonic::codegen::Service<tonic::codegen::http::Request<tonic::body::Body>> for Raw {
+    type Response = tonic::codegen::http::Response<tonic::body::Body>;
+    type Error = std::convert::Infallible;
+    type Future = std::future::Ready<Result<Self::Response, Self::Error>>;
+
+    fn poll_ready(
+        &mut self,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Result<(), Self::Error>> {
+        std::task::Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, _: tonic::codegen::http::Request<tonic::body::Body>) -> Self::Future {
+        let answer = Answering {
+            messages: self.messages.clone().into_iter(),
+            ends: Some(self.ends),
+        };
+        let mut response = Self::Response::new(tonic::body::Body::new(answer));
+        let grpc = tonic::codegen::http::HeaderValue::from_static("application/grpc");
+        response.headers_mut().insert("content-type", grpc);
+        std::future::ready(Ok(response))
+    }
+}
+
+/// An upcaster's answers, each for one payload.
+fn answers(of: u64) -> Vec<cpb::UpcastResponse> {
+    let answer = |sequence| cpb::UpcastResponse {
+        key: Some(cpb::upcast_response::Key::Sequence(pb::Sequence::at(
+            sequence,
+        ))),
+        payload: Some(refusal()),
+        ..Default::default()
+    };
+    (0..of).map(answer).collect()
+}
+
+/// Why (PLATFORM-CALL-002): everything that logic sent back counts for nothing
+/// until it closes the call. A process that ends midway leaves a stream that
+/// looks whole but for that, and what it had translated would be taken for all.
+/// Whether the logic sent the status decides, never its code: its own
+/// UNAVAILABLE is an answer.
+// @spec PLATFORM-CALL-002
+#[tokio::test]
+async fn an_answer_counts_only_once_the_logic_has_closed_the_call() {
+    for (sent, ends) in [
+        (3, Ends::Closed(Code::Ok)),
+        (3, Ends::Unclosed),
+        (3, Ends::Cut),
+        (0, Ends::Unclosed),
+        (0, Ends::Cut),
+        (0, Ends::Closed(Code::Unavailable)),
+        (3, Ends::Closed(Code::Internal)),
+    ] {
+        let raw = Raw {
+            messages: answers(sent).iter().map(Message::encode_to_vec).collect(),
+            ends,
+        };
+        let link = child(tonic::service::Routes::new(raw)).await;
+        let upcaster = RemoteUpcaster::new(
+            "player".to_string(),
+            "player".to_string(),
+            link,
+            timed(LONG),
+        );
+        let call = cpb::UpcastCall {
+            payloads: vec![Default::default(); 3],
+        };
+        let answered = upcaster.upcast(&call, Deadline::NONE).await;
+        let cause = |error: &CodedError| {
+            let cause = error.args.get(args::CAUSE).cloned();
+            (error.key.clone(), cause.unwrap_or_default())
+        };
+        match ends {
+            Ends::Closed(Code::Ok) => assert_eq!(answered, Ok(answers(3))),
+            Ends::Closed(code) => {
+                let error = answered.expect_err("a status is no answer");
+                assert_eq!(error.key, "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR");
+                assert_eq!(error.code as i32, code as i32);
+            }
+            Ends::Unclosed | Ends::Cut => {
+                let error = answered.expect_err("it was never closed");
+                let broken = "ANGZARR_REASON_HANDLER_UNAVAILABLE".to_string();
+                let broken = (broken, causes::BROKEN_OFF.to_string());
+                assert_eq!(cause(&error), broken, "{sent} {ends:?}: {error}");
+                assert_eq!(error.code, rpc::Code::Unavailable);
+            }
+        }
+    }
+}
+
+/// Why (BUS-AWAY-001): where nothing listens, nothing was sent, and no try of
+/// anything was made. Taken for a call that broke off, the time a process takes
+/// to start would use up the tries of whatever came meanwhile.
+// @spec BUS-AWAY-001
+#[tokio::test]
+async fn a_call_that_reached_nobody_says_that_nothing_was_sent() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    drop(listener);
+    let link = Arc::new(Link::default());
+    let channel = tonic::transport::Endpoint::from_shared(format!("http://{addr}")).unwrap();
+    *link.channel.write().unwrap() = Ok(channel.connect_lazy());
+    let descriptor = Default::default();
+    let policy = RemotePolicyHandler::new("player".to_string(), descriptor, link, timed(LONG));
+    let error = policy.react(&book_of("account"), Deadline::NONE).await;
+    let error = error.expect_err("nobody is there");
+    let cause = error.args.get(args::CAUSE).map(String::as_str);
+    assert_eq!(cause, Some(causes::TRANSPORT), "{error}");
+    assert!(causes::is_away(causes::TRANSPORT));
+}
+
+/// An HTTP/2 frame of a `kind` with no flag, on `stream`.
+fn frame(kind: u8, stream: u32, payload: &[u8]) -> Vec<u8> {
+    let length = u32::try_from(payload.len())
+        .expect("a small one")
+        .to_be_bytes();
+    let head = [&length[1..], &[kind, 0], &stream.to_be_bytes()].concat();
+    [&head, payload].concat()
+}
+
+/// A server that has a call's first message and answers it with `frames`, and then
+/// closes the connection. Its one connection, to be called.
+async fn ends_with(frames: Vec<u8>) -> Channel {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    const PREFACE: usize = 24;
+    const DATA: u8 = 0;
+    const SETTINGS: u8 = 4;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut client, _) = listener.accept().await.unwrap();
+        client.read_exact(&mut [0; PREFACE]).await.unwrap();
+        client.write_all(&frame(SETTINGS, 0, &[])).await.unwrap();
+        loop {
+            let mut head = [0; 9];
+            client.read_exact(&mut head).await.unwrap();
+            let length = u32::from_be_bytes([0, head[0], head[1], head[2]]);
+            let mut payload = vec![0; length as usize];
+            client.read_exact(&mut payload).await.unwrap();
+            if head[3] == DATA {
+                break;
+            }
+        }
+        client.write_all(&frames).await.unwrap();
+        client.shutdown().await.unwrap();
+        // It reads on, or its close would cut off what it wrote.
+        while client.read(&mut [0; 1024]).await.is_ok_and(|read| read > 0) {}
+    });
+    let endpoint = tonic::transport::Endpoint::from_shared(format!("http://{addr}")).unwrap();
+    endpoint.connect().await.unwrap()
+}
+
+/// Why (BUS-AWAY-001): a server that closes in good order, as in a rolling restart
+/// or at a connection's age, says which calls it never looked at, though they had
+/// been sent. Taken for calls that broke off, each restart would cost their events a
+/// try. A call that it did look at may have been handled, however it ends.
+// @spec BUS-AWAY-001
+#[tokio::test]
+async fn a_call_that_the_server_says_it_never_processed_was_not_begun() {
+    const RESET: u8 = 3;
+    const GO_AWAY: u8 = 7;
+    const REFUSED_STREAM: u32 = 7;
+    const INTERNAL_ERROR: u32 = 2;
+    // The connection's first call is its stream 1.
+    let reset = |why: u32| frame(RESET, 1, &why.to_be_bytes());
+    let goes_away = |last: u32, why: u32, text: &[u8]| {
+        let payload = [&last.to_be_bytes()[..], &why.to_be_bytes(), text].concat();
+        frame(GO_AWAY, 0, &payload)
+    };
+    for (frames, cause) in [
+        (goes_away(0, 0, b""), causes::TRANSPORT),
+        (goes_away(0, INTERNAL_ERROR, b"why"), causes::TRANSPORT),
+        (reset(REFUSED_STREAM), causes::TRANSPORT),
+        (goes_away(1, 0, b""), causes::BROKEN_OFF),
+        (reset(INTERNAL_ERROR), causes::BROKEN_OFF),
+        (Vec::new(), causes::BROKEN_OFF),
+    ] {
+        let link = Arc::new(Link::default());
+        *link.channel.write().unwrap() = Ok(ends_with(frames.clone()).await);
+        let descriptor = Default::default();
+        let policy = RemotePolicyHandler::new("player".to_string(), descriptor, link, timed(LONG));
+        let error = policy.react(&book_of("account"), Deadline::NONE).await;
+        let error = error.expect_err("it was not answered");
+        let said = error.args.get(args::CAUSE).map(String::as_str);
+        assert_eq!(said, Some(cause), "{frames:?}: {error}");
+    }
+}
+
+/// Why: logic that passes on that another service was not reached was reached
+/// itself. Taken at its word, it would count as away, and its event be given
+/// again without end with nobody told what fails.
+#[tokio::test]
+async fn logic_that_says_that_somebody_is_away_is_not_away_itself() {
+    struct PassesOn;
+    impl ProjectorService for PassesOn {
+        fn project<'a>(
+            &'a self,
+            _: &'a cpb::ProjectRequest,
+            _: Deadline,
+        ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
+            let error = unavailable("its-own-need", causes::TRANSPORT);
+            Box::pin(std::future::ready(Err(error)))
+        }
+    }
+    use angzarr_proto_component::v1::projector_service_server::ProjectorServiceServer;
+    let served = ProjectorServiceServer::new(projector_service_grpc::Server(Arc::new(PassesOn)));
+    let link = child(tonic::service::Routes::new(served)).await;
+    let descriptor = Default::default();
+    let remote = RemoteProjectorHandler::new("view".to_string(), descriptor, link, timed(LONG));
+    let error = remote.project(&Default::default(), Deadline::NONE).await;
+    let error = error.expect_err("it fails");
+    assert_eq!(
+        error,
+        unavailable("its-own-need", causes::TRANSPORT).of_logic()
+    );
+    assert_eq!(error.key, "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR");
+    assert_eq!(
+        error.code,
+        rpc::Code::Unavailable,
+        "it may pass, all the same"
+    );
+}
+
+/// Why (handler-contract.md section 9): what a store holds, its logic can be
+/// given, and what the logic answers can be recorded. gRPC's own limit of 4 MiB
+/// left in place, one large event would end every command to its stream for good.
+#[tokio::test]
+async fn an_event_and_an_answer_larger_than_grpcs_own_limit_cross() {
+    struct SaysItBack;
+    impl PolicyService for SaysItBack {
+        fn react<'a>(
+            &'a self,
+            request: &'a cpb::ReactRequest,
+            _: Deadline,
+        ) -> BoxFuture<'a, Result<cpb::ReactResponse, CodedError>> {
+            let page = request.events.as_ref().and_then(|book| book.pages.first());
+            let body = page.and_then(|page| match &page.body {
+                Some(pb::event_page::Body::Event(event)) => Some(event.clone()),
+                _ => None,
+            });
+            let output = cpb::Output {
+                body: body.map(cpb::output::Body::Command),
+                ..Default::default()
+            };
+            let answer = cpb::ReactResponse {
+                outputs: vec![output],
+            };
+            Box::pin(std::future::ready(Ok(answer)))
+        }
+    }
+    use angzarr_proto_component::v1::policy_service_server::PolicyServiceServer;
+    let served = PolicyServiceServer::new(policy_service_grpc::Server(Arc::new(SaysItBack)));
+    let served = served.max_decoding_message_size(usize::MAX);
+    let link = child(tonic::service::Routes::new(served)).await;
+    let descriptor = Default::default();
+    let policy = RemotePolicyHandler::new("player".to_string(), descriptor, link, timed(LONG));
+    let large = Any {
+        type_url: "/test.table.v1.Large".to_string(),
+        value: vec![7; 5 << 20].into(),
+    };
+    let mut asked = book_of("account");
+    let page = pb::EventPage {
+        body: Some(pb::event_page::Body::Event(large.clone())),
+        ..Default::default()
+    };
+    asked.events.as_mut().expect("a book").pages = vec![page];
+    let answered = policy
+        .react(&asked, Deadline::NONE)
+        .await
+        .expect("it crosses");
+    let back = answered.outputs[0].body.as_ref();
+    assert!(back == Some(&cpb::output::Body::Command(large)), "whole");
 }

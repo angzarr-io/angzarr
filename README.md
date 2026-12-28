@@ -25,7 +25,7 @@ Every crate is `crates/<crate-name>`; the name prefix says the family:
 | router | `angzarr-router`, `angzarr-router-conformance` | the client router every runtime dispatches through |
 | embedded | `angzarr-embedded*`, `angzarr-store-sqlite`, `sqlite-store-opener` | the in-process runtime: a small deterministic event-sourcing kernel inside an application's process, its host, and its server over the coordinator edges |
 | scheduler | `angzarr-scheduler*` | alarms, for an application that wants them, and the test-only application that runs them |
-| build | `angzarr-build`, `angzarr-codegen`, `angzarr-cli`, `angzarr-build-*-app` | build-script helpers, the generator core, the `angzarr` command, and the fixture apps generated and run against the tree |
+| build | `angzarr-build`, `angzarr-codegen`, `angzarr-cli`, `angzarr-build-*-app` | the one call of a build script that generates a crate's code from its protos (`angzarr_build::generate`), the generator core, the `angzarr` command, and the fixture apps generated and run against the tree |
 
 The generic substrate (localizable errors and their rendering, the operating-system
 and filesystem seams, a test's scratch directory) is [rust-support](https://github.com/benjaminabbitt/rust-support),
@@ -136,6 +136,8 @@ angzarr scaffold app -I protos --dir shop shop/v1/cart.proto shop/v1/stock.proto
 # A component that the protos gained later: its file, which you then declare in main.rs
 # and list in angzarr.yaml. --missing adds the functions that a file lacks.
 angzarr scaffold rust -I protos --src shop/src shop/v1/cart.proto shop/v1/stock.proto
+# A handler in a crate of its own, of another crate's events: say which crate has them.
+angzarr scaffold rust -I tell/proto -I shop/proto --package shop.v1=::shop --src tell/src tell/v1/board.proto
 # The host config against the protos: exit 49 when they disagree.
 angzarr lint app -I protos --config shop/angzarr.yaml shop/v1/cart.proto shop/v1/stock.proto
 

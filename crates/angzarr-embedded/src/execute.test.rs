@@ -5,9 +5,7 @@
 
 use crate::aggregate::{Aggregate, State};
 use crate::check::check;
-use crate::coordinator::{
-    admit, decide, mismatch, unknown_aggregate, upcast, Admitted, Contextual,
-};
+use crate::coordinator::{decide, mismatch, unknown_aggregate, upcast, Contextual};
 use crate::error::{Failure, KernelError};
 use crate::payload::pack;
 use crate::registry::Registry;
@@ -27,7 +25,7 @@ pub enum Executed<'a, E> {
 }
 
 impl<D: Aggregate> Stream<D> {
-    /// [`check`], identify, admit `book` (a command's or a fact's) against this
+    /// [`check`], identify `book` (a command's or a fact's), look it up in this
     /// stream's own events (deduplication), check its expected sequence,
     /// dispatch it through the router (awaited), and fold what it decided on. A
     /// book for another aggregate is [`KernelError::WrongAggregate`]; one for
@@ -58,15 +56,10 @@ impl<D: Aggregate> Stream<D> {
             .handler(D::NAME)
             .ok_or_else(|| kernel(unknown_aggregate(D::NAME)))?;
         let found = self.command_run(command.command_id());
-        let recorded: Vec<EventPage> = self.events[found.clone()]
-            .iter()
-            .map(Envelope::page)
-            .collect();
-        let current = upcast(registry, &command).await;
-        match admit(registry, &command, &current, recorded)? {
-            Admitted::Duplicate(_) => return Ok(Executed::Duplicate(&self.events[found])),
-            Admitted::Dispatch => {}
+        if !found.is_empty() {
+            return Ok(Executed::Duplicate(&self.events[found]));
         }
+        let current = upcast(registry, &command).await;
         if let Some(expected) = command.expected_sequence() {
             if expected != head {
                 return Err(kernel(mismatch(expected, head)));
@@ -80,6 +73,7 @@ impl<D: Aggregate> Stream<D> {
                 .catalog()
                 .rules_version(D::NAME)
                 .unwrap_or_default(),
+            serialization: None,
         });
         let current = current.map_err(|error| {
             kernel(KernelError::Upcast {

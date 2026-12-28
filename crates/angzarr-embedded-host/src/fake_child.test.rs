@@ -80,7 +80,7 @@ use angzarr_proto::Any;
 use prost::Message;
 use tokio::net::UnixListener;
 use tokio_stream::wrappers::UnixListenerStream;
-use tonic::{Request, Response, Status};
+use tonic::{Request, Response, Status, Streaming};
 use tonic_types::pb::{ErrorInfo, Status as RpcStatus};
 
 use crate::config::{ComponentConfig, HostConfig, Supervision};
@@ -99,6 +99,7 @@ use angzarr_proto_component::v1::upcaster_service_server::{
     UpcasterService, UpcasterServiceServer,
 };
 use angzarr_proto_component::v1::DescribeRequest;
+use angzarr_proto_status::call::{one, whole};
 use angzarr_router::cpb;
 use tonic_health::pb::health_check_response::ServingStatus;
 use tonic_health::pb::health_server::{Health, HealthServer};
@@ -776,24 +777,25 @@ impl Health for FakeHealth {
 
 #[tonic::async_trait]
 impl UpcasterService for Fake {
+    type UpcastStream = angzarr_proto_status::call::Answers<cpb::UpcastResponse>;
+
     async fn upcast(
         &self,
-        request: Request<cpb::UpcastRequest>,
-    ) -> Result<Response<cpb::UpcastResponse>, Status> {
-        let pages: Vec<(Option<u64>, Any)> = match request.into_inner().input {
-            Some(cpb::upcast_request::Input::LonePayload(payload)) => vec![(None, payload)],
-            Some(cpb::upcast_request::Input::Pages(pages)) => pages
-                .events
-                .iter()
-                .filter_map(|page| {
-                    angzarr_router::page_event(page)
-                        .map(|e| (Some(page.plain_sequence()), e.clone()))
-                })
-                .collect(),
-            None => Vec::new(),
-        };
+        request: Request<Streaming<cpb::UpcastRequest>>,
+    ) -> Result<Response<Self::UpcastStream>, Status> {
+        let call: cpb::UpcastCall = whole(request.into_inner(), cpb::Parts::gathered).await?;
+        let sent = call
+            .payloads
+            .into_iter()
+            .filter_map(|sent| match sent.input? {
+                cpb::upcast_request::Input::LonePayload(payload) => Some((None, payload)),
+                cpb::upcast_request::Input::Event(page) => {
+                    let event = angzarr_router::page_event(&page)?.clone();
+                    Some((Some(page.plain_sequence()), event))
+                }
+            });
         let mut answered = Vec::new();
-        for (sequence, mut payload) in pages {
+        for (sequence, mut payload) in sent {
             match payload.type_url.as_str() {
                 "/test.table.v0.Sit" => payload.type_url = "/test.table.v1.Seat".to_string(),
                 "/test.table.v0.Die" => std::process::exit(7),
@@ -809,15 +811,16 @@ impl UpcasterService for Fake {
                 _ => {}
             }
             let key = match sequence {
-                Some(sequence) => cpb::upcasted::Key::Sequence(pb::Sequence::at(sequence)),
-                None => cpb::upcasted::Key::NoSequence(cpb::NoSequence {}),
+                Some(sequence) => cpb::upcast_response::Key::Sequence(pb::Sequence::at(sequence)),
+                None => cpb::upcast_response::Key::NoSequence(cpb::NoSequence {}),
             };
-            answered.push(cpb::Upcasted {
+            answered.push(Ok(cpb::UpcastResponse {
                 key: Some(key),
                 payload: Some(payload),
-            });
+                serialization: None,
+            }));
         }
-        Ok(Response::new(cpb::UpcastResponse { pages: answered }))
+        Ok(Response::new(tokio_stream::iter(answered)))
     }
 }
 
@@ -905,12 +908,11 @@ impl ComponentService for Fake {
 impl CommandHandlerService for Fake {
     async fn handle(
         &self,
-        request: Request<cpb::HandleRequest>,
+        request: Request<Streaming<cpb::HandleRequest>>,
     ) -> Result<Response<cpb::HandleResponse>, Status> {
-        let request = request.into_inner();
-        let next = request.history.as_ref().map_or(0, pb::EventBook::head);
-        let command = request.command.unwrap_or_default();
-        let type_url = (command.page.as_ref())
+        let call: cpb::HandleCall = whole(request.into_inner(), cpb::Parts::gathered).await?;
+        let next = call.history.head();
+        let type_url = (call.command.page.as_ref())
             .and_then(|page| page.payload.as_ref())
             .map(|any| any.type_url.clone())
             .unwrap_or_default();
@@ -919,6 +921,7 @@ impl CommandHandlerService for Fake {
             return Ok(Response::new(cpb::HandleResponse {
                 answer: Some(cpb::handle_response::Answer::Refused(refusal())),
                 rules_version: rules_version(),
+                serialization: None,
             }));
         }
         if type_url.ends_with("Break") {
@@ -935,7 +938,7 @@ impl CommandHandlerService for Fake {
             std::process::exit(7);
         }
         let event = match type_url.ends_with("Count") {
-            true => count(&request.history.unwrap_or_default())?,
+            true => count(&call.history)?,
             false => noted(next),
         };
         Ok(Response::new(cpb::HandleResponse {
@@ -944,17 +947,17 @@ impl CommandHandlerService for Fake {
                 state: None,
             })),
             rules_version: rules_version(),
+            serialization: None,
         }))
     }
 
     async fn record(
         &self,
-        request: Request<cpb::RecordRequest>,
+        request: Request<Streaming<cpb::RecordRequest>>,
     ) -> Result<Response<cpb::RecordResponse>, Status> {
-        let request = request.into_inner();
-        let next = request.history.as_ref().map_or(0, pb::EventBook::head);
-        let type_url = (request.fact.as_ref())
-            .and_then(|fact| fact.page.as_ref())
+        let call: cpb::RecordCall = whole(request.into_inner(), cpb::Parts::gathered).await?;
+        let next = call.history.head();
+        let type_url = (call.fact.page.as_ref())
             .and_then(|page| page.payload.as_ref())
             .map(|any| any.type_url.clone())
             .unwrap_or_default();
@@ -965,6 +968,7 @@ impl CommandHandlerService for Fake {
                 state: None,
             }),
             rules_version: rules_version(),
+            serialization: None,
         }))
     }
 }
@@ -1008,9 +1012,9 @@ fn packed(type_url: &str, value: Vec<u8>) -> Any {
 impl PolicyService for Fake {
     async fn react(
         &self,
-        request: Request<cpb::ReactRequest>,
+        request: Request<Streaming<cpb::ReactRequest>>,
     ) -> Result<Response<cpb::ReactResponse>, Status> {
-        let book = request.into_inner().events.unwrap_or_default();
+        let book = one(request.into_inner()).await?.events.unwrap_or_default();
         let root = book.cover.as_ref().and_then(|c| c.root.clone());
         let mut outputs = Vec::new();
         for page in &book.pages {
@@ -1035,9 +1039,9 @@ impl PolicyService for Fake {
 
     async fn handle_refusal(
         &self,
-        request: Request<angzarr_router::pb::RefusedCommand>,
+        request: Request<Streaming<angzarr_router::pb::RefusedCommand>>,
     ) -> Result<Response<cpb::HandleRefusalResponse>, Status> {
-        let request = request.into_inner();
+        let request = one(request.into_inner()).await?;
         let typed = request.refusal.unwrap_or_default().type_url;
         log(&format!("refused {typed}"));
         let refused = (request.command.and_then(|c| c.page))
@@ -1045,6 +1049,7 @@ impl PolicyService for Fake {
             .map_or(String::new(), |any| any.type_url);
         Ok(Response::new(cpb::HandleRefusalResponse {
             compensation: Some(packed(SEAT_RELEASED, refused.into_bytes())),
+            serialization: None,
         }))
     }
 }
@@ -1053,9 +1058,9 @@ impl PolicyService for Fake {
 impl ProjectorService for Fake {
     async fn project(
         &self,
-        request: Request<cpb::ProjectRequest>,
+        request: Request<Streaming<cpb::ProjectRequest>>,
     ) -> Result<Response<cpb::ProjectResponse>, Status> {
-        let book = request.into_inner().events.unwrap_or_default();
+        let book = one(request.into_inner()).await?.events.unwrap_or_default();
         for page in &book.pages {
             let type_url = angzarr_router::page_event(page).map_or("", |a| a.type_url.as_str());
             let line = format!("handle {type_url}");

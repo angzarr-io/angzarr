@@ -4,24 +4,7 @@
 //! projector written by hand, registered in place of the generated ones by
 //! their generated descriptors.
 
-pub mod wire {
-    include!(concat!(env!("OUT_DIR"), "/kinds.v1.rs"));
-}
-pub mod domain {
-    include!(concat!(env!("OUT_DIR"), "/kinds.v1.domain.rs"));
-}
-include!(concat!(env!("OUT_DIR"), "/angzarr-adapters.rs"));
-/// Each component's generated ComponentDescriptor, by its name: what a
-/// component written by hand registers by.
-pub mod descriptors {
-    include!(concat!(env!("OUT_DIR"), "/angzarr-descriptors.rs"));
-}
-include!(concat!(env!("OUT_DIR"), "/angzarr-register.rs"));
-/// Each component's name in the application, as the generator gives it
-/// (`angzarr_build::component_names`).
-pub mod names {
-    include!(concat!(env!("OUT_DIR"), "/names.rs"));
-}
+angzarr_embedded::include_generated!();
 
 pub mod default_audit;
 pub mod default_ledger;
@@ -49,17 +32,17 @@ pub fn register_swapped(
     use angzarr_embedded::GeneratedDescriptors as _;
     let described = |name: &str| descriptors::DESCRIPTORS.descriptor(name);
     registry
-        .aggregate::<adapters::Ledger>(described(names::LEDGER)?, <adapters::Ledger>::default)?
-        .aggregate::<adapters::Audit>(described(names::AUDIT)?, <adapters::Audit>::default)?
+        .aggregate::<adapters::Ledger>(described("ledger")?, <adapters::Ledger>::default)?
+        .aggregate::<adapters::Audit>(described("audit")?, <adapters::Audit>::default)?
         .projector(
-            described(names::LEDGERVIEW)?,
+            described("projector-ledger-view")?,
             <adapters::LedgerView>::default(),
         )?
         .described_policy(
-            described(names::LEDGERAUDITPOLICY)?,
+            described("policy-ledger-audit")?,
             hand_written::ledger_audit(),
         )?
-        .described_projector(described(names::TALLY)?, hand_written::Tally)?;
+        .described_projector(described("projector-tally")?, hand_written::Tally)?;
     Ok(())
 }
 

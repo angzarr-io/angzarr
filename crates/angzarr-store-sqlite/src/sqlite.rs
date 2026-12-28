@@ -244,17 +244,12 @@ impl Conn {
         Ok(done)
     }
 
-    /// The write-ahead log emptied on `conn`, once and waiting on nothing
-    /// ([`Conn::erased`]); without a log (a rollback journal, a database in
-    /// memory) SQLite does nothing.
+    /// The write-ahead log emptied on `conn` ([`Conn::erased`]).
     #[cfg(feature = "purge")]
     async fn log_emptied(&self, conn: &mut Taken) -> Result<(), sqlx::Error> {
         // Three here, and the timeout given back on the way back.
         self.sent.fetch_add(4, Ordering::Relaxed);
-        sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
-            .execute(conn.waiting_on_no_lock().await?)
-            .await
-            .map(drop)
+        crate::connections::log_emptied(conn).await
     }
 
     /// `done`, a transaction's outcome on `conn`; when it failed, the
@@ -506,7 +501,8 @@ impl SqliteStore {
     /// ([`SqliteConnections::close`]): SQLite's last close of a file in WAL
     /// checkpoints the WAL into the file and removes it, so once this
     /// returns the file is whole on its own (no `-wal` beside it, unless
-    /// another connection still holds the file). Every other store over the
+    /// another connection still holds the file; what a purge removed is then in
+    /// it only while such a one reads). Every other store over the
     /// same connections is closed with them, so a host closes a store it
     /// shares (an `Arc` it handed an application) through any handle, once
     /// nothing it shares it with still uses it. Dropping a handle instead

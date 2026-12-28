@@ -90,7 +90,7 @@ struct Gated(Arc<Gate>);
 impl CommandHandlerService for Gated {
     fn handle<'a>(
         &'a self,
-        _: &'a cpb::HandleRequest,
+        _: &'a cpb::HandleCall,
         _: Deadline,
     ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
         self.0.pass();
@@ -99,7 +99,7 @@ impl CommandHandlerService for Gated {
 
     fn record<'a>(
         &'a self,
-        request: &'a cpb::RecordRequest,
+        request: &'a cpb::RecordCall,
         _: Deadline,
     ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
         Box::pin(std::future::ready(no_facts(request)))

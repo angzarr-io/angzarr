@@ -32,6 +32,7 @@ pub fn page(sequence: u64, meta: EventMeta) -> EventPage {
         body: Some(event_page::Body::Event(
             Any::from_msg(&StreamDeleted {}).unwrap_or_default(),
         )),
+        serialization: None,
     }
 }
 

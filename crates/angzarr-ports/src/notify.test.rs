@@ -224,6 +224,7 @@ fn event(sequence: u64, bytes: usize) -> EventPage {
             },
         )),
         meta: None,
+        serialization: None,
     }
 }
 

@@ -13,7 +13,7 @@ use angzarr_coordinator::{
     Allowlist, Arrival, AuditSink, BodyKind, Commands, Coordinator, Credential, Denied, Exposure,
     Gate, Principal, Reach, ReadOp, Served, Synced, Trusted, Unauthenticated,
 };
-use angzarr_coordinator_base::{Answer, Answered, Code, CodedError};
+use angzarr_coordinator_base::{Answer, Answered, Code, CodedError, Written};
 use angzarr_coordinator_grpc::{Edge, Listener, Running, ServedReads, Server};
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{BoxFuture, EventRead, EventStore, StoreError, StreamRef, Write};
@@ -23,7 +23,7 @@ use angzarr_proto::v1::handler_result::Outcome;
 use angzarr_proto::v1::{
     command_page, event_page, fact_cause, fact_page, ClientProvenance, CommandBook, CommandCause,
     CommandPage, Cover, EventBook, EventMeta, EventPage, FactCause, FactOrigin, FactPage,
-    HandlerAnswer, HandlerResult, ReferenceBook, Sequence,
+    HandlerAnswer, HandlerResult, ReferenceBook, Sequence, Serialization,
 };
 use angzarr_proto::Any;
 use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_client::CommandHandlerCoordinatorServiceClient;
@@ -108,6 +108,7 @@ impl Counter {
                 rules_version: String::new(),
             }),
             sequence: Some(Sequence::at(head)),
+            serialization: None,
         };
         let pages = [page.clone()];
         self.store
@@ -169,9 +170,13 @@ impl Commands for Counter {
             let page = book.page.unwrap_or_default();
             let payload = page.payload.unwrap_or_default();
             match payload.type_url.as_str() {
-                OVERFLOW => Ok(Answer::Refused(Any {
-                    type_url: LIMIT_REACHED.to_string(),
-                    value: vec![3].into(),
+                OVERFLOW => Ok(Answer::Refused(Written {
+                    payload: Any {
+                        type_url: LIMIT_REACHED.to_string(),
+                        value: vec![3].into(),
+                    },
+                    // As it was sent, for the edge to carry.
+                    serialization: page.serialization,
                 })),
                 COUNT => {
                     let id = page.command_id;
@@ -492,8 +497,22 @@ pub fn command_of(n: u8, type_url: &str, id: u8) -> CommandBook {
                 value: vec![id; 16].into(),
             }),
             correlation_id: None,
+            serialization: None,
         }),
     }
+}
+
+/// A format of nobody's.
+pub fn a_format() -> Option<Serialization> {
+    Some(Serialization {
+        format: "a-format".to_string(),
+    })
+}
+
+/// `book`, its payload written in [`a_format`], which its refusal is too.
+pub fn in_a_format(mut book: CommandBook) -> CommandBook {
+    book.page.as_mut().expect("a page").serialization = a_format();
+    book
 }
 
 /// A `Count` command for stream `n`, command id `id`.

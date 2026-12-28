@@ -105,6 +105,7 @@ const ALLOWED: &[&str] = &[
     "angzarr_embedded::markup::ProjectionContext",
     "angzarr_embedded::markup::ReactorContext",
     "angzarr_embedded::markup::ReactorContext::from",
+    "angzarr_embedded::markup::Named",
     "angzarr_embedded::markup::Received",
     "angzarr_embedded::markup::Refusals",
     "angzarr_embedded::markup::Refused",
@@ -245,7 +246,7 @@ fn wiring() -> Vec<String> {
         ("wiring.approvals.v1", "::wa::domain"),
         ("wiring.scheduler.v1", "::ws::domain"),
     ];
-    let layer = policies(&descriptors(WIRING), WIRING, &domain, "1.0.0").unwrap();
+    let layer = policies(&descriptors(WIRING), WIRING, &domain, &[], "1.0.0").unwrap();
     vec![layer.domain, layer.adapters, layer.register]
 }
 

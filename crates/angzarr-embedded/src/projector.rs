@@ -36,18 +36,19 @@ use angzarr_router::cpb::ProjectRequest;
 
 use super::catalog::Catalog;
 use super::error::KernelError;
+use super::open_calls::Step;
 
-/// The request handing a projector `pages` read from `cover`'s stream,
-/// `next_sequence` long, each upcast through its aggregate's upcast port: the
+/// The request handing a projector `page`, the event of `step`, read from `cover`'s
+/// stream, `next_sequence` long, upcast through its aggregate's upcast port: the
 /// event a page hands over ([`angzarr_router::page_event`]), the stream's delete
 /// and its end among them. Refused with the upcast's error.
 pub(super) async fn project_request(
     catalog: &Catalog,
-    cover: &Cover,
-    pages: Vec<EventPage>,
+    (cover, step): (&Cover, &Step),
+    page: EventPage,
     next_sequence: u64,
 ) -> Result<ProjectRequest, KernelError> {
-    let pages = (catalog.upcast_pages(&cover.aggregate, pages).await).map_err(|error| {
+    let pages = (catalog.upcast_event(&cover.aggregate, page, step).await).map_err(|error| {
         KernelError::Upcast {
             stream: Box::new(cover.clone()),
             error,

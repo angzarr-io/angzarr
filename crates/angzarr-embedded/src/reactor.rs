@@ -318,10 +318,8 @@ impl Reacting {
                     or_no_callback(error, callback, req)
                 })
             }
-            Some(outputs) => Ok(cpb::HandleRefusalResponse {
-                compensation: skipped(outputs)
-                    .map_err(|()| verdict_invalid(&self.name, cpb::ReactorVerdict::Skip))?,
-            }),
+            Some(outputs) => skipped(outputs)
+                .map_err(|()| verdict_invalid(&self.name, cpb::ReactorVerdict::Skip)),
         }
     }
 }
@@ -329,11 +327,18 @@ impl Reacting {
 /// The compensation in `outputs`, a SKIP's on a refusal (reactors.md §5): none,
 /// or one fact, whose Cover is not read, for the coordinator addresses it. Any
 /// more is refused: a verdict brings what the callback may answer, and no more.
-fn skipped(outputs: Vec<cpb::Output>) -> Result<Option<Any>, ()> {
-    let mut outputs = outputs.into_iter().map(|output| output.body);
-    match (outputs.next(), outputs.next()) {
-        (None, _) => Ok(None),
-        (Some(Some(cpb::output::Body::Fact(fact))), None) => Ok(Some(fact)),
+fn skipped(outputs: Vec<cpb::Output>) -> Result<cpb::HandleRefusalResponse, ()> {
+    let mut outputs = outputs.into_iter();
+    let output = match (outputs.next(), outputs.next()) {
+        (None, _) => return Ok(cpb::HandleRefusalResponse::default()),
+        (Some(output), None) => output,
+        _ => return Err(()),
+    };
+    match output.body {
+        Some(cpb::output::Body::Fact(fact)) => Ok(cpb::HandleRefusalResponse {
+            compensation: Some(fact),
+            serialization: output.serialization,
+        }),
         _ => Err(()),
     }
 }

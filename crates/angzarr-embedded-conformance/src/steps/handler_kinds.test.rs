@@ -12,6 +12,7 @@ use angzarr_embedded::{log, SnapshotPolicy};
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::business::Delivered;
+use crate::tests::business_process;
 use crate::tests::handler_failure::{event_of, gives, handed_to};
 use crate::tests::hosted::{caught_up, until};
 use crate::tests::policies::{of_its_rows_kind, reaction};
@@ -115,6 +116,10 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     when(
         r#"^order "([\w-]+)" and order "([\w-]+)" each record (\w+)$"#,
         |w, c| {
+            if w.children.is_some() {
+                business_process::each_places(w, [c.text(0), c.text(1)]);
+                return done();
+            }
             Box::pin(async move {
                 w.begin();
                 for order in [c.text(0), c.text(1)] {
@@ -473,7 +478,7 @@ fn given_an_empty_state(w: &mut Coordinator, times: usize) {
         let Delivered::Record(request) = &fact else {
             panic!("a fact: {fact:?}");
         };
-        assert_eq!(request.history.as_ref(), fact.history());
+        assert_eq!(Some(&request.history), fact.history());
     }
     assert_eq!(
         w.stored_snapshot(&stream).is_some(),

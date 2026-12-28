@@ -1,17 +1,15 @@
-//! A refused declaration leaves every generated file as it was (C-2140): the
+//! A refused declaration leaves what was generated as it was (C-2140): the
 //! build stops before it writes any, for the mistaken component and for the
 //! others alike, so an application is never half one generation and half
 //! another.
 
 use std::collections::BTreeMap;
-use std::path::Path;
 
-use angzarr_build::{BuildError, Includes, Out, app_into};
+use angzarr_build::{BuildError, Generation};
 use angzarr_codegen::{CodegenError, MarkupError};
 
-use test_dir::TestDir;
-
 use crate::disk;
+use crate::project::Project;
 
 const PROTOS: &[&str] = &[
     "buyin/v1/wallet.proto",
@@ -33,29 +31,23 @@ component:
     language: rust
 ";
 
-/// An application of the buy-in's protos, its own copy: `root/proto`, its
-/// config, and `root/out`, where its layer is generated.
+/// An application of the buy-in's protos.
 struct Application {
-    root: TestDir,
+    project: Project,
 }
 
 impl Application {
     fn new() -> Application {
-        let root = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-refused"));
-        disk::create_dir_all(root.join("proto/buyin/v1")).unwrap();
-        disk::create_dir_all(root.join("out")).unwrap();
-        disk::write(root.join("angzarr.yaml"), CONFIG).unwrap();
-        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../angzarr-codegen/tests");
-        for proto in PROTOS {
-            let from = fixtures.join("fixtures").join(proto);
-            disk::copy(from, root.join("proto").join(proto)).unwrap();
-        }
-        Application { root }
+        let project = Project::new();
+        project.fixtures("app", PROTOS);
+        project.put("app/angzarr.yaml", CONFIG);
+        project.put("app/Cargo.toml", "[package]\nname = \"app\"\n");
+        Application { project }
     }
 
     /// The wallet's policy to the table lists an event in its sends.
     fn mistake(&self) {
-        let path = self.root.join("proto").join(PROTOS[2]);
+        let path = self.project.path("app/proto").join(PROTOS[2]);
         let source = disk::read_to_string(&path).unwrap();
         let sent = "    SeatPlayer seat_player = 1;\n";
         assert_eq!(source.matches(sent).count(), 1, "{source}");
@@ -64,22 +56,13 @@ impl Application {
     }
 
     fn generate(&self) -> Result<(), BuildError> {
-        let fs = file_system::Os::new(os::host(), &self.root).unwrap();
-        let out = Out {
-            fs: &fs,
-            dir: &self.root.join("out"),
-            protoc: Path::new("protoc"),
-        };
-        let proto = self.root.join("proto").display().to_string();
-        let includes = [proto.as_str()];
-        let includes = Includes::embedded(&includes);
-        let config = self.root.join("angzarr.yaml");
-        app_into(&out, &config, PROTOS, &includes, "1.0.0").map(|_| ())
+        let made = self.project.build("app", Generation::new(), &[]);
+        made.map(|_| ())
     }
 
     /// Every Rust file generated so far, with what it holds.
     fn files(&self) -> BTreeMap<String, Vec<u8>> {
-        disk::entries(self.root.join("out"))
+        disk::entries(self.project.path("target/app"))
             .unwrap()
             .into_iter()
             .filter(|path| path.extension().is_some_and(|ext| ext == "rs"))
@@ -113,7 +96,7 @@ fn a_refused_declaration_leaves_an_earlier_generations_files() {
     let application = Application::new();
     application.generate().unwrap();
     let before = application.files();
-    assert!(before.len() > 4, "{:?}", before.keys());
+    assert_eq!(before.len(), 1, "{:?}", before.keys());
     application.mistake();
     names_the_mistake(application.generate());
     assert_eq!(application.files(), before);

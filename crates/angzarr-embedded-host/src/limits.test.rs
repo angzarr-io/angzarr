@@ -31,7 +31,7 @@ struct Slow {
 impl CommandHandlerService for Slow {
     fn handle<'a>(
         &'a self,
-        _: &'a cpb::HandleRequest,
+        _: &'a cpb::HandleCall,
         _: Deadline,
     ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
         Box::pin(async {
@@ -42,7 +42,7 @@ impl CommandHandlerService for Slow {
 
     fn record<'a>(
         &'a self,
-        request: &'a cpb::RecordRequest,
+        request: &'a cpb::RecordCall,
         _: Deadline,
     ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
         Box::pin(std::future::ready(no_facts(request)))

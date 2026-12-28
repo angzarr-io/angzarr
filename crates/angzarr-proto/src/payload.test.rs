@@ -42,7 +42,7 @@ impl Placed {
 /// `Placed(of)`, made here, its encodings counted.
 fn placed(of: u8, counts: &Arc<Counts>) -> Any {
     let counts = Arc::clone(counts);
-    made(Uuid::type_url(), Placed(of), None, move |placed| {
+    made(Uuid::type_url(), Placed(of), move |placed| {
         counts.encoded.fetch_add(1, Ordering::SeqCst);
         placed.id().encode_to_vec().into()
     })
@@ -191,23 +191,16 @@ fn what_does_not_decode_fails_every_reader() {
     }
 }
 
-/// The stream that an object's root field names, and the object itself, are
-/// known of one that was made here, and of no other: bytes say nothing until
-/// they are decoded.
+/// The object itself is had of one that was made here, and of no other: bytes
+/// say nothing until they are decoded.
 #[test]
 fn only_what_was_made_here_tells_of_its_object() {
-    let cover = Cover {
-        aggregate: "order".to_string(),
-        ..Cover::default()
-    };
-    let any = made(String::new(), Placed(7), Some(cover.clone()), |_| {
+    let any = made(String::new(), Placed(7), |_| {
         panic!("nobody reads its bytes")
     });
-    assert_eq!(stream(&any), Some(&cover));
     let held = object(&any).and_then(|object| object.downcast_ref());
     assert_eq!(held, Some(&Placed(7)));
     let sent = shared(page(sent(7)));
-    assert_eq!(stream(event(&sent)), None);
     assert!(object(event(&sent)).is_none());
 }
 

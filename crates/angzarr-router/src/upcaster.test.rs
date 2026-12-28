@@ -28,19 +28,32 @@ fn order_upcaster() -> UpcasterDispatch {
         })
 }
 
-fn pages(events: Vec<pb::EventPage>) -> cpb::UpcastRequest {
-    cpb::UpcastRequest {
-        aggregate: "order".to_string(),
-        input: Some(cpb::upcast_request::Input::Pages(cpb::UpcastPages {
-            events,
-        })),
+fn pages(events: Vec<pb::EventPage>) -> cpb::UpcastCall {
+    let sent = events.into_iter().map(|event| cpb::UpcastRequest {
+        input: Some(cpb::upcast_request::Input::Event(event)),
+        serialization: None,
+    });
+    cpb::UpcastCall {
+        payloads: sent.collect(),
     }
 }
 
-fn keyed(sequence: u64, payload: Option<Any>) -> cpb::Upcasted {
-    cpb::Upcasted {
-        key: Some(cpb::upcasted::Key::Sequence(pb::Sequence::at(sequence))),
+fn lone(payload: Any) -> cpb::UpcastCall {
+    cpb::UpcastCall {
+        payloads: vec![cpb::UpcastRequest {
+            input: Some(cpb::upcast_request::Input::LonePayload(payload)),
+            serialization: None,
+        }],
+    }
+}
+
+fn keyed(sequence: u64, payload: Option<Any>) -> cpb::UpcastResponse {
+    cpb::UpcastResponse {
+        key: Some(cpb::upcast_response::Key::Sequence(pb::Sequence::at(
+            sequence,
+        ))),
         payload,
+        serialization: None,
     }
 }
 
@@ -93,7 +106,7 @@ fn a_streams_pages_are_answered_keyed_by_sequence() {
         ]))
         .expect("upcast");
     assert_eq!(
-        answer.pages,
+        answer,
         vec![
             keyed(7, Some(typed("orders.v3.ItemAdded", 1))),
             keyed(3, Some(typed("orders.v3.ItemAdded", 2))),
@@ -119,7 +132,7 @@ fn a_page_with_no_event_is_not_answered() {
         ]))
         .expect("upcast");
     assert_eq!(
-        answer.pages,
+        answer,
         vec![keyed(3, Some(typed("orders.v3.ItemAdded", 1)))]
     );
 }
@@ -157,19 +170,14 @@ fn two_rules_taking_one_type_are_both_described_and_the_first_runs() {
 #[test]
 fn a_lone_payload_is_answered_keyed_no_sequence() {
     let answer = order_upcaster()
-        .dispatch(&cpb::UpcastRequest {
-            aggregate: "order".to_string(),
-            input: Some(cpb::upcast_request::Input::LonePayload(typed(
-                "orders.v1.ItemAdded",
-                9,
-            ))),
-        })
+        .dispatch(&lone(typed("orders.v1.ItemAdded", 9)))
         .expect("upcast");
     assert_eq!(
-        answer.pages,
-        vec![cpb::Upcasted {
-            key: Some(cpb::upcasted::Key::NoSequence(cpb::NoSequence {})),
+        answer,
+        vec![cpb::UpcastResponse {
+            key: Some(cpb::upcast_response::Key::NoSequence(cpb::NoSequence {})),
             payload: Some(typed("orders.v3.ItemAdded", 9)),
+            serialization: None,
         }]
     );
 }
@@ -177,9 +185,9 @@ fn a_lone_payload_is_answered_keyed_no_sequence() {
 #[test]
 fn a_request_with_no_input_answers_none() {
     let answer = order_upcaster()
-        .dispatch(&cpb::UpcastRequest::default())
+        .dispatch(&cpb::UpcastCall::default())
         .expect("upcast");
-    assert!(answer.pages.is_empty());
+    assert!(answer.is_empty());
 }
 
 // A rule that fails is a rule bug (decision 14.37): the request fails.
@@ -199,13 +207,7 @@ fn a_failing_rule_fails_the_request_as_a_bug() {
     assert_eq!(err.key, AngzarrReason::UnhandledHandlerError.as_str_name());
     assert_bug(&err);
     let err = failing
-        .dispatch(&cpb::UpcastRequest {
-            aggregate: "order".to_string(),
-            input: Some(cpb::upcast_request::Input::LonePayload(typed(
-                "orders.v1.ItemAdded",
-                1,
-            ))),
-        })
+        .dispatch(&lone(typed("orders.v1.ItemAdded", 1)))
         .expect_err("failed");
     assert_eq!(err.key, AngzarrReason::UnhandledHandlerError.as_str_name());
 }

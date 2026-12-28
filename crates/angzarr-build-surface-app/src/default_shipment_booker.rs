@@ -5,7 +5,7 @@
 use angzarr_embedded::v1::Uuid;
 
 use crate::carrier::Carrier;
-use crate::domain::*;
+use crate::domain::surface::v1::*;
 
 /// The root of the stock that every order takes from.
 pub const STOCK: [u8; 16] = [0x05; 16];

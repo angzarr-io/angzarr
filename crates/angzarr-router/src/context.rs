@@ -1,7 +1,7 @@
 //! The context every command or fact handler is handed beside its input and
 //! rebuilt state ([`CommandContext`]), from the request the coordinator
-//! delivered: a command's `HandleRequest` ([`command_context`]) or a fact's
-//! `RecordRequest` ([`fact_context`]); and the context a policy's one refusal
+//! delivered: a command's `HandleCall` ([`command_context`]) or a fact's
+//! `RecordCall` ([`fact_context`]); and the context a policy's one refusal
 //! callback is handed beside the refused command and its refusal
 //! ([`RefusalContext`]), from a HandleRefusal request's trigger book and
 //! command. Each is the full angzarr context, read-only (decision 46, Q1),
@@ -68,7 +68,7 @@ pub struct CommandContext {
     /// by the coordinator, or the angzarr-embedded kernel, as delivered.
     /// Business code reads it rather than a clock of its own.
     pub recorded_at: Option<Timestamp>,
-    /// An AGGREGATE_HANDLES command's window (`HandleRequest.window`;
+    /// An AGGREGATE_HANDLES command's window (`HandleCall.window`;
     /// decision 14.122): the stream's events after the expected sequence
     /// its client decided against, which the handler resolves. Empty at
     /// the head, for any other command and for a fact.
@@ -138,23 +138,22 @@ fn fact_cause(provenance: &pb::fact_page::Provenance) -> pb::fact_cause::Provena
 
 /// The context of a delivery whose stream is `history`: the next sequence
 /// and whether the stream has history (pages or a starting state).
-fn over(history: Option<&pb::EventBook>) -> CommandContext {
+fn over(history: &pb::EventBook) -> CommandContext {
     CommandContext {
-        next_sequence: crate::next_sequence(history),
-        had_prior_events: history.is_some_and(|b| crate::rebuild::Live::of(b).had_events()),
+        next_sequence: crate::next_sequence(Some(history)),
+        had_prior_events: crate::rebuild::Live::of(history).had_events(),
         ..CommandContext::default()
     }
 }
 
 /// The context a command handler of `req` is handed, from the
-/// `HandleRequest` alone, whole: its stream's head and history evidence,
+/// `HandleCall` alone, whole: its stream's head and history evidence,
 /// the command's cover, provenance and identity as delivered, when it was
 /// accepted, and its window.
-pub fn command_context(req: &cpb::HandleRequest) -> CommandContext {
-    let book = req.command.as_ref();
-    let page = book.and_then(|b| b.page.as_ref());
+pub fn command_context(req: &cpb::HandleCall) -> CommandContext {
+    let page = req.command.page.as_ref();
     CommandContext {
-        cover: book.and_then(|b| b.cover.clone()),
+        cover: req.command.cover.clone(),
         arm: InputArm::Command {
             provenance: page.and_then(|p| p.provenance.clone()),
         },
@@ -162,25 +161,24 @@ pub fn command_context(req: &cpb::HandleRequest) -> CommandContext {
         correlation_id: page.and_then(|p| p.correlation_id.clone()),
         recorded_at: req.recorded_at.map(|at| at.nearest()),
         window: req.window.clone(),
-        ..over(req.history.as_ref())
+        ..over(&req.history)
     }
 }
 
-/// The context a fact handler of `req` is handed, from the `RecordRequest`
+/// The context a fact handler of `req` is handed, from the `RecordCall`
 /// alone, whole: as [`command_context`], with the fact's provenance and
 /// `fact_id`, and no window.
-pub fn fact_context(req: &cpb::RecordRequest) -> CommandContext {
-    let book = req.fact.as_ref();
-    let page = book.and_then(|b| b.page.as_ref());
+pub fn fact_context(req: &cpb::RecordCall) -> CommandContext {
+    let page = req.fact.page.as_ref();
     CommandContext {
-        cover: book.and_then(|b| b.cover.clone()),
+        cover: req.fact.cover.clone(),
         arm: InputArm::Fact {
             provenance: page.and_then(|p| p.provenance.clone()),
         },
         input_id: page.and_then(|p| p.fact_id.clone()),
         correlation_id: page.and_then(|p| p.correlation_id.clone()),
         recorded_at: req.recorded_at.map(|at| at.nearest()),
-        ..over(req.history.as_ref())
+        ..over(&req.history)
     }
 }
 

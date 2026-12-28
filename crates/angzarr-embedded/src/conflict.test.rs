@@ -26,7 +26,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 
 use angzarr_router::cpb::CommandHandlerService;
-use angzarr_router::cpb::{self, HandleRequest, HandleResponse, RecordRequest, RecordResponse};
+use angzarr_router::cpb::{self, HandleCall, HandleResponse, RecordCall, RecordResponse};
 use angzarr_router::error::{Code, CodedError};
 use angzarr_router::send::BoxFuture;
 use angzarr_router::Deadline;
@@ -137,11 +137,11 @@ impl Orders {
 impl CommandHandlerService for &'static Orders {
     fn handle<'a>(
         &'a self,
-        request: &'a HandleRequest,
+        request: &'a HandleCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<HandleResponse, CodedError>> {
         Box::pin(async move {
-            let head = request.history.as_ref().map_or(0, |e| e.head());
+            let head = request.history.head();
             let window = (request.window.iter())
                 .map(|page| (page.plain_sequence(), event_type(page)))
                 .collect();
@@ -157,10 +157,10 @@ impl CommandHandlerService for &'static Orders {
                 return Ok(HandleResponse {
                     answer: Some(cpb::handle_response::Answer::Refused(any(refusal))),
                     rules_version: "order-1".to_string(),
+                    serialization: None,
                 });
             }
-            let command = (request.command.as_ref())
-                .and_then(|book| book.page.as_ref())
+            let command = (request.command.page.as_ref())
                 .and_then(|page| page.payload.as_ref())
                 .map(|payload| crate::type_name(&payload.type_url).to_string())
                 .unwrap_or_default();
@@ -174,13 +174,14 @@ impl CommandHandlerService for &'static Orders {
                     state: None,
                 })),
                 rules_version: "order-1".to_string(),
+                serialization: None,
             })
         })
     }
 
     fn record<'a>(
         &'a self,
-        _: &'a RecordRequest,
+        _: &'a RecordCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<RecordResponse, CodedError>> {
         Box::pin(async move {
@@ -220,7 +221,6 @@ fn descriptor(add_item: ConflictMode, change_address: ConflictMode) -> Component
             conflict: conflict as i32,
             refuses: refuses.iter().map(|r| r.to_string()).collect(),
             emits: vec![emits.to_string()],
-            ..Default::default()
         }
     };
     let event = |type_name: &str, commutes_with: &[&str]| EventDescriptor {

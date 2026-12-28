@@ -232,7 +232,10 @@ impl Script {
                 source.map(|cover| payload(&cover.aggregate, name))
             }
         };
-        Ok(HandleRefusalResponse { compensation })
+        Ok(HandleRefusalResponse {
+            compensation,
+            serialization: None,
+        })
     }
 
     /// What it answers `page` of `source` with.
@@ -319,6 +322,7 @@ impl Reaction {
                 Arm::Fact => cpb::output::Body::Fact(payload),
                 Arm::Command => cpb::output::Body::Command(payload),
             }),
+            serialization: None,
         }
     }
 }

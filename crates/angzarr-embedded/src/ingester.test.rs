@@ -73,6 +73,8 @@ struct Db {
     stop: Option<StopHandle>,
     /// The record it turns into a fact with no root: its bug.
     rootless: Option<u64>,
+    /// What the facts of its records are keyed by.
+    keyed: Keyed,
     /// The payments the account that is down was asked to record, in order.
     refused: Vec<crate::Any>,
     /// The store the facts are recorded in, read at each advance it is
@@ -91,6 +93,37 @@ struct Db {
     /// one: the same records, each keyed `payments-1/pi_n`, its calls
     /// logged `payments-1: read <n>` and `payments-1: advance <past>`.
     second: Option<Option<u64>>,
+}
+
+/// What an ingester keys a record's fact by.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Keyed {
+    /// The record's own id.
+    #[default]
+    Record,
+    /// An id that its component library made from the fact: the record has none.
+    Made,
+    /// Both.
+    Both,
+    /// Neither: its bug.
+    Nothing,
+}
+
+impl Keyed {
+    /// The external id and the fact id that the ingester sends of `record`.
+    fn ids(self, record: &str) -> (String, Option<crate::v1::Uuid>) {
+        let external = [Keyed::Record, Keyed::Both].contains(&self);
+        let made = [Keyed::Made, Keyed::Both].contains(&self);
+        (
+            record.to_string().repeat(external.into()),
+            made.then(|| made_of(record)),
+        )
+    }
+}
+
+/// The id that the component library made of `record`'s fact.
+fn made_of(record: &str) -> crate::v1::Uuid {
+    angzarr_proto::ids::external_fact_id(&format!("made of {record}"))
 }
 
 /// The second feed an ingester may read ([`Db::second`]).
@@ -130,6 +163,7 @@ impl Payments {
                 })),
                 external_id: format!("{SECOND}/{id}"),
                 after: Some(past(n)),
+                ..Default::default()
             })
             .collect();
         if facts.is_empty() {
@@ -170,9 +204,11 @@ impl IngesterService for Payments {
                 }
             }
             let rootless = self.db().rootless;
+            let keyed = self.db().keyed;
             let left = RECORDS.iter().zip(1_u64..).skip(from as usize);
             let facts: Vec<cpb::IngestedFact> = left
-                .map(|(id, n)| cpb::IngestedFact {
+                .map(|(id, n)| (keyed.ids(id), n))
+                .map(|((external_id, fact_id), n)| cpb::IngestedFact {
                     cover: Some(crate::v1::Cover {
                         root: payments().root.filter(|_| rootless != Some(n)),
                         ..Default::default()
@@ -180,8 +216,10 @@ impl IngesterService for Payments {
                     fact: Some(crate::pack(&account::fact::PaymentReceived {
                         cents: n as i64 * 100,
                     })),
-                    external_id: id.to_string(),
+                    external_id,
+                    fact_id,
                     after: Some(past(n)),
+                    ..Default::default()
                 })
                 .collect();
             if facts.is_empty() {
@@ -335,6 +373,15 @@ fn recorded(store: &MemoryStore) -> Vec<String> {
         .collect()
 }
 
+/// The id of the fact that `page`'s event was recorded for.
+fn fact_of(page: &crate::v1::EventPage) -> Option<crate::v1::Uuid> {
+    use crate::v1::event_meta::Causation;
+    match page.meta.as_ref()?.causation.as_ref()? {
+        Causation::Fact(fact) => fact.fact_id.clone(),
+        _ => None,
+    }
+}
+
 /// A serve of [`INGESTER`] over `store` and `registry` until its stop
 /// fires (`db`'s, handed to the ingester), every report kept, as each
 /// one's debug line.
@@ -441,6 +488,53 @@ fn a_record_read_again_is_recorded_once() {
     assert!(pi_4[0].contains("Duplicate"), "{reports:?}");
     assert_eq!(recorded(&store), ["pi_4"]);
     assert_eq!(db.lock().unwrap().held, Some(4));
+}
+
+/// WHY: a record without an id of its own is known by the id that the ingester's
+/// component library made of its fact, and by no other: a coordinator that made one
+/// of the empty record id would take every such fact for the first. Where the record
+/// has an id, that one is the coordinator's to make, whatever came with it.
+#[test]
+fn a_fact_is_known_by_its_records_id_or_else_by_the_one_the_ingester_made() {
+    let of_record = angzarr_proto::ids::external_fact_id;
+    for (keyed, ids) in [
+        (Keyed::Record, ["pi_3", "pi_4"].map(of_record)),
+        (Keyed::Made, ["pi_3", "pi_4"].map(made_of)),
+        (Keyed::Both, ["pi_3", "pi_4"].map(of_record)),
+    ] {
+        let db = Arc::new(Mutex::new(Db {
+            held: Some(2),
+            keyed,
+            ..Db::default()
+        }));
+        let store = MemoryStore::new();
+        let registry = Arc::new(with_payments(&db));
+        // Its advance lost, it reads both again.
+        for _ in 0..2 {
+            db.lock().unwrap().held = Some(2);
+            let (ended, _) = served(&store, &registry, &db);
+            assert_eq!(ended, Ok(()));
+        }
+        let book = stored(&store, &payments());
+        let recorded: Vec<_> = book.pages.iter().map(fact_of).collect();
+        assert_eq!(recorded, ids.map(Some), "{keyed:?}: each once");
+    }
+}
+
+/// WHY: a fact that nothing keys would be recorded again at each reading.
+#[test]
+fn a_fact_that_nothing_keys_stops_its_feed() {
+    let db = Arc::new(Mutex::new(Db {
+        held: Some(2),
+        keyed: Keyed::Nothing,
+        ..Db::default()
+    }));
+    let store = MemoryStore::new();
+    let registry = Arc::new(with_payments(&db));
+    let served = served_under(&store, &registry, &db, no_retries());
+    failed_alone(&served, &store, "", "EmptyExternalId");
+    assert_eq!(recorded(&store), [""; 0]);
+    assert_eq!(db.lock().unwrap().held, Some(2));
 }
 
 /// C-1299. WHY: an ingester that cannot say where it is has failed: nothing of
@@ -755,7 +849,7 @@ struct Unasked;
 impl crate::angzarr_router::cpb::CommandHandlerService for Unasked {
     fn handle<'a>(
         &'a self,
-        _: &'a cpb::HandleRequest,
+        _: &'a cpb::HandleCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
         Box::pin(async move { unreachable!("registered, never asked") })
@@ -763,7 +857,7 @@ impl crate::angzarr_router::cpb::CommandHandlerService for Unasked {
 
     fn record<'a>(
         &'a self,
-        _: &'a cpb::RecordRequest,
+        _: &'a cpb::RecordCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
         Box::pin(async move { unreachable!("registered, never asked") })

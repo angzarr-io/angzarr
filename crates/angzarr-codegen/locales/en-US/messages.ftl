@@ -9,7 +9,7 @@ file-not-in-set = { $file } is not in the descriptor set
 member-taken = { $declared } would generate the name { $name } in { $item }, which has that name itself: rename it
 no-wire-path = no Rust path is given for the prost types of package { $package }
 unparsable-path = the Rust path { $path } given for package { $package } does not parse as a Rust path
-no-domain-path = { $message } holds types of package { $package }, but no Rust path is given for its domain layer
+no-domain-path = { $message } holds types of package { $package }, but nothing says which crate has them: name it in build.rs (angzarr_build::Generation::package) or to `angzarr scaffold rust` (--package { $package }=::the_crate)
 scaffold-impl-not-found = { $path } holds no decorated impl of { $component }; it is left as it is
 python-no-aggregate = the protos declare no component of the aggregate, or named, { $aggregate }
 python-unsendable = { $component } sends { $sends }, which the Python client cannot carry: it has no output that names the aggregate; write this policy in Rust
@@ -24,4 +24,4 @@ event-elsewhere = { $handler } follows { $event }, whose aggregate is generated 
 idle-component = { $component } takes nothing
 never-refused = { $command } refuses nothing: it is never refused, so should this be a fact?
 cycle = the sends and subscriptions form the cycle { $cycle }; a game loop is a legitimate cycle, but check it is meant
-policy-skipped = the policy or reactor { $policy } needs the aggregate { $aggregate }, which no component of this generation owns, and was left out; generate their protos together, or generate it in a crate of its own (angzarr_build::policies)
+policy-skipped = the policy or reactor { $policy } needs the aggregate { $aggregate }, which no component of this generation owns, and was left out; generate their protos together, or generate it in a crate of its own, of policies and reactors alone

@@ -30,6 +30,9 @@ os.workspace = true
 angzarr-embedded-serve = { path = "../angzarr-embedded-serve" }
 # The App a scenario runs on, purging as the kernel here does, and the spawner and clock the edge is given.
 angzarr-embedded-host = { path = "../angzarr-embedded-host", features = ["purge"] }
+# What business logic in a child process serves (src/child.test.rs): the
+# services' server stubs.
+angzarr-proto-component = { path = "../angzarr-proto-component", features = ["services"] }
 angzarr-coordinator = { path = "../angzarr-coordinator" }
 angzarr-coordinator-grpc = { path = "../angzarr-coordinator-grpc", default-features = false, features = ["commands", "reads", "subscribe"] }
 # What a served call answered, read back from its status.
@@ -75,6 +78,8 @@ tonic-health = "0.14"
 # IO traits, as angzarr-embedded-host does, at its versions.
 hyper-util = { version = "0.1", features = ["tokio"] }
 tower = { version = "0.5", default-features = false, features = ["util"] }
+# The body of an answer that a child leaves unclosed, tonic's own body's trait.
+http-body = "1"
 
 [lints]
 workspace = true

@@ -1,4 +1,4 @@
-// The proto3 JSON runtime every generated `angzarr-json.rs` opens with:
+// The proto3 JSON runtime every generated module `json` opens with:
 // a JSON value whose objects keep their order, the trait each wire type
 // implements, the registry an `Any` is expanded through, and the
 // well-known types' text. It names only `serde`, `prost`, `prost_types` and

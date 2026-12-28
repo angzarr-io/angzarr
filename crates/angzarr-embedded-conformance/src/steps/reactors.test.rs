@@ -638,6 +638,7 @@ impl Instance {
                 Arm::Fact => cpb::output::Body::Fact(any),
                 Arm::Command => cpb::output::Body::Command(any),
             }),
+            serialization: None,
         }
     }
 
@@ -1030,6 +1031,7 @@ async fn records_output(w: &mut Coordinator, name: &str) {
             })),
             fact_id: Some(reaction(w, name)),
             correlation_id: None,
+            serialization: None,
         }),
     };
     w.handle(book).await;

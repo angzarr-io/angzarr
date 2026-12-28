@@ -310,6 +310,7 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
         } = book;
         let first = pages.first().map_or(position, EventPage::plain_sequence);
         let handed = locked(&self.mail).handing(stream, first..whole);
+        let brokered = locked(&self.mail).is_brokered();
         let (came, writing, deleted) = locked(&self.mail).steps(stream);
         let seen = seen.max(came);
         let end = task.told.max(seen);
@@ -322,6 +323,7 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
             writing,
             deleted,
             again: read || handed,
+            brokered,
         };
         match self.handler.handle(book).await {
             Handled::To { next, answer } if next > position && next <= whole => {

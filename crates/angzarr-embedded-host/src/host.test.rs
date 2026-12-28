@@ -23,9 +23,9 @@ fn for_sockets(prefix: &str) -> TestDir {
     TestDir::under(Path::new(SOCKETS), prefix, OnPanic::from_env())
 }
 
-fn command(aggregate: &str, type_url: &str) -> cpb::HandleRequest {
-    cpb::HandleRequest {
-        command: Some(pb::CommandBook {
+fn command(aggregate: &str, type_url: &str) -> cpb::HandleCall {
+    cpb::HandleCall {
+        command: pb::CommandBook {
             cover: Some(pb::Cover {
                 aggregate: aggregate.to_string(),
                 ..Default::default()
@@ -40,7 +40,7 @@ fn command(aggregate: &str, type_url: &str) -> cpb::HandleRequest {
                 })),
                 ..Default::default()
             }),
-        }),
+        },
         ..Default::default()
     }
 }
@@ -255,7 +255,7 @@ fn a_dead_child_is_retryable_then_restarted() {
         died.args
             .get(angzarr_proto::v1::reason_args::CAUSE)
             .map(String::as_str),
-        Some(crate::remote::causes::TRANSPORT),
+        Some(crate::remote::causes::BROKEN_OFF),
         "{died:?}"
     );
 
@@ -330,7 +330,7 @@ const AN_HOUR: std::num::NonZeroU64 = std::num::NonZeroU64::new(3_600_000).unwra
 /// which names a stream a describe has none of, and could not be rendered.
 #[test]
 fn a_describe_that_never_reached_its_child_carries_the_transports_text() {
-    let status = tonic::Status::unavailable("connection refused");
+    let status = crate::remote::tests::refused_connection();
     assert_eq!(
         described_not("player", &status),
         HostError::DescribeUnreached {

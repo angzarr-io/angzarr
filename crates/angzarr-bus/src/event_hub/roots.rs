@@ -226,6 +226,11 @@ impl<T> Roots<T> {
         })
     }
 
+    /// Whether a broker brings the events ([`Roots::came`]).
+    pub(super) fn is_brokered(&self) -> bool {
+        self.brokered
+    }
+
     /// The handler is about to be handed `events` of `stream`: whether it may have been
     /// handed the first of them before. Of a broker's event that is always so: another
     /// copy may have had it, and nothing is remembered. What a hub with no broker handed

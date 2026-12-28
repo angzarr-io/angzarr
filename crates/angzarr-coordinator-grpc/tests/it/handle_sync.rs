@@ -16,8 +16,8 @@ use angzarr_proto_transport_distributed::v1::{
     command_sync_result, AcceptedSync, CommandSyncResult, HandleSyncRequest, RecordSyncRequest,
 };
 use counter::{
-    bearing, command, command_of, commands, counted, cover, events, from_sequence, presenting,
-    serve, LIMIT_REACHED, OVERFLOW, READER, WRITER,
+    a_format, bearing, command, command_of, commands, counted, cover, events, from_sequence,
+    in_a_format, presenting, serve, LIMIT_REACHED, OVERFLOW, READER, WRITER,
 };
 use test_dir::TestDir;
 use tonic::Code;
@@ -261,13 +261,14 @@ async fn handle_sync_of_a_refused_command_answers_refused_waiting_for_nothing() 
 
     let answer = commands(&channel)
         .handle_sync(bearing(
-            sync(command_of(7, OVERFLOW, 1), &["totals"]),
+            sync(in_a_format(command_of(7, OVERFLOW, 1)), &["totals"]),
             WRITER,
         ))
         .await
         .expect("the call does not fail")
         .into_inner();
 
+    assert_eq!(answer.serialization, a_format());
     match answer.answer {
         Some(command_sync_result::Answer::Refused(refusal)) => {
             assert_eq!(refusal.type_url, LIMIT_REACHED);

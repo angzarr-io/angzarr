@@ -204,6 +204,25 @@ const PARKED: Tag = Tag {
     why: "the spec parks it (@parked): nothing is built for it until its revival condition holds",
 };
 
+/// A reactor whose business logic runs in a child process.
+const UNSUPPORTED_CHILD_REACTOR: Tag = Tag {
+    name: "unsupported_child_reactor",
+    why: "the component host starts no reactor: a component's kind is aggregate, policy, projector or upcaster (angzarr-embedded-host-config's ComponentKindConfig), so a reactor's logic runs in process alone",
+};
+
+/// Two copies of a handler, each with business logic of its own.
+const UNBOUND_COPIES_OF_LOGIC: Tag = Tag {
+    name: "unbound_copies_of_logic",
+    why: "no App is fed by a broker, so no step gives two copies a child process each; held by angzarr-embedded's given_alone.test.rs, which feeds a handler as a broker does and hears what each message is answered",
+};
+
+/// What a handler is told of a refusal once its event's stream is deleted, or where the
+/// stream's end led to the command.
+const PENDING_REFUSAL_OF_DELETED: Tag = Tag {
+    name: "pending_refusal_of_deleted",
+    why: "not built: a refusal comes with its event as it was given, whether or not its stream was deleted meanwhile",
+};
+
 /// A subscription held open while the store commits.
 const UNBOUND_SUBSCRIPTION: Tag = Tag {
     name: "unbound_subscription",
@@ -292,6 +311,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2103#4", PARKED),
     ("C-2103#5", PARKED),
     ("C-2103#6", PARKED),
+    ("C-2103#7", PARKED),
     ("C-2104#4", PARKED),
     ("C-2104#5", PARKED),
     ("C-2306#4", PARKED),
@@ -303,6 +323,39 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2107#4", PARKED),
     ("C-2107#5", PARKED),
     ("C-2108", PENDING_STORE_REASONS),
+    // business_process.feature
+    ("C-2360#2", PARKED),
+    ("C-2360#4", PARKED),
+    ("C-2361#5", PARKED),
+    ("C-2361#6", PARKED),
+    ("C-2362#3", UNSUPPORTED_CHILD_REACTOR),
+    ("C-2362#4", PARKED),
+    ("C-2362#5", PARKED),
+    ("C-2362#6", PARKED),
+    ("C-2378#3", UNSUPPORTED_CHILD_REACTOR),
+    ("C-2378#4", PARKED),
+    ("C-2363#2", PARKED),
+    ("C-2382#2", PARKED),
+    ("C-2364", PARKED),
+    ("C-2439#3", UNSUPPORTED_CHILD_REACTOR),
+    ("C-2439#4", PARKED),
+    ("C-2440#3", UNSUPPORTED_CHILD_REACTOR),
+    ("C-2440#4", PARKED),
+    ("C-2441#3", PARKED),
+    ("C-2441#4", PARKED),
+    ("C-2442#2", PARKED),
+    ("C-2443#3", PARKED),
+    ("C-2443#4", PARKED),
+    ("C-2444#3", PARKED),
+    ("C-2444#4", PARKED),
+    ("C-2445#1", UNBOUND_COPIES_OF_LOGIC),
+    ("C-2445#2", UNBOUND_COPIES_OF_LOGIC),
+    ("C-2445#3", UNBOUND_COPIES_OF_LOGIC),
+    ("C-2445#4", PARKED),
+    ("C-2445#5", PARKED),
+    ("C-2445#6", PARKED),
+    ("C-2446#2", PARKED),
+    ("C-2447#2", PARKED),
     // catch_up.feature
     ("C-1215#2", UNBOUND_HANDLER_KIND),
     ("C-1215#3", UNBOUND_HANDLER_KIND),
@@ -312,8 +365,14 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1510", PENDING_BROKER_FEED),
     ("C-1511", PENDING_BROKER_FEED),
     ("C-1218#4", PARKED),
+    ("C-1218#5", PARKED),
     ("C-1518", PENDING_REMOTE_FEED),
     ("C-1532", PENDING_BROKER_FEED),
+    ("C-2431", PARKED),
+    ("C-2432", PARKED),
+    ("C-2433", PARKED),
+    ("C-2434", PARKED),
+    ("C-2435", PARKED),
     // component_admission.feature
     ("C-2114", PARKED),
     // component_discovery.feature
@@ -326,25 +385,53 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0836", PARKED),
     ("C-0566", PARKED),
     // concurrency.feature
+    ("C-2390", PARKED),
     // dead_letter_queue.feature
     ("C-0802#4", UNBOUND_HANDLER_KIND),
     ("C-1155#2", UNBOUND_HANDLER_KIND),
     ("C-1155#3", UNBOUND_HANDLER_KIND),
     ("C-2250", PENDING_DLQ_MEASURES),
     // delivery_configurations.feature
+    ("C-2370", PARKED),
+    ("C-2371", PARKED),
+    ("C-2372", PARKED),
+    ("C-2373", PARKED),
+    ("C-2379", PARKED),
+    ("C-2375", PARKED),
+    ("C-2376", PARKED),
+    ("C-2377", PARKED),
+    ("C-2380", PARKED),
+    ("C-2383", PARKED),
+    ("C-2384", PARKED),
+    ("C-2385", PARKED),
+    ("C-2386", PARKED),
+    ("C-2387", PARKED),
+    ("C-2388", PARKED),
+    ("C-2389", PARKED),
     ("C-1265#2", PENDING_BROKER_FEED),
     ("C-1265#3", PENDING_REMOTE_FEED),
     ("C-1265#4", PARKED),
+    ("C-1265#5", PARKED),
+    ("C-1265#6", PARKED),
     ("C-1266#1", PENDING_BROKER_FEED),
     ("C-1266#2", PENDING_BROKER_FEED),
     ("C-1266#3", PENDING_REMOTE_FEED),
+    ("C-1266#4", PARKED),
+    ("C-1266#5", PARKED),
     ("C-1475#2", PENDING_REMOTE_FEED),
     ("C-1475#3", PENDING_BROKER_FEED),
+    ("C-1475#4", PARKED),
     ("C-1483", PENDING_BROKER_FEED),
     // ended_streams.feature
     // event_receiver.feature
+    ("C-2365", PARKED),
+    ("C-2366", PARKED),
+    ("C-2367", PARKED),
+    ("C-2368", PARKED),
+    ("C-2369", PARKED),
     ("C-1238", UNBOUND_RECEIVER),
     // fact_flow.feature
+    ("C-2391", PARKED),
     ("C-0682", UNBOUND_ROUTER),
     ("C-0786#8", PARKED),
     ("C-0786#9", PARKED),
@@ -412,13 +499,33 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0656#3", UNBOUND_ROOT_FIELD),
     ("C-1349", NOT_A_DELETE_BUILD_HERE),
     // policy_facts.feature
+    // policy_refusal.feature
+    ("C-2298", PENDING_REFUSAL_OF_DELETED),
+    ("C-2448", PENDING_REFUSAL_OF_DELETED),
+    ("C-2449", PARKED),
+    ("C-2450", PENDING_REFUSAL_OF_DELETED),
+    ("C-2451", PENDING_REFUSAL_OF_DELETED),
+    ("C-2381", PARKED),
     // processed_state.feature
+    ("C-2436", PARKED),
     ("C-1445", PENDING_DELETE_PREVIEW),
     ("C-1813", NOT_A_DELETE_BUILD_HERE),
     // projector_delivery.feature
     ("C-0841", NO_CLOUDEVENTS),
     ("C-2261", NO_CLOUDEVENTS),
     // reactor_delivery.feature
+    ("C-2420", PARKED),
+    ("C-2421", PARKED),
+    ("C-2422", PARKED),
+    ("C-2437", PARKED),
+    ("C-2438", PARKED),
+    ("C-2423", PARKED),
+    ("C-2424", PARKED),
+    ("C-2425", PARKED),
+    ("C-2426", PARKED),
+    ("C-2427", PARKED),
+    ("C-2428", PARKED),
+    ("C-2429", PARKED),
     // readiness.feature
     ("C-1184", PARKED),
     ("C-1523", PENDING_HOLDS),
@@ -434,6 +541,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1198", UNBUILT_RUNTIME_HEALTH),
     ("C-1541#2", PARKED),
     ("C-1541#3", PARKED),
+    ("C-1541#4", PARKED),
     // store_failure.feature
     ("C-1187#2", PARKED),
     // store_keeping.feature
@@ -443,6 +551,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1520", PENDING_REMOTE_FEED),
     ("C-0569#2", PENDING_OLDER_SNAPSHOT),
     // store_transfer.feature
+    ("C-2392", PARKED),
     ("C-1814", UNBOUND_EXPORT_MOMENT),
     ("C-2267", PENDING_EXPORT_SAYS),
     // subscriptions.feature

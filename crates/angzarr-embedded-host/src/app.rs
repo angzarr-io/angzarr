@@ -940,6 +940,7 @@ impl<S> App<Arc<S>>
 where
     S: angzarr_embedded::Store
         + angzarr_embedded::Purge
+        + DeadLetterStore
         + angzarr_embedded::CommitNotify
         + angzarr_embedded::Processed
         + angzarr_embedded::ListStreams

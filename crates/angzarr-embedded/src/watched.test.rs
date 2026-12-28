@@ -311,20 +311,17 @@ struct Held {
 impl CommandHandlerService for Held {
     fn handle<'a>(
         &'a self,
-        request: &'a cpb::HandleRequest,
+        request: &'a cpb::HandleCall,
         deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
-        let stream = request
-            .command
-            .as_ref()
-            .and_then(|book| book.cover.as_ref());
+        let stream = request.command.cover.as_ref();
         self.hold.enter(stream.expect("a command of a stream"));
         self.logic.handle(request, deadline)
     }
 
     fn record<'a>(
         &'a self,
-        request: &'a cpb::RecordRequest,
+        request: &'a cpb::RecordCall,
         deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
         self.logic.record(request, deadline)

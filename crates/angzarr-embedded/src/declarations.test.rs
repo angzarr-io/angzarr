@@ -14,7 +14,7 @@
 
 use crate::Settings;
 use angzarr_router::cpb::CommandHandlerService;
-use angzarr_router::cpb::{self, HandleRequest, HandleResponse, RecordRequest, RecordResponse};
+use angzarr_router::cpb::{self, HandleCall, HandleResponse, RecordCall, RecordResponse};
 use angzarr_router::error::{Code, CodedError};
 use angzarr_router::send::BoxFuture;
 use angzarr_router::Deadline;
@@ -86,7 +86,7 @@ impl Order {
 impl CommandHandlerService for &'static Order {
     fn handle<'a>(
         &'a self,
-        _: &'a HandleRequest,
+        _: &'a HandleCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<HandleResponse, CodedError>> {
         Box::pin(async move {
@@ -97,19 +97,21 @@ impl CommandHandlerService for &'static Order {
             Ok(HandleResponse {
                 answer: Some(answer),
                 rules_version: self.version.to_string(),
+                serialization: None,
             })
         })
     }
 
     fn record<'a>(
         &'a self,
-        _: &'a RecordRequest,
+        _: &'a RecordCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<RecordResponse, CodedError>> {
         Box::pin(async move {
             Ok(RecordResponse {
                 accepted: Some(self.accepted()),
                 rules_version: self.version.to_string(),
+                serialization: None,
             })
         })
     }
@@ -146,7 +148,6 @@ fn aggregate_descriptor() -> ComponentDescriptor {
             facts: vec![FactDescriptor {
                 type_name: PAYMENT_NOTED.to_string(),
                 emits: names(&[PAYMENT_RECORDED]),
-                ..FactDescriptor::default()
             }],
             ..AggregateDescriptor::default()
         })),

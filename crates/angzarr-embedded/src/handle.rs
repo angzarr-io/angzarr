@@ -55,6 +55,7 @@ use std::convert::Infallible;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
+use angzarr_coordinator_base::Written;
 use angzarr_proto::v1::{
     AngzarrReason, CommandBook, Cover, EventBook, EventMeta, EventPage, EventRef, ReferenceBook,
     Sequence, Uuid,
@@ -918,7 +919,7 @@ enum Sent {
     /// Its aggregate takes no fact of its type, which any may take.
     Untaken,
     /// A command, refused with this typed refusal, packed.
-    Refused(Any),
+    Refused(Written),
 }
 
 /// One event a policy or a reactor is at: who it is, the event as it is handed
@@ -976,7 +977,7 @@ impl<'k> Run<'k> {
             decided = decide(&contextual, self.now, registry, watch).await;
         }
         if let Err(Failure::Rejected(rejected)) = &decided {
-            let command_type = super::payload::type_name(&contextual.current.type_url);
+            let command_type = super::payload::type_name(&contextual.current.payload.type_url);
             let refusal_type = super::payload::type_name(&rejected.refusal_object().type_url);
             self.kernel
                 .measured_by()
@@ -1150,7 +1151,7 @@ impl<'k> Run<'k> {
         let Some(mut hearers) = self.hearers.take().filter(|_| handled) else {
             return;
         };
-        left.for_each(|message| hearers.decided((message.cover(), message.payload())));
+        left.for_each(|message| hearers.decided(&message.clone().identify()));
         hearers.tell();
     }
 
@@ -1199,10 +1200,14 @@ impl<'k> Run<'k> {
         let sent = self.delivered(port, turn, message).await?;
         if let Some(hearers) = &mut self.hearers {
             let refused = match &sent {
-                Sent::Refused(refused) | Sent::Over(refused) => Some(refused.clone()),
+                Sent::Refused(refused) => Some(refused.clone()),
+                Sent::Over(why) => Some(Written {
+                    payload: why.clone(),
+                    serialization: None,
+                }),
                 Sent::Taken | Sent::Untaken => None,
             };
-            hearers.answered((message.cover(), message.payload()), refused);
+            hearers.answered(message, refused);
         }
         Ok(sent)
     }
@@ -1269,7 +1274,7 @@ impl<'k> Run<'k> {
         let request = &Arc::new(cpb::ReactRequest {
             events: Some(event.clone()),
         });
-        let on = (self.kernel, turn.tries.stream);
+        let on = turn.tries;
         let run = &*self;
         let catalog = run.kernel.registry().catalog();
         let reacted = || async move {
@@ -1338,9 +1343,7 @@ impl<'k> Run<'k> {
         self.over |= over && turn.event.cover.as_ref() == Some(delivered.cover());
         match failure {
             Failure::Kernel(error) if over => Ok(Sent::Over(crate::pack(&reason(&error)))),
-            Failure::Rejected(rejected) if !fact => {
-                Ok(Sent::Refused(rejected.refusal_object().clone()))
-            }
+            Failure::Rejected(rejected) if !fact => Ok(Sent::Refused(rejected.written())),
             Failure::Rejected(rejected) => Err(undeclared(rejected.refusal_object())),
             Failure::Kernel(error) => Err(error),
         }
@@ -1383,7 +1386,7 @@ impl<'k> Run<'k> {
             stream: Box::new(fact.cover().clone()),
             error,
         })?;
-        Ok(!catalog.takes_fact(aggregate, type_name(&current.type_url)))
+        Ok(!catalog.takes_fact(aggregate, type_name(&current.payload.type_url)))
     }
 
     /// Whether `failure` is the word of `fact`'s aggregate, elsewhere, that it
@@ -1403,17 +1406,21 @@ impl<'k> Run<'k> {
     async fn handle_refusal(
         &self,
         turn: Turn<'_>,
-        refusal: &Any,
+        refusal: &Written,
         delivered: &Identified,
     ) -> Result<Option<Checked>, Ended> {
         let Turn { policy, event, .. } = turn;
         let request = &Arc::new(refusal_request(refusal, event, delivered.to_command()));
-        let on = (self.kernel, turn.tries.stream);
+        let on = turn.tries;
         let refused = || async move {
             let answer = policy.handle_refusal(request, on).await;
             let answer = answer.map_err(handlers_own)?;
-            let Some(fact) = answer.compensation else {
+            let Some(payload) = answer.compensation else {
                 return Ok(None);
+            };
+            let fact = Written {
+                payload,
+                serialization: answer.serialization,
             };
             let (trigger, meta) = &trigger_of(event);
             let catalog = self.kernel.registry().catalog();

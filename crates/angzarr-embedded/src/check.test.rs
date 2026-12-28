@@ -17,19 +17,19 @@ use crate::{pack, WireTime};
 
 /// What the kernel stamps `id`'s events with when its handler is handed it
 /// at `recorded_at`, under `rules_version`: the router's context of the
-/// request holding its input (`HandleRequest` for a command,
-/// `RecordRequest` for a fact), `event_meta`.
+/// request holding its input (`HandleCall` for a command,
+/// `RecordCall` for a fact), `event_meta`.
 fn stamped(id: &Identified, recorded_at: Timestamp, rules_version: &str) -> EventMeta {
     use angzarr_router::aggregate::{command_context, fact_context};
     use angzarr_router::cpb;
     let context = match id.to_input() {
-        Input::Command(book) => command_context(&cpb::HandleRequest {
-            command: Some(book),
+        Input::Command(book) => command_context(&cpb::HandleCall {
+            command: book,
             recorded_at: Some(WireTime::of(recorded_at)),
             ..Default::default()
         }),
-        Input::Fact(book) => fact_context(&cpb::RecordRequest {
-            fact: Some(book),
+        Input::Fact(book) => fact_context(&cpb::RecordCall {
+            fact: book,
             recorded_at: Some(WireTime::of(recorded_at)),
             ..Default::default()
         }),
@@ -404,15 +404,25 @@ fn a_remote_input_leaves_an_unsent_correlation_unset() {
     assert_eq!(page.correlation_id, None, "the remote's default");
 }
 
+/// `payload`, of a format of its own.
+fn written(payload: Any) -> Written {
+    let format = "a-format".to_string();
+    Written {
+        payload,
+        serialization: Some(Serialization { format }),
+    }
+}
+
+/// The format is the new payload's, never the one that the old was sent in.
 #[test]
 fn with_payload_keeps_the_arm_identity_and_handling() {
     let id = identified(command(cover("account", 1), deposit(5)).id(2).expecting(6));
-    let upcast = id.with_payload(deposit(9));
-    assert_eq!(upcast.payload(), &deposit(9));
+    let upcast = id.with_payload(written(deposit(9)));
+    assert_eq!(upcast.written(), written(deposit(9)));
     assert_eq!(upcast.command_id(), id.command_id());
     assert_eq!(upcast.expected_sequence(), Some(6));
     let fact = identified(fact(cover("account", 1), payment(1), "pi_3"));
-    let upcast = fact.with_payload(payment(2));
+    let upcast = fact.with_payload(written(payment(2)));
     assert_eq!(upcast.arm(), Arm::Fact);
     assert_eq!(upcast.body().source(), fact.body().source());
 }
@@ -454,6 +464,7 @@ fn produced_command(cover: Cover, payload: Any) -> CommandBook {
             provenance: Some(command_page::Provenance::Produced(provenance())),
             command_id: Some(stamp()),
             correlation_id: Some(correlation(8)),
+            serialization: None,
         }),
     }
 }
@@ -467,6 +478,7 @@ fn produced_fact(cover: Cover, payload: Any) -> ReferenceBook {
             provenance: Some(fact_page::Provenance::Produced(provenance())),
             fact_id: Some(stamp()),
             correlation_id: Some(correlation(8)),
+            serialization: None,
         }),
     }
 }

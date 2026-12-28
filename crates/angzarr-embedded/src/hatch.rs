@@ -6,7 +6,7 @@
 //! hand (an [`Aggregate`](super::Aggregate) and its router handlers,
 //! a `cpb::PolicyService` or `cpb::ProjectorService`) takes its
 //! declarations from its generated descriptor, found by its component name
-//! in angzarr-build's `angzarr-descriptors.rs` table ([`GeneratedDescriptors`]):
+//! in the table that angzarr-build generates, `descriptors` ([`GeneratedDescriptors`]):
 //! its kind, rules version, commands' `emits` and `refuses`, a policy's
 //! sources and `sends`, a projector's sources. What the
 //! Rust says of itself is not read. Nothing narrows the hatch at compile
@@ -84,8 +84,8 @@ use prost::Message;
 
 use super::misconfigured::{kind_of, validate_descriptor, Misconfigured};
 
-/// angzarr-build's generated descriptors (`angzarr-descriptors.rs`'s
-/// `DESCRIPTORS`: each component's `ComponentDescriptor`, encoded, by its
+/// angzarr-build's generated descriptors (`descriptors::DESCRIPTORS` of the
+/// crate's generated code: each component's `ComponentDescriptor`, encoded, by its
 /// component name), read by name.
 pub trait GeneratedDescriptors {
     /// `component`'s descriptor. Refused for a name the table does not

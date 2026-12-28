@@ -221,6 +221,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                     correlation_id: order.root.clone(),
                     ..EventMeta::default()
                 }),
+                serialization: None,
             };
             w.append_pages(&order, &[bad]);
             w.trigger = Some((c.arg(0), "OrderPlaced".to_string()));

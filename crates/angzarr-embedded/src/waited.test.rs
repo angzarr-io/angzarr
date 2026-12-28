@@ -2,10 +2,13 @@
 //! it made of the event, he waits for what it sends back to the event's own
 //! stream and for what that records, and for nothing that it sends elsewhere.
 
+use std::sync::{Arc, Mutex};
+
 use super::direct_tests::{does, noted, notes, Does, Rule, World, HOUR, POLICY};
+use crate::angzarr_router::cpb;
 use crate::toys::{at, cover, why_failed};
 use crate::v1::handler_result::Outcome;
-use crate::v1::{AlreadyHandled, HandlerAnswer, HandlerResult, SentMessage};
+use crate::v1::{AlreadyHandled, HandlerAnswer, HandlerResult, SentMessage, Serialization};
 use crate::CommandBookExt as _;
 
 /// Another handler of the order's.
@@ -231,6 +234,51 @@ async fn a_refused_message_back_is_told_with_its_compensation() {
     assert_eq!(sent(&outcome), [refused, to("order", 99, &[99])]);
 }
 
+/// Why: whoever reads a message elsewhere, or years later, must know how its bytes
+/// were made, or it cannot read them; the coordinator reads none, so a format it
+/// has never heard of must come out of it on everything that it stores, sends and
+/// tells just as it went in.
+#[tokio::test(start_paused = true)]
+async fn how_each_message_was_written_goes_with_it() {
+    let written = |format: &str| {
+        Some(Serialization {
+            format: format.to_string(),
+        })
+    };
+    let rule = Rule::new((POLICY, "order"), move |value, _| match value {
+        10 => vec![cpb::Output {
+            serialization: written("a-format"),
+            ..does("order", 1, 11)
+        }],
+        _ => Vec::new(),
+    });
+    let told = Arc::new(Mutex::new(None));
+    let hears = Arc::clone(&told);
+    let rule = rule.refused(move |refused| {
+        *hears.lock().unwrap() = Some(refused.serialization.clone());
+        noted(12)
+    });
+    let world = World::of([rule]);
+    let live = world.started().await;
+    (world.desk).answers(&cover("order", 1), [Does::Takes, Does::Refuses]);
+    let (mut book, when) = order(10);
+    book.page.as_mut().expect("a page").serialization = written("another");
+
+    let [outcome] = world.waits_for([POLICY], (book, when)).await;
+
+    let sent = &answer(&outcome).sent;
+    let of_each: Vec<_> = (sent.iter())
+        .map(|one| (one.serialization.clone(), one.refused_serialization.clone()))
+        .collect();
+    let command = (written("a-format"), written("a-format"));
+    assert_eq!(of_each, [command, (written("a-format"), None)]);
+    assert_eq!(*told.lock().unwrap(), Some(written("a-format")));
+    live.quiet().await;
+    let events = crate::toys::pages(world.store.inner(), &cover("order", 1));
+    let stored: Vec<_> = events.into_iter().map(|page| page.serialization).collect();
+    assert_eq!(stored, [written("another"), written("a-format")]);
+}
+
 /// Why (C-0677): a message back that cannot be delivered leaves the event
 /// unhandled. The caller is told of that failure, and not of an answer.
 #[tokio::test(start_paused = true)]
@@ -245,7 +293,7 @@ async fn a_message_back_that_fails_is_the_handlers_failure() {
     let [outcome] = world.waits_for([POLICY], order(10)).await;
     assert!(why(POLICY, &outcome)
         .values()
-        .any(|value| value == "test-away"));
+        .any(|value| value == "ANGZARR_REASON_HANDLER_UNAVAILABLE"));
     assert_eq!(world.recorded("stock", 7), [20], "sent all the same");
 }
 

@@ -642,7 +642,7 @@ async fn the_events_dropped_on_the_way_are_read_and_no_others() {
 #[tokio::test]
 async fn an_event_told_of_as_an_object_is_sent_without_a_read() {
     let mut commit = book(&[3]);
-    let event = payload::made("/shop.v1.Paid".to_string(), 7_u8, None, |cents| {
+    let event = payload::made("/shop.v1.Paid".to_string(), 7_u8, |cents| {
         vec![*cents].into()
     });
     commit.pages[0].body = Some(event_page::Body::Event(event));

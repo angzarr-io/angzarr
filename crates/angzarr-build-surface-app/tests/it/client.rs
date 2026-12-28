@@ -11,7 +11,7 @@ fn calling(body: &str) -> Option<String> {
         "use std::time::Duration;\n\
          use angzarr_build_surface_app::angzarr_embedded::v1::Uuid;\n\
          use angzarr_build_surface_app::angzarr_embedded::{{KernelError, SendOptions}};\n\
-         use angzarr_build_surface_app::domain::*;\n\
+         use angzarr_build_surface_app::domain::surface::v1::*;\n\
          pub async fn called(\n    \
              wallet: WalletClient, market: MarketClient,\n    \
              at: WalletRoot, stock: MarketRoot, id: Uuid, limit: Duration,\n\

@@ -17,9 +17,10 @@ use angzarr_ports::contract::{
 };
 use angzarr_ports::{Purge, ReadStore, ReadUnit, StreamRef};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
+use sqlx::Connection as _;
 
 use super::SqliteStore;
-use crate::connect::{to_write, Journal, Settings};
+use crate::connect::{reading, to_write, Journal, Settings};
 use crate::test_database::{database, holding, open};
 use crate::{Backups, SqliteConnections};
 
@@ -186,6 +187,31 @@ async fn a_purge_under_an_open_reader_answers_at_once_and_the_next_pass_overwrit
     );
     assert_gone(&path);
     store.close().await.unwrap();
+}
+
+/// Why: SQLite folds the log into the file at the file's last close alone, and
+/// only where that connection can write. One that another still outlasts leaves
+/// the log to it: a reader cannot fold it, and of two that close at once each
+/// finds the other still there. The bytes would then stay on the disk with
+/// nothing open, until something opens the store to write again. So a store
+/// that closes empties the log itself, whoever else has the file.
+#[tokio::test]
+async fn a_store_that_closes_leaves_no_purged_byte_to_who_closes_after_it() {
+    let path = database();
+    let store = open(&path).await.unwrap();
+    let mut other = reading(&path, &Settings::default()).await.unwrap();
+    let begun = sqlx::raw_sql("BEGIN; SELECT count(*) FROM events");
+    begun.execute(&mut other).await.unwrap();
+    purged(&store, &path).await;
+    assert!(
+        !holding(&path, EVENT).is_empty(),
+        "the reader holds the log"
+    );
+    sqlx::raw_sql("ROLLBACK").execute(&mut other).await.unwrap();
+
+    store.close().await.unwrap();
+    other.close().await.unwrap();
+    assert_gone(&path);
 }
 
 /// Every connection `store` writes on still waits [`PATIENT`] for the write

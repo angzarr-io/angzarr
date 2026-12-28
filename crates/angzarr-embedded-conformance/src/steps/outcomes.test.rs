@@ -8,6 +8,7 @@ use angzarr_embedded::{Letter, Why};
 
 use crate::tests::answer::status;
 use crate::tests::bind::{done, then, Binding, Captures as _};
+use crate::tests::business_process;
 use crate::tests::world::Coordinator;
 
 /// The `name "value"` args a step lists, and a `refusal_type X` (or
@@ -133,7 +134,10 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     then(
         r"^the (?:caller|client|sender) is answered (\w+) with reason (\w+)(.*)$",
         |w, c| {
-            answered_with_reason(w, c.arg(0), c.arg(1), c.arg(2));
+            match w.children {
+                Some(_) => business_process::is_answered(w, (c.text(0), c.text(1)), c.text(2)),
+                None => answered_with_reason(w, c.arg(0), c.arg(1), c.arg(2)),
+            }
             done()
         },
     ),

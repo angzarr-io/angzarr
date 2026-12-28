@@ -3,14 +3,7 @@
 //! take none. Their layers are generated from a proto that imports the
 //! scheduler's.
 
-pub mod wire {
-    include!(concat!(env!("OUT_DIR"), "/shop.v1.rs"));
-}
-pub mod domain {
-    include!(concat!(env!("OUT_DIR"), "/shop.v1.domain.rs"));
-}
-include!(concat!(env!("OUT_DIR"), "/angzarr-adapters.rs"));
-include!(concat!(env!("OUT_DIR"), "/angzarr-register.rs"));
+angzarr_embedded::include_generated!();
 
 pub mod default_order;
 pub mod default_payment;

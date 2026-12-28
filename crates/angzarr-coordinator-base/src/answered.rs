@@ -2,7 +2,8 @@
 //! [`Answered`]: what a coordinator did with an accepted input.
 
 use angzarr_proto::v1::{DeliveryOutcome, EventBook};
-use angzarr_proto::Any;
+
+use crate::upcast::Written;
 
 /// The business's answer to one command (decision 14.124): accepted, `A`
 /// (an [`Answered`], or a sync form's answer around one), or refused, the
@@ -12,7 +13,7 @@ use angzarr_proto::Any;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Answer<A = Answered> {
     Accepted(A),
-    Refused(Any),
+    Refused(Written),
 }
 
 impl<A> Answer<A> {
@@ -25,7 +26,7 @@ impl<A> Answer<A> {
     }
 
     /// The typed refusal, if refused.
-    pub fn refused(&self) -> Option<&Any> {
+    pub fn refused(&self) -> Option<&Written> {
         match self {
             Answer::Accepted(_) => None,
             Answer::Refused(refusal) => Some(refusal),

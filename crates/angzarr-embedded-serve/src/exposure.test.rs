@@ -440,6 +440,7 @@ impl Subject {
             sequence: Some(Sequence::at(head.next_sequence)),
             body: Some(event_page::Body::Event(Any::default())),
             meta: None,
+            serialization: None,
         };
         let pages = [page];
         let append = Write::append("host", stream, head.next_sequence, &pages);

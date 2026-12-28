@@ -28,6 +28,10 @@ mod built_here;
 pub(crate) mod buses;
 #[path = "business.test.rs"]
 mod business;
+#[path = "child.test.rs"]
+mod child;
+#[path = "library.test.rs"]
+mod library;
 // The clock a test moves itself, angzarr-embedded-host's own.
 #[path = "../../angzarr-embedded-host/src/clock.test.rs"]
 mod clock;
@@ -69,6 +73,8 @@ pub(crate) mod asked_deletes;
 pub(crate) mod begun_writes;
 #[path = "steps/business_failures.test.rs"]
 mod business_failures;
+#[path = "steps/business_process.test.rs"]
+pub(crate) mod business_process;
 #[path = "steps/catch_up.test.rs"]
 pub(crate) mod catch_up;
 #[path = "steps/command_buses.test.rs"]
@@ -230,6 +236,7 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
         arrivals::STEPS,
         begun_writes::STEPS,
         business_failures::STEPS,
+        business_process::STEPS,
         own_database::STEPS,
         stops::STEPS,
         catch_up::STEPS,

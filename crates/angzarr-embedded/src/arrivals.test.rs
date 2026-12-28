@@ -60,7 +60,7 @@ async fn each_message_of_a_handler_leaves_a_line_as_it_arrives() {
     let failed = line(
         Level::WARN,
         "failed",
-        AngzarrReason::UnhandledHandlerError.as_str_name(),
+        AngzarrReason::HandlerUnavailable.as_str_name(),
     );
     assert_eq!(told(&logged, &away), [failed, accepted()]);
     let lines = logged.of(log::COMMAND);
@@ -128,6 +128,23 @@ async fn a_clients_fact_that_meets_a_bug_is_told_of_in_the_one_alert() {
     let id = crate::ids::external_fact_id("outside-1").to_string();
     assert_eq!(alert.field(log::FACT_ID), Some(&*id));
     assert_eq!(alert.field(log::COMMAND_ID), None, "it is a fact");
+}
+
+/// Why (C-2446): a client's command that ends the program is answered to that client
+/// alone, who may send it again and again, so an operator is alerted; a program that is
+/// only away is told of where its state is, not once for each command.
+#[tokio::test(start_paused = true)]
+async fn a_clients_command_open_when_its_program_ends_raises_an_alert() {
+    for (does, level) in [(Does::Ends, Level::ERROR), (Does::Away, Level::WARN)] {
+        let world = World::of([]);
+        let order = cover("order", 1);
+        world.desk.answers(&order, [does]);
+        let logged = Logged::new();
+        let sent = logged.during(world.sends(&order, 10)).await;
+        assert!(sent.is_err(), "no answer");
+        let away = AngzarrReason::HandlerUnavailable.as_str_name();
+        assert_eq!(told(&logged, &order), [line(level, "failed", away)]);
+    }
 }
 
 /// Why (AGG-RECORD-002, C-1124): a caller whose time is up hears nothing of its

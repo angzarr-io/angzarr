@@ -128,8 +128,6 @@ dependencies = [
  "angzarr-embedded-host",
  "angzarr-project",
  "angzarr-router",
- "file-system",
- "os",
  "prost",
  "tokio",
 ]
@@ -424,6 +422,7 @@ dependencies = [
  "angzarr-embedded-host",
  "angzarr-embedded-serve",
  "angzarr-project",
+ "angzarr-proto-component",
  "angzarr-proto-status",
  "angzarr-proto-transport-distributed",
  "angzarr-reads",
@@ -434,6 +433,7 @@ dependencies = [
  "async-nats",
  "cucumber",
  "file-system",
+ "http-body",
  "hyper-util",
  "os",
  "prost",
@@ -527,7 +527,7 @@ dependencies = [
 [[package]]
 name = "angzarr-project"
 version = "0.1.0"
-source = "git+https://github.com/angzarr-io/angzarr-project?rev=54328070d4117664bf342e008f9e3a511757811b#54328070d4117664bf342e008f9e3a511757811b"
+source = "git+https://github.com/angzarr-io/angzarr-project?rev=2e554512be50f44b64859e4abbc26173881c0c54#2e554512be50f44b64859e4abbc26173881c0c54"
 
 [[package]]
 name = "angzarr-proto"

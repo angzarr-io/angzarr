@@ -21,8 +21,9 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::Arc;
 use std::task::Poll;
 
-use angzarr_coordinator_base::{flat_args, DiagnosticToWire};
+use angzarr_coordinator_base::{flat_args, DiagnosticToWire, Written};
 use angzarr_ports::{tombstone, BoxFuture};
+use angzarr_proto::v1::Serialization;
 use angzarr_proto::{payload, Any};
 use angzarr_router::aggregate::AggregateDispatch;
 use angzarr_router::cpb;
@@ -55,20 +56,35 @@ use super::payload::{type_name, Payload};
 pub struct Rejected {
     report: Box<Report>,
     refusal: TypedRefusal,
+    serialization: Option<Serialization>,
 }
 
 impl PartialEq for Rejected {
     fn eq(&self, other: &Rejected) -> bool {
-        self.refusal == other.refusal
+        self.refusal == other.refusal && self.serialization == other.serialization
     }
 }
 
 impl Rejected {
     /// The typed refusal `refusal`, packed, as the kernel answers it.
-    pub(crate) fn of(refusal: Any) -> Rejected {
+    pub(crate) fn of(refusal: Written) -> Rejected {
+        let Written {
+            payload,
+            serialization,
+        } = refusal;
         Rejected {
-            report: Box::new(Report::new(type_name(&refusal.type_url).to_string())),
-            refusal: TypedRefusal::packing(refusal),
+            report: Box::new(Report::new(type_name(&payload.type_url).to_string())),
+            refusal: TypedRefusal::packing(payload),
+            serialization,
+        }
+    }
+
+    /// The typed refusal, packed, and how its bytes were made: what whoever
+    /// is told of the refusal elsewhere is sent.
+    pub fn written(&self) -> Written {
+        Written {
+            payload: self.refusal_object().clone(),
+            serialization: self.serialization.clone(),
         }
     }
 
@@ -153,7 +169,7 @@ pub fn rejection<R: Send + Sync + 'static>(rejection: R, refusal: Any) -> Handle
     let type_url = refusal.type_url.clone();
     let encode = move |_: &Beside<R>| refusal.value.clone().into();
     let beside = Beside(rejection);
-    HandlerError::Refused(Refusal::new(payload::made(type_url, beside, None, encode)))
+    HandlerError::Refused(Refusal::new(payload::made(type_url, beside, encode)))
 }
 
 /// A handler's own value beside the refusal it travels as: a type of its own,
@@ -370,7 +386,7 @@ pub(crate) struct Offering<S>(pub(crate) AggregateDispatch<S>);
 impl<S> cpb::CommandHandlerService for Offering<S> {
     fn handle<'a>(
         &'a self,
-        req: &'a cpb::HandleRequest,
+        req: &'a cpb::HandleCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
         Box::pin(std::future::ready(
@@ -390,7 +406,7 @@ impl<S> cpb::CommandHandlerService for Offering<S> {
 
     fn record<'a>(
         &'a self,
-        req: &'a cpb::RecordRequest,
+        req: &'a cpb::RecordCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
         Box::pin(std::future::ready(

@@ -35,7 +35,8 @@ pub struct PolicyLayer {
 /// what they import) is a reference: its types are read at its package's layer,
 /// which `domain` names (a package to the Rust path of its public domain layer,
 /// `::approvals::domain`). Aggregates and projectors in `files` are not
-/// generated, and draw no warning.
+/// generated, and draw no warning; nor is one named in `by_hand`, which its author
+/// writes on the runtime's own traits.
 ///
 /// Refused: two policies of one name, which the one wiring layer cannot
 /// hold both of ([`crate::UseError::PolicyNameTaken`]); a policy following
@@ -46,11 +47,13 @@ pub fn policies(
     descriptor_set: &[u8],
     files: &[&str],
     domain: &[(&str, &str)],
+    by_hand: &[&str],
     rules_version: &str,
 ) -> Result<PolicyLayer, CodegenError> {
     let declared = model::components(descriptor_set, files)?;
     let pool = model::pool_components(descriptor_set)?;
-    let policies: Vec<&Component> = declared.iter().filter(|c| c.is_wired()).collect();
+    let generated = |c: &&Component| c.is_wired() && !by_hand.contains(&c.component_name.as_str());
+    let policies: Vec<&Component> = declared.iter().filter(generated).collect();
     crate::scaffold::one_component_of_each_name(&policies)?;
     for policy in &policies {
         owned_ends(policy)?;
@@ -59,7 +62,7 @@ pub fn policies(
     Ok(PolicyLayer {
         domain: crate::scaffold::wiring_layer(&policies, &pool, &paths)?,
         adapters: crate::scaffold::wiring_adapters(&policies, &pool, &paths, files)?,
-        register: crate::register::policies(descriptor_set, files, rules_version)?,
+        register: crate::register::policies(descriptor_set, files, by_hand, rules_version)?,
     })
 }
 

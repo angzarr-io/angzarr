@@ -16,12 +16,13 @@ use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::BoxFuture;
 #[cfg(feature = "purge")]
 use angzarr_ports::Purge as _;
+use angzarr_proto::unreachable;
 use angzarr_proto_transport_distributed::v1::CatchUpOutcome;
 use prost::Name as _;
 
 use crate::angzarr_router::cpb::handle_response::Answer as Decision;
 use crate::angzarr_router::cpb::{self, CommandHandlerService, PolicyService};
-use crate::angzarr_router::error::{AngzarrReason, Code, CodedError, RetryableStatus};
+use crate::angzarr_router::error::{AngzarrReason, Code, CodedError};
 use crate::angzarr_router::policy::{caused_by, command, fact};
 use crate::angzarr_router::Deadline;
 use crate::event_handler::tests::{Clock, Scripted, View, PROJECTOR, RETRY};
@@ -72,6 +73,8 @@ pub(super) enum Does {
     Panics,
     /// It cannot be reached.
     Away,
+    /// Its program ends with the call open.
+    Ends,
     /// It never answers.
     Hangs,
     /// It takes the message once another target has one to take so too.
@@ -145,11 +148,8 @@ impl Desk {
             })),
             Does::Panics => panic!("the target's code panics"),
             Does::Refuses => Ok(Decision::Refused(message(&aggregate, "No", value))),
-            Does::Away => Err(CodedError::retryable_bug(
-                RetryableStatus::Unavailable,
-                "test-away",
-                [],
-            )),
+            Does::Away => Err(unanswered(&aggregate, unreachable::NOT_RUNNING)),
+            Does::Ends => Err(unanswered(&aggregate, unreachable::BROKEN_OFF)),
             Does::Hangs => std::future::pending().await,
             Does::Fails(status, key) => Err(CodedError {
                 errors: Vec::new(),
@@ -166,28 +166,30 @@ pub(super) struct OfDesk(pub(super) Arc<Desk>);
 impl CommandHandlerService for OfDesk {
     fn handle<'a>(
         &'a self,
-        req: &'a cpb::HandleRequest,
+        req: &'a cpb::HandleCall,
         _: Deadline,
     ) -> crate::angzarr_router::send::BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
         Box::pin(async move {
-            let book = req.command.clone().expect("a command");
+            let book = req.command.clone();
             let page = book.page.expect("a page");
             let payload = page.payload.expect("a payload");
             let decided = self.0.decided((book.cover, &payload, page.command_id));
             Ok(cpb::HandleResponse {
                 answer: Some(decided.await?),
                 rules_version: "1".to_string(),
+                // As the message was written.
+                serialization: page.serialization,
             })
         })
     }
 
     fn record<'a>(
         &'a self,
-        req: &'a cpb::RecordRequest,
+        req: &'a cpb::RecordCall,
         _: Deadline,
     ) -> crate::angzarr_router::send::BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
         Box::pin(async move {
-            let book = req.fact.clone().expect("a fact");
+            let book = req.fact.clone();
             let page = book.page.expect("a page");
             let payload = page.payload.expect("a payload");
             let decided = self.0.decided((book.cover, &payload, page.fact_id));
@@ -197,6 +199,8 @@ impl CommandHandlerService for OfDesk {
             Ok(cpb::RecordResponse {
                 accepted: Some(accepted),
                 rules_version: "1".to_string(),
+                // As the message was written.
+                serialization: page.serialization,
             })
         })
     }
@@ -273,6 +277,17 @@ pub(super) enum Fails {
     With(Code, &'static str),
     /// It panics.
     Panics,
+    /// It gives no answer, for this cause.
+    Unanswered(&'static str),
+}
+
+/// What whoever calls `component`, in another process, is told where it gives no
+/// answer.
+pub(super) fn unanswered(component: &str, cause: &str) -> CodedError {
+    use crate::v1::{reason_args as args, AngzarrReason};
+    let args = [(args::AGGREGATE, component), (args::CAUSE, cause)];
+    let args = args.map(|(name, value)| (name.to_string(), value.to_string()));
+    CodedError::spec(AngzarrReason::HandlerUnavailable, args)
 }
 
 impl Fails {
@@ -282,6 +297,7 @@ impl Fails {
         match next {
             Some(Fails::With(status, key)) => Err(CodedError::new(status, key, [])),
             Some(Fails::Panics) => panic!("the handler's code panics"),
+            Some(Fails::Unanswered(cause)) => Err(unanswered("notes", cause)),
             None => Ok(()),
         }
     }
@@ -397,7 +413,10 @@ impl Rule {
         }
         let compensation = (self.refused)(refused);
         Fails::next(&self.fails_told)?;
-        Ok(cpb::HandleRefusalResponse { compensation })
+        Ok(cpb::HandleRefusalResponse {
+            compensation,
+            serialization: refused.serialization.clone(),
+        })
     }
 
     pub(super) fn refused(
@@ -694,7 +713,11 @@ impl World {
     /// [`World::started`] over a store that is not the world's.
     pub(super) async fn started_over<S>(&self, store: &Arc<S>) -> Live
     where
-        S: crate::Store + angzarr_ports::Purge + crate::CommitNotify + 'static,
+        S: crate::Store
+            + angzarr_ports::DeadLetterStore
+            + angzarr_ports::Purge
+            + crate::CommitNotify
+            + 'static,
     {
         let process = Process::default();
         let on = OnTasks {
@@ -1189,6 +1212,7 @@ async fn chains_that_cross_end<S>(store: Arc<S>)
 where
     S: crate::Store
         + angzarr_ports::Purge
+        + angzarr_ports::DeadLetterStore
         + crate::CommitNotify
         + crate::ListStreams
         + crate::Processed

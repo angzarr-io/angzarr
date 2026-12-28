@@ -39,22 +39,22 @@ fn next_sequence_absent_book_is_zero() {
 #[test]
 fn decode_message_decodes_or_names_the_message_type() {
     use prost::Message;
-    let sent = cpb::HandleRequest {
+    let sent = cpb::CommandToDecide {
         recorded_at: Some(WireTime::of(Timestamp::constant(7, 7))),
         ..Default::default()
     };
     let packed = |value: Vec<u8>| Any {
-        type_url: "/io.angzarr.component.v1.HandleRequest".to_string(),
+        type_url: "/io.angzarr.component.v1.CommandToDecide".to_string(),
         value: value.into(),
     };
     assert_eq!(
-        decode_message::<cpb::HandleRequest>(
+        decode_message::<cpb::CommandToDecide>(
             error::PayloadKind::Command,
             &packed(sent.encode_to_vec())
         ),
         Ok(sent)
     );
-    let err = decode_message::<cpb::HandleRequest>(
+    let err = decode_message::<cpb::CommandToDecide>(
         error::PayloadKind::Command,
         &packed(vec![0xff, 0xff, 0xff]),
     )
@@ -67,11 +67,11 @@ fn decode_message_decodes_or_names_the_message_type() {
     assert_eq!(arg("kind"), Some("command"));
     assert_eq!(
         arg("type_url"),
-        Some("/io.angzarr.component.v1.HandleRequest")
+        Some("/io.angzarr.component.v1.CommandToDecide")
     );
     assert_eq!(
         arg("message_type"),
-        Some("io.angzarr.component.v1.HandleRequest")
+        Some("io.angzarr.component.v1.CommandToDecide")
     );
 }
 
@@ -146,14 +146,14 @@ fn a_type_url_is_the_bare_prefix_and_the_name() {
 #[test]
 fn undecodable_bytes_carry_the_decoders_own_text() {
     let garbage = [0xff, 0xff, 0xff];
-    let prost_text = <cpb::HandleRequest as prost::Message>::decode(&garbage[..])
+    let prost_text = <cpb::CommandToDecide as prost::Message>::decode(&garbage[..])
         .expect_err("undecodable")
         .to_string();
     let any = Any {
-        type_url: "/io.angzarr.component.v1.HandleRequest".to_string(),
+        type_url: "/io.angzarr.component.v1.CommandToDecide".to_string(),
         value: garbage.to_vec().into(),
     };
-    let err = decode_message::<cpb::HandleRequest>(error::PayloadKind::Event, &any)
+    let err = decode_message::<cpb::CommandToDecide>(error::PayloadKind::Event, &any)
         .expect_err("undecodable");
     assert_eq!(
         err.args.get(angzarr_proto::v1::reason_args::EXT_ERR_TXT),

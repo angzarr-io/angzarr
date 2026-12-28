@@ -276,19 +276,16 @@ struct HeldLedger(Arc<dyn cpb::CommandHandlerService>, Arc<Hold>);
 impl cpb::CommandHandlerService for HeldLedger {
     fn handle<'a>(
         &'a self,
-        request: &'a cpb::HandleRequest,
+        request: &'a cpb::HandleCall,
         deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
-        let stream = request
-            .command
-            .as_ref()
-            .and_then(|book| book.cover.as_ref());
+        let stream = request.command.cover.as_ref();
         self.1.enter(stream.expect("a command of a stream"));
         self.0.handle(request, deadline)
     }
 
     crate::toys::never_called! {
-        record(cpb::RecordRequest) -> cpb::RecordResponse,
+        record(cpb::RecordCall) -> cpb::RecordResponse,
     }
 }
 

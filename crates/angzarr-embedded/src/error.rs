@@ -22,7 +22,11 @@ use std::fmt;
 
 use angzarr_coordinator_base::{by_recovery, flat_args, DiagnosticToWire as _, Refusal as _};
 use angzarr_ports::StoreError;
+use angzarr_proto::unreachable;
+use angzarr_proto::v1::reason_args::CAUSE;
+use angzarr_proto::v1::AngzarrReason;
 use angzarr_proto::v1::{Cover, Uuid};
+use angzarr_router::error::CodedError;
 use coded_diagnostic::{code, Arg, Diagnostic, Report};
 
 use super::check::{Input, Malformed};
@@ -653,13 +657,95 @@ enum CodedAs<'a> {
     Wrapped(&'a str),
 }
 
-/// Whether `error` says that business code crashed.
+/// Whether `error` says that business code crashed: it panicked, or its call was
+/// begun and broke off, as when its process ends (PLATFORM-CALL-002). An
+/// upcaster's crash is one too.
 pub(crate) fn crashed(error: &KernelError) -> bool {
-    use angzarr_proto::v1::{reason_args::CAUSE, AngzarrReason::HandlerPanicked};
-    let KernelError::Router(coded) = error else {
+    use angzarr_proto::v1::AngzarrReason::HandlerPanicked;
+    match error {
+        KernelError::Router(coded) if coded.is_crash() => true,
+        KernelError::Upcast {
+            error: UpcastError::Unavailable { cause },
+            ..
+        } if cause_of(cause).as_deref() == Some(HandlerPanicked.as_str_name()) => true,
+        error => unanswered(error).as_deref() == Some(unreachable::BROKEN_OFF),
+    }
+}
+
+/// Whether `error` says that a program ended with the call open: it was begun and
+/// broke off.
+pub(crate) fn ended(error: &CodedError) -> bool {
+    error.key == AngzarrReason::HandlerUnavailable.as_str_name()
+        && error.args.get(CAUSE).map(String::as_str) == Some(unreachable::BROKEN_OFF)
+}
+
+/// [`ended`], of an upcaster's.
+pub(crate) fn upcaster_ended(error: &angzarr_coordinator_base::UpcastError) -> bool {
+    let angzarr_coordinator_base::UpcastError::Unavailable { cause } = error else {
         return false;
     };
-    (coded.args.get(CAUSE)).is_some_and(|cause| cause == HandlerPanicked.as_str_name())
+    cause.code() == AngzarrReason::HandlerUnavailable.as_str_name()
+        && cause_of(cause).as_deref() == Some(unreachable::BROKEN_OFF)
+}
+
+/// Whether `error` says that a program ended with a call open, for whomever it
+/// was made.
+pub(crate) fn broke_off(error: &KernelError) -> bool {
+    unanswered(error).as_deref() == Some(unreachable::BROKEN_OFF)
+}
+
+/// Whether `letter`'s latest failure was that a program ended with its call open, an
+/// upcaster's cause being told within its own.
+pub(crate) fn ended_by(letter: &angzarr_ports::Letter) -> bool {
+    let angzarr_ports::Why::Reason(reason) = &letter.latest.why else {
+        return false;
+    };
+    let error = CodedError::from_diagnostic(angzarr_router::error::Code::Unavailable, reason);
+    let upcaster = error.key == AngzarrReason::UpcasterUnavailable.as_str_name()
+        && (error.args.get(CAUSE)).is_some_and(|cause| cause.contains(unreachable::BROKEN_OFF));
+    upcaster || ended(&error)
+}
+
+/// Whether `error` says that business logic, an upcaster's among it, was away:
+/// nothing was sent to it, or nothing that it could read
+/// (`ANGZARR_REASON_FORMAT_UNSUPPORTED`). It handled nothing, so no try was made
+/// of what it was wanted for.
+pub(crate) fn logic_away(error: &KernelError) -> bool {
+    let unread = angzarr_proto::v1::AngzarrReason::FormatUnsupported.as_str_name();
+    match error {
+        KernelError::Router(coded) if coded.key == unread => true,
+        KernelError::Upcast {
+            error: UpcastError::Unavailable { cause },
+            ..
+        } if [unread, code!("upcaster-undescribed")].contains(&cause.code()) => true,
+        error => unanswered(error).is_some_and(|cause| unreachable::is_away(&cause)),
+    }
+}
+
+/// Why business logic gave no answer (`ANGZARR_REASON_HANDLER_UNAVAILABLE`'s
+/// `cause`, [`unreachable`]), where `error` says that it gave none.
+fn unanswered(error: &KernelError) -> Option<String> {
+    let key = angzarr_proto::v1::AngzarrReason::HandlerUnavailable.as_str_name();
+    match error {
+        KernelError::HandlerUnavailable { cause, .. } => Some(cause.clone()),
+        KernelError::Router(coded) if coded.key == key => coded.args.get(CAUSE).cloned(),
+        KernelError::Upcast {
+            error: UpcastError::Unavailable { cause },
+            ..
+        } if cause.code() == key => cause_of(cause),
+        _ => None,
+    }
+}
+
+/// The text of `report`'s arg `cause`.
+fn cause_of(report: &Report) -> Option<String> {
+    report
+        .args()
+        .into_iter()
+        .find_map(|(arg, value)| match value {
+            Arg::Str(text) if arg == CAUSE => Some(text),
+            _ => None,
+        })
 }
 
 /// What to do about the router's error: its status decides its class

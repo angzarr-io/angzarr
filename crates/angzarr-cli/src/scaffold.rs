@@ -6,7 +6,7 @@ use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
 
 use angzarr_build::{
-    AppSeed, BuildError, DomainCrate, Existing, Exposure, Includes, Notes, ProtoInput, PythonApp,
+    AppSeed, BuildError, DomainCrate, Existing, Exposure, LayerPaths, Notes, ProtoInput, PythonApp,
     RetrySeed, Scaffolded,
 };
 use cli_support::Failure;
@@ -139,14 +139,12 @@ pub(crate) fn app(args: &App, world: &World<'_>) -> Result<Answer<Files>, Failur
             wire: args.domain_wire.clone(),
         }),
     };
-    // The build script it writes takes angzarr's protos from angzarr-build, so
-    // an include that holds its own copy is refused here, not in that build.
-    let includes = strs(&args.protos.includes);
+    let imports = Imports::of(world.fs, &args.protos.includes);
     let done = angzarr_build::app_scaffold_into(
         world.fs,
         &args.dir,
         &strs(&args.protos.protos),
-        &world.protoc(Includes::embedded(&includes)),
+        &world.protoc(imports.includes()),
         &seed,
     );
     let done = done.map_err(CliError::Build)?;
@@ -200,12 +198,23 @@ fn shown(path: &Path) -> String {
 /// `angzarr scaffold rust`: each component's first implementation.
 pub(crate) fn rust(args: &Rust, world: &World<'_>) -> Result<Answer<Files>, Failure> {
     let imports = Imports::of(world.fs, &args.protos.includes);
-    let done = angzarr_build::scaffold_into(
+    let packages = read_all(&args.packages, package)?;
+    let below = |module: &str| -> Vec<(&str, String)> {
+        (packages.iter())
+            .map(|(package, krate)| (package.as_str(), format!("{krate}::{module}")))
+            .collect()
+    };
+    let (wire, domain) = (below("wire"), below("domain"));
+    let done = angzarr_build::scaffold_with_into(
         world.fs,
         &args.src,
         &strs(&args.protos.protos),
         &world.protoc(imports.includes()),
         existing(args.missing),
+        &LayerPaths {
+            wire: &pairs(&wire),
+            domain: &pairs(&domain),
+        },
     );
     Ok(Files::of(done.map_err(CliError::Build)?))
 }
@@ -304,6 +313,26 @@ fn language(value: &str) -> Result<(String, String), CliError> {
             value: value.to_string(),
         }),
     }
+}
+
+/// `<package>=<crate>`.
+fn package(value: &str) -> Result<(String, String), CliError> {
+    match value.split_once('=') {
+        Some((package, krate)) if !package.is_empty() && !krate.is_empty() => {
+            Ok((package.to_string(), krate.to_string()))
+        }
+        _ => Err(CliError::PackageMalformed {
+            value: value.to_string(),
+        }),
+    }
+}
+
+/// `named` as angzarr-build takes them.
+fn pairs<'a>(named: &'a [(&'a str, String)]) -> Vec<(&'a str, &'a str)> {
+    named
+        .iter()
+        .map(|(name, at)| (*name, at.as_str()))
+        .collect()
 }
 
 /// The name of the directory `dir`; `application` for one that has none (a

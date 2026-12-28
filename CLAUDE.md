@@ -5,7 +5,8 @@ One Cargo workspace for angzarr's Rust: the shared core (`angzarr-proto*`,
 `-yaml`, `-store-transfer`, `-scenario-tags`), the client router (`angzarr-router`),
 the in-process runtime (`angzarr-embedded*`, `angzarr-store-sqlite`,
 `sqlite-store-opener`) and the code generator (`angzarr-build`,
-`angzarr-codegen`, and its fixture apps `angzarr-build-*-app`). They were five repositories; their
+`angzarr-codegen`, its fixture apps `angzarr-build-*-app`, and `angzarr-cli`,
+the `angzarr` command). They were five repositories; their
 histories are not here. README.md has the crate and licence table. The generic
 substrate (`coded-diagnostic`, `presentation`, `os`, `file-system`, `file-lock`,
 `test-dir`) is rust-support's, not this workspace's.
@@ -76,7 +77,10 @@ runtime is retired and to be brought back (README, "Retired").
 - The codegen constants `ANGZARR_EMBEDDED_REV` and `ANGZARR_BUILD_REV` name a
   commit already on main: a generated app is an external consumer. Move them in
   a later commit, and only when generated output changes
-  (`ANGZARR_BLESS=1 cargo test -p angzarr-codegen` rewrites every golden).
+  (`ANGZARR_BLESS=1 cargo test -p angzarr-codegen` rewrites every golden). What a
+  scaffolded app calls that they lack is listed as `not-at-the-pins` beside them;
+  `just lint` (`scripts/scaffold-pins.sh`) fails on an unlisted one, and on the list
+  itself in a change made after main has it.
 - **A shipped migration is never edited, even pre-release** (not even a
   comment: its checksum is in every consumer's ledger, and a changed one is
   refused at open). A schema change is a new migration after the last one;
@@ -151,7 +155,8 @@ Nothing is done until tests that execute prove it. Never write a blank `pass` te
   repository does, and type-check or test what this tree generates; beside
   them, `tests/it/local.rs` generates the blackjack example whole, as
   `angzarr scaffold app` writes it, outside the tree, and builds its binary,
-  main.rs included, at `ANGZARR_EMBEDDED_REV` and `ANGZARR_BUILD_REV`. All
+  main.rs included, at `ANGZARR_EMBEDDED_REV` and `ANGZARR_BUILD_REV`, and
+  again with this repository's crates taken from this tree. All
   are `#[ignore]`d (weekly). angzarr-codegen's
   `test_the_generated_project_runs_its_tests_against_the_pinned_client`
   (`tests/it/python.rs`) generates the Python player project, installs

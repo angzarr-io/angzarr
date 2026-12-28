@@ -1,8 +1,8 @@
 //! DefaultBuyIn: the buy-in, an aggregate, started by StartBuyIn; a
 //! lost hold or its expiry fails it.
 
-use crate::alarms::RecordAlarm;
-use crate::domain::*;
+use crate::domain::surface::alarms::v1::RecordAlarm;
+use crate::domain::surface::v1::*;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DefaultBuyIn {

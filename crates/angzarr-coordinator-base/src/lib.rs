@@ -44,7 +44,9 @@ pub use answered::{Answer, Answered};
 pub use diagnostic::{flat_args, DiagnosticToWire, WireDiagnosticExt};
 pub use recovery::{by_recovery, class, Class};
 pub use refusal::Refusal;
-pub use upcast::{upcast_input, upcast_pages, Routes, RuleProblem, UpcastError, UpcastPages};
+pub use upcast::{
+    upcast_input, upcast_pages, Routes, RuleProblem, UpcastError, UpcastPages, Written,
+};
 
 /// This crate's en-US Fluent catalog, its name first: what a runtime that
 /// shows these errors embeds to render them (`locales/en-US/messages.ftl`,

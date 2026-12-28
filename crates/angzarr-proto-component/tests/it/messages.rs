@@ -6,13 +6,13 @@
 
 use angzarr_proto::v1::{
     command_page, fact_page, ClientProvenance, CommandBook, CommandPage, Cover, EventBook,
-    EventPage, FactOrigin, FactPage, ReferenceBook, RefusedCommand, Sequence, Uuid,
+    EventPage, FactOrigin, FactPage, ReferenceBook, RefusedCommand, Sequence, Snapshot, Uuid,
 };
 use angzarr_proto_component::v1::{
-    handle_response, output, upcast_request, upcasted, Accepted, HandleRefusalResponse,
-    HandleRequest, HandleResponse, NoSequence, Output, ProjectRequest, ProjectResponse,
-    ReactRequest, ReactResponse, RecordRequest, RecordResponse, UpcastPages, UpcastRequest,
-    UpcastResponse, Upcasted,
+    handle_response, output, upcast_request, upcast_response, Accepted, HandleCall,
+    HandleRefusalResponse, HandleRequest, HandleResponse, NoSequence, Output, Parts,
+    ProjectRequest, ProjectResponse, ReactRequest, ReactResponse, RecordCall, RecordResponse,
+    UpcastRequest, UpcastResponse,
 };
 use prost::{Message, Name};
 
@@ -90,23 +90,31 @@ fn accepted() -> Accepted {
 /// a refusal is never a status.
 #[test]
 fn handle_answers_accepted_or_refused_and_carries_the_window() {
-    let request = HandleRequest {
-        command: Some(command()),
-        history: Some(events()),
+    let call = HandleCall {
+        command: command(),
+        history: EventBook {
+            snapshot: Some(Snapshot::default()),
+            pages: vec![EventPage::default()],
+            ..EventBook::default()
+        },
         recorded_at: Some(prost_types::Timestamp::default()),
         window: vec![EventPage::default()],
     };
-    round_trip(&request);
-    assert_eq!(tags(&request), [ld(1), ld(2), ld(3), ld(4)]);
+    let sent = call.parts();
+    sent.iter().for_each(round_trip);
+    let numbers: Vec<_> = sent.iter().flat_map(tags).collect();
+    assert_eq!(numbers, [ld(1), ld(2), ld(3), ld(4)]);
     let ok = HandleResponse {
         answer: Some(handle_response::Answer::Accepted(accepted())),
         rules_version: "1.4.2".into(),
+        serialization: None,
     };
     let refused = HandleResponse {
         answer: Some(handle_response::Answer::Refused(any(
             "/table.v1.AlreadyBet",
         ))),
         rules_version: "1.4.2".into(),
+        serialization: None,
     };
     round_trip(&ok);
     round_trip(&refused);
@@ -121,23 +129,30 @@ fn handle_answers_accepted_or_refused_and_carries_the_window() {
 /// accepted only, so a refused fact cannot be written.
 #[test]
 fn record_takes_a_reference_book_and_answers_accepted_only() {
-    let request = RecordRequest {
-        fact: Some(ReferenceBook {
+    let call = RecordCall {
+        fact: ReferenceBook {
             cover: Some(cover()),
             page: Some(FactPage {
                 payload: Some(any("/wallet.v1.FundsCredited")),
                 provenance: Some(fact_page::Provenance::External(FactOrigin::default())),
                 ..FactPage::default()
             }),
-        }),
-        history: Some(events()),
+        },
+        history: EventBook {
+            snapshot: Some(Snapshot::default()),
+            pages: vec![EventPage::default()],
+            ..EventBook::default()
+        },
         recorded_at: Some(prost_types::Timestamp::default()),
     };
-    round_trip(&request);
-    assert_eq!(tags(&request), [ld(1), ld(2), ld(3)]);
+    let sent = call.parts();
+    sent.iter().for_each(round_trip);
+    let numbers: Vec<_> = sent.iter().flat_map(tags).collect();
+    assert_eq!(numbers, [ld(1), ld(2), ld(3)]);
     let response = RecordResponse {
         accepted: Some(accepted()),
         rules_version: "1.4.2".into(),
+        serialization: None,
     };
     round_trip(&response);
     assert_eq!(tags(&response), [ld(1), ld(2)]);
@@ -156,11 +171,13 @@ fn react_takes_one_streams_events_and_each_output_names_its_cause() {
         cover: Some(cover()),
         body: Some(output::Body::Command(any("/table.v1.SitDown"))),
         cause,
+        serialization: None,
     };
     let fact = Output {
         cover: Some(cover()),
         body: Some(output::Body::Fact(any("/table.v1.Seated"))),
         cause,
+        serialization: None,
     };
     // cover 1, command 2, fact 3, cause 4.
     assert_eq!(tags(&command), [ld(1), ld(2), ld(4)]);
@@ -179,11 +196,13 @@ fn handle_refusal_takes_a_refusal_and_answers_a_compensation() {
         trigger: Some(events()),
         command: Some(command()),
         refusal: Some(any("/table.v1.AlreadyBet")),
+        serialization: None,
     };
     round_trip(&refused);
     assert_eq!(tags(&refused), [ld(1), ld(2), ld(3)]);
     let answer = HandleRefusalResponse {
         compensation: Some(any("/player.v1.MoveRefused")),
+        serialization: None,
     };
     round_trip(&answer);
     assert_eq!(tags(&answer), [ld(1)]);
@@ -200,55 +219,45 @@ fn project_takes_an_event_and_answers_what_it_publishes() {
     assert_eq!(tags(&request), [ld(1)]);
     let published = ProjectResponse {
         publish: vec![any("/io.cloudevents.v1.CloudEvent")],
+        serialization: None,
     };
     assert_eq!(tags(&published), [ld(1)]);
 }
 
-/// Decisions 14.96 and 14.97: a stream's pages are answered by
+/// Decisions 14.96 and 14.97: a stream's events are answered by
 /// their sequence, a lone payload by NoSequence; never by position.
 #[test]
 fn an_upcast_is_keyed_by_sequence_or_no_sequence() {
-    let pages = UpcastRequest {
-        aggregate: "table".into(),
-        input: Some(upcast_request::Input::Pages(UpcastPages {
-            events: vec![EventPage::default()],
-        })),
+    let asked = |input| UpcastRequest {
+        input: Some(input),
+        serialization: None,
     };
-    let lone = UpcastRequest {
-        aggregate: "table".into(),
-        input: Some(upcast_request::Input::LonePayload(any(
-            "/table.v1.PlaceBet",
-        ))),
-    };
-    round_trip(&pages);
+    let event = asked(upcast_request::Input::Event(EventPage::default()));
+    let lone = asked(upcast_request::Input::LonePayload(any(
+        "/table.v1.PlaceBet",
+    )));
+    round_trip(&event);
     round_trip(&lone);
-    // aggregate 1, pages 2, lone_payload 3.
-    assert_eq!(tags(&pages), [ld(1), ld(2)]);
-    assert_eq!(tags(&lone), [ld(1), ld(3)]);
-    let response = UpcastResponse {
-        pages: vec![
-            Upcasted {
-                key: Some(upcasted::Key::Sequence(Sequence::at(4))),
-                payload: Some(any("/table.v2.BetPlaced")),
-            },
-            Upcasted {
-                key: Some(upcasted::Key::NoSequence(NoSequence {})),
-                payload: Some(any("/table.v2.PlaceBet")),
-            },
-        ],
-    };
-    round_trip(&response);
+    // event 1, lone_payload 2.
+    assert_eq!(event.encode_to_vec(), [ld(1), 0]);
+    assert_eq!(tags(&lone), [ld(2)]);
+    round_trip(&UpcastResponse {
+        key: Some(upcast_response::Key::Sequence(Sequence::at(4))),
+        payload: Some(any("/table.v2.BetPlaced")),
+        serialization: None,
+    });
     // sequence 1, no_sequence 2, payload 3.
-    let keyed = |key| Upcasted {
+    let keyed = |key| UpcastResponse {
         key: Some(key),
         payload: None,
+        serialization: None,
     };
     assert_eq!(
-        tags(&keyed(upcasted::Key::Sequence(Sequence::at(4)))),
+        tags(&keyed(upcast_response::Key::Sequence(Sequence::at(4)))),
         [ld(1)]
     );
     assert_eq!(
-        keyed(upcasted::Key::NoSequence(NoSequence {})).encode_to_vec(),
+        keyed(upcast_response::Key::NoSequence(NoSequence {})).encode_to_vec(),
         [ld(2), 0]
     );
 }

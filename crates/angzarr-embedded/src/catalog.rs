@@ -21,18 +21,18 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-use angzarr_coordinator_base::Routes;
+use angzarr_coordinator_base::{Routes, Written};
 use angzarr_proto::v1::EventPage;
-use angzarr_proto::Any;
 use angzarr_router::cpb::UpcasterService;
 
 use angzarr_proto::v1::{
     component_descriptor, CommandDescriptor, ComponentDescriptor, ComponentKind, ConflictMode,
-    EventDescriptor, FactDescriptor, RootField, Snapshot, StateDescriptor,
+    EventDescriptor, FactDescriptor, Snapshot, StateDescriptor,
 };
 
-use super::error::UpcastError;
+use super::error::{upcaster_ended, UpcastError};
 use super::misconfigured::{validate_descriptor, Misconfigured};
+use super::open_calls::{OpenCalls, Program, Step};
 use super::payload::type_name;
 use super::upcast::Upcaster;
 use super::upcast_rules::{self, Checked as _, Held, UpcasterDescription, UpcasterReadiness};
@@ -296,6 +296,8 @@ pub struct Catalog {
     readers: Vec<Reader>,
     /// What the registered ingesters send.
     ingesters: IngesterSends,
+    /// The calls of business logic that are open.
+    open_calls: OpenCalls,
 }
 
 /// A reader listed here: its name, its kind and the aggregates whose
@@ -667,27 +669,6 @@ impl Catalog {
         (self.aggregates.values()).any(|listed| listed.described().commands.contains_key(input))
     }
 
-    /// The `(root)` field `aggregate`'s input type `input` (a full name)
-    /// marks, as its descriptor lists it (decision 14.150): `None` when it
-    /// marks none, or is no input the descriptor lists.
-    pub(crate) fn root_field(&self, aggregate: &str, input: &str) -> Option<RootField> {
-        let described = self.aggregates.get(aggregate)?.described();
-        match described.commands.get(input) {
-            Some(command) => command.root,
-            None => described.facts.get(input)?.root,
-        }
-    }
-
-    /// The fields that `aggregate`'s fact `fact` (a full name) marks as the
-    /// parts of its id, as its descriptor lists them: none for a type that marks
-    /// none, or is no fact the descriptor lists.
-    // @spec AGG-REPEAT-002
-    pub(crate) fn id_parts(&self, aggregate: &str, fact: &str) -> Vec<u32> {
-        (self.aggregates.get(aggregate))
-            .and_then(|listed| Some(listed.described().facts.get(fact)?.id_parts.clone()))
-            .unwrap_or_default()
-    }
-
     /// `pages` of an `aggregate` stream, read from the store, upcast through
     /// the aggregate's one upcaster (decision 14.39): what every reader of a
     /// stored stream is handed, so a reader outside the kernel (an
@@ -714,28 +695,59 @@ impl Catalog {
         aggregate: &str,
         pages: Cow<'p, [EventPage]>,
     ) -> Result<Cow<'p, [EventPage]>, UpcastError> {
+        self.upcast_of((aggregate, None), pages).await
+    }
+
+    /// `page`, an event of `aggregate` that the handler of `step` is about to be
+    /// given, upcast as [`Catalog::upcast_pages`] upcasts it: a call of its own
+    /// ([`OpenCalls`]).
+    pub(crate) async fn upcast_event(
+        &self,
+        aggregate: &str,
+        page: EventPage,
+        step: &Step,
+    ) -> Result<Vec<EventPage>, UpcastError> {
+        let upcast = self.upcast_of((aggregate, Some(step)), Cow::Owned(vec![page]));
+        Ok(upcast.await?.into_owned())
+    }
+
+    async fn upcast_of<'p>(
+        &self,
+        (aggregate, step): (&str, Option<&Step>),
+        pages: Cow<'p, [EventPage]>,
+    ) -> Result<Cow<'p, [EventPage]>, UpcastError> {
         match self.routed(aggregate)? {
-            None => Ok(pages),
-            Some((port, routes)) => {
-                Ok(angzarr_coordinator_base::upcast_pages(port, &routes, aggregate, pages).await?)
+            Some((port, routes)) if routes.takes_any(&pages) => {
+                let call = angzarr_coordinator_base::upcast_pages(port, &routes, pages);
+                let program = Program::Upcaster(aggregate.to_string());
+                let calls = &self.open_calls;
+                Ok(calls.called(program, step, (call, upcaster_ended)).await?)
             }
+            _ => Ok(pages),
         }
     }
 
-    /// `payload`, an input to `aggregate`, upcast through its one upcaster
+    /// The calls of business logic that are open.
+    pub(crate) fn open_calls(&self) -> &OpenCalls {
+        &self.open_calls
+    }
+
+    /// `input`, the payload of one to `aggregate`, upcast through its one upcaster
     /// (decision 14.39) when a rule takes its type, else as sent (decision
     /// 14.155).
     pub(crate) async fn upcast_input(
         &self,
         aggregate: &str,
-        payload: &Any,
-    ) -> Result<Any, UpcastError> {
+        input: Written,
+    ) -> Result<Written, UpcastError> {
         match self.routed(aggregate)? {
-            None => Ok(payload.clone()),
-            Some((port, routes)) => Ok(angzarr_coordinator_base::upcast_input(
-                port, &routes, aggregate, payload,
-            )
-            .await?),
+            Some((port, routes)) if routes.takes(type_name(&input.payload.type_url)) => {
+                let call = angzarr_coordinator_base::upcast_input(port, &routes, input);
+                let program = Program::Upcaster(aggregate.to_string());
+                let calls = &self.open_calls;
+                Ok(calls.called(program, None, (call, upcaster_ended)).await?)
+            }
+            _ => Ok(input),
         }
     }
 

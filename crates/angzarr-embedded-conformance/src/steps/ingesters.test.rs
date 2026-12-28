@@ -278,7 +278,9 @@ impl IngesterService for PaymentFeed {
                     }),
                     fact: Some(payload(&self.aggregate, &self.fact)),
                     external_id: id.clone(),
+                    fact_id: None,
                     after: Some(cursor(n)),
+                    serialization: None,
                 })
                 .collect();
             if facts.is_empty() {

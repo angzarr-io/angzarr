@@ -231,6 +231,7 @@ pub fn fact(cover: Cover, payload: Any, external_id: &str) -> ReferenceBook {
             fact_id: None,
             provenance: Some(fact_page::Provenance::External(origin)),
             correlation_id: None,
+            serialization: None,
         }),
     }
 }
@@ -596,7 +597,6 @@ pub fn toy_commands<D: Aggregate>() -> Vec<crate::v1::CommandDescriptor> {
             conflict: crate::v1::ConflictMode::Unspecified as i32,
             refuses: vec![ToyRefusal::full_name()],
             emits: every_event::<D>(),
-            ..Default::default()
         })
         .collect()
 }
@@ -618,7 +618,6 @@ pub fn recording(fact: &str, events: &[&str]) -> crate::v1::FactDescriptor {
     crate::v1::FactDescriptor {
         type_name: fact.to_string(),
         emits: events.iter().map(|e| e.to_string()).collect(),
-        ..Default::default()
     }
 }
 
@@ -629,7 +628,6 @@ pub fn toy_facts<D: Aggregate>() -> Vec<crate::v1::FactDescriptor> {
         .map(|url| crate::v1::FactDescriptor {
             type_name: crate::type_name(url).to_string(),
             emits: every_event::<D>(),
-            ..Default::default()
         })
         .collect()
 }
@@ -659,6 +657,14 @@ pub fn handlers<D: Toy>() -> impl FnOnce(AggregateDispatch<D::State>) -> Aggrega
             });
         }
         table
+    }
+}
+
+/// `payload`, written as Protobuf's bytes.
+pub fn plain(payload: crate::Any) -> angzarr_coordinator_base::Written {
+    angzarr_coordinator_base::Written {
+        payload,
+        serialization: None,
     }
 }
 
@@ -1230,8 +1236,10 @@ impl Toy for Account {
         // text standing in for the external id.
         let external_id = match &ctx.source {
             Some(source) => {
-                assert_eq!(ctx.command_id, ids::external_fact_id(&source.external_id));
-                source.external_id.clone()
+                let external_id = source.external_id.clone();
+                let derived = ctx.command_id == ids::external_fact_id(&external_id);
+                assert_eq!(derived, !external_id.is_empty());
+                external_id
             }
             None => ctx.command_id.to_string(),
         };
@@ -1809,13 +1817,20 @@ pub fn record<D: Aggregate>(
 
 /// A store event handlers run over ([`crate::testing::Attended`]).
 pub trait Fed:
-    Store + angzarr_ports::Purge + angzarr_ports::Processed + crate::CommitNotify + Clone + 'static
+    Store
+    + angzarr_ports::Purge
+    + angzarr_ports::DeadLetterStore
+    + angzarr_ports::Processed
+    + crate::CommitNotify
+    + Clone
+    + 'static
 {
 }
 
 impl<S> Fed for S where
     S: Store
         + angzarr_ports::Purge
+        + angzarr_ports::DeadLetterStore
         + angzarr_ports::Processed
         + crate::CommitNotify
         + Clone
@@ -1874,6 +1889,7 @@ pub fn meta_event_page(sequence: u64) -> EventPage {
             crate::v1::MetaEvent::default(),
         )),
         meta: None,
+        serialization: None,
     }
 }
 

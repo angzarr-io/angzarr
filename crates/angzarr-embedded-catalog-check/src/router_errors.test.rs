@@ -36,6 +36,7 @@ fn page(sequence: u64, event: Any) -> pb::EventPage {
         body: Some(pb::event_page::Body::Event(event)),
         sequence: Some(pb::Sequence::at(sequence)),
         meta: None,
+        serialization: None,
     }
 }
 
@@ -59,28 +60,28 @@ fn starting(state: Any) -> pb::EventBook {
     }
 }
 
-fn command(payload: Any) -> cpb::HandleRequest {
-    cpb::HandleRequest {
-        command: Some(pb::CommandBook {
+fn command(payload: Any) -> cpb::HandleCall {
+    cpb::HandleCall {
+        command: pb::CommandBook {
             page: Some(pb::CommandPage {
                 payload: Some(payload),
                 ..Default::default()
             }),
             ..Default::default()
-        }),
+        },
         ..Default::default()
     }
 }
 
-fn fact(payload: Any) -> cpb::RecordRequest {
-    cpb::RecordRequest {
-        fact: Some(pb::ReferenceBook {
+fn fact(payload: Any) -> cpb::RecordCall {
+    cpb::RecordCall {
+        fact: pb::ReferenceBook {
             page: Some(pb::FactPage {
                 payload: Some(payload),
                 ..Default::default()
             }),
             ..Default::default()
-        }),
+        },
         ..Default::default()
     }
 }
@@ -88,7 +89,7 @@ fn fact(payload: Any) -> cpb::RecordRequest {
 /// The refusal of a sent `TAKE` command.
 fn refused_take() -> pb::RefusedCommand {
     pb::RefusedCommand {
-        command: Some(command(any(TAKE)).command.unwrap_or_default()),
+        command: Some(command(any(TAKE)).command),
         refusal: Some(any("toy.v1.NotEnough")),
         ..Default::default()
     }

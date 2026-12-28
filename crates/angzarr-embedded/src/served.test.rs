@@ -34,7 +34,12 @@ use crate::{Kernel, Payload as _, Registry, Time};
 /// account's streams: every failure they told of.
 async fn handed<S>(store: &S, kernel: &Kernel) -> Vec<angzarr_bus::Failed>
 where
-    S: crate::Store + angzarr_ports::Purge + angzarr_ports::CommitNotify + Clone + 'static,
+    S: crate::Store
+        + angzarr_ports::DeadLetterStore
+        + angzarr_ports::Purge
+        + angzarr_ports::CommitNotify
+        + Clone
+        + 'static,
 {
     let reports = Reports::new();
     let accounts = store.covers("account").await.unwrap();
@@ -120,19 +125,22 @@ fn at_clock() -> crate::Timestamp {
 }
 
 /// `served`'s policy asked about `page` of account 1, and what it answers sent.
-async fn stepped<S: crate::Store + angzarr_ports::Purge>(
+async fn stepped<S: crate::Store + angzarr_ports::DeadLetterStore + angzarr_ports::Purge>(
     store: &S,
     kernel: &Kernel,
     served: &Registry,
     page: &EventPage,
 ) -> Result<(), Ended> {
     let (account, policy) = (cover("account", 1), entry_of(served));
+    let calls = crate::open_calls::OpenCalls::default();
+    let step = calls.step((policy.name(), &account), false);
     let tries = Attempts {
         kernel,
         handler: policy.name(),
         stream: &account,
         sequence: page.plain_sequence(),
         told: None,
+        step: &step,
     };
     let (at, sampled) = ((&account, page), at_clock());
     let step = kernel.react_served(store, policy, at, (sampled, &tries, false));

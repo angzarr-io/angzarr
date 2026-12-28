@@ -27,7 +27,7 @@ use super::answer::{undeclared, Answer};
 use super::book::{CommandBookExt as _, ReferenceBookExt as _};
 use super::check::Malformed;
 use super::error::{KernelError, PayloadError};
-use super::markup::{decode_message, pack_message, DomainMessage, Unrefusable};
+use super::markup::{decode_message, marked_fact_id, pack_message, DomainMessage, Unrefusable};
 use super::outputs::{AggregateRoot, Rooted};
 use super::payload::Payload;
 use super::wire::WireError;
@@ -231,8 +231,14 @@ impl Call {
             external_id: id.unwrap_or_default().to_string(),
             ..FactOrigin::default()
         };
+        // None sent, and it says none itself: its coordinator refuses it.
+        let marked = match id {
+            None => marked_fact_id(&self.stream, &message),
+            Some(_) => None,
+        };
         let mut book = ReferenceBook::fact(self.stream.clone(), pack_message(message), origin);
         if let Some(page) = &mut book.page {
+            page.fact_id = marked;
             page.correlation_id = options.correlation_id;
         }
         let deadline = Deadline::within(options.limit);

@@ -65,14 +65,14 @@ impl AwaitedAggregate {
 impl CommandHandlerService for AwaitedAggregate {
     fn handle<'a>(
         &'a self,
-        _req: &'a cpb::HandleRequest,
+        _req: &'a cpb::HandleCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
         Box::pin(async move { Ok(answer_of(&self.handled).await) })
     }
     fn record<'a>(
         &'a self,
-        _req: &'a cpb::RecordRequest,
+        _req: &'a cpb::RecordCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
         Box::pin(async move { Ok(answer_of(&self.recorded).await) })
@@ -135,6 +135,7 @@ fn projected(label: &str) -> cpb::ProjectResponse {
             type_url: angzarr_router::type_url(label),
             value: Default::default(),
         }],
+        serialization: None,
     }
 }
 
@@ -164,15 +165,15 @@ fn trigger() -> cpb::ReactRequest {
 
 /// A fact for the counter: an Increased, recorded by an aggregate that
 /// takes none, so its answer is the router's own.
-fn fact() -> cpb::RecordRequest {
-    cpb::RecordRequest {
-        fact: Some(angzarr_router::pb::ReferenceBook {
+fn fact() -> cpb::RecordCall {
+    cpb::RecordCall {
+        fact: angzarr_router::pb::ReferenceBook {
             cover: Some(conf::cover_of("counter", "counter-1")),
             page: Some(conf::fact_page(
                 conf::any_of(&conf::counter::Increased {}),
                 "fact-1",
             )),
-        }),
+        },
         ..Default::default()
     }
 }
@@ -237,6 +238,7 @@ async fn a_boxed_policy_is_awaited_until_it_answers() {
     assert!(poll!(translated.as_mut()).is_pending());
     let fact = cpb::HandleRefusalResponse {
         compensation: Some(stock_unreserved()),
+        serialization: None,
     };
     translation.send(fact.clone()).unwrap();
     assert_eq!(poll!(translated.as_mut()), Poll::Ready(Ok(fact)));

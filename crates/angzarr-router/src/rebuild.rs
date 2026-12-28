@@ -421,6 +421,7 @@ impl<S> Rebuilder<S> {
                 }),
                 meta: Some(meta.clone()),
                 sequence: Some(pb::Sequence::at(sequence)),
+                serialization: None,
             })
             .collect();
         self.apply_pages(state, &numbered, cover, PageOrigin::Emitted)

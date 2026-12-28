@@ -288,6 +288,7 @@ impl CommandHandlerCoordinatorService for Taken {
             let accepted = match &answer {
                 Ok(CommandResult {
                     answer: Some(command_result::Answer::Accepted(accepted)),
+                    ..
                 }) => Some(accepted),
                 _ => None,
             };

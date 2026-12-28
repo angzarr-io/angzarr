@@ -29,9 +29,9 @@ use angzarr_router::error::CodedError;
 use angzarr_router::Deadline;
 
 use super::aggregate::{restored, Aggregate};
+use super::attempts::Attempts;
 use super::catalog::{aggregate_of, Catalog, Description};
 use super::error::PayloadError;
-use super::handle::Kernel;
 use super::hatch::Projector;
 use super::log;
 use super::markup::{self, AsyncProjector};
@@ -42,7 +42,6 @@ use super::remote::Remote;
 use super::route;
 use super::upcast::Upcaster;
 use super::upcast_rules::UpcasterDescription;
-use super::watched::watched;
 
 /// A typed [`Aggregate`]'s parts, erased.
 struct Typed {
@@ -126,12 +125,12 @@ impl PolicyEntry {
         &self.sources
     }
 
-    /// Its reaction to `req`'s book, an event of `stream`, held to the
+    /// Its reaction to `req`'s book, the event of `tries`, held to the
     /// policy's limit.
     pub(crate) async fn react(
         &self,
         req: &Arc<cpb::ReactRequest>,
-        (kernel, stream): (&Kernel, &Cover),
+        tries: &Attempts<'_>,
     ) -> Result<Reaction, CodedError> {
         let (service, req) = (Arc::clone(&self.service), Arc::clone(req));
         let reactor = self.reactor.clone();
@@ -145,22 +144,22 @@ impl PolicyEntry {
                 already_done: false,
             })
         };
-        watched(kernel.watch(&self.name), stream, call).await
+        tries.asked(call).await
     }
 
-    /// Its answer to `req`, a refusal of a command it sent for an event of
-    /// `stream`, held to the policy's limit. One that does
+    /// Its answer to `req`, a refusal of a command it sent for the event of
+    /// `tries`, held to the policy's limit. One that does
     /// not implement `HandleRefusal` has no refusal callback, and is
     /// answered for as a [`Policy`](super::Policy) with none is:
     /// `ANGZARR_REASON_NO_REFUSAL_HANDLER`.
     pub(crate) async fn handle_refusal(
         &self,
         req: &Arc<RefusedCommand>,
-        (kernel, stream): (&Kernel, &Cover),
+        tries: &Attempts<'_>,
     ) -> Result<cpb::HandleRefusalResponse, CodedError> {
         let (service, asked) = (Arc::clone(&self.service), Arc::clone(req));
         let call = || async move { service.handle_refusal(&asked, Deadline::NONE).await };
-        let answered = watched(kernel.watch(&self.name), stream, call).await;
+        let answered = tries.asked(call).await;
         answered.map_err(|error| {
             let callback = cpb::policy_service_calls::HANDLE_REFUSAL;
             super::policy::or_no_callback(error, callback, req)
@@ -295,7 +294,7 @@ impl Registry {
     /// `CommandHandlerService` (an `AggregateDispatch` built by hand, or a handler in
     /// another process behind one), described by `descriptor`, its
     /// generated `ComponentDescriptor` (decision 14.42: angzarr-build's
-    /// `angzarr-descriptors.rs`, or the one a child answers `Describe`
+    /// `descriptors::DESCRIPTORS`, or the one a child answers `Describe`
     /// with). The kernel knows only what the descriptor says: its state's
     /// descriptor and its rules version, which its events are stamped
     /// with. Refused as [`validate_descriptor`](super::validate_descriptor)
@@ -407,7 +406,7 @@ impl Registry {
     /// changes.
     ///
     /// Its rules version, commands' and facts' `emits`, `refuses`, conflict
-    /// modes and roots, and its events' commuting are the descriptor's
+    /// modes, and its events' commuting are the descriptor's
     /// (ruling R9: the proto is the only declaration). Its handlers are its adapter's table
     /// ([`Routed`](super::markup::Routed)); nothing of it is upcast until
     /// [`Registry::upcast_with`] gives it its upcaster.

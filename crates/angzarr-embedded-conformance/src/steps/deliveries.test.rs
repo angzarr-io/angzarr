@@ -1,4 +1,4 @@
-//! Thens about what business code was delivered (`HandleRequest`, decision
+//! Thens about what business code was delivered (`HandleCall`, decision
 //! 14.98): how often, the history and its head, the snapshot, and the
 //! input's expected sequence as sent.
 

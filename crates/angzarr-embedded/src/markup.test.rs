@@ -79,6 +79,7 @@ fn request() -> crate::angzarr_router::cpb::ProjectRequest {
                 sequence: Some(crate::v1::Sequence::at(0)),
                 body: Some(event_page::Body::Event(AccountEvent::Opened.into_any())),
                 meta: None,
+                serialization: None,
             }],
             ..EventBook::default()
         }),
@@ -171,7 +172,7 @@ fn trigger() -> crate::v1::EventRef {
 }
 
 /// A handler's instant is the router's, `ctx.command.recorded_at`: the
-/// `HandleRequest.recorded_at` the kernel stamped (decision 14.37). The
+/// `HandleCall.recorded_at` the kernel stamped (decision 14.37). The
 /// context keeps no instant of its own beside it, so the two never
 /// disagree.
 #[test]

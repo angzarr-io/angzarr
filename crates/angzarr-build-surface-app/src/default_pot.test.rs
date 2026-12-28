@@ -5,7 +5,7 @@ use angzarr_embedded::{Answer, CommandBookExt as _};
 use std::sync::Arc;
 
 use crate::adapters;
-use crate::domain::*;
+use crate::domain::surface::v1::*;
 use crate::fixtures::*;
 
 /// An AGGREGATE_HANDLES command (declared in the proto) behind the head is

@@ -1,7 +1,7 @@
 //! DefaultPotWalletPolicy: a stake on the pot is withdrawn from the wallet of the
 //! pot's root. The pot takes no fact, so a refusal has no compensation.
 
-use crate::domain::*;
+use crate::domain::surface::v1::*;
 
 #[derive(Clone, Debug, Default)]
 pub struct DefaultPotWalletPolicy;

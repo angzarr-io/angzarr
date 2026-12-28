@@ -6,13 +6,15 @@ use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use angzarr_proto::v1::{Cover, EventPage};
 
+use crate::attempts::Before;
 use crate::event_handlers::Runs;
 use crate::sync::Listening;
 
 /// What a runtime holds about its components in memory, never in its
 /// store (decision 14.165), so a restart starts with an empty one: which event
 /// handlers run on tasks of their own, which calls of business logic were given
-/// up and still run, and which synchronous calls listen for their answers.
+/// up and still run, how often an event failed whose handler then lost what it
+/// needs, and which synchronous calls listen for their answers.
 ///
 /// One per store, shared by every kernel the application builds over that
 /// store ([`Kernel::remember_in`](crate::Kernel::remember_in)).
@@ -24,8 +26,20 @@ pub struct RuntimeMemory {
     on_tasks: Mutex<BTreeMap<String, Weak<dyn Runs>>>,
     /// The calls nobody waits for any more that still run (`crate::watched`).
     given_up: Mutex<Vec<GivenUp>>,
+    /// The tries of an event that failed and were counted, while what its
+    /// handler needs is away. One for each stream of a handler: it is at one
+    /// event of it.
+    tried: Mutex<Vec<Counted>>,
     /// The synchronous calls under way.
     listening: Mutex<Vec<Weak<Listening>>>,
+}
+
+/// The tries counted of `stream`'s event at `sequence` at `handler`.
+struct Counted {
+    handler: String,
+    stream: Cover,
+    sequence: u64,
+    before: Before,
 }
 
 /// A call of `component`'s logic about `stream`, given up.
@@ -81,6 +95,37 @@ impl RuntimeMemory {
         (all.iter().filter_map(Weak::upgrade))
             .filter(|listening| listening.awaits(handler, stream, page))
             .collect()
+    }
+
+    /// The tries counted of `stream`'s event at `sequence` at `handler`, kept
+    /// while what it needs was away.
+    pub(crate) fn tried(&self, handler: &str, stream: &Cover, sequence: u64) -> Option<Before> {
+        let tried = self.tried.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut tried = tried.iter();
+        let kept = tried.find(|kept| {
+            (&*kept.handler, &kept.stream, kept.sequence) == (handler, stream, sequence)
+        })?;
+        Some(kept.before.clone())
+    }
+
+    /// `before` kept for [`RuntimeMemory::tried`].
+    pub(crate) fn keep_tried(&self, at: (&str, &Cover, u64), before: Before) {
+        let (handler, stream, sequence) = at;
+        self.forget_tried(handler, stream);
+        let mut tried = self.tried.lock().unwrap_or_else(PoisonError::into_inner);
+        tried.push(Counted {
+            handler: handler.to_string(),
+            stream: stream.clone(),
+            sequence,
+            before,
+        });
+    }
+
+    /// `handler` is done with the event of `stream` that it was at: handled, or
+    /// given up.
+    pub(crate) fn forget_tried(&self, handler: &str, stream: &Cover) {
+        let mut tried = self.tried.lock().unwrap_or_else(PoisonError::into_inner);
+        tried.retain(|kept| (&*kept.handler, &kept.stream) != (handler, stream));
     }
 
     /// `component`'s call about `stream` was given up, `running` for as long as

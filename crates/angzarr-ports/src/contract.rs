@@ -201,6 +201,7 @@ pub fn snapshot(sequence: u64, rules: &str) -> Snapshot {
             value: sequence.to_be_bytes().to_vec().into(),
         }),
         rules_version: rules.to_string(),
+        serialization: None,
     }
 }
 
@@ -250,6 +251,7 @@ fn stamped(sequence: u64, causation: Causation, correlation: u8) -> EventPage {
             rules_version: "v1".to_string(),
         }),
         sequence: Some(Sequence::at(sequence)),
+        serialization: None,
     }
 }
 

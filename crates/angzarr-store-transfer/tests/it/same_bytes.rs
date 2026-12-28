@@ -163,6 +163,7 @@ fn page(sequence: u64, event: Any) -> EventPage {
         body: Some(Body::Event(event)),
         meta: None,
         sequence: Some(Sequence::at(sequence)),
+        serialization: None,
     }
 }
 

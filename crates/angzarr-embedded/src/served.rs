@@ -5,6 +5,7 @@
 //! event once every message is answered.
 
 use super::*;
+use crate::open_calls::Step;
 use crate::Timestamp;
 
 impl Kernel {
@@ -31,7 +32,9 @@ impl Kernel {
             return Ok(Reacted::Sent);
         }
         let mut port = self.port(store);
-        let event = tries.trying(|| self.upcast_trigger(source, page)).await?;
+        let event = tries
+            .trying(|| self.upcast_trigger((source, page), tries.step))
+            .await?;
         let turn = Turn {
             policy,
             event: &event,
@@ -52,8 +55,8 @@ impl Kernel {
     /// a policy is handed.
     async fn upcast_trigger(
         &self,
-        source: &Cover,
-        page: &EventPage,
+        (source, page): (&Cover, &EventPage),
+        step: &Step,
     ) -> Result<EventBook, KernelError> {
         let book = |pages| EventBook {
             cover: Some(source.clone()),
@@ -61,7 +64,7 @@ impl Kernel {
             ..EventBook::default()
         };
         (self.registry().catalog())
-            .upcast_pages(&source.aggregate, vec![page.clone()])
+            .upcast_event(&source.aggregate, page.clone(), step)
             .await
             .map(book)
             .map_err(|error| KernelError::Upcast {

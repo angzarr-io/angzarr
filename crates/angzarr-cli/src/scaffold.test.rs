@@ -1,5 +1,6 @@
 //! What a scaffold's arguments say, and how its files are shown.
 
+use angzarr_build::Includes;
 use angzarr_build::PinDrift;
 use file_system::Rooted;
 use os::Mode;
@@ -21,6 +22,19 @@ fn an_exposure_is_a_component_and_how_far_it_is_reached() {
             value: value.to_string(),
         };
         assert_eq!(exposure(value), Err(refused));
+    }
+}
+
+/// A crate that is not named would be written into the file as no path at all.
+#[test]
+fn a_package_is_named_with_the_crate_that_has_it() {
+    let shop = ("shop.v1".to_string(), "::shop".to_string());
+    assert_eq!(package("shop.v1=::shop"), Ok(shop));
+    for value in ["shop.v1", "shop.v1=", "=::shop"] {
+        let refused = CliError::PackageMalformed {
+            value: value.to_string(),
+        };
+        assert_eq!(package(value), Err(refused));
     }
 }
 

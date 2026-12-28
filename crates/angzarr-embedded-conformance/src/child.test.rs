@@ -1,0 +1,783 @@
+//! Business logic in a process of its own, as an application's child is: this
+//! very test binary, run again by an [`App`]'s host as
+//! `<test binary> --exact tests::child::entry --nocapture`, with [`SHARED`]
+//! naming the files that it shares with the scenario; [`entry`] is a no-op in every
+//! other run.
+//!
+//! It serves one component of [`KIND`], and writes each part of what it is given
+//! to [`LOG`] as it comes ([`Given`]), before anything else. A
+//! scenario has it break a call off by [`BREAKS`] ([`Breaks`]), and keeps it away
+//! by [`AWAY`]: as long as that file is there, it ends as soon as it is started.
+//! By [`GATHERS`] a call that was given everything waits until so many are open, and
+//! by [`ONE_ONLY`] the process ends as soon as two are.
+//!
+//! An aggregate answers each command and fact with the one event of its type
+//! ([`TAKES`]), the message's bytes its own; a projector and a policy make
+//! nothing of an event; an upcaster brings an old form to its new one
+//! ([`RULES`]), its bytes kept.
+//!
+//! [`App`]: angzarr_embedded_host::App
+
+use std::collections::BTreeMap;
+use std::io::Write as _;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::task::{Context, Poll};
+
+use angzarr_embedded::angzarr_ports::runtime_readiness::{LIVENESS_SERVICE, READINESS_SERVICE};
+use angzarr_embedded::angzarr_proto::payload::Value;
+use angzarr_embedded::angzarr_router::cpb;
+use angzarr_embedded::v1::{self as pb, component_descriptor::Kind, event_page, EventPage};
+use angzarr_embedded::Any;
+use angzarr_embedded_host::angzarr_embedded_host_config::{ComponentConfig, ComponentKindConfig};
+use angzarr_proto_component::v1::command_handler_service_server as commands;
+use angzarr_proto_component::v1::component_service_server as component;
+use angzarr_proto_component::v1::policy_service_server as policy;
+use angzarr_proto_component::v1::projector_service_server as projector;
+use angzarr_proto_component::v1::upcaster_service_server as upcaster;
+use angzarr_proto_component::v1::DescribeRequest;
+use tokio::net::{UnixListener, UnixStream};
+use tonic::codegen::tokio_stream::{self, Stream};
+use tonic::codegen::{http, Body, Bytes};
+use tonic::{Request, Response, Status, Streaming};
+
+use file_system::{Fs as _, Open, Perms};
+use os::Mode;
+
+use crate::tests::fs;
+
+/// What the paths of the files begin with that the child shares with its
+/// scenario.
+const SHARED: &str = "ANGZARR_CONFORMANCE_CHILD";
+/// The name that it describes itself by.
+const NAME: &str = "ANGZARR_CONFORMANCE_NAME";
+/// What it is.
+const KIND: &str = "ANGZARR_CONFORMANCE_KIND";
+
+/// The name of the order's own component.
+pub(crate) const ORDER: &str = "Order";
+
+/// Its file of what it was given, a line for each part.
+const LOG: &str = "given";
+/// Its file of how its calls break off.
+const BREAKS: &str = "breaks";
+/// Its file that is there while the logic is to stay away.
+const AWAY: &str = "away";
+
+/// Its file of how many calls are to be open before any is answered, and whether the
+/// process ends then. It is gone once they were.
+const GATHERS: &str = "gathers";
+/// Its file that is there if it can do one thing at a time alone.
+const ONE_ONLY: &str = "one-only";
+
+/// Each message that the order takes, and the event that it records of it. The
+/// last is of a release that wrote old forms.
+const TAKES: [(&str, &str); 4] = [
+    ("AddItem", "orders.v1.ItemAdded"),
+    ("PlaceOrder", "orders.v1.OrderPlaced"),
+    ("RecordShipmentDispatch", "orders.v1.ShipmentDispatched"),
+    ("PlaceOrderOfOld", OLD),
+];
+/// The one that is a fact.
+pub(crate) const FACT: &str = "RecordShipmentDispatch";
+/// The old form of an event, and its new one.
+pub(crate) const OLD: &str = "orders.v0.OrderPlaced";
+pub(crate) const NEW: &str = "orders.v1.OrderPlaced";
+
+/// The full name of the message `name`.
+pub(crate) fn message(name: &str) -> String {
+    format!("orders.v1.{name}")
+}
+
+/// How a component's calls break off.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Breaks {
+    pub(crate) when: When,
+    /// Of this stream alone, its root in hex, where one is named.
+    pub(crate) of: Option<String>,
+    /// Every time, or the next time alone.
+    pub(crate) each: bool,
+}
+
+/// The moment of a call that breaks off.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum When {
+    /// The process ends once it was given so many parts.
+    Given(usize),
+    /// The process ends once it was given everything, before it answers.
+    Everything,
+    /// Its answers come, so many of them, and then nothing, and the call is over
+    /// without the word that says that it is: nothing here can end the process
+    /// between the two and be sure that the answers left it.
+    Answered(usize),
+}
+
+impl Breaks {
+    /// The next call alone, `when`.
+    pub(crate) fn once(when: When) -> Breaks {
+        Breaks {
+            when,
+            of: None,
+            each: false,
+        }
+    }
+
+    fn written(&self) -> String {
+        let (when, count) = match self.when {
+            When::Given(parts) => ("given", parts),
+            When::Everything => ("everything", 0),
+            When::Answered(answers) => ("answered", answers),
+        };
+        let of = self.of.as_deref().unwrap_or("-");
+        format!("{when} {count} {of} {}", self.each)
+    }
+
+    fn read(text: &str) -> Breaks {
+        let fields: Vec<&str> = text.split(' ').collect();
+        let [when, count, of, each] = fields[..] else {
+            panic!("no way to break off: {text}");
+        };
+        let count = count.parse().expect("a count");
+        Breaks {
+            when: match when {
+                "given" => When::Given(count),
+                "everything" => When::Everything,
+                _ => When::Answered(count),
+            },
+            of: Some(of).filter(|of| *of != "-").map(str::to_string),
+            each: each == "true",
+        }
+    }
+}
+
+/// One part of what a child was given, as it wrote it down.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Given {
+    /// The process that was given it.
+    pub(crate) by: u32,
+    /// Which of its calls, from 0.
+    pub(crate) call: usize,
+    /// The event's sequence; none for a message.
+    pub(crate) sequence: Option<u64>,
+    /// Its stream's root in hex, where its call names one with it.
+    pub(crate) of: String,
+    /// The type's full name.
+    pub(crate) name: String,
+    /// How long its payload is.
+    pub(crate) length: usize,
+    /// How many calls were open there, its own among them.
+    pub(crate) open: usize,
+}
+
+/// What a scenario has of a child: the files between the two.
+#[derive(Clone)]
+pub(crate) struct Child {
+    shared: PathBuf,
+    kind: ComponentKindConfig,
+    pub(crate) name: String,
+}
+
+impl Child {
+    /// The component `name`, a `kind`, whose files are made in `dir`.
+    pub(crate) fn new(dir: &Path, kind: ComponentKindConfig, name: &str) -> Child {
+        Child {
+            shared: dir.join(name),
+            kind,
+            name: name.to_string(),
+        }
+    }
+
+    /// Its entry in an application's configuration.
+    pub(crate) fn component(&self) -> ComponentConfig {
+        let binary = std::env::current_exe().expect("this binary");
+        let launch = [
+            &*binary.to_string_lossy(),
+            "--exact",
+            "tests::child::entry",
+            "--nocapture",
+        ];
+        // An upcaster belongs to its aggregate's component, and goes by its name.
+        let describes = match self.kind {
+            ComponentKindConfig::Upcaster => ORDER,
+            _ => &self.name,
+        };
+        let env = [
+            (SHARED, &*self.shared.to_string_lossy()),
+            (NAME, describes),
+            (KIND, self.kind.as_str()),
+        ];
+        let env = env.map(|(name, value)| (name.to_string(), value.to_string()));
+        ComponentConfig {
+            name: self.name.clone(),
+            language: "python".to_string(),
+            kind: self.kind,
+            upcasts: (self.kind == ComponentKindConfig::Upcaster).then(|| "order".to_string()),
+            launch: Some(launch.map(str::to_string).to_vec()),
+            entry: vec!["not used".to_string()],
+            dir: None,
+            env: BTreeMap::from(env),
+            inherit_env: false,
+            expose: Default::default(),
+        }
+    }
+
+    /// Its calls break off so from here on.
+    pub(crate) fn breaks(&self, breaks: &Breaks) {
+        writes(&self.file(BREAKS), &breaks.written());
+    }
+
+    /// Its logic stays away once its process ends, until it can be reached again.
+    pub(crate) fn stays_away(&self) {
+        writes(&self.file(AWAY), "");
+    }
+
+    pub(crate) fn can_be_reached(&self) {
+        fs().remove_file(&self.file(AWAY)).expect("removed");
+    }
+
+    /// No call is answered before `open` of them are, and if it `ends` then, none is.
+    pub(crate) fn gathers(&self, open: usize, ends: bool) {
+        writes(&self.file(GATHERS), &format!("{open} {ends}"));
+    }
+
+    /// Whether the calls that were to be open together are still waited for.
+    pub(crate) fn is_gathering(&self) -> bool {
+        fs().exists(&self.file(GATHERS)).expect("it says")
+    }
+
+    /// Whatever is open is answered.
+    pub(crate) fn gathers_no_more(&self) {
+        fs().remove_file(&self.file(GATHERS)).expect("removed");
+    }
+
+    /// Its process ends whenever two calls are open.
+    pub(crate) fn does_one_only(&self) {
+        writes(&self.file(ONE_ONLY), "");
+    }
+
+    /// Its process, which was given something, is ended from outside.
+    pub(crate) fn is_stopped(&self) {
+        let by = self.given().last().expect("it was given something").by;
+        let killed = std::process::Command::new("kill")
+            .args(["-9", &by.to_string()])
+            .status();
+        assert!(killed.expect("it runs").success());
+    }
+
+    fn file(&self, name: &str) -> PathBuf {
+        self.shared.with_extension(name)
+    }
+
+    /// Everything that it was given, as it came.
+    pub(crate) fn given(&self) -> Vec<Given> {
+        lines(&self.file(LOG)).iter().map(read).collect()
+    }
+}
+
+fn lines(path: &Path) -> Vec<String> {
+    let text = fs().read_to_string(path).unwrap_or_default();
+    // A line that is being written is none yet.
+    let whole = text.rfind('\n').map_or("", |end| &text[..end]);
+    whole.lines().map(str::to_string).collect()
+}
+
+fn read(line: &String) -> Given {
+    let fields: Vec<&str> = line.split(' ').collect();
+    let [by, call, sequence, of, name, length, open] = fields[..] else {
+        panic!("no part of a call: {line}");
+    };
+    Given {
+        by: by.parse().expect("a process"),
+        call: call.parse().expect("a call"),
+        sequence: sequence.parse().ok(),
+        of: of.to_string(),
+        name: name.to_string(),
+        length: length.parse().expect("a length"),
+        open: open.parse().expect("a count"),
+    }
+}
+
+/// `root`, in hex.
+pub(crate) fn hex(root: Option<&pb::Uuid>) -> String {
+    let bytes = root.map(|root| root.value.to_vec()).unwrap_or_default();
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+// ---------------------------------------------------------------- the process
+
+/// `text`, all that the file `path` holds from here on.
+fn writes(path: &Path, text: &str) {
+    let written = fs().write_atomic(path, text.as_bytes(), Perms::Exact(Mode::FILE));
+    written.expect("written");
+}
+
+/// Appends `line` to its file `name`.
+fn appends(name: &str, line: &str) {
+    let file = fs().open(&shared(name), Open::Append(Mode::FILE));
+    let written = file.and_then(|mut file| file.write_all(format!("{line}\n").as_bytes()));
+    written.expect("written");
+}
+
+/// Its file `name`.
+fn shared(name: &str) -> PathBuf {
+    PathBuf::from(std::env::var(SHARED).expect("a child")).with_extension(name)
+}
+
+/// How many calls are open.
+static OPEN: AtomicUsize = AtomicUsize::new(0);
+
+/// One call to it, and how it breaks off, if it is to.
+struct Call {
+    number: usize,
+    breaks: Option<Breaks>,
+    parts: usize,
+}
+
+impl Call {
+    fn begins() -> Call {
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        OPEN.fetch_add(1, Ordering::SeqCst);
+        let breaks = fs().read_to_string(&shared(BREAKS)).ok();
+        Call {
+            number: CALLS.fetch_add(1, Ordering::SeqCst),
+            breaks: breaks.map(|text| Breaks::read(&text)),
+            parts: 0,
+        }
+    }
+
+    /// It was given `payload`, the event at `sequence` if it is one, of the stream
+    /// rooted at `of`.
+    fn given(&mut self, sequence: Option<u64>, of: &str, payload: &Any) {
+        let (by, call) = (std::process::id(), self.number);
+        let sequence = sequence.map_or("-".to_string(), |at| at.to_string());
+        let name = name_of(payload);
+        let length = payload.value.len();
+        let open = OPEN.load(Ordering::SeqCst);
+        let line = format!("{by} {call} {sequence} {of} {name} {length} {open}");
+        appends(LOG, &line);
+        self.parts += 1;
+        let breaks = self.breaks.take();
+        self.breaks = breaks.filter(|breaks| breaks.of.as_deref().is_none_or(|one| one == of));
+        if self.breaks_off(When::Given(self.parts)) {
+            std::process::exit(7);
+        }
+    }
+
+    /// It was given everything: `answer`, and, where the call is to break off
+    /// within it, only so many of its messages.
+    fn answers<T>(mut self, mut answer: Vec<T>) -> Response<Vec<T>> {
+        if self.breaks_off(When::Everything) {
+            std::process::exit(7);
+        }
+        let begun = match self.breaks.as_ref().map(|breaks| breaks.when) {
+            Some(When::Answered(begun)) => begun,
+            _ => return Response::new(answer),
+        };
+        self.breaks_off(When::Answered(begun));
+        answer.truncate(begun);
+        let mut response = Response::new(answer);
+        response.extensions_mut().insert(Unclosed);
+        response
+    }
+
+    /// Whether it breaks off `now`, which it then has done, if it was to once.
+    fn breaks_off(&mut self, now: When) -> bool {
+        let breaks = self.breaks.take_if(|breaks| breaks.when == now);
+        if breaks.as_ref().is_some_and(|breaks| !breaks.each) {
+            fs().remove_file(&shared(BREAKS)).expect("removed");
+        }
+        breaks.is_some()
+    }
+}
+
+impl Drop for Call {
+    fn drop(&mut self) {
+        OPEN.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Resolves once as many calls are open as are to be ([`GATHERS`]), which ends the
+/// process if it is said to.
+async fn gathered() {
+    while let Ok(text) = fs().read_to_string(&shared(GATHERS)) {
+        let (many, ends) = text.split_once(' ').expect("a count, and whether it ends");
+        if OPEN.load(Ordering::SeqCst) >= many.parse().expect("a count") {
+            let _ = fs().remove_file(&shared(GATHERS));
+            if ends == "true" {
+                std::process::exit(7);
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+    }
+    let two = OPEN.load(Ordering::SeqCst) > 1;
+    if two && fs().exists(&shared(ONE_ONLY)).expect("it says") {
+        std::process::exit(7);
+    }
+}
+
+fn name_of(payload: &Any) -> &str {
+    payload.type_url.rsplit('/').next().unwrap_or_default()
+}
+
+fn any(name: &str, value: Value) -> Any {
+    Any {
+        type_url: format!("type.googleapis.com/{name}"),
+        value,
+    }
+}
+
+/// The event of `page`, and where it is.
+fn event_of(page: EventPage) -> (Option<u64>, Any) {
+    let sequence = page.sequence.map(|at| at.sequence);
+    match page.body {
+        Some(event_page::Body::Event(event)) => (sequence, event),
+        _ => (sequence, Any::default()),
+    }
+}
+
+/// The child's entry: a no-op unless this run is one.
+#[test]
+fn entry() {
+    if std::env::var_os(SHARED).is_none() {
+        return;
+    }
+    if fs().exists(&shared(AWAY)).expect("it says") {
+        std::process::exit(3);
+    }
+    std::thread::spawn(|| {
+        let _ = std::io::copy(&mut std::io::stdin(), &mut std::io::sink());
+        std::process::exit(0);
+    });
+    let runtime = tokio::runtime::Runtime::new().expect("a runtime");
+    runtime.block_on(serves());
+}
+
+/// Its services on the socket that its host names, until it ends.
+async fn serves() {
+    let socket = std::env::var("ANGZARR_SOCKET").expect("its host names a socket");
+    let _ = fs().remove_file(Path::new(&socket));
+    let connections = Connections(UnixListener::bind(&socket).expect("it listens"));
+    let (reporter, health) = tonic_health::server::health_reporter();
+    for service in [LIVENESS_SERVICE, READINESS_SERVICE] {
+        let serving = tonic_health::ServingStatus::Serving;
+        reporter.set_service_status(service, serving).await;
+    }
+    let mut server = tonic::transport::Server::builder()
+        .layer(tower::util::MapResponseLayer::new(unclosed))
+        .add_service(health)
+        .add_service(component::ComponentServiceServer::new(Logic));
+    const ANY_SIZE: usize = usize::MAX;
+    server = match kind() {
+        ComponentKindConfig::Aggregate => server.add_service(
+            commands::CommandHandlerServiceServer::new(Logic).max_decoding_message_size(ANY_SIZE),
+        ),
+        ComponentKindConfig::Policy => server.add_service(policy::PolicyServiceServer::new(Logic)),
+        ComponentKindConfig::Projector => {
+            server.add_service(projector::ProjectorServiceServer::new(Logic))
+        }
+        ComponentKindConfig::Upcaster => server.add_service(
+            upcaster::UpcasterServiceServer::new(Logic).max_decoding_message_size(ANY_SIZE),
+        ),
+    };
+    let served = server.serve_with_incoming(connections).await;
+    served.expect("it serves until it ends");
+}
+
+fn kind() -> ComponentKindConfig {
+    use ComponentKindConfig::{Aggregate, Policy, Projector, Upcaster};
+    let kind = std::env::var(KIND).expect("a kind");
+    let kinds = [Aggregate, Policy, Projector, Upcaster];
+    let kind = kinds.into_iter().find(|one| one.as_str() == kind);
+    kind.expect("one of them")
+}
+
+/// The connections to its socket.
+struct Connections(UnixListener);
+
+impl Stream for Connections {
+    type Item = std::io::Result<UnixStream>;
+
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        self.0
+            .poll_accept(cx)
+            .map(|accepted| Some(accepted.map(|(connection, _)| connection)))
+    }
+}
+
+/// Marks an answer whose call is over without the status that closes it.
+#[derive(Clone, Copy)]
+struct Unclosed;
+
+/// `response`, its closing status withheld where it is marked [`Unclosed`].
+fn unclosed(response: http::Response<tonic::body::Body>) -> http::Response<tonic::body::Body> {
+    match response.extensions().get::<Unclosed>() {
+        Some(Unclosed) => response.map(|body| tonic::body::Body::new(Withheld(body))),
+        None => response,
+    }
+}
+
+struct Withheld(tonic::body::Body);
+
+impl Body for Withheld {
+    type Data = Bytes;
+    type Error = Status;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<http_body::Frame<Bytes>, Status>>> {
+        let frame = std::task::ready!(Pin::new(&mut self.0).poll_frame(cx));
+        let closes = matches!(&frame, Some(Ok(frame)) if frame.is_trailers());
+        Poll::Ready(frame.filter(|_| !closes))
+    }
+}
+
+/// The business logic of whatever it is.
+struct Logic;
+
+const RULES_VERSION: &str = "1";
+
+/// The aggregate's decision on `payload`: the event that it takes it as.
+fn decided(payload: &Any) -> cpb::Accepted {
+    let takes = TAKES
+        .iter()
+        .find(|(taken, _)| message(taken) == name_of(payload));
+    let (_, event) = takes.expect("a message of the order's");
+    cpb::Accepted {
+        events: vec![any(event, payload.value.clone())],
+        state: None,
+    }
+}
+
+/// Everything of `parts`, each written down as it comes; `of` says what it is.
+async fn everything<T>(
+    mut parts: Streaming<T>,
+    mut of: impl FnMut(T) -> (Option<u64>, String, Any),
+) -> Result<(Call, Vec<(Option<u64>, Any)>), Status> {
+    let mut call = Call::begins();
+    let mut given = Vec::new();
+    while let Some(part) = parts.message().await? {
+        let (sequence, root, payload) = of(part);
+        call.given(sequence, &root, &payload);
+        given.push((sequence, payload));
+    }
+    gathered().await;
+    Ok((call, given))
+}
+
+/// Its only answer.
+fn only<T>(answers: Response<Vec<T>>) -> Response<T> {
+    answers.map(|mut answers| answers.pop().expect("one answer"))
+}
+
+/// The stream that `event` says it is of: an upcaster is told of none, so an old form
+/// that a scenario tells apart holds its stream's root.
+fn marked(event: &Any) -> String {
+    match event.value.len() {
+        16 => hex(Some(&pb::Uuid {
+            value: event.value.clone().into(),
+        })),
+        _ => none(),
+    }
+}
+
+fn none() -> String {
+    "-".to_string()
+}
+
+#[tonic::async_trait]
+impl commands::CommandHandlerService for Logic {
+    async fn handle(
+        &self,
+        request: Request<Streaming<cpb::HandleRequest>>,
+    ) -> Result<Response<cpb::HandleResponse>, Status> {
+        use cpb::handle_request::Part;
+        let part = |part: cpb::HandleRequest| match part.part.expect("a part") {
+            Part::Event(page) | Part::Window(page) => {
+                let (sequence, event) = event_of(page);
+                (sequence, none(), event)
+            }
+            Part::Snapshot(_) => (None, none(), Any::default()),
+            Part::Command(given) => {
+                let book = given.command.expect("a command");
+                let page = book.page.expect("a page");
+                let root = hex(book.cover.unwrap_or_default().root.as_ref());
+                (None, root, page.payload.expect("a payload"))
+            }
+        };
+        let (call, given) = everything(request.into_inner(), part).await?;
+        let (_, command) = given.last().expect("a command");
+        Ok(only(call.answers(vec![cpb::HandleResponse {
+            answer: Some(cpb::handle_response::Answer::Accepted(decided(command))),
+            rules_version: RULES_VERSION.to_string(),
+            serialization: None,
+        }])))
+    }
+
+    async fn record(
+        &self,
+        request: Request<Streaming<cpb::RecordRequest>>,
+    ) -> Result<Response<cpb::RecordResponse>, Status> {
+        use cpb::record_request::Part;
+        let part = |part: cpb::RecordRequest| match part.part.expect("a part") {
+            Part::Event(page) => {
+                let (sequence, event) = event_of(page);
+                (sequence, none(), event)
+            }
+            Part::Snapshot(_) => (None, none(), Any::default()),
+            Part::Fact(given) => {
+                let book = given.fact.expect("a fact");
+                let page = book.page.expect("a page");
+                let root = hex(book.cover.unwrap_or_default().root.as_ref());
+                (None, root, page.payload.expect("a payload"))
+            }
+        };
+        let (call, given) = everything(request.into_inner(), part).await?;
+        let (_, fact) = given.last().expect("a fact");
+        Ok(only(call.answers(vec![cpb::RecordResponse {
+            accepted: Some(decided(fact)),
+            rules_version: RULES_VERSION.to_string(),
+            serialization: None,
+        }])))
+    }
+}
+
+/// The one event of `book`, a projector's or a policy's.
+fn one_event(book: Option<pb::EventBook>) -> (Option<u64>, String, Any) {
+    let mut book = book.expect("a book");
+    let page = book.pages.pop().expect("an event");
+    let root = hex(book.cover.unwrap_or_default().root.as_ref());
+    let (sequence, event) = event_of(page);
+    (sequence, root, event)
+}
+
+#[tonic::async_trait]
+impl projector::ProjectorService for Logic {
+    async fn project(
+        &self,
+        request: Request<Streaming<cpb::ProjectRequest>>,
+    ) -> Result<Response<cpb::ProjectResponse>, Status> {
+        let event = |request: cpb::ProjectRequest| one_event(request.events);
+        let (call, _) = everything(request.into_inner(), event).await?;
+        Ok(only(call.answers(vec![cpb::ProjectResponse::default()])))
+    }
+}
+
+#[tonic::async_trait]
+impl policy::PolicyService for Logic {
+    async fn react(
+        &self,
+        request: Request<Streaming<cpb::ReactRequest>>,
+    ) -> Result<Response<cpb::ReactResponse>, Status> {
+        let event = |request: cpb::ReactRequest| one_event(request.events);
+        let (call, _) = everything(request.into_inner(), event).await?;
+        Ok(only(call.answers(vec![cpb::ReactResponse::default()])))
+    }
+
+    async fn handle_refusal(
+        &self,
+        _: Request<Streaming<pb::RefusedCommand>>,
+    ) -> Result<Response<cpb::HandleRefusalResponse>, Status> {
+        Err(Status::internal("it sends nothing that could be refused"))
+    }
+}
+
+type Upcast = tokio_stream::Iter<std::vec::IntoIter<Result<cpb::UpcastResponse, Status>>>;
+
+#[tonic::async_trait]
+impl upcaster::UpcasterService for Logic {
+    type UpcastStream = Upcast;
+
+    async fn upcast(
+        &self,
+        request: Request<Streaming<cpb::UpcastRequest>>,
+    ) -> Result<Response<Upcast>, Status> {
+        use cpb::upcast_request::Input;
+        let input = |request: cpb::UpcastRequest| match request.input.expect("an input") {
+            Input::Event(page) => {
+                let (sequence, event) = event_of(page);
+                (sequence, marked(&event), event)
+            }
+            Input::LonePayload(payload) => (None, none(), payload),
+        };
+        let (call, given) = everything(request.into_inner(), input).await?;
+        let answers = given.into_iter().map(|(sequence, payload)| {
+            assert_eq!(name_of(&payload), OLD, "only old forms are sent");
+            let sequence = sequence.expect("an event's place");
+            Ok(cpb::UpcastResponse {
+                key: Some(cpb::upcast_response::Key::Sequence(pb::Sequence::at(
+                    sequence,
+                ))),
+                payload: Some(any(NEW, payload.value)),
+                serialization: None,
+            })
+        });
+        Ok(call.answers(answers.collect()).map(tokio_stream::iter))
+    }
+}
+
+#[tonic::async_trait]
+impl component::ComponentService for Logic {
+    async fn describe(
+        &self,
+        _: Request<DescribeRequest>,
+    ) -> Result<Response<pb::ComponentDescriptor>, Status> {
+        let name = std::env::var(NAME).expect("a name");
+        let input_aggregates = vec!["order".to_string()];
+        let kind = match kind() {
+            ComponentKindConfig::Aggregate => Kind::Aggregate(order()),
+            ComponentKindConfig::Projector => {
+                Kind::Projector(pb::ProjectorDescriptor { input_aggregates })
+            }
+            ComponentKindConfig::Policy => Kind::Policy(pb::PolicyDescriptor {
+                input_aggregates,
+                sends: Vec::new(),
+                shared_facts: Vec::new(),
+            }),
+            ComponentKindConfig::Upcaster => Kind::Upcaster(pb::UpcasterDescriptor {
+                component: name.clone(),
+                rules: vec![pb::UpcastRule {
+                    from_type: OLD.to_string(),
+                    to_type: NEW.to_string(),
+                }],
+            }),
+        };
+        Ok(Response::new(pb::ComponentDescriptor {
+            name,
+            rules_version: RULES_VERSION.to_string(),
+            kind: Some(kind),
+        }))
+    }
+}
+
+fn order() -> pb::AggregateDescriptor {
+    let takes = |facts: bool| {
+        let of_kind = move |(taken, _): &&(&str, &str)| (*taken == FACT) == facts;
+        TAKES.iter().filter(of_kind)
+    };
+    let commands = takes(false).map(|(command, event)| pb::CommandDescriptor {
+        type_name: message(command),
+        emits: vec![event.to_string()],
+        ..Default::default()
+    });
+    let facts = takes(true).map(|(fact, event)| pb::FactDescriptor {
+        type_name: message(fact),
+        emits: vec![event.to_string()],
+    });
+    let events = TAKES.iter().filter(|(_, event)| *event != OLD);
+    pb::AggregateDescriptor {
+        aggregate: "order".to_string(),
+        state: Some(pb::StateDescriptor {
+            type_name: "orders.v1.Order".to_string(),
+        }),
+        commands: commands.collect(),
+        facts: facts.collect(),
+        events: events
+            .map(|(_, event)| pb::EventDescriptor {
+                type_name: event.to_string(),
+                ..Default::default()
+            })
+            .collect(),
+    }
+}

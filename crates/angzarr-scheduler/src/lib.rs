@@ -65,11 +65,9 @@
 //! # An application's protos
 //!
 //! They import the scheduler's, for `ArmAlarm`, `CancelAlarm` and `RecordAlarm`.
-//! Cargo hands the build script of a crate that depends on this one the
-//! directory to import it from, in `DEP_ANGZARR_SCHEDULER_PROTO_DIR`. The
-//! package's types are this crate's: its wire types [`wire`] (angzarr-build's
-//! `wire_with` and the `wire` paths of `markup_domain_with`), its domain types
-//! [`domain`] (the `domain` paths).
+//! A crate that depends on this one and generates its code by
+//! `angzarr_build::generate()` finds the file, and takes its types from this
+//! crate's [`wire`] and [`domain`], with nothing said.
 //!
 //! # Dependencies
 //!
@@ -80,22 +78,7 @@
 //!
 //! [durable timer]: https://github.com/angzarr-io/angzarr/blob/main/docs/prior-art.md#durable-timer
 
-/// The scheduler's wire types, generated from its proto.
-pub mod wire {
-    include!(concat!(env!("OUT_DIR"), "/io.angzarr.scheduler.v1.rs"));
-}
-/// The scheduler's domain layer, generated from its proto: its messages as an
-/// application's policies and aggregates hold them.
-pub mod domain {
-    include!(concat!(
-        env!("OUT_DIR"),
-        "/io.angzarr.scheduler.v1.domain.rs"
-    ));
-}
-/// Each component's generated descriptor.
-mod descriptors {
-    include!(concat!(env!("OUT_DIR"), "/angzarr-descriptors.rs"));
-}
+angzarr_embedded::include_generated!();
 
 mod clock;
 mod delivery;

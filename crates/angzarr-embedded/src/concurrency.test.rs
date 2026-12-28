@@ -24,7 +24,7 @@ use std::sync::{Barrier, Mutex};
 
 use angzarr_router::cpb::CommandHandlerService;
 use angzarr_router::cpb::{
-    handle_response, Accepted, HandleRequest, HandleResponse, RecordRequest, RecordResponse,
+    handle_response, Accepted, HandleCall, HandleResponse, RecordCall, RecordResponse,
 };
 use angzarr_router::error::{Code, CodedError};
 use angzarr_router::send::BoxFuture;
@@ -90,14 +90,14 @@ impl Racing {
 impl CommandHandlerService for &'static Racing {
     fn handle<'a>(
         &'a self,
-        request: &'a HandleRequest,
+        request: &'a HandleCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<HandleResponse, CodedError>> {
         Box::pin(async move {
             if self.dispatched.fetch_add(1, Ordering::SeqCst) < RACERS {
                 self.barrier.wait();
             }
-            let seen = request.history.as_ref().map_or(0, |e| e.pages.len());
+            let seen = request.history.pages.len();
             self.saw.lock().unwrap().push(seen);
             Ok(HandleResponse {
                 answer: Some(handle_response::Answer::Accepted(Accepted {
@@ -105,13 +105,14 @@ impl CommandHandlerService for &'static Racing {
                     state: None,
                 })),
                 rules_version: "till-1".to_string(),
+                serialization: None,
             })
         })
     }
 
     fn record<'a>(
         &'a self,
-        _request: &'a RecordRequest,
+        _request: &'a RecordCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<RecordResponse, CodedError>> {
         Box::pin(async move { unreachable!("the till takes no facts") })

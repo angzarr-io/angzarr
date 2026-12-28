@@ -13,6 +13,7 @@ fn event(sequence: u64) -> EventPage {
         sequence: Some(Sequence::at(sequence)),
         meta: None,
         body: Some(event_page::Body::Event(Any::default())),
+        serialization: None,
     }
 }
 

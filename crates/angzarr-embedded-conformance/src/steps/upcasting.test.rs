@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use angzarr_embedded::angzarr_router::cpb::{
-    self, upcast_request, upcasted, UpcastRequest, UpcastResponse,
+    self, upcast_request, upcast_response, UpcastCall, UpcastRequest, UpcastResponse,
 };
 use angzarr_embedded::angzarr_router::error::{Code, CodedError};
 use angzarr_embedded::angzarr_router::send::BoxFuture;
@@ -24,6 +24,7 @@ use angzarr_embedded::{log, Answer, Any, Input, Registry, UpcastError, UpcasterR
 use crate::tests::answer::status;
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::business::{Delivered, Rule};
+use crate::tests::business_process;
 use crate::tests::policy::{bare, internal, locked};
 use crate::tests::projecting::run_inline;
 use crate::tests::world::{package, Coordinator};
@@ -130,8 +131,8 @@ pub(crate) struct Sidecar {
     pub(crate) fault: Option<Fault>,
     pub(crate) answers: BTreeMap<String, String>,
     pub(crate) keying: Keying,
-    pub(crate) requests: Vec<UpcastRequest>,
-    pub(crate) undescribed_requests: Vec<UpcastRequest>,
+    pub(crate) requests: Vec<UpcastCall>,
+    pub(crate) undescribed_requests: Vec<UpcastCall>,
     pub(crate) described: usize,
 }
 
@@ -181,71 +182,88 @@ impl Sidecar {
         }
     }
 
-    /// The answer to `request`, keyed as the script says.
-    fn answer(&self, request: &UpcastRequest) -> UpcastResponse {
-        let keyed = |sequence: u64, payload: &Any| cpb::Upcasted {
-            key: Some(upcasted::Key::Sequence(Sequence::at(sequence))),
+    /// `payload`, answered under `key`.
+    fn answered(&self, key: upcast_response::Key, payload: &Any) -> UpcastResponse {
+        UpcastResponse {
+            key: Some(key),
             payload: Some(self.upcast_one(payload)),
-        };
-        let pages = match &request.input {
-            None => Vec::new(),
-            Some(upcast_request::Input::LonePayload(payload)) => vec![cpb::Upcasted {
-                key: Some(upcasted::Key::NoSequence(cpb::NoSequence {})),
-                payload: Some(self.upcast_one(payload)),
-            }],
-            Some(upcast_request::Input::Pages(pages)) => {
-                let events: Vec<(u64, Any)> = pages
-                    .events
-                    .iter()
-                    .filter_map(|p| {
-                        angzarr_embedded::angzarr_router::page_event(p)
-                            .map(|e| (p.plain_sequence(), e.clone()))
-                    })
-                    .collect();
-                let by = |sequence: u64| events.iter().find(|(s, _)| *s == sequence).cloned();
-                let mut answer: Vec<cpb::Upcasted> = match &self.keying {
-                    Keying::InOrder(order) => order
-                        .iter()
-                        .filter_map(|s| by(*s))
-                        .map(|(s, e)| keyed(s, &e))
-                        .collect(),
-                    Keying::Exactly(entries) => (entries.iter())
-                        .map(|(s, name)| (s, name, events[0].1.type_url.rsplit_once('.')))
-                        .map(|(s, name, url)| cpb::Upcasted {
-                            key: Some(upcasted::Key::Sequence(Sequence::at(*s))),
-                            payload: Some(Any {
-                                type_url: format!("{}.{name}", url.expect("a type").0),
-                                value: Default::default(),
-                            }),
-                        })
-                        .collect(),
-                    Keying::Without(one) => (events.iter())
-                        .filter(|(s, _)| s != one)
-                        .map(|(s, e)| keyed(*s, e))
-                        .collect(),
-                    _ => events.iter().map(|(s, e)| keyed(*s, e)).collect(),
-                };
-                if let Keying::Extra(sequence) = &self.keying {
-                    answer.push(keyed(*sequence, &Any::default()));
-                }
-                answer
-            }
-        };
-        UpcastResponse { pages }
+            serialization: None,
+        }
     }
+
+    /// The answers to `call`, keyed as the script says.
+    fn answer(&self, call: &UpcastCall) -> Vec<UpcastResponse> {
+        if let [UpcastRequest {
+            input: Some(upcast_request::Input::LonePayload(payload)),
+            ..
+        }] = &call.payloads[..]
+        {
+            let key = upcast_response::Key::NoSequence(cpb::NoSequence {});
+            return vec![self.answered(key, payload)];
+        }
+        let keyed = |sequence: u64, payload: &Any| {
+            self.answered(
+                upcast_response::Key::Sequence(Sequence::at(sequence)),
+                payload,
+            )
+        };
+        let events: Vec<(u64, Any)> = events(call)
+            .filter_map(|page| {
+                let event = angzarr_embedded::angzarr_router::page_event(page)?;
+                Some((page.plain_sequence(), event.clone()))
+            })
+            .collect();
+        let by = |sequence: u64| events.iter().find(|(s, _)| *s == sequence).cloned();
+        let mut answer: Vec<UpcastResponse> = match &self.keying {
+            Keying::InOrder(order) => (order.iter())
+                .filter_map(|s| by(*s))
+                .map(|(s, e)| keyed(s, &e))
+                .collect(),
+            Keying::Exactly(entries) => (entries.iter())
+                .map(|(s, name)| (s, name, events[0].1.type_url.rsplit_once('.')))
+                .map(|(s, name, url)| UpcastResponse {
+                    key: Some(upcast_response::Key::Sequence(Sequence::at(*s))),
+                    payload: Some(Any {
+                        type_url: format!("{}.{name}", url.expect("a type").0),
+                        value: Default::default(),
+                    }),
+                    serialization: None,
+                })
+                .collect(),
+            Keying::Without(one) => (events.iter())
+                .filter(|(s, _)| s != one)
+                .map(|(s, e)| keyed(*s, e))
+                .collect(),
+            _ => events.iter().map(|(s, e)| keyed(*s, e)).collect(),
+        };
+        if let Keying::Extra(sequence) = &self.keying {
+            answer.push(keyed(*sequence, &Any::default()));
+        }
+        answer
+    }
+}
+
+/// The events of `call`, in its order.
+fn events(call: &UpcastCall) -> impl Iterator<Item = &EventPage> {
+    (call.payloads.iter()).filter_map(|sent| match &sent.input {
+        Some(upcast_request::Input::Event(page)) => Some(page),
+        _ => None,
+    })
 }
 
 impl angzarr_embedded::angzarr_router::cpb::UpcasterService for Port {
     fn upcast<'a>(
         &'a self,
-        request: &'a UpcastRequest,
+        call: &'a UpcastCall,
         _deadline: angzarr_embedded::angzarr_router::Deadline,
-    ) -> BoxFuture<'a, Result<UpcastResponse, angzarr_embedded::angzarr_router::error::CodedError>>
-    {
+    ) -> BoxFuture<
+        'a,
+        Result<Vec<UpcastResponse>, angzarr_embedded::angzarr_router::error::CodedError>,
+    > {
         let mut sidecar = locked(&self.0);
-        sidecar.requests.push(request.clone());
+        sidecar.requests.push(call.clone());
         if sidecar.disconnected {
-            sidecar.undescribed_requests.push(request.clone());
+            sidecar.undescribed_requests.push(call.clone());
         }
         let answer = match sidecar.down {
             true => Err(CodedError::new(
@@ -253,7 +271,7 @@ impl angzarr_embedded::angzarr_router::cpb::UpcasterService for Port {
                 "sidecar-unreachable",
                 [],
             )),
-            false => Ok(sidecar.answer(request)),
+            false => Ok(sidecar.answer(call)),
         };
         Box::pin(std::future::ready(answer))
     }
@@ -358,7 +376,10 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(r"^the (?:command|fact) is accepted$", |w, _| {
-        accepted(w);
+        match w.children {
+            Some(_) => business_process::is_accepted(w),
+            None => accepted(w),
+        }
         done()
     }),
     then(r#"^nothing is recorded on order "([\w-]+)"$"#, |w, c| {
@@ -643,16 +664,21 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         r"^the upcaster is given that payload alone, with no page and no sequence, and its answer is marked as having no sequence$",
         |w, _| {
             let sidecar = w.sidecar("order");
-            let [request] = &sidecar.requests[..] else {
+            let [call] = &sidecar.requests[..] else {
                 panic!("asked once: {:?}", sidecar.requests);
             };
-            let given = matches!(request.input, Some(upcast_request::Input::LonePayload(_)));
-            assert!(given, "{request:?}");
-            let answer = sidecar.answer(request);
-            let [one] = &answer.pages[..] else {
+            let [UpcastRequest {
+                input: Some(upcast_request::Input::LonePayload(_)),
+                ..
+            }] = &call.payloads[..]
+            else {
+                panic!("a payload alone: {call:?}");
+            };
+            let answer = sidecar.answer(call);
+            let [one] = &answer[..] else {
                 panic!("one answer: {answer:?}");
             };
-            let unsequenced = Some(upcasted::Key::NoSequence(cpb::NoSequence {}));
+            let unsequenced = Some(upcast_response::Key::NoSequence(cpb::NoSequence {}));
             assert_eq!(one.key, unsequenced, "{one:?}");
             done()
         },
@@ -891,6 +917,7 @@ fn read_through(
                 value: Default::default(),
             })),
             meta: None,
+            serialization: None,
         })
         .collect();
     let registry = w.registry();
@@ -1080,10 +1107,7 @@ async fn no_command_reaches(w: &mut Coordinator, aggregate: String) {
 fn asked_only(w: &mut Coordinator, sequence: u64) {
     let requests = w.sidecar("order").requests.clone();
     let asked: Vec<u64> = (requests.iter())
-        .flat_map(|request| match &request.input {
-            Some(upcast_request::Input::Pages(pages)) => pages.events.clone(),
-            _ => Vec::new(),
-        })
+        .flat_map(events)
         .map(|page| page.plain_sequence())
         .collect();
     assert!(!asked.is_empty(), "{requests:?}");

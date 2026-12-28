@@ -362,7 +362,9 @@ fn a_refusal_is_an_ok_answer_through_the_edge() {
     let session = block_on(coordinator.open(Arrival::Loopback, None)).unwrap();
     let answer = block_on(session.handle(command_of("table", 1, REFUSED, 1))).unwrap();
     assert_eq!(
-        answer.refused().map(|any| any.type_url.as_str()),
+        answer
+            .refused()
+            .map(|refusal| refusal.payload.type_url.as_str()),
         Some(REFUSED)
     );
     let synced =

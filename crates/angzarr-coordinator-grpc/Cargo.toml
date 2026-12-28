@@ -53,8 +53,8 @@ tokio = { version = "1", features = ["net", "rt", "sync", "time"] }
 # The listeners as streams of connections, for tonic's server.
 tokio-stream = { version = "0.1", features = ["net"] }
 # The server, its router (the services are added to it) and its codegen
-# re-exports; no TLS, no client channel.
-tonic = { version = "0.14", default-features = false, features = ["codegen", "router", "server"] }
+# re-exports; no TLS. Of its client, the endpoint that `Keepalive` is set on.
+tonic = { version = "0.14", default-features = false, features = ["channel", "codegen", "router", "server"] }
 # The grpc.health.v1 service.
 tonic-health = "0.14"
 # A response body leased for as long as it lives (tonic's own body trait,
@@ -82,8 +82,9 @@ test-dir.workspace = true
 # A UDS client: tonic's channel over a connector, whose stream hyper reads
 # through its own IO traits (hyper-util's adapter).
 hyper-util = { version = "0.1", features = ["tokio"] }
-# The limits' tests bound every wait (time) and speak raw HTTP/2 (io-util).
-tokio = { version = "1", features = ["io-util", "macros", "rt-multi-thread", "time"] }
+# The limits' tests bound every wait (time) and speak raw HTTP/2 (io-util);
+# keepalive's move the time (test-util).
+tokio = { version = "1", features = ["io-util", "macros", "rt-multi-thread", "test-util", "time"] }
 tonic = { version = "0.14", default-features = false, features = ["channel", "codegen", "router", "server"] }
 # The probe service's message and codec.
 prost = "0.14"

@@ -16,7 +16,7 @@ use angzarr_embedded::{
 };
 
 use crate::adapters;
-use crate::domain::*;
+use crate::domain::surface::v1::*;
 use crate::fixtures::*;
 
 pub(crate) const ENDS: [&str; 2] = ["io.angzarr.v1.StreamDeleted", "io.angzarr.v1.StreamEnded"];
@@ -131,6 +131,7 @@ impl Over {
                     meta: None,
                     sequence: Some(Sequence::at(next)),
                     body: Some(event_page::Body::MetaEvent(MetaEvent { kind })),
+                    serialization: None,
                 }];
                 let write = Write::append(&cover.aggregate, stream, next, &page);
                 store.write(write).await.unwrap();

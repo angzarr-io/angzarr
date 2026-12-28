@@ -118,7 +118,6 @@ fn descriptor(name: &str, state_type: &str) -> ComponentDescriptor {
             facts: vec![FactDescriptor {
                 type_name: SEAT_RELEASED[1..].to_string(),
                 emits: vec![SEAT_RELEASED[1..].to_string()],
-                ..FactDescriptor::default()
             }],
             ..AggregateDescriptor::default()
         })),
@@ -139,17 +138,15 @@ fn seating(x: &str) -> CommandDescriptor {
 }
 
 /// The payload of a command.
-fn input(req: &cpb::HandleRequest) -> Any {
-    (req.command.as_ref())
-        .and_then(|c| c.page.as_ref())
+fn input(req: &cpb::HandleCall) -> Any {
+    (req.command.page.as_ref())
         .and_then(|p| p.payload.clone())
         .unwrap_or_default()
 }
 
 /// The payload of a fact.
-fn fact_input(req: &cpb::RecordRequest) -> Any {
-    (req.fact.as_ref())
-        .and_then(|f| f.page.as_ref())
+fn fact_input(req: &cpb::RecordCall) -> Any {
+    (req.fact.page.as_ref())
         .and_then(|p| p.payload.clone())
         .unwrap_or_default()
 }
@@ -161,6 +158,7 @@ fn one_event(payload: Any, rules_version: &str) -> cpb::HandleResponse {
             state: None,
         })),
         rules_version: rules_version.to_string(),
+        serialization: None,
     }
 }
 
@@ -171,7 +169,7 @@ struct Table;
 impl CommandHandlerService for Table {
     fn handle<'a>(
         &'a self,
-        req: &'a cpb::HandleRequest,
+        req: &'a cpb::HandleCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
         Box::pin(async move {
@@ -183,7 +181,7 @@ impl CommandHandlerService for Table {
 
     fn record<'a>(
         &'a self,
-        req: &'a cpb::RecordRequest,
+        req: &'a cpb::RecordCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
         Box::pin(async move {
@@ -193,6 +191,7 @@ impl CommandHandlerService for Table {
                     state: None,
                 }),
                 rules_version: "Table-1".to_string(),
+                serialization: None,
             })
         })
     }
@@ -209,7 +208,7 @@ const INSUFFICIENT: &str = "/test.wallet.v1.Insufficient";
 impl CommandHandlerService for Wallet {
     fn handle<'a>(
         &'a self,
-        req: &'a cpb::HandleRequest,
+        req: &'a cpb::HandleCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
         Box::pin(async move {
@@ -217,6 +216,7 @@ impl CommandHandlerService for Wallet {
                 return Ok(cpb::HandleResponse {
                     answer: Some(cpb::handle_response::Answer::Refused(any(INSUFFICIENT))),
                     rules_version: "Wallet-1".to_string(),
+                    serialization: None,
                 });
             }
             Ok(one_event(any(HELD), "Wallet-1"))
@@ -225,7 +225,7 @@ impl CommandHandlerService for Wallet {
 
     fn record<'a>(
         &'a self,
-        _: &'a cpb::RecordRequest,
+        _: &'a cpb::RecordCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
         Box::pin(async move { unreachable!("the wallet takes no facts") })

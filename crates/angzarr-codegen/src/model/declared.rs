@@ -11,9 +11,9 @@ use prost_reflect::{
     Value,
 };
 
-use angzarr_proto::v1::{ConflictMode, RootKind};
+use angzarr_proto::v1::ConflictMode;
 
-use super::{ANY, ComponentKind, Root, UUID};
+use super::{ANY, ComponentKind, Root, RootKind, UUID};
 use crate::error::MarkupError;
 
 const COMPONENT: &str = "io.angzarr.v1.component";

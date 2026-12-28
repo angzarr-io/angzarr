@@ -4,17 +4,6 @@
 //! domain layer is public: the wiring crate's policies name its events and
 //! inputs there, and nothing else of this crate.
 
-pub mod wire {
-    include!(concat!(env!("OUT_DIR"), "/wiring.scheduler.v1.rs"));
-}
-pub mod domain {
-    include!(concat!(env!("OUT_DIR"), "/wiring.scheduler.v1.domain.rs"));
-}
-include!(concat!(env!("OUT_DIR"), "/angzarr-adapters.rs"));
-/// Its generated ComponentDescriptor (decision 14.42).
-pub mod descriptors {
-    include!(concat!(env!("OUT_DIR"), "/angzarr-descriptors.rs"));
-}
-include!(concat!(env!("OUT_DIR"), "/angzarr-register.rs"));
+angzarr_embedded::include_generated!();
 
 pub mod default_scheduler;

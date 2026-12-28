@@ -2,8 +2,9 @@
 //! each type's chain, routed by the upcaster's description, with strict
 //! decoding.
 use crate::angzarr_router::cpb::{
-    self, upcast_request, upcasted, UpcastRequest, UpcastResponse, Upcasted,
+    self, upcast_request, upcast_response, UpcastCall, UpcastRequest, UpcastResponse,
 };
+use crate::angzarr_router::error::CodedError;
 use crate::toys::prelude::*;
 use crate::v1::{event_page, EventMeta, EventPage};
 use crate::Settings;
@@ -36,6 +37,7 @@ fn page(sequence: u64, payload: crate::Any) -> EventPage {
             rules_version: "v2".to_string(),
         }),
         sequence: Some(crate::v1::Sequence::at(sequence)),
+        serialization: None,
     }
 }
 
@@ -99,7 +101,6 @@ fn upcast_through(
     ready(angzarr_coordinator_base::upcast_pages(
         port,
         &routes(),
-        "account",
         std::borrow::Cow::Borrowed(pages),
     ))
     .map(std::borrow::Cow::into_owned)
@@ -139,49 +140,51 @@ fn upcasting_by_type_url_runs_each_types_chain() {
     assert_eq!(upcast.sequence, old.sequence, "sequence kept");
     assert_eq!(upcast.meta, old.meta, "meta kept");
     assert_eq!(upcast.body, Some(event_page::Body::Event(current)));
-
-    let elsewhere = UpcastRequest {
-        aggregate: "ledger".to_string(),
-        input: Some(pages_of(vec![old.clone()])),
-    };
-    assert_eq!(
-        upcaster.dispatch(&elsewhere).unwrap().pages,
-        [keyed(
-            old.plain_sequence(),
-            pack(&account::v0::Credited { euros: 2 })
-        )],
-        "another aggregate's pages answered unchanged, keyed by sequence"
-    );
 }
 
-/// A request's pages.
-fn pages_of(events: Vec<EventPage>) -> upcast_request::Input {
-    upcast_request::Input::Pages(cpb::UpcastPages { events })
+/// One call for `inputs`, each a message of its own.
+fn call_of(inputs: impl IntoIterator<Item = upcast_request::Input>) -> UpcastCall {
+    let sent = inputs.into_iter().map(|input| UpcastRequest {
+        input: Some(input),
+        serialization: None,
+    });
+    UpcastCall {
+        payloads: sent.collect(),
+    }
 }
 
 /// One answer keyed by `sequence`.
-fn keyed(sequence: u64, payload: crate::Any) -> Upcasted {
-    Upcasted {
-        key: Some(upcasted::Key::Sequence(crate::v1::Sequence::at(sequence))),
+fn keyed(sequence: u64, payload: crate::Any) -> UpcastResponse {
+    UpcastResponse {
+        key: Some(upcast_response::Key::Sequence(crate::v1::Sequence::at(
+            sequence,
+        ))),
         payload: Some(payload),
+        serialization: None,
+    }
+}
+
+/// `payload`, as protobuf writes it.
+fn written(payload: &crate::Any) -> angzarr_coordinator_base::Written {
+    angzarr_coordinator_base::Written {
+        payload: payload.clone(),
+        serialization: None,
     }
 }
 
 /// A port answering `answer` whatever it is asked.
-struct Answering(Vec<Upcasted>);
+struct Answering(Vec<UpcastResponse>);
 
 impl crate::angzarr_router::cpb::UpcasterService for Answering {
     fn upcast<'a>(
         &'a self,
-        _: &'a UpcastRequest,
+        _: &'a UpcastCall,
         _deadline: crate::angzarr_router::Deadline,
     ) -> crate::angzarr_router::send::BoxFuture<
         'a,
-        Result<UpcastResponse, crate::angzarr_router::error::CodedError>,
+        Result<Vec<UpcastResponse>, crate::angzarr_router::error::CodedError>,
     > {
-        Box::pin(std::future::ready(Ok(UpcastResponse {
-            pages: self.0.clone(),
-        })))
+        Box::pin(std::future::ready(Ok(self.0.clone())))
     }
 }
 
@@ -223,9 +226,10 @@ fn an_answer_whose_keys_are_not_the_pages_sequences_is_the_rules_bug() {
         (
             vec![
                 keyed(3, deposited()),
-                Upcasted {
-                    key: Some(upcasted::Key::NoSequence(cpb::NoSequence {})),
+                UpcastResponse {
+                    key: Some(upcast_response::Key::NoSequence(cpb::NoSequence {})),
                     payload: Some(deposited()),
+                    serialization: None,
                 },
             ],
             None,
@@ -258,28 +262,24 @@ fn an_answer_whose_keys_are_not_the_pages_sequences_is_the_rules_bug() {
 #[test]
 fn a_lone_payload_is_answered_by_one_payload_keyed_no_sequence() {
     let old = pack(&account::cmd::v0::Credit { euros: 2 });
-    let lone = Upcasted {
-        key: Some(upcasted::Key::NoSequence(cpb::NoSequence {})),
+    let lone = UpcastResponse {
+        key: Some(upcast_response::Key::NoSequence(cpb::NoSequence {})),
         payload: Some(pack(&account::cmd::Deposit { cents: 200 })),
+        serialization: None,
     };
     assert_eq!(
         account_upcaster()
-            .dispatch(&UpcastRequest {
-                aggregate: "account".to_string(),
-                input: Some(upcast_request::Input::LonePayload(old.clone())),
-            })
-            .unwrap()
-            .pages,
+            .dispatch(&call_of([upcast_request::Input::LonePayload(old.clone())]))
+            .unwrap(),
         std::slice::from_ref(&lone)
     );
     assert_eq!(
         ready(angzarr_coordinator_base::upcast_input(
             &Answering(vec![lone.clone()]),
             &routes(),
-            "account",
-            &old
+            written(&old)
         )),
-        Ok(pack(&account::cmd::Deposit { cents: 200 }))
+        Ok(written(&pack(&account::cmd::Deposit { cents: 200 })))
     );
     for answer in [
         vec![],
@@ -290,8 +290,7 @@ fn a_lone_payload_is_answered_by_one_payload_keyed_no_sequence() {
             ready(angzarr_coordinator_base::upcast_input(
                 &Answering(answer.clone()),
                 &routes(),
-                "account",
-                &old
+                written(&old)
             ))
             .map_err(crate::UpcastError::from),
             Err(crate::UpcastError::AnswerKeys),
@@ -547,23 +546,14 @@ fn an_upcast_rule_reports_its_own_failure_and_bytes_it_cannot_read() {
     ));
     assert_eq!(failure.recovery(), crate::Recovery::Bug);
 
-    let mut request = UpcastRequest {
-        aggregate: "account".to_string(),
-        input: Some(pages_of(vec![page(0, old.clone()), EventPage::default()])),
-    };
+    let sent = [page(0, old.clone()), EventPage::default()].map(upcast_request::Input::Event);
     assert_eq!(
-        account_upcaster().dispatch(&request).unwrap().pages,
+        account_upcaster().dispatch(&call_of(sent)).unwrap(),
         [keyed(0, pack(&account::Deposited { cents: 200 }))],
-        "its own aggregate's pages upcast; a page with no event not answered"
+        "a page with no event not answered"
     );
-    request.input = Some(pages_of(vec![page(0, old.clone()), page(1, old)]));
-    let refused = ready(registry.catalog().upcast_pages(
-        "account",
-        match request.input {
-            Some(upcast_request::Input::Pages(pages)) => pages.events,
-            _ => Vec::new(),
-        },
-    ));
+    let stored = vec![page(0, old.clone()), page(1, old)];
+    let refused = ready(registry.catalog().upcast_pages("account", stored));
     assert!(
         refused.is_err(),
         "a stored page's rule failure: {refused:?}"
@@ -798,6 +788,29 @@ fn an_in_process_upcaster_moves_pages_no_rule_names_through_uncopied() {
     );
 }
 
+/// Why (PLATFORM-FAIL-001: the same in this process and another): a rule that
+/// panics has crashed, which may pass, as an upcaster's process that ends has.
+/// Unwound, it would take the handler's own task with it.
+#[test]
+fn a_rule_that_panics_is_the_upcasters_crash() {
+    let upcaster = Upcaster::new("u", "account").on_event(
+        "toy.account.v0.Credited",
+        "toy.account.v1.Deposited",
+        |_| panic!("the rule panics"),
+    );
+    let mut registry = Registry::new();
+    crate::toys::register::<Account>(&mut registry, upcaster).unwrap();
+    let old = page(0, pack(&account::v0::Credited { euros: 1 }));
+    let met = ready(registry.catalog().upcast_pages("account", vec![old]));
+    let Err(crate::UpcastError::Unavailable { cause }) = met else {
+        panic!("{met:?}");
+    };
+    let panicked = CodedError::panicked();
+    let told = coded_diagnostic::Report::new(panicked.key);
+    let why = "ANGZARR_REASON_HANDLER_PANICKED";
+    assert_eq!(cause, told.arg("cause", why));
+}
+
 /// What the registry lists for a typed aggregate is its in-process
 /// upcaster with its rules, so every kernel read through the catalog skips
 /// copying the pages no rule names. If this fails, registration lost the
@@ -863,6 +876,7 @@ fn replay_resume_and_fixtures_read_through_a_sidecar_upcaster() {
             ..Default::default()
         })),
         rules_version: "v2".to_string(),
+        serialization: None,
     };
     let resumed = Stream::<Account>::resume(account.clone(), &snapshot, None, &log[1..], &registry)
         .ready()

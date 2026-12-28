@@ -16,6 +16,7 @@ use angzarr_embedded::v1::{Cover, EventBook};
 use angzarr_embedded::StreamRef;
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
+use crate::tests::business_process;
 use crate::tests::hold::Hold;
 use crate::tests::policy::locked;
 use crate::tests::world::Coordinator;
@@ -156,7 +157,10 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     given(
         r#"^order "([\w-]+)" holds events at sequences 0 to (\d+)$"#,
         |w, c| {
-            order_holds(w, c.arg(0), c.arg(1));
+            match w.children {
+                Some(_) => business_process::holds(w, c.text(0), c.arg(1), ("AddItem", 0)),
+                None => order_holds(w, c.arg(0), c.arg(1)),
+            }
             done()
         },
     ),

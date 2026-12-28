@@ -189,11 +189,11 @@ impl OneEvent {
 impl CommandHandlerService for OneEvent {
     fn handle<'a>(
         &'a self,
-        request: &'a cpb::HandleRequest,
+        request: &'a cpb::HandleCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
         Box::pin(async move {
-            let history = request.history.clone().unwrap_or_default();
+            let history = request.history.clone();
             let sequences = history.pages.iter().map(EventPage::plain_sequence);
             self.decided_on.lock().unwrap().push(sequences.collect());
             self.gate.pass().await;
@@ -203,13 +203,14 @@ impl CommandHandlerService for OneEvent {
                     state: None,
                 })),
                 rules_version: "1".to_string(),
+                serialization: None,
             })
         })
     }
 
     fn record<'a>(
         &'a self,
-        _: &'a cpb::RecordRequest,
+        _: &'a cpb::RecordCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
         Box::pin(async move { unreachable!("it takes no facts") })

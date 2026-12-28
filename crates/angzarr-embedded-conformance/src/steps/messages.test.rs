@@ -19,6 +19,7 @@ use crate::tests::answer::{status, Answered};
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::business::{recorded, rejection, Delivered, Race};
 use crate::tests::catch_up::Yielding;
+use crate::tests::library;
 use crate::tests::policies::quoted;
 use crate::tests::policy::bare;
 use crate::tests::world::{package, Coordinator};
@@ -581,12 +582,11 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     given(
         r#"^an "([\w-]+)" aggregate whose command (\w+) names its stream by its string field "sku", and whose fact (\w+) names it by its io.angzarr.v1.UUID field "bin"$"#,
         |w, c| {
-            use angzarr_embedded::v1::RootKind;
             let business = w.business(c.text(0));
             business.sent(c.text(1));
-            business.declare_root(c.text(1), 1, RootKind::NaturalKey);
+            business.marks_root(c.text(1));
             business.declare_fact(c.text(2));
-            business.declare_root(c.text(2), 1, RootKind::Uuid);
+            business.marks_root(c.text(2));
             done()
         },
     ),
@@ -985,9 +985,8 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                 let words = format!("a client's {name} command");
                 match quoted(c.text(0)).first() {
                     Some(sku) => {
-                        use angzarr_embedded::v1::RootKind;
                         let inventory = w.business("inventory");
-                        inventory.declare_root(name, 1, RootKind::NaturalKey);
+                        inventory.marks_root(name);
                         let reserved = Some(vec!["StockReserved".to_string()]);
                         inventory.every(|answer| answer.events = reserved);
                         sends_keyed(w, &words, cover, field(sku.as_bytes())).await;
@@ -1175,21 +1174,20 @@ pub(crate) fn without_an_id(message: &mut Input) {
 }
 
 /// The hour that a price was seen at, unless a scenario says a later one.
-const NOON: u8 = 12;
+const NOON: u32 = 12;
 
-/// The order's RecordPriceSeen marks its fields 1, the shop, and 2, the day; its
-/// field 3 is when it was sent.
+/// The order takes RecordPriceSeen, which marks its shop and its day, and not
+/// when it was sent ([`library::price_seen`]).
 fn marks_its_parts(w: &mut Coordinator) {
-    let order = w.business("order");
-    order.declare_fact("RecordPriceSeen");
-    order.mark_id_parts("RecordPriceSeen", &[1, 2]);
+    w.business("order").declare_fact("RecordPriceSeen");
 }
 
 /// A client's RecordPriceSeen of `shop` and `day`, sent at the hour `at`, with
-/// the id `id`, or none if it is empty. A field that is empty is not on the wire.
-fn price_seen(w: &mut Coordinator, id: &str, (shop, day): (&str, u8), at: u8) -> Input {
+/// the id `id`, or, if it is empty, the one that its library gives it, if any.
+fn price_seen(w: &mut Coordinator, id: &str, (shop, day): (&str, u32), at: u32) -> Input {
     marks_its_parts(w);
     let order = w.order();
+    let (bytes, marked) = library::price_seen(&order, (shop, day), at);
     let mut message = message(w, "a client's RecordPriceSeen fact", &order, None);
     let origin = FactOrigin {
         external_id: id.to_string(),
@@ -1198,15 +1196,8 @@ fn price_seen(w: &mut Coordinator, id: &str, (shop, day): (&str, u8), at: u8) ->
     if let Input::Fact(book) = &mut message {
         let page = book.page.as_mut().expect("a page");
         page.provenance = Some(fact_page::Provenance::External(origin));
+        page.fact_id = marked.filter(|_| id.is_empty());
     }
-    let mut bytes = Vec::new();
-    if !shop.is_empty() {
-        bytes.extend(field(shop.as_bytes()));
-    }
-    if day != 0 {
-        bytes.extend([0x10, day]);
-    }
-    bytes.extend([0x18, at]);
     content(&mut message, bytes);
     message
 }

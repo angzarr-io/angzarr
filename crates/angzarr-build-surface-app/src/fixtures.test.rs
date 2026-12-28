@@ -27,7 +27,7 @@ use angzarr_embedded::{
 
 use crate::adapters;
 use crate::default_wallet::{DefaultWallet, WalletConfig};
-use crate::domain::WalletRefused;
+use crate::domain::surface::v1::WalletRefused;
 
 /// The stream every test runs on, unless it says otherwise.
 pub fn root() -> Uuid {
@@ -112,6 +112,7 @@ pub fn send(aggregate: &str, n: u8, payload: Any, correlation: Option<Uuid>) -> 
             })),
             command_id: Some(Uuid::from_bytes([n; 16])),
             correlation_id: correlation,
+            serialization: None,
         }),
     }
 }
@@ -153,7 +154,13 @@ pub fn stream<D: Aggregate>() -> Stream<D> {
 /// A wallet opened with `bonus` by command 1.
 pub fn opened(registry: &Arc<Registry>, bonus: i64) -> Stream<adapters::Wallet> {
     let mut wallet = stream();
-    run(&mut wallet, registry, 1, any(crate::domain::Open { bonus })).unwrap();
+    run(
+        &mut wallet,
+        registry,
+        1,
+        any(crate::domain::surface::v1::Open { bonus }),
+    )
+    .unwrap();
     wallet
 }
 

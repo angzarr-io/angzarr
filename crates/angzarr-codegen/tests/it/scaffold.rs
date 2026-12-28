@@ -790,7 +790,7 @@ fn test_adapters_allow_an_aggregates_large_failure() {
         module
             .attrs
             .iter()
-            .any(|a| text(a) == "#[allow(clippy::result_large_err)]"),
+            .any(|a| text(a).contains("clippy::result_large_err")),
         "{source}"
     );
 }

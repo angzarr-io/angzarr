@@ -65,13 +65,11 @@ struct Table;
 impl CommandHandlerService for Table {
     fn handle<'a>(
         &'a self,
-        req: &'a cpb::HandleRequest,
+        req: &'a cpb::HandleCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
         Box::pin(async move {
-            let payload = (req.command.as_ref())
-                .and_then(|book| book.page.as_ref())
-                .and_then(|page| page.payload.as_ref());
+            let payload = (req.command.page.as_ref()).and_then(|page| page.payload.as_ref());
             let input = payload
                 .map(|any| angzarr_embedded::angzarr_router::type_name_from_url(&any.type_url));
             let answer = match input {
@@ -84,13 +82,14 @@ impl CommandHandlerService for Table {
             Ok(cpb::HandleResponse {
                 answer: Some(answer),
                 rules_version: "table-1".to_string(),
+                serialization: None,
             })
         })
     }
 
     fn record<'a>(
         &'a self,
-        _: &'a cpb::RecordRequest,
+        _: &'a cpb::RecordCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
         Box::pin(async move {
@@ -100,6 +99,7 @@ impl CommandHandlerService for Table {
                     state: None,
                 }),
                 rules_version: "table-1".to_string(),
+                serialization: None,
             })
         })
     }
@@ -129,7 +129,6 @@ fn table_descriptor() -> ComponentDescriptor {
             facts: vec![FactDescriptor {
                 type_name: ARRIVE.to_string(),
                 emits: vec![ARRIVED.to_string()],
-                ..FactDescriptor::default()
             }],
             events: Vec::new(),
         })),

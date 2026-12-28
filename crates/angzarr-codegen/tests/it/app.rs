@@ -15,7 +15,7 @@ use crate::common;
 use angzarr_codegen::{
     ANGZARR_BUILD_GIT, ANGZARR_BUILD_REV, ANGZARR_EMBEDDED_GIT, ANGZARR_EMBEDDED_REV, AppError,
     AppLint, AppSeed, CodegenError, DomainCrate, Exposure, Owner, RetrySeed, ScaffoldFile, app,
-    app_layer, child_components, in_process_components, lint_app, remote_aggregates,
+    child_components, in_process_components, lint_app, remote_aggregates,
 };
 use coded_diagnostic::Diagnostic;
 use common::*;
@@ -38,7 +38,7 @@ const SHOP: &[&str] = &["shop/v1/shop.proto"];
 fn seed(name: &str) -> AppSeed {
     AppSeed {
         name: name.to_string(),
-        includes: vec!["proto".to_string()],
+        includes: Vec::new(),
         languages: Vec::new(),
         expose: Vec::new(),
         retry: RetrySeed::default(),
@@ -120,8 +120,7 @@ fn the_mixed_blackjack_app_is_its_golden_rust_table_python_player_and_policies()
 }
 
 /// examples-rust's layout: the domain layer is a library crate's
-/// (examples-proto runs `wire` and `markup_domain`), so the app generates
-/// none of its own.
+/// (examples-proto), so the app generates none of its own.
 fn examples_proto() -> DomainCrate {
     DomainCrate {
         path: "examples_proto".to_string(),
@@ -139,27 +138,8 @@ fn an_app_over_a_domain_crate_reuses_its_domain_layer_and_generates_none() {
     assert_golden("blackjack-domain-crate", &files);
     let main = &file(&files, "src/main.rs").source;
     assert!(
-        main.contains("include!(concat!(env!(\"OUT_DIR\"), \"/angzarr-app.rs\"));"),
+        main.contains("angzarr_embedded::include_generated!();"),
         "{main}"
-    );
-    // The generated layer main.rs includes names the domain crate's.
-    let layer = app_layer(&[], Some(&examples_proto()));
-    assert!(
-        layer.contains("\npub use examples_proto::domain;\n"),
-        "{layer}"
-    );
-    assert!(
-        layer.contains("\npub use examples_proto::v1 as wire;\n"),
-        "{layer}"
-    );
-    assert!(
-        !layer.contains(".aggregate.rs") && !layer.contains("examples.v1.rs"),
-        "no generated wire types or domain layer: {layer}"
-    );
-    let build = &file(&files, "build.rs").source;
-    assert!(
-        build.contains("angzarr_build::app_without_domain(\"angzarr.yaml\", PROTOS, &INCLUDES)"),
-        "{build}"
     );
     let manifest = &file(&files, "Cargo.toml").source;
     assert!(
@@ -218,7 +198,7 @@ fn a_generated_manifest_carries_the_roots_dev_and_test_profiles_and_no_release()
 }
 
 #[test]
-fn a_domain_crate_with_no_wire_path_has_no_wire_module() {
+fn a_domain_crate_with_no_wire_path_is_named_without_one() {
     let seeded = AppSeed {
         domain: Some(DomainCrate {
             wire: None,
@@ -227,20 +207,33 @@ fn a_domain_crate_with_no_wire_path_has_no_wire_module() {
         ..blackjack()
     };
     let files = app(&descriptors(BLACKJACK), BLACKJACK, &seeded, None, None).unwrap();
-    let layer = app_layer(&[], seeded.domain.as_ref());
-    assert!(
-        layer.contains("\npub use examples_proto::domain;\n"),
-        "{layer}"
-    );
-    assert!(
-        !layer.contains(" as wire;") && !layer.contains("mod wire"),
-        "{layer}"
-    );
     let manifest = &file(&files, "Cargo.toml").source;
     assert!(
         manifest.contains("\n[package.metadata.angzarr.domain]\ncrate = \"examples_proto\"\n\n"),
         "{manifest}"
     );
+}
+
+/// Why: an author adds a proto to `proto/` and the next build has it: the build script
+/// of the common layout is one call that names nothing. Protos kept elsewhere, or among
+/// others, are named, with the directories they are in.
+#[test]
+fn a_build_script_names_protos_only_where_they_are_not_all_that_proto_holds() {
+    let set = descriptors(SHOP);
+    let build = |includes: &[&str]| {
+        let seeded = AppSeed {
+            includes: includes.iter().map(|i| i.to_string()).collect(),
+            ..seed("shop")
+        };
+        let files = app(&set, SHOP, &seeded, None, None).unwrap();
+        file(&files, "build.rs").source.clone()
+    };
+    let body = "{\n    angzarr_build::generate()\n}\n";
+    assert!(build(&[]).ends_with(body), "{}", build(&[]));
+    let named = build(&["proto", "../protos"]);
+    let body = "{\n    angzarr_build::Generation::new()\n        .include(\"../protos\")\n        \
+                .proto(\"shop/v1/shop.proto\")\n        .generate()\n}\n";
+    assert!(named.ends_with(body), "{named}");
 }
 
 #[test]
@@ -1296,27 +1289,8 @@ fn a_seed_in_a_language_with_no_launch_is_refused() {
     );
 }
 
-/// The generated layer `src/main.rs` includes: the application's own wire
-/// types and domain layer, the domain crate's named in their place, or,
-/// with neither, the adapters and `register()` alone (item S Q7).
-#[test]
-fn the_app_layer_holds_the_generated_modules_the_app_has() {
-    let own = app_layer(&["shop.v1".to_string()], None);
-    for expected in [
-        "pub mod wire {\n    include!(concat!(env!(\"OUT_DIR\"), \"/shop.v1.rs\"));\n}",
-        "pub mod domain {\n    include!(concat!(env!(\"OUT_DIR\"), \"/shop.v1.domain.rs\"));\n}",
-        "include!(concat!(env!(\"OUT_DIR\"), \"/angzarr-adapters.rs\"));",
-        "include!(concat!(env!(\"OUT_DIR\"), \"/angzarr-register.rs\"));",
-    ] {
-        assert!(own.contains(expected), "{expected}:\n{own}");
-    }
-    let bare = app_layer(&[], None);
-    assert!(!bare.contains("pub mod"), "{bare}");
-    assert!(bare.contains("/angzarr-register.rs"), "{bare}");
-}
-
 /// A manifest names its domain crate in `[package.metadata.angzarr.domain]`,
-/// what `app_without_domain` reads; one naming none has none.
+/// what a build reads; one naming none has none.
 #[test]
 fn a_manifests_domain_crate_is_read_from_its_metadata() {
     let manifest = "[package]\nname = \"x\"\n\n[package.metadata.angzarr.domain]\n\

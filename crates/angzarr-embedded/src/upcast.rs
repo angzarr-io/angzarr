@@ -49,10 +49,12 @@
 //! checks every upcaster again against its aggregate's current types as
 //! they are then.
 
+use std::panic::{catch_unwind, AssertUnwindSafe};
+
 use angzarr_coordinator_base::DiagnosticToWire as _;
 use angzarr_proto::v1::UpcastRule;
 use angzarr_proto::Any;
-use angzarr_router::cpb::{UpcastRequest, UpcastResponse, UpcasterService};
+use angzarr_router::cpb::{UpcastCall, UpcastResponse, UpcasterService};
 use angzarr_router::error::{Code, CodedError};
 use angzarr_router::send::BoxFuture;
 use angzarr_router::upcaster::{RuleFn, UpcasterDispatch};
@@ -68,13 +70,18 @@ pub type UpcastFn = RuleFn<UpcastError>;
 
 impl UpcasterService for Upcaster {
     /// [`Upcaster::dispatch`], at once; a failure INTERNAL under its own
-    /// code, one to retry ([`UpcastError::Unavailable`]) UNAVAILABLE.
+    /// code, one to retry ([`UpcastError::Unavailable`]) UNAVAILABLE; a panic of a
+    /// rule a crash ([`CodedError::panicked`]), as of one in another process.
     fn upcast<'a>(
         &'a self,
-        request: &'a UpcastRequest,
+        call: &'a UpcastCall,
         _deadline: Deadline,
-    ) -> BoxFuture<'a, Result<UpcastResponse, CodedError>> {
-        let answer = self.dispatch(request).map_err(|error| {
+    ) -> BoxFuture<'a, Result<Vec<UpcastResponse>, CodedError>> {
+        let answered = catch_unwind(AssertUnwindSafe(|| self.dispatch(call)));
+        let Ok(answered) = answered else {
+            return Box::pin(std::future::ready(Err(CodedError::panicked())));
+        };
+        let answer = answered.map_err(|error| {
             let code = match error {
                 UpcastError::Unavailable { .. } => Code::Unavailable,
                 _ => Code::Internal,
@@ -213,13 +220,9 @@ impl Upcaster {
     /// `UpcasterService.Upcast`'s body ([`UpcasterDispatch::dispatch`]):
     /// each page's event through the rule chain, answered keyed by its
     /// sequence, or a lone payload keyed `NoSequence`
-    /// (decisions 14.96 and 14.97); a request for another aggregate
-    /// unchanged, by a table with no rules.
-    pub fn dispatch(&self, request: &UpcastRequest) -> Result<UpcastResponse, UpcastError> {
-        match request.aggregate == self.aggregate() {
-            true => self.rules.dispatch(request),
-            false => UpcasterDispatch::new(self.name(), &request.aggregate).dispatch(request),
-        }
+    /// (decisions 14.96 and 14.97).
+    pub fn dispatch(&self, call: &UpcastCall) -> Result<Vec<UpcastResponse>, UpcastError> {
+        self.rules.dispatch(call)
     }
 }
 

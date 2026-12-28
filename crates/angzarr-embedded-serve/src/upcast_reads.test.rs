@@ -42,6 +42,7 @@ async fn read_through(
         sequence: Some(Sequence::at(sequence)),
         body: Some(event_page::Body::Event(any(SEATED_V1))),
         meta: None,
+        serialization: None,
     });
     let write = Write::append("table", stream, 0, &stored);
     store.write(write).ready().expect("stored");

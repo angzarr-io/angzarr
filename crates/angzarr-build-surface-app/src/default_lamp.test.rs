@@ -10,9 +10,9 @@ use angzarr_proto::time::WireTime;
 use std::sync::Arc;
 
 use crate::adapters;
-use crate::domain::*;
+use crate::domain::surface::v1::*;
 use crate::fixtures::*;
-use crate::wire;
+use crate::wire::surface::v1 as wire;
 
 /// An aggregate declaring no state takes no snapshot: every load
 /// replays, and its descriptor registers no state type to snapshot.
@@ -51,6 +51,7 @@ fn the_default_restore_refuses_a_snapshot() {
         sequence: Some(Sequence::at(0)),
         state: Some(pack(&wire::LegacySwitchedOn { lit: true })),
         rules_version: env!("CARGO_PKG_VERSION").to_string(),
+        serialization: None,
     };
     let cover = stream::<adapters::Lamp>().cover().clone();
     let resumed = Stream::<adapters::Lamp>::resume(cover, &snapshot, None, &[], &registry).ready();
@@ -59,6 +60,24 @@ fn the_default_restore_refuses_a_snapshot() {
         "{:?}",
         resumed.err()
     );
+}
+
+/// Why: an aggregate may record an event, and say in its refusal an enum, that
+/// another package declares; the package of types alone writes and reads the event.
+/// Named where it is not, neither would build or be read back.
+#[test]
+fn an_event_and_a_refusals_enum_of_another_package_are_the_lamps() {
+    use crate::domain::surface::alarms::v1::Severity;
+    let registry = Arc::new(registry());
+    let mut lamp = stream::<adapters::Lamp>();
+    let severity = Severity::High;
+
+    let dark = LampDark { severity };
+    assert!(dark.to_string().contains("HIGH"), "{dark}");
+
+    run(&mut lamp, &registry, 1, any(SwitchOn {})).unwrap();
+    let warned = run(&mut lamp, &registry, 2, any(Warn { severity }));
+    assert_eq!(warned, Ok(vec![any(Warned { severity })]));
 }
 
 /// A second implementation of the lamp's interface, written beside the
@@ -79,7 +98,13 @@ impl Lamp for Flickering {
         Ok(Aimed { at: cmd.at.clone() }.into())
     }
 
+    fn warn(&self, _cmd: &Warn, _ctx: &Context) -> Result<WarnEmits<Self>, Failed<LampDark>> {
+        Ok(WarnEmits::none())
+    }
+
     fn apply_switched_on(_state: &mut Self, _event: &SwitchedOn, _page: &PageContext<'_>) {}
+
+    fn apply_warned(_state: &mut Self, _event: &Warned, _page: &PageContext<'_>) {}
 
     fn apply_aimed(_state: &mut Self, _event: &Aimed, _page: &PageContext<'_>) {}
 }
@@ -223,6 +248,7 @@ mod upcast {
                 rules_version: env!("CARGO_PKG_VERSION").to_string(),
             }),
             sequence: Some(Sequence::at(0)),
+            serialization: None,
         }]
     }
 

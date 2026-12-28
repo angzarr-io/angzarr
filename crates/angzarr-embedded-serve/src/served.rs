@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use angzarr_coordinator::angzarr_coordinator_base::{Answer, Answered, CodedError};
+use angzarr_coordinator::angzarr_coordinator_base::{Answer, Answered, CodedError, Written};
 use angzarr_coordinator::{Commands, Exposure, Served, Synced};
 use angzarr_embedded::angzarr_ports::BoxFuture;
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::{
@@ -73,9 +73,13 @@ impl<R: Stores<Key = ()>> Commands for ServedApp<R> {
         Box::pin(async move {
             let app: &dyn CommandHandlerCoordinatorService = &*self.app;
             let result = app.handle(&book, Deadline::NONE).await?;
+            let serialization = result.serialization;
             Ok(match given(result.answer) {
                 command_result::Answer::Accepted(accepted) => Answer::Accepted(answered(accepted)),
-                command_result::Answer::Refused(refusal) => Answer::Refused(refusal),
+                command_result::Answer::Refused(payload) => Answer::Refused(Written {
+                    payload,
+                    serialization,
+                }),
             })
         })
     }
@@ -99,11 +103,15 @@ impl<R: Stores<Key = ()>> Commands for ServedApp<R> {
             };
             let app: &dyn CommandHandlerCoordinatorService = &*self.app;
             let result = app.handle_sync(&request, Deadline::NONE).await?;
+            let serialization = result.serialization;
             Ok(match given(result.answer) {
                 command_sync_result::Answer::Accepted(accepted) => {
                     Answer::Accepted(synced(accepted))
                 }
-                command_sync_result::Answer::Refused(refusal) => Answer::Refused(refusal),
+                command_sync_result::Answer::Refused(payload) => Answer::Refused(Written {
+                    payload,
+                    serialization,
+                }),
             })
         })
     }

@@ -543,13 +543,19 @@ impl Hosted {
     }
 
     /// Every connection to the file is closed: the App's, whose process ends,
-    /// the other reader's and the scenario's.
+    /// the other reader's and the scenario's. One after another, each waited for:
+    /// one that a crash only drops closes by itself, a read of it still under way,
+    /// at a time that nobody knows.
     pub(crate) fn closes(&mut self) {
+        let of_app = (self.running.as_ref()).map(|running| Arc::clone(&running.store));
         self.crash();
         let reader = self.reader.take();
         self.outside.block_on(async {
             if let Some(reader) = reader {
                 reader.close().await.expect("closed");
+            }
+            if let Some(store) = of_app {
+                store.inner().close().await.expect("closed");
             }
             self.seen.close().await.expect("closed");
         });

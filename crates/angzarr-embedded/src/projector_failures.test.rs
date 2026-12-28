@@ -83,6 +83,7 @@ impl crate::angzarr_router::cpb::ProjectorService for Fails {
                     )),
                     How::Publishes => Ok(cpb::ProjectResponse {
                         publish: vec![AccountEvent::Deposited(1).into_any()],
+                        serialization: None,
                     }),
                 };
             }

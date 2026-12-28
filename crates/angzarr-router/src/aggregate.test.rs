@@ -67,8 +67,8 @@ fn bumped(history: &[&str]) -> pb::EventBook {
 }
 
 /// `req` over a history of bumps of `history`.
-fn over(mut req: cpb::HandleRequest, history: &[&str]) -> cpb::HandleRequest {
-    req.history = Some(bumped(history));
+fn over(mut req: cpb::HandleCall, history: &[&str]) -> cpb::HandleCall {
+    req.history = bumped(history);
     req
 }
 
@@ -130,17 +130,14 @@ fn a_type_sent_to_the_other_verb_is_refused_naming_the_type() {
 fn a_delivery_with_no_payload_is_an_input_of_no_type() {
     let d = bumps(Applied::default());
     for req in [
-        cpb::HandleRequest::default(),
+        cpb::HandleCall::default(),
         request(pb::CommandPage::default()),
     ] {
         let err = d.handle(&req).expect_err("no type");
         assert_eq!(err.key, AngzarrReason::UnknownCommandType.as_str_name());
         assert_eq!(err.args.get("type_url"), Some(&String::new()));
     }
-    for req in [
-        cpb::RecordRequest::default(),
-        record(pb::FactPage::default()),
-    ] {
+    for req in [cpb::RecordCall::default(), record(pb::FactPage::default())] {
         let err = d.record(&req).expect_err("no type");
         assert_eq!(err.key, AngzarrReason::NoFactHandler.as_str_name());
         assert_eq!(err.args.get("type_url"), Some(&String::new()));
@@ -153,19 +150,19 @@ fn a_delivery_with_no_payload_is_an_input_of_no_type() {
 fn an_unknown_input_is_refused_before_the_history_is_folded() {
     let d = bumps(Applied::default());
     let mut req = command_for(typed("test.Unknown", "x"));
-    req.history = Some(pb::EventBook {
+    req.history = pb::EventBook {
         pages: vec![event_page(corrupt_cover_any())],
         next_sequence: Some(pb::Sequence::at(1)),
         ..Default::default()
-    });
+    };
     let err = d.handle(&req).expect_err("unknown");
     assert_eq!(err.key, AngzarrReason::UnknownCommandType.as_str_name());
     let mut req = command_for(typed("test.Bump", "x"));
-    req.history = Some(pb::EventBook {
+    req.history = pb::EventBook {
         pages: vec![event_page(corrupt_cover_any())],
         next_sequence: Some(pb::Sequence::at(1)),
         ..Default::default()
-    });
+    };
     let err = d.handle(&req).expect_err("the history does not fold");
     assert_eq!(err.key, AngzarrReason::FoldFailed.as_str_name());
 }
@@ -254,7 +251,7 @@ fn a_refusal_in_any_step_refuses_the_whole_decision() {
 #[test]
 fn an_event_that_cannot_be_encoded_is_a_panic_of_the_step_that_made_it() {
     fn unwritable() -> Any {
-        payload::made(type_url("test.Bumped"), (), None, |()| panic!("unwritable"))
+        payload::made(type_url("test.Bumped"), (), |()| panic!("unwritable"))
     }
     let mut dispatches = vec![chained(Applied::default(), || Emit::of([unwritable()]))];
     dispatches.push(chained(Applied::default(), || {
@@ -349,7 +346,7 @@ fn command_refusing() -> AggregateDispatch<TestState> {
         })
 }
 
-fn seen() -> cpb::RecordRequest {
+fn seen() -> cpb::RecordCall {
     fact_for(typed("test.Seen", ""))
 }
 
@@ -552,7 +549,7 @@ fn a_handler_and_its_appliers_see_the_input_and_the_streams_cover() {
         },
     );
     let mut req = fact_for(typed("test.Seen", ""));
-    req.fact.as_mut().unwrap().cover = Some(stream("ctx", None, 3));
+    req.fact.cover = Some(stream("ctx", None, 3));
     d.record(&req).expect("recorded");
     assert_eq!(
         *seen.lock().unwrap(),
@@ -563,10 +560,10 @@ fn a_handler_and_its_appliers_see_the_input_and_the_streams_cover() {
     // With no history the emitted events fold under the input's cover.
     assert_eq!(*covers.lock().unwrap(), vec![Some(stream("ctx", None, 3))]);
     covers.lock().unwrap().clear();
-    req.history = Some(pb::EventBook {
+    req.history = pb::EventBook {
         cover: Some(stream("ctx", None, 4)),
         ..Default::default()
-    });
+    };
     d.record(&req).expect("recorded");
     assert_eq!(
         *covers.lock().unwrap(),

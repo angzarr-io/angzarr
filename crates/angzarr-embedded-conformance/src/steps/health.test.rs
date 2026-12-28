@@ -225,7 +225,8 @@ fn held(
 }
 
 /// `order`'s first event, whose handling by the projector could not be saved,
-/// for the disk was full by then.
+/// for the disk was full by then. The few quick tries are over: one that came
+/// after the disk has room again would save it, with nobody's write before it.
 pub(crate) async fn waits_for_the_disk(w: &mut Coordinator, order: &str) {
     w.business("order").sent("RecordItemAdded");
     let hold = Arc::<Hold>::default();
@@ -240,6 +241,10 @@ pub(crate) async fn waits_for_the_disk(w: &mut Coordinator, order: &str) {
     let conditions = w.hosted().running().conditions();
     until("the application reports it", || {
         held(&conditions) == [RuntimeCondition::Unwritable]
+    });
+    let stream = w.cover("order", order);
+    until("the event waits, its quick tries over", || {
+        w.is_held(&stream)
     });
     assert!(!handled(w, order));
 }

@@ -1,20 +1,10 @@
-//! The wire types, the markup domain layer, the adapters, the descriptors and
-//! register() of the payments aggregate, generated from its proto alone into
-//! OUT_DIR. The projector naming its events is not in its protos: it is
-//! generated in a crate of its own.
-
-const PROTOS: &[&str] = &["reactors/payments/v1/payments.proto"];
-const INCLUDES: angzarr_build::Includes<'static> =
-    angzarr_build::Includes::embedded(&["../angzarr-codegen/tests/fixtures"]);
+//! The aggregate's generated code, from its proto alone, one of the generator's
+//! fixtures: the projector that follows it is a crate of its own, to which this hands
+//! the proto out.
 
 fn main() -> Result<(), angzarr_build::BuildError> {
-    angzarr_build::wire(PROTOS, &INCLUDES)?;
-    angzarr_build::markup_domain(
-        PROTOS,
-        &INCLUDES,
-        &[("reactors.payments.v1", "crate::wire")],
-    )?;
-    angzarr_build::adapters(PROTOS, &INCLUDES, &[])?;
-    angzarr_build::descriptors(PROTOS, &INCLUDES, &[])?;
-    angzarr_build::register(PROTOS, &INCLUDES, &[])
+    angzarr_build::Generation::new()
+        .include("../angzarr-codegen/tests/fixtures")
+        .proto("reactors/payments/v1/payments.proto")
+        .generate()
 }

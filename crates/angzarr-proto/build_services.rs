@@ -1,7 +1,7 @@
 //! What the build script of each proto crate with services shares
 //! (`#[path]`): the Rust side of a service, written beside its messages.
 //!
-//! For each service of unary calls:
+//! For each service of one answer to one thing:
 //!
 //! - **its trait**, named as the service is, in the package's own module: a
 //!   method for each call, the spec's message in with a
@@ -21,9 +21,15 @@
 //!   it in the connection's own task, where a panic ends every call on the
 //!   connection. Here it is a crash of the one call.
 //!
+//! A call that is a stream in the spec for one thing has a method as any other
+//! has: the thing whole in, one message or a list ([`GATHERED`]). Its parts are
+//! the gRPC side's, which sends them, takes nothing of a stream that broke
+//! off with its connection, and says of one that broke off whether anything had
+//! been sent (angzarr-proto-status).
+//!
 //! A call marked deprecated has no method: a client never makes it, and a
-//! server answers it UNIMPLEMENTED. A service with a streaming call has its
-//! tonic stubs alone.
+//! server answers it UNIMPLEMENTED. A service with a stream that stays open
+//! ([`OPEN`]) has its tonic stubs alone.
 
 use std::fmt::Write as _;
 
@@ -40,6 +46,44 @@ const CONDITIONAL: [(&str, &[&str]); 3] = [
         &["Verdict", "HandleRefusal"],
     ),
 ];
+
+/// The calls that take one thing in several parts, by service, each with the
+/// type that they are gathered as (`Parts` of the crate's own `calls`): every
+/// other stream to a service is of exactly one message.
+const GATHERED: [(&str, &[(&str, &str)]); 2] = [
+    (
+        "io.angzarr.component.v1.CommandHandlerService",
+        &[("Handle", "HandleCall"), ("Record", "RecordCall")],
+    ),
+    (
+        "io.angzarr.component.v1.UpcasterService",
+        &[("Upcast", "UpcastCall")],
+    ),
+];
+
+/// The packages whose streams stay open: no answer to one thing.
+const OPEN: [&str; 1] = ["io.angzarr.transport.distributed.v1"];
+
+/// The type that the parts of `method`'s one thing are gathered as.
+fn gathered(service: &Service, method: &Method) -> Option<&'static str> {
+    let full = full_name(service);
+    let (_, calls) = GATHERED.iter().find(|(name, _)| *name == full)?;
+    let (_, whole) = (calls.iter()).find(|(call, _)| *call == method.proto_name)?;
+    Some(whole)
+}
+
+/// What the trait's method takes: the call's message, or its parts gathered.
+fn taken<'a>(service: &Service, method: &'a Method) -> &'a str {
+    gathered(service, method).unwrap_or(&method.input_type)
+}
+
+/// What the trait's method answers: the call's message, or a list of them.
+fn given(method: &Method, output: &str) -> String {
+    match method.server_streaming {
+        true => format!("::std::vec::Vec<{output}>"),
+        false => output.to_string(),
+    }
+}
 
 /// The calls of `service` an implementation may leave out, each one of its
 /// own.
@@ -93,7 +137,7 @@ impl ServiceGenerator for Services {
         if let Some(stubs) = &mut self.stubs {
             stubs.generate(service.clone(), buf);
         }
-        if service.methods.iter().any(streams) {
+        if OPEN.contains(&service.package.as_str()) && service.methods.iter().any(streams) {
             return;
         }
         buf.push_str(&calls_of(&service));
@@ -132,11 +176,13 @@ fn docs(indent: &str, text: &[String]) -> String {
 }
 
 /// A method's signature, from its name to its answer.
-fn signature(method: &Method) -> String {
+fn signature(service: &Service, method: &Method) -> String {
     format!(
         "fn {}<'a>(&'a self, request: &'a {}, deadline: ::angzarr_proto::Deadline) \
          -> ::angzarr_proto::BoxFuture<'a, Result<{}, ::angzarr_proto::CodedError>>",
-        method.name, method.input_type, method.output_type
+        method.name,
+        taken(service, method),
+        given(method, &method.output_type)
     )
 }
 
@@ -170,7 +216,7 @@ fn trait_of(service: &Service) -> String {
     );
     for method in live(service) {
         out.push_str(&docs("    ", &method.comments.leading));
-        let signature = signature(method);
+        let signature = signature(service, method);
         let _ = match conditional.contains(&method.proto_name.as_str()) {
             false => writeln!(out, "    {signature};"),
             true => writeln!(
@@ -196,7 +242,7 @@ fn pointer_impl(service: &Service, pointer: &str) -> String {
         let _ = writeln!(
             out,
             "    {} {{\n        (**self).{}(request, deadline)\n    }}",
-            signature(method),
+            signature(service, method),
             method.name
         );
     }
@@ -239,7 +285,7 @@ fn grpc_of(service: &Service) -> String {
             from_inside(&method.input_type),
             from_inside(&method.output_type),
         );
-        answers.push_str(&answer(method, &input, &output));
+        answers.push_str(&answer(service, method, &input, &output));
         if !is_deprecated(method) {
             asks.push_str(&ask(service, method, &input, &output));
         }
@@ -305,48 +351,93 @@ pub mod {grpc} {{
 fn ask(service: &Service, method: &Method, input: &str, output: &str) -> String {
     let name = &method.name;
     let path = from_inside(&path_of(service, method));
+    let (takes, gives) = (from_inside(taken(service, method)), given(method, output));
+    let asked = match (method.client_streaming, gathered(service, method)) {
+        (false, _) => format!(
+            r#"call::ask(&*self.time, to, deadline, request, move |request| async move {{
+                client.{name}(request).await
+            }})"#
+        ),
+        (true, whole) => {
+            let parts = match whole {
+                Some(_) => format!("crate::calls::Parts::<{input}>::parts(request)"),
+                None => "::std::vec![request.clone()]".to_string(),
+            };
+            let answer = match method.server_streaming {
+                true => "call::every",
+                false => "call::only",
+            };
+            format!(
+                r#"call::send(&*self.time, to, deadline, {parts}, move |request| async move {{
+                {answer}(client.{name}(request).await).await
+            }})"#
+            )
+        }
+    };
     format!(
         r#"        fn {name}<'a>(
             &'a self,
-            request: &'a {input},
+            request: &'a {takes},
             deadline: ::angzarr_proto::Deadline,
-        ) -> ::angzarr_proto::BoxFuture<'a, Result<{output}, ::angzarr_proto::CodedError>> {{
+        ) -> ::angzarr_proto::BoxFuture<'a, Result<{gives}, ::angzarr_proto::CodedError>> {{
             let mut client = self.client.clone();
             let to = call::Call {{ component: &self.component, path: {path} }};
-            call::ask(&*self.time, to, deadline, request, move |request| async move {{
-                let written = async {{
-                    let _ = ::prost::Message::encoded_len(request.get_ref());
-                    Ok(request)
-                }};
-                let request = call::answered(written).await?.into_inner();
-                client.{name}(request).await
-            }})
+            {asked}
         }}
 "#
     )
 }
 
 /// A call answered through the trait, or a deprecated one refused.
-fn answer(method: &Method, input: &str, output: &str) -> String {
+fn answer(service: &Service, method: &Method, input: &str, output: &str) -> String {
     let name = &method.name;
+    let taken = match method.client_streaming {
+        true => format!("tonic::Streaming<{input}>"),
+        false => input.to_string(),
+    };
+    let request = match (method.client_streaming, gathered(service, method)) {
+        (false, _) => "request.into_inner()".to_string(),
+        (true, None) => "call::one(request.into_inner()).await?".to_string(),
+        (true, Some(whole)) => format!(
+            "call::whole(request.into_inner(), \
+             <super::{whole} as crate::calls::Parts<{input}>>::gathered).await?"
+        ),
+    };
+    let (stream, gives, answered) = match method.server_streaming {
+        false => (String::new(), output.to_string(), "answer"),
+        true => (
+            format!(
+                "        type {}Stream = call::Answers<{output}>;\n",
+                method.proto_name
+            ),
+            format!("Self::{}Stream", method.proto_name),
+            "answer.map(call::answers)",
+        ),
+    };
+    let measured = match method.server_streaming {
+        false => "call::measure(&answer)",
+        true => "answer.iter().for_each(call::measure)",
+    };
     let body = match is_deprecated(method) {
         true => "            let _ = request;\n            \
                  Err(tonic::Status::unimplemented(\"\"))"
             .to_string(),
         false => format!(
             "            let deadline = call::deadline_of(&request);\n            \
-             call::answered(async {{\n                \
-             let answer = self.0.{name}(request.get_ref(), deadline).await?;\n                \
-             let _ = ::prost::Message::encoded_len(&answer);\n                \
+             let request = {request};\n            \
+             let answer = call::answered(async {{\n                \
+             let answer = self.0.{name}(&request, deadline).await?;\n                \
+             {measured};\n                \
              Ok(answer)\n            \
-             }})\n            .await"
+             }})\n            .await;\n            \
+             {answered}"
         ),
     };
     format!(
-        r#"        async fn {name}(
+        r#"{stream}        async fn {name}(
             &self,
-            request: tonic::Request<{input}>,
-        ) -> Result<tonic::Response<{output}>, tonic::Status> {{
+            request: tonic::Request<{taken}>,
+        ) -> Result<tonic::Response<{gives}>, tonic::Status> {{
 {body}
         }}
 "#

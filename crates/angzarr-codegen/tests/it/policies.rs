@@ -26,7 +26,7 @@ const DOMAIN: &[(&str, &str)] = &[
 ];
 
 fn wiring() -> PolicyLayer {
-    policies(&descriptors(WIRING), WIRING, DOMAIN, "1.0.0").expect("the wiring layer")
+    policies(&descriptors(WIRING), WIRING, DOMAIN, &[], "1.0.0").expect("the wiring layer")
 }
 
 fn golden(path: &str, actual: &str) {
@@ -84,7 +84,7 @@ fn test_a_policy_only_generation_emits_both_policies_of_a_two_way_pair_and_no_ag
 fn test_a_wiring_crate_generates_its_reactors_as_it_does_its_policies() {
     let mut files = WIRING.to_vec();
     files.push("wiring/reactors/v1/reactors.proto");
-    let layer = policies(&descriptors(&files), &files, DOMAIN, "1.0.0").expect("generated");
+    let layer = policies(&descriptors(&files), &files, DOMAIN, &[], "1.0.0").expect("generated");
     for (generated, named) in [
         (&layer.domain, "pubtraitSlotRenewer:"),
         (
@@ -149,7 +149,7 @@ fn test_a_policy_only_generation_refuses_an_end_no_component_owns() {
         "wiring/approvals/v1/approvals.proto",
         "wiring/orphan/v1/orphan.proto",
     ];
-    let refused = policies(&descriptors(ORPHAN), ORPHAN, DOMAIN, "1.0.0").unwrap_err();
+    let refused = policies(&descriptors(ORPHAN), ORPHAN, DOMAIN, &[], "1.0.0").unwrap_err();
     assert_eq!(
         refused,
         CodegenError::Markup(MarkupError::EventWithoutSource {
@@ -167,6 +167,7 @@ fn test_a_policy_only_generation_refuses_an_end_package_without_a_domain_path() 
         &descriptors(WIRING),
         WIRING,
         &[("wiring.approvals.v1", "::wa::domain")],
+        &[],
         "1.0.0",
     )
     .unwrap_err();
@@ -189,6 +190,7 @@ fn test_a_policy_only_generation_refuses_two_policies_of_one_name() {
             ("twin.left.v1", "::left::domain"),
             ("twin.right.v1", "::right::domain"),
         ],
+        &[],
         "1.0.0",
     )
     .unwrap_err();

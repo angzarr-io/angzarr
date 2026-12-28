@@ -7,7 +7,7 @@ use crate::toys::Declares as _;
 use angzarr_router::cpb;
 
 use crate::check::Input;
-use crate::toys::{cover, cover_in, ledger, ledger_root};
+use crate::toys::{cover, cover_in, ledger, ledger_root, plain};
 use crate::v1::{
     command_cause, command_page, event_meta, fact_page, CommandBook, CommandCause, Cover,
     EventMeta, EventRef, Produced, Sequence,
@@ -30,6 +30,7 @@ fn to_ledger(body: cpb::output::Body) -> cpb::Output {
         }),
         body: Some(body),
         cause: Some(Sequence::at(4)),
+        serialization: None,
     }
 }
 
@@ -66,8 +67,14 @@ fn an_output_is_addressed_to_the_target_in_its_triggers_edition() {
     assert_eq!(
         checked,
         [
-            (ledger_in(Some("what-if")), OutputBody::Command(record())),
-            (ledger_in(Some("what-if")), OutputBody::Fact(record())),
+            (
+                ledger_in(Some("what-if")),
+                OutputBody::Command(plain(record()))
+            ),
+            (
+                ledger_in(Some("what-if")),
+                OutputBody::Fact(plain(record()))
+            ),
         ]
     );
     let main = addressed(
@@ -99,6 +106,7 @@ fn an_output_with_no_root_is_the_policys_bug_naming_its_aggregate_and_type() {
                 }),
                 body: Some(cpb::output::Body::Command(record())),
                 cause: Some(Sequence::at(4)),
+                serialization: None,
             }],
         )
         .unwrap_err();
@@ -126,6 +134,7 @@ fn an_output_with_no_body_is_the_policys_bug() {
             }),
             body: None,
             cause: Some(Sequence::at(4)),
+            serialization: None,
         }],
     )
     .unwrap_err();
@@ -204,6 +213,7 @@ fn one_bad_output_refuses_the_whole_answer() {
                 }),
                 body: Some(cpb::output::Body::Command(record())),
                 cause: Some(Sequence::at(4)),
+                serialization: None,
             },
         ],
     );
@@ -278,8 +288,8 @@ fn each_output_is_stamped_with_its_trigger_its_policy_and_its_depth() {
         &trigger,
         &recorded_by(2),
         vec![
-            (ledger_in(None), OutputBody::Command(record())),
-            (ledger_in(None), OutputBody::Fact(record())),
+            (ledger_in(None), OutputBody::Command(plain(record()))),
+            (ledger_in(None), OutputBody::Fact(plain(record()))),
         ],
     );
     assert_eq!(orders.len(), 2);
@@ -323,9 +333,9 @@ fn an_outputs_id_does_not_depend_on_its_place_in_the_answer() {
         let orders = answered("bookkeeping", &trigger_at(4), &recorded_by(2), outputs);
         ids_of(&orders)
     };
-    let here = || (ledger_in(None), OutputBody::Command(record()));
-    let there = || (elsewhere(), OutputBody::Command(record()));
-    let other = || (ledger_in(None), OutputBody::Command(another_type()));
+    let here = || (ledger_in(None), OutputBody::Command(plain(record())));
+    let there = || (elsewhere(), OutputBody::Command(plain(record())));
+    let other = || (ledger_in(None), OutputBody::Command(plain(another_type())));
     let one = ids(vec![here(), there(), other(), here()]);
     let two = ids(vec![other(), here(), here(), there()]);
     assert_eq!(two, [&one[2], &one[0], &one[3], &one[1]].map(Clone::clone));
@@ -350,8 +360,8 @@ fn a_compensation_is_named_apart_from_its_events_outputs() {
     let paid = || crate::Payload::into_any(crate::toys::AccountFact::PaymentReceived(0));
     let own = trigger.0.stream.clone().expect("a stream");
     let outputs = vec![
-        (own, OutputBody::Fact(paid())),
-        (ledger_in(None), OutputBody::Command(record())),
+        (own, OutputBody::Fact(plain(paid()))),
+        (ledger_in(None), OutputBody::Command(plain(record()))),
     ];
     let reacted = answered("bookkeeping", trigger.0, trigger.1, outputs);
     let sent = identified(&reacted[1]);
@@ -364,7 +374,8 @@ fn a_compensation_is_named_apart_from_its_events_outputs() {
     let refused = sent.command_id();
     let registry = crate::toys::registry();
     let catalog = registry.catalog();
-    let compensated = super::compensation(declared, catalog, refused, trigger, paid()).unwrap();
+    let compensated =
+        super::compensation(declared, catalog, refused, trigger, plain(paid())).unwrap();
     let ids = [ids_of(&reacted), ids_of(compensated.as_slice())].concat();
     let all: std::collections::BTreeSet<_> = (ids.into_iter().flatten())
         .map(|id| id.value.to_vec())
@@ -386,7 +397,7 @@ fn an_output_of_a_clients_event_is_one_deep() {
         "bookkeeping",
         &trigger_at(1),
         &recorded_by(0),
-        vec![(ledger_in(None), OutputBody::Command(record()))],
+        vec![(ledger_in(None), OutputBody::Command(plain(record())))],
     );
     assert_eq!(stamp_of(&orders[0]).0.depth, 1);
 }

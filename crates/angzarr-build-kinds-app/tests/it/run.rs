@@ -36,7 +36,7 @@ fn by_component(printed: &str) -> Vec<String> {
 /// policy reacts to, translating a refusal of a command refusing two types
 /// as their choice, and a refusal refused under its code's status; then
 /// the policy and the tally swapped for ones written by hand, registered by
-/// the generated ones' descriptors (`angzarr_build::component_names`): the
+/// the generated ones' descriptors: the
 /// same derived command id, and the tally handed each committed book.
 #[test]
 fn test_the_kinds_app_refuses_records_and_projects_as_generated() {

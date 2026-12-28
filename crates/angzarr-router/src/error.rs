@@ -284,14 +284,15 @@ impl<T, E: std::error::Error + 'static> BugExt<T> for Result<T, E> {
 /// The single handler-error mapping where nothing may refuse (a fact's
 /// handling, a policy, a projector, an upcaster): coded errors pass through
 /// carrying their resolved gRPC code, but a handler's own INVALID_ARGUMENT or
-/// ABORTED, which is its bug ([`own_status`]); a [`Refusal`] is the bug it is
+/// ABORTED, which is its bug ([`own_status`]), or its word that somebody could
+/// not be reached or could not read a format (`of_the_authors`); a [`Refusal`] is the bug it is
 /// there, its key the cause; unclassified errors become
 /// ANGZARR_REASON_UNHANDLED_HANDLER_ERROR (INTERNAL) with no cause, their text
 /// left to the handler's own log.
 pub fn map_handler_error(err: HandlerError) -> CodedError {
     match err {
         HandlerError::Refused(refusal) => refusal.as_bug(),
-        HandlerError::Coded(coded) => own_status(coded),
+        HandlerError::Coded(coded) => own_status(of_the_authors(coded)),
         HandlerError::Other(escaped) => {
             tracing::error!(
                 code = AngzarrReason::UnhandledHandlerError.as_str_name(),
@@ -300,6 +301,21 @@ pub fn map_handler_error(err: HandlerError) -> CodedError {
             );
             CodedError::unhandled()
         }
+    }
+}
+
+/// `error`, answered by the author's code, which therefore ran: not
+/// `ANGZARR_REASON_HANDLER_UNAVAILABLE` ([`CodedError::of_logic`]), nor
+/// `ANGZARR_REASON_FORMAT_UNSUPPORTED`, which a component library answers before
+/// that code is called. Where only the answer is seen, which of the two said the
+/// second cannot be told, so it is told here.
+fn of_the_authors(error: CodedError) -> CodedError {
+    if error.key != AngzarrReason::FormatUnsupported.as_str_name() {
+        return error.of_logic();
+    }
+    CodedError {
+        code: error.code,
+        ..CodedError::bug(&error.key, error.args).with_errors(error.errors)
     }
 }
 

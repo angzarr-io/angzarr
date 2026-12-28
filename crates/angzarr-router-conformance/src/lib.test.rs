@@ -5,12 +5,12 @@
 
 use super::*;
 
-/// The request skeleton parses into the router's own HandleRequest: its
+/// The request skeleton parses into the router's own HandleCall: its
 /// cover, its client provenance and its IncreaseBy payload.
 #[test]
 fn parses_the_increase_request_skeleton() {
-    let req: cpb::HandleRequest = parse_txtpb(HANDLE_REQUEST, SKEL_INCREASE);
-    let book = req.command.expect("a command book");
+    let req = parse_command(SKEL_INCREASE);
+    let book = req.command;
     assert_eq!(book.cover.as_ref().expect("cover").aggregate, "counter");
     let page = book.page.expect("page");
     assert!(matches!(

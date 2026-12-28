@@ -97,6 +97,7 @@ fn told(sequence: u64, name: &str) -> EventPage {
             ))),
             rules_version: "1.0.0".to_string(),
         }),
+        serialization: None,
     }
 }
 
@@ -177,6 +178,7 @@ fn snapshotted(w: &mut Coordinator) {
             value: state.encode_to_vec().into(),
         }),
         rules_version: aggregate.rules_version.clone(),
+        serialization: None,
     };
     w.keep_snapshot(&order, &snapshot);
 }

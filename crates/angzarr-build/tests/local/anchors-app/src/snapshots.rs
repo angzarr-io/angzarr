@@ -10,7 +10,7 @@ mod tests {
 
     use crate::adapters;
     use crate::default_order::DefaultOrder;
-    use crate::domain::order::{CustomerId, OrderState};
+    use crate::domain::shapes::order::v1::{CustomerId, OrderState};
     use crate::wire::shapes::common::v1 as common_wire;
     use crate::wire::shapes::order::v1 as order_wire;
 

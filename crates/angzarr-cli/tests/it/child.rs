@@ -12,7 +12,7 @@ use cpb::command_handler_service_server::{CommandHandlerService, CommandHandlerS
 use cpb::component_service_server::{ComponentService, ComponentServiceServer};
 use tokio::net::UnixListener;
 use tokio_stream::wrappers::UnixListenerStream;
-use tonic::{Request, Response, Status};
+use tonic::{Request, Response, Status, Streaming};
 
 /// Set in a run that is the child's.
 pub const CHILD: &str = "ANGZARR_CLI_TEST_CHILD";
@@ -95,9 +95,10 @@ fn accepted() -> cpb::Accepted {
 impl CommandHandlerService for Player {
     async fn handle(
         &self,
-        _: Request<cpb::HandleRequest>,
+        _: Request<Streaming<cpb::HandleRequest>>,
     ) -> Result<Response<cpb::HandleResponse>, Status> {
         Ok(Response::new(cpb::HandleResponse {
+            serialization: None,
             answer: Some(cpb::handle_response::Answer::Accepted(accepted())),
             rules_version: "1".to_string(),
         }))
@@ -105,9 +106,10 @@ impl CommandHandlerService for Player {
 
     async fn record(
         &self,
-        _: Request<cpb::RecordRequest>,
+        _: Request<Streaming<cpb::RecordRequest>>,
     ) -> Result<Response<cpb::RecordResponse>, Status> {
         Ok(Response::new(cpb::RecordResponse {
+            serialization: None,
             accepted: Some(accepted()),
             rules_version: "1".to_string(),
         }))

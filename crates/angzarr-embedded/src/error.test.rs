@@ -508,3 +508,82 @@ fn a_store_cascade_is_answered_with_each_of_its_errors_listed() {
         ]
     );
 }
+
+/// Why (handler-contract.md section 9): that a call broke off is a crash of the
+/// logic, which counts, and that nothing was sent is its being away, which does
+/// not, whoever was called and however the kernel holds the error. A logic that
+/// ran out of its time is neither. Taken for away, an event that ends its
+/// process would never be given up.
+#[test]
+fn a_call_that_broke_off_is_a_crash_and_one_never_sent_is_the_logic_being_away() {
+    use super::{crashed, logic_away, KernelError, UpcastError, UpcasterUndescribed};
+    use crate::angzarr_router::error::CodedError;
+    use angzarr_proto::unreachable as causes;
+    use angzarr_proto::v1::{reason_args as args, AngzarrReason, Cover};
+    use coded_diagnostic::Report;
+    let stream = Cover::default;
+    let unanswered = AngzarrReason::HandlerUnavailable;
+    let coded = |key: AngzarrReason, cause: &str| {
+        CodedError::spec(key, [(args::CAUSE.to_string(), cause.to_string())])
+    };
+    let kernels = |key: AngzarrReason, cause: &str| {
+        let report = Report::new(key.as_str_name()).arg(args::CAUSE, cause);
+        let upcast = UpcastError::Unavailable { cause: report };
+        [
+            KernelError::Router(coded(key, cause)),
+            KernelError::Upcast {
+                stream: Box::new(stream()),
+                error: upcast,
+            },
+        ]
+    };
+    for (cause, crash, away) in [
+        (causes::NOT_RUNNING, false, true),
+        (causes::NOT_SERVING, false, true),
+        (causes::TRANSPORT, false, true),
+        (causes::BROKEN_OFF, true, false),
+        (causes::TIMEOUT, false, false),
+    ] {
+        let commands = KernelError::HandlerUnavailable {
+            stream: Box::new(stream()),
+            cause: cause.to_string(),
+            ext_err_txt: None,
+        };
+        for error in kernels(unanswered, cause).into_iter().chain([commands]) {
+            assert_eq!(
+                (crashed(&error), logic_away(&error)),
+                (crash, away),
+                "{error:?}"
+            );
+        }
+    }
+    let panicked = AngzarrReason::HandlerPanicked.as_str_name();
+    for error in kernels(AngzarrReason::UnhandledHandlerError, panicked) {
+        assert_eq!(
+            (crashed(&error), logic_away(&error)),
+            (true, false),
+            "{error:?}"
+        );
+    }
+    // Logic that has not the format gets it with its next release.
+    for error in kernels(AngzarrReason::FormatUnsupported, "") {
+        assert_eq!(
+            (crashed(&error), logic_away(&error)),
+            (false, true),
+            "{error:?}"
+        );
+    }
+    let undescribed = UpcasterUndescribed {
+        aggregate: "shelf".to_string(),
+    };
+    let undescribed = KernelError::Upcast {
+        stream: Box::new(stream()),
+        error: UpcastError::Unavailable {
+            cause: Report::of(&undescribed),
+        },
+    };
+    assert_eq!(
+        (crashed(&undescribed), logic_away(&undescribed)),
+        (false, true)
+    );
+}

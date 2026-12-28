@@ -25,9 +25,11 @@
 //!   the key and every other arg arrive as they are. This is the outermost
 //!   layer: a third party's text (`ext_err_txt`) is verbatim everywhere
 //!   inside, and adapted here to what carries it;
-//! - **a request or an answer** past 4 MiB, tonic's default, is refused
-//!   OUT_OF_RANGE. A host raises it on the tonic client it hands the
-//!   generated client (`max_decoding_message_size`), and on the server.
+//! - **a message** past 4 MiB, tonic's default, is refused OUT_OF_RANGE by the
+//!   end that is sent it. Whoever makes the tonic client that the generated
+//!   client is handed, or the tonic server, lifts it there
+//!   (`max_decoding_message_size`): between angzarr's own processes it is lifted
+//!   at both ends, for an event may be larger.
 //!
 //! [`call`] is what the generated gRPC client and server of every service's
 //! trait (angzarr-proto's `build_services.rs`) do around that conversion.
@@ -138,19 +140,28 @@ pub fn from_status(status: &Status) -> CodedError {
     }
 }
 
-/// The transport's own text, when `status` is one no server sent: the call
-/// failed on the way (the connection refused or reset, the server gone
-/// mid-call), which tonic reports with no details and the transport's error
-/// as its source. `None` for a status a server answered.
+/// What tonic's client says, with no source, of an answer that ended without
+/// the server's own status: it stopped, or stopped partway through a message.
+const NO_CLOSE: [&str; 3] = [
+    "protocol error: missing grpc-status trailer",
+    "grpc-status header missing",
+    "Unexpected EOF decoding stream",
+];
+
+/// The transport's own text, when `status` is one that no server sent: the
+/// call failed on the way (the connection refused or reset, the server gone
+/// mid-call), whatever code tonic makes up for it. tonic keeps the
+/// transport's error as its source, which no status that a server sent has,
+/// and has words of its own for an answer that ended without a status
+/// ([`NO_CLOSE`]). `None` for a status that a server answered.
 pub fn unreached(status: &Status) -> Option<String> {
-    let source = std::error::Error::source(status);
-    let on_the_way = match status.code() {
-        tonic::Code::Unavailable => true,
-        tonic::Code::Unknown => source.is_some(),
-        _ => false,
-    };
-    (on_the_way && details_of(status).is_empty())
-        .then(|| source.map_or_else(|| status.message().to_string(), ToString::to_string))
+    if let Some(source) = std::error::Error::source(status) {
+        return Some(source.to_string());
+    }
+    let no_close = NO_CLOSE
+        .iter()
+        .any(|said| status.message().starts_with(said));
+    (no_close && details_of(status).is_empty()).then(|| status.message().to_string())
 }
 
 /// `message` as a detail, under the type URL googleapis packs one with.

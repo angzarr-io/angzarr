@@ -1,18 +1,19 @@
 //! The business process behind an aggregate, as the coordinator sees it: a
 //! scripted `CommandHandlerService`, registered with
 //! `Registry::command_handler` as a child's would be. It keeps every
-//! `HandleRequest` and `RecordRequest` it is delivered and answers each as
+//! `HandleCall` and `RecordCall` it is delivered and answers each as
 //! its script says: by default as a well-behaved client library would, one
 //! event per input, the state returned with it.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::Poll;
 use std::time::Duration;
 
 use angzarr_embedded::angzarr_router::cpb::CommandHandlerService;
 use angzarr_embedded::angzarr_router::cpb::{
-    handle_response, Accepted, HandleRequest, HandleResponse, RecordRequest, RecordResponse,
+    handle_response, Accepted, HandleCall, HandleResponse, RecordCall, RecordResponse,
 };
 use angzarr_embedded::angzarr_router::error::{Code, CodedError};
 use angzarr_embedded::angzarr_router::send::BoxFuture;
@@ -20,14 +21,13 @@ use angzarr_embedded::angzarr_router::Deadline;
 use angzarr_embedded::testing::MemoryStore;
 use angzarr_embedded::v1::{
     command_page, event_page, fact_page, CommandDescriptor, ConflictMode, Cover, EventBook,
-    EventDescriptor, EventMeta, EventPage, EventRef, FactDescriptor, Produced, RootField, Sequence,
+    EventDescriptor, EventMeta, EventPage, EventRef, FactDescriptor, Produced, Sequence,
 };
 use angzarr_embedded::{Any, EventStore, Input, Purge as _, StreamRef, Timestamp, WireTime, Write};
 
-use angzarr_embedded::v1::RootKind;
-
 use crate::tests::clock::ManualClock;
 use crate::tests::hold::Hold;
+use crate::tests::library;
 use crate::tests::policy::{bare, locked};
 
 /// Another write that lands while a delivery is decided: after the
@@ -86,21 +86,21 @@ impl From<CodedError> for Refusal {
 /// record.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Delivered {
-    Handle(HandleRequest),
-    Record(RecordRequest),
+    Handle(HandleCall),
+    Record(RecordCall),
 }
 
 /// An input as a coordinator elsewhere was handed it, no history with it.
 impl From<Input> for Delivered {
     fn from(input: Input) -> Delivered {
         match input {
-            Input::Command(book) => Delivered::Handle(HandleRequest {
-                command: Some(book),
-                ..HandleRequest::default()
+            Input::Command(book) => Delivered::Handle(HandleCall {
+                command: book,
+                ..HandleCall::default()
             }),
-            Input::Fact(book) => Delivered::Record(RecordRequest {
-                fact: Some(book),
-                ..RecordRequest::default()
+            Input::Fact(book) => Delivered::Record(RecordCall {
+                fact: book,
+                ..RecordCall::default()
             }),
         }
     }
@@ -110,8 +110,8 @@ impl Delivered {
     /// The stream's history handed with it.
     pub(crate) fn history(&self) -> Option<&EventBook> {
         match self {
-            Delivered::Handle(request) => request.history.as_ref(),
-            Delivered::Record(request) => request.history.as_ref(),
+            Delivered::Handle(request) => Some(&request.history),
+            Delivered::Record(request) => Some(&request.history),
         }
     }
 
@@ -126,8 +126,8 @@ impl Delivered {
     /// The input, as the coordinator holds it.
     pub(crate) fn input(&self) -> Option<Input> {
         match self {
-            Delivered::Handle(request) => request.command.clone().map(Input::Command),
-            Delivered::Record(request) => request.fact.clone().map(Input::Fact),
+            Delivered::Handle(request) => Some(Input::Command(request.command.clone())),
+            Delivered::Record(request) => Some(Input::Fact(request.fact.clone())),
         }
     }
 
@@ -166,7 +166,7 @@ impl Delivered {
     }
 
     /// The command handed, for a command.
-    pub(crate) fn command(&self) -> Option<&HandleRequest> {
+    pub(crate) fn command(&self) -> Option<&HandleCall> {
         match self {
             Delivered::Handle(request) => Some(request),
             Delivered::Record(_) => None,
@@ -264,11 +264,10 @@ pub(crate) struct Business {
     /// Each input's emits its descriptor lists in place of the events it
     /// answers, by bare names (decision 14.146).
     emits: Mutex<BTreeMap<String, Vec<String>>>,
-    /// Each input's `(root)` field its descriptor lists, by bare name
-    /// (decision 14.150).
-    roots: Mutex<BTreeMap<String, RootField>>,
-    /// The fields that a fact, by its bare name, marks as the parts of its id.
-    id_parts: Mutex<BTreeMap<String, Vec<u32>>>,
+    /// The inputs, by bare name, whose own `(root)` field says what stream they
+    /// are for: the component library holds them to it before they are its own
+    /// to decide ([`library::refused`]).
+    rooted: Mutex<BTreeSet<String>>,
     seen: Mutex<Vec<Delivered>>,
     /// The deliveries made before the scenario's first when.
     before: Mutex<usize>,
@@ -278,6 +277,8 @@ pub(crate) struct Business {
     hangs: Mutex<Option<(Vec<angzarr_embedded::v1::Uuid>, Arc<Hold>)>>,
     /// How long it is about each message, on whose clock.
     takes: Mutex<Option<(Arc<ManualClock>, Duration)>>,
+    /// For how many messages that time was begun to count.
+    begun: AtomicUsize,
     /// The root whose messages do not reach it, and how that fails.
     away: Mutex<Option<(angzarr_embedded::v1::Uuid, CodedError)>>,
 }
@@ -303,13 +304,13 @@ impl Business {
             refuses: Mutex::default(),
             sent_facts: Mutex::default(),
             emits: Mutex::default(),
-            roots: Mutex::default(),
-            id_parts: Mutex::default(),
+            rooted: Mutex::default(),
             seen: Mutex::default(),
             before: Mutex::default(),
             rules: Mutex::default(),
             hangs: Mutex::default(),
             takes: Mutex::default(),
+            begun: AtomicUsize::new(0),
             away: Mutex::default(),
         }
     }
@@ -341,6 +342,13 @@ impl Business {
     /// It answers each message once `span` has passed on `clock`.
     pub(crate) fn takes(&self, clock: &Arc<ManualClock>, span: Duration) {
         *locked(&self.takes) = Some((Arc::clone(clock), span));
+    }
+
+    /// How many messages it was asked and [takes its time](Business::takes) over,
+    /// the time of each counting from what the clock read then, as does the limit
+    /// that it is held to.
+    pub(crate) fn begun(&self) -> usize {
+        self.begun.load(Ordering::SeqCst)
     }
 
     /// Where it hangs on `delivered`, if it does.
@@ -431,11 +439,6 @@ impl Business {
             .map(|name| FactDescriptor {
                 type_name: self.full_name(&name),
                 emits: self.emits_of(&name),
-                root: locked(&self.roots).get(&name).copied(),
-                id_parts: locked(&self.id_parts)
-                    .get(&name)
-                    .cloned()
-                    .unwrap_or_default(),
             })
             .collect()
     }
@@ -455,20 +458,17 @@ impl Business {
         );
     }
 
-    /// Its fact `fact` (a bare name) marks the fields `numbers` as the parts of
-    /// its id.
-    pub(crate) fn mark_id_parts(&self, fact: &str, numbers: &[u32]) {
-        locked(&self.id_parts).insert(fact.to_string(), numbers.to_vec());
+    /// Its input `input` (a bare name) marks the field that names its stream.
+    pub(crate) fn marks_root(&self, input: &str) {
+        locked(&self.rooted).insert(input.to_string());
     }
 
-    /// Its input `input` (a bare name) marks field `number` `(root)`, of
-    /// `kind`.
-    pub(crate) fn declare_root(&self, input: &str, number: u32, kind: RootKind) {
-        let root = RootField {
-            number,
-            kind: kind.into(),
-        };
-        locked(&self.roots).insert(input.to_string(), root);
+    /// How the component library refuses `delivered`, a message to another
+    /// stream than its own content names.
+    fn not_its_stream(&self, delivered: &Delivered) -> Option<CodedError> {
+        let name = delivered.payload().map(|payload| bare(&payload))?;
+        let marks = locked(&self.rooted).contains(&name);
+        marks.then(|| library::refused(delivered)).flatten()
     }
 
     /// Its command `command`'s descriptor lists the typed refusal
@@ -522,7 +522,6 @@ impl Business {
                     conflict: conflict.into(),
                     refuses: refuses.difference(&undeclared).cloned().collect(),
                     emits: self.emits_of(&name),
-                    root: locked(&self.roots).get(&name).copied(),
                 }
             })
             .collect()
@@ -641,6 +640,7 @@ impl Business {
                 value: Default::default(),
             })),
             meta: None,
+            serialization: None,
         };
         self.store
             .write(Write::append(at.aggregate, at, head, &[page]))
@@ -748,6 +748,9 @@ impl Process {
     /// `delivered`, kept and answered as the script says.
     async fn decide(&self, delivered: Delivered) -> Result<Decided, Refusal> {
         let business = &self.business;
+        if let Some(refused) = business.not_its_stream(&delivered) {
+            return Err(refused.into());
+        }
         let n = {
             let mut seen = locked(&business.seen);
             seen.push(delivered.clone());
@@ -762,12 +765,16 @@ impl Process {
             std::future::pending::<()>().await;
         }
         let takes = locked(&business.takes).clone();
-        if let Some((clock, span)) = takes {
-            angzarr_embedded::Time::sleep(&*clock, span).await;
-        }
-        if let Some(hold) = business.hangs(&delivered) {
-            hold.block();
-        }
+        let slept = async {
+            if let Some((clock, span)) = takes {
+                let slept = angzarr_embedded::Time::sleep(&*clock, span);
+                business.begun.fetch_add(1, Ordering::SeqCst);
+                slept.await;
+            }
+        };
+        let hangs = business.hangs(&delivered);
+        // Of one that does both, the sleep is on the clock while it hangs.
+        tokio::join!(slept, async { hangs.iter().for_each(|hold| hold.block()) });
         let stream = (delivered.history())
             .and_then(|events| events.cover.clone())
             .unwrap_or_default();
@@ -798,7 +805,7 @@ impl Process {
 impl CommandHandlerService for Process {
     fn handle<'a>(
         &'a self,
-        delivered: &'a HandleRequest,
+        delivered: &'a HandleCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<HandleResponse, CodedError>> {
         Box::pin(async move {
@@ -815,10 +822,12 @@ impl CommandHandlerService for Process {
                         state: Some(decided.state),
                     })),
                     rules_version: decided.rules_version,
+                    serialization: None,
                 }),
                 Err(Refusal::Typed(object)) => Ok(HandleResponse {
                     answer: Some(handle_response::Answer::Refused(object)),
                     rules_version: rules_version(),
+                    serialization: None,
                 }),
                 Err(Refusal::Error(error)) => Err(error),
             }
@@ -829,7 +838,7 @@ impl CommandHandlerService for Process {
     /// fails.
     fn record<'a>(
         &'a self,
-        delivered: &'a RecordRequest,
+        delivered: &'a RecordCall,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<RecordResponse, CodedError>> {
         Box::pin(async move {
@@ -840,6 +849,7 @@ impl CommandHandlerService for Process {
                         state: Some(decided.state),
                     }),
                     rules_version: decided.rules_version,
+                    serialization: None,
                 }),
                 Err(Refusal::Typed(object)) => unreachable!("a fact refused with {object:?}"),
                 Err(Refusal::Error(error)) => Err(error),

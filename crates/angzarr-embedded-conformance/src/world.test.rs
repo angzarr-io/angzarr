@@ -122,6 +122,9 @@ pub(crate) struct Coordinator {
     pub(crate) apps: Box<crate::tests::apps::Apps>,
     /// The App that the scenario runs on in place of the kernel, if it does.
     pub(crate) hosted: Option<Box<crate::tests::hosted::Hosted>>,
+    /// The application whose business logic runs in child processes, where the
+    /// scenario's does.
+    pub(crate) children: Option<Box<crate::tests::business_process::Children>>,
     /// The writes that the last When made, where a Then speaks of them.
     pub(crate) writes: Vec<WriteRecord>,
     /// How the store refuses the next write that holds a snapshot, if it does.
@@ -393,6 +396,7 @@ impl CommandHandlerCoordinatorService for Remote {
             .keep(book.clone().into())
             .map(|accepted| CommandResult {
                 answer: Some(command_result::Answer::Accepted(accepted)),
+                serialization: None,
             });
         Box::pin(std::future::ready(kept))
     }
@@ -556,6 +560,7 @@ impl Coordinator {
         Coordinator {
             store: MemoryStore::new(),
             hosted: None,
+            children: None,
             apps: Default::default(),
             writes: Vec::new(),
             snapshot_refused: None,
@@ -764,6 +769,7 @@ impl Coordinator {
                     correlation_id: cover.root.clone(),
                     ..EventMeta::default()
                 }),
+                serialization: None,
             })
             .collect();
         self.append(cover, head, &pages);
@@ -780,6 +786,7 @@ impl Coordinator {
                 value: Default::default(),
             })),
             meta: Some(meta),
+            serialization: None,
         };
         self.append(cover, head, &[page]);
     }
@@ -816,6 +823,7 @@ impl Coordinator {
                 value: b"given".to_vec().into(),
             }),
             rules_version: rules_version.to_string(),
+            serialization: None,
         };
         self.keep_snapshot(cover, &snapshot);
     }
@@ -1145,6 +1153,7 @@ impl Coordinator {
     where
         S: angzarr_embedded::Store
             + angzarr_embedded::Purge
+            + angzarr_embedded::DeadLetterStore
             + angzarr_embedded::CommitNotify
             + Clone
             + 'static,
@@ -1359,6 +1368,14 @@ impl Coordinator {
     /// Every dead letter the store holds.
     pub(crate) fn letters(&self) -> Vec<Letter> {
         stored!(self, store => store.letters(None, None, None, usize::MAX))
+    }
+
+    /// Whether the host was told that an event of `stream` waits, its tries over.
+    pub(crate) fn is_held(&self, stream: &Cover) -> bool {
+        use angzarr_embedded::angzarr_bus::Outcome;
+        let failed = self.failed.lock().unwrap_or_else(PoisonError::into_inner);
+        let held = |outcome| matches!(outcome, Outcome::Held { .. });
+        (failed.iter()).any(|failed| failed.stream == *stream && held(failed.outcome))
     }
 
     /// The reasons alerted on: an event given up or held for a while, as the

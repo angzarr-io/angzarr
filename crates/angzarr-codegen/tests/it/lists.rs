@@ -97,3 +97,59 @@ fn test_the_adapter_hands_the_markup_each_inputs_events_and_steps() {
         assert!(flat.contains(expected), "{expected}:\n{source}");
     }
 }
+
+/// The layer of a desk that takes `takes`, in that order: two commands and two
+/// facts that record the same, in another order each, a command that can be refused
+/// and one that records less.
+fn desk(takes: &str) -> String {
+    const FILE: &str = "desk/v1/desk.proto";
+    let source = format!(
+        r#"syntax = "proto3"; package desk.v1;
+        import "io/angzarr/v1/options.proto";
+        message Desk {{
+          option (io.angzarr.v1.component) = {{component_name: "desk" aggregate: {{aggregate: "desk"}}}};
+          message Takes {{ {takes} }}
+        }}
+        message Put {{ option (io.angzarr.v1.command) = {{}}; message Emits {{ Set a = 1; Cut b = 2; }} }}
+        message Swap {{ option (io.angzarr.v1.command) = {{}}; message Emits {{ Cut b = 1; Set a = 2; }} }}
+        message Try {{
+          option (io.angzarr.v1.command) = {{}};
+          message Emits {{ Set a = 1; Cut b = 2; }}
+          message Refuses {{ Full full = 1; }}
+        }}
+        message Trim {{ option (io.angzarr.v1.command) = {{}}; message Emits {{ Cut b = 1; }} }}
+        message Heard {{ option (io.angzarr.v1.fact) = {{}}; message Emits {{ Set a = 1; Cut b = 2; }} }}
+        message Seen {{ option (io.angzarr.v1.fact) = {{}}; message Emits {{ Cut b = 1; Set a = 2; }} }}
+        message Full {{}} message Set {{}} message Cut {{}}"#
+    );
+    let set = common::descriptors_of(&[(FILE, &source)], &[FILE]);
+    let layers = markup_domain(&set, &[FILE], &[("desk.v1", "crate::wire")]).unwrap();
+    flat(&layers[0].source)
+}
+
+/// Why: inputs that record the same are answered by the same code, which a type
+/// each makes the author write twice. Which name is the type and which the other name
+/// has to be settled by what the author wrote, the order of the aggregate's Takes:
+/// else a build would swap them, and every error message with them. What fails
+/// differently, records less or has no step is another type.
+#[test]
+fn inputs_that_record_the_same_have_one_type_named_after_the_first_taken() {
+    let taken = desk("Put a = 1; Swap b = 2; Try c = 3; Trim d = 4; Heard e = 5; Seen f = 6;");
+    for one in [
+        "pub enum PutEmits<S> {",
+        "pub type SwapEmits<S> = PutEmits<S>;",
+        "pub enum TryEmits<S> {",
+        "pub enum TrimEmits<S> {",
+        "pub enum HeardEmits {",
+        "pub type SeenEmits = HeardEmits;",
+    ] {
+        assert!(taken.contains(&flat(one)), "{one}: {taken}");
+    }
+    let turned = desk("Seen f = 1; Heard e = 2; Swap b = 3; Put a = 4;");
+    for one in [
+        "pub type PutEmits<S> = SwapEmits<S>;",
+        "pub type HeardEmits = SeenEmits;",
+    ] {
+        assert!(turned.contains(&flat(one)), "{one}: {turned}");
+    }
+}

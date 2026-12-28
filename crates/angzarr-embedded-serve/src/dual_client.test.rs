@@ -109,6 +109,7 @@ impl CommandHandlerCoordinatorService for Toy {
             };
             Ok(CommandResult {
                 answer: Some(answer),
+                serialization: None,
             })
         })
     }
@@ -127,6 +128,7 @@ impl CommandHandlerCoordinatorService for Toy {
             };
             Ok(CommandSyncResult {
                 answer: Some(answer),
+                serialization: None,
             })
         })
     }

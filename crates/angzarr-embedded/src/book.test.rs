@@ -130,6 +130,7 @@ fn a_fact_book_carries_the_payload_from_its_origin_with_no_ids() {
                 provenance: Some(fact_page::Provenance::External(origin("pi_5"))),
                 fact_id: None,
                 correlation_id: None,
+                serialization: None,
             }),
         }
     );

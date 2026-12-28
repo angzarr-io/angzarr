@@ -321,7 +321,12 @@ fn letters(store: &MemoryStore) -> Vec<(String, ComponentKind)> {
 /// `done` untrue, which it is by the third time.
 async fn served<S>(store: &S, kernel: &Kernel, live: impl FnOnce(), mut done: impl FnMut() -> bool)
 where
-    S: crate::Store + angzarr_ports::Purge + angzarr_ports::CommitNotify + Clone + 'static,
+    S: crate::Store
+        + angzarr_ports::DeadLetterStore
+        + angzarr_ports::Purge
+        + angzarr_ports::CommitNotify
+        + Clone
+        + 'static,
 {
     live();
     let attended = crate::testing::Attended::new(kernel.clone());
@@ -910,7 +915,12 @@ fn a_skip_on_a_refusal_brings_one_compensation_or_none() {
     let paid = || crate::toys::AccountFact::PaymentReceived(1).into_any();
     let fact = || angzarr_router::policy::fact(None, paid());
     let command = || angzarr_router::policy::command(account().root, paid());
-    let answered = |compensation| Ok(cpb::HandleRefusalResponse { compensation });
+    let answered = |compensation| {
+        Ok(cpb::HandleRefusalResponse {
+            compensation,
+            serialization: None,
+        })
+    };
     let invalid = || Err("ANGZARR_REASON_REACTOR_VERDICT_INVALID".to_string());
     for (outputs, expected) in [
         (vec![], answered(None)),
@@ -1007,6 +1017,7 @@ fn what_a_generated_reactor_reads_is_read_from_the_services_messages() {
             }),
             sequence: of.sequence,
             body: Some(crate::v1::event_page::Body::Event(event.clone())),
+            serialization: None,
         }],
         ..Default::default()
     };
@@ -1020,6 +1031,7 @@ fn what_a_generated_reactor_reads_is_read_from_the_services_messages() {
             command: Some(command.clone()),
             refusal: Some(event.clone()),
             trigger: Some(book),
+            serialization: None,
         }),
         key: Some(key.clone()),
     };

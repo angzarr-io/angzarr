@@ -605,6 +605,26 @@ fn a_handlers_own_invalid_argument_or_aborted_is_its_bug() {
     }
 }
 
+/// Why (BUS-AWAY-001): what waits for logic that is away, or that cannot read its
+/// format, waits without end and counts no try. Both are said of logic that did not
+/// run; from logic that did, which passes on what another service told it, either
+/// would hold its event for ever with nobody told what fails.
+// @spec BUS-AWAY-001
+#[test]
+fn a_handler_that_ran_never_answers_that_it_was_away() {
+    for (reason, name) in [
+        (AngzarrReason::HandlerUnavailable, "aggregate"),
+        (AngzarrReason::FormatUnsupported, "format"),
+    ] {
+        let told = CodedError::spec(reason, [arg(name, "x")]);
+        assert_eq!(told.code, Code::Unavailable);
+        let mapped = map_handler_error(HandlerError::Coded(told));
+        let bug = CodedError::bug(reason.as_str_name(), [arg(name, "x")]);
+        let still = Code::Unavailable;
+        assert_eq!(mapped, CodedError { code: still, ..bug }, "it may pass");
+    }
+}
+
 /// The router's own INVALID_ARGUMENT, under one of its `AngzarrReason`
 /// keys, is its answer and passes as it is, as does every other status a
 /// handler answers. Guards the remap reaching the router's own keys.

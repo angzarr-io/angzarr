@@ -779,7 +779,7 @@ struct Suspending;
 impl crate::angzarr_router::cpb::CommandHandlerService for Suspending {
     fn handle<'a>(
         &'a self,
-        request: &'a crate::angzarr_router::cpb::HandleRequest,
+        request: &'a crate::angzarr_router::cpb::HandleCall,
         _deadline: Deadline,
     ) -> BoxFuture<
         'a,
@@ -793,8 +793,8 @@ impl crate::angzarr_router::cpb::CommandHandlerService for Suspending {
             YieldOnce(false).await;
             let root = request
                 .history
+                .cover
                 .as_ref()
-                .and_then(|e| e.cover.as_ref())
                 .and_then(|c| c.root.as_ref())
                 .map_or(0, |r| r.value[15]);
             let refusal = crate::toys::toy_refusal(&Mark(root));
@@ -803,6 +803,7 @@ impl crate::angzarr_router::cpb::CommandHandlerService for Suspending {
                     Ok(HandleResponse {
                         answer: Some(handle_response::Answer::Refused(refusal.into_packed())),
                         rules_version: "till-1".to_string(),
+                        serialization: None,
                     })
                 }
                 other => panic!("a refusal: {other:?}"),
@@ -812,7 +813,7 @@ impl crate::angzarr_router::cpb::CommandHandlerService for Suspending {
 
     fn record<'a>(
         &'a self,
-        _request: &'a crate::angzarr_router::cpb::RecordRequest,
+        _request: &'a crate::angzarr_router::cpb::RecordCall,
         _deadline: Deadline,
     ) -> BoxFuture<
         'a,

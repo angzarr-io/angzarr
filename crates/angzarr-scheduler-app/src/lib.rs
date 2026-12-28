@@ -2,11 +2,7 @@
 //! written here, over the shop's aggregates and the scheduler, each a crate of
 //! its own.
 
-pub mod domain {
-    include!(concat!(env!("OUT_DIR"), "/angzarr-policies.domain.rs"));
-}
-include!(concat!(env!("OUT_DIR"), "/angzarr-adapters.rs"));
-include!(concat!(env!("OUT_DIR"), "/angzarr-register.rs"));
+angzarr_embedded::include_generated!();
 
 pub mod default_payment_deadline;
 

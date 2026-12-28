@@ -74,12 +74,12 @@ fn buyin_wallet() -> PolicyDispatch {
 
 /// The output as the policy's coordinator sends it to Handle: to its
 /// destination's stream, with the identity it derives, produced by the trigger event its output names.
-fn sent(output: &cpb::Output, trigger: &pb::Cover) -> cpb::HandleRequest {
+fn sent(output: &cpb::Output, trigger: &pb::Cover) -> cpb::HandleCall {
     let Some(cpb::output::Body::Command(payload)) = output.body.clone() else {
         panic!("a command");
     };
-    cpb::HandleRequest {
-        command: Some(pb::CommandBook {
+    cpb::HandleCall {
+        command: pb::CommandBook {
             cover: Some(pb::Cover {
                 aggregate: "wallet".to_string(),
                 root: output.cover.as_ref().and_then(|c| c.root.clone()),
@@ -92,8 +92,9 @@ fn sent(output: &cpb::Output, trigger: &pb::Cover) -> cpb::HandleRequest {
                 ))),
                 command_id: Some(uuid_of(9)),
                 correlation_id: Some(uuid_of(INSTANCE)),
+                serialization: None,
             }),
-        }),
+        },
         ..Default::default()
     }
 }
@@ -118,7 +119,7 @@ fn run(policy: PolicyDispatch) -> angzarr_proto::Any {
 
     // 1. The buy-in starts: a client's StartBuyIn to a new instance.
     let mut start = command_for(any_of(&StartBuyIn { amount: 150 }));
-    start.command.as_mut().unwrap().cover = Some(instance.clone());
+    start.command.cover = Some(instance.clone());
     let started = accepted(&buyin_aggregate.handle(&start).expect("started"))
         .events
         .clone();
@@ -158,12 +159,13 @@ fn run(policy: PolicyDispatch) -> angzarr_proto::Any {
     // 4. Back to the policy: HandleRefusal, handed the whole trigger book, finds
     //    the event the command names and answers the domestic fact's
     //    payload; the runtime addresses it to the trigger's exact stream.
-    let command = delivery.command.clone().expect("the command");
+    let command = delivery.command.clone();
     let fact = policy
         .handle_refusal(&crate::pb::RefusedCommand {
             trigger: Some(trigger),
             command: Some(command.clone()),
             refusal: Some(refusal),
+            serialization: None,
         })
         .expect("translated")
         .compensation
@@ -175,22 +177,23 @@ fn run(policy: PolicyDispatch) -> angzarr_proto::Any {
 
     // 5. The buy-in records its own event for the fact, its provenance the
     //    refused command's.
-    let recorded = cpb::RecordRequest {
-        fact: Some(pb::ReferenceBook {
+    let recorded = cpb::RecordCall {
+        fact: pb::ReferenceBook {
             cover: Some(instance.clone()),
             page: Some(pb::FactPage {
                 payload: Some(fact),
                 provenance: Some(pb::fact_page::Provenance::Produced(cause)),
                 fact_id: page.command_id,
                 correlation_id: page.correlation_id,
+                serialization: None,
             }),
-        }),
-        history: Some(pb::EventBook {
+        },
+        history: pb::EventBook {
             cover: Some(instance),
             pages: vec![sequenced_event_page(0, started[0].clone())],
             next_sequence: Some(pb::Sequence::at(1)),
             ..Default::default()
-        }),
+        },
         ..Default::default()
     };
     let answer = buyin_aggregate.record(&recorded).expect("recorded");

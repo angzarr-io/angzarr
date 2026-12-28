@@ -68,7 +68,7 @@
 //!    COMMUTATIVE accepts only declared commuting event pairs. A window
 //!    ahead of the head or past [`Settings::window_cap`] is the mismatch.
 //! 5. **Dispatch**: the aggregate's `CommandHandlerService` gets
-//!    the `HandleRequest` (the snapshot, the events, upcast, and the input)
+//!    the `HandleCall` (the snapshot, the events, upcast, and the input)
 //!    and runs its handler: a command's, which may refuse with a typed
 //!    refusal ([`Rejected`]), or a fact's, which may not. The kernel awaits
 //!    it; business code stays synchronous. Business output is payloads
@@ -127,6 +127,7 @@ pub mod markup;
 mod medium;
 mod misconfigured;
 mod observed;
+mod open_calls;
 mod outputs;
 mod payload;
 mod policy;
@@ -136,7 +137,6 @@ mod reactor;
 mod recover;
 mod registry;
 mod remote;
-mod root;
 mod route;
 mod settings;
 mod snapshot_policy;
@@ -190,6 +190,16 @@ mod sqlite;
 #[cfg(test)]
 #[path = "reexports.test.rs"]
 mod reexports;
+
+/// The code that the crate's build script generated from its protos
+/// (`angzarr_build::generate`), as modules where this stands, which is the crate's
+/// root: `wire`, `domain`, `adapters` and `descriptors`, and the function `register`.
+#[macro_export]
+macro_rules! include_generated {
+    () => {
+        ::core::include!(::core::concat!(::core::env!("OUT_DIR"), "/angzarr.rs"));
+    };
+}
 
 pub use aggregate::{Aggregate, NotSnapshotted, State};
 /// angzarr-bus, the components on tasks and the hub of event handlers this
@@ -397,6 +407,7 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
     }));
     samples.extend(boxed(wire_samples()));
     samples.push(Box::new(event_handler::StoppedUnwritable));
+    samples.push(Box::new(event_handler::GivenAlone));
     samples
 }
 

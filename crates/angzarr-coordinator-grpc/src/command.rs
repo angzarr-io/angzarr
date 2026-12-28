@@ -42,7 +42,7 @@ fn accepted_sync(synced: Synced) -> AcceptedSync {
 /// events of an accepted one were encoded as they were decided.
 async fn encoded<T>(answer: Answer<T>) -> Result<Response<Answer<T>>, Status> {
     call::answered(async {
-        payload::encode(answer.refused());
+        payload::encode(answer.refused().map(|refusal| &refusal.payload));
         Ok(answer)
     })
     .await
@@ -50,23 +50,34 @@ async fn encoded<T>(answer: Answer<T>) -> Result<Response<Answer<T>>, Status> {
 
 /// The business's answer to a command as `Handle` answers it.
 fn command_result(answer: Answer) -> CommandResult {
+    let (answer, serialization) = match answer {
+        Answer::Accepted(answered) => (command_result::Answer::Accepted(accepted(answered)), None),
+        Answer::Refused(refusal) => (
+            command_result::Answer::Refused(refusal.payload),
+            refusal.serialization,
+        ),
+    };
     CommandResult {
-        answer: Some(match answer {
-            Answer::Accepted(answered) => command_result::Answer::Accepted(accepted(answered)),
-            Answer::Refused(refusal) => command_result::Answer::Refused(refusal),
-        }),
+        answer: Some(answer),
+        serialization,
     }
 }
 
 /// The business's answer to a command as `HandleSync` answers it.
 fn command_sync_result(answer: Answer<Synced>) -> CommandSyncResult {
+    let (answer, serialization) = match answer {
+        Answer::Accepted(synced) => (
+            command_sync_result::Answer::Accepted(accepted_sync(synced)),
+            None,
+        ),
+        Answer::Refused(refusal) => (
+            command_sync_result::Answer::Refused(refusal.payload),
+            refusal.serialization,
+        ),
+    };
     CommandSyncResult {
-        answer: Some(match answer {
-            Answer::Accepted(synced) => {
-                command_sync_result::Answer::Accepted(accepted_sync(synced))
-            }
-            Answer::Refused(refusal) => command_sync_result::Answer::Refused(refusal),
-        }),
+        answer: Some(answer),
+        serialization,
     }
 }
 

@@ -75,6 +75,7 @@ fn output_builders_put_the_payload_in_their_arm() {
             }),
             body: Some(cpb::output::Body::Command(payload.clone())),
             cause: None,
+            serialization: None,
         }
     );
     assert_eq!(
@@ -86,6 +87,7 @@ fn output_builders_put_the_payload_in_their_arm() {
             }),
             body: Some(cpb::output::Body::Fact(payload)),
             cause: None,
+            serialization: None,
         }
     );
 }

@@ -169,32 +169,32 @@ impl<E> UpcasterDispatch<E> {
     }
 
     /// `UpcasterService.Upcast`: each requested payload in its current
-    /// shape, keyed by its page's plain sequence, in the request's order,
+    /// shape, keyed by its page's plain sequence, in the call's order,
     /// or by `NoSequence` for a lone payload (decisions 14.96 and 14.97).
-    /// A page with no event is not answered, and a request with no input
-    /// answers none. The first failing rule fails the request.
-    pub fn dispatch(&self, req: &cpb::UpcastRequest) -> Result<cpb::UpcastResponse, E> {
-        let pages = match &req.input {
-            None => Vec::new(),
-            Some(cpb::upcast_request::Input::LonePayload(payload)) => vec![cpb::Upcasted {
-                key: Some(cpb::upcasted::Key::NoSequence(cpb::NoSequence {})),
-                payload: Some(self.upcast(payload)?),
-            }],
-            Some(cpb::upcast_request::Input::Pages(pages)) => {
-                let mut answered = Vec::with_capacity(pages.events.len());
-                for page in &pages.events {
-                    if let Some(event) = crate::stream_event(page) {
+    /// A page with no event is not answered, nor is a part with no input. The
+    /// first failing rule fails the call.
+    pub fn dispatch(&self, call: &cpb::UpcastCall) -> Result<Vec<cpb::UpcastResponse>, E> {
+        use cpb::{upcast_request::Input, upcast_response::Key};
+        let mut answered = Vec::with_capacity(call.payloads.len());
+        for sent in &call.payloads {
+            let (key, payload) = match &sent.input {
+                None => continue,
+                Some(Input::LonePayload(payload)) => (Key::NoSequence(cpb::NoSequence {}), payload),
+                Some(Input::Event(page)) => match crate::stream_event(page) {
+                    None => continue,
+                    Some(event) => {
                         let at = pb::Sequence::at(page.plain_sequence());
-                        answered.push(cpb::Upcasted {
-                            key: Some(cpb::upcasted::Key::Sequence(at)),
-                            payload: Some(self.upcast(event)?),
-                        });
+                        (Key::Sequence(at), event)
                     }
-                }
-                answered
-            }
-        };
-        Ok(cpb::UpcastResponse { pages })
+                },
+            };
+            answered.push(cpb::UpcastResponse {
+                key: Some(key),
+                payload: Some(self.upcast(payload)?),
+                serialization: None,
+            });
+        }
+        Ok(answered)
     }
 }
 

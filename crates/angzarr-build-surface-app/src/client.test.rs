@@ -35,9 +35,9 @@ use hyper_util::rt::TokioIo;
 use tokio::sync::watch;
 use tonic::transport::{Channel, Endpoint, Uri};
 
-use crate::alarms::RecordAlarm;
 use crate::default_balances::{BalancePort, DefaultBalances};
-use crate::domain::*;
+use crate::domain::surface::alarms::v1::RecordAlarm;
+use crate::domain::surface::v1::*;
 
 /// Longer than any call here takes.
 const LIMIT: Duration = Duration::from_secs(3600);
@@ -777,8 +777,7 @@ impl CommandHandlerCoordinatorService for Losing {
 
 /// Why (tests 4 and 12): a fact that is known by its marked parts is sent to its
 /// aggregate the same way wherever that is, through the application of this program
-/// too. Which parts they are is known there, and the same bytes make the same id
-/// there: sent again by the application, whose answer was lost, or by its caller,
+/// too: its sender makes its id of them, and it is taken there as it came. Sent again by the application, whose answer was lost, or by its caller,
 /// it is recorded once.
 #[tokio::test(start_paused = true)]
 async fn a_fact_known_by_its_parts_goes_through_an_application_to_another() {
@@ -810,7 +809,7 @@ async fn a_fact_known_by_its_parts_goes_through_an_application_to_another() {
     assert_eq!(asked[0], asked[1]);
     for book in &asked {
         let page = book.page.as_ref().expect("a page");
-        assert_eq!(page.fact_id, None, "it is made there");
+        assert!(page.fact_id.is_some(), "its sender made it");
     }
     let stream = asked[0].cover.as_ref().expect("a cover");
     let events = there.events(stream).await.expect("read");
@@ -827,7 +826,10 @@ impl CommandHandlerCoordinatorService for Short {
         _: Deadline,
     ) -> BoxFuture<'a, Result<CommandResult, CodedError>> {
         let answer = Some(command_result::Answer::Accepted(self.0.clone()));
-        Box::pin(std::future::ready(Ok(CommandResult { answer })))
+        Box::pin(std::future::ready(Ok(CommandResult {
+            answer,
+            serialization: None,
+        })))
     }
 
     fn record<'a>(

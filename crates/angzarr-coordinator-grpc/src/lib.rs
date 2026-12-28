@@ -134,6 +134,8 @@
 //!   SETTINGS; a stream beyond it is REFUSED_STREAM). Against tonic's own
 //!   defaults, what changes is: a handshake timeout, keepalive pings, a
 //!   connection age, and a stream limit where tonic advertises none. Each is tonic's own knob.
+//! - [`Keepalive`]: the pings by which a distributed coordinator notices that
+//!   the machine of a component that it drives has vanished.
 //! - [`status_of`]: any [`Refusal`](angzarr_coordinator_base::Refusal) as
 //!   a `tonic::Status` (angzarr-proto-status's `to_status`): its code, its
 //!   key as the message, and a `google.rpc.ErrorInfo` with the key as reason
@@ -150,6 +152,7 @@ mod bearer;
 mod deadline;
 mod edge;
 mod error;
+mod keepalive;
 mod limits;
 #[cfg(test)]
 #[path = "on_tokio.test.rs"]
@@ -175,6 +178,7 @@ pub use arrival::{arrival_for_bind, arrival_of, Arrival, DeclareArrival, Reach};
 pub use bearer::{bearer, AuthorizationError, Bearer};
 pub use edge::Edge;
 pub use error::ListenError;
+pub use keepalive::Keepalive;
 pub use runtime::RuntimeReadiness;
 pub use server::{Bound, BoundEndpoint, Health, HealthStatus, Listener, Running, Server};
 pub use status::status_of;
