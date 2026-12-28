@@ -186,7 +186,8 @@ wasm:
 # sources), and the pre-push gate's shared mutation lock, and the gates'
 # joining of the machine jobserver (gates/jobserver.sh), and the test gates'
 # fetch of the nats-server before they test a crate that spawns it (`test_setup`),
-# and the dev image's name and pin check (just/dev-image.just; needs versionator).
+# and the dev image's name and pin check (just/dev-image.just; needs versionator),
+# and what a machine is told that it lacks for the test cluster (just/deploy.just).
 [no-exit-message]
 selftest:
     @{{justfile_directory()}}/gates/selftest/drop-worktree.selftest.sh
@@ -204,6 +205,7 @@ selftest:
     @{{justfile_directory()}}/gates/selftest/nats-server-gate.selftest.sh
     @{{justfile_directory()}}/gates/selftest/jobserver.selftest.sh
     @{{justfile_directory()}}/gates/selftest/dev-image.selftest.sh
+    @{{justfile_directory()}}/gates/selftest/deploy-check.selftest.sh
 
 # Wire lefthook's git hooks into the repository's .git/hooks. Worktrees share
 # .git/hooks, so this is once per clone, and again whenever lefthook.yml or

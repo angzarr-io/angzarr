@@ -44,3 +44,62 @@ images:
 images-test: images
     @just _run deploy-images-test '{{engine}}' cargo \
         scripts/deploy-images-test.sh '{{engine}}' "$(just deploy::tag)" {{shop}}
+
+# In sentences, with the command that mends each, as root's are the owner's to run.
+# Say what this machine lacks for the test cluster; nothing is changed.
+[no-exit-message]
+check:
+    @cd '{{TOP}}' && scripts/deploy-check.sh '{{engine}}' && echo 'ok   deploy-check ({{engine}})'
+
+# One node in one container; its kubeconfig is target/deploy/kubeconfig, never the
+# user's own. One cluster runs at a time on a machine.
+# Bring up the test cluster (kind), after `check`.
+[no-exit-message]
+up:
+    @just _run deploy-up '{{engine}}' cargo {{TOP}}/scripts/deploy-cluster.sh '{{engine}}' up
+
+# Remove the test cluster, its network and its kubeconfig.
+[no-exit-message]
+down:
+    @just _run deploy-down '{{engine}}' cargo {{TOP}}/scripts/deploy-cluster.sh '{{engine}}' down
+
+# Load the example shop's images into the cluster, built first.
+[no-exit-message]
+load: images
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd '{{TOP}}'
+    tag=$(just deploy::tag)
+    images=()
+    for component in {{shop}}; do images+=("ghcr.io/angzarr-io/angzarr-shop-$component:$tag"); done
+    exec just _run deploy-load '{{engine}}, {{shop}}' cargo scripts/deploy-cluster.sh '{{engine}}' load "${images[@]}"
+
+# deploy/cluster/*.yaml, from their plain images, nothing kept. For tests alone.
+# Run Postgres, NATS and RabbitMQ in the cluster.
+[no-exit-message]
+services:
+    @just _run deploy-services '{{engine}}' cargo just deploy::_services
+
+_services:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd '{{TOP}}'
+    cluster() { scripts/deploy-cluster.sh '{{engine}}' "$@"; }
+    mapfile -t images < <(sed -n 's/^ *image: //p' deploy/cluster/*.yaml)
+    cluster load "${images[@]}"
+    for manifest in deploy/cluster/*.yaml; do cluster run kubectl apply --filename "$manifest"; done
+    for service in postgres nats rabbitmq; do
+        cluster run kubectl rollout status --timeout 180s "statefulset/$service"
+    done
+
+# Reach each of `services` from a pod, by its Service's name.
+[no-exit-message]
+services-test:
+    @just _run deploy-services-test '{{engine}}' cargo \
+        {{TOP}}/scripts/deploy-cluster.sh '{{engine}}' run {{TOP}}/scripts/deploy-services-test.sh
+
+# Run a command with the cluster's kubeconfig: `just deploy::in-cluster kubectl get pods`.
+[no-exit-message]
+[positional-arguments]
+in-cluster +command:
+    @{{TOP}}/scripts/deploy-cluster.sh '{{engine}}' run "$@"

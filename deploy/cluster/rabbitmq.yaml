@@ -1,0 +1,56 @@
+# For tests alone: one RabbitMQ from its plain image, its queues gone with the pod.
+apiVersion: v1
+kind: Service
+metadata:
+  name: rabbitmq
+spec:
+  selector:
+    app.kubernetes.io/name: rabbitmq
+  ports:
+    - name: amqp
+      port: 5672
+      targetPort: amqp
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: rabbitmq
+spec:
+  serviceName: rabbitmq
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: rabbitmq
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: rabbitmq
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: rabbitmq
+          image: docker.io/library/rabbitmq:4.4.2
+          env:
+            # The image's user, guest, may call from the pod itself alone.
+            - name: RABBITMQ_DEFAULT_USER
+              value: angzarr
+            - name: RABBITMQ_DEFAULT_PASS
+              value: angzarr
+          ports:
+            - name: amqp
+              containerPort: 5672
+          readinessProbe:
+            tcpSocket:
+              port: amqp
+            periodSeconds: 2
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              memory: 1Gi
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/rabbitmq
+      volumes:
+        - name: data
+          emptyDir: {}
