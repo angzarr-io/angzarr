@@ -27,6 +27,7 @@ use std::time::Duration;
 
 use angzarr_ports::faulty::FaultyStore;
 use angzarr_ports::memory::MemoryStore;
+use angzarr_ports::trace::TraceContext;
 use angzarr_ports::{
     Backoff, BoxFuture, CommitNotify, CommitSignal, DeadLetterStore, EventStore, FailedEvent,
     Follower, Letter, LetterFailure, Mark, PositionKey, PositionStore, Slice, StoreError,
@@ -197,6 +198,19 @@ impl Disk {
         self.commit_to(&ledger(root), count);
     }
 
+    /// `count` more events on the ledger of `root`, in one commit made in `trace`.
+    pub(crate) fn commit_in(&self, root: u8, count: u64, trace: &str) {
+        let (stream, trace) = (ledger(root), Arc::new(self::trace(trace)));
+        let at = StreamRef::try_from(&stream).expect("a stream");
+        let head = self.head(root);
+        let pages: Vec<EventPage> = (head..head + count).map(event).collect();
+        let write = Write {
+            trace: Some(&trace),
+            ..Write::append(at.aggregate, at, head, &pages)
+        };
+        now(self.plain().write(write)).expect("committed");
+    }
+
     /// `count` more events on `stream`, in one commit.
     pub(crate) fn commit_to(&self, stream: &Cover, count: u64) {
         append_to(self.plain(), stream, count);
@@ -286,6 +300,14 @@ pub(crate) fn append_to(store: &MemoryStore, stream: &Cover, count: u64) {
     let head = head_in(store, stream);
     let pages: Vec<EventPage> = (head..head + count).map(event).collect();
     append_pages(store, stream, &pages);
+}
+
+/// The place in a trace that a test calls `name`.
+pub(crate) fn trace(name: &str) -> TraceContext {
+    TraceContext {
+        traceparent: name.to_string(),
+        tracestate: String::new(),
+    }
 }
 
 /// `pages`, the next of `stream` in `store`, in one commit.
@@ -442,6 +464,8 @@ pub(crate) struct Ledger {
     books: Mutex<Vec<(Cover, Vec<u64>)>>,
     /// Beside each book, whether its first event may have been handed before.
     again: Mutex<Vec<(Cover, bool)>>,
+    /// Each event it was given, and the trace it is handled in.
+    traces: Mutex<Vec<(u64, Option<String>)>>,
     /// Beside each book, whether its stream had waited.
     waited: Mutex<Vec<(Cover, bool)>>,
     held: Mutex<Vec<(Option<u64>, String, u32)>>,
@@ -452,6 +476,8 @@ pub(crate) struct Ledger {
     pub(crate) pauses_hidden: AtomicBool,
     /// One event a call.
     pub(crate) one_a_call: bool,
+    /// Nobody has the traces that messages bring.
+    pub(crate) untraced: bool,
 }
 
 /// The aggregate the handler does not read.
@@ -478,6 +504,7 @@ impl Ledger {
             disk,
             books: Mutex::default(),
             again: Mutex::default(),
+            traces: Mutex::default(),
             waited: Mutex::default(),
             held: Mutex::default(),
             seen: Mutex::default(),
@@ -485,6 +512,7 @@ impl Ledger {
             paused: Mutex::default(),
             pauses_hidden: AtomicBool::new(false),
             one_a_call: false,
+            untraced: false,
         }
     }
 
@@ -544,6 +572,11 @@ impl Ledger {
     /// Of each of those of the ledger of `root`, whether the stream had waited.
     pub(crate) fn waited_on(&self, root: u8) -> Vec<bool> {
         said_on(&self.waited, root)
+    }
+
+    /// Each event it was given, in order, and the trace that it is handled in.
+    pub(crate) fn traces(&self) -> Vec<(u64, Option<String>)> {
+        locked(&self.traces).clone()
     }
 
     /// Each time it was told that a stream is held, in order: where it stood,
@@ -706,6 +739,10 @@ impl Handler for Ledger {
         !self.one_a_call
     }
 
+    fn traces(&self) -> bool {
+        !self.untraced
+    }
+
     fn paused<'a>(&'a self, stream: &'a StreamKey) -> BoxFuture<'a, Result<bool, StoreError>> {
         Box::pin(async move {
             if self.pauses_hidden.load(Ordering::Relaxed) {
@@ -723,6 +760,10 @@ impl Handler for Ledger {
             let sequences = book.pages.iter().map(|page| page.plain_sequence());
             locked(&self.books).push((stream.clone(), sequences.collect()));
             locked(&self.again).push((stream.clone(), book.may_be_again()));
+            for sequence in book.pages.iter().map(|page| page.plain_sequence()) {
+                let trace = book.trace(sequence).map(|trace| trace.traceparent.clone());
+                locked(&self.traces).push((sequence, trace));
+            }
             locked(&self.waited).push((stream.clone(), book.has_waited()));
             let first = book.pages[0].plain_sequence();
             self.sees(&stream, Seen::Tries(first));
@@ -752,6 +793,8 @@ struct Message {
     /// The event it says it is of; none, it says nothing that can be read.
     of: Option<(Cover, u64)>,
     body: Body,
+    /// The trace beside it.
+    trace: Option<TraceContext>,
 }
 
 enum Body {
@@ -778,6 +821,7 @@ impl Message {
                 stream,
                 head: sequence + 1,
                 pages: page.into_iter().collect(),
+                trace: self.trace.clone().map(Arc::new),
                 ticket: Some(number),
             }),
             (event, _) => Brought::Unreadable(Unreadable {
@@ -840,11 +884,22 @@ impl Broker {
         self.put(Some((stream.clone(), sequence)), body)
     }
 
+    /// [`Broker::publish_whole`], the message sent in `trace`.
+    pub(crate) fn publish_in(&self, root: u8, sequence: u64, trace: &str) -> usize {
+        let number = self.publish_whole(root, sequence);
+        locked(&self.mail).messages[number].trace = Some(self::trace(trace));
+        number
+    }
+
     fn put(&self, of: Option<(Cover, u64)>, body: Body) -> usize {
         let (number, waiting) = {
             let mut mail = locked(&self.mail);
             let number = mail.messages.len();
-            mail.messages.push(Message { of, body });
+            mail.messages.push(Message {
+                of,
+                body,
+                trace: None,
+            });
             mail.unsent.push_back(number);
             mail.unanswered.insert(number);
             (number, mail.waiting.take())
@@ -992,6 +1047,17 @@ impl World {
         let mut world = World::new();
         let ledger = Ledger {
             one_a_call: true,
+            ..Ledger::new(Arc::clone(&world.disk))
+        };
+        world.ledger = Arc::new(ledger);
+        world
+    }
+
+    /// The handler where nobody traces.
+    pub(crate) fn untraced() -> World {
+        let mut world = World::new();
+        let ledger = Ledger {
+            untraced: true,
             ..Ledger::new(Arc::clone(&world.disk))
         };
         world.ledger = Arc::new(ledger);

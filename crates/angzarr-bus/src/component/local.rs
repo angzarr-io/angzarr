@@ -67,9 +67,9 @@ impl<Req, Resp> Reach<Req, Resp> {
     }
 
     /// Tell the component of `touched`; given back once it stops.
-    pub(super) fn tell(&self, touched: Touched) -> Result<(), Touched> {
+    pub(super) fn tell(&self, touched: Touched) -> Result<(), Box<Touched>> {
         let sent = self.inbox.unbounded_send(Message::Told(touched.clone()));
-        sent.map_err(|_| touched)
+        sent.map_err(|_| Box::new(touched))
     }
 
     /// `ask` told once the component owes nothing; dropped once it stops.

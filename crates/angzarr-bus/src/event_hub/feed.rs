@@ -8,6 +8,7 @@ use std::pin::{pin, Pin};
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
+use angzarr_ports::trace::TraceContext;
 use angzarr_ports::{BoxFuture, MaybeSend, MaybeSync, SignedDuration, Time, Touched};
 use angzarr_proto::time::TimeLimit;
 use angzarr_proto::v1::EventPage;
@@ -42,6 +43,8 @@ pub struct Notice<T> {
     /// the store has, not a guess at them. None where it carries none: the stream
     /// is then looked at in the store.
     pub pages: Vec<EventPage>,
+    /// The trace that came beside the message; none where none did.
+    pub trace: Option<Arc<TraceContext>>,
     /// What the message is answered by; none where the feed expects no
     /// answer, as one from the one process that commits the events. A feed with
     /// tickets is a broker's: an event of it may have been handed to another copy
@@ -215,6 +218,7 @@ impl<H: Handler> Taker<H> {
             stream,
             head,
             pages,
+            trace,
             ticket,
         } = notice;
         let due = ticket.map(|ticket| -> Box<dyn Reply> {
@@ -240,10 +244,13 @@ impl<H: Handler> Taker<H> {
             }
         }
         let named = stream.cover().clone();
-        let touched = match pages.is_empty() {
+        let mut touched = [match pages.is_empty() {
             true => Touched::at(named, head),
             false => Touched::wrote(named, &pages),
-        };
+        }];
+        let trace = trace.filter(|_| self.handler.traces());
+        Touched::within(&mut touched, trace.as_ref());
+        let [touched] = touched;
         // Given back once the hub stops: the message is left unanswered.
         let _ = self.notices.tell(touched);
     }

@@ -35,6 +35,7 @@ fn locks_are_waited_for_in_one_order_whatever_the_write() {
         marks: &marks,
         failure: Some(failure.failed()),
         owner: "h",
+        trace: None,
     };
     let position = |stream| named("angzarr position", "h", stream);
     assert_eq!(

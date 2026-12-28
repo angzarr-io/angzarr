@@ -14,6 +14,7 @@ use angzarr_ports::metrics::Metrics;
 #[cfg(not(feature = "opentelemetry"))]
 use angzarr_ports::metrics::Unmeasured as DefaultMetrics;
 use angzarr_ports::time::Inert;
+use angzarr_ports::trace::{Traces, Untraced};
 use angzarr_ports::{SignedDuration, Spawn, Time, TimeLimit, Timestamp};
 
 use super::feeds::FedBy;
@@ -66,6 +67,7 @@ pub struct Settings {
     window_cap: u64,
     suspend_after: NonZeroU32,
     metrics: Arc<dyn Metrics>,
+    traces: Arc<dyn Traces>,
 }
 
 impl Settings {
@@ -89,6 +91,7 @@ impl Settings {
             window_cap: DEFAULT_WINDOW_CAP,
             suspend_after: DEFAULT_SUSPEND_AFTER,
             metrics: Arc::new(DefaultMetrics),
+            traces: Arc::new(Untraced),
         }
     }
 
@@ -104,6 +107,16 @@ impl Settings {
     /// provider hands `angzarr_ports::metrics::OpenTelemetry::of(&provider)`.
     pub fn metrics(mut self, metrics: Arc<dyn Metrics>) -> Settings {
         self.metrics = metrics;
+        self
+    }
+
+    /// Reads the trace that a message brings, and hands it on beside what follows from
+    /// it, through `traces` (angzarr-ports' tracing port). By default nothing
+    /// ([`Untraced`]): a step is known to the subscriber of this process alone, if it
+    /// has one. A host whose subscriber has `tracing-opentelemetry`'s layer hands
+    /// `angzarr_ports::trace::OpenTelemetry` (feature `opentelemetry-trace`).
+    pub fn traces(mut self, traces: Arc<dyn Traces>) -> Settings {
+        self.traces = traces;
         self
     }
 
@@ -327,6 +340,11 @@ impl Settings {
     /// The host's time, else [`Inert`] ([`Settings::time_with`]).
     pub fn time(&self) -> &Arc<dyn Time> {
         &self.time
+    }
+
+    /// What traces are read and handed on through ([`Settings::traces`]).
+    pub fn traced_by(&self) -> &Arc<dyn Traces> {
+        &self.traces
     }
 
     /// What is measured through ([`Settings::metrics`], or its default).

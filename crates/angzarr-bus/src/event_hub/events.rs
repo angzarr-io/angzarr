@@ -7,7 +7,7 @@ use angzarr_ports::{tombstone, Arg, Cause, EventRead, StoreError};
 use angzarr_proto::payload;
 use angzarr_proto::v1::{reason_args, EventPage};
 
-use super::{StreamKey, MISSING};
+use super::{Missed, StreamKey, MISSING};
 
 /// How many events are read at once, and so the most a book holds: one turn
 /// of a stream that is far behind, before the others have theirs.
@@ -45,6 +45,8 @@ pub(super) struct Pages {
     pub(super) next: u64,
     /// The first of them was read from the store.
     pub(super) read: bool,
+    /// The steps begun for the first of them, if it was known to be missing.
+    pub(super) missed: Missed,
 }
 
 impl Pages {
@@ -54,6 +56,7 @@ impl Pages {
             pages: Vec::new(),
             next,
             read: false,
+            missed: Missed::default(),
         }
     }
 

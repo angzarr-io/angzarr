@@ -135,9 +135,11 @@ impl PolicyEntry {
     ) -> Result<Reaction, CodedError> {
         let (service, req) = (Arc::clone(&self.service), Arc::clone(req));
         let (reactor, acting) = (self.reactor.clone(), tries.acting.cloned());
+        let traces = tries.traces();
         let call = || async move {
             if let Some(reactor) = reactor {
-                return reactor.reacted(&req, acting.as_deref()).await;
+                let under = (&*traces, acting.as_deref());
+                return reactor.reacted(&req, under).await;
             }
             let answer = service.react(&req, Deadline::NONE).await?;
             Ok(Reaction {
@@ -160,9 +162,13 @@ impl PolicyEntry {
     ) -> Result<cpb::HandleRefusalResponse, CodedError> {
         let (service, asked) = (Arc::clone(&self.service), Arc::clone(req));
         let (reactor, acting) = (self.reactor.clone(), tries.acting.cloned());
+        let traces = tries.traces();
         let call = || async move {
             match reactor {
-                Some(reactor) => reactor.refused(&asked, acting.as_deref()).await,
+                Some(reactor) => {
+                    let under = (&*traces, acting.as_deref());
+                    reactor.refused(&asked, under).await
+                }
                 None => service.handle_refusal(&asked, Deadline::NONE).await,
             }
         };

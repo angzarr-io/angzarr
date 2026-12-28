@@ -9,6 +9,7 @@ use angzarr_coordinator::Exposure;
 use angzarr_embedded::angzarr_bus::event_hub::Feeds;
 use angzarr_embedded::angzarr_ports::metrics::Metrics;
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
+use angzarr_embedded::angzarr_ports::trace::Traces;
 use angzarr_embedded::{
     Backoff, DeadLetterStore, EventHandlers, Misconfigured, OnRetryable, Publishes, Settings,
     SnapshotPolicy, Spawn, StateCache, TimeLimit, Timestamp, WriteWatches,
@@ -128,6 +129,30 @@ impl<R: Stores> AppBuilder<R> {
     /// OpenTelemetry meter provider's until given.
     pub fn metrics(mut self, metrics: Arc<dyn Metrics>) -> AppBuilder<R> {
         self.settings = self.settings.metrics(metrics);
+        self
+    }
+
+    /// How the trace that a message brings is read, and handed on beside what follows
+    /// from it: to the application's own components, its children and a coordinator
+    /// elsewhere ([`Settings::traces`]). Nothing is, until given. The steps themselves
+    /// are `tracing`'s spans, under the target
+    /// [`STEP`](angzarr_embedded::trace_steps::STEP), and need no more than a
+    /// subscriber.
+    ///
+    /// An application installs the subscriber and the exporter, once, before it starts
+    /// anything, and for the whole process: one that is set for some threads alone loses
+    /// the steps that end on SQLite's. It gives this the feature `opentelemetry-trace`'s implementation:
+    ///
+    /// ```ignore
+    /// let tracer = provider.tracer("shop"); // opentelemetry_sdk's, on the exporter
+    /// tracing_subscriber::registry()
+    ///     .with(tracing_opentelemetry::layer().with_tracer(tracer))
+    ///     .init();
+    /// let app = App::builder(store, registry, TokioTime::new())
+    ///     .traces(Arc::new(angzarr_ports::trace::OpenTelemetry));
+    /// ```
+    pub fn traces(mut self, traces: Arc<dyn Traces>) -> AppBuilder<R> {
+        self.settings = self.settings.traces(traces);
         self
     }
 

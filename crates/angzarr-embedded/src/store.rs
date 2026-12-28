@@ -35,11 +35,19 @@
 //! **Editions**: a stream's key has a place for an edition's name, and no
 //! input or read that names one reaches a store ([`check`](super::check)).
 
+#[cfg(feature = "purge")]
+use std::pin::pin;
+
+#[cfg(feature = "purge")]
+use angzarr_ports::trace::brought;
+use angzarr_ports::trace::{Traces, Untraced};
 use angzarr_proto::v1::{Cover, EventMeta, EventPage, Snapshot, Uuid};
+use tracing::Instrument as _;
 
 use super::log;
 use super::snapshot_policy::StepState;
 use super::state_cache::StateCache;
+use super::trace_steps;
 
 pub use angzarr_ports::{
     Append, ChangeToken, CommitNotify, CommitWait, DeadLetterStore, EventStore, FailedEvent, Head,
@@ -62,11 +70,24 @@ pub(crate) struct StorePort<'s, S> {
     store: &'s S,
     /// The streams' latest states, when the kernel keeps them.
     cache: Option<&'s StateCache>,
+    /// What says where the present step stands ([`StorePort::traced`]).
+    traces: &'s dyn Traces,
 }
 
 impl<'s, S> StorePort<'s, S> {
     pub(crate) fn new(store: &'s S) -> StorePort<'s, S> {
-        StorePort { store, cache: None }
+        StorePort {
+            store,
+            cache: None,
+            traces: &Untraced,
+        }
+    }
+
+    /// This port, what is written through it told of with the place of the step that
+    /// writes it, by `traces`.
+    pub(crate) fn traced(mut self, traces: &'s dyn Traces) -> StorePort<'s, S> {
+        self.traces = traces;
+        self
     }
 
     /// This port, keeping the streams' latest states in `cache`.
@@ -118,6 +139,10 @@ impl<S: Store> StorePort<'_, S> {
         (pages, state): (&[EventPage], StepState<'_>),
     ) -> Result<u64, StoreError> {
         let at = StreamRef::try_from(stream)?;
+        // The step that writes, and not the write's own: what its events lead to follows
+        // from it.
+        let trace = trace_steps::present(self.traces);
+        let step = trace_steps::writing(stream, pages);
         let write = |snapshot| Write {
             events: Some(Append {
                 stream: at,
@@ -125,20 +150,24 @@ impl<S: Store> StorePort<'_, S> {
                 pages,
                 snapshot,
             }),
+            trace: trace.as_ref(),
             ..Write::by(&stream.aggregate)
         };
         let mut due = state.stored();
-        let written = match self.store.write(write(due)).await {
+        let written = self.store.write(write(due)).instrument(step.clone());
+        let written = match written.await {
             Err(refused)
                 if due.is_some() && matches!(refused.first(), StoreError::TooLarge { .. }) =>
             {
-                let written = self.store.write(write(None)).await?;
+                let written = self.store.write(write(None)).instrument(step.clone());
+                let written = trace_steps::written(&step, written.await)?;
                 log::snapshot_left_out(stream, &refused);
                 due = None;
                 written
             }
-            answered => answered?,
+            answered => trace_steps::written(&step, answered)?,
         };
+        drop(step);
         let stored = due.map(Snapshot::plain_sequence).or(state.since);
         self.keep_state(stream, state.snapshot, stored);
         Ok(written.next_sequence.unwrap_or(expected))
@@ -168,7 +197,9 @@ impl<S: Store> StorePort<'_, S> {
         S: Purge,
     {
         let at = StreamRef::try_from(stream)?;
-        let removed = self.store.purge(at, expected, meta).await?;
+        let trace = trace_steps::present(self.traces);
+        let removed = pin!(self.store.purge(at, expected, meta));
+        let removed = brought(trace.clone(), removed).await?;
         self.forget_state(stream);
         Ok(removed)
     }

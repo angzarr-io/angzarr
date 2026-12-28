@@ -666,6 +666,7 @@ impl Feed for Unanswered {
             stream: key(1),
             head: page.plain_sequence() + 1,
             pages: vec![page],
+            trace: None,
             ticket: None,
         }))
     }

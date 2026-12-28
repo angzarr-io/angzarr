@@ -44,5 +44,5 @@ tests -E 'not test(/^alone::/)' || rc=$?
 tests --test-threads 1 -E 'test(/^alone::/)' || rc=$?
 gates/jobserver.sh cargo nextest run --hide-progress-bar \
     --package angzarr-embedded-conformance --features rabbitmq \
-    -E 'test(=tests::over_rabbitmq)' || rc=$?
+    -E 'test(/^tests::.*over_rabbitmq$/)' || rc=$?
 exit "$rc"

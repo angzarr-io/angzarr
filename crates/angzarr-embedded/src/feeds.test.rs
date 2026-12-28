@@ -37,7 +37,9 @@ use crate::v1::{
     CommandBook, Cover, DeleteStreamRequest, EventPage, ReadinessCondition, ReferenceBook,
 };
 use crate::{Misconfigured, Registry, Remote, Settings};
+use angzarr_ports::trace::{taken, OpenTelemetry, TraceContext, HANDLER, SEQUENCE};
 use coded_diagnostic::Diagnostic as _;
+use tracing::Instrument as _;
 
 /// The policy here of the bank there.
 const POLICY: &str = "BankToStock";
@@ -50,6 +52,8 @@ struct Broker(Arc<(Mutex<Held>, Notify)>);
 #[derive(Default)]
 struct Held {
     log: Vec<(Cover, EventPage)>,
+    /// The trace beside each.
+    traces: Vec<Option<Arc<TraceContext>>>,
     /// Of each consumer, what waits, by its place in the log.
     waiting: BTreeMap<String, VecDeque<usize>>,
     /// Of each consumer, what a connection was brought and has not answered.
@@ -107,10 +111,12 @@ impl angzarr_bus::Publish for Broker {
         stream: &'a Cover,
         pages: &'a [EventPage],
     ) -> Result<(), BrokerDown> {
+        let trace = taken();
         let mut held = self.held();
         let copies = held.copies.max(1);
         for page in pages {
             let nth = held.log.len();
+            held.traces.push(trace.clone());
             held.log.push((stream.clone(), page.clone()));
             for waiting in held.waiting.values_mut() {
                 waiting.extend(std::iter::repeat_n(nth, copies));
@@ -183,6 +189,7 @@ impl Feed for Connection {
                         stream: StreamKey::try_from(&stream).unwrap(),
                         head: page.plain_sequence() + 1,
                         pages: vec![page],
+                        trace: held.traces[nth].clone(),
                         ticket: Some(nth),
                     }));
                 }
@@ -264,7 +271,7 @@ fn there(broker: &Broker) -> Arc<World> {
     let added = banks.command_handler("bank", bank, aggregate("bank", None));
     added.expect("registered");
     let to = Arc::new(broker.clone());
-    let set = |settings: Settings| settings.publish_to(to);
+    let set = |settings: Settings| settings.publish_to(to).traces(Arc::new(OpenTelemetry));
     Arc::new(World::set(banks, 0, [], set))
 }
 
@@ -289,7 +296,10 @@ fn here_reading(
     let mut registry = Registry::new();
     registry.remote("bank", remote).expect("registered");
     let feeds = Arc::new(broker.clone());
-    let set = |settings: Settings| settings.fed_by(&["bank"], feeds);
+    let set = |settings: Settings| {
+        let settings = settings.fed_by(&["bank"], feeds);
+        settings.traces(Arc::new(OpenTelemetry))
+    };
     World::set(registry, retries, [rule], set)
 }
 
@@ -327,6 +337,58 @@ async fn a_policy_handles_the_events_of_an_aggregate_in_another_process() {
     assert_eq!(here.recorded("bank", 3), [0; 0], "nor the events its own");
     let ready = here.kernel.component_readiness(&*here.store, POLICY).await;
     assert_eq!(ready.unwrap().conditions, [0; 0]);
+}
+
+/// Why (MANAGE-TRACE-001, MANAGE-TRACE-002): who follows a request must not lose it where
+/// a broker takes it to another program: not at the publisher, which sends it long after
+/// the command is answered. An event that was missed is read in the trace of the one that
+/// showed the gap.
+#[tokio::test(start_paused = true)]
+async fn a_command_and_its_event_in_another_process_are_one_trace() {
+    let traced = crate::traced::Traced::new();
+    let _installed = tracing::dispatcher::set_default(&traced.dispatch());
+    let broker = Broker::default();
+    let there = there(&broker);
+    let records = async |caller: &'static str, value| {
+        let caller = tracing::info_span!("caller", name = caller);
+        there.records("bank", 3, value).instrument(caller).await;
+    };
+    let banks = there.started().await;
+    records("missed", 10).await;
+    banks.quiet().await;
+    // It keeps nothing for a handler that it does not know yet.
+    broker.held().log.clear();
+    broker.held().traces.clear();
+    let here = here(&there, &broker, noting());
+    let live = here.started().await;
+    records("first", 11).await;
+    records("second", 12).await;
+    all_handled(&banks, &broker, &live).await;
+    assert_eq!(here.asked(POLICY), [10, 11, 12]);
+
+    let callers = traced.named("caller");
+    let of = |name: &str| {
+        let caller = callers.iter().find(|caller| caller.field("name") == name);
+        caller.expect("a caller").trace
+    };
+    let events = traced.named("event").into_iter();
+    let mut events: Vec<_> = events
+        .filter(|event| event.field(HANDLER) == POLICY)
+        .map(|event| {
+            (
+                event.field(SEQUENCE).to_string(),
+                event.trace,
+                event.from_text,
+            )
+        })
+        .collect();
+    events.sort_by(|one, other| one.0.cmp(&other.0));
+    let expected = [("0", "first"), ("1", "first"), ("2", "second")];
+    let expected = expected.map(|(sequence, caller)| (sequence.to_string(), of(caller), true));
+    assert_eq!(events, expected);
+    let read = traced.named("load_missed");
+    assert_eq!(read.len(), 1, "the one that was missed: {read:?}");
+    assert_eq!(read[0].trace, of("first"));
 }
 
 /// Why (rulings 442, C-1453): what a handler missed is read from the store that has it,

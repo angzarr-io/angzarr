@@ -5,6 +5,7 @@
 //! inputs, keeping each answer and what the bus reported;
 //! thens read the answers, the deliveries and the store.
 
+use angzarr_embedded::angzarr_ports::trace::OpenTelemetry;
 use angzarr_embedded::Settings;
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
@@ -12,6 +13,7 @@ use std::fmt;
 use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
+use tracing::instrument::WithSubscriber as _;
 
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::{
     command_result, delete_stream_response, Accepted, AcceptedSync,
@@ -41,6 +43,7 @@ use angzarr_embedded::{
 use crate::tests::answer::Answered;
 use crate::tests::built_here::BuiltHere;
 use crate::tests::business::{Business, Process};
+use crate::tests::policy::locked;
 use crate::tests::policy::{Policy, Script, DELETE};
 use crate::tests::upcasting::Sidecar;
 
@@ -70,13 +73,23 @@ pub(crate) struct Aggregate {
 
 /// The waits the kernel backs off with, kept, each over at once; every
 /// jitter draw 0.5, so each wait is its backoff, moved neither way.
-pub(crate) struct Waits(Mutex<Vec<Duration>>, angzarr_embedded::Timestamp);
+#[derive(Debug)]
+pub(crate) struct Waits(
+    Mutex<Vec<Duration>>,
+    angzarr_embedded::Timestamp,
+    Mutex<Duration>,
+);
 
 impl Waits {
     /// Waits whose clock stands at `now`; at the epoch, where a scenario says
     /// nothing of the time.
     pub(crate) fn at(now: angzarr_embedded::Timestamp) -> Waits {
-        Waits(Mutex::default(), now)
+        Waits(Mutex::default(), now, Mutex::default())
+    }
+
+    /// `span` passes, at work, on the clock that durations are taken by.
+    pub(crate) fn passes(&self, span: Duration) {
+        *locked(&self.2) += span;
     }
 
     pub(crate) fn waited(&self) -> Vec<Duration> {
@@ -108,7 +121,7 @@ impl Time for Waits {
     }
 
     fn steady(&self) -> Duration {
-        Duration::ZERO
+        *locked(&self.2)
     }
 }
 
@@ -251,6 +264,8 @@ pub(crate) struct Coordinator {
     pub(crate) stands: Vec<Result<ComponentReadiness, CodedError>>,
     /// The handlers whose suspension was reported to the host, in order.
     pub(crate) suspended: Arc<Mutex<Vec<String>>>,
+    /// The traces that the scenario's platform has shown to an operator, if it does.
+    pub(crate) traced: Option<Box<crate::tests::traces::Shown>>,
 }
 
 /// A coordinator elsewhere owning an aggregate: it keeps every input handed
@@ -625,6 +640,7 @@ impl Coordinator {
             resumed: None,
             stands: Vec::new(),
             suspended: suspended.clone(),
+            traced: None,
         }
     }
 
@@ -1183,7 +1199,7 @@ impl Coordinator {
                 }
             }
         };
-        let result = self.logged.during(call).await;
+        let result = self.heard(call).await;
         self.handled.push((input, result));
     }
 
@@ -1219,7 +1235,7 @@ impl Coordinator {
                     .map(|synced| (Answer::Accepted(synced.handled), synced.results)),
             }
         };
-        let result = self.logged.during(call).await;
+        let result = self.heard(call).await;
         let (result, results) = match result {
             Ok((answer, results)) => (Ok(answer), results),
             Err(failure) => (Err(failure), Vec::new()),
@@ -1271,8 +1287,26 @@ impl Coordinator {
             Some(policy) => settings.snapshot_policy(policy.clone()),
             None => settings,
         };
+        let settings = match &self.traced {
+            Some(_) => settings.traces(Arc::new(OpenTelemetry)),
+            None => settings,
+        };
         let kernel = Kernel::new(settings).remember_in(Arc::clone(&self.memory));
         angzarr_embedded::testing::Attended::new(kernel).told(Arc::clone(&self.told))
+    }
+
+    /// The subscriber of the scenario's platform: the one of its traces where it has
+    /// them shown, else its log's.
+    pub(crate) fn listener(&self) -> tracing::Dispatch {
+        match &self.traced {
+            Some(shown) => shown.traced.dispatch(),
+            None => self.logged.dispatch(),
+        }
+    }
+
+    /// `call`, heard by [`Coordinator::listener`].
+    pub(crate) async fn heard<T>(&self, call: impl std::future::Future<Output = T>) -> T {
+        call.with_subscriber(self.listener()).await
     }
 
     /// The event handlers told of `streams`, as their commits tell a running
@@ -1282,7 +1316,7 @@ impl Coordinator {
         let registry = Arc::new(self.registry());
         let store = self.store.clone();
         let kernel = self.kernel(&registry);
-        let told = self.logged.during(kernel.told_of(&store, streams)).await;
+        let told = self.heard(kernel.told_of(&store, streams)).await;
         told.expect("the streams' heads are read");
     }
 
@@ -1335,7 +1369,7 @@ impl Coordinator {
             let behind = angzarr_proto_transport_distributed::v1::catch_up_request::Scope::Behind(
                 angzarr_proto_transport_distributed::v1::CatchUpBehind { aggregate: None },
             );
-            let answered = self.logged.during(kernel.catch_up(&store, &name, behind));
+            let answered = self.heard(kernel.catch_up(&store, &name, behind));
             caught.extend(answered.await.unwrap_or_default());
         }
         caught

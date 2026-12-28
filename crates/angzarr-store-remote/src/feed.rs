@@ -10,6 +10,7 @@ use std::task::Poll;
 use angzarr_bus::coded_diagnostic::Report;
 use angzarr_bus::event_hub::{Answer, AnyFeed, Brought, Feed, Feeds, Notice, StreamKey};
 use angzarr_bus::Scope;
+use angzarr_ports::trace::TraceContext;
 use angzarr_ports::{BoxFuture, StoreError, Time};
 use angzarr_proto::v1::EventBook;
 use angzarr_proto_transport_distributed::v1::{subscribe_response, SubscribeResponse};
@@ -128,10 +129,20 @@ impl Feed for SubscribeFeed {
     async fn next(&self) -> Result<Brought<Infallible>, StoreError> {
         let answer = self.heard().await;
         let answer = answer.map_err(|status| unavailable(&status))?;
-        match answer.and_then(|answer| answer.what) {
-            Some(subscribe_response::What::Events(book)) => Ok(Brought::Notice(told(book)?)),
-            _ => Err(ended()),
-        }
+        let SubscribeResponse { what, trace } = answer.ok_or_else(ended)?;
+        let Some(subscribe_response::What::Events(book)) = what else {
+            return Err(ended());
+        };
+        let trace = trace.map(|trace| {
+            Arc::new(TraceContext {
+                traceparent: trace.traceparent,
+                tracestate: trace.tracestate,
+            })
+        });
+        Ok(Brought::Notice(Notice {
+            trace,
+            ..told(book)?
+        }))
     }
 
     async fn answer(&self, ticket: Infallible, _: Answer) -> Result<(), StoreError> {
@@ -151,6 +162,7 @@ fn told(book: EventBook) -> Result<Notice<Infallible>, StoreError> {
         stream,
         head,
         pages: book.pages,
+        trace: None,
         ticket: None,
     })
 }

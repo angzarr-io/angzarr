@@ -98,6 +98,7 @@ fn any_brought<T: MaybeSend + 'static>(brought: Brought<T>) -> Brought<AnyTicket
             stream: notice.stream,
             head: notice.head,
             pages: notice.pages,
+            trace: notice.trace,
             ticket: notice.ticket.map(any),
         }),
         Brought::Unreadable(Unreadable { event, ticket }) => Brought::Unreadable(Unreadable {

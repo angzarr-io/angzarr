@@ -98,6 +98,7 @@ impl Feed for OneFeed {
             stream: notice.stream,
             head: notice.head,
             pages: notice.pages,
+            trace: notice.trace,
             ticket: notice.ticket.map(|own| (own, stream, sequence)),
         }))
     }

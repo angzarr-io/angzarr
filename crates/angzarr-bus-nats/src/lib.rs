@@ -131,6 +131,10 @@
 //! **On the server** a message is the event page's protobuf, its event under
 //! its type URL.
 //!
+//! **The trace** that a message belongs to, a question of the command bus as well as an
+//! event, is in the headers of W3C Trace Context, `traceparent` and `tracestate`, where
+//! whoever sends it stands in one ([`angzarr_ports::trace`]).
+//!
 //! **What it cannot read** is a copy that says nothing of its event, which may be
 //! whole in the store: it is no failure of the event's. Such a message is asked for
 //! again, as often as it comes, and logged at warn under [`UNREADABLE`], naming its
@@ -192,6 +196,7 @@
 //! - `futures-util`: `StreamExt::next` over the messages that async-nats
 //!   yields as a `futures` stream, and the calls that a receiver has under way.
 //! - `prost`: the protobuf bytes of what a message carries.
+//! - `angzarr-ports`: the trace beside a message ([`angzarr_ports::trace`]).
 //! - `tracing` (the workspace's): a message on the feed's subjects that it
 //!   cannot read is nobody's failure and has no caller, so it
 //!   is a `tracing` event under [`UNREADABLE`], for whatever
@@ -208,11 +213,13 @@ mod pulls;
 mod receiver;
 mod sender;
 mod subject;
+mod trace;
 
 use std::sync::Arc;
 
 use angzarr_bus::event_hub::{AnyFeed, Feeds, Prefetch};
 use angzarr_bus::{Publish, Scope, Time};
+use angzarr_ports::trace::{taken, TraceContext};
 use angzarr_proto::time::{SignedDuration, TimeLimit};
 use angzarr_proto::v1::{Cover, EventPage};
 use angzarr_proto::BoxFuture;
@@ -575,6 +582,7 @@ impl Publish for NatsTransport {
         pages: &'a [EventPage],
     ) -> Result<(), NatsError> {
         let subject = subject::of(&self.settings.prefix, stream);
+        let place = taken();
         for page in pages {
             let sequence = page.plain_sequence();
             let failed = |error: &dyn std::fmt::Display| NatsError::Publish {
@@ -586,9 +594,10 @@ impl Publish for NatsTransport {
             if connection != State::Connected {
                 return Err(failed(&connection));
             }
-            let sent = match self.sent(&subject, page).await {
+            let place = place.as_deref();
+            let sent = match self.sent(&subject, page, place).await {
                 Err(error) if error.kind() == PublishErrorKind::MaxPayloadExceeded => {
-                    self.sent(&subject, &page.announced()).await
+                    self.sent(&subject, &page.announced(), place).await
                 }
                 sent => sent,
             };
@@ -600,14 +609,16 @@ impl Publish for NatsTransport {
 }
 
 impl NatsTransport {
-    /// `page` on its way to `subject`. The client compares its size, headers
+    /// `page` on its way to `subject`, `place` beside it. The client compares its size, headers
     /// included, with what the server takes, before it sends anything.
     async fn sent(
         &self,
         subject: &str,
         page: &EventPage,
+        place: Option<&TraceContext>,
     ) -> Result<PublishAckFuture, PublishError> {
         let outgoing = PublishMessage::build()
+            .headers(trace::headers(place))
             .payload(page.encode_to_vec().into())
             .message_id(subject::message_id(subject, page.plain_sequence()));
         let sent = self.context.send_publish(subject.to_string(), outgoing);

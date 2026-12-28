@@ -13,6 +13,7 @@
 
 use crate::{Timestamp, WireTime};
 use angzarr_coordinator_base::Refusal as _;
+use angzarr_ports::trace::Untraced;
 use angzarr_ports::StoredInstant;
 use angzarr_ports::{tombstone, BoxFuture, Purge};
 use angzarr_proto::v1::{
@@ -94,8 +95,13 @@ impl Kernel {
         store: &S,
         request: &DeleteStreamRequest,
     ) -> Result<DeleteStreamResponse, CodedError> {
-        let mut act = log::Act::asked(log::DELETE_STREAM, asked_for(request));
-        let answered = self.requested(store, request).await;
+        let mut act = log::Act::asked(
+            &**self.settings().traced_by(),
+            log::DELETE_STREAM,
+            asked_for(request),
+        );
+        let answered = self.requested(store, request).instrument(act.step());
+        let answered = answered.await;
         match &answered {
             Ok(outcome) => act.one(match outcome {
                 Outcome::Deleted(_) => "deleted",
@@ -317,7 +323,7 @@ pub(super) fn named_in<'r>(
 /// `cause` the store's that could not be opened: logged as every act is.
 pub fn delete_unopened(request: &DeleteStreamRequest, cause: StoreError) -> CodedError {
     let refused = cause.coded();
-    log::Act::asked(log::DELETE_STREAM, asked_for(request)).failed(&refused.key);
+    log::Act::asked(&Untraced, log::DELETE_STREAM, asked_for(request)).failed(&refused.key);
     refused
 }
 

@@ -35,6 +35,7 @@ use crate::tests::processes::connected;
 use crate::tests::rabbit::Rabbit;
 use crate::tests::server::NatsServer;
 use crate::tests::told_broker::{Said, Watched};
+use crate::tests::traces::Shown;
 use crate::tests::world::Coordinator;
 
 /// What an App puts its events on.
@@ -134,6 +135,7 @@ impl Apart {
         world.told = Arc::clone(&w.told);
         world.failed = Arc::clone(&w.failed);
         world.logged = w.logged.clone();
+        world.traced = w.traced.as_deref().map(Shown::by_another_program);
         Apart {
             world,
             line: Line::default(),

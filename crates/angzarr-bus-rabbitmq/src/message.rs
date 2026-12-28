@@ -1,8 +1,9 @@
 //! What a message says beside its body, in its headers: the stream and the sequence of
 //! the event it carries, so that a copy whose body does not decode still says which
-//! event it is of. Text, as the broker's tools show it.
+//! event it is of; and the trace that the event belongs to. Text, as the broker's tools show it.
 
 use angzarr_bus::event_hub::StreamKey;
+use angzarr_ports::trace::TraceContext;
 use angzarr_proto::v1::{Cover, EventPage, Uuid};
 use lapin::types::{AMQPValue, FieldTable};
 use lapin::BasicProperties;
@@ -19,8 +20,9 @@ const SEQUENCE: &str = "angzarr-sequence";
 /// dead letter queue too.
 const PERSISTENT: u8 = 2;
 
-/// Beside the message of the event at `sequence` of `stream`.
-pub(crate) fn of(stream: &Cover, sequence: u64) -> BasicProperties {
+/// Beside the message of the event at `sequence` of `stream`, which stands at `place` in a
+/// trace, if in any.
+pub(crate) fn of(stream: &Cover, sequence: u64, place: Option<&TraceContext>) -> BasicProperties {
     let mut headers = FieldTable::default();
     let mut say = |name: &str, value: &str| {
         headers.insert(name.into(), AMQPValue::LongString(value.into()));
@@ -34,6 +36,9 @@ pub(crate) fn of(stream: &Cover, sequence: u64) -> BasicProperties {
         say(ROOT, &hex);
     }
     say(SEQUENCE, &sequence.to_string());
+    for (name, value) in place.into_iter().flat_map(TraceContext::headers) {
+        say(name, value);
+    }
     BasicProperties::default()
         .with_headers(headers)
         .with_delivery_mode(PERSISTENT)
@@ -59,11 +64,8 @@ pub(crate) fn read(
 
 /// The event that the headers name.
 fn named(properties: &BasicProperties) -> Option<(StreamKey, u64)> {
+    let text = |name| header(properties, name);
     let headers = properties.headers().as_ref()?.inner();
-    let text = |name: &str| match headers.get(name)? {
-        AMQPValue::LongString(text) => std::str::from_utf8(text.as_bytes()).ok(),
-        _ => None,
-    };
     if headers.contains_key(EDITION) {
         return None;
     }
@@ -76,6 +78,20 @@ fn named(properties: &BasicProperties) -> Option<(StreamKey, u64)> {
     };
     let stream = StreamKey::try_from(&stream).ok()?;
     Some((stream, text(SEQUENCE)?.parse().ok()?))
+}
+
+/// The place in a trace that the headers name ([W3C Trace Context], as over HTTP).
+///
+/// [W3C Trace Context]: https://github.com/angzarr-io/angzarr/blob/main/docs/prior-art.md#trace-context
+pub(crate) fn trace_of(properties: &BasicProperties) -> Option<TraceContext> {
+    TraceContext::of_headers(|name| header(properties, name))
+}
+
+fn header<'p>(properties: &'p BasicProperties, name: &str) -> Option<&'p str> {
+    match properties.headers().as_ref()?.inner().get(name)? {
+        AMQPValue::LongString(text) => std::str::from_utf8(text.as_bytes()).ok(),
+        _ => None,
+    }
 }
 
 fn unhex(hex: &str) -> Option<Vec<u8>> {

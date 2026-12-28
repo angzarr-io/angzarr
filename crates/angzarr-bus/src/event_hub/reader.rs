@@ -10,6 +10,7 @@
 use std::ops::Range;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use angzarr_ports::trace::Causes;
 use angzarr_ports::{BoxFuture, EventRead, MaybeSend, SignedDuration, StoreError, Time, Touched};
 use angzarr_proto::time::TimeLimit;
 use angzarr_proto::v1::{Cover, EventPage};
@@ -17,6 +18,7 @@ use angzarr_proto::CodedError;
 
 use super::events::{Pages, Read, PAGE};
 use super::roots::Roots;
+use super::traces::{Trace, Traces};
 use super::{Answer, Book, Called, Events, Handled, Handler, Positions, StreamKey, Turned};
 use crate::component::{
     unless_panicked, Answered, Asked, Behind, Cancellation, Hold, Outcome, Step,
@@ -49,7 +51,7 @@ pub(super) struct Reader<H, S> {
 }
 
 /// What a call asks: the events of its stream below `head`.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(super) struct Through {
     pub(super) head: u64,
     /// The next of these and no more ([`Hub::backfill`](super::Hub::backfill)):
@@ -58,6 +60,8 @@ pub(super) struct Through {
     /// Once they are handled the stream is owed to its end, as the store has it
     /// ([`Hub::put_back`](super::Hub::put_back)).
     pub(super) goes_on: bool,
+    /// Where the caller stands in a trace.
+    pub(super) trace: Trace,
 }
 
 impl Through {
@@ -67,6 +71,7 @@ impl Through {
             head: sequence.saturating_add(1),
             only: true,
             goes_on,
+            trace: None,
         }
     }
 
@@ -128,12 +133,24 @@ struct Task {
 impl Task {
     /// Whether it is an operator's, who asks for no more than he waits for.
     fn only(&self) -> bool {
-        self.asked.is_some_and(|asked| asked.only)
+        self.asked.as_ref().is_some_and(|asked| asked.only)
     }
 
     /// Whether a handler at `position` has handled what the call asks.
     fn answered(&self, position: u64) -> bool {
-        self.asked.is_some_and(|asked| position >= asked.head)
+        (self.asked.as_ref()).is_some_and(|asked| position >= asked.head)
+    }
+
+    /// The traces that the events of its stream are handled in, `told` being those that
+    /// the stream was told of in: an operator's own alone, whose act has them handled.
+    fn traces(&self, told: Causes) -> Traces {
+        Traces {
+            asked: self.asked.as_ref().and_then(|asked| asked.trace.clone()),
+            told: match self.only() {
+                true => Causes::default(),
+                false => told,
+            },
+        }
     }
 }
 
@@ -267,14 +284,20 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
             None => task.told > position,
         };
         let (mut book, mut seen) = (Pages::from(position), 0);
+        if missing {
+            let traces = task.traces(locked(&self.mail).causes(stream));
+            book.missed = self.handler.missed(stream, position, traces.of(position));
+        }
         if missing || task.look {
             let span = match first {
                 Some(first) if missing => most.min(first - position),
                 _ => most,
             };
             let goes_to = |end| self.goes_to(stream, task, end);
-            match self.events.book(stream, position, span, goes_to).await? {
-                Read::Book(read, end) => (book, seen) = (read, end),
+            let read = self.events.book(stream, position, span, goes_to);
+            let mut missed = std::mem::take(&mut book.missed);
+            match missed.reading(read).await? {
+                Read::Book(read, end) => (book, seen) = (Pages { missed, ..read }, end),
                 Read::End => {}
             }
         }
@@ -292,7 +315,7 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
     /// told, unless that was of a save that never landed. Who asks for an event is not
     /// told that it is handled for that ([`Roots::goes_to`]).
     fn goes_to(&self, stream: &StreamKey, task: &Task, end: u64) -> u64 {
-        match task.asked {
+        match &task.asked {
             Some(asked) if asked.head > end => task.told,
             _ => locked(&self.mail).goes_to(stream, task.told, end),
         }
@@ -312,6 +335,7 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
             pages,
             next: whole,
             read,
+            missed,
         } = book;
         let first = pages.first().map_or(position, EventPage::plain_sequence);
         let handed = locked(&self.mail).handing(stream, first..whole);
@@ -320,6 +344,8 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
         let seen = seen.max(came);
         let end = task.told.max(seen);
         let book = Book {
+            traces: task.traces(locked(&self.mail).causes(stream)),
+            step: missed.step,
             stream: stream.clone(),
             pages,
             position,
@@ -482,7 +508,7 @@ impl<H: Handler, S: EventRead + 'static> Step for Reader<H, S> {
                 cancellation.close();
             }
             let task = Task {
-                asked: Some(request),
+                asked: Some(request.clone()),
                 told: head.max(request.head),
                 // How far the stream goes, only the store says.
                 look: look || request.goes_on,
@@ -490,6 +516,9 @@ impl<H: Handler, S: EventRead + 'static> Step for Reader<H, S> {
                 cancellation,
             };
             let (ended, answer) = self.through(&stream, &task).await;
+            if let (true, Ended::At { end, .. }) = (request.goes_on, &ended) {
+                locked(&self.mail).goes_on(&stream, *end, request.trace.clone());
+            }
             let ended = turn.ended.insert(ended);
             let turned = ended.turned(request.head);
             // One that found its events handled learned nothing of the rest,

@@ -18,7 +18,9 @@
 //! (hex) and `angzarr-sequence` name the event, so a copy whose body is damaged still says
 //! which it is of. One that cannot be read is asked for again, and logged at warn under
 //! [`UNREADABLE`]; it is done once its event is handled. One that names no event of
-//! angzarr's comes again until an operator removes it.
+//! angzarr's comes again until an operator removes it. Where whoever recorded the event
+//! stands in a trace, `traceparent` and `tracestate` (W3C Trace Context) say so
+//! ([`angzarr_ports::trace`]), at each delivery and in the dead letter queue too.
 //!
 //! # An event that is too large
 //!
@@ -110,6 +112,7 @@
 //!
 //! # Dependencies
 //!
+//! - `angzarr-ports`: the trace beside a message ([`angzarr_ports::trace`]).
 //! - `lapin`, the RabbitMQ client (owner ruling), with no runtime and no TLS of its own:
 //!   the host's connections have both. Its `amq-protocol` crates are BSD-2-Clause.
 //! - `tokio` (`sync`): the locks held while a message or a channel is waited for. It starts
@@ -131,6 +134,7 @@ use std::time::Duration;
 
 use angzarr_bus::event_hub::{AnyFeed, Feeds, Prefetch};
 use angzarr_bus::{Publish, Scope, Time};
+use angzarr_ports::trace::{taken, TraceContext};
 use angzarr_proto::time::{SignedDuration, TimeLimit};
 use angzarr_proto::v1::{Cover, EventPage};
 use angzarr_proto::BoxFuture;
@@ -533,22 +537,29 @@ impl Publish for RabbitTransport {
         stream: &'a Cover,
         pages: &'a [EventPage],
     ) -> Result<(), RabbitError> {
+        let place = taken();
         for page in pages {
-            self.publish_one(stream, page).await?;
+            self.publish_one(stream, page, place.as_deref()).await?;
         }
         Ok(())
     }
 }
 
 impl RabbitTransport {
-    async fn publish_one(&self, stream: &Cover, page: &EventPage) -> Result<(), RabbitError> {
+    async fn publish_one(
+        &self,
+        stream: &Cover,
+        page: &EventPage,
+        place: Option<&TraceContext>,
+    ) -> Result<(), RabbitError> {
         let (aggregate, sequence) = (stream.aggregate.clone(), page.plain_sequence());
         let body = match page.encode_to_vec() {
             whole if whole.len() <= self.settings.max_message => whole,
             _ => page.announced().encode_to_vec(),
         };
         let (exchange, key) = (short(&self.settings.exchange)?, short(&stream.aggregate)?);
-        let sent = (self.outlet).send((exchange, key), message::of(stream, sequence), &body);
+        let beside = message::of(stream, sequence, place);
+        let sent = (self.outlet).send((exchange, key), beside, &body);
         sent.await.map_err(|why| match why {
             Unsent::Refused => RabbitError::Refused {
                 aggregate,

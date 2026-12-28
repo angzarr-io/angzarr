@@ -56,6 +56,10 @@ caught! {
         NeverAgain: "never came: the event, again",
         LimitedDeliveries: "never came: the event, again",
     }
+    a_message_brings_the_trace_it_was_sent_with_each_time {
+        Traceless: "the trace it was sent with",
+        TracelessAgain: "the trace it was sent with",
+    }
     only_a_message_that_is_done_is_forgotten {
         SentIsDone: "never came: what had no answer",
         DoneIsKept: "in the order of its stream",

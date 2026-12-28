@@ -26,8 +26,8 @@ pub struct RuntimeMemory {
     on_tasks: Mutex<BTreeMap<String, Weak<dyn Runs>>>,
     /// The calls nobody waits for any more that still run (`crate::watched`).
     given_up: Mutex<Vec<GivenUp>>,
-    /// The tries of an event that failed and were counted, while what its
-    /// handler needs is away. One for each stream of a handler: it is at one
+    /// The tries of an event, those that failed and were counted among them, while
+    /// what its handler needs is away. One for each stream of a handler: it is at one
     /// event of it.
     tried: Mutex<Vec<Counted>>,
     /// The connections that are down of the handlers here, each by its handler and
@@ -43,8 +43,20 @@ struct Counted {
     handler: String,
     stream: Cover,
     sequence: u64,
+    /// The message that they are of; none, they are the event's own.
     message: Option<Uuid>,
-    before: Before,
+    /// Those that failed and were counted, if any did.
+    before: Option<Before>,
+    /// How many were begun, whatever they failed on.
+    begun: u32,
+}
+
+impl Counted {
+    /// Whether it is of the event `at`, a handler's, of a stream, at a sequence, or of
+    /// `message`, which that led to.
+    fn is_of(&self, at: (&str, &Cover, u64), message: Option<&Uuid>) -> bool {
+        (&*self.handler, &self.stream, self.sequence) == at && self.message.as_ref() == message
+    }
 }
 
 /// A call of `component`'s logic about `stream`, given up.
@@ -127,32 +139,62 @@ impl RuntimeMemory {
     ) -> Option<Before> {
         let tried = self.tried.lock().unwrap_or_else(PoisonError::into_inner);
         let mut tried = tried.iter();
-        let kept = tried.find(|kept| {
-            (&*kept.handler, &kept.stream, kept.sequence) == (handler, stream, sequence)
-                && kept.message.as_ref() == message
-        })?;
-        Some(kept.before.clone())
+        let at = (handler, stream, sequence);
+        let kept = tried.find(|kept| kept.is_of(at, message))?;
+        kept.before.clone()
     }
 
     /// `before` kept for [`RuntimeMemory::tried`].
     pub(crate) fn keep_tried(
         &self,
-        (handler, stream, sequence): (&str, &Cover, u64),
+        at: (&str, &Cover, u64),
         message: Option<Uuid>,
         before: Before,
     ) {
+        self.counted(at, message, |counted| counted.before = Some(before));
+    }
+
+    /// How many tries of the event `at` were begun, kept while what it needs was away.
+    pub(crate) fn begun(&self, at: (&str, &Cover, u64)) -> u32 {
+        let tried = self.tried.lock().unwrap_or_else(PoisonError::into_inner);
+        let kept = tried.iter().find(|kept| kept.is_of(at, None));
+        kept.map_or(0, |kept| kept.begun)
+    }
+
+    /// `begun` kept for [`RuntimeMemory::begun`].
+    pub(crate) fn keep_begun(&self, at: (&str, &Cover, u64), begun: u32) {
+        self.counted(at, None, |counted| counted.begun = begun);
+    }
+
+    /// `keeps` done to what is counted of the event `at`, or of `message`, which it led
+    /// to; what is counted of any other event of the stream at its handler goes.
+    fn counted(
+        &self,
+        at: (&str, &Cover, u64),
+        message: Option<Uuid>,
+        keeps: impl FnOnce(&mut Counted),
+    ) {
+        let (handler, stream, sequence) = at;
         let mut tried = self.tried.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(kept) = tried
+            .iter_mut()
+            .find(|kept| kept.is_of(at, message.as_ref()))
+        {
+            return keeps(kept);
+        }
         tried.retain(|kept| {
-            let of = (&*kept.handler, &kept.stream);
-            of != (handler, stream) || (kept.sequence == sequence && kept.message != message)
+            (&*kept.handler, &kept.stream) != (handler, stream) || kept.sequence == sequence
         });
-        tried.push(Counted {
+        let mut counted = Counted {
             handler: handler.to_string(),
             stream: stream.clone(),
             sequence,
             message,
-            before,
-        });
+            before: None,
+            begun: 0,
+        };
+        keeps(&mut counted);
+        tried.push(counted);
     }
 
     /// `handler` is done with the event of `stream` that it was at: handled, or

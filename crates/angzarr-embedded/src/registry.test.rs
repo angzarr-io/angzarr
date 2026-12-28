@@ -9,6 +9,8 @@ use crate::angzarr_router::error::CodedError;
 use crate::angzarr_router::send::BoxFuture;
 use crate::angzarr_router::Deadline;
 use crate::toys::Declares as _;
+use crate::trace_steps::{AtHandler, Given};
+use crate::v1::ComponentKind;
 use crate::v1::Snapshot;
 use crate::{pack, Misconfigured, Registry, Upcaster};
 
@@ -937,7 +939,14 @@ fn refuses(
 ) -> CodedError {
     let stream = crate::toys::cover("account", 1);
     let calls = kernel.registry().catalog().open_calls();
+    let event = Given {
+        stream: &stream,
+        page: &crate::v1::EventPage::default(),
+        trace: None,
+    };
+    let handler = (policy.name(), ComponentKind::Policy);
     let tries = Attempts {
+        at: &AtHandler::new(kernel, handler, event, tracing::Span::none()),
         kernel,
         handler: policy.name(),
         stream: &stream,
