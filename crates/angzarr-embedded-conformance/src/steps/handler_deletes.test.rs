@@ -5,7 +5,6 @@
 use std::sync::Arc;
 
 use angzarr_embedded::angzarr_ports::tombstone;
-use angzarr_embedded::angzarr_router::error::{Code, CodedError};
 use angzarr_embedded::v1::{event_meta::Causation, Cover, DeleteStreamRequest, EventRef, Sequence};
 use angzarr_proto_transport_distributed::v1::replay_dead_letters_request::Which;
 
@@ -14,6 +13,7 @@ use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::catch_up::Yielding;
 use crate::tests::dead_letter_queue::puts_back;
 use crate::tests::deletes::{deletes, is_gone};
+use crate::tests::failed_messages::{away, goes_on, waits};
 use crate::tests::policies::{also_sends, last_policy, reaction, reacts, Header};
 use crate::tests::policy::{bare, locked, Reaction, Root, Script, Translation};
 use crate::tests::policy_facts::{reached, the_events_letter};
@@ -125,20 +125,22 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     ),
     // C-1724
     then(
-        r#"^customer "cust-1" keeps its events, and a dead letter holds the "ContractExpired" event$"#,
+        r#"^customer "cust-1" keeps its events, and no dead letter is written$"#,
         |w, _| {
             assert!(!is_gone(w, &customer(w)));
-            the_events_letter(w, EXPIRED, "billing-away");
+            assert_eq!(w.letters(), []);
+            assert_eq!(closed(w), 0);
             done()
         },
     ),
     then(
-        r#"^once "billing" can be reached and the dead letter is put back, "billing" handles CloseAccount once, and then customer "cust-1" is deleted$"#,
+        r#"^once "billing" can be reached, "billing" handles CloseAccount once, and then customer "cust-1" is deleted$"#,
         |w, _| {
             Box::pin(async move {
                 reached(w, "billing", true);
-                puts_back(w, Some(Which::Handler(last_policy(w).name))).await;
-                assert_eq!((closed(w), is_gone(w, &customer(w))), (1, true));
+                let customer = &customer(w);
+                w.hears_of(std::slice::from_ref(customer)).await;
+                assert_eq!((closed(w), is_gone(w, customer)), (1, true));
                 assert_eq!(w.letters(), []);
             })
         },
@@ -223,14 +225,8 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                 output: "inventory".to_string(),
             };
             reacts(w, &header, delete_on(c.text(1), &stock));
-            let away = CodedError {
-                errors: Vec::new(),
-                key: "inventory-away".to_string(),
-                args: Default::default(),
-                code: Code::Unavailable,
-            };
             let remote = Remote::holding(&stock, &["StockAdded"]);
-            let remote = remote.away(Some((root(c.text(2)), away)));
+            let remote = remote.away(Some((root(c.text(2)), away())));
             w.remotes.insert("inventory".to_string(), remote);
             done()
         },
@@ -247,24 +243,24 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^one dead letter holds the (\w+) event, "inventory" "([\w-]+)" keeps its events, and "\w+" is not handed (\w+)$"#,
+        r#"^"inventory" "([\w-]+)" keeps its events, "\w+" is not handed (\w+), and no dead letter is written$"#,
         |w, c| {
-            the_events_letter(w, c.text(0), "inventory-away");
-            let stock = w.cover("inventory", c.text(1));
+            waits(w);
+            let stock = w.cover("inventory", c.text(0));
             let kept = w.remotes["inventory"].process().pages(&stock);
             assert_eq!(kept.len(), 1);
             assert!(!tombstone::is(&kept[0]));
-            assert!(!was_handed(w, c.text(2)));
+            assert!(!was_handed(w, c.text(1)));
             done()
         },
     ),
     then(
-        r#"^once "inventory" can be reached and the dead letter is put back, "inventory" "([\w-]+)" is deleted, the dead letter has left the DLQ, and "\w+" is then handed (\w+)$"#,
+        r#"^once "inventory" can be reached, "inventory" "([\w-]+)" is deleted, and "\w+" is then handed (\w+)$"#,
         |w, c| {
             Box::pin(async move {
                 let back = w.remotes.remove("inventory").expect("away").away(None);
                 w.remotes.insert("inventory".to_string(), back.clone());
-                puts_back(w, Some(Which::Handler(last_policy(w).name))).await;
+                goes_on(w).await;
                 let stock = w.cover("inventory", c.text(0));
                 let left = back.process().pages(&stock);
                 assert!(

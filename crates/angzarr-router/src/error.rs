@@ -304,8 +304,8 @@ pub fn map_handler_error(err: HandlerError) -> CodedError {
     }
 }
 
-/// `error`, answered by the author's code, which therefore ran: not
-/// `ANGZARR_REASON_HANDLER_UNAVAILABLE` ([`CodedError::of_logic`]), nor
+/// `error`, answered by the author's code, which therefore ran: no word that
+/// somebody did not run it ([`CodedError::of_logic`]), nor
 /// `ANGZARR_REASON_FORMAT_UNSUPPORTED`, which a component library answers before
 /// that code is called. Where only the answer is seen, which of the two said the
 /// second cannot be told, so it is told here.

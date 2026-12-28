@@ -95,7 +95,17 @@ impl Rabbit {
 
     /// Every message that the witness was brought, in the order that the server took them.
     pub(crate) fn sent(&self, w: &mut Coordinator) -> Vec<EventPage> {
-        let queue = format!("{}.{WITNESS}", self.settings.exchange);
+        self.kept(w, WITNESS)
+    }
+
+    /// Every dead letter that the server itself keeps for the handler `name`.
+    pub(crate) fn dead_letters(&self, w: &mut Coordinator, name: &str) -> Vec<EventPage> {
+        self.kept(w, &format!("{name}.dead-letters"))
+    }
+
+    /// Every message of the exchange's `queue`, taken from it.
+    fn kept(&self, w: &mut Coordinator, queue: &str) -> Vec<EventPage> {
+        let queue = format!("{}.{queue}", self.settings.exchange);
         w.hosted().block_outside(async {
             let connection = connection().await;
             let channel = connection.create_channel().await.expect("a channel");

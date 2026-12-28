@@ -356,3 +356,41 @@ async fn a_deadline_passed_waiting_for_the_owner_is_the_deadline() {
     assert_eq!(passed.key, AngzarrReason::DeadlinePassed.as_str_name());
     assert_eq!(passed.code, Code::DeadlineExceeded);
 }
+
+/// Why (C-2457): a machine that is gone does not refuse a connection, it is silent.
+/// A host that gives its channel a time to connect in, as [`super`] says, has such a
+/// target taken for away, so that no try is counted; one that gives none has a call
+/// that ran out of its time, which is one.
+#[tokio::test]
+async fn a_silent_machine_is_not_reached_where_the_channel_has_a_time_to_connect_in() {
+    use std::time::Duration;
+    let short = Duration::from_millis(200);
+    let listens = tokio::net::TcpSocket::new_v4().expect("a socket");
+    listens
+        .bind(([127, 0, 0, 1], 0).into())
+        .expect("bound to loopback");
+    let listener = listens.listen(1).expect("listening");
+    let at = listener.local_addr().expect("its address");
+    // Nobody takes these, and once it has no room for more it answers no connection.
+    let mut open = Vec::new();
+    while let Ok(connected) = tokio::time::timeout(short, tokio::net::TcpStream::connect(at)).await
+    {
+        open.push(connected.expect("connected"));
+        assert!(open.len() < 10, "it goes on answering");
+    }
+    let endpoint = tonic::transport::Endpoint::from_shared(format!("http://{at}")).expect("a URI");
+    let timed = endpoint.clone().connect_timeout(short);
+    for (endpoint, want) in [
+        (timed, AngzarrReason::HandlerUnavailable),
+        (endpoint, AngzarrReason::DeadlinePassed),
+    ] {
+        let coordinator = intercepted(endpoint.connect_lazy(), bearer());
+        let deadline = Deadline::within(5 * short);
+        let error = coordinator.handle(&command(1, SEAT, 1), deadline).await;
+        let error = error.expect_err("nobody is there");
+        assert_eq!(error.key, want.as_str_name(), "{error:?}");
+        if want == AngzarrReason::HandlerUnavailable {
+            assert_eq!(error.args[args::CAUSE], "transport");
+        }
+    }
+}

@@ -3,32 +3,39 @@
 //! and what a dead letter put back leads to (handler_failure.feature,
 //! policy_facts.feature, policy_refusal.feature).
 
+use std::sync::Arc;
+use std::time::Duration;
+
+use angzarr_embedded::angzarr_proto::unreachable::{self, TIMEOUT};
 use angzarr_embedded::angzarr_router::error::{AngzarrReason, Code, CodedError};
 use angzarr_embedded::testing::Fault;
 use angzarr_embedded::Input;
+use angzarr_proto_status::call::unavailable;
 use angzarr_proto_transport_distributed::v1::replay_dead_letters_request::Which;
 
+use crate::tests::away_targets::its_target_starts;
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::business::{rejection, Delivered, Race, Rule};
 use crate::tests::business_failures::too_large;
 use crate::tests::dead_letter_queue::puts_back;
 use crate::tests::handler_failure::handed_to;
+use crate::tests::hosted::until_passing;
 use crate::tests::policies::{
     also_sends, arm_of, last_policy, of_its_rows_kind, reaction, reacts, Header,
 };
 use crate::tests::policy::{internal, locked, Arm, Reaction, Root, Translation};
 use crate::tests::policy_facts::the_events_letter;
 use crate::tests::streams::sequence_of;
-use crate::tests::world::{root, Coordinator, Remote};
+use crate::tests::world::{root, Coordinator};
 
-const PLACED: &str = "OrderPlaced";
+pub(crate) const PLACED: &str = "OrderPlaced";
 const HOLD: &str = "RecordStockHoldRequest";
-const RESERVE: &str = "ReserveStock";
+pub(crate) const RESERVE: &str = "ReserveStock";
 const NOTIFY: &str = "NotifyWarehouse";
 const DECLINE: &str = "RecordStockDecline";
 
 /// The inventory's root, and the warehouse's, where the scenario names none.
-const STOCK: &str = "inv-7";
+pub(crate) const STOCK: &str = "inv-7";
 const WAREHOUSE: &str = "wh-1";
 
 /// This module's steps, bound.
@@ -54,23 +61,24 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         done()
     }),
     then(
-        r#"^"inventory" "([\w-]+)" records its fact, only the one for "([\w-]+)" is tried again, and a dead letter holds the OrderPlaced event$"#,
+        r#"^"inventory" "([\w-]+)" records its fact, and the policy's position does not pass the OrderPlaced event$"#,
         |w, c| {
             assert_eq!(held(w, "inventory", c.text(0)), 1);
-            assert_eq!(held(w, "inventory", c.text(1)), 0);
             assert_eq!(handed(w, "inventory", c.text(0)).len(), 1);
-            assert_eq!(handed(w, "inventory", c.text(1)).len(), 3);
-            the_events_letter(w, PLACED, "target-away");
+            let inventory = w.store_covers("inventory");
+            assert_eq!(inventory, [w.cover("inventory", c.text(0))]);
+            waits(w);
             done()
         },
     ),
-    when(
-        r#"^"[\w-]+" can be reached, and the dead letter is put back$"#,
-        |w, _| {
-            w.business("inventory").turns_away(None);
-            Box::pin(async move { put_back(w).await })
-        },
-    ),
+    when(r#"^"[\w-]+" can be reached$"#, |w, _| {
+        if w.apps.apart.is_some() {
+            its_target_starts(w);
+            return done();
+        }
+        w.business("inventory").turns_away(None);
+        Box::pin(async move { goes_on(w).await })
+    }),
     then(
         r#"^"inventory" "([\w-]+)" records its fact, "([\w-]+)" records nothing more, and the policy's position passes the OrderPlaced event$"#,
         |w, c| {
@@ -105,19 +113,18 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^"\w+"'s position does not pass the OrderPlaced event$"#,
+        r#"^"\w+"'s position does not pass the OrderPlaced event, and no dead letter is written$"#,
         |w, _| {
-            the_events_letter(w, PLACED, "target-away");
-            passes(w, false);
+            waits(w);
             done()
         },
     ),
     then(
-        r#"^once "order" "([\w-]+)" can be reached and the dead letter is put back, it records the RecordStockDecline fact once, and the position passes the OrderPlaced event$"#,
+        r#"^once "order" "([\w-]+)" can be reached, it records the RecordStockDecline fact once, and the position passes the OrderPlaced event$"#,
         |w, c| {
             Box::pin(async move {
                 w.business("order").no_rules();
-                put_back(w).await;
+                goes_on(w).await;
                 // The event, and the fact after it.
                 assert_eq!(held(w, "order", c.text(0)), 2);
                 passes(w, true);
@@ -305,30 +312,42 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     ),
     // C-1166
     given(
-        r#"^the policy "(\w+)" of "order", set to three tries, answers OrderPlaced with a ReserveStock command for "inventory" "([\w-]+)" and OrderShipped with a command for "shipping"$"#,
+        r#"^the (?:policy|reactor) "(\w+)" of "order", set to three tries, answers OrderPlaced with a (\w+) (command|fact) for "inventory" "([\w-]+)" and OrderShipped with a command for "shipping"$"#,
         |w, c| {
             let header = from_orders(c.arg(0));
             w.retry.max_retries = 2;
-            reacts(w, &header, stock(RESERVE, c.text(1)));
+            let message = Reaction {
+                arm: arm_of(c.text(2)),
+                ..stock(c.text(1), c.text(3))
+            };
+            if message.arm == Arm::Fact {
+                w.business("inventory").declare_fact(c.text(1));
+            }
+            reacts(w, &header, message);
             let ship = Root::Named("ship-1".to_string());
             let book = reaction("OrderShipped", "shipping", "BookCarrier", ship);
             reacts(w, &header, book);
             w.business("shipping").sent("BookCarrier");
+            of_its_rows_kind(w);
             done()
         },
     ),
     given(
-        r#"^"inventory" (has too much to do and turns the command away|is stopped)$"#,
-        |w, c| {
-            let component = [("component".to_string(), "inventory".to_string())];
-            let reason = match c.text(0) {
-                "is stopped" => AngzarrReason::ComponentStopped,
-                _ => AngzarrReason::ComponentBusy,
+        r#"^"inventory"'s business logic answers it UNAVAILABLE$"#,
+        |w, _| {
+            let cannot = CodedError {
+                code: Code::Unavailable,
+                ..CodedError::bug("STOCK_LOCKED", [])
             };
-            // Its coordinator's, which is another process's.
-            let error = angzarr_embedded::spec_coded(reason, component);
-            let remote = Remote::rejecting(root(STOCK), error);
-            w.remotes.insert("inventory".to_string(), remote);
+            (w.business("inventory")).every(|answer| answer.refuse = Some(cannot.into()));
+            done()
+        },
+    ),
+    given(
+        r#"^"inventory"'s business process is given it, and does not answer in time$"#,
+        |w, _| {
+            let late = unavailable("inventory", TIMEOUT);
+            (w.business("inventory")).every(|answer| answer.refuse = Some(late.clone().into()));
             done()
         },
     ),
@@ -341,11 +360,12 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^the ReserveStock command is sent three times under the same id, and the handler's business code is asked nothing meanwhile, neither for a verdict nor through its refusal callback$"#,
+        r#"^the \w+ (?:command|fact) is sent three times under the same id, and the handler's business code is asked nothing meanwhile, neither for a verdict nor through its refusal callback$"#,
         |w, _| {
             let ids = ids(w);
             assert!(ids.iter().all(|id| *id == ids[0]), "{ids:?}");
-            if w.remotes.contains_key("inventory") {
+            // One that loses its race is decided again within each of the three.
+            if !w.row["target"].contains("race") {
                 assert_eq!(ids.len(), 3);
             }
             assert_eq!(w.letters()[0].failures, 3, "each try's");
@@ -379,18 +399,12 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         |w, c| {
             Box::pin(async move {
                 let before = held(w, "inventory", c.text(0));
-                let elsewhere = w.remotes.get_mut("inventory");
-                let elsewhere = elsewhere.map(|remote| {
-                    *remote = Remote::taking(true);
-                    remote.clone()
+                w.business("inventory").every(|answer| {
+                    answer.race = None;
+                    answer.refuse = None;
                 });
-                w.business("inventory").every(|answer| answer.race = None);
                 put_back(w).await;
-                let taken = match elsewhere {
-                    Some(remote) => remote.taken().len(),
-                    None => held(w, "inventory", c.text(0)) - before,
-                };
-                assert_eq!(taken, 1);
+                assert_eq!(held(w, "inventory", c.text(0)) - before, 1);
                 passes(w, true);
             })
         },
@@ -408,16 +422,14 @@ pub(crate) fn from_orders(name: String) -> Header {
 }
 
 /// The message `kind` for the inventory's `name`, answered to an OrderPlaced.
-fn stock(kind: &str, name: &str) -> Reaction {
+pub(crate) fn stock(kind: &str, name: &str) -> Reaction {
     reaction(PLACED, "inventory", kind, Root::Named(name.to_string()))
 }
 
-/// How a target that is away answers.
+/// How a call to logic that cannot be reached ends.
 pub(crate) fn away() -> CodedError {
-    CodedError {
-        code: Code::Unavailable,
-        ..CodedError::bug("target-away", [])
-    }
+    let cause = ("cause".to_string(), unreachable::NOT_RUNNING.to_string());
+    CodedError::spec(AngzarrReason::HandlerUnavailable, [cause])
 }
 
 /// The inventory refuses every ReserveStock with its typed `refusal`.
@@ -453,19 +465,43 @@ fn handed(w: &mut Coordinator, aggregate: &str, name: &str) -> Vec<Delivered> {
     handed
 }
 
-/// The id of each ReserveStock command that the inventory was sent.
+/// What was held up goes on, as the bus has it by itself.
+pub(crate) async fn goes_on(w: &mut Coordinator) {
+    let order = w.order();
+    w.hears_of(&[order]).await;
+}
+
+/// The App, yet to start, has a handler that waits for its target for as long as it
+/// takes. None of its calls ends because the test's clock goes faster than the wire.
+pub(crate) fn outlasts_its_target(w: &mut Coordinator) {
+    let hosted = w.hosted();
+    hosted.settles = false;
+    let never = Duration::from_secs(365 * 24 * 60 * 60);
+    hosted.elsewhere_within = Some(never);
+    hosted.logic_within = Some(never);
+}
+
+/// What an App held up goes on as time passes, to the end of the order's stream.
+pub(crate) fn goes_on_by_itself(w: &mut Coordinator) {
+    let clock = Arc::clone(&w.hosted().clock);
+    let (name, order) = (last_policy(w).name, w.order());
+    let end = w.pages(&order).len() as u64;
+    until_passing(&clock, "the order's events are handled", || {
+        w.position(&name, &order) == end
+    });
+    w.hosted().settles = true;
+    w.settled();
+}
+
+/// The id of each message that the inventory was sent.
 fn ids(w: &mut Coordinator) -> Vec<Option<angzarr_embedded::v1::Uuid>> {
-    let sent: Vec<Input> = match w.remotes.get("inventory") {
-        Some(elsewhere) => elsewhere.delivered(),
-        None => (handed(w, "inventory", STOCK).iter())
-            .filter_map(Delivered::input)
-            .collect(),
-    };
+    let sent = handed(w, "inventory", STOCK);
+    let sent = sent.iter().filter_map(Delivered::input);
     let id = |input: Input| match input {
         Input::Command(book) => book.page.and_then(|page| page.command_id),
-        Input::Fact(_) => panic!("a command"),
+        Input::Fact(book) => book.page.and_then(|page| page.fact_id),
     };
-    sent.into_iter().map(id).collect()
+    sent.map(id).collect()
 }
 
 /// Where the scenario's order holds its OrderPlaced.
@@ -481,4 +517,14 @@ fn passes(w: &Coordinator, past: bool) {
     let position = w.position(&last_policy(w).name, &w.order());
     assert_eq!(position > at, past, "at {position}");
     assert_eq!(w.letters().is_empty(), past, "{:?}", w.letters());
+}
+
+/// The policy's event waits for the target of its message: it has not failed, and a
+/// person is told.
+#[track_caller]
+pub(crate) fn waits(w: &Coordinator) {
+    let position = w.position(&last_policy(w).name, &w.order());
+    assert!(position <= placed_at(w), "at {position}");
+    assert_eq!(w.letters(), []);
+    assert!(!w.alerts().is_empty(), "an alert");
 }
