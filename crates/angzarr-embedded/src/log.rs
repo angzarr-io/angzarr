@@ -662,6 +662,8 @@ fn handlers_fault(error: &KernelError, sent: &Any) -> bool {
             crashed(error) || (is_handler_fault(coded) && !is_message_unread(coded))
         }
         KernelError::RulesVersionMismatch { .. } | KernelError::StateTypeMismatch { .. } => true,
+        // Its program ended, or it is only away.
+        KernelError::HandlerUnavailable { .. } => crashed(error),
         KernelError::Upcast { error, .. } => is_upcasters_fault(error, &sent.type_url),
         _ => false,
     }

@@ -73,6 +73,8 @@ pub(super) enum Does {
     Panics,
     /// It cannot be reached.
     Away,
+    /// Its program ends with the call open.
+    Ends,
     /// It never answers.
     Hangs,
     /// It takes the message once another target has one to take so too.
@@ -147,6 +149,7 @@ impl Desk {
             Does::Panics => panic!("the target's code panics"),
             Does::Refuses => Ok(Decision::Refused(message(&aggregate, "No", value))),
             Does::Away => Err(unanswered(&aggregate, unreachable::NOT_RUNNING)),
+            Does::Ends => Err(unanswered(&aggregate, unreachable::BROKEN_OFF)),
             Does::Hangs => std::future::pending().await,
             Does::Fails(status, key) => Err(CodedError {
                 errors: Vec::new(),
