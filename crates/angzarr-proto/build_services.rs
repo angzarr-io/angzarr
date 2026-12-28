@@ -27,6 +27,10 @@
 //! off with its connection, and says of one that broke off whether anything had
 //! been sent (angzarr-proto-status).
 //!
+//! A service's stubs take a message of any size, whoever makes them: an event may
+//! be larger than tonic's 4 MiB, and one end that did not know would refuse it.
+//! One that wants a limit sets it on the stub (`max_decoding_message_size`).
+//!
 //! A call marked deprecated has no method: a client never makes it, and a
 //! server answers it UNIMPLEMENTED. A service with a stream that stays open
 //! ([`OPEN`]) has its tonic stubs alone.
@@ -135,7 +139,9 @@ pub fn write_services(config: &mut Config, stubs: bool) {
 impl ServiceGenerator for Services {
     fn generate(&mut self, service: Service, buf: &mut String) {
         if let Some(stubs) = &mut self.stubs {
-            stubs.generate(service.clone(), buf);
+            let mut written = String::new();
+            stubs.generate(service.clone(), &mut written);
+            buf.push_str(&of_any_size(&written));
         }
         if OPEN.contains(&service.package.as_str()) && service.methods.iter().any(streams) {
             return;
@@ -146,6 +152,32 @@ impl ServiceGenerator for Services {
             buf.push_str(&grpc_of(&service));
         }
     }
+}
+
+/// `stubs`, tonic's client and server of a service, taking a message of any size
+/// where tonic's own take 4 MiB.
+fn of_any_size(stubs: &str) -> String {
+    const LIFTED: [(&str, &str); 2] = [
+        (
+            "let inner = tonic::client::Grpc::new(inner);",
+            "let inner = tonic::client::Grpc::new(inner)\
+             .max_decoding_message_size(usize::MAX);",
+        ),
+        (
+            "max_decoding_message_size: None,",
+            "max_decoding_message_size: Some(usize::MAX),",
+        ),
+    ];
+    LIFTED
+        .iter()
+        .fold(stubs.to_string(), |stubs, (limited, lifted)| {
+            let found = stubs.matches(limited).count();
+            assert_eq!(
+                found, 1,
+                "tonic writes `{limited}` once: its size limit stays"
+            );
+            stubs.replace(limited, lifted)
+        })
 }
 
 fn streams(method: &Method) -> bool {

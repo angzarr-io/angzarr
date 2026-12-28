@@ -177,6 +177,15 @@ impl PolicyEntry {
     }
 }
 
+/// A component's service, by its kind: what a program that serves it alone
+/// answers its coordinator with ([`Registry::logic`]).
+#[derive(Clone)]
+pub enum Logic {
+    Aggregate(Arc<dyn CommandHandlerService>),
+    Policy(Arc<dyn PolicyService>),
+    Projector(Arc<dyn ProjectorService>),
+}
+
 /// Every component an application runs: the [`Catalog`] of what each is,
 /// and the handlers behind them.
 #[derive(Default)]
@@ -192,6 +201,8 @@ pub struct Registry {
     projectors: Vec<ProjectorEntry>,
     /// The registered ingesters, in registration order.
     ingesters: Vec<IngesterEntry>,
+    /// Every component's descriptor as it was registered, in that order.
+    descriptors: Vec<ComponentDescriptor>,
 }
 
 impl Registry {
@@ -203,6 +214,31 @@ impl Registry {
     /// configuration.
     pub fn catalog(&self) -> &Catalog {
         &self.catalog
+    }
+
+    /// Every component's descriptor as it was registered, unchanged, in that
+    /// order: what a program that serves one answers `Describe` with.
+    pub fn descriptors(&self) -> &[ComponentDescriptor] {
+        &self.descriptors
+    }
+
+    /// The service of the one component registered, where it is an aggregate, a
+    /// policy or a projector: what a program that serves it alone hands to its
+    /// coordinator. `None` for any other registry, and for an aggregate whose
+    /// payloads something upcasts, which its service does not do.
+    pub fn logic(&self) -> Option<Logic> {
+        let upcast = self.catalog.upcast_aggregates().next().is_some();
+        if self.descriptors.len() != 1 || upcast {
+            return None;
+        }
+        if let Some(handler) = self.handlers.values().next() {
+            return Some(Logic::Aggregate(Arc::clone(&handler.dispatch)));
+        }
+        if let Some(projector) = self.projectors.first() {
+            return Some(Logic::Projector(Arc::clone(projector.handler.service())));
+        }
+        let policy = self.policies.first()?;
+        (policy.reactor.is_none()).then(|| Logic::Policy(Arc::clone(&policy.service)))
     }
 
     /// The kind of the component registered as `name`: a projector, a policy or
@@ -275,7 +311,9 @@ impl Registry {
             .map(|url| super::payload::type_name(&url).to_string())
             .collect();
         self.catalog.no_ingester_sends(&descriptor)?;
+        let registered = descriptor.clone();
         self.catalog.list_aggregate(descriptor, current, upcaster)?;
+        self.descriptors.push(registered);
         let table = route::table::<D>(Arc::clone(&fresh), &rules_version);
         let probe = Arc::clone(&fresh);
         let restores = move |any: &angzarr_proto::Any| restored(probe(), any).map(drop);
@@ -334,7 +372,9 @@ impl Registry {
             });
         }
         self.catalog.no_ingester_sends(&descriptor)?;
+        let registered = descriptor.clone();
         let description = self.catalog.list_aggregate(descriptor, Vec::new(), None)?;
+        self.descriptors.push(registered);
         let handler = Handler {
             dispatch: Arc::new(handler),
             typed: None,
@@ -458,7 +498,8 @@ impl Registry {
         policy: impl PolicyService + 'static,
     ) -> Result<&mut Self, Misconfigured> {
         let declared = super::hatch::policy_of(&descriptor)?;
-        self.push_reader(PolicyEntry {
+        let registered = descriptor.clone();
+        let entry = PolicyEntry {
             name: descriptor.name,
             sources: declared.input_aggregates,
             sends: declared.sends,
@@ -466,14 +507,21 @@ impl Registry {
             service: Arc::new(policy),
             reactor: None,
             kind: ComponentKind::Policy,
-        })
+        };
+        self.push_reader(registered, entry)
     }
 
-    /// `entry`, a policy or a reactor, in the ONE list.
-    fn push_reader(&mut self, entry: PolicyEntry) -> Result<&mut Self, Misconfigured> {
+    /// `entry`, a policy or a reactor, in the ONE list, as `descriptor` declares
+    /// it.
+    fn push_reader(
+        &mut self,
+        descriptor: ComponentDescriptor,
+        entry: PolicyEntry,
+    ) -> Result<&mut Self, Misconfigured> {
         self.catalog.unnamed(&entry.name)?;
         (self.catalog).list_reader(&entry.name, entry.kind, &entry.sources)?;
         self.policies.push(entry);
+        self.descriptors.push(descriptor);
         Ok(self)
     }
 
@@ -525,11 +573,11 @@ impl Registry {
         reactor: impl ReactorService + 'static,
         idempotent: bool,
     ) -> Result<&mut Self, Misconfigured> {
-        let name = descriptor.name.clone();
+        let (registered, name) = (descriptor.clone(), descriptor.name.clone());
         let (reacting, declared): (Reacting, ReactorDescriptor) =
             Reacting::new(descriptor, Arc::new(reactor), idempotent)?;
         let reacting = Arc::new(reacting);
-        self.push_reader(PolicyEntry {
+        let entry = PolicyEntry {
             name,
             sources: declared.input_aggregates,
             sends: declared.sends,
@@ -537,7 +585,8 @@ impl Registry {
             service: Arc::<Reacting>::clone(&reacting),
             reactor: Some(reacting),
             kind: ComponentKind::Reactor,
-        })
+        };
+        self.push_reader(registered, entry)
     }
 
     /// Register `ingester` (decision 14.173), an outside feed's reader
@@ -563,6 +612,7 @@ impl Registry {
         let declared = super::hatch::ingester_of(&descriptor)?;
         self.catalog.unnamed(&descriptor.name)?;
         (self.catalog).list_ingester(&descriptor.name, &declared.sends)?;
+        self.descriptors.push(descriptor.clone());
         self.ingesters.push(IngesterEntry {
             name: descriptor.name,
             sends: declared.sends,
@@ -627,10 +677,11 @@ impl Registry {
         projector: impl ProjectorService + 'static,
     ) -> Result<&mut Self, Misconfigured> {
         let declared = super::hatch::projector_of(&descriptor)?;
-        let name = descriptor.name;
+        let name = descriptor.name.clone();
         self.catalog.unnamed(&name)?;
         let sources = &declared.input_aggregates;
         (self.catalog).list_reader(&name, ComponentKind::Projector, sources)?;
+        self.descriptors.push(descriptor);
         self.projectors.push(ProjectorEntry {
             handler: Projector::new(name.clone(), projector),
             name,

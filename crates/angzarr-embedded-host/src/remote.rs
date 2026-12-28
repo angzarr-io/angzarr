@@ -18,10 +18,6 @@
 //! - one that has not answered within the host's call timeout is too, under
 //!   [`causes::TIMEOUT`]: the host's bound on a child that hangs, which no
 //!   caller asked for.
-//!
-//! An answer of any size is taken: gRPC's own limit, 4 MiB by default, is
-//! lifted here, as a component's process lifts it on its server for what it is
-//! sent, one event of a history or a command (handler-contract.md section 9).
 
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
@@ -58,9 +54,6 @@ pub use angzarr_proto::unreachable as causes;
 pub fn is_retryable(error: &CodedError) -> bool {
     error.key == AngzarrReason::HandlerUnavailable.as_str_name()
 }
-
-/// No limit on the size of a message.
-const ANY_SIZE: usize = usize::MAX;
 
 /// A component's call timeout, and the time its calls are waited out on.
 pub(crate) type Timed = (Duration, Arc<dyn Time>);
@@ -127,6 +120,23 @@ impl Link {
         self.registered
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// `channel` published: the component's calls go to it from here on.
+    pub(crate) fn publish(&self, channel: Channel) {
+        self.set(Ok(channel));
+        self.generation.send_modify(|n| *n += 1);
+    }
+
+    /// The connection withdrawn, for `cause`, one of [`causes`]: every call
+    /// fails with it, to be sent again.
+    pub(crate) fn withdraw(&self, cause: &'static str) {
+        self.set(Err(cause));
+    }
+
+    fn set(&self, channel: Result<Channel, &'static str>) {
+        let mut held = (self.channel.write()).unwrap_or_else(std::sync::PoisonError::into_inner);
+        *held = channel;
     }
 }
 
@@ -237,7 +247,7 @@ impl CommandHandlerService for RemoteCommandHandler {
         Box::pin(self.inner.call(move |name, channel, time| async move {
             let client = command_handler_service_grpc::Client::new(
                 name,
-                CommandHandlerServiceClient::new(channel).max_decoding_message_size(ANY_SIZE),
+                CommandHandlerServiceClient::new(channel),
                 time,
             );
             client.handle(req, deadline).await
@@ -253,7 +263,7 @@ impl CommandHandlerService for RemoteCommandHandler {
         Box::pin(self.inner.call(move |name, channel, time| async move {
             let client = command_handler_service_grpc::Client::new(
                 name,
-                CommandHandlerServiceClient::new(channel).max_decoding_message_size(ANY_SIZE),
+                CommandHandlerServiceClient::new(channel),
                 time,
             );
             client.record(req, deadline).await
@@ -310,11 +320,8 @@ impl PolicyService for RemotePolicyHandler {
         deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::ReactResponse, CodedError>> {
         Box::pin(self.inner.call(move |name, channel, time| async move {
-            let client = policy_service_grpc::Client::new(
-                name,
-                PolicyServiceClient::new(channel).max_decoding_message_size(ANY_SIZE),
-                time,
-            );
+            let client =
+                policy_service_grpc::Client::new(name, PolicyServiceClient::new(channel), time);
             client.react(req, deadline).await
         }))
     }
@@ -328,11 +335,8 @@ impl PolicyService for RemotePolicyHandler {
         deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::HandleRefusalResponse, CodedError>> {
         Box::pin(self.inner.call(move |name, channel, time| async move {
-            let client = policy_service_grpc::Client::new(
-                name,
-                PolicyServiceClient::new(channel).max_decoding_message_size(ANY_SIZE),
-                time,
-            );
+            let client =
+                policy_service_grpc::Client::new(name, PolicyServiceClient::new(channel), time);
             client.handle_refusal(req, deadline).await
         }))
     }
@@ -414,8 +418,7 @@ impl UpcasterService for RemoteUpcaster {
         Box::pin(async move {
             self.inner
                 .call(move |name, channel, time| async move {
-                    let client =
-                        UpcasterServiceClient::new(channel).max_decoding_message_size(ANY_SIZE);
+                    let client = UpcasterServiceClient::new(channel);
                     let client = upcaster_service_grpc::Client::new(name, client, time);
                     client.upcast(request, deadline).await
                 })
@@ -506,7 +509,7 @@ impl ProjectorService for RemoteProjectorHandler {
         Box::pin(self.inner.call(move |name, channel, time| async move {
             let client = projector_service_grpc::Client::new(
                 name,
-                ProjectorServiceClient::new(channel).max_decoding_message_size(ANY_SIZE),
+                ProjectorServiceClient::new(channel),
                 time,
             );
             client.project(req, deadline).await

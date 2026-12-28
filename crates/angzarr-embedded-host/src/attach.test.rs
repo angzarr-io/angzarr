@@ -1,0 +1,614 @@
+//! A coordinator attached to a business process that it did not start: the
+//! process is another program of its own (the fake child, launched here as
+//! Kubernetes would, or a server on a runtime of its own that can be killed
+//! outright and holds its answer until told). Nothing is slept for: the
+//! observer says what happened, and a test's clock moves only by hand.
+
+use std::net::SocketAddr;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use angzarr_embedded::testing::{Logged, MemoryStore};
+use angzarr_embedded::Registry;
+use angzarr_proto_component::v1::component_service_server::{
+    ComponentService, ComponentServiceServer,
+};
+use angzarr_proto_component::v1::DescribeRequest;
+use angzarr_router::cpb::{self, CommandHandlerService};
+use angzarr_router::error::CodedError;
+use angzarr_router::Deadline;
+use coded_diagnostic::Diagnostic;
+use test_dir::TestFile;
+use tokio::sync::{mpsc, Semaphore};
+use tokio_stream::wrappers::{TcpListenerStream, UnixListenerStream};
+use tonic::{Request, Response, Status};
+
+use super::*;
+use crate::clock::ManualClock;
+use crate::counted::Logging;
+use crate::fake_child::{self, mode};
+use crate::{App, TokioTime};
+
+/// Longer than anything here takes: how a broken build fails instead of
+/// hanging, never how a test passes.
+const SAFETY_NET: Duration = Duration::from_secs(30);
+
+/// What a program is told of the process it is attached to, in order.
+struct Told(mpsc::UnboundedReceiver<String>);
+
+impl Told {
+    async fn next(&mut self) -> String {
+        let next = tokio::time::timeout(SAFETY_NET, self.0.recv());
+        next.await.expect("told in time").expect("still observed")
+    }
+
+    /// The next that is not a try that failed.
+    async fn next_but_tries(&mut self) -> String {
+        loop {
+            let next = self.next().await;
+            if !next.starts_with("tried") {
+                return next;
+            }
+        }
+    }
+}
+
+/// `attach`, and what its program is told: `tried` or `alert` for a try that
+/// failed, `published`, `withdrawn`, or `refused` with the error's code.
+fn observed(attach: Attach) -> (Attach, Told) {
+    let (tell, told) = mpsc::unbounded_channel();
+    let observer: Observer = Arc::new(move |_: &str, event: &SupervisorEvent<'_>| {
+        let said = match event {
+            SupervisorEvent::Applied(true) => "published".to_string(),
+            SupervisorEvent::Applied(false) => "withdrawn".to_string(),
+            SupervisorEvent::NotDescribed { alert: false, .. } => "tried".to_string(),
+            SupervisorEvent::NotDescribed { alert: true, .. } => "alert".to_string(),
+            SupervisorEvent::Misconfigured(error) => format!("refused {}", error.code()),
+            other => panic!("not of a process attached to: {other:?}"),
+        };
+        let _ = tell.send(said);
+        Box::pin(std::future::ready(()))
+    });
+    (attach.observed_by(observer), Told(told))
+}
+
+/// The orders component on `socket`, attached to on the system's time.
+fn orders_on(socket: &Path) -> (Attach, Told) {
+    let place = Place::socket(socket);
+    observed(Host::attach("orders", place, TokioTime::new()))
+}
+
+/// A business process that somebody else started, killed as it is dropped.
+struct Started {
+    child: Child,
+}
+
+impl Started {
+    /// The fake component `orders`, of the aggregate `order`, on `socket`; its
+    /// version is its process's id. While there is a file at `renamed`, it is
+    /// the component that the file names.
+    fn on(socket: &Path, renamed: &Path) -> Started {
+        let launch = fake_child::launch();
+        let child = Command::new(&launch[0])
+            .args(&launch[1..])
+            .env(crate::host::SOCKET_ENV, socket)
+            .env(fake_child::MODE_ENV, mode::SERVE)
+            .env(fake_child::NAME_ENV, "orders")
+            .env(fake_child::AGGREGATE_ENV, "order")
+            .env(fake_child::RENAMED_ENV, renamed)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .spawn()
+            .expect("the fake starts");
+        Started { child }
+    }
+
+    fn version(&self) -> String {
+        format!("pid-{}", self.child.id())
+    }
+
+    fn runs(&mut self) -> bool {
+        self.child.try_wait().expect("asked").is_none()
+    }
+}
+
+impl Drop for Started {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// A business process of this program, on a runtime of its own: dropped, every
+/// connection of it breaks, as a killed process's do.
+struct Process {
+    runtime: Option<tokio::runtime::Runtime>,
+    at: Option<SocketAddr>,
+    asked: Arc<AtomicUsize>,
+}
+
+/// What it answers `Describe` with, each answer held until `may`, if any, has a
+/// permit: given back at once, so one lets every answer go, and none is lost on a
+/// call given up that still waits.
+struct Describes {
+    descriptor: pb::ComponentDescriptor,
+    may: Option<Arc<Semaphore>>,
+    asked: Arc<AtomicUsize>,
+}
+
+#[tonic::async_trait]
+impl ComponentService for Describes {
+    async fn describe(
+        &self,
+        _: Request<DescribeRequest>,
+    ) -> Result<Response<pb::ComponentDescriptor>, Status> {
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        if let Some(may) = &self.may {
+            drop(may.acquire().await);
+        }
+        Ok(Response::new(self.descriptor.clone()))
+    }
+}
+
+impl Process {
+    /// Describing itself as `descriptor`, on `socket`, or on a port of this
+    /// machine when it is none.
+    fn describing(
+        descriptor: pb::ComponentDescriptor,
+        socket: Option<&Path>,
+        may: Option<Arc<Semaphore>>,
+    ) -> Process {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .expect("a runtime");
+        let asked = Arc::new(AtomicUsize::new(0));
+        let describes = ComponentServiceServer::new(Describes {
+            descriptor,
+            may,
+            asked: Arc::clone(&asked),
+        });
+        let server = tonic::transport::Server::builder().add_service(describes);
+        let _within = runtime.enter();
+        let mut at = None;
+        match socket {
+            Some(socket) => {
+                let _ = crate::disk::remove_file(socket);
+                let listener = tokio::net::UnixListener::bind(socket).expect("binds");
+                runtime.spawn(server.serve_with_incoming(UnixListenerStream::new(listener)));
+            }
+            None => {
+                let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("binds");
+                listener.set_nonblocking(true).expect("set");
+                at = Some(listener.local_addr().expect("bound"));
+                let listener = tokio::net::TcpListener::from_std(listener).expect("taken");
+                runtime.spawn(server.serve_with_incoming(TcpListenerStream::new(listener)));
+            }
+        }
+        drop(_within);
+        Process {
+            runtime: Some(runtime),
+            at,
+            asked,
+        }
+    }
+
+    fn asked(&self) -> usize {
+        self.asked.load(Ordering::SeqCst)
+    }
+}
+
+impl Drop for Process {
+    fn drop(&mut self) {
+        if let Some(runtime) = self.runtime.take() {
+            runtime.shutdown_background();
+        }
+    }
+}
+
+/// `orders` at `version`, of `kind`.
+fn orders(version: &str, kind: Option<Kind>) -> pb::ComponentDescriptor {
+    pb::ComponentDescriptor {
+        name: "orders".to_string(),
+        rules_version: version.to_string(),
+        kind,
+    }
+}
+
+/// An aggregate's kind.
+fn owning(aggregate: &str) -> Option<Kind> {
+    Some(Kind::Aggregate(pb::AggregateDescriptor {
+        aggregate: aggregate.to_string(),
+        ..Default::default()
+    }))
+}
+
+/// A policy's kind.
+fn following(inputs: &[&str]) -> Option<Kind> {
+    Some(Kind::Policy(pb::PolicyDescriptor {
+        input_aggregates: inputs.iter().map(|input| input.to_string()).collect(),
+        ..Default::default()
+    }))
+}
+
+/// A command given to the aggregate behind `host`.
+async fn commanded(host: &Host) -> Result<cpb::HandleResponse, CodedError> {
+    let handler = host.handler("order").expect("the aggregate");
+    let command = cpb::HandleCall {
+        command: pb::CommandBook {
+            cover: Some(pb::Cover {
+                aggregate: "order".to_string(),
+                ..Default::default()
+            }),
+            page: Some(pb::CommandPage {
+                payload: Some(angzarr_proto::Any {
+                    type_url: "/test.order.v1.Place".to_string(),
+                    value: Default::default(),
+                }),
+                ..Default::default()
+            }),
+        },
+        ..Default::default()
+    };
+    handler.handle(&command, Deadline::NONE).await
+}
+
+fn unregistered(conditions: &RuntimeConditions) -> bool {
+    conditions.holds(RuntimeCondition::Unregistered)
+}
+
+/// The version that the aggregate `order` is registered at.
+fn registered(registry: &Registry) -> String {
+    let version = registry.catalog().rules_version("order");
+    version.expect("registered").to_string()
+}
+
+/// C-0561 and C-1197: the coordinator comes first, as a sidecar does. It is live
+/// and not ready, saying why, until the process is there and described; then it
+/// is, and a command reaches the process.
+///
+/// Why: a probe of liveness that asked for the process would restart the sidecar
+/// for ever, and Kubernetes starts the process only after it.
+// @spec C-0561, C-1197
+#[tokio::test(flavor = "multi_thread")]
+async fn a_process_that_comes_later_is_described_and_then_given_work() {
+    let (socket, renamed) = files();
+    let (attach, mut told) = orders_on(&socket);
+    let conditions = attach.runtime_conditions();
+    let attached = tokio::spawn(attach.start());
+    assert_eq!(told.next().await, "tried", "nothing is there yet");
+
+    assert!(unregistered(&conditions));
+    let statuses = conditions.statuses();
+    assert!(statuses.liveness && !statuses.readiness && !statuses.overall);
+    let why = conditions.readiness().failures[0].cause.clone();
+    let why = why.expect("the failure that set it");
+    assert_eq!(why.code, "angzarr-embedded-host-describe-unreached");
+
+    let process = Started::on(&socket, &renamed);
+    let host = attached.await.expect("ran").expect("attached");
+    assert!(!unregistered(&conditions), "described");
+    let descriptor = host.handler("order").expect("the aggregate").descriptor();
+    assert_eq!(descriptor.rules_version, process.version());
+    commanded(&host).await.expect("handled by the process");
+}
+
+/// Attached means that the process is not ours: a stop of the coordinator lets go
+/// of it, and it runs on, for the next one that asks.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_lets_go_of_the_process_and_leaves_it_running() {
+    let (socket, renamed) = files();
+    let mut process = Started::on(&socket, &renamed);
+    let host = orders_on(&socket).0.start().await.expect("attached");
+    let exits = host.shutdown().await;
+    assert_eq!(exits, [("orders".to_string(), ChildExit::LetGo)]);
+    let gone = commanded(&host).await.expect_err("let go of");
+    assert!(crate::is_retryable(&gone), "{gone:?}");
+
+    let again = orders_on(&socket).0.start().await.expect("attached");
+    commanded(&again).await.expect("handled");
+    assert!(process.runs());
+}
+
+/// Two coordinators attached to one process each have it described, and the stop
+/// of one takes nothing from the other: the old and the new copy of a release
+/// overlap so.
+#[tokio::test(flavor = "multi_thread")]
+async fn two_coordinators_share_one_process() {
+    let (socket, renamed) = files();
+    let _process = Started::on(&socket, &renamed);
+    let one = orders_on(&socket).0.start().await.expect("attached");
+    let other = orders_on(&socket).0.start().await.expect("attached");
+    commanded(&one).await.expect("handled");
+    drop(one);
+    commanded(&other).await.expect("handled");
+}
+
+/// C-0563: a process that goes away and comes back as a new build is registered at
+/// the new version, and is given work again. While it is away the runtime is not
+/// ready, and a command is answered "try again".
+// @spec C-0563
+#[tokio::test(flavor = "multi_thread")]
+async fn a_process_that_comes_back_is_registered_at_its_new_version() {
+    let (socket, renamed) = files();
+    let first = Started::on(&socket, &renamed);
+    let (attach, mut told) = orders_on(&socket);
+    let host = attach.start().await.expect("attached");
+    let mut registry = Registry::new();
+    host.register(&mut registry).expect("registered");
+    let app = App::builder(Arc::new(MemoryStore::new()), registry, TokioTime::new());
+    let app = app.host(host).spawn_on(crate::counted::current());
+    let conditions = app.runtime_conditions();
+    assert!(
+        conditions.holds(RuntimeCondition::Starting),
+        "not started yet"
+    );
+    let app = app.start().await.expect("started");
+    assert!(conditions.statuses().overall, "started, and described");
+    assert_eq!(registered(app.registry()), first.version());
+    assert_eq!(told.next_but_tries().await, "published");
+
+    drop(first);
+    assert_eq!(told.next().await, "withdrawn");
+    assert!(unregistered(&conditions));
+    let away = commanded(app.host()).await.expect_err("away");
+    assert!(crate::is_retryable(&away), "{away:?}");
+
+    let second = Started::on(&socket, &renamed);
+    assert_eq!(told.next_but_tries().await, "published");
+    assert_eq!(registered(app.registry()), second.version());
+    assert!(conditions.statuses().overall);
+    commanded(app.host()).await.expect("handled");
+}
+
+/// C-0563, the order of it: a process that is back, and has not said what it is, is
+/// sent nothing.
+///
+/// Why: a tonic channel dials again by itself, so a call made in that moment would
+/// reach a build that nobody has registered.
+// @spec C-0563
+#[tokio::test(flavor = "multi_thread")]
+async fn a_process_that_is_back_gets_no_work_until_it_is_described() {
+    let (socket, _) = files();
+    let first = Process::describing(orders("1.4.2", owning("order")), Some(&socket), None);
+    let (attach, mut told) = orders_on(&socket);
+    let host = attach.start().await.expect("attached");
+    assert_eq!(told.next_but_tries().await, "published");
+    let served = commanded(&host).await.expect_err("it serves Describe only");
+    assert!(!crate::is_retryable(&served), "it was reached: {served:?}");
+
+    drop(first);
+    assert_eq!(told.next().await, "withdrawn");
+    let may = Arc::new(Semaphore::new(0));
+    let again = orders("1.5.0", owning("order"));
+    let second = Process::describing(again, Some(&socket), Some(Arc::clone(&may)));
+    let asked = tokio::time::timeout(SAFETY_NET, async {
+        while second.asked() == 0 {
+            tokio::task::yield_now().await;
+        }
+    });
+    asked.await.expect("asked again");
+    let held = commanded(&host).await.expect_err("not described");
+    assert!(crate::is_retryable(&held), "{held:?}");
+
+    may.add_permits(1);
+    assert_eq!(told.next_but_tries().await, "published");
+    let served = commanded(&host).await.expect_err("it serves Describe only");
+    assert!(!crate::is_retryable(&served), "it was reached: {served:?}");
+}
+
+/// A process that comes back as another component is refused with an alert, and the
+/// runtime stays not ready; once the right one is back, it is taken.
+///
+/// Why: two deployments that name one address by mistake would otherwise have one
+/// component's commands decided by the other's rules.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_process_that_comes_back_as_another_component_is_refused() {
+    let (socket, renamed) = files();
+    let first = Started::on(&socket, &renamed);
+    let (attach, mut told) = orders_on(&socket);
+    let conditions = attach.runtime_conditions();
+    let host = attach.start().await.expect("attached");
+    assert_eq!(told.next_but_tries().await, "published");
+    let aggregate = host.handler("order").expect("the aggregate");
+
+    crate::disk::write(&renamed, "stock").expect("written");
+    let other = Started::on(&socket, &renamed);
+    drop(first);
+    assert_eq!(told.next().await, "withdrawn");
+    let refused = "refused ANGZARR_REASON_DESCRIPTOR_NOT_ITS_COMPONENT";
+    assert_eq!(told.next_but_tries().await, refused);
+    assert!(unregistered(&conditions));
+    commanded(&host).await.expect_err("given no work");
+    assert_ne!(aggregate.descriptor().rules_version, other.version());
+
+    drop(other);
+    crate::disk::remove_file(&renamed).expect("removed");
+    let right = Started::on(&socket, &renamed);
+    assert_eq!(told.next_but_tries().await, "published");
+    assert_eq!(aggregate.descriptor().rules_version, right.version());
+    commanded(&host).await.expect("handled");
+}
+
+/// What a process says of itself when it is back that cannot be taken: another
+/// kind, and for a policy other routing (C-1127), which its application registers
+/// as it is built. Each is an alert, so that the program can begin anew.
+// @spec C-1127
+#[tokio::test(flavor = "multi_thread")]
+async fn a_process_back_with_another_shape_is_refused() {
+    for changed in [owning("order"), following(&["order", "stock"])] {
+        let (socket, _) = files();
+        let first = orders("1.4.2", following(&["order"]));
+        let first = Process::describing(first, Some(&socket), None);
+        let (attach, mut told) = orders_on(&socket);
+        let host = attach.start().await.expect("attached");
+        assert!(host.policy("orders").is_some());
+        assert_eq!(told.next_but_tries().await, "published");
+        drop(first);
+        assert_eq!(told.next().await, "withdrawn");
+        let _second = Process::describing(orders("1.5.0", changed), Some(&socket), None);
+        let refused = told.next_but_tries().await;
+        assert!(refused.starts_with("refused"), "{refused}");
+    }
+}
+
+/// C-0564 and C-0687: a descriptor that the coordinator's validation refuses is
+/// not registered, and an alert at once, not after some tries: the process
+/// answered, and will say the same until it is replaced. A reactor cannot be
+/// attached to either.
+// @spec C-0564, C-0687
+#[tokio::test(flavor = "multi_thread")]
+async fn a_descriptor_that_cannot_be_registered_is_an_alert_at_once() {
+    let upcaster = Some(Kind::Upcaster(pb::UpcasterDescriptor::default()));
+    let reactor = Some(Kind::Reactor(pb::ReactorDescriptor {
+        input_aggregates: vec!["order".to_string()],
+        ..Default::default()
+    }));
+    let cases = [
+        (orders("", owning("order")), "MISSING_RULES_VERSION"),
+        (orders("1.0.0", None), "DESCRIPTOR_NO_KIND"),
+        (orders("1.0.0", upcaster), "DESCRIPTOR_NO_KIND"),
+        (orders("1.0.0", owning("")), "DESCRIPTOR_NO_AGGREGATE"),
+        (orders("1.0.0", following(&[])), "NO_INPUT_AGGREGATE"),
+        (orders("1.0.0", reactor), "DESCRIPTOR_NO_KIND"),
+    ];
+    for (descriptor, reason) in cases {
+        let (socket, _) = files();
+        let _process = Process::describing(descriptor, Some(&socket), None);
+        let (attach, mut told) = orders_on(&socket);
+        let conditions = attach.runtime_conditions();
+        let logged = Logged::new();
+        let attach = attach.spawn_on(Arc::new(Logging(logged.clone())));
+        let attached = tokio::spawn(attach.start());
+        let reason = format!("ANGZARR_REASON_{reason}");
+        assert_eq!(told.next().await, format!("refused {reason}"));
+        let lines = logged.of(angzarr_embedded::log::CHILD);
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(lines[0].level.as_str(), "ERROR");
+        assert_eq!(lines[0].field("component"), Some("orders"));
+        assert_eq!(lines[0].field("process"), Some(&*socket.to_string_lossy()));
+        assert_eq!(lines[0].field("reason"), Some(&*reason));
+        assert!(unregistered(&conditions));
+        assert!(!attached.is_finished(), "still waiting for a good one");
+        attached.abort();
+    }
+}
+
+/// C-0566: a process that is not there is tried with growing pauses, each failure
+/// said, and alerts only once those have stopped growing.
+///
+/// Why: a process that merely restarts must page nobody, and one that stays away
+/// must. An alert is a line at error, naming the process and the component.
+// @spec C-0566
+#[tokio::test(flavor = "multi_thread")]
+async fn tries_alert_once_the_quick_ones_are_spent() {
+    let (socket, _) = files();
+    let clock = ManualClock::new();
+    let place = Place::socket(&*socket);
+    let attach = Host::attach("orders", place, Arc::clone(&clock)).retry_on(Backoff {
+        initial: SignedDuration::from_secs(1),
+        multiplier: 2.0,
+        max: SignedDuration::from_secs(4),
+        jitter: 0.0,
+    });
+    let (attach, mut told) = observed(attach);
+    let logged = Logged::new();
+    let attach = attach.spawn_on(Arc::new(Logging(logged.clone())));
+    let attached = tokio::spawn(attach.start());
+    let mut said = vec![told.next().await];
+    for pause in [1, 2, 4, 4] {
+        clock.advance(Duration::from_secs(pause));
+        said.push(told.next().await);
+    }
+    assert_eq!(said, ["tried", "tried", "tried", "alert", "alert"]);
+    let lines = logged.of(angzarr_embedded::log::CHILD);
+    let levels: Vec<_> = lines.iter().map(|line| line.level.as_str()).collect();
+    assert_eq!(levels, ["WARN", "WARN", "WARN", "ERROR", "ERROR"]);
+    assert_eq!(lines[4].field("component"), Some("orders"));
+    assert_eq!(lines[4].field("process"), Some(&*socket.to_string_lossy()));
+    assert_eq!(lines[4].field("failed_in_a_row"), Some("5"));
+    attached.abort();
+}
+
+/// A process over TCP that is slow to say what it is is waited for within the limit
+/// of a call; past it the call is given up and made anew, and an answer in time is
+/// taken.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_description_is_waited_for_and_then_asked_again() {
+    let may = Arc::new(Semaphore::new(0));
+    let slow = orders("1.4.2", owning("order"));
+    let process = Process::describing(slow, None, Some(Arc::clone(&may)));
+    let at = format!("http://{}", process.at.expect("on a port"));
+    let clock = ManualClock::new();
+    let place = Place::address(Endpoint::from_shared(at).expect("an address"));
+    let attach = Host::attach("orders", place, Arc::clone(&clock));
+    let (attach, mut told) = observed(attach.call_within(Duration::from_secs(5)));
+    let attached = tokio::spawn(attach.start());
+    let asked = |times| {
+        let process = &process;
+        let asked = async move {
+            while process.asked() < times {
+                tokio::task::yield_now().await;
+            }
+        };
+        async move {
+            tokio::time::timeout(SAFETY_NET, asked)
+                .await
+                .expect("asked")
+        }
+    };
+    asked(1).await;
+    clock.advance(Duration::from_secs(5));
+    assert_eq!(told.next().await, "tried", "given up at the limit");
+    clock.advance(Duration::from_millis(100));
+    asked(2).await;
+    may.add_permits(1);
+    let attached = tokio::time::timeout(SAFETY_NET, attached).await;
+    let host = attached.expect("in time").expect("ran").expect("attached");
+    assert_eq!(told.next().await, "published");
+    assert!(host.handler("order").is_some());
+}
+
+/// Every task is the host's: with a spawner of its own given, none runs on the
+/// runtime that the start is awaited on.
+#[test]
+fn an_attachment_runs_on_the_hosts_spawner() {
+    let (socket, _) = files();
+    let _process = Process::describing(orders("1.0.0", owning("order")), Some(&socket), None);
+    let host = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .expect("the host's runtime");
+    let spawner = crate::counted::Counting::on(host.handle().clone());
+    let time = {
+        let _within = host.enter();
+        TokioTime::new()
+    };
+    let place = Place::socket(&*socket);
+    let attach = Host::attach("orders", place, time).spawn_on(spawner.clone());
+    let caller = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("the caller's runtime");
+    let _attached = caller.block_on(async {
+        let attached = attach.start().await.expect("attached");
+        let alive = tokio::runtime::Handle::current()
+            .metrics()
+            .num_alive_tasks();
+        assert_eq!(alive, 0, "no task on the caller's runtime");
+        attached
+    });
+    assert!(
+        spawner.spawned() >= 3,
+        "the keeper's, and the connection's two"
+    );
+}
+
+/// A socket's path and the path of the file that renames the fake there.
+fn files() -> (TestFile, TestFile) {
+    let socket = TestFile::new("angzarr-attach", "c.sock");
+    (socket, TestFile::new("angzarr-attach", "renamed"))
+}

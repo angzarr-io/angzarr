@@ -1,0 +1,233 @@
+//! One component served from a program of its own: what the `main` of a business
+//! process calls, so that the coordinator beside it, or one that launches it, asks
+//! what it is and gives it work (docs/intent/platform/platform-design.md,
+//! "Business logic, wherever it is").
+//!
+//! ```no_run
+//! use angzarr_component_serve::{Component, ServeError, terminated};
+//! # fn register(_: &mut angzarr_embedded::Registry) -> Result<(), angzarr_embedded::Misconfigured> { Ok(()) }
+//!
+//! #[tokio::main]
+//! async fn main() -> Result<(), ServeError> {
+//!     let at = std::env::var_os("ANGZARR_SOCKET");
+//!     Component::registered(register)?.serve(at, terminated()?).await
+//! }
+//! ```
+//!
+//! `register` is the crate's generated one, or for one of several components its
+//! own `register_<component>`. Served are `ComponentService`, which answers
+//! `Describe` with the generated descriptor unchanged (C-0565), the service of its
+//! kind, and gRPC health. The program knows no store, no bus and no other
+//! component, and keeps nothing between two calls.
+//!
+//! The library reads no environment, hears no signal and starts no runtime by
+//! itself: `main` hands in where to serve and when to stop. Its tasks and its time
+//! are those of the tokio runtime that it is awaited on, until others are given.
+//!
+//! It ends when it is told to, never when its input does: a container's is empty
+//! from the start. The host that launches a child ends one so too, by the signal
+//! that follows.
+
+use std::ffi::OsString;
+use std::future::Future;
+use std::net::SocketAddr;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use angzarr_coordinator_grpc::{Listener, Server};
+use angzarr_embedded::angzarr_router::error::CodedError;
+use angzarr_embedded::angzarr_router::{Deadline, cpb};
+use angzarr_embedded::v1::ComponentDescriptor;
+use angzarr_embedded::{BoxFuture, Logic, Misconfigured, Registry, Spawn, Time, TimeLimit};
+use angzarr_embedded_host::{TokioSpawn, TokioTime};
+use angzarr_proto_component::v1::command_handler_service_server::CommandHandlerServiceServer;
+use angzarr_proto_component::v1::component_service_server::ComponentServiceServer;
+use angzarr_proto_component::v1::policy_service_server::PolicyServiceServer;
+use angzarr_proto_component::v1::projector_service_server::ProjectorServiceServer;
+use angzarr_proto_component::v1::{
+    command_handler_service_grpc, component_service_grpc, policy_service_grpc,
+    projector_service_grpc,
+};
+use coded_diagnostic::Diagnostic;
+
+mod error;
+
+pub use error::ServeError;
+
+/// How long the calls under way have to end once the program is told to stop,
+/// until it says otherwise: within the 30 seconds that Kubernetes gives.
+const STOP_WITHIN: Duration = Duration::from_secs(20);
+
+/// The one component of a program, to be served.
+pub struct Component {
+    descriptor: ComponentDescriptor,
+    logic: Logic,
+    stop_within: TimeLimit,
+    spawn: Option<Arc<dyn Spawn>>,
+    time: Option<Arc<dyn Time>>,
+}
+
+impl Component {
+    /// The component that `register` registers: the crate's generated
+    /// `register`, or one component's own.
+    ///
+    /// # Errors
+    ///
+    /// What the registry refuses it for ([`ServeError::Refused`]); none, several,
+    /// a reactor, an ingester, or an aggregate with an upcaster
+    /// ([`ServeError::NotOneComponent`]).
+    pub fn registered(
+        register: impl FnOnce(&mut Registry) -> Result<(), Misconfigured>,
+    ) -> Result<Component, ServeError> {
+        let mut registry = Registry::new();
+        register(&mut registry).map_err(ServeError::Refused)?;
+        match (registry.descriptors(), registry.logic()) {
+            ([descriptor], Some(logic)) => Ok(Component {
+                descriptor: descriptor.clone(),
+                logic,
+                stop_within: STOP_WITHIN.into(),
+                spawn: None,
+                time: None,
+            }),
+            (several, _) => Err(ServeError::not_one(several)),
+        }
+    }
+
+    /// How long the calls under way have to end once it is told to stop, before
+    /// they are cut off: 20 seconds until given.
+    pub fn stop_within(mut self, grace: impl Into<TimeLimit>) -> Component {
+        self.stop_within = grace.into();
+        self
+    }
+
+    /// The program's spawner, for the server's tasks: until given, the runtime's
+    /// that [`Component::serve`] is awaited on.
+    pub fn spawn_on(mut self, spawn: Arc<dyn Spawn>) -> Component {
+        self.spawn = Some(spawn);
+        self
+    }
+
+    /// The program's time, for a call's deadline and the stop's: until given,
+    /// tokio's timer and the system's clock.
+    pub fn time_with(mut self, time: Arc<dyn Time>) -> Component {
+        self.time = Some(time);
+        self
+    }
+
+    /// Serves the component `at` a place until `stop` ends, then lets the calls
+    /// under way end. `at` is what the program was told, in `ANGZARR_SOCKET`: the
+    /// absolute path of a Unix socket, in a directory that is this user's alone,
+    /// made if it is missing; or an address with a port, as `0.0.0.0:50051`, which
+    /// anyone who reaches it may call.
+    ///
+    /// # Errors
+    ///
+    /// No such place ([`ServeError::NoPlace`]), or one that cannot be listened on
+    /// ([`ServeError::Listen`]).
+    ///
+    /// # Panics
+    ///
+    /// Outside a tokio runtime, unless it was given a spawner.
+    pub async fn serve(
+        self,
+        at: Option<OsString>,
+        stop: impl Future<Output = ()>,
+    ) -> Result<(), ServeError> {
+        let listener = listener(at.unwrap_or_default())?;
+        let spawn = (self.spawn).unwrap_or_else(|| Arc::new(TokioSpawn::current()));
+        let time = self.time.unwrap_or_else(|| Arc::new(TokioTime::new()));
+        let describes = component_service_grpc::Server(Arc::new(Describes(self.descriptor)));
+        let server =
+            Server::builder(spawn, time).add_service(ComponentServiceServer::new(describes));
+        let server = match self.logic {
+            Logic::Aggregate(service) => server.add_service(CommandHandlerServiceServer::new(
+                command_handler_service_grpc::Server(service),
+            )),
+            Logic::Policy(service) => server.add_service(PolicyServiceServer::new(
+                policy_service_grpc::Server(service),
+            )),
+            Logic::Projector(service) => server.add_service(ProjectorServiceServer::new(
+                projector_service_grpc::Server(service),
+            )),
+        };
+        let running = server.listen(listener).bind().await;
+        let running = running.map_err(ServeError::Listen)?;
+        stop.await;
+        let stopped = running.shutdown_within(self.stop_within).await;
+        stopped.map_err(ServeError::Listen)
+    }
+}
+
+/// The listener at `place`. Its connections live as long as their coordinator
+/// keeps them: one cut for its age would take the coordinator out of service until
+/// it has described the component again.
+fn listener(place: OsString) -> Result<Listener, ServeError> {
+    let path = PathBuf::from(&place);
+    let listener = match path.is_absolute() {
+        true => Listener::uds(path),
+        false => {
+            let address = place.to_str().and_then(|place| place.parse().ok());
+            let address: SocketAddr = address.ok_or_else(|| ServeError::NoPlace {
+                place: place.to_string_lossy().into_owned(),
+            })?;
+            Listener::tcp(address)
+        }
+    };
+    Ok(listener.max_connection_age(Duration::MAX))
+}
+
+/// `ComponentService` over a component's generated descriptor.
+struct Describes(ComponentDescriptor);
+
+impl cpb::ComponentService for Describes {
+    // @spec C-0565
+    fn describe<'a>(
+        &'a self,
+        _: &'a cpb::DescribeRequest,
+        _: Deadline,
+    ) -> BoxFuture<'a, Result<ComponentDescriptor, CodedError>> {
+        Box::pin(async { Ok(self.0.clone()) })
+    }
+}
+
+/// Ends once the program is told to stop: by SIGTERM, as Kubernetes and an
+/// angzarr host do, or by Ctrl-C. Calling it is what has the program hear them.
+///
+/// # Errors
+///
+/// The system's, where they cannot be heard ([`ServeError::Signal`]).
+///
+/// # Panics
+///
+/// Outside a tokio runtime.
+pub fn terminated() -> Result<impl Future<Output = ()>, ServeError> {
+    #[cfg(unix)]
+    let mut terminate = {
+        use tokio::signal::unix::{SignalKind, signal};
+        signal(SignalKind::terminate()).map_err(|error| ServeError::Signal {
+            ext_err_txt: error.to_string(),
+        })?
+    };
+    Ok(async move {
+        #[cfg(unix)]
+        tokio::select! {
+            _ = terminate.recv() => {}
+            _ = tokio::signal::ctrl_c() => {}
+        }
+        #[cfg(not(unix))]
+        let _ = tokio::signal::ctrl_c().await;
+    })
+}
+
+/// This crate's en-US Fluent catalog, its name first: the text of
+/// `locales/en-US/messages.ftl`, its ids under the crate's package name.
+pub const EN_US: (&str, &str) = (
+    env!("CARGO_PKG_NAME"),
+    include_str!(concat!(env!("OUT_DIR"), "/en-US.ftl")),
+);
+
+/// One value of every error of this crate's own, for the catalog's parity test.
+pub fn diagnostic_samples() -> Vec<Box<dyn Diagnostic>> {
+    error::samples()
+}

@@ -41,7 +41,7 @@ use crate::served::tests::{
 type Admin = ReadinessAdminServiceClient<Channel>;
 
 /// `app`'s operator's calls, served on loopback, and a channel to them.
-async fn administered(app: &Arc<TableApp>) -> (Running, Channel) {
+pub(crate) async fn administered(app: &Arc<TableApp>) -> (Running, Channel) {
     let listener = Listener::tcp("127.0.0.1:0".parse().expect("an address"));
     let (spawn, time) = (Arc::new(TokioSpawn::current()), Arc::new(TokioTime::new()));
     let server = serve_admin(Server::builder(spawn, time).listen(listener), app);
@@ -222,7 +222,7 @@ async fn the_runtimes_readiness_is_answered_beside_it() {
 }
 
 /// The table's summary, which fails until it is mended.
-struct Broken(Arc<AtomicBool>);
+pub(crate) struct Broken(pub(crate) Arc<AtomicBool>);
 
 impl ProjectorService for Broken {
     fn project<'a>(
