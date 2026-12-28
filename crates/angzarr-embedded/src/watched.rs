@@ -15,6 +15,10 @@
 //!   same component is not asked about the same stream meanwhile
 //!   ([`Watch::still_runs`]).
 //!
+//! The step in a trace that the call is made in is held open by it for as long as it
+//! runs, and that one alone, where traces are handed on: what stands above it is known
+//! to it as text.
+//!
 //! After a hang it is not known whether the call did anything outside angzarr:
 //! it is made again, as after a crash.
 //!

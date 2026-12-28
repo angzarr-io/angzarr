@@ -409,10 +409,6 @@ impl<T> Roots<T> {
             self.stands(stream, *next);
         }
         let root = self.root(stream);
-        if matches!(how, Ended::Paused { .. }) {
-            // Once it is resumed the stream's next event has it read.
-            root.causes = Causes::default();
-        }
         let waiting = match how {
             Ended::At { next, .. } => root.tickets.split_off(&(next + 1)),
             Ended::Stopped { .. } | Ended::Paused { .. } | Ended::Away { .. } => BTreeMap::new(),

@@ -215,6 +215,11 @@ pub trait Handler: MaybeSend + MaybeSync + 'static {
     /// handler ([`Step`](crate::component::Step)).
     fn handle(&self, book: Book) -> BoxFuture<'_, Handled<Self::Answer>>;
 
+    /// Whether it takes up the trace that a message brings; if not, none is kept.
+    fn traces(&self) -> bool {
+        true
+    }
+
     /// The event of `stream` at `sequence` was missed, and is read now: the steps
     /// begun for that, in `trace`, the one it is handled in if any is known. They
     /// come back with the event ([`Book::take_step`]). None, unless the handler traces.

@@ -3,13 +3,14 @@
 
 use angzarr_proto::time::TimeLimit;
 use std::ops::Range;
+use std::sync::Arc;
 use std::time::Duration;
 
 use angzarr_ports::Touched;
 use angzarr_proto::v1::EventPage;
 use angzarr_proto::CodedError;
 
-use super::super::fixture::{event, key, ledger};
+use super::super::fixture::{event, key, ledger, trace};
 use super::super::reader::Ended;
 use super::{Early, Roots, KEPT};
 
@@ -135,10 +136,13 @@ impl<T> Roots<T> {
 }
 
 /// The events at `sequences` of the ledger of `root`, as a commit tells of
-/// them.
+/// them: in a trace, which is to go wherever they do.
 fn wrote(root: u8, sequences: std::ops::Range<u64>) -> Touched {
     let pages: Vec<_> = sequences.map(event).collect();
-    Touched::wrote(ledger(root), &pages)
+    let mut touched = [Touched::wrote(ledger(root), &pages)];
+    Touched::within(&mut touched, Some(&Arc::new(trace("a commit's"))));
+    let [touched] = touched;
+    touched
 }
 
 /// The sequences of the events of root 1 that wait from `next` on.
@@ -189,6 +193,11 @@ fn what_is_let_go_leaves_no_event_and_says_how_far_it_went() {
     assert_eq!(roots.let_go(&key(1)), 3, "not the head of one who guessed");
     assert_eq!((run(&mut roots, 0), roots.kept), (vec![], 0));
     roots.end(&key(1), &stopped(), NOW, LATER);
+    let causes = roots.causes(&key(1));
+    let known = [0, 2, 3].map(|sequence| causes.end_of(sequence));
+    assert_eq!(known, [Some(4); 3], "the trace of the next one alone");
+    roots.begin(&key(1));
+    roots.end(&key(1), &at(4), NOW, LATER);
     assert!(roots.roots.is_empty());
 }
 

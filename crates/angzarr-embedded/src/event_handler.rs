@@ -352,7 +352,10 @@ impl<S: Store + Purge + DeadLetterStore + 'static> EventHandler<S> {
         // Where it was a message that failed, the try is under way still.
         at.ended(trace_steps::FAILED, Some(tried.error.code()));
         match ended {
-            Ended::Away(tried) => Handled::Away(coded(&tried.error), tried.tries.get()),
+            Ended::Away(tried) => {
+                at.kept();
+                Handled::Away(coded(&tried.error), tried.tries.get())
+            }
             Ended::Failed(tried) => self.given_up(book, page, (&attempts, *tried)).await,
         }
     }
@@ -643,6 +646,10 @@ impl<S: Store + Purge + DeadLetterStore + 'static> Handler for EventHandler<S> {
             self.kernel.measured_by().suspended(self.name(), held);
             Ok(held)
         })
+    }
+
+    fn traces(&self) -> bool {
+        self.kernel.settings().traced_by().is_on()
     }
 
     fn missed(&self, stream: &StreamKey, sequence: u64, trace: Option<&TraceContext>) -> Missed {

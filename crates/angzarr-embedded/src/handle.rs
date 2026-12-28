@@ -1112,21 +1112,21 @@ impl<'k> Run<'k> {
         identified: Identified,
         run: u32,
     ) -> Result<Origin, Failure<Rejected>> {
-        let traces = &**self.kernel.settings().traced_by();
         if let Some(remote) = (self.kernel.registry()).elsewhere(identified.aggregate()) {
+            let traces = &**self.kernel.settings().traced_by();
             let limit = self.kernel.limit_elsewhere(remote);
             let forwarded = forward(&*remote.coordinator, &identified, limit, traces).await?;
             return Ok(Origin::Forwarded(forwarded));
         }
         let cover = identified.cover().clone();
-        let step = trace_steps::loading(&identified);
+        let step = trace_steps::loading(self.kernel, &identified);
         let loaded = self.loaded(port, identified).instrument(step.clone());
         let contextual = match trace_steps::loaded(step, loaded.await)? {
             Deduplicated::Duplicate { events } => return Ok(Origin::Duplicate(*events)),
             Deduplicated::Novel(contextual) => *contextual,
         };
         let head = contextual.head();
-        let step = trace_steps::deciding(&contextual.command, run);
+        let step = trace_steps::deciding(self.kernel, &contextual.command, run);
         let arm = contextual.command.arm();
         let decided = self.decided(port, contextual).instrument(step.clone());
         let decided = decided.await;

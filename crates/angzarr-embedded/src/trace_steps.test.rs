@@ -6,17 +6,20 @@
 
 use std::sync::Arc;
 
-use angzarr_ports::metrics::{Measure, Recorder};
+use angzarr_ports::faulty::{Fault, FaultyStore};
+use angzarr_ports::metrics::{Measure, Recorder, UNDECLARED};
 use angzarr_ports::trace::{
     within, OpenTelemetry, ACT, AGGREGATE, ATTEMPT, CAUSE_ID, CORRELATION_ID, ERROR_TYPE, EVENTS,
     HANDLER, HANDLER_KIND, LAST_SEQUENCE, MESSAGE_ID, MESSAGE_TYPE, OUTCOME, ROOT, SEQUENCE,
 };
-use angzarr_ports::{RuntimeStore as _, Suspended, Suspension};
+use angzarr_ports::{BoxFuture, RuntimeStore as _, Suspended, Suspension};
+use angzarr_proto_transport_distributed::v1 as wire;
 use angzarr_proto_transport_distributed::v1::replay_dead_letters_request::Which;
 use opentelemetry::trace::{SpanId, TraceId};
 use tracing::Instrument as _;
 
 use super::present;
+use crate::angzarr_router::error::CodedError;
 use crate::event_handler::tests::{
     account, away, bug, Books, Scripted, View, World, POLICY, PROJECTOR,
 };
@@ -25,13 +28,9 @@ use crate::toys::Edit as _;
 use crate::toys::{
     at, cover, every_behind, ledger_root, nth, registry, Account, AccountCmd, Scope,
 };
+use crate::traced::{Step, Traced};
 use crate::Payload as _;
 use crate::Settings;
-
-#[path = "../../angzarr-ports/src/traced.test.rs"]
-mod traced;
-
-use traced::{Step, Traced};
 
 /// What the toys' deposits and refusals hold, as text: never in a trace.
 const CENTS: &str = "987654321";
@@ -488,8 +487,8 @@ async fn an_application_that_only_listens_has_steps_and_no_place_is_handed_on() 
 #[tokio::test(start_paused = true)]
 async fn a_run_that_another_write_overtook_is_told() {
     let listened = Listened::new(&Scripted::default(), &Scripted::default(), |set| set);
-    let faulty = angzarr_ports::faulty::FaultyStore::new(Arc::clone(&listened.world.store));
-    faulty.fail([angzarr_ports::faulty::Fault::Conflict]);
+    let faulty = FaultyStore::new(Arc::clone(&listened.world.store));
+    faulty.fail([Fault::Conflict]);
     let handled = listened
         .world
         .kernel
@@ -532,4 +531,135 @@ async fn a_handler_that_waits_for_its_operator_is_measured_as_suspended() {
         .resume(&*world.store, &suspended_now.suspension);
     resumed.await.expect("resumed");
     assert_eq!(suspended(), Some(false));
+}
+
+/// Why (C-2408, MANAGE-MEASURE-002): a client writes the type of what it sends. Were
+/// that a label, each new one would make a series of its own for ever, and what he
+/// writes there would be read in the measures and the traces, and never erased.
+#[tokio::test(start_paused = true)]
+async fn a_type_that_nobody_declared_is_one_label_and_not_the_clients_text() {
+    let mut registry = registry();
+    registry.remote("bank", crate::Remote::new(Away)).unwrap();
+    let listened = Listened::to(registry, |set| set);
+    let (kernel, store) = (&listened.world.kernel, &*listened.world.store);
+    for n in 0..3 {
+        for aggregate in ["account", "bank"] {
+            let named = crate::Any {
+                type_url: format!("/Ada.Lovelace{n}"),
+                value: Default::default(),
+            };
+            let command = crate::toys::command(cover(aggregate, 1), named).id(n + 1);
+            let answered = kernel.handle_any(store, command, at(1)).await;
+            assert!(answered.is_err(), "{aggregate}: {answered:?}");
+        }
+        let unknown = AccountCmd::Open.into_any();
+        let unknown = crate::toys::command(cover(&format!("Ada{n}"), 1), unknown);
+        let refused = kernel.handle_any(store, unknown.id(9), at(1)).await;
+        assert!(refused.is_err());
+    }
+    let measures = listened.measured.measures();
+    let types: Vec<_> = (measures.iter())
+        .filter_map(|measure| match measure {
+            Measure::MessageTook {
+                aggregate,
+                message_type,
+                ..
+            } => Some((&**aggregate, &**message_type)),
+            _ => None,
+        })
+        .collect();
+    // What goes to a coordinator elsewhere is measured there.
+    assert_eq!(types, [("account", UNDECLARED); 3]);
+    let steps = listened.traced.steps();
+    let sent = steps.iter().filter(|step| step.name == "send");
+    let sent: Vec<_> = sent.map(|step| step.field(MESSAGE_TYPE)).collect();
+    assert_eq!(sent, [UNDECLARED; 3]);
+    for told in [format!("{measures:?}"), format!("{steps:?}")] {
+        assert!(!told.contains("Ada"), "{told}");
+    }
+}
+
+/// A coordinator elsewhere that cannot be reached.
+struct Away;
+
+impl angzarr_proto_transport_distributed::v1::CommandHandlerCoordinatorService for Away {
+    fn handle<'a>(
+        &'a self,
+        _: &'a crate::v1::CommandBook,
+        _: crate::angzarr_router::Deadline,
+    ) -> BoxFuture<'a, Result<wire::CommandResult, CodedError>> {
+        Box::pin(std::future::ready(Err(away())))
+    }
+
+    crate::toys::never_called! {
+        record(crate::v1::ReferenceBook) -> wire::Accepted,
+        handle_sync(wire::HandleSyncRequest) -> wire::CommandSyncResult,
+        record_sync(wire::RecordSyncRequest) -> wire::AcceptedSync,
+    }
+}
+
+/// Why (C-2407): the store away is what an operator looks for in the trace of an event
+/// that is late. A loading that failed and says nothing looks like one under way.
+#[tokio::test(start_paused = true)]
+async fn a_loading_that_failed_says_so_in_both_its_steps() {
+    let mut registry = registry();
+    let view = View(Scripted::default());
+    registry.handler_projector(&["account"], view).unwrap();
+    let listened = Listened::to(registry, |set| set);
+    let world = &listened.world;
+    // Nobody runs: one event that no handler was told of.
+    world.commit(1).await;
+    let faulty = Arc::new(FaultyStore::new(Arc::clone(&world.store)));
+    let handlers = world.running_over(&faulty).await;
+    faulty.fail_read(1);
+    world.commit(2).await;
+    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+    handlers.quiet().await;
+
+    let says = |steps: Vec<Step>| {
+        let of = steps.into_iter().map(|step| {
+            let says = [OUTCOME, ERROR_TYPE].map(|field| step.field(field).to_string());
+            (says, step.trace)
+        });
+        of.collect::<Vec<_>>()
+    };
+    let recorded = listened.account("command")[1].trace;
+    let (loads, events) = (
+        says(listened.account("load_missed")),
+        says(listened.events(PROJECTOR)),
+    );
+    let failed = ["failed", "angzarr-ports-store-unavailable"].map(str::to_string);
+    assert_eq!(loads[0], (failed.clone(), recorded), "{loads:?}");
+    assert_eq!(events[0], (failed, recorded), "{events:?}");
+    let handled = ["handled", ""].map(str::to_string);
+    assert_eq!(
+        events[1..],
+        [(handled.clone(), recorded), (handled, recorded)]
+    );
+}
+
+/// Why (C-2407): the tries of an event that waited for the store are one after another,
+/// however long between. Were each the first, nobody would see that it was the third.
+#[tokio::test(start_paused = true)]
+async fn the_tries_of_an_event_are_counted_on_while_the_store_is_away() {
+    let mut registry = registry();
+    let view = View(Scripted::default());
+    registry.handler_projector(&["account"], view).unwrap();
+    let listened = Listened::to(registry, |set| set);
+    let world = &listened.world;
+    let faulty = Arc::new(FaultyStore::new(Arc::clone(&world.store)));
+    let handlers = world.running_over(&faulty).await;
+    faulty.fail([Fault::Unavailable, Fault::Unavailable]);
+    world.commit(1).await;
+    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+    world.commit(2).await;
+    handlers.quiet().await;
+
+    let tries = listened.events(PROJECTOR).into_iter();
+    let tries = tries.map(|step| {
+        let says = [SEQUENCE, ATTEMPT, OUTCOME].map(|field| step.field(field).to_string());
+        says.join(" ")
+    });
+    let want = ["0 1 failed", "0 2 failed", "0 3 handled", "1 1 handled"];
+    assert_eq!(tries.collect::<Vec<_>>(), want);
 }

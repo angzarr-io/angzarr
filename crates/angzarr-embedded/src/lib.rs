@@ -171,6 +171,11 @@ pub(crate) mod toys;
 #[path = "by_hand.test.rs"]
 pub(crate) mod by_hand;
 
+/// An application's own tracing, read back.
+#[cfg(test)]
+#[path = "../../angzarr-ports/src/traced.test.rs"]
+pub(crate) mod traced;
+
 // An aggregate and a policy written by hand, through
 // markup's public functions alone, on angzarr-embedded as a dependent sees it.
 #[cfg(test)]

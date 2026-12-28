@@ -14,7 +14,7 @@
 //! | [`Untraced`] | the default: no text is made, and none gone on from |
 //! | `OpenTelemetry` (feature `opentelemetry-trace`) | over `tracing-opentelemetry`: the application's subscriber has its layer, on the application's tracer; no SDK, no exporter |
 //! | [`Causes`] | the traces that a stream's events came in, held for as long as they wait |
-//! | [`brought`], [`within`], [`taken`], [`carried`] | a trace and a step carried across the calls and the tasks of one process |
+//! | [`brought`], [`within`], [`taken`] | a trace carried across the calls and the tasks of one process |
 //!
 //! [trace]: https://github.com/angzarr-io/angzarr/blob/main/docs/prior-art.md#opentelemetry
 //! [W3C Trace Context]: https://github.com/angzarr-io/angzarr/blob/main/docs/prior-art.md#trace-context
@@ -26,7 +26,6 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
-use tracing::instrument::{Instrument, Instrumented};
 use tracing::Span;
 
 /// The header, of a gRPC call or a broker's message, that names a trace and the
@@ -70,6 +69,20 @@ pub const OUTCOME: &str = "angzarr.outcome";
 /// The code of the failure, or the type of the refusal. Never its text, which can
 /// quote what a message says. OpenTelemetry's name.
 pub const ERROR_TYPE: &str = "error.type";
+/// Whether the step failed, as `tracing-opentelemetry` reads it: a tracing system marks
+/// one that did.
+pub const STATUS: &str = "otel.status_code";
+
+/// The [`OUTCOME`] of a step that failed.
+pub const FAILED: &str = "failed";
+
+/// `step` failed, for `why`: a code, never a text. It has the fields [`OUTCOME`],
+/// [`ERROR_TYPE`] and [`STATUS`].
+pub fn failed(step: &Span, why: &str) {
+    step.record(OUTCOME, FAILED);
+    step.record(ERROR_TYPE, why);
+    step.record(STATUS, "ERROR");
+}
 
 /// A place in a trace, as the two headers have it, unchanged. It is what somebody
 /// else said: one that is not valid counts as none, and only a [`Traces`] judges it.
@@ -118,6 +131,12 @@ pub trait Traces: Send + Sync {
 
     /// `step` begins a trace of its own, and names `to` as what started it.
     fn link(&self, step: &Span, to: &TraceContext);
+
+    /// Whether any of the others does anything. If not, no trace that a message
+    /// brings is kept for what waits.
+    fn is_on(&self) -> bool {
+        true
+    }
 }
 
 /// Nothing is read from a message and nothing written to one: a step is known to
@@ -133,15 +152,21 @@ impl Traces for Untraced {
     fn go_on(&self, _step: &Span, _from: &TraceContext) {}
 
     fn link(&self, _step: &Span, _to: &TraceContext) {}
+
+    fn is_on(&self) -> bool {
+        false
+    }
 }
 
-/// The commits whose traces are kept for one stream. Past it the later commits share
-/// the newest one's.
+/// The commits whose traces are kept for one stream. The events of those after them
+/// have none known.
 const KEPT: usize = 64;
 
 /// The traces that the events of one stream came in, by the head that each commit
 /// left. An event stands in the first commit's that goes past it: its own, and for
-/// one that nobody brought, that of the first which showed it to be missing.
+/// one that nobody brought, that of the first which showed it to be missing. Past a
+/// limit, its own is not kept: it then stands in an empty one, which is no valid place,
+/// so that its step begins a trace of its own, and never in another commit's.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Causes {
     by_head: BTreeMap<u64, Arc<TraceContext>>,
@@ -150,10 +175,16 @@ pub struct Causes {
 impl Causes {
     /// The events up to `head` came in `trace`.
     pub fn told(&mut self, head: u64, trace: Arc<TraceContext>) {
-        if self.by_head.len() >= KEPT {
+        self.by_head.insert(head, trace);
+        if self.by_head.len() <= KEPT {
+            return;
+        }
+        // One entry, the last, stands for all that are not kept.
+        let end = self.by_head.pop_last().map_or(head, |(end, _)| end);
+        if self.by_head.len() > KEPT {
             self.by_head.pop_last();
         }
-        self.by_head.insert(head, trace);
+        self.by_head.insert(end, Arc::default());
     }
 
     /// `others` too.
@@ -163,7 +194,8 @@ impl Causes {
         }
     }
 
-    /// The trace of the event at `sequence`, if any is known.
+    /// The trace of the event at `sequence`, if it was told of: an empty one where its own
+    /// is not kept.
     pub fn of(&self, sequence: u64) -> Option<&Arc<TraceContext>> {
         self.past(sequence).map(|(_, trace)| trace)
     }
@@ -220,12 +252,6 @@ impl Drop for Outer {
 /// step has taken it.
 pub fn taken() -> Option<Arc<TraceContext>> {
     BROUGHT.with(|brought| brought.borrow_mut().take())
-}
-
-/// `work`, to be run on another task, standing where it is made: under the present
-/// step, with the trace that nobody has taken.
-pub fn carried<F: Future + Unpin>(work: F) -> Brought<Instrumented<F>> {
-    brought(taken(), work.in_current_span())
 }
 
 /// See [`brought`].

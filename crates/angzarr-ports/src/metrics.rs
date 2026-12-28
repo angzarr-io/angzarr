@@ -13,7 +13,8 @@
 //!
 //! No root, id or correlation is in one: each would make a series of its own.
 //!
-//! A type is named by its full protobuf name (`orders.v1.CancelOrder`).
+//! A type is named by its full protobuf name (`orders.v1.CancelOrder`), and only one that
+//! the application declares: any other is [`UNDECLARED`].
 //!
 //! Implementations:
 //!
@@ -66,8 +67,13 @@ pub const MESSAGE_DURATION: &str = "angzarr.message.duration";
 pub const EVENT_DURATION: &str = "angzarr.event.duration";
 /// The gauge of the suspended handlers.
 pub const SUSPENDED: &str = "angzarr.handler.suspended";
-/// The command's or fact's type, a [`MESSAGE_DURATION`] attribute.
+/// The command's or fact's type, a [`MESSAGE_DURATION`] attribute; [`UNDECLARED`] for one
+/// that its aggregate does not declare.
 pub const MESSAGE_TYPE: &str = "message_type";
+/// In place of a type that a sender wrote and nobody declared: each such text would make
+/// a series of its own, and say what a stranger wrote. The value that OpenTelemetry's
+/// conventions have for whatever is not on a known list.
+pub const UNDECLARED: &str = "_OTHER";
 /// How it ended, a [`MESSAGE_DURATION`] attribute (as the log's: `accepted`,
 /// `repeated`, `refused`, `sequence_error` or `failed`) and an [`EVENT_DURATION`]
 /// attribute (`handled` or `failed`).

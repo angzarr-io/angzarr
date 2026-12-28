@@ -139,3 +139,56 @@ fn an_event_that_a_broker_brings_again_brings_its_trace() {
     let traces = world.ledger.traces();
     assert_eq!(traces.last(), Some(&in_trace(0, "first")), "{traces:?}");
 }
+
+/// Why (MANAGE-TRACE-001): what waits for a slow handler is bounded, so a stream's
+/// later commits have no trace kept. An event of theirs handled in another request's
+/// would have whoever looks at that one see work that is none of his.
+#[test]
+fn an_event_whose_trace_was_not_kept_is_in_no_other_requests() {
+    let mut world = World::one_a_call();
+    let _hub = world.start(1);
+    let open = world.ledger.waits_on(2);
+    world.disk.commit(2, 1);
+    world.run();
+    for sequence in 0..100 {
+        world.disk.commit_in(1, 1, &sequence.to_string());
+    }
+    drop(open);
+    world.run();
+    let traces = world.ledger.traces().split_off(1);
+    assert_eq!(traces.len(), 100);
+    for (sequence, trace) in traces {
+        let trace = trace.expect("told of");
+        assert!(trace.is_empty() || trace == sequence.to_string(), "{trace}");
+        assert_eq!(trace.is_empty(), sequence >= 64, "{sequence}");
+    }
+}
+
+/// Why: the traces kept are of what waits. Were those of handled events counted, a
+/// stream that never waits would have its later events begin traces of their own.
+#[test]
+fn a_stream_that_goes_on_has_each_event_in_its_own_trace_for_good() {
+    let mut world = World::one_a_call();
+    let _hub = world.start(1);
+    let sequences = 0..200;
+    for sequence in sequences.clone() {
+        world.disk.commit_in(1, 1, &sequence.to_string());
+        world.run();
+    }
+    let want: Vec<_> = sequences.map(|n| in_trace(n, &n.to_string())).collect();
+    assert_eq!(world.ledger.traces(), want);
+}
+
+/// Why (MANAGE-TRACE-004): a program with no traces pays for none. The headers that
+/// others' messages bring are not kept for each stream that waits.
+#[test]
+fn what_messages_bring_is_not_kept_for_a_handler_that_traces_nothing() {
+    let mut world = World::untraced();
+    let broker = Broker::new(&world.disk);
+    let hub = world.start_fed(1);
+    let _attached = world.attach(&hub, &broker);
+    world.disk.commit(1, 1);
+    broker.publish_in(1, 0, "first");
+    world.run();
+    assert_eq!(world.ledger.traces(), [(0, None)]);
+}

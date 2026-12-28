@@ -31,7 +31,7 @@ there too.
 The first two cost the same however long the history is.
 
 **Measures.** Without being asked, angzarr reports how long commands and facts take, by aggregate, type and outcome; how long a handler takes with an event, by handler and outcome, each try by itself; and
-whether a handler is suspended. No root is in a measure, since each would make a series of its own. Planned beside them: how many dead letters each handler has, and how old the oldest is *(planned)*, so that a missed alert
+whether a handler is suspended. No root is in a measure, since each would make a series of its own; for the same reason every type that nobody declared is the one label `_OTHER`, never what its sender wrote. Planned beside them: how many dead letters each handler has, and how old the oldest is *(planned)*, so that a missed alert
 still shows. They go out through [OpenTelemetry](../../prior-art.md#opentelemetry), on the meter that the platform hands in. How far a handler is behind is shown nowhere, since that would compare every stream. The cost:
 nobody can see that a quiet stream waits, short of having it brought up to date.
 
@@ -64,7 +64,7 @@ Two commands to one stream do not wait for each other: one is run again when the
 | the id of the command or fact that recorded an event | `angzarr.event.cause.id` | ours |
 | the aggregate, and the root as text | `angzarr.aggregate`, `angzarr.root` | ours |
 | the event's sequence; the last one too, where a step loads or writes several | `angzarr.event.sequence`, `angzarr.event.last_sequence` | ours |
-| the full type name of the command, fact or event | `angzarr.message.type` | ours |
+| the full type name of the command, fact or event; `_OTHER` for one that its aggregate does not declare, or a caller's for an aggregate elsewhere | `angzarr.message.type` | ours |
 | the handler, and its kind | `angzarr.handler.name`, `angzarr.handler.kind` | ours |
 | the code of a failure, or the type of a refusal | `error.type` | OpenTelemetry's |
 | how it ended, and which try or run it was | `angzarr.outcome`, `angzarr.attempt` | ours |
@@ -83,7 +83,8 @@ the message (Platform, *Transports*). The cost: it grows long where events lead 
 
 **Not saved.** No trace is stored with an event. One that is read from the store is handled in the trace of **what caused it to be read**: the arriving event that showed the gap, and so the command behind it, or an operator's put-back or backfill. A new trace
 begins only where nothing with a trace caused it: a dead letter put back by its age, or an alarm. The correlation id joins the event to its own request. An event that a broker gives again brings its trace with it, since the broker kept
-the whole message `[proposed]`.
+the whole message `[proposed]`. While the events of one stream wait at a handler, the traces of its first 64 commits that wait are kept, and no more, so that what is kept does not grow with the wait. An event of
+a later commit begins a trace of its own, and never stands in another request's `[proposed]`.
 
 **One stream, one trace, at most.** A backfill of all streams in one trace would hold every event that it hands over, and all that follows from each. A tracing system may cut such a trace, or refuse a part of it, and it is slow to look at. OpenTelemetry has a usual way for this: each piece of work begins a trace of its own,
 with a [link](https://opentelemetry.io/docs/specs/otel/overview/#links-between-spans) to the step that started it, which it names for batches and for "a long running asynchronous data processing operation". So a backfill of all streams gives each stream a trace of its own, linked to the

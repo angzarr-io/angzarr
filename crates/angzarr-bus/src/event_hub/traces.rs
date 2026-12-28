@@ -4,7 +4,7 @@
 use std::future::Future;
 use std::sync::Arc;
 
-use angzarr_ports::trace::{Causes, TraceContext, EVENTS, LAST_SEQUENCE, SEQUENCE};
+use angzarr_ports::trace::{failed, Causes, TraceContext, EVENTS, LAST_SEQUENCE, SEQUENCE};
 use angzarr_ports::StoreError;
 use tracing::instrument::Instrument;
 use tracing::Span;
@@ -37,7 +37,8 @@ impl Traces {
 pub struct Missed {
     /// The event at the handler, which goes on once it is read: its first try.
     pub step: Span,
-    /// The loading, which has the fields [`SEQUENCE`], [`LAST_SEQUENCE`] and [`EVENTS`].
+    /// The loading, which has the fields [`SEQUENCE`], [`LAST_SEQUENCE`] and [`EVENTS`],
+    /// and, as the event's, those of a step that [`failed`].
     pub load: Span,
 }
 
@@ -58,11 +59,18 @@ impl Missed {
     ) -> Result<Read, StoreError> {
         let load = std::mem::replace(&mut self.load, Span::none());
         let read = read.instrument(load.clone()).await;
-        if let Ok(Read::Book(book, _)) = &read {
-            let sequences = || book.pages.iter().map(|page| page.plain_sequence());
-            load.record(SEQUENCE, sequences().next());
-            load.record(LAST_SEQUENCE, sequences().next_back());
-            load.record(EVENTS, book.pages.len());
+        match &read {
+            Ok(Read::Book(book, _)) => {
+                let sequences = || book.pages.iter().map(|page| page.plain_sequence());
+                load.record(SEQUENCE, sequences().next());
+                load.record(LAST_SEQUENCE, sequences().next_back());
+                load.record(EVENTS, book.pages.len());
+            }
+            Ok(Read::End) => {}
+            Err(error) => {
+                failed(&load, error.code());
+                failed(&self.step, error.code());
+            }
         }
         read
     }

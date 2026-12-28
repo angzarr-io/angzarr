@@ -662,6 +662,18 @@ impl Catalog {
             .is_some_and(|listed| listed.described().facts.contains_key(input))
     }
 
+    /// Whether `input`, a full name, is one that `aggregate`, handled here, declares
+    /// among its commands or its facts, or that its upcaster takes.
+    pub(crate) fn knows(&self, aggregate: &str, input: &str) -> bool {
+        let declares = (self.aggregates.get(aggregate)).is_some_and(|listed| {
+            let described = listed.described();
+            described.commands.contains_key(input) || described.facts.contains_key(input)
+        });
+        let upcast =
+            || matches!(self.routed(aggregate), Ok(Some((_, routes))) if routes.takes(input));
+        declares || upcast()
+    }
+
     /// Whether an aggregate handled here declares `input`, a full name,
     /// among its commands: what an ingester's sends may never name
     /// (decision 14.173).

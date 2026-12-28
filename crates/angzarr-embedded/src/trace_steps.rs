@@ -19,6 +19,9 @@
 //! what a message says is in none. The log's lines, which can hold another party's
 //! text, stand outside every step for that ([`log`](crate::log)).
 //!
+//! The type of a command or fact is one that the application declares, else
+//! [`UNDECLARED`]: what a sender makes up is in no step and no measure.
+//!
 //! A run of the business logic that another write overtook is known by the `write`
 //! after it, and by the next `decide`, whose [`ATTEMPT`] is one more: it had ended
 //! before anybody knew.
@@ -29,10 +32,12 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use angzarr_bus::event_hub::{Missed, StreamKey};
+use angzarr_ports::metrics::UNDECLARED;
+pub(crate) use angzarr_ports::trace::FAILED;
 use angzarr_ports::trace::{
     self, brought, TraceContext, Traces, ACT, AGGREGATE, ATTEMPT, CAUSE_ID, CORRELATION_ID,
     ERROR_TYPE, EVENTS, HANDLER, HANDLER_KIND, LAST_SEQUENCE, MESSAGE_ID, MESSAGE_TYPE, OUTCOME,
-    ROOT, SEQUENCE,
+    ROOT, SEQUENCE, STATUS,
 };
 use angzarr_ports::StoreError;
 use angzarr_proto::v1::{event_meta, ComponentKind, Cover, EventBook, EventMeta, EventPage, Uuid};
@@ -50,21 +55,19 @@ use super::route::Rejected;
 /// The target of every step.
 pub const STEP: &str = "angzarr::step";
 
-/// Whether the step failed, as `tracing-opentelemetry` reads it: a tracing system marks
-/// one that did.
-const STATUS: &str = "otel.status_code";
-
-/// A step of `$input`, a command or a fact, with the fields `$more`.
+/// A step of `$input`, a command or a fact whose type is told as `$kind`, under
+/// `$parent`, with the fields `$more`.
 macro_rules! of_input {
-    ($name:literal, $input:expr $(, $more:ident = $value:expr)* $(,)?) => {
+    ($name:literal, ($input:expr, $kind:expr, $parent:expr) $(, $more:ident = $value:expr)* $(,)?) => {
         info_span!(
             target: STEP,
+            parent: $parent,
             $name,
             { CORRELATION_ID } = %$input.correlation_id(),
             { MESSAGE_ID } = %$input.command_id(),
             { AGGREGATE } = $input.aggregate(),
             { ROOT } = %$input.root(),
-            { MESSAGE_TYPE } = type_name(&$input.payload().type_url),
+            { MESSAGE_TYPE } = $kind,
             { OUTCOME } = Empty,
             { ERROR_TYPE } = Empty,
             { STATUS } = Empty,
@@ -73,35 +76,70 @@ macro_rules! of_input {
     };
 }
 
+/// The type of `input` as a step and a measure have it: only one that the application
+/// declares. Any other is a text that its sender made up ([`UNDECLARED`]), and so is one
+/// for a coordinator elsewhere, which alone knows, as far as is known here.
+fn kind<'a>(kernel: &Kernel, input: &'a Identified) -> &'a str {
+    let kind = type_name(&input.payload().type_url);
+    match kernel.registry().catalog().knows(input.aggregate(), kind) {
+        true => kind,
+        false => UNDECLARED,
+    }
+}
+
 /// The step of `input`, handled here: it goes on from the trace that `input` came in,
 /// if any, else stands under the present step.
-fn arrived(traces: &dyn Traces, input: &Identified) -> Span {
+fn arrived(traces: &dyn Traces, input: &Identified, kind: &str) -> Span {
     let step = match input.arm() {
-        Arm::Command => of_input!("command", input),
-        Arm::Fact => of_input!("fact", input),
+        Arm::Command => of_input!("command", (input, kind, present_id())),
+        Arm::Fact => of_input!("fact", (input, kind, present_id())),
     };
     gone_on(traces, step)
 }
 
-/// The step of `input` sent: by a handler, or to a coordinator elsewhere.
-pub(crate) fn sending(traces: &dyn Traces, input: &Identified) -> Span {
-    let sender = input.component();
-    gone_on(traces, of_input!("send", input, HANDLER = sender))
+/// The step of `input`, a caller's, sent on to a coordinator elsewhere.
+fn forwarding(traces: &dyn Traces, input: &Identified, kind: &str) -> Span {
+    gone_on(traces, of_input!("send", (input, kind, present_id())))
 }
 
-pub(crate) fn loading(input: &Identified) -> Span {
+/// The step of `input`, sent by a handler here: its type is one of the application's.
+pub(crate) fn sending(traces: &dyn Traces, input: &Identified) -> Span {
+    let (sender, kind) = (input.component(), type_name(&input.payload().type_url));
+    let step = of_input!("send", (input, kind, present_id()), HANDLER = sender);
+    gone_on(traces, step)
+}
+
+fn present_id() -> Option<tracing::Id> {
+    Span::current().id()
+}
+
+pub(crate) fn loading(kernel: &Kernel, input: &Identified) -> Span {
     of_input!(
         "load",
-        input,
+        (input, kind(kernel, input), present_id()),
         SEQUENCE = Empty,
         LAST_SEQUENCE = Empty,
         EVENTS = Empty
     )
 }
 
-/// The step of `input`'s business logic, its run `run`, from 1.
-pub(crate) fn deciding(input: &Identified, run: u32) -> Span {
-    of_input!("decide", input, ATTEMPT = run)
+/// The step of `input`'s business logic, its run `run`, from 1. Where traces are handed
+/// on it stands under the present step as text alone, and does not hold it open: logic
+/// that blocks its thread past its limit ([`watched`](crate::watched)) ends long after
+/// the command is answered, or never.
+pub(crate) fn deciding(kernel: &Kernel, input: &Identified, run: u32) -> Span {
+    let traces = &**kernel.settings().traced_by();
+    let from = traces.present();
+    let parent = from.is_none().then(present_id).flatten();
+    let step = of_input!(
+        "decide",
+        (input, kind(kernel, input), parent),
+        ATTEMPT = run
+    );
+    if let Some(from) = from.filter(|_| !step.is_disabled()) {
+        traces.go_on(&step, &from);
+    }
+    step
 }
 
 /// The step of the write of `pages`, all of one cause, to `stream`.
@@ -180,6 +218,8 @@ pub(crate) fn decided(step: Span, (outcome, why): &(&'static str, Option<String>
 pub(crate) struct Arriving<'a> {
     kernel: &'a Kernel,
     input: &'a Identified,
+    /// Its type, as it is told ([`kind`]).
+    kind: &'a str,
     step: Span,
     /// By [`angzarr_ports::Time::steady`].
     began: Duration,
@@ -190,13 +230,15 @@ impl<'a> Arriving<'a> {
     pub(crate) fn of(kernel: &'a Kernel, input: &'a Identified) -> Arriving<'a> {
         let traces = &**kernel.settings().traced_by();
         let here = !kernel.registry().catalog().is_remote(input.aggregate());
+        let kind = kind(kernel, input);
         Arriving {
             kernel,
             input,
             step: match here {
-                true => arrived(traces, input),
-                false => sending(traces, input),
+                true => arrived(traces, input, kind),
+                false => forwarding(traces, input, kind),
             },
+            kind,
             began: kernel.time().steady(),
             here,
         }
@@ -212,14 +254,13 @@ impl<'a> Arriving<'a> {
         ended(&self.step, outcome, why.as_deref());
         if self.here {
             let took = self.kernel.time().steady().saturating_sub(self.began);
-            let kind = type_name(&self.input.payload().type_url);
             let aggregate = self.input.aggregate();
-            (self.kernel.measured_by()).message_took(aggregate, kind, outcome, took);
+            (self.kernel.measured_by()).message_took(aggregate, self.kind, outcome, took);
         }
     }
 }
 
-/// `step` ends as `outcome` says, for `why`: a code or a type. Failed, it is marked.
+/// `step` ends as `outcome` says, for `why`: a code or a type. One that failed is marked.
 pub(crate) fn ended(step: &Span, outcome: &str, why: Option<&str>) {
     step.record(OUTCOME, outcome);
     if let Some(why) = why {
@@ -230,8 +271,6 @@ pub(crate) fn ended(step: &Span, outcome: &str, why: Option<&str>) {
     }
 }
 
-/// The outcome of what failed.
-pub(crate) const FAILED: &str = "failed";
 /// Of an event that its handler is through with.
 pub(crate) const HANDLED: &str = "handled";
 
@@ -301,7 +340,8 @@ pub(crate) struct AtHandler<'a> {
     tries: Mutex<Tries>,
 }
 
-/// The tries of an event: how many were begun, and the one under way.
+/// The tries of an event: how many were begun, those before what its handler needs was
+/// away among them, and the one under way.
 struct Tries {
     begun: u32,
     /// The step that the first goes on from, begun for the loading of the event, until
@@ -325,8 +365,9 @@ impl<'a> AtHandler<'a> {
         event: Given<'a>,
         missed: Span,
     ) -> AtHandler<'a> {
+        let at = (handler.0, event.stream, event.page.plain_sequence());
         let tries = Tries {
-            begun: 0,
+            begun: kernel.memory().begun(at),
             missed,
             present: None,
         };
@@ -380,6 +421,14 @@ impl<'a> AtHandler<'a> {
             step.record(CAUSE_ID, cause(meta).map(display));
         }
         step
+    }
+
+    /// What the handler needs is away: its tries are counted on from here.
+    pub(crate) fn kept(&self) {
+        let begun = (self.tries.lock().unwrap_or_else(PoisonError::into_inner)).begun;
+        let Given { stream, page, .. } = self.event;
+        let at = (self.handler.0, stream, page.plain_sequence());
+        self.kernel.memory().keep_begun(at, begun);
     }
 
     /// The try under way, if one is, ended as `outcome` says, for `why`.
@@ -444,6 +493,9 @@ pub(crate) fn missed(
         { SEQUENCE } = Empty,
         { LAST_SEQUENCE } = Empty,
         { EVENTS } = Empty,
+        { OUTCOME } = Empty,
+        { ERROR_TYPE } = Empty,
+        { STATUS } = Empty,
     );
     Missed { step, load }
 }

@@ -239,6 +239,7 @@ impl<H: Handler> Taker<H> {
             true => Touched::at(named, head),
             false => Touched::wrote(named, &pages),
         }];
+        let trace = trace.filter(|_| self.handler.traces());
         Touched::within(&mut touched, trace.as_ref());
         let [touched] = touched;
         // Given back once the hub stops: the message is left unanswered.

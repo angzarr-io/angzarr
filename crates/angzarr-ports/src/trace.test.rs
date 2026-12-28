@@ -151,16 +151,36 @@ fn an_event_stands_in_the_first_trace_told_past_it() {
 }
 
 /// Why: a handler that is away for a day has every commit of a busy stream wait for
-/// it. What is kept of their traces must not grow with them.
+/// it. What is kept of their traces must not grow with them, and an event whose own is
+/// not kept must not stand in another request's, or whoever looks at that one sees work
+/// that is not of it: it is in none, so it begins one.
 #[test]
-fn the_traces_kept_for_a_stream_are_bounded() {
+fn past_the_traces_kept_for_a_stream_an_event_is_in_none() {
     let mut causes = Causes::default();
-    for head in 1..1000 {
-        causes.told(head, Arc::new(text(&head.to_string())));
+    let told = |causes: &mut Causes, heads: std::ops::Range<u64>| {
+        for head in heads {
+            causes.told(head, Arc::new(text(&head.to_string())));
+        }
+    };
+    let of = |causes: &Causes, sequence| causes.of(sequence).map(|t| t.traceparent.clone());
+    told(&mut causes, 1..1000);
+    assert_eq!(causes.by_head.len(), KEPT + 1);
+    for sequence in 0..999 {
+        let its_own = match sequence < KEPT as u64 {
+            true => (sequence + 1).to_string(),
+            false => String::new(),
+        };
+        assert_eq!(of(&causes, sequence), Some(its_own), "{sequence}");
     }
-    assert_eq!(causes.by_head.len(), KEPT);
-    assert_eq!(causes.of(0).unwrap().traceparent, "1", "the oldest stays");
-    assert_eq!(causes.of(998).unwrap().traceparent, "999", "the newest too");
+    // There is room again: what was not kept stays so, and what comes is.
+    causes.passed(10);
+    told(&mut causes, 1000..1003);
+    assert_eq!(of(&causes, 500).as_deref(), Some(""));
+    assert_eq!(of(&causes, 1001).as_deref(), Some("1002"));
+    // Told of twice, on the way through another's.
+    let mut others = Causes::default();
+    others.add(&causes);
+    assert_eq!(others, causes);
 }
 
 /// Why: calls of many clients are polled on one thread in turn. The trace that one
@@ -181,28 +201,6 @@ fn a_trace_brought_reaches_the_first_step_of_its_own_call() {
     assert!(polled(&mut call).is_pending());
     assert_eq!(taken(), None, "not left on the thread");
     assert_eq!(polled(&mut call), Poll::Ready((Some(trace), None)));
-}
-
-/// Why: business logic with a time limit, and a call of the App, run on tasks of their
-/// own. A step opened there must stand where the work was handed over.
-#[test]
-fn carried_work_stands_where_it_was_made() {
-    let traced = Traced::new();
-    let _on = tracing::dispatcher::set_default(&traced.dispatch());
-    let outer = info_span!("outer");
-    let work = outer.in_scope(|| {
-        let open = std::future::poll_fn(|_| {
-            drop(info_span!("inner"));
-            Poll::Ready(())
-        });
-        carried(open)
-    });
-    assert!(polled(work).is_ready());
-    let outer_id = {
-        drop(outer);
-        traced.named("outer")[0].id
-    };
-    assert_eq!(traced.named("inner")[0].under, Some(outer_id));
 }
 
 /// Why: a call that crashes leaves its thread to the next one, which is another

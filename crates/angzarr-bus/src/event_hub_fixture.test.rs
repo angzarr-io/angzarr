@@ -465,6 +465,8 @@ pub(crate) struct Ledger {
     pub(crate) pauses_hidden: AtomicBool,
     /// One event a call.
     pub(crate) one_a_call: bool,
+    /// Nobody has the traces that messages bring.
+    pub(crate) untraced: bool,
 }
 
 /// The aggregate the handler does not read.
@@ -491,6 +493,7 @@ impl Ledger {
             paused: Mutex::default(),
             pauses_hidden: AtomicBool::new(false),
             one_a_call: false,
+            untraced: false,
         }
     }
 
@@ -708,6 +711,10 @@ impl Handler for Ledger {
 
     fn takes_books(&self) -> bool {
         !self.one_a_call
+    }
+
+    fn traces(&self) -> bool {
+        !self.untraced
     }
 
     fn paused<'a>(&'a self, stream: &'a StreamKey) -> BoxFuture<'a, Result<bool, StoreError>> {
@@ -1013,6 +1020,17 @@ impl World {
         let mut world = World::new();
         let ledger = Ledger {
             one_a_call: true,
+            ..Ledger::new(Arc::clone(&world.disk))
+        };
+        world.ledger = Arc::new(ledger);
+        world
+    }
+
+    /// The handler where nobody traces.
+    pub(crate) fn untraced() -> World {
+        let mut world = World::new();
+        let ledger = Ledger {
+            untraced: true,
             ..Ledger::new(Arc::clone(&world.disk))
         };
         world.ledger = Arc::new(ledger);
