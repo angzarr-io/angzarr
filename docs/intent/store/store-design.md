@@ -31,7 +31,7 @@ rules are in the feature files, as `@STORE-...`. What `[proposed]`, `[open]`, `[
 **One snapshot.** An older one never replaces a newer. A question about the past may begin with the
 snapshot if that is old enough, and else reads from the first event.
 
-**Where a handler's records are.** They are in the store of its own coordinator, which need not be the one with the events. So they are kept as given,
+**Where a handler's records are.** They are in the store of its own coordinator. In one program that is always the store with the events. A handler that is fed by another program *(planned)* has its records apart, and no row in the outbox. So they are kept as given,
 and never compared with the events: a position may name a stream that this store has never seen. The cost: an older copy that is put back without them
 goes unnoticed.
 
@@ -74,7 +74,7 @@ whoever reads from a snapshot on meets it.
 
 ## Choosing and moving the store
 The platform opens the connections and hands them in. The store is an interface ([ports and adapters](../../prior-art.md#ports-and-adapters)), and others are added as they are needed: [SQLite](../../prior-art.md#sqlite) is the first, and
-Postgres is next *(planned)*. SQLite is one file, for one process or a few on one machine. Postgres is a server. Every store passes one shared set of tests, and
+Postgres is next *(planned)*. SQLite is one file, for one copy of one program at a time `[proposed]`. Postgres is a server, for one program and its copies. Two different programs on one store are not supported ([Bus](../bus/bus-design.md#the-outbox)) `[proposed]`. Every store passes one shared set of tests, and
 business logic is the same on all of them. A store in memory is for tests alone. An application may have several stores; no write spans two.
 
 **A driver may keep a cache of its own.** How is up to the driver, and angzarr neither knows nor asks. What the store promises holds with the cache
@@ -98,6 +98,7 @@ code reads what such a build wrote.
 Opening brings an older store up to date in one write: all of it, or the store is as before. Recorded events are not rewritten. Each says in which
 format it was written and is read in the present one, at the cost of code for each old format. The platform may supply the means for a backup; without
 them the update goes ahead. If a backup that it wants fails, the application does not start, and the store is left as it was. An update drops no event, and carries dead letters over.
+The one that brings the outbox *(planned)* makes no rows for older events. So after it every handler is backfilled once, for what was cut off before.
 
 **Who starts the update.** An earlier release may still have the store open. So **every write checks** that the format is the one its program
 found at opening. If it is not, nothing is written, and the program stops and says that it must be restarted. Reads are not checked.
