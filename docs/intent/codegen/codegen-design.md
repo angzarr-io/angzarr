@@ -132,7 +132,7 @@ build, or, in a language not checked before it runs, is refused when it is given
 The marked field holds either the root itself or, if it is text, a **business key** from which the root is computed. It
 is computed alike everywhere, and for good: another result would start a second stream for the same thing. A business
 key must not be sensitive data: a root made from an email address points to its owner in every event, for ever, and no
-shred reaches it.
+shred reaches it. It is in every trace too (Management, *Traces*). angzarr warns, and refuses nothing.
 
 **Times and durations.** A field that holds an instant or a duration has the type that the language's best library for time gives
 it: in Rust [jiff](../../prior-art.md#jiff)'s `Timestamp` and `SignedDuration`, which can be compared and calculated with. A
