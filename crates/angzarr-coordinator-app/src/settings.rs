@@ -11,6 +11,7 @@
 //! | `ANGZARR_COORDINATOR_ADDRESS_<AGGREGATE>` | The same of one aggregate, its name in capitals with `_` for `-` | as the one above says |
 //! | `ANGZARR_LISTEN` | Where ordinary calls are answered | `0.0.0.0:50051` |
 //! | `ANGZARR_MANAGEMENT_LISTEN` | Where health and an operator's calls are answered | `0.0.0.0:50052` |
+//! | `ANGZARR_DRAINED_LISTEN` | Where a `preStop` hook of the business process waits until the coordinator is drained, by an HTTP GET | `0.0.0.0:50053` |
 //! | `ANGZARR_EVENT_BUS_NAME` | The JetStream stream and subjects, or the exchange and the queues, of this application: another name for each application on one broker | `angzarr` |
 //! | `ANGZARR_STORE_CONNECTIONS` | The most connections to the database | 10 |
 //! | `ANGZARR_LOGIC_WITHIN` | How long a call of the business process may take | `30s` |
@@ -39,6 +40,7 @@ pub mod name {
     pub const COORDINATOR_ADDRESS: &str = "ANGZARR_COORDINATOR_ADDRESS";
     pub const LISTEN: &str = "ANGZARR_LISTEN";
     pub const MANAGEMENT_LISTEN: &str = "ANGZARR_MANAGEMENT_LISTEN";
+    pub const DRAINED_LISTEN: &str = "ANGZARR_DRAINED_LISTEN";
     pub const EVENT_BUS_NAME: &str = "ANGZARR_EVENT_BUS_NAME";
     pub const STORE_CONNECTIONS: &str = "ANGZARR_STORE_CONNECTIONS";
     pub const LOGIC_WITHIN: &str = "ANGZARR_LOGIC_WITHIN";
@@ -55,6 +57,7 @@ pub struct Settings {
     pub addresses: Addresses,
     pub listen: SocketAddr,
     pub management: SocketAddr,
+    pub drained: SocketAddr,
     pub logic_within: Duration,
     pub stop_within: Duration,
 }
@@ -143,6 +146,7 @@ impl Settings {
         };
         let listen = listener(name::LISTEN, "0.0.0.0:50051");
         let management = listener(name::MANAGEMENT_LISTEN, "0.0.0.0:50052");
+        let drained = listener(name::DRAINED_LISTEN, "0.0.0.0:50053");
         let mut time = |variable, default| from.one((variable, Asked::Time), Some(default), time);
         let logic_within = time(name::LOGIC_WITHIN, "30s");
         let stop_within = time(name::STOP_WITHIN, "20s");
@@ -156,6 +160,7 @@ impl Settings {
                 addresses,
                 listen: listen?,
                 management: management?,
+                drained: drained?,
                 logic_within: logic_within?,
                 stop_within: stop_within?,
             })

@@ -1,5 +1,5 @@
 # The images of a distributed application: each program that runs in a pod is one
-# target of this file, on the same base. `just deploy::images` builds them, with
+# target of this file, named as its image is without `angzarr-`, on the same base. `just deploy::images` builds them, with
 # podman or docker; .dockerignore beside it (Containerfile.dockerignore) says what
 # of the tree goes in.
 #
@@ -47,23 +47,36 @@ COPY . .
 RUN find crates -name '*.rs' -exec touch {} + \
     && cargo build --release --locked --offline --package angzarr-component-serve-app --bins
 
+# ---- The coordinator (crates/angzarr-coordinator-app), one program for every kind.
+FROM dependencies AS coordinator-deps
+RUN cargo build --release --locked --package angzarr-coordinator-app --bins
+
+FROM coordinator-deps AS coordinator-build
+COPY . .
+RUN find crates -name '*.rs' -exec touch {} + \
+    && cargo build --release --locked --offline --package angzarr-coordinator-app --bins
+
 # ---- What a program runs on: glibc, libgcc and the certificates, and no shell.
 # The user is a number, by which Kubernetes sees that it is not root.
 FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd AS runtime
 USER 65532:65532
 
-FROM runtime AS agg-order
+FROM runtime AS coordinator
+COPY --from=coordinator-build /src/target/release/angzarr-coordinator /usr/local/bin/
+ENTRYPOINT ["/usr/local/bin/angzarr-coordinator"]
+
+FROM runtime AS shop-agg-order
 COPY --from=shop-build /src/target/release/agg-order /usr/local/bin/
 ENTRYPOINT ["/usr/local/bin/agg-order"]
 
-FROM runtime AS agg-stock
+FROM runtime AS shop-agg-stock
 COPY --from=shop-build /src/target/release/agg-stock /usr/local/bin/
 ENTRYPOINT ["/usr/local/bin/agg-stock"]
 
-FROM runtime AS policy-order-stock
+FROM runtime AS shop-policy-order-stock
 COPY --from=shop-build /src/target/release/policy-order-stock /usr/local/bin/
 ENTRYPOINT ["/usr/local/bin/policy-order-stock"]
 
-FROM runtime AS projector-stock-reservations
+FROM runtime AS shop-projector-stock-reservations
 COPY --from=shop-build /src/target/release/projector-stock-reservations /usr/local/bin/
 ENTRYPOINT ["/usr/local/bin/projector-stock-reservations"]

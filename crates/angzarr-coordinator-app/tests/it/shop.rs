@@ -28,19 +28,26 @@ async fn trades(mut world: World) {
     a_policy_that_dies_handles_each_order_once(&mut world).await;
     an_order_is_accepted_without_the_broker(&mut world).await;
     a_release_under_load_loses_nothing(&mut world).await;
+    an_order_is_taken_by_a_coordinator_that_is_to_end(&world).await;
     world.close().await;
 }
 
 /// Why: every step crosses from one program into another, two of them over the broker;
 /// were any lost, the customer would wait for ever.
 async fn an_order_is_reserved_or_told_that_the_stock_is_short(world: &World) {
-    world.receives("lamp", 5).await;
-    world.orders(1, "lamp", 3).await;
+    world.callers.receives("lamp", 5).await;
+    world.callers.orders(1, "lamp", 3).await;
     assert_eq!(world.reserved("lamp", 1).await, [3]);
-    world.orders(2, "lamp", 4).await;
-    let short = async || world.events(2).await.filter(|events| events.len() > 1);
+    world.callers.orders(2, "lamp", 4).await;
+    let short = async || {
+        world
+            .callers
+            .events(2)
+            .await
+            .filter(|events| events.len() > 1)
+    };
     assert_eq!(until("the order is told", short).await, [PLACED, SHORT]);
-    assert_eq!(world.events(1).await.expect("read"), [PLACED]);
+    assert_eq!(world.callers.events(1).await.expect("read"), [PLACED]);
     assert_eq!(
         world.reserved("lamp", 1).await,
         [3],
@@ -51,9 +58,9 @@ async fn an_order_is_reserved_or_told_that_the_stock_is_short(world: &World) {
 /// Why: a machine dies in the middle of the work. What the policy had, another copy of
 /// it does, and what it had done is not done again: stock is not reserved twice.
 async fn a_policy_that_dies_handles_each_order_once(world: &mut World) {
-    world.receives("chair", 1000).await;
+    world.callers.receives("chair", 1000).await;
     for n in 11..=30 {
-        world.orders(n, "chair", n.into()).await;
+        world.callers.orders(n, "chair", n).await;
         if n == 20 {
             world.kill(POLICY);
         }
@@ -68,10 +75,10 @@ async fn a_policy_that_dies_handles_each_order_once(world: &mut World) {
 /// Why: the broker's end must not be the shop's. An order is accepted and kept without
 /// it, and handled once it is back.
 async fn an_order_is_accepted_without_the_broker(world: &mut World) {
-    world.receives("table", 1000).await;
+    world.callers.receives("table", 1000).await;
     world.broker.kill();
-    world.orders(31, "table", 7).await;
-    assert_eq!(world.events(31).await.expect("read"), [PLACED]);
+    world.callers.orders(31, "table", 7).await;
+    assert_eq!(world.callers.events(31).await.expect("read"), [PLACED]);
     world.broker.start();
     assert_eq!(world.reserved("table", 1).await, [7]);
 }
@@ -79,12 +86,12 @@ async fn an_order_is_accepted_without_the_broker(world: &mut World) {
 /// Why: a release stops every program while customers order. An order that is accepted
 /// is reserved, and once; one whose answer was lost is sent again and is no second one.
 async fn a_release_under_load_loses_nothing(world: &mut World) {
-    const ORDERS: std::ops::RangeInclusive<u8> = 101..=200;
-    world.receives("sofa", 100_000).await;
-    let customers = world.customers();
+    const ORDERS: std::ops::RangeInclusive<u32> = 101..=200;
+    world.callers.receives("sofa", 100_000).await;
+    let customers = world.callers.clone();
     let ordering = async {
         for n in ORDERS {
-            customers.orders(n, "sofa", n.into()).await;
+            customers.orders(n, "sofa", n).await;
             tokio::time::sleep(Duration::from_millis(40)).await;
         }
     };
@@ -96,11 +103,24 @@ async fn a_release_under_load_loses_nothing(world: &mut World) {
         }
     };
     tokio::join!(ordering, released);
-    let wanted: Vec<u32> = ORDERS.map(u32::from).collect();
+    let wanted: Vec<u32> = ORDERS.collect();
     assert_eq!(world.reserved("sofa", wanted.len()).await, wanted);
     for n in ORDERS {
-        assert_eq!(world.events(n).await.expect("read"), [PLACED], "order {n}");
+        assert_eq!(
+            world.callers.events(n).await.expect("read"),
+            [PLACED],
+            "order {n}"
+        );
     }
+}
+
+/// Why: Kubernetes sends customers to a pod for a moment after it began to end it, and
+/// one who finds the pod gone waits for over a minute.
+async fn an_order_is_taken_by_a_coordinator_that_is_to_end(world: &World) {
+    let mut drain = world.draining("order");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    world.callers.orders(300, "sofa", 1).await;
+    assert!(drain.ended().await.success(), "drained");
 }
 
 /// Why: a database is updated on request alone, so that an older copy that still runs is
@@ -115,7 +135,8 @@ async fn a_database_without_its_migrations_ends_the_program() {
         .env("ANGZARR_STORE_URL", database("unmigrated").await)
         .env("ANGZARR_EVENT_BUS_URL", format!("nats://{}", free()))
         .env("ANGZARR_LISTEN", free().to_string())
-        .env("ANGZARR_MANAGEMENT_LISTEN", free().to_string());
+        .env("ANGZARR_MANAGEMENT_LISTEN", free().to_string())
+        .env("ANGZARR_DRAINED_LISTEN", free().to_string());
     let mut program = Program::started(&mut command, &lines);
     assert_eq!(program.ended().await.code(), Some(1));
     let said = async || (lines.all().into_iter()).find(|said| said.contains("coordinator migrate"));

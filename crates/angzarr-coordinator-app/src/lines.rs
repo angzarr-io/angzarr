@@ -57,13 +57,26 @@ impl Subscriber for Lines {
     fn record_follows_from(&self, _: &Id, _: &Id) {}
 
     fn event(&self, event: &Event<'_>) {
-        // Nobody can be told that stderr is closed.
-        let _ = std::io::stderr().write_all(line(event).as_bytes());
+        let line = line(event);
+        if !is_an_answer(&line) {
+            // Nobody can be told that stderr is closed.
+            let _ = std::io::stderr().write_all(line.as_bytes());
+        }
     }
 
     fn enter(&self, _: &Id) {}
 
     fn exit(&self, _: &Id) {}
+}
+
+/// Whether `line` is RabbitMQ's refusal of the queue by which its adapter finds out, at
+/// each start, that the server can hold messages back: the client writes it as an error,
+/// and it is the answer that is hoped for. A refusal of a handler's own queue names a
+/// queue of a handler, and is not this.
+fn is_an_answer(line: &str) -> bool {
+    line.starts_with("ERROR lapin::channel: Channel closed")
+        && line.contains("invalid arg \\'x-delayed-retry-type\\'")
+        && line.contains("of queue type rabbit_classic_queue")
 }
 
 /// `event` as its line.

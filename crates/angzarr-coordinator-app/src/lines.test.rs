@@ -53,3 +53,20 @@ fn a_librarys_own_chatter_is_left_out() {
     assert_eq!(logged(Level::DEBUG, driver), ["WARN sqlx: four\n"]);
     assert_eq!(logged(Level::ERROR, driver), [""; 0]);
 }
+
+/// Why: a start at which nothing is wrong must show no error, or nobody looks at one; and
+/// the refusal of a handler's own queue is one that an operator has to mend.
+#[test]
+fn the_answer_that_rabbitmq_can_hold_back_is_no_error() {
+    let refusal = |arg: &str, queue: &str, kind: &str| {
+        let text = format!("invalid arg '{arg}' for queue '{queue}' of queue type {kind}");
+        let text = text.replace('\'', "\\'");
+        is_an_answer(&format!(
+            "ERROR lapin::channel: Channel closed method={text}"
+        ))
+    };
+    let (delay, classic) = ("x-delayed-retry-type", "rabbit_classic_queue");
+    assert!(refusal(delay, "amq.gen-1", classic));
+    assert!(!refusal(delay, "angzarr.policy", "rabbit_quorum_queue"));
+    assert!(!refusal("x-overflow", "angzarr.policy", classic));
+}

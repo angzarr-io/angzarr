@@ -519,7 +519,9 @@ async fn a_descriptor_that_cannot_be_registered_is_an_alert_at_once() {
 /// said, and alerts only once those have stopped growing.
 ///
 /// Why: a process that merely restarts must page nobody, and one that stays away
-/// must. An alert is a line at error, naming the process and the component.
+/// must. An alert is a line at error, naming the process and the component. Nor is
+/// a warning due before the process has ever been there: a sidecar starts first, so
+/// every start of every pod would warn, and nobody would read the ones that matter.
 // @spec C-0566
 #[tokio::test(flavor = "multi_thread")]
 async fn tries_alert_once_the_quick_ones_are_spent() {
@@ -544,11 +546,28 @@ async fn tries_alert_once_the_quick_ones_are_spent() {
     assert_eq!(said, ["tried", "tried", "tried", "alert", "alert"]);
     let lines = logged.of(angzarr_embedded::log::CHILD);
     let levels: Vec<_> = lines.iter().map(|line| line.level.as_str()).collect();
-    assert_eq!(levels, ["WARN", "WARN", "WARN", "ERROR", "ERROR"]);
+    assert_eq!(levels, ["INFO", "INFO", "INFO", "ERROR", "ERROR"]);
     assert_eq!(lines[4].field("component"), Some("orders"));
     assert_eq!(lines[4].field("process"), Some(&*socket.to_string_lossy()));
     assert_eq!(lines[4].field("failed_in_a_row"), Some("5"));
     attached.abort();
+}
+
+/// Why: a process that was there and is gone is no normal start.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_try_at_a_process_that_went_away_warns() {
+    let (socket, _) = files();
+    let process = Process::describing(orders("1.4.2", owning("order")), Some(&socket), None);
+    let (attach, mut told) = orders_on(&socket);
+    let logged = Logged::new();
+    let attach = attach.spawn_on(Arc::new(Logging(logged.clone())));
+    let _host = attach.start().await.expect("attached");
+    assert_eq!(told.next_but_tries().await, "published");
+    drop(process);
+    assert_eq!(told.next().await, "withdrawn");
+    assert_eq!(told.next().await, "tried");
+    let lines = logged.of(angzarr_embedded::log::CHILD);
+    assert_eq!(lines[0].level.as_str(), "WARN");
 }
 
 /// A process over TCP that is slow to say what it is is waited for within the limit

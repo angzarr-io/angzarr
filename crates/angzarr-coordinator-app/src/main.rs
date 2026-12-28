@@ -26,6 +26,7 @@
 mod addresses;
 mod bus;
 mod drain;
+mod drained;
 mod elsewhere;
 mod error;
 mod lines;

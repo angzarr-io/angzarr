@@ -7,6 +7,9 @@
 # Why: a program that wants root, a writable root or a library the base lacks
 # starts nowhere but in a cluster to say so, minutes later and in a pod's log.
 #
+# The coordinator's image, alone: it is alive with nothing around it, drains by its
+# own subcommand, and stops when told.
+#
 #   scripts/deploy-images-test.sh <engine> <tag> <component>...
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -30,8 +33,9 @@ ask() {
             --data-binary @/tmp/empty "http://component/$2" | od -An -v -tx1 | tr -d " \n"' ask "$socket" "$1"
 }
 
-for component; do
-    image=ghcr.io/angzarr-io/angzarr-shop-$component:$tag
+# not_root_and_no_shell <image>
+not_root_and_no_shell() {
+    local image=$1 user shell
     user=$("$engine" image inspect --format '{{.Config.User}}' "$image") || fail "$image is not built"
     [ "$user" = 65532:65532 ] || fail "$image runs as '$user'"
     for shell in /bin/sh /bin/bash /busybox/sh; do
@@ -39,12 +43,42 @@ for component; do
             fail "$image has a shell, $shell"
         fi
     done
+}
+# as_in_a_pod <option of `run` or image>...: started, named $run.
+as_in_a_pod() {
+    "$engine" run --detach --name "$run" --network none --read-only --cap-drop ALL \
+        --security-opt no-new-privileges "$@" > /dev/null
+}
+# stops <image>
+stops() {
+    local ended
+    "$engine" stop --time 10 "$run" > /dev/null
+    ended=$("$engine" inspect --format '{{.State.ExitCode}}' "$run")
+    [ "$ended" = 0 ] || fail "$1 ended with $ended when told to stop"
+    "$engine" rm "$run" > /dev/null
+}
+
+image=ghcr.io/angzarr-io/angzarr-coordinator:$tag
+not_root_and_no_shell "$image"
+as_in_a_pod --env ANGZARR_SOCKET=/run/angzarr/component/component.sock \
+    --env ANGZARR_STORE_URL=postgres://nobody@127.0.0.1:1/none --env ANGZARR_EVENT_BUS_URL=nats://127.0.0.1:1 "$image"
+for _ in $(seq 50); do
+    if "$engine" logs "$run" 2>&1 | grep -q 'the database is waited for'; then alive=1; break; fi
+    sleep 0.1
+done
+[ "${alive:-}" = 1 ] || { "$engine" logs "$run" >&2; fail "$image does not wait for its database"; }
+"$engine" exec "$run" /usr/local/bin/angzarr-coordinator drain || fail "$image does not drain"
+"$engine" logs "$run" 2>&1 | grep -q drained || fail "$image has not drained"
+stops "$image"
+echo "$image: waits for what is away, drains, stops when told"
+
+for component; do
+    image=ghcr.io/angzarr-io/angzarr-shop-$component:$tag
+    not_root_and_no_shell "$image"
 
     # As an emptyDir: anyone may write in it, and it lies in memory.
     "$engine" volume create --opt type=tmpfs --opt device=tmpfs --opt o=mode=1777 "$run" > /dev/null
-    "$engine" run --detach --name "$run" --network none --read-only --cap-drop ALL \
-        --security-opt no-new-privileges --volume "$run:/run/angzarr" \
-        --env "ANGZARR_SOCKET=$socket" "$image" > /dev/null
+    as_in_a_pod --volume "$run:/run/angzarr" --env "ANGZARR_SOCKET=$socket" "$image"
     # HealthCheckResponse{status: SERVING}
     health=$(ask grpc.health.v1.Health/Check) || { "$engine" logs "$run" >&2; fail "$image does not answer"; }
     [ "$health" = 00000000020801 ] || fail "$image is not serving: '$health'"
@@ -54,10 +88,7 @@ for component; do
     expected=$(printf '\n%b%s' "\\x$(printf %x ${#name})" "$name" | od -An -v -tx1 | tr -d ' \n')
     [[ ${described:10} == "$expected"* ]] || fail "$image does not describe itself as $name: '$described'"
 
-    "$engine" stop --time 10 "$run" > /dev/null
-    ended=$("$engine" inspect --format '{{.State.ExitCode}}' "$run")
-    [ "$ended" = 0 ] || fail "$image ended with $ended when told to stop"
-    "$engine" rm "$run" > /dev/null
+    stops "$image"
     "$engine" volume rm "$run" > /dev/null
     echo "$image: serves $component, stops when told"
 done

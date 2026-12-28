@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # `just deploy::services-test`: a pod reaches Postgres, NATS and RabbitMQ
-# (deploy/cluster/) by the names of their Services, and each answers in its own
+# (deploy/cluster/servers/) by the names of their Services, and each answers in its own
 # protocol: a query, JetStream switched on, and the greeting of a RabbitMQ that has
 # what the adapter needs. Run in the cluster (scripts/deploy-cluster.sh run).
 #
@@ -8,7 +8,7 @@
 # fault of the cluster (its DNS, its Services) from one of ours.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-image=$(sed -n 's/^ *image: //p' deploy/cluster/postgres.yaml)
+image=$(sed -n 's/^ *image: //p' deploy/cluster/servers/postgres.yaml)
 
 # The Postgres image, for its psql and its bash, which opens a TCP connection.
 kubectl delete pod reach --ignore-not-found > /dev/null

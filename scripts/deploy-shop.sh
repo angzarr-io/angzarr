@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# The example shop in the test cluster, by the chart, in the namespace `shop`, held to
+# the `restricted` Pod Security Standard: over the servers of deploy/cluster/servers/,
+# a database for each component. Run in the cluster (scripts/deploy-cluster.sh run).
+#
+#   scripts/deploy-shop.sh install <tag> nats|rabbitmq   new, with empty databases and an empty broker
+#   scripts/deploy-shop.sh upgrade   every pod replaced, as a release does
+#   scripts/deploy-shop.sh remove
+set -euo pipefail
+cd "$(dirname "$0")/.."
+helm=${HELM:-helm}
+components=(agg-order agg-stock policy-order-stock projector-stock-reservations)
+declare -A urls=([nats]=nats://nats.default:4222 [rabbitmq]=amqp://angzarr:angzarr@rabbitmq.default:5672) # gitleaks:allow
+
+secret() { kubectl --namespace shop create secret generic "$1" --from-literal "url=$2"; }
+
+case "$1" in
+    install)
+        tag=$2 bus=${urls[$3]}
+        # What the broker still had for a shop of the same names would be this one's.
+        kubectl delete "statefulset/$3" "persistentvolumeclaim/data-$3-0" --ignore-not-found
+        kubectl apply --filename "deploy/cluster/servers/$3.yaml"
+        kubectl rollout status "statefulset/$3" --timeout 120s
+        kubectl create namespace shop
+        kubectl label namespace shop pod-security.kubernetes.io/enforce=restricted
+        secret event-bus "$bus"
+        images=(--set "coordinator.tag=$tag")
+        for component in "${components[@]}"; do
+            for statement in "drop database if exists \"$component\" with (force)" "create database \"$component\""; do
+                kubectl exec postgres-0 -- psql --username postgres --quiet --command "$statement"
+            done
+            secret "$component-store" "postgres://postgres:postgres@postgres.default:5432/$component" # gitleaks:allow
+            images+=(--set "components.$component.image=ghcr.io/angzarr-io/angzarr-shop-$component:$tag")
+        done
+        "$helm" install shop deploy/chart --namespace shop --values deploy/rendered/shop.values.yaml \
+            "${images[@]}" --set migrate=true --wait --timeout 180s
+        kubectl --namespace shop apply --filename deploy/cluster/outside.yaml
+        ;;
+    upgrade)
+        # Any value that is in every pod makes a release of all of them.
+        "$helm" upgrade shop deploy/chart --namespace shop --reuse-values --set stopSeconds=15 --wait --timeout 180s
+        ;;
+    remove) kubectl delete namespace shop --ignore-not-found ;;
+    *)
+        echo "$1 is none of install, upgrade and remove" >&2
+        exit 2
+        ;;
+esac

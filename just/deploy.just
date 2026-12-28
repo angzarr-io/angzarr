@@ -7,7 +7,8 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 TOP := justfile_directory()
 engine := env("CONTAINER_ENGINE", "podman")
 
-# The targets of deploy/Containerfile, each the example shop's component of its name.
+# The example shop's components, each a target `shop-<component>` of
+# deploy/Containerfile; its other target is `coordinator`.
 shop := "agg-order agg-stock policy-order-stock projector-stock-reservations"
 
 default:
@@ -23,7 +24,7 @@ tag:
 
 # CARGO_BUILD_JOBS is the caller's; another number of jobs builds all again. A tree
 # whose Cargo.lock names a local checkout is refused: no image can hold that.
-# Build the example shop's images, ghcr.io/angzarr-io/angzarr-shop-<component>.
+# Build the images: ghcr.io/angzarr-io/angzarr-coordinator, and the example shop's, angzarr-shop-<component>.
 [no-exit-message]
 images:
     #!/usr/bin/env bash
@@ -34,14 +35,14 @@ images:
         exit 1
     fi
     tag=$(just deploy::tag)
-    for component in {{shop}}; do
-        just _run "deploy-image-$component" "{{engine}}, $tag" cargo \
-            '{{engine}}' build --file deploy/Containerfile --target "$component" \
+    for target in coordinator {{prepend("shop-", shop)}}; do
+        just _run "deploy-image-$target" "{{engine}}, $tag" cargo \
+            '{{engine}}' build --file deploy/Containerfile --target "$target" \
             ${CARGO_BUILD_JOBS:+--build-arg "CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS"} \
             --label "org.opencontainers.image.version=$tag" \
             --label "org.opencontainers.image.revision=$(git rev-parse HEAD)" \
             --label org.opencontainers.image.source=https://github.com/angzarr-io/angzarr \
-            --tag "ghcr.io/angzarr-io/angzarr-shop-$component:$tag" .
+            --tag "ghcr.io/angzarr-io/angzarr-$target:$tag" .
     done
 
 # Run each image as its pod does, and ask it over its socket what it is.
@@ -68,7 +69,7 @@ up:
 down:
     @just _run deploy-down '{{engine}}' cargo {{TOP}}/scripts/deploy-cluster.sh '{{engine}}' down
 
-# Load the example shop's images into the cluster, built first.
+# Load the images into the cluster, built first.
 [no-exit-message]
 load: images
     #!/usr/bin/env bash
@@ -76,10 +77,10 @@ load: images
     cd '{{TOP}}'
     tag=$(just deploy::tag)
     images=()
-    for component in {{shop}}; do images+=("ghcr.io/angzarr-io/angzarr-shop-$component:$tag"); done
-    exec just _run deploy-load '{{engine}}, {{shop}}' cargo scripts/deploy-cluster.sh '{{engine}}' load "${images[@]}"
+    for target in coordinator {{prepend("shop-", shop)}}; do images+=("ghcr.io/angzarr-io/angzarr-$target:$tag"); done
+    exec just _run deploy-load "{{engine}}, $tag" cargo scripts/deploy-cluster.sh '{{engine}}' load "${images[@]}"
 
-# deploy/cluster/*.yaml, from their plain images, nothing kept. For tests alone.
+# deploy/cluster/servers/*.yaml, from their plain images, nothing kept. For tests alone.
 # Run Postgres, NATS and RabbitMQ in the cluster.
 [no-exit-message]
 services:
@@ -90,9 +91,9 @@ _services:
     set -euo pipefail
     cd '{{TOP}}'
     cluster() { scripts/deploy-cluster.sh '{{engine}}' "$@"; }
-    mapfile -t images < <(sed -n 's/^ *image: //p' deploy/cluster/*.yaml)
+    mapfile -t images < <(sed -n 's/^ *image: //p' deploy/cluster/servers/*.yaml)
     cluster load "${images[@]}"
-    for manifest in deploy/cluster/*.yaml; do cluster run kubectl apply --filename "$manifest"; done
+    for manifest in deploy/cluster/servers/*.yaml; do cluster run kubectl apply --filename "$manifest"; done
     for service in postgres nats rabbitmq; do
         cluster run kubectl rollout status --timeout 180s "statefulset/$service"
     done
@@ -111,10 +112,17 @@ in-cluster +command:
 
 # Needs Helm alone, no cluster: lint, the rendered pods against the kept copies in
 # deploy/rendered/ (ANGZARR_BLESS=1 writes them), the values that must be refused.
+# Without Helm it says so and passes, but in CI (`CI` is set) it fails.
 # Check the chart.
 [no-exit-message]
 chart:
-    @just _run deploy-chart 'deploy/chart' cargo {{TOP}}/scripts/deploy-chart.sh
+    #!/usr/bin/env bash
+    set -euo pipefail
+    if [ -z "${CI:-}" ] && ! command -v "${HELM:-helm}" > /dev/null; then
+        echo 'skip deploy-chart: Helm is not installed, so the chart was not checked (Helm 3.19 or 4: https://helm.sh/docs/intro/install)'
+        exit 0
+    fi
+    exec just _run deploy-chart 'deploy/chart' cargo {{TOP}}/scripts/deploy-chart.sh
 
 # Have the cluster check what the chart renders, and make none of it.
 [no-exit-message]
@@ -122,9 +130,25 @@ chart-test:
     @just _run deploy-chart-test '{{engine}}' cargo \
         {{TOP}}/scripts/deploy-cluster.sh '{{engine}}' run {{TOP}}/scripts/deploy-chart-test.sh
 
+# Over NATS, then over RabbitMQ, or over the one named. Needs `up`, `load`, `services`.
+# Run the example shop in the cluster, each step told in a line.
+[no-exit-message]
+slice-test *buses: (_require-nextest)
+    #!/usr/bin/env bash
+    set -euo pipefail
+    cd '{{TOP}}'
+    rc=0
+    just _run deploy-slice-test '{{engine}}' tests \
+        scripts/deploy-slice-test.sh '{{engine}}' "$(just deploy::tag)" {{buses}} || rc=$?
+    [ "$rc" -ne 0 ] || grep '^step ' "${GATE_LOG_DIR:-target/logs}/deploy-slice-test.log"
+    exit "$rc"
+
+_require-nextest:
+    @command -v cargo-nextest > /dev/null || { echo 'FAIL deploy-slice-test: cargo-nextest is not installed' >&2; exit 1; }
+
 # With podman, then with CONTAINER_ENGINE=docker, it is what a change to deploy/ is
 # tried with. The cluster is taken down whatever the outcome.
-# Test all of it: the images, a cluster, its services and the chart.
+# Test all of it: the images, a cluster, its services, the chart and the shop.
 [no-exit-message]
 test: chart images-test
     #!/usr/bin/env bash
@@ -135,3 +159,4 @@ test: chart images-test
     just deploy::services
     just deploy::services-test
     just deploy::chart-test
+    just deploy::slice-test

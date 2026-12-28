@@ -22,7 +22,8 @@
 //! goes on with the same ones.
 //!
 //! A try that fails is followed by the next after a pause that grows
-//! ([`Attach::retry_on`]). Each is logged; once the pauses have stopped growing,
+//! ([`Attach::retry_on`]). Each is logged, before the process has ever been there at
+//! info, for a sidecar starts first; once the pauses have stopped growing,
 //! the quick tries are spent, and each one that fails is an alert (C-0566).
 //!
 //! **One channel is one connection.** A tonic channel dials again by itself,
@@ -40,6 +41,7 @@ use std::time::Duration;
 use angzarr_coordinator::angzarr_coordinator_base::DiagnosticToWire;
 use angzarr_coordinator_grpc::Keepalive;
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
+use angzarr_embedded::log::NotDescribed;
 use angzarr_embedded::{Backoff, Misconfigured, SignedDuration, Spawn, Time, TimeLimit};
 use angzarr_proto::v1::{self as pb, component_descriptor::Kind, RuntimeCondition};
 use tokio::sync::oneshot;
@@ -305,7 +307,7 @@ impl Keeper {
         let (channel, ended, descriptor) = match self.described().await {
             Ok(described) => described,
             Err(error) => {
-                self.not_described(failing, &error).await;
+                self.not_described(failing, up.is_some(), &error).await;
                 return failing;
             }
         };
@@ -369,11 +371,17 @@ impl Keeper {
     }
 
     /// The `failed`th try in a row, which failed: an alert once the quick tries
-    /// are spent, when the pause before it was one of the longest.
-    async fn not_described(&self, failed: u32, error: &HostError) {
+    /// are spent, when the pause before it was one of the longest. A process that is
+    /// not there before it has ever been, `first`, is one still to come.
+    async fn not_described(&self, failed: u32, first: bool, error: &HostError) {
         let alert = failed >= 2 && self.retry.base(failed - 2) >= self.retry.max;
         let place = self.place.to_string();
-        angzarr_embedded::log::not_described((self.component.get(), &place), failed, alert, error);
+        let level = match error {
+            _ if alert => NotDescribed::Alert,
+            HostError::DescribeUnreached { .. } if first => NotDescribed::StillToCome,
+            _ => NotDescribed::Away,
+        };
+        angzarr_embedded::log::not_described((self.component.get(), &place), failed, level, error);
         self.unregistered(Some(error));
         self.told(SupervisorEvent::NotDescribed { error, alert })
             .await;

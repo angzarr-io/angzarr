@@ -971,36 +971,46 @@ pub fn child_relaunch_failed(component: &str, failed: u32, failure: &dyn Diagnos
     );
 }
 
+/// How [`not_described`] is told.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotDescribed {
+    /// Nothing serves there yet, and nothing has: how every pod starts, whose sidecar
+    /// comes first. At info.
+    StillToCome,
+    /// One of the quick tries: at warn.
+    Away,
+    /// The quick tries are spent: at error, an alert.
+    Alert,
+}
+
 /// The business process at `place`, of `component`, that something else runs: the
-/// `failed`th try in a row to have it described, `failure` the host's, under
-/// [`CHILD`]; at error, an `alert`, once the quick tries are spent, else at warn.
+/// `failed`th try in a row to have it described, `failure` the host's, at `level`
+/// under [`CHILD`].
 pub fn not_described(
     (component, place): (&str, &str),
     failed: u32,
-    alert: bool,
+    level: NotDescribed,
     failure: &dyn Diagnostic,
 ) {
     let reason = failure.code();
     let said = "a business process did not describe itself: it is given no work, and asked again";
-    match alert {
-        true => tracing::error!(
-            target: CHILD,
-            component = %component,
-            process = %place,
-            failed_in_a_row = failed,
-            reason = %reason,
-            error = %failure,
-            "{said}",
-        ),
-        false => tracing::warn!(
-            target: CHILD,
-            component = %component,
-            process = %place,
-            failed_in_a_row = failed,
-            reason = %reason,
-            error = %failure,
-            "{said}",
-        ),
+    macro_rules! say {
+        ($at:ident) => {
+            tracing::$at!(
+                target: CHILD,
+                component = %component,
+                process = %place,
+                failed_in_a_row = failed,
+                reason = %reason,
+                error = %failure,
+                "{said}",
+            )
+        };
+    }
+    match level {
+        NotDescribed::StillToCome => say!(info),
+        NotDescribed::Away => say!(warn),
+        NotDescribed::Alert => say!(error),
     }
 }
 

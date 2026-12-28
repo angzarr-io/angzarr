@@ -29,6 +29,7 @@ fn what_is_not_set_has_the_common_value() {
     assert_eq!(settings.place.to_string(), "/run/angzarr/component.sock");
     assert_eq!(settings.listen, "0.0.0.0:50051".parse().unwrap());
     assert_eq!(settings.management, "0.0.0.0:50052".parse().unwrap());
+    assert_eq!(settings.drained, "0.0.0.0:50053".parse().unwrap());
     assert_eq!(settings.store.connections, 10);
     assert_eq!(settings.bus.kind, BusKind::Nats);
     assert_eq!(settings.bus.name, "angzarr");
@@ -47,6 +48,7 @@ fn everything_can_be_set() {
         (name::STORE_CONNECTIONS, "3"),
         (name::LISTEN, "[::1]:1"),
         (name::MANAGEMENT_LISTEN, "127.0.0.1:2"),
+        (name::DRAINED_LISTEN, "127.0.0.1:3"),
         (name::LOGIC_WITHIN, "2m"),
         (name::STOP_WITHIN, "1m 5s"),
         (name::LOG, "debug"),
@@ -58,6 +60,7 @@ fn everything_can_be_set() {
     assert_eq!(settings.store.connections, 3);
     assert_eq!(settings.listen, "[::1]:1".parse().unwrap());
     assert_eq!(settings.management, "127.0.0.1:2".parse().unwrap());
+    assert_eq!(settings.drained, "127.0.0.1:3".parse().unwrap());
     assert_eq!(settings.logic_within, Duration::from_secs(120));
     assert_eq!(settings.stop_within, Duration::from_secs(65));
     assert_eq!(

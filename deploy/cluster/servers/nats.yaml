@@ -1,5 +1,5 @@
 # For tests alone: one NATS with JetStream from its plain image, its streams gone
-# with the pod.
+# with the cluster.
 apiVersion: v1
 kind: Service
 metadata:
@@ -50,6 +50,12 @@ spec:
           volumeMounts:
             - name: data
               mountPath: /data
-      volumes:
-        - name: data
-          emptyDir: {}
+  # Over a stop, which a test makes: it is gone with the cluster.
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests:
+            storage: 1Gi

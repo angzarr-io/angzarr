@@ -10,11 +10,21 @@ use angzarr_embedded::v1::Uuid;
 use angzarr_embedded_host::{RemoteCoordinator, TokioTime};
 use std::sync::Arc;
 
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::TcpStream;
+
 use crate::program::{COORDINATOR, Lines, Program, channel, free, health, until};
 
-/// A coordinator told of places where nothing is, and its two ports.
-fn alone(lines: &Lines) -> (Program, SocketAddr, SocketAddr) {
-    let (ordinary, management) = (free(), free());
+/// A coordinator told of places where nothing is, and its ports.
+struct Alone {
+    program: Program,
+    ordinary: SocketAddr,
+    management: SocketAddr,
+    drained: SocketAddr,
+}
+
+fn alone(lines: &Lines) -> Alone {
+    let (ordinary, management, drained) = (free(), free(), free());
     let mut command = Command::new(COORDINATOR);
     command
         .env("ANGZARR_SOCKET", "/nowhere/component.sock")
@@ -24,8 +34,14 @@ fn alone(lines: &Lines) -> (Program, SocketAddr, SocketAddr) {
         )
         .env("ANGZARR_EVENT_BUS_URL", format!("nats://{}", free()))
         .env("ANGZARR_LISTEN", ordinary.to_string())
-        .env("ANGZARR_MANAGEMENT_LISTEN", management.to_string());
-    (Program::started(&mut command, lines), ordinary, management)
+        .env("ANGZARR_MANAGEMENT_LISTEN", management.to_string())
+        .env("ANGZARR_DRAINED_LISTEN", drained.to_string());
+    Alone {
+        program: Program::started(&mut command, lines),
+        ordinary,
+        management,
+        drained,
+    }
 }
 
 /// Why: an operator who has set nothing yet, or something wrong, reads in the log all
@@ -59,7 +75,12 @@ async fn a_program_told_too_little_says_all_that_is_missing_and_ends() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_coordinator_without_anything_is_alive_and_not_ready() {
     let lines = Lines::default();
-    let (program, ordinary, management) = alone(&lines);
+    let Alone {
+        program,
+        ordinary,
+        management,
+        ..
+    } = alone(&lines);
     let alive = until("it is alive", async || {
         health(management, "angzarr-liveness").await
     });
@@ -85,22 +106,50 @@ async fn a_coordinator_without_anything_is_alive_and_not_ready() {
 
 /// Why: a `preStop` hook hands off the coordinator's work while the business process
 /// still runs. The coordinator stops, and the hook ends then; the program stays, for a
-/// container that ends during its hook is a failed one, until it is told to go.
+/// container that ends during its hook is a failed one, until it is told to go. The
+/// business process's own hook asks when that is, before or after: it must hold the
+/// process neither shorter than the coordinator needs it nor any longer.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_drained_coordinator_stays_until_it_is_told_to_go() {
     let lines = Lines::default();
-    let (mut program, _, management) = alone(&lines);
+    let Alone {
+        mut program,
+        management,
+        drained,
+        ..
+    } = alone(&lines);
     until("it is alive", async || {
         health(management, "angzarr-liveness").await
     })
     .await;
+    let mut waiting = asked(drained).await;
+    let early = tokio::time::timeout(Duration::from_millis(300), answer(&mut waiting)).await;
+    assert!(early.is_err(), "told before it is drained: {early:?}");
     let mut drain = Command::new(COORDINATOR);
     drain.args(["drain", &program.id().to_string()]);
     drain.env("ANGZARR_MANAGEMENT_LISTEN", management.to_string());
     let mut drain = Program::started(&mut drain, &lines);
     assert!(drain.ended().await.success());
     assert_eq!(health(management, "angzarr-liveness").await, None);
+    assert!(answer(&mut waiting).await.starts_with("HTTP/1.1 200 "));
+    let mut late = asked(drained).await;
+    assert!(answer(&mut late).await.starts_with("HTTP/1.1 200 "));
     let stayed = tokio::time::timeout(Duration::from_millis(300), program.ended()).await;
     assert!(stayed.is_err(), "it has ended");
     assert!(program.terminated().await.success());
+}
+
+/// What the business process's `preStop` hook asks at `drained`.
+async fn asked(drained: SocketAddr) -> TcpStream {
+    let mut asking = TcpStream::connect(drained).await.expect("it listens");
+    let request = format!("GET /drained HTTP/1.1\r\nHost: {drained}\r\n\r\n");
+    asking.write_all(request.as_bytes()).await.expect("sent");
+    asking
+}
+
+/// All that it is answered.
+async fn answer(asking: &mut TcpStream) -> String {
+    let mut answer = String::new();
+    asking.read_to_string(&mut answer).await.expect("read");
+    answer
 }

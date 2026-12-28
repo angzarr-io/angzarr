@@ -17,8 +17,10 @@ doc = false
 # `server`: the shop as real programs over Postgres and both brokers (tests/it),
 # off by default so that `just test` needs no container engine;
 # `just test-coordinator` starts the servers and turns it on.
+# `cluster`: the shop's pods in the test cluster, which `just deploy::slice-test` runs.
 [features]
 server = []
+cluster = []
 
 [dependencies]
 # The shell around a component: App, the process attached to, the clients of other
@@ -53,7 +55,7 @@ coded-diagnostic.workspace = true
 # The signal that `drain` sends to the program.
 libc.workspace = true
 # The program's own runtime, its signals and its tasks.
-tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal", "sync"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync"] }
 # The channels to other coordinators.
 tonic = { version = "0.14", default-features = false, features = ["channel", "codegen"] }
 # What the libraries log, written to stderr by the program (src/lines.rs).

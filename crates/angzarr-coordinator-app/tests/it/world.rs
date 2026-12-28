@@ -5,24 +5,13 @@ use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::process::Command;
-use std::sync::Arc;
 use std::time::Duration;
 
-use angzarr_component_serve_app::domain::{AggregateRoot as _, OrderClient, OrderRoot, StockClient};
-use angzarr_embedded::angzarr_ports::EventRead as _;
-use angzarr_embedded::angzarr_proto_transport_distributed::v1::GetComponentReadinessRequest;
-use angzarr_embedded::angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_client::CommandHandlerCoordinatorServiceClient;
-use angzarr_embedded::angzarr_proto_transport_distributed::v1::readiness_admin_service_client::ReadinessAdminServiceClient;
-use angzarr_embedded::angzarr_router::page_event;
-use angzarr_embedded::v1::{Cover, ReadinessCondition, Uuid};
-use angzarr_embedded::{StreamRef, type_name};
-use angzarr_embedded_host::{RemoteCoordinator, TokioTime};
 use angzarr_store_postgres::sqlx::{self, Connection as _, PgConnection};
-use angzarr_store_remote::RemoteStore;
 use test_dir::TestDir;
-use tonic::transport::Channel;
 
-use crate::program::{COORDINATOR, Lines, Program, channel, free, health, until};
+use crate::callers::{Callers, fed, given};
+use crate::program::{COORDINATOR, Lines, Program, free, health, until};
 
 /// The shop's components: each its name, and its program's.
 const COMPONENTS: [(&str, &str); 4] = [
@@ -34,12 +23,6 @@ const COMPONENTS: [(&str, &str); 4] = [
         "projector-stock-reservations",
     ),
 ];
-
-/// What the recipe tells the tests.
-pub fn given(name: &str) -> String {
-    let name = format!("ANGZARR_TEST_{name}");
-    std::env::var(&name).unwrap_or_else(|_| panic!("{name}: run by `just test-coordinator`"))
-}
 
 /// The broker, which a test can stop and start where it was.
 pub enum Broker {
@@ -132,16 +115,8 @@ pub struct World {
     pairs: BTreeMap<&'static str, Pair>,
     /// What the projector wrote, in all its runs.
     pub written: Lines,
-    customers: Customers,
-    stock: Channel,
-}
-
-/// Who orders.
-#[derive(Clone)]
-pub struct Customers(Channel);
-
-fn id(n: u8) -> Uuid {
-    Uuid::from_bytes([n; 16])
+    /// Who orders, and brings stock.
+    pub callers: Callers,
 }
 
 impl World {
@@ -163,8 +138,7 @@ impl World {
             places,
             pairs: BTreeMap::new(),
             written: Lines::default(),
-            customers: Customers(channel(orders)),
-            stock: channel(stock),
+            callers: Callers::at(orders, stock),
         };
         for (component, _) in COMPONENTS {
             let mut migrate = world.coordinator(component);
@@ -188,7 +162,9 @@ impl World {
             .env("ANGZARR_EVENT_BUS_URL", self.broker.url())
             .env("ANGZARR_EVENT_BUS_NAME", "shop")
             .env("ANGZARR_LISTEN", place.ordinary.to_string())
-            .env("ANGZARR_MANAGEMENT_LISTEN", place.management.to_string());
+            .env("ANGZARR_MANAGEMENT_LISTEN", place.management.to_string())
+            // Nobody waits here: a port that is anyone's.
+            .env("ANGZARR_DRAINED_LISTEN", "127.0.0.1:0");
         for aggregate in ["order", "stock"] {
             let own = aggregate.to_ascii_uppercase();
             let address = format!("http://{}", self.places[aggregate].ordinary);
@@ -225,14 +201,19 @@ impl World {
         self.pairs.remove(component).expect("it runs");
     }
 
+    /// `component`'s coordinator told by its hook that its pod is to end.
+    pub fn draining(&self, component: &str) -> Program {
+        let mut drain = self.coordinator(component);
+        drain.args(["drain", &self.pairs[component].coordinator.id().to_string()]);
+        Program::started(&mut drain, &Lines::default())
+    }
+
     /// `component`'s pod told to stop, as Kubernetes does: its coordinator drained by
     /// its hook, then the business process ended, and the sidecar last.
     pub async fn stop(&mut self, component: &str) {
+        let drained = self.draining(component).ended().await;
+        assert!(drained.success(), "{component} is drained");
         let pair = self.pairs.remove(component).expect("it runs");
-        let mut drain = self.coordinator(component);
-        drain.args(["drain", &pair.coordinator.id().to_string()]);
-        let mut drain = Program::started(&mut drain, &Lines::default());
-        assert!(drain.ended().await.success(), "{component} is drained");
         assert!(
             pair.process.terminated().await.success(),
             "{component}'s process"
@@ -256,42 +237,6 @@ impl World {
             })
             .await;
         }
-    }
-
-    /// The stock receives `quantity` of `item`.
-    pub async fn receives(&self, item: &str, quantity: u32) {
-        let received = until("stock is received", async || {
-            let stock = StockClient::new(sent_over("stock", &self.stock));
-            let call = stock.receive_stock().item(item).quantity(quantity);
-            call.send(id(255), ANSWERED).await.ok()
-        });
-        received.await;
-    }
-
-    pub fn customers(&self) -> Customers {
-        self.customers.clone()
-    }
-
-    pub async fn orders(&self, n: u8, item: &str, quantity: u32) {
-        self.customers.orders(n, item, quantity).await;
-    }
-
-    /// The names of order `n`'s events; none while its coordinator is away.
-    pub async fn events(&self, n: u8) -> Option<Vec<String>> {
-        let cover = Cover {
-            aggregate: "order".to_string(),
-            root: Some(id(n)),
-            edition: None,
-        };
-        let stream = StreamRef::try_from(&cover).expect("a stream");
-        let store = RemoteStore::new(self.customers.0.clone());
-        let read = store.read(stream, 0, None).await.ok()?;
-        let events = read.pages.iter().filter_map(page_event);
-        Some(
-            events
-                .map(|event| type_name(&event.type_url).to_string())
-                .collect(),
-        )
     }
 
     /// The projector's lines of `item`, each its quantity, in order of quantity, once
@@ -322,36 +267,4 @@ impl World {
             self.stop(component).await;
         }
     }
-}
-
-impl Customers {
-    /// Order `n`, of `quantity` of `item`, sent under one id until it is accepted.
-    pub async fn orders(&self, n: u8, item: &str, quantity: u32) {
-        let accepted = until("an order is accepted", async || {
-            let orders = OrderClient::new(sent_over("order", &self.0));
-            let call = orders.place_order(OrderRoot::of(id(n)));
-            let sent = call.item(item).quantity(quantity).send(id(n), ANSWERED);
-            sent.await.ok()
-        });
-        accepted.await;
-    }
-}
-
-/// How long one try of a call is waited for.
-const ANSWERED: Duration = Duration::from_secs(5);
-
-fn sent_over(aggregate: &str, channel: &Channel) -> RemoteCoordinator<Channel> {
-    let client = CommandHandlerCoordinatorServiceClient::new(channel.clone());
-    RemoteCoordinator::new(aggregate, client, Arc::new(TokioTime::new()))
-}
-
-/// Whether the coordinator at `at` has its broker's feed for `component`.
-async fn fed(at: SocketAddr, component: &str) -> Option<()> {
-    let request = GetComponentReadinessRequest {
-        component: component.to_string(),
-    };
-    let mut admin = ReadinessAdminServiceClient::new(channel(at));
-    let stands = admin.get_component_readiness(request).await.ok()?;
-    let away = i32::from(ReadinessCondition::Disconnected);
-    (!stands.into_inner().conditions.contains(&away)).then_some(())
 }

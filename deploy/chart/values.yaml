@@ -27,8 +27,9 @@ eventBusSecret: event-bus
 # release of angzarr says so.
 migrate: false
 
-# How long a pod that is to end has for the work under way. Its program is kept that
-# long, needed or not, so that the coordinator can finish with it.
+# The longest that the work under way may take when a pod is to end. One that has
+# none ends at once, an aggregate's after the 3 s in which Kubernetes may still send
+# it calls.
 stopSeconds: 20
 
 # What each program asks for, unless its component says otherwise.

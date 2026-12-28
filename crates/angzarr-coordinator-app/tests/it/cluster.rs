@@ -1,0 +1,383 @@
+//! The first slice: the shop's four pods in Kubernetes, made by the chart, over the
+//! broker that `just deploy::slice-test` names. What `shop` shows of the programs is
+//! shown here of their pods: that Kubernetes and the chart start them, end them and
+//! replace them so that nothing is lost. Each step prints a line that says what it
+//! showed.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::SocketAddr;
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use crate::callers::{Callers, dead_letters, fed, given};
+use crate::program::{Lines, Program, until};
+
+const PLACED: &str = "shop.v1.OrderPlaced";
+const SHORT: &str = "shop.v1.OrderShort";
+const POLICY: &str = "policy-order-stock";
+const PROJECTOR: &str = "projector-stock-reservations";
+
+/// `kubectl` in the shop's namespace, or in that of the servers.
+fn kubectl(namespace: &str, arguments: &[&str]) -> String {
+    let asked = Command::new("kubectl")
+        .args(["--namespace", namespace])
+        .args(arguments)
+        .stderr(Stdio::inherit())
+        .output()
+        .expect("kubectl runs");
+    assert!(asked.status.success(), "kubectl {arguments:?}");
+    String::from_utf8(asked.stdout).expect("text")
+}
+
+/// The pods of `app` that are not told to end, each once its containers run.
+fn pods(namespace: &str, app: &str) -> BTreeSet<String> {
+    let of = format!("app.kubernetes.io/name={app}");
+    let what = "jsonpath={range .items[*]}{.metadata.name} {.metadata.deletionTimestamp} \
+                {.status.containerStatuses[0].state.running.startedAt}{\"\\n\"}{end}";
+    let listed = kubectl(namespace, &["get", "pods", "--selector", &of, "-o", what]);
+    let running = listed.lines().filter_map(|line| {
+        let mut parts = line.split(' ');
+        let name = parts.next()?;
+        let (ending, started) = (parts.next()?, parts.next()?);
+        (ending.is_empty() && !started.is_empty()).then(|| name.to_string())
+    });
+    running.collect()
+}
+
+/// `resource`, of `app`, brought to `copies`, and no pod left if that is none.
+async fn scaled(namespace: &str, resource: &str, copies: u8) {
+    let copies = copies.to_string();
+    kubectl(namespace, &["scale", resource, "--replicas", &copies]);
+    if copies != "0" {
+        kubectl(
+            namespace,
+            &["rollout", "status", resource, "--timeout", "90s"],
+        );
+        return;
+    }
+    let app = resource.split('/').next_back().expect("a name");
+    let of = format!("app.kubernetes.io/name={app}");
+    until(&format!("{app} is gone"), async || {
+        let left = kubectl(namespace, &["get", "pods", "--selector", &of, "-o", "name"]);
+        left.trim().is_empty().then_some(())
+    })
+    .await;
+}
+
+/// What the projector's pods write, each followed from its first line on.
+struct Written {
+    lines: Lines,
+    over: Arc<AtomicBool>,
+}
+
+impl Written {
+    fn followed() -> Written {
+        let written = Written {
+            lines: Lines::default(),
+            over: Arc::default(),
+        };
+        let (lines, over) = (written.lines.clone(), Arc::clone(&written.over));
+        std::thread::spawn(move || {
+            let mut followed = BTreeMap::new();
+            while !over.load(Ordering::Relaxed) {
+                for pod in pods("shop", PROJECTOR) {
+                    (followed.entry(pod)).or_insert_with_key(|pod| following(pod, &lines));
+                }
+                std::thread::sleep(Duration::from_millis(300));
+            }
+        });
+        written
+    }
+
+    /// The quantities of `item` in the order they were written, a line that a second
+    /// copy of the projector wrote too, or one copy twice, counted once.
+    fn of(&self, item: &str) -> Vec<u32> {
+        let of = format!(" of {item}");
+        let mut lines = self.lines.all();
+        // Each begins with its time, on the one node's clock.
+        lines.sort();
+        let mut seen = BTreeSet::new();
+        let quantities = lines.iter().filter_map(|line| {
+            let (_, said) = line.split_once(" reserved ")?;
+            said.strip_suffix(&of)?.parse().ok()
+        });
+        quantities
+            .filter(|quantity| seen.insert(*quantity))
+            .collect()
+    }
+}
+
+impl Drop for Written {
+    fn drop(&mut self) {
+        self.over.store(true, Ordering::Relaxed);
+    }
+}
+
+fn following(pod: &str, lines: &Lines) -> Program {
+    let mut logs = Command::new("kubectl");
+    logs.args(["--namespace", "shop", "logs", "--follow", "--timestamps"]);
+    logs.args(["--container", "component", pod]);
+    Program::started(&mut logs, lines)
+}
+
+struct Cluster {
+    broker: String,
+    callers: Callers,
+    policy: SocketAddr,
+    projector: SocketAddr,
+    written: Written,
+    began: Instant,
+}
+
+impl Cluster {
+    async fn open() -> Cluster {
+        let at = |name| given(name).parse().expect("an address");
+        let cluster = Cluster {
+            broker: given("BUS"),
+            callers: Callers::at(at("ORDER_CALLS"), at("STOCK_CALLS")),
+            policy: at("POLICY_MANAGEMENT"),
+            projector: at("PROJECTOR_MANAGEMENT"),
+            written: Written::followed(),
+            began: Instant::now(),
+        };
+        // What is published before a handler has its queue is not brought to it.
+        for (at, component) in [(cluster.policy, POLICY), (cluster.projector, PROJECTOR)] {
+            until("a handler is fed", async || fed(at, component).await).await;
+        }
+        cluster
+    }
+
+    /// Says what step `n` showed, and how long it took.
+    fn shown(&mut self, n: u8, what: &str) {
+        let took = self.began.elapsed().as_secs_f32();
+        println!("step {n} ({}, {took:.1}s): {what}", self.broker);
+        self.began = Instant::now();
+    }
+
+    /// The broker's own servers, stopped or started.
+    async fn broker_scaled(&self, copies: u8) {
+        scaled("default", &format!("statefulset/{}", self.broker), copies).await;
+    }
+
+    /// Waits until exactly `wanted` of `item` are reserved, each once, in whatever
+    /// order, and the projector has shown them in that of the stock's stream.
+    async fn reserved(&self, item: &str, wanted: &[u32]) {
+        let all = async || {
+            let reserved = self.callers.reservations(item).await?;
+            (reserved.len() >= wanted.len()).then_some(())
+        };
+        until(&format!("{} of {item} reserved", wanted.len()), all).await;
+        let shown = async || (self.written.of(item).len() >= wanted.len()).then_some(());
+        until(&format!("{} of {item} shown", wanted.len()), shown).await;
+        // Time for one too many.
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let stream = self.callers.reservations(item).await.expect("read");
+        assert_eq!(
+            self.written.of(item),
+            stream,
+            "{item} in its stream's order"
+        );
+        let (mut stream, mut wanted) = (stream, wanted.to_vec());
+        stream.sort_unstable();
+        wanted.sort_unstable();
+        assert_eq!(stream, wanted, "{item}, each once");
+    }
+
+    /// How long after a release its orders may take to be reserved. A copy that is
+    /// drained leaves nothing that waits for its broker to give it up. RabbitMQ brings
+    /// what met a stock that was away for a moment only after its queue's one delay, 72
+    /// seconds, if the copy that would have tried it again was replaced
+    /// (`angzarr_bus_rabbitmq::Settings::again_after`).
+    fn catches_up_within(&self) -> Duration {
+        match self.broker.as_str() {
+            "rabbitmq" => Duration::from_secs(90),
+            _ => Duration::from_secs(20),
+        }
+    }
+
+    /// No handler has given an event up, nor has the broker.
+    async fn no_dead_letter(&self) {
+        assert_eq!(dead_letters(self.policy, POLICY).await, 0);
+        assert_eq!(dead_letters(self.projector, PROJECTOR).await, 0);
+        if self.broker == "rabbitmq" {
+            let list = "exec rabbitmq-0 -- rabbitmqctl --quiet list_queues name messages";
+            let list: Vec<&str> = list.split(' ').collect();
+            let queues = kubectl("default", &list);
+            let mut dead = queues.lines().filter(|line| line.contains("dead-letters"));
+            let is_empty = |line: &str| line.split_whitespace().next_back() == Some("0");
+            assert!(dead.all(is_empty), "{queues}");
+        }
+    }
+}
+
+/// Why: whoever runs angzarr puts his application into Kubernetes with the chart, and
+/// machines die there, brokers stop and releases are made while customers order. The
+/// business must see none of it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_shop_runs_in_kubernetes() {
+    let mut cluster = Cluster::open().await;
+    an_order_is_reserved(&mut cluster).await;
+    a_short_order_is_told(&mut cluster).await;
+    a_killed_policy_handles_each_order_once(&mut cluster).await;
+    an_order_waits_for_the_broker(&mut cluster).await;
+    a_release_under_load_loses_nothing(&mut cluster).await;
+    an_order_waits_for_the_stock(&mut cluster).await;
+}
+
+async fn an_order_is_reserved(cluster: &mut Cluster) {
+    cluster.callers.receives("lamp", 5).await;
+    cluster.callers.orders(1, "lamp", 3).await;
+    cluster.reserved("lamp", &[3]).await;
+    cluster.shown(
+        1,
+        "3 of 5 lamps ordered, and the projector shows them reserved",
+    );
+}
+
+async fn a_short_order_is_told(cluster: &mut Cluster) {
+    cluster.callers.orders(2, "lamp", 4).await;
+    let told = async || (cluster.callers.events(2).await).filter(|events| events.len() > 1);
+    assert_eq!(until("the order is told", told).await, [PLACED, SHORT]);
+    cluster.reserved("lamp", &[3]).await;
+    cluster.shown(
+        2,
+        "4 lamps ordered where 2 are left: the stock refuses, and the order's stream says so",
+    );
+}
+
+async fn a_killed_policy_handles_each_order_once(cluster: &mut Cluster) {
+    cluster.callers.receives("chair", 1000).await;
+    let before = pods("shop", POLICY);
+    for n in 11..=30 {
+        cluster.callers.orders(n, "chair", n).await;
+        if n == 20 {
+            let killed = ["delete", "pod", "--force", "--grace-period", "0"];
+            let selected = ["--selector", "app.kubernetes.io/name=policy-order-stock"];
+            kubectl("shop", &[&killed[..], &selected[..]].concat());
+        }
+    }
+    let wanted: Vec<u32> = (11..=30).collect();
+    cluster.reserved("chair", &wanted).await;
+    assert!(before.is_disjoint(&pods("shop", POLICY)), "it was killed");
+    cluster.no_dead_letter().await;
+    cluster.shown(
+        3,
+        "the policy's pod killed among 20 orders: another took over, each order reserved once",
+    );
+}
+
+async fn an_order_waits_for_the_broker(cluster: &mut Cluster) {
+    cluster.callers.receives("table", 1000).await;
+    cluster.broker_scaled(0).await;
+    cluster.callers.orders(31, "table", 7).await;
+    assert_eq!(cluster.callers.events(31).await.expect("read"), [PLACED]);
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let early = cluster.callers.reservations("table").await.expect("read");
+    assert!(early.is_empty(), "reserved without the broker");
+    cluster.broker_scaled(1).await;
+    cluster.reserved("table", &[7]).await;
+    cluster.no_dead_letter().await;
+    cluster.shown(
+        4,
+        "an order accepted while the broker was stopped, and reserved once it was back",
+    );
+}
+
+/// `helm upgrade`, which replaces every pod; whether it went well.
+fn released() -> bool {
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/deploy-shop.sh");
+    let release = Command::new(script).arg("upgrade").status();
+    release.expect("the script runs").success()
+}
+
+async fn a_release_under_load_loses_nothing(cluster: &mut Cluster) {
+    const ITEMS: [&str; 4] = ["sofa", "bench", "stool", "shelf"];
+    let components = ["agg-order", "agg-stock", POLICY, PROJECTOR];
+    let running = || components.map(|component| pods("shop", component));
+    let before = running();
+    for item in ITEMS {
+        cluster.callers.receives(item, 10_000_000).await;
+    }
+    let release = tokio::task::spawn_blocking(released);
+    // Orders before, all through, and after it.
+    let mut ordered: BTreeMap<&str, Vec<u32>> = BTreeMap::new();
+    let (mut n, mut after, mut longest) = (100, 0, Duration::ZERO);
+    while after < 20 {
+        let item = ITEMS[n as usize % ITEMS.len()];
+        let asked = Instant::now();
+        cluster.callers.orders(n, item, n).await;
+        longest = longest.max(asked.elapsed());
+        ordered.entry(item).or_default().push(n);
+        n += 1;
+        after += u32::from(release.is_finished());
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(release.await.expect("ran"), "the release went well");
+    let over = Instant::now();
+    for (item, wanted) in &ordered {
+        cluster.reserved(item, wanted).await;
+        for n in wanted {
+            assert_eq!(
+                cluster.callers.events(*n).await.expect("read"),
+                [PLACED],
+                "{n}"
+            );
+        }
+    }
+    for (before, after) in before.iter().zip(running()) {
+        assert!(
+            before.is_disjoint(&after),
+            "replaced: {before:?}, {after:?}"
+        );
+    }
+    cluster.no_dead_letter().await;
+    let caught_up = over.elapsed();
+    assert!(caught_up < cluster.catches_up_within(), "{caught_up:?}");
+    // A call that goes to a pod that is gone is not refused: it waits for a minute.
+    assert!(longest < Duration::from_secs(10), "one took {longest:?}");
+    let (count, longest) = (n - 100, longest.as_millis());
+    let caught_up = caught_up.as_secs();
+    cluster.shown(
+        5,
+        &format!(
+            "every pod replaced by a release under {count} orders, none of which waited longer \
+             than {longest} ms: all reserved within {caught_up}s of it, each once, every stream \
+             shown in its order, no dead letter"
+        ),
+    );
+}
+
+/// How many alerts of an event that waits the policy's coordinator has given.
+fn alerts() -> usize {
+    let container = ["--container", "coordinator"];
+    let log = ["logs", "deployment/policy-order-stock"];
+    let log = kubectl("shop", &[&log[..], &container[..]].concat());
+    let is_alert = |line: &&str| line.starts_with("ERROR") && line.contains("outcome=held");
+    log.lines().filter(is_alert).count()
+}
+
+async fn an_order_waits_for_the_stock(cluster: &mut Cluster) {
+    cluster.callers.receives("clock", 1000).await;
+    scaled("shop", "deployment/agg-stock", 0).await;
+    let (away, earlier) = (Instant::now(), alerts());
+    cluster.callers.orders(50, "clock", 9).await;
+    // One more alert than before says that the quick tries are spent.
+    let alerted = async || (alerts() > earlier).then_some(());
+    until("the policy's coordinator alerts", alerted).await;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    let away = away.elapsed().as_secs();
+    cluster.no_dead_letter().await;
+    assert_eq!(cluster.callers.events(50).await.expect("read"), [PLACED]);
+    scaled("shop", "deployment/agg-stock", 1).await;
+    cluster.reserved("clock", &[9]).await;
+    cluster.no_dead_letter().await;
+    cluster.shown(
+        6,
+        &format!(
+            "an order whose stock was away for {away}s, past the quick tries: it waited, was \
+             reserved once the stock was back, no dead letter"
+        ),
+    );
+}

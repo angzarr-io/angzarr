@@ -7,6 +7,7 @@
 #   scripts/deploy-cluster.sh <engine> load <image>...    from the engine's images
 #   scripts/deploy-cluster.sh <engine> down               all that `up` made
 #   scripts/deploy-cluster.sh <engine> run <command>...   with KUBECONFIG set
+#   scripts/deploy-cluster.sh <engine> at <node port>     its address on this machine
 set -euo pipefail
 cd "$(dirname "$0")/.."
 engine=$1 command=$2
@@ -23,7 +24,7 @@ export KUBECONFIG=$state/kubeconfig
 on=$(cat "$state/engine" 2> /dev/null || true)
 case "$command" in
     down) engine=${on:-$engine} ;;
-    load | run)
+    load | run | at)
         [ -n "$on" ] || { echo "No cluster of this worktree is up: run 'just deploy::up'." >&2; exit 1; }
         [ "$on" = "$engine" ] || { echo "The cluster is on $on, and this was asked with $engine: set CONTAINER_ENGINE=$on." >&2; exit 1; }
         ;;
@@ -47,7 +48,7 @@ case "$command" in
         ! there || { echo "Another worktree's cluster $name is up on $engine; one runs at a time." >&2; exit 1; }
         mkdir -p "$state"
         echo "$engine" > "$state/engine"
-        kind create cluster --name "$name" --image "$node" --kubeconfig "$KUBECONFIG" --wait 180s \
+        kind create cluster --name "$name" --image "$node" --config deploy/cluster/kind.yaml --kubeconfig "$KUBECONFIG" --wait 180s \
             || { "$0" "$engine" down; exit 1; }
         ;;
     load)
@@ -72,8 +73,9 @@ case "$command" in
         rm -rf "$state"
         ;;
     run) exec "$@" ;;
+    at) "$engine" port "$name-control-plane" "$1/tcp" ;;
     *)
-        echo "$command is none of up, load, down and run" >&2
+        echo "$command is none of up, load, down, run and at" >&2
         exit 2
         ;;
 esac

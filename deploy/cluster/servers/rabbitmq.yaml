@@ -1,4 +1,5 @@
-# For tests alone: one RabbitMQ from its plain image, its queues gone with the pod.
+# For tests alone: one RabbitMQ from its plain image, its queues gone with the
+# cluster.
 apiVersion: v1
 kind: Service
 metadata:
@@ -51,6 +52,12 @@ spec:
           volumeMounts:
             - name: data
               mountPath: /var/lib/rabbitmq
-      volumes:
-        - name: data
-          emptyDir: {}
+  # Over a stop, which a test makes: it is gone with the cluster.
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources:
+          requests:
+            storage: 1Gi

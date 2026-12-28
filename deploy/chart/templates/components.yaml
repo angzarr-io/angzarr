@@ -59,6 +59,8 @@ spec:
               containerPort: 50051
             - name: management
               containerPort: 50052
+            - name: drained
+              containerPort: 50053
           # Alive without the program, which starts only once this has.
           startupProbe:
             grpc:
@@ -102,9 +104,11 @@ spec:
             {{- end }}
           lifecycle:
             preStop:
-              # While the coordinator drains, which has begun at the same time.
-              sleep:
-                seconds: {{ $.Values.stopSeconds }}
+              # Answered by the coordinator once it is drained, which began at the
+              # same time: until then it may need the program.
+              httpGet:
+                port: 50053
+                path: /drained
           securityContext:
             {{- include "angzarr.containerSecurity" $ | nindent 12 }}
           resources:

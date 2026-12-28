@@ -15,9 +15,11 @@ use angzarr_store_postgres::PostgresStore;
 use angzarr_store_postgres::sqlx::postgres::PgPool;
 use coded_diagnostic::{Diagnostic, Report};
 use tokio::signal::unix::{SignalKind, signal};
-use tokio::sync::mpsc;
+use tokio::net::TcpListener;
+use tokio::sync::{mpsc, watch};
 
 use crate::bus::{self, Joined};
+use crate::drained;
 use crate::elsewhere::Elsewhere;
 use crate::error::AppError;
 use crate::not_yet::NotYet;
@@ -28,8 +30,19 @@ use crate::store;
 /// open then is told of its end.
 const LAST: Duration = Duration::from_secs(1);
 
+/// How long an aggregate that is drained still takes its callers' commands. Kubernetes
+/// sends calls to a pod for a moment after it began to end it; one sent to a pod that is
+/// gone already is not even refused, and its caller waits for over a minute.
+const STILL_CALLED: Duration = Duration::from_secs(3);
+
 /// An application of the one component.
 type Coordinator = Arc<App<Arc<PostgresStore>>>;
+
+/// The application started, and whether it has callers: an aggregate has.
+struct Started {
+    app: Coordinator,
+    is_called: bool,
+}
 
 fn report(error: impl Diagnostic) -> Report {
     Report::of(&error)
@@ -78,6 +91,7 @@ pub async fn run(settings: Settings) -> Result<(), Report> {
     let (rerouted, mut refused) = mpsc::unbounded_channel();
     let attach = attaching(&settings, &on, rerouted);
     let ports = ports(&settings, &on, &attach).await?;
+    let is_drained = drained_port(&settings).await?;
     let mut opened = Opened {
         pool: store::pool(&settings.store)?,
         joined: bus::joined(&settings.bus, on.time.clone()).await?,
@@ -90,21 +104,49 @@ pub async fn run(settings: Settings) -> Result<(), Report> {
         Some(refused) = refused.recv() => Ending::Failed(refused),
         Err(failed) = async {
             let started = started(&settings, &on, attach, &mut opened).await?;
-            served(&ports, coordinator.insert(started), &on)?;
+            served(&ports, &coordinator.insert(started).app, &on)?;
             std::future::pending::<Result<(), Report>>().await
         } => Ending::Failed(failed),
     };
+    let is_called = coordinator.as_ref().is_some_and(|on| on.is_called);
+    if is_called && matches!(ending, Ending::Drained) {
+        still_called(&*on.time, &mut terminated).await;
+    }
     let within = settings.stop_within;
-    stopped(coordinator.as_ref(), ports, opened, (within, &*on.time)).await;
+    stopped(
+        coordinator.as_ref().map(|on| &on.app),
+        ports,
+        opened,
+        (within, &*on.time),
+    )
+    .await;
     match ending {
         Ending::Terminated => Ok(()),
         Ending::Failed(why) => Err(why),
         Ending::Drained => {
             tracing::info!("drained");
+            is_drained.send_replace(true);
             terminated.await;
             Ok(())
         }
     }
+}
+
+/// The time in which calls may still come, or less if the program is told to stop.
+async fn still_called(time: &dyn Time, terminated: impl Future<Output = ()>) {
+    tokio::select! {
+        () = terminated => {}
+        () = time.sleep(STILL_CALLED) => {}
+    }
+}
+
+/// The port on which the business process's hook waits, answered once `true` is sent.
+async fn drained_port(settings: &Settings) -> Result<watch::Sender<bool>, Report> {
+    let waiting = TcpListener::bind(settings.drained).await;
+    let waiting = waiting.map_err(|error| report(AppError::system(&error)))?;
+    let (is_drained, seen) = watch::channel(false);
+    tokio::spawn(drained::told(waiting, seen));
+    Ok(is_drained)
 }
 
 /// The business process about to be attached to. One that comes back with other inputs
@@ -158,7 +200,7 @@ async fn started(
     on: &On,
     attach: Attach,
     opened: &mut Opened,
-) -> Result<Coordinator, Report> {
+) -> Result<Started, Report> {
     let store = store::opened(&opened.pool, &*on.time).await?;
     let host = attach.start().await.map_err(report)?;
     let mut registry = Registry::new();
@@ -192,7 +234,10 @@ async fn started(
     }
     let kind = angzarr_embedded::kind_of(&descriptor).as_str_name();
     tracing::info!(component = descriptor.name, kind, "started");
-    Ok(Arc::new(app))
+    Ok(Started {
+        app: Arc::new(app),
+        is_called: inputs.is_none(),
+    })
 }
 
 /// `app` served, on the connections that are open too: its component's callers on the

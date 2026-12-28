@@ -118,6 +118,8 @@ spec:
               containerPort: 50051
             - name: management
               containerPort: 50052
+            - name: drained
+              containerPort: 50053
           # Alive without the program, which starts only once this has.
           startupProbe:
             grpc:
@@ -165,9 +167,11 @@ spec:
               value: /run/angzarr/component/component.sock
           lifecycle:
             preStop:
-              # While the coordinator drains, which has begun at the same time.
-              sleep:
-                seconds: 45
+              # Answered by the coordinator once it is drained, which began at the
+              # same time: until then it may need the program.
+              httpGet:
+                port: 50053
+                path: /drained
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -256,6 +260,8 @@ spec:
               containerPort: 50051
             - name: management
               containerPort: 50052
+            - name: drained
+              containerPort: 50053
           # Alive without the program, which starts only once this has.
           startupProbe:
             grpc:
@@ -308,9 +314,11 @@ spec:
                   name: order-list
           lifecycle:
             preStop:
-              # While the coordinator drains, which has begun at the same time.
-              sleep:
-                seconds: 45
+              # Answered by the coordinator once it is drained, which began at the
+              # same time: until then it may need the program.
+              httpGet:
+                port: 50053
+                path: /drained
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
