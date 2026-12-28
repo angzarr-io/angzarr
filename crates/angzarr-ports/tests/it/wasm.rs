@@ -51,16 +51,21 @@ impl EventStore for RcStore {
 
     async fn open_streams(
         &self,
-        handler: &str,
-        hearers: &[angzarr_ports::Hearer<'_>],
+        hearer: &str,
         after: Option<StreamRef<'_>>,
         limit: usize,
     ) -> Result<Vec<(Cover, u64)>, StoreError> {
-        self.0.open_streams(handler, hearers, after, limit).await
+        self.0.open_streams(hearer, after, limit).await
     }
 
-    async fn clear_outbox(&self, hearers: &[angzarr_ports::Hearer<'_>]) -> Result<u64, StoreError> {
-        self.0.clear_outbox(hearers).await
+    async fn waiting(
+        &self,
+        stream: StreamRef<'_>,
+        hearer: &str,
+        from: u64,
+        limit: usize,
+    ) -> Result<Vec<u64>, StoreError> {
+        self.0.waiting(stream, hearer, from, limit).await
     }
 }
 

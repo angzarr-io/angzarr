@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use angzarr_ports::contract::{main_stream, mark, page};
+use angzarr_ports::contract::{heard, main_stream, mark, page};
 use angzarr_ports::{EventStore, Hearer, PositionKey, PositionStore, StreamRef, Write};
 use sqlx::Connection as _;
 
@@ -14,7 +14,7 @@ use crate::test_database::{database, open};
 const ACCOUNT: &str = "account";
 
 const A: Hearer<'static> = Hearer {
-    handler: "a",
+    name: "a",
     aggregate: ACCOUNT,
     from: None,
 };
@@ -26,7 +26,7 @@ fn key<'a>(handler: &'a str, stream: StreamRef<'a>) -> PositionKey<'a> {
 
 /// The streams open for A, each with the sequence after its last open event.
 async fn open_for_a(store: &SqliteStore) -> Vec<(angzarr_ports::angzarr_proto::v1::Cover, u64)> {
-    let open = store.open_streams(A.handler, &[A], None, 10).await;
+    let open = store.open_streams(A.name, None, 10).await;
     open.unwrap()
 }
 
@@ -36,13 +36,12 @@ async fn first_of(
     stream: StreamRef<'_>,
     beside: StreamRef<'_>,
 ) -> Result<angzarr_ports::Written, angzarr_ports::StoreError> {
-    let (pages, marks) = ([page(0, 1)], [mark(key(A.handler, beside), 0, 1)]);
+    let (pages, marks) = ([page(0, 1)], [mark(key(A.name, beside), 0, 1)]);
     let write = Write {
         marks: &marks,
-        hearers: &[A],
-        ..Write::append(A.handler, stream, 0, &pages)
+        ..Write::append(A.name, stream, 0, &pages)
     };
-    store.write(write).await
+    store.write(heard(write, &[A])).await
 }
 
 /// `sql` run on the file at `path`, past the store.
@@ -55,14 +54,14 @@ async fn run(path: &Path, sql: &'static str) {
     conn.close().await.unwrap();
 }
 
-/// S2 (STORE-KEEP-002, C-1802). Why: an event that lands without its row is one that a
-/// crash keeps from its handler for good, and a row without its event has a start look for
-/// what never was. SQLite refuses first at the row, then at a statement behind it.
+/// S2 (STORE-KEEP-002, C-1802). Why: an event that lands without its entry is one that a
+/// crash keeps from its handler for good, and an entry without its event has a start look for
+/// what never was. SQLite refuses first at the entry, then at a statement behind it.
 #[tokio::test]
-async fn a_statement_that_sqlite_refuses_leaves_neither_event_nor_row() {
+async fn a_statement_that_sqlite_refuses_leaves_neither_event_nor_entry() {
     let refusals = [
         (
-            "the row",
+            "the entry",
             "CREATE TRIGGER refuse BEFORE INSERT ON outbox \
              BEGIN SELECT RAISE(ABORT, 'refused here'); END",
         ),
@@ -88,10 +87,10 @@ async fn a_statement_that_sqlite_refuses_leaves_neither_event_nor_row() {
     }
 }
 
-/// S18 (STORE-KEEP-001). Why: a row that the program holds and the file does not is of
+/// S18 (STORE-KEEP-001). Why: an entry that the program holds and the file does not is of
 /// no use to the start after a crash.
 #[tokio::test]
-async fn a_row_is_there_when_the_file_is_opened_again() {
+async fn an_entry_is_there_when_the_file_is_opened_again() {
     let path = database();
     let (s, other) = (main_stream(ACCOUNT, 1), main_stream("ledger", 1));
     let store = open(&path).await.unwrap();
@@ -100,16 +99,16 @@ async fn a_row_is_there_when_the_file_is_opened_again() {
     drop(store);
     let store = open(&path).await.unwrap();
     assert_eq!(open_for_a(&store).await, [(s.to_cover(), 1)]);
-    assert_eq!(store.position(key(A.handler, s)).await, Ok(0));
+    assert_eq!(store.position(key(A.name, s)).await, Ok(0));
     store.close().await.unwrap();
 }
 
 /// S13 (STORE-DELETE-001, C-1548). Why: SQLite keeps a foreign key only on a connection
-/// that says so, and a host makes its own: a store that left the rows of a deleted stream
+/// that says so, and a host makes its own: a store that left the entries of a deleted stream
 /// to one would leave them there, for events that are gone.
 #[cfg(feature = "purge")]
 #[tokio::test]
-async fn a_purge_takes_the_rows_on_a_connection_that_keeps_no_foreign_key() {
+async fn a_purge_takes_the_entries_on_a_connection_that_keeps_no_foreign_key() {
     use angzarr_ports::{Export as _, ExportRow, Purge as _};
     let path = database();
     open(&path).await.unwrap().close().await.unwrap();
@@ -127,7 +126,7 @@ async fn a_purge_takes_the_rows_on_a_connection_that_keeps_no_foreign_key() {
         crate::Backups::Skip,
     ));
     let s = main_stream(ACCOUNT, 1);
-    let rows = async || {
+    let entries = async || {
         let exported = store.export().await.unwrap().into_iter();
         let rows = exported.filter_map(|row| match row {
             ExportRow::Outbox { sequence, .. } => Some(sequence),
@@ -136,16 +135,13 @@ async fn a_purge_takes_the_rows_on_a_connection_that_keeps_no_foreign_key() {
         rows.collect::<Vec<_>>()
     };
     let pages = [page(0, 1), page(1, 1), page(2, 1)];
-    let write = Write {
-        hearers: &[A],
-        ..Write::append(ACCOUNT, s, 0, &pages)
-    };
-    store.write(write).await.unwrap();
-    assert_eq!(rows().await, [0, 1, 2]);
+    let write = Write::append(ACCOUNT, s, 0, &pages);
+    store.write(heard(write, &[A])).await.unwrap();
+    assert_eq!(entries().await, [0, 1, 2]);
     store
         .purge(s, 3, &angzarr_ports::contract::deleting(), &[A])
         .await
         .unwrap();
-    assert_eq!(rows().await, [3]);
+    assert_eq!(entries().await, [3]);
     store.close().await.unwrap();
 }

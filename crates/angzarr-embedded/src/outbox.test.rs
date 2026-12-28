@@ -9,6 +9,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use angzarr_ports::contract::heard;
 use angzarr_ports::faulty::{At, FaultyStore};
 use angzarr_ports::{BoxFuture, EventStore as _, Hearer, StreamRef, Write};
 use angzarr_proto_transport_distributed::v1::{CatchUpBehind, CatchUpOutcome};
@@ -120,9 +121,9 @@ fn summed_by(projectors: &[&Summary]) -> World {
     World::new(registry, |settings| settings)
 }
 
-fn hearer(handler: &str) -> Hearer<'_> {
+fn hearer(name: &str) -> Hearer<'_> {
     Hearer {
-        handler,
+        name,
         aggregate: "account",
         from: None,
     }
@@ -148,11 +149,19 @@ async fn left(world: &World, stream: &Cover, count: u64, hearers: &[&str]) {
         })
         .collect();
     let hearers: Vec<_> = hearers.iter().map(|name| hearer(name)).collect();
-    let write = Write {
-        hearers: &hearers,
-        ..Write::append("account", at, head, &pages)
-    };
-    world.store.write(write).await.expect("saved");
+    let write = Write::append("account", at, head, &pages);
+    world
+        .store
+        .write(heard(write, &hearers))
+        .await
+        .expect("saved");
+}
+
+/// What waits for `name` on `stream`.
+async fn waits_for(world: &World, name: &str, stream: &Cover) -> Vec<u64> {
+    let at = StreamRef::try_from(stream).expect("a stream");
+    let left = world.store.waiting(at, name, 0, 1_000).await;
+    left.expect("read")
 }
 
 /// The accounts that wait, none of which is the one that the world's commands are
@@ -254,18 +263,21 @@ async fn a_handler_that_is_new_is_given_no_old_stream_and_none_is_listed() {
     assert_eq!(store.listings(), 0);
 }
 
-/// B7a (BUS-RUN-005, BUS-FEED-001). Why: an event is kept for a handler that is
-/// suspended, and is open for one that is new as well, which has no position there.
-/// It begins the stream at its first event: given the later one alone, it would
-/// have half a history for good.
+/// B7a (BUS-RUN-001, C-1478). Why: an entry is one handler's. One that waits for a
+/// suspended handler says nothing of another that is new, and must not have it begin an
+/// old stream at whatever moment it starts. The stream's next event does, from its first
+/// event on: given the later one alone, it would have half a history for good.
 #[tokio::test(start_paused = true)]
-async fn a_new_handler_begins_a_stream_that_waits_for_another_at_its_first_event() {
+async fn an_event_that_waits_for_a_suspended_handler_is_given_to_no_new_one() {
     let (view, policy) = (Scripted::default(), Scripted::default());
     let mut registry = registry();
     (registry.handler_projector(&["account"], View(view.clone()))).unwrap();
     registry.component_policy(Books(policy.clone())).unwrap();
     let world = World::new(registry, |settings| settings);
-    left(&world, &account(), 1, &[]).await;
+    world.commit(1).await;
+    crate::testing::mark(&*world.store, POLICY, key_of(&account()), 1)
+        .await
+        .unwrap();
     left(&world, &account(), 1, &[POLICY]).await;
     let suspended = angzarr_ports::Suspended {
         suspension: angzarr_ports::Suspension::of_handler(POLICY),
@@ -276,15 +288,99 @@ async fn a_new_handler_begins_a_stream_that_waits_for_another_at_its_first_event
         .unwrap();
     let handlers = world.running().await;
     handlers.quiet().await;
-    assert_eq!(view.handed(), [0, 1]);
+    assert_eq!(view.handed(), [0_u64; 0], "nothing waits for it");
     assert_eq!(policy.handed(), [0_u64; 0], "it stays suspended");
-    let asked = [hearer(POLICY)];
-    let open = world.store.open_streams(POLICY, &asked, None, 10);
-    assert_eq!(
-        open.await.unwrap(),
-        [(account(), 2)],
-        "and is owed it still"
-    );
+    assert_eq!(waits_for(&world, POLICY, &account()).await, [1]);
+
+    world.commit(3).await;
+    handlers.quiet().await;
+    assert_eq!(view.handed(), [0, 1, 2]);
+    assert_eq!(policy.handed(), [0_u64; 0]);
+    assert_eq!(waits_for(&world, POLICY, &account()).await, [1, 2]);
+}
+
+/// B23 (BUS-RUN-005). Why: two handlers that end one event at one moment each take their
+/// own entry. Had they one entry between them, each could see the other's still there and
+/// both leave it, for every start to read.
+#[tokio::test(start_paused = true)]
+async fn two_handlers_that_finish_one_event_at_once_leave_no_entry() {
+    let names = [PROJECTOR, "other-summary"];
+    let both = names.map(|name| Summary::named(name, 0, false));
+    let world = summed_by(&[&both[0], &both[1]]);
+    let handlers = world.running().await;
+    world.commit(1).await;
+    // Short of the limit that a projector is held to.
+    let waited = tokio::time::timeout(Duration::from_millis(1), handlers.quiet()).await;
+    assert!(waited.is_err());
+    for (name, one) in names.iter().zip(&both) {
+        assert_eq!(one.of(&account()), [0], "both have it in hand");
+        assert_eq!(waits_for(&world, name, &account()).await, [0]);
+    }
+    both.iter().for_each(Summary::goes_on);
+    handlers.quiet().await;
+    for name in names {
+        assert_eq!(world.position(name), 1);
+        assert_eq!(waits_for(&world, name, &account()).await, [0_u64; 0]);
+    }
+}
+
+/// B24 (BUS-RUN-005). Why: an operator who moves a policy's start time past what waits for
+/// it has said that it is not to act on that. It saves no position there, so the entries
+/// would stay, and every start would read them.
+#[tokio::test(start_paused = true)]
+async fn a_start_takes_the_entries_that_a_later_start_time_leaves_behind() {
+    let policy = Scripted::default();
+    let world = World::reacting_so(&policy, |settings| {
+        settings.component_handles_from(POLICY, crate::toys::at(100))
+    });
+    left(&world, &account(), 2, &[POLICY]).await;
+    assert_eq!(waits_for(&world, POLICY, &account()).await, [0, 1]);
+    let handlers = world.running().await;
+    handlers.quiet().await;
+    assert_eq!(policy.handed(), [0_u64; 0]);
+    assert_eq!(waits_for(&world, POLICY, &account()).await, [0_u64; 0]);
+    assert_eq!(world.position(POLICY), 0, "it has handled nothing");
+}
+
+/// B25 (BUS-RUN-005). Why: a release may leave a handler out and the next one bring it
+/// back. What waited for it is the only trace of what it missed: a start in between that
+/// took it away would lose that for good, and nobody would know.
+#[tokio::test(start_paused = true)]
+async fn a_handler_that_was_out_of_the_program_goes_on_where_it_was() {
+    let (stays, returns) = (Summary::free(PROJECTOR), Summary::free("other-summary"));
+    let without = summed_by(&[&stays]);
+    left(&without, &account(), 1, &["other-summary"]).await;
+    let handlers = without.running().await;
+    handlers.quiet().await;
+    handlers.shutdown(Duration::ZERO).await;
+    assert!(stays.handed().is_empty());
+    assert_eq!(waits_for(&without, "other-summary", &account()).await, [0]);
+
+    let mut again = summed_by(&[&stays, &returns]);
+    again.store = Arc::clone(&without.store);
+    let handlers = again.running().await;
+    handlers.quiet().await;
+    assert_eq!(returns.handed(), [(account(), 0)]);
+    assert!(stays.handed().is_empty());
+}
+
+/// B26 (ruling 442). Why: a handler that has everything needs the event just saved and
+/// nothing else, and the program has that in memory. Were it read back, or what waits
+/// asked for, each event would cost each handler a read.
+#[tokio::test(start_paused = true)]
+async fn an_event_for_a_handler_that_has_all_before_it_is_not_read_from_the_store() {
+    let view = Scripted::default();
+    let world = World::projecting(&view);
+    let store = Arc::new(FaultyStore::new(Arc::clone(&world.store)));
+    let handlers = world.running_over(&store).await;
+    world.commit(1).await;
+    handlers.quiet().await;
+    store.before(At::Read, |_| {});
+    store.before(At::Outbox, |_| {});
+    world.commit(2).await;
+    handlers.quiet().await;
+    assert_eq!(view.handed(), [0, 1]);
+    assert!(!store.ran(At::Read) && !store.ran(At::Outbox));
 }
 
 /// B9 (C-2468, BUS-STUCK-003). Why: a failure that may pass is tried as often at a
@@ -308,29 +404,6 @@ async fn a_failed_event_that_fails_again_at_a_start_has_its_tries_and_holds_the_
     assert_eq!(view.handed(), [0; 6]);
     let failures: Vec<u32> = world.letters().iter().map(|one| one.failures).collect();
     assert_eq!(failures, [6], "one dead letter, three tries more");
-}
-
-/// B19 (BUS-RUN-005). Why: a handler that was taken out of the program asks for
-/// nothing any more. A row that only it was waiting for would stay for good, one
-/// for each event.
-#[tokio::test(start_paused = true)]
-async fn a_start_clears_what_nobody_in_the_program_needs() {
-    let view = Scripted::default();
-    let world = World::projecting(&view);
-    let taken_out = "taken-out";
-    left(&world, &account(), 2, &[PROJECTOR, taken_out]).await;
-    crate::testing::mark(&*world.store, PROJECTOR, key_of(&account()), 2)
-        .await
-        .unwrap();
-    let asked = [hearer(taken_out)];
-    let before = world.store.open_streams(taken_out, &asked, None, 10).await;
-    assert_eq!(before.unwrap(), [(account(), 2)]);
-
-    let handlers = world.running().await;
-    handlers.quiet().await;
-    let after = world.store.open_streams(taken_out, &asked, None, 10).await;
-    assert_eq!(after.unwrap(), []);
-    assert_eq!(view.handed(), [0_u64; 0], "nobody is given anything");
 }
 
 fn key_of(stream: &Cover) -> StreamRef<'_> {

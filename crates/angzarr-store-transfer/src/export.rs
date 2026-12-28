@@ -158,7 +158,11 @@ fn row_at(row: &ExportRow) -> RowAt {
         ExportRow::DeadLetter { letter, .. } => {
             ("dead-letter", &letter.stream, letter.handler.clone())
         }
-        ExportRow::Outbox { stream, sequence } => ("outbox", stream, sequence.to_string()),
+        ExportRow::Outbox {
+            stream,
+            hearer,
+            sequence,
+        } => ("outbox", stream, format!("{hearer} {sequence}")),
         ExportRow::Suspension(Suspended { suspension, .. }) => {
             return RowAt {
                 kind: "suspension",
@@ -244,8 +248,13 @@ impl<'p> Writer<'p> {
                 counts: letter.counts,
                 passes: letter.passes,
             }),
-            ExportRow::Outbox { stream, sequence } => Record::Outbox(OutboxRecord {
+            ExportRow::Outbox {
+                stream,
+                hearer,
+                sequence,
+            } => Record::Outbox(OutboxRecord {
                 cover: self.cover(stream, &at)?,
+                hearer: hearer.clone(),
                 sequence: Count(*sequence),
             }),
             ExportRow::Suspension(Suspended { suspension, since }) => {

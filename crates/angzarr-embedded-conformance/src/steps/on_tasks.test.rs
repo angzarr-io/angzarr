@@ -206,7 +206,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     ),
     // C-1478
     given(
-        r#"^"(\w+)", fed over <event bus>, is behind on order "([\w-]+)", all of whose events were recorded, and handled by every handler there was, before "\w+" was added$"#,
+        r#"^"(\w+)", fed over <event bus>, is behind on order "([\w-]+)", all of whose events were recorded before "\w+" was added$"#,
         |w, c| {
             w.holds_for("event bus", "the in-process bus");
             w.caught.inline = true;
@@ -296,7 +296,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     given(
-        r"^it was added after all of the events were committed, and handled by every handler there was$",
+        r"^it was added after all of the events were committed$",
         |w, _| {
             let name = w.apps.on_tasks.name.clone();
             assert_eq!(w.position(&name, &the_stream(w)), 0);
@@ -311,7 +311,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             assert_eq!(
                 given_since(w),
                 [0_u64; 0],
-                "it was given to every handler there was"
+                "nothing waits for a handler that was not there"
             );
             match c.text(0) {
                 "" => {

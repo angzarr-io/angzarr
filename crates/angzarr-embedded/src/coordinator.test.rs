@@ -296,21 +296,21 @@ mod dedup {
 
         async fn open_streams(
             &self,
-            handler: &str,
-            hearers: &[angzarr_ports::Hearer<'_>],
+            hearer: &str,
             after: Option<crate::StreamRef<'_>>,
             limit: usize,
         ) -> Result<Vec<(crate::v1::Cover, u64)>, crate::StoreError> {
-            self.store
-                .open_streams(handler, hearers, after, limit)
-                .await
+            self.store.open_streams(hearer, after, limit).await
         }
 
-        async fn clear_outbox(
+        async fn waiting(
             &self,
-            hearers: &[angzarr_ports::Hearer<'_>],
-        ) -> Result<u64, crate::StoreError> {
-            self.store.clear_outbox(hearers).await
+            stream: angzarr_ports::StreamRef<'_>,
+            hearer: &str,
+            from: u64,
+            limit: usize,
+        ) -> Result<Vec<u64>, crate::StoreError> {
+            self.store.waiting(stream, hearer, from, limit).await
         }
     }
 
@@ -2264,21 +2264,21 @@ mod rules_version {
 
         async fn open_streams(
             &self,
-            handler: &str,
-            hearers: &[angzarr_ports::Hearer<'_>],
+            hearer: &str,
             after: Option<crate::StreamRef<'_>>,
             limit: usize,
         ) -> Result<Vec<(crate::v1::Cover, u64)>, crate::StoreError> {
-            self.store
-                .open_streams(handler, hearers, after, limit)
-                .await
+            self.store.open_streams(hearer, after, limit).await
         }
 
-        async fn clear_outbox(
+        async fn waiting(
             &self,
-            hearers: &[angzarr_ports::Hearer<'_>],
-        ) -> Result<u64, crate::StoreError> {
-            self.store.clear_outbox(hearers).await
+            stream: angzarr_ports::StreamRef<'_>,
+            hearer: &str,
+            from: u64,
+            limit: usize,
+        ) -> Result<Vec<u64>, crate::StoreError> {
+            self.store.waiting(stream, hearer, from, limit).await
         }
     }
 

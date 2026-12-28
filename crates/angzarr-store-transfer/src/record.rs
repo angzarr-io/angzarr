@@ -91,11 +91,12 @@ pub struct DeadLetterRecord {
     pub passes: bool,
 }
 
-/// The event that the outbox has a row for: its stream and its sequence.
+/// An entry in the outbox: `hearer` has yet to have the stream's event at `sequence`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OutboxRecord {
     pub cover: Value,
+    pub hearer: String,
     pub sequence: Count,
 }
 

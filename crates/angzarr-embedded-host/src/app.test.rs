@@ -1365,15 +1365,14 @@ mod parts {
         // What a program that ended left in the other's store.
         let event = app.events_in(&first, &stream).await.expect("read");
         let at = StreamRef::try_from(&stream).expect("a stream");
-        let write = Write {
-            hearers: &[Hearer {
-                handler: "counted",
-                aggregate: "left",
-                from: None,
-            }],
-            ..Write::append("left", at, 0, &event)
-        };
+        let counted_hears = [Hearer {
+            name: "counted",
+            aggregate: "left",
+            from: None,
+        }];
+        let write = Write::append("left", at, 0, &event);
         let store = stores.store(&later).await.expect("opened");
+        let write = angzarr_ports::contract::heard(write, &counted_hears);
         store.write(write).await.expect("saved");
 
         for _ in 0..2 {
@@ -1817,21 +1816,21 @@ mod wedge {
 
         async fn open_streams(
             &self,
-            handler: &str,
-            hearers: &[angzarr_embedded::angzarr_ports::Hearer<'_>],
+            hearer: &str,
             after: Option<StreamRef<'_>>,
             limit: usize,
         ) -> Result<Vec<(Cover, u64)>, StoreError> {
-            self.store
-                .open_streams(handler, hearers, after, limit)
-                .await
+            self.store.open_streams(hearer, after, limit).await
         }
 
-        async fn clear_outbox(
+        async fn waiting(
             &self,
-            hearers: &[angzarr_embedded::angzarr_ports::Hearer<'_>],
-        ) -> Result<u64, StoreError> {
-            self.store.clear_outbox(hearers).await
+            stream: StreamRef<'_>,
+            hearer: &str,
+            from: u64,
+            limit: usize,
+        ) -> Result<Vec<u64>, StoreError> {
+            self.store.waiting(stream, hearer, from, limit).await
         }
     }
 

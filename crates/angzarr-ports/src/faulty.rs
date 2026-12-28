@@ -43,7 +43,7 @@ use coded_diagnostic::code;
 
 use crate::notify::{CommitNotify, CommitWait, Follower};
 use crate::store::{
-    ChangeToken, DeadLetterStore, EventStore, Hearer, Letter, LetterId, ListStreams, PositionStore,
+    ChangeToken, DeadLetterStore, EventStore, Letter, LetterId, ListStreams, PositionStore,
     Processed, ReadStore, ReadUnit, SnapshotStore, Watch, Write, Written,
 };
 use crate::stream::{PositionKey, Slice, StreamRef};
@@ -90,7 +90,7 @@ pub enum At {
     Position,
     /// A read of the dead letters ([`DeadLetterStore::letters`]).
     Letters,
-    /// A read of the streams that a handler has open ([`EventStore::open_streams`]).
+    /// A read of the outbox ([`EventStore::open_streams`], [`EventStore::waiting`]).
     Outbox,
     /// A look for a command's events ([`EventStore::find_command`]).
     Lookup,
@@ -631,8 +631,7 @@ impl<S: EventStore> EventStore for FaultyStore<S> {
 
     async fn open_streams(
         &self,
-        handler: &str,
-        hearers: &[Hearer<'_>],
+        hearer: &str,
         after: Option<StreamRef<'_>>,
         limit: usize,
     ) -> Result<Vec<(Cover, u64)>, StoreError> {
@@ -644,12 +643,19 @@ impl<S: EventStore> EventStore for FaultyStore<S> {
         if self.outbox_read_fails() {
             return Err(unavailable());
         }
-        let open = self.inner.open_streams(handler, hearers, after, limit);
+        let open = self.inner.open_streams(hearer, after, limit);
         open.await
     }
 
-    async fn clear_outbox(&self, hearers: &[Hearer<'_>]) -> Result<u64, StoreError> {
-        self.inner.clear_outbox(hearers).await
+    async fn waiting(
+        &self,
+        stream: StreamRef<'_>,
+        hearer: &str,
+        from: u64,
+        limit: usize,
+    ) -> Result<Vec<u64>, StoreError> {
+        self.interleave(At::Outbox);
+        self.inner.waiting(stream, hearer, from, limit).await
     }
 }
 

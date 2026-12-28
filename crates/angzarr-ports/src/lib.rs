@@ -91,6 +91,7 @@ mod error;
 pub mod import;
 pub mod jitter;
 mod notify;
+pub mod outbox;
 mod runtime_store;
 mod send;
 mod store;
@@ -118,14 +119,15 @@ pub use migrate::{
     AppliedMigration, Backup, Migration, MigrationInfo, MigrationStatus, Migrations,
 };
 pub use notify::{CommitNotify, CommitSignal, CommitWait, Follower, Touched, WeakCommitSignal};
+pub use outbox::{Hearer, Waiting, WAITING_PAGE};
 pub use runtime_store::{RuntimeStore, Suspended, SuspendedStream, Suspension};
 pub use send::{MaybeSend, MaybeSync, Spawn};
 pub use store::Purge;
 pub use store::{
     Append, ChangeToken, DeadLetterStore, EventRead, EventStore, Export, ExportRow, FailedEvent,
-    Hearer, Import, ImportRow, Imported, Letter, LetterFailure, LetterId, ListStreams, Mark,
-    PositionStore, Processed, ReadStore, ReadUnit, ReadUntilTime, SnapshotStore, Store, Watch, Why,
-    Write, Written, UNNAMED_STORE,
+    Import, ImportRow, Imported, Letter, LetterFailure, LetterId, ListStreams, Mark, PositionStore,
+    Processed, ReadStore, ReadUnit, ReadUntilTime, SnapshotStore, Store, Watch, Why, Write,
+    Written, UNNAMED_STORE,
 };
 pub use stream::{Head, PositionKey, Slice, StreamRef};
 pub use time::{Backoff, SignedDuration, StoredInstant, Time, TimeLimit, Timestamp, WireTime};

@@ -307,6 +307,7 @@ async fn append_with<S: EventStore>(
         expected,
         pages,
         snapshot: Some(snapshot),
+        hearers: &[],
     };
     let write = Write {
         events: Some(events),
@@ -512,6 +513,7 @@ pub async fn an_empty_append_checks_and_creates_nothing<S: Store>(store: S) {
             expected: 0,
             pages: &[],
             snapshot: None,
+            hearers: &[],
         }),
         marks: &positions,
         ..Write::by(k.handler)
@@ -520,7 +522,7 @@ pub async fn an_empty_append_checks_and_creates_nothing<S: Store>(store: S) {
         store.write(with_position).await,
         Ok(Written {
             next_sequence: Some(0),
-            suspended: false,
+            ..Written::default()
         }),
         "an empty append beside a position"
     );
@@ -544,6 +546,7 @@ pub async fn a_probe_lands_and_leaves_the_store_as_it_was<S: Store>(store: S) {
             expected: 0,
             pages: &[page(0, 1)],
             snapshot: Some(&first),
+            hearers: &[],
         }),
         marks: &marks,
         ..Write::by(k.handler)
@@ -815,7 +818,7 @@ pub async fn a_write_lands_its_events_and_positions_together<S: Store>(store: S)
             .await,
         Ok(Written {
             next_sequence: Some(2),
-            suspended: false,
+            ..Written::default()
         })
     );
     assert_eq!(
@@ -870,7 +873,7 @@ pub async fn a_position_only_write_is_a_step_with_no_stream<S: Store>(store: S) 
         store.write(Write::marks("order-wallet", &positions)).await,
         Ok(Written {
             next_sequence: None,
-            suspended: false,
+            ..Written::default()
         })
     );
     assert_eq!(next_of(&store, k1).await, Ok(3));
@@ -975,6 +978,7 @@ pub async fn a_refused_write_leaves_the_earlier_snapshot<S: Store>(store: S) {
                     expected: 1,
                     pages: &[page(1, 2)],
                     snapshot: Some(&refused),
+                    hearers: &[],
                 }),
                 ..Write::by(k.handler)
             })
@@ -1113,6 +1117,7 @@ async fn write_of<S: Store>(store: &S, parts: &[&Part]) -> Result<Written, Store
                     expected: *expected,
                     pages,
                     snapshot: None,
+                    hearers: &[],
                 });
             }
             Part::Mark(mark) => marks.push(*mark),
@@ -3625,7 +3630,7 @@ enum Exported {
     Snapshot(Cover, Snapshot),
     Position(Cover, String, u64),
     DeadLetter(Box<Letter>),
-    Outbox(Cover, u64),
+    Outbox(Cover, String, u64),
     Suspension(Suspended),
 }
 
@@ -3667,7 +3672,11 @@ fn exported(rows: Vec<ExportRow>) -> Vec<Exported> {
                 assert_eq!(event, letter.event, "a letter is exported with its event");
                 Exported::DeadLetter(letter)
             }
-            ExportRow::Outbox { stream, sequence } => Exported::Outbox(stream, sequence),
+            ExportRow::Outbox {
+                stream,
+                hearer,
+                sequence,
+            } => Exported::Outbox(stream, hearer, sequence),
             ExportRow::Suspension(suspended) => Exported::Suspension(suspended),
         })
         .collect()
@@ -4340,19 +4349,18 @@ macro_rules! store_contract {
             a_refused_write_lands_nothing,
             a_position_only_write_is_a_step_with_no_stream,
             two_writes_in_flight_at_one_expected_length_land_one,
-            an_event_saved_is_open_for_who_has_to_hear_of_it,
-            a_write_that_is_refused_leaves_no_row,
-            a_write_at_a_stale_length_leaves_no_row,
-            an_event_that_nobody_has_to_hear_of_has_no_row,
-            a_row_stays_until_the_last_hearer_is_past_it,
-            a_row_goes_in_the_write_of_the_last_hearer_or_not_at_all,
-            a_hearer_that_never_began_the_stream_keeps_its_rows,
+            a_write_that_is_refused_leaves_no_entry,
+            a_write_at_a_stale_length_leaves_no_entry,
+            the_end_of_a_stream_has_an_entry,
             an_event_before_a_start_time_does_not_wait_for_that_hearer,
-            a_handler_that_left_the_program_keeps_no_row,
-            the_end_of_a_stream_has_a_row,
+            a_position_takes_its_own_hearers_entries_and_no_others,
+            an_entry_goes_in_its_hearers_write_or_not_at_all,
+            a_hearer_that_left_keeps_what_it_had_and_gets_no_more,
+            an_entry_taken_goes_alone_and_moves_no_position,
+            a_write_answers_what_waits_lowest_first,
+            a_write_answers_a_page_for_each_hearer,
+            what_waits_is_read_page_by_page,
             open_streams_come_page_by_page_each_once,
-            open_streams_are_of_the_aggregates_that_the_handler_follows,
-            clearing_takes_the_rows_that_nobody_needs_and_no_other,
         );
     };
     (shared_handles, $(#[$t:meta])+, $f:expr) => {
@@ -4488,8 +4496,9 @@ macro_rules! store_contract {
             letters_are_listed_by_id_of_a_handler_and_of_a_stream,
             the_letters_that_can_pass_are_given_from_the_longest_failed,
             a_write_wrong_in_its_failure_and_another_way_is_refused_alike_by_every_store,
-            a_row_is_open_for_no_hearer_that_has_its_event_as_a_dead_letter,
-            a_dead_letter_of_a_suspended_handler_keeps_no_row,
+            a_dead_letter_takes_its_own_entry_and_none_behind_it,
+            a_mended_event_and_the_next_that_fails_leave_the_entries_behind_them,
+            a_write_answers_of_its_own_stream_alone_and_no_dead_letter,
         );
     };
     (dead_letters_watch, $(#[$t:meta])+, $f:expr) => {
@@ -4509,11 +4518,13 @@ macro_rules! store_contract {
             export_orders_a_streams_pages_by_sequence_and_streams_as_list_streams,
             export_of_an_edition_stream_holds_only_its_own_rows,
             export_includes_positions_of_a_handler_no_one_names,
+            an_event_saved_has_an_entry_for_each_who_has_to_hear_of_it,
+            an_event_waits_for_those_alone_who_follow_its_aggregate,
         );
     };
     (export_purge, $(#[$t:meta])+, $f:expr) => {
         $crate::store_contract!(@each [$(#[$t])+], $f;
-            a_purge_takes_the_rows_of_its_events_and_the_tombstone_has_one,
+            a_purge_takes_every_entry_of_its_events_and_the_tombstone_has_its_own,
         );
     };
     (shared_handles_export, $(#[$t:meta])+, $f:expr) => {
@@ -4529,8 +4540,8 @@ macro_rules! store_contract {
     (export_every_kind, $(#[$t:meta])+, $f:expr) => {
         $crate::store_contract!(@each [$(#[$t])+], $f;
             export_yields_every_row_kind_once,
-            a_dead_letter_takes_its_own_row_and_none_behind_it,
-            a_mended_event_and_the_next_that_fails_leave_the_rows_behind_them,
+            a_stream_is_open_for_no_hearer_that_has_its_event_as_a_dead_letter,
+            a_dead_letter_of_a_suspended_handler_keeps_no_entry,
         );
     };
     (import, $(#[$t:meta])+, $f:expr) => {
@@ -4560,7 +4571,8 @@ macro_rules! store_contract {
             records_of_an_edition_not_held_cross_an_export_and_an_import,
             an_import_keeps_each_letters_id_and_new_ids_are_above_them,
             an_imported_letter_can_pass_as_it_did,
-            an_import_lands_the_rows_it_is_given_and_makes_none,
+            an_import_lands_the_entries_it_is_given_and_makes_none,
+            an_import_refuses_an_entry_twice_or_without_its_event,
         );
     };
     (migrations, $(#[$t:meta])+, $f:expr) => {

@@ -6,9 +6,11 @@
 use std::future::Future;
 use std::sync::Arc;
 
-use angzarr_ports::contract::{append, every_letter, fails, main_stream, mark, page, put_failure};
+use angzarr_ports::contract::{
+    append, every_letter, fails, heard, main_stream, mark, page, put_failure,
+};
 use angzarr_ports::{
-    CommitNotify, EventStore, Import, ImportRow, PositionKey, PositionStore, RuntimeStore,
+    CommitNotify, EventStore, Hearer, Import, ImportRow, PositionKey, PositionStore, RuntimeStore,
     SignedDuration, StoreError, StreamRef, Unavailability, Write, Written,
 };
 use angzarr_store_postgres::sqlx::{self, PgConnection};
@@ -60,15 +62,27 @@ impl Held {
     /// Return once `count` transactions wait for a lock: each has decided and is
     /// held in its commit, or waits for one that has.
     async fn waiting(&mut self, count: i64) {
+        let waiting = "SELECT count(*) FROM pg_stat_activity \
+                       WHERE datname = current_database() AND wait_event_type = 'Lock'";
+        self.seen(waiting, count).await;
+    }
+
+    /// Return once `count` transactions are held in their commit.
+    async fn committing(&mut self, count: i64) {
+        let committing = "SELECT count(*) FROM pg_locks JOIN pg_database ON oid = database \
+                          WHERE datname = current_database() AND locktype = 'advisory' \
+                          AND classid = 0 AND objid = 1 AND NOT granted";
+        self.seen(committing, count).await;
+    }
+
+    /// Return once `sql` answers `count`.
+    async fn seen(&mut self, sql: &'static str, count: i64) {
         let seen = async {
             loop {
-                let waiting: i64 = sqlx::query_scalar(
-                    "SELECT count(*) FROM pg_stat_activity \
-                     WHERE datname = current_database() AND wait_event_type = 'Lock'",
-                )
-                .fetch_one(&mut self.holder)
-                .await
-                .expect("the server says who waits");
+                let waiting: i64 = sqlx::query_scalar(sql)
+                    .fetch_one(&mut self.holder)
+                    .await
+                    .expect("the server says who waits");
                 if waiting == count {
                     return;
                 }
@@ -121,6 +135,124 @@ async fn marked(
 ) -> Result<Written, StoreError> {
     let marks = [mark(key("h", stream), expected, expected + 1)];
     store.write(Write::marks("h", &marks)).await
+}
+
+/// Who hears of the tasks' events in what follows.
+const HEARERS: [Hearer<'static>; 2] = [hears("a"), hears("b")];
+
+const fn hears(name: &str) -> Hearer<'_> {
+    Hearer {
+        name,
+        aggregate: "task",
+        from: None,
+    }
+}
+
+/// `count` events on `stream` from `from` on, for [`HEARERS`].
+async fn told(
+    store: PostgresStore,
+    stream: StreamRef<'static>,
+    from: u64,
+    count: u64,
+) -> Result<Written, StoreError> {
+    let pages: Vec<_> = (from..from + count).map(|at| page(at, 1)).collect();
+    let write = Write::append("task", stream, from, &pages);
+    store.write(heard(write, &HEARERS)).await
+}
+
+/// `handler`'s position on `stream` moved from `from` to `to`.
+async fn passed(
+    store: PostgresStore,
+    handler: &'static str,
+    stream: StreamRef<'static>,
+    (from, to): (u64, u64),
+) -> Result<Written, StoreError> {
+    let marks = [mark(key(handler, stream), from, to)];
+    store.write(Write::marks(handler, &marks)).await
+}
+
+impl Held {
+    /// What waits for `handler` on `stream`.
+    async fn left(&self, handler: &str, stream: StreamRef<'_>) -> Vec<u64> {
+        let store = self.database.open().await;
+        let left = store.waiting(stream, handler, 0, 100).await;
+        left.expect("read")
+    }
+}
+
+/// S19 (BUS-RUN-005). Two handlers finish one event at one moment: neither waits for the
+/// other, for each takes its own entry, and none is left. Had they one entry between
+/// them, each would see the other's position as it was and leave it for good.
+#[tokio::test]
+async fn two_handlers_that_finish_one_event_at_once_leave_no_entry() {
+    let mut held = Held::new().await;
+    let s = stream(1);
+    told(held.database.open().await, s, 0, 1)
+        .await
+        .expect("saved");
+    for name in ["a", "b"] {
+        assert_eq!(held.left(name, s).await, [0], "{name}");
+    }
+    held.hold().await;
+    let (one, other) = (held.database.open().await, held.database.open().await);
+    let one = tokio::spawn(passed(one, "a", s, (0, 1)));
+    let other = tokio::spawn(passed(other, "b", s, (0, 1)));
+    // Neither waited for the other's transaction.
+    held.committing(2).await;
+    held.let_go().await;
+    assert!(one.await.expect("ends").is_ok());
+    assert!(other.await.expect("ends").is_ok());
+    for name in ["a", "b"] {
+        assert_eq!(held.left(name, s).await, [0_u64; 0], "{name}");
+    }
+}
+
+/// S20 (BUS-RUN-005). A command never waits for a handler: one that is slow to save its
+/// position would else hold up every client of that stream.
+#[tokio::test]
+async fn a_command_does_not_wait_for_a_handler_that_finishes() {
+    let mut held = Held::new().await;
+    let s = stream(1);
+    told(held.database.open().await, s, 0, 1)
+        .await
+        .expect("saved");
+    held.database
+        .run("DROP TRIGGER held_events ON events")
+        .await;
+    held.hold().await;
+    let finishing = tokio::spawn(passed(held.database.open().await, "a", s, (0, 1)));
+    held.waiting(1).await;
+    let command = told(held.database.open().await, s, 1, 1);
+    let command = tokio::time::timeout(HANGS, command).await;
+    let written = command.expect("it does not wait").expect("saved");
+    assert_eq!(written.next_sequence, Some(2));
+    held.let_go().await;
+    assert!(finishing.await.expect("ends").is_ok());
+    assert_eq!(held.left("a", s).await, [1]);
+    assert_eq!(held.left("b", s).await, [0, 1]);
+}
+
+/// S27 (BUS-RUN-005). A handler finishes 0 while a command saves 1: 1 waits for it and 0
+/// does not, whichever of the two is first. A range that took "all there is" would take
+/// an event that the handler has not had.
+#[tokio::test]
+async fn an_event_saved_while_the_one_before_it_is_finished_still_waits() {
+    let mut held = Held::new().await;
+    for (n, saved_first) in [(1, true), (2, false)] {
+        let s = stream(n);
+        told(held.database.open().await, s, 0, 1)
+            .await
+            .expect("saved");
+        let save = |store| told(store, s, 1, 1);
+        let finish = |store| passed(store, "a", s, (0, 1));
+        let (one, other) = match saved_first {
+            true => held.race(save, finish).await,
+            false => held.race(finish, save).await,
+        };
+        assert!(one.is_ok() && other.is_ok(), "{one:?} {other:?}");
+        assert_eq!(held.left("a", s).await, [1], "saved first: {saved_first}");
+        assert_eq!(held.left("b", s).await, [0, 1]);
+    }
 }
 
 /// Two processes append at one length: one lands, and the other is refused by the
@@ -235,6 +367,92 @@ async fn a_failure_behind_a_delete_keeps_no_deleted_event() {
         "{failed:?}"
     );
     assert_eq!(every_letter(&held.database.open().await).await, []);
+}
+
+/// S26 (STORE-DELETE-001). A handler finishes an event while another copy deletes the
+/// stream, in both orders: what is left waits for the delete alone, and neither fails.
+#[cfg(feature = "purge")]
+#[tokio::test]
+async fn an_event_finished_while_its_stream_is_deleted_leaves_the_deletes_entries() {
+    use angzarr_ports::contract::deleting;
+    use angzarr_ports::Purge;
+    let mut held = Held::new().await;
+    for (n, deleted_first) in [(1, true), (2, false)] {
+        let s = stream(n);
+        told(held.database.open().await, s, 0, 2)
+            .await
+            .expect("saved");
+        let delete = |store: PostgresStore| async move {
+            let deleted = store.purge(s, 2, &deleting(), &HEARERS).await;
+            deleted.map(|_| ())
+        };
+        let finish = |store| async move { passed(store, "a", s, (0, 1)).await.map(|_| ()) };
+        let (one, other) = match deleted_first {
+            true => held.race(delete, finish).await,
+            false => held.race(finish, delete).await,
+        };
+        assert_eq!(
+            (one, other),
+            (Ok(()), Ok(())),
+            "deleted first: {deleted_first}"
+        );
+        for name in ["a", "b"] {
+            assert_eq!(held.left(name, s).await, [2], "{name}");
+        }
+    }
+}
+
+/// S26 (the same). The delete and the handler take the entries in opposite order, and the
+/// database breaks one of them off: that is contention, which the store's caller tries
+/// again, and nothing of the one that was broken off is there.
+#[cfg(feature = "purge")]
+#[tokio::test]
+async fn entries_taken_in_opposite_order_are_contention_and_the_second_try_lands() {
+    use angzarr_ports::contract::deleting;
+    use angzarr_ports::Purge;
+    let mut held = Held::new().await;
+    let s = stream(1);
+    told(held.database.open().await, s, 0, 2)
+        .await
+        .expect("saved");
+    // Another transaction has the second entry and then wants the first, which the
+    // handler or the delete took.
+    let mut other = held.database.connect().await;
+    let (first, second) = (
+        "DELETE FROM outbox WHERE sequence = 0",
+        "BEGIN; DELETE FROM outbox WHERE sequence = 1",
+    );
+    sqlx::raw_sql(second)
+        .execute(&mut other)
+        .await
+        .expect("has it");
+    let store = Arc::new(held.database.open().await);
+    let deleting_store = Arc::clone(&store);
+    let delete =
+        tokio::spawn(async move { deleting_store.purge(s, 2, &deleting(), &HEARERS).await });
+    held.waiting(1).await;
+    let crossed = sqlx::raw_sql(first).execute(&mut other).await;
+    let end = if crossed.is_ok() {
+        "COMMIT"
+    } else {
+        "ROLLBACK"
+    };
+    sqlx::raw_sql(end).execute(&mut other).await.expect("ends");
+    let deleted = delete.await.expect("ends");
+    assert!(crossed.is_err() || deleted.is_err(), "one was broken off");
+    if let Err(broken_off) = deleted {
+        assert_eq!(
+            broken_off.recovery(),
+            angzarr_ports::Recovery::Retry,
+            "{broken_off:?}"
+        );
+        assert_eq!(store.head(s).await.expect("read").next_sequence, 2);
+        let again = store.purge(s, 2, &deleting(), &HEARERS).await;
+        assert_eq!(again, Ok(2));
+    }
+    for name in ["a", "b"] {
+        assert_eq!(held.left(name, s).await, [2], "{name}");
+    }
 }
 
 /// A newer release migrates while this one runs: a write that waited for it lands

@@ -154,6 +154,7 @@ impl<S: Store> StorePort<'_, S> {
                 expected,
                 pages,
                 snapshot,
+                hearers: &[],
             }),
             ..Write::by(&stream.aggregate)
         };

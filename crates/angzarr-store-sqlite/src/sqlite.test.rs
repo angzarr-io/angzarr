@@ -2302,6 +2302,7 @@ async fn a_write_whose_snapshot_the_database_refuses_lands_nothing() {
                 expected: 0,
                 pages: &pages_of_it,
                 snapshot: Some(&taken),
+                hearers: &[],
             }),
             ..angzarr_ports::Write::by("stepper")
         })

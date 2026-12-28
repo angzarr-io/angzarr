@@ -16,7 +16,7 @@ compile_error!("the meta-tests need the `contract` and `memory` features: run `j
 
 use angzarr_proto::time::{SignedDuration, Timestamp, WireTime};
 use std::future::Future;
-use std::ops::ControlFlow;
+use std::ops::{ControlFlow, Range};
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -524,6 +524,7 @@ struct Bent<'a> {
     /// Whose write it is.
     owner: &'a str,
     hearers: &'a [Hearer<'a>],
+    taken: &'a [(StreamRef<'a>, Range<u64>)],
     /// The stream and the length expected of it, if the write names one.
     stream: Option<(StreamRef<'a>, u64)>,
     pages: Vec<EventPage>,
@@ -542,10 +543,11 @@ impl Bent<'_> {
                 expected,
                 pages: &self.pages,
                 snapshot: self.snapshot,
+                hearers: self.hearers,
             }),
             marks: &self.positions,
-            hearers: self.hearers,
             failure: self.failure,
+            taken: self.taken,
         }
     }
 }
@@ -570,7 +572,7 @@ impl Broken {
                 Bug::EmptyAppendUnchecked => {
                     return Ok(ControlFlow::Break(Written {
                         next_sequence: Some(append.expected),
-                        suspended: false,
+                        ..Written::default()
                     }))
                 }
                 Bug::EmptyAppendCreates => {
@@ -896,7 +898,8 @@ impl EventStore for Broken {
         let tombstone = angzarr_ports::tombstone::page(0, Default::default());
         let mut bent = Bent {
             owner,
-            hearers: write.hearers,
+            hearers: write.events.map_or(&[], |events| events.hearers),
+            taken: write.taken,
             stream,
             pages,
             positions,
@@ -1022,18 +1025,21 @@ impl EventStore for Broken {
 
     async fn open_streams(
         &self,
-        handler: &str,
-        hearers: &[angzarr_ports::Hearer<'_>],
+        hearer: &str,
         after: Option<StreamRef<'_>>,
         limit: usize,
     ) -> Result<Vec<(Cover, u64)>, StoreError> {
-        self.inner
-            .open_streams(handler, hearers, after, limit)
-            .await
+        self.inner.open_streams(hearer, after, limit).await
     }
 
-    async fn clear_outbox(&self, hearers: &[angzarr_ports::Hearer<'_>]) -> Result<u64, StoreError> {
-        self.inner.clear_outbox(hearers).await
+    async fn waiting(
+        &self,
+        stream: StreamRef<'_>,
+        hearer: &str,
+        from: u64,
+        limit: usize,
+    ) -> Result<Vec<u64>, StoreError> {
+        self.inner.waiting(stream, hearer, from, limit).await
     }
 }
 
@@ -1842,7 +1848,11 @@ fn last_of_each_key(rows: Vec<ImportRow>) -> Vec<ImportRow> {
             stream, handler, ..
         } => Some(format!("p{stream:?}{handler}")),
         ImportRow::DeadLetter(l) => Some(format!("d{:?}{}", l.stream, l.handler)),
-        ImportRow::Outbox { stream, sequence } => Some(format!("o{stream:?}{sequence}")),
+        ImportRow::Outbox {
+            stream,
+            hearer,
+            sequence,
+        } => Some(format!("o{stream:?}{hearer} {sequence}")),
         ImportRow::Suspension(s) => Some(format!("u{s:?}")),
         ImportRow::Page { .. } => None,
     };
@@ -2951,19 +2961,21 @@ mod migrations {
 
         async fn open_streams(
             &self,
-            handler: &str,
-            hearers: &[angzarr_ports::Hearer<'_>],
+            hearer: &str,
             after: Option<StreamRef<'_>>,
             limit: usize,
         ) -> Result<Vec<(Cover, u64)>, StoreError> {
-            self.data.open_streams(handler, hearers, after, limit).await
+            self.data.open_streams(hearer, after, limit).await
         }
 
-        async fn clear_outbox(
+        async fn waiting(
             &self,
-            hearers: &[angzarr_ports::Hearer<'_>],
-        ) -> Result<u64, StoreError> {
-            self.data.clear_outbox(hearers).await
+            stream: StreamRef<'_>,
+            hearer: &str,
+            from: u64,
+            limit: usize,
+        ) -> Result<Vec<u64>, StoreError> {
+            self.data.waiting(stream, hearer, from, limit).await
         }
     }
 

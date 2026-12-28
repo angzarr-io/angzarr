@@ -19,6 +19,7 @@
 
 use std::future::Future;
 use std::num::NonZeroU32;
+use std::ops::Range;
 use std::sync::Arc;
 
 use angzarr_proto::uuid::Uuid;
@@ -29,6 +30,7 @@ use angzarr_proto::v1::{
 use angzarr_proto::Any;
 
 use crate::error::StoreError;
+use crate::outbox::{Hearer, Waiting};
 use crate::runtime_store::Suspended;
 use crate::send::{MaybeSend, MaybeSync};
 use crate::stream::{Head, PositionKey, Slice, StreamRef};
@@ -68,23 +70,9 @@ pub struct Write<'a> {
     /// letters (no [`DeadLetterStore`]) lands the rest of the write and drops
     /// it: the writer has it already.
     pub failure: Option<FailedEvent<'a>>,
-    /// Everyone in the program who has to hear of events ([`Hearer`]), of any
-    /// aggregate: what this write makes of the outbox ([`EventStore`]).
-    /// Another's names are here to be asked for, and nothing of theirs is written.
-    pub hearers: &'a [Hearer<'a>],
-}
-
-/// One who has to hear of an aggregate's events: a handler beside the store that
-/// follows it, or what sends its events to a broker. A handler that follows several
-/// aggregates is one for each.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct Hearer<'a> {
-    /// The name that its positions are kept under.
-    pub handler: &'a str,
-    pub aggregate: &'a str,
-    /// The start time that it was given: an event recorded before it is nothing that
-    /// it has to hear of.
-    pub from: Option<Timestamp>,
+    /// The events that the owner has though its position does not say so, a run of each
+    /// stream: their entries in the outbox go by themselves ([`EventStore`]).
+    pub taken: &'a [(StreamRef<'a>, Range<u64>)],
 }
 
 /// A write's owner failed on the event at `position` of `stream`, where it
@@ -138,6 +126,9 @@ pub struct Append<'a> {
     /// kept, landing with them or not at all. `None` leaves the one kept as
     /// it is.
     pub snapshot: Option<&'a Snapshot>,
+    /// Who hears of events here, of any aggregate: each that has to hear of these pages
+    /// has an entry for them in the outbox ([`EventStore`]).
+    pub hearers: &'a [Hearer<'a>],
 }
 
 /// One of a write's owner's positions moved: on `stream`, from `expected`
@@ -170,12 +161,12 @@ impl<'a> Write<'a> {
             events: None,
             marks: &[],
             failure: None,
-            hearers: &[],
+            taken: &[],
         }
     }
 
-    /// `owner`'s write of `pages` to `stream` at `expected`, and nothing
-    /// else.
+    /// `owner`'s write of `pages` to `stream` at `expected`, of which nobody has to
+    /// hear, and nothing else.
     pub fn append(
         owner: &'a str,
         stream: StreamRef<'a>,
@@ -188,6 +179,7 @@ impl<'a> Write<'a> {
                 expected,
                 pages,
                 snapshot: None,
+                hearers: &[],
             }),
             ..Write::by(owner)
         }
@@ -204,13 +196,16 @@ impl<'a> Write<'a> {
 }
 
 /// What a write answers.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
 pub struct Written {
     /// The written stream's new length; `None` when the write named none.
     pub next_sequence: Option<u64>,
     /// Whether its failure suspended the owner ([`FailedEvent::counts`]): said
     /// by the one write that did, and by none that found it suspended.
     pub suspended: bool,
+    /// What waits on the written stream for each of [`Append::hearers`] that anything
+    /// waits for, the pages of this write included. Empty if the write saved no page.
+    pub waiting: Vec<Waiting>,
 }
 
 // =================================================================== base
@@ -229,29 +224,27 @@ pub struct Written {
 /// to a stream, which another store may hold: neither is refused for the events
 /// this store has.
 ///
-/// **The outbox**: which events somebody in the program may still have to hear of, one
-/// row for each, that says which event it is and nothing else (a [transactional
-/// outbox]). A start reads it ([`EventStore::open_streams`]), and so finds what a stop or
-/// a crash cut off without searching the streams.
+/// **The outbox**: who has yet to have which event (a [transactional outbox]). An entry
+/// says that one [`Hearer`] has not had one event yet, and nothing else. What waits is
+/// answered by the write that saves an event ([`Written::waiting`]), and read by a start
+/// ([`EventStore::open_streams`]), which so finds what a stop or a crash cut off without
+/// searching the streams.
 ///
-/// A row is *open* for a [`Hearer`] of the event's aggregate until its position is past
-/// the event, or is at it with a dead letter there. One that has no position on the
-/// stream is at its start; one whose start time is later than the event has not to hear
-/// of it. Whether it is suspended changes nothing.
+/// Entries come and go in the writes that make them so ([`crate::outbox`] says which, once
+/// for every store): ended between two calls, the program would leave an event that nobody
+/// passes on. No hearer's entries depend on another's.
 ///
-/// Rows come and go in the writes that make them so, and by no call of their own: ended
-/// between two calls, the program would leave an event that nobody passes on.
+/// - [`Write::events`]: one for each page and each of [`Append::hearers`] that has to hear
+///   of it.
+/// - [`Write::marks`]: the owner's go up to its new position on the stream.
+/// - [`Write::failure`]: the owner's for that event goes, and none behind it.
+/// - [`Write::taken`]: exactly those go.
+/// - [`Purge::purge`]: all of the events that it removes go, whoever they are for, and the
+///   tombstone has them as any event has.
+/// - [`Import::import`]: those that it is given, and none of its own.
 ///
-/// - [`Write::events`]: a row for each event of an aggregate that one of
-///   [`Write::hearers`] names, and none for any other.
-/// - [`Write::marks`] and [`Write::failure`]: on the streams that these name, each row goes
-///   that the write leaves open for none of [`Write::hearers`].
-/// - [`Purge::purge`]: the rows of the events that it removes go, and the tombstone has
-///   one as any event has.
-/// - [`Import::import`]: the rows that it is given, and none of its own.
-///
-/// A store that has no transaction over an event and its row may write the row first, as
-/// an intent, and look as it reads the row whether its event is there.
+/// A store that has no transaction over an event and its entries may write the entries
+/// first, as an intent, and look as it reads one whether its event is there.
 ///
 /// [transactional outbox]: https://github.com/angzarr-io/angzarr/blob/main/docs/prior-art.md#transactional-outbox
 pub trait EventStore: MaybeSend + MaybeSync {
@@ -303,27 +296,29 @@ pub trait EventStore: MaybeSend + MaybeSync {
         aggregate: &str,
     ) -> impl Future<Output = Result<Vec<Cover>, StoreError>> + MaybeSend;
 
-    /// The streams with a row that is open for `handler`, one of `hearers`, each once
-    /// and with the sequence after its last such event, in [`StreamRef`]'s order: those
-    /// after `after` (from the first with none), at most `limit`. What is added or goes
-    /// between two pages moves no other stream out of the next one.
+    /// What waits on `stream` for `hearer` from `from` on, lowest first, at most `limit`:
+    /// the sequences. Fewer than that are the last.
     ///
-    /// Required, with no default, as is [`EventStore::clear_outbox`]: a store that did
+    /// Required, with no default, as is [`EventStore::open_streams`]: a store that did
     /// not have them would lose at each start what was cut off, and nobody would know.
+    fn waiting(
+        &self,
+        stream: StreamRef<'_>,
+        hearer: &str,
+        from: u64,
+        limit: usize,
+    ) -> impl Future<Output = Result<Vec<u64>, StoreError>> + MaybeSend;
+
+    /// The streams on which something waits for `hearer`, each once and with the
+    /// sequence after the last event that does, in [`StreamRef`]'s order: those after
+    /// `after` (from the first with none), at most `limit`. What is added or goes between
+    /// two pages moves no other stream out of the next one.
     fn open_streams(
         &self,
-        handler: &str,
-        hearers: &[Hearer<'_>],
+        hearer: &str,
         after: Option<StreamRef<'_>>,
         limit: usize,
     ) -> impl Future<Output = Result<Vec<(Cover, u64)>, StoreError>> + MaybeSend;
-
-    /// Remove every row that is open for none of `hearers`, as when the handler that it
-    /// waited for is no longer in the program: how many.
-    fn clear_outbox(
-        &self,
-        hearers: &[Hearer<'_>],
-    ) -> impl Future<Output = Result<u64, StoreError>> + MaybeSend;
 
     /// A test write: whether the store's medium takes writes, answered as a
     /// write that lands or fails is (decision 14.200; angzarr-project's
@@ -537,8 +532,8 @@ impl<T: Store + ?Sized> Store for Arc<T> {
 /// nothing, a dead letter about that tombstone included). The tombstone carries `meta`, the delete's own, and its command
 /// id is found on the stream, as any event's is.
 ///
-/// In the outbox ([`EventStore`]) the tombstone has its row, as `hearers` says, and those
-/// of the events removed go with them.
+/// In the outbox ([`EventStore`]) the entries of the events removed go, and the tombstone
+/// has one for each of `hearers` that has to hear of it.
 pub trait Purge: MaybeSend + MaybeSync {
     fn purge(
         &self,
@@ -823,8 +818,13 @@ pub enum ExportRow {
         letter: Box<Letter>,
         stored: Vec<u8>,
     },
-    /// The stream's event at `sequence` has its row in the outbox ([`EventStore`]).
-    Outbox { stream: Cover, sequence: u64 },
+    /// `hearer` has yet to have the stream's event at `sequence`: an entry in the outbox
+    /// ([`EventStore`]).
+    Outbox {
+        stream: Cover,
+        hearer: String,
+        sequence: u64,
+    },
     /// A suspension in place ([`RuntimeStore`](crate::RuntimeStore)): the
     /// runtime's operational state, which an export carries (decision
     /// 14.165).
@@ -842,7 +842,7 @@ pub enum ExportRow {
 /// stream holding any row: events, a snapshot, a position above 0 or a
 /// dead letter. Within a stream: its pages by
 /// sequence, then its snapshot, then the positions on it by handler, then the dead letters on it by handler,
-/// then its rows in the outbox by sequence. Then the suspensions in
+/// then its entries in the outbox by hearer, each one's by sequence. Then the suspensions in
 /// place, in their order ([`Suspension`](crate::Suspension)), from a store that keeps them
 /// ([`RuntimeStore`](crate::RuntimeStore)). The order across streams
 /// is a canonical sort, so two exports of one store are the same; it
@@ -878,8 +878,12 @@ pub enum ImportRow {
     /// A dead letter, under its own id: a dead letter kept after the import is
     /// given an id above every imported one.
     DeadLetter(Box<Letter>),
-    /// The row in the outbox of the stream's event at `sequence`.
-    Outbox { stream: Cover, sequence: u64 },
+    /// An entry in the outbox: `hearer` has yet to have the stream's event at `sequence`.
+    Outbox {
+        stream: Cover,
+        hearer: String,
+        sequence: u64,
+    },
     /// A suspension, put in place as it was.
     Suspension(Suspended),
 }
@@ -916,12 +920,13 @@ pub struct Imported {
 ///   stream as stores keep it (dense from its start or its latest
 ///   tombstone, holes below that tombstone as purges leave them), whatever
 ///   order its rows come in. A second row of
-///   one snapshot, position or dead letter is a bad
+///   one snapshot, position, dead letter or entry in the outbox is a bad
 ///   file, refused
 ///   [`StoreError::ImportDuplicateRow`], as is a second dead letter of one id
 ///   or a second of one suspension; a snapshot at or past its stream's head,
 ///   [`StoreError::ImportSnapshotPastHead`]; an event after its stream's end, or
-///   a snapshot that covers the end, [`StoreError::ImportPastEnd`].
+///   a snapshot that covers the end, [`StoreError::ImportPastEnd`]; an entry in the
+///   outbox for an event that is not among the rows, [`StoreError::ImportEventMissing`].
 pub trait Import: MaybeSend + MaybeSync {
     fn import(
         &self,
@@ -965,20 +970,22 @@ impl<T: EventStore + ?Sized> EventStore for Arc<T> {
     ) -> impl Future<Output = Result<Vec<Cover>, StoreError>> + MaybeSend {
         (**self).covers(aggregate)
     }
+    fn waiting(
+        &self,
+        stream: StreamRef<'_>,
+        hearer: &str,
+        from: u64,
+        limit: usize,
+    ) -> impl Future<Output = Result<Vec<u64>, StoreError>> + MaybeSend {
+        (**self).waiting(stream, hearer, from, limit)
+    }
     fn open_streams(
         &self,
-        handler: &str,
-        hearers: &[Hearer<'_>],
+        hearer: &str,
         after: Option<StreamRef<'_>>,
         limit: usize,
     ) -> impl Future<Output = Result<Vec<(Cover, u64)>, StoreError>> + MaybeSend {
-        (**self).open_streams(handler, hearers, after, limit)
-    }
-    fn clear_outbox(
-        &self,
-        hearers: &[Hearer<'_>],
-    ) -> impl Future<Output = Result<u64, StoreError>> + MaybeSend {
-        (**self).clear_outbox(hearers)
+        (**self).open_streams(hearer, after, limit)
     }
     fn probe(&self) -> impl Future<Output = Result<(), StoreError>> + MaybeSend {
         (**self).probe()

@@ -245,14 +245,12 @@ async fn others_recorded(store: &Store, type_url: &str) {
             edition: None,
         };
         let stream = StreamRef::try_from(&cover).expect("a stream");
-        let write = Write {
-            hearers: &[Hearer {
-                handler: NAME,
-                aggregate: "order",
-                from: None,
-            }],
-            ..Write::append("order", stream, 0, std::slice::from_ref(&page))
-        };
+        let mut write = Write::append("order", stream, 0, std::slice::from_ref(&page));
+        write.events.as_mut().expect("it appends").hearers = &[Hearer {
+            name: NAME,
+            aggregate: "order",
+            from: None,
+        }];
         store.write(write).await.expect("recorded");
     }
 }

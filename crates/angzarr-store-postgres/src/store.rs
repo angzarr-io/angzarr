@@ -640,19 +640,21 @@ impl EventStore for PostgresStore {
 
     async fn open_streams(
         &self,
-        _handler: &str,
-        _hearers: &[angzarr_ports::Hearer<'_>],
+        _hearer: &str,
         _after: Option<StreamRef<'_>>,
         _limit: usize,
     ) -> Result<Vec<(Cover, u64)>, StoreError> {
         Ok(Vec::new())
     }
 
-    async fn clear_outbox(
+    async fn waiting(
         &self,
-        _hearers: &[angzarr_ports::Hearer<'_>],
-    ) -> Result<u64, StoreError> {
-        Ok(0)
+        _stream: StreamRef<'_>,
+        _hearer: &str,
+        _from: u64,
+        _limit: usize,
+    ) -> Result<Vec<u64>, StoreError> {
+        Ok(Vec::new())
     }
 }
 

@@ -15,5 +15,6 @@ mod connections;
 mod contract;
 mod format;
 mod migrations;
+mod outbox;
 mod races;
 mod server;

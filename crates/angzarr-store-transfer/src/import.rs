@@ -330,6 +330,7 @@ impl<'p> Decoder<'p> {
             Record::DeadLetter(d) => ImportRow::DeadLetter(Box::new(self.letter(d, line)?)),
             Record::Outbox(o) => ImportRow::Outbox {
                 stream: self.stream(&o.cover, line)?,
+                hearer: o.hearer.clone(),
                 sequence: o.sequence.0,
             },
             Record::Suspension(s) => ImportRow::Suspension(Suspended {

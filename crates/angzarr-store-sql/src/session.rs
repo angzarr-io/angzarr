@@ -481,6 +481,7 @@ pub trait Session: Send {
             Ok(Written {
                 next_sequence: landing.next_sequence(),
                 suspended,
+                waiting: Vec::new(),
             })
         }
     }

@@ -177,11 +177,12 @@ async fn an_export_imports_and_exports_back_to_its_own_bytes() {
 
 /// WHY (STORE-MOVE-001, C-1210): what a handler had still to hear of is handled at the
 /// first start on the new store, and old history is given to nobody: the file has the
-/// outbox's row, and none for an event that has none.
+/// outbox's entry with its hearer, and none for an event that has none.
 #[tokio::test]
-async fn a_moved_store_has_the_outbox_rows_that_the_old_one_had() {
+async fn a_moved_store_has_the_outbox_entries_that_the_old_one_had() {
     let at = |sequence| ImportRow::Outbox {
         stream: stream().to_cover(),
+        hearer: "h".to_string(),
         sequence,
     };
     let paged = |sequence| ImportRow::Page {
@@ -199,6 +200,7 @@ async fn a_moved_store_has_the_outbox_rows_that_the_old_one_had() {
         .collect();
     let row = ExportRow::Outbox {
         stream: stream().to_cover(),
+        hearer: "h".to_string(),
         sequence: 1,
     };
     assert_eq!(rows, [row]);

@@ -639,7 +639,7 @@ impl EventStore for MemoryStore {
         {
             return Ok(Written {
                 next_sequence,
-                suspended: false,
+                ..Written::default()
             });
         }
         if let Some(events) = landing {
@@ -654,6 +654,7 @@ impl EventStore for MemoryStore {
         Ok(Written {
             next_sequence,
             suspended,
+            waiting: Vec::new(),
         })
     }
 
@@ -685,16 +686,21 @@ impl EventStore for MemoryStore {
 
     async fn open_streams(
         &self,
-        _handler: &str,
-        _hearers: &[crate::Hearer<'_>],
+        _hearer: &str,
         _after: Option<StreamRef<'_>>,
         _limit: usize,
     ) -> Result<Vec<(Cover, u64)>, StoreError> {
         Ok(Vec::new())
     }
 
-    async fn clear_outbox(&self, _hearers: &[crate::Hearer<'_>]) -> Result<u64, StoreError> {
-        Ok(0)
+    async fn waiting(
+        &self,
+        _stream: StreamRef<'_>,
+        _hearer: &str,
+        _from: u64,
+        _limit: usize,
+    ) -> Result<Vec<u64>, StoreError> {
+        Ok(Vec::new())
     }
 }
 

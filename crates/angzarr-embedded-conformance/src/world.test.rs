@@ -766,15 +766,13 @@ impl Coordinator {
         let head = self.head(cover);
         let pages = self.happened(cover, names);
         let hearers = handlers.iter().map(|handler| Hearer {
-            handler,
+            name: handler,
             aggregate: &cover.aggregate,
             from: None,
         });
         let hearers: Vec<_> = hearers.collect();
-        let write = Write {
-            hearers: &hearers,
-            ..Write::append(sref(cover).aggregate, sref(cover), head, &pages)
-        };
+        let mut write = Write::append(sref(cover).aggregate, sref(cover), head, &pages);
+        write.events.as_mut().expect("it appends").hearers = &hearers;
         stored!(self, store => store.write(write));
     }
 
