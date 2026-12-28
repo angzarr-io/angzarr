@@ -252,6 +252,8 @@ message Bell {{
   {declared}
 }}
 message Rung {{}}
+message Toll {{ option (io.angzarr.v1.command) = {{}}; message Emits {{ Rung rung = 1; }} }}
+message Tolled {{ option (io.angzarr.v1.fact) = {{}}; message Emits {{ Rung rung = 1; }} }}
 "#
     );
     let files = ["bell/v1/bell.proto"];
@@ -279,9 +281,28 @@ fn misplaced(message: &str, type_name: &str) -> CodegenError {
 fn test_two_facts_of_one_name_in_one_aggregate_are_refused() {
     let declared = "message Ring { message Emits { Rung rung = 1; } }";
     bell(&["bells"], declared).expect("one of them alone");
+    let refused = MarkupError::FactsOfOneName {
+        message: "bell.v1.Bell".to_string(),
+        first: "bells.v1.Ring".to_string(),
+        second: "chimes.v1.Ring".to_string(),
+    };
+    let refused = CodegenError::Markup(refused);
+    assert_eq!(bell(&["bells", "chimes"], declared).unwrap_err(), refused);
+}
+
+/// Why: a command listed where an event belongs is the mistake of who lists it. The
+/// refusal names the declaration that holds it, and not the command, which is right.
+#[test]
+fn test_a_command_among_the_events_of_a_fact_is_the_facts_mistake() {
+    let toll = "message Ring { message Emits { Toll toll = 1; } }";
     assert_eq!(
-        bell(&["bells", "chimes"], declared).unwrap_err(),
-        misplaced("bell.v1.Bell", "chimes.v1.Ring")
+        bell(&["bells"], toll).unwrap_err(),
+        misplaced("bell.v1.Bell.Ring", "bell.v1.Toll")
+    );
+    let tolled = "message Ring { message Emits { Tolled tolled = 1; } }";
+    assert_eq!(
+        bell(&["bells"], tolled).unwrap_err(),
+        misplaced("bell.v1.Bell.Ring", "bell.v1.Tolled")
     );
 }
 

@@ -44,7 +44,7 @@ use serde::Deserialize;
 use crate::common::snake;
 use crate::error::{AppError, CodegenError, text, texts};
 use crate::model::{self, Component, ComponentKind};
-use crate::scaffold::{Owner, ScaffoldFile};
+use crate::scaffold::{Owner, ScaffoldFile, application};
 use crate::warnings::Warning;
 
 // What a scaffolded application calls and the pinned commits below do not have yet.
@@ -276,16 +276,33 @@ pub fn child_components(config: &str) -> Result<Vec<String>, CodegenError> {
         .collect())
 }
 
-/// The components a host config runs in process, by name: every one in
-/// Rust with no `launch`. What a build's `Components`
-/// holds, those the protos declare.
-pub fn in_process_components(config: &str) -> Result<Vec<String>, CodegenError> {
-    Ok(read(FILE_NAME, config)?
-        .components
-        .iter()
-        .filter(|c| in_process(c))
-        .map(|c| c.name.clone())
-        .collect())
+/// The components of `files` that the application of a host config runs in process, by
+/// name: every one that the config gives to no child process, listed or not. What a
+/// build's `Components` holds, so that none is left out in silence.
+pub fn in_process_components(
+    config: &str,
+    descriptor_set: &[u8],
+    files: &[&str],
+) -> Result<Vec<String>, CodegenError> {
+    let components = model::components(descriptor_set, files)?;
+    let config = read(FILE_NAME, config)?;
+    let served = in_this_process(&components, &config);
+    Ok(served.map(|c| c.component_name.clone()).collect())
+}
+
+/// Those of `components` that `config` gives to no child process.
+fn in_this_process<'a>(
+    components: &'a [Component],
+    config: &'a HostConfig,
+) -> impl Iterator<Item = &'a Component> {
+    let children: Vec<&ComponentConfig> = (config.components.iter())
+        .filter(|c| !in_process(c))
+        .collect();
+    let elsewhere = move |c: &Component| {
+        (children.iter())
+            .any(|child| config_kind(c.kind) == Some(child.kind) && child.name == c.component_name)
+    };
+    (application(components).into_iter()).filter(move |c| !elsewhere(c))
 }
 
 /// What [`lint_app`] finds wrong with a host config against the protos,
@@ -303,9 +320,10 @@ pub enum AppLint {
     /// Two components of one name, whatever their kinds.
     /// `ANGZARR_REASON_DUPLICATE_COMPONENT`.
     DuplicateComponent { name: String },
-    /// An aggregate of the protos (`kind`), by its component name, which the
-    /// config does not list. `ANGZARR_REASON_REGISTERED_NOT_CONFIGURED`.
-    UnlistedAggregate { aggregate: String, kind: String },
+    /// A component of the protos (`kind`), by its name, which the config does not
+    /// list, and has a word for: any but a reactor.
+    /// `ANGZARR_REASON_REGISTERED_NOT_CONFIGURED`.
+    Unlisted { component: String, kind: String },
     /// A policy the config lists whose source aggregate no component of the
     /// application owns: nothing would ever trigger it.
     /// `ANGZARR_REASON_INPUT_AGGREGATE_ABSENT`.
@@ -333,7 +351,7 @@ impl Diagnostic for AppLint {
         let key = match self {
             AppLint::UnknownComponent { .. } => K::ComponentNotDeclared,
             AppLint::DuplicateComponent { .. } => K::DuplicateComponent,
-            AppLint::UnlistedAggregate { .. } => K::RegisteredNotConfigured,
+            AppLint::Unlisted { .. } => K::RegisteredNotConfigured,
             AppLint::PolicySourceAbsent { .. } => K::InputAggregateAbsent,
             AppLint::NotExposable { .. } => K::ExposedNotAggregate,
             AppLint::UnknownLanguage { .. } => return code!("app-unknown-language"),
@@ -355,8 +373,8 @@ impl Diagnostic for AppLint {
             AppLint::DuplicateComponent { name } => {
                 named(&[(args::REGISTERED, name), (args::REFUSED, name)])
             }
-            AppLint::UnlistedAggregate {
-                aggregate: name,
+            AppLint::Unlisted {
+                component: name,
                 kind,
             }
             | AppLint::NotExposable { name, kind } => {
@@ -382,8 +400,8 @@ pub fn app_lint_samples() -> Vec<Box<dyn Diagnostic>> {
         Box::new(AppLint::DuplicateComponent {
             name: text("registered"),
         }),
-        Box::new(AppLint::UnlistedAggregate {
-            aggregate: text("component"),
+        Box::new(AppLint::Unlisted {
+            component: text("component"),
             kind: text("component_kind"),
         }),
         Box::new(AppLint::PolicySourceAbsent {
@@ -551,17 +569,13 @@ fn lint(config: &HostConfig, components: &[Component]) -> Vec<AppLint> {
             }),
         }
     }
-    for component in components
-        .iter()
-        .filter(|c| c.kind == ComponentKind::Aggregate)
-    {
-        let listed = config
-            .components
-            .iter()
-            .any(|c| c.kind == Kind::Aggregate && c.name == component.component_name);
-        if !listed {
-            lints.push(AppLint::UnlistedAggregate {
-                aggregate: component.component_name.clone(),
+    for component in application(components) {
+        let named =
+            |c: &ComponentConfig, kind| c.kind == kind && c.name == component.component_name;
+        let kind = config_kind(component.kind);
+        if kind.is_some_and(|kind| !config.components.iter().any(|c| named(c, kind))) {
+            lints.push(AppLint::Unlisted {
+                component: component.component_name.clone(),
                 kind: component.kind.component_kind().to_string(),
             });
         }
@@ -646,8 +660,8 @@ fn seeded_config(components: &[Component], seed: &AppSeed) -> String {
         "# The host config of {}: every component, its kind, the language it\n\
          # is written in and, for one served by a child process, how it is\n\
          # launched. Written once by `angzarr scaffold app` and yours from then\n\
-         # on: each run rewrites build.rs alone, and every build generates the\n\
-         # registration of the in-process components it lists from it;\n\
+         # on: each run rewrites build.rs alone. `main` gives each component\n\
+         # that no child process serves, a reactor too, which has no entry here;\n\
          # src/main.rs is written once and is yours. `angzarr lint app` checks\n\
          # it against the protos. Its shape is versioned by `{KEY}`.\n",
         seed.name
@@ -692,31 +706,18 @@ fn pair(key: &str, value: Value) -> (String, Value) {
 
 /// The entries a seed makes for `components`, in the config's order: every
 /// aggregate (Rust, or a Python child for an aggregate the seed names); every
-/// policy both of whose aggregates are among them; every projector all of whose
-/// sources are (a Python child's too: the host records its events), each in
-/// Rust; then each name the seed gives that is none of them, and each exposure
-/// naming nothing listed, for the lint to name.
+/// policy both of whose aggregates are among them; every projector, each in
+/// Rust; no reactor, which the config has no word for; then each name the seed gives
+/// that is none of them, and each exposure naming nothing listed, for the lint to name.
 fn seeded_entries(components: &[Component], seed: &AppSeed) -> Vec<Entry> {
-    let runs = |c: &Component| match c.kind {
-        ComponentKind::Aggregate => true,
-        ComponentKind::Policy => c.is_connected(components),
-        ComponentKind::Reactor => false,
-        ComponentKind::Projector => {
-            !c.sources.is_empty()
-                && c.sources
-                    .iter()
-                    .all(|s| model::owner(components, s).is_some())
-        }
-    };
+    let runs = application(components);
     let mut entries: Vec<Entry> = [Kind::Aggregate, Kind::Policy, Kind::Projector]
         .into_iter()
         .flat_map(|kind| {
-            components
-                .iter()
+            (runs.iter())
                 .filter(move |c| config_kind(c.kind) == Some(kind))
-                .map(move |c| (c, kind))
+                .map(move |c| (*c, kind))
         })
-        .filter(|(c, _)| runs(c))
         .map(|(c, kind)| Entry::of(c, kind, seed))
         .collect();
     for (name, language) in &seed.languages {
@@ -890,13 +891,10 @@ pub(crate) const SOCKET_FALLBACK: &str = "/tmp";
 
 /// The user's main, written once: the application's generated code, included by
 /// `angzarr_embedded::include_generated!()`, a module per in-process component's
-/// implementation (each listed one the protos declare), the driver, and an
+/// implementation (each that no child serves), the driver, and an
 /// async `main`.
 fn main_rs(name: &str, components: &[Component], config: &HostConfig) -> String {
-    let local = config.components.iter().filter(|c| in_process(c));
-    let served: Vec<&Component> = local
-        .filter_map(|c| self::listed(components, c.kind, &c.name))
-        .collect();
+    let served: Vec<&Component> = in_this_process(components, config).collect();
     let mut modules: Vec<String> = served.iter().map(|c| c.default_module()).collect();
     modules.push("driver".to_string());
     modules.sort_unstable();
@@ -916,7 +914,7 @@ fn main_rs(name: &str, components: &[Component], config: &HostConfig) -> String 
     format!(
         "//! {name} on angzarr-embedded: the Rust components in process, every\n\
          //! component angzarr.yaml serves from a child process launched by the host,\n\
-         //! the in-process ones it lists built in `main`,\n\
+         //! the in-process ones built in `main`,\n\
          //! then the driver (`src/driver.rs`). Written once by `angzarr scaffold app`\n\
          //! and yours from then on: add your modules here, or start the application\n\
          //! your own way. The generated layer (the wire types, the domain layer, the\n\

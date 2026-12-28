@@ -120,12 +120,17 @@ fn input(
     message: &MessageDescriptor,
 ) -> Result<Input, MarkupError> {
     let fact = markup.is_fact(message);
+    let mut declared = message.clone();
     let mut emits = word(message, EMITS)?;
     if !fact || !emits.is_empty() {
         in_package(message, marker)?;
     }
     if message.package_name() != marker.message.package_name() {
-        emits = fact_events(&marker.message, message)?;
+        (declared, emits) = fact_events(&marker.message, message)?;
+    }
+    let input = |event: &&MessageDescriptor| markup.is_command(event) || markup.is_fact(event);
+    if let Some(input) = emits.iter().find(input) {
+        return Err(unresolved(&declared, input.full_name()));
     }
     let refuses = match fact {
         true => Vec::new(),

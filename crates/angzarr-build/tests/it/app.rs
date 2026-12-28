@@ -422,12 +422,12 @@ fn a_host_config_says_what_is_registered_and_what_a_child_serves() {
         "`buyin.v1.BuyIn`, served by a child process",
         "`buyin.v1.Wallet`, delegating to",
         "pub wallet: crate::default_wallet::DefaultWallet",
+        "pub table: crate::default_table::DefaultTable",
     ] {
         assert!(made.source.contains(named), "{named}: {}", made.source);
     }
-    for absent in ["buy_in: crate::", " table: crate::"] {
-        assert!(!made.source.contains(absent), "{absent}: {}", made.source);
-    }
+    let child = "buy_in: crate::";
+    assert!(!made.source.contains(child), "{}", made.source);
     for read in ["app/angzarr.yaml", "app/Cargo.toml"] {
         assert!(made.reruns_on(&project.path(read)), "{:?}", made.told);
     }
@@ -553,8 +553,8 @@ fn lint_app_reads_the_config_file_and_reports_its_lints() {
                 name: "ghost".to_string(),
                 kind: "aggregate".to_string()
             },
-            AppLint::UnlistedAggregate {
-                aggregate: "carts".to_string(),
+            AppLint::Unlisted {
+                component: "carts".to_string(),
                 kind: "COMPONENT_KIND_AGGREGATE".to_string(),
             },
         ]
@@ -601,7 +601,8 @@ fn a_config_that_does_not_load_is_named_by_its_path_with_its_cause() {
     assert!(cause.to_string().contains("bogus"), "{cause}");
 }
 
-/// An application of one aggregate and two reactors, whose host config lists the first.
+/// An application of two aggregates and two reactors, whose host config lists the
+/// first aggregate alone.
 fn booking() -> crate::project::Made {
     let config = "schema_version: 7
 component:
@@ -613,35 +614,49 @@ component:
     application(protos, config, "[package]\nname = \"app\"\n").generate("app", &[])
 }
 
-/// Why: a host config lists no reactor, so the application's generated main has
-/// no module of a reactor's first implementation. An adapter that named one would
-/// stop every such application whose protos hold a reactor from compiling.
+/// Why: a component that is declared and that nothing runs is one that its author
+/// waits for in vain. Whatever no child serves is a field of `Components`, listed or
+/// not, so `main` does not build without it, and a start with one that angzarr.yaml
+/// does not list is refused. A reactor, for which that file has no word, among them.
 #[test]
-fn an_application_of_a_host_config_has_no_adapter_of_a_reactor() {
-    let made = booking().source;
-    assert!(made.contains("crate::default_order::"), "{made}");
-    for reactor in ["shipment_booker", "parcel_labeller"] {
-        let module = format!("crate::default_{reactor}");
-        assert!(!made.contains(&module), "{reactor}: {made}");
+fn an_application_of_a_host_config_gives_every_component_that_no_child_serves() {
+    let made = booking();
+    for (field, name) in [
+        ("order", "Order"),
+        ("stock", "Stock"),
+        ("shipment_booker", "ShipmentBooker"),
+        ("parcel_labeller", "ParcelLabeller"),
+    ] {
+        let given = format!("pub {field}: crate::default_{field}::Default{name},");
+        assert!(made.source.contains(&given), "{given}: {}", made.source);
     }
+    assert_eq!(made.warnings(), Vec::<&str>::new());
 }
 
-/// Why: a reactor that nothing runs acts on nothing, and its author would wait
-/// for it. So the build names each that it leaves out, and no other component.
+/// Why: a reactor cannot be listed in angzarr.yaml, and was left out of the new
+/// application without a word. Its first implementation and its place in `main` are
+/// written like any other's.
 #[test]
-fn an_application_of_a_host_config_names_each_reactor_that_it_leaves_out() {
-    let left_out = |reactor: &str| {
-        format!(
-            "cargo:warning=the reactor {reactor} was left out, and nothing will run it: a host \
-             config lists no reactor; run it in an application that registers its components \
-             itself"
-        )
-    };
-    assert_eq!(
-        booking().warnings(),
-        [
-            &left_out("booking.v1.ShipmentBooker"),
-            &left_out("booking.v1.ParcelLabeller"),
-        ]
-    );
+fn a_scaffolded_application_has_its_reactors() {
+    let root = empty_dir();
+    let done = scaffold(&root, &["booking/v1/booking.proto"], &seed());
+    let written = implementations(&root, &done);
+    let all = [
+        "order.rs",
+        "parcel_labeller.rs",
+        "shipment_booker.rs",
+        "stock.rs",
+    ];
+    assert_eq!(written, all);
+    let main = read(&root, "src/main.rs");
+    for reactor in ["shipment_booker", "parcel_labeller"] {
+        assert!(
+            main.contains(&format!("pub mod default_{reactor};")),
+            "{main}"
+        );
+        assert!(
+            main.contains(&format!("{reactor}: default_{reactor}::")),
+            "{main}"
+        );
+    }
 }

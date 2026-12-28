@@ -171,8 +171,12 @@ impl Markup {
             if !self.is_fact(fact) || fact.package_name() == marker.package_name() {
                 continue;
             }
-            if facts.iter().any(|first| first.name() == fact.name()) {
-                return Err(unresolved(marker, fact.full_name()));
+            if let Some(first) = facts.iter().find(|first| first.name() == fact.name()) {
+                return Err(MarkupError::FactsOfOneName {
+                    message: marker.full_name().to_string(),
+                    first: first.full_name().to_string(),
+                    second: fact.full_name().to_string(),
+                });
             }
             facts.push(fact.clone());
         }
@@ -302,12 +306,12 @@ pub(super) fn word(
 }
 
 /// The events that the aggregate `marker` declares for `fact`, one of another
-/// package: the Emits of the message nested in it that has the fact's name.
+/// package: the message nested in it that has the fact's name, and its Emits.
 /// Refused where there is none, or a word beside it.
 pub(super) fn fact_events(
     marker: &MessageDescriptor,
     fact: &MessageDescriptor,
-) -> Result<Vec<MessageDescriptor>, MarkupError> {
+) -> Result<(MessageDescriptor, Vec<MessageDescriptor>), MarkupError> {
     let undeclared = || MarkupError::FactEventsUndeclared {
         message: marker.full_name().to_string(),
         type_name: fact.full_name().to_string(),
@@ -315,10 +319,11 @@ pub(super) fn fact_events(
     let declared = nested(marker).find(|n| n.name() == fact.name());
     let declared = declared.ok_or_else(undeclared)?;
     only_words(&declared, &[EMITS], &BTreeSet::new())?;
-    match nested(&declared).next() {
-        Some(_) => word(&declared, EMITS),
-        None => Err(undeclared()),
+    if nested(&declared).next().is_none() {
+        return Err(undeclared());
     }
+    let events = word(&declared, EMITS)?;
+    Ok((declared, events))
 }
 
 /// `message`, a command, a fact or an event, holding a nested message that is

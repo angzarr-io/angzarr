@@ -568,6 +568,12 @@ fn an_existing_config_is_the_input_the_generated_files_follow_not_the_seed() {
                 \n  - name: player\
                 \n    kind: aggregate\
                 \n    language: rust\
+                \n  - name: policy-table-player\
+                \n    kind: policy\
+                \n    language: rust\
+                \n  - name: policy-player-table\
+                \n    kind: policy\
+                \n    language: rust\
                 \n";
     let files = app(
         &descriptors(BLACKJACK),
@@ -656,8 +662,18 @@ fn the_generated_configs_have_no_lints() {
     assert_eq!(lints(&golden("blackjack", "angzarr.yaml"), BLACKJACK), []);
 }
 
+/// The lint of a component that the config does not list.
+fn unlisted(component: &str, kind: &str) -> AppLint {
+    AppLint::Unlisted {
+        component: component.to_string(),
+        kind: format!("COMPONENT_KIND_{kind}"),
+    }
+}
+
+/// Why: a component left out of the config, of whatever kind, is refused when the
+/// application starts; its author is told before.
 #[test]
-fn lint_app_flags_an_unknown_component_a_duplicate_and_an_unlisted_aggregate() {
+fn lint_app_flags_an_unknown_component_a_duplicate_and_every_unlisted_one() {
     let config = "schema_version: 7\
                   \ncomponent:\
                   \n  - name: table\
@@ -680,10 +696,9 @@ fn lint_app_flags_an_unknown_component_a_duplicate_and_an_unlisted_aggregate() {
                 name: "dealer".to_string(),
                 kind: "aggregate".to_string(),
             },
-            AppLint::UnlistedAggregate {
-                aggregate: "player".to_string(),
-                kind: "COMPONENT_KIND_AGGREGATE".to_string(),
-            },
+            unlisted("player", "AGGREGATE"),
+            unlisted("policy-table-player", "POLICY"),
+            unlisted("policy-player-table", "POLICY"),
         ]
     );
 }
@@ -701,6 +716,12 @@ fn lint_app_flags_a_policy_component_the_protos_do_not_declare() {
                   \n  - name: dealer-table-policy\
                   \n    kind: policy\
                   \n    language: python\
+                  \n  - name: policy-table-player\
+                  \n    kind: policy\
+                  \n    language: rust\
+                  \n  - name: policy-player-table\
+                  \n    kind: policy\
+                  \n    language: rust\
                   \n";
     assert_eq!(
         lints(config, TABLE_AND_PLAYER),
@@ -714,8 +735,8 @@ fn lint_app_flags_a_policy_component_the_protos_do_not_declare() {
 #[test]
 fn lint_app_flags_a_policy_whose_source_aggregate_is_not_in_the_app() {
     // The table alone, and the player-to-table policy listed: it reads the
-    // player, which nothing of the application owns. A policy of the
-    // protos the config does not list is not registered, and no lint.
+    // player, which nothing of the application owns. Unlisted, it is no part of
+    // the application, and no lint.
     let config = "schema_version: 7\
                   \ncomponent:\
                   \n  - name: table\
@@ -781,11 +802,17 @@ fn lint_app_flags_a_policys_target_that_is_not_in_the_app_as_unlisted() {
                 \n  - name: policy-table-wallet\
                 \n    kind: policy\
                 \n    language: rust\
+                \n  - name: policy-table-player\
+                \n    kind: policy\
+                \n    language: rust\
+                \n  - name: policy-player-table\
+                \n    kind: policy\
+                \n    language: rust\
                 \n";
     assert_eq!(
         lint_app("angzarr.yaml", base, &set, files).unwrap().lints,
-        [AppLint::UnlistedAggregate {
-            aggregate: "wallet".to_string(),
+        [AppLint::Unlisted {
+            component: "wallet".to_string(),
             kind: "COMPONENT_KIND_AGGREGATE".to_string(),
         },]
     );
@@ -816,6 +843,9 @@ fn lint_app_flags_exposing_anything_but_an_aggregate() {
                   \n    kind: policy\
                   \n    language: python\
                   \n    expose: loopback\
+                  \n  - name: policy-player-table\
+                  \n    kind: policy\
+                  \n    language: rust\
                   \n  - name: table-view\
                   \n    kind: projector\
                   \n    language: python\
@@ -847,6 +877,12 @@ fn lint_app_flags_a_language_with_no_launch_and_an_empty_launch() {
                   \n  - name: player\
                   \n    kind: aggregate\
                   \n    language: cobol\
+                  \n  - name: policy-table-player\
+                  \n    kind: policy\
+                  \n    language: rust\
+                  \n  - name: policy-player-table\
+                  \n    kind: policy\
+                  \n    language: rust\
                   \n";
     assert_eq!(
         lints(config, TABLE_AND_PLAYER),
@@ -864,6 +900,12 @@ fn lint_app_flags_a_language_with_no_launch_and_an_empty_launch() {
                  \n    kind: aggregate\
                  \n    language: python\
                  \n    launch: []\
+                 \n  - name: policy-table-player\
+                 \n    kind: policy\
+                 \n    language: rust\
+                 \n  - name: policy-player-table\
+                 \n    kind: policy\
+                 \n    language: rust\
                  \n";
     assert_eq!(
         lints(empty, TABLE_AND_PLAYER),
@@ -1037,37 +1079,29 @@ fn child_components_are_the_others_not_in_rust_or_given_a_launch() {
     );
 }
 
-/// What the host runs in process: every component in Rust with no
-/// `launch`, an aggregate included, by name and in the config's order.
+/// Why: whoever is given to no child runs here, whether the config lists it or not, so
+/// that a build leaves none out in silence.
 #[test]
-fn in_process_components_are_those_in_rust_with_no_launch() {
+fn in_process_components_are_all_that_no_child_serves() {
     let config = "schema_version: 7\
                   \ncomponent:\
                   \n  - name: table\
                   \n    kind: aggregate\
                   \n    language: rust\
-                  \n  - name: player\
-                  \n    kind: aggregate\
-                  \n    language: python\
+                  \n    launch: [./table]\
                   \n  - name: policy-table-player\
                   \n    kind: policy\
                   \n    language: python\
-                  \n  - name: policy-player-table\
-                  \n    kind: policy\
-                  \n    language: rust\
-                  \n  - name: table-view\
-                  \n    kind: projector\
-                  \n    language: rust\
-                  \n    launch: [./view]\
                   \n";
+    let set = descriptors(BLACKJACK);
     assert_eq!(
-        in_process_components(config).unwrap(),
-        ["table".to_string(), "policy-player-table".to_string()]
+        in_process_components(config, &set, TABLE_AND_PLAYER).unwrap(),
+        ["player".to_string(), "policy-player-table".to_string()]
     );
 }
 
 #[test]
-fn a_projector_is_listed_when_its_sources_are_all_the_applications() {
+fn a_projector_of_a_child_processs_aggregate_is_listed() {
     const WITH_LEDGER: &[&str] = &[
         "io/angzarr/examples/v1/table.proto",
         "io/angzarr/examples/v1/wallet.proto",
@@ -1098,11 +1132,6 @@ fn a_projector_is_listed_when_its_sources_are_all_the_applications() {
         ..seed("ledger")
     };
     assert!(listed("projector-wallet-ledger", WITH_LEDGER, &python));
-    // A source no component of the application owns (the wallet's protos
-    // not generated) leaves its projector unlisted, the other's not.
-    let alone = [WITH_LEDGER[0], WITH_LEDGER[2]];
-    assert!(!listed("projector-wallet-ledger", &alone, &seed("ledger")));
-    assert!(listed("projector-table-ledger", &alone, &seed("ledger")));
     // A projector of one source, in an application of its one aggregate.
     const LONE: &[&str] = &["lone/v1/lone.proto"];
     let files = app(&descriptors(LONE), LONE, &seed("lone"), None, None).unwrap();
@@ -1115,8 +1144,10 @@ fn a_projector_is_listed_when_its_sources_are_all_the_applications() {
     );
 }
 
+/// Why: a projector is generated wherever its aggregates are, and what is generated is
+/// listed; the build says which of its events come from nobody here.
 #[test]
-fn a_projector_of_two_aggregates_is_listed_only_when_both_are_the_applications() {
+fn a_projector_is_listed_wherever_its_aggregates_are() {
     const DUO: &[&str] = &[
         "duo/v1/left.proto",
         "duo/v1/right.proto",
@@ -1130,8 +1161,7 @@ fn a_projector_of_two_aggregates_is_listed_only_when_both_are_the_applications()
             .contains(&format!("- name: {name}\n    kind: projector\n"))
     };
     assert!(listed("projector-duo-view", DUO));
-    assert!(!listed("projector-duo-view", &[DUO[0], DUO[2]]));
-    assert!(!listed("projector-duo-view", &[DUO[1], DUO[2]]));
+    assert!(listed("projector-duo-view", &[DUO[0], DUO[2]]));
 }
 
 #[test]

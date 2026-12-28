@@ -222,19 +222,17 @@ fn what_to_do(refused: &angzarr_codegen::CodegenError) -> Option<coded_diagnosti
 /// The lines that say which events an aggregate records for `fact`.
 fn fact_events(fact: &str) -> coded_diagnostic::Report {
     let name = fact.rsplit('.').next().unwrap_or(fact);
-    let lines = format!("message {name} {{ message Emits {{ }} }}");
+    let lines = format!(
+        "\n  message {name} {{\n    message Emits {{\n      \
+         // Each event that it records, such as\n      \
+         // OrderCancelled order_cancelled = 1;\n    }}\n  }}"
+    );
     coded_diagnostic::Report::new(code!("fact-events")).arg("lines", lines)
 }
 
 /// What to do with a message that holds what has no domain type.
 fn wire_only() -> coded_diagnostic::Report {
     coded_diagnostic::Report::new(code!("no-domain-type"))
-}
-
-/// What a build says of `reactor`, which an application of a host config leaves
-/// out.
-fn reactor_left_out(reactor: &str) -> coded_diagnostic::Report {
-    coded_diagnostic::Report::new(code!("reactor-left-out")).arg("reactor", reactor)
 }
 
 /// The startup of an angzarr-embedded application (see
@@ -301,8 +299,8 @@ fn implementations(
     let codegen = BuildError::Codegen;
     let mut in_process = Vec::new();
     for config in (startup.iter()).filter(|f| f.path == angzarr_codegen::HOST_CONFIG) {
-        let listed = angzarr_codegen::in_process_components(&config.source);
-        in_process.extend(listed.map_err(codegen)?);
+        let named = angzarr_codegen::in_process_components(&config.source, descriptor_set, protos);
+        in_process.extend(named.map_err(codegen)?);
     }
     let names = angzarr_codegen::component_names(descriptor_set, protos).map_err(codegen)?;
     let listed = |component: &str| {
@@ -1207,7 +1205,6 @@ pub fn diagnostic_samples() -> Vec<Box<dyn Diagnostic>> {
     samples.push(Box::new(coded_diagnostic::Report::new(code!(
         "generated-unmarked-fix"
     ))));
-    samples.push(Box::new(reactor_left_out("x")));
     samples.push(Box::new(wire_only()));
     samples.push(Box::new(fact_events("x")));
     samples

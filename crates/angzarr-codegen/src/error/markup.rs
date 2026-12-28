@@ -20,6 +20,14 @@ pub enum MarkupError {
     /// neither a command nor a fact, or a command that another aggregate
     /// takes; in Keeps, a second field.
     Misplaced { message: String, type_name: String },
+    /// An aggregate (`message`, its declaration) that takes two facts of other
+    /// packages, `first` and `second`, whose name is the same: it says by that name
+    /// alone which events it records for a fact.
+    FactsOfOneName {
+        message: String,
+        first: String,
+        second: String,
+    },
     /// An aggregate (`message`, its declaration) that takes a fact of another
     /// package (`type_name`) and does not say which events it records for it.
     FactEventsUndeclared { message: String, type_name: String },
@@ -131,7 +139,10 @@ impl MarkupError {
             E::SendsNotInput { .. } => K::SendsNotInput,
             E::DuplicateName { .. } => K::DuplicateComponent,
             E::CommutingNotOwn { .. } => K::CommutingNotOwnEvent,
-            E::AggregateName { .. } | E::IdPartOnNonFact { .. } | E::IdPartFieldType { .. } => {
+            E::AggregateName { .. }
+            | E::FactsOfOneName { .. }
+            | E::IdPartOnNonFact { .. }
+            | E::IdPartFieldType { .. } => {
                 return None;
             }
         })
@@ -142,6 +153,7 @@ impl Diagnostic for MarkupError {
     fn code(&self) -> &'static str {
         match self {
             MarkupError::AggregateName { .. } => code!("aggregate-name"),
+            MarkupError::FactsOfOneName { .. } => code!("facts-of-one-name"),
             MarkupError::IdPartOnNonFact { .. } => code!("id-part-on-non-fact"),
             MarkupError::IdPartFieldType { .. } => code!("id-part-field-type"),
             _ => self.key().map_or("", |key| key.as_str_name()),
@@ -155,6 +167,11 @@ impl Diagnostic for MarkupError {
                 component,
                 aggregate,
             } => texts![component, aggregate],
+            MarkupError::FactsOfOneName {
+                message,
+                first,
+                second,
+            } => texts![message, first, second],
             MarkupError::IdPartOnNonFact { message, field }
             | MarkupError::IdPartFieldType { message, field } => texts![message, field],
             _ => (self.key().map_or(&[][..], |key| key.args()).iter())
@@ -170,6 +187,11 @@ impl MarkupError {
     fn values(&self) -> Vec<&String> {
         use MarkupError as E;
         match self {
+            E::FactsOfOneName {
+                message,
+                first,
+                second,
+            } => vec![message, first, second],
             E::Misplaced { message, type_name }
             | E::FactEventsUndeclared { message, type_name } => vec![message, type_name],
             E::RootFieldType { message, field }
@@ -271,6 +293,11 @@ fn message_samples() -> Vec<MarkupError> {
         E::Misplaced {
             message: text("message"),
             type_name: text("type_name"),
+        },
+        E::FactsOfOneName {
+            message: text("message"),
+            first: text("first"),
+            second: text("second"),
         },
         E::FactEventsUndeclared {
             message: text("message"),

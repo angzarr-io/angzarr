@@ -507,10 +507,20 @@ fn the_build_shows_the_lines_that_a_fact_of_another_package_needs() {
     project.proto("shop", "shop/v1/shop.proto", "shop.v1", &door(""));
     let refused = project.refusal("shop", &[&bells]);
     assert_eq!(refused.code(), "ANGZARR_REASON_FACT_EVENTS_UNDECLARED");
-    let line = "message Ring { message Emits { } }";
     let said = format!("{refused:?}");
-    assert!(said.contains(line), "{said}");
-    project.proto("shop", "shop/v1/shop.proto", "shop.v1", &door(line));
+    let shown = said.split_once("The lines to add:\n");
+    let (_, lines) = shown.unwrap_or_else(|| panic!("{said}"));
+    let written: Vec<&str> = lines.lines().map(str::trim).collect();
+    let expected = [
+        "message Ring {",
+        "message Emits {",
+        "// Each event that it records, such as",
+        "// OrderCancelled order_cancelled = 1;",
+        "}",
+        "}",
+    ];
+    assert_eq!(written, expected);
+    project.proto("shop", "shop/v1/shop.proto", "shop.v1", &door(lines));
     project.generate("shop", &[&bells]);
 }
 
