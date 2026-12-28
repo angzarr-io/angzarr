@@ -15,8 +15,14 @@ pub enum RabbitError {
         /// The client's text.
         ext_err_txt: String,
     },
-    /// The server does not keep a message back until its time: it is older than 4.4.
+    /// The server knows no delay for what is given back: it is older than 4.3.
     NoDelay,
+    /// The name of an aggregate or a handler makes one that the server does not take: it
+    /// has more than 255 bytes, or a zero among them.
+    BadName {
+        /// The name that the server was to be given.
+        name: String,
+    },
     /// A handler's queue could not be read.
     Consume {
         /// The queue.
@@ -84,6 +90,7 @@ impl Diagnostic for RabbitError {
         match self {
             RabbitError::Topology { .. } => code!("topology"),
             RabbitError::NoDelay => code!("no-delay"),
+            RabbitError::BadName { .. } => code!("bad-name"),
             RabbitError::Consume { .. } => code!("consume"),
             RabbitError::Lost { .. } => code!("lost"),
             RabbitError::Publish { .. } => code!("publish"),
@@ -100,6 +107,7 @@ impl Diagnostic for RabbitError {
                 vec![("name", text(name)), ("ext_err_txt", text(ext_err_txt))]
             }
             RabbitError::NoDelay => vec![],
+            RabbitError::BadName { name } => vec![("name", text(name))],
             RabbitError::Consume { queue, ext_err_txt }
             | RabbitError::Lost { queue, ext_err_txt } => {
                 vec![("queue", text(queue)), ("ext_err_txt", text(ext_err_txt))]

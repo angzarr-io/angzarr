@@ -15,9 +15,8 @@ async fn a_connection_lost_again_and_again_with_answers_pending_loses_nothing() 
     const EACH: u64 = 40;
     const FAILS: u8 = 1;
     let door = Door::new().await;
-    let mut world = World::new().await;
+    let mut world = World::pausing(Duration::from_millis(200)).await;
     world.works = Duration::from_millis(5);
-    world.pause = Duration::from_millis(200);
     world.fails(FAILS);
     let _copy = world.copy_by(door.port()).await;
     for root in 1..=STREAMS {

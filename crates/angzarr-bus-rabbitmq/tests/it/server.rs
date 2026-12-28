@@ -8,7 +8,7 @@ use std::time::Duration;
 use angzarr_bus::Time;
 use angzarr_bus_rabbitmq::lapin::{Connection, ConnectionProperties};
 use angzarr_bus_rabbitmq::{Connections, RabbitTransport, Settings};
-use angzarr_ports::{BoxFuture, Timestamp};
+use angzarr_ports::{BoxFuture, SignedDuration, Timestamp};
 use tokio::process::Command;
 
 /// Longer than anything here takes: past it, somebody hangs.
@@ -61,6 +61,8 @@ pub async fn rabbitmqctl(args: &[&str]) -> String {
 #[derive(Clone)]
 pub struct Server {
     pub exchange: String,
+    /// How long the queues hold back what is given back.
+    pub again_after: SignedDuration,
 }
 
 impl Server {
@@ -69,12 +71,14 @@ impl Server {
         let count = COUNT.fetch_add(1, Ordering::SeqCst);
         Server {
             exchange: format!("test-{}-{count}", std::process::id()),
+            again_after: SignedDuration::from_secs(1),
         }
     }
 
     pub fn settings(&self) -> Settings {
         Settings {
             exchange: self.exchange.clone(),
+            again_after: self.again_after,
             ..Settings::default()
         }
     }

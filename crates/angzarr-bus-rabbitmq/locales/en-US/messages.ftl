@@ -3,7 +3,8 @@
 # variables are its args.
 
 topology = the exchange or queue { $name } could not be made: { $ext_err_txt }
-no-delay = the server brings a message at once that was to wait: angzarr needs RabbitMQ 4.4 or later
+no-delay = the server would bring what is given back again at once: angzarr needs RabbitMQ 4.3 or later
+bad-name = RabbitMQ takes no name like { $name }: one has at most 255 bytes, and no zero among them
 consume = the queue { $queue } could not be read: { $ext_err_txt }
 lost = the connection that brings the messages of { $queue } is lost: { $ext_err_txt }
 publish = sequence { $sequence } of a stream of { $aggregate } could not be published: { $ext_err_txt }

@@ -6,23 +6,19 @@ use std::time::Duration;
 use angzarr_bus::Time;
 use futures_util::future::{select, Either};
 use lapin::options::{BasicPublishOptions, ConfirmSelectOptions};
-use lapin::{BasicProperties, Channel, Confirmation, Connection};
+use lapin::types::ShortString;
+use lapin::{BasicProperties, Channel, Connection};
 use tokio::sync::Mutex;
 
 use crate::Current;
 
-/// Where a message goes.
-pub(crate) struct To<'a> {
-    pub(crate) exchange: &'a str,
-    pub(crate) key: &'a str,
-    /// Whether it is a failure if no queue takes it.
-    pub(crate) mandatory: bool,
-}
+/// Where a message goes: an exchange, and the key it is sent under.
+pub(crate) type To = (ShortString, ShortString);
 
 /// Why the server did not say that it has a message.
 #[derive(Debug)]
 pub(crate) enum Unsent {
-    /// A queue that it goes to is full, or, where that matters, there is none.
+    /// A queue that it goes to is full.
     Refused,
     /// No word of it in time. The server may have it.
     Unanswered,
@@ -62,39 +58,29 @@ impl Outlet {
     /// that it goes to has it on the disks of most of its replicas.
     pub(crate) async fn send(
         &self,
-        to: To<'_>,
+        to: To,
         properties: BasicProperties,
         body: &[u8],
     ) -> Result<(), Unsent> {
         let sent = Box::pin(self.confirmed(to, properties, body));
-        let sent = match select(sent, self.time.sleep(self.within)).await {
+        match select(sent, self.time.sleep(self.within)).await {
             Either::Left((sent, _)) => sent,
             Either::Right(_) => Err(Unsent::Unanswered),
-        };
-        if matches!(sent, Err(Unsent::Failed(_) | Unsent::Unanswered)) {
-            // What is under way on it goes on; the next message has another.
-            *self.channel.lock().await = None;
         }
-        sent
     }
 
     async fn confirmed(
         &self,
-        to: To<'_>,
+        to: To,
         properties: BasicProperties,
         body: &[u8],
     ) -> Result<(), Unsent> {
-        let options = BasicPublishOptions {
-            mandatory: to.mandatory,
-            ..BasicPublishOptions::default()
-        };
-        let channel = self.channel().await?;
-        let (exchange, key) = (to.exchange.into(), to.key.into());
+        let ((exchange, key), channel) = (to, self.channel().await?);
+        let options = BasicPublishOptions::default();
         let sent = channel.basic_publish(exchange, key, options, body, properties);
-        match sent.await?.await? {
-            // With no message sent back.
-            Confirmation::Ack(None) => Ok(()),
-            _ => Err(Unsent::Refused),
+        match sent.await?.await?.is_ack() {
+            true => Ok(()),
+            false => Err(Unsent::Refused),
         }
     }
 

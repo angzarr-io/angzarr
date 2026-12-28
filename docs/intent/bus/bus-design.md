@@ -325,8 +325,12 @@ suspended handler, one of an aggregate that only a newer copy of the handler rea
 first. If it is handled now, the later one follows at once, without a further event of the stream. A stream that stopped is tried once a
 pause: what the broker brings before the next try is due goes back until then, and is no try. An event that is new, or put back, causes a try at once.
 NATS has no DLQ of its own: past its limit of deliveries it drops the event for that handler, so by default it has no limit.
-On RabbitMQ, 4.4 or later, an event that is asked for again is put at the end of its queue as a new message, with the time it is due `[proposed]`: the broker has no
-delay for one message that is given back. So asking again never counts against its limit, and its DLQ has only what it brought, 20 times and more unless its operator says otherwise, to copies that ended without an answer.
+On RabbitMQ, 4.3 or later, an event that is asked for again waits in its queue for one delay, the same for all of them: the longest that the bus asks for `[proposed]`. The
+broker has no delay for one message alone. The pauses hold all the same, since the bus itself tries again what waits for something that is away; a stream that an operator resumes waits for up to that delay.
+Events that waited come before new ones, so with more of them than the copies can take in one delay, hundreds of thousands, the good streams wait too.
+Asking again never counts against RabbitMQ's limit. Its DLQ has only what it brought, 20 times and more unless its operator says otherwise, to copies that ended without an answer.
+**angzarr tells nobody of such an event**: no alert, no dead letter of its own. Its stream goes on with its next event, or a backfill. An operator sees it as the length of the queue `<exchange>.<handler>.dead-letters`, in
+RabbitMQ's own tools or its measurements, and sets an alarm on any length above none; each message there names its event in its headers.
 The costs, where each time one is brought counts: events stand on the broker's DLQ that never failed themselves, and a long suspension or outage fills that DLQ.
 
 **How much one copy holds** *(planned)*. At most 256 of a broker's events that are not finished, unless the platform says otherwise: the *prefetch*, one
@@ -383,4 +387,4 @@ message to another target is new, and both stand. What makes a message the same 
   the platform hands in* (PLATFORM-GIVEN-001).
 - **Code generation:** *What an author declares*, for the types a handler names; *What is made from it*, for passing over the others.
 - **NATS:** a durable consumer brings again what was not answered ([JetStream](../../prior-art.md#nats) documentation, Consumers).
-- **RabbitMQ:** a [quorum queue](https://www.rabbitmq.com/docs/quorum-queues) brings again what was not answered, and keeps a message back until its time.
+- **RabbitMQ:** a [quorum queue](https://www.rabbitmq.com/docs/quorum-queues) brings again what was not answered, and keeps what is given back for the queue's delay.

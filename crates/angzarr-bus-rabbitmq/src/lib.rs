@@ -1,4 +1,4 @@
-//! angzarr's event bus over RabbitMQ, 4.4 or later: the publish side
+//! angzarr's event bus over RabbitMQ, 4.3 or later: the publish side
 //! ([`Publish`]), and the feed that tells an event handler's hub of another process's events
 //! ([`RabbitFeed`], opened by [`RabbitTransport::feed`]).
 //!
@@ -37,18 +37,18 @@
 //!
 //! # What RabbitMQ lacks, and what stands in for it
 //!
-//! - **A delay for each message that is given back.** AMQP 0.9.1, which the client speaks,
-//!   has none: [delayed retry](https://www.rabbitmq.com/docs/quorum-queues#delayed-retry)
-//!   is one delay for the whole queue. So a message that is asked for again is put at the end
-//!   of its queue as a [delayed message](https://www.rabbitmq.com/docs/quorum-queues#delayed-messages),
-//!   and the one that was brought is let go once the server has confirmed the other. It
-//!   holds no place in a prefetch while it waits. An end in between leaves two, and the
-//!   position drops one. The cost: the whole message travels and is written again each
-//!   time. Its time is told by the host's clock and kept by the server's, so the two are to
-//!   agree to well within the hub's pauses. Servers before 4.4 ignore the time;
-//!   [`RabbitTransport::feed`] finds out and refuses them.
+//! - **A delay for each message that is given back.** Over AMQP 0.9.1, which the client
+//!   speaks, it is [one for the whole
+//!   queue](https://www.rabbitmq.com/docs/quorum-queues#delayed-retry), and this is set to
+//!   the longest that the hub asks for ([`Settings::again_after`]). While it waits a message
+//!   is with no copy. So the hub's tries keep their pauses: a stream that stopped is tried
+//!   when its first message is back, once a pause, and one that is held for something that
+//!   is away the hub tries again itself, after its own shorter and rising pauses. What is
+//!   lost: an operator who resumes a stream or mends a handler waits for up to the whole
+//!   delay, and what the hub has handled meanwhile stands in the queue for as long. Servers
+//!   before 4.3 have no such delay; [`RabbitTransport::feed`] finds out and refuses them.
 //! - **Word that a message is still worked on.** A consumer that holds one for 30 minutes
-//!   loses it, by default. Each feed asks for 30 days ([`HOLDS`]).
+//!   loses it, by default. Each feed asks for 30 days.
 //! - **Events from before a queue was there.** They are not kept for it. A handler is given
 //!   them from the event store, with the next event of their stream, or at a backfill;
 //!   [`RabbitTransport::ensure_queue`] makes the queue before the handler first runs.
@@ -70,15 +70,25 @@
 //!   **An event that the handler fails on is not there**: it was answered, and goes on coming
 //!   back. It is among angzarr's own dead letters, with the reason.
 //! - **Waiting messages** (behind a failed event, or of a suspended stream) are counted in
-//!   the queue's length, not among those given out.
+//!   the queue's length, not among those given out. **Once due they come before those that
+//!   are new.** So a queue has a limit: with more waiting than its copies can take and give
+//!   back within one delay, nothing else is reached. One copy took 5,600 a second in a test
+//!   build beside its server, which makes about 400,000 at the default delay. With 20,000
+//!   waiting an event of another stream was handled within 4 seconds; at a delay of one
+//!   second it was not in 90.
 //!
 //! # What the operator sets
 //!
 //! By [policy](https://www.rabbitmq.com/docs/policies), as `^angzarr\.`: `delivery-limit`,
 //! and `expires` for queues that nobody reads. A length limit makes the server refuse
 //! publishes ([`RabbitError::Refused`]), and one full queue refuses them for the handlers
-//! of the same aggregate too. A message's TTL would move events that only wait to the dead
-//! letter queue.
+//! of the same aggregate too; what waits counts as well. `delayed-retry-min` makes the
+//! delay shorter than the host's, never longer. A message's TTL would move events
+//! that only wait to the dead letter queue.
+//!
+//! **Two applications in one virtual host** need an exchange each ([`Settings::exchange`]):
+//! with the same one, two handlers of one name would share a queue, and each would be given
+//! a part of its events.
 //!
 //! # In a release
 //!
@@ -87,14 +97,18 @@
 //! reads stays bound, and its messages come back again and again: once the last old copy is
 //! gone, an operator removes the binding with the server's tools.
 //!
+//! The server keeps a queue's properties as they were when it was made. A release with
+//! another [`Settings::again_after`] is refused its queue until an operator has removed that,
+//! and what it had is read from the event store, as a gap.
+//!
 //! # Dependencies
 //!
 //! - `lapin`, the RabbitMQ client (owner ruling), with no runtime and no TLS of its own:
 //!   the host's connections have both. Its `amq-protocol` crates are BSD-2-Clause.
-//! - `tokio` (`sync`): the locks held while a message or the server's word is waited for,
-//!   and the channel from an answer to [`RabbitFeed`]'s `keep`. It starts no runtime.
-//! - `futures-util`: the messages, which lapin yields as a `futures` stream, and the
-//!   messages that are being given back.
+//! - `tokio` (`sync`): the locks held while a message or a channel is waited for. It starts
+//!   no runtime.
+//! - `futures-util`: the messages, which lapin yields as a `futures` stream, and the wait
+//!   for the first of the server's word and its time.
 //! - `prost`: the protobuf bytes of an event page.
 //! - `tracing` (the workspace's): a message that cannot be read has no caller, so it is an
 //!   event under [`UNREADABLE`], for whatever subscriber the application installs.
@@ -104,6 +118,7 @@ mod feed;
 mod message;
 mod outlet;
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
@@ -111,14 +126,12 @@ use angzarr_bus::event_hub::Prefetch;
 use angzarr_bus::{Publish, Scope, Time};
 use angzarr_proto::time::{SignedDuration, TimeLimit};
 use angzarr_proto::v1::{Cover, EventPage};
-use lapin::options::{
-    BasicConsumeOptions, BasicGetOptions, ExchangeDeclareOptions, QueueDeclareOptions,
-    QueueDeleteOptions,
-};
-use lapin::types::{AMQPValue, FieldTable};
-use lapin::{BasicProperties, Channel, Consumer, ExchangeKind};
+use lapin::options::{BasicConsumeOptions, ExchangeDeclareOptions, QueueDeclareOptions};
+use lapin::protocol::{AMQPErrorKind, AMQPSoftError};
+use lapin::types::{AMQPValue, FieldTable, ShortString};
+use lapin::{Channel, Consumer, ErrorKind, ExchangeKind};
 use prost::Message as _;
-use tokio::sync::{mpsc, Mutex};
+use tokio::sync::Mutex;
 
 /// The client that the host connects with, at the version whose connections this crate
 /// takes.
@@ -127,7 +140,7 @@ pub use lapin;
 pub use error::RabbitError;
 pub use feed::{RabbitFeed, Ticket};
 
-use outlet::{Outlet, To, Unsent};
+use outlet::{Outlet, Unsent};
 
 /// This crate's en-US messages, its name first: what an edge's catalog
 /// embeds to render its diagnostics.
@@ -144,7 +157,7 @@ pub const UNREADABLE: &str = "angzarr_bus_rabbitmq::unreadable";
 /// timeout](https://www.rabbitmq.com/docs/quorum-queues#consumer-timeout)): 30 days. The
 /// server's own default is 30 minutes, which an event may well wait for its turn; and it
 /// cannot be told that a message is still worked on.
-pub const HOLDS: SignedDuration = SignedDuration::from_hours(30 * 24);
+const HOLDS: SignedDuration = SignedDuration::from_hours(30 * 24);
 
 /// The host's connections to the server.
 ///
@@ -153,15 +166,15 @@ pub const HOLDS: SignedDuration = SignedDuration::from_hours(30 * 24);
 /// answers would then not reach it either, and what is handled would not be removed,
 /// which is what frees the disk.
 ///
-/// **The host makes them again.** One that is lost ends the feeds over it and fails every
-/// publish. The host then opens another, gives it to the transport
+/// **The host makes them again.** The loss of the one ends every feed, and the loss of the
+/// other fails every publish. The host then opens another, gives it to the transport
 /// ([`RabbitTransport::reconnected`]) and opens its feeds again. The client's own recovery
 /// (`ConnectionProperties::enable_auto_recover`) does not stand in for that: lapin 4.13.1
 /// gives up for good, whatever its backoff says, once an attempt is accepted and then
 /// closed, as a proxy does while the server starts.
 #[derive(Clone)]
 pub struct Connections {
-    /// What events are published over, and messages given back.
+    /// What events are published over.
     pub publishes: Arc<lapin::Connection>,
     /// What messages are brought and answered over.
     pub consumes: Arc<lapin::Connection>,
@@ -186,6 +199,16 @@ pub struct Settings {
     pub max_message: usize,
     /// How long the server may take to confirm a message. 30 seconds by default.
     pub answer_within: SignedDuration,
+    /// How long a message waits that is asked for again, whatever the hub asked for: the
+    /// longest that it asks, which is [`Parts::retry`]'s longest, its jitter included. 72
+    /// seconds by default, as that has it. The queue is made with it, and one that is
+    /// there with another is refused.
+    ///
+    /// Shorter, a message comes before its stream is due and is given back once more;
+    /// longer, a stream that stopped is tried later.
+    ///
+    /// [`Parts::retry`]: angzarr_bus::event_hub::Parts::retry
+    pub again_after: SignedDuration,
 }
 
 impl Default for Settings {
@@ -195,6 +218,7 @@ impl Default for Settings {
             prefetch: Prefetch::default(),
             max_message: 16 * 1024 * 1024,
             answer_within: SignedDuration::from_secs(30),
+            again_after: SignedDuration::from_secs(72),
         }
     }
 }
@@ -203,8 +227,9 @@ impl Default for Settings {
 pub struct RabbitTransport {
     connections: Arc<Current>,
     settings: Settings,
-    time: Arc<dyn Time>,
     outlet: Outlet,
+    /// The server is known to hold back what is given back.
+    held_back: AtomicBool,
 }
 
 /// The connections as the host last gave them.
@@ -241,16 +266,29 @@ fn unmade(name: &str) -> impl Fn(lapin::Error) -> RabbitError + '_ {
     }
 }
 
+/// `name` as the server is given it.
+fn short(name: &str) -> Result<ShortString, RabbitError> {
+    let taken = ShortString::try_new(name).ok();
+    let taken = taken.filter(|_| !name.contains('\0'));
+    taken.ok_or_else(|| RabbitError::BadName {
+        name: name.to_string(),
+    })
+}
+
+fn milliseconds(long: SignedDuration) -> AMQPValue {
+    AMQPValue::LongLongInt(i64::try_from(long.as_millis()).unwrap_or(i64::MAX))
+}
+
 fn text(value: &str) -> AMQPValue {
     AMQPValue::LongString(value.into())
 }
 
 /// The properties of a queue, `quorum` among them.
-fn quorum<const N: usize>(others: [(&str, AMQPValue); N]) -> FieldTable {
+fn quorum(others: &[(&str, AMQPValue)]) -> FieldTable {
     let mut properties = FieldTable::default();
     properties.insert("x-queue-type".into(), text("quorum"));
     for (name, value) in others {
-        properties.insert(name.into(), value);
+        properties.insert((*name).into(), value.clone());
     }
     properties
 }
@@ -263,11 +301,12 @@ impl RabbitTransport {
         time: Arc<dyn Time>,
     ) -> RabbitTransport {
         let connections = Arc::new(Current(std::sync::Mutex::new(connections)));
+        let within = Duration::from(TimeLimit::from(settings.answer_within));
         RabbitTransport {
-            outlet: outlet(&connections, &settings, &time),
+            outlet: Outlet::of(Arc::clone(&connections), within, time),
             connections,
             settings,
-            time,
+            held_back: AtomicBool::default(),
         }
     }
 
@@ -301,13 +340,9 @@ impl RabbitTransport {
             durable: true,
             ..ExchangeDeclareOptions::default()
         };
+        let (short, none) = (short(name)?, FieldTable::default());
         let channel = self.channel(name).await?;
-        let made = channel.exchange_declare(
-            name.as_str().into(),
-            ExchangeKind::Direct,
-            options,
-            FieldTable::default(),
-        );
+        let made = channel.exchange_declare(short, ExchangeKind::Direct, options, none);
         made.await.map_err(unmade(name))
     }
 
@@ -323,38 +358,44 @@ impl RabbitTransport {
     ///
     /// # Errors
     ///
-    /// [`RabbitError::Topology`]: the server refused, or a queue of that name has other
-    /// properties.
+    /// - [`RabbitError::BadName`]: the consumer's, or an aggregate's.
+    /// - [`RabbitError::Topology`]: the server refused, or a queue of that name has other
+    ///   properties, another [`Settings::again_after`] among them.
     pub async fn ensure_queue(&self, consumer: &str, scope: &Scope) -> Result<(), RabbitError> {
         self.ensure_exchange().await?;
         let queue = self.queue(consumer);
-        let dead = format!("{queue}.dead-letters");
+        let dead = dead_letters(&queue);
         let channel = self.channel(&queue).await?;
-        let declared = |name: &str, properties: FieldTable| {
-            channel.queue_declare(name.into(), QueueDeclareOptions::durable(), properties)
-        };
-        declared(&dead, quorum([])).await.map_err(unmade(&dead))?;
-        let properties = quorum([
-            ("x-dead-letter-exchange", text("")),
-            ("x-dead-letter-routing-key", text(&dead)),
-            // It is on the one before it is gone from the other, which asks for the
-            // third.
-            ("x-dead-letter-strategy", text("at-least-once")),
-            ("x-overflow", text("reject-publish")),
-        ]);
-        let made = declared(&queue, properties).await;
-        made.map_err(unmade(&queue))?;
+        let durable = QueueDeclareOptions::durable();
+        let made = channel.queue_declare(short(&dead)?, durable, quorum(&[]));
+        made.await.map_err(unmade(&dead))?;
+        let made = channel.queue_declare(short(&queue)?, durable, self.kept(&queue, "returned"));
+        made.await.map_err(unmade(&queue))?;
         for aggregate in scope.aggregates() {
-            let bound = channel.queue_bind(
-                queue.as_str().into(),
-                self.settings.exchange.as_str().into(),
-                aggregate.as_str().into(),
-                Default::default(),
-                FieldTable::default(),
-            );
+            let (exchange, none) = (short(&self.settings.exchange)?, FieldTable::default());
+            let key = short(aggregate)?;
+            let bound = channel.queue_bind(short(&queue)?, exchange, key, Default::default(), none);
             bound.await.map_err(unmade(&queue))?;
         }
         Ok(())
+    }
+
+    /// The properties of a handler's `queue`, which holds back what is `delayed` of all that
+    /// comes back to it: what is given back, and not what a copy had that ended.
+    fn kept(&self, queue: &str, delayed: &str) -> FieldTable {
+        let after = milliseconds(self.settings.again_after);
+        quorum(&[
+            ("x-dead-letter-exchange", text("")),
+            ("x-dead-letter-routing-key", text(&dead_letters(queue))),
+            // It is on the one before it is gone from the other, which asks for the
+            // next.
+            ("x-dead-letter-strategy", text("at-least-once")),
+            ("x-overflow", text("reject-publish")),
+            ("x-delayed-retry-type", text(delayed)),
+            ("x-delayed-retry-min", after.clone()),
+            // As long for one that copies ended with before.
+            ("x-delayed-retry-max", after),
+        ])
     }
 
     /// Open the messages of `consumer`, of `scope`'s streams: what [`Hub::attach`] takes.
@@ -364,83 +405,68 @@ impl RabbitTransport {
     ///
     /// # Errors
     ///
-    /// - [`RabbitError::NoDelay`]: the server is older than 4.4. It would bring a message
+    /// - [`RabbitError::NoDelay`]: the server is older than 4.3. It would bring a message
     ///   that is asked for again at once, and so without end.
+    /// - [`RabbitError::BadName`]: the consumer's, or an aggregate's.
     /// - [`RabbitError::Topology`], [`RabbitError::Consume`]: the server refused.
     ///
     /// [`Hub::attach`]: angzarr_bus::event_hub::Hub::attach
     pub async fn feed(&self, consumer: &str, scope: &Scope) -> Result<RabbitFeed, RabbitError> {
-        self.holds_back().await?;
         self.ensure_queue(consumer, scope).await?;
         let queue = self.queue(consumer);
+        self.holds_back(&queue).await?;
         let channel = self.channel(&queue).await?;
-        let opened = self.consumed(&channel, &queue).await;
+        let opened = self.consumed(&channel, short(&queue)?).await;
         let messages = opened.map_err(|error| RabbitError::Consume {
             queue: queue.clone(),
             ext_err_txt: error.to_string(),
         })?;
-        let (again, agains) = mpsc::unbounded_channel();
         Ok(RabbitFeed {
             queue,
             _channel: channel,
             messages: Mutex::new(messages),
-            outlet: outlet(&self.connections, &self.settings, &self.time),
-            time: Arc::clone(&self.time),
-            again,
-            agains: Mutex::new(agains),
         })
     }
 
-    async fn consumed(&self, channel: &Channel, queue: &str) -> lapin::Result<Consumer> {
+    async fn consumed(&self, channel: &Channel, queue: ShortString) -> lapin::Result<Consumer> {
         let prefetch = u16::try_from(self.settings.prefetch.0.get()).unwrap_or(u16::MAX);
         channel.basic_qos(prefetch, Default::default()).await?;
         let mut held = FieldTable::default();
-        let longest = i64::try_from(HOLDS.as_millis()).unwrap_or(i64::MAX);
-        held.insert("x-consumer-timeout".into(), AMQPValue::LongLongInt(longest));
-        let options = BasicConsumeOptions::default();
-        channel
-            .basic_consume(queue.into(), "".into(), options, held)
-            .await
+        held.insert("x-consumer-timeout".into(), milliseconds(HOLDS));
+        let (tag, options) = (ShortString::default(), BasicConsumeOptions::default());
+        channel.basic_consume(queue, tag, options, held).await
     }
 
-    /// Whether the server keeps a message back until its time, tried on a queue that is
-    /// there for that alone: an older one ignores the header that asks for it, and the
-    /// client does not say what it is connected to.
-    async fn holds_back(&self) -> Result<(), RabbitError> {
-        let (now, draw) = (self.time.now().as_nanosecond(), self.time.draw());
-        let name = format!("{}.delay-check.{now}-{draw}", self.settings.exchange);
-        let made = self.connections.publishes().create_channel().await;
-        let channel = made.map_err(unmade(&name))?;
-        let brought = self.brought_early(&channel, &name).await;
-        match brought.map_err(unmade(&name))? {
-            true => Err(RabbitError::NoDelay),
-            false => Ok(()),
+    /// Whether the server holds back what is given back, found out once: an older one
+    /// ignores what it does not know of a queue's properties, and the client does not say
+    /// what it is connected to. So `queue`, which is there, is asked for with another kind of
+    /// delay, and only a server that knows it refuses that. The refusal is in its log.
+    async fn holds_back(&self, queue: &str) -> Result<(), RabbitError> {
+        if self.held_back.load(Ordering::Relaxed) {
+            return Ok(());
         }
-    }
-
-    async fn brought_early(&self, channel: &Channel, name: &str) -> lapin::Result<bool> {
-        // Gone by itself too, should this end before it is removed.
-        let unused = quorum([("x-expires", AMQPValue::LongLongInt(60_000))]);
-        let options = QueueDeclareOptions::durable();
-        channel.queue_declare(name.into(), options, unused).await?;
-        channel.confirm_select(Default::default()).await?;
-        let later = self.time.now().checked_add(HOLDS);
-        let later = later.unwrap_or(angzarr_proto::time::Timestamp::MAX);
-        let properties = message::not_before(&BasicProperties::default(), later);
-        let sent =
-            channel.basic_publish("".into(), name.into(), Default::default(), b"", properties);
-        sent.await?.await?;
-        let got = channel.basic_get(name.into(), BasicGetOptions { no_ack: true });
-        let brought = got.await?.is_some();
-        let options = QueueDeleteOptions::default();
-        channel.queue_delete(name.into(), options).await?;
-        Ok(brought)
+        let channel = self.channel(queue).await?;
+        let (durable, other) = (QueueDeclareOptions::durable(), self.kept(queue, "all"));
+        match channel.queue_declare(short(queue)?, durable, other).await {
+            Ok(_) => Err(RabbitError::NoDelay),
+            Err(error) if is_other_properties(&error) => {
+                self.held_back.store(true, Ordering::Relaxed);
+                Ok(())
+            }
+            Err(error) => Err(unmade(queue)(error)),
+        }
     }
 }
 
-fn outlet(connections: &Arc<Current>, settings: &Settings, time: &Arc<dyn Time>) -> Outlet {
-    let within = Duration::from(TimeLimit::from(settings.answer_within));
-    Outlet::of(Arc::clone(connections), within, Arc::clone(time))
+/// Whether the server says that a queue is there with other properties.
+fn is_other_properties(error: &lapin::Error) -> bool {
+    let differs = AMQPErrorKind::Soft(AMQPSoftError::PRECONDITIONFAILED);
+    matches!(error.kind(), ErrorKind::ProtocolError(error) if *error.kind() == differs)
+}
+
+/// The dead letter queue of `queue`.
+fn dead_letters(queue: &str) -> String {
+    format!("{queue}.dead-letters")
 }
 
 impl Publish for RabbitTransport {
@@ -480,12 +506,8 @@ impl RabbitTransport {
                 limit: bytes(self.settings.max_message),
             });
         }
-        let to = To {
-            exchange: &self.settings.exchange,
-            key: &stream.aggregate,
-            mandatory: false,
-        };
-        let sent = self.outlet.send(to, message::of(stream, sequence), &body);
+        let (exchange, key) = (short(&self.settings.exchange)?, short(&stream.aggregate)?);
+        let sent = (self.outlet).send((exchange, key), message::of(stream, sequence), &body);
         sent.await.map_err(|why| match why {
             Unsent::Refused => RabbitError::Refused {
                 aggregate,

@@ -44,8 +44,7 @@ async fn one_poisonous_stream_with_many_waiting_stops_no_other_and_goes_on_once_
     const POISON: u8 = 100;
     const BEHIND: u64 = 1_500;
     const OTHERS: u8 = 30;
-    let mut world = World::new().await;
-    world.pause = Duration::from_secs(2);
+    let mut world = World::pausing(Duration::from_secs(2)).await;
     world.fails(POISON);
     let copies = [world.copy().await, world.copy().await];
     world.write(POISON, 1 + BEHIND).await;

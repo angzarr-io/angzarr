@@ -107,9 +107,17 @@ pub struct World {
 }
 
 impl World {
-    /// The handler's queue is there, and nothing on it.
     pub async fn new() -> World {
-        let server = Server::fresh();
+        World::pausing(Duration::from_secs(1)).await
+    }
+
+    /// The handler's queue is there, and nothing on it. A stream that is held waits for its
+    /// next try for as long as the `pause`.
+    pub async fn pausing(pause: Duration) -> World {
+        let server = Server {
+            again_after: SignedDuration::try_from(pause).expect("a short time"),
+            ..Server::fresh()
+        };
         let transport = server.transport(server.settings()).await;
         let scope = Scope::aggregate(LEDGER);
         let made = transport.ensure_queue(HANDLER, &scope).await;
@@ -123,7 +131,7 @@ impl World {
             saves: Arc::default(),
             copies: 0,
             works: Duration::ZERO,
-            pause: Duration::from_secs(1),
+            pause,
         }
     }
 

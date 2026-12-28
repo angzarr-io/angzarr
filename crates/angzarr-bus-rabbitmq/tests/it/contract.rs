@@ -23,14 +23,9 @@ struct Rabbit {
 }
 
 impl Rabbit {
-    /// The handler's queue is there before anything is published, as a deployment makes
-    /// it: RabbitMQ keeps an event for the queues that exist.
     async fn started() -> Rabbit {
         let server = Server::fresh();
         let transport = server.transport(server.settings()).await;
-        let scope = Scope::aggregate(AGGREGATE);
-        let made = transport.ensure_queue(CONSUMER, &scope).await;
-        made.expect("the handler's queue");
         Rabbit { server, transport }
     }
 }
@@ -38,7 +33,15 @@ impl Rabbit {
 impl Broker for Rabbit {
     type Feed = RabbitFeed;
 
-    async fn made(&mut self, _: SignedDuration) {}
+    /// Before anything is published, as a deployment makes it: RabbitMQ keeps an event for
+    /// the queues that exist.
+    async fn made(&mut self, longest: SignedDuration) {
+        self.server.again_after = longest;
+        let transport = self.server.transport(self.server.settings()).await;
+        let scope = Scope::aggregate(AGGREGATE);
+        let made = transport.ensure_queue(CONSUMER, &scope).await;
+        made.expect("the handler's queue");
+    }
 
     async fn copy(&self, scope: &Scope, prefetch: Prefetch) -> RabbitFeed {
         let settings = Settings {

@@ -1,8 +1,7 @@
 //! What a handler's queue is on the server: who takes from it, what it takes in, where a
 //! message goes that is brought too often, and what is too large for it.
 
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use angzarr_bus::event_hub::{Answer, Brought, Feed as _, Notice};
 use angzarr_bus::{Publish as _, Scope};
@@ -12,20 +11,16 @@ use angzarr_bus_rabbitmq::{RabbitError, RabbitFeed, RabbitTransport, Settings, T
 use angzarr_proto::time::SignedDuration;
 use angzarr_proto::v1::{Cover, EventPage};
 use futures_util::StreamExt as _;
-use tokio::task::JoinSet;
 
 use crate::server::{port, rabbitmqctl, Server, HANGS};
 use crate::world::{ledger, page, sized, HANDLER, LEDGER};
 
-/// A copy's feed, kept for as long as it is there, as an attachment keeps it.
-pub struct Opened {
-    feed: Arc<RabbitFeed>,
-    _kept: JoinSet<()>,
-}
+/// A copy's feed.
+pub struct Opened(RabbitFeed);
 
 impl Opened {
     pub async fn taken(&self) -> (Cover, EventPage, Ticket) {
-        let brought = tokio::time::timeout(HANGS, self.feed.next()).await;
+        let brought = tokio::time::timeout(HANGS, self.0.next()).await;
         match brought.expect("it never came").expect("the feed is sound") {
             Brought::Notice(Notice {
                 stream,
@@ -41,7 +36,7 @@ impl Opened {
     }
 
     pub async fn answer(&self, ticket: Ticket, answer: Answer) {
-        let answered = self.feed.answer(ticket, answer).await;
+        let answered = self.0.answer(ticket, answer).await;
         answered.expect("the feed is sound");
     }
 }
@@ -58,27 +53,25 @@ pub async fn made() -> (Server, RabbitTransport) {
 
 pub async fn opened(server: &Server, scope: &Scope) -> Opened {
     let transport = server.transport(server.settings()).await;
-    let feed = transport.feed(HANDLER, scope).await.expect("opened");
-    let feed = Arc::new(feed);
-    let mut kept = JoinSet::new();
-    let keeps = Arc::clone(&feed);
-    kept.spawn(async move { drop(keeps.keep().await) });
-    Opened { feed, _kept: kept }
+    Opened(transport.feed(HANDLER, scope).await.expect("opened"))
+}
+
+/// How many messages `queue` has; and of them, how many are ready, and with a copy.
+async fn counts(queue: &str) -> Vec<String> {
+    let columns = "name messages messages_ready messages_unacknowledged".split(' ');
+    let columns: Vec<&str> = ["list_queues", "--no-table-headers"]
+        .into_iter()
+        .chain(columns)
+        .collect();
+    let queues = rabbitmqctl(&columns).await;
+    let mut lines = queues.lines().map(str::split_whitespace);
+    let of = lines.find_map(|mut line| (line.next()? == queue).then_some(line));
+    of.into_iter().flatten().map(str::to_string).collect()
 }
 
 /// Whether `queue` comes to have no message any more, given out or not.
 pub async fn emptied(queue: &str) -> bool {
-    let looks = async {
-        loop {
-            let messages = rabbitmqctl(&["list_queues", "--no-table-headers", "name", "messages"]);
-            let messages = messages.await;
-            let mut lines = messages.lines().map(str::split_whitespace);
-            let of = lines.find_map(|mut line| (line.next()? == queue).then(|| line.next())?);
-            if of == Some("0") {
-                return;
-            }
-        }
-    };
+    let looks = async { while counts(queue).await != ["0", "0", "0"] {} };
     tokio::time::timeout(HANGS, looks).await.is_ok()
 }
 
@@ -136,24 +129,55 @@ async fn a_message_whose_every_copy_ends_is_on_the_dead_letter_queue_past_the_se
     assert!(!letter.data.is_empty());
 }
 
-/// Why: an operator limits a queue's length by a policy, and it is full. A publish is then
-/// refused and says so. A message that is asked for again cannot be put at the queue's end
-/// either: it is held until its time and given back as it is, not lost and not brought at once.
+/// Why: a message leaves the handler's queue only once the dead letter queue has it
+/// (`at-least-once`). One that is away for that moment, here removed by an operator, costs no
+/// message: it stays where it was.
 #[tokio::test]
-async fn a_full_queue_refuses_a_publish_and_loses_no_message_that_is_asked_for_again() {
+async fn a_message_brought_too_often_stays_where_no_dead_letter_queue_takes_it() {
     let (server, transport) = made().await;
-    let feed = opened(&server, &Scope::aggregate(LEDGER)).await;
     let sent = transport.publish(&ledger(1), &[page(0)]).await;
     sent.expect("published");
-    let (_, event, ticket) = feed.taken().await;
-    assert_eq!(event, page(0));
+    let queue = format!("{}.{HANDLER}", server.exchange);
+    let scope = Scope::aggregate(LEDGER);
+    for ends in 0..=20 {
+        let feed = opened(&server, &scope).await;
+        let unanswered = feed.taken().await;
+        if ends == 20 {
+            rabbitmqctl(&["delete_queue", &format!("{queue}.dead-letters")]).await;
+        }
+        drop((feed, unanswered));
+    }
+    // There is one, and it is neither ready nor with a copy.
+    let kept = async { while counts(&queue).await != ["1", "0", "0"] {} };
+    let kept = tokio::time::timeout(HANGS, kept).await;
+    kept.expect("it is kept until it is a dead letter");
+}
+
+/// Why: an operator limits a queue's length by a policy, and it is past it. A publish is
+/// refused and says so. What waits is given back all the same, and is not brought again
+/// before what is new: a stream with nothing wrong is reached behind more than a copy may
+/// hold, though nothing more goes into the queue.
+#[tokio::test]
+async fn a_full_queue_refuses_a_publish_and_still_takes_back_what_waits() {
+    const WAITING: u64 = 600;
+    let server = Server {
+        again_after: Settings::default().again_after,
+        ..Server::fresh()
+    };
+    let transport = server.transport(server.settings()).await;
+    let feed = opened(&server, &Scope::aggregate(LEDGER)).await;
+    let waiting: Vec<EventPage> = (0..WAITING).map(page).collect();
+    let sent = transport.publish(&ledger(1), &waiting).await;
+    sent.expect("published");
+    let sent = transport.publish(&ledger(2), &[page(0)]).await;
+    sent.expect("published");
     let pattern = format!("^{}\\.", server.exchange);
-    let limit = r#"{"max-length": 0}"#;
+    let limit = r#"{"max-length": 1}"#;
     rabbitmqctl(&["set_policy", &server.exchange, &pattern, limit]).await;
     let refused = async {
         // The policy takes a moment, and lets one or two past.
-        for sequence in 1.. {
-            let sent = transport.publish(&ledger(2), &[page(sequence)]).await;
+        for sequence in 0.. {
+            let sent = transport.publish(&ledger(3), &[page(sequence)]).await;
             if let Err(why) = sent {
                 return why;
             }
@@ -165,18 +189,57 @@ async fn a_full_queue_refuses_a_publish_and_loses_no_message_that_is_asked_for_a
     let refused = refused.expect("it is full");
     assert!(matches!(refused, RabbitError::Refused { .. }), "{refused}");
 
-    let asked = Instant::now();
-    let again = Answer::Again(SignedDuration::from_secs(1));
-    feed.answer(ticket, again).await;
-    loop {
+    let again = Answer::Again(server.again_after);
+    for sequence in 0..WAITING {
         let (stream, event, ticket) = feed.taken().await;
-        if stream == ledger(1) {
-            assert_eq!(event, page(0));
-            assert!(asked.elapsed() >= Duration::from_secs(1));
-            break;
-        }
-        feed.answer(ticket, Answer::Done).await;
+        assert_eq!((stream, event), (ledger(1), page(sequence)));
+        feed.answer(ticket, again).await;
     }
+    assert_eq!(feed.taken().await.0, ledger(2));
+}
+
+/// Why (review, 5): the server takes no name of more than 255 bytes, nor one with a zero in
+/// it, and the client panics at the first. The name of an aggregate comes from outside this
+/// crate: an event of such a one fails alone.
+#[tokio::test]
+async fn a_name_that_the_server_does_not_take_fails_and_names_itself() {
+    let (server, transport) = made().await;
+    for name in ["a".repeat(256), "a\0".to_string()] {
+        let stream = Cover {
+            aggregate: name.clone(),
+            ..ledger(1)
+        };
+        let bad = Err(RabbitError::BadName { name: name.clone() });
+        assert_eq!(transport.publish(&stream, &[page(0)]).await, bad);
+        let scope = Scope::aggregate(&name);
+        assert_eq!(transport.ensure_queue("other", &scope).await, bad);
+        let bad = |error| matches!(error, Err(RabbitError::BadName { .. }));
+        let scope = Scope::aggregate(LEDGER);
+        assert!(bad(transport.ensure_queue(&name, &scope).await));
+        let settings = Settings {
+            exchange: name,
+            ..server.settings()
+        };
+        let other = server.transport(settings).await;
+        assert!(bad(other.publish(&ledger(1), &[page(0)]).await));
+    }
+    let sent = transport.publish(&ledger(1), &[page(0)]).await;
+    sent.expect("the next is published");
+}
+
+/// Why: a host that changes the delay finds its queue made with the old one. It is told so,
+/// and does not run with a delay that it does not know.
+#[tokio::test]
+async fn a_queue_that_is_there_with_another_delay_is_refused() {
+    let (server, _) = made().await;
+    let settings = Settings {
+        again_after: SignedDuration::from_secs(9),
+        ..server.settings()
+    };
+    let other = server.transport(settings).await;
+    let opened = other.feed(HANDLER, &Scope::aggregate(LEDGER)).await;
+    let refused = opened.err().expect("refused");
+    assert!(matches!(refused, RabbitError::Topology { .. }), "{refused}");
 }
 
 /// Why (the limit of a message is the server's, 16 MiB by default): an event just under it

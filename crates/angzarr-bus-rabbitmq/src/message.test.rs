@@ -1,11 +1,10 @@
-use angzarr_proto::time::Timestamp;
 use angzarr_proto::v1::{event_page, Cover, EventPage, Sequence, Uuid};
 use angzarr_proto::Any;
 use lapin::types::AMQPValue;
 use lapin::BasicProperties;
 use prost::Message as _;
 
-use super::{not_before, of, read};
+use super::{of, read};
 
 fn stream() -> Cover {
     Cover {
@@ -85,25 +84,4 @@ fn a_message_that_does_not_name_an_event_is_of_none() {
         let body = page(7).encode_to_vec().into();
         assert_eq!(read(&properties, &body), Err(None), "{properties:?}");
     }
-}
-
-/// Why: a message that is given back is the same one, not to be brought before its time,
-/// which the server reads in whole milliseconds; and a count of deliveries that the
-/// server wrote beside it is not carried over to the new one.
-#[test]
-fn a_message_given_back_names_its_event_and_its_time_and_no_count() {
-    let brought = with(
-        of(&stream(), 7),
-        "x-delivery-count",
-        AMQPValue::LongLongInt(3),
-    );
-    let brought = with(brought, "x-acquired-count", AMQPValue::LongLongInt(4));
-    let at = Timestamp::from_microsecond(1_500_900).expect("a time");
-    let back = not_before(&brought, at);
-    let expected = with(
-        of(&stream(), 7),
-        "x-opt-delivery-time",
-        AMQPValue::LongLongInt(1_501),
-    );
-    assert_eq!(back, expected);
 }
