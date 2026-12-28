@@ -140,7 +140,7 @@ const UNBOUND_STORE_AWAY: Tag = Tag {
 /// done with.
 const UNBOUND_BROKER_TOLD: Tag = Tag {
     name: "unbound_broker_told",
-    why: "nothing here sees what a broker is told of an event, or damages its copy; angzarr-bus's contract holds a feed to it, which angzarr-bus-nats runs on a real server (tests/it/contract.rs)",
+    why: "its steps are not written here, which would see what a broker is told as C-2459's do, or damage its copy; angzarr-bus's contract holds a feed to it, which angzarr-bus-nats runs on a real server (tests/it/contract.rs)",
 };
 
 /// A scenario's row over RabbitMQ, bound, and run where there is a server
@@ -459,16 +459,9 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1717#6", PARKED),
     ("C-1717#7", PARKED),
     ("C-1717#8", PARKED),
-    ("C-1166#5", PARKED),
     ("C-2455#1", PARKED),
     ("C-2455#2", PARKED),
-    ("C-2457#5", PARKED),
-    ("C-2457#6", PARKED),
-    ("C-2457#7", PARKED),
-    ("C-2457#8", PARKED),
-    ("C-2457#9", PARKED),
-    ("C-2459#1", PARKED),
-    ("C-2459#2", PARKED),
+    ("C-2459#2", RUN_OVER_RABBITMQ),
     ("C-1165#4", UNBOUND_HANDLER_KIND),
     ("C-2288", UNBOUND_STORE_AWAY),
     ("C-1540", PENDING_HOLDS),

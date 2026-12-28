@@ -6,12 +6,14 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use angzarr_embedded::angzarr_proto::unreachable;
+use angzarr_embedded::angzarr_proto::unreachable::{self, TIMEOUT};
 use angzarr_embedded::angzarr_router::error::{AngzarrReason, Code, CodedError};
 use angzarr_embedded::testing::Fault;
 use angzarr_embedded::Input;
+use angzarr_proto_status::call::unavailable;
 use angzarr_proto_transport_distributed::v1::replay_dead_letters_request::Which;
 
+use crate::tests::away_targets::its_target_starts;
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::business::{rejection, Delivered, Race, Rule};
 use crate::tests::business_failures::too_large;
@@ -28,7 +30,7 @@ use crate::tests::world::{root, Coordinator};
 
 pub(crate) const PLACED: &str = "OrderPlaced";
 const HOLD: &str = "RecordStockHoldRequest";
-const RESERVE: &str = "ReserveStock";
+pub(crate) const RESERVE: &str = "ReserveStock";
 const NOTIFY: &str = "NotifyWarehouse";
 const DECLINE: &str = "RecordStockDecline";
 
@@ -70,6 +72,10 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     when(r#"^"[\w-]+" can be reached$"#, |w, _| {
+        if w.apps.apart.is_some() {
+            its_target_starts(w);
+            return done();
+        }
         w.business("inventory").turns_away(None);
         Box::pin(async move { goes_on(w).await })
     }),
@@ -334,6 +340,14 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                 ..CodedError::bug("STOCK_LOCKED", [])
             };
             (w.business("inventory")).every(|answer| answer.refuse = Some(cannot.into()));
+            done()
+        },
+    ),
+    given(
+        r#"^"inventory"'s business process is given it, and does not answer in time$"#,
+        |w, _| {
+            let late = unavailable("inventory", TIMEOUT);
+            (w.business("inventory")).every(|answer| answer.refuse = Some(late.clone().into()));
             done()
         },
     ),

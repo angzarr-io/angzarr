@@ -58,6 +58,8 @@ mod server;
 mod tags;
 #[path = "ticking.test.rs"]
 pub(crate) mod ticking;
+#[path = "told_broker.test.rs"]
+mod told_broker;
 #[path = "world.test.rs"]
 mod world;
 

@@ -36,7 +36,8 @@ use angzarr_proto_transport_distributed::v1::subscribe_request::Target;
 use angzarr_proto_transport_distributed::v1::subscribe_response::What;
 use angzarr_proto_transport_distributed::v1::{Query, SubscribeRequest, SubscribeResponse};
 use hyper_util::rt::TokioIo;
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpSocket, TcpStream};
+use tonic::codegen::tokio_stream::wrappers::TcpListenerStream;
 use tonic::codegen::tokio_stream::StreamExt as _;
 use tonic::transport::{Channel, Endpoint, Uri};
 use tonic::Streaming;
@@ -60,7 +61,10 @@ pub(crate) enum OpenedBy {
 pub(crate) struct Process {
     pub(crate) world: Box<Coordinator>,
     /// It serves for as long as this is held.
-    _served: Running,
+    _served: Option<Running>,
+    /// Where it will listen, if it does not run yet, and to whom: nobody else can have
+    /// the address, and a connection there is refused.
+    address: Option<(TcpSocket, Allowlist)>,
     /// How often its connection was asked for: again, once it is lost.
     asked: Arc<AtomicUsize>,
     /// What reaches it.
@@ -103,6 +107,29 @@ async fn channel_over(end: TcpStream, asked: Arc<AtomicUsize>) -> Channel {
     channel.expect("a channel over the connection")
 }
 
+/// An App whose `aggregate` takes `commands` and `facts`, and who may send them.
+fn taking(aggregate: &str, commands: &[&str], facts: &[&str]) -> (Box<Coordinator>, Allowlist) {
+    let mut world = Box::new(Coordinator::on_an_app());
+    let business = world.business(aggregate);
+    let mut allowed = Allowlist::none();
+    for command in commands {
+        business.sent(command);
+        allowed = allowed.send(BodyKind::Command, business.type_url(command));
+    }
+    for fact in facts {
+        business.declare_fact(fact);
+        allowed = allowed.send(BodyKind::Fact, business.type_url(fact));
+    }
+    (world, allowed)
+}
+
+/// What reaches the process that holds `stream` over `channel`.
+fn client(w: &mut Coordinator, channel: Channel, stream: &Cover) -> RemoteCoordinator<Channel> {
+    let client = CommandHandlerCoordinatorServiceClient::new(channel);
+    let time = Arc::clone(&w.hosted().clock);
+    RemoteCoordinator::new(&stream.aggregate, client, time)
+}
+
 impl Process {
     /// Another process, holding `stream`, connected by `opened`, whose
     /// aggregate takes `messages`: the bare names of commands, then of facts.
@@ -112,17 +139,7 @@ impl Process {
         (commands, facts): (&[&str], &[&str]),
         opened: OpenedBy,
     ) -> Process {
-        let mut world = Box::new(Coordinator::on_an_app());
-        let business = world.business(&stream.aggregate);
-        let mut allowed = Allowlist::none();
-        for command in commands {
-            business.sent(command);
-            allowed = allowed.send(BodyKind::Command, business.type_url(command));
-        }
-        for fact in facts {
-            business.declare_fact(fact);
-            allowed = allowed.send(BodyKind::Fact, business.type_url(fact));
-        }
+        let (mut world, allowed) = taking(&stream.aggregate, commands, facts);
         let (connecting, accepted) = w.hosted().block_outside(connected());
         let (ours, theirs) = match opened {
             OpenedBy::This => (connecting, accepted),
@@ -132,15 +149,44 @@ impl Process {
         let asked = Arc::<AtomicUsize>::default();
         let channel = channel_over(ours, Arc::clone(&asked));
         let channel = w.hosted().block_outside(channel);
-        let client = CommandHandlerCoordinatorServiceClient::new(channel);
-        let time = Arc::clone(&w.hosted().clock);
         Process {
             world,
-            _served: served,
+            _served: Some(served),
+            address: None,
             asked,
-            client: RemoteCoordinator::new(&stream.aggregate, client, time),
+            client: client(w, channel, stream),
             root: stream.root.clone().expect("a rooted stream"),
         }
+    }
+
+    /// Another process, whose aggregate takes `command` and is to hold `stream`. It does
+    /// not run: who sends to it knows its address, where nobody listens.
+    pub(crate) fn away(w: &mut Coordinator, stream: &Cover, command: &str) -> Process {
+        let (world, allowed) = taking(&stream.aggregate, &[command], &[]);
+        let address = TcpSocket::new_v4().expect("a socket");
+        let free = "127.0.0.1:0".parse().expect("an address");
+        address.bind(free).expect("a free port");
+        let at = address.local_addr().expect("an address");
+        let endpoint = Endpoint::from_shared(format!("http://{at}")).expect("an address");
+        let channel = w.hosted().block_outside(async { endpoint.connect_lazy() });
+        Process {
+            world,
+            _served: None,
+            address: Some((address, allowed)),
+            asked: Arc::default(),
+            client: client(w, channel, stream),
+            root: stream.root.clone().expect("a rooted stream"),
+        }
+    }
+
+    /// It runs from now on.
+    pub(crate) fn starts(&mut self) {
+        let (address, allowed) = self.address.take().expect("it is away");
+        let hosted = self.world.hosted();
+        let time = Arc::clone(&hosted.clock);
+        let listens = hosted.block_outside(async { address.listen(16) });
+        let ends = TcpListenerStream::new(listens.expect("it listens"));
+        self._served = Some(self.world.started().served(ends, allowed, time));
     }
 
     /// It was reached over the one connection that the platform supplied, and

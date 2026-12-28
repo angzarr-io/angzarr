@@ -34,6 +34,7 @@ use crate::tests::policy::locked;
 use crate::tests::processes::connected;
 use crate::tests::rabbit::Rabbit;
 use crate::tests::server::NatsServer;
+use crate::tests::told_broker::{Said, Watched};
 use crate::tests::world::Coordinator;
 
 /// What an App puts its events on.
@@ -52,6 +53,9 @@ pub(crate) struct Apart {
     pub(crate) away: bool,
     /// The broker that feeds it, where one does.
     broker: Option<Arc<dyn Feeds>>,
+    /// What the broker said and was told, where a scenario asks
+    /// ([`Apart::watches_its_broker`]).
+    pub(crate) noted: Arc<Mutex<Vec<Said>>>,
 }
 
 /// The way to the scenario's own process: a connection that is lost is opened
@@ -137,7 +141,15 @@ impl Apart {
             asked: Arc::default(),
             away: false,
             broker: None,
+            noted: Arc::default(),
         }
+    }
+
+    /// What its broker says and is told is noted from now on.
+    pub(crate) fn watches_its_broker(&mut self) {
+        let watched = Watched::over(self.broker.take().expect("a broker"));
+        self.noted = watched.noted();
+        self.broker = Some(Arc::new(watched));
     }
 
     /// The names of the calls made to the scenario's own process so far.
@@ -184,6 +196,7 @@ impl Coordinator {
             });
         }
         self.hosted().publishes_to = events;
+        self.apps.rabbit = rabbit;
     }
 
     /// The handler `name` of `aggregate` was connected to its broker before now, which

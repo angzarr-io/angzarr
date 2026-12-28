@@ -17,7 +17,7 @@ use angzarr_bus::event_hub::{
 use angzarr_bus::Outcome;
 use angzarr_ports::faulty::{At, Fault, FaultyStore};
 use angzarr_ports::{Backoff, BoxFuture, CommitNotify as _, StoreError};
-use angzarr_proto::unreachable::{BROKEN_OFF, TIMEOUT};
+use angzarr_proto::unreachable::{BROKEN_OFF, NOT_RUNNING, TIMEOUT};
 use tokio::sync::{mpsc, Notify};
 use tokio::task::AbortHandle;
 use tokio::time::Instant;
@@ -399,6 +399,8 @@ struct World {
     idempotent: bool,
     /// The pauses of its copies, where a test needs others than [`PAUSE`].
     pause: Option<Backoff>,
+    /// The copy that cannot reach the ledger's logic, if one cannot.
+    cut_off: Option<usize>,
 }
 
 impl World {
@@ -433,7 +435,10 @@ impl World {
     }
 
     fn fed(&self, copy: usize, brokered: bool, set: impl FnOnce(Settings) -> Settings) -> One {
-        let mut registry = registry();
+        let mut registry = match self.cut_off == Some(copy) {
+            true => crate::toys::failing_ledger(|| unanswered(NOT_RUNNING).into()),
+            false => registry(),
+        };
         let booker = Booker {
             copy,
             outside: self.outside.clone(),
@@ -609,6 +614,37 @@ async fn after_an_answer_that_the_act_failed_another_copy_asks_at_once() {
             "handled, its dead letter is gone"
         );
     }
+}
+
+/// Why (HANDLER-ACT-002, BUS-FEED-005): what waits is the message, and the effect that
+/// it reports is over. Were the start kept while the ledger is away, or for its 70
+/// seconds, the copy that can reach the ledger would leave the event to the one that
+/// cannot. Its verdict says that the booking stands.
+#[tokio::test(start_paused = true)]
+async fn a_message_that_waits_for_its_target_holds_no_start() {
+    let mut world = World::with(1).await;
+    world.cut_off = Some(1);
+    let (one, two) = world.two();
+    one.brought(0).await;
+    tokio::time::sleep(secs(10)).await;
+    let handed_back = one.answers.lock().unwrap().clone();
+    assert!(
+        matches!(handed_back[..], [(0, Answer::Again(_))]),
+        "{handed_back:?}"
+    );
+    assert_eq!((world.position(), world.recorded()), (0, 0));
+
+    // At once, and the first copy lives: it says itself that it is not at work.
+    two.brought(0).await;
+    assert_eq!((world.position(), world.recorded()), (1, 1));
+    assert!(two.is_done(0));
+    assert_eq!(world.outside.bookings(), [(1, 0)], "booked once");
+    assert_eq!(world.outside.at().asked.last(), Some(&(2, 0, true)));
+    assert_eq!(letters(&world.store), []);
+
+    one.brought_for(0, secs(20)).await;
+    assert!(one.is_done(0), "it finds the event handled");
+    assert_eq!((world.position(), world.recorded()), (1, 1));
 }
 
 /// Why (C-2437): a call that broke off, or was given up, says nothing of the booking,
