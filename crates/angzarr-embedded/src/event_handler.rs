@@ -310,6 +310,7 @@ impl<S: Store + Purge + DeadLetterStore + 'static> EventHandler<S> {
             sequence: page.plain_sequence(),
             told: self.told.as_ref(),
             step,
+            has_waited: book.has_waited(),
         };
         let stepped = match &self.receives {
             Receives::Projector(projector) => {

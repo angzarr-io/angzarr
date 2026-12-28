@@ -44,7 +44,10 @@ impl Remote {
 
     /// Waits for an answer of it, of either service, for `limit`. A call that is
     /// given up has failed as one that did not arrive: it is sent again, under the
-    /// same id, as after any failure that may pass. A limit of zero is refused as
+    /// same id, as after any failure that may pass, and counts as a try of the event
+    /// that led to it. So the host has its channel give up connecting sooner (tonic's
+    /// `Endpoint::connect_timeout`): then the process was not reached, and the event
+    /// waits. A limit of zero is refused as
     /// the aggregate is registered
     /// ([`Misconfigured::ZeroLimit`](crate::Misconfigured::ZeroLimit)).
     pub fn limit(mut self, limit: impl Into<TimeLimit>) -> Remote {

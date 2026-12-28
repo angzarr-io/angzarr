@@ -697,12 +697,17 @@ pub(crate) fn broke_off(error: &KernelError) -> bool {
 /// Whether `letter`'s latest failure was that a program ended with its call open, an
 /// upcaster's cause being told within its own.
 pub(crate) fn ended_by(letter: &angzarr_ports::Letter) -> bool {
-    let angzarr_ports::Why::Reason(reason) = &letter.latest.why else {
+    ended_at(&letter.latest)
+}
+
+/// [`ended_by`], of one failure.
+pub(crate) fn ended_at(failure: &angzarr_ports::LetterFailure) -> bool {
+    let angzarr_ports::Why::Reason(reason) = &failure.why else {
         return false;
     };
     let error = CodedError::from_diagnostic(angzarr_router::error::Code::Unavailable, reason);
     let upcaster = error.key == AngzarrReason::UpcasterUnavailable.as_str_name()
-        && (error.args.get(CAUSE)).is_some_and(|cause| cause.contains(unreachable::BROKEN_OFF));
+        && why_of_upcaster(&error) == Some(unreachable::BROKEN_OFF);
     upcaster || ended(&error)
 }
 
@@ -731,9 +736,15 @@ pub(crate) fn upcaster_away(coded: &CodedError) -> bool {
         unreachable::TIMEOUT,
         HandlerPanicked.as_str_name(),
     ];
-    let mut args = coded.args.values();
     coded.key == UpcasterUnavailable.as_str_name()
-        && !args.any(|arg| given.iter().any(|cause| arg.contains(cause)))
+        && !why_of_upcaster(coded).is_some_and(|why| given.contains(&why))
+}
+
+/// Why the upcaster gave no answer, of `coded`, [`UpcastError::coded`]: its failure's
+/// own cause.
+fn why_of_upcaster(coded: &CodedError) -> Option<&str> {
+    let nested = format!("{CAUSE}.{CAUSE}");
+    coded.args.get(&nested).map(String::as_str)
 }
 
 /// Why business logic gave no answer (`ANGZARR_REASON_HANDLER_UNAVAILABLE`'s

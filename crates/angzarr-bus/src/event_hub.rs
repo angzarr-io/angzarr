@@ -305,6 +305,8 @@ pub struct Book {
     again: bool,
     /// As of [`Book::is_brokered`].
     brokered: bool,
+    /// As of [`Book::has_waited`].
+    waited: bool,
 }
 
 impl Book {
@@ -331,6 +333,13 @@ impl Book {
     /// elsewhere may take.
     pub fn is_brokered(&self) -> bool {
         self.brokered
+    }
+
+    /// Whether its stream has waited already for something that is away
+    /// ([`Handled::Away`]), at the last attempt too. A handler that tries again by
+    /// itself does so the first time only: each attempt keeps one of its places.
+    pub fn has_waited(&self) -> bool {
+        self.waited
     }
 
     /// The step is begun: a caller that leaves from here on ([`Hub::call`]) does

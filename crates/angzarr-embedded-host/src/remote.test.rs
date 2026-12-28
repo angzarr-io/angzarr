@@ -1104,39 +1104,42 @@ async fn a_call_that_the_server_says_it_never_processed_was_not_begun() {
     }
 }
 
-/// Why: logic that passes on that another service was not reached was reached
-/// itself. Taken at its word, it would count as away, and its event be given
-/// again without end with nobody told what fails.
+/// Why: logic that passes on that another service was not reached, or is busy, was
+/// reached itself. Taken at its word, it would count as away, and its event, or that of
+/// the message sent to it, be given again without end with nobody told what fails.
 #[tokio::test]
 async fn logic_that_says_that_somebody_is_away_is_not_away_itself() {
-    struct PassesOn;
+    struct PassesOn(CodedError);
     impl ProjectorService for PassesOn {
         fn project<'a>(
             &'a self,
             _: &'a cpb::ProjectRequest,
             _: Deadline,
         ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
-            let error = unavailable("its-own-need", causes::TRANSPORT);
-            Box::pin(std::future::ready(Err(error)))
+            Box::pin(std::future::ready(Err(self.0.clone())))
         }
     }
     use angzarr_proto_component::v1::projector_service_server::ProjectorServiceServer;
-    let served = ProjectorServiceServer::new(projector_service_grpc::Server(Arc::new(PassesOn)));
-    let link = child(tonic::service::Routes::new(served)).await;
-    let descriptor = Default::default();
-    let remote = RemoteProjectorHandler::new("view".to_string(), descriptor, link, timed(LONG));
-    let error = remote.project(&Default::default(), Deadline::NONE).await;
-    let error = error.expect_err("it fails");
-    assert_eq!(
-        error,
-        unavailable("its-own-need", causes::TRANSPORT).of_logic()
-    );
-    assert_eq!(error.key, "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR");
-    assert_eq!(
-        error.code,
-        rpc::Code::Unavailable,
-        "it may pass, all the same"
-    );
+    for reason in [
+        AngzarrReason::HandlerUnavailable,
+        AngzarrReason::ComponentBusy,
+        AngzarrReason::ComponentStopped,
+        AngzarrReason::StoreUnavailable,
+        AngzarrReason::StoreLost,
+        AngzarrReason::UpcasterUnavailable,
+    ] {
+        let need = [(args::COMPONENT.to_string(), "its-own-need".to_string())];
+        let passes_on = Arc::new(PassesOn(CodedError::spec(reason, need.clone())));
+        let served = ProjectorServiceServer::new(projector_service_grpc::Server(passes_on));
+        let link = child(tonic::service::Routes::new(served)).await;
+        let descriptor = Default::default();
+        let remote = RemoteProjectorHandler::new("view".to_string(), descriptor, link, timed(LONG));
+        let error = remote.project(&Default::default(), Deadline::NONE).await;
+        let bug = CodedError::bug(reason.as_str_name(), need);
+        let code = rpc::Code::Unavailable;
+        let want = CodedError { code, ..bug };
+        assert_eq!(error.expect_err("it fails"), want, "it may pass");
+    }
 }
 
 /// Why (handler-contract.md section 9): what a store holds, its logic can be

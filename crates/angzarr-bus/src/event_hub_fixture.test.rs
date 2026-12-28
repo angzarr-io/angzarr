@@ -433,6 +433,8 @@ pub(crate) struct Ledger {
     books: Mutex<Vec<(Cover, Vec<u64>)>>,
     /// Beside each book, whether its first event may have been handed before.
     again: Mutex<Vec<(Cover, bool)>>,
+    /// Beside each book, whether its stream had waited.
+    waited: Mutex<Vec<(Cover, bool)>>,
     held: Mutex<Vec<(Option<u64>, String, u32)>>,
     seen: Mutex<Vec<(Vec<u8>, Seen)>>,
     script: Mutex<BTreeMap<Vec<u8>, VecDeque<Does>>>,
@@ -454,12 +456,20 @@ fn root_of(stream: &Cover) -> Vec<u8> {
         .map_or(Vec::new(), |root| root.value.to_vec())
 }
 
+/// What `said` holds of the ledger of `root`.
+fn said_on(said: &Mutex<Vec<(Cover, bool)>>, root: u8) -> Vec<bool> {
+    let said = locked(said);
+    let of = said.iter().filter(|(stream, _)| *stream == ledger(root));
+    of.map(|(_, said)| *said).collect()
+}
+
 impl Ledger {
     fn new(disk: Arc<Disk>) -> Ledger {
         Ledger {
             disk,
             books: Mutex::default(),
             again: Mutex::default(),
+            waited: Mutex::default(),
             held: Mutex::default(),
             seen: Mutex::default(),
             script: Mutex::default(),
@@ -519,9 +529,12 @@ impl Ledger {
     /// Of each of those of the ledger of `root`, whether its first event may have
     /// been handed before.
     pub(crate) fn again_on(&self, root: u8) -> Vec<bool> {
-        let again = locked(&self.again);
-        let of = again.iter().filter(|(stream, _)| *stream == ledger(root));
-        of.map(|(_, again)| *again).collect()
+        said_on(&self.again, root)
+    }
+
+    /// Of each of those of the ledger of `root`, whether the stream had waited.
+    pub(crate) fn waited_on(&self, root: u8) -> Vec<bool> {
+        said_on(&self.waited, root)
     }
 
     /// Each time it was told that a stream is held, in order: where it stood,
@@ -697,6 +710,7 @@ impl Handler for Ledger {
             let sequences = book.pages.iter().map(|page| page.plain_sequence());
             locked(&self.books).push((stream.clone(), sequences.collect()));
             locked(&self.again).push((stream.clone(), book.may_be_again()));
+            locked(&self.waited).push((stream.clone(), book.has_waited()));
             let first = book.pages[0].plain_sequence();
             self.sees(&stream, Seen::Tries(first));
             let how = self.comes_to(&book).await;

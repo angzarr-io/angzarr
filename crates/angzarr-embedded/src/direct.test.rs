@@ -126,7 +126,7 @@ impl Desk {
         to.cloned().collect()
     }
 
-    async fn decided(
+    pub(super) async fn decided(
         &self,
         (stream, value, id): (Option<Cover>, &Any, Option<Uuid>),
     ) -> Result<Decision, CodedError> {

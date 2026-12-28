@@ -606,8 +606,9 @@ fn a_handlers_own_invalid_argument_or_aborted_is_its_bug() {
 }
 
 /// Why (BUS-AWAY-001): what waits for logic that is away, or that cannot read its
-/// format, waits without end and counts no try. Both are said of logic that did not
-/// run; from logic that did, which passes on what another service told it, either
+/// format, waits without end and counts no try, and so does what waits for a target
+/// that is busy, stopping, or without its store or upcaster. All are said of logic that
+/// did not run; from logic that did, which passes on what another service told it, each
 /// would hold its event for ever with nobody told what fails.
 // @spec BUS-AWAY-001
 #[test]
@@ -615,6 +616,11 @@ fn a_handler_that_ran_never_answers_that_it_was_away() {
     for (reason, name) in [
         (AngzarrReason::HandlerUnavailable, "aggregate"),
         (AngzarrReason::FormatUnsupported, "format"),
+        (AngzarrReason::ComponentBusy, "component"),
+        (AngzarrReason::ComponentStopped, "component"),
+        (AngzarrReason::StoreUnavailable, "cause"),
+        (AngzarrReason::StoreLost, "cause"),
+        (AngzarrReason::UpcasterUnavailable, "component"),
     ] {
         let told = CodedError::spec(reason, [arg(name, "x")]);
         assert_eq!(told.code, Code::Unavailable);

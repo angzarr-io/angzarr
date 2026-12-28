@@ -140,9 +140,8 @@ fn the_store_being_away_is_told_over_any_failure() {
 fn a_target_is_away_if_its_logic_was_not_given_the_message() {
     use AngzarrReason::{
         ComponentBusy, ComponentStopped, DeadlinePassed, FormatUnsupported, HandlerUnavailable,
-        StoreDamaged, StoreLost, StoreUnavailable, UnhandledHandlerError, UpcasterUnavailable,
+        StoreDamaged, StoreLost, StoreUnavailable, UnhandledHandlerError,
     };
-    let panicked = AngzarrReason::HandlerPanicked.as_str_name();
     for (reason, cause, want) in [
         (ComponentBusy, "", true),
         (ComponentStopped, "", true),
@@ -154,15 +153,48 @@ fn a_target_is_away_if_its_logic_was_not_given_the_message() {
         (HandlerUnavailable, unreachable::TRANSPORT, true),
         (HandlerUnavailable, unreachable::BROKEN_OFF, false),
         (HandlerUnavailable, unreachable::TIMEOUT, false),
-        (UpcasterUnavailable, unreachable::NOT_RUNNING, true),
-        (UpcasterUnavailable, unreachable::BROKEN_OFF, false),
-        (UpcasterUnavailable, unreachable::TIMEOUT, false),
-        (UpcasterUnavailable, panicked, false),
         (DeadlinePassed, "", false),
         (UnhandledHandlerError, "", false),
     ] {
         let args = [(reason_args::CAUSE.to_string(), cause.to_string())];
         let error = KernelError::Router(CodedError::spec(reason, args));
         assert_eq!(super::away_at_target(&error), want, "{error:?}");
+    }
+}
+
+/// Why (ruling 690): as of a target's logic, of its upcaster: one that crashes on the
+/// target's events would have the message sent for ever, were it taken for away. Only
+/// the cause says so, never a name: an aggregate named for a timeout would leave a dead
+/// letter for each event of a restart.
+// @spec BUS-AWAY-001
+#[test]
+fn a_targets_upcaster_is_away_if_it_was_not_given_the_event() {
+    let unavailable = AngzarrReason::HandlerUnavailable;
+    let crashed = AngzarrReason::UnhandledHandlerError;
+    let panicked = AngzarrReason::HandlerPanicked.as_str_name();
+    for (key, cause, want, ends) in [
+        (unavailable, unreachable::NOT_RUNNING, true, false),
+        (unavailable, unreachable::BROKEN_OFF, false, true),
+        (unavailable, unreachable::TIMEOUT, false, false),
+        (crashed, panicked, false, false),
+    ] {
+        for name in ["stock", "session-timeout", "broken-off"] {
+            let error = KernelError::Upcast {
+                stream: Box::new(crate::toys::cover(name, 1)),
+                error: crate::UpcastError::Unavailable {
+                    cause: coded_diagnostic::Report::new(key.as_str_name())
+                        .arg(reason_args::CAUSE, cause),
+                },
+            };
+            let answered = KernelError::Router(error.as_coded().expect("an answer"));
+            for error in [&error, &answered] {
+                assert_eq!(super::away_at_target(error), want, "{error:?}");
+                let latest = LetterFailure {
+                    at: crate::toys::instant(1),
+                    why: Why::Reason(super::reason(error)),
+                };
+                assert_eq!(crate::error::ended_at(&latest), ends, "{error:?}");
+            }
+        }
     }
 }

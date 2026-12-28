@@ -175,6 +175,10 @@ quick tries there is an alert for each failed try to connect. A broker is told "
 **How long it waits.** The coordinator tries again for a short time itself, with growing pauses. Then it hands the event back,
 and the event bus brings it again, as often as it takes. Each time the handler is asked again; what other targets recorded
 before is known by its id. So a restart or a peak at the target leaves no dead letter.
+- Only the first time are there several tries. After that it is one each time `[proposed]`: a try that pauses keeps one of the
+  few places of the handler, and many streams that wait would hold up those that need nothing that is away.
+- Whoever makes the connection to a target gives it a short time to connect in, less than a call may take. A machine that is
+  gone answers nothing: without that limit the call runs out of its time, which counts as a try.
 - A target that was given the message and failed, crashed or did not answer in time is not away. That is a failure, and its
   tries count. They stay counted while the target is away, so a command that brings its target down each time is given up
   after its tries.

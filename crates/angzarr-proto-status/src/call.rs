@@ -132,7 +132,7 @@ where
 /// `parts`, one thing for business logic to handle, sent by `call` through
 /// `rpc`, a stream of tonic's client that is closed after the last, and answered
 /// by `deadline`, which counts from now ([`only`], [`every`]). What the logic
-/// itself answers never says that it was not reached ([`CodedError::of_logic`]).
+/// itself answers never says that it was not given them ([`CodedError::of_logic`]).
 pub fn send<'a, Req, Resp, Asked>(
     time: &'a dyn Time,
     call: Call<'a>,
