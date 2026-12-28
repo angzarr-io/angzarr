@@ -1,0 +1,233 @@
+//! The coordinator: its two ports, its database, its broker and its business process,
+//! and what they are joined into.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use angzarr_coordinator::{Exposure, NoReads, Reach, Trusted};
+use angzarr_coordinator_grpc::{Edge, Listener, Running, Server};
+use angzarr_embedded::angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_server::CommandHandlerCoordinatorServiceServer;
+use angzarr_embedded::v1::{ComponentDescriptor, component_descriptor::Kind};
+use angzarr_embedded::{Registry, Remote, Spawn, Time};
+use angzarr_embedded_host::{App, Attach, Host, HostError, SupervisorEvent, TokioSpawn, TokioTime};
+use angzarr_embedded_serve::{ServedApp, edge, reads, serve, serve_admin};
+use angzarr_store_postgres::PostgresStore;
+use angzarr_store_postgres::sqlx::postgres::PgPool;
+use coded_diagnostic::{Diagnostic, Report};
+use tokio::signal::unix::{SignalKind, signal};
+use tokio::sync::mpsc;
+
+use crate::bus::{self, Joined};
+use crate::elsewhere::Elsewhere;
+use crate::error::AppError;
+use crate::not_yet::NotYet;
+use crate::settings::Settings;
+use crate::store;
+
+/// How long the ports may take to close when the time for a stop is over: what is still
+/// open then is told of its end.
+const LAST: Duration = Duration::from_secs(1);
+
+/// An application of the one component.
+type Coordinator = Arc<App<Arc<PostgresStore>>>;
+
+fn report(error: impl Diagnostic) -> Report {
+    Report::of(&error)
+}
+
+/// What the program runs on.
+#[derive(Clone)]
+struct On {
+    spawn: Arc<dyn Spawn>,
+    time: Arc<TokioTime>,
+}
+
+/// The two ports.
+struct Ports {
+    ordinary: Running,
+    management: Running,
+}
+
+/// What is let go of when the program ends.
+struct Opened {
+    pool: PgPool,
+    joined: Joined,
+}
+
+/// Why a running coordinator ends.
+enum Ending {
+    Terminated,
+    Drained,
+    Failed(Report),
+}
+
+/// The coordinator as `settings` say, until it is told to stop: by SIGTERM, or by
+/// `drain`, after which it still waits for SIGTERM.
+///
+/// # Errors
+///
+/// Why it cannot run, or run on. All that it can wait for, it waits for.
+pub async fn run(settings: Settings) -> Result<(), Report> {
+    let mut terminated = std::pin::pin!(angzarr_component_serve::terminated().map_err(report)?);
+    let drained = signal(SignalKind::user_defined1()).map_err(|error| AppError::system(&error));
+    let mut drained = drained.map_err(report)?;
+    let on = On {
+        spawn: Arc::new(TokioSpawn::current()),
+        time: Arc::new(TokioTime::new()),
+    };
+    let (rerouted, mut refused) = mpsc::unbounded_channel();
+    let attach = attaching(&settings, &on, rerouted);
+    let ports = ports(&settings, &on, &attach).await?;
+    let mut opened = Opened {
+        pool: store::pool(&settings.store)?,
+        joined: bus::joined(&settings.bus, on.time.clone()).await?,
+    };
+    let mut coordinator = None;
+    let ending = tokio::select! {
+        biased;
+        () = &mut terminated => Ending::Terminated,
+        _ = drained.recv() => Ending::Drained,
+        Some(refused) = refused.recv() => Ending::Failed(refused),
+        Err(failed) = async {
+            let started = started(&settings, &on, attach, &mut opened).await?;
+            served(&ports, coordinator.insert(started), &on)?;
+            std::future::pending::<Result<(), Report>>().await
+        } => Ending::Failed(failed),
+    };
+    let within = settings.stop_within;
+    stopped(coordinator.as_ref(), ports, opened, (within, &*on.time)).await;
+    match ending {
+        Ending::Terminated => Ok(()),
+        Ending::Failed(why) => Err(why),
+        Ending::Drained => {
+            tracing::info!("drained");
+            terminated.await;
+            Ok(())
+        }
+    }
+}
+
+/// The business process about to be attached to. One that comes back with other inputs
+/// or outputs is a release that only a new start takes, which is told to `rerouted`.
+fn attaching(settings: &Settings, on: &On, rerouted: mpsc::UnboundedSender<Report>) -> Attach {
+    let attach = Host::attach_any(settings.place.clone(), on.time.clone());
+    attach
+        .spawn_on(Arc::clone(&on.spawn))
+        .call_within(settings.logic_within)
+        .observed_by(Arc::new(move |_, event| {
+            if let SupervisorEvent::Misconfigured(error @ HostError::Rerouted { .. }) = event {
+                // Closed where the program ends already.
+                let _ = rerouted.send(Report::of(*error));
+            }
+            Box::pin(async {})
+        }))
+}
+
+/// The two ports bound: alive from here on, and not ready.
+async fn ports(settings: &Settings, on: &On, attach: &Attach) -> Result<Ports, Report> {
+    let server = |at| {
+        Server::builder(Arc::clone(&on.spawn), on.time.clone())
+            .runtime(attach.runtime_conditions())
+            .listen(Listener::tcp(at))
+    };
+    let halves = angzarr_coordinator::Coordinator::new(NotYet, NoReads, Trusted);
+    let early = Edge::new(Arc::new(halves), Arc::clone(&on.spawn), on.time.clone());
+    let early = CommandHandlerCoordinatorServiceServer::new(early);
+    let ordinary = server(settings.listen).add_service(early).bind().await;
+    let management = server(settings.management).bind().await;
+    Ok(Ports {
+        ordinary: ordinary.map_err(report)?,
+        management: management.map_err(report)?,
+    })
+}
+
+/// The aggregates whose events the component handles; none for an aggregate, which
+/// handles its own commands alone.
+fn inputs(descriptor: &ComponentDescriptor) -> Option<&[String]> {
+    match descriptor.kind.as_ref()? {
+        Kind::Policy(policy) => Some(&policy.input_aggregates),
+        Kind::Projector(projector) => Some(&projector.input_aggregates),
+        _ => None,
+    }
+}
+
+/// The application of the component that the business process says it is, started, once
+/// the process and the database are there.
+async fn started(
+    settings: &Settings,
+    on: &On,
+    attach: Attach,
+    opened: &mut Opened,
+) -> Result<Coordinator, Report> {
+    let store = store::opened(&opened.pool, &*on.time).await?;
+    let host = attach.start().await.map_err(report)?;
+    let mut registry = Registry::new();
+    host.register(&mut registry).map_err(report)?;
+    let descriptor = registry.descriptors()[0].clone();
+    let inputs = inputs(&descriptor);
+    if let Some(inputs) = inputs {
+        let elsewhere = Elsewhere::at(settings.addresses.clone(), on.time.clone());
+        for aggregate in inputs {
+            let remote = registry.remote(aggregate, elsewhere.remote(aggregate));
+            remote.map_err(report)?;
+        }
+        registry.others(Remote::new(elsewhere)).map_err(report)?;
+    }
+    let builder = App::builder(store, registry, on.time.clone())
+        .host(host)
+        .spawn_on(Arc::clone(&on.spawn))
+        .logic_within(settings.logic_within);
+    let builder = match inputs {
+        None => builder
+            .publish_to(Arc::clone(&opened.joined.publishes))
+            .exposed(Exposure::new([(descriptor.name.as_str(), Reach::Ip)])),
+        Some(inputs) => {
+            let inputs: Vec<&str> = inputs.iter().map(String::as_str).collect();
+            builder.fed_by(&inputs, Arc::clone(&opened.joined.feeds))
+        }
+    };
+    let app = builder.start().await.map_err(report)?;
+    if inputs.is_some() {
+        opened.joined.watch(descriptor.name.clone());
+    }
+    let kind = angzarr_embedded::kind_of(&descriptor).as_str_name();
+    tracing::info!(component = descriptor.name, kind, "started");
+    Ok(Arc::new(app))
+}
+
+/// `app` served, on the connections that are open too: its component's callers on the
+/// one port, and an operator on the other.
+fn served(ports: &Ports, app: &Coordinator, on: &On) -> Result<(), Report> {
+    let store = Arc::clone(app.stores());
+    let reads = reads(store, app.exposure().clone(), app);
+    let commands = ServedApp::new(Arc::clone(app));
+    let (spawn, time) = (Arc::clone(&on.spawn), on.time.clone());
+    let edge = edge(commands, reads, Trusted, spawn, time);
+    let ordinary = ports.ordinary.serves(|server| serve(server, edge));
+    ordinary.map_err(report)?;
+    let management = ports.management.serves(|server| serve_admin(server, app));
+    management.map_err(report)
+}
+
+/// All of it ended in order, `within` its time: out of service, what is under way
+/// finished, the callers let go, the broker, and the database last.
+async fn stopped(
+    app: Option<&Coordinator>,
+    ports: Ports,
+    opened: Opened,
+    (within, time): (Duration, &dyn Time),
+) {
+    let began = time.steady();
+    if let Some(app) = app {
+        app.shutdown(within).await;
+    }
+    let left = within.saturating_sub(time.steady().saturating_sub(began));
+    let closing = ports.ordinary.shutdown_within(left.max(LAST)).await;
+    // Whoever watches the health stays connected to the end.
+    let closing = closing.and(ports.management.shutdown_within(LAST).await);
+    if let Err(error) = closing {
+        tracing::warn!(why = %error, "a port did not close well");
+    }
+    opened.joined.left().await;
+    opened.pool.close().await;
+}
