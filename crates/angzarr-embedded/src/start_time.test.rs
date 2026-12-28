@@ -149,7 +149,7 @@ async fn the_store_is_read_once_and_only_for_what_is_older() {
     world.records(older + 1).await;
     let store = Arc::new(FaultyStore::new(Arc::clone(&world.store)));
     let kept = positions_of(Arc::clone(&store), POLICY);
-    let begin = |start| StartTime::new(at(start), Arc::clone(&kept));
+    let begin = |start| StartTime::new(at(start), POLICY, Arc::clone(&kept));
     let key = key();
 
     let first = begin(1);

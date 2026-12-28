@@ -29,7 +29,7 @@ use angzarr_ports::faulty::FaultyStore;
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{
     Backoff, BoxFuture, CommitNotify, CommitSignal, DeadLetterStore, EventStore, FailedEvent,
-    Follower, Letter, LetterFailure, Mark, PositionKey, PositionStore, Slice, StoreError,
+    Follower, Hearer, Letter, LetterFailure, Mark, PositionKey, PositionStore, Slice, StoreError,
     StreamRef, Touched, Uuid, Why, Write, Written,
 };
 use angzarr_proto::google::rpc::Code;
@@ -195,6 +195,22 @@ impl Disk {
     /// `count` more events on the ledger of `root`, in one commit.
     pub(crate) fn commit(&self, root: u8, count: u64) {
         self.commit_to(&ledger(root), count);
+    }
+
+    /// `count` more events on the ledger of `root`, in one commit, saved for the handler.
+    pub(crate) fn commit_waiting(&self, root: u8, count: u64) {
+        let (stream, head) = (key(root), self.head(root));
+        let pages: Vec<EventPage> = (head..head + count).map(event).collect();
+        let hearers = [Hearer {
+            name: COMPONENT,
+            aggregate: stream.at().aggregate,
+            from: None,
+        }];
+        let mut write = Write::append(COMPONENT, stream.at(), head, &pages);
+        if let Some(events) = &mut write.events {
+            events.hearers = &hearers;
+        }
+        now(self.plain().write(write)).expect("committed");
     }
 
     /// `count` more events on `stream`, in one commit.

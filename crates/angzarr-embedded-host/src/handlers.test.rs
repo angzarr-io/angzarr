@@ -292,8 +292,8 @@ async fn a_failed_event_is_told_to_the_host_and_handled_with_the_streams_next() 
     app.shutdown(Duration::ZERO).await;
 }
 
-/// C-1477 (ruling 423): a start hands no event of itself. What had failed when
-/// the process stopped is handed with the stream's next event, before it.
+/// Why (C-1477): a start hands no dead letter, behind which nothing waits. What had
+/// failed when the process stopped is handed with the stream's next event, before it.
 #[tokio::test(flavor = "multi_thread")]
 async fn what_failed_before_a_stop_is_handed_with_the_streams_next_event() {
     let (store, view) = (MemoryStore::new(), View::default());
@@ -308,7 +308,7 @@ async fn what_failed_before_a_stop_is_handed_with_the_streams_next_event() {
     view.seen.lock().unwrap().clear();
     let app = running(&store, viewed(&view), current()).await;
     app.quiet().await;
-    assert!(view.seen().is_empty(), "a start hands nothing");
+    assert!(view.seen().is_empty(), "nothing waits behind it");
     seat(&app, 2).await;
     app.quiet().await;
     assert_eq!(view.seen(), [SEATED, SEATED]);

@@ -976,6 +976,20 @@ pub(crate) fn store_in_trouble(
     );
 }
 
+/// The store that the host names `store` cannot be asked, for `failure`, what waits for
+/// `handler` since before the start, at error under [`STORE`]: it is asked again until
+/// it answers, and the handler has what is new meanwhile.
+pub(crate) fn start_waits(store: &str, handler: &str, failure: &StoreError) {
+    tracing::error!(
+        target: STORE,
+        store = %store,
+        component = %handler,
+        reason = %failure.code(),
+        error = %failure,
+        "what waited for the handler at the start cannot be read: it is tried again",
+    );
+}
+
 /// A host's child of `component` that breaks the child protocol once it is
 /// up (decision 14.164), `failure` the host's, at error under [`CHILD`]:
 /// it is stopped, and none launched again.

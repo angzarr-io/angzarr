@@ -10,22 +10,23 @@
 //! - [`EventHandlers::caught_up`]: everything committed so far;
 //! - [`EventHandlers::quiet`]: everything, and all it leads to.
 //!
-//! **At a start** nothing is compared, nothing is caught up and nothing is
-//! tried again: a handler hears of a stream when something is recorded on it,
-//! or when a person asks ([`Kernel::catch_up`]). The one exception is a host's to
-//! make: angzarr-embedded-host's `put_back_after` puts dead letters back by their
-//! age.
+//! **At a start** each handler is handed what was saved for it and it has not had: what a
+//! crash, a stop or a suspension left ([`Hub`]). Nothing is compared, and nothing else is
+//! caught up or tried again: a handler that is new hears of a stream when something is
+//! recorded on it, or when a person asks ([`Kernel::catch_up`]), and what is a dead
+//! letter waits likewise. The one exception is a host's to make: angzarr-embedded-host's
+//! `put_back_after` puts dead letters back by their age.
 //!
 //! **At a stop** what is pending is handed out for as long as the host allows
 //! ([`EventHandlers::shutdown`]). What is left keeps its position, and is
-//! handed when its stream is next heard of. Who waits for a handler then is
+//! handed at the next start. Who waits for a handler then is
 //! answered that it is stopped, as its steps are cut off.
 
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use angzarr_bus::event_hub::{self, Called, Events, Hub, Parts, StreamKey};
+use angzarr_bus::event_hub::{self, Called, Events, Hub, Parts, Positions, StreamKey};
 use angzarr_bus::{Stop, StopHandle};
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::{
@@ -206,6 +207,15 @@ pub struct OnTasks<'a> {
     pub told: Telling,
 }
 
+/// What each handler hears of its streams by.
+pub(crate) struct Hears<'a> {
+    /// The commits that it is told of.
+    pub(crate) commits: &'a dyn Fn() -> Follower,
+    /// Its positions, which say what waits for it as it starts
+    /// ([`Positions::open`]).
+    pub(crate) positions: fn(Arc<dyn Positions>) -> Arc<dyn Positions>,
+}
+
 /// A store's event handlers, running on tasks of their own. See the module.
 ///
 /// Dropped, they stop, the steps running finished
@@ -261,8 +271,8 @@ impl EventHandlers {
         Ok(())
     }
 
-    /// Every event handler of `kernel`'s registry started over `store`, and
-    /// told of what commits there from here on. `kernel`'s memory knows of
+    /// Every event handler of `kernel`'s registry started over `store`, handed what
+    /// waits there for it, and told of what commits there from here on. `kernel`'s memory knows of
     /// them, so a call on it that names a handler reaches it here. The registry
     /// is one that is [`admitted`](Self::admitted): a handler of another
     /// application's events would hear of none.
@@ -271,17 +281,20 @@ impl EventHandlers {
         S: Store + Purge + DeadLetterStore + CommitNotify + 'static,
     {
         let time = Arc::clone(kernel.settings().time());
-        EventHandlers::told_by(kernel, store, (on, time), &|| store.follow())
+        let hears = Hears {
+            commits: &|| store.follow(),
+            positions: |kept| kept,
+        };
+        EventHandlers::told_by(kernel, store, (on, time), &hears)
     }
 
     /// [`EventHandlers::start`], a held stream's delays waited out on `time`
-    /// in place of the kernel's, and each handler told of what `commits` has to
-    /// tell.
+    /// in place of the kernel's, and each handler told as `hears` says.
     pub(crate) fn told_by<S>(
         kernel: &Kernel,
         store: &Arc<S>,
         (on, time): (&OnTasks<'_>, Arc<dyn Time>),
-        commits: &dyn Fn() -> Follower,
+        hears: &Hears<'_>,
     ) -> EventHandlers
     where
         S: Store + Purge + DeadLetterStore + 'static,
@@ -298,10 +311,10 @@ impl EventHandlers {
                     .waiting(on.retry, Arc::clone(&time)),
             );
             let parts = Parts {
-                positions: handler.positions(),
+                positions: (hears.positions)(handler.positions()),
                 handler: Arc::clone(&handler),
                 events: Arc::clone(&events),
-                commits: commits(),
+                commits: (hears.commits)(),
                 instances: INSTANCES,
                 retry: on.retry,
             };

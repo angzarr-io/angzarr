@@ -377,8 +377,8 @@ async fn purge(store: &MemoryStore, stream: &Cover) {
         .expect("purged");
 }
 
-/// Why (C-1477, ruling 423): a start hands nothing, whatever feeds the
-/// handler: what it was held at when its process died is handed with the
+/// Why (C-1477): a handler that another program feeds has no entries in an outbox, so
+/// its start hands nothing: what it was held at when its process died is handed with the
 /// stream's next event, first and in order.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_held_root_carries_on_after_a_restart_with_its_next_event() {

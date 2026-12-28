@@ -90,6 +90,7 @@ mod holds;
 mod instance;
 mod lanes;
 mod local;
+mod rounds;
 
 use std::future::Future;
 use std::num::NonZeroUsize;
@@ -107,6 +108,7 @@ use futures_channel::{mpsc, oneshot};
 
 pub use angzarr_proto::Deadline;
 pub use local::LocalClient;
+pub use rounds::{More, Opening};
 
 use crate::StopHandle;
 use dispatcher::{Dispatcher, Parts};
@@ -378,13 +380,20 @@ impl<Req: MaybeSend + 'static, Resp: MaybeSend + 'static> Running<Req, Resp> {
         }
     }
 
+    /// What tells this component of many streams, no more of them at once than it
+    /// is to have waiting.
+    pub fn opening(&self) -> Opening<Req, Resp> {
+        Opening::new(Arc::clone(&self.reach), Arc::clone(&self.lost))
+    }
+
     /// How many of its tasks the host's executor has dropped before their
     /// end: each is an instance fewer, and none is started in its place.
     pub fn lost(&self) -> usize {
         self.lost.load(Ordering::Acquire)
     }
 
-    /// Wait until it owes nothing: nothing waits, runs or is held. It answers
+    /// Wait until it owes nothing: nothing waits, runs or is held, and no
+    /// [`Opening`] has more to tell. It answers
     /// a number that grows with whatever the component does or is told of, so
     /// one that is the same at a second asking says that nothing happened
     /// between. At once, with 0, for a component that stops.

@@ -60,7 +60,9 @@ fn note(folder: &Path, log: &str, line: &str) {
         .create(true)
         .append(true)
         .open(folder.join(log));
-    writeln!(log.expect("the log opens"), "{line}").expect("noted");
+    // In one write: two steps note at once.
+    let line = format!("{line}\n");
+    (log.expect("the log opens").write_all(line.as_bytes())).expect("noted");
 }
 
 /// Whether the wallet's two handlers answer nothing in a program that does `does`: what

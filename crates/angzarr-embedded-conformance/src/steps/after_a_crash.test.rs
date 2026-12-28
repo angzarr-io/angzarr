@@ -227,7 +227,10 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             }
             let clock = clock(w);
             until("each has its stock", || {
-                clock.advance(Duration::from_secs(1));
+                // At work, none of them waits for the clock.
+                if !clock.wakes().is_empty() {
+                    clock.advance(Duration::from_secs(1));
+                }
                 w.store_covers("inventory").len() == BOTH_WAIT
             });
             quiet(w);

@@ -447,6 +447,8 @@ async fn a_copy_behind_a_broker_keeps_what_was_open_and_gives_the_others_back_at
     let process = Process::new(&[1], 5);
     let world = world(&process, 5);
     commits(&world, 1..=6).await;
+    // Another program's events, as its broker brings them.
+    world.was_without(PROJECTOR).await;
     let (_told, hub) = started(&world);
     let (send, messages) = mpsc::unbounded_channel();
     let answers = Arc::default();

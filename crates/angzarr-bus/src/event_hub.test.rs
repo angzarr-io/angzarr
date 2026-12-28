@@ -473,7 +473,8 @@ fn a_slow_handler_delays_no_commit_and_is_handed_all_of_them_after() {
 
 /// Why (C-1158): an event that was given up holds what follows it, and is
 /// handed again with the stream's next event, before it. Neither time nor a
-/// start hands it; and the handler's other streams go on.
+/// start hands it, its dead letter having taken it out of what waits; and the
+/// handler's other streams go on.
 #[test]
 fn an_event_given_up_is_handed_again_with_its_streams_next_one() {
     let mut world = World::new();
@@ -492,7 +493,7 @@ fn an_event_given_up_is_handed_again_with_its_streams_next_one() {
     world.ledger.next_on(1, Does::GivesUp("bad-event"));
     let _hub = world.start(1);
     world.run();
-    assert!(world.ledger.books().is_empty(), "a start hands nothing");
+    assert!(world.ledger.books().is_empty(), "nothing waits behind it");
 
     world.disk.commit(1, 1);
     world.run();
@@ -526,10 +527,10 @@ fn a_head_told_of_past_the_stream_hides_no_later_event() {
     assert_eq!(world.ledger.books_of(1), [events(0, 1), events(0, 2)]);
 }
 
-/// Why (C-1477): a start looks for nothing: an event a crash left unhandled
-/// waits for its stream's next one, which hands both.
+/// Why: a start looks at no stream of itself: an event that was saved for nobody, before
+/// the handler was there, waits for its stream's next one, which hands both.
 #[test]
-fn an_event_committed_before_a_crash_is_handed_by_its_streams_next_one() {
+fn an_event_that_was_saved_for_nobody_is_handed_by_its_streams_next_one() {
     let mut world = World::new();
     world.disk.commit(1, 1);
     let _hub = world.start(1);
@@ -701,7 +702,8 @@ fn a_running_step_does_not_answer_for_a_later_event() {
 // -------------------------------------------------------------- the stop
 
 /// Why (C-1477): a stop lets the step that runs finish and begins no other. It
-/// writes nothing for what only waited: the stream's next event brings it.
+/// writes nothing for what only waited: what was saved for nobody, the stream's next
+/// event brings.
 #[test]
 fn a_stop_finishes_its_step_and_writes_nothing_for_the_rest() {
     let mut world = World::new();

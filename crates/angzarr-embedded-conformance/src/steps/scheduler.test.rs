@@ -1048,7 +1048,8 @@ fn still_fires(w: &mut Coordinator, alarm: &str, text: &str) {
 fn alarms_on(w: &Coordinator, order: &str) -> Vec<String> {
     let pages = w.pages(&w.cover("order", order));
     let events = (pages.iter()).filter_map(angzarr_embedded::angzarr_router::page_event);
-    let recorded = events.map(|event| {
+    let alarms = events.filter(|event| bare(event) != "OrderPlaced");
+    let recorded = alarms.map(|event| {
         let alarm = RecordAlarm::decode(event.value.clone()).expect("as it was given");
         alarm.alarm_id
     });

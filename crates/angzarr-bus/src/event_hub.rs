@@ -12,9 +12,12 @@
 //!   process's events, with the event if the message carried it;
 //! - **the host itself** ([`Hub::call`]), with none.
 //!
-//! Nothing is looked for at a start: a stream is taken up when it is told of,
-//! from the handler's position on it, and is owed to the highest head that
-//! anybody told of or a read found. A head says two things only: that the store
+//! A start has the first of these before it: what the store kept for the handler since an
+//! event was saved ([`Positions::open`]), 256 streams at a time ([`opening`]). It looks
+//! at no other stream, so a handler that is new is handed none of the old ones.
+//!
+//! A stream is taken up when it is told of, from the handler's position on it, and is
+//! owed to the highest head that anybody told of or a read found. A head says two things only: that the store
 //! must have as much, and when who told of it is answered. The one exception is
 //! an operator's backfill ([`Hub::backfill`]); behind a dead letter that he put back
 //! the stream is owed again ([`Hub::put_back`]).
@@ -94,9 +97,9 @@
 //! message keeps a place in the [`Prefetch`] only for as long as its stream has a turn
 //! or is due for one, and a stream that waits takes none from another.
 //!
-//! So what a crash loses is an event that is not handled, whose
-//! teller keeps nothing. A commit's teller keeps nothing, so that event waits
-//! for its stream's next one, or for a person. A broker keeps it.
+//! So a crash loses no event that somebody keeps for the handler: the store, which has it
+//! with what it saved, or a broker. One that nobody kept, saved before the handler was
+//! there, waits for its stream's next one, or for a person.
 //!
 //! # Several copies
 //!
@@ -142,8 +145,9 @@
 //! # A stop
 //!
 //! [`Hub::stop`] ends the handler: the steps that run finish, and no other
-//! begins. Nothing is written for what is left. Its messages go unanswered, so
-//! their feed brings them again, to another copy if there is one.
+//! begins. Nothing is written for what is left. The store still has what it kept, for
+//! the next start; the messages go unanswered, so their feed brings them again, to
+//! another copy if there is one.
 //!
 //! [competing consumers]: https://github.com/angzarr-io/angzarr/blob/main/docs/prior-art.md#competing-consumers
 //! [`component`]: crate::component
@@ -153,6 +157,7 @@
 mod events;
 mod feed;
 mod key;
+mod opening;
 mod positions;
 mod publisher;
 mod reader;
@@ -182,6 +187,8 @@ pub use positions::{positions_of, Positions};
 pub use publisher::Publisher;
 
 use feed::{attached, Taker};
+use futures_channel::oneshot;
+use opening::Opener;
 use reader::{Mail, Reader, Through};
 use roots::Roots;
 
@@ -219,6 +226,14 @@ pub trait Handler: MaybeSend + MaybeSync + 'static {
     /// here.
     fn held(&self, stream: &StreamKey, next: Option<u64>, error: &CodedError, failures: u32) {
         let _ = (stream, next, error, failures);
+    }
+
+    /// What waits for it since before the hub started cannot be read
+    /// ([`Positions::open`]), for `error`, `failures` reads in a row having failed
+    /// before this one. It is read again after a delay. For the handler's host;
+    /// nothing is done here.
+    fn unlisted(&self, error: &StoreError, failures: u32) {
+        let _ = (error, failures);
     }
 
     /// `error`, the hub's own on a store, as this runtime codes a store's
@@ -406,8 +421,8 @@ pub struct Parts<H, S> {
 }
 
 /// Start the handler registered as `name`: its tasks go to `spawn` now, and
-/// none after; its delays pass on `time`. It hands what it is told of from here
-/// on, and looks for nothing.
+/// none after; its delays pass on `time`. It hands what waits for the handler, and
+/// what it is told of from here on.
 pub fn start<H, S>(name: &str, parts: Parts<H, S>, spawn: &dyn Spawn, time: Arc<dyn Time>) -> Hub<H>
 where
     H: Handler,
@@ -433,8 +448,19 @@ where
     };
     let step = Arc::new(reader);
     let (stop, stopped) = crate::stop();
+    let running = component::start(name, step, parts.commits, limits, spawn, Arc::clone(&time));
+    let opener = Opener {
+        handler: Arc::clone(&parts.handler),
+        positions: Arc::clone(&parts.positions),
+        retry,
+        time: Arc::clone(&time),
+        opening: running.opening(),
+    };
+    let (opens, opened) = opener.run(stopped.clone());
+    spawn.spawn(Box::pin(opens));
     Hub {
-        running: component::start(name, step, parts.commits, limits, spawn, Arc::clone(&time)),
+        running,
+        opened,
         handler: parts.handler,
         positions: parts.positions,
         mail,
@@ -448,14 +474,16 @@ where
 /// A started handler. Dropped, it stops: the steps running finish.
 pub struct Hub<H: Handler> {
     running: Running<Through, Called<H::Answer>>,
+    /// Ends with the task of the start.
+    opened: oneshot::Receiver<()>,
     handler: Arc<H>,
     positions: Arc<dyn Positions>,
     mail: Arc<Mail>,
     retry: RetryPolicy,
     time: Arc<dyn Time>,
-    /// Ends the attachments' taking, at a stop and when the hub is dropped.
+    /// Ends the start and the attachments' taking, at a stop and when the hub is dropped.
     feeds: LetGo,
-    /// What each attachment takes messages until.
+    /// What the start runs and each attachment takes messages until.
     stopped: crate::Stop,
 }
 
@@ -559,7 +587,8 @@ impl<H: Handler> Hub<H> {
         client.call(stream.cover().clone(), request, deadline)
     }
 
-    /// Wait until the handler owes nothing on any stream it was told of: none
+    /// Wait until each stream that waited at the start had its turn, and the handler
+    /// owes nothing on any stream it was told of: none
     /// waits, none runs and none is held. A held one is waited for as long as
     /// its attempts fail, so how long to wait is the caller's; it never comes
     /// where every instance is lost ([`Hub::lost`]), and comes at once where
@@ -610,11 +639,18 @@ impl<H: Handler> Hub<H> {
     /// Stop the handler: from this call on no message is taken; a step that
     /// runs finishes, and no other begins. The future ends with the tasks.
     pub fn stop(self) -> impl Future<Output = ()> + MaybeSend + 'static {
-        let Hub { running, feeds, .. } = self;
+        let Hub {
+            running,
+            opened,
+            feeds,
+            ..
+        } = self;
         drop(feeds);
         let stopped = running.stop();
         async move {
             stopped.await;
+            // However it ended: dropped, it has let go as well.
+            let _ = opened.await;
         }
     }
 }
@@ -650,3 +686,7 @@ mod threads;
 #[cfg(test)]
 #[path = "event_hub_crash.test.rs"]
 mod crash_tests;
+
+#[cfg(test)]
+#[path = "event_hub_opening.test.rs"]
+mod opening_tests;

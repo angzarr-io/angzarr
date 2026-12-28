@@ -241,6 +241,20 @@ impl World {
         World::new(registry, set)
     }
 
+    /// Nothing that is recorded by now was saved for `handler`: it was not there yet. So a
+    /// start brings none of it.
+    pub(crate) async fn was_without(&self, handler: &str) {
+        let open = self.store.open_streams(handler, None, usize::MAX);
+        for (stream, head) in open.await.expect("read") {
+            let stream = crate::StreamRef::try_from(&stream).expect("a stream");
+            let write = crate::Write {
+                taken: &[(stream, 0..head)],
+                ..crate::Write::by(handler)
+            };
+            self.store.write(write).await.expect("saved");
+        }
+    }
+
     /// `name` started on its hub.
     pub(crate) fn hub(&self, name: &str) -> Hub<EventHandler<MemoryStore>> {
         self.telling_hub(name, &Heard::default())

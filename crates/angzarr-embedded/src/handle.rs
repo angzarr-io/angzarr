@@ -73,6 +73,7 @@ use super::coordinator::{decide, deduplicate, load, read_history, Deduplicated};
 use super::coordinator::{forward, router_failure, Contextual, Decided, Forwarded};
 use super::error::{fault_of_kernel, malformed_output, on_write, Failure, KernelError};
 use super::failures::RuntimeMemory;
+use super::hearers::OutboxHearers;
 use super::log;
 use super::payload::type_name;
 use super::policy::{addressed, answered, compensation, compensation_ids, refusal_request, Order};
@@ -241,10 +242,12 @@ impl Kernel {
         })
     }
 
-    /// The store port of a call on `store`: where the kernel publishes, and
-    /// the state cache it keeps.
+    /// The store port of a call on `store`: where the kernel publishes, the state
+    /// cache it keeps, and who has to hear of what it saves.
     pub(crate) fn port<'s, S>(&'s self, store: &'s S) -> StorePort<'s, S> {
-        StorePort::new(store, self.publishing()).cached(self.cache.as_ref())
+        StorePort::new(store, self.publishing())
+            .cached(self.cache.as_ref())
+            .heard_by(OutboxHearers::of(&self.settings))
     }
 
     /// Which of the snapshots each aggregate's state offers this kernel stores.

@@ -52,3 +52,37 @@ fn an_event_that_its_own_writer_is_past_waits_for_the_others_alone() {
     assert_eq!(step.made, [entries("a", 5..7), entries("b", 3..7)]);
     assert_eq!(step.asked, ["a", "b"]);
 }
+
+/// Why (C-0881, STORE-DELETE-001): a handler that fails on a delete may stand far before
+/// it, the events between being gone. Were the entry at its position taken, the delete's
+/// own would stay, and every start would have the handler fail on it again.
+#[test]
+fn a_dead_letter_of_a_delete_takes_the_entry_of_the_delete() {
+    let stream = StreamRef::main("account", Uuid::from_bytes([1; 16]));
+    let why = crate::LetterFailure {
+        at: Timestamp::UNIX_EPOCH,
+        why: crate::Why::Reason(Default::default()),
+    };
+    let tombstone = crate::tombstone::page(8, Default::default());
+    let failure = crate::FailedEvent {
+        stream,
+        position: 5,
+        handler_kind: angzarr_proto::v1::ComponentKind::Projector,
+        event: &tombstone,
+        tries: std::num::NonZeroU32::MIN,
+        first: &why,
+        latest: &why,
+        counts: None,
+        passes: false,
+    };
+    let write = Write {
+        failure: Some(failure),
+        ..Write::by("a")
+    };
+    let gone = Entries {
+        stream,
+        hearer: "a",
+        events: 8..9,
+    };
+    assert_eq!(step(&write).gone, [gone]);
+}

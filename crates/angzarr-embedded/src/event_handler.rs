@@ -131,7 +131,8 @@ impl<S: Store + Purge + DeadLetterStore + 'static> EventHandler<S> {
                 Receives::Projector(_) => None,
                 Receives::Reacts(policy) => kernel.settings().start_time(policy.name()),
             };
-            let start = from.map(|from| Arc::new(StartTime::new(from, Arc::clone(&kept))));
+            let start =
+                from.map(|from| Arc::new(StartTime::new(from, receives.name(), Arc::clone(&kept))));
             EventHandler {
                 kernel: kernel.clone(),
                 store: Arc::clone(store),
@@ -674,6 +675,13 @@ impl<S: Store + Purge + DeadLetterStore + 'static> Handler for EventHandler<S> {
                 alert: failures > self.kernel.retryable().max_retries,
             },
         }));
+    }
+
+    /// Told once an outage, at the first.
+    fn unlisted(&self, error: &StoreError, failures: u32) {
+        if failures == 0 {
+            log::start_waits(self.store.name(), self.name(), error);
+        }
     }
 
     fn coded(&self, error: &StoreError) -> CodedError {

@@ -1297,6 +1297,14 @@ impl Coordinator {
         told.expect("the streams' heads are read");
     }
 
+    /// The application started again: its event handlers have what waits for them.
+    pub(crate) async fn restarted(&mut self) {
+        let registry = Arc::new(self.registry());
+        let store = self.store.clone();
+        let kernel = self.kernel(&registry);
+        self.logged.during(kernel.started(&store)).await;
+    }
+
     /// [`Coordinator::hears_of`] over the store in a build that cannot delete:
     /// the first delete is refused, as that build refuses each.
     pub(crate) async fn hears_of_in_a_plain_build(&mut self, streams: &[Cover]) {

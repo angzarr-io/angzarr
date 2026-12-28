@@ -989,8 +989,15 @@ impl Coordinator {
         let built = self.built(&runtime, &halted, &living)?;
         let started = runtime.block_on(built.builder.start());
         let app = Arc::new(started.expect("the App starts"));
-        let lasting = living.load(Ordering::SeqCst);
         let hosted = self.hosted();
+        // Those that look for what waits end once nothing does.
+        use angzarr_embedded::angzarr_ports::{Export as _, ExportRow};
+        let waits = |row: &ExportRow| matches!(row, ExportRow::Outbox { .. });
+        let kept = hosted.outside(|store| store.export());
+        if kept.is_ok_and(|rows| !rows.iter().any(waits)) {
+            runtime.block_on(app.quiet());
+        }
+        let lasting = living.load(Ordering::SeqCst);
         let ticking = built.alarms.map(|alarms| {
             let (clock, runs) = (&hosted.clock, hosted.runs.clone());
             Ticking::on(runtime.handle(), &alarms, &app, clock, runs)

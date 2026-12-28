@@ -91,7 +91,7 @@ the clock for instance, it is recorded once. Without an answer the clock alerts,
 other rows, and tries that one again after the pause. `RecordAlarm` has the id of any handler's message, so the target
 records it once. The correlation goes with the row, through to the target.
 
-**After a crash** the alarm goes on by itself at the next start *(planned)*. Each step on its way, from the event that sets it to the one that says that it fired, is an
+**After a crash** the alarm goes on by itself at the next start. Each step on its way, from the event that sets it to the one that says that it fired, is an
 event with entries in the outbox like any other (Bus, *The outbox*). Nothing here is the scheduler's own.
 
 **A row leaves the list** by the scheduler's own events: `AlarmFired`, a cancel, or the end or delete of its stream. The clock only

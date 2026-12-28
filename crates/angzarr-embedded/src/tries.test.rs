@@ -99,8 +99,8 @@ async fn a_failure_that_will_not_pass_is_called_once_for_each_look() {
     assert_eq!(world.letters(), []);
 }
 
-/// Why (C-1477, ruling 423): a start hands nothing: a process that ends at an
-/// event would otherwise end at every start.
+/// Why (BUS-RUN-005, ruling 423): a dead letter with nothing behind it is not tried by a
+/// start: a process that ends at an event would otherwise end at every start.
 #[tokio::test(start_paused = true)]
 async fn a_start_tries_no_failed_event() {
     for fails in [

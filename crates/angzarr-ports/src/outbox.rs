@@ -72,7 +72,9 @@ pub fn step<'a>(write: &Write<'a>) -> Step<'a> {
     };
     let marks = (write.marks.iter()).map(|mark| own(mark.stream, 0..mark.next));
     let failed = write.failure.iter();
-    let failed = failed.map(|one| own(one.stream, one.position..one.position + 1));
+    // The event's own: it stands past the position where a purge took those between.
+    let failed = failed.map(|one| (one.stream, one.event.plain_sequence()));
+    let failed = failed.map(|(stream, at)| own(stream, at..at + 1));
     let taken = (write.taken.iter()).map(|(stream, events)| own(*stream, events.clone()));
     let gone: Vec<_> = marks.chain(failed).chain(taken).collect();
     let Some(append) = write.events.filter(|events| !events.pages.is_empty()) else {

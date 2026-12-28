@@ -23,7 +23,7 @@ rules are in the feature files, as `@STORE-...`. What `[proposed]`, `[open]`, `[
 | **Events** | each stream | the stream is deleted, and with it what *Deleting a stream* names |
 | **Newest [snapshot](../../prior-art.md#snapshot)** | each stream whose aggregate declares a state | a newer one, or a shred of a subject with a value in it |
 | **Position** | each handler and stream | replaced; it outlasts its stream |
-| **[Outbox](../../prior-art.md#transactional-outbox)** *(planned)* | each event and each that has to hear of it, a handler or the broker: only which event, and who | that handler has handled it or has it as a dead letter, or the broker has it ([Bus](../bus/bus-design.md#the-outbox)); or the stream is deleted |
+| **[Outbox](../../prior-art.md#transactional-outbox)** | each event and each that has to hear of it, a handler or the broker *(planned)*: only which event, and who | that handler has handled it or has it as a dead letter, or the broker has it ([Bus](../bus/bus-design.md#the-outbox)); or the stream is deleted |
 | **Dead letters**, the bus's DLQ | each event that a handler failed on | it is handled, or its stream is deleted |
 | **Sensitive values**, encrypted, and an index of where each subject's are *(planned)* | whatever holds one | what holds them goes; an event's also by a shred, while its index entry stays |
 | **Suspensions** | what an operator set, and the bus's own | an operator changes it |
@@ -47,9 +47,9 @@ Only a snapshot may be missing, since it merely saves reading: the rest is then 
 
 | Step | In its one write |
 |---|---|
-| An aggregate decides | Its events, an entry in the outbox for each event and each that has to hear of it *(planned)*, their sensitive values and index entries, and a snapshot if one is due |
-| A policy, projector or reactor has handled an event | Its position. The event's dead letter goes, if there was one, and its own entries in the outbox up to that position *(planned)* |
-| A handler has failed on an event for good | The dead letter, with the event in it. The position stays before the event, and its own entry in the outbox for that event goes *(planned)* |
+| An aggregate decides | Its events, an entry in the outbox for each event and each that has to hear of it, their sensitive values and index entries *(planned)*, and a snapshot if one is due |
+| A policy, projector or reactor has handled an event | Its position. The event's dead letter goes, if there was one, and its own entries in the outbox up to that position |
+| A handler has failed on an event for good | The dead letter, with the event in it. The position stays before the event, and its own entry in the outbox for that event goes |
 | The broker has taken an event *(planned)* | That event's entry for the broker goes |
 | A handler is about to send a message with a sensitive value *(planned)* | The value. It goes in the write that moves the position past the event that caused the message |
 
@@ -100,7 +100,7 @@ code reads what such a build wrote.
 Opening brings an older store up to date in one write: all of it, or the store is as before. Recorded events are not rewritten. Each says in which
 format it was written and is read in the present one, at the cost of code for each old format. The platform may supply the means for a backup; without
 them the update goes ahead. If a backup that it wants fails, the application does not start, and the store is left as it was. An update drops no event, and carries dead letters over.
-The one that brings the outbox *(planned)* makes no entries for older events. So after it every handler is backfilled once, for what was cut off before.
+The one that brings the outbox makes no entries for older events. So after it every handler is backfilled once, for what was cut off before.
 
 **Who starts the update.** An earlier release may still have the store open. So **every write checks** that the format is the one its program
 found at opening. If it is not, nothing is written, and the program stops and says that it must be restarted. Reads are not checked.
@@ -164,14 +164,14 @@ Only a **delete build** holds the code that removes events. Any other build says
 is already deleted is answered as deleted, in every build. A shred removes no event, only sensitive values, and does so in every build. The stream of shreds cannot be deleted.
 
 **What goes, in one write**, whether the stream has ended or not:
-- its events, with all their entries in the outbox *(planned)*, and its snapshot;
+- its events, with all their entries in the outbox, and its snapshot;
 - the dead letters about its events, which hold those events;
 - the sensitive values of all these, with their index entries, and those of messages that its events caused and that were sent directly *(planned)*.
 
 Where there is no stream, nothing is deleted, no mark is left, and the answer says so: a
 mistyped root must stay usable.
 
-**What stays** is a deleted mark, with an entry in the outbox for each that has yet to be told *(planned)*, each handler's position, and suspensions. A handler whose position is before the mark has still
+**What stays** is a deleted mark, with an entry in the outbox for each that has yet to be told, each handler's position, and suspensions. A handler whose position is before the mark has still
 to be told; if it then fails on the delete, that leaves a dead letter as any event does. The write waits for nobody, since one handler that is away would hold it up for ever. Whoever asks may wait for handlers to say that they have
 heard. Deleting again changes nothing.
 

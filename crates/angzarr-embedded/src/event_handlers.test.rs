@@ -408,12 +408,11 @@ async fn a_sync_call_has_the_result_of_a_projector_that_was_faster_than_the_call
 
 // ---------------------------------------------------------------- a start
 
-/// Why (C-1477, ruling 423): a start hands nothing by itself, a stream whose
-/// event failed or that was held when the process ended included: a runtime of
-/// a million streams that looked for what it owes would not start. The
-/// stream's next event, or a catch-up, goes on with it.
+/// Why (BUS-RUN-005, ruling 423): a dead letter with nothing behind it is a person's. A
+/// start that tried it would try every one there is, at every start. A catch-up goes on
+/// with it.
 #[tokio::test(start_paused = true)]
-async fn a_start_hands_nothing_until_an_event_or_a_catch_up() {
+async fn a_start_hands_no_dead_letter_and_a_catch_up_does() {
     let view = Scripted::failing([away()]);
     let world = World::projecting(&view);
     let handlers = world.running().await;
@@ -437,7 +436,9 @@ async fn a_catch_up_takes_the_streams_own_turn() {
     let world = World::projecting(&view);
     world.commit(1).await;
     world.commit(2).await;
-    let _handlers = world.running().await;
+    world.was_without(PROJECTOR).await;
+    let handlers = world.running().await;
+    handlers.quiet().await;
     assert!(view.handed().is_empty(), "a start compares nothing");
 
     let scope = crate::toys::every_behind();
@@ -482,6 +483,7 @@ async fn a_caller_who_leaves_a_catch_up_ends_it_after_the_event_in_hand() {
     for n in 1..=3 {
         world.commit(n).await;
     }
+    world.was_without(PROJECTOR).await;
     let handlers = world.running().await;
     let gate = busy(&view);
     let logged = crate::testing::Logged::new();
@@ -514,6 +516,7 @@ async fn a_catch_up_answers_each_stream_before_the_next_is_begun() {
     let world = World::projecting(&view);
     world.commit(1).await;
     open_second(&world).await;
+    world.was_without(PROJECTOR).await;
     let _handlers = world.running().await;
     let logged = crate::testing::Logged::new();
     let call = async {
@@ -558,6 +561,7 @@ async fn a_catch_up_ends_with_what_is_away_and_keeps_what_is_done() {
     let world = World::projecting(&view);
     world.commit(1).await;
     open_second(&world).await;
+    world.was_without(PROJECTOR).await;
     let store = Arc::new(FaultyStore::new(Arc::clone(&world.store)));
     let _handlers = world.running_over(&store).await;
     // The first stream's step lands; the disk is gone at the second's.
@@ -588,6 +592,7 @@ async fn a_catch_up_ends_with_what_is_away_and_keeps_what_is_done() {
 async fn a_catch_up_after_the_handlers_stopped_ends_as_stopped() {
     let world = World::projecting(&Scripted::default());
     world.commit(1).await;
+    world.was_without(PROJECTOR).await;
     let handlers = world.running().await;
     let mut caught = asked(&world, &*world.store).await.expect("answered");
     handlers.shutdown(Duration::ZERO).await;
@@ -652,6 +657,7 @@ async fn a_catch_up_hands_a_stream_that_was_deleted_its_delete_once() {
     let id = crate::toys::command_id(40);
     let purged = (world.kernel).purge(&*world.store, stream, 2, &id, at(3));
     purged.await.expect("deleted");
+    world.was_without(PROJECTOR).await;
     let _handlers = world.running().await;
     assert_eq!(world.catch_up(PROJECTOR).await, [CatchUpOutcome::CaughtUp]);
     assert_eq!(view.handed(), [2], "the delete, and nothing before it");
@@ -675,9 +681,9 @@ async fn a_one_shot_that_shuts_down_leaves_no_reaction_undone() {
     assert_eq!(world.position(PROJECTOR), 1);
 }
 
-/// Why (ruling 423): a host that must end now gives no time. Nothing is begun,
-/// and nothing forgotten either: the event is below no handler's position, and
-/// the stream's next event has both handled, in order.
+/// Why (ruling 423, BUS-RUN-005): a host that must end now gives no time. Nothing is
+/// begun, and nothing forgotten either: the next start has it handled, with no further
+/// event.
 #[tokio::test(start_paused = true)]
 async fn a_stop_with_no_time_begins_nothing_and_loses_nothing() {
     let view = Scripted::default();
@@ -690,9 +696,8 @@ async fn a_stop_with_no_time_begins_nothing_and_loses_nothing() {
     assert_eq!(world.position(PROJECTOR), 0);
 
     let handlers = world.running().await;
-    world.commit(2).await;
     handlers.quiet().await;
-    assert_eq!(view.handed(), [0, 1]);
+    assert_eq!(view.handed(), [0]);
 }
 
 /// Why: a host that has shut down may move or delete the store's file. A task,

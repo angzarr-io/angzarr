@@ -29,6 +29,9 @@ use crate::OnRetryable;
 /// Time enough for whatever is not held up.
 const HOUR: Duration = Duration::from_secs(3600);
 
+/// How long a call of a [`Summary`] may take.
+const LIMIT: Duration = Duration::from_secs(60);
+
 /// How many of the streams that waited a new event waits behind at most.
 const AHEAD: usize = 256;
 
@@ -111,14 +114,18 @@ impl Named for Summary {
     }
 }
 
-/// An application with these projectors of the account.
+/// An application with these projectors of the account, each call of them held to
+/// [`LIMIT`].
 fn summed_by(projectors: &[&Summary]) -> World {
     let mut registry = registry();
     for projector in projectors {
         let added = registry.handler_projector(&["account"], (*projector).clone());
         added.unwrap();
     }
-    World::new(registry, |settings| settings)
+    let spawn = Arc::new(crate::event_handler::tests::Tasks);
+    World::new(registry, |settings| {
+        settings.logic_within(LIMIT).spawn_on(spawn)
+    })
 }
 
 fn hearer(name: &str) -> Hearer<'_> {
@@ -275,6 +282,7 @@ async fn an_event_that_waits_for_a_suspended_handler_is_given_to_no_new_one() {
     registry.component_policy(Books(policy.clone())).unwrap();
     let world = World::new(registry, |settings| settings);
     world.commit(1).await;
+    world.was_without(PROJECTOR).await;
     crate::testing::mark(&*world.store, POLICY, key_of(&account()), 1)
         .await
         .unwrap();
@@ -534,12 +542,9 @@ async fn a_store_that_cannot_be_asked_what_waits_is_asked_again_and_somebody_is_
     let store = Arc::new(FaultyStore::new(Arc::clone(&world.store)));
     store.fail_outbox_reads(2);
     let logged = Logged::new();
-    logged
-        .during(async {
-            let handlers = world.running_over(&store).await;
-            handlers.quiet().await;
-        })
-        .await;
+    let _here = tracing::dispatcher::set_default(&logged.dispatch());
+    let handlers = world.running_over(&store).await;
+    handlers.quiet().await;
     assert_eq!(view.handed(), [0]);
     let errors = logged.of(crate::log::STORE).into_iter();
     let errors = errors.filter(|line| line.level == tracing::Level::ERROR);

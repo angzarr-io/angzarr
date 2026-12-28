@@ -14,7 +14,7 @@ use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::business::Delivered;
 use crate::tests::business_process;
 use crate::tests::handler_failure::{event_of, gives, handed_to};
-use crate::tests::hosted::{caught_up, until};
+use crate::tests::hosted::until;
 use crate::tests::policies::{of_its_rows_kind, reaction};
 use crate::tests::policy::{bare, locked, Arm, Root};
 use crate::tests::processed::Midway;
@@ -50,7 +50,8 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         |w, c| {
             let order = w.cover("order", c.text(0));
             w.speak_of(c.text(0));
-            w.write(&order, &vec!["Happened"; c.arg::<usize>(1) + 1]);
+            let events = vec!["Happened"; c.arg::<usize>(1) + 1];
+            w.write_untold(&order, &events, &[c.text(2)]);
             let (name, at) = (c.text(2), c.arg(3));
             let marked = w
                 .hosted()
@@ -323,8 +324,6 @@ fn crashed_in_the_middle(w: &mut Coordinator, name: &str, at: u64) {
     *locked(&w.projectors[name].pauses) = Some(Arc::clone(&midway));
     let books = Arc::clone(&w.projectors[name].books);
     let running = w.started();
-    let app = Arc::clone(&running.app);
-    let _asked = running.begin(caught_up(app, name.to_string()));
     running.block_on("the projector is at it", midway.reached.notified());
     w.hosted().crash();
     let handed = std::mem::take(&mut *locked(&books));

@@ -37,6 +37,7 @@
 
 use angzarr_proto::v1::{Cover, EventMeta, EventPage, Snapshot, Uuid};
 
+use super::hearers::OutboxHearers;
 use super::log;
 use super::publish::Publishing;
 use super::snapshot_policy::StepState;
@@ -48,6 +49,8 @@ pub use angzarr_ports::{
     ReadStore, ReadUnit, ReadUntilTime, Slice, SnapshotStore, Store, StoreError, StreamRef,
     Suspension, Watch, Why, Write, Written,
 };
+
+use angzarr_ports::Hearer;
 
 /// The purge port, in every build; without the `purge` feature every
 /// store angzarr ships refuses it (`StoreError::PurgeNotEnabled`).
@@ -65,6 +68,8 @@ pub(crate) struct StorePort<'s, S> {
     publish: Option<Publishing<'s>>,
     /// The streams' latest states, when the kernel keeps them.
     cache: Option<&'s StateCache>,
+    /// Who has to hear of what is saved; none, nobody.
+    hearers: Option<OutboxHearers<'s>>,
 }
 
 impl<'s, S> StorePort<'s, S> {
@@ -73,6 +78,7 @@ impl<'s, S> StorePort<'s, S> {
             store,
             publish,
             cache: None,
+            hearers: None,
         }
     }
 
@@ -80,6 +86,18 @@ impl<'s, S> StorePort<'s, S> {
     pub(crate) fn cached(mut self, cache: Option<&'s StateCache>) -> StorePort<'s, S> {
         self.cache = cache;
         self
+    }
+
+    /// This port, saving each event for those of `hearers` that follow its aggregate.
+    pub(crate) fn heard_by(mut self, hearers: OutboxHearers<'s>) -> StorePort<'s, S> {
+        self.hearers = Some(hearers);
+        self
+    }
+
+    /// Those that follow `aggregate`.
+    fn following<'a>(&'a self, aggregate: &'a str) -> Vec<Hearer<'a>> {
+        let hearers = self.hearers.as_ref();
+        hearers.map_or_else(Vec::new, |hearers| hearers.following(aggregate))
     }
 
     /// `stream`'s state as the cache holds it, if it keeps one, and the
@@ -148,13 +166,14 @@ impl<S: Store> StorePort<'_, S> {
         (pages, state): (&[EventPage], StepState<'_>),
     ) -> Result<u64, StoreError> {
         let at = StreamRef::try_from(stream)?;
+        let hearers = self.following(at.aggregate);
         let write = |snapshot| Write {
             events: Some(Append {
                 stream: at,
                 expected,
                 pages,
                 snapshot,
-                hearers: &[],
+                hearers: &hearers,
             }),
             ..Write::by(&stream.aggregate)
         };
@@ -202,7 +221,8 @@ impl<S: Store> StorePort<'_, S> {
         S: Purge,
     {
         let at = StreamRef::try_from(stream)?;
-        let removed = self.store.purge(at, expected, meta, &[]).await?;
+        let hearers = self.following(at.aggregate);
+        let removed = self.store.purge(at, expected, meta, &hearers).await?;
         self.forget_state(stream);
         if removed > 0 {
             let mark = angzarr_ports::tombstone::page(expected, meta.clone());

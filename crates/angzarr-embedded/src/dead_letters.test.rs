@@ -68,7 +68,8 @@ fn failed_again(told: &[ReplayedDeadLetter]) -> &angzarr_proto::v1::Diagnostic {
 }
 
 /// A view that failed on the account's first event, two more recorded since:
-/// its letter kept, and its handlers stopped.
+/// its letter kept, and its handlers stopped. The two were not saved for it, so that
+/// what it is handed is by the call that a test makes, and not by the start.
 async fn failed_once(then: impl IntoIterator<Item = CodedError>) -> (Scripted, World, Letter) {
     let view = Scripted::failing(std::iter::once(bug()).chain(then));
     let world = World::projecting(&view);
@@ -79,6 +80,7 @@ async fn failed_once(then: impl IntoIterator<Item = CodedError>) -> (Scripted, W
     for n in [2, 3] {
         world.commit(n).await;
     }
+    world.was_without(PROJECTOR).await;
     view.0.lock().unwrap().handed.clear();
     let letter = crate::toys::one_letter(&*world.store);
     (view, world, letter)
