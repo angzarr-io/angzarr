@@ -102,6 +102,9 @@ caught! {
     each_message_of_an_event_that_came_doubled_is_answered {
         DoneIsHeld: "never came: as many as it may hold",
     }
+    an_event_that_is_announced_is_handled_as_the_store_has_it {
+        AnnouncedAsWhole: "the event as the store has it",
+    }
     a_damaged_copy_fails_nothing_and_its_event_comes_with_the_next {
         DropsDamaged: "never came: the damaged copy, and again",
         DamagedAsNotice: "never came: the damaged copy, and again",

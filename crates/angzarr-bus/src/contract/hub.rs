@@ -68,6 +68,8 @@ struct Told {
     /// How many messages it was brought, and how many of them it answered done.
     brought: AtomicU32,
     done: AtomicU32,
+    /// It was handed an event that is not as the store has it.
+    hollow: AtomicBool,
     /// The streams that it was brought an event of.
     streams: Mutex<HashSet<StreamKey>>,
 }
@@ -153,6 +155,9 @@ impl Handler for Noted {
         let told = &self.told;
         Box::pin(async move {
             assert!(book.may_be_again(), "another copy may have had it");
+            let whole = |page: &EventPage| *page == event(page.plain_sequence());
+            let hollow = !book.pages.iter().all(whole);
+            told.hollow.fetch_or(hollow, Ordering::SeqCst);
             let sequences = book.pages.iter().map(EventPage::plain_sequence);
             locked(&told.books).push(sequences.collect());
             // The check polls every task whenever it runs.
@@ -288,6 +293,7 @@ impl<B: Broker> World<B> {
             looked: AtomicU32::default(),
             brought: AtomicU32::default(),
             done: AtomicU32::default(),
+            hollow: AtomicBool::default(),
             streams: Mutex::default(),
         });
         let parts = Parts {
@@ -510,6 +516,25 @@ pub async fn each_message_of_an_event_that_came_doubled_is_answered(broker: impl
     }
     let all = || others.clone().all(seen);
     world.until("as many as it may hold", &[&copy], all).await;
+}
+
+/// Why (ruling 608): an event that is too large for the broker, or that its publisher cannot
+/// translate, is put there without its content ([`EventPage::announced`]). Its handler is
+/// given the whole event all the same, from the store, in its place in the stream.
+pub async fn an_event_that_is_announced_is_handled_as_the_store_has_it(broker: impl Broker) {
+    let mut world = World::new(broker, SHORT).await;
+    let copy = world.copy(Does::Handles).await;
+    world.publish().await;
+    let page = world.commit().await;
+    world.broker.publish(&ledger(1), &page.announced()).await;
+    let what = "the event that was announced, handled";
+    world.until(what, &[&copy], || world.position() == 2).await;
+    let hollow = copy.told.hollow.load(Ordering::SeqCst);
+    assert!(!hollow, "the event as the store has it");
+    world.publish().await;
+    let done = || copy.told.done.load(Ordering::SeqCst) == 3;
+    world.until("each done", &[&copy], done).await;
+    assert_eq!(copy.told.books(), [[0], [1], [2]]);
 }
 
 /// Why (C-1483): a copy that the broker damaged is no failure of its event. Nothing is

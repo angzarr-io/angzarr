@@ -41,7 +41,7 @@ pub(crate) fn of(stream: &Cover, sequence: u64) -> BasicProperties {
 
 /// The stream and the event that a message carries; or, where that cannot be read,
 /// which event it is a copy of, if it says so. An edition is no stream that anybody
-/// knows (ruling 417).
+/// knows (ruling 417). One that is announced ([`EventPage::announced`]) is read as that.
 pub(crate) fn read(
     properties: &BasicProperties,
     body: &prost::bytes::Bytes,
@@ -49,7 +49,8 @@ pub(crate) fn read(
     let (stream, sequence) = named(properties).ok_or(None)?;
     let page = EventPage::decode(body.clone()).ok();
     // Bytes that are no event's can decode as a page with nothing in it.
-    let page = page.filter(|page| page.sequence.is_some() && page.body.is_some());
+    let page = page.filter(|page| page.sequence.is_some());
+    let page = page.filter(|page| page.body.is_some() || *page == page.announced());
     match page.filter(|page| page.plain_sequence() == sequence) {
         Some(page) => Ok((stream, page)),
         None => Err(Some((stream, sequence))),
