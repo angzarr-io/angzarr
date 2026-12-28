@@ -5,11 +5,14 @@ use std::fmt;
 
 use coded_diagnostic::{Arg, Diagnostic, Report, code};
 
+use crate::secret::tellable;
+
 /// What a variable asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Asked {
     Place,
     Postgres,
+    PostgresParameter,
     Broker,
     Pattern,
     Address,
@@ -29,11 +32,12 @@ pub struct Wrong {
 }
 
 impl Wrong {
-    /// `variable`, set to `value`, if it is, where `asked` is what it takes.
+    /// `variable`, set to `value`, if it is, where `asked` is what it takes. An address
+    /// is not kept, as it may hold a password.
     pub fn new(variable: &str, value: Option<&str>, asked: Asked) -> Wrong {
         Wrong {
             variable: variable.to_string(),
-            value: value.unwrap_or_default().to_string(),
+            value: tellable(value.unwrap_or_default()).to_string(),
             asked,
         }
     }
@@ -50,6 +54,7 @@ impl Diagnostic for Wrong {
         match self.asked {
             Asked::Place => code!("setting-place"),
             Asked::Postgres => code!("setting-postgres"),
+            Asked::PostgresParameter => code!("setting-postgres-parameter"),
             Asked::Broker => code!("setting-broker"),
             Asked::Pattern => code!("setting-pattern"),
             Asked::Address => code!("setting-address"),
@@ -65,7 +70,7 @@ impl Diagnostic for Wrong {
         let variable = ("variable", Arg::from(self.variable.as_str()));
         match self.asked {
             // Its value may hold a password.
-            Asked::Postgres | Asked::Broker => vec![variable],
+            Asked::Postgres | Asked::PostgresParameter | Asked::Broker => vec![variable],
             Asked::Pattern => vec![
                 variable,
                 ("value", self.value.as_str().into()),
@@ -87,9 +92,10 @@ pub enum AppError {
     MigrationsPending { pending: u64 },
     /// No connection to the broker has been made since the start.
     BusNotConnected,
-    /// The address of the database, or of the broker, or a call of the system's, was
-    /// refused.
+    /// What the broker's client is told, or a call of the system's, was refused.
     Refused { what: What, ext_err_txt: String },
+    /// `migrate` was told to stop before it was done.
+    MigrationStopped,
     /// The program that is to drain cannot be told.
     NotTold { process: i32, ext_err_txt: String },
 }
@@ -97,21 +103,23 @@ pub enum AppError {
 /// What refused the program.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum What {
-    Store,
     Bus,
     System,
 }
 
 impl AppError {
+    /// The program asked for `argument`, which it does not know.
+    pub fn usage(argument: &str) -> AppError {
+        AppError::Usage {
+            argument: tellable(argument).to_string(),
+        }
+    }
+
     fn refused(what: What, error: &dyn std::error::Error) -> AppError {
         AppError::Refused {
             what,
             ext_err_txt: error.to_string(),
         }
-    }
-
-    pub fn store(error: &dyn std::error::Error) -> AppError {
-        AppError::refused(What::Store, error)
     }
 
     pub fn bus(error: &dyn std::error::Error) -> AppError {
@@ -138,10 +146,10 @@ impl Diagnostic for AppError {
             AppError::MigrationsPending { .. } => code!("migrations-pending"),
             AppError::BusNotConnected => code!("bus-not-connected"),
             AppError::Refused { what, .. } => match what {
-                What::Store => code!("store-refused"),
                 What::Bus => code!("bus-refused"),
                 What::System => code!("system-refused"),
             },
+            AppError::MigrationStopped => code!("migration-stopped"),
             AppError::NotTold { .. } => code!("not-told"),
         }
     }
@@ -150,7 +158,7 @@ impl Diagnostic for AppError {
         match self {
             AppError::Usage { argument } => vec![("argument", argument.as_str().into())],
             AppError::MigrationsPending { pending } => vec![("pending", (*pending).into())],
-            AppError::BusNotConnected => Vec::new(),
+            AppError::BusNotConnected | AppError::MigrationStopped => Vec::new(),
             AppError::Refused { ext_err_txt, .. } => {
                 vec![("ext_err_txt", ext_err_txt.as_str().into())]
             }

@@ -2,30 +2,160 @@
 
 use std::net::SocketAddr;
 use std::process::Command;
+use std::sync::Arc;
 use std::time::Duration;
 
 use angzarr_component_serve_app::domain::{AggregateRoot as _, OrderClient, OrderRoot};
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_client::CommandHandlerCoordinatorServiceClient;
 use angzarr_embedded::v1::Uuid;
 use angzarr_embedded_host::{RemoteCoordinator, TokioTime};
-use std::sync::Arc;
+use test_dir::TestDir;
 
 use crate::program::{COORDINATOR, Lines, Program, channel, free, health, until};
 
-/// A coordinator told of places where nothing is, and its two ports.
-fn alone(lines: &Lines) -> (Program, SocketAddr, SocketAddr) {
-    let (ordinary, management) = (free(), free());
+/// A coordinator told of places where nothing is, but for what `told` says; it ends
+/// by itself where it is told what cannot be.
+pub fn elsewhere(told: &[(&str, &str)]) -> Command {
     let mut command = Command::new(COORDINATOR);
+    let store = format!("postgres://me:secret@{}/shop", free());
     command
         .env("ANGZARR_SOCKET", "/nowhere/component.sock")
-        .env(
-            "ANGZARR_STORE_URL",
-            format!("postgres://me:secret@{}/shop", free()),
-        )
+        .env("ANGZARR_STORE_URL", store)
         .env("ANGZARR_EVENT_BUS_URL", format!("nats://{}", free()))
-        .env("ANGZARR_LISTEN", ordinary.to_string())
-        .env("ANGZARR_MANAGEMENT_LISTEN", management.to_string());
+        .env("ANGZARR_LISTEN", free().to_string())
+        .env("ANGZARR_MANAGEMENT_LISTEN", free().to_string())
+        .envs(told.iter().copied());
+    command
+}
+
+/// One of [`elsewhere`], and its two ports.
+fn alone(lines: &Lines) -> (Program, SocketAddr, SocketAddr) {
+    let (ordinary, management) = (free(), free());
+    let mut command = elsewhere(&[
+        ("ANGZARR_LISTEN", &ordinary.to_string()),
+        ("ANGZARR_MANAGEMENT_LISTEN", &management.to_string()),
+    ]);
     (Program::started(&mut command, lines), ordinary, management)
+}
+
+/// What `command` says, which ends as a failure at once.
+async fn refused(command: &mut Command, what: &str) -> String {
+    let lines = Lines::default();
+    let mut program = Program::started(command, &lines);
+    let ended = tokio::time::timeout(Duration::from_secs(10), program.ended()).await;
+    let ended = ended.unwrap_or_else(|_| panic!("it runs on: {what}"));
+    assert_eq!(ended.code(), Some(1), "{what}");
+    let said = async || Some(lines.all().join("\n")).filter(|said| said.contains("angzarr-c"));
+    until("it says why", said).await
+}
+
+/// Why: a password that was typed into the wrong place, or beside a mistake, would be
+/// read by everyone who reads the log; and what the program cannot use must end it, not
+/// have it wait for what never comes.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wrong_setting_never_shows_a_password() {
+    let url = "postgres://me:marker@db:5432/order";
+    let variables = [
+        "SOCKET",
+        "EVENT_BUS_URL",
+        "COORDINATOR_ADDRESS",
+        "COORDINATOR_ADDRESS_STOCK",
+        "LISTEN",
+        "MANAGEMENT_LISTEN",
+        "EVENT_BUS_NAME",
+        "STORE_CONNECTIONS",
+        "LOGIC_WITHIN",
+        "STOP_WITHIN",
+        "LOG",
+    ];
+    let misplaced = variables.map(|variable| (variable, url));
+    let mistyped = [
+        ("SOCKET", "me:marker@db:5432"),
+        ("COORDINATOR_ADDRESS", "http://me:marker@{aggregate}:1"),
+        ("COORDINATOR_ADDRESS_STOCK", "http://me:marker@stock:1"),
+        ("LISTEN", "me:marker@db:5432"),
+        ("STORE_URL", "mysql://me:marker@db/order"),
+        ("STORE_URL", "postgres://me@db/order?pasword=marker"),
+        ("STORE_URL", "postgres://me@db/order?sslmode=marker"),
+        ("STORE_URL", "postgres://me:marker@db:port/order"),
+        ("STORE_URL", "postgres://me:12/marker@db/order"),
+        ("STORE_URL", "postgres://me:12#marker@db/order"),
+        ("EVENT_BUS_URL", "kafka://me:marker@bus"),
+        ("EVENT_BUS_URL", "nats://me:marker@bus:port"),
+        ("EVENT_BUS_URL", "nats://me:marker@bus,kafka://bus"),
+        ("EVENT_BUS_URL", "amqp://me:marker@bus:port"),
+        ("EVENT_BUS_URL", "amqp://me:12/marker@bus"),
+        ("EVENT_BUS_URL", "amqp://me@bus?auth_mechanism=marker"),
+        ("EVENT_BUS_URL", "amqp://me@bus?heartbeat=marker"),
+    ];
+    for (variable, value) in misplaced.into_iter().chain(mistyped) {
+        let variable = format!("ANGZARR_{variable}");
+        let what = format!("{variable}={value}");
+        let said = refused(&mut elsewhere(&[(&variable, value)]), &what).await;
+        assert!(!said.contains("marker"), "{what}: {said}");
+        assert!(said.contains(&variable), "{what}: {said}");
+    }
+    for asked in [
+        &[url][..],
+        &["migrate", url],
+        &["drain", url],
+        &["drain", "me:marker@db"],
+    ] {
+        let said = refused(elsewhere(&[]).args(asked), &asked.join(" ")).await;
+        assert!(!said.contains("marker"), "{asked:?}: {said}");
+    }
+}
+
+/// Why: the driver writes a line of the user's password file that it cannot read to the
+/// log as it is, the password in it.
+#[tokio::test]
+async fn a_password_file_that_cannot_be_read_is_not_shown() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let dir = TestDir::new("coordinator-pgpass");
+    let file = dir.path().join("pgpass");
+    std::fs::write(&file, "marker\n").expect("written");
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).expect("set");
+    let store = format!("postgres://me@{}/shop", free());
+    let lines = Lines::default();
+    let mut command = elsewhere(&[("ANGZARR_STORE_URL", &store)]);
+    command.env("PGPASSFILE", &file);
+    let _program = Program::started(&mut command, &lines);
+    let waits = async || Some(lines.all().join("\n")).filter(|said| said.contains("database"));
+    let said = until("it waits for the database", waits).await;
+    assert!(!said.contains("marker"), "{said}");
+}
+
+/// Why: a port that another program has ends this one with one sentence. An alert that
+/// a listener ended, of the port that it had already, would send an operator the wrong
+/// way.
+#[tokio::test]
+async fn a_port_that_is_taken_is_all_that_is_told() {
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").expect("bound");
+    let at = taken.local_addr().expect("an address").to_string();
+    let mut command = elsewhere(&[("ANGZARR_MANAGEMENT_LISTEN", &at)]);
+    let said = refused(&mut command, "a port that is taken").await;
+    assert!(said.contains(&at), "{said}");
+    assert!(!said.contains("listener ended"), "{said}");
+}
+
+/// Why: as the first process of a container, which `migrate` is in a job of its own, a
+/// program that does not listen for SIGTERM never gets it: the job could be ended only
+/// by force, half a minute later. It says that the work is not done.
+#[tokio::test]
+async fn a_migration_that_waits_ends_when_it_is_told_to() {
+    let lines = Lines::default();
+    let mut program = Program::started(elsewhere(&[]).arg("migrate"), &lines);
+    let waits = async || {
+        lines
+            .all()
+            .iter()
+            .any(|said| said.contains("database"))
+            .then_some(())
+    };
+    until("it waits for the database", waits).await;
+    assert!(program.runs(), "it waits on");
+    let ended = tokio::time::timeout(Duration::from_secs(5), program.terminated());
+    assert_eq!(ended.await.expect("at once").code(), Some(1), "by itself");
 }
 
 /// Why: an operator who has set nothing yet, or something wrong, reads in the log all

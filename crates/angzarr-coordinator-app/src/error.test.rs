@@ -5,6 +5,7 @@ fn samples() -> Vec<Box<dyn Diagnostic>> {
     let asked = [
         Asked::Place,
         Asked::Postgres,
+        Asked::PostgresParameter,
         Asked::Broker,
         Asked::Pattern,
         Asked::Address,
@@ -16,12 +17,10 @@ fn samples() -> Vec<Box<dyn Diagnostic>> {
     ];
     let wrong = asked.map(|asked| Box::new(Wrong::new("X", None, asked)) as Box<dyn Diagnostic>);
     let own = [
-        AppError::Usage {
-            argument: "help".to_string(),
-        },
+        AppError::usage("help"),
         AppError::MigrationsPending { pending: 2 },
         AppError::BusNotConnected,
-        AppError::store(&fmt::Error),
+        AppError::MigrationStopped,
         AppError::bus(&fmt::Error),
         AppError::system(&fmt::Error),
         AppError::NotTold {

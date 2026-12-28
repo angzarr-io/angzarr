@@ -8,6 +8,7 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
+use angzarr_component_serve::Component;
 use angzarr_component_serve_app::domain::{AggregateRoot as _, OrderClient, OrderRoot, StockClient};
 use angzarr_embedded::angzarr_ports::EventRead as _;
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::GetComponentReadinessRequest;
@@ -15,7 +16,7 @@ use angzarr_embedded::angzarr_proto_transport_distributed::v1::command_handler_c
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::readiness_admin_service_client::ReadinessAdminServiceClient;
 use angzarr_embedded::angzarr_router::page_event;
 use angzarr_embedded::v1::{Cover, ReadinessCondition, Uuid};
-use angzarr_embedded::{StreamRef, type_name};
+use angzarr_embedded::{Misconfigured, Registry, StreamRef, type_name};
 use angzarr_embedded_host::{RemoteCoordinator, TokioTime};
 use angzarr_store_postgres::sqlx::{self, Connection as _, PgConnection};
 use angzarr_store_remote::RemoteStore;
@@ -47,23 +48,43 @@ pub enum Broker {
         at: SocketAddr,
         store: TestDir,
         server: Option<Program>,
+        /// The user and the password that it demands.
+        login: Option<[&'static str; 2]>,
     },
     RabbitMq,
 }
 
 impl Broker {
     pub fn nats() -> Broker {
+        Broker::nats_for(None)
+    }
+
+    /// NATS that lets nobody in but with the user and password of `login`.
+    pub fn nats_for(login: Option<[&'static str; 2]>) -> Broker {
         let mut nats = Broker::Nats {
             at: free(),
             store: TestDir::new("coordinator-nats"),
             server: None,
+            login,
         };
         nats.start();
         nats
     }
 
-    fn url(&self) -> String {
+    /// Its address, with the login that it demands, if any.
+    pub fn url(&self) -> String {
         match self {
+            Broker::Nats {
+                at,
+                login: Some([user, password]),
+                ..
+            } => {
+                let coded = [('%', "%25"), ('/', "%2F"), ('@', "%40")];
+                let password = (coded.iter()).fold(password.to_string(), |password, (c, code)| {
+                    password.replace(*c, code)
+                });
+                format!("nats://{user}:{password}@{at}")
+            }
             Broker::Nats { at, .. } => format!("nats://{at}"),
             Broker::RabbitMq => {
                 format!("amqp://guest:guest@127.0.0.1:{}", given("RABBITMQ_PORT"))
@@ -74,10 +95,18 @@ impl Broker {
     pub fn start(&mut self) {
         match self {
             Broker::RabbitMq => engine(&["start"]),
-            Broker::Nats { at, store, server } => {
+            Broker::Nats {
+                at,
+                store,
+                server,
+                login,
+            } => {
                 let mut command = Command::new(given("NATS_SERVER"));
                 command.args(["-js", "-a", "127.0.0.1", "-p", &at.port().to_string()]);
                 command.arg("-sd").arg(store.path());
+                if let Some([user, password]) = login {
+                    command.args(["--user", user, "--pass", password]);
+                }
                 *server = Some(Program::started(&mut command, &Lines::default()));
             }
         }
@@ -114,7 +143,8 @@ fn engine(what: &[&str]) {
 
 /// A component's program and the coordinator beside it, as a pod has them.
 struct Pair {
-    process: Program,
+    /// None where a test stands in for it.
+    process: Option<Program>,
     coordinator: Program,
 }
 
@@ -132,6 +162,8 @@ pub struct World {
     pairs: BTreeMap<&'static str, Pair>,
     /// What the projector wrote, in all its runs.
     pub written: Lines,
+    /// What the coordinators are told besides, from their next start on.
+    pub settings: Vec<(&'static str, String)>,
     customers: Customers,
     stock: Channel,
 }
@@ -163,6 +195,7 @@ impl World {
             places,
             pairs: BTreeMap::new(),
             written: Lines::default(),
+            settings: Vec::new(),
             customers: Customers(channel(orders)),
             stock: channel(stock),
         };
@@ -194,6 +227,7 @@ impl World {
             let address = format!("http://{}", self.places[aggregate].ordinary);
             command.env(format!("ANGZARR_COORDINATOR_ADDRESS_{own}"), address);
         }
+        command.envs(self.settings.clone());
         command
     }
 
@@ -214,7 +248,7 @@ impl World {
         };
         let process = Program::started(&mut command, &written);
         let pair = Pair {
-            process,
+            process: Some(process),
             coordinator,
         };
         self.pairs.insert(component, pair);
@@ -228,16 +262,65 @@ impl World {
     /// `component`'s pod told to stop, as Kubernetes does: its coordinator drained by
     /// its hook, then the business process ended, and the sidecar last.
     pub async fn stop(&mut self, component: &str) {
-        let pair = self.pairs.remove(component).expect("it runs");
-        let mut drain = self.coordinator(component);
-        drain.args(["drain", &pair.coordinator.id().to_string()]);
-        let mut drain = Program::started(&mut drain, &Lines::default());
-        assert!(drain.ended().await.success(), "{component} is drained");
         assert!(
-            pair.process.terminated().await.success(),
-            "{component}'s process"
+            self.drain(component).ended().await.success(),
+            "{component} is drained"
         );
+        let pair = self.pairs.remove(component).expect("it runs");
+        if let Some(process) = pair.process {
+            assert!(
+                process.terminated().await.success(),
+                "{component}'s process"
+            );
+        }
         assert!(pair.coordinator.terminated().await.success(), "{component}");
+    }
+
+    /// `drain`, asked of `component`'s coordinator.
+    pub fn drain(&self, component: &str) -> Program {
+        let mut drain = self.coordinator(component);
+        let coordinator = self.pairs[component].coordinator.id().to_string();
+        Program::started(drain.args(["drain", &coordinator]), &Lines::default())
+    }
+
+    /// `component`'s business process gone, and in its place, at its socket, what
+    /// `register` registers, in this process.
+    pub fn stand_in(
+        &mut self,
+        component: &str,
+        register: impl FnOnce(&mut Registry) -> Result<(), Misconfigured>,
+    ) {
+        self.pairs.get_mut(component).expect("it runs").process = None;
+        let served = Component::registered(register).expect("one component");
+        let served = served.serve(Some(self.socket(component).into()), std::future::pending());
+        tokio::spawn(async move { served.await.expect("served") });
+    }
+
+    /// How `component`'s coordinator ends by itself.
+    pub async fn ended(&mut self, component: &str) -> std::process::ExitStatus {
+        let pair = self.pairs.get_mut(component).expect("it runs");
+        pair.coordinator.ended().await
+    }
+
+    /// `component`'s coordinator alone started anew, on the settings of now, what it
+    /// says going to `lines`.
+    pub async fn restart_coordinator(&mut self, component: &str, lines: &Lines) {
+        let mut pair = self.pairs.remove(component).expect("it runs");
+        if pair.coordinator.runs() {
+            assert!(pair.coordinator.terminated().await.success(), "{component}");
+        }
+        pair.coordinator = Program::started(&mut self.coordinator(component), lines);
+        let (component, _) = COMPONENTS
+            .iter()
+            .find(|(name, _)| *name == component)
+            .expect("one");
+        self.pairs.insert(component, pair);
+        self.works(component).await;
+    }
+
+    /// Where `component`'s coordinator answers for its health.
+    pub fn management(&self, component: &str) -> SocketAddr {
+        self.places[component].management
     }
 
     /// Waits until `component`'s coordinator is ready, and its handler, if it is one,

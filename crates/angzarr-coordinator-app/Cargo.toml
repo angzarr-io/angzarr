@@ -68,11 +68,14 @@ coded-diagnostic = { workspace = true, features = ["build"] }
 coded-diagnostic = { workspace = true, features = ["build"] }
 # The shop's messages and clients: its four programs run in tests/it.
 angzarr-component-serve-app = { path = "../angzarr-component-serve-app" }
+# The questions to a NATS server, which a test answers in its place.
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 # A NATS server's files, and the sockets.
 test-dir.workspace = true
 # The programs' health, asked as a probe asks it.
 tonic-health = "0.14"
-tokio = { workspace = true, features = ["io-util", "process", "time"] }
+# `test-util`: a minute of silence on tokio's own clock, at once.
+tokio = { workspace = true, features = ["io-util", "process", "test-util", "time"] }
 
 [lints]
 workspace = true

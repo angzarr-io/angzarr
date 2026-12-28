@@ -28,11 +28,12 @@ fn in_a_variable(aggregate: &str) -> String {
     aggregate.replace('-', "_").to_ascii_uppercase()
 }
 
-/// `address` as a channel's.
+/// `address` as a channel's; none with a login, which no coordinator asks for.
 fn endpoint(address: &str) -> Option<Endpoint> {
     let endpoint = Endpoint::from_shared(address.to_string()).ok()?;
     let uri = endpoint.uri();
-    let plain = uri.scheme_str() == Some("http") && uri.authority().is_some();
+    let bare = (uri.authority()).is_some_and(|authority| !authority.as_str().contains('@'));
+    let plain = uri.scheme_str() == Some("http") && bare;
     plain.then_some(endpoint)
 }
 
