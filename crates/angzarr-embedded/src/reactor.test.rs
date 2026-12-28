@@ -1001,9 +1001,13 @@ fn a_reactor_without_a_verdict_is_a_fatal_bug_naming_the_call() {
 #[test]
 fn what_a_generated_reactor_reads_is_read_from_the_services_messages() {
     use crate::markup::{ReactorContext, Received, Refused};
+    use crate::toys::domain;
     let key = crate::v1::Uuid::from_bytes([0x33; 16]);
     let stream = cover("ledger", 9);
-    let event = AccountEvent::Deposited(5).into_any();
+    let event = crate::pack(&crate::toys::ledger::Record {
+        source_sequence: 0,
+        cents: 5,
+    });
     let of = EventRef {
         stream: Some(stream.clone()),
         sequence: Some(Sequence { sequence: 4 }),
@@ -1050,7 +1054,73 @@ fn what_a_generated_reactor_reads_is_read_from_the_services_messages() {
     assert_eq!(*refused.refusal_object(), event);
     assert_eq!(*refused.trigger(), of);
     assert_eq!(refused.meta().recorded_at, Some(WireTime::of(at(7))));
+    let deposited = Some(Arc::new(domain::Record {
+        source_sequence: 0,
+        cents: 5,
+    }));
+    assert_eq!(ReactorContext::from(&refusal).event(), deposited);
+    assert_eq!(ReactorContext::from(&trigger).event(), deposited);
+    assert_eq!(refused.event(), deposited);
+    assert_eq!(
+        refused.event::<domain::Refusal>(),
+        None,
+        "it is of another type"
+    );
+    assert!(!refused.event_deleted() && !ReactorContext::from(&refusal).event_deleted());
     // An answer to a trigger that names nothing is nobody's panic.
     let empty = cpb::ReactorTrigger::default();
     assert_eq!(Received::from(&empty).type_url(), "");
+}
+
+/// Why (C-2298, C-2448, C-2451, ruling 680): a handler's author must learn that the
+/// event was deleted meanwhile, and still which event the refused command was sent
+/// for; but a delete, or an end, that itself led to the command is that event, not
+/// the loss of another.
+#[test]
+fn an_event_deleted_meanwhile_is_told_as_deleted() {
+    use crate::markup::{ReactorContext, Refused};
+    use crate::toys::domain;
+    let stream = Some(cover("ledger", 9));
+    let at = |sequence| EventRef {
+        stream: stream.clone(),
+        sequence: Some(Sequence { sequence }),
+    };
+    let refusal = |of: u64, held: crate::Any| {
+        let mut command = crate::toys::command(account(), AccountCmd::Deposit(7).into_any());
+        let produced = crate::v1::Produced {
+            causation: Some(at(of)),
+            ..Default::default()
+        };
+        command.page.as_mut().expect("its page").provenance =
+            Some(crate::v1::command_page::Provenance::Produced(produced));
+        let page = crate::v1::EventPage {
+            sequence: at(4).sequence,
+            body: Some(crate::v1::event_page::Body::Event(held)),
+            ..Default::default()
+        };
+        cpb::ReactorRefusal {
+            refusal: Some(crate::v1::RefusedCommand {
+                command: Some(command),
+                trigger: Some(EventBook {
+                    cover: stream.clone(),
+                    pages: vec![page],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            key: None,
+        }
+    };
+    let read = |refusal: cpb::ReactorRefusal| {
+        let (refused, ctx) = (Refused::from(&refusal), ReactorContext::from(&refusal));
+        assert_eq!(refused.trigger(), ctx.trigger());
+        assert_eq!(refused.event_deleted(), ctx.event_deleted());
+        assert_eq!(refused.event::<domain::Record>(), ctx.event());
+        (refused.trigger().clone(), refused.event_deleted())
+    };
+    let deleted = || crate::pack(&crate::v1::StreamDeleted {});
+    assert_eq!(read(refusal(2, deleted())), (at(2), true));
+    assert_eq!(read(refusal(4, deleted())), (at(4), false));
+    let later = AccountEvent::Deposited(5).into_any();
+    assert_eq!(read(refusal(2, later)), (at(4), false));
 }

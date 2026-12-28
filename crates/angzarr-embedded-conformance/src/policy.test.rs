@@ -116,6 +116,8 @@ pub(crate) struct Script {
     /// Every event it was asked for its verdict on, each with how many it had
     /// been handed by then.
     pub(crate) asked: Vec<(EventBook, usize)>,
+    /// Every refusal it was asked for its verdict on.
+    pub(crate) asked_of_refusals: Vec<RefusedCommand>,
     /// A stream that is deleted before its next answer, in this store.
     pub(crate) meanwhile: Option<(MemoryStore, Cover)>,
     /// Where it hangs before each answer.
@@ -408,6 +410,10 @@ impl ReactorService for Policy {
                 let handed = script.sources.len();
                 let on = trigger.trigger.clone().unwrap_or_default();
                 script.asked.push((on, handed));
+            }
+            if let Some(Cause::Refusal(refusal)) = &request.cause {
+                let refused = refusal.refusal.clone().unwrap_or_default();
+                script.asked_of_refusals.push(refused);
             }
             let (verdict, outputs) = match &request.cause {
                 Some(Cause::Trigger(trigger)) if script.done => {

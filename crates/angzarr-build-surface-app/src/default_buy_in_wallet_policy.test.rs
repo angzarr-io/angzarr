@@ -135,6 +135,21 @@ fn a_callback_answers_or_fails() {
     assert_eq!(error.code(), "surface-untranslated");
 }
 
+/// Why (rulings 678 and 680, C-2298): the refusal comes with the whole event, so
+/// nothing is copied into a command for its sake; and an author must be able to
+/// tell an event that was deleted meanwhile from one of another type.
+#[test]
+fn a_refusal_comes_with_the_whole_event_that_led_to_it() {
+    let closed = || hold_refused(30, any(WalletClosed {}));
+    let started = BuyInStarted {
+        cents: 45,
+        wallet: root().value.to_vec(),
+    };
+    assert_eq!(answer(&closed().because_of(started)), Ok(lost(45)));
+    let deleted = closed().because_deleted();
+    assert_eq!(answer(&deleted), Ok(None));
+}
+
 /// The callback's `Bug` is its answer: its code and args, the refused
 /// command named from the book it was handed.
 #[test]

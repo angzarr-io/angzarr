@@ -454,11 +454,11 @@ impl<D: Aggregate> EventSource for D {
 /// sent for `trigger` and refused with `refusal`.
 pub(crate) fn refusal_request(
     refusal: &Written,
-    trigger: &EventBook,
+    trigger: EventBook,
     command: Option<CommandBook>,
 ) -> RefusedCommand {
     RefusedCommand {
-        trigger: Some(trigger.clone()),
+        trigger: Some(trigger),
         command,
         refusal: Some(refusal.payload.clone()),
         serialization: refusal.serialization.clone(),
@@ -469,40 +469,108 @@ pub(crate) fn refusal_request(
 /// reads it ([`Policy::on_refused`]; decision 14.89): the refused command
 /// as it was sent (its cover, its produced provenance and the id the
 /// kernel derived), the target's typed refusal, and the trigger the
-/// command was the policy's reaction to, with its metadata
+/// command was the policy's reaction to, whole, with its metadata
 /// (`io.angzarr.v1.RefusedCommand`).
 #[derive(Clone, PartialEq, Debug)]
 pub struct Refused {
     command: CommandBook,
     refusal: Any,
-    trigger: EventRef,
+    cause: Cause,
     meta: EventMeta,
+}
+
+/// The event that led to what a handler is told of.
+#[derive(Clone, PartialEq, Debug)]
+pub(crate) struct Cause {
+    pub(crate) at: EventRef,
+    /// Its payload, packed; none where its stream was deleted meanwhile.
+    pub(crate) event: Option<Any>,
+}
+
+impl Cause {
+    /// The cause of the refused `command`, whose refusal came with the event `at`,
+    /// `held`. Where the stream was deleted meanwhile that is its delete, which
+    /// the command does not name as its cause: it names the event.
+    pub(crate) fn of_refused(at: EventRef, held: Option<&Any>, command: &CommandBook) -> Cause {
+        let event = held.cloned().unwrap_or_default();
+        let is_delete = type_name(&event.type_url) == <StreamDeleted as prost::Name>::full_name();
+        let provenance = (command.page.as_ref()).and_then(|page| page.provenance.as_ref());
+        let named = match provenance {
+            Some(command_page::Provenance::Produced(produced)) => produced.causation.as_ref(),
+            _ => None,
+        };
+        match named.filter(|named| is_delete && named.sequence != at.sequence) {
+            Some(named) => Cause {
+                at: named.clone(),
+                event: None,
+            },
+            None => Cause {
+                at,
+                event: Some(event),
+            },
+        }
+    }
+
+    /// The event, as a `T`, if it is one.
+    pub(crate) fn event<T: DomainMessage>(&self) -> Option<Arc<T>> {
+        let event = self.event.as_ref()?;
+        super::markup::decode_message(event).ok().flatten()
+    }
 }
 
 impl Refused {
     /// A refusal for a callback's own unit tests: `command`, refused with
-    /// `refusal`, the reaction to `trigger`, recorded with `meta`. The
+    /// `refusal`, the reaction to `trigger`, recorded with `meta`; the event
+    /// itself is given beside it ([`Refused::because_of`]). The
     /// kernel builds the real one from the HandleRefusal request.
     pub fn new(command: CommandBook, refusal: Any, trigger: EventRef, meta: EventMeta) -> Refused {
+        let cause = Cause {
+            at: trigger,
+            event: Some(Any::default()),
+        };
         Refused {
             command,
             refusal,
-            trigger,
+            cause,
+            meta,
+        }
+    }
+
+    /// The same, `event` having led to the command.
+    pub fn because_of<T: DomainMessage>(mut self, event: T) -> Refused {
+        self.cause.event = Some(super::markup::pack_message(event));
+        self
+    }
+
+    /// The same, the event's stream deleted before the handler is told of it.
+    pub fn because_deleted(mut self) -> Refused {
+        self.cause.event = None;
+        self
+    }
+
+    /// `refusal` of `command`, which `cause`, recorded with `meta`, led to.
+    pub(crate) fn caused(
+        command: CommandBook,
+        refusal: Any,
+        (cause, meta): (Cause, EventMeta),
+    ) -> Refused {
+        Refused {
+            command,
+            refusal,
+            cause,
             meta,
         }
     }
 
     /// What the router hands a HandleRefusal callback, as a [`Refused`].
     pub(crate) fn of(refusal: &Any, ctx: &RefusalContext<'_>) -> Refused {
-        Refused {
-            command: ctx.command.clone(),
-            refusal: refusal.clone(),
-            trigger: EventRef {
-                stream: ctx.trigger.cover.cloned(),
-                sequence: Some(ctx.trigger.sequence),
-            },
-            meta: ctx.trigger.meta.cloned().unwrap_or_default(),
-        }
+        let at = EventRef {
+            stream: ctx.trigger.cover.cloned(),
+            sequence: Some(ctx.trigger.sequence),
+        };
+        let cause = Cause::of_refused(at, ctx.event, ctx.command);
+        let meta = ctx.trigger.meta.cloned().unwrap_or_default();
+        Refused::caused(ctx.command.clone(), refusal.clone(), (cause, meta))
     }
 
     /// The refused command, packed, as sent.
@@ -552,22 +620,38 @@ impl Refused {
         super::markup::decode_message(self.refusal_object())
     }
 
+    /// The event that led to the refused command, whole, if it is a `T`; none
+    /// where its stream was deleted meanwhile
+    /// ([`event_deleted`](Refused::event_deleted)), for a deleted stream's
+    /// contents are given to nobody. An end or a delete that led to it is such an
+    /// event too, and holds nothing.
+    pub fn event<T: DomainMessage>(&self) -> Option<Arc<T>> {
+        self.cause.event()
+    }
+
+    /// Whether the stream of the event was deleted before the handler was told of
+    /// the refusal.
+    pub fn event_deleted(&self) -> bool {
+        self.cause.event.is_none()
+    }
+
     /// The event the policy reacted to: the refused command's causation, a
     /// page of the policy's source.
     pub fn trigger(&self) -> &EventRef {
-        &self.trigger
+        &self.cause.at
     }
 
     /// The root of the trigger's stream, where its compensation goes. The
     /// kernel's trigger always names its stream;
     /// a refusal built by hand whose trigger names none has the empty root.
     pub fn source_root(&self) -> Uuid {
-        (self.trigger.stream.as_ref())
+        (self.cause.at.stream.as_ref())
             .and_then(|cover| cover.root.clone())
             .unwrap_or_default()
     }
 
-    /// The trigger's metadata, as delivered.
+    /// The trigger's metadata, as delivered: the delete's, where its stream was
+    /// deleted meanwhile.
     pub fn meta(&self) -> &EventMeta {
         &self.meta
     }

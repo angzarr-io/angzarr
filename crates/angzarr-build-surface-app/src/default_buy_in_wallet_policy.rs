@@ -33,8 +33,8 @@ impl BuyInWalletPolicy for DefaultBuyInWalletPolicy {
     /// Insufficient funds is compensated with the buy-in's `HoldLost`, but a short of
     /// [`IMPOSSIBLE_SHORT`], which cannot happen: the callback's bug,
     /// naming the refused command by the id its book carries. A closed
-    /// wallet has no fact of the buy-in's: its bug, as there is no
-    /// declining.
+    /// wallet leaves the whole stake short, as the buy-in's start says; of a
+    /// buy-in deleted meanwhile there is nothing to tell.
     fn refused(
         &self,
         command: BuyInWalletPolicyCommand,
@@ -55,7 +55,13 @@ impl BuyInWalletPolicy for DefaultBuyInWalletPolicy {
             BuyInWalletPolicyRefusal::InsufficientFunds(InsufficientFunds { short }) => {
                 Ok(Some(HoldLost { short }))
             }
-            BuyInWalletPolicyRefusal::WalletClosed(_) => Err(Bug::new("surface-untranslated")),
+            BuyInWalletPolicyRefusal::WalletClosed(_) => match ctx.event::<BuyInStarted>() {
+                Some(started) => Ok(Some(HoldLost {
+                    short: started.cents,
+                })),
+                None if ctx.event_deleted() => Ok(None),
+                None => Err(Bug::new("surface-untranslated")),
+            },
         }
     }
 }

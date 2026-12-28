@@ -455,6 +455,10 @@ fn an_author_tests_a_reactor_with_a_key_of_their_choosing() {
     let event = OrderPlaced {
         address: "Elm Street 1".to_string(),
     };
+    let of_it = ctx.clone().because_of(event.clone());
+    assert_eq!(of_it.event().as_deref(), Some(&event));
+    let deleted = ctx.clone().because_deleted();
+    assert!(deleted.event_deleted() && deleted.event::<OrderPlaced>().is_none());
     let verdict = || block_on_ready(booker.order_placed_verdict(&event, &ctx));
     assert!(matches!(verdict(), Ok(Verdict::Deliver)));
     let outputs = block_on_ready(booker.order_placed(&event, &ctx)).unwrap();

@@ -371,6 +371,26 @@ pub(super) async fn is_gone<S: Store>(
     }
 }
 
+/// `event`, a book of one, as its stream has it now: holding the stream's mark in
+/// its place where the stream was deleted.
+pub(super) async fn unless_deleted<S: Store>(
+    port: &mut StorePort<'_, S>,
+    event: &EventBook,
+) -> Result<EventBook, StoreError> {
+    let last = match &event.cover {
+        Some(stream) => last_of(port, stream).await?.1,
+        None => None,
+    };
+    let pages = match last.filter(tombstone::is) {
+        Some(mark) => vec![mark],
+        None => event.pages.clone(),
+    };
+    Ok(EventBook {
+        pages,
+        ..event.clone()
+    })
+}
+
 /// When what follows `last` is recorded: now, and never before it.
 pub(super) fn recorded_after(last: Option<&EventPage>, now: Timestamp) -> Timestamp {
     let meta = last.and_then(|last| last.meta.as_ref());
