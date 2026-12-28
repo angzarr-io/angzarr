@@ -6,6 +6,9 @@
 //! too. Whichever of the two cuts the call, it is answered
 //! `ANGZARR_REASON_DEADLINE_PASSED`.
 //!
+//! The trace that the call is made in goes beside it, `traceparent` and
+//! `tracestate`, where its caller stands in one ([`trace`]).
+//!
 //! A call answered with a status is the error the status is
 //! ([`from_status`]), as every client gives it
 //! ([`CodedError::received`]). Three answers are the client's own:
@@ -50,6 +53,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use angzarr_ports::trace::{self, TraceContext};
 use angzarr_ports::{BoxFuture, MaybeSend};
 use angzarr_proto::google::rpc::Code;
 use angzarr_proto::time::{SignedDuration, TimeLimit, Timestamp};
@@ -57,7 +61,9 @@ use angzarr_proto::unreachable;
 use angzarr_proto::v1::{reason_args, AngzarrReason};
 use angzarr_proto::{CodedError, Deadline};
 use prost::Message;
+use tonic::codegen::http::HeaderMap;
 use tonic::codegen::tokio_stream::{self, Stream};
+use tonic::metadata::AsciiMetadataValue;
 use tonic::{ConnectError, Request, Response, Status, Streaming};
 
 pub use angzarr_ports::Time;
@@ -173,6 +179,7 @@ fn timed<'a, Req, Resp, Asked>(
 where
     Asked: Future<Output = Result<Resp, Status>> + MaybeSend + 'a,
 {
+    traced(&mut request);
     let timed = (deadline.span()).map(|span| {
         let span = Duration::from(TimeLimit::from(span));
         (span, time.now().checked_add(span).unwrap_or(Timestamp::MAX))
@@ -199,6 +206,25 @@ where
             Some(answer) => answer.map_err(|status| failed(&status)),
         }
     })
+}
+
+/// `request` with the trace that the call is made in, if any ([`trace::taken`]), in the
+/// two headers of W3C Trace Context.
+fn traced<Req>(request: &mut Request<Req>) {
+    let Some(place) = trace::taken() else {
+        return;
+    };
+    for (name, value) in place.headers() {
+        if let Ok(value) = AsciiMetadataValue::try_from(value) {
+            request.metadata_mut().insert(name, value);
+        }
+    }
+}
+
+/// The trace that `headers` name, which a server's call was made in ([`trace::brought`]).
+pub fn trace_of(headers: &HeaderMap) -> Option<Arc<TraceContext>> {
+    let header = |name| headers.get(name)?.to_str().ok();
+    TraceContext::of_headers(header).map(Arc::new)
 }
 
 /// The parts of one thing as tonic's client takes them, which know whether it

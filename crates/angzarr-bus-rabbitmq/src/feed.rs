@@ -3,6 +3,8 @@
 //! It moves messages and keeps nothing of them but what each is answered by: no order,
 //! no hold, no position and no count.
 
+use std::sync::Arc;
+
 use angzarr_bus::event_hub::{Answer, Brought, Feed, Notice, Unreadable};
 use futures_util::StreamExt as _;
 use lapin::message::Delivery;
@@ -70,6 +72,7 @@ impl Feed for RabbitFeed {
                     .filter(|page| page.body.is_some())
                     .into_iter()
                     .collect(),
+                trace: message::trace_of(&delivery.properties).map(Arc::new),
                 ticket: Some(ticket),
             }),
             Err(event) => {

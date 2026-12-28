@@ -105,6 +105,7 @@ impl Feed for Unceasing {
             stream: key(1),
             head: 1,
             pages: Vec::new(),
+            trace: None,
             ticket: Some(()),
         }))
     }

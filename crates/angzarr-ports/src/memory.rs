@@ -680,6 +680,7 @@ impl EventStore for MemoryStore {
             Arc::make_mut(&mut data.snapshots).insert(k, snapshot);
         }
         let suspended = data.land_step(&write);
+        Touched::within(&mut state.touched, write.trace);
         self.committed(state);
         Ok(Written {
             next_sequence,
@@ -805,6 +806,7 @@ impl crate::Purge for MemoryStore {
             return Err(StoreError::conflict(stream, expected, head));
         }
         let deleted = state.purge(&k, meta);
+        Touched::within(&mut state.touched, crate::trace::taken().as_ref());
         self.committed(state);
         Ok(deleted)
     }

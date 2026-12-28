@@ -389,7 +389,7 @@ where
 {
     type Response = S::Response;
     type Error = E;
-    type Future = Leased<S::Future>;
+    type Future = Leased<<DeclareArrival<S> as Service<http::Request<B>>>::Future>;
 
     fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
         self.inner.poll_ready(cx)

@@ -6,6 +6,7 @@
 use crate::Settings;
 use std::sync::{Arc, Mutex};
 
+use angzarr_ports::trace::{taken, OpenTelemetry, TraceContext};
 use angzarr_router::cpb;
 use angzarr_router::cpb::ReactorService;
 use angzarr_router::error::{CodedError, RetryableStatus};
@@ -16,6 +17,7 @@ use crate::toys::prelude::*;
 use crate::toys::Edit as _;
 use crate::toys::RECORD;
 use crate::toys::{at, cover, ledger, ledger_root, opened, registry, AccountCmd, AccountEvent};
+use crate::traced::Traced;
 use crate::v1::{ComponentKind, Cover, EventBook, EventRef, Sequence};
 use crate::{Kernel, Misconfigured, Payload as _, Registry, WireTime};
 
@@ -54,6 +56,8 @@ struct Booker {
     back: Option<cpb::Output>,
     /// Every refusal its effect was handed.
     refusals: Arc<Mutex<Vec<crate::v1::RefusedCommand>>>,
+    /// Beside each call about a refusal, the place in a trace that it brought.
+    places: Arc<Mutex<Vec<Option<Arc<TraceContext>>>>>,
 }
 
 impl Booker {
@@ -69,6 +73,7 @@ impl Booker {
             cents: None,
             back: None,
             refusals: Arc::default(),
+            places: Arc::default(),
         }
     }
 
@@ -145,6 +150,7 @@ impl ReactorService for Booker {
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::HandleRefusalResponse, CodedError>> {
         Box::pin(async move {
+            self.places.lock().unwrap().push(taken());
             self.seen
                 .lock()
                 .unwrap()
@@ -167,7 +173,10 @@ impl ReactorService for Booker {
                     let book = trigger.trigger.clone().unwrap_or_default();
                     (sequence_of(&book), trigger.key.clone(), self.outputs(&book))
                 }
-                Some(Cause::Refusal(refusal)) => (None, refusal.key.clone(), Vec::new()),
+                Some(Cause::Refusal(refusal)) => {
+                    self.places.lock().unwrap().push(taken());
+                    (None, refusal.key.clone(), Vec::new())
+                }
                 None => (None, None, Vec::new()),
             };
             self.seen.lock().unwrap().push(Seen::Asked(at, key));
@@ -765,6 +774,30 @@ async fn a_refusal_is_verdicted_before_its_effect() {
             Seen::Compensated(refusal_key),
         ]
     );
+}
+
+/// Why (C-2402): a reactor in a process of its own goes on with the trace in which it
+/// is asked: about a refusal, under the `verdict` and the `act` that are for it.
+#[tokio::test]
+async fn a_reactor_is_asked_about_a_refusal_in_the_trace_of_the_step() {
+    let traced = Traced::new();
+    let _installed = tracing::dispatcher::set_default(&traced.dispatch());
+    let store = MemoryStore::new();
+    let mut booker = Booker::delivering();
+    booker.cents = Some(crate::toys::LEDGER_LIMIT + 1);
+    let settings = Settings::new(Arc::new(with(&booker)));
+    let settings = settings.on_retryable(crate::toys::no_retries());
+    let kernel = Kernel::new(settings.traces(Arc::new(OpenTelemetry)));
+    let compensated = || (booker.seen().iter()).any(|seen| matches!(seen, Seen::Compensated(..)));
+    served(&store, &kernel, || opened_plainly(&store), compensated).await;
+    let places = booker.places.lock().unwrap().clone().into_iter();
+    let places = places.map(|place| place.expect("a place").traceparent.clone());
+    let places: Vec<_> = places.take(2).collect();
+    let steps = ["verdict", "act"].map(|name| {
+        let step = traced.named(name).remove(1);
+        format!("00-{}-{}-01", step.trace, step.id)
+    });
+    assert_eq!(places, steps, "after those of the event itself");
 }
 
 // --------------------------------------------------------- its own stream

@@ -16,6 +16,7 @@ use angzarr_bus::event_hub::{
 };
 use angzarr_bus::Outcome;
 use angzarr_ports::faulty::{At, Fault, FaultyStore};
+use angzarr_ports::trace::{OpenTelemetry, TraceContext, OUTCOME};
 use angzarr_ports::{Backoff, BoxFuture, CommitNotify as _, StoreError};
 use angzarr_proto::unreachable::{BROKEN_OFF, NOT_RUNNING, TIMEOUT};
 use tokio::sync::{mpsc, Notify};
@@ -362,6 +363,8 @@ struct Broker {
     /// What was committed, each event of which its message carries.
     store: MemoryStore,
     messages: tokio::sync::Mutex<mpsc::UnboundedReceiver<u64>>,
+    /// Beside each of them.
+    trace: Option<Arc<TraceContext>>,
     answers: Arc<Mutex<Vec<(u64, Answer)>>>,
 }
 
@@ -380,6 +383,7 @@ impl Feed for Broker {
             stream: key(),
             head: sequence + 1,
             pages: events,
+            trace: self.trace.clone(),
             ticket: Some(sequence),
         }))
     }
@@ -401,6 +405,8 @@ struct World {
     pause: Option<Backoff>,
     /// The copy that cannot reach the ledger's logic, if one cannot.
     cut_off: Option<usize>,
+    /// The trace that each event is brought in.
+    trace: Option<Arc<TraceContext>>,
 }
 
 impl World {
@@ -463,7 +469,8 @@ impl World {
                 ..OnRetryable::default()
             })
             .time_with(Arc::clone(&clocks) as Arc<dyn crate::Time>)
-            .spawn_on(Arc::new(program.clone()));
+            .spawn_on(Arc::new(program.clone()))
+            .traces(Arc::new(OpenTelemetry));
         let kernel = Kernel::new(set(settings));
         let store = Arc::new(FaultyStore::new(self.store.clone()));
         let told = Heard::default();
@@ -495,6 +502,7 @@ impl World {
             let feed = Broker {
                 store: self.store.clone(),
                 messages: tokio::sync::Mutex::new(messages),
+                trace: self.trace.clone(),
                 answers: Arc::clone(&answers),
             };
             let attached = hub.attach(feed);
@@ -645,6 +653,41 @@ async fn a_message_that_waits_for_its_target_holds_no_start() {
     one.brought_for(0, secs(20)).await;
     assert!(one.is_done(0), "it finds the event handled");
     assert_eq!((world.position(), world.recorded()), (1, 1));
+}
+
+/// Why (MANAGE-TRACE-001): an operator who looks for the booking has to find it in the
+/// request's trace whichever copy made it. The copy that finds another at work does
+/// nothing, so it adds no step, and no failure that he would look into.
+#[tokio::test(start_paused = true)]
+async fn an_event_that_another_copy_takes_over_stays_in_its_trace() {
+    let traced = crate::traced::Traced::new();
+    let _installed = tracing::dispatcher::set_default(&traced.dispatch());
+    let mut world = World::with(1).await;
+    world.trace = Some(Arc::new(TraceContext {
+        traceparent: format!("00-{:032x}-{:016x}-01", 0xabc, 0xdef),
+        tracestate: String::new(),
+    }));
+    let (gate, waits) = gate(Act::Waits);
+    world.outside.next_acts([waits]);
+    let (one, two) = world.two();
+    one.brought(0).await;
+    two.brought(0).await;
+    one.dies();
+    two.brought_for(0, HOLDS + RETURN).await;
+    drop(gate);
+    assert_eq!(world.outside.bookings(), [(2, 0)]);
+    for (name, outcomes) in [
+        // The first copy's end with its program, and say nothing.
+        ("event", ["", "handled"]),
+        ("verdict", ["deliver", "deliver"]),
+        ("act", ["", "done"]),
+    ] {
+        let steps = traced.named(name);
+        let of: Vec<_> = steps.iter().map(|step| step.trace.to_string()).collect();
+        assert_eq!(of, vec![format!("{:032x}", 0xabc); 2], "{name}");
+        let ended: Vec<_> = steps.iter().map(|step| step.field(OUTCOME)).collect();
+        assert_eq!(ended, outcomes, "{name}");
+    }
 }
 
 /// Why (C-2437): a call that broke off, or was given up, says nothing of the booking,

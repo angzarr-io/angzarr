@@ -366,4 +366,28 @@ mod deleted {
         assert_eq!(purged, Ok(2));
         assert_eq!(cache.held(), 0);
     }
+
+    /// Why (MANAGE-TRACE-001): a delete goes to the store and to whoever follows it, a
+    /// broker's publisher too, as any event does. Without its trace the store's own steps,
+    /// and what the delete sets off at every handler elsewhere, would be found nowhere.
+    #[test]
+    fn a_delete_is_stored_and_told_of_in_the_trace_of_who_asked() {
+        use angzarr_ports::trace::OpenTelemetry;
+        use angzarr_ports::CommitNotify as _;
+        let traced = crate::traced::Traced::new();
+        let _installed = tracing::dispatcher::set_default(&traced.dispatch());
+        let (store, kernel) = kept(|settings| settings.traces(Arc::new(OpenTelemetry)));
+        let mut follower = store.follow();
+        let asks_so = asks(7);
+        let deleted = tracing::info_span!("caller")
+            .in_scope(|| kernel.delete_stream(&store, &asks_so).ready());
+        deleted.expect("deleted");
+        let told = follower.next().ready();
+        let [told] = &told[..] else {
+            panic!("one stream: {told:?}");
+        };
+        let place = told.causes.of(told.head - 1).expect("a place");
+        let caller = traced.named("caller").remove(0).trace.to_string();
+        assert_eq!(place.traceparent[3..35], caller);
+    }
 }

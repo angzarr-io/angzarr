@@ -1128,6 +1128,7 @@ async fn a_subscriber_that_stops_reading_is_dropped_too_slow_and_nobody_waits_fo
             from: written.start,
             head: written.end,
             pages: Vec::new(),
+            causes: Default::default(),
         }]);
     };
     served.write(1, 5, "read").await;
@@ -1195,6 +1196,7 @@ async fn stalled(name: &str) -> (Following, Books) {
                 from,
                 head: from + 1,
                 pages: Vec::new(),
+                causes: Default::default(),
             }]);
         }
     }

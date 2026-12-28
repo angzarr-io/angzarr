@@ -30,15 +30,71 @@ there too.
 
 The first two cost the same however long the history is.
 
-**Two measurements** *(planned)*. For each handler angzarr also reports, without being asked, how many dead letters it has, and how old the
-oldest is. They go out through [OpenTelemetry](../../prior-art.md#opentelemetry), on the meter that the platform hands in. So a missed alert
-still shows. How far a handler is behind is shown nowhere, since that would compare every stream. The cost:
+**Measures.** Without being asked, angzarr reports how long commands and facts take, by aggregate, type and outcome; how long a handler takes with an event, by handler and outcome, each try by itself; and
+whether a handler is suspended. No root is in a measure, since each would make a series of its own; for the same reason every type that nobody declared is the one label `_OTHER`, never what its sender wrote. Planned beside them: how many dead letters each handler has, and how old the oldest is *(planned)*, so that a missed alert
+still shows. They go out through [OpenTelemetry](../../prior-art.md#opentelemetry), on the meter that the platform hands in. How far a handler is behind is shown nowhere, since that would compare every stream. The cost:
 nobody can see that a quiet stream waits, short of having it brought up to date.
 
 Every component's coordinator follows the stream of shreds. There it is looked at, replayed and backfilled like a handler *(planned)*.
 
 **Distributed** *(planned)*, each component answers for its own records, and one that could not be asked is named. An operator who needs proof compares the list with his own,
 since it holds only components that made themselves known.
+
+## Traces
+A **trace** is the steps of one request, each under the step that led to it, in the sense of [OpenTelemetry](../../prior-art.md#opentelemetry).
+Somebody sees that a request is slow, or that something did not follow, and the trace tells which step took the time, and in which program. It is a tool for finding
+faults. What caused what is in the events, by cause and correlation, whether anybody traces or not.
+
+| Step | Its name | Stands under | Tells |
+|---|---|---|---|
+| A command or fact, from being taken to being answered | `command`, `fact` | whoever sent it | accepted, refused or failed |
+| The loading of the stream's history; each run of the business logic; each write to the store | `load`, `decide`, `write` | the command or fact | how many events were loaded, or written; which run, and that another write overtook it |
+| One event at one handler, each try | `event` | the command or fact that recorded it | handler and its kind, which try, how it ended |
+| The loading of what the handler missed; each message that it sends; a reactor's verdict, and its act | `load_missed`; `send`; `verdict`, `act` | the event at the handler | how many events were loaded; target and type; the verdict |
+| A put-back, a backfill, and any other act of an operator | `operator` | whoever asked | which act |
+
+An event that waits because something it needs is away, the target of its message for one, is tried once a round, and shows as one `event` for each round, with the messages sent in it; the wait between is in no step and no measure.
+
+Two commands to one stream do not wait for each other: one is run again when the other overtook it, and shows as a second `decide`. Handing a history to logic in another process is part of `decide` `[proposed]`.
+
+**What an operator searches by** is in every step to which it applies, in every trace. So he finds by its correlation id a request and all that followed it, in whichever traces that was.
+
+| Searched by | Its name | Whose name |
+|---|---|---|
+| the correlation id: for an event, that of its own request | `messaging.message.conversation_id` | OpenTelemetry's |
+| the id of a command or fact, in its own step and in those under it before the event | `messaging.message.id` | OpenTelemetry's |
+| the id of the command or fact that recorded an event | `angzarr.event.cause.id` | ours |
+| the aggregate, and the root as text | `angzarr.aggregate`, `angzarr.root` | ours |
+| the event's sequence; the last one too, where a step loads or writes several | `angzarr.event.sequence`, `angzarr.event.last_sequence` | ours |
+| the full type name of the command, fact or event; `_OTHER` for one that its aggregate does not declare, or a caller's for an aggregate elsewhere | `angzarr.message.type` | ours |
+| the handler, and its kind | `angzarr.handler.name`, `angzarr.handler.kind` | ours |
+| the code of a failure, or the type of a refusal | `error.type` | OpenTelemetry's |
+| how it ended, and which try or run it was | `angzarr.outcome`, `angzarr.attempt` | ours |
+| what an operator did | `angzarr.act` | ours |
+
+The names are `[proposed]`. The first two, and `error.type`, are from OpenTelemetry's [conventions for messaging](https://opentelemetry.io/docs/specs/semconv/messaging/messaging-spans/), which say of the conversation id that it is sometimes called "Correlation ID". In version 1.46.0 they are still
+marked "Development", so they can change. Ours stand under one prefix, as OpenTelemetry [advises](https://opentelemetry.io/docs/specs/semconv/general/naming/).
+
+A step also says how long it took and how it ended. **It never says what a message says**, and the text of a refusal or failure, which may quote it, is not in it: a log line goes to the log alone, and does not become part of a step. What an author's own steps say is the author's.
+
+> **Never put anything personal in a root.** The root is in every trace, in clear, and no switch takes it out: without it an operator could not tell whose request was
+> slow. It is a random UUID by default, and best left so. A root made from an email address points to its owner, in every event too, for good.
+
+**One trace, across programs.** A trace follows a command or fact through every event it leads to and everything that handles them: projectors, policies, reactors, and [process managers](../../prior-art.md#process-manager), here integration aggregates. In whatever program each runs, an event at a handler stands in the trace of the command that recorded it. The trace goes beside
+the message (Platform, *Transports*). The cost: it grows long where events lead to events, and a tracing system may cut it.
+
+**Not saved.** No trace is stored with an event. One that is read from the store is handled in the trace of **what caused it to be read**: the arriving event that showed the gap, and so the command behind it, or an operator's put-back or backfill. A new trace
+begins only where nothing with a trace caused it: a dead letter put back by its age, or an alarm. The correlation id joins the event to its own request. An event that a broker gives again brings its trace with it, since the broker kept
+the whole message `[proposed]`. While the events of one stream wait at a handler, the traces of its first 64 commits that wait are kept, and no more, so that what is kept does not grow with the wait. An event of
+a later commit begins a trace of its own, and never stands in another request's `[proposed]`.
+
+**One stream, one trace, at most.** A backfill of all streams in one trace would hold every event that it hands over, and all that follows from each. A tracing system may cut such a trace, or refuse a part of it, and it is slow to look at. OpenTelemetry has a usual way for this: each piece of work begins a trace of its own,
+with a [link](https://opentelemetry.io/docs/specs/otel/overview/#links-between-spans) to the step that started it, which it names for batches and for "a long running asynchronous data processing operation". So a backfill of all streams gives each stream a trace of its own, linked to the
+backfill's; a backfill of one stream stays in the operator's.
+
+**Who listens** is the platform's to say. angzarr only tells when a step begins and ends, and where nobody listens that costs next to nothing. On one machine there are three
+ways: a listener that writes each step with its duration to the program's own log, with nothing to install `[proposed]`; a viewer beside the program, such as
+[Jaeger](https://www.jaegertracing.io/); or a system elsewhere. Which requests are recorded at all (sampling) is chosen in what the platform hands in, not here `[proposed]`.
 
 ## Acting
 | Act | What the operator names | What the operator is told | Whose effect |
@@ -99,6 +155,9 @@ answers them on a port of their own (Platform). With what tool an operator acts,
 | A replay is always in order | An operator replays an event out of order, with a warning | A handler never has to expect it. |
 | Nobody can have a handler skip an event | An operator skips it for good | The event stays in the history, so whatever loads that history meets it again; and he would decide without knowing what the handler then lacks. Logic that copes with the event, or an upcaster, does it for every stream at once. The cost: the stream waits until the corrected release. |
 | An operator has a retired handler forgotten *(planned)* | Remove what belongs to a name that is missing at a start | A handler left out by mistake, or run elsewhere, must not lose its place. The cost: old records stay until someone asks. |
+| An event at its handler stands in the command's trace | A trace of its own, with a link, as OpenTelemetry's conventions for messaging have it by default | One trace then follows one request. The conventions allow it where messages are processed one by one, and angzarr hands a handler one event at a time. The cost: long traces. |
+| The trace is not saved with an event | Save it in each event, as [Axon](https://docs.axoniq.io/axon-framework-reference/5.3/tracing/opentelemetry/) does | It would take some 55 bytes in every event for good, for what a tracing system usually keeps for days. The cost: what is read later shows in another trace than its own request's, and only the correlation id joins the two. |
+| The root is always in a trace | A switch to leave it out; a hash in its place | Without it a trace cannot be found by its stream. The cost: whoever puts something personal in a root shows it in the traces. The warning says so. |
 | Before a delete, a look shows what it would take `[proposed]` *(planned)* | Afterwards, follow what each event caused through every store | It uses what is already kept. The cost: it does not list what others recorded because of the deleted events, and says so. |
 
 ## Relies on
@@ -106,4 +165,4 @@ answers them on a port of their own (Platform). With what tool an operator acts,
 - **Aggregates**: ending and deleting a stream (`AGG-OVER-001`, `AGG-DELETE-001`).
 - **Store**: what a delete takes (`STORE-DELETE-001`).
 - **Sealing**: closed values, the shred, the two looks (`SEAL-VALUE-002`, `SEAL-SHRED-001`, `-006`, `SEAL-LOOK-001`).
-- **Platform and transports**: reading a stream, and the last sequence of each (`PLATFORM-READ-001`, `-002`).
+- **Platform and transports**: what carries a trace, and who listens; reading a stream, and the last sequence of each (`PLATFORM-READ-001`, `-002`).

@@ -35,12 +35,16 @@
 
 use std::future::Future;
 use std::num::NonZeroU32;
+use std::pin::pin;
 use std::sync::Arc;
 
 use angzarr_bus::{Failed, Lost as _, Outcome, Report};
+use angzarr_ports::trace::{brought, Traces};
 use angzarr_ports::{LetterFailure, MaybeSend, Why};
 use angzarr_proto::v1::{AngzarrReason, Cover, Diagnostic, Uuid};
 use angzarr_router::error::CodedError;
+use coded_diagnostic::Diagnostic as _;
+use tracing::Instrument as _;
 
 use super::error::{
     broke_off, crashed, ended, fault_of_kernel, logic_away, upcaster_away, KernelError, Recovery,
@@ -50,6 +54,7 @@ use super::handle::Kernel;
 use super::open_calls::Step;
 use super::starts::{is_at_work, Acting};
 use super::store::StoreError;
+use super::trace_steps::{self, AtHandler};
 use super::watched::watched;
 use crate::DiagnosticToWire as _;
 
@@ -146,6 +151,8 @@ pub(crate) struct Attempts<'a> {
     /// The effect that a reactor's start is for, where the step is under one
     /// ([`super::starts`]).
     pub(crate) acting: Option<&'a Arc<Acting>>,
+    /// Its steps in a trace, one for each try.
+    pub(crate) at: &'a AtHandler<'a>,
     /// Whether the event waited before for something that was away.
     pub(crate) has_waited: bool,
 }
@@ -178,6 +185,8 @@ impl Attempts<'_> {
         T: MaybeSend + 'static,
         F: Future<Output = Result<T, CodedError>> + MaybeSend + 'static,
     {
+        let place = trace_steps::present(&*self.traces());
+        let call = move || async move { brought(place, pin!(call())).await };
         let call = async { watched(self.kernel.watch(self.handler), self.stream, call).await };
         let (step, calls) = (self.step, self.step.calls());
         calls
@@ -185,21 +194,32 @@ impl Attempts<'_> {
             .await
     }
 
+    /// What says where the present step stands.
+    pub(crate) fn traces(&self) -> Arc<dyn Traces> {
+        Arc::clone(self.kernel.settings().traced_by())
+    }
+
     /// The tries of one call, none made yet.
     pub(crate) fn tries(&self) -> Tries<'_> {
-        self.tries_of(None, away)
+        self.tries_of(None, away, false)
     }
 
     /// [`Attempts::tries`], of `message` to its target; of none, of what is asked of
     /// the store before a message goes.
     pub(crate) fn sending(&self, message: Option<&Uuid>) -> Tries<'_> {
-        self.tries_of(message.cloned(), away_at_target)
+        self.tries_of(message.cloned(), away_at_target, true)
     }
 
-    fn tries_of(&self, message: Option<Uuid>, away: fn(&KernelError) -> bool) -> Tries<'_> {
+    fn tries_of(
+        &self,
+        message: Option<Uuid>,
+        away: fn(&KernelError) -> bool,
+        of_a_message: bool,
+    ) -> Tries<'_> {
         let at = (self.handler, self.stream, self.sequence);
         Tries {
             of: self,
+            of_a_message,
             away,
             acting: None,
             waited: 0,
@@ -242,7 +262,7 @@ impl Attempts<'_> {
         Call: Future<Output = Result<T, KernelError>>,
     {
         loop {
-            match call().await {
+            match call().instrument(self.at.step()).await {
                 Ok(answer) => return Ok(answer),
                 Err(error) => tries.again(error).await?,
             }
@@ -250,9 +270,16 @@ impl Attempts<'_> {
     }
 }
 
+/// Whether `error` says that another copy is at the event: no try of it was made.
+pub(crate) fn is_unmade(error: &KernelError) -> bool {
+    matches!(error, KernelError::Router(coded) if is_at_work(coded))
+}
+
 /// The tries of one call.
 pub(crate) struct Tries<'a> {
     of: &'a Attempts<'a>,
+    /// They are not tries of the event itself.
+    of_a_message: bool,
     /// Whether an error says that what is needed is away.
     away: fn(&KernelError) -> bool,
     /// Where they are a reactor's under a start, which each failure ends: one is made.
@@ -278,7 +305,10 @@ impl Tries<'_> {
         if let Some(acting) = self.acting {
             acting.failed(&error);
         }
-        let unmade = matches!(&error, KernelError::Router(coded) if is_at_work(coded));
+        let unmade = is_unmade(&error);
+        if !self.of_a_message && !unmade {
+            self.of.at.ended(trace_steps::FAILED, Some(error.code()));
+        }
         if unmade || self.of.step.was_beside() && broke_off(&error) {
             // No try of its event, which another copy may have by now, or which is
             // given again alone.

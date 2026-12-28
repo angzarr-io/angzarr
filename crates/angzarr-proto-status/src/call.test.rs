@@ -237,3 +237,33 @@ fn a_panicking_service_is_answered_as_one_in_this_process_is() {
     assert_eq!(status.code(), tonic::Code::Unavailable);
     assert_eq!(failed(REACT, &status), CodedError::panicked());
 }
+
+/// Why (MANAGE-TRACE-001): one trace follows a request from program to program, so a
+/// call names the trace it is made in, in W3C's two headers. One made in none sends
+/// neither: a server would take an empty one for a trace that it cannot read.
+#[test]
+fn a_call_names_the_trace_that_it_is_made_in() {
+    let time = Told::default();
+    let place = TraceContext {
+        traceparent: "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01".to_string(),
+        tracestate: "a=b".to_string(),
+    };
+    for place in [Some(Arc::new(place)), None] {
+        let named = Arc::new(std::sync::Mutex::new(None));
+        let read = Arc::clone(&named);
+        let mut asked = trace::within(place.clone(), || {
+            ask(
+                &time,
+                REACT,
+                Deadline::NONE,
+                &(),
+                move |request: Request<()>| {
+                    *read.lock().unwrap() = trace_of(request.metadata().as_ref());
+                    std::future::ready(Ok(Response::new(())))
+                },
+            )
+        });
+        assert_eq!(poll(&mut asked), Poll::Ready(Ok(())));
+        assert_eq!(*named.lock().unwrap(), place);
+    }
+}

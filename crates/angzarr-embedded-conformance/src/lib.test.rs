@@ -37,6 +37,9 @@ mod library;
 // The clock a test moves itself, angzarr-embedded-host's own.
 #[path = "../../angzarr-embedded-host/src/clock.test.rs"]
 mod clock;
+// What an application installs to have its traces, angzarr-ports' own.
+#[path = "../../angzarr-ports/src/traced.test.rs"]
+pub(crate) mod traced;
 // The tests' nats-server, and the address it keeps, angzarr-bus-nats's own.
 #[path = "../../angzarr-bus-nats/tests/it/door.rs"]
 mod door;
@@ -197,6 +200,8 @@ pub(crate) mod suspension;
 pub(crate) mod sync_modes;
 #[path = "steps/told.test.rs"]
 mod told;
+#[path = "steps/traces.test.rs"]
+pub(crate) mod traces;
 #[path = "steps/upcasting.test.rs"]
 mod upcasting;
 #[path = "steps/versions.test.rs"]
@@ -299,6 +304,7 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
         upcasting::STEPS,
         store_transfer::STEPS,
         told::STEPS,
+        traces::STEPS,
         moved_store::STEPS,
         kept_store::STEPS,
         on_tasks::STEPS,
@@ -364,6 +370,14 @@ fn over_rabbitmq() {
     let writer = run(|tag| tag.is_some_and(|tag| tag.name == tags::RUN_OVER_RABBITMQ.name));
     assert!(writer.scenarios_stats().passed > 0, "none was run");
     passed(&writer);
+}
+
+/// Why (MANAGE-TRACE-001): an operator follows one request into the program that a broker
+/// feeds, whichever broker that is; the spec's own row is over NATS.
+#[cfg(feature = "rabbitmq")]
+#[test]
+fn one_trace_over_rabbitmq() {
+    traces::in_one_trace_over_rabbitmq();
 }
 
 /// Every scenario of the run did what it says.

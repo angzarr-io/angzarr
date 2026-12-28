@@ -674,7 +674,7 @@ pub(crate) async fn asks_catch_up(w: &mut Coordinator, name: &str, scope: CatchU
     let store = w.store.clone();
     let kernel = w.kernel(&registry);
     let caught = kernel.catch_up(&store, name, scope);
-    let caught = w.logged.during(caught).await;
+    let caught = w.heard(caught).await;
     w.caught.caught = Some(caught);
 }
 

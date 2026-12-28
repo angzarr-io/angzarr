@@ -13,6 +13,7 @@ use crate::route::Rejected;
 use crate::stream::{Envelope, Stream};
 use crate::v1::{EventPage, Snapshot};
 use crate::Timestamp;
+use angzarr_ports::trace::Untraced;
 
 /// What [`Stream::execute`] did.
 #[derive(Debug, PartialEq)]
@@ -92,7 +93,9 @@ impl<D: Aggregate> Stream<D> {
             conflict: crate::v1::ConflictMode::Unspecified,
             window: Vec::new(),
         };
-        let pages = decide(&contextual, now, registry, None).await?.pages;
+        let pages = decide(&contextual, now, registry, (None, &Untraced))
+            .await?
+            .pages;
         let from = self.events.len();
         self.fold(&pages, registry).map_err(kernel)?;
         Ok(Executed::Applied(&self.events[from..]))

@@ -41,7 +41,7 @@ fn long(text: &str) -> AMQPValue {
 #[test]
 fn a_message_says_its_stream_and_carries_its_event() {
     let body = page(7).encode_to_vec().into();
-    let (named, event) = read(&of(&stream(), 7), &body).expect("whole");
+    let (named, event) = read(&of(&stream(), 7, None), &body).expect("whole");
     assert_eq!((named.cover(), event), (&stream(), page(7)));
 }
 
@@ -51,7 +51,7 @@ fn a_message_says_its_stream_and_carries_its_event() {
 #[test]
 fn an_event_that_is_announced_is_told_from_a_damaged_one() {
     let announced = page(7).announced();
-    let read_as = |page: &EventPage| read(&of(&stream(), 7), &page.encode_to_vec().into());
+    let read_as = |page: &EventPage| read(&of(&stream(), 7, None), &page.encode_to_vec().into());
     let (named, event) = read_as(&announced).expect("whole");
     assert_eq!((named.cover(), event), (&stream(), announced.clone()));
     let damaged = EventPage {
@@ -67,7 +67,7 @@ fn an_event_that_is_announced_is_told_from_a_damaged_one() {
 #[test]
 fn a_damaged_body_leaves_the_events_name() {
     for body in [vec![], vec![0xff, 0xff], page(8).encode_to_vec()] {
-        let of_what = read(&of(&stream(), 7), &body.into()).expect_err("damaged");
+        let of_what = read(&of(&stream(), 7, None), &body.into()).expect_err("damaged");
         let (named, sequence) = of_what.expect("named");
         assert_eq!((named.cover(), sequence), (&stream(), 7));
     }
@@ -77,7 +77,7 @@ fn a_damaged_body_leaves_the_events_name() {
 /// Taken for one, it would be done when that is, or move a position.
 #[test]
 fn a_message_that_does_not_name_an_event_is_of_none() {
-    let ours = || of(&stream(), 7);
+    let ours = || of(&stream(), 7, None);
     let edition = Cover {
         edition: Some("other".to_string()),
         ..stream()
@@ -88,8 +88,8 @@ fn a_message_that_does_not_name_an_event_is_of_none() {
     };
     let nameless = [
         BasicProperties::default(),
-        of(&edition, 7),
-        of(&rootless, 7),
+        of(&edition, 7, None),
+        of(&rootless, 7, None),
         with(ours(), "angzarr-root", long("a7a")),
         with(ours(), "angzarr-root", long("zz")),
         with(ours(), "angzarr-root", long("a7")),

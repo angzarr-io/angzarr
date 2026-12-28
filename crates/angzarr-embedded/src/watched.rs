@@ -15,6 +15,10 @@
 //!   same component is not asked about the same stream meanwhile
 //!   ([`Watch::still_runs`]).
 //!
+//! The step in a trace that the call is made in is held open by it for as long as it
+//! runs, and that one alone, where traces are handed on: what stands above it is known
+//! to it as text.
+//!
 //! After a hang it is not known whether the call did anything outside angzarr:
 //! it is made again, as after a crash.
 //!
@@ -33,6 +37,7 @@ use angzarr_ports::{BoxFuture, MaybeSend, Spawn, Time};
 use angzarr_proto::v1::{reason_args, AngzarrReason, Cover};
 use angzarr_router::error::CodedError;
 use futures_channel::oneshot;
+use tracing::Instrument as _;
 
 use super::error::{cover_text, KernelError};
 use super::failures::RuntimeMemory;
@@ -162,7 +167,7 @@ where
     }
     // Made first: the limit counts from here.
     let limit = watch.time.sleep(watch.limit);
-    let work: Arc<Work<T>> = Arc::new(Mutex::new(Some(Box::pin(caught(call)))));
+    let work: Arc<Work<T>> = Arc::new(Mutex::new(Some(Box::pin(caught(call).in_current_span()))));
     let (answer, answered) = oneshot::channel();
     let running = Arc::new(());
     let mut asked = Asked {

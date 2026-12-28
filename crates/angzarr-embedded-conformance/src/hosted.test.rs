@@ -30,9 +30,10 @@ use std::time::Duration;
 use angzarr_coordinator::{Exposure, Reach};
 use angzarr_embedded::angzarr_ports::faulty::{At, INJECTED};
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
+use angzarr_embedded::angzarr_ports::trace::OpenTelemetry;
 use angzarr_embedded::angzarr_ports::Cause;
 use angzarr_embedded::angzarr_router::send::BoxFuture;
-use angzarr_embedded::testing::{FaultyStore, Logged};
+use angzarr_embedded::testing::FaultyStore;
 use angzarr_embedded::v1::{CommandBook, Cover};
 use angzarr_embedded::Backoff;
 use angzarr_embedded::{
@@ -50,6 +51,8 @@ use sqlx::{ConnectOptions as _, Connection as _};
 use test_dir::TestDir;
 use tokio::runtime::{Handle, Runtime};
 use tokio::task::JoinHandle;
+use tracing::instrument::WithSubscriber as _;
+use tracing::Dispatch;
 
 use crate::tests::apart::Events;
 use crate::tests::clock::ManualClock;
@@ -73,8 +76,8 @@ const HOSTED: &[&str] = &[
     "C-1929", "C-1930", "C-1931", "C-1932", "C-1933", "C-1934", "C-2101", "C-2102", "C-2103#1",
     "C-2104", "C-2105", "C-2106", "C-2109", "C-2110", "C-2111", "C-2112", "C-2113", "C-2120",
     "C-2123", "C-2251", "C-2264", "C-2265", "C-2266", "C-2268", "C-2269", "C-2272", "C-2294",
-    "C-2300", "C-2301", "C-2302", "C-2303", "C-2304", "C-2306", "C-2307", "C-2308", "C-2309",
-    "C-2311", "C-2426", "C-2314", "C-2459",
+    "C-2300", "C-2401", "C-2404#4", "C-2405", "C-2301", "C-2302", "C-2303", "C-2304", "C-2306",
+    "C-2307", "C-2308", "C-2309", "C-2311", "C-2426", "C-2314", "C-2459",
 ];
 
 /// How long a wait lasts before it fails the scenario: for an application
@@ -177,7 +180,7 @@ pub(crate) struct Running {
 /// none goes on.
 struct Tasks {
     runtime: Handle,
-    logged: Logged,
+    logged: Dispatch,
     halted: Arc<AtomicBool>,
     living: Arc<AtomicUsize>,
 }
@@ -229,7 +232,7 @@ impl Spawn for Tasks {
         drop(self.runtime.spawn(async move {
             // Dropped after the task, and what that held.
             let _living = living;
-            logged.during(running).await;
+            running.with_subscriber(logged).await;
         }));
     }
 }
@@ -244,8 +247,8 @@ struct Built {
 
 /// A runtime of `workers` threads, whose every task logs to `logged`, if it is
 /// said: what serves a connection starts tasks of its own.
-pub(crate) fn runtime(workers: usize, logged: Option<&Logged>) -> Runtime {
-    let dispatch = logged.map(Logged::dispatch);
+pub(crate) fn runtime(workers: usize, logged: Option<&Dispatch>) -> Runtime {
+    let dispatch = logged.cloned();
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(workers)
         .on_thread_start(move || {
@@ -856,7 +859,7 @@ impl Coordinator {
             retry.backoff.initial = SignedDuration::ZERO;
             retry.backoff.max = SignedDuration::ZERO;
         }
-        let logged = self.logged.clone();
+        let logged = self.listener();
         let snapshots = self.snapshots.clone();
         let suspend_after = self.suspend_after;
         let max_hops = self.max_hops;
@@ -888,6 +891,11 @@ impl Coordinator {
                 let Report::Served { report, .. } = report;
                 told(report);
             });
+        let builder = match self.traced {
+            Some(_) => builder.traces(Arc::new(OpenTelemetry)),
+            None => builder,
+        };
+        let hosted = self.hosted();
         let builder = match snapshots {
             Some(policy) => builder.snapshot_policy(policy),
             None => builder,
@@ -986,7 +994,7 @@ impl Coordinator {
 
     /// [`Coordinator::copy`], or why its store does not open.
     fn opened(&mut self) -> Result<Running, StoreError> {
-        let runtime = runtime(2, Some(&self.logged));
+        let runtime = runtime(2, Some(&self.listener()));
         let halted = Arc::<AtomicBool>::default();
         let living = Arc::<AtomicUsize>::default();
         let built = self.built(&runtime, &halted, &living)?;
@@ -1025,10 +1033,10 @@ impl Coordinator {
 
     /// `input` sent to the App, its answer not awaited.
     pub(crate) fn begun(&mut self, input: Input) -> UnderWay {
-        let logged = self.logged.clone();
+        let logged = self.listener();
         let running = self.started();
         let call = called(Arc::clone(&running.app), input);
-        running.begin(async move { logged.during(call).await })
+        running.begin(async move { call.with_subscriber(logged).await })
     }
 
     /// `input` sent to the App, whose business logic hangs on it, so that `hold`
@@ -1049,14 +1057,14 @@ impl Coordinator {
         if let Some(hold) = self.hosted().next_hangs.take() {
             return self.hung(input, (&hold, 1));
         }
-        let logged = self.logged.clone();
+        let logged = self.listener();
         let refused = self.snapshot_refused.take();
         let running = self.started();
         if let Some(refused) = refused {
             running.store.fail_snapshot_write_with(1, refused);
         }
         let call = called(Arc::clone(&running.app), input.clone());
-        let answer = running.block_on("the call", logged.during(call));
+        let answer = running.block_on("the call", call.with_subscriber(logged));
         self.handled.push((input, answer));
         self.settled();
     }
@@ -1068,11 +1076,11 @@ impl Coordinator {
     /// it does.
     fn outlasted(&mut self, book: CommandBook, handlers: &[String], slow: &str) -> Synced {
         let stream = book.cover.clone().expect("a stream");
-        let logged = self.logged.clone();
+        let logged = self.listener();
         let app = Arc::clone(&self.started().app);
         let (beside, sent) = (Arc::clone(&app), book.clone());
         let named = handlers.to_vec();
-        let call = async move { logged.during(app.handle_sync(book, &named)).await };
+        let call = async move { app.handle_sync(book, &named).with_subscriber(logged).await };
         let call = self.hosted().running().begin(call);
         until("the command is recorded", || {
             !self.pages(&stream).is_empty()
@@ -1116,7 +1124,7 @@ impl Coordinator {
 
     /// [`Coordinator::synced_on_app`], answered with no time passing.
     fn synced_at_once(&mut self, input: &Input, projectors: &[String]) -> Synced {
-        let logged = self.logged.clone();
+        let logged = self.listener();
         let running = self.started();
         let app = &running.app;
         let call = async {
@@ -1127,7 +1135,7 @@ impl Coordinator {
                 }
             }
         };
-        running.block_on("the call", logged.during(call))
+        running.block_on("the call", call.with_subscriber(logged))
     }
 
     /// Every handler has done what it was told of, unless one hangs or is

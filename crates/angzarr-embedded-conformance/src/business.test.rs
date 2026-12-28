@@ -29,6 +29,7 @@ use crate::tests::clock::ManualClock;
 use crate::tests::hold::Hold;
 use crate::tests::library;
 use crate::tests::policy::{bare, locked};
+use crate::tests::world::Waits;
 
 /// Another write that lands while a delivery is decided: after the
 /// stream was loaded, before the command is written.
@@ -192,6 +193,10 @@ pub(crate) struct Answer {
     pub(crate) stall: bool,
     /// Never answered: business code crashes, its process living on.
     pub(crate) crashes: bool,
+    /// A step that business code traces itself.
+    pub(crate) traces: bool,
+    /// How long business code is at work, on the clock it passes on.
+    pub(crate) works: Option<(Arc<Waits>, Duration)>,
 }
 
 /// The router's refusal of a command of a type no handler takes:
@@ -761,6 +766,12 @@ impl Process {
         }
         let answer = business.answer(n);
         assert!(!answer.crashes, "business code crashes here");
+        if answer.traces {
+            tracing::info_span!("price the basket").in_scope(|| ());
+        }
+        if let Some((clock, span)) = &answer.works {
+            clock.passes(*span);
+        }
         if answer.stall {
             std::future::pending::<()>().await;
         }

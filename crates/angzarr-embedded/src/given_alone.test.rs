@@ -429,6 +429,7 @@ impl Feed for Broker {
             stream: StreamKey::try_from(&cover("account", n)).expect("a stream"),
             head: 1,
             pages: Vec::new(),
+            trace: None,
             ticket: Some(n),
         }))
     }

@@ -18,7 +18,7 @@ use angzarr_proto_transport_distributed::v1::event_stream_service_server::{
 };
 use angzarr_proto_transport_distributed::v1::{
     query, subscribe_request, subscribe_response, AggregateFrom, Connected, ListStreamsRequest,
-    Query, SequenceRange, StreamHead, SubscribeRequest, SubscribeResponse,
+    Query, SequenceRange, StreamHead, SubscribeRequest, SubscribeResponse, TraceContext,
 };
 use tonic::codegen::tokio_stream::{self, Stream, StreamExt};
 use tonic::transport::server::TcpIncoming;
@@ -64,6 +64,8 @@ struct Held {
     script: VecDeque<(Vec<EventBook>, Then)>,
     withheld: Option<u64>,
     asked: Vec<Asked>,
+    /// The trace beside every book that a subscriber is sent.
+    trace: Option<TraceContext>,
 }
 
 /// The writer: what it holds and what it was asked, shared with its server.
@@ -88,6 +90,14 @@ impl Writer {
     /// `then`.
     pub fn answers(&self, books: Vec<EventBook>, then: Then) {
         self.held.lock().unwrap().script.push_back((books, then));
+    }
+
+    /// Every book that a subscriber is sent from now on has `trace` beside it.
+    pub fn traces(&self, trace: &angzarr_ports::trace::TraceContext) {
+        self.held.lock().unwrap().trace = Some(TraceContext {
+            traceparent: trace.traceparent.clone(),
+            tracestate: trace.tracestate.clone(),
+        });
     }
 
     /// Everything asked so far, bearers apart.
@@ -253,9 +263,15 @@ impl EventStreamService for Writer {
             (_, Then::Refuse) => Err(Status::permission_denied("no longer yours")),
             (books, then) => {
                 let connected = subscribe_response::What::Connected(Connected {});
-                let books = books.into_iter().map(subscribe_response::What::Events);
+                let connected = SubscribeResponse {
+                    what: Some(connected),
+                    trace: None,
+                };
+                let books = books.into_iter().map(|book| SubscribeResponse {
+                    trace: self.held.lock().unwrap().trace.clone(),
+                    what: Some(subscribe_response::What::Events(book)),
+                });
                 let answers = std::iter::once(connected).chain(books);
-                let answers = answers.map(|what| SubscribeResponse { what: Some(what) });
                 Ok(Response::new(answering(answers.collect(), then)))
             }
         }

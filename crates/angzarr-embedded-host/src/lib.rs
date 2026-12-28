@@ -187,6 +187,10 @@ pub(crate) mod hooks;
 pub(crate) mod served;
 
 #[cfg(test)]
+#[path = "../../angzarr-ports/src/traced.test.rs"]
+pub(crate) mod traced;
+
+#[cfg(test)]
 #[path = "forwarding.test.rs"]
 mod forwarding;
 

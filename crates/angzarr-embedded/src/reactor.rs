@@ -62,6 +62,8 @@ use super::markup::{PolicyContext, Received};
 use super::misconfigured::Misconfigured;
 use super::policy::{or_no_callback, Refused};
 use super::starts::Acting;
+use super::trace_steps;
+use angzarr_ports::trace::{Traces, Untraced};
 
 /// What a reactor's function reads beside its event or its refusal: all that a
 /// policy's reads ([`PolicyContext`]), and the key ([`ReactorContext::key`]).
@@ -242,10 +244,15 @@ impl Reacting {
     /// failure is the verdict's own, its class kept, but for a reactor that
     /// has no `Verdict`: its bug, naming the call. A verdict left unset, and
     /// outputs beside a DELIVER, are the reactor's bug ([`verdict_invalid`]).
-    async fn judged(&self, cause: Cause) -> Result<Option<Vec<cpb::Output>>, CodedError> {
+    async fn judged(
+        &self,
+        cause: Cause,
+        traces: &dyn Traces,
+    ) -> Result<Option<Vec<cpb::Output>>, CodedError> {
         use cpb::ReactorVerdict::{Deliver, Skip};
         let request = cpb::VerdictRequest { cause: Some(cause) };
-        let answer = self.verdict.verdict(&request, Deadline::NONE).await;
+        let answer = self.verdict.verdict(&request, Deadline::NONE);
+        let answer = trace_steps::sent(traces, answer).await;
         let answer =
             answer.map_err(|error| error.of_required(cpb::reactor_service_calls::VERDICT))?;
         match answer.verdict() {
@@ -263,7 +270,7 @@ impl PolicyService for Reacting {
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::ReactResponse, CodedError>> {
         Box::pin(async move {
-            let outputs = self.reacted(req, None).await?.outputs;
+            let outputs = self.reacted(req, (&Untraced, None)).await?.outputs;
             Ok(cpb::ReactResponse { outputs })
         })
     }
@@ -273,7 +280,7 @@ impl PolicyService for Reacting {
         req: &'a RefusedCommand,
         _deadline: Deadline,
     ) -> BoxFuture<'a, Result<cpb::HandleRefusalResponse, CodedError>> {
-        Box::pin(self.refused(req, None))
+        Box::pin(self.refused(req, (&Untraced, None)))
     }
 }
 
@@ -291,20 +298,23 @@ impl Reacting {
     pub(crate) async fn reacted(
         &self,
         req: &cpb::ReactRequest,
-        acting: Option<&Acting>,
+        (traces, acting): (&dyn Traces, Option<&Acting>),
     ) -> Result<Reaction, CodedError> {
         angzarr_router::known_edition([req.events.as_ref().and_then(|b| b.cover.as_ref())])?;
         let trigger = cpb::ReactorTrigger {
             key: trigger_key(req.events.as_ref(), &self.name),
             trigger: req.events.clone(),
         };
-        let skipped = self.judged(Cause::Trigger(trigger.clone())).await?;
+        let of = (&*self.name, req.events.as_ref());
+        let verdict = self.judged(Cause::Trigger(trigger.clone()), traces);
+        let skipped = trace_steps::judged(of, verdict).await?;
         let already_done = skipped.is_some();
         let outputs = match skipped {
             Some(outputs) => outputs,
             None => {
-                let effect = self.effects.react(&trigger, Deadline::NONE);
-                acted(acting, effect).await?.outputs
+                let act = self.effects.react(&trigger, Deadline::NONE);
+                let act = trace_steps::acted(of, trace_steps::sent(traces, act));
+                acted(acting, act).await?.outputs
             }
         };
         Ok(Reaction {
@@ -320,7 +330,7 @@ impl Reacting {
     pub(crate) async fn refused(
         &self,
         req: &RefusedCommand,
-        acting: Option<&Acting>,
+        (traces, acting): (&dyn Traces, Option<&Acting>),
     ) -> Result<cpb::HandleRefusalResponse, CodedError> {
         let command = req.command.as_ref().and_then(|book| book.cover.as_ref());
         let trigger = req.trigger.as_ref().and_then(|book| book.cover.as_ref());
@@ -329,10 +339,13 @@ impl Reacting {
             key: refusal_key(req, &self.name),
             refusal: Some(req.clone()),
         };
-        match self.judged(Cause::Refusal(refusal.clone())).await? {
+        let of = (&*self.name, req.trigger.as_ref());
+        let verdict = self.judged(Cause::Refusal(refusal.clone()), traces);
+        match trace_steps::judged(of, verdict).await? {
             None => {
-                let effect = self.effects.handle_refusal(&refusal, Deadline::NONE);
-                acted(acting, effect).await.map_err(|error| {
+                let act = self.effects.handle_refusal(&refusal, Deadline::NONE);
+                let act = trace_steps::acted(of, trace_steps::sent(traces, act));
+                acted(acting, act).await.map_err(|error| {
                     let callback = cpb::reactor_service_calls::HANDLE_REFUSAL;
                     or_no_callback(error, callback, req)
                 })

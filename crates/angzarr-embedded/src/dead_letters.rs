@@ -47,10 +47,13 @@ use crate::error::cover_text;
 use crate::handle::catch_up::{ended, stopped};
 use crate::log;
 use crate::route::spec_coded;
+use crate::trace_steps;
 use crate::{
     CodedError, DeadLetterStore, EventStore, Kernel, Letter, LetterId, Store, StoreError,
     StreamRef, WireTime,
 };
+use angzarr_ports::trace::Untraced;
+use tracing::Instrument as _;
 
 /// How many dead letters a page holds unless fewer are asked for, and at most: each
 /// holds its event whole.
@@ -203,7 +206,11 @@ impl Kernel {
         P: Deref,
         P::Target: Store + DeadLetterStore + Sized,
     {
-        let mut act = log::Act::asked(log::PUT_BACK, asked_for(which.as_ref()));
+        let mut act = log::Act::asked(
+            &**self.settings().traced_by(),
+            log::PUT_BACK,
+            asked_for(which.as_ref()),
+        );
         match all_named(&*store, which.as_ref()).await {
             Ok(letters) => {
                 act.of(letters.len());
@@ -243,7 +250,11 @@ impl Kernel {
             kernel: self.clone(),
             store,
         };
-        let outcome = trying.tried(&letter).await?;
+        // Nobody asked: a trace begins here.
+        let traces = &**self.settings().traced_by();
+        let of = (&*letter.handler, &letter.stream);
+        let step = trace_steps::apart(traces, log::PUT_BACK, of, None);
+        let outcome = trying.tried(&letter).instrument(step).await?;
         if let Some(outcome) = handed_out(&outcome) {
             log::put_back_by_age(&letter.handler, &letter.stream, letter.sequence, outcome);
         }
@@ -275,7 +286,7 @@ fn handed_out(outcome: &Outcome) -> Option<&'static str> {
 /// store's that could not be opened: logged as every act is.
 pub fn put_back_unopened(which: Option<&Which>, cause: StoreError) -> CodedError {
     let refused = unavailable(cause);
-    log::Act::asked(log::PUT_BACK, asked_for(which)).failed(&refused.key);
+    log::Act::asked(&Untraced, log::PUT_BACK, asked_for(which)).failed(&refused.key);
     refused
 }
 
@@ -304,7 +315,8 @@ where
             return None;
         };
         let id = letter.id.0;
-        let outcome = match self.trying.tried(letter).await {
+        let tried = self.trying.tried(letter).instrument(self.act.step());
+        let outcome = match tried.await {
             Ok(outcome) => outcome,
             Err(error) => return Some(Err(self.ends(error))),
         };

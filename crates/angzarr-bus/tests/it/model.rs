@@ -11,6 +11,7 @@ use std::time::Duration;
 use angzarr_bus::contract::Broker;
 use angzarr_bus::event_hub::{Answer, Brought, Feed, Notice, Prefetch, StreamKey, Unreadable};
 use angzarr_bus::{Scope, Time};
+use angzarr_ports::trace::{taken, TraceContext};
 use angzarr_ports::{BoxFuture, SignedDuration, StoreError, Timestamp};
 use angzarr_proto::time::TimeLimit;
 use angzarr_proto::v1::{Cover, EventPage};
@@ -26,6 +27,9 @@ pub enum Flaw {
     /// A message does not carry its event, or loses it when it comes again.
     Hollow,
     HollowAgain,
+    /// A message loses its trace, or has it no more when it comes again.
+    Traceless,
+    TracelessAgain,
     /// A message asks for no answer.
     NoTicket,
     /// What is asked for again comes at once, or never.
@@ -67,6 +71,7 @@ struct Message {
     sequence: u64,
     /// None where it is damaged.
     page: Option<EventPage>,
+    trace: Option<Arc<TraceContext>>,
     /// The copy that has it.
     with: Option<u64>,
     deliveries: u32,
@@ -106,6 +111,7 @@ impl Shared {
     }
 
     fn put(&self, stream: &Cover, sequence: u64, page: Option<EventPage>) {
+        let trace = taken();
         let mut state = self.state();
         let copies = match self.has(Flaw::Broadcast) {
             true => state.copies.iter().copied().map(Some).collect(),
@@ -118,6 +124,7 @@ impl Shared {
                 stream: StreamKey::try_from(stream).expect("a stream"),
                 sequence,
                 page: page.clone(),
+                trace: trace.clone(),
                 with,
                 deliveries: 0,
                 given_back: None,
@@ -279,6 +286,8 @@ impl Copy {
         let hollow = has(Flaw::Hollow) || (has(Flaw::HollowAgain) && !first);
         let (stream, sequence) = (message.stream.clone(), message.sequence);
         let page = message.page.clone();
+        let loses = has(Flaw::Traceless) || (has(Flaw::TracelessAgain) && !first);
+        let trace = message.trace.clone().filter(|_| !loses);
         state.turn += 1;
         if has(Flaw::SentIsDone) || dropped {
             state.messages.remove(&number);
@@ -288,6 +297,7 @@ impl Copy {
                 stream: stream.clone(),
                 head: sequence + 1,
                 pages,
+                trace: trace.clone(),
                 ticket: (!has(Flaw::NoTicket)).then_some(number),
             })
         };

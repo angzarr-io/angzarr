@@ -32,6 +32,7 @@ use angzarr_bus::event_hub::{
     positions_of, Book, Handled, Handler, Positions, Publisher, StreamKey,
 };
 use angzarr_bus::Publish;
+use angzarr_ports::trace::{brought, taken};
 use angzarr_ports::{BoxFuture, EventStore, MaybeSend, MaybeSync, PositionStore, StoreError};
 use angzarr_router::error::{Code, CodedError};
 use coded_diagnostic::{Diagnostic, Report};
@@ -111,9 +112,11 @@ impl Publish for Outlet {
         stream: &'a Cover,
         pages: &'a [EventPage],
     ) -> Result<(), Report> {
+        // The broker's, and not an upcaster's.
+        let trace = taken();
         let pages = self.present(stream, pages).await;
-        let published = self.to.publish_committed(stream, &pages).await;
-        published.map_err(|failure| {
+        let published = self.to.publish_committed(stream, &pages);
+        brought(trace, published).await.map_err(|failure| {
             let metrics = self.kernel.measured_by();
             metrics.publish_failed(&stream.aggregate, failure.code());
             Report::of(&*failure)
@@ -165,6 +168,10 @@ impl Handler for Publishing {
 
     fn takes_books(&self) -> bool {
         self.publisher.takes_books()
+    }
+
+    fn traces(&self) -> bool {
+        self.kernel.settings().traced_by().is_on()
     }
 
     fn paused<'a>(&'a self, stream: &'a StreamKey) -> BoxFuture<'a, Result<bool, StoreError>> {

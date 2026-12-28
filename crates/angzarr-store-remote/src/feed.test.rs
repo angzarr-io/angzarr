@@ -5,6 +5,7 @@ use std::convert::Infallible;
 use angzarr_bus::event_hub::{Brought, Feed, Notice, StreamKey};
 use angzarr_bus::Scope;
 use angzarr_ports::contract::page;
+use angzarr_ports::trace::TraceContext;
 use angzarr_ports::EventRead as _;
 use angzarr_proto::v1::{event_page, Cover, EventBook, Sequence, Uuid};
 use angzarr_proto_transport_distributed::v1::AggregateFrom;
@@ -200,4 +201,21 @@ async fn an_event_of_ten_mebibytes_is_told_of_and_read() {
     let stream = angzarr_ports::StreamRef::try_from(&of).unwrap();
     let read = store.read(stream, 0, None);
     assert!(read.await.expect("read").pages == large.pages, "read");
+}
+
+/// Why (the owner's ruling 631): the events of one commit stand at their handler in the
+/// trace of the command that recorded them, which the writer sends beside them.
+#[tokio::test]
+async fn a_book_is_told_of_with_the_trace_beside_it() {
+    let writer = Writer::default();
+    let trace = TraceContext {
+        traceparent: "00-aa-bb-01".to_string(),
+        tracestate: "a=b".to_string(),
+    };
+    writer.traces(&trace);
+    writer.answers(vec![book(session(1), 0..1)], Then::Hold);
+    let store = writer.serve().await;
+    let feed = SubscribeFeed::open(&store, &Scope::aggregate("session")).await;
+    let notice = noticed(&feed.expect("subscribed")).await;
+    assert_eq!(notice.trace.as_deref(), Some(&trace));
 }
