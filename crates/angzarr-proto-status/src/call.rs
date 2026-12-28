@@ -24,8 +24,16 @@
 //!   method it does not have, names the call ([`CodedError::missing`]).
 //!
 //! A stream of one thing goes out in its parts and is closed; [`one`] and
-//! [`whole`] take it at the other end, where nothing of one that broke off is
-//! handed on.
+//! [`whole`] take it at the other end, where nothing of one that broke off with
+//! its connection is handed on.
+//!
+//! One that its client cancelled while the connection stands looks closed there:
+//! hyper says that it was cancelled, and tonic's `Streaming` of a request makes
+//! the end of the stream of that. So the service is asked with what had come, a
+//! history whose input had not come being refused as ever, unless hyper has let
+//! go of the call before. A command that had come may be decided, and an upcaster
+//! may be given a part of a load. Its answer reaches nobody: its caller gave up,
+//! which is all that anybody goes by, so nothing is recorded of it.
 //!
 //! What either end sends is encoded before it is handed to the connection
 //! ([`measure`]).
@@ -219,7 +227,8 @@ pub async fn every<T>(answer: Result<Response<Streaming<T>>, Status>) -> Result<
     all(answer?.into_inner()).await
 }
 
-/// Every message of `stream`, up to its close.
+/// Every message of `stream`, up to its close, or its client's cancel (the
+/// module's docs).
 async fn all<T>(mut stream: Streaming<T>) -> Result<Vec<T>, Status> {
     let mut messages = Vec::new();
     while let Some(message) = stream.message().await? {

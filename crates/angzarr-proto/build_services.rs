@@ -23,9 +23,9 @@
 //!
 //! A call that is a stream in the spec for one thing has a method as any other
 //! has: the thing whole in, one message or a list ([`GATHERED`]). Its parts are
-//! the gRPC side's, which sends them, takes nothing of a stream that ends
-//! without its close, and says of one that broke off whether anything had been
-//! sent (angzarr-proto-status).
+//! the gRPC side's, which sends them, takes nothing of a stream that broke
+//! off with its connection, and says of one that broke off whether anything had
+//! been sent (angzarr-proto-status).
 //!
 //! A call marked deprecated has no method: a client never makes it, and a
 //! server answers it UNIMPLEMENTED. A service with a stream that stays open
