@@ -54,8 +54,24 @@ A command, a fact and a refusal stand in the package of their aggregate: togethe
 stand elsewhere, so that it can change without a new version of the commands. So may an event, and any type that a
 message holds: a package may hold types alone. A fact that any aggregate may take, such
 as the scheduler's, names no aggregate. It stands in its sender's package, and each aggregate that takes it lists it
-among its facts. It says nothing of what an aggregate records, so it is answered only with events that a command or fact of
-that aggregate's own emits.
+among its facts. The fact says nothing of what an aggregate records, so the aggregate does, in a message that it nests under
+the fact's name:
+
+```proto
+message Order {
+  option (io.angzarr.v1.component) = { component_name: "order" aggregate: {aggregate: "order"} };
+  message Takes {
+    PlaceOrder place_order = 1;
+    io.angzarr.scheduler.v1.RecordAlarm record_alarm = 2;
+  }
+  message RecordAlarm {
+    message Emits { OrderCancelled order_cancelled = 1; }
+  }
+}
+```
+
+These are the only events that the fact is answered with. One for which nothing is recorded has an empty `Emits`; one of which
+nothing is said is refused, and the build shows the line to add. So are two facts of one name in one aggregate.
 
 An aggregate's name holds only ASCII letters, digits, `-` and `_`, and starts with a letter.
 

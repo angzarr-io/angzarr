@@ -208,6 +208,24 @@ fn manifest_dir() -> PathBuf {
         .unwrap_or_default()
 }
 
+/// What to do about `refused`, where the spec's message for it says no more than
+/// what is wrong, or says it without the lines to write.
+fn what_to_do(refused: &angzarr_codegen::CodegenError) -> Option<coded_diagnostic::Report> {
+    use angzarr_codegen::{CodegenError, MarkupError};
+    if let CodegenError::Markup(MarkupError::FactEventsUndeclared { type_name, .. }) = refused {
+        return Some(fact_events(type_name));
+    }
+    let unmapped = AngzarrReason::WellKnownTypeUnmapped.as_str_name();
+    (refused.code() == unmapped).then(wire_only)
+}
+
+/// The lines that say which events an aggregate records for `fact`.
+fn fact_events(fact: &str) -> coded_diagnostic::Report {
+    let name = fact.rsplit('.').next().unwrap_or(fact);
+    let lines = format!("message {name} {{ message Emits {{ }} }}");
+    coded_diagnostic::Report::new(code!("fact-events")).arg("lines", lines)
+}
+
 /// What to do with a message that holds what has no domain type.
 fn wire_only() -> coded_diagnostic::Report {
     coded_diagnostic::Report::new(code!("no-domain-type"))
@@ -1082,10 +1100,10 @@ impl fmt::Debug for BuildError {
         match self {
             BuildError::Codegen(error) => {
                 fmt::Display::fmt(&English(catalog_of(error), error), f)?;
-                if error.code() == AngzarrReason::WellKnownTypeUnmapped.as_str_name() {
-                    write!(f, ". {}", English(EN_US.1, &wire_only()))?;
+                match what_to_do(error) {
+                    Some(advice) => write!(f, ". {}", English(EN_US.1, &advice)),
+                    None => Ok(()),
                 }
-                Ok(())
             }
             _ => fmt::Display::fmt(&English(EN_US.1, self), f),
         }
@@ -1191,6 +1209,7 @@ pub fn diagnostic_samples() -> Vec<Box<dyn Diagnostic>> {
     ))));
     samples.push(Box::new(reactor_left_out("x")));
     samples.push(Box::new(wire_only()));
+    samples.push(Box::new(fact_events("x")));
     samples
 }
 

@@ -40,7 +40,7 @@ def record_alarm(self, fact: RecordAlarm, state: OrderState):
     return []                                       # an old alarm: nothing is recorded
 ```
 
-`OrderCancelled` is also emitted by a command or a fact of the order's own, since `RecordAlarm` names no events (Code generation).
+The order declares, beside `Takes`, that it records `OrderCancelled` for a `RecordAlarm`, which names no events itself (Code generation).
 
 **The name is a constant** that the policy and the aggregate share. Written twice, one misspelling would let the alarm fire and
 never be recognised.

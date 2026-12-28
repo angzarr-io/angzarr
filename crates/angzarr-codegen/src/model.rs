@@ -105,8 +105,8 @@ impl ComponentKind {
 pub(crate) struct Input {
     pub message: MessageDescriptor,
     /// The events it may record (its Emits; decision 14.146), empty meaning
-    /// none; for a fact that any aggregate may take (component-options.md
-    /// section 7), every event of its aggregate.
+    /// none; for a fact of another package, those its aggregate declares for it
+    /// (component-options.md section 7).
     pub emits: Vec<MessageDescriptor>,
     /// Its typed refusals; always empty for a fact.
     pub refuses: Vec<MessageDescriptor>,

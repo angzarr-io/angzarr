@@ -433,15 +433,41 @@ fn returns_a_list_or_fails(w: &mut Generator, message: String) {
 
 /// Neither the emits enum nor the handler's failure has a place for `other`.
 #[then(
-    regex = r#"^one that answers with (?:the refusal )?"([^"]+)"(?:, another event of the component,)? does not compile$"#
+    regex = r#"^one that answers with (?:the refusal )?"([^"]+)"(?:, another event of (?:the component|"\w+"),)? does not compile$"#
 )]
 fn answer_does_not_compile(w: &mut Generator, other: String) {
     let message = w.handler.clone().expect("the handler's input");
     let file = domain(w);
-    let emits = variants(&file, &format!("{message}Emits"));
+    let answer = (w.answer.clone()).unwrap_or_else(|| format!("{message}Emits"));
+    let emits = variants(&file, &answer);
     assert!(!emits.contains(&short(&other).to_string()), "{emits:?}");
     let returns = text(&handler(&file, &snake(&message)).sig.output);
     assert!(!returns.contains(short(&other)), "{returns}");
+}
+
+/// C-2453: the answer of `aggregate` to a fact that any aggregate may take is
+/// its own type, of the one event that it declares.
+#[then(
+    regex = r#"^the (\w+) handler of "(\w+)" returns a list of (\w+) events, which may be empty$"#
+)]
+fn returns_a_list_of(w: &mut Generator, message: String, aggregate: String, event: String) {
+    let marker = w.named(&aggregate);
+    let file = domain(w);
+    let answer = format!("{}{message}Emits", short(&marker));
+    let handler = trait_methods(&interface(&file, short(&marker)))
+        .into_iter()
+        .find(|f| f.sig.ident == snake(&message))
+        .expect("a handler of the fact")
+        .clone();
+    assert_eq!(text(&handler.sig.output), format!("->Result<{answer},Bug>"));
+    let mut offered = variants(&file, &answer);
+    offered.retain(|variant| variant != "AndEnd");
+    assert_eq!(offered, [event, "Each".to_string()]);
+    let source = w.interfaces().domain.replace([' ', '\n'], "");
+    let none = format!("pubfnnone()->Self{{{answer}::Each(Vec::new())}}");
+    assert!(source.contains(&none), "{none}");
+    w.handler = Some(message);
+    w.answer = Some(answer);
 }
 
 // ---- C-1047: a command's refuses, at its handler and at its callers

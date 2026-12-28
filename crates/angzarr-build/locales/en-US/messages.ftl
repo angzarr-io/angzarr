@@ -16,6 +16,7 @@ no-protos = there is no .proto file below { $path }: put the crate's protos ther
 package-in-two-crates = the types of the package { $package } are in two crates, { $first } and { $second }: give the protos of one another package, or say in build.rs which crate to take them from (angzarr_build::Generation::package)
 no-package = { $proto } names no package: write one below its syntax line, such as `package shop.v1;`, by which others name its types
 no-domain-type = Where messages like this need no business logic, build.rs generates their Protobuf types alone (angzarr_build::Generation::new().wire_only().generate()); beside an aggregate, that takes a crate of their own
+fact-events = The lines to add: { $lines }, with each event between the inner braces as a field, such as OrderCancelled order_cancelled = 1;
 proto-of-nobody = { $proto } is imported, but no crate has its types: add the crate that generates it to [dependencies], and to that crate's Cargo.toml a `links` key, by which Cargo hands its protos on; or name in build.rs the directory it is in (angzarr_build::Generation::include) and, unless it is to be generated here (proto), the crate its types are in (package)
 not-declared = build.rs names the component { $name }, but its protos declare none of that name
 buf = buf generate failed: { $ext_err_txt }

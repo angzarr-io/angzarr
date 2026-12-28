@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use prost_reflect::MessageDescriptor;
 
 use super::declared::{
-    COMMUTES_WITH, EMITS, Marker, Markup, REFUSES, only_words, unresolved, used, word,
+    COMMUTES_WITH, EMITS, Marker, Markup, REFUSES, fact_events, only_words, unresolved, used, word,
 };
 use super::{Component, ComponentKind, DELETE_STREAM, ENDS, Input};
 use crate::error::MarkupError;
@@ -52,13 +52,12 @@ pub(super) fn read<'a>(
     one_name_each(&markers)?;
     let inputs = taken(markup, &markers)?;
     let owners = owners(&markers, &inputs)?;
-    let mut declarations = Declarations {
+    let declarations = Declarations {
         markup,
         markers,
         inputs,
         owners,
     };
-    declarations.shared_facts();
     for message in messages {
         if declarations.owners.contains_key(message.full_name()) {
             only_words(message, &[COMMUTES_WITH], &used)?;
@@ -113,16 +112,20 @@ fn taken(markup: &Markup, markers: &[Marker]) -> Result<Vec<Vec<Input>>, MarkupE
 }
 
 /// The input `message` is to the aggregate `marker`: declared in its package,
-/// but for a fact that names no events; its refusals too.
+/// but for a fact that names no events, whose events the marker names itself;
+/// its refusals too.
 fn input(
     markup: &Markup,
     marker: &Marker,
     message: &MessageDescriptor,
 ) -> Result<Input, MarkupError> {
     let fact = markup.is_fact(message);
-    let emits = word(message, EMITS)?;
+    let mut emits = word(message, EMITS)?;
     if !fact || !emits.is_empty() {
         in_package(message, marker)?;
+    }
+    if message.package_name() != marker.message.package_name() {
+        emits = fact_events(&marker.message, message)?;
     }
     let refuses = match fact {
         true => Vec::new(),
@@ -182,19 +185,6 @@ fn owners(
 }
 
 impl Declarations<'_> {
-    /// A fact that any aggregate may take is answered with any event of the
-    /// one that takes it (section 7).
-    fn shared_facts(&mut self) {
-        let mut inputs = std::mem::take(&mut self.inputs);
-        for taken in &mut inputs {
-            let events = events(taken);
-            for input in (taken.iter_mut()).filter(|input| self.any_may_take(&input.message)) {
-                input.emits.clone_from(&events);
-            }
-        }
-        self.inputs = inputs;
-    }
-
     /// The component each marker of `files` declares, in the order of the
     /// set, with the rules that bind a component generated here. `files` is
     /// `None` for a reading of the whole set, whose handlers are references:

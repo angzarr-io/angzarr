@@ -36,6 +36,9 @@ pub struct Generator {
     pub marked: Option<(String, String)>,
     /// The input whose handler a scenario checked last, by short name.
     pub handler: Option<String>,
+    /// The type of that handler's answer, where a scenario checked it by its
+    /// aggregate.
+    pub answer: Option<String>,
     /// What a scenario's author wrote no function for, in its words.
     pub unwritten: Option<String>,
 }

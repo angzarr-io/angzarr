@@ -151,8 +151,8 @@ for answer, event in (
 
 /// A fact that any aggregate may take names no aggregate, so its sender must
 /// (`send_to_any`): it is a `SharedFact`, never a `Sendable` of the aggregate
-/// that happens to take it here. What it records is that aggregate's own
-/// choice, since another taker records other events.
+/// that happens to take it here. What it records is the one event that this
+/// aggregate declares for it, since another taker records other events.
 #[test]
 fn a_shared_fact_is_its_senders_to_address() {
     let notes = layer("handled.notes.v1");
@@ -162,7 +162,7 @@ fn a_shared_fact_is_its_senders_to_address() {
     for expected in [
         "impl::angzarr_embedded::markup::Sends<crate::domain::notes::RecordNote>\
          forOrderJournalPolicySends{}",
-        "pubenumJournalRecordNoteEmits{JournalOpened(JournalOpened)",
+        "pubenumJournalRecordNoteEmits{NoteRecorded(NoteRecorded),Each(",
     ] {
         assert!(domain.contains(expected), "{expected}:\n{domain}");
     }

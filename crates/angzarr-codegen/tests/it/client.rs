@@ -60,6 +60,11 @@ message Shelf {{
     alarms.v1.Ring ring = 2;
     {also} also = 3;
   }}
+  message Ring {{
+    message Emits {{
+      Stocked stocked = 1;
+    }}
+  }}
 }}
 
 message Clerk {{

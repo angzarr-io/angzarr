@@ -24,8 +24,8 @@ use angzarr_scheduler_shop_app::default_order::DefaultOrder;
 use angzarr_scheduler_shop_app::default_payment::DefaultPayment;
 use angzarr_scheduler_shop_app::default_returns::DefaultReturns;
 use angzarr_scheduler_shop_app::domain::{
-    self as shop, Bug, Context, ExpirePayment, ExpirePaymentEmits, Failed, Payment, PaymentExpired,
-    PaymentRecordAlarmEmits, PlaceOrder, RecordAlarm, Unrefusable,
+    self as shop, Bug, Context, Payment, PaymentExpired, PaymentRecordAlarmEmits, PlaceOrder,
+    RecordAlarm,
 };
 use angzarr_store_sqlite::sqlx::SqlitePool;
 use angzarr_store_sqlite::sqlx::sqlite::SqliteConnectOptions;
@@ -50,14 +50,6 @@ enum Has {
 struct Away;
 
 impl Payment for Away {
-    fn expire_payment(
-        &self,
-        _: &ExpirePayment,
-        _: &Context,
-    ) -> Result<ExpirePaymentEmits<Self>, Failed<Unrefusable>> {
-        Err(away().into())
-    }
-
     fn record_alarm(&self, _: &RecordAlarm, _: &Context) -> Result<PaymentRecordAlarmEmits, Bug> {
         Err(away())
     }

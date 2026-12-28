@@ -20,6 +20,9 @@ pub enum MarkupError {
     /// neither a command nor a fact, or a command that another aggregate
     /// takes; in Keeps, a second field.
     Misplaced { message: String, type_name: String },
+    /// An aggregate (`message`, its declaration) that takes a fact of another
+    /// package (`type_name`) and does not say which events it records for it.
+    FactEventsUndeclared { message: String, type_name: String },
     /// A `(root)` field no root can be derived from: neither a `string`
     /// nor an `io.angzarr.v1.UUID`, or repeated, a map or a oneof member
     /// (decision 14.150).
@@ -113,6 +116,7 @@ impl MarkupError {
         use MarkupError as E;
         Some(match self {
             E::Misplaced { .. } => K::TypeReferenceUnresolved,
+            E::FactEventsUndeclared { .. } => K::FactEventsUndeclared,
             E::RootFieldType { .. } | E::RootOnNonInput { .. } | E::TwoRootFields { .. } => {
                 K::RootFieldUnusable
             }
@@ -166,7 +170,8 @@ impl MarkupError {
     fn values(&self) -> Vec<&String> {
         use MarkupError as E;
         match self {
-            E::Misplaced { message, type_name } => vec![message, type_name],
+            E::Misplaced { message, type_name }
+            | E::FactEventsUndeclared { message, type_name } => vec![message, type_name],
             E::RootFieldType { message, field }
             | E::RootOnNonInput { message, field }
             | E::IdPartOnNonFact { message, field }
@@ -264,6 +269,10 @@ fn message_samples() -> Vec<MarkupError> {
     use MarkupError as E;
     vec![
         E::Misplaced {
+            message: text("message"),
+            type_name: text("type_name"),
+        },
+        E::FactEventsUndeclared {
             message: text("message"),
             type_name: text("type_name"),
         },

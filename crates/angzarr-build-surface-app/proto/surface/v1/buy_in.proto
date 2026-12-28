@@ -18,6 +18,11 @@ message BuyIn {
     BuyInExpired buy_in_expired = 3;
     surface.alarms.v1.RecordAlarm record_alarm = 4;
   }
+  message RecordAlarm {
+    message Emits {
+      BuyInFailed buy_in_failed = 1;
+    }
+  }
 }
 
 message StartBuyIn {

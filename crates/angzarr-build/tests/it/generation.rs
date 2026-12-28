@@ -486,6 +486,35 @@ fn json_is_generated_when_asked_for() {
     assert!(json.source.contains(written), "{}", json.source);
 }
 
+/// Why: an author who takes the scheduler's alarm for the first time has never seen the
+/// lines that say which events it leads to. The build that stops for them shows them,
+/// and with them it goes through.
+#[test]
+fn the_build_shows_the_lines_that_a_fact_of_another_package_needs() {
+    let project = Project::new();
+    let ring = "message Ring { option (io.angzarr.v1.fact) = {}; }";
+    project.proto("bells", "bells/v1/bells.proto", "bells.v1", ring);
+    let bells = project.generate("bells", &[]);
+    let door = |declared: &str| {
+        format!(
+            "import \"bells/v1/bells.proto\";
+             message Door {{
+               option (io.angzarr.v1.component) =
+                 {{component_name: \"door\" aggregate: {{aggregate: \"door\"}}}};
+               message Takes {{ bells.v1.Ring ring = 1; }} {declared}
+             }}"
+        )
+    };
+    project.proto("shop", "shop/v1/shop.proto", "shop.v1", &door(""));
+    let refused = project.refusal("shop", &[&bells]);
+    assert_eq!(refused.code(), "ANGZARR_REASON_FACT_EVENTS_UNDECLARED");
+    let line = "message Ring { message Emits { } }";
+    let said = format!("{refused:?}");
+    assert!(said.contains(line), "{said}");
+    project.proto("shop", "shop/v1/shop.proto", "shop.v1", &door(line));
+    project.generate("shop", &[&bells]);
+}
+
 /// Why: a message may hold what has no domain type, an `Any` for one, and still be sent
 /// and stored: its crate has the Protobuf types, and a message of another crate that
 /// would hold one is refused by name.

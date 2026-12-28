@@ -32,6 +32,9 @@ pub struct Component {
     pub keeps: Vec<String>,
     pub follows: Vec<String>,
     pub sends: Vec<String>,
+    /// The messages nested in it that say which events it records for a fact,
+    /// each by the fact's name, with what its Emits names.
+    pub fact_events: Vec<(String, Vec<String>)>,
 }
 
 /// A command (`(command)`), or a fact (`(fact)`), and its words.
@@ -134,6 +137,16 @@ fn word(word: &str, types: &[String]) -> String {
     format!("  message {word} {{{fields} }}\n")
 }
 
+/// The events of the fact named `fact`, as an aggregate declares them: an empty
+/// Emits for none.
+fn fact_events((fact, events): &(String, Vec<String>)) -> String {
+    let emits = match events.as_slice() {
+        [] => "  message Emits {}\n".to_string(),
+        events => word("Emits", events),
+    };
+    format!("  message {fact} {{\n{emits}  }}\n")
+}
+
 fn component(c: &Component) -> String {
     let arm = match (&c.aggregate, c.idempotent) {
         (Some(aggregate), _) => format!("aggregate: \"{aggregate}\""),
@@ -151,6 +164,7 @@ fn component(c: &Component) -> String {
         word("Keeps", &c.keeps),
         word("Follows", &c.follows),
         word("Sends", &c.sends),
+        c.fact_events.iter().map(fact_events).collect(),
     ]
     .concat()
 }
@@ -197,6 +211,10 @@ impl Message {
         let words = (self.component.iter())
             .flat_map(|c| [&c.takes, &c.keeps, &c.follows, &c.sends])
             .chain(self.input.iter().flat_map(|i| [&i.emits, &i.refuses]));
+        let of_facts = (self.component.iter())
+            .flat_map(|c| &c.fact_events)
+            .map(|(_, events)| events);
+        let words = words.chain(of_facts);
         words.flatten().chain(&self.commutes_with)
     }
 }
