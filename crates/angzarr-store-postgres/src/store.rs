@@ -637,6 +637,23 @@ impl EventStore for PostgresStore {
     async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
         self.conn.exec().await?.covers(aggregate).await
     }
+
+    async fn open_streams(
+        &self,
+        _handler: &str,
+        _hearers: &[angzarr_ports::Hearer<'_>],
+        _after: Option<StreamRef<'_>>,
+        _limit: usize,
+    ) -> Result<Vec<(Cover, u64)>, StoreError> {
+        Ok(Vec::new())
+    }
+
+    async fn clear_outbox(
+        &self,
+        _hearers: &[angzarr_ports::Hearer<'_>],
+    ) -> Result<u64, StoreError> {
+        Ok(0)
+    }
 }
 
 impl SnapshotStore for PostgresStore {
@@ -664,6 +681,7 @@ impl angzarr_ports::Purge for PostgresStore {
         stream: StreamRef<'_>,
         expected: u64,
         meta: &EventMeta,
+        _hearers: &[angzarr_ports::Hearer<'_>],
     ) -> Result<u64, StoreError> {
         self.conn
             .written(
@@ -684,6 +702,7 @@ impl angzarr_ports::Purge for PostgresStore {
         _stream: StreamRef<'_>,
         _expected: u64,
         _meta: &EventMeta,
+        _hearers: &[angzarr_ports::Hearer<'_>],
     ) -> Result<u64, StoreError> {
         Err(StoreError::PurgeNotEnabled)
     }

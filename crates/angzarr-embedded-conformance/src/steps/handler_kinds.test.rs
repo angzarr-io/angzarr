@@ -66,16 +66,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
-    when(
-        r"^the coordinator starts again, and the order records the event at sequence (\d+)$",
-        |w, c| {
-            Box::pin(async move {
-                let order = w.order();
-                assert_eq!(w.pages(&order).len(), c.arg::<usize>(0));
-                w.record(&order, "Happened", None).await;
-            })
-        },
-    ),
     then(
         r#"^"(\w+)" is handed the events at sequences (\d+) to (\d+), each carrying its stream and sequence$"#,
         |w, c| {

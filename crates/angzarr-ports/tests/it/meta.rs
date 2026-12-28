@@ -30,9 +30,10 @@ use angzarr_ports::memory::{MemoryRead, MemoryStore};
 use angzarr_ports::Purge;
 use angzarr_ports::{
     Append, ChangeToken, CommitNotify, CommitSignal, CommitWait, DeadLetterStore, EventStore,
-    Export, ExportRow, FailedEvent, Follower, Head, Import, ImportRow, Imported, Letter, LetterId,
-    ListStreams, Mark, PositionKey, PositionStore, Processed, ReadStore, ReadUnit, ReadUntilTime,
-    Slice, SnapshotStore, StoreError, StreamRef, Touched, Uuid, Watch, Write, Written,
+    Export, ExportRow, FailedEvent, Follower, Head, Hearer, Import, ImportRow, Imported, Letter,
+    LetterId, ListStreams, Mark, PositionKey, PositionStore, Processed, ReadStore, ReadUnit,
+    ReadUntilTime, Slice, SnapshotStore, StoreError, StreamRef, Touched, Uuid, Watch, Write,
+    Written,
 };
 
 /// What a [`Broken`] store gets wrong: one bug each.
@@ -522,6 +523,7 @@ impl Broken {
 struct Bent<'a> {
     /// Whose write it is.
     owner: &'a str,
+    hearers: &'a [Hearer<'a>],
     /// The stream and the length expected of it, if the write names one.
     stream: Option<(StreamRef<'a>, u64)>,
     pages: Vec<EventPage>,
@@ -542,6 +544,7 @@ impl Bent<'_> {
                 snapshot: self.snapshot,
             }),
             marks: &self.positions,
+            hearers: self.hearers,
             failure: self.failure,
         }
     }
@@ -893,6 +896,7 @@ impl EventStore for Broken {
         let tombstone = angzarr_ports::tombstone::page(0, Default::default());
         let mut bent = Bent {
             owner,
+            hearers: write.hearers,
             stream,
             pages,
             positions,
@@ -1015,6 +1019,22 @@ impl EventStore for Broken {
         }
         Ok(covers)
     }
+
+    async fn open_streams(
+        &self,
+        handler: &str,
+        hearers: &[angzarr_ports::Hearer<'_>],
+        after: Option<StreamRef<'_>>,
+        limit: usize,
+    ) -> Result<Vec<(Cover, u64)>, StoreError> {
+        self.inner
+            .open_streams(handler, hearers, after, limit)
+            .await
+    }
+
+    async fn clear_outbox(&self, hearers: &[angzarr_ports::Hearer<'_>]) -> Result<u64, StoreError> {
+        self.inner.clear_outbox(hearers).await
+    }
 }
 
 impl SnapshotStore for Broken {
@@ -1115,7 +1135,7 @@ impl Broken {
                 let pages = self.inner.read(stream, 0, None).await?.pages;
                 let kept = self.positions_on(stream).await?;
                 self.inner
-                    .purge(stream, actual, &EventMeta::default())
+                    .purge(stream, actual, &EventMeta::default(), &[])
                     .await?;
                 (self
                     .inner
@@ -1136,6 +1156,7 @@ impl Purge for Broken {
         stream: StreamRef<'_>,
         expected: u64,
         meta: &EventMeta,
+        hearers: &[angzarr_ports::Hearer<'_>],
     ) -> Result<u64, StoreError> {
         if self.is(Bug::PurgeIsANoOp) {
             return Ok(self.inner.head(stream).await?.next_sequence);
@@ -1152,7 +1173,7 @@ impl Purge for Broken {
             Bug::PurgeTakesPositions => self.positions_on(stream).await?,
             _ => Vec::new(),
         };
-        let deleted = match self.inner.purge(stream, expected, meta).await {
+        let deleted = match self.inner.purge(stream, expected, meta, hearers).await {
             Err(refused @ StoreError::Conflict { actual, .. }) => {
                 self.taken_despite_refusal(stream, actual).await?;
                 return Err(refused);
@@ -1189,6 +1210,7 @@ impl Purge for Broken {
         stream: StreamRef<'_>,
         expected: u64,
         meta: &EventMeta,
+        hearers: &[angzarr_ports::Hearer<'_>],
     ) -> Result<u64, StoreError> {
         match self.bug {
             Bug::UnenabledPurgeAnswers => return Ok(0),
@@ -1203,7 +1225,7 @@ impl Purge for Broken {
             }
             _ => {}
         }
-        self.inner.purge(stream, expected, meta).await
+        self.inner.purge(stream, expected, meta, hearers).await
     }
 }
 
@@ -1482,7 +1504,8 @@ fn row_stream(row: &ExportRow) -> Option<&Cover> {
     match row {
         ExportRow::Page { stream, .. }
         | ExportRow::Snapshot { stream, .. }
-        | ExportRow::Position { stream, .. } => Some(stream),
+        | ExportRow::Position { stream, .. }
+        | ExportRow::Outbox { stream, .. } => Some(stream),
         ExportRow::DeadLetter { letter, .. } => Some(&letter.stream),
         ExportRow::Suspension(_) => None,
     }
@@ -1819,6 +1842,7 @@ fn last_of_each_key(rows: Vec<ImportRow>) -> Vec<ImportRow> {
             stream, handler, ..
         } => Some(format!("p{stream:?}{handler}")),
         ImportRow::DeadLetter(l) => Some(format!("d{:?}{}", l.stream, l.handler)),
+        ImportRow::Outbox { stream, sequence } => Some(format!("o{stream:?}{sequence}")),
         ImportRow::Suspension(s) => Some(format!("u{s:?}")),
         ImportRow::Page { .. } => None,
     };
@@ -2923,6 +2947,23 @@ mod migrations {
 
         async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
             self.data.covers(aggregate).await
+        }
+
+        async fn open_streams(
+            &self,
+            handler: &str,
+            hearers: &[angzarr_ports::Hearer<'_>],
+            after: Option<StreamRef<'_>>,
+            limit: usize,
+        ) -> Result<Vec<(Cover, u64)>, StoreError> {
+            self.data.open_streams(handler, hearers, after, limit).await
+        }
+
+        async fn clear_outbox(
+            &self,
+            hearers: &[angzarr_ports::Hearer<'_>],
+        ) -> Result<u64, StoreError> {
+            self.data.clear_outbox(hearers).await
         }
     }
 

@@ -32,7 +32,7 @@ use std::task::{Context, Poll};
 use angzarr_embedded::angzarr_bus::{self, Fired, Stop, StopHandle};
 use angzarr_embedded::angzarr_ports::Uuid;
 use angzarr_embedded::angzarr_ports::{
-    BoxFuture, EventStore, Head, PositionKey, PositionStore, Purge, RuntimeStore, Slice,
+    BoxFuture, EventStore, Head, Hearer, PositionKey, PositionStore, Purge, RuntimeStore, Slice,
     SnapshotStore, Store, StreamRef, Write, Written,
 };
 use angzarr_embedded::angzarr_router::error::CodedError;
@@ -515,8 +515,9 @@ impl<S: Purge + Send + Sync> Purge for AtDoor<S> {
         stream: StreamRef<'_>,
         expected: u64,
         meta: &EventMeta,
+        hearers: &[Hearer<'_>],
     ) -> Result<u64, StoreError> {
-        let purged = self.store.purge(stream, expected, meta);
+        let purged = self.store.purge(stream, expected, meta, hearers);
         self.place.writes(purged).await
     }
 }
@@ -567,6 +568,22 @@ impl<S: EventStore + Send + Sync> EventStore for AtDoor<S> {
 
     async fn identity(&self) -> Result<Option<Uuid>, StoreError> {
         self.store.identity().await
+    }
+
+    async fn open_streams(
+        &self,
+        handler: &str,
+        hearers: &[Hearer<'_>],
+        after: Option<StreamRef<'_>>,
+        limit: usize,
+    ) -> Result<Vec<(Cover, u64)>, StoreError> {
+        self.store
+            .open_streams(handler, hearers, after, limit)
+            .await
+    }
+
+    async fn clear_outbox(&self, hearers: &[Hearer<'_>]) -> Result<u64, StoreError> {
+        self.store.clear_outbox(hearers).await
     }
 }
 

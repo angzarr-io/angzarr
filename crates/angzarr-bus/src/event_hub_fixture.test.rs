@@ -221,7 +221,7 @@ impl Disk {
     pub(crate) fn delete(&self, root: u8) {
         let (stream, meta) = (key(root), Default::default());
         let deleted =
-            angzarr_ports::Purge::purge(self.plain(), stream.at(), self.head(root), &meta);
+            angzarr_ports::Purge::purge(self.plain(), stream.at(), self.head(root), &meta, &[]);
         now(deleted).expect("deleted");
     }
 
@@ -352,6 +352,22 @@ impl EventStore for Disk {
 
     async fn probe(&self) -> Result<(), StoreError> {
         self.faulty.probe().await
+    }
+
+    async fn open_streams(
+        &self,
+        handler: &str,
+        hearers: &[angzarr_ports::Hearer<'_>],
+        after: Option<StreamRef<'_>>,
+        limit: usize,
+    ) -> Result<Vec<(Cover, u64)>, StoreError> {
+        self.faulty
+            .open_streams(handler, hearers, after, limit)
+            .await
+    }
+
+    async fn clear_outbox(&self, hearers: &[angzarr_ports::Hearer<'_>]) -> Result<u64, StoreError> {
+        self.faulty.clear_outbox(hearers).await
     }
 }
 

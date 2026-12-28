@@ -180,7 +180,7 @@ async fn a_projector_new_to_a_purged_stream_is_handed_its_tombstone() {
     opened(&store, &registry, 1, 5);
     let stream = cover("account", 1);
     store
-        .purge(sref(&stream), 2, &Default::default())
+        .purge(sref(&stream), 2, &Default::default(), &[])
         .ready()
         .unwrap();
     let (seen, viewing) = Seen::registered();

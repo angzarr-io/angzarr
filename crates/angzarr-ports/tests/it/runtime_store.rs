@@ -339,8 +339,9 @@ impl Purge for Kept {
         stream: StreamRef<'_>,
         expected: u64,
         meta: &EventMeta,
+        hearers: &[angzarr_ports::Hearer<'_>],
     ) -> Result<u64, StoreError> {
-        let deleted = self.events.purge(stream, expected, meta).await?;
+        let deleted = self.events.purge(stream, expected, meta, hearers).await?;
         if self.is(Bug::PurgeLifts) {
             self.suspensions.lock().unwrap().clear();
         }
@@ -409,6 +410,22 @@ impl EventStore for Kept {
 
     async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
         self.events.covers(aggregate).await
+    }
+
+    async fn open_streams(
+        &self,
+        handler: &str,
+        hearers: &[angzarr_ports::Hearer<'_>],
+        after: Option<StreamRef<'_>>,
+        limit: usize,
+    ) -> Result<Vec<(Cover, u64)>, StoreError> {
+        self.events
+            .open_streams(handler, hearers, after, limit)
+            .await
+    }
+
+    async fn clear_outbox(&self, hearers: &[angzarr_ports::Hearer<'_>]) -> Result<u64, StoreError> {
+        self.events.clear_outbox(hearers).await
     }
 }
 

@@ -960,6 +960,23 @@ impl EventStore for SqliteStore {
     async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
         self.conn.exec().await?.covers(aggregate).await
     }
+
+    async fn open_streams(
+        &self,
+        _handler: &str,
+        _hearers: &[angzarr_ports::Hearer<'_>],
+        _after: Option<StreamRef<'_>>,
+        _limit: usize,
+    ) -> Result<Vec<(Cover, u64)>, StoreError> {
+        Ok(Vec::new())
+    }
+
+    async fn clear_outbox(
+        &self,
+        _hearers: &[angzarr_ports::Hearer<'_>],
+    ) -> Result<u64, StoreError> {
+        Ok(0)
+    }
 }
 
 impl SnapshotStore for SqliteStore {
@@ -992,6 +1009,7 @@ impl angzarr_ports::Purge for SqliteStore {
         stream: StreamRef<'_>,
         expected: u64,
         meta: &EventMeta,
+        _hearers: &[angzarr_ports::Hearer<'_>],
     ) -> Result<u64, StoreError> {
         self.conn
             .erased(async |ex| {
@@ -1013,6 +1031,7 @@ impl angzarr_ports::Purge for SqliteStore {
         _stream: StreamRef<'_>,
         _expected: u64,
         _meta: &EventMeta,
+        _hearers: &[angzarr_ports::Hearer<'_>],
     ) -> Result<u64, StoreError> {
         Err(StoreError::PurgeNotEnabled)
     }
@@ -1283,6 +1302,10 @@ mod held_tests;
 #[cfg(test)]
 #[path = "probe_write.test.rs"]
 mod probe_write_tests;
+
+#[cfg(test)]
+#[path = "outbox.test.rs"]
+mod outbox_tests;
 
 #[cfg(test)]
 #[path = "runtime_state.test.rs"]

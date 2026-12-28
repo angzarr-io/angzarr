@@ -56,7 +56,9 @@ dependencies = [
  "angzarr-embedded",
  "angzarr-embedded-host",
  "angzarr-router",
+ "angzarr-store-sqlite",
  "prost",
+ "test-dir",
  "tokio",
 ]
 
@@ -453,7 +455,7 @@ dependencies = [
 [[package]]
 name = "angzarr-project"
 version = "0.1.0"
-source = "git+https://github.com/angzarr-io/angzarr-project?rev=7ea7d5d6a75ff3be21ffd4d7af8713710ba70894#7ea7d5d6a75ff3be21ffd4d7af8713710ba70894"
+source = "git+https://github.com/angzarr-io/angzarr-project?rev=5589b653dc1e023341999b984d801686a4a43e1a#5589b653dc1e023341999b984d801686a4a43e1a"
 
 [[package]]
 name = "angzarr-proto"

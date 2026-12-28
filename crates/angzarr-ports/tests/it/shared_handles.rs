@@ -181,6 +181,23 @@ async fn an_event_read_head_is_the_stores_own_head() {
         ) -> Result<Vec<angzarr_ports::angzarr_proto::v1::Cover>, StoreError> {
             EventStore::covers(&self.0, aggregate).await
         }
+
+        async fn open_streams(
+            &self,
+            handler: &str,
+            hearers: &[angzarr_ports::Hearer<'_>],
+            after: Option<StreamRef<'_>>,
+            limit: usize,
+        ) -> Result<Vec<(angzarr_ports::angzarr_proto::v1::Cover, u64)>, StoreError> {
+            self.0.open_streams(handler, hearers, after, limit).await
+        }
+
+        async fn clear_outbox(
+            &self,
+            hearers: &[angzarr_ports::Hearer<'_>],
+        ) -> Result<u64, StoreError> {
+            self.0.clear_outbox(hearers).await
+        }
     }
     let marked = Marked(MemoryStore::new());
     let head = EventRead::head(&marked, main_stream("account", 1))

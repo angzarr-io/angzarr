@@ -59,6 +59,8 @@ mod world;
 
 #[path = "steps/admission.test.rs"]
 mod admission;
+#[path = "steps/after_a_crash.test.rs"]
+mod after_a_crash;
 #[path = "steps/answer_declarations.test.rs"]
 mod answer_declarations;
 #[path = "steps/application.test.rs"]
@@ -232,6 +234,7 @@ fn block_on<F: Future>(future: F) -> F::Output {
 fn steps() -> cucumber::step::Collection<world::Coordinator> {
     bind::collection(&[
         admission::STEPS,
+        after_a_crash::STEPS,
         answer_declarations::STEPS,
         application::STEPS,
         apps::STEPS,

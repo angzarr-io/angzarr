@@ -12,9 +12,9 @@ use angzarr_ports::angzarr_proto::Any;
 use angzarr_ports::contract::{every_letter, fails, put_failure, put_snapshot, Fails};
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{
-    AppliedMigration, EventStore, Export, Import, ImportRow, Imported, Mark, Migration, Migrations,
-    RuntimeStore, StoreError, StreamRef, Suspended, Suspension, Timestamp, Uuid, Why, WireTime,
-    Write,
+    AppliedMigration, EventStore, Export, ExportRow, Import, ImportRow, Imported, Mark, Migration,
+    Migrations, RuntimeStore, StoreError, StreamRef, Suspended, Suspension, Timestamp, Uuid, Why,
+    WireTime, Write,
 };
 use angzarr_store_transfer::{
     check, descriptor_pool, export, import, DescriptorPool, ImportError, SCHEMA_VERSION,
@@ -164,6 +164,7 @@ async fn an_export_imports_and_exports_back_to_its_own_bytes() {
             snapshots: 1,
             positions: 1,
             dead_letters: 1,
+            outbox: 0,
             suspensions: 0,
         }
     );
@@ -172,6 +173,35 @@ async fn an_export_imports_and_exports_back_to_its_own_bytes() {
         [page(0), page(1), page(2)]
     );
     assert_eq!(exported(&target).await, original);
+}
+
+/// WHY (STORE-MOVE-001, C-1210): what a handler had still to hear of is handled at the
+/// first start on the new store, and old history is given to nobody: the file has the
+/// outbox's row, and none for an event that has none.
+#[tokio::test]
+async fn a_moved_store_has_the_outbox_rows_that_the_old_one_had() {
+    let at = |sequence| ImportRow::Outbox {
+        stream: stream().to_cover(),
+        sequence,
+    };
+    let paged = |sequence| ImportRow::Page {
+        stream: stream().to_cover(),
+        page: Box::new(page(sequence)),
+    };
+    let old = MemoryStore::new();
+    old.import(&[paged(0), paged(1), at(1)]).await.unwrap();
+    let new = MemoryStore::new();
+    let file = exported(&old).await;
+    import(&new, &pool(), file.as_slice()).await.unwrap();
+    let rows = new.export().await.unwrap().into_iter();
+    let rows: Vec<_> = rows
+        .filter(|row| matches!(row, ExportRow::Outbox { .. }))
+        .collect();
+    let row = ExportRow::Outbox {
+        stream: stream().to_cover(),
+        sequence: 1,
+    };
+    assert_eq!(rows, [row]);
 }
 
 /// WHY (ruling 578): a stream that was ended takes nothing more in the store it

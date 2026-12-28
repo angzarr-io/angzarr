@@ -102,7 +102,7 @@ mod dedup {
         let stream = cover("account", 1);
         let head = slice(&store, &stream).next_sequence;
         store
-            .purge(sref(&stream), head, &Default::default())
+            .purge(sref(&stream), head, &Default::default(), &[])
             .ready()
             .unwrap();
         let left = slice(&store, &stream);
@@ -292,6 +292,25 @@ mod dedup {
             aggregate: &str,
         ) -> Result<Vec<crate::v1::Cover>, crate::StoreError> {
             self.store.covers(aggregate).await
+        }
+
+        async fn open_streams(
+            &self,
+            handler: &str,
+            hearers: &[angzarr_ports::Hearer<'_>],
+            after: Option<crate::StreamRef<'_>>,
+            limit: usize,
+        ) -> Result<Vec<(crate::v1::Cover, u64)>, crate::StoreError> {
+            self.store
+                .open_streams(handler, hearers, after, limit)
+                .await
+        }
+
+        async fn clear_outbox(
+            &self,
+            hearers: &[angzarr_ports::Hearer<'_>],
+        ) -> Result<u64, crate::StoreError> {
+            self.store.clear_outbox(hearers).await
         }
     }
 
@@ -2241,6 +2260,25 @@ mod rules_version {
             aggregate: &str,
         ) -> Result<Vec<crate::v1::Cover>, crate::StoreError> {
             self.store.covers(aggregate).await
+        }
+
+        async fn open_streams(
+            &self,
+            handler: &str,
+            hearers: &[angzarr_ports::Hearer<'_>],
+            after: Option<crate::StreamRef<'_>>,
+            limit: usize,
+        ) -> Result<Vec<(crate::v1::Cover, u64)>, crate::StoreError> {
+            self.store
+                .open_streams(handler, hearers, after, limit)
+                .await
+        }
+
+        async fn clear_outbox(
+            &self,
+            hearers: &[angzarr_ports::Hearer<'_>],
+        ) -> Result<u64, crate::StoreError> {
+            self.store.clear_outbox(hearers).await
         }
     }
 

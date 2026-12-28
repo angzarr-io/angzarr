@@ -178,7 +178,7 @@ async fn a_delete_of_what_is_not_there_is_done() {
     (world
         .store
         .inner()
-        .purge(sref(&gone), 1, &Default::default())
+        .purge(sref(&gone), 1, &Default::default(), &[])
         .await)
         .expect("deleted");
     let left = held(&world, &gone);
@@ -204,7 +204,7 @@ async fn no_delete_goes_for_an_event_that_was_deleted_while_its_handler_worked()
     let world = World::of([answering(move || {
         let store = held_by.get().expect("the world's");
         let meta = EventMeta::default();
-        let purged = store.purge(sref(&own), 1, &meta);
+        let purged = store.purge(sref(&own), 1, &meta, &[]);
         purged.ready().expect("deleted");
         vec![deletes(to.clone())]
     })]);
@@ -242,7 +242,7 @@ async fn overtaken(
     let (held_by, stands, own) = (Arc::clone(&store), Arc::clone(&stood), order.clone());
     let delete = |store: &FaultyStore<MemoryStore>, order: &Cover| {
         let meta = EventMeta::default();
-        let purged = store.purge(sref(order), 1, &meta);
+        let purged = store.purge(sref(order), 1, &meta, &[]);
         purged.ready().expect("deleted");
     };
     let rule = Rule::new((POLICY, "order"), move |value, _| {
@@ -443,7 +443,7 @@ async fn a_delete_answered_to_a_delete_goes() {
     world.records("order", 1, 10).await;
     let order = cover("order", 1);
     let meta = EventMeta::default();
-    let purged = world.store.purge(sref(&order), 1, &meta);
+    let purged = world.store.purge(sref(&order), 1, &meta, &[]);
     purged.ready().expect("deleted");
     let live = world.started().await;
     assert_eq!(world.caught_up(1).await, CatchUpOutcome::CaughtUp);
@@ -557,7 +557,7 @@ async fn a_stream_that_another_copy_deleted_meanwhile_is_deleted() {
     let theirs = others.clone();
     world.store.before(At::Purge, move |store| {
         store
-            .purge(sref(&meant), 1, &theirs)
+            .purge(sref(&meant), 1, &theirs, &[])
             .ready()
             .expect("deleted");
     });
@@ -660,7 +660,7 @@ async fn overtaken_by_its_delete(view: &Scripted) -> World {
             tokio::task::yield_now().await;
         }
         let (order, meta) = (cover("order", 1), EventMeta::default());
-        let purged = world.store.purge(sref(&order), 1, &meta);
+        let purged = world.store.purge(sref(&order), 1, &meta, &[]);
         purged.ready().expect("deleted");
         let mut script = view.0.lock().unwrap();
         script.handed.clear();
@@ -809,7 +809,11 @@ mod on_sqlite {
                 theirs.write(write).await.map(drop).expect("recorded");
             } else {
                 let meta = EventMeta::default();
-                theirs.purge(at, 1, &meta).await.map(drop).expect("deleted");
+                theirs
+                    .purge(at, 1, &meta, &[])
+                    .await
+                    .map(drop)
+                    .expect("deleted");
             }
         };
         move |_| {

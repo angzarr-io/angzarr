@@ -369,3 +369,7 @@ async fn first<T>(mut one: BoxFuture<'_, T>, mut other: BoxFuture<'_, T>) -> T {
 #[cfg(test)]
 #[path = "event_handlers.test.rs"]
 pub(crate) mod tests;
+
+#[cfg(test)]
+#[path = "outbox.test.rs"]
+mod outbox_tests;

@@ -312,7 +312,7 @@ fn a_purged_stream_goes_on_from_its_tombstone() {
     now(world
         .disk
         .plain()
-        .purge(key(1).at(), 200, &Default::default()))
+        .purge(key(1).at(), 200, &Default::default(), &[]))
     .expect("purged");
     world.disk.commit(1, 1);
     world.run();

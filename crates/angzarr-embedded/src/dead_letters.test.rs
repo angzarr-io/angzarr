@@ -582,7 +582,7 @@ fn deleted(store: &MemoryStore) {
     let cover = account();
     let stream = crate::StreamRef::try_from(&cover).expect("a stream");
     let meta = crate::v1::EventMeta::default();
-    let purged = angzarr_ports::Purge::purge(store, stream, 3, &meta);
+    let purged = angzarr_ports::Purge::purge(store, stream, 3, &meta, &[]);
     crate::testing::block_on_ready(purged).expect("deleted");
 }
 

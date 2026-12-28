@@ -1139,7 +1139,7 @@ async fn a_message_to_a_deleted_stream_holds_nothing_up_and_does_not_begin_it_ag
         world.records("stock", 7, 1).await;
         world
             .store
-            .purge(sref(&stock), 1, &Default::default())
+            .purge(sref(&stock), 1, &Default::default(), &[])
             .await
             .expect("deleted");
         let left = pages(world.store.inner(), &stock);

@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use angzarr_coordinator_grpc::{BoundEndpoint, Listener, RuntimeReadiness, Server};
 use angzarr_embedded::angzarr_ports::runtime_readiness::{LIVENESS_SERVICE, READINESS_SERVICE};
+use angzarr_embedded::angzarr_ports::Hearer;
 use angzarr_embedded::v1::{
     event_page, Cover, EventMeta, EventPage, RuntimeCondition, Sequence, Uuid,
 };
@@ -23,6 +24,7 @@ use tonic_health::pb::HealthCheckRequest;
 use crate::tests::apps::{handed, of_order, records_each, INSTANCES};
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::hosted::{until, Stopping, Store};
+use crate::tests::on_tasks::starts_again;
 use crate::tests::policy::locked;
 use crate::tests::projecting::{inline_named, run_inline, Pace, Projecting};
 use crate::tests::world::Coordinator;
@@ -33,7 +35,7 @@ const NAME: &str = "OrderSummary";
 /// How many other orders' events wait at the stop: many times what the
 /// projector gets through before it ends. Not the scenario's fifty thousand,
 /// which take a quarter of a minute to record.
-const WAITING: u32 = 2_000;
+const WAITING: u32 = 500;
 
 /// What the stopped projector had done of orders "order-1" and "order-2", and
 /// how its stop went.
@@ -41,6 +43,8 @@ const WAITING: u32 = 2_000;
 pub(crate) struct Stop {
     handled: Vec<Vec<String>>,
     handed: Vec<usize>,
+    /// How many events it had been handed of any order.
+    handed_in_all: usize,
     /// How many calls the projector was still in as the stop ended.
     in_hand: usize,
     /// Whether the stop ended with the clock no further than the time that it
@@ -133,24 +137,28 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     when(
-        r#"^the runtime starts again, and orders "([\w-]+)" and "([\w-]+)" each record one event more$"#,
-        |w, c| {
-            Box::pin(async move {
-                locked(&projector(w).paces).clear();
-                let more = [(c.text(0), "RecordLater"), (c.text(1), "RecordLater")];
-                records_each(w, &more).await;
-            })
+        r"^the runtime starts again, and none of the orders records anything more$",
+        |w, _| {
+            locked(&projector(w).paces).clear();
+            starts_again(w);
+            done()
         },
     ),
     then(
-        r#"^"OrderSummary" is handed what it had not handled of these two orders, the new events last, each order's in sequence$"#,
+        r#"^"OrderSummary" is handed what it had not handled of every order, each order's in sequence$"#,
         |w, _| {
             for (at, order) in ORDERS.into_iter().enumerate() {
-                let mut all = recorded(order).to_vec();
-                all.push("Later");
-                let left = &all[w.apps.stop.handled[at].len()..];
+                let left = &recorded(order)[w.apps.stop.handled[at].len()..];
                 assert_eq!(handed_since(w, at), left, "{order}");
             }
+            // Of those that it was at when it was cut off as well.
+            let since = locked(&projector(w).handed).split_off(w.apps.stop.handed_in_all);
+            let others = since.iter().filter(|(_, event)| event == "Waiting");
+            let mut others: Vec<_> = others.map(|(order, _)| order.root.clone()).collect();
+            others.sort_by_key(|root| root.as_ref().map(|root| root.value.clone()));
+            let handed = others.len();
+            others.dedup();
+            assert_eq!((others.len(), handed), (WAITING as usize, WAITING as usize));
             done()
         },
     ),
@@ -237,7 +245,14 @@ async fn others_recorded(store: &Store, type_url: &str) {
             edition: None,
         };
         let stream = StreamRef::try_from(&cover).expect("a stream");
-        let write = Write::append("order", stream, 0, std::slice::from_ref(&page));
+        let write = Write {
+            hearers: &[Hearer {
+                handler: NAME,
+                aggregate: "order",
+                from: None,
+            }],
+            ..Write::append("order", stream, 0, std::slice::from_ref(&page))
+        };
         store.write(write).await.expect("recorded");
     }
 }
@@ -252,6 +267,7 @@ fn keep(w: &mut Coordinator, stopping: Stopping) {
     w.apps.stop = Stop {
         handled: handled.to_vec(),
         handed: handed.to_vec(),
+        handed_in_all: locked(&done.handed).len(),
         in_hand,
         in_time,
     };

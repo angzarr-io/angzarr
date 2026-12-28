@@ -68,6 +68,23 @@ pub struct Write<'a> {
     /// letters (no [`DeadLetterStore`]) lands the rest of the write and drops
     /// it: the writer has it already.
     pub failure: Option<FailedEvent<'a>>,
+    /// Everyone in the program who has to hear of events ([`Hearer`]), of any
+    /// aggregate: what this write makes of the outbox ([`EventStore`]).
+    /// Another's names are here to be asked for, and nothing of theirs is written.
+    pub hearers: &'a [Hearer<'a>],
+}
+
+/// One who has to hear of an aggregate's events: a handler beside the store that
+/// follows it, or what sends its events to a broker. A handler that follows several
+/// aggregates is one for each.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Hearer<'a> {
+    /// The name that its positions are kept under.
+    pub handler: &'a str,
+    pub aggregate: &'a str,
+    /// The start time that it was given: an event recorded before it is nothing that
+    /// it has to hear of.
+    pub from: Option<Timestamp>,
 }
 
 /// A write's owner failed on the event at `position` of `stream`, where it
@@ -153,6 +170,7 @@ impl<'a> Write<'a> {
             events: None,
             marks: &[],
             failure: None,
+            hearers: &[],
         }
     }
 
@@ -210,6 +228,32 @@ pub struct Written {
 /// A handler's position and its dead letter are its own records and only refer
 /// to a stream, which another store may hold: neither is refused for the events
 /// this store has.
+///
+/// **The outbox**: which events somebody in the program may still have to hear of, one
+/// row for each, that says which event it is and nothing else (a [transactional
+/// outbox]). A start reads it ([`EventStore::open_streams`]), and so finds what a stop or
+/// a crash cut off without searching the streams.
+///
+/// A row is *open* for a [`Hearer`] of the event's aggregate until its position is past
+/// the event, or is at it with a dead letter there. One that has no position on the
+/// stream is at its start; one whose start time is later than the event has not to hear
+/// of it. Whether it is suspended changes nothing.
+///
+/// Rows come and go in the writes that make them so, and by no call of their own: ended
+/// between two calls, the program would leave an event that nobody passes on.
+///
+/// - [`Write::events`]: a row for each event of an aggregate that one of
+///   [`Write::hearers`] names, and none for any other.
+/// - [`Write::marks`] and [`Write::failure`]: on the streams that these name, each row goes
+///   that the write leaves open for none of [`Write::hearers`].
+/// - [`Purge::purge`]: the rows of the events that it removes go, and the tombstone has
+///   one as any event has.
+/// - [`Import::import`]: the rows that it is given, and none of its own.
+///
+/// A store that has no transaction over an event and its row may write the row first, as
+/// an intent, and look as it reads the row whether its event is there.
+///
+/// [transactional outbox]: https://github.com/angzarr-io/angzarr/blob/main/docs/prior-art.md#transactional-outbox
 pub trait EventStore: MaybeSend + MaybeSync {
     /// Land `write` at once, or none of it. Refused, writing nothing: its
     /// stream not at `expected` ([`StoreError::Conflict`]); pages whose
@@ -258,6 +302,28 @@ pub trait EventStore: MaybeSend + MaybeSync {
         &self,
         aggregate: &str,
     ) -> impl Future<Output = Result<Vec<Cover>, StoreError>> + MaybeSend;
+
+    /// The streams with a row that is open for `handler`, one of `hearers`, each once
+    /// and with the sequence after its last such event, in [`StreamRef`]'s order: those
+    /// after `after` (from the first with none), at most `limit`. What is added or goes
+    /// between two pages moves no other stream out of the next one.
+    ///
+    /// Required, with no default, as is [`EventStore::clear_outbox`]: a store that did
+    /// not have them would lose at each start what was cut off, and nobody would know.
+    fn open_streams(
+        &self,
+        handler: &str,
+        hearers: &[Hearer<'_>],
+        after: Option<StreamRef<'_>>,
+        limit: usize,
+    ) -> impl Future<Output = Result<Vec<(Cover, u64)>, StoreError>> + MaybeSend;
+
+    /// Remove every row that is open for none of `hearers`, as when the handler that it
+    /// waited for is no longer in the program: how many.
+    fn clear_outbox(
+        &self,
+        hearers: &[Hearer<'_>],
+    ) -> impl Future<Output = Result<u64, StoreError>> + MaybeSend;
 
     /// A test write: whether the store's medium takes writes, answered as a
     /// write that lands or fails is (decision 14.200; angzarr-project's
@@ -470,12 +536,16 @@ impl<T: Store + ?Sized> Store for Arc<T> {
 /// a stream with nothing after its last tombstone answers 0 and changes
 /// nothing, a dead letter about that tombstone included). The tombstone carries `meta`, the delete's own, and its command
 /// id is found on the stream, as any event's is.
+///
+/// In the outbox ([`EventStore`]) the tombstone has its row, as `hearers` says, and those
+/// of the events removed go with them.
 pub trait Purge: MaybeSend + MaybeSync {
     fn purge(
         &self,
         stream: StreamRef<'_>,
         expected: u64,
         meta: &EventMeta,
+        hearers: &[Hearer<'_>],
     ) -> impl Future<Output = Result<u64, StoreError>> + MaybeSend;
 }
 
@@ -486,8 +556,9 @@ impl<T: Purge + ?Sized> Purge for Arc<T> {
         stream: StreamRef<'_>,
         expected: u64,
         meta: &EventMeta,
+        hearers: &[Hearer<'_>],
     ) -> impl Future<Output = Result<u64, StoreError>> + MaybeSend {
-        (**self).purge(stream, expected, meta)
+        (**self).purge(stream, expected, meta, hearers)
     }
 }
 
@@ -752,6 +823,8 @@ pub enum ExportRow {
         letter: Box<Letter>,
         stored: Vec<u8>,
     },
+    /// The stream's event at `sequence` has its row in the outbox ([`EventStore`]).
+    Outbox { stream: Cover, sequence: u64 },
     /// A suspension in place ([`RuntimeStore`](crate::RuntimeStore)): the
     /// runtime's operational state, which an export carries (decision
     /// 14.165).
@@ -768,7 +841,8 @@ pub enum ExportRow {
 /// aggregate, then main first, then each edition by name, then root), every
 /// stream holding any row: events, a snapshot, a position above 0 or a
 /// dead letter. Within a stream: its pages by
-/// sequence, then its snapshot, then the positions on it by handler, then the dead letters on it by handler. Then the suspensions in
+/// sequence, then its snapshot, then the positions on it by handler, then the dead letters on it by handler,
+/// then its rows in the outbox by sequence. Then the suspensions in
 /// place, in their order ([`Suspension`](crate::Suspension)), from a store that keeps them
 /// ([`RuntimeStore`](crate::RuntimeStore)). The order across streams
 /// is a canonical sort, so two exports of one store are the same; it
@@ -804,6 +878,8 @@ pub enum ImportRow {
     /// A dead letter, under its own id: a dead letter kept after the import is
     /// given an id above every imported one.
     DeadLetter(Box<Letter>),
+    /// The row in the outbox of the stream's event at `sequence`.
+    Outbox { stream: Cover, sequence: u64 },
     /// A suspension, put in place as it was.
     Suspension(Suspended),
 }
@@ -817,6 +893,7 @@ pub struct Imported {
     pub snapshots: u64,
     pub positions: u64,
     pub dead_letters: u64,
+    pub outbox: u64,
     pub suspensions: u64,
 }
 
@@ -887,6 +964,21 @@ impl<T: EventStore + ?Sized> EventStore for Arc<T> {
         aggregate: &str,
     ) -> impl Future<Output = Result<Vec<Cover>, StoreError>> + MaybeSend {
         (**self).covers(aggregate)
+    }
+    fn open_streams(
+        &self,
+        handler: &str,
+        hearers: &[Hearer<'_>],
+        after: Option<StreamRef<'_>>,
+        limit: usize,
+    ) -> impl Future<Output = Result<Vec<(Cover, u64)>, StoreError>> + MaybeSend {
+        (**self).open_streams(handler, hearers, after, limit)
+    }
+    fn clear_outbox(
+        &self,
+        hearers: &[Hearer<'_>],
+    ) -> impl Future<Output = Result<u64, StoreError>> + MaybeSend {
+        (**self).clear_outbox(hearers)
     }
     fn probe(&self) -> impl Future<Output = Result<(), StoreError>> + MaybeSend {
         (**self).probe()

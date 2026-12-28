@@ -24,7 +24,7 @@ fn an_event_deleted_after_it_was_read_is_not_handed_from_memory() {
     };
     assert_eq!(handed(), [0, 1], "read");
 
-    now(store.purge(key.at(), 2, &Default::default())).expect("purged");
+    now(store.purge(key.at(), 2, &Default::default(), &[])).expect("purged");
 
     assert_eq!(handed(), [2], "the tombstone, read from the store");
 }

@@ -13,7 +13,8 @@ use prost_reflect::{DescriptorPool, DynamicMessage, MessageDescriptor, ReflectMe
 use crate::error::{ExportError, RowAt};
 use crate::record::{
     Count, DeadLetterRecord, DigestHeader, DigestLine, DigestRecord, End, FailureRecord, Header,
-    PageRecord, PositionRecord, Record, SnapshotRecord, StreamCount, SuspensionRecord, WhyRecord,
+    OutboxRecord, PageRecord, PositionRecord, Record, SnapshotRecord, StreamCount,
+    SuspensionRecord, WhyRecord,
 };
 use crate::{DIGEST_FORMAT, FORMAT, SCHEMA_VERSION};
 
@@ -157,6 +158,7 @@ fn row_at(row: &ExportRow) -> RowAt {
         ExportRow::DeadLetter { letter, .. } => {
             ("dead-letter", &letter.stream, letter.handler.clone())
         }
+        ExportRow::Outbox { stream, sequence } => ("outbox", stream, sequence.to_string()),
         ExportRow::Suspension(Suspended { suspension, .. }) => {
             return RowAt {
                 kind: "suspension",
@@ -241,6 +243,10 @@ impl<'p> Writer<'p> {
                 latest: self.failure(&letter.latest, &at)?,
                 counts: letter.counts,
                 passes: letter.passes,
+            }),
+            ExportRow::Outbox { stream, sequence } => Record::Outbox(OutboxRecord {
+                cover: self.cover(stream, &at)?,
+                sequence: Count(*sequence),
             }),
             ExportRow::Suspension(Suspended { suspension, since }) => {
                 Record::Suspension(SuspensionRecord {
@@ -481,7 +487,8 @@ impl Counts {
         let stream = match row {
             ExportRow::Page { stream, .. }
             | ExportRow::Snapshot { stream, .. }
-            | ExportRow::Position { stream, .. } => stream,
+            | ExportRow::Position { stream, .. }
+            | ExportRow::Outbox { stream, .. } => stream,
             ExportRow::DeadLetter { letter, .. } => &letter.stream,
             ExportRow::Suspension(_) => return Ok(()),
         };
@@ -509,7 +516,7 @@ impl Counts {
             }
             ExportRow::Position { .. } => count.positions.0 += 1,
             ExportRow::DeadLetter { .. } => count.dead_letters.0 += 1,
-            ExportRow::Suspension(_) => {}
+            ExportRow::Outbox { .. } | ExportRow::Suspension(_) => {}
         }
         Ok(())
     }

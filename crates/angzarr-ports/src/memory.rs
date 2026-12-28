@@ -682,6 +682,20 @@ impl EventStore for MemoryStore {
     async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
         Ok(covers_of(&self.lock().data.streams, aggregate))
     }
+
+    async fn open_streams(
+        &self,
+        _handler: &str,
+        _hearers: &[crate::Hearer<'_>],
+        _after: Option<StreamRef<'_>>,
+        _limit: usize,
+    ) -> Result<Vec<(Cover, u64)>, StoreError> {
+        Ok(Vec::new())
+    }
+
+    async fn clear_outbox(&self, _hearers: &[crate::Hearer<'_>]) -> Result<u64, StoreError> {
+        Ok(0)
+    }
 }
 
 impl crate::Store for MemoryStore {
@@ -758,6 +772,7 @@ impl crate::Purge for MemoryStore {
         stream: StreamRef<'_>,
         expected: u64,
         meta: &EventMeta,
+        _hearers: &[crate::Hearer<'_>],
     ) -> Result<u64, StoreError> {
         let k = key(stream);
         let mut state = self.lock();
@@ -781,6 +796,7 @@ impl crate::Purge for MemoryStore {
         _stream: StreamRef<'_>,
         _expected: u64,
         _meta: &EventMeta,
+        _hearers: &[crate::Hearer<'_>],
     ) -> Result<u64, StoreError> {
         Err(StoreError::PurgeNotEnabled)
     }

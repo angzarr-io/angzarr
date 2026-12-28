@@ -85,6 +85,7 @@ pub fn plan(rows: &[ImportRow]) -> Result<ImportPlan, StoreError> {
         snapshots: snapshots.len() as u64,
         positions: positions.len() as u64,
         dead_letters: letters.len() as u64,
+        outbox: 0,
         suspensions: suspensions.len() as u64,
     };
     Ok(ImportPlan {
@@ -185,6 +186,7 @@ impl Gathered {
                     return twice(stream, "dead-letter", handler);
                 }
             }
+            ImportRow::Outbox { .. } => {}
             ImportRow::Suspension(Suspended { suspension, since }) => {
                 if (self.suspensions.insert(suspension.clone(), *since)).is_some() {
                     return twice(&suspension.scope(), "suspension", &suspension.component);

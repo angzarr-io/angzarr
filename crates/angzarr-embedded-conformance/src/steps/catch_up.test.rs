@@ -464,10 +464,11 @@ impl Purge for Yielding {
         stream: StreamRef<'_>,
         expected: u64,
         meta: &EventMeta,
+        hearers: &[angzarr_embedded::angzarr_ports::Hearer<'_>],
     ) -> Result<u64, StoreError> {
         tokio::task::yield_now().await;
         self.ended().await;
-        let purged = self.store.purge(stream, expected, meta).await;
+        let purged = self.store.purge(stream, expected, meta, hearers).await;
         self.keep(Some(stream.to_cover()), purged)
     }
 }
@@ -528,6 +529,25 @@ impl EventStore for Yielding {
         tokio::task::yield_now().await;
         let stream = write.events.as_ref().map(|events| events.stream.to_cover());
         self.keep(stream, self.store.write_hooked(write, hook).await)
+    }
+
+    async fn open_streams(
+        &self,
+        handler: &str,
+        hearers: &[angzarr_embedded::angzarr_ports::Hearer<'_>],
+        after: Option<StreamRef<'_>>,
+        limit: usize,
+    ) -> Result<Vec<(Cover, u64)>, StoreError> {
+        self.store
+            .open_streams(handler, hearers, after, limit)
+            .await
+    }
+
+    async fn clear_outbox(
+        &self,
+        hearers: &[angzarr_embedded::angzarr_ports::Hearer<'_>],
+    ) -> Result<u64, StoreError> {
+        self.store.clear_outbox(hearers).await
     }
 }
 

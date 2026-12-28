@@ -443,6 +443,48 @@ async fn shipped_to(path: &std::path::Path, level: u64) -> sqlx::SqliteConnectio
 /// may pin, may have made.
 const SHIPPED_LEVELS: std::ops::RangeInclusive<u64> = 12..=22;
 
+/// The last migration before events had an outbox (migration 0027).
+const BEFORE_EVENT_OUTBOX: u64 = 26;
+
+/// Why (BUS-RUN-005): a store of a release that kept no rows has none for its history,
+/// whatever its handlers have still to hear of: made up here they would hand a handler
+/// that is new every event there is, and a backfill is what gives them. From then on
+/// each event has its own.
+#[tokio::test]
+async fn an_upgrade_adds_an_empty_outbox_and_leaves_the_events() {
+    use angzarr_ports::contract::{main_stream, page};
+    use angzarr_ports::{EventStore, Hearer, Write};
+    use prost::Message;
+    use sqlx::Connection;
+    let path = database();
+    let mut conn = shipped_to(&path, BEFORE_EVENT_OUTBOX).await;
+    let (s, kept) = (main_stream("tasks", 1), page(0, 1));
+    let sql = "INSERT INTO events (domain, edition, root, sequence, page, wire) \
+               VALUES (?, ?, ?, ?, ?, 1)";
+    put_row(&mut conn, sql, s, 0, kept.encode_to_vec()).await;
+    conn.close().await.unwrap();
+    let store = crate::test_database::open(&path).await.unwrap();
+    assert_eq!(store.read(s, 0, None).await.unwrap().pages, [kept]);
+    let hearers = [Hearer {
+        handler: "task-list",
+        aggregate: "tasks",
+        from: None,
+    }];
+    let open = async || {
+        let open = store.open_streams("task-list", &hearers, None, 10);
+        open.await.unwrap()
+    };
+    assert_eq!(open().await, []);
+    let pages = [page(1, 1)];
+    let write = Write {
+        hearers: &hearers,
+        ..Write::append("tasks", s, 1, &pages)
+    };
+    store.write(write).await.unwrap();
+    assert_eq!(open().await, [(s.to_cover(), 2)]);
+    store.close().await.unwrap();
+}
+
 /// The handler the stores [`seeded`] makes keep letters of, and one with
 /// none.
 const LEDGER: &str = "order-ledger";

@@ -225,7 +225,8 @@ async fn a_failure_behind_a_delete_keeps_no_deleted_event() {
     append(&held.database.open().await, s, 0, &[page(0, 1)])
         .await
         .expect("lands");
-    let delete = move |store: PostgresStore| async move { store.purge(s, 1, &deleting()).await };
+    let delete =
+        move |store: PostgresStore| async move { store.purge(s, 1, &deleting(), &[]).await };
     let fail = move |store| async move { put_failure(&store, "h", &fails(s, 0, 1, 1)).await };
     let (deleted, failed) = held.race(delete, fail).await;
     assert_eq!(deleted, Ok(1));

@@ -122,7 +122,7 @@ impl Over {
         let stream = StreamRef::try_from(cover).unwrap();
         match self {
             Over::Deleted => {
-                let purged = store.purge(stream, next, &Default::default()).await;
+                let purged = store.purge(stream, next, &Default::default(), &[]).await;
                 purged.unwrap();
             }
             Over::Ended => {

@@ -26,6 +26,7 @@ fn locks_are_waited_for_in_one_order_whatever_the_write() {
     let failure = fails(s, 0, 1, 1);
     let pages = [page(0, 1)];
     let write = Write {
+        hearers: &[],
         events: Some(Append {
             stream: s,
             expected: 0,

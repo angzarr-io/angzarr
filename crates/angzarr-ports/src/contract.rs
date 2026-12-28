@@ -42,6 +42,7 @@
 //! | `dead_letters_watch` | [`DeadLetterStore`], [`Watch`] | a store |
 //! | `dead_letters_purge` | [`DeadLetterStore`], [`Purge`] | a store |
 //! | `export` | [`Export`] | a store |
+//! | `export_purge` | [`Export`], [`Purge`] | a store |
 //! | `shared_handles_export` | [`Export`] | two handles |
 //! | `export_dead_letters` | [`Export`], [`DeadLetterStore`] | a store |
 //! | `export_every_kind` | [`Export`], [`DeadLetterStore`] | a store |
@@ -126,8 +127,11 @@ use crate::stream::{PositionKey, StreamRef};
 #[cfg(feature = "purge")]
 use crate::tombstone;
 
+#[path = "outbox_contract.rs"]
+mod outbox;
 #[path = "runtime_store_contract.rs"]
 pub mod runtime_store;
+pub use outbox::*;
 
 // ------------------------------------------------------------- the fixtures
 
@@ -1360,7 +1364,7 @@ where
         (never, 0, "a stream never written"),
     ] {
         assert_eq!(
-            store.purge(stream, expected, &deleting()).await,
+            store.purge(stream, expected, &deleting(), &[]).await,
             Err(StoreError::PurgeNotEnabled),
             "{what}"
         );
@@ -1442,7 +1446,7 @@ where
         put_snapshot(&store, s, &snapshot(1, "v1")).await.unwrap();
     }
     assert_eq!(
-        store.purge(purged, 2, &deleting()).await,
+        store.purge(purged, 2, &deleting(), &[]).await,
         Ok(2),
         "its two events"
     );
@@ -1455,13 +1459,15 @@ where
     );
     assert_eq!(store.read_snapshot(kept).await, Ok(Some(snapshot(1, "v1"))));
     assert_eq!(
-        store.purge(purged, 3, &deleting()).await,
+        store.purge(purged, 3, &deleting(), &[]).await,
         Ok(0),
         "nothing after the tombstone"
     );
     assert_closed(&store, purged, 2, "purged again").await;
     assert_eq!(
-        store.purge(main_stream("account", 3), 0, &deleting()).await,
+        store
+            .purge(main_stream("account", 3), 0, &deleting(), &[])
+            .await,
         Ok(0),
         "no stream"
     );
@@ -1486,7 +1492,7 @@ where
     put(&store, key("a", s), 1).await.unwrap();
     put(&store, key("b", s), 1).await.unwrap();
     put(&store, key("a", kept), 4).await.unwrap();
-    store.purge(s, 1, &deleting()).await.unwrap();
+    store.purge(s, 1, &deleting(), &[]).await.unwrap();
     assert_eq!(next_of(&store, key("a", s)).await, Ok(1));
     assert_eq!(next_of(&store, key("b", s)).await, Ok(1));
     assert_eq!(
@@ -1508,7 +1514,7 @@ where
 {
     let s = main_stream("account", 1);
     put_snapshot(&store, s, &snapshot(4, "v1")).await.unwrap();
-    assert_eq!(store.purge(s, 0, &deleting()).await, Ok(0));
+    assert_eq!(store.purge(s, 0, &deleting(), &[]).await, Ok(0));
     assert_eq!(store.read_snapshot(s).await, Ok(None));
     assert_eq!(
         store.read(s, 0, None).await.unwrap().next_sequence,
@@ -1529,7 +1535,7 @@ where
     append(&store, s, 0, &[page(0, 1), page(1, 1)])
         .await
         .unwrap();
-    store.purge(s, 2, &deleting()).await.unwrap();
+    store.purge(s, 2, &deleting(), &[]).await.unwrap();
     assert_eq!(
         append(&store, s, 2, &[page(2, 2)]).await,
         Err(conflict(s, 2, 3)),
@@ -1573,12 +1579,12 @@ where
     append(&store, s, 0, &[page(0, 1), page(1, 1)])
         .await
         .unwrap();
-    store.purge(s, 2, &deleting()).await.unwrap();
+    store.purge(s, 2, &deleting(), &[]).await.unwrap();
     append(&store, s, 3, &[page(3, 2), page(4, 2)])
         .await
         .unwrap();
     assert_eq!(
-        store.purge(s, 5, &deleting()).await,
+        store.purge(s, 5, &deleting(), &[]).await,
         Ok(2),
         "the events after it"
     );
@@ -1595,7 +1601,7 @@ where
         "both tombstones, nothing between"
     );
     assert_eq!(
-        store.purge(s, 6, &deleting()).await,
+        store.purge(s, 6, &deleting(), &[]).await,
         Ok(0),
         "nothing after the last"
     );
@@ -1658,7 +1664,7 @@ where
     purge_fixture(&store, s).await;
     let read = store.read(s, 0, None).await.unwrap().next_sequence;
     assert_eq!(
-        store.purge(s, read, &deleting()).await,
+        store.purge(s, read, &deleting(), &[]).await,
         Ok(2),
         "at the head it read"
     );
@@ -1682,19 +1688,19 @@ where
     let s = main_stream("account", 1);
     purge_fixture(&store, s).await;
     assert_eq!(
-        store.purge(s, 1, &deleting()).await,
+        store.purge(s, 1, &deleting(), &[]).await,
         Err(conflict(s, 1, 2)),
         "below the head"
     );
     assert_unpurged(&store, s, "after a purge below the head").await;
     assert_eq!(
-        store.purge(s, 3, &deleting()).await,
+        store.purge(s, 3, &deleting(), &[]).await,
         Err(conflict(s, 3, 2)),
         "above the head"
     );
     assert_unpurged(&store, s, "after a purge above the head").await;
     assert_eq!(
-        store.purge(s, 0, &deleting()).await,
+        store.purge(s, 0, &deleting(), &[]).await,
         Err(conflict(s, 0, 2)),
         "at 0, as if absent"
     );
@@ -1703,7 +1709,7 @@ where
     let read = store.read(s, 0, None).await.unwrap().next_sequence;
     append(&store, s, 2, &[page(2, 3)]).await.unwrap();
     assert_eq!(
-        store.purge(s, read, &deleting()).await,
+        store.purge(s, read, &deleting(), &[]).await,
         Err(conflict(s, 2, 3)),
         "an event landed after the purger read"
     );
@@ -1725,12 +1731,12 @@ where
 {
     let absent = main_stream("account", 9);
     assert_eq!(
-        store.purge(absent, 0, &deleting()).await,
+        store.purge(absent, 0, &deleting(), &[]).await,
         Ok(0),
         "never written"
     );
     assert_eq!(
-        store.purge(absent, 2, &deleting()).await,
+        store.purge(absent, 2, &deleting(), &[]).await,
         Err(conflict(absent, 2, 0)),
         "never written, a head expected"
     );
@@ -1740,17 +1746,17 @@ where
     let first = store.read(s, 0, None).await.unwrap().next_sequence;
     let second = store.read(s, 0, None).await.unwrap().next_sequence;
     assert_eq!(
-        store.purge(s, first, &deleting()).await,
+        store.purge(s, first, &deleting(), &[]).await,
         Ok(2),
         "the first purger"
     );
     assert_eq!(
-        store.purge(s, second, &deleting()).await,
+        store.purge(s, second, &deleting(), &[]).await,
         Err(conflict(s, 2, 3)),
         "the second, racing on the same read"
     );
     assert_eq!(
-        store.purge(s, 3, &deleting()).await,
+        store.purge(s, 3, &deleting(), &[]).await,
         Ok(0),
         "re-read: nothing left"
     );
@@ -1769,7 +1775,10 @@ where
     purge_fixture(&store, s).await;
     put(&store, key("b", s), 1).await.unwrap();
     put(&store, key("a", kept), 4).await.unwrap();
-    assert_eq!(store.purge(s, 1, &deleting()).await, Err(conflict(s, 1, 2)));
+    assert_eq!(
+        store.purge(s, 1, &deleting(), &[]).await,
+        Err(conflict(s, 1, 2))
+    );
     assert_eq!(
         (
             next_of(&store, key("a", s)).await,
@@ -1778,7 +1787,7 @@ where
         (Ok(2), Ok(1)),
         "a refused purge keeps them"
     );
-    assert_eq!(store.purge(s, 2, &deleting()).await, Ok(2));
+    assert_eq!(store.purge(s, 2, &deleting(), &[]).await, Ok(2));
     assert_eq!(
         (
             next_of(&store, key("a", s)).await,
@@ -1807,11 +1816,11 @@ where
     append(&store, main, 0, &mains).await.unwrap();
     append(&store, what_if, 0, &[page(0, 2)]).await.unwrap();
     assert_eq!(
-        store.purge(what_if, 2, &deleting()).await,
+        store.purge(what_if, 2, &deleting(), &[]).await,
         Err(conflict(what_if, 2, 1)),
         "main's head is not its own"
     );
-    assert_eq!(store.purge(what_if, 1, &deleting()).await, Ok(1));
+    assert_eq!(store.purge(what_if, 1, &deleting(), &[]).await, Ok(1));
     assert_eq!(store.read(main, 0, None).await.unwrap().pages, mains);
 }
 
@@ -1901,7 +1910,7 @@ where
     let mut reads = reader.begin_read().await.unwrap();
     let listed = reads.covers("account").await.unwrap();
     assert_eq!(listed, covers(&[purged, kept]));
-    assert_eq!(writer.purge(purged, 2, &deleting()).await, Ok(2));
+    assert_eq!(writer.purge(purged, 2, &deleting(), &[]).await, Ok(2));
     let slice = reads.read(purged, 0, None).await.unwrap();
     assert_eq!(slice.pages, [page(0, 1), page(1, 2)], "whole, as it began");
     assert_eq!(reads.covers("account").await, Ok(listed), "listed still");
@@ -1993,7 +2002,7 @@ async fn a_read_unit_keeps_the_head_and_snapshot_of_a_stream_purged_after_it_beg
         .unwrap();
     put_snapshot(writer, s, &snapshot(1, "v1")).await.unwrap();
     let mut reads = reader.begin_read().await.unwrap();
-    assert_eq!(writer.purge(s, 2, &deleting()).await, Ok(2));
+    assert_eq!(writer.purge(s, 2, &deleting(), &[]).await, Ok(2));
     let head = reads.head(s).await.unwrap();
     assert_eq!(
         (head.next_sequence, head.last_recorded_at),
@@ -2329,13 +2338,13 @@ where
         .await
         .unwrap();
     let mut follower = store.follow();
-    store.purge(main, 2, &deleting()).await.unwrap();
+    store.purge(main, 2, &deleting(), &[]).await.unwrap();
     assert_handed(
         &mut follower,
         &[(main, 2..3)],
         "a purge, past its tombstone",
     );
-    assert_eq!(store.purge(main, 3, &deleting()).await, Ok(0));
+    assert_eq!(store.purge(main, 3, &deleting(), &[]).await, Ok(0));
     assert_handed(&mut follower, &[], "a purge that deleted no event");
 }
 
@@ -2348,7 +2357,7 @@ where
     let s = main_stream("account", 1);
     append(&store, s, 0, &[page(0, 1)]).await.unwrap();
     let mut follower = store.follow();
-    store.purge(s, 1, &deleting()).await.unwrap();
+    store.purge(s, 1, &deleting(), &[]).await.unwrap();
     assert_handed_as_stored(&mut follower, (&store, s), "a purge").await;
 }
 
@@ -2546,7 +2555,7 @@ where
             .unwrap();
     }
     for s in [deleted, written] {
-        store.purge(s, 2, &deleting()).await.unwrap();
+        store.purge(s, 2, &deleting(), &[]).await.unwrap();
     }
     append(&store, written, 3, &[page(3, 1)]).await.unwrap();
     let listed = vec![
@@ -2610,7 +2619,7 @@ where
         .await
         .unwrap();
     put(&store, key("h", s), 2).await.unwrap();
-    store.purge(s, 2, &deleting()).await.unwrap();
+    store.purge(s, 2, &deleting(), &[]).await.unwrap();
     assert_eq!(store.processed("h").await, Ok(vec![(s.to_cover(), 2)]));
     let kept = store.covers("account").await.unwrap();
     assert_eq!(
@@ -2898,9 +2907,12 @@ where
             .await
             .unwrap();
     }
-    assert_eq!(store.purge(s, 0, &deleting()).await, Err(conflict(s, 0, 1)));
+    assert_eq!(
+        store.purge(s, 0, &deleting(), &[]).await,
+        Err(conflict(s, 0, 1))
+    );
     assert_eq!(every_letter(&store).await.len(), 3, "a refused purge");
-    store.purge(s, 1, &deleting()).await.unwrap();
+    store.purge(s, 1, &deleting(), &[]).await.unwrap();
     let left = every_letter(&store).await;
     let on: Vec<_> = left.iter().map(|letter| &letter.stream).collect();
     assert_eq!(on, [&kept.to_cover()]);
@@ -2917,7 +2929,7 @@ where
 {
     let k = key("summary", main_stream("order", 1));
     append(&store, k.stream, 0, &[page(0, 1)]).await.unwrap();
-    store.purge(k.stream, 1, &deleting()).await.unwrap();
+    store.purge(k.stream, 1, &deleting(), &[]).await.unwrap();
     put(&store, k, 1).await.unwrap();
     let on_the_delete = Fails {
         event: tombstone::page(1, deleting()),
@@ -2930,7 +2942,7 @@ where
     let letters = every_letter(&store).await;
     assert_eq!(letters.len(), 1);
 
-    assert_eq!(store.purge(k.stream, 2, &deleting()).await, Ok(0));
+    assert_eq!(store.purge(k.stream, 2, &deleting(), &[]).await, Ok(0));
     assert_eq!(every_letter(&store).await, letters);
     let kept = Ok(Some(state));
     assert_eq!(store.read_snapshot(k.stream).await, kept);
@@ -2952,7 +2964,7 @@ where
     append(&store, k.stream, 0, &[page(0, 1), page(1, 1)])
         .await
         .unwrap();
-    store.purge(k.stream, 2, &deleting()).await.unwrap();
+    store.purge(k.stream, 2, &deleting(), &[]).await.unwrap();
     assert_eq!(
         put_failure(&store, k.handler, &fails(k.stream, 0, 3, 1)).await,
         Err(StoreError::position_moved(k.handler, k.stream, 0, 2))
@@ -2965,7 +2977,7 @@ where
         ..fails(k.stream, 2, 1, 1)
     };
     append(&store, k.stream, 3, &[page(3, 1)]).await.unwrap();
-    store.purge(k.stream, 4, &deleting()).await.unwrap();
+    store.purge(k.stream, 4, &deleting(), &[]).await.unwrap();
     put_failure(&store, k.handler, &on_tombstone).await.unwrap();
     assert_eq!(
         every_letter(&store).await[0].event,
@@ -3613,6 +3625,7 @@ enum Exported {
     Snapshot(Cover, Snapshot),
     Position(Cover, String, u64),
     DeadLetter(Box<Letter>),
+    Outbox(Cover, u64),
     Suspension(Suspended),
 }
 
@@ -3654,6 +3667,7 @@ fn exported(rows: Vec<ExportRow>) -> Vec<Exported> {
                 assert_eq!(event, letter.event, "a letter is exported with its event");
                 Exported::DeadLetter(letter)
             }
+            ExportRow::Outbox { stream, sequence } => Exported::Outbox(stream, sequence),
             ExportRow::Suspension(suspended) => Exported::Suspension(suspended),
         })
         .collect()
@@ -4326,6 +4340,19 @@ macro_rules! store_contract {
             a_refused_write_lands_nothing,
             a_position_only_write_is_a_step_with_no_stream,
             two_writes_in_flight_at_one_expected_length_land_one,
+            an_event_saved_is_open_for_who_has_to_hear_of_it,
+            a_write_that_is_refused_leaves_no_row,
+            a_write_at_a_stale_length_leaves_no_row,
+            an_event_that_nobody_has_to_hear_of_has_no_row,
+            a_row_stays_until_the_last_hearer_is_past_it,
+            a_row_goes_in_the_write_of_the_last_hearer_or_not_at_all,
+            a_hearer_that_never_began_the_stream_keeps_its_rows,
+            an_event_before_a_start_time_does_not_wait_for_that_hearer,
+            a_handler_that_left_the_program_keeps_no_row,
+            the_end_of_a_stream_has_a_row,
+            open_streams_come_page_by_page_each_once,
+            open_streams_are_of_the_aggregates_that_the_handler_follows,
+            clearing_takes_the_rows_that_nobody_needs_and_no_other,
         );
     };
     (shared_handles, $(#[$t:meta])+, $f:expr) => {
@@ -4461,6 +4488,8 @@ macro_rules! store_contract {
             letters_are_listed_by_id_of_a_handler_and_of_a_stream,
             the_letters_that_can_pass_are_given_from_the_longest_failed,
             a_write_wrong_in_its_failure_and_another_way_is_refused_alike_by_every_store,
+            a_row_is_open_for_no_hearer_that_has_its_event_as_a_dead_letter,
+            a_dead_letter_of_a_suspended_handler_keeps_no_row,
         );
     };
     (dead_letters_watch, $(#[$t:meta])+, $f:expr) => {
@@ -4482,6 +4511,11 @@ macro_rules! store_contract {
             export_includes_positions_of_a_handler_no_one_names,
         );
     };
+    (export_purge, $(#[$t:meta])+, $f:expr) => {
+        $crate::store_contract!(@each [$(#[$t])+], $f;
+            a_purge_takes_the_rows_of_its_events_and_the_tombstone_has_one,
+        );
+    };
     (shared_handles_export, $(#[$t:meta])+, $f:expr) => {
         $crate::store_contract!(@each [$(#[$t])+], $f;
             export_is_one_moment_while_a_writer_writes,
@@ -4495,6 +4529,8 @@ macro_rules! store_contract {
     (export_every_kind, $(#[$t:meta])+, $f:expr) => {
         $crate::store_contract!(@each [$(#[$t])+], $f;
             export_yields_every_row_kind_once,
+            a_dead_letter_takes_its_own_row_and_none_behind_it,
+            a_mended_event_and_the_next_that_fails_leave_the_rows_behind_them,
         );
     };
     (import, $(#[$t:meta])+, $f:expr) => {
@@ -4524,6 +4560,7 @@ macro_rules! store_contract {
             records_of_an_edition_not_held_cross_an_export_and_an_import,
             an_import_keeps_each_letters_id_and_new_ids_are_above_them,
             an_imported_letter_can_pass_as_it_did,
+            an_import_lands_the_rows_it_is_given_and_makes_none,
         );
     };
     (migrations, $(#[$t:meta])+, $f:expr) => {

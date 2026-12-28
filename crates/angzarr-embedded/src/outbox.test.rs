@@ -1,0 +1,474 @@
+//! What a start brings of itself from the store's outbox: the events that a
+//! crash, a stop or a suspension kept from their handlers, with no further event
+//! of their streams (BUS-RUN-005), however many wait (BUS-RUN-006), and what it
+//! leaves alone. What each kind of handler is given is bound to its scenarios in
+//! angzarr-embedded-conformance.
+//!
+//! The clock is tokio's, stopped: it moves only when every task waits.
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use angzarr_ports::faulty::{At, FaultyStore};
+use angzarr_ports::{BoxFuture, EventStore as _, Hearer, StreamRef, Write};
+use angzarr_proto_transport_distributed::v1::{CatchUpBehind, CatchUpOutcome};
+use tokio::sync::{oneshot, Semaphore};
+
+use super::tests::busy;
+use crate::angzarr_router::cpb;
+use crate::angzarr_router::error::CodedError;
+use crate::angzarr_router::Deadline;
+use crate::event_handler::tests::{account, away, Books, Scripted, View, World, POLICY, PROJECTOR};
+use crate::testing::Logged;
+use crate::toys::prelude::*;
+use crate::toys::{cover, registry, Named};
+use crate::v1::{Cover, EventPage, Sequence};
+use crate::OnRetryable;
+
+/// Time enough for whatever is not held up.
+const HOUR: Duration = Duration::from_secs(3600);
+
+/// How many of the streams that waited a new event waits behind at most.
+const AHEAD: usize = 256;
+
+/// A projector that keeps what it was handed, each of it as it began, and works on
+/// it until it is let on.
+#[derive(Clone)]
+struct Summary(Arc<Kept>);
+
+struct Kept {
+    name: String,
+    handed: Mutex<Vec<(Cover, u64)>>,
+    lets_on: Semaphore,
+    /// It never answers its first call.
+    hangs_first: bool,
+}
+
+impl Summary {
+    fn named(name: &str, lets_on: usize, hangs_first: bool) -> Summary {
+        Summary(Arc::new(Kept {
+            name: name.to_string(),
+            handed: Mutex::default(),
+            lets_on: Semaphore::new(lets_on),
+            hangs_first,
+        }))
+    }
+
+    /// One that is held at whatever it is handed.
+    fn held() -> Summary {
+        Summary::named(PROJECTOR, 0, false)
+    }
+
+    /// One that nothing holds.
+    fn free(name: &str) -> Summary {
+        Summary::named(name, Semaphore::MAX_PERMITS, false)
+    }
+
+    fn goes_on(&self) {
+        self.0.lets_on.add_permits(Semaphore::MAX_PERMITS / 2);
+    }
+
+    fn handed(&self) -> Vec<(Cover, u64)> {
+        self.0.handed.lock().unwrap().clone()
+    }
+
+    /// The sequences it was handed of `stream`, in order.
+    fn of(&self, stream: &Cover) -> Vec<u64> {
+        let handed = self.handed().into_iter().filter(|(of, _)| of == stream);
+        handed.map(|(_, sequence)| sequence).collect()
+    }
+}
+
+impl cpb::ProjectorService for Summary {
+    fn project<'a>(
+        &'a self,
+        request: &'a cpb::ProjectRequest,
+        _: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
+        let book = request.events.clone().unwrap_or_default();
+        let stream = book.cover.unwrap_or_default();
+        let hangs = {
+            let mut handed = self.0.handed.lock().unwrap();
+            let first = handed.is_empty();
+            let each = book.pages.iter().map(EventPage::plain_sequence);
+            handed.extend(each.map(|sequence| (stream.clone(), sequence)));
+            first && self.0.hangs_first
+        };
+        Box::pin(async move {
+            if hangs {
+                std::future::pending::<()>().await;
+            }
+            self.0.lets_on.acquire().await.expect("open").forget();
+            Ok(cpb::ProjectResponse::default())
+        })
+    }
+}
+
+impl Named for Summary {
+    fn name(&self) -> &str {
+        &self.0.name
+    }
+}
+
+/// An application with these projectors of the account.
+fn summed_by(projectors: &[&Summary]) -> World {
+    let mut registry = registry();
+    for projector in projectors {
+        let added = registry.handler_projector(&["account"], (*projector).clone());
+        added.unwrap();
+    }
+    World::new(registry, |settings| settings)
+}
+
+fn hearer(handler: &str) -> Hearer<'_> {
+    Hearer {
+        handler,
+        aggregate: "account",
+        from: None,
+    }
+}
+
+/// An event of the account, as its aggregate records one.
+async fn an_event() -> EventPage {
+    let world = World::projecting(&Scripted::default());
+    world.commit(1).await;
+    pages(&*world.store, &account()).remove(0)
+}
+
+/// `count` further events on `stream`, saved by a program that ended before it told
+/// `hearers` of them.
+async fn left(world: &World, stream: &Cover, count: u64, hearers: &[&str]) {
+    let at = StreamRef::try_from(stream).expect("a stream");
+    let head = world.store.head(at).await.expect("read").next_sequence;
+    let event = an_event().await;
+    let pages: Vec<EventPage> = (head..head + count)
+        .map(|sequence| EventPage {
+            sequence: Some(Sequence::at(sequence)),
+            ..event.clone()
+        })
+        .collect();
+    let hearers: Vec<_> = hearers.iter().map(|name| hearer(name)).collect();
+    let write = Write {
+        hearers: &hearers,
+        ..Write::append("account", at, head, &pages)
+    };
+    world.store.write(write).await.expect("saved");
+}
+
+/// The accounts that wait, none of which is the one that the world's commands are
+/// for.
+fn waiting(count: usize) -> Vec<Cover> {
+    (0..count)
+        .map(|n| cover("account", n as u128 + 2))
+        .collect()
+}
+
+// ------------------------------------------------- what comes while it starts
+
+/// B2 (BUS-RUN-005). Why: a client's command often comes as the program starts. The
+/// event it leads to must neither overtake the one that the crash left nor have
+/// that one given twice.
+#[tokio::test(start_paused = true)]
+async fn an_event_recorded_while_the_start_gives_the_one_before_it_follows_that() {
+    let view = Scripted::default();
+    let world = World::projecting(&view);
+    left(&world, &account(), 1, &[PROJECTOR]).await;
+    let gate = busy(&view);
+    let handlers = world.running().await;
+    let waited = tokio::time::timeout(HOUR, handlers.quiet()).await;
+    assert_eq!(view.handed(), [0], "given with no further event");
+    assert!(waited.is_err(), "it is at the first");
+
+    world.commit(2).await;
+    view.0.lock().unwrap().busy = None;
+    gate.notify_one();
+    handlers.quiet().await;
+    assert_eq!(view.handed(), [0, 1]);
+}
+
+/// B3 and B18 (BUS-RUN-005; the outbox, "at rest"). Why: the event that comes
+/// before the start has read what is left brings the one before it too, and the
+/// start then must not give them again. And whoever asks whether all is done must
+/// not hear so while nobody knows yet what waits.
+#[tokio::test(start_paused = true)]
+async fn an_event_that_comes_before_the_outbox_is_read_is_given_once_and_nobody_rests_until_then() {
+    let view = Scripted::default();
+    let world = World::projecting(&view);
+    let other = cover("account", 2);
+    for stream in [&account(), &other] {
+        left(&world, stream, 1, &[PROJECTOR]).await;
+    }
+    let store = Arc::new(FaultyStore::new(Arc::clone(&world.store)));
+    let (read, until) = oneshot::channel::<()>();
+    store.hold_outbox_read(async move {
+        let _told = until.await;
+    });
+    let handlers = world.running_over(&store).await;
+    world.commit(2).await;
+    let waited = tokio::time::timeout(HOUR, handlers.quiet()).await;
+    assert!(waited.is_err(), "what waits is not known yet");
+    assert_eq!(view.handed(), [0, 1]);
+
+    read.send(()).expect("the read waits for it");
+    handlers.quiet().await;
+    assert_eq!(view.handed(), [0, 1, 0], "the other account's, and no more");
+}
+
+/// B18 (the outbox, "at rest"). Why: an application that says that it is quiet while
+/// an event of before its start is in a handler's hands is stopped, or read, too
+/// early.
+#[tokio::test(start_paused = true)]
+async fn an_application_is_not_quiet_while_what_waited_at_its_start_is_in_hand() {
+    let summary = Summary::held();
+    let world = summed_by(&[&summary]);
+    for stream in &waiting(3) {
+        left(&world, stream, 1, &[PROJECTOR]).await;
+    }
+    let handlers = world.running().await;
+    // Short of the limit that a projector is held to.
+    let waited = tokio::time::timeout(Duration::from_millis(1), handlers.quiet()).await;
+    assert!(waited.is_err(), "nothing of it is handled yet");
+    summary.goes_on();
+    handlers.quiet().await;
+    assert_eq!(summary.handed().len(), 3);
+}
+
+// ------------------------------------------------------ who is given what
+
+/// B5 (BUS-RUN-001, C-1478). Why: a handler that is new would otherwise be given
+/// every old stream, a million of them, at whatever moment its release starts; and
+/// a listing of all of them would keep the program from starting.
+#[tokio::test(start_paused = true)]
+async fn a_handler_that_is_new_is_given_no_old_stream_and_none_is_listed() {
+    let view = Scripted::default();
+    let world = World::projecting(&view);
+    for stream in &waiting(3) {
+        left(&world, stream, 2, &[]).await;
+    }
+    let store = Arc::new(FaultyStore::new(Arc::clone(&world.store)));
+    store.before(At::Outbox, |_| {});
+    let handlers = world.running_over(&store).await;
+    handlers.quiet().await;
+    assert!(store.ran(At::Outbox), "it asks what the crash left");
+    assert_eq!(view.handed(), [0_u64; 0]);
+    assert_eq!(store.listings(), 0);
+}
+
+/// B7a (BUS-RUN-005, BUS-FEED-001). Why: an event is kept for a handler that is
+/// suspended, and is open for one that is new as well, which has no position there.
+/// It begins the stream at its first event: given the later one alone, it would
+/// have half a history for good.
+#[tokio::test(start_paused = true)]
+async fn a_new_handler_begins_a_stream_that_waits_for_another_at_its_first_event() {
+    let (view, policy) = (Scripted::default(), Scripted::default());
+    let mut registry = registry();
+    (registry.handler_projector(&["account"], View(view.clone()))).unwrap();
+    registry.component_policy(Books(policy.clone())).unwrap();
+    let world = World::new(registry, |settings| settings);
+    left(&world, &account(), 1, &[]).await;
+    left(&world, &account(), 1, &[POLICY]).await;
+    let suspended = angzarr_ports::Suspended {
+        suspension: angzarr_ports::Suspension::of_handler(POLICY),
+        since: crate::toys::instant(1),
+    };
+    angzarr_ports::RuntimeStore::suspend(&*world.store, &suspended)
+        .await
+        .unwrap();
+    let handlers = world.running().await;
+    handlers.quiet().await;
+    assert_eq!(view.handed(), [0, 1]);
+    assert_eq!(policy.handed(), [0_u64; 0], "it stays suspended");
+    let asked = [hearer(POLICY)];
+    let open = world.store.open_streams(POLICY, &asked, None, 10);
+    assert_eq!(
+        open.await.unwrap(),
+        [(account(), 2)],
+        "and is owed it still"
+    );
+}
+
+/// B9 (C-2468, BUS-STUCK-003). Why: a failure that may pass is tried as often at a
+/// start as at any other time, so that its dead letter counts each of these tries;
+/// what waits behind it stays there, and a person is told once.
+#[tokio::test(start_paused = true)]
+async fn a_failed_event_that_fails_again_at_a_start_has_its_tries_and_holds_the_rest_back() {
+    let view = Scripted::failing(std::iter::repeat_n(away(), 6));
+    let world = World::projecting_so(&view, |settings| {
+        settings.on_retryable(OnRetryable::default())
+    });
+    let handlers = world.running().await;
+    world.commit(1).await;
+    handlers.quiet().await;
+    handlers.shutdown(Duration::ZERO).await;
+    assert_eq!(world.letters()[0].failures, 3);
+    left(&world, &account(), 2, &[PROJECTOR]).await;
+
+    let handlers = world.running().await;
+    handlers.quiet().await;
+    assert_eq!(view.handed(), [0; 6]);
+    let failures: Vec<u32> = world.letters().iter().map(|one| one.failures).collect();
+    assert_eq!(failures, [6], "one dead letter, three tries more");
+}
+
+/// B19 (BUS-RUN-005). Why: a handler that was taken out of the program asks for
+/// nothing any more. A row that only it was waiting for would stay for good, one
+/// for each event.
+#[tokio::test(start_paused = true)]
+async fn a_start_clears_what_nobody_in_the_program_needs() {
+    let view = Scripted::default();
+    let world = World::projecting(&view);
+    let taken_out = "taken-out";
+    left(&world, &account(), 2, &[PROJECTOR, taken_out]).await;
+    crate::testing::mark(&*world.store, PROJECTOR, key_of(&account()), 2)
+        .await
+        .unwrap();
+    let asked = [hearer(taken_out)];
+    let before = world.store.open_streams(taken_out, &asked, None, 10).await;
+    assert_eq!(before.unwrap(), [(account(), 2)]);
+
+    let handlers = world.running().await;
+    handlers.quiet().await;
+    let after = world.store.open_streams(taken_out, &asked, None, 10).await;
+    assert_eq!(after.unwrap(), []);
+    assert_eq!(view.handed(), [0_u64; 0], "nobody is given anything");
+}
+
+fn key_of(stream: &Cover) -> StreamRef<'_> {
+    StreamRef::try_from(stream).expect("a stream")
+}
+
+/// B22 (BUS-RUN-005). Why: a backfill may be of a million streams, and an operator
+/// who stopped the program to end it must not have it go on by itself.
+#[tokio::test(start_paused = true)]
+async fn a_backfill_that_a_stop_cut_off_is_not_taken_up_by_the_next_start() {
+    let summary = Summary::held();
+    let world = summed_by(&[&summary]);
+    let old = waiting(3);
+    for stream in &old {
+        left(&world, stream, 1, &[]).await;
+    }
+    let handlers = world.running().await;
+    {
+        let scope = crate::toys::Scope::Behind(CatchUpBehind { aggregate: None });
+        let asked = (world.kernel).catch_up(&*world.store, PROJECTOR, scope);
+        let mut streams = asked.await.expect("asked");
+        summary.0.lets_on.add_permits(1);
+        let first = streams.next().await.expect("one").expect("caught up");
+        assert_eq!(first.outcome(), CatchUpOutcome::CaughtUp);
+        // Short of the limit that a projector is held to.
+        let second = tokio::time::timeout(Duration::from_millis(1), streams.next()).await;
+        assert!(second.is_err(), "it is held at the second");
+        handlers.shutdown(Duration::ZERO).await;
+    }
+    left(&world, &account(), 1, &[PROJECTOR]).await;
+    summary.0.handed.lock().unwrap().clear();
+    summary.goes_on();
+    let handlers = world.running().await;
+    handlers.quiet().await;
+    let owed = [(account(), 0)];
+    assert_eq!(summary.handed(), owed, "the outbox's own, and no more");
+}
+
+// ------------------------------------------------- however many of them wait
+
+/// B13 (BUS-RUN-006, C-2470). Why: after a long outage of one projector ten thousand
+/// streams wait for it, and the event that a client has just caused must not wait
+/// for all of these; nor for the later events of a stream that has more than one.
+#[tokio::test(start_paused = true)]
+async fn a_new_event_waits_behind_no_more_than_256_of_those_that_wait_at_a_start() {
+    for each in [1, 3] {
+        let summary = Summary::held();
+        let world = summed_by(&[&summary]);
+        let waits = waiting(10_000);
+        for stream in &waits {
+            left(&world, stream, each, &[PROJECTOR]).await;
+        }
+        let handlers = world.running().await;
+        world.commit(1).await;
+        summary.goes_on();
+        handlers.quiet().await;
+
+        let handed = summary.handed();
+        let new = handed.iter().position(|(stream, _)| *stream == account());
+        assert!(new.expect("it is handed") <= AHEAD, "after {new:?}");
+        let later = handed.iter().position(|(_, sequence)| *sequence > 0);
+        assert!(later.is_none_or(|later| Some(later) > new), "{later:?}");
+        assert_eq!(handed.len() as u64, waits.len() as u64 * each + 1);
+        let mut by_stream = std::collections::BTreeMap::<String, Vec<u64>>::new();
+        for (stream, sequence) in handed {
+            let root = stream.root.expect("a root").to_string();
+            by_stream.entry(root).or_default().push(sequence);
+        }
+        assert_eq!(by_stream.len(), waits.len() + 1);
+        let new = account().root.expect("a root").to_string();
+        assert_eq!(by_stream.remove(&new), Some(vec![0]));
+        let all: Vec<u64> = (0..each).collect();
+        assert!(by_stream.values().all(|of_it| *of_it == all));
+    }
+}
+
+/// B15 (BUS-RUN-006, C-2471). Why: a handler that never answers has one of its own
+/// streams wait, not the other handlers; and once its time has run out it goes on
+/// with its next streams, or all but its first 256 would wait for the next start.
+#[tokio::test(start_paused = true)]
+async fn a_handler_that_never_answers_its_first_call_holds_up_no_other_and_goes_on() {
+    let hangs = Summary::named(PROJECTOR, Semaphore::MAX_PERMITS, true);
+    let other = Summary::free("other-summary");
+    let world = summed_by(&[&hangs, &other]);
+    let waits = waiting(1_000);
+    for stream in &waits {
+        left(&world, stream, 1, &[PROJECTOR, "other-summary"]).await;
+    }
+    let handlers = world.running().await;
+    // No limit has passed by then, and whatever is not held up is done.
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    assert_eq!(other.handed().len(), waits.len());
+    assert_eq!(hangs.handed().len(), AHEAD, "each of these had its turn");
+
+    handlers.quiet().await;
+    assert!(waits.iter().all(|stream| other.of(stream) == [0]));
+    let given = waits.iter().filter(|stream| !hangs.of(stream).is_empty());
+    assert_eq!(given.count(), waits.len());
+    let letters: Vec<Cover> = world.letters().into_iter().map(|one| one.stream).collect();
+    assert_eq!(letters, [hangs.handed()[0].0.clone()]);
+}
+
+/// B14 (BUS-RUN-006, C-2471). Why: what a handler needs may be away as it starts, for
+/// each of the first streams. These must not keep it from its later ones.
+#[tokio::test(start_paused = true)]
+async fn streams_that_fail_make_room_for_those_behind_them() {
+    let view = Scripted::failing(std::iter::repeat_n(away(), AHEAD));
+    let world = World::projecting(&view);
+    for stream in &waiting(AHEAD + 10) {
+        left(&world, stream, 1, &[PROJECTOR]).await;
+    }
+    let handlers = world.running().await;
+    handlers.quiet().await;
+    assert_eq!(view.handed().len(), AHEAD + 10);
+    assert_eq!(world.letters().len(), AHEAD);
+}
+
+// ----------------------------------------------------- a store that is away
+
+/// B20 (BUS-AWAY-001). Why: the database is often the last to come back after an
+/// outage of everything. A start that looked once and gave up would leave the
+/// events of the crash waiting for a further one, and nobody would know.
+#[tokio::test(start_paused = true)]
+async fn a_store_that_cannot_be_asked_what_waits_is_asked_again_and_somebody_is_told() {
+    let view = Scripted::default();
+    let world = World::projecting(&view);
+    left(&world, &account(), 1, &[PROJECTOR]).await;
+    let store = Arc::new(FaultyStore::new(Arc::clone(&world.store)));
+    store.fail_outbox_reads(2);
+    let logged = Logged::new();
+    logged
+        .during(async {
+            let handlers = world.running_over(&store).await;
+            handlers.quiet().await;
+        })
+        .await;
+    assert_eq!(view.handed(), [0]);
+    let errors = logged.of(crate::log::STORE).into_iter();
+    let errors = errors.filter(|line| line.level == tracing::Level::ERROR);
+    assert_eq!(errors.count(), 1, "one outage, one alert");
+}

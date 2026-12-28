@@ -13,6 +13,7 @@ use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
+use angzarr_embedded::angzarr_ports::Hearer;
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::{
     command_result, delete_stream_response, Accepted, AcceptedSync,
     CommandHandlerCoordinatorService, CommandResult, CommandSyncResult, DeleteStreamResponse,
@@ -755,7 +756,32 @@ impl Coordinator {
     /// command of the past recorded them.
     pub(crate) fn write(&mut self, cover: &Cover, names: &[&str]) {
         let head = self.head(cover);
-        let pages: Vec<EventPage> = (head..)
+        let pages = self.happened(cover, names);
+        self.append(cover, head, &pages);
+    }
+
+    /// [`Coordinator::write`], by a program that ended before its `handlers` were
+    /// told.
+    pub(crate) fn write_untold(&mut self, cover: &Cover, names: &[&str], handlers: &[&str]) {
+        let head = self.head(cover);
+        let pages = self.happened(cover, names);
+        let hearers = handlers.iter().map(|handler| Hearer {
+            handler,
+            aggregate: &cover.aggregate,
+            from: None,
+        });
+        let hearers: Vec<_> = hearers.collect();
+        let write = Write {
+            hearers: &hearers,
+            ..Write::append(sref(cover).aggregate, sref(cover), head, &pages)
+        };
+        stored!(self, store => store.write(write));
+    }
+
+    /// The next events of `cover`, one of each of the types `names`.
+    fn happened(&mut self, cover: &Cover, names: &[&str]) -> Vec<EventPage> {
+        let head = self.head(cover);
+        (head..)
             .zip(names)
             .map(|(sequence, name)| EventPage {
                 sequence: Some(Sequence::at(sequence)),
@@ -771,8 +797,7 @@ impl Coordinator {
                 }),
                 serialization: None,
             })
-            .collect();
-        self.append(cover, head, &pages);
+            .collect()
     }
 
     /// One event of the type `name` written to `cover` at its head, as a

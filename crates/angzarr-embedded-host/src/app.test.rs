@@ -1340,6 +1340,50 @@ mod parts {
         assert_eq!(*counted.0.lock().unwrap(), 2, "then the tombstone");
     }
 
+    /// B17 (BUS-RUN-005, proposed). Why: a store that is opened at its first use, a
+    /// tenant's, was cut off by the same crash as those that a start opens. Looked at
+    /// only at the start, what it owes would wait for each stream's next event.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_store_opened_after_the_start_is_asked_what_a_crash_left_as_it_opens() {
+        use crate::Stores as _;
+        use angzarr_embedded::angzarr_ports::{EventStore as _, Hearer, StreamRef, Write};
+        let mut registry = Registry::new();
+        meeting(&mut registry, "left");
+        let counted = Counted::default();
+        (registry.handler_projector(&["left"], counted.clone())).unwrap();
+        let stores = crate::stores::tests::Opening::starting_with(&["a"]);
+        let app = App::builder(stores.clone(), registry, crate::TokioTime::new())
+            .spawn_on(crate::counted::current())
+            .start()
+            .await
+            .expect("the app starts");
+        let ([first, later], stream) = (["a", "b"].map(str::to_string), cover("left", 1));
+        app.handle_in(&first, meet("left", 1)).await.unwrap();
+        app.quiet().await;
+        assert_eq!(*counted.0.lock().unwrap(), 1);
+
+        // What a program that ended left in the other's store.
+        let event = app.events_in(&first, &stream).await.expect("read");
+        let at = StreamRef::try_from(&stream).expect("a stream");
+        let write = Write {
+            hearers: &[Hearer {
+                handler: "counted",
+                aggregate: "left",
+                from: None,
+            }],
+            ..Write::append("left", at, 0, &event)
+        };
+        let store = stores.store(&later).await.expect("opened");
+        store.write(write).await.expect("saved");
+
+        for _ in 0..2 {
+            let read = app.events_in(&later, &stream).await.expect("read");
+            assert_eq!(read.len(), 1);
+            app.quiet().await;
+            assert_eq!(*counted.0.lock().unwrap(), 2, "as it opens, once");
+        }
+    }
+
     /// SIMPLE for a command (angzarr's `HandleSync`, decision 14.121): the
     /// App handles it as `handle` does and answers once each named
     /// projector has projected its events, one result per name; a
@@ -1712,8 +1756,9 @@ mod wedge {
             stream: StreamRef<'_>,
             expected: u64,
             meta: &angzarr_proto::v1::EventMeta,
+            hearers: &[angzarr_embedded::angzarr_ports::Hearer<'_>],
         ) -> Result<u64, StoreError> {
-            self.store.purge(stream, expected, meta).await
+            self.store.purge(stream, expected, meta, hearers).await
         }
     }
 
@@ -1768,6 +1813,25 @@ mod wedge {
 
         async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
             self.store.covers(aggregate).await
+        }
+
+        async fn open_streams(
+            &self,
+            handler: &str,
+            hearers: &[angzarr_embedded::angzarr_ports::Hearer<'_>],
+            after: Option<StreamRef<'_>>,
+            limit: usize,
+        ) -> Result<Vec<(Cover, u64)>, StoreError> {
+            self.store
+                .open_streams(handler, hearers, after, limit)
+                .await
+        }
+
+        async fn clear_outbox(
+            &self,
+            hearers: &[angzarr_embedded::angzarr_ports::Hearer<'_>],
+        ) -> Result<u64, StoreError> {
+            self.store.clear_outbox(hearers).await
         }
     }
 

@@ -201,7 +201,7 @@ impl<S: Store> StorePort<'_, S> {
         S: Purge,
     {
         let at = StreamRef::try_from(stream)?;
-        let removed = self.store.purge(at, expected, meta).await?;
+        let removed = self.store.purge(at, expected, meta, &[]).await?;
         self.forget_state(stream);
         if removed > 0 {
             let mark = angzarr_ports::tombstone::page(expected, meta.clone());

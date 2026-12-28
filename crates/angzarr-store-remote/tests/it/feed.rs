@@ -372,7 +372,7 @@ async fn a_purge_while_away_is_told_at_the_streams_next_event() {
 async fn purge(store: &MemoryStore, stream: &Cover) {
     let head = head(store, stream).await;
     let stream = StreamRef::try_from(stream).expect("a stream");
-    Purge::purge(store, stream, head, &Default::default())
+    Purge::purge(store, stream, head, &Default::default(), &[])
         .await
         .expect("purged");
 }

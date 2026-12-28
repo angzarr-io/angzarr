@@ -305,6 +305,22 @@ impl EventStore for Faulted {
     async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
         self.inner.covers(aggregate).await
     }
+
+    async fn open_streams(
+        &self,
+        handler: &str,
+        hearers: &[angzarr_ports::Hearer<'_>],
+        after: Option<StreamRef<'_>>,
+        limit: usize,
+    ) -> Result<Vec<(Cover, u64)>, StoreError> {
+        self.inner
+            .open_streams(handler, hearers, after, limit)
+            .await
+    }
+
+    async fn clear_outbox(&self, hearers: &[angzarr_ports::Hearer<'_>]) -> Result<u64, StoreError> {
+        self.inner.clear_outbox(hearers).await
+    }
 }
 
 impl angzarr_ports::Purge for Faulted {
@@ -313,8 +329,9 @@ impl angzarr_ports::Purge for Faulted {
         stream: StreamRef<'_>,
         expected: u64,
         meta: &crate::v1::EventMeta,
+        hearers: &[angzarr_ports::Hearer<'_>],
     ) -> Result<u64, StoreError> {
-        self.inner.purge(stream, expected, meta).await
+        self.inner.purge(stream, expected, meta, hearers).await
     }
 }
 

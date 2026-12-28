@@ -51,7 +51,7 @@ pub(crate) async fn deleted_meanwhile(store: &MemoryStore, stream: &Cover) {
     let at = StreamRef::try_from(stream).expect("a stream");
     let read = store.read(at, 0, None).await.expect("read");
     let meta = EventMeta::default();
-    let purged = store.purge(at, read.next_sequence, &meta);
+    let purged = store.purge(at, read.next_sequence, &meta, &[]);
     purged.await.expect("deleted");
     for _ in 0..10 {
         let mut yielded = false;
