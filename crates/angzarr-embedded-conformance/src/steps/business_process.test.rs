@@ -7,18 +7,22 @@
 //! time is the machine's, and every wait here is for something to happen, and
 //! fails the scenario after [`SAFETY_NET`](crate::tests::hosted::SAFETY_NET).
 
+use std::collections::BTreeSet;
 use std::future::Future;
-use std::num::NonZeroU64;
+use std::num::{NonZeroU32, NonZeroU64};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use angzarr_coordinator::coded_diagnostic::{Arg, Diagnostic as _};
-use angzarr_embedded::angzarr_bus::{Failed, Outcome};
+use angzarr_embedded::angzarr_bus::{self as bus, Failed, Outcome};
+use angzarr_embedded::angzarr_proto_transport_distributed::v1::replay_dead_letters_request::Which;
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::{
     command_result, CommandHandlerCoordinatorService,
 };
 use angzarr_embedded::angzarr_router::error::{Code, CodedError};
 use angzarr_embedded::angzarr_router::Deadline;
+use angzarr_embedded::log::HANDLER;
+use angzarr_embedded::testing::{Logged, LoggedEvent};
 use angzarr_embedded::v1::{CommandBook, Cover, EventBook, FactOrigin, ReferenceBook, Uuid};
 use angzarr_embedded::{
     Any, Backoff, CommandBookExt as _, DeadLetterStore as _, Letter, OnRetryable, PositionKey,
@@ -36,7 +40,7 @@ use tokio::runtime::Runtime;
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::child::{self, Breaks, Child, Given, When, ORDER};
-use crate::tests::hosted::{runtime, until};
+use crate::tests::hosted::{comes_within, runtime, until};
 use crate::tests::policy::locked;
 use crate::tests::world::{sref, Coordinator};
 
@@ -52,13 +56,20 @@ pub(crate) struct Children {
     app: App<Arc<SqliteStore>>,
     children: Vec<Child>,
     /// Each failure of a handler that the host was told of.
-    failed: Arc<Mutex<Vec<Failed>>>,
+    failed: Told<Failed>,
+    /// Each handler that the host was told is suspended.
+    suspended: Told<String>,
+    /// What the application logs.
+    logged: Logged,
     /// How much each child had been given when the last When began.
     since: Vec<usize>,
     /// The message that a client sent, to be sent again.
     sent: Option<Message>,
     /// How the client was answered.
     answered: Option<Result<EventBook, CodedError>>,
+    /// The messages that several clients sent at once, and how each was answered.
+    at_once: Vec<Message>,
+    answers: Vec<Result<EventBook, CodedError>>,
     /// How many messages were made: each its own id.
     made: u8,
     /// How many events the order held before the message.
@@ -94,16 +105,22 @@ impl Children {
         let children: Vec<Child> = (order.iter().chain(others))
             .map(|(kind, name)| Child::new(dir.path(), *kind, name))
             .collect();
-        let runtime = runtime(2, None);
-        let failed = Arc::default();
-        let app = runtime.block_on(started(&dir, &children, tries, Arc::clone(&failed)));
+        let logged = Logged::new();
+        let runtime = runtime(2, Some(&logged));
+        let (failed, suspended) = Default::default();
+        let told = (Arc::clone(&failed), Arc::clone(&suspended));
+        let app = runtime.block_on(started(&dir, &children, tries, told));
         Children {
             app,
             since: vec![0; children.len()],
             children,
             failed,
+            suspended,
+            logged,
             sent: None,
             answered: None,
+            at_once: Vec::new(),
+            answers: Vec::new(),
             made: 0,
             held: 0,
             runtime,
@@ -216,6 +233,29 @@ impl Children {
         self.block_on(letters).expect("the store answers")
     }
 
+    /// The one whose process the scenario ends: its upcaster, or its handler.
+    fn ends(&self) -> &Child {
+        self.children.last().expect("one beside the order's")
+    }
+
+    /// The handler's name.
+    fn handler(&self) -> &str {
+        &self.children[1].name
+    }
+
+    /// How many tries of `stream`'s events were told of whose call broke off, an
+    /// upcaster's cause being told within its own.
+    fn tries(&self, stream: &Cover) -> usize {
+        let broke_off = |failed: &&Failed| {
+            let mut args = failed.cause.args().into_iter();
+            args.any(|(_, arg)| matches!(arg, Arg::Str(text) if text.contains(causes::BROKEN_OFF)))
+        };
+        let tried = |failed: &&Failed| failed.outcome == Outcome::Tried;
+        let failed = locked(&self.failed);
+        let of = failed.iter().filter(|failed| failed.stream == *stream);
+        of.filter(tried).filter(broke_off).count()
+    }
+
     /// How many failures say that logic gave no answer, for `cause`.
     fn unanswered(&self, cause: &str) -> usize {
         let named = |failed: &&Failed| {
@@ -233,12 +273,15 @@ fn any(name: &str, value: Vec<u8>) -> Any {
     }
 }
 
+/// What the host was told, in order.
+type Told<T> = Arc<Mutex<Vec<T>>>;
+
 /// The App of `children`, over a file in `dir`: nothing waits long.
 async fn started(
     dir: &TestDir,
     children: &[Child],
     tries: u32,
-    failed: Arc<Mutex<Vec<Failed>>>,
+    (failed, suspended): (Told<Failed>, Told<String>),
 ) -> App<Arc<SqliteStore>> {
     let ms = |ms| NonZeroU64::new(ms).expect("not zero");
     let config = HostConfig {
@@ -271,6 +314,7 @@ async fn started(
         .host(host)
         .spawn_on(Arc::new(TokioSpawn::current()))
         .retry_on(short)
+        .suspend_after(NonZeroU32::new(THREE).expect("not zero"))
         .on_retryable(OnRetryable {
             max_retries: tries - 1,
             backoff: short,
@@ -278,8 +322,11 @@ async fn started(
         })
         .on_serve_report(move |report: &Report<'_>| {
             let Report::Served { report, .. } = report;
-            if let angzarr_embedded::angzarr_bus::Report::Failed(one) = report {
-                locked(&failed).push((*one).clone());
+            match report {
+                bus::Report::Failed(one) => locked(&failed).push((*one).clone()),
+                bus::Report::Suspended { subscription } => {
+                    locked(&suspended).push((*subscription).to_string());
+                }
             }
         })
         .start()
@@ -352,15 +399,140 @@ pub(crate) fn is_answered(w: &mut Coordinator, (code, reason): (&str, &str), tel
     assert!(angzarr_embedded_host::remote::is_retryable(failure));
 }
 
-/// Each of `orders` records OrderPlaced, one once the handler is done with the
-/// other: a process that ends breaks every call off that it had, so an event
-/// that it was given beside the one that ends it spends its tries with it.
-pub(crate) fn each_places(w: &mut Coordinator, [first, second]: [&str; 2]) {
-    let [first, second] = [first, second].map(|order| w.cover("order", order));
+/// Each of `orders` records OrderPlaced, and the process that is given them ends while
+/// both are open.
+pub(crate) fn each_places(w: &mut Coordinator, orders: [&str; 2]) {
+    end_together(w, orders.map(str::to_string).to_vec(), "PlaceOrder");
+}
+
+/// Order `n`.
+fn order(n: usize) -> String {
+    format!("order-{n}")
+}
+
+/// The root of `order`, in hex.
+fn root_of(w: &Coordinator, order: &str) -> String {
+    child::hex(w.cover("order", order).root.as_ref())
+}
+
+/// Each of `orders` records its `name`, which holds its root.
+fn all_record(w: &mut Coordinator, orders: &[String], name: &str) {
+    for order in orders {
+        let stream = w.cover("order", order);
+        let root = stream.root.clone().unwrap_or_default().value.to_vec();
+        children(w).records(&stream, name, root);
+    }
+}
+
+/// Each of `orders` records its `name`, and the process that is given them ends once
+/// all of them are open.
+fn end_together(w: &mut Coordinator, orders: Vec<String>, name: &str) {
+    children(w).ends().gathers(orders.len(), true);
+    all_record(w, &orders, name);
     let children = children(w);
-    children.records(&first, "PlaceOrder", Vec::new());
-    until("the first is given up", || !children.letters().is_empty());
-    children.records(&second, "PlaceOrder", Vec::new());
+    until("all are open", || !children.ends().is_gathering());
+}
+
+/// The five orders of the scenarios of several events.
+fn five() -> Vec<String> {
+    (1..=5).map(order).collect()
+}
+
+/// The process ends each time it is given an event of `of`, a root in hex, or any.
+fn ends_each_time(w: &mut Coordinator, of: Option<String>) {
+    children(w).ends().breaks(&Breaks {
+        when: When::Everything,
+        of,
+        each: true,
+    });
+}
+
+/// What was given after the process ended with several events open, once nothing is
+/// owed any more: to the processes that came after it.
+fn given_after(children: &Children) -> Vec<Given> {
+    children.block_on(children.app.quiet());
+    let mut given = children.ends().given();
+    let first = given.first().expect("it was given something").by;
+    given.retain(|one| one.by != first);
+    given
+}
+
+/// `orders` are handled, and no try of theirs failed.
+fn are_handled(w: &mut Coordinator, orders: &[String]) {
+    for order in orders {
+        let handler = children(w).handler().to_string();
+        is_handled(w, &handler, order);
+        let stream = w.cover("order", order);
+        assert_eq!(children(w).tries(&stream), 0, "{order}");
+    }
+}
+
+/// The process of `child` is stopped from outside while the events of `orders` are
+/// open there, and stays away.
+fn stopped_from_outside(w: &mut Coordinator, orders: &[String]) {
+    children(w).ends().gathers(usize::MAX, false);
+    all_record(w, orders, "PlaceOrder");
+    let children = children(w);
+    let child = children.ends();
+    until("all are open", || child.given().len() == orders.len());
+    child.stays_away();
+    child.is_stopped();
+    until("it is away", || {
+        children.unanswered(causes::NOT_RUNNING) > 0
+    });
+    child.gathers_no_more();
+}
+
+/// Order "order-1" comes back from the DLQ by `what`, while two other orders are at
+/// their events. It is not given to the logic before they are done.
+fn comes_back(w: &mut Coordinator, what: &str) {
+    children(w).begins();
+    children(w).ends().gathers(usize::MAX, false);
+    all_record(w, &[order(2), order(3)], "PlaceOrder");
+    let (stream, of) = (order_1(w), root_of(w, "order-1"));
+    let children = children(w);
+    let handler = children.handler().to_string();
+    until("the others are open", || {
+        children.given(&handler).len() == 2
+    });
+    if what.starts_with("order") {
+        children.records(&stream, "PlaceOrder", Vec::new());
+        waits(children, &of);
+        return;
+    }
+    children.block_on(async {
+        let asked = Some(Which::Handler(handler));
+        let mut asked = children.app.put_back(&(), asked).await.expect("asked");
+        tokio::join!(asked.next(), async {
+            tokio::task::block_in_place(|| waits(children, &of));
+        });
+    });
+}
+
+/// The event of the order rooted at `of` waits while others are open, and they are
+/// done then.
+fn waits(children: &Children, of: &str) {
+    let child = children.ends();
+    let given = || children.given(&child.name).iter().any(|one| one.of == of);
+    assert!(!comes_within(Duration::from_millis(100), given));
+    child.gathers_no_more();
+}
+
+/// Five clients' commands to an order each, sent at once: how each is answered.
+fn sent_at_once(children: &Children, messages: &[Message]) -> Vec<Result<EventBook, CodedError>> {
+    std::thread::scope(|scope| {
+        let sent: Vec<_> = (messages.iter())
+            .map(|message| {
+                scope.spawn(|| {
+                    // What is waited for here is logged by this thread.
+                    let dispatch = children.logged.dispatch();
+                    tracing::dispatcher::with_default(&dispatch, || children.sends(message))
+                })
+            })
+            .collect();
+        let answers = sent.into_iter().map(|one| one.join().expect("answered"));
+        answers.collect()
+    })
 }
 
 /// `handler` handles the first event of `order`.
@@ -406,18 +578,13 @@ fn names(why: &Any, reason: &str) -> bool {
     why.value.windows(reason.len()).any(|part| part == reason)
 }
 
-/// `child` was given the first event of order "order-1" three times, by a process
-/// each, and is not again, its stream having nothing new.
-fn given_three_times(children: &Children, child: &str, of: impl Fn(&Given) -> bool) {
-    until("three tries are over", || !children.letters().is_empty());
-    children.block_on(children.app.quiet());
-    let given = children.given(child);
-    let by: Vec<u32> = given
-        .iter()
-        .filter(|one| of(one))
-        .map(|one| one.by)
-        .collect();
-    let each: std::collections::BTreeSet<_> = by.iter().collect();
+/// Of `given`, the event of order "order-1" three times, to a process each and with
+/// nothing else open there.
+fn alone_three_times(given: &[Given], of: impl Fn(&Given) -> bool) {
+    let given: Vec<_> = given.iter().filter(|one| of(one)).collect();
+    assert!(given.iter().all(|one| one.open == 1), "{given:?}");
+    let by: Vec<u32> = given.iter().map(|one| one.by).collect();
+    let each: BTreeSet<_> = by.iter().collect();
     assert_eq!((by.len(), each.len()), (3, 3), "{given:?}");
 }
 
@@ -544,14 +711,14 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     }),
     // C-2362
     given(
-        r#"^the (projector|policy) "(\w+)" of aggregate "order", its business logic running <logic runs>, set to three tries(?:, and started again whenever it ends)?$"#,
+        r#"^the (projector|policy) "(\w+)" of aggregate "order", its business logic running <logic runs>(?:, set to three tries)?(?:, and started again whenever it ends|, its platform setting three)?$"#,
         |w, c| {
             handler(w, c.text(0), c.text(1));
             done()
         },
     ),
     when(
-        r#"^order "order-1" records OrderPlaced, and the call that gives it to the (?:projector|policy) "(\w+)" breaks off before it is answered$"#,
+        r#"^order "order-1" records OrderPlaced, and the call that gives it to the (?:projector|policy) "(\w+)", the only one open, breaks off before it is answered$"#,
         |w, c| {
             let stream = order_1(w);
             let children = children(w);
@@ -619,22 +786,23 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     ),
     // C-2378
     given(
-        r#"^its process ends each time it is given the OrderPlaced event of order "order-1"$"#,
-        |w, _| {
-            let of = child::hex(order_1(w).root.as_ref());
-            children(w).children[1].breaks(&Breaks {
-                when: When::Everything,
-                of: Some(of),
-                each: true,
-            });
+        r#"^its process ends each time it is given the OrderPlaced event of (order "order-1"|all five orders)$"#,
+        |w, c| {
+            let one = c
+                .text(0)
+                .starts_with("order")
+                .then(|| root_of(w, "order-1"));
+            ends_each_time(w, one);
             done()
         },
     ),
     then(
-        r#"^the (?:projector|policy) "(\w+)" is given the event of order "order-1" three times, each once its logic is back, and then no more$"#,
-        |w, c| {
-            let of = child::hex(order_1(w).root.as_ref());
-            given_three_times(children(w), c.text(0), |one| one.of == of);
+        r#"^the (?:projector|policy) "\w+" is given the event of order "order-1" alone three times, each once its logic is back, and then no more$"#,
+        |w, _| {
+            let of = root_of(w, "order-1");
+            let children = children(w);
+            until("its tries are over", || !children.letters().is_empty());
+            alone_three_times(&given_after(children), |one| one.of == of);
             done()
         },
     ),
@@ -646,9 +814,9 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^the policy "(\w+)" handles the OrderPlaced event of order "order-2"$"#,
-        |w, c| {
-            is_handled(w, c.text(0), "order-2");
+        r#"^the (?:projector|policy) "\w+" handles the OrderPlaced event of order "order-2", with no failure counted for it$"#,
+        |w, _| {
+            are_handled(w, &[order(2)]);
             done()
         },
     ),
@@ -718,25 +886,25 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     given(
         r#"^the upcaster's process ends each time it is given the old form of the OrderPlaced event of order "order-1"$"#,
         |w, _| {
-            children(w).child(UPCASTER).breaks(&Breaks {
-                when: When::Everything,
-                of: None,
-                each: true,
-            });
+            let of = root_of(w, "order-1");
+            ends_each_time(w, Some(of));
             done()
         },
     ),
     when(
         r#"^order "order-1" has that event to be handled$"#,
         |w, _| {
-            holds(w, "order-1", 0, ("PlaceOrderOfOld", 0));
+            all_record(w, &[order(1)], "PlaceOrderOfOld");
             done()
         },
     ),
     then(
         r"^the upcaster is given it three times, each once it is back, and then no more$",
         |w, _| {
-            given_three_times(children(w), UPCASTER, |one| one.name == child::OLD);
+            let children = children(w);
+            until("its tries are over", || !children.letters().is_empty());
+            children.block_on(children.app.quiet());
+            alone_three_times(&children.given(UPCASTER), |one| one.name == child::OLD);
             done()
         },
     ),
@@ -744,6 +912,299 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         r"^one dead letter holds the event with reason (\w+), counting three failures, and an alert is raised$",
         |w, c| {
             given_up(w, c.text(0));
+            done()
+        },
+    ),
+    // C-2439
+    when(
+        r#"^orders "order-1" to "order-5" each record OrderPlaced, and the process ends while all five events are open$"#,
+        |w, _| {
+            end_together(w, five(), "PlaceOrder");
+            done()
+        },
+    ),
+    then(
+        r"^that counts as a try of none of them, and an alert names all five$",
+        |w, _| {
+            let named: Vec<String> = five().iter().map(|order| root_of(w, order)).collect();
+            let children = children(w);
+            until("an alert names all five", || {
+                let alerts = children.logged.of(HANDLER);
+                let names = |line: &LoggedEvent| {
+                    let streams = line.field("stream").unwrap_or_default().replace('-', "");
+                    line.level.to_string() == "ERROR"
+                        && named.iter().all(|stream| streams.contains(stream))
+                };
+                alerts.iter().filter(|line| names(line)).count() == 1
+            });
+            done()
+        },
+    ),
+    then(
+        r"^each of the five is given again while nothing else is open$",
+        |w, _| {
+            let roots: BTreeSet<String> = five().iter().map(|order| root_of(w, order)).collect();
+            let given = given_after(children(w));
+            assert!(given.iter().all(|one| one.open == 1), "{given:?}");
+            let again: BTreeSet<String> = given.into_iter().map(|one| one.of).collect();
+            assert_eq!(again, roots);
+            done()
+        },
+    ),
+    then(
+        r#"^the events of orders "order-2" to "order-5" are handled, with no failure counted$"#,
+        |w, _| {
+            are_handled(w, &five()[1..]);
+            done()
+        },
+    ),
+    then(
+        r#"^the event of order "order-1" is on the DLQ after it ended the process three times alone(?:, counting three failures)?$"#,
+        |w, _| {
+            let of = root_of(w, "order-1");
+            let children = children(w);
+            until("its dead letter", || !children.letters().is_empty());
+            let letter = letter(children);
+            assert_eq!(letter.failures, THREE);
+            assert_eq!(child::hex(letter.stream.root.as_ref()), of);
+            alone_three_times(&given_after(children), |one| one.of == of);
+            done()
+        },
+    ),
+    // C-2440
+    given(
+        r#"^the (projector|policy) "(\w+)" of aggregate "order", its business logic running <logic runs>, whose process ended while the events of five orders were open$"#,
+        |w, c| {
+            handler(w, c.text(0), c.text(1));
+            let of = root_of(w, "order-1");
+            ends_each_time(w, Some(of));
+            children(w).ends().stays_away();
+            end_together(w, five(), "PlaceOrder");
+            done()
+        },
+    ),
+    given(r"^these five are being given again one by one$", |w, _| {
+        let children = children(w);
+        until("its logic is awaited", || {
+            children.unanswered(causes::NOT_RUNNING) > 0
+        });
+        done()
+    }),
+    when(r#"^order "order-9" records an event$"#, |w, _| {
+        all_record(w, &[order(9)], "PlaceOrder");
+        children(w).ends().can_be_reached();
+        done()
+    }),
+    then(
+        r#"^the (?:projector|policy) "\w+" is not given it before each of the five was handled or is on the DLQ$"#,
+        |w, _| {
+            let handler = children(w).handler().to_string();
+            is_handled(w, &handler, "order-9");
+            let nine = root_of(w, "order-9");
+            let given = given_after(children(w));
+            let (last, before) = given.split_last().expect("it was given them");
+            assert_eq!(last.of, nine, "{given:?}");
+            assert!(before.iter().all(|one| one.of != nine && one.open == 1));
+            are_handled(w, &five()[1..]);
+            assert_eq!(letter(children(w)).failures, THREE);
+            done()
+        },
+    ),
+    then(
+        r#"^after that it is given the events of several orders at once again, order "order-9" among them$"#,
+        |w, _| {
+            // None is answered before all three are open.
+            children(w).ends().gathers(3, false);
+            all_record(w, &[order(9), order(10), order(11)], "PlaceOrder");
+            are_handled(w, &[order(10), order(11)]);
+            let stream = w.cover("order", "order-9");
+            let children = children(w);
+            until("its next event is handled", || {
+                children.position(children.handler(), &stream) == 2
+            });
+            done()
+        },
+    ),
+    // C-2441
+    given(
+        r"^its process ended while the events of five orders were open, since it (was stopped from outside|can handle any of them, but not two of them at the same time)$",
+        |w, c| {
+            if c.text(0).starts_with("was") {
+                stopped_from_outside(w, &five());
+                return done();
+            }
+            children(w).ends().does_one_only();
+            children(w).ends().stays_away();
+            end_together(w, five(), "PlaceOrder");
+            done()
+        },
+    ),
+    when(r"^the logic is back$", |w, _| {
+        children(w).ends().can_be_reached();
+        done()
+    }),
+    then(
+        r#"^"\w+" handles all five, no failure is counted for any of them, and no dead letter is written$"#,
+        |w, _| {
+            are_handled(w, &five());
+            assert_eq!(children(w).letters(), []);
+            done()
+        },
+    ),
+    // C-2442
+    when(
+        r#"^its process is stopped from outside while the OrderPlaced event of order "order-1" is the only thing open, and is started again$"#,
+        |w, _| {
+            stopped_from_outside(w, &[order(1)]);
+            children(w).ends().can_be_reached();
+            done()
+        },
+    ),
+    then(
+        r#"^that counted as one failed try, and "(\w+)" handles the event, with no dead letter written$"#,
+        |w, c| {
+            is_handled(w, c.text(0), "order-1");
+            let stream = order_1(w);
+            assert_eq!(children(w).tries(&stream), 1);
+            assert_eq!(children(w).letters(), []);
+            done()
+        },
+    ),
+    // C-2443
+    given(
+        r#"^the (projector) "(\w+)" of aggregate "order", its business logic running <logic runs>, and the OrderPlaced event of order "order-1" on the DLQ since it ended the process each time$"#,
+        |w, c| {
+            handler(w, c.text(0), c.text(1));
+            let of = root_of(w, "order-1");
+            ends_each_time(w, Some(of));
+            all_record(w, &[order(1)], "PlaceOrder");
+            let children = children(w);
+            until("its dead letter", || !children.letters().is_empty());
+            done()
+        },
+    ),
+    when(
+        r"^<what brings it back>, while events of other orders are being handled$",
+        |w, _| {
+            let what = w.row.get("what brings it back").cloned();
+            comes_back(w, &what.expect("a row's"));
+            done()
+        },
+    ),
+    then(
+        r#"^"(\w+)" is given that event while nothing else is open$"#,
+        |w, c| {
+            let of = root_of(w, "order-1");
+            let children = children(w);
+            until("three more tries", || {
+                children.letters()[0].failures == 2 * THREE
+            });
+            alone_three_times(&children.given(c.text(0)), |one| one.of == of);
+            done()
+        },
+    ),
+    then(
+        r"^if it ends the process again, no other event loses a try$",
+        |w, _| {
+            are_handled(w, &[order(2), order(3)]);
+            done()
+        },
+    ),
+    // C-2444
+    then(r#"^"\w+" is not suspended by that crash$"#, |w, _| {
+        // What suspends it is three dead letters, each of three tries alone.
+        let children = children(w);
+        if !locked(&children.suspended).is_empty() {
+            assert_eq!(children.letters().len(), THREE as usize);
+        }
+        done()
+    }),
+    then(
+        r"^once each of the five was given alone, it is not suspended, and handled the other four$",
+        |w, _| {
+            are_handled(w, &five()[1..]);
+            let children = children(w);
+            until("its dead letter", || !children.letters().is_empty());
+            assert_eq!(letter(children).failures, THREE);
+            assert!(locked(&children.suspended).is_empty());
+            done()
+        },
+    ),
+    then(
+        r"^once each of the five was given alone, it was suspended when the third of them was on the DLQ$",
+        |w, _| {
+            let children = children(w);
+            until("it is suspended", || {
+                !locked(&children.suspended).is_empty()
+            });
+            let given = given_after(children);
+            assert!(given.iter().all(|one| one.open == 1), "{given:?}");
+            let failures = children.letters().into_iter().map(|one| one.failures);
+            assert_eq!(failures.collect::<Vec<_>>(), [THREE; 3]);
+            assert_eq!(*locked(&children.suspended), [children.handler()]);
+            done()
+        },
+    ),
+    // C-2446
+    when(
+        r"^five clients each send an AddItem command to an order of their own, and the process ends while all five are open$",
+        |w, _| {
+            let streams: Vec<Cover> = five().iter().map(|one| w.cover("order", one)).collect();
+            let children = children(w);
+            let made = streams.iter().map(|one| children.message(one, "AddItem"));
+            let messages: Vec<Message> = made.collect();
+            children.ends().gathers(messages.len(), true);
+            children.answers = sent_at_once(children, &messages);
+            children.at_once = messages;
+            done()
+        },
+    ),
+    then(
+        r"^each client is answered UNAVAILABLE with reason (\w+), nothing is recorded, and an alert is raised$",
+        |w, c| {
+            let streams: Vec<Cover> = five().iter().map(|one| w.cover("order", one)).collect();
+            let children = children(w);
+            assert_eq!(children.answers.len(), 5);
+            for answer in &children.answers {
+                let error = answer.as_ref().expect_err("the process ended");
+                assert_eq!((error.code, &*error.key), (Code::Unavailable, c.text(0)));
+            }
+            assert!(streams.iter().all(|stream| children.events(stream) == 0));
+            let alerts = children.logged.of(HANDLER);
+            assert!(alerts.iter().any(|line| line.level.to_string() == "ERROR"));
+            done()
+        },
+    ),
+    when(
+        r"^the logic is back, and each client sends the same again$",
+        |w, _| {
+            // Somebody else's command says when it is.
+            let stream = w.cover("order", "order-6");
+            let children = children(w);
+            children.sent = Some(children.message(&stream, "AddItem"));
+            children.sends_again();
+            // None is answered before all five are open.
+            children.ends().gathers(5, false);
+            children.answers = sent_at_once(children, &children.at_once);
+            done()
+        },
+    ),
+    then(
+        r"^all five are decided, and none had to wait for another$",
+        |w, _| {
+            let children = children(w);
+            assert_eq!(children.answers.len(), 5);
+            for answer in &children.answers {
+                assert_eq!(answer.as_ref().expect("accepted").pages.len(), 1);
+            }
+            done()
+        },
+    ),
+    // C-2447
+    when(
+        r#"^it ends while old events of orders "order-1" to "order-5" are open there$"#,
+        |w, _| {
+            end_together(w, five(), "PlaceOrderOfOld");
             done()
         },
     ),

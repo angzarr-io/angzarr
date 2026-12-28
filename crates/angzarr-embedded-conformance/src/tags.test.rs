@@ -210,6 +210,19 @@ const UNSUPPORTED_CHILD_REACTOR: Tag = Tag {
     why: "the component host starts no reactor: a component's kind is aggregate, policy, projector or upcaster (angzarr-embedded-host-config's ComponentKindConfig), so a reactor's logic runs in process alone",
 };
 
+/// Two copies of a handler, each with business logic of its own.
+const UNBOUND_COPIES_OF_LOGIC: Tag = Tag {
+    name: "unbound_copies_of_logic",
+    why: "no App is fed by a broker, so no step gives two copies a child process each; held by angzarr-embedded's given_alone.test.rs, which feeds a handler as a broker does and hears what each message is answered",
+};
+
+/// What a handler is told of a refusal once its event's stream is deleted, or where the
+/// stream's end led to the command.
+const PENDING_REFUSAL_OF_DELETED: Tag = Tag {
+    name: "pending_refusal_of_deleted",
+    why: "not built: a refusal comes with its event as it was given, whether or not its stream was deleted meanwhile",
+};
+
 /// A subscription held open while the store commits.
 const UNBOUND_SUBSCRIPTION: Tag = Tag {
     name: "unbound_subscription",
@@ -324,6 +337,25 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2363#2", PARKED),
     ("C-2382#2", PARKED),
     ("C-2364", PARKED),
+    ("C-2439#3", UNSUPPORTED_CHILD_REACTOR),
+    ("C-2439#4", PARKED),
+    ("C-2440#3", UNSUPPORTED_CHILD_REACTOR),
+    ("C-2440#4", PARKED),
+    ("C-2441#3", PARKED),
+    ("C-2441#4", PARKED),
+    ("C-2442#2", PARKED),
+    ("C-2443#3", PARKED),
+    ("C-2443#4", PARKED),
+    ("C-2444#3", PARKED),
+    ("C-2444#4", PARKED),
+    ("C-2445#1", UNBOUND_COPIES_OF_LOGIC),
+    ("C-2445#2", UNBOUND_COPIES_OF_LOGIC),
+    ("C-2445#3", UNBOUND_COPIES_OF_LOGIC),
+    ("C-2445#4", PARKED),
+    ("C-2445#5", PARKED),
+    ("C-2445#6", PARKED),
+    ("C-2446#2", PARKED),
+    ("C-2447#2", PARKED),
     // catch_up.feature
     ("C-1215#2", UNBOUND_HANDLER_KIND),
     ("C-1215#3", UNBOUND_HANDLER_KIND),
@@ -336,6 +368,11 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1218#5", PARKED),
     ("C-1518", PENDING_REMOTE_FEED),
     ("C-1532", PENDING_BROKER_FEED),
+    ("C-2431", PARKED),
+    ("C-2432", PARKED),
+    ("C-2433", PARKED),
+    ("C-2434", PARKED),
+    ("C-2435", PARKED),
     // component_admission.feature
     ("C-2114", PARKED),
     // component_discovery.feature
@@ -463,14 +500,32 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1349", NOT_A_DELETE_BUILD_HERE),
     // policy_facts.feature
     // policy_refusal.feature
+    ("C-2298", PENDING_REFUSAL_OF_DELETED),
+    ("C-2448", PENDING_REFUSAL_OF_DELETED),
+    ("C-2449", PARKED),
+    ("C-2450", PENDING_REFUSAL_OF_DELETED),
+    ("C-2451", PENDING_REFUSAL_OF_DELETED),
     ("C-2381", PARKED),
     // processed_state.feature
+    ("C-2436", PARKED),
     ("C-1445", PENDING_DELETE_PREVIEW),
     ("C-1813", NOT_A_DELETE_BUILD_HERE),
     // projector_delivery.feature
     ("C-0841", NO_CLOUDEVENTS),
     ("C-2261", NO_CLOUDEVENTS),
     // reactor_delivery.feature
+    ("C-2420", PARKED),
+    ("C-2421", PARKED),
+    ("C-2422", PARKED),
+    ("C-2437", PARKED),
+    ("C-2438", PARKED),
+    ("C-2423", PARKED),
+    ("C-2424", PARKED),
+    ("C-2425", PARKED),
+    ("C-2426", PARKED),
+    ("C-2427", PARKED),
+    ("C-2428", PARKED),
+    ("C-2429", PARKED),
     // readiness.feature
     ("C-1184", PARKED),
     ("C-1523", PENDING_HOLDS),

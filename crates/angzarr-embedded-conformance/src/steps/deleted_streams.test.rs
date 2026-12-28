@@ -337,7 +337,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^the handler's refusal callback is handed the refusal, its trigger the delete of order "([\w-]+)" at the sequence it had; what it compensates with is not recorded, which is logged and alerted$"#,
+        r#"^the handler's refusal callback is handed the refusal, the command as it was sent, and the delete of order "([\w-]+)" at the sequence it had, which has no contents; what it compensates with is not recorded, which is logged and alerted$"#,
         |w, c| {
             let script = w.policies.last().expect("the policy").script.clone();
             let refusals = locked(&script).refusals.clone();
@@ -352,6 +352,11 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             assert_eq!(produced.causation, Some(the_delete(w, c.text(0))));
             let trigger = one.trigger.as_ref().expect("a trigger");
             assert!(tombstone::is(&trigger.pages[0]), "{trigger:?}");
+            let sent = w.business("inventory").delivered().remove(0).input();
+            assert_eq!(
+                sent,
+                one.command.clone().map(angzarr_embedded::Input::Command)
+            );
             compensation_unrecorded(w, "order", UNRELEASED);
             assert!(is_gone(w, &w.cover("order", c.text(0))));
             assert_eq!(w.letters(), []);

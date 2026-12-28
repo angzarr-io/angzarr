@@ -8,6 +8,8 @@
 //! to [`LOG`] as it comes ([`Given`]), before anything else. A
 //! scenario has it break a call off by [`BREAKS`] ([`Breaks`]), and keeps it away
 //! by [`AWAY`]: as long as that file is there, it ends as soon as it is started.
+//! By [`GATHERS`] a call that was given everything waits until so many are open, and
+//! by [`ONE_ONLY`] the process ends as soon as two are.
 //!
 //! An aggregate answers each command and fact with the one event of its type
 //! ([`TAKES`]), the message's bytes its own; a projector and a policy make
@@ -20,6 +22,7 @@ use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::task::{Context, Poll};
 
 use angzarr_embedded::angzarr_ports::runtime_readiness::{LIVENESS_SERVICE, READINESS_SERVICE};
@@ -61,6 +64,12 @@ const LOG: &str = "given";
 const BREAKS: &str = "breaks";
 /// Its file that is there while the logic is to stay away.
 const AWAY: &str = "away";
+
+/// Its file of how many calls are to be open before any is answered, and whether the
+/// process ends then. It is gone once they were.
+const GATHERS: &str = "gathers";
+/// Its file that is there if it can do one thing at a time alone.
+const ONE_ONLY: &str = "one-only";
 
 /// Each message that the order takes, and the event that it records of it. The
 /// last is of a release that wrote old forms.
@@ -157,6 +166,8 @@ pub(crate) struct Given {
     pub(crate) name: String,
     /// How long its payload is.
     pub(crate) length: usize,
+    /// How many calls were open there, its own among them.
+    pub(crate) open: usize,
 }
 
 /// What a scenario has of a child: the files between the two.
@@ -225,6 +236,35 @@ impl Child {
         fs().remove_file(&self.file(AWAY)).expect("removed");
     }
 
+    /// No call is answered before `open` of them are, and if it `ends` then, none is.
+    pub(crate) fn gathers(&self, open: usize, ends: bool) {
+        writes(&self.file(GATHERS), &format!("{open} {ends}"));
+    }
+
+    /// Whether the calls that were to be open together are still waited for.
+    pub(crate) fn is_gathering(&self) -> bool {
+        fs().exists(&self.file(GATHERS)).expect("it says")
+    }
+
+    /// Whatever is open is answered.
+    pub(crate) fn gathers_no_more(&self) {
+        fs().remove_file(&self.file(GATHERS)).expect("removed");
+    }
+
+    /// Its process ends whenever two calls are open.
+    pub(crate) fn does_one_only(&self) {
+        writes(&self.file(ONE_ONLY), "");
+    }
+
+    /// Its process, which was given something, is ended from outside.
+    pub(crate) fn is_stopped(&self) {
+        let by = self.given().last().expect("it was given something").by;
+        let killed = std::process::Command::new("kill")
+            .args(["-9", &by.to_string()])
+            .status();
+        assert!(killed.expect("it runs").success());
+    }
+
     fn file(&self, name: &str) -> PathBuf {
         self.shared.with_extension(name)
     }
@@ -244,7 +284,7 @@ fn lines(path: &Path) -> Vec<String> {
 
 fn read(line: &String) -> Given {
     let fields: Vec<&str> = line.split(' ').collect();
-    let [by, call, sequence, of, name, length] = fields[..] else {
+    let [by, call, sequence, of, name, length, open] = fields[..] else {
         panic!("no part of a call: {line}");
     };
     Given {
@@ -254,6 +294,7 @@ fn read(line: &String) -> Given {
         of: of.to_string(),
         name: name.to_string(),
         length: length.parse().expect("a length"),
+        open: open.parse().expect("a count"),
     }
 }
 
@@ -283,6 +324,9 @@ fn shared(name: &str) -> PathBuf {
     PathBuf::from(std::env::var(SHARED).expect("a child")).with_extension(name)
 }
 
+/// How many calls are open.
+static OPEN: AtomicUsize = AtomicUsize::new(0);
+
 /// One call to it, and how it breaks off, if it is to.
 struct Call {
     number: usize,
@@ -292,10 +336,11 @@ struct Call {
 
 impl Call {
     fn begins() -> Call {
-        static CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        OPEN.fetch_add(1, Ordering::SeqCst);
         let breaks = fs().read_to_string(&shared(BREAKS)).ok();
         Call {
-            number: CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst),
+            number: CALLS.fetch_add(1, Ordering::SeqCst),
             breaks: breaks.map(|text| Breaks::read(&text)),
             parts: 0,
         }
@@ -308,7 +353,9 @@ impl Call {
         let sequence = sequence.map_or("-".to_string(), |at| at.to_string());
         let name = name_of(payload);
         let length = payload.value.len();
-        appends(LOG, &format!("{by} {call} {sequence} {of} {name} {length}"));
+        let open = OPEN.load(Ordering::SeqCst);
+        let line = format!("{by} {call} {sequence} {of} {name} {length} {open}");
+        appends(LOG, &line);
         self.parts += 1;
         let breaks = self.breaks.take();
         self.breaks = breaks.filter(|breaks| breaks.of.as_deref().is_none_or(|one| one == of));
@@ -341,6 +388,31 @@ impl Call {
             fs().remove_file(&shared(BREAKS)).expect("removed");
         }
         breaks.is_some()
+    }
+}
+
+impl Drop for Call {
+    fn drop(&mut self) {
+        OPEN.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Resolves once as many calls are open as are to be ([`GATHERS`]), which ends the
+/// process if it is said to.
+async fn gathered() {
+    while let Ok(text) = fs().read_to_string(&shared(GATHERS)) {
+        let (many, ends) = text.split_once(' ').expect("a count, and whether it ends");
+        if OPEN.load(Ordering::SeqCst) >= many.parse().expect("a count") {
+            let _ = fs().remove_file(&shared(GATHERS));
+            if ends == "true" {
+                std::process::exit(7);
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+    }
+    let two = OPEN.load(Ordering::SeqCst) > 1;
+    if two && fs().exists(&shared(ONE_ONLY)).expect("it says") {
+        std::process::exit(7);
     }
 }
 
@@ -490,12 +562,24 @@ async fn everything<T>(
         call.given(sequence, &root, &payload);
         given.push((sequence, payload));
     }
+    gathered().await;
     Ok((call, given))
 }
 
 /// Its only answer.
 fn only<T>(answers: Response<Vec<T>>) -> Response<T> {
     answers.map(|mut answers| answers.pop().expect("one answer"))
+}
+
+/// The stream that `event` says it is of: an upcaster is told of none, so an old form
+/// that a scenario tells apart holds its stream's root.
+fn marked(event: &Any) -> String {
+    match event.value.len() {
+        16 => hex(Some(&pb::Uuid {
+            value: event.value.clone().into(),
+        })),
+        _ => none(),
+    }
 }
 
 fn none() -> String {
@@ -613,7 +697,7 @@ impl upcaster::UpcasterService for Logic {
         let input = |request: cpb::UpcastRequest| match request.input.expect("an input") {
             Input::Event(page) => {
                 let (sequence, event) = event_of(page);
-                (sequence, none(), event)
+                (sequence, marked(&event), event)
             }
             Input::LonePayload(payload) => (None, none(), payload),
         };

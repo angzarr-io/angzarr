@@ -145,7 +145,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^the (?:policy|reactor) "(\w+)"'s refusal callback is called once, with the (\w+) event, the HoldFunds command of 500 as it was sent, and an? (\w+) with available (\d+) and requested (\d+), and no text$"#,
+        r#"^the (?:policy|reactor) "(\w+)"'s refusal callback is called once, with the (\w+) event and all its contents, the HoldFunds command of 500 as it was sent, and an? (\w+) with available (\d+) and requested (\d+), and no text$"#,
         |w, c| {
             called_once(w, c.arg(0), c.arg(1));
             receives_refusal(w, c.arg(0), c.arg(2), c.arg(3), c.arg(4));
@@ -240,14 +240,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             .await;
         })
     }),
-    then(
-        r#"^"(\w+)"'s refusal callback is called with that refusal, and compensates with its (\w+) fact$"#,
-        |w, c| {
-            receives_refusal(w, c.arg(0), "InsufficientFunds".to_string(), 220, 500);
-            compensation_unrecorded(w, "buy-in", c.text(1));
-            done()
-        },
-    ),
     then(
         r"^the deleted buy-in records nothing, which is logged and alerted, and no dead letter is written$",
         |w, _| {
@@ -387,6 +379,8 @@ fn called_once(w: &mut Coordinator, name: String, event: String) {
         .map(bare)
         .collect();
     assert_eq!(events, [event]);
+    let kept = w.pages(trigger.cover.as_ref().expect("its stream"));
+    assert!(kept.contains(&trigger.pages[0]), "with all its contents");
     let sent = refused.command.expect("the refused command");
     let holds = hold_commands(w);
     assert_eq!(holds[1].input(), Some(Input::Command(sent)));
