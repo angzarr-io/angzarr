@@ -20,7 +20,7 @@ use angzarr_router::error::CodedError;
 use angzarr_router::Deadline;
 use coded_diagnostic::Diagnostic;
 use test_dir::TestFile;
-use tokio::sync::{mpsc, Notify};
+use tokio::sync::{mpsc, Semaphore};
 use tokio_stream::wrappers::{TcpListenerStream, UnixListenerStream};
 use tonic::{Request, Response, Status};
 
@@ -128,10 +128,12 @@ struct Process {
     asked: Arc<AtomicUsize>,
 }
 
-/// What it answers `Describe` with, each answer held until `may`, if any.
+/// What it answers `Describe` with, each answer held until `may`, if any, has a
+/// permit: given back at once, so one lets every answer go, and none is lost on a
+/// call given up that still waits.
 struct Describes {
     descriptor: pb::ComponentDescriptor,
-    may: Option<Arc<Notify>>,
+    may: Option<Arc<Semaphore>>,
     asked: Arc<AtomicUsize>,
 }
 
@@ -143,7 +145,7 @@ impl ComponentService for Describes {
     ) -> Result<Response<pb::ComponentDescriptor>, Status> {
         self.asked.fetch_add(1, Ordering::SeqCst);
         if let Some(may) = &self.may {
-            may.notified().await;
+            drop(may.acquire().await);
         }
         Ok(Response::new(self.descriptor.clone()))
     }
@@ -155,7 +157,7 @@ impl Process {
     fn describing(
         descriptor: pb::ComponentDescriptor,
         socket: Option<&Path>,
-        may: Option<Arc<Notify>>,
+        may: Option<Arc<Semaphore>>,
     ) -> Process {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
@@ -379,7 +381,7 @@ async fn a_process_that_is_back_gets_no_work_until_it_is_described() {
 
     drop(first);
     assert_eq!(told.next().await, "withdrawn");
-    let may = Arc::new(Notify::new());
+    let may = Arc::new(Semaphore::new(0));
     let again = orders("1.5.0", owning("order"));
     let second = Process::describing(again, Some(&socket), Some(Arc::clone(&may)));
     let asked = tokio::time::timeout(SAFETY_NET, async {
@@ -391,7 +393,7 @@ async fn a_process_that_is_back_gets_no_work_until_it_is_described() {
     let held = commanded(&host).await.expect_err("not described");
     assert!(crate::is_retryable(&held), "{held:?}");
 
-    may.notify_one();
+    may.add_permits(1);
     assert_eq!(told.next_but_tries().await, "published");
     let served = commanded(&host).await.expect_err("it serves Describe only");
     assert!(!crate::is_retryable(&served), "it was reached: {served:?}");
@@ -535,7 +537,7 @@ async fn tries_alert_once_the_quick_ones_are_spent() {
 /// taken.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_slow_description_is_waited_for_and_then_asked_again() {
-    let may = Arc::new(Notify::new());
+    let may = Arc::new(Semaphore::new(0));
     let slow = orders("1.4.2", owning("order"));
     let process = Process::describing(slow, None, Some(Arc::clone(&may)));
     let at = format!("http://{}", process.at.expect("on a port"));
@@ -562,9 +564,9 @@ async fn a_slow_description_is_waited_for_and_then_asked_again() {
     assert_eq!(told.next().await, "tried", "given up at the limit");
     clock.advance(Duration::from_millis(100));
     asked(2).await;
-    // The first call was cancelled with its connection, so this lets the second go.
-    may.notify_one();
-    let host = attached.await.expect("ran").expect("attached");
+    may.add_permits(1);
+    let attached = tokio::time::timeout(SAFETY_NET, attached).await;
+    let host = attached.expect("in time").expect("ran").expect("attached");
     assert_eq!(told.next().await, "published");
     assert!(host.handler("order").is_some());
 }
