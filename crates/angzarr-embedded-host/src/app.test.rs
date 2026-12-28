@@ -1791,6 +1791,13 @@ mod wedge {
         async fn position(&self, key: PositionKey<'_>) -> Result<u64, StoreError> {
             self.store.position(key).await
         }
+
+        async fn start(
+            &self,
+            start: angzarr_ports::Start<'_>,
+        ) -> Result<angzarr_ports::Begun, StoreError> {
+            self.store.start(start).await
+        }
     }
 
     impl Processed for Locked {

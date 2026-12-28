@@ -184,6 +184,26 @@ fn a_held_stream_counts_the_tries_its_handler_made() {
     assert_eq!(world.ledger.held(), [away(3), away(2)]);
 }
 
+/// Why (C-2421, C-2423): the other copy may have died, and nobody says so: the pauses
+/// grow, and would go on long after its time is up. Until then they are the usual ones,
+/// for it may be done sooner; and so where no time is known, or the store would be asked
+/// without a pause. It is no failure, so the host hears nothing.
+#[test]
+fn a_stream_another_copy_is_at_is_tried_when_its_time_is_up_at_the_latest() {
+    for (left, tried) in [(400, 400), (9_000, 1_000), (0, 1_000)] {
+        let mut world = World::new();
+        world.ledger.next_on(1, Does::Elsewhere(left));
+        let _hub = world.start(1);
+        world.disk.commit(1, 1);
+        world.run();
+        world.pass(Duration::from_millis(tried - 1));
+        assert_eq!(world.disk.position(1), 0, "{left} ms left: not yet");
+        world.pass(Duration::from_millis(1));
+        assert_eq!(world.disk.position(1), 1, "{left} ms left");
+        assert_eq!(world.ledger.held(), []);
+    }
+}
+
 /// Why: the reason a stream waits at a hole reaches an operator as text, so
 /// the crate's catalog has a message for it, using exactly its args.
 #[test]

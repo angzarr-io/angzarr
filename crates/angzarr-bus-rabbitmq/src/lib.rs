@@ -265,6 +265,10 @@ impl Current {
 /// waits are on the transport's own time. While the host has not given a new connection
 /// for a lost one ([`RabbitTransport::reconnected`]) each try fails.
 impl Feeds for RabbitTransport {
+    fn is_a_broker(&self) -> bool {
+        true
+    }
+
     fn open<'a>(
         &'a self,
         component: &'a str,

@@ -43,7 +43,8 @@ use angzarr_bus::event_hub::{
 use angzarr_bus::{Failed, Outcome, Report};
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::{
-    tombstone, Backoff, BoxFuture, DeadLetterStore, FailedEvent, Mark, Purge, Time, Write,
+    tombstone, Backoff, BoxFuture, DeadLetterStore, FailedEvent, Mark, Purge, SignedDuration, Time,
+    Write,
 };
 use angzarr_proto::v1::{AngzarrReason, ComponentKind, Cover, EventPage};
 use angzarr_router::error::{Code, CodedError};
@@ -66,6 +67,7 @@ use super::registry::PolicyEntry;
 use super::route;
 use super::sources::{readable, Sources};
 use super::start_time::StartTime;
+use super::starts::{at_work, is_at_work, Acting, Starts};
 use super::store::{Store, StoreError};
 use super::suspension;
 use super::sync::Told;
@@ -335,7 +337,12 @@ impl<S: Store + Purge + DeadLetterStore + 'static> EventHandler<S> {
 
     /// The step on `page` of `book`'s stream, the handler's next, and its one
     /// write: its position past the event, or the event's dead letter.
-    async fn stepped(&self, book: &Book, page: &EventPage, step: &Step) -> Handled<Answered> {
+    async fn stepped(
+        &self,
+        book: &Book,
+        page: &EventPage,
+        (step, acting): (&Step, Option<&Arc<Acting>>),
+    ) -> Handled<Answered> {
         let attempts = Attempts {
             kernel: &self.kernel,
             handler: self.name(),
@@ -343,6 +350,7 @@ impl<S: Store + Purge + DeadLetterStore + 'static> EventHandler<S> {
             sequence: page.plain_sequence(),
             told: self.told.as_ref(),
             step,
+            acting,
         };
         if page.body.is_none() {
             return self.without_its_content(book, page, &attempts).await;
@@ -424,6 +432,63 @@ impl<S: Store + Purge + DeadLetterStore + 'static> EventHandler<S> {
         }
     }
 
+    /// [`EventHandler::stepped`], under its start where it is a reactor's that only
+    /// one copy at a time may act for ([`super::starts`]).
+    async fn acted(&self, book: &Book, page: &EventPage, step: &Step) -> Handled<Answered> {
+        let starts = match &self.receives {
+            Receives::Reacts(policy) => policy.acts_once() && book.is_brokered(),
+            Receives::Projector(_) => false,
+        };
+        if !starts {
+            return self.stepped(book, page, (step, None)).await;
+        }
+        let starts = Starts {
+            store: &*self.store,
+            settings: self.kernel.settings(),
+            handler: self.name(),
+        };
+        let held = match starts.begin(book.stream.at(), self.stands(book)).await {
+            Ok(Ok(held)) => held,
+            Ok(Err(left)) => return self.not_begun(book, left).await,
+            Err(error) => return Handled::Away(self.coded(&error), 1),
+        };
+        let work = pin!(self.stepped(book, page, (step, Some(held.acting()))));
+        let handled = match select(work, pin!(held.kept())).await {
+            Either::Left((handled, _)) => handled,
+            Either::Right((left, _)) => return self.not_begun(book, left).await,
+        };
+        if !matches!(handled, Handled::To { .. }) {
+            held.end().await;
+        }
+        match handled {
+            // It ran out before its effect was begun.
+            Handled::Away(error, _) if is_at_work(&error) => {
+                Handled::Elsewhere(error, SignedDuration::ZERO)
+            }
+            handled => handled,
+        }
+    }
+
+    /// What `book` comes to where its reactor could not begin, or lost its start:
+    /// another copy has handled the event, or is at work on it, for `left` at most.
+    async fn not_begun(&self, book: &Book, left: SignedDuration) -> Handled<Answered> {
+        match self.positions.position(&book.stream).await {
+            Ok(next) if next != book.position() => Handled::Moved,
+            Ok(_) => Handled::Elsewhere(at_work(), left),
+            Err(error) => Handled::Away(self.coded(&error), 1),
+        }
+    }
+
+    /// Where the store has the handler on `book`'s stream.
+    fn stands(&self, book: &Book) -> u64 {
+        let mark = Mark {
+            stream: book.stream.at(),
+            expected: book.position(),
+            next: book.next(),
+        };
+        (self.start.as_ref()).map_or(mark.expected, |start| start.expected(&mark))
+    }
+
     /// The step on `book`'s event as its calls know it, which reads why the event
     /// has its dead letter, if it may have one.
     async fn step(&self, book: &Book) -> Result<Step, StoreError> {
@@ -457,7 +522,7 @@ impl<S: Store + Purge + DeadLetterStore + 'static> EventHandler<S> {
                 }
             }
             step.begins_again();
-            let (error, tries) = match self.stepped(book, page, step).await {
+            let (error, tries) = match self.acted(book, page, step).await {
                 Handled::Away(error, tries) if self.refused(&error) => {
                     match self.once_writable(book, page, (error, tries)).await {
                         // Elsewhere it would not be alone.
@@ -465,6 +530,11 @@ impl<S: Store + Purge + DeadLetterStore + 'static> EventHandler<S> {
                         handled => return handled,
                     }
                 }
+                // Another copy is at it. It is found to be a suspect again.
+                Handled::Elsewhere(error, left) if step.is_known() => {
+                    return Handled::Elsewhere(error, left);
+                }
+                Handled::Elsewhere(error, _) if step.is_suspect() => (error, 1),
                 Handled::Away(error, tries) if step.is_suspect() => (error, tries),
                 handled => return handled,
             };
@@ -585,10 +655,7 @@ impl<S: Store + Purge + DeadLetterStore + 'static> EventHandler<S> {
         if mark.is_none() && self.is_elsewhere(&book.stream) {
             return Handled::Moved;
         }
-        let position = mark.map_or(attempts.sequence, |mark| match &self.start {
-            Some(start) => start.expected(&mark),
-            None => mark.expected,
-        });
+        let position = mark.map_or(attempts.sequence, |_| self.stands(book));
         // Told of a delete, a handler that cannot forget the stream is not one
         // that cannot handle its events.
         let counts = tried.counts && !tombstone::is(stored);
@@ -753,7 +820,7 @@ impl<S: Store + Purge + DeadLetterStore + 'static> Handler for EventHandler<S> {
                 return self.after_the_suspects(&book, &step).await;
             }
             let handled = self.given_alone(&book, page, &step).await;
-            if !matches!(handled, Handled::Away(..)) {
+            if !matches!(handled, Handled::Away(..) | Handled::Elsewhere(..)) {
                 (self.kernel.memory()).forget_tried(self.name(), book.stream.cover());
             }
             handled
@@ -764,7 +831,7 @@ impl<S: Store + Purge + DeadLetterStore + 'static> Handler for EventHandler<S> {
         let Some(told) = &self.told else {
             return;
         };
-        if error.key == GivenAlone.code() {
+        if error.key == GivenAlone.code() || is_at_work(error) {
             return;
         }
         // The few quick tries first.

@@ -66,6 +66,13 @@ impl PositionStore for RcStore {
     async fn position(&self, key: PositionKey<'_>) -> Result<u64, StoreError> {
         self.0.position(key).await
     }
+
+    async fn start(
+        &self,
+        start: angzarr_ports::Start<'_>,
+    ) -> Result<angzarr_ports::Begun, StoreError> {
+        self.0.start(start).await
+    }
 }
 
 /// The base section on a store that is not `Send`.

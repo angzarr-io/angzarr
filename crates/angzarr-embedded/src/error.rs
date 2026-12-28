@@ -724,7 +724,7 @@ pub(crate) fn logic_away(error: &KernelError) -> bool {
 
 /// Why business logic gave no answer (`ANGZARR_REASON_HANDLER_UNAVAILABLE`'s
 /// `cause`, [`unreachable`]), where `error` says that it gave none.
-fn unanswered(error: &KernelError) -> Option<String> {
+pub(crate) fn unanswered(error: &KernelError) -> Option<String> {
     let key = angzarr_proto::v1::AngzarrReason::HandlerUnavailable.as_str_name();
     match error {
         KernelError::HandlerUnavailable { cause, .. } => Some(cause.clone()),

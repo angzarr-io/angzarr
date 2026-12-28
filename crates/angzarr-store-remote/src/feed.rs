@@ -102,6 +102,11 @@ impl<I> Feeds for RemoteStore<I>
 where
     I: Interceptor + Clone + Send + Sync + 'static,
 {
+    /// Every copy would hear every event.
+    fn is_a_broker(&self) -> bool {
+        false
+    }
+
     /// A [`SubscribeFeed`]: every handler hears every event, whatever its name.
     fn open<'a>(
         &'a self,

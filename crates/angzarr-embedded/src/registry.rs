@@ -134,10 +134,10 @@ impl PolicyEntry {
         tries: &Attempts<'_>,
     ) -> Result<Reaction, CodedError> {
         let (service, req) = (Arc::clone(&self.service), Arc::clone(req));
-        let reactor = self.reactor.clone();
+        let (reactor, acting) = (self.reactor.clone(), tries.acting.cloned());
         let call = || async move {
             if let Some(reactor) = reactor {
-                return reactor.reacted(&req).await;
+                return reactor.reacted(&req, acting.as_deref()).await;
             }
             let answer = service.react(&req, Deadline::NONE).await?;
             Ok(Reaction {
@@ -159,12 +159,24 @@ impl PolicyEntry {
         tries: &Attempts<'_>,
     ) -> Result<cpb::HandleRefusalResponse, CodedError> {
         let (service, asked) = (Arc::clone(&self.service), Arc::clone(req));
-        let call = || async move { service.handle_refusal(&asked, Deadline::NONE).await };
+        let (reactor, acting) = (self.reactor.clone(), tries.acting.cloned());
+        let call = || async move {
+            match reactor {
+                Some(reactor) => reactor.refused(&asked, acting.as_deref()).await,
+                None => service.handle_refusal(&asked, Deadline::NONE).await,
+            }
+        };
         let answered = tries.asked(call).await;
         answered.map_err(|error| {
             let callback = cpb::policy_service_calls::HANDLE_REFUSAL;
             super::policy::or_no_callback(error, callback, req)
         })
+    }
+
+    /// Whether only one copy of it may be at work on an event: a reactor that is not
+    /// declared idempotent.
+    pub(crate) fn acts_once(&self) -> bool {
+        (self.reactor.as_ref()).is_some_and(|reactor| !reactor.is_idempotent())
     }
 
     /// What its outputs are held to: its name, its `sends`, and which of them

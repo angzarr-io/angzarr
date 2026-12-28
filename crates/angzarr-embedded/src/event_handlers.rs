@@ -247,10 +247,11 @@ struct Starting<'a, S> {
 
 impl<S: EventRead + 'static> Starting<'_, S> {
     /// `handler` begun on a hub of its own as `name`, `positions` its own, and known to
-    /// the kernel by that name.
+    /// the kernel by that name. If it is `shared`, a broker brings its events, whether or
+    /// not it can be reached yet.
     fn begun<H: Runnable>(
         &self,
-        name: String,
+        (name, shared): (String, bool),
         handler: H,
         positions: Arc<dyn Positions>,
     ) -> (String, Arc<dyn Runs>) {
@@ -264,6 +265,9 @@ impl<S: EventRead + 'static> Starting<'_, S> {
             retry: self.on.retry,
         };
         let hub = event_hub::start(&name, parts, self.on.spawn, Arc::clone(&self.time));
+        if shared {
+            hub.is_a_brokers();
+        }
         let (cutting, cut) = angzarr_bus::stop();
         let runs: Arc<dyn Runs> = Arc::new(Running {
             name: name.clone(),
@@ -372,7 +376,9 @@ impl EventHandlers {
                 .telling(Arc::clone(&on.told))
                 .waiting(on.retry, Arc::clone(&starting.time));
             let positions = handler.positions();
-            starting.begun(name, handler, positions)
+            let sources = kernel.registry().sources_of(&name);
+            let shared = (kernel.settings().fed().iter()).any(|by| by.shares(&sources));
+            starting.begun((name, shared), handler, positions)
         });
         let mut running: Vec<_> = handlers.collect();
         let (disconnect, stop) = angzarr_bus::stop();
@@ -389,7 +395,7 @@ impl EventHandlers {
         let disconnected: BoxFuture<'static, ()> = Box::pin(disconnected);
         let disconnected = disconnected.shared();
         if let Some((publishing, positions)) = Publishing::of(kernel, store, &on.told) {
-            running.push(starting.begun(PUBLISHER.to_string(), publishing, positions));
+            running.push(starting.begun((PUBLISHER.to_string(), false), publishing, positions));
         }
         let time = starting.time;
         EventHandlers {

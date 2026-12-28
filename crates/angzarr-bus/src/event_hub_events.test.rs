@@ -4,6 +4,7 @@
 //! that the hub made, in a build with `purge` as in one without.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::convert::Infallible;
 use std::future::Future;
 use std::panic::{catch_unwind, resume_unwind, AssertUnwindSafe};
 use std::sync::{Arc, Mutex};
@@ -15,7 +16,7 @@ use angzarr_proto::v1::{Cover, EventPage, Uuid};
 use futures_channel::oneshot;
 
 use super::fixture::{event, failure, key, Broker, Does, Seen, World};
-use super::{Answer, Brought, Feed, Hub, Notice, Turned};
+use super::{Answer, AnyFeed, Brought, Feed, Hub, Notice, Turned};
 use crate::component::fixture::poll_once;
 use crate::component::local_pool::locked;
 use crate::component::Deadline;
@@ -635,13 +636,18 @@ fn an_event_that_a_broker_brought_may_always_be_again() {
     assert_eq!(world.disk.position(1), 1);
     assert_eq!(world.disk.reads(), [], "it kept its event");
 
-    let mut world = World::one_a_call();
-    world.disk.commit(1, 1);
-    let hub = world.start_fed(1);
-    let feed = Unanswered(Mutex::new(Some(event(0))));
-    let _attached = world.pool.spawn_watched(hub.attach(feed));
-    world.run();
-    assert_eq!(world.ledger.again_on(1), [false], "no broker");
+    for any in [false, true] {
+        let mut world = World::one_a_call();
+        world.disk.commit(1, 1);
+        let hub = world.start_fed(1);
+        let feed = Unanswered(Mutex::new(Some(event(0))));
+        let _attached: Box<dyn std::any::Any> = match any {
+            false => Box::new(world.pool.spawn_watched(hub.attach(feed))),
+            true => Box::new(world.pool.spawn_watched(hub.attach(AnyFeed::new(feed)))),
+        };
+        world.run();
+        assert_eq!(world.ledger.again_on(1), [false], "no broker, {any}");
+    }
 }
 
 /// Another process's stream of events, with one event of root 1: it expects no
@@ -649,10 +655,10 @@ fn an_event_that_a_broker_brought_may_always_be_again() {
 struct Unanswered(Mutex<Option<EventPage>>);
 
 impl Feed for Unanswered {
-    type Ticket = ();
+    type Ticket = Infallible;
     type Error = StoreError;
 
-    async fn next(&self) -> Result<Brought<()>, StoreError> {
+    async fn next(&self) -> Result<Brought<Infallible>, StoreError> {
         let Some(page) = locked(&self.0).take() else {
             return std::future::pending().await;
         };
@@ -664,8 +670,8 @@ impl Feed for Unanswered {
         }))
     }
 
-    async fn answer(&self, (): (), _: Answer) -> Result<(), StoreError> {
-        Ok(())
+    async fn answer(&self, ticket: Infallible, _: Answer) -> Result<(), StoreError> {
+        match ticket {}
     }
 }
 

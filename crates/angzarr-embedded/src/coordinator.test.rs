@@ -308,6 +308,13 @@ mod dedup {
         async fn position(&self, key: crate::PositionKey<'_>) -> Result<u64, crate::StoreError> {
             self.store.position(key).await
         }
+
+        async fn start(
+            &self,
+            start: angzarr_ports::Start<'_>,
+        ) -> Result<angzarr_ports::Begun, crate::StoreError> {
+            self.store.start(start).await
+        }
     }
 
     #[test]
@@ -2260,6 +2267,13 @@ mod rules_version {
     impl crate::PositionStore for CountsSnapshotReads {
         async fn position(&self, key: crate::PositionKey<'_>) -> Result<u64, crate::StoreError> {
             self.store.position(key).await
+        }
+
+        async fn start(
+            &self,
+            start: angzarr_ports::Start<'_>,
+        ) -> Result<angzarr_ports::Begun, crate::StoreError> {
+            self.store.start(start).await
         }
     }
 

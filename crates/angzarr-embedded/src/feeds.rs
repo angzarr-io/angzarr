@@ -39,6 +39,11 @@ impl FedBy {
         self.aggregates.iter().any(|one| one == aggregate)
     }
 
+    /// Whether it is a broker that brings one of `sources`.
+    pub(crate) fn shares(&self, sources: &[String]) -> bool {
+        self.feeds.is_a_broker() && sources.iter().any(|source| self.brings(source))
+    }
+
     /// Those of `sources` that it brings; none, where it brings none of them.
     fn scope(&self, sources: &[String]) -> Option<Scope> {
         let brought = sources.iter().filter(|source| self.brings(source));

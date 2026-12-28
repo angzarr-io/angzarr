@@ -40,6 +40,8 @@ pub enum Positions {
     Root,
     Handler,
     Next,
+    Starts,
+    StartUntil,
 }
 
 /// Dead letters: one of a handler and a stream at

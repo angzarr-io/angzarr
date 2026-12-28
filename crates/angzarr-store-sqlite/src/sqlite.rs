@@ -28,14 +28,14 @@ use std::sync::Arc;
 use angzarr_ports::angzarr_proto::v1::{Cover, EventMeta, EventPage, Snapshot};
 use angzarr_ports::angzarr_proto::wire::WireVersion;
 use angzarr_ports::migrate::latest;
-use angzarr_ports::{BoxFuture, LockHeld, WriteLockHook};
 use angzarr_ports::{
-    Cause, ChangeToken, CommitNotify, CommitSignal, CommitWait, DeadLetterStore, EventStore,
+    Begun, Cause, ChangeToken, CommitNotify, CommitSignal, CommitWait, DeadLetterStore, EventStore,
     Export, ExportRow, Follower, Head, Import, ImportRow, Imported, Letter, LetterId, ListStreams,
     PositionKey, PositionStore, Processed, ReadStore, ReadUnit, ReadUntilTime, RuntimeStore,
-    SignedDuration, Slice, SnapshotStore, StoreError, StreamRef, Suspended, Suspension, TimeLimit,
-    Timestamp, Touched, Uuid, Watch, WireStamp, Write, Written,
+    SignedDuration, Slice, SnapshotStore, Start, StoreError, StreamRef, Suspended, Suspension,
+    TimeLimit, Timestamp, Touched, Uuid, Watch, WireStamp, Write, Written,
 };
+use angzarr_ports::{BoxFuture, LockHeld, WriteLockHook};
 use angzarr_store_sql::{Dialect, Listed, Session, SqlStatement};
 use sea_query::{Alias, Cond, Condition, Expr, ExprTrait as _, Func, SimpleExpr};
 use sqlx::migrate::Migrator;
@@ -62,6 +62,10 @@ impl Dialect for SqliteDialect {
 
     fn next_id() -> SimpleExpr {
         None::<i64>.into()
+    }
+
+    fn clock(caller: Timestamp) -> SimpleExpr {
+        statements::instant_column(caller).into()
     }
 
     fn page_holds(marker: Vec<u8>) -> Condition {
@@ -971,6 +975,12 @@ impl SnapshotStore for SqliteStore {
 impl PositionStore for SqliteStore {
     async fn position(&self, key: PositionKey<'_>) -> Result<u64, StoreError> {
         self.conn.exec().await?.position(key).await
+    }
+
+    /// One statement in a write transaction, by [`Start::now`]: this database has no
+    /// clock but its caller's.
+    async fn start(&self, start: Start<'_>) -> Result<Begun, StoreError> {
+        self.conn.written(async |ex| ex.start(&start).await).await
     }
 }
 

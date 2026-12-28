@@ -180,6 +180,7 @@ impl Handler for Publishing {
                 },
                 Handled::Moved => Handled::Moved,
                 Handled::Away(error, tries) => Handled::Away(error, tries),
+                Handled::Elsewhere(error, left) => Handled::Elsewhere(error, left),
                 Handled::Stopped(error) => Handled::Stopped(error),
             }
         })

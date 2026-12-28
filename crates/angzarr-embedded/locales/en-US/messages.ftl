@@ -81,4 +81,5 @@ handler-stopped = { $handler } is handed nothing of { $stream }: it is stopped t
 writer-wedged = a write to the store { $store } has held its write lock past the wedge bound
 
 stopped-unwritable = the runtime stopped while its store took no writes
+another-copy-at-work = another copy of the handler is at work on the stream, or may still be: ask again later
 others-given-alone = other events of the handler, which were open together when their program ended, are given one by one first

@@ -15,6 +15,10 @@ use crate::Scope;
 /// own event stream. It is asked once for each handler, and again whenever the feed
 /// it gave has ended.
 pub trait Feeds: MaybeSend + MaybeSync {
+    /// Whether it is a broker, which shares a handler's events among its copies: known
+    /// before any connection stands.
+    fn is_a_broker(&self) -> bool;
+
     /// The events of `scope` for `component`, whose copies all ask under this one name:
     /// a broker brings each event to one of them. `time` is what the feed waits on.
     ///
@@ -34,10 +38,7 @@ pub struct AnyFeed(Box<dyn DynFeed>);
 
 impl AnyFeed {
     /// `feed`, whatever its ticket and its failure.
-    pub fn new<F: Feed + 'static>(feed: F) -> AnyFeed
-    where
-        F::Ticket: 'static,
-    {
+    pub fn new<F: Feed + 'static>(feed: F) -> AnyFeed {
         AnyFeed(Box::new(feed))
     }
 }
@@ -57,15 +58,17 @@ impl<T: MaybeSend + 'static> Ticket for T {
 
 /// [`Feed`], object-safe.
 trait DynFeed: MaybeSend + MaybeSync {
+    fn is_a_brokers(&self) -> bool;
     fn next(&self) -> BoxFuture<'_, Result<Brought<AnyTicket>, Cause>>;
     fn answer(&self, ticket: AnyTicket, answer: Answer) -> BoxFuture<'_, Result<(), Cause>>;
     fn keep(&self) -> BoxFuture<'_, Result<Infallible, Cause>>;
 }
 
-impl<F: Feed> DynFeed for F
-where
-    F::Ticket: 'static,
-{
+impl<F: Feed> DynFeed for F {
+    fn is_a_brokers(&self) -> bool {
+        Feed::is_a_brokers(self)
+    }
+
     fn next(&self) -> BoxFuture<'_, Result<Brought<AnyTicket>, Cause>> {
         Box::pin(async move {
             let brought = Feed::next(self).await.map_err(|error| Cause::of(&error))?;
@@ -107,6 +110,10 @@ fn any_brought<T: MaybeSend + 'static>(brought: Brought<T>) -> Brought<AnyTicket
 impl Feed for AnyFeed {
     type Ticket = AnyTicket;
     type Error = Cause;
+
+    fn is_a_brokers(&self) -> bool {
+        self.0.is_a_brokers()
+    }
 
     async fn next(&self) -> Result<Brought<AnyTicket>, Cause> {
         self.0.next().await

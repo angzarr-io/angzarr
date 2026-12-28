@@ -53,10 +53,10 @@ use std::sync::Arc;
 
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::{
-    ChangeToken, CommitNotify, CommitWait, DeadLetterStore, EventStore, Follower, Head, Letter,
-    LetterId, ListStreams, PositionKey, PositionStore, Processed, ReadStore, ReadUnit,
-    SignedDuration, Slice, SnapshotStore, StoreError, StreamRef, Timestamp, Unavailability, Uuid,
-    Watch, Write, Written,
+    Begun, ChangeToken, CommitNotify, CommitWait, DeadLetterStore, EventStore, Follower, Head,
+    Letter, LetterId, ListStreams, PositionKey, PositionStore, Processed, ReadStore, ReadUnit,
+    SignedDuration, Slice, SnapshotStore, Start, StoreError, StreamRef, Timestamp, Unavailability,
+    Uuid, Watch, Write, Written,
 };
 use angzarr_proto::v1::{Cover, EventMeta, EventPage, RuntimeCondition, Snapshot};
 
@@ -309,6 +309,15 @@ impl<S: SnapshotStore> SnapshotStore for Observed<S> {
 impl<S: PositionStore> PositionStore for Observed<S> {
     async fn position(&self, key: PositionKey<'_>) -> Result<u64, StoreError> {
         self.answered(self.store.position(key).await)
+    }
+
+    async fn start(&self, start: Start<'_>) -> Result<Begun, StoreError> {
+        let started = self.store.start(start).await;
+        let landed = match &started {
+            Ok(Begun::Here(_)) => Landed::Work,
+            _ => Landed::Nothing,
+        };
+        self.landed(started, landed)
     }
 }
 

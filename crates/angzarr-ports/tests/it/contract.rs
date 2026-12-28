@@ -168,6 +168,12 @@ mod base {
     angzarr_ports::store_contract!(base, #[tokio::test], MemoryStore::new());
 }
 
+/// A reactor's start is over by the time its caller gives.
+mod callers_time {
+    use super::*;
+    angzarr_ports::store_contract!(callers_time, #[tokio::test], MemoryStore::new());
+}
+
 mod shared_handles {
     use super::*;
     angzarr_ports::store_contract!(shared_handles, #[tokio::test], pair());

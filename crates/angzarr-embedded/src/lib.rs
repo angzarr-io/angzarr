@@ -143,6 +143,7 @@ mod settings;
 mod snapshot_policy;
 mod sources;
 mod start_time;
+mod starts;
 mod state_cache;
 mod store;
 mod stream;
@@ -410,6 +411,7 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
     samples.extend(boxed(wire_samples()));
     samples.push(Box::new(event_handler::StoppedUnwritable));
     samples.push(Box::new(event_handler::GivenAlone));
+    samples.push(Box::new(starts::AnotherAtWork));
     samples
 }
 

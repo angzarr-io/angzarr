@@ -16,8 +16,8 @@ async fn an_open_with_a_migration_pending_is_refused_and_changes_nothing() {
     let connections = database.connections(2).await;
     let refused = PostgresStore::open(connections.clone(), Settings::default()).await;
     assert!(
-        matches!(refused, Err(StoreError::MigrationsPending { pending: 1 })),
-        "refused, naming the one pending"
+        matches!(refused, Err(StoreError::MigrationsPending { pending: 2 })),
+        "refused, naming both"
     );
     let schema = PostgresSchema::new(connections.clone());
     assert!(
@@ -25,7 +25,10 @@ async fn an_open_with_a_migration_pending_is_refused_and_changes_nothing() {
         "nothing applied by the open"
     );
     let applied = schema.run().await.expect("the run applies the set");
-    assert_eq!(applied.iter().map(|m| m.version).collect::<Vec<_>>(), [1]);
+    assert_eq!(
+        applied.iter().map(|m| m.version).collect::<Vec<_>>(),
+        [1, 2]
+    );
     PostgresStore::open(connections, Settings::default())
         .await
         .expect("a migrated database opens");
@@ -48,7 +51,7 @@ async fn migrators_racing_apply_the_set_once() {
     for run in runs {
         applied += run.await.expect("joined").expect("each run succeeds").len();
     }
-    assert_eq!(applied, 1, "the one migration applied once");
+    assert_eq!(applied, 2, "each migration applied once");
 }
 
 /// A database a newer build migrated is refused at open, never written
@@ -60,7 +63,7 @@ async fn a_database_newer_than_the_build_is_refused() {
         .run(
             "INSERT INTO _sqlx_migrations \
              (version, description, success, checksum, execution_time) \
-             VALUES (2, 'later', true, '\\x00', 0)",
+             VALUES (3, 'later', true, '\\x00', 0)",
         )
         .await;
     let refused = PostgresStore::open(database.connections(1).await, Settings::default()).await;
@@ -68,8 +71,8 @@ async fn a_database_newer_than_the_build_is_refused() {
         matches!(
             refused,
             Err(StoreError::NewerThanBuild {
-                applied: 2,
-                build: 1
+                applied: 3,
+                build: 2
             })
         ),
         "refused as newer"
@@ -84,9 +87,9 @@ async fn an_undo_is_refused_as_irreversible() {
     let schema = PostgresSchema::new(database.connections(1).await);
     assert!(matches!(
         schema.undo_to(0).await,
-        Err(StoreError::MigrationIrreversible { version: 1 })
+        Err(StoreError::MigrationIrreversible { version: 2 })
     ));
-    assert_eq!(schema.applied().await.expect("reads").len(), 1);
+    assert_eq!(schema.applied().await.expect("reads").len(), 2);
 }
 
 /// A dead letter's id is never given to another, one that is gone included: who
@@ -145,5 +148,5 @@ async fn migrators_racing_take_turns_under_any_default_isolation() {
     for run in runs {
         applied += run.await.expect("joined").expect("each run succeeds").len();
     }
-    assert_eq!(applied, 1);
+    assert_eq!(applied, 2);
 }

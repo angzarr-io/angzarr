@@ -18,6 +18,7 @@
 //! | Section | Needs | Takes |
 //! |---|---|---|
 //! | `base` | [`Store`] | a store |
+//! | `callers_time` (a reactor's start is over by [`Start::now`]: a store with no clock of its own) | [`Store`] | a store |
 //! | `purge` | [`Purge`] | a store |
 //! | `purge_not_enabled` | [`Purge`], a store built without its `purge` feature | a store |
 //! | `shared_handles` | [`Store`] | two handles |
@@ -100,7 +101,7 @@ use std::num::NonZeroU32;
 use std::ops::Range;
 use std::sync::Arc;
 
-use crate::time::{Timestamp, WireTime};
+use crate::time::{SignedDuration, Timestamp, WireTime};
 use angzarr_proto::ids::external_fact_id;
 use angzarr_proto::uuid::Uuid;
 use angzarr_proto::v1::event_meta::Causation;
@@ -118,9 +119,9 @@ use crate::notify::{CommitNotify, Follower, Touched};
 use crate::runtime_store::Suspended;
 use crate::store::Purge;
 use crate::store::{
-    Append, DeadLetterStore, EventStore, Export, ExportRow, FailedEvent, Import, ImportRow,
+    Append, Begun, DeadLetterStore, EventStore, Export, ExportRow, FailedEvent, Import, ImportRow,
     Imported, Letter, LetterFailure, LetterId, ListStreams, Mark, PositionStore, Processed,
-    ReadStore, ReadUnit, ReadUntilTime, Store, Watch, Why, Write, Written,
+    ReadStore, ReadUnit, ReadUntilTime, Start, Started, Store, Watch, Why, Write, Written,
 };
 use crate::stream::{PositionKey, StreamRef};
 #[cfg(feature = "purge")]
@@ -1069,6 +1070,152 @@ pub async fn a_mark_lands_only_over_the_position_it_expects<S: Store>(store: S) 
     assert_eq!(next_of(&store, k).await, Ok(0), "a reset is a mark too");
 }
 
+// ------------------------------------------------- base: a reactor's start
+
+/// How long a start holds that the suite's own time never sees over: a store may go
+/// by its own clock, so no check waits for one to be.
+const HOLDS: SignedDuration = SignedDuration::from_hours(1);
+
+/// A start of `key`'s handler at `position`, begun and held for [`HOLDS`].
+fn begins(key: PositionKey<'_>, position: u64) -> Start<'_> {
+    Start {
+        key,
+        position,
+        started: None,
+        now: at(1),
+        holds: HOLDS,
+    }
+}
+
+/// What `store` answers `start`: the start, or none where another's or none is there.
+async fn begun<S: Store>(store: &S, start: Start<'_>) -> Result<Option<Started>, StoreError> {
+    store.start(start).await.map(Begun::here)
+}
+
+/// How long the start that refuses `start` holds yet, as `store` says it.
+async fn left<S: Store>(store: &S, start: Start<'_>) -> SignedDuration {
+    match store.start(start).await.unwrap() {
+        Begun::Elsewhere(left) => left,
+        Begun::Here(started) => panic!("nothing refused it: {started:?}"),
+    }
+}
+
+/// `start`, over at once.
+fn over(start: Start<'_>) -> Start<'_> {
+    Start {
+        holds: SignedDuration::ZERO,
+        ..start
+    }
+}
+
+/// HANDLER-ACT-002: while one copy's start at an event holds, no other begins, and
+/// one that asks again under its own name does not either. Once it is over, whether
+/// its copy ended it or not, the next begins, and the one it replaced can neither go
+/// on with its own nor end the other's.
+pub async fn a_reactors_start_is_one_copys_until_it_is_over<S: Store>(store: S) {
+    let begin = begins(key("reactor-bank", main_stream("order", 1)), 0);
+    let first = begun(&store, begin).await.unwrap();
+    let mine = Start {
+        started: Some(first.expect("nobody is at work")),
+        ..begin
+    };
+    assert_eq!(begun(&store, begin).await, Ok(None), "it holds");
+    assert_eq!(begun(&store, mine).await, Ok(first), "its copy goes on");
+    assert_eq!(begun(&store, over(mine)).await, Ok(first), "and ends it");
+    assert_eq!(
+        begun(&store, mine).await,
+        Ok(first),
+        "one that is over and that nobody replaced is still its copy's"
+    );
+    assert_eq!(begun(&store, over(mine)).await, Ok(first));
+    let second = begun(&store, begin).await.unwrap();
+    assert!(second.is_some_and(|second| Some(second) != first));
+    assert_eq!(begun(&store, mine).await, Ok(None), "another replaced it");
+    assert_eq!(begun(&store, over(mine)).await, Ok(None), "nor does it end");
+    assert_eq!(begun(&store, begin).await, Ok(None), "the other's");
+    for refused in [begin, mine] {
+        let left = left(&store, refused).await;
+        let told = left > SignedDuration::ZERO && left <= HOLDS;
+        assert!(told, "how long whoever waits has to: {left:?}");
+    }
+}
+
+/// A start is made only where the reactor stands: a copy that read its position before
+/// another moved it never acts on an event that is done. The write that moves the
+/// position ends the start, so that no other is needed for it; one that leaves the
+/// position leaves the start.
+pub async fn a_start_ends_as_its_reactors_position_moves<S: Store>(store: S) {
+    let k = key("reactor-bank", main_stream("order", 1));
+    put(&store, k, 3).await.unwrap();
+    assert_eq!(begun(&store, begins(k, 2)).await, Ok(None), "done already");
+    assert_eq!(begun(&store, begins(k, 4)).await, Ok(None), "not there yet");
+    let none = left(&store, begins(k, 2)).await;
+    assert_eq!(none, SignedDuration::ZERO, "nobody is at work");
+    let started = begun(&store, begins(k, 3)).await.unwrap();
+    assert!(started.is_some());
+    let stays = [mark(k, 3, 3)];
+    store.write(Write::marks(k.handler, &stays)).await.unwrap();
+    assert_eq!(
+        begun(&store, begins(k, 3)).await,
+        Ok(None),
+        "it holds still"
+    );
+    put(&store, k, 4).await.unwrap();
+    for position in [3, 4] {
+        let mine = Start {
+            started,
+            ..begins(k, position)
+        };
+        assert_eq!(begun(&store, mine).await, Ok(None), "ended, at {position}");
+    }
+    assert!(begun(&store, begins(k, 4)).await.unwrap().is_some());
+}
+
+/// A stream that a reactor has begun at and handled nothing of is one that it has no
+/// position on: its first event is still to come. Each reactor, and each stream, has
+/// starts of its own.
+pub async fn a_start_is_no_position<S: Store>(store: S) {
+    let k = key("reactor-bank", main_stream("order", 1));
+    assert!(begun(&store, begins(k, 0)).await.unwrap().is_some());
+    assert_eq!(next_of(&store, k).await, Ok(0));
+    for other in [
+        key("reactor-post", k.stream),
+        key(k.handler, main_stream("order", 2)),
+        key(k.handler, edition_stream("order", 1, "what-if")),
+    ] {
+        assert!(begun(&store, begins(other, 0)).await.unwrap().is_some());
+    }
+    let first = [mark(k, 0, 1)];
+    store.write(Write::marks(k.handler, &first)).await.unwrap();
+    assert_eq!(next_of(&store, k).await, Ok(1));
+}
+
+/// A store with no clock of its own has a start end when the caller's time is there,
+/// not before: a copy that died at work is replaced, though nobody ended its start.
+/// One that goes on with its own in time keeps it.
+pub async fn a_start_is_over_by_its_callers_time<S: Store>(store: S) {
+    let begin = begins(key("reactor-bank", main_stream("order", 1)), 0);
+    let after = |seconds: i64| Start {
+        now: Timestamp::constant(1 + seconds, 0),
+        ..begin
+    };
+    let started = begun(&store, begin).await.unwrap();
+    let mine = Start {
+        started,
+        ..after(3600)
+    };
+    assert_eq!(begun(&store, mine).await, Ok(started), "goes on");
+    assert_eq!(begun(&store, after(3600)).await, Ok(None), "it holds anew");
+    assert_eq!(
+        begun(&store, after(7199)).await,
+        Ok(None),
+        "a second is left"
+    );
+    let second = left(&store, after(7199)).await;
+    assert_eq!(second, SignedDuration::from_secs(1), "as it says");
+    assert!(begun(&store, after(7200)).await.unwrap().is_some(), "over");
+}
+
 /// One thing wrong with a write, and what refuses it for that alone.
 struct Wrong {
     part: Part,
@@ -1329,6 +1476,15 @@ pub async fn two_instances_racing_on_one_position_land_one<S: Store>((a, b): (S,
     );
     assert_eq!(next_of(&a, k).await, Ok(2));
     assert_eq!(next_of(&b, k).await, Ok(2));
+}
+
+/// Two copies of a reactor at one event, both having read that it stands there: one
+/// begins, and the other is told that it did not.
+pub async fn two_copies_beginning_at_one_event_begin_one<S: Store>((a, b): (S, S)) {
+    let begin = begins(key("reactor-bank", main_stream("order", 1)), 0);
+    let (first, second) = futures_join(begun(&a, begin), begun(&b, begin)).await;
+    let begun = [first.unwrap(), second.unwrap()];
+    assert_eq!(begun.iter().flatten().count(), 1, "{begun:?}");
 }
 
 // ------------------------------------------------------------ purge (opt-in)
@@ -2597,6 +2753,17 @@ where
     assert_eq!(store.processed("nobody").await, Ok(vec![]));
 }
 
+/// A reactor's record is of what it has handled, not of what a copy of it has begun:
+/// a catch-up told of the stream would take it for one it has handled some of.
+pub async fn processed_leaves_out_a_stream_only_begun_at<S>(store: S)
+where
+    S: Store + Processed,
+{
+    let begin = begins(key("reactor-bank", main_stream("order", 1)), 0);
+    assert!(begun(&store, begin).await.unwrap().is_some());
+    assert_eq!(store.processed("reactor-bank").await, Ok(vec![]));
+}
+
 #[cfg(feature = "purge")]
 /// A handler's record of a stream outlives the stream's purge (the stream
 /// is kept, with its tombstone); forgotten (its position
@@ -2718,6 +2885,23 @@ where
     assert_eq!(each_passing(&store).await, [(6, 3), (8, 1), (9, 2)]);
     put(&store, key("summary", on(1)), 1).await.unwrap();
     assert_eq!(each_passing(&store).await, [(6, 3), (9, 2)]);
+}
+
+/// A dead letter leaves the start of the reactor that it is of: an effect that gave no
+/// answer may still be at work, so no copy acts at that event before the start is over.
+pub async fn a_failed_event_leaves_its_reactors_start<S>(store: S)
+where
+    S: Store + DeadLetterStore,
+{
+    let stream = main_stream("order", 1);
+    append(&store, stream, 0, &[page(0, 1)]).await.unwrap();
+    let begin = begins(key("reactor-bank", stream), 0);
+    let started = begun(&store, begin).await.unwrap();
+    let failure = fails(stream, 0, 1, 1);
+    put_failure(&store, "reactor-bank", &failure).await.unwrap();
+    assert_eq!(begun(&store, begin).await, Ok(None), "it holds");
+    assert_eq!(begun(&store, Start { started, ..begin }).await, Ok(started));
+    assert_eq!(every_letter(&store).await.len(), 1);
 }
 
 /// Why (C-1159, C-1477): a dead letter is there exactly as long as its event is
@@ -3780,6 +3964,17 @@ where
     assert_eq!(export_of(&store, "positions").await, want);
 }
 
+/// A start is of a copy at work, which nobody is when a store is moved: one with
+/// nothing but a start exports nothing.
+pub async fn export_leaves_out_a_reactors_start<S>(store: S)
+where
+    S: Store + Export,
+{
+    let begin = begins(key("reactor-bank", main_stream("order", 1)), 0);
+    assert!(begun(&store, begin).await.unwrap().is_some());
+    assert_eq!(export_of(&store, "a start").await, []);
+}
+
 /// P5: a dead letter on a stream holding no event, in an aggregate holding
 /// none, is exported; a stream's dead letters by handler.
 pub async fn export_includes_dead_letters_on_a_stream_with_no_events<S>(store: S)
@@ -4274,6 +4469,7 @@ where
 pub const SHARED_HANDLES: &[&str] = &[
     "two_writers_racing_on_one_stream_land_one",
     "two_instances_racing_on_one_position_land_one",
+    "two_copies_beginning_at_one_event_begin_one",
     "a_change_token_changes_when_another_handle_commits",
     "a_commit_through_another_handle_wakes_a_wait",
     "a_read_unit_sees_the_store_as_it_began",
@@ -4322,16 +4518,25 @@ macro_rules! store_contract {
             a_second_mark_on_a_stream_is_judged_over_the_first,
             a_write_wrong_in_two_ways_is_refused_alike_by_every_store,
             a_writes_marks_are_its_owners_positions,
+            a_reactors_start_is_one_copys_until_it_is_over,
+            a_start_ends_as_its_reactors_position_moves,
+            a_start_is_no_position,
             a_write_lands_its_events_and_positions_together,
             a_refused_write_lands_nothing,
             a_position_only_write_is_a_step_with_no_stream,
             two_writes_in_flight_at_one_expected_length_land_one,
         );
     };
+    (callers_time, $(#[$t:meta])+, $f:expr) => {
+        $crate::store_contract!(@each [$(#[$t])+], $f;
+            a_start_is_over_by_its_callers_time,
+        );
+    };
     (shared_handles, $(#[$t:meta])+, $f:expr) => {
         $crate::store_contract!(@each [$(#[$t])+], $f;
             two_writers_racing_on_one_stream_land_one,
             two_instances_racing_on_one_position_land_one,
+            two_copies_beginning_at_one_event_begin_one,
         );
     };
     (shared_handles_read, $(#[$t:meta])+, $f:expr) => {
@@ -4443,6 +4648,7 @@ macro_rules! store_contract {
     (processed, $(#[$t:meta])+, $f:expr) => {
         $crate::store_contract!(@each [$(#[$t])+], $f;
             processed_is_a_handlers_record_in_stream_order,
+            processed_leaves_out_a_stream_only_begun_at,
         );
     };
     (processed_purge, $(#[$t:meta])+, $f:expr) => {
@@ -4455,6 +4661,7 @@ macro_rules! store_contract {
             a_failed_event_is_kept_where_its_handler_stays,
             a_failure_again_counts_on_the_letter_and_says_why_it_failed_latest,
             a_position_moved_takes_its_letter_and_no_other,
+            a_failed_event_leaves_its_reactors_start,
             a_failure_where_its_handler_no_longer_stands_is_refused,
             a_write_refused_leaves_none_of_its_failure,
             a_failure_is_judged_where_its_writes_own_mark_leaves_its_handler,
@@ -4480,6 +4687,7 @@ macro_rules! store_contract {
             export_orders_a_streams_pages_by_sequence_and_streams_as_list_streams,
             export_of_an_edition_stream_holds_only_its_own_rows,
             export_includes_positions_of_a_handler_no_one_names,
+            export_leaves_out_a_reactors_start,
         );
     };
     (shared_handles_export, $(#[$t:meta])+, $f:expr) => {

@@ -165,7 +165,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use angzarr_ports::{
-    Backoff, BoxFuture, EventRead, Follower, Mark, MaybeSend, MaybeSync, Spawn, StoreError, Time,
+    Backoff, BoxFuture, EventRead, Follower, Mark, MaybeSend, MaybeSync, SignedDuration, Spawn,
+    StoreError, Time,
 };
 use angzarr_proto::v1::{Cover, EventPage};
 use angzarr_proto::CodedError;
@@ -184,7 +185,7 @@ pub use positions::{positions_of, Positions};
 pub use publisher::Publisher;
 
 use feed::{attached, Taker};
-use reader::{Mail, Reader, Through};
+use reader::{locked, Mail, Reader, Through};
 use roots::Roots;
 
 /// An event handler as the hub runs it. Its instances share it.
@@ -261,6 +262,11 @@ pub enum Handled<A = ()> {
     /// the stream and tries again by itself. With it, how many tries of the
     /// handler's own failed in the step, at least one.
     Away(CodedError, u32),
+    /// Another copy of the handler is at work on the event, for no longer than this,
+    /// if that is known (more than none). Nothing landed, and nothing failed: only
+    /// whoever asked is told, with this error. The hub holds the stream as for
+    /// [`Handled::Away`], and tries again when that time is up at the latest.
+    Elsewhere(CodedError, SignedDuration),
     /// The event at the handler's position is given up for now, for this: its
     /// dead letter has landed, and the position stays. It is handed again once the
     /// stream is told of again.
@@ -352,6 +358,11 @@ impl Book {
     /// handler may take.
     pub fn begun(&self) {
         self.cancellation.close();
+    }
+
+    /// The handler's position as it was read, at the first of its events.
+    pub fn position(&self) -> u64 {
+        self.position
     }
 
     /// The position once every page is handled.
@@ -584,7 +595,15 @@ impl<H: Handler> Hub<H> {
         self.running.lost()
     }
 
-    /// Take what `feed` brings, and answer it, until the hub has stopped. The host runs the future; it borrows nothing of the hub.
+    /// A broker brings the events from here on ([`Book::is_brokered`]), though no feed of
+    /// it is attached yet: for a host that serves its operators before one is.
+    pub fn is_a_brokers(&self) {
+        locked(&self.mail).is_a_brokers();
+    }
+
+    /// Take what `feed` brings, and answer it, until the hub has stopped; a broker's
+    /// makes the hub one ([`Hub::is_a_brokers`]). The host runs the future; it borrows
+    /// nothing of the hub.
     /// Dropped, it is a connection lost: what it left unanswered the feed
     /// brings again.
     ///
@@ -595,6 +614,9 @@ impl<H: Handler> Hub<H> {
         &self,
         feed: F,
     ) -> impl Future<Output = Result<(), F::Error>> + MaybeSend + 'static {
+        if feed.is_a_brokers() {
+            self.is_a_brokers();
+        }
         let taker = Taker {
             handler: Arc::clone(&self.handler),
             positions: Arc::clone(&self.positions),

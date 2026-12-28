@@ -1,5 +1,6 @@
 //! [`Feed`]: what brings a hub events from outside its process.
 
+use std::any::TypeId;
 use std::convert::Infallible;
 use std::future::{poll_fn, Future};
 use std::num::NonZeroUsize;
@@ -117,10 +118,17 @@ impl Default for Prefetch {
 /// A broker's driver is held to this by the suite of the module `contract` (feature
 /// `contract`), which its own tests run.
 pub trait Feed: MaybeSend + MaybeSync {
-    /// What one message is answered by.
-    type Ticket: MaybeSend;
+    /// What one message is answered by: [`Infallible`] for a feed that takes no answers,
+    /// which is no broker's.
+    type Ticket: MaybeSend + 'static;
     /// Why the connection failed.
     type Error: Diagnostic + MaybeSend;
+
+    /// Whether it is a broker's, which shares a handler's events among its copies: as
+    /// its tickets say.
+    fn is_a_brokers(&self) -> bool {
+        TypeId::of::<Self::Ticket>() != TypeId::of::<Infallible>()
+    }
 
     /// The next message; it waits for one, and never says that there is none.
     /// Its future may be dropped: a message it was about to give comes again.

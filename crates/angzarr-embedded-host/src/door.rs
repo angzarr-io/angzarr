@@ -30,8 +30,8 @@ use std::task::{Context, Poll};
 use angzarr_embedded::angzarr_bus::{self, Fired, Stop, StopHandle};
 use angzarr_embedded::angzarr_ports::Uuid;
 use angzarr_embedded::angzarr_ports::{
-    BoxFuture, EventStore, Head, PositionKey, PositionStore, Purge, RuntimeStore, Slice,
-    SnapshotStore, Store, StreamRef, Write, Written,
+    Begun, BoxFuture, EventStore, Head, PositionKey, PositionStore, Purge, RuntimeStore, Slice,
+    SnapshotStore, Start, Store, StreamRef, Write, Written,
 };
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::v1::{Cover, EventMeta, EventPage, Snapshot};
@@ -477,5 +477,10 @@ impl<S: SnapshotStore + Send + Sync> SnapshotStore for AtDoor<S> {
 impl<S: PositionStore + Send + Sync> PositionStore for AtDoor<S> {
     async fn position(&self, key: PositionKey<'_>) -> Result<u64, StoreError> {
         self.store.position(key).await
+    }
+
+    /// No part of the call's own work: its step stays as it is.
+    async fn start(&self, start: Start<'_>) -> Result<Begun, StoreError> {
+        self.store.start(start).await
     }
 }

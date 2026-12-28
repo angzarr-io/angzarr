@@ -371,6 +371,13 @@ impl PositionStore for Disk {
         }
         self.faulty.position(key).await
     }
+
+    async fn start(
+        &self,
+        start: angzarr_ports::Start<'_>,
+    ) -> Result<angzarr_ports::Begun, StoreError> {
+        self.faulty.start(start).await
+    }
 }
 
 /// A store that cannot be read for a moment.
@@ -385,6 +392,8 @@ pub(crate) enum Does {
     Away(&'static str),
     /// [`Does::Away`], after so many tries of its own.
     AwayAfter(u32, &'static str),
+    /// Another copy is at work, for so many milliseconds yet.
+    Elsewhere(i64),
     /// It gives the event up: its letter lands, under this code.
     GivesUp(&'static str),
     Panics,
@@ -571,6 +580,10 @@ impl Ledger {
             Some(Does::Claims(next)) => Handled::To { next, answer: next },
             Some(Does::Away(code)) => Handled::Away(failure(code), 1),
             Some(Does::AwayAfter(tries, code)) => Handled::Away(failure(code), tries),
+            Some(Does::Elsewhere(left)) => {
+                let left = SignedDuration::from_millis(left);
+                Handled::Elsewhere(failure("elsewhere"), left)
+            }
             Some(Does::GivesUp(code)) => self.given_up(book, code, None).await,
             Some(Does::GivesUpInTheWrite(gate, code)) => {
                 self.given_up(book, code, Some(gate)).await
@@ -703,7 +716,7 @@ impl Handler for Ledger {
             let seen = match &how {
                 Handled::To { next, .. } => Seen::Handled(*next),
                 Handled::Moved => Seen::Refused,
-                Handled::Away(..) => Seen::Away,
+                Handled::Away(..) | Handled::Elsewhere(..) => Seen::Away,
                 Handled::Stopped(_) => Seen::GaveUp,
             };
             self.sees(&stream, seen);

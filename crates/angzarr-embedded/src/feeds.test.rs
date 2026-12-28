@@ -123,6 +123,10 @@ impl angzarr_bus::Publish for Broker {
 }
 
 impl Feeds for Broker {
+    fn is_a_broker(&self) -> bool {
+        true
+    }
+
     fn open<'a>(
         &'a self,
         component: &'a str,

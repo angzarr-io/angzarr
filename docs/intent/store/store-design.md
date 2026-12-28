@@ -99,7 +99,7 @@ found at opening. If it is not, nothing is written, and the program stops and sa
 - *angzarr's own program, on a shared database* *(planned)*, stops when it finds an older store, and says that an update is needed. The store is untouched, and the old
   copies go on. An operator stops them and runs the update.
 - *A program that embeds angzarr* gets the update at the opening, unless it refuses it and makes the update a step of its own. It should do so if its
-  copies share a store, or the others stop at their next write `[proposed]`.
+  copies share a store, or the others stop at their next write `[proposed]`. So a release that changes the tables cannot be rolled out copy by copy on one Postgres store: from the update on, every copy of the release before is refused each write, commands included, until it is replaced.
 
 **What is refused.** The application does not start on a store that is newer than the release, notes no format, was changed by other hands, may not be
 updated, holds what the present tables have no place for, or is found damaged. A guess would write over what it misread. The store is left as it was,

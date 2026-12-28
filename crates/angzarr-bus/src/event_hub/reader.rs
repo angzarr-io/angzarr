@@ -347,6 +347,15 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
                 let ended = self.away(stream, Some(position), task, (error, tries));
                 Ok((ended, None))
             }
+            Handled::Elsewhere(error, left) => {
+                let usual = self.retry.after(task.failures, self.time.draw());
+                let after = match left > SignedDuration::ZERO {
+                    true => usual.min(left),
+                    false => usual,
+                };
+                let at = Some(position);
+                Ok((Ended::Away { at, after, error }, None))
+            }
             Handled::Stopped(error) => {
                 let let_go = position..seen.max(locked(&self.mail).let_go(stream));
                 Ok((Ended::Stopped { let_go, error }, None))

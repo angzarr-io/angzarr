@@ -368,6 +368,14 @@ impl angzarr_ports::PositionStore for Refusing {
         self.refused()?;
         self.store.position(key).await
     }
+
+    async fn start(
+        &self,
+        start: angzarr_ports::Start<'_>,
+    ) -> Result<angzarr_ports::Begun, StoreError> {
+        self.refused()?;
+        self.store.start(start).await
+    }
 }
 
 impl angzarr_ports::ReadStore for Refusing {

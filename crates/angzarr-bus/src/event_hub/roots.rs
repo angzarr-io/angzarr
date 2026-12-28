@@ -117,7 +117,7 @@ pub(super) struct Roots<T> {
     unseen: HashMap<StreamKey, Range<u64>>,
     /// Each stream that waits for its next try, or was let go further than it has come.
     pauses: HashMap<StreamKey, Pause>,
-    /// A broker brings the events ([`Roots::came`]).
+    /// A broker brings the events ([`Roots::is_a_brokers`]).
     brokered: bool,
 }
 
@@ -226,6 +226,12 @@ impl<T> Roots<T> {
         })
     }
 
+    /// A broker brings the events from here on: its feed is attached, or a message of
+    /// it came.
+    pub(super) fn is_a_brokers(&mut self) {
+        self.brokered = true;
+    }
+
     /// The newest tombstone of `stream` that was told of, by its sequence.
     pub(super) fn deleted(&mut self, stream: &StreamKey) -> Option<u64> {
         self.root(stream)
@@ -234,7 +240,7 @@ impl<T> Roots<T> {
             .checked_sub(1)
     }
 
-    /// Whether a broker brings the events ([`Roots::came`]).
+    /// Whether a broker brings the events ([`Roots::is_a_brokers`]).
     pub(super) fn is_brokered(&self) -> bool {
         self.brokered
     }
@@ -297,7 +303,7 @@ impl<T> Roots<T> {
     /// A broker's message came: `stream` has events up to `head`. Its `ticket` is
     /// kept beside any that came before it for the same event.
     pub(super) fn came(&mut self, stream: &StreamKey, head: u64, ticket: T) {
-        self.brokered = true;
+        self.is_a_brokers();
         self.root(stream)
             .tickets
             .entry(head)

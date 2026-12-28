@@ -366,6 +366,10 @@ pub struct NatsTransport {
 
 /// The feed of each handler ([`NatsTransport::feed`]), its consumer named as it is.
 impl Feeds for NatsTransport {
+    fn is_a_broker(&self) -> bool {
+        true
+    }
+
     fn open<'a>(
         &'a self,
         component: &'a str,
