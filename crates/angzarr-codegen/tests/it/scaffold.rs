@@ -726,7 +726,7 @@ fn test_each_adapter_is_generic_over_its_implementation_its_first_by_default() {
         squash(&angzarr_codegen::register(&descriptors(BUYIN), BUYIN, &[], "1.0.0").unwrap());
     assert!(
         register.contains(&squash(
-            "registry.aggregate::<crate::adapters::Wallet<I>>(::angzarr_embedded::GeneratedDescriptors::descriptor(REGISTER_DESCRIPTORS, \"wallet\")?, move || crate::adapters::Wallet(implementation()))?;"
+            "registry.aggregate(::angzarr_embedded::GeneratedDescriptors::descriptor(REGISTER_DESCRIPTORS, \"wallet\")?, move || self.clone())?;"
         )),
         "{register}"
     );

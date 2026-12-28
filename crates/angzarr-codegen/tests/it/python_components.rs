@@ -146,6 +146,29 @@ fn test_a_projectors_logic_projects_each_event_of_every_source_asynchronously() 
     );
 }
 
+/// Why (ruling 676): one policy or projector may be served several times, each child
+/// with a name and a value of its own; the name that the proto declares is the
+/// default. The child's description has the name too: its host holds the two to each
+/// other. An aggregate has no second name.
+#[test]
+fn test_a_child_may_serve_its_component_under_another_name() {
+    let files = view();
+    let main = source(&files, "/_gen/main.py");
+    assert_has(
+        main,
+        &[
+            "def run(*, ledger_view: LedgerView, name: str = DESCRIPTOR.name) -> None:",
+            "run_child(host(ledger_view=ledger_view, name=name))",
+            "new_ledger_view_dispatch(ledger_view, name), _named(name)",
+            "descriptor.name = name",
+        ],
+    );
+    let started = source(&files, "/__main__.py");
+    assert_has(started, &["run(ledger_view=DefaultLedgerView())"]);
+    let aggregate = blackjack("io/angzarr/examples/v1/player.proto", "player");
+    assert!(!source(&aggregate, "/_gen/main.py").contains("name: str"));
+}
+
 #[test]
 fn test_a_projectors_dispatch_folds_both_sources_through_its_coroutines() {
     let files = view();
@@ -153,8 +176,8 @@ fn test_a_projectors_dispatch_folds_both_sources_through_its_coroutines() {
     assert_has(
         dispatch,
         &[
-            "def new_ledger_view_dispatch(logic: LedgerView) -> _az.ProjectorDispatch:",
-            "dispatch = _az.ProjectorDispatch(\"projector-ledger-view\", _kinds.LedgerView)",
+            "def new_ledger_view_dispatch(logic: LedgerView, name: str = \"projector-ledger-view\") -> _az.ProjectorDispatch:",
+            "dispatch = _az.ProjectorDispatch(name, _kinds.LedgerView)",
             "dispatch.for_aggregates(\"ledger\", \"audit\")",
             "_run(logic.project_posted(event, ctx))",
             "dispatch.on_event(\"kinds.v1.Posted\", _project_posted)",
@@ -165,7 +188,7 @@ fn test_a_projectors_dispatch_folds_both_sources_through_its_coroutines() {
     let main = source(&files, "/main.py");
     assert_has(
         main,
-        &["host.add_projector(new_ledger_view_dispatch(ledger_view), DESCRIPTOR)"],
+        &[".add_projector(new_ledger_view_dispatch(ledger_view, name), _named(name))"],
     );
 }
 
@@ -295,7 +318,7 @@ fn test_a_policys_dispatch_addresses_each_output_to_its_root() {
     let dispatch = source(&files, "wallet_table_policy_angzarr.py");
     assert!(
         dispatch.contains(
-            "def new_wallet_table_policy_dispatch(logic: WalletTablePolicy) -> _az.PolicyDispatch:\n"
+            "def new_wallet_table_policy_dispatch(\n    logic: WalletTablePolicy, name: str = \"policy-wallet-table\"\n) -> _az.PolicyDispatch:\n"
         ),
         "{dispatch}"
     );
@@ -303,7 +326,7 @@ fn test_a_policys_dispatch_addresses_each_output_to_its_root() {
         dispatch,
         &[
             "from angzarr_client.proto.io.angzarr.v1 import types_pb2 as _t",
-            "dispatch = _az.PolicyDispatch(\"policy-wallet-table\", \"table\")",
+            "dispatch = _az.PolicyDispatch(name, \"table\")",
             "dispatch.sending(\"buyin.v1.SeatPlayer\", \"buyin.v1.RefundCaptured\")",
             "uuid = _t.UUID(value=root)",
             "return _outputs(logic.captured(event, source, ctx))",
@@ -319,14 +342,14 @@ fn test_a_policys_dispatch_addresses_each_output_to_its_root() {
     let main = source(&files, "/main.py");
     assert_has(
         main,
-        &["host.add_policy(new_wallet_table_policy_dispatch(wallet_table_policy), DESCRIPTOR)"],
+        &[".add_policy(new_wallet_table_policy_dispatch(wallet_table_policy, name), _named(name))"],
     );
     let files = buyin_python("policy-buyin-wallet");
     let dispatch = source(&files, "buy_in_wallet_policy_angzarr.py");
     assert_has(
         dispatch,
         &[
-            "dispatch = _az.PolicyDispatch(\"policy-buyin-wallet\", \"wallet\")",
+            "dispatch = _az.PolicyDispatch(name, \"wallet\")",
             "dispatch.sending(\"buyin.v1.Hold\", \"buyin.v1.CaptureHeld\", \"buyin.v1.RecordHoldRefused\")",
             "return _outputs(logic.buy_in_held(event, source, ctx))",
             "_COMMANDS = {_d.Hold: _from_hold,}",
@@ -546,7 +569,9 @@ fn test_each_component_takes_its_name_from_the_proto() {
     ] {
         let source_ = source(&files, dispatch);
         assert!(
-            flat(source_).contains(&format!("Dispatch(\"{name}\"")),
+            ["Dispatch(", "name: str = "]
+                .iter()
+                .any(|at| flat(source_).contains(&format!("{at}\"{name}\""))),
             "{name}:\n{source_}"
         );
         let descriptor = source(&files, "/_descriptor.py");
@@ -588,7 +613,7 @@ fn test_a_projectors_sources_are_its_events_aggregates() {
     .unwrap_or_else(|e| panic!("{e:?}"));
     let dispatch = source(&files, "_angzarr.py");
     assert!(
-        flat(dispatch).contains("_az.ProjectorDispatch(\"projector-http-server-view\""),
+        flat(dispatch).contains("name: str = \"projector-http-server-view\""),
         "{dispatch}"
     );
     assert!(
@@ -1217,11 +1242,11 @@ fn test_a_policy_whose_target_cannot_refuse_has_no_refusal_callback() {
         let found = source(&files, suffix);
         assert!(!found.contains(gone), "{suffix} has {gone}:\n{found}");
     }
-    // One parameter too long for a line: black's split, a trailing comma.
+    // Too long for a line: black's split.
     let dispatch = source(&files, "order_to_inventory_policy_angzarr.py");
     assert!(
         dispatch.contains(
-            "def new_order_to_inventory_policy_dispatch(\n    logic: OrderToInventoryPolicy,\n) -> _az.PolicyDispatch:\n"
+            "def new_order_to_inventory_policy_dispatch(\n    logic: OrderToInventoryPolicy, name: str = \"policy-order-inventory\"\n) -> _az.PolicyDispatch:\n"
         ),
         "{dispatch}"
     );

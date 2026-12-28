@@ -421,11 +421,11 @@ fn a_host_config_says_what_is_registered_and_what_a_child_serves() {
         "pub struct Hold ",
         "`buyin.v1.BuyIn`, served by a child process",
         "`buyin.v1.Wallet`, delegating to",
-        "pub fn register_wallet<",
+        "pub wallet: crate::default_wallet::DefaultWallet",
     ] {
         assert!(made.source.contains(named), "{named}: {}", made.source);
     }
-    for absent in ["pub fn register_buy_in<", "pub fn register_table<"] {
+    for absent in ["buy_in: crate::", " table: crate::"] {
         assert!(!made.source.contains(absent), "{absent}: {}", made.source);
     }
     for read in ["app/angzarr.yaml", "app/Cargo.toml"] {
@@ -444,7 +444,7 @@ fn an_application_over_a_domain_crate_has_no_types_of_its_own() {
     for named in [
         "\npub use buyin_proto::domain;\n",
         "\npub use buyin_proto::v1 as wire;\n",
-        "pub fn register_wallet<I: crate::domain::Wallet>",
+        "impl<I: crate::domain::Wallet> ::angzarr_embedded::Register",
     ] {
         assert!(made.contains(named), "{named}: {made}");
     }

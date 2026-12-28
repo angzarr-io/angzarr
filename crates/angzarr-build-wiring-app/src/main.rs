@@ -4,10 +4,13 @@
 //! another crate's). Prints each stream's events, by type, one line per
 //! stream the test checks.
 
+use angzarr_build_wiring_app::{
+    default_approvals_scheduler_policy, default_scheduler_approvals_policy, default_slot_renewer,
+};
 use angzarr_build_wiring_approvals_app::domain::RequestApproval;
 use angzarr_embedded::markup::DomainMessage;
 use angzarr_embedded::v1::{CommandBook, Cover, Uuid, event_page};
-use angzarr_embedded::{CommandBookExt, pack, type_name};
+use angzarr_embedded::{CommandBookExt, Misconfigured, Registry, pack, type_name};
 use angzarr_embedded_host::App;
 
 fn cover(aggregate: &str, n: u8) -> Cover {
@@ -58,6 +61,27 @@ fn files() -> std::sync::Arc<dyn angzarr_embedded_host::file_system::Fs> {
     std::sync::Arc::new(Os::new(os::host(), &cwd).expect("an absolute working directory"))
 }
 
+/// The three crates' components, each crate's its own.
+fn composed(registry: &mut Registry) -> Result<(), Misconfigured> {
+    use angzarr_build_wiring_approvals_app::default_approvals::DefaultApprovals;
+    use angzarr_build_wiring_scheduler_app::default_scheduler::DefaultScheduler;
+    registry
+        .with(angzarr_build_wiring_approvals_app::Components {
+            approvals: DefaultApprovals::default(),
+        })?
+        .with(angzarr_build_wiring_scheduler_app::Components {
+            scheduler: DefaultScheduler::default(),
+        })?
+        .with(angzarr_build_wiring_app::Components {
+            approvals_scheduler_policy:
+                default_approvals_scheduler_policy::DefaultApprovalsSchedulerPolicy,
+            scheduler_approvals_policy:
+                default_scheduler_approvals_policy::DefaultSchedulerApprovalsPolicy,
+            slot_renewer: default_slot_renewer::DefaultSlotRenewer,
+        })?;
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() {
     let config = concat!(env!("CARGO_MANIFEST_DIR"), "/angzarr.yaml");
@@ -67,11 +91,7 @@ async fn main() {
         files(),
         std::sync::Arc::new(angzarr_embedded_host::TokioSpawn::current()),
         angzarr_embedded_host::TokioTime::new(),
-        |registry| {
-            angzarr_build_wiring_approvals_app::register(registry)?;
-            angzarr_build_wiring_scheduler_app::register(registry)?;
-            angzarr_build_wiring_app::register(registry)
-        },
+        composed,
     )
     .await
     .expect("the app runs");

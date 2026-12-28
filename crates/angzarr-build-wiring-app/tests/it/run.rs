@@ -1,5 +1,5 @@
 //! The wiring app run as an application runs: its binary composes the two
-//! aggregate crates' generated `register`s and the wiring crate's, and
+//! aggregate crates' generated `Components` and the wiring crate's, and
 //! prints each stream's events, one line per stream checked.
 
 use std::process::{Command, Output};

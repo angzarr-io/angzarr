@@ -148,20 +148,21 @@ fn a_scaffold_has_every_function_that_the_author_must_write() {
 
 /// Why: the registry asks an idempotent reactor for no verdict and any other
 /// before each act, and refuses either registered as the other: an application
-/// that calls the generated `register` never sees the difference.
+/// that gives its `Components` never sees the difference.
 #[test]
 fn each_reactor_is_registered_as_it_is_declared() {
     let source = register(&descriptors(BOOKING), BOOKING, &[], "1.0.0").unwrap();
     let source = flat(&source);
-    for (function, call) in [
-        ("register_shipment_booker", "registry.reactor("),
-        ("register_parcel_labeller", "registry.idempotent_reactor("),
+    for (adapter, call) in [
+        ("ShipmentBooker", "registry.reactor(descriptor"),
+        ("ParcelLabeller", "registry.idempotent_reactor(descriptor"),
     ] {
-        let start = source.find(&format!("pubfn{function}<"));
-        let from = &source[start.unwrap_or_else(|| panic!("no {function}: {source}"))..];
+        let start = source.find(&format!("RegisterAsforcrate::adapters::{adapter}<I>"));
+        let from = &source[start.unwrap_or_else(|| panic!("no {adapter}: {source}"))..];
         let body = &from[..from.find("Ok(())").expect("its end")];
         assert!(body.contains(call), "{body}");
-        assert!(source.contains(&format!("{function}::<")), "{function}");
+        let given = format!("registry.with(crate::adapters::{adapter}(self.");
+        assert!(source.contains(&given), "{adapter}");
     }
 }
 

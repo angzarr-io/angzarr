@@ -516,9 +516,12 @@ async fn a_configured_component_opens_the_aggregate_it_owns() {
     let config = config::parse(&text, "angzarr.yaml").expect("a config");
     let owners = [(HIDDEN, PUBLIC), (PUBLIC, INSIDE), (INSIDE, HIDDEN)];
     let languages = config::Languages::builtin();
-    let app = App::from_config(&config, &languages, Host::none(), |registry| {
-        register(registry, &owners)
-    });
+    let app = App::from_config(
+        &config,
+        &languages,
+        Host::none(),
+        |registry: &mut angzarr_embedded::Registry| register(registry, &owners),
+    );
     let store = MemoryStore::new();
     let app = (app.await.expect("it is as its config says"))
         .stores(Arc::new(store.clone()), TokioTime::new());

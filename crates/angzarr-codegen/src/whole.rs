@@ -1,7 +1,7 @@
 //! The one file a build writes (`angzarr.rs` in `OUT_DIR`) and a crate's root
 //! includes: every generated part of the crate as the module its other parts name it
 //! by. The wire types are in `wire` and the domain layer in `domain`; what stands at
-//! the crate's root, the adapters and `register()`, brings its own.
+//! the crate's root, the adapters and `Components`, brings its own.
 //!
 //! One package has the module to itself (`crate::domain::Order`). Of several, each has
 //! modules nested as its name is (`crate::domain::shop::v1::Order`), which prost's

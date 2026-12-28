@@ -18,13 +18,26 @@ use crate::fixtures::*;
 #[test]
 fn a_refusal_that_nothing_compensates_is_handled() {
     let mut policy = Registry::new();
-    crate::register_pot_wallet_policy(&mut policy, super::DefaultPotWalletPolicy).unwrap();
+    policy
+        .with(crate::adapters::PotWalletPolicy(
+            super::DefaultPotWalletPolicy,
+        ))
+        .unwrap();
     let mut reactor = Registry::new();
     let collector = crate::default_pot_collector::DefaultPotCollector;
-    crate::register_pot_collector(&mut reactor, collector).unwrap();
+    reactor
+        .with(crate::adapters::PotCollector(collector))
+        .unwrap();
     for mut registry in [policy, reactor] {
-        crate::register_pot(&mut registry, crate::default_pot::DefaultPot::default).unwrap();
-        crate::register_wallet(&mut registry, crate::default_wallet::DefaultWallet::default)
+        registry
+            .with(crate::adapters::Pot(
+                crate::default_pot::DefaultPot::default(),
+            ))
+            .unwrap();
+        registry
+            .with(crate::adapters::Wallet(
+                crate::default_wallet::DefaultWallet::default(),
+            ))
             .unwrap();
         let (store, registry) = (Mem::new(), Arc::new(registry));
         // The wallet was never opened.

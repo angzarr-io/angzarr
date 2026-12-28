@@ -62,7 +62,7 @@ fn test_a_generation_reads_and_writes_only_the_filesystem_it_is_given() {
 
     let made = Path::new("/out/angzarr.rs");
     let made = rooted.read_to_string(made).unwrap();
-    assert!(made.contains("fn register"), "{made}");
+    assert!(made.contains("pub struct Components"), "{made}");
     let root = rooted.root().display().to_string();
     assert!(!made.contains(&root), "generated source names the root");
     let on_disk = rooted.root().join("out/angzarr.rs");

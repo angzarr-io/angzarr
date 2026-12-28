@@ -153,7 +153,7 @@ fn tell(told: &mut Told, lines: Told) {
 ///
 /// The crate then has the modules `wire` (the Protobuf types, prost's), `domain` (the
 /// messages, their clients and the interfaces that the business logic is written with)
-/// and, where its protos declare components, `adapters`, `descriptors` and `register()`,
+/// and, where its protos declare components, `adapters`, `descriptors` and `Components`,
 /// which hands the runtime each `crate::default_<component>::Default<Component>`. With
 /// one package, `domain` is that package's; with several, each is below it as its name
 /// is (`domain::shop::v1`), and so in `wire`.

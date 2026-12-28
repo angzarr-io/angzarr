@@ -1,6 +1,6 @@
 //! The authoring surface on angzarr-embedded: components declared in the
 //! app's protos, their wire types, domain layer, adapters, descriptors and
-//! register() generated from them, their implementations written against
+//! `Components` generated from them, their implementations written against
 //! the generated interfaces, and the tally, declared there and written by
 //! hand on the untyped kernel traits, registered by its component name.
 
@@ -29,6 +29,28 @@ pub mod default_stock;
 pub mod default_wallet;
 pub mod tally;
 
+/// Every generated component, each with what it depends on made for it alone.
+pub fn components() -> Components {
+    Components {
+        alarm_policy: default_alarm_policy::DefaultAlarmPolicy,
+        balances: default_balances::DefaultBalances::default(),
+        buy_in: default_buy_in::DefaultBuyIn::default(),
+        buy_in_wallet_policy: default_buy_in_wallet_policy::DefaultBuyInWalletPolicy,
+        label_printer: default_label_printer::DefaultLabelPrinter::default(),
+        lamp: default_lamp::DefaultLamp::default(),
+        lamp_policy: default_lamp_policy::DefaultLampPolicy,
+        lights: default_lights::DefaultLights::default(),
+        market: default_market::DefaultMarket,
+        order: default_order::DefaultOrder,
+        pot: default_pot::DefaultPot::default(),
+        pot_collector: default_pot_collector::DefaultPotCollector,
+        pot_wallet_policy: default_pot_wallet_policy::DefaultPotWalletPolicy,
+        shipment_booker: default_shipment_booker::DefaultShipmentBooker::default(),
+        stock: default_stock::DefaultStock::default(),
+        wallet: default_wallet::DefaultWallet::default(),
+    }
+}
+
 /// The application's registration: the generated components, then the
 /// tally, written by hand, by its proto name, its declarations its
 /// generated descriptor's.
@@ -36,8 +58,7 @@ pub fn register_all(
     registry: &mut angzarr_embedded::Registry,
 ) -> Result<(), angzarr_embedded::Misconfigured> {
     use angzarr_embedded::GeneratedDescriptors as _;
-    register(registry)?;
-    registry.register::<tally::Tally>(
+    registry.with(components())?.register::<tally::Tally>(
         descriptors::DESCRIPTORS.descriptor("tally")?,
         angzarr_embedded::Upcaster::new("tally-upcaster", "tally"),
         tally::handlers,

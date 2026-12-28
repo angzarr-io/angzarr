@@ -66,15 +66,11 @@ fn test_a_policy_only_generation_emits_both_policies_of_a_two_way_pair_and_no_ag
     assert!(adapters.contains("pubstructApprovalsSchedulerPolicy<"));
     assert!(adapters.contains("pubstructSchedulerApprovalsPolicy<"));
     let register = squash(&layer.register);
-    for aggregate in ["fnregister_approvals<", "fnregister_scheduler<"] {
+    for aggregate in ["pubapprovals:", "pubscheduler:"] {
         assert!(!register.contains(aggregate), "{register}");
     }
-    assert!(register.contains(
-        "fnregister_approvals_scheduler_policy<I:crate::domain::ApprovalsSchedulerPolicy>"
-    ));
-    assert!(register.contains(
-        "fnregister_scheduler_approvals_policy<I:crate::domain::SchedulerApprovalsPolicy>"
-    ));
+    assert!(register.contains("::Registerforcrate::adapters::ApprovalsSchedulerPolicy<I>"));
+    assert!(register.contains("::Registerforcrate::adapters::SchedulerApprovalsPolicy<I>"));
 }
 
 /// Why: a reactor whose aggregates are generated in crates of their own can be
@@ -94,11 +90,11 @@ fn test_a_wiring_crate_generates_its_reactors_as_it_does_its_policies() {
         (&layer.adapters, "pubstructSlotRenewer<"),
         (
             &layer.register,
-            "fnregister_slot_renewer<I:crate::domain::SlotRenewer>",
+            "::Registerforcrate::adapters::SlotRenewer<I>",
         ),
         (
             &layer.register,
-            "register_slot_renewer::<crate::default_slot_renewer::DefaultSlotRenewer>(registry",
+            "pubslot_renewer:crate::default_slot_renewer::DefaultSlotRenewer",
         ),
         (&layer.domain, "pubtraitApprovalsSchedulerPolicy:"),
     ] {

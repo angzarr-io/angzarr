@@ -1,5 +1,5 @@
 //! The kinds fixture on angzarr-embedded: its wire types, domain layer,
-//! adapters and register() generated, its components the scaffold's
+//! adapters and `Components` generated, its components the scaffold's
 //! interfaces and implementations, bodies written; and a policy and a
 //! projector written by hand, registered in place of the generated ones by
 //! their generated descriptors.
@@ -18,7 +18,14 @@ pub mod hand_written;
 pub fn register_all(
     registry: &mut angzarr_embedded::Registry,
 ) -> Result<(), angzarr_embedded::Misconfigured> {
-    register(registry)
+    registry.with(Components {
+        audit: default_audit::DefaultAudit,
+        ledger: default_ledger::DefaultLedger,
+        ledger_audit_policy: default_ledger_audit_policy::DefaultLedgerAuditPolicy,
+        ledger_view: default_ledger_view::DefaultLedgerView::default(),
+        tally: default_tally::DefaultTally,
+    })?;
+    Ok(())
 }
 
 /// The same application with the generated policy and tally swapped for

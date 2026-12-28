@@ -147,7 +147,7 @@ fn test_adapters_mark_up_the_ledger_projectors_each_for_its_source_aggregate() {
     }
 }
 
-/// `register` registers the projector, as every other kind.
+/// `Components` registers the projector, as every other kind.
 #[test]
 fn test_register_registers_the_ledger_projector() {
     let source = register(&descriptors(BLACKJACK), BLACKJACK, &[], "1.0.0").unwrap();
@@ -236,8 +236,8 @@ fn test_policy_adapters_carry_the_spec_names() {
 
 // ----------------------------------------------------------- escape hatch
 
-/// The escape hatch: the generated `register` is a plain
-/// public function the application composes with components it writes by
+/// The escape hatch: the generated `Components` is a plain
+/// public struct that the application gives beside components it writes by
 /// hand, registered through angzarr-embedded's own public API
 /// (`Registry::described_projector`, which takes the descriptor its proto
 /// generates: ruling R9, the proto is the only declaration), nothing of the
@@ -245,7 +245,7 @@ fn test_policy_adapters_carry_the_spec_names() {
 /// of that API; angzarr-build-kinds-app does the same on the real
 /// angzarr-embedded.
 #[test]
-fn test_generated_register_composes_with_a_hand_written_component() {
+fn test_generated_components_stand_beside_a_hand_written_component() {
     const SHOP: &str = "shop/v1/shop.proto";
     let generated = register(&descriptors(&[SHOP]), &[SHOP], &["carts"], "1.0.0").unwrap();
     let app = format!(
@@ -257,15 +257,16 @@ fn test_generated_register_composes_with_a_hand_written_component() {
              registry: &mut ::angzarr_embedded::Registry,\n\
              descriptor: ::angzarr_embedded::v1::ComponentDescriptor,\n\
          ) -> Result<(), ::angzarr_embedded::Misconfigured> {{\n\
-             register(registry)?;\n\
-             registry.described_projector(descriptor, HandWrittenLedger)?;\n\
+             registry.with(Components {{}})?.described_projector(descriptor, HandWrittenLedger)?;\n\
              Ok(())\n\
          }}\n"
     );
     let stub = "pub mod angzarr_router { pub mod cpb { pub trait ProjectorService {} } }\n\
                 pub mod v1 { pub struct ComponentDescriptor; }\n\
                 pub struct Misconfigured;\n\
+                pub trait Register { fn register(self, registry: &mut Registry) -> Result<(), Misconfigured>; }\n\
                 pub struct Registry; impl Registry {\n\
+                    pub fn with(&mut self, c: impl Register) -> Result<&mut Self, Misconfigured> { c.register(self)?; Ok(self) }\n\
                     pub fn described_projector(&mut self, _descriptor: crate::v1::ComponentDescriptor, _p: impl crate::angzarr_router::cpb::ProjectorService + 'static) -> Result<&mut Self, Misconfigured> { Ok(self) }\n\
                 }";
     if let Err(diagnostics) = compile_with_stub(stub, &app) {

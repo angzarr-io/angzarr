@@ -12,7 +12,7 @@
 //!   `release` profile, the app's own choice; `src/main.rs` (the generated code,
 //!   included by `angzarr_embedded::include_generated!()`, a module per in-process
 //!   component's implementation, the driver's, and an async `main` running
-//!   the host with the generated `register()`, which registers the
+//!   the host with the generated `Components`, a value for each of the
 //!   in-process components the config lists); and `src/driver.rs`, what the
 //!   application does once it is up;
 //! - the CLI's, rewritten on every run from the protos, the host config
@@ -41,6 +41,7 @@ use angzarr_proto::v1::AngzarrReason;
 use coded_diagnostic::{Arg, Diagnostic, Report, code};
 use serde::Deserialize;
 
+use crate::common::snake;
 use crate::error::{AppError, CodegenError, text, texts};
 use crate::model::{self, Component, ComponentKind};
 use crate::scaffold::{Owner, ScaffoldFile};
@@ -129,7 +130,7 @@ pub struct AppSeed {
 /// instead of generating its own: the manifest's
 /// `[package.metadata.angzarr.domain]`, `crate` and `wire`. Its generated
 /// code names `<path>::domain` as `crate::domain` and `wire` as `crate::wire`,
-/// and has the adapters, descriptors and `register()` alone beside them. The crate must
+/// and has the adapters, descriptors and `Components` alone beside them. The crate must
 /// be a dependency of the application, and generated from the same protos.
 #[derive(Clone, PartialEq, Eq, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -253,7 +254,7 @@ fn manifest_angzarr(text: &str) -> Result<Option<Angzarr>, AppError> {
 
 /// The aggregates a host config serves from a child process: every
 /// `kind: aggregate` component not in Rust, or given a `launch`, by name.
-/// What a build leaves out of the adapters and `register()`.
+/// What a build leaves out of the adapters and `Components`.
 pub fn remote_aggregates(config: &str) -> Result<Vec<String>, CodegenError> {
     Ok(read(FILE_NAME, config)?
         .components
@@ -276,8 +277,8 @@ pub fn child_components(config: &str) -> Result<Vec<String>, CodegenError> {
 }
 
 /// The components a host config runs in process, by name: every one in
-/// Rust with no `launch`. What a build's `register()`
-/// registers, those the protos declare.
+/// Rust with no `launch`. What a build's `Components`
+/// holds, those the protos declare.
 pub fn in_process_components(config: &str) -> Result<Vec<String>, CodegenError> {
     Ok(read(FILE_NAME, config)?
         .components
@@ -892,27 +893,37 @@ pub(crate) const SOCKET_FALLBACK: &str = "/tmp";
 /// implementation (each listed one the protos declare), the driver, and an
 /// async `main`.
 fn main_rs(name: &str, components: &[Component], config: &HostConfig) -> String {
-    let mut modules: Vec<String> = vec!["driver".to_string()];
-    for listed in config.components.iter().filter(|c| in_process(c)) {
-        if let Some(component) = self::listed(components, listed.kind, &listed.name) {
-            modules.push(component.default_module());
-        }
-    }
+    let local = config.components.iter().filter(|c| in_process(c));
+    let served: Vec<&Component> = local
+        .filter_map(|c| self::listed(components, c.kind, &c.name))
+        .collect();
+    let mut modules: Vec<String> = served.iter().map(|c| c.default_module()).collect();
+    modules.push("driver".to_string());
     modules.sort_unstable();
     modules.dedup();
+    let given = served.iter().map(|c| {
+        let field = snake(&c.name);
+        // As the scaffold wrote it: without a state it is a unit.
+        let made = c.state.as_ref().map_or("", |_| "::default()");
+        let value = format!("{}::{}{made}", c.default_module(), c.default_impl());
+        format!("            {field}: {value},\n")
+    });
+    let given = match given.collect::<String>() {
+        none if none.is_empty() => none,
+        given => format!("\n{given}        "),
+    };
     let modules: String = modules.iter().map(|m| format!("pub mod {m};\n")).collect();
     format!(
         "//! {name} on angzarr-embedded: the Rust components in process, every\n\
          //! component angzarr.yaml serves from a child process launched by the host,\n\
-         //! the in-process ones it lists registered by the generated `register()`,\n\
+         //! the in-process ones it lists built in `main`,\n\
          //! then the driver (`src/driver.rs`). Written once by `angzarr scaffold app`\n\
          //! and yours from then on: add your modules here, or start the application\n\
          //! your own way. The generated layer (the wire types, the domain layer, the\n\
-         //! adapters, `register()` over each component's first implementation and\n\
-         //! `register_<component>(registry, implementation)` over one you build with\n\
-         //! what it depends on) is one file that build.rs writes every build; a host\n\
-         //! with a main of its own includes it as here and hands a registration of its\n\
-         //! own to `angzarr_embedded_host::run_with`, or to `App::builder`.\n\
+         //! adapters and `Components`, a value for each component) is one file that\n\
+         //! build.rs writes every build; a host with a main of its own includes it as\n\
+         //! here and gives its components to `angzarr_embedded_host::run_with`, or to the\n\
+         //! registry of an `App::builder` (`Registry::with`).\n\
          \n\
          angzarr_embedded::include_generated!();\n\
          \n\
@@ -943,10 +954,11 @@ fn main_rs(name: &str, components: &[Component], config: &HostConfig) -> String 
          /// async, on the caller's). That runtime is the host's executor: angzarr\n\
          /// hands the tasks it starts to its spawner and starts no runtime of its\n\
          /// own. The files, the spawner and the time are the host's too, each given\n\
-         /// here. Once the driver returns, however it ends, the application is shut\n\
-         /// down and awaited: its bus drained, its children stopped, its store\n\
-         /// closed (its write-ahead log checkpointed). The driver's failure comes\n\
-         /// first, then the store's.\n\
+         /// here, and so is each component, built with what it depends on.\n\
+         /// Once the driver returns, however it ends, the application is shut down\n\
+         /// and awaited: its bus drained, its children stopped, its store closed\n\
+         /// (its write-ahead log checkpointed). The driver's failure comes first,\n\
+         /// then the store's.\n\
          #[tokio::main]\n\
          async fn main() -> Result<(), Box<dyn std::error::Error>> {{\n    \
              let app = angzarr_embedded_host::run(\n        \
@@ -955,7 +967,7 @@ fn main_rs(name: &str, components: &[Component], config: &HostConfig) -> String 
                  files(),\n        \
                  std::sync::Arc::new(angzarr_embedded_host::TokioSpawn::current()),\n        \
                  angzarr_embedded_host::TokioTime::new(),\n        \
-                 register,\n    \
+                 Components {{{given}}},\n    \
              )\n    \
              .await?;\n    \
              let driven = driver::drive(&app).await;\n    \

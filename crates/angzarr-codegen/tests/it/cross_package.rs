@@ -104,7 +104,8 @@ fn test_a_policys_interface_adapter_and_registration_agree_on_its_layer() {
     );
     let register = squash(&register_with(&set, SPLIT, &[], "1.0.0", SPLIT_DOMAIN).unwrap());
     assert!(
-        register.contains("pubfnregister_route_policy<I:crate::domain::depot::RoutePolicy>"),
+        register
+            .contains("impl<I:crate::domain::depot::RoutePolicy>::angzarr_embedded::Registerfor"),
         "{register}"
     );
     let scaffold =

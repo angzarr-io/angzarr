@@ -126,8 +126,12 @@ each generated function says it.
 **The wiring** is one generated adapter for each component, between its gRPC service and these functions. It picks the
 function by the message's type, and folds the events into the state. For an event that a handler does not follow it answers that
 there is nothing to do. Between two Rust components in one program it
-passes the message as the object it is; for that, an application's message types are generated once and shared. The list of a project's components is generated too, and asks for the logic of each. So one that was added
+passes the message as the object it is; for that, an application's message types are generated once and shared. The list of a project's components is generated too, and asks for the logic of each, by its name (`Components { .. }` in
+Rust, keyword arguments in Python): a value that the author's own `main` built, with whatever it needs. So one that was added
 and not connected does not build, or does not start.
+
+A policy, a reactor or a projector may be connected several times, each time with a name and a value of its own; the declared name is
+the default. The positions and dead letters of each are kept under its name. An aggregate may not: its name is where its streams are.
 
 **One call makes all of it** (`angzarr_build::generate()` in Rust), at every build, from every message definition in the
 project's `proto/`; so a file that is added is in no list. What it makes is one file, and one line

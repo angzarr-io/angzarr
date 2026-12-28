@@ -97,17 +97,27 @@ async fn registry(dir: &TestDir, has: Has) -> Registry {
     let pool = SqlitePool::connect_with(options.create_if_missing(true)).await;
     let mut registry = Registry::new();
     let r = &mut registry;
-    angzarr_scheduler_shop_app::register_order(r, DefaultOrder::default).expect("registered");
+    r.with(angzarr_scheduler_shop_app::adapters::Order(
+        DefaultOrder::default(),
+    ))
+    .expect("registered");
     match has {
-        Has::PaymentsAway => angzarr_scheduler_shop_app::register_payment(r, Away::default),
-        _ => angzarr_scheduler_shop_app::register_payment(r, DefaultPayment::default),
+        Has::PaymentsAway => r.with(angzarr_scheduler_shop_app::adapters::Payment(Away)),
+        _ => r.with(angzarr_scheduler_shop_app::adapters::Payment(
+            DefaultPayment,
+        )),
     }
     .expect("registered");
     if has != Has::NoReturns {
-        angzarr_scheduler_shop_app::register_returns(r, DefaultReturns::default)
-            .expect("registered");
+        r.with(angzarr_scheduler_shop_app::adapters::Returns(
+            DefaultReturns,
+        ))
+        .expect("registered");
     }
-    crate::register(r).expect("registered");
+    r.with(crate::Components {
+        payment_deadline: crate::default_payment_deadline::DefaultPaymentDeadline,
+    })
+    .expect("registered");
     let added = angzarr_scheduler::register(r, pool.expect("the file opens")).await;
     added.expect("the scheduler is added");
     registry

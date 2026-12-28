@@ -16,7 +16,7 @@
 //!   cross-checked with prost-reflect's canonical mapping.
 //! - `anchors-app`: the shapes fixtures' aggregates, in a crate whose
 //!   components are in two packages, each package's layer at its own
-//!   path: the generated adapters, register() and the scaffold of the day
+//!   path: the generated adapters, `Components` and the scaffold of the day
 //!   type-checked; the orders, declaring their state, snapshot as its wire
 //!   type and resume from it, and the catalog, declaring none, takes none.
 //! - `blackjack-app`: the blackjack example's protos (the spec's): the
@@ -295,7 +295,7 @@ fn assert_type_checks(app: &Path) {
 }
 
 /// The blackjack example's protos, the spec's own: the generated layer
-/// (wire types, domain layer, adapters, `register()`) and the scaffold of
+/// (wire types, domain layer, adapters, `Components`) and the scaffold of
 /// the day.
 #[test]
 #[ignore = "builds angzarr-embedded and its dependencies: slow; `just test-ignored`"]
@@ -417,10 +417,10 @@ const SHAPES: &[&str] = &[
 
 /// `tests/local/anchors-app`: aggregates in a crate whose components are
 /// in two packages, each package's domain layer at its own path. The
-/// generated adapters and register() over the scaffold of the day
+/// generated adapters and `Components` over the scaffold of the day
 /// type-check; then the orders' aggregate snapshots as its declared
 /// state's wire type and resumes from it, the catalog's, declaring none,
-/// takes none, and register() lists each with the state it declares (the
+/// takes none, and `Components` lists each with the state it declares (the
 /// app's tests).
 #[test]
 #[ignore = "builds angzarr-embedded and its dependencies: slow; `just test-ignored`"]

@@ -1,5 +1,5 @@
 //! The reactors app run as an application runs: its binary composes three
-//! crates' generated `register`s, two aggregates' and a projector's, each
+//! crates' generated `Components`, two aggregates' and a projector's, each
 //! generated alone, and prints what the projector projected and each
 //! stream's events, one line each.
 

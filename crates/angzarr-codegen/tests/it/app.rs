@@ -409,7 +409,7 @@ fn the_seeded_header_names_build_rs_alone_as_rewritten_and_main_says_how_to_repl
     let main = &file(&files, "src/main.rs").source;
     for how in [
         "angzarr_embedded_host::run_with",
-        "register_<component>(registry, implementation)",
+        "`Components`, a value for each component",
     ] {
         assert!(main.contains(how), "{how}:\n{main}");
     }
@@ -476,7 +476,7 @@ fn the_generated_main_shuts_the_application_down_after_its_driver() {
 }
 
 /// The generated main's own code, from its first function on, is the
-/// buy-in app's `src/main.rs` to the letter: that app is a member of this
+/// buy-in app's `src/main.rs` to the letter, but for the components listed: that app is a member of this
 /// workspace, compiled and run by its tests, so a change of the host's
 /// interface that the template does not follow breaks the build here, not
 /// an application's first one. (The generated application itself is built
@@ -485,7 +485,11 @@ fn the_generated_main_shuts_the_application_down_after_its_driver() {
 fn the_generated_main_is_code_this_workspace_compiles_and_runs() {
     let of = |main: &str| {
         let from = main.find("/// Where the host puts").expect("socket_dir");
-        main[from..].to_string()
+        let main = main[from..].lines();
+        // `field: default_field::DefaultField,`, and `::default()` where it has a state.
+        let component = |line: &&str| line.contains(": default_") && line.ends_with(',');
+        let kept: Vec<&str> = main.filter(|line| !component(line)).collect();
+        kept.join("\n")
     };
     let files = app(&descriptors(BLACKJACK), BLACKJACK, &blackjack(), None, None).unwrap();
     let generated = of(&file(&files, "src/main.rs").source);

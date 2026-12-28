@@ -902,7 +902,7 @@ fn test_each_packages_layer_is_its_golden_file() {
 
 /// Components in two packages, each package's layer at its own path: each
 /// package's adapters are a module of their own reading that package's
-/// layer, re-exported as `adapters::<Component>` (what `register()`
+/// layer, re-exported as `adapters::<Component>` (what `Components`
 /// names). Whether it compiles is angzarr-build's `tests/local`
 /// anchors-app.
 #[test]

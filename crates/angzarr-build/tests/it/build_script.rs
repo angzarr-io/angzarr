@@ -69,7 +69,7 @@ fn the_call_generates_the_crate_that_cargo_runs_it_for() {
         environment(&project),
     );
     let source = disk::read_to_string(project.path("out/angzarr.rs")).unwrap();
-    assert!(source.contains("pub fn register_order<"), "{source}");
+    assert!(source.contains("pub order: "), "{source}");
     assert!(source.contains("4.5.6"), "{source}");
     let rerun = project.path("shop/proto").display().to_string();
     let protos = project.path("out/proto").display().to_string();

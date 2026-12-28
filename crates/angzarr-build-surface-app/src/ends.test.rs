@@ -149,11 +149,19 @@ struct OfPolicy {
 impl OfPolicy {
     fn over(policy: impl BuyInWalletPolicy + Clone, over: Over) -> OfPolicy {
         let mut registry = Registry::new();
-        crate::register_wallet(&mut registry, crate::default_wallet::DefaultWallet::default)
+        registry
+            .with(crate::adapters::Wallet(
+                crate::default_wallet::DefaultWallet::default(),
+            ))
             .unwrap();
-        crate::register_buy_in(&mut registry, crate::default_buy_in::DefaultBuyIn::default)
+        registry
+            .with(crate::adapters::BuyIn(
+                crate::default_buy_in::DefaultBuyIn::default(),
+            ))
             .unwrap();
-        crate::register_buy_in_wallet_policy(&mut registry, policy).unwrap();
+        registry
+            .with(crate::adapters::BuyInWalletPolicy(policy))
+            .unwrap();
         let registry = Arc::new(registry);
         let store = Mem::new();
         let wallet = Uuid::from_bytes([0x0b; 16]);

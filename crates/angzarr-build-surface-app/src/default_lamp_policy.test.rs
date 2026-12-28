@@ -17,8 +17,14 @@ use crate::fixtures::*;
 #[test]
 fn a_policy_whose_commands_cannot_be_refused_starts_without_a_refusal_callback() {
     let mut registry = Registry::new();
-    crate::register_lamp(&mut registry, crate::default_lamp::DefaultLamp::default).unwrap();
-    crate::register_lamp_policy(&mut registry, super::DefaultLampPolicy).unwrap();
+    registry
+        .with(crate::adapters::Lamp(
+            crate::default_lamp::DefaultLamp::default(),
+        ))
+        .unwrap();
+    registry
+        .with(crate::adapters::LampPolicy(super::DefaultLampPolicy))
+        .unwrap();
     let (store, registry) = (Mem::new(), Arc::new(registry));
     let lamp = angzarr_embedded::v1::Cover {
         aggregate: "lamp".to_string(),

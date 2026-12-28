@@ -103,9 +103,16 @@ fn shop() -> Registry {
 fn shop_writing_to(port: &BalancePort) -> Registry {
     let mut registry = Registry::new();
     let r = &mut registry;
-    crate::register_wallet(r, crate::default_wallet::DefaultWallet::default).unwrap();
-    crate::register_balances(r, DefaultBalances::writing_to(port)).unwrap();
-    crate::register_market(r, crate::default_market::DefaultMarket::default).unwrap();
+    r.with(crate::adapters::Wallet(
+        crate::default_wallet::DefaultWallet::default(),
+    ))
+    .unwrap();
+    r.with(crate::adapters::Balances(DefaultBalances::writing_to(port)))
+        .unwrap();
+    r.with(crate::adapters::Market(
+        crate::default_market::DefaultMarket,
+    ))
+    .unwrap();
     registry
 }
 
@@ -914,12 +921,22 @@ async fn events_left_out_on_the_way_to_an_application_are_told_by_it() {
 async fn table(wallet: Remote, stock: Remote, time: Arc<dyn Time>) -> Arc<Application> {
     let mut registry = Registry::new();
     let r = &mut registry;
-    crate::register_buy_in(r, crate::default_buy_in::DefaultBuyIn::default).unwrap();
-    crate::register_order(r, crate::default_order::DefaultOrder::default).unwrap();
-    crate::register_pot(r, crate::default_pot::DefaultPot::default).unwrap();
+    r.with(crate::adapters::BuyIn(
+        crate::default_buy_in::DefaultBuyIn::default(),
+    ))
+    .unwrap();
+    r.with(crate::adapters::Order(crate::default_order::DefaultOrder))
+        .unwrap();
+    r.with(crate::adapters::Pot(
+        crate::default_pot::DefaultPot::default(),
+    ))
+    .unwrap();
     let policy = crate::default_buy_in_wallet_policy::DefaultBuyInWalletPolicy;
-    crate::register_buy_in_wallet_policy(r, policy).unwrap();
-    crate::register_alarm_policy(r, crate::default_alarm_policy::DefaultAlarmPolicy).unwrap();
+    r.with(crate::adapters::BuyInWalletPolicy(policy)).unwrap();
+    r.with(crate::adapters::AlarmPolicy(
+        crate::default_alarm_policy::DefaultAlarmPolicy,
+    ))
+    .unwrap();
     r.remote("wallet", wallet).unwrap();
     r.remote("stock", stock).unwrap();
     application(registry, time).await
@@ -953,7 +970,11 @@ async fn buy_in(table: &Application, root: u8, length: usize) -> Vec<String> {
 #[tokio::test]
 async fn a_generated_policy_sends_to_another_program() {
     let mut registry = shop();
-    crate::register_stock(&mut registry, crate::default_stock::DefaultStock::default).unwrap();
+    registry
+        .with(crate::adapters::Stock(
+            crate::default_stock::DefaultStock::default(),
+        ))
+        .unwrap();
     let there = application(registry, Arc::new(TokioTime::new())).await;
     let (_running, channel) = served(&there).await;
     let time: Arc<dyn Time> = Arc::new(TokioTime::new());

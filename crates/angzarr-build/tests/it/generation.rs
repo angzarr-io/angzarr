@@ -228,7 +228,7 @@ fn a_package_of_types_alone_is_generated_once_and_named_by_its_users() {
         "{}",
         words.source
     );
-    for absent in ["pub fn register", "mod adapters", "struct Bug"] {
+    for absent in ["pub struct Components", "mod adapters", "struct Bug"] {
         assert!(!words.source.contains(absent), "{absent}: {}", words.source);
     }
     for user in ["shop", "till"] {
@@ -394,7 +394,7 @@ fn a_crate_of_policies_alone_has_their_interfaces_and_no_types() {
         "pub trait ApprovalsSchedulerPolicy:",
         "::approvals::domain::ApprovalRequested",
         "pub struct SchedulerApprovalsPolicy<",
-        "pub fn register_approvals_scheduler_policy<",
+        "pub approvals_scheduler_policy: ",
     ] {
         assert!(made.source.contains(named), "{named}: {}", made.source);
     }
@@ -419,9 +419,8 @@ fn a_component_written_by_hand_is_described_and_not_registered() {
     let one = by_hand(&["wallet"]);
     assert!(one.contains("(\n        \"wallet\","), "{one}");
     assert!(one.contains("pub trait Wallet"), "{one}");
-    assert!(!one.contains("pub fn register_wallet("), "{one}");
     assert!(!one.contains("default_wallet::"), "{one}");
-    assert!(one.contains("pub fn register_table<"), "{one}");
+    assert!(one.contains("pub table: crate::default_table::"), "{one}");
     let all = by_hand(&[
         "wallet",
         "buyin",
@@ -433,7 +432,7 @@ fn a_component_written_by_hand_is_described_and_not_registered() {
     ]);
     assert!(all.contains("pub mod descriptors"), "{all}");
     assert!(
-        !all.contains("pub fn register") && !all.contains("mod adapters"),
+        !all.contains("pub struct Components") && !all.contains("mod adapters"),
         "{all}"
     );
 }

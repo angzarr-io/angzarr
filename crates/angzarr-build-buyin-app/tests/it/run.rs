@@ -1,6 +1,6 @@
 //! The buy-in app run as an application runs: its binary, which
 //! `angzarr_embedded_host::run` starts from its angzarr.yaml with the
-//! generated `register`, prints what happened, one line per fact checked.
+//! generated `Components`, prints what happened, one line per fact checked.
 
 use std::process::{Command, Output};
 
@@ -11,14 +11,14 @@ fn run() -> Output {
         .expect("the app's binary runs")
 }
 
-/// The generated register() is what angzarr_embedded_host::run takes: the
+/// The generated `Components` is what angzarr_embedded_host::run takes: the
 /// app, run from its angzarr.yaml, handles one command; an aggregate joins
 /// two others, fed by policies with facts and answered by a policy with the
 /// commands that follow its events; a refused command comes back to the
 /// policy that sent it, whose callback records it on its source, and
 /// another's compensates on its own (decision 14.140).
 #[test]
-fn test_the_generated_register_runs_an_integration_aggregate_policies_and_refusals() {
+fn test_the_generated_components_run_an_integration_aggregate_policies_and_refusals() {
     let out = run();
     assert!(
         out.status.success(),

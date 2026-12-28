@@ -1,6 +1,6 @@
 # The compile fixture of angzarr-build's tests/local.rs: an aggregate with no
 # events at all (the bare fixture), its wire types, domain layer, adapters
-# and register() generated, its component the scaffold of the day,
+# and `Components` generated, its component the scaffold of the day,
 # type-checked against angzarr-embedded and angzarr-router. Never run; a
 # workspace of its own, outside angzarr-build's. Its Cargo.lock is a build
 # artifact, ignored.
