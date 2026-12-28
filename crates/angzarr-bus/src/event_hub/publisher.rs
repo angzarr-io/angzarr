@@ -24,6 +24,8 @@ use crate::Publish;
 /// - **An event can be sent twice**: a crash, or a store that takes no write,
 ///   between the broker's answer and the position. Its receivers drop it by
 ///   their positions.
+/// - **What was deleted is not sent**: it is looked at before each send, so only the
+///   one under way as the delete is told still goes out. The delete follows it.
 pub struct Publisher<B> {
     to: B,
     positions: Arc<dyn Positions>,
@@ -74,6 +76,9 @@ where
             let stream = book.stream.cover();
             let mut next = book.next();
             for (sent, page) in book.pages.iter().enumerate() {
+                if book.is_deleted() {
+                    return Handled::Moved;
+                }
                 let published = self.to.publish(stream, std::slice::from_ref(page)).await;
                 match published {
                     Ok(()) => {}

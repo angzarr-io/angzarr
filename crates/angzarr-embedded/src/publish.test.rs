@@ -36,8 +36,8 @@ struct Holds {
     taken: Vec<(Cover, EventPage)>,
     /// It refuses so many tries first.
     refuses: usize,
-    /// It does not answer.
-    hangs: bool,
+    /// It does not answer to an event from this sequence on.
+    hangs_from: Option<u64>,
 }
 
 impl Broker {
@@ -48,7 +48,16 @@ impl Broker {
     }
 
     fn hangs(&self, hangs: bool) {
-        self.0.lock().unwrap().hangs = hangs;
+        self.hangs_from(hangs.then_some(0));
+    }
+
+    fn hangs_from(&self, sequence: Option<u64>) {
+        self.0.lock().unwrap().hangs_from = sequence;
+    }
+
+    fn hangs_at(&self, page: &EventPage) -> bool {
+        let from = self.0.lock().unwrap().hangs_from;
+        from.is_some_and(|from| page.plain_sequence() >= from)
     }
 
     /// The events of `stream` that it took.
@@ -72,7 +81,7 @@ impl angzarr_bus::Publish for Broker {
         stream: &'a Cover,
         pages: &'a [EventPage],
     ) -> Result<(), BrokerDown> {
-        while self.0.lock().unwrap().hangs {
+        while self.hangs_at(&pages[0]) {
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
         let mut holds = self.0.lock().unwrap();
@@ -290,6 +299,36 @@ async fn a_delete_is_sent_as_any_event_and_waits_for_nothing_it_took() {
     handlers.quiet().await;
     assert_eq!(broker.sequences_of(&stream), [2]);
     assert_eq!(broker.pages_of(&stream), pages(&*world.store, &stream));
+}
+
+/// Why: whoever was answered that a stream is deleted counts on its content being gone.
+/// Several events go out in one turn, and the delete comes in the middle of it: the one
+/// on its way cannot be called back, and none after it is sent but the delete.
+#[cfg(feature = "purge")]
+#[tokio::test(start_paused = true)]
+async fn nothing_that_was_deleted_is_sent_after_the_send_under_way() {
+    let broker = Broker::default();
+    let world = publishing(&broker, |settings| settings);
+    let handlers = world.running().await;
+    let at_it = async || {
+        let waited = tokio::time::timeout(HOUR, handlers.quiet()).await;
+        assert!(waited.is_err(), "the broker is at one");
+    };
+    broker.hangs(true);
+    for n in 1..=5 {
+        world.commit(n).await;
+    }
+    at_it().await;
+    // The first alone is a turn, and the four that came meanwhile are the next.
+    broker.hangs_from(Some(1));
+    at_it().await;
+    let (stream, request) = (account(), toys::command_id(40));
+    let purged = (world.kernel).purge(&*world.store, sref(&stream), 5, &request, toys::at(40));
+    assert_eq!(purged.await, Ok(5));
+    at_it().await;
+    broker.hangs(false);
+    handlers.quiet().await;
+    assert_eq!(broker.sequences_of(&stream), [0, 1, 5]);
 }
 
 /// Why: the publisher keeps its positions by a name, as a handler does. A component

@@ -322,8 +322,9 @@ as they are needed, and each passes the same shared tests.
 **How events reach a broker.** The process that has the store runs a *publisher* beside its handlers: one more reader of every stream, with a
 position in each, which says what the broker has. It is told of each commit as they are, with its events, so no call waits for the
 broker and the event store is read only for a gap. While the broker is away it tries on, and gives nothing up: every event is sent in its stream's
-order once the broker is back. After a crash what was not sent goes out with the stream's next event, or as an operator has the publisher
+order once the broker is back. After a crash or a stop what was not sent goes out with the stream's next event, or as an operator has the publisher
 backfilled, by its name, `angzarr.publisher` `[proposed]`. An event sent before the position was saved is sent again, and dropped by the broker or by the handler's position.
+Of a stream that is deleted, only an event already on its way still goes out, and then the delete.
 The event is sent in its current form. One that cannot be brought to it, or that is larger than the broker takes, is announced without its
 content, and its handler reads it from the event store. If the process that has the store cannot translate it for the handler either, that is
 the event's failure at that handler, and permanent: it goes on the handler's DLQ, without its content.

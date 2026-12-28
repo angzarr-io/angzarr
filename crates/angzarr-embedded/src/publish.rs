@@ -7,14 +7,14 @@
 //! broker. It keeps one position for each stream, under the name [`PUBLISHER`],
 //! in the store that holds the events: the last one that the broker has. The
 //! events come to it with their commits; the store is read only for those before
-//! the position's next that nobody told it of, after a crash or a long outage.
+//! the position's next that nobody told it of, after a crash, a stop or a long outage.
 //!
 //! - **While the broker is away** it goes on trying, each stream at its place, and
 //!   sends what waited in order once the broker is back. It gives nothing up,
 //!   and leaves no dead letter. The host is told of each failed try, with an
 //!   alert once the few quick ones are spent, and the metrics count each one that the
 //!   broker refused ([`Metrics::publish_failed`]).
-//! - **What a crash left** is sent with its stream's next event, or as an operator
+//! - **What a crash or a stop left** is sent with its stream's next event, or as an operator
 //!   catches the publisher up ([`Kernel::catch_up`](crate::Kernel::catch_up) of
 //!   [`PUBLISHER`]). An event whose position was not saved is sent again: a
 //!   handler drops what its own position covers.
