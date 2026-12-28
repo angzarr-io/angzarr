@@ -14,6 +14,7 @@ set windows-shell := ["C:/Program Files/Git/bin/bash.exe", "-cu"]
 import 'gates/gates.just'
 mod core 'just/core.just'
 mod dev-image 'just/dev-image.just'
+mod deploy 'just/deploy.just'
 
 # Mutation kill-rate thresholds, percent, by path prefix (longest wins):
 # every crate 90 (angzarr-codegen 100), one prefix for the crates under

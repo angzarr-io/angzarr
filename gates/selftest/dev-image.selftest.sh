@@ -4,7 +4,8 @@
 # release's name must be given to the release alone, and versionator counts
 # from any tag as if it were one; and a wasm-bindgen runner of another version
 # than Cargo.lock's refuses every wasm32 test in the image; and a workflow left
-# at an older digest runs its gates with other tools than the rest.
+# at an older digest runs its gates with other tools than the rest, as an image
+# of deploy/ would be built with others.
 set -euo pipefail
 top=$(cd "$(dirname "$0")/../.." && pwd)
 tmp=$(mktemp -d)
@@ -13,7 +14,8 @@ fail() { echo "FAIL dev-image self-test: $*" >&2; exit 1; }
 # A hook's git variables would point the scratch repository at this one.
 while IFS= read -r var; do unset "$var"; done < <(git rev-parse --local-env-vars)
 
-mkdir -p "$tmp/just" "$tmp/scripts" "$tmp/.devcontainer" "$tmp/.github"
+mkdir -p "$tmp/just" "$tmp/scripts" "$tmp/.devcontainer" "$tmp/.github" "$tmp/deploy"
+cp "$top/deploy/Containerfile" "$tmp/deploy/"
 cp -R "$top/.github/workflows" "$tmp/.github/"
 cp "$top/just/dev-image.just" "$tmp/just/"
 cp "$top/scripts/tool-versions.sh" "$tmp/scripts/"
@@ -60,5 +62,8 @@ if just dev-image::check > /dev/null 2>&1; then fail "a wasm-bindgen other than 
 mv .devcontainer/Containerfile.bak .devcontainer/Containerfile
 sed -i.bak 's/@sha256:[0-9a-f]*/@sha256:1/' .github/workflows/mutation.yml
 if just dev-image::check > /dev/null 2>&1; then fail "a workflow on another image passed"; fi
+mv .github/workflows/mutation.yml.bak .github/workflows/mutation.yml
+sed -i.bak 's/angzarr-dev@sha256:[0-9a-f]*/angzarr-dev@sha256:1/' deploy/Containerfile
+if just dev-image::check > /dev/null 2>&1; then fail "images built in another image passed"; fi
 
 echo "ok   dev-image self-test"

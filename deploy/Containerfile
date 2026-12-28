@@ -1,0 +1,69 @@
+# The images of a distributed application: each program that runs in a pod is one
+# target of this file, on the same base. `just deploy::images` builds them, with
+# podman or docker; .dockerignore beside it (Containerfile.dockerignore) says what
+# of the tree goes in.
+#
+# A build's layers, from what changes least: the crates.io and git sources, the
+# dependencies compiled, then the workspace's own crates. A change in crates/ builds
+# the last alone. The dependencies' layer hangs on the manifests and the lock.
+#
+# A further program: a `-deps` and a `-build` stage with its package (a stage of its
+# own, so that its features are not those of another), and a target from `runtime`.
+
+# Rust, clang, mold and protoc at the versions of the gates: the workspace's dev
+# image, by the digest that the workflows name (`just dev-image::check`).
+FROM ghcr.io/angzarr-io/angzarr-dev@sha256:a7a87fb5778bfe79a00bf7a7b9f8c09d6adf4e3e42b8af9b95a31ec547eb5ef9 AS builder
+WORKDIR /src
+# No incremental state: a layer never sees a second build.
+ENV CARGO_INCREMENTAL=0 CARGO_TERM_COLOR=never
+ARG CARGO_BUILD_JOBS=4
+ENV CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS
+
+# ---- What the dependencies hang on: each crate's manifest, and an empty file for
+# every target that cargo looks for. All else is left out and the times are set, so
+# that a change in the code leaves the layers above this stage's copy as they are.
+FROM builder AS manifests
+COPY . .
+RUN find crates tools -type f -regextype posix-extended \
+        ! -regex '(crates|tools)/[^/]+/(Cargo\.toml|build\.rs|src/(lib|main)\.rs|src/bin/[^/]+\.rs|(tests|benches|examples)/[^/]+(/main)?\.rs)' \
+        -delete \
+    && find crates tools -name '*.rs' -exec sh -c 'for file; do echo "fn main() { }" > "$file"; done' sh {} + \
+    && find crates tools -type d -empty -delete \
+    && find . -exec touch --no-dereference --date=@0 {} +
+
+# ---- The sources of the dependencies, from crates.io and github.com.
+FROM builder AS dependencies
+COPY --from=manifests /src/ ./
+RUN cargo fetch --locked
+
+# ---- The example shop (crates/angzarr-component-serve-app): four programs.
+FROM dependencies AS shop-deps
+RUN cargo build --release --locked --package angzarr-component-serve-app --bins
+
+FROM shop-deps AS shop-build
+COPY . .
+# Newer than the empty files that were compiled in their place, or cargo would take
+# those for them.
+RUN find crates -name '*.rs' -exec touch {} + \
+    && cargo build --release --locked --offline --package angzarr-component-serve-app --bins
+
+# ---- What a program runs on: glibc, libgcc and the certificates, and no shell.
+# The user is a number, by which Kubernetes sees that it is not root.
+FROM gcr.io/distroless/cc-debian13:nonroot@sha256:147226966a55b5d45e282d5c504872f2b0abcc2ef2a3a7eba44f8e175f872bdd AS runtime
+USER 65532:65532
+
+FROM runtime AS agg-order
+COPY --from=shop-build /src/target/release/agg-order /usr/local/bin/
+ENTRYPOINT ["/usr/local/bin/agg-order"]
+
+FROM runtime AS agg-stock
+COPY --from=shop-build /src/target/release/agg-stock /usr/local/bin/
+ENTRYPOINT ["/usr/local/bin/agg-stock"]
+
+FROM runtime AS policy-order-stock
+COPY --from=shop-build /src/target/release/policy-order-stock /usr/local/bin/
+ENTRYPOINT ["/usr/local/bin/policy-order-stock"]
+
+FROM runtime AS projector-stock-reservations
+COPY --from=shop-build /src/target/release/projector-stock-reservations /usr/local/bin/
+ENTRYPOINT ["/usr/local/bin/projector-stock-reservations"]

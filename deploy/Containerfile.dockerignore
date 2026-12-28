@@ -1,0 +1,10 @@
+# What the images are built from (Containerfile), and nothing else. Both podman
+# and docker read this file for that one, in place of the tree's own.
+*
+!.cargo/config.toml
+!Cargo.lock
+!Cargo.toml
+!crates
+!rust-toolchain.toml
+!tools
+**/target
