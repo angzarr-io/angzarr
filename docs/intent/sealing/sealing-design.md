@@ -148,7 +148,7 @@ program or a reactor. No handler can send it in an answer.
 destroyed at once, and then answers. **"Done" means that the key is destroyed**: nobody can read the values again. The
 call waits for no stream or handler. If the key store is away, the answer is "recorded, not yet done": the values can
 still be read, and angzarr goes on by itself when it is back. After a crash it goes on at the next start, since the
-shred has a row in the outbox like any event, and the coordinators that follow *Shreds* are among those who have to hear `[proposed]`; or when the shred is asked for again. The answer also says if the subject never had a key, since the id may then be mistyped `[proposed]`; asking *IsDeleted* before the shred shows
+shred has entries in the outbox like any event, one for each coordinator that follows *Shreds* `[proposed]`; or when the shred is asked for again. The answer also says if the subject never had a key, since the id may then be mistyped `[proposed]`; asking *IsDeleted* before the shred shows
 the same.
 
 **Telling the streams.** Every component's coordinator follows *Shreds* as a handler follows a stream, with a position,

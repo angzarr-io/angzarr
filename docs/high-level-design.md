@@ -189,7 +189,7 @@ Every bus passes one shared set of tests, and so does every store. That is what 
 ## Key Design Decisions
 
 ### Nothing sweeps the store
-No start, connection, resume or read searches or replays the store. A start reads only the [outbox](prior-art.md#transactional-outbox) *(planned)*: a small table with a row for each event that somebody in the program may still have to hear of. So what a stop or a crash cut off goes on by itself. Comparing every stream was the alternative; it floods the system exactly when it is weakest. The accepted cost: what a handler missed for another reason, such as being added later, waits for its stream's next event or for a person.
+No start, connection, resume or read searches or replays the store. A start reads only the [outbox](prior-art.md#transactional-outbox) *(planned)*: a small table with an entry for each event that a handler of the program, or its broker, has not had yet. So what a stop or a crash cut off goes on by itself. Comparing every stream was the alternative; it floods the system exactly when it is weakest. The accepted cost: what a handler missed for another reason, such as being added later, waits for its stream's next event or for a person.
 
 ### A reader reads what is there
 A reader never asks for a read model to be brought up to date. The projector keeps it, in tables or files of its own that can list and search, and answers its own readers. angzarr keeping one record for each stream was the alternative; a stored message is hard to work with for whoever reads.
