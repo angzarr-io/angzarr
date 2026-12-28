@@ -121,6 +121,23 @@ impl Link {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
+
+    /// `channel` published: the component's calls go to it from here on.
+    pub(crate) fn publish(&self, channel: Channel) {
+        self.set(Ok(channel));
+        self.generation.send_modify(|n| *n += 1);
+    }
+
+    /// The connection withdrawn, for `cause`, one of [`causes`]: every call
+    /// fails with it, to be sent again.
+    pub(crate) fn withdraw(&self, cause: &'static str) {
+        self.set(Err(cause));
+    }
+
+    fn set(&self, channel: Result<Channel, &'static str>) {
+        let mut held = (self.channel.write()).unwrap_or_else(std::sync::PoisonError::into_inner);
+        *held = channel;
+    }
 }
 
 impl Remote {

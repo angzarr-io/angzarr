@@ -1002,6 +1002,52 @@ pub fn child_relaunch_failed(component: &str, failed: u32, failure: &dyn Diagnos
     );
 }
 
+/// The business process at `place`, of `component`, that something else runs: the
+/// `failed`th try in a row to have it described, `failure` the host's, under
+/// [`CHILD`]; at error, an `alert`, once the quick tries are spent, else at warn.
+pub fn not_described(
+    (component, place): (&str, &str),
+    failed: u32,
+    alert: bool,
+    failure: &dyn Diagnostic,
+) {
+    let reason = failure.code();
+    let said = "a business process did not describe itself: it is given no work, and asked again";
+    match alert {
+        true => tracing::error!(
+            target: CHILD,
+            component = %component,
+            process = %place,
+            failed_in_a_row = failed,
+            reason = %reason,
+            error = %failure,
+            "{said}",
+        ),
+        false => tracing::warn!(
+            target: CHILD,
+            component = %component,
+            process = %place,
+            failed_in_a_row = failed,
+            reason = %reason,
+            error = %failure,
+            "{said}",
+        ),
+    }
+}
+
+/// The business process at `place`, which was to be `component`: its description
+/// refused, `failure` the host's, at error, an alert, under [`CHILD`].
+pub fn descriptor_refused((component, place): (&str, &str), failure: &dyn Diagnostic) {
+    tracing::error!(
+        target: CHILD,
+        component = %component,
+        process = %place,
+        reason = %failure.code(),
+        error = %failure,
+        "a business process's description is refused: it is given no work until it is replaced",
+    );
+}
+
 /// `failed`, an event a handler failed on, under [`BUS`]: at error, an alert,
 /// when it was dead-lettered, or is held and its quick tries are spent; at warn
 /// otherwise.

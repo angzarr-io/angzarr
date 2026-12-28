@@ -91,12 +91,13 @@ const PENDING_FULL_AT_START: Tag = Tag {
 };
 
 /// What decision 14.164 asks of a runtime beyond reporting its conditions,
-/// not built in angzarr-embedded yet: the distributed coordinator's own
-/// conditions (C-1197, C-1198: no embedded component answers Describe
-/// late, and no sidecar's reach is a runtime condition there).
+/// not shown by this runner: the distributed coordinator's own conditions. A
+/// process that describes itself late is one that angzarr-embedded-host attaches
+/// to, whose attach.test.rs holds C-1197, and this runner attaches to none; no
+/// sidecar's reach is a runtime condition (C-1198).
 const UNBUILT_RUNTIME_HEALTH: Tag = Tag {
     name: "unbound_runtime_health_unbuilt",
-    why: "decision 14.164's coordinator conditions are not built in angzarr-embedded yet",
+    why: "this runner attaches to no process (C-1197 is held by angzarr-embedded-host's attach.test.rs), and no sidecar's reach is a runtime condition yet",
 };
 
 /// The readiness admin service, ReadinessAdminService (decision 14.162,

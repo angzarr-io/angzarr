@@ -68,6 +68,10 @@
 //! store, on tasks handed to the host's spawner, fed by its commits; [`report`]
 //! is what the host is told of them.
 //!
+//! **A process that something else runs**, as Kubernetes does, is attached to
+//! instead ([`Host::attach`], [`attach`]): asked for its description until it
+//! answers, and again whenever it comes back, never started or stopped.
+//!
 //! [`probe`] takes one child through that contract a step at a time,
 //! reporting each as passed or as the keyed failure the host would refuse
 //! it with: the conformance check a client library runs against its own
@@ -81,6 +85,7 @@
 
 mod answer;
 pub mod app;
+pub mod attach;
 mod builder;
 mod by_age;
 pub mod config;
@@ -111,6 +116,7 @@ pub use angzarr_coordinator::{Arrival, Exposure, Hidden, Reach};
 pub use angzarr_embedded_host_config;
 pub use answer::coded;
 pub use app::{App, AppBuilder, Shutdown};
+pub use attach::{Attach, Place};
 pub use config::{
     ComponentConfig, ComponentKindConfig, Expose, HostConfig, Language, Languages, Launch,
     Placement, StoreConfig, Supervision,
