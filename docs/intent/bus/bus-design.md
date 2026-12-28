@@ -183,7 +183,7 @@ before is known by its id. So a restart or a peak at the target leaves no dead l
   tries count. They stay counted while the target is away, so a command that brings its target down each time is given up
   after its tries.
 - A target that cannot fetch the message's sensitive values *(planned)* has failed on it.
-- If another message of the same answer failed for good, the event goes on the DLQ at once all the same `[proposed]`.
+- If another message of the same answer failed for good, the event goes on the DLQ at once all the same.
 - The cost: a target that is gone for good, or always too busy, shows only in the alerts. Its streams wait until a release sends
   elsewhere, or until they are deleted. And a handler with two targets holds back the stream for both.
 
