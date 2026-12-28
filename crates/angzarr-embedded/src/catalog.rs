@@ -30,8 +30,9 @@ use angzarr_proto::v1::{
     EventDescriptor, FactDescriptor, Snapshot, StateDescriptor,
 };
 
-use super::error::UpcastError;
+use super::error::{upcaster_ended, UpcastError};
 use super::misconfigured::{validate_descriptor, Misconfigured};
+use super::open_calls::{OpenCalls, Program, Step};
 use super::payload::type_name;
 use super::upcast::Upcaster;
 use super::upcast_rules::{self, Checked as _, Held, UpcasterDescription, UpcasterReadiness};
@@ -295,6 +296,8 @@ pub struct Catalog {
     readers: Vec<Reader>,
     /// What the registered ingesters send.
     ingesters: IngesterSends,
+    /// The calls of business logic that are open.
+    open_calls: OpenCalls,
 }
 
 /// A reader listed here: its name, its kind and the aggregates whose
@@ -692,12 +695,41 @@ impl Catalog {
         aggregate: &str,
         pages: Cow<'p, [EventPage]>,
     ) -> Result<Cow<'p, [EventPage]>, UpcastError> {
+        self.upcast_of((aggregate, None), pages).await
+    }
+
+    /// `page`, an event of `aggregate` that the handler of `step` is about to be
+    /// given, upcast as [`Catalog::upcast_pages`] upcasts it: a call of its own
+    /// ([`OpenCalls`]).
+    pub(crate) async fn upcast_event(
+        &self,
+        aggregate: &str,
+        page: EventPage,
+        step: &Step,
+    ) -> Result<Vec<EventPage>, UpcastError> {
+        let upcast = self.upcast_of((aggregate, Some(step)), Cow::Owned(vec![page]));
+        Ok(upcast.await?.into_owned())
+    }
+
+    async fn upcast_of<'p>(
+        &self,
+        (aggregate, step): (&str, Option<&Step>),
+        pages: Cow<'p, [EventPage]>,
+    ) -> Result<Cow<'p, [EventPage]>, UpcastError> {
         match self.routed(aggregate)? {
-            None => Ok(pages),
-            Some((port, routes)) => {
-                Ok(angzarr_coordinator_base::upcast_pages(port, &routes, pages).await?)
+            Some((port, routes)) if routes.takes_any(&pages) => {
+                let call = angzarr_coordinator_base::upcast_pages(port, &routes, pages);
+                let program = Program::Upcaster(aggregate.to_string());
+                let calls = &self.open_calls;
+                Ok(calls.called(program, step, (call, upcaster_ended)).await?)
             }
+            _ => Ok(pages),
         }
+    }
+
+    /// The calls of business logic that are open.
+    pub(crate) fn open_calls(&self) -> &OpenCalls {
+        &self.open_calls
     }
 
     /// `input`, the payload of one to `aggregate`, upcast through its one upcaster
@@ -709,10 +741,13 @@ impl Catalog {
         input: Written,
     ) -> Result<Written, UpcastError> {
         match self.routed(aggregate)? {
-            None => Ok(input),
-            Some((port, routes)) => {
-                Ok(angzarr_coordinator_base::upcast_input(port, &routes, input).await?)
+            Some((port, routes)) if routes.takes(type_name(&input.payload.type_url)) => {
+                let call = angzarr_coordinator_base::upcast_input(port, &routes, input);
+                let program = Program::Upcaster(aggregate.to_string());
+                let calls = &self.open_calls;
+                Ok(calls.called(program, None, (call, upcaster_ended)).await?)
             }
+            _ => Ok(input),
         }
     }
 

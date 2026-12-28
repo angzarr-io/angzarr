@@ -1815,13 +1815,20 @@ pub fn record<D: Aggregate>(
 
 /// A store event handlers run over ([`crate::testing::Attended`]).
 pub trait Fed:
-    Store + angzarr_ports::Purge + angzarr_ports::Processed + crate::CommitNotify + Clone + 'static
+    Store
+    + angzarr_ports::Purge
+    + angzarr_ports::DeadLetterStore
+    + angzarr_ports::Processed
+    + crate::CommitNotify
+    + Clone
+    + 'static
 {
 }
 
 impl<S> Fed for S where
     S: Store
         + angzarr_ports::Purge
+        + angzarr_ports::DeadLetterStore
         + angzarr_ports::Processed
         + crate::CommitNotify
         + Clone

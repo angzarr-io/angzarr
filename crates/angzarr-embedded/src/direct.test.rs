@@ -710,7 +710,11 @@ impl World {
     /// [`World::started`] over a store that is not the world's.
     pub(super) async fn started_over<S>(&self, store: &Arc<S>) -> Live
     where
-        S: crate::Store + angzarr_ports::Purge + crate::CommitNotify + 'static,
+        S: crate::Store
+            + angzarr_ports::DeadLetterStore
+            + angzarr_ports::Purge
+            + crate::CommitNotify
+            + 'static,
     {
         let process = Process::default();
         let on = OnTasks {
@@ -1205,6 +1209,7 @@ async fn chains_that_cross_end<S>(store: Arc<S>)
 where
     S: crate::Store
         + angzarr_ports::Purge
+        + angzarr_ports::DeadLetterStore
         + crate::CommitNotify
         + crate::ListStreams
         + crate::Processed

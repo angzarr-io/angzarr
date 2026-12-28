@@ -1686,6 +1686,26 @@ mod wedge {
         release: Arc<tokio::sync::Notify>,
     }
 
+    impl angzarr_ports::DeadLetterStore for Locked {
+        async fn letters(
+            &self,
+            handler: Option<&str>,
+            stream: Option<StreamRef<'_>>,
+            after: Option<angzarr_ports::LetterId>,
+            limit: usize,
+        ) -> Result<Vec<angzarr_ports::Letter>, StoreError> {
+            self.store.letters(handler, stream, after, limit).await
+        }
+
+        async fn next_passing(
+            &self,
+            after: Option<(angzarr_ports::Timestamp, angzarr_ports::LetterId)>,
+        ) -> Result<Option<(angzarr_ports::Timestamp, angzarr_ports::LetterId)>, StoreError>
+        {
+            self.store.next_passing(after).await
+        }
+    }
+
     impl angzarr_ports::Purge for Locked {
         async fn purge(
             &self,

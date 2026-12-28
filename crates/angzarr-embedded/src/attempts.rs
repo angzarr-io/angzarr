@@ -20,19 +20,25 @@
 //!   often, and why the first time and the last. One for good, and a crash,
 //!   counts towards suspending the handler ([`super::suspension`]).
 //!
+//! - **A program that ended with several events open** has cost none of them a try
+//!   ([`super::open_calls`]): each is given again alone, by its step.
+//!
 //! Each try that fails is told to the host (`angzarr_bus::Outcome::Tried`).
 
 use std::future::Future;
 use std::num::NonZeroU32;
 
 use angzarr_bus::{Failed, Lost as _, Outcome, Report};
-use angzarr_ports::{LetterFailure, Why};
+use angzarr_ports::{LetterFailure, MaybeSend, Why};
 use angzarr_proto::v1::{AngzarrReason, Cover, Diagnostic};
+use angzarr_router::error::CodedError;
 
-use super::error::{crashed, fault_of_kernel, logic_away, KernelError, Recovery};
+use super::error::{broke_off, crashed, ended, fault_of_kernel, logic_away, KernelError, Recovery};
 use super::event_handler::Telling;
 use super::handle::Kernel;
+use super::open_calls::Step;
 use super::store::StoreError;
+use super::watched::watched;
 use crate::DiagnosticToWire as _;
 
 /// How the tries of an event ended, when it is not handled.
@@ -100,6 +106,8 @@ pub(crate) struct Attempts<'a> {
     pub(crate) stream: &'a Cover,
     pub(crate) sequence: u64,
     pub(crate) told: Option<&'a Telling>,
+    /// The step they are of, as the calls that are open know it.
+    pub(crate) step: &'a Step,
 }
 
 impl Attempts<'_> {
@@ -118,6 +126,23 @@ impl Attempts<'_> {
             status: why.status,
             outcome,
         }));
+    }
+
+    /// What the handler's logic answers `call`, held to its limit, once it is the
+    /// event's turn there ([`super::open_calls`]).
+    pub(crate) async fn asked<T, F>(
+        &self,
+        call: impl FnOnce() -> F + MaybeSend + 'static,
+    ) -> Result<T, CodedError>
+    where
+        T: MaybeSend + 'static,
+        F: Future<Output = Result<T, CodedError>> + MaybeSend + 'static,
+    {
+        let call = async { watched(self.kernel.watch(self.handler), self.stream, call).await };
+        let (step, calls) = (self.step, self.step.calls());
+        calls
+            .called(step.program(), Some(step), (call, ended))
+            .await
     }
 
     /// The tries of one call, none made yet.
@@ -176,6 +201,11 @@ impl Tries<'_> {
     /// is needed is still away after as many.
     pub(crate) async fn again(&mut self, error: KernelError) -> Result<(), Ended> {
         let kernel = self.of.kernel;
+        if self.of.step.was_beside() && broke_off(&error) {
+            // No try of its event, which is given again alone.
+            let tried = self.tried(error, None);
+            return Err(self.ended(true, tried));
+        }
         self.of.tell(&error, Outcome::Tried);
         let away = (self.away)(&error);
         let before = match away {

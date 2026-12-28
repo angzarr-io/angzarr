@@ -4,6 +4,8 @@
 
 use std::sync::Arc;
 
+use super::{Attempts, PolicyEntry};
+use crate::angzarr_router::error::CodedError;
 use crate::angzarr_router::send::BoxFuture;
 use crate::angzarr_router::Deadline;
 use crate::toys::Declares as _;
@@ -741,7 +743,6 @@ fn a_snapshot_is_offered_as_its_aggregates_registration_allows() {
 fn a_policy_service_without_a_refusal_callback_is_answered_for() {
     use crate::angzarr_router::cpb;
     use crate::angzarr_router::error::{Code, CodedError};
-    use crate::toys::ready;
 
     struct ReactsAlone;
     impl cpb::PolicyService for ReactsAlone {
@@ -788,9 +789,8 @@ fn a_policy_service_without_a_refusal_callback_is_answered_for() {
     (registry.described_policy(descriptor("fails"), Fails)).unwrap();
     let refused = Arc::default();
     let kernel = crate::Kernel::new(crate::Settings::new(registry));
-    let on = (&kernel, &crate::toys::cover("account", 1));
     let keys: Vec<(Code, String)> = (kernel.registry().all_policies())
-        .map(|policy| ready(policy.handle_refusal(&refused, on)).expect_err("refused"))
+        .map(|policy| refuses(&kernel, policy, &refused))
         .map(|error| (error.code, error.key))
         .collect();
     assert_eq!(
@@ -850,9 +850,7 @@ fn a_policy_elsewhere_without_a_refusal_callback_is_the_same_bug() {
     registry.described_policy(descriptor, Python).unwrap();
     let kernel = crate::Kernel::new(crate::Settings::new(registry));
     let policy = kernel.registry().all_policies().next().expect("registered");
-    let on = (&kernel, &crate::toys::cover("account", 1));
-    let error =
-        crate::toys::ready(policy.handle_refusal(&Arc::default(), on)).expect_err("refused");
+    let error = refuses(&kernel, policy, &Arc::default());
     assert_eq!(error.key, "ANGZARR_REASON_NO_REFUSAL_HANDLER");
     assert_eq!(error.code, Code::Internal);
 }
@@ -872,4 +870,23 @@ fn a_remote_waited_for_no_time_at_all_is_refused() {
     );
     let corrected = registry.remote("bank", elsewhere());
     assert_eq!(corrected.err(), None);
+}
+
+/// How `policy`'s logic fails on `refused`, at an event of account 1.
+fn refuses(
+    kernel: &crate::Kernel,
+    policy: &PolicyEntry,
+    refused: &Arc<crate::v1::RefusedCommand>,
+) -> CodedError {
+    let stream = crate::toys::cover("account", 1);
+    let calls = kernel.registry().catalog().open_calls();
+    let tries = Attempts {
+        kernel,
+        handler: policy.name(),
+        stream: &stream,
+        sequence: 0,
+        told: None,
+        step: &calls.step((policy.name(), &stream), false),
+    };
+    crate::toys::ready(policy.handle_refusal(refused, &tries)).expect_err("refused")
 }

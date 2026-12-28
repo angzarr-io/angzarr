@@ -94,6 +94,11 @@ impl Routes {
         self.rule(name).is_some()
     }
 
+    /// Whether a rule takes any of `pages`: only then is the upcaster asked.
+    pub fn takes_any(&self, pages: &[EventPage]) -> bool {
+        pages.iter().any(|page| routed(self, page).is_some())
+    }
+
     /// The type `from`'s chain ends in: the one reached from it through the
     /// rules that no rule takes. An answer to a payload of `from` of any other
     /// type (`from` itself among them) is the upcaster's rule bug. `None` for a

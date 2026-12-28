@@ -127,6 +127,7 @@ pub mod markup;
 mod medium;
 mod misconfigured;
 mod observed;
+mod open_calls;
 mod outputs;
 mod payload;
 mod policy;
@@ -396,6 +397,7 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
     }));
     samples.extend(boxed(wire_samples()));
     samples.push(Box::new(event_handler::StoppedUnwritable));
+    samples.push(Box::new(event_handler::GivenAlone));
     samples
 }
 

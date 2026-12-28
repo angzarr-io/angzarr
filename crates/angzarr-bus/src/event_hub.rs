@@ -303,6 +303,8 @@ pub struct Book {
     deleted: Arc<AtomicU64>,
     /// As of [`Book::may_be_again`].
     again: bool,
+    /// As of [`Book::is_brokered`].
+    brokered: bool,
 }
 
 impl Book {
@@ -325,6 +327,12 @@ impl Book {
         self.again
     }
 
+    /// Whether a broker brings this hub its events: what is not handled now, a copy
+    /// elsewhere may take.
+    pub fn is_brokered(&self) -> bool {
+        self.brokered
+    }
+
     /// The step is begun: a caller that leaves from here on ([`Hub::call`]) does
     /// not cut it short. His time is his own and says nothing of how long the
     /// handler may take.
@@ -339,7 +347,7 @@ impl Book {
 
     /// Whether the hub was told that its events are deleted. A delete leaves the
     /// tombstone of an earlier one.
-    fn is_deleted(&self) -> bool {
+    pub fn is_deleted(&self) -> bool {
         let event = self
             .pages
             .last()

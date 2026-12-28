@@ -105,6 +105,11 @@
 //!   and why: the code ([`REASON`]) and its code and args ([`ERROR`]). One of
 //!   another rules version or state type is not used either, and is not told.
 //!
+//! - a program of business logic that ended with several events open
+//!   (BUS-STUCK-007): the alert, once, at error under [`HANDLER`], naming whose
+//!   program it is ([`COMPONENT`]), why ([`REASON`]) and the streams of all of them
+//!   ([`STREAM`]).
+//!
 //! - what an event handler tells of an event that failed
 //!   (`angzarr_bus::Report`), whatever the host's report callback does with
 //!   it: under [`BUS`], naming the handler ([`SUBSCRIPTION`]), the failure's
@@ -722,6 +727,19 @@ pub(crate) fn delete_not_sent(delete: &Identified) {
         command_id = %delete.command_id(),
         reason,
         "a delete, in a build that deletes nothing",
+    );
+}
+
+/// `program` ended while the events of `streams` were open there: none of them loses
+/// a try, and each is given again alone.
+pub(crate) fn ended_with_several(program: &str, streams: &[Cover]) {
+    let open: Vec<String> = streams.iter().map(cover_text).collect();
+    tracing::error!(
+        target: HANDLER,
+        component = program,
+        reason = angzarr_proto::unreachable::BROKEN_OFF,
+        stream = open.join(", "),
+        "business logic ended while several events were open: each is given again alone",
     );
 }
 

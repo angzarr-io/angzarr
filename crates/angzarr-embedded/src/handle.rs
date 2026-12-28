@@ -1274,7 +1274,7 @@ impl<'k> Run<'k> {
         let request = &Arc::new(cpb::ReactRequest {
             events: Some(event.clone()),
         });
-        let on = (self.kernel, turn.tries.stream);
+        let on = turn.tries;
         let run = &*self;
         let catalog = run.kernel.registry().catalog();
         let reacted = || async move {
@@ -1411,7 +1411,7 @@ impl<'k> Run<'k> {
     ) -> Result<Option<Checked>, Ended> {
         let Turn { policy, event, .. } = turn;
         let request = &Arc::new(refusal_request(refusal, event, delivered.to_command()));
-        let on = (self.kernel, turn.tries.stream);
+        let on = turn.tries;
         let refused = || async move {
             let answer = policy.handle_refusal(request, on).await;
             let answer = answer.map_err(handlers_own)?;

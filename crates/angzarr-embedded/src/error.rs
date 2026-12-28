@@ -24,7 +24,9 @@ use angzarr_coordinator_base::{by_recovery, flat_args, DiagnosticToWire as _, Re
 use angzarr_ports::StoreError;
 use angzarr_proto::unreachable;
 use angzarr_proto::v1::reason_args::CAUSE;
+use angzarr_proto::v1::AngzarrReason;
 use angzarr_proto::v1::{Cover, Uuid};
+use angzarr_router::error::CodedError;
 use coded_diagnostic::{code, Arg, Diagnostic, Report};
 
 use super::check::{Input, Malformed};
@@ -668,6 +670,40 @@ pub(crate) fn crashed(error: &KernelError) -> bool {
         } if cause_of(cause).as_deref() == Some(HandlerPanicked.as_str_name()) => true,
         error => unanswered(error).as_deref() == Some(unreachable::BROKEN_OFF),
     }
+}
+
+/// Whether `error` says that a program ended with the call open: it was begun and
+/// broke off.
+pub(crate) fn ended(error: &CodedError) -> bool {
+    error.key == AngzarrReason::HandlerUnavailable.as_str_name()
+        && error.args.get(CAUSE).map(String::as_str) == Some(unreachable::BROKEN_OFF)
+}
+
+/// [`ended`], of an upcaster's.
+pub(crate) fn upcaster_ended(error: &angzarr_coordinator_base::UpcastError) -> bool {
+    let angzarr_coordinator_base::UpcastError::Unavailable { cause } = error else {
+        return false;
+    };
+    cause.code() == AngzarrReason::HandlerUnavailable.as_str_name()
+        && cause_of(cause).as_deref() == Some(unreachable::BROKEN_OFF)
+}
+
+/// Whether `error` says that a program ended with a call open, for whomever it
+/// was made.
+pub(crate) fn broke_off(error: &KernelError) -> bool {
+    unanswered(error).as_deref() == Some(unreachable::BROKEN_OFF)
+}
+
+/// Whether `letter`'s latest failure was that a program ended with its call open, an
+/// upcaster's cause being told within its own.
+pub(crate) fn ended_by(letter: &angzarr_ports::Letter) -> bool {
+    let angzarr_ports::Why::Reason(reason) = &letter.latest.why else {
+        return false;
+    };
+    let error = CodedError::from_diagnostic(angzarr_router::error::Code::Unavailable, reason);
+    let upcaster = error.key == AngzarrReason::UpcasterUnavailable.as_str_name()
+        && (error.args.get(CAUSE)).is_some_and(|cause| cause.contains(unreachable::BROKEN_OFF));
+    upcaster || ended(&error)
 }
 
 /// Whether `error` says that business logic, an upcaster's among it, was away:
