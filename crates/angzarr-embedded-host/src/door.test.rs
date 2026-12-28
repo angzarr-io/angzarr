@@ -3,7 +3,6 @@
 //! it go, and the clock is the test's.
 
 use std::future::Future;
-use std::num::NonZeroUsize;
 use std::pin::Pin;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Condvar, Mutex};
@@ -206,7 +205,7 @@ async fn a_call_beyond_the_room_is_turned_away_at_once() {
     let (clock, gate) = (ManualClock::new(), Arc::<Gate>::default());
     let registry = gated(&[("order", &gate), ("payment", &open())]);
     let store = Arc::new(MemoryStore::new());
-    let app = over(Arc::clone(&store), registry, &clock).calls_at_once(NonZeroUsize::MIN);
+    let app = over(Arc::clone(&store), registry, &clock).calls_at_once(1);
     let app = Arc::new(app.start().await.expect("the app starts"));
     let first = sent(&app, order(1));
     gate.came(1);

@@ -9,7 +9,7 @@
 
 use std::collections::BTreeSet;
 use std::future::Future;
-use std::num::{NonZeroU32, NonZeroU64};
+use std::num::NonZeroU64;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -314,7 +314,7 @@ async fn started(
         .host(host)
         .spawn_on(Arc::new(TokioSpawn::current()))
         .retry_on(short)
-        .suspend_after(NonZeroU32::new(THREE).expect("not zero"))
+        .suspend_after(THREE)
         .on_retryable(OnRetryable {
             max_retries: tries - 1,
             backoff: short,

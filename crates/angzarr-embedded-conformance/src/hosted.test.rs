@@ -895,11 +895,11 @@ impl Coordinator {
             None => builder,
         };
         let builder = match hosted.room {
-            Some(room) => builder.calls_at_once(room),
+            Some(room) => builder.calls_at_once(room.get()),
             None => builder,
         };
         let builder = match suspend_after {
-            Some(streams) => builder.suspend_after(streams),
+            Some(streams) => builder.suspend_after(streams.get()),
             None => builder,
         };
         let builder = match max_hops {

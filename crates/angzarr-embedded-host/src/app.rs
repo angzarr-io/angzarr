@@ -89,7 +89,7 @@
 //! App tells the handlers and the children to stop and drops its handles of
 //! the stores.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -203,7 +203,7 @@ impl<R: Stores> App<R> {
             wedged_write_factor: angzarr_embedded::DEFAULT_WEDGED_WRITE_FACTOR,
             logic_within: Some(crate::builder::LOGIC_WITHIN),
             components_within: BTreeMap::new(),
-            no_hops: false,
+            zeroes: BTreeSet::new(),
             start_times: BTreeMap::new(),
             publish: None,
             put_back_after: None,

@@ -7,7 +7,8 @@ use std::time::Duration;
 use angzarr_app::{in_memory, on_file};
 use angzarr_embedded::testing::ManualTime;
 use angzarr_embedded::{BoxFuture, Spawn, Time as _};
-use angzarr_embedded_host::TokioSpawn;
+use angzarr_embedded_host::{AppBuilder, TokioSpawn};
+use angzarr_store_sqlite::SqliteStore;
 use angzarr_store_sqlite::connect::{Migrate, Settings};
 use test_dir::TestDir;
 
@@ -85,8 +86,27 @@ async fn every_other_setting_is_the_apps_own() {
     let refused = refused.err().expect("a limit of zero").to_string();
     assert!(refused.contains("max_hops"), "{refused}");
     assert_eq!(heard.load(Ordering::SeqCst), 2);
-    let app = in_memory().settings(|app| app.max_hops(0).max_hops(20));
-    started(app).await.stop().await.unwrap();
+}
+
+/// Why: a count is said as a plain number, and zero of it would let nothing through: it
+/// is refused at the start, in a sentence that names the setting. Said again, the last
+/// number is what counts.
+#[tokio::test]
+async fn a_count_of_zero_is_refused_by_the_name_of_its_setting() {
+    type Set = fn(AppBuilder<Arc<SqliteStore>>, u8) -> AppBuilder<Arc<SqliteStore>>;
+    let settings: [(&str, Set); 3] = [
+        ("calls_at_once", |app, n| app.calls_at_once(n.into())),
+        ("max_hops", |app, n| app.max_hops(n.into())),
+        ("suspend_after", |app, n| app.suspend_after(n.into())),
+    ];
+    for (name, set) in settings {
+        let refused = in_memory().settings(move |app| set(app, 0)).start().await;
+        let told = format!("{:?}", refused.err().expect("a limit of zero"));
+        let sentence = format!("the limit {name} is zero, which would let nothing through");
+        assert!(told.contains(&sentence), "{told}");
+        let app = in_memory().settings(move |app| set(set(app, 0), 20));
+        started(app).await.stop().await.unwrap();
+    }
 }
 
 /// Why: a host that migrates its file itself must be able to say so; the settings of the

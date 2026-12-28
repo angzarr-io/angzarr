@@ -213,7 +213,7 @@ impl Configured {
             .host(self.host)
             .exposed(self.exposure)
             .on_retryable(self.retry)
-            .suspend_after(self.suspend_after)
+            .suspend_after(self.suspend_after.get())
             .snapshot_policy(self.snapshots)
             .wedged_write_factor(self.wedged_write_factor)
     }
