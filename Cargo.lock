@@ -362,6 +362,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "angzarr-coordinator-app"
+version = "0.1.0"
+dependencies = [
+ "angzarr-bus",
+ "angzarr-bus-nats",
+ "angzarr-bus-rabbitmq",
+ "angzarr-component-serve",
+ "angzarr-component-serve-app",
+ "angzarr-coordinator",
+ "angzarr-coordinator-grpc",
+ "angzarr-embedded",
+ "angzarr-embedded-host",
+ "angzarr-embedded-serve",
+ "angzarr-proto",
+ "angzarr-store-postgres",
+ "angzarr-store-remote",
+ "async-nats",
+ "coded-diagnostic",
+ "lapin",
+ "libc",
+ "test-dir",
+ "tokio",
+ "tonic",
+ "tonic-health",
+ "tracing",
+]
+
+[[package]]
 name = "angzarr-coordinator-base"
 version = "0.1.0"
 dependencies = [

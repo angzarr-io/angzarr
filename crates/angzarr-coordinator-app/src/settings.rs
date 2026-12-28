@@ -1,0 +1,269 @@
+//! What the program is told, in environment variables: read once, at its start, by
+//! the program alone. Four have to be given; every other has a default. All that is
+//! wrong is told at once ([`Settings::told`]).
+//!
+//! | Variable | What | Unless it is set |
+//! |---|---|---|
+//! | `ANGZARR_SOCKET` | Where the business process serves: the absolute path of its socket, as the process itself is told, or its host and port | has to be set |
+//! | `ANGZARR_STORE_URL` | The Postgres database of this component alone, `postgres://user:password@host:5432/database` | has to be set |
+//! | `ANGZARR_EVENT_BUS_URL` | The broker of the application: `nats://host:4222`, or `amqp://user:password@host:5672` for RabbitMQ | has to be set |
+//! | `ANGZARR_COORDINATOR_ADDRESS` | Where the coordinator of any other aggregate answers, `{aggregate}` in place of its name | `http://agg-{aggregate}:50051` |
+//! | `ANGZARR_COORDINATOR_ADDRESS_<AGGREGATE>` | The same of one aggregate, its name in capitals with `_` for `-` | as the one above says |
+//! | `ANGZARR_LISTEN` | Where ordinary calls are answered | `0.0.0.0:50051` |
+//! | `ANGZARR_MANAGEMENT_LISTEN` | Where health and an operator's calls are answered | `0.0.0.0:50052` |
+//! | `ANGZARR_EVENT_BUS_NAME` | The JetStream stream and subjects, or the exchange and the queues, of this application: another name for each application on one broker | `angzarr` |
+//! | `ANGZARR_STORE_CONNECTIONS` | The most connections to the database | 10 |
+//! | `ANGZARR_LOGIC_WITHIN` | How long a call of the business process may take | `30s` |
+//! | `ANGZARR_STOP_WITHIN` | How long a stop waits for what is under way | `20s` |
+//! | `ANGZARR_LOG` | The least that is logged: `error`, `warn`, `info`, `debug` or `trace` | `info` |
+//!
+//! A variable that is set to nothing counts as not set.
+
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
+use std::path::Path;
+use std::time::Duration;
+
+use angzarr_embedded_host::Place;
+use angzarr_proto::time::{SignedDuration, TimeLimit};
+use tonic::transport::Endpoint;
+
+use crate::addresses::Addresses;
+use crate::error::{Asked, Wrong};
+
+/// The variables, each by its name.
+pub mod name {
+    pub const SOCKET: &str = "ANGZARR_SOCKET";
+    pub const STORE_URL: &str = "ANGZARR_STORE_URL";
+    pub const EVENT_BUS_URL: &str = "ANGZARR_EVENT_BUS_URL";
+    pub const COORDINATOR_ADDRESS: &str = "ANGZARR_COORDINATOR_ADDRESS";
+    pub const LISTEN: &str = "ANGZARR_LISTEN";
+    pub const MANAGEMENT_LISTEN: &str = "ANGZARR_MANAGEMENT_LISTEN";
+    pub const EVENT_BUS_NAME: &str = "ANGZARR_EVENT_BUS_NAME";
+    pub const STORE_CONNECTIONS: &str = "ANGZARR_STORE_CONNECTIONS";
+    pub const LOGIC_WITHIN: &str = "ANGZARR_LOGIC_WITHIN";
+    pub const STOP_WITHIN: &str = "ANGZARR_STOP_WITHIN";
+    pub const LOG: &str = "ANGZARR_LOG";
+}
+
+/// What the program is told, checked.
+#[derive(Debug)]
+pub struct Settings {
+    pub place: Place,
+    pub store: Store,
+    pub bus: Bus,
+    pub addresses: Addresses,
+    pub listen: SocketAddr,
+    pub management: SocketAddr,
+    pub logic_within: Duration,
+    pub stop_within: Duration,
+}
+
+/// The database, and how many connections to it.
+#[derive(Clone, Debug)]
+pub struct Store {
+    pub at: Secret,
+    pub connections: u32,
+}
+
+/// The broker, by its address's scheme.
+#[derive(Clone, Debug)]
+pub struct Bus {
+    pub kind: BusKind,
+    pub at: Secret,
+    pub name: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BusKind {
+    Nats,
+    RabbitMq,
+}
+
+/// An address that may hold a password: never told to anyone.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Secret(pub String);
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("(not told)")
+    }
+}
+
+/// The environment, and what was found wrong in it so far.
+struct Reading<'a> {
+    told: &'a BTreeMap<String, String>,
+    wrong: Vec<Wrong>,
+}
+
+impl Reading<'_> {
+    /// What `variable` is set to, if to anything.
+    fn set(&self, variable: &str) -> Option<&str> {
+        let set = self.told.get(variable).map(|value| value.trim());
+        set.filter(|value| !value.is_empty())
+    }
+
+    /// `variable`, or `default` where it is not set, as `read` has it: none, and
+    /// noted that it is to be as `asked`, where `read` has none.
+    fn one<T>(
+        &mut self,
+        (variable, asked): (&'static str, Asked),
+        default: Option<&str>,
+        read: impl FnOnce(&str) -> Option<T>,
+    ) -> Option<T> {
+        let set = self.set(variable);
+        let found = set.or(default).and_then(read);
+        if found.is_none() {
+            let wrong = Wrong::new(variable, set, asked);
+            self.wrong.push(wrong);
+        }
+        found
+    }
+}
+
+impl Settings {
+    /// What `told`, the environment, says.
+    ///
+    /// # Errors
+    ///
+    /// Everything that is missing or cannot be, in the order of the table above.
+    pub fn told(told: &BTreeMap<String, String>) -> Result<Settings, Vec<Wrong>> {
+        let mut from = Reading {
+            told,
+            wrong: Vec::new(),
+        };
+        let place = from.one((name::SOCKET, Asked::Place), None, place);
+        let store = store(&mut from);
+        let bus = bus(&mut from);
+        let (addresses, wrong) = Addresses::told(told);
+        from.wrong.extend(wrong);
+        let mut listener = |variable, default| {
+            let asked = (variable, Asked::Listener);
+            from.one(asked, Some(default), |value| value.parse().ok())
+        };
+        let listen = listener(name::LISTEN, "0.0.0.0:50051");
+        let management = listener(name::MANAGEMENT_LISTEN, "0.0.0.0:50052");
+        let mut time = |variable, default| from.one((variable, Asked::Time), Some(default), time);
+        let logic_within = time(name::LOGIC_WITHIN, "30s");
+        let stop_within = time(name::STOP_WITHIN, "20s");
+        // The log is there before the settings are ([`log_level`]).
+        from.one((name::LOG, Asked::LogLevel), Some("info"), level);
+        let all = (|| {
+            Some(Settings {
+                place: place?,
+                store: store?,
+                bus: bus?,
+                addresses,
+                listen: listen?,
+                management: management?,
+                logic_within: logic_within?,
+                stop_within: stop_within?,
+            })
+        })();
+        match all {
+            Some(settings) if from.wrong.is_empty() => Ok(settings),
+            _ => Err(from.wrong),
+        }
+    }
+}
+
+/// What `migrate` needs of the environment: the database alone.
+///
+/// # Errors
+///
+/// As [`Settings::told`].
+pub fn told_store(told: &BTreeMap<String, String>) -> Result<Store, Vec<Wrong>> {
+    let mut from = Reading {
+        told,
+        wrong: Vec::new(),
+    };
+    let store = store(&mut from);
+    store.ok_or(from.wrong)
+}
+
+/// What `drain` needs of the environment: where health is answered.
+///
+/// # Errors
+///
+/// As [`Settings::told`].
+pub fn told_management(told: &BTreeMap<String, String>) -> Result<SocketAddr, Vec<Wrong>> {
+    let mut from = Reading {
+        told,
+        wrong: Vec::new(),
+    };
+    let asked = (name::MANAGEMENT_LISTEN, Asked::Listener);
+    let at = from.one(asked, Some("0.0.0.0:50052"), |value| value.parse().ok());
+    at.ok_or(from.wrong)
+}
+
+/// The least that is logged: `info` where the environment says nothing that can be
+/// read, which [`Settings::told`] tells of.
+pub fn log_level(told: &BTreeMap<String, String>) -> tracing::Level {
+    let set = told.get(name::LOG).and_then(|value| level(value.trim()));
+    set.unwrap_or(tracing::Level::INFO)
+}
+
+fn level(value: &str) -> Option<tracing::Level> {
+    value.parse().ok()
+}
+
+fn store(from: &mut Reading<'_>) -> Option<Store> {
+    let is_postgres = |value: &str| {
+        let after = ["postgres://", "postgresql://"]
+            .iter()
+            .find_map(|scheme| value.strip_prefix(scheme));
+        after.is_some_and(|rest| !rest.is_empty())
+    };
+    let at = from.one((name::STORE_URL, Asked::Postgres), None, |value| {
+        is_postgres(value).then(|| Secret(value.to_string()))
+    });
+    let asked = (name::STORE_CONNECTIONS, Asked::Count);
+    let connections = from.one(asked, Some("10"), |value| {
+        value.parse().ok().filter(|count| *count > 0)
+    });
+    Some(Store {
+        at: at?,
+        connections: connections?,
+    })
+}
+
+fn bus(from: &mut Reading<'_>) -> Option<Bus> {
+    let kinds = [("nats://", BusKind::Nats), ("amqp://", BusKind::RabbitMq)];
+    let at = from.one((name::EVENT_BUS_URL, Asked::Broker), None, |value| {
+        let of = |(scheme, kind)| Some((kind, value.strip_prefix(scheme)?));
+        let (kind, rest) = kinds.into_iter().find_map(of)?;
+        (!rest.is_empty()).then(|| (kind, Secret(value.to_string())))
+    });
+    let asked = (name::EVENT_BUS_NAME, Asked::Name);
+    let name = from.one(asked, Some("angzarr"), |value| {
+        let taken = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+        value.chars().all(taken).then(|| value.to_string())
+    });
+    let (kind, at) = at?;
+    Some(Bus {
+        kind,
+        at,
+        name: name?,
+    })
+}
+
+/// Where the business process serves: a path, or a host and a port.
+fn place(value: &str) -> Option<Place> {
+    if Path::new(value).is_absolute() {
+        return Some(Place::socket(value));
+    }
+    let (host, port) = value.rsplit_once(':')?;
+    let is_host = !host.is_empty() && !host.contains('/') && port.parse::<u16>().is_ok();
+    let endpoint = Endpoint::from_shared(format!("http://{value}")).ok();
+    endpoint.filter(|_| is_host).map(Place::address)
+}
+
+/// A time that is more than none.
+fn time(value: &str) -> Option<Duration> {
+    let time: SignedDuration = value.parse().ok()?;
+    time.is_positive().then(|| TimeLimit::from(time).into())
+}
+
+#[cfg(test)]
+#[path = "settings.test.rs"]
+mod tests;

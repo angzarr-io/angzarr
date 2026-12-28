@@ -61,6 +61,7 @@ fields, the `LICENSE-*` files and this table to it.
 | `angzarr-embedded` | the in-process runtime (kernel) |
 | `angzarr-component-serve` | serves one component from a business program of its own, to the coordinator beside it |
 | `angzarr-component-serve-app` | test-only: the example shop, whose four components are a program each |
+| `angzarr-coordinator-app` | the `angzarr-coordinator` program: the coordinator that runs beside one business process of a distributed application |
 | `angzarr-embedded-serve` | serves an embedded kernel over the coordinator edges |
 | `angzarr-embedded-host` | hosts remote components as child processes |
 | `angzarr-embedded-host-config` | the schema and loader of angzarr.yaml |
@@ -197,8 +198,9 @@ client that reads another program's store (`angzarr-store-remote`), by any of wh
 application's handlers follow the aggregates of another program
 (`AppBuilder::fed_by`), and what a business program's `main` calls to serve one
 component to its coordinator (`angzarr-component-serve`; an example of four such
-programs is `crates/angzarr-component-serve-app`). An earlier runtime, on another
-design, is kept in the archive under the tag
+programs is `crates/angzarr-component-serve-app`), and the coordinator beside such a
+program (`angzarr-coordinator-app`), which keeps an aggregate's events in Postgres. An
+earlier runtime, on another design, is kept in the archive under the tag
 [`distributed-runtime-final`](https://github.com/angzarr-io/angzarr-legacy/tree/distributed-runtime-final).
 
 ## Other languages

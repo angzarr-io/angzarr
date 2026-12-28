@@ -10,6 +10,7 @@ sqlite-store-opener	places and opens a project's SQLite event store under a call
 angzarr-embedded	the in-process runtime (kernel)
 angzarr-component-serve	serves one component from a business program of its own, to the coordinator beside it
 angzarr-component-serve-app	test-only: the example shop, whose four components are a program each
+angzarr-coordinator-app	the `angzarr-coordinator` program: the coordinator that runs beside one business process of a distributed application
 angzarr-embedded-serve	serves an embedded kernel over the coordinator edges
 angzarr-embedded-host	hosts remote components as child processes
 angzarr-embedded-host-config	the schema and loader of angzarr.yaml

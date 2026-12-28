@@ -24,6 +24,7 @@ use tonic_health::server::HealthReporter;
 use tonic_health::ServingStatus;
 
 use crate::arrival::arrival_for_bind;
+use crate::current::Current;
 use crate::deadline::Deadline;
 use crate::limits::Limits;
 use crate::severance::{Lease, Leased, Severable, Severance};
@@ -43,7 +44,7 @@ enum Address {
 /// How a listener the host bound is served: its connections, handed to
 /// [`Running::serve`] with the server's services, TLS and limits.
 type ServeIncoming = Box<
-    dyn FnOnce(&mut Running, Declared<Routes>, Option<&Tls>, &Limits) -> Result<(), ListenError>
+    dyn FnOnce(&mut Running, Declared<Current>, Option<&Tls>, &Limits) -> Result<(), ListenError>
         + Send,
 >;
 
@@ -406,6 +407,8 @@ where
 /// ([`Server::runtime`]; a runtime with none given has none, so is ready).
 pub struct Server {
     routes: Routes,
+    /// The health service alone, which every server serves.
+    base: Routes,
     health: HealthReporter,
     listeners: Vec<Listener>,
     spawn: Arc<dyn Spawn>,
@@ -431,8 +434,10 @@ impl Server {
     /// `time`, the host's.
     pub fn builder(spawn: Arc<dyn Spawn>, time: Arc<dyn Time>) -> Server {
         let (health, service) = tonic_health::server::health_reporter();
+        let base = Routes::new(service);
         Server {
-            routes: Routes::new(service),
+            routes: base.clone(),
+            base,
             health,
             listeners: Vec::new(),
             spawn,
@@ -497,8 +502,10 @@ impl Server {
         let seen = conditions.version();
         let served = crate::runtime::Served::new(self.health.clone(), conditions.clone());
         served.set().await;
-        let routes = self.routes.prepare();
+        let current = Current::new(self.routes);
         let mut running = Running {
+            base: self.base,
+            current: current.clone(),
             bound: Bound {
                 endpoints: Vec::new(),
             },
@@ -520,7 +527,7 @@ impl Server {
             #[cfg(not(feature = "tls"))]
             let tls = None;
             let service = Declared {
-                inner: DeclareArrival::new(routes.clone(), arrival),
+                inner: DeclareArrival::new(current.clone(), arrival),
                 lease: running.severance.lease(),
             };
             match listener.address {
@@ -645,6 +652,10 @@ impl Health {
 /// server builder has no executor of its own to give.
 pub struct Running {
     bound: Bound,
+    /// The health service alone.
+    base: Routes,
+    /// What every listener serves.
+    current: Current,
     health: HealthReporter,
     /// The runtime's conditions, whose statuses the health service serves.
     conditions: RuntimeConditions,
@@ -727,6 +738,37 @@ impl Running {
     /// The listeners, as bound.
     pub fn bound(&self) -> &Bound {
         &self.bound
+    }
+
+    /// Serves from now on what `services` adds, on every listener and on every
+    /// connection that is open, in place of all that was added before; the health
+    /// service stays. For a program whose server has to answer before what it serves
+    /// is there: a coordinator is asked for its health before its component has said
+    /// what it is. The calls under way go on, and a stop ends what is added as it
+    /// would have ended what was there at the bind. Of the server that `services` is
+    /// given and answers, only the services count: it has no listener.
+    ///
+    /// # Errors
+    ///
+    /// A service added has a time of zero ([`ListenError::ZeroLimit`]): what was
+    /// served stays.
+    pub fn serves(&self, services: impl FnOnce(Server) -> Server) -> Result<(), ListenError> {
+        let added = services(Server {
+            routes: self.base.clone(),
+            base: self.base.clone(),
+            health: self.health.clone(),
+            listeners: Vec::new(),
+            spawn: Arc::clone(&self.spawn),
+            time: Arc::clone(&self.time),
+            runtime: None,
+            stop: self.stop.clone(),
+            zero_time: None,
+        });
+        if let Some(limit) = added.zero_time {
+            return Err(ListenError::ZeroLimit { limit });
+        }
+        self.current.replace(added.routes);
+        Ok(())
     }
 
     /// The handle on this server's health service.

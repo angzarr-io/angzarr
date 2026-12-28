@@ -1,0 +1,123 @@
+//! A business as it runs in a cluster, each step in another program.
+
+use std::process::Command;
+use std::time::Duration;
+
+use crate::program::{COORDINATOR, Lines, Program, free, until};
+use crate::world::{Broker, World, database};
+
+const PLACED: &str = "shop.v1.OrderPlaced";
+const SHORT: &str = "shop.v1.OrderShort";
+const POLICY: &str = "policy-order-stock";
+
+/// Why: whoever runs angzarr chooses the broker, and what the business sees must not
+/// depend on it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_shop_runs_over_nats() {
+    trades(World::open("nats", Broker::nats()).await).await;
+}
+
+/// Why: as over NATS.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_shop_runs_over_rabbitmq() {
+    trades(World::open("rabbitmq", Broker::RabbitMq).await).await;
+}
+
+async fn trades(mut world: World) {
+    an_order_is_reserved_or_told_that_the_stock_is_short(&world).await;
+    a_policy_that_dies_handles_each_order_once(&mut world).await;
+    an_order_is_accepted_without_the_broker(&mut world).await;
+    a_release_under_load_loses_nothing(&mut world).await;
+    world.close().await;
+}
+
+/// Why: every step crosses from one program into another, two of them over the broker;
+/// were any lost, the customer would wait for ever.
+async fn an_order_is_reserved_or_told_that_the_stock_is_short(world: &World) {
+    world.receives("lamp", 5).await;
+    world.orders(1, "lamp", 3).await;
+    assert_eq!(world.reserved("lamp", 1).await, [3]);
+    world.orders(2, "lamp", 4).await;
+    let short = async || world.events(2).await.filter(|events| events.len() > 1);
+    assert_eq!(until("the order is told", short).await, [PLACED, SHORT]);
+    assert_eq!(world.events(1).await.expect("read"), [PLACED]);
+    assert_eq!(
+        world.reserved("lamp", 1).await,
+        [3],
+        "the refused one is none"
+    );
+}
+
+/// Why: a machine dies in the middle of the work. What the policy had, another copy of
+/// it does, and what it had done is not done again: stock is not reserved twice.
+async fn a_policy_that_dies_handles_each_order_once(world: &mut World) {
+    world.receives("chair", 1000).await;
+    for n in 11..=30 {
+        world.orders(n, "chair", n.into()).await;
+        if n == 20 {
+            world.kill(POLICY);
+        }
+    }
+    world.start(POLICY);
+    assert_eq!(
+        world.reserved("chair", 20).await,
+        (11..=30).collect::<Vec<_>>()
+    );
+}
+
+/// Why: the broker's end must not be the shop's. An order is accepted and kept without
+/// it, and handled once it is back.
+async fn an_order_is_accepted_without_the_broker(world: &mut World) {
+    world.receives("table", 1000).await;
+    world.broker.kill();
+    world.orders(31, "table", 7).await;
+    assert_eq!(world.events(31).await.expect("read"), [PLACED]);
+    world.broker.start();
+    assert_eq!(world.reserved("table", 1).await, [7]);
+}
+
+/// Why: a release stops every program while customers order. An order that is accepted
+/// is reserved, and once; one whose answer was lost is sent again and is no second one.
+async fn a_release_under_load_loses_nothing(world: &mut World) {
+    const ORDERS: std::ops::RangeInclusive<u8> = 101..=200;
+    world.receives("sofa", 100_000).await;
+    let customers = world.customers();
+    let ordering = async {
+        for n in ORDERS {
+            customers.orders(n, "sofa", n.into()).await;
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+    };
+    let released = async {
+        for component in ["order", "stock", POLICY, "projector-stock-reservations"] {
+            world.stop(component).await;
+            world.start(component);
+            world.works(component).await;
+        }
+    };
+    tokio::join!(ordering, released);
+    let wanted: Vec<u32> = ORDERS.map(u32::from).collect();
+    assert_eq!(world.reserved("sofa", wanted.len()).await, wanted);
+    for n in ORDERS {
+        assert_eq!(world.events(n).await.expect("read"), [PLACED], "order {n}");
+    }
+}
+
+/// Why: a database is updated on request alone, so that an older copy that still runs is
+/// not cut off by a newer one's start. What starts too early must say what to do, and end:
+/// waiting would hide it.
+#[tokio::test]
+async fn a_database_without_its_migrations_ends_the_program() {
+    let lines = Lines::default();
+    let mut command = Command::new(COORDINATOR);
+    command
+        .env("ANGZARR_SOCKET", "/nowhere/component.sock")
+        .env("ANGZARR_STORE_URL", database("unmigrated").await)
+        .env("ANGZARR_EVENT_BUS_URL", format!("nats://{}", free()))
+        .env("ANGZARR_LISTEN", free().to_string())
+        .env("ANGZARR_MANAGEMENT_LISTEN", free().to_string());
+    let mut program = Program::started(&mut command, &lines);
+    assert_eq!(program.ended().await.code(), Some(1));
+    let said = async || (lines.all().into_iter()).find(|said| said.contains("coordinator migrate"));
+    until("it says what to run", said).await;
+}

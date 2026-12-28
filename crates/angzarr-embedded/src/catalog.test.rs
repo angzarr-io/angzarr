@@ -161,6 +161,29 @@ fn a_remote_aggregate_is_listed_apart() {
     );
 }
 
+/// Why: a program of one policy cannot name the aggregates it sends to, since its
+/// description does not. With a place for all others none is unknown, but for no
+/// name at all; one that is here stays here, and one registered elsewhere can still
+/// be registered, before or after.
+#[test]
+fn every_aggregate_that_is_not_registered_is_among_the_others() {
+    let elsewhere = || crate::Remote::new(crate::toys::Elsewhere);
+    let mut registry = registry();
+    registry.others(elsewhere()).unwrap();
+    registry.remote("bank", elsewhere()).unwrap();
+    let catalog = registry.catalog();
+    assert!(catalog.is_remote("bank") && catalog.is_remote("stock"));
+    assert!(!catalog.is_remote("account"), "it is here");
+    assert!(!catalog.is_remote(""), "no name");
+    assert!(registry.elsewhere("stock").is_some());
+    assert!(registry.elsewhere("account").is_none());
+    assert_eq!(catalog.remotes().collect::<Vec<_>>(), ["bank"]);
+
+    let never = registry.others(elsewhere().limit(crate::SignedDuration::ZERO));
+    let limit = "Remote::limit(others)".to_string();
+    assert_eq!(never.err(), Some(Misconfigured::ZeroLimit { limit }));
+}
+
 /// Decision 14.65 (the owner's ruling): every misconfiguration, a Rust registration's or a child's
 /// descriptor's, is refused under a spec key, its args exactly the key's.
 #[test]

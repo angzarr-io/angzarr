@@ -1,0 +1,78 @@
+[package]
+name = "angzarr-coordinator-app"
+version = "0.1.0"
+description = "The program `angzarr-coordinator`: the coordinator that runs beside one business process of a distributed application, whichever kind of component that is."
+edition = "2024"
+authors = ["Benjamin Abbitt"]
+license = "Apache-2.0 OR BSD-3-Clause"
+publish = false
+rust-version = "1.96"
+
+# No documentation of its own: its name is the library angzarr-coordinator's.
+[[bin]]
+name = "angzarr-coordinator"
+path = "src/main.rs"
+doc = false
+
+# `server`: the shop as real programs over Postgres and both brokers (tests/it),
+# off by default so that `just test` needs no container engine;
+# `just test-coordinator` starts the servers and turns it on.
+[features]
+server = []
+
+[dependencies]
+# The shell around a component: App, the process attached to, the clients of other
+# coordinators, tokio as the host's spawner and time.
+angzarr-embedded-host = { path = "../angzarr-embedded-host" }
+# The registry, what an aggregate elsewhere is reached by, and the publisher's port.
+angzarr-embedded = { path = "../angzarr-embedded" }
+# An App's services on a server, an operator's among them.
+angzarr-embedded-serve = { path = "../angzarr-embedded-serve" }
+# Who may call: everyone who reaches the port.
+angzarr-coordinator = { path = "../angzarr-coordinator" }
+# The server: its listeners, its health, its stop; and the pings on a connection.
+angzarr-coordinator-grpc = { path = "../angzarr-coordinator-grpc" }
+# SIGTERM and Ctrl-C heard, as a business process hears them.
+angzarr-component-serve = { path = "../angzarr-component-serve" }
+# The feed's port, which a broker that is not connected yet stands behind.
+angzarr-bus = { path = "../angzarr-bus" }
+# The two brokers, and the store.
+angzarr-bus-nats = { path = "../angzarr-bus-nats" }
+angzarr-bus-rabbitmq = { path = "../angzarr-bus-rabbitmq" }
+angzarr-store-postgres = { path = "../angzarr-store-postgres" }
+# Another aggregate's events, read from its coordinator.
+angzarr-store-remote = { path = "../angzarr-store-remote" }
+# The types of a time, and the messages of the spec's reasons.
+angzarr-proto = { path = "../angzarr-proto" }
+# The connections are the program's: async-nats at the adapter's version, and
+# lapin's on this program's runtime (`tokio`).
+async-nats = { version = "0.53", default-features = false, features = ["jetstream", "ring", "server_2_10", "server_2_11", "server_2_12", "server_2_14"] }
+lapin = { version = "4.13.1", default-features = false, features = ["tokio"] }
+# Every error is a Diagnostic, told to a person by its message.
+coded-diagnostic.workspace = true
+# The signal that `drain` sends to the program.
+libc.workspace = true
+# The program's own runtime, its signals and its tasks.
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal", "sync"] }
+# The channels to other coordinators.
+tonic = { version = "0.14", default-features = false, features = ["channel", "codegen"] }
+# What the libraries log, written to stderr by the program (src/lines.rs).
+tracing.workspace = true
+
+[build-dependencies]
+# The crate's catalog, under its name.
+coded-diagnostic = { workspace = true, features = ["build"] }
+
+[dev-dependencies]
+# The catalog's parity with the errors.
+coded-diagnostic = { workspace = true, features = ["build"] }
+# The shop's messages and clients: its four programs run in tests/it.
+angzarr-component-serve-app = { path = "../angzarr-component-serve-app" }
+# A NATS server's files, and the sockets.
+test-dir.workspace = true
+# The programs' health, asked as a probe asks it.
+tonic-health = "0.14"
+tokio = { workspace = true, features = ["io-util", "process", "time"] }
+
+[lints]
+workspace = true

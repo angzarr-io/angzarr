@@ -291,6 +291,9 @@ pub struct Catalog {
     /// ([`Registry::remote`](super::Registry::remote)): never one of
     /// `aggregates`.
     remotes: BTreeSet<String>,
+    /// Whether every aggregate that is not listed is a coordinator elsewhere's
+    /// ([`Registry::others`](super::Registry::others)).
+    others: bool,
     /// The readers listed here (policies, reactors (decision 14.173) and
     /// projectors), in registration order.
     readers: Vec<Reader>,
@@ -487,7 +490,7 @@ impl Catalog {
 
     /// Refused when `aggregate` is handled somewhere already: here or remote.
     fn free(&self, aggregate: &str) -> Result<(), Misconfigured> {
-        match self.is_here(aggregate) || self.is_remote(aggregate) {
+        match self.is_here(aggregate) || self.remotes.contains(aggregate) {
             true => Err(Misconfigured::DuplicateComponent {
                 component: aggregate.to_string(),
             }),
@@ -523,9 +526,16 @@ impl Catalog {
         self.aggregates.contains_key(aggregate)
     }
 
-    /// Whether `aggregate` is a coordinator elsewhere's.
-    pub(crate) fn is_remote(&self, aggregate: &str) -> bool {
-        self.remotes.contains(aggregate)
+    /// Whether `aggregate` is a coordinator elsewhere's: listed as one, or not
+    /// listed where all others are elsewhere.
+    pub fn is_remote(&self, aggregate: &str) -> bool {
+        let other = self.others && !aggregate.is_empty() && !self.is_here(aggregate);
+        self.remotes.contains(aggregate) || other
+    }
+
+    /// Every aggregate that is not listed is a coordinator elsewhere's.
+    pub(crate) fn others_elsewhere(&mut self) {
+        self.others = true;
     }
 
     /// `aggregate`'s kind: an aggregate's when it is listed here; `UNSPECIFIED`

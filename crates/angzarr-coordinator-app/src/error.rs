@@ -1,0 +1,199 @@
+//! Why the program does not run: each a code and args, told to a person by its
+//! en-US message ([`told`]).
+
+use std::fmt;
+
+use coded_diagnostic::{Arg, Diagnostic, Report, code};
+
+/// What a variable asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Asked {
+    Place,
+    Postgres,
+    Broker,
+    Pattern,
+    Address,
+    Listener,
+    Time,
+    Count,
+    LogLevel,
+    Name,
+}
+
+/// A variable that is not set and has to be, or is set to what cannot be.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Wrong {
+    variable: String,
+    value: String,
+    asked: Asked,
+}
+
+impl Wrong {
+    /// `variable`, set to `value`, if it is, where `asked` is what it takes.
+    pub fn new(variable: &str, value: Option<&str>, asked: Asked) -> Wrong {
+        Wrong {
+            variable: variable.to_string(),
+            value: value.unwrap_or_default().to_string(),
+            asked,
+        }
+    }
+}
+
+impl fmt::Display for Wrong {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        coded_diagnostic::display(self, f)
+    }
+}
+
+impl Diagnostic for Wrong {
+    fn code(&self) -> &str {
+        match self.asked {
+            Asked::Place => code!("setting-place"),
+            Asked::Postgres => code!("setting-postgres"),
+            Asked::Broker => code!("setting-broker"),
+            Asked::Pattern => code!("setting-pattern"),
+            Asked::Address => code!("setting-address"),
+            Asked::Listener => code!("setting-listener"),
+            Asked::Time => code!("setting-time"),
+            Asked::Count => code!("setting-count"),
+            Asked::LogLevel => code!("setting-log-level"),
+            Asked::Name => code!("setting-name"),
+        }
+    }
+
+    fn args(&self) -> Vec<(&str, Arg)> {
+        let variable = ("variable", Arg::from(self.variable.as_str()));
+        match self.asked {
+            // Its value may hold a password.
+            Asked::Postgres | Asked::Broker => vec![variable],
+            Asked::Pattern => vec![
+                variable,
+                ("value", self.value.as_str().into()),
+                ("placeholder", crate::addresses::AGGREGATE.into()),
+                ("example", crate::addresses::PATTERN.into()),
+            ],
+            _ => vec![variable, ("value", self.value.as_str().into())],
+        }
+    }
+}
+
+/// Why the program does not run, or its broker takes nothing, but for its settings
+/// ([`Wrong`]) and for what a library says of itself.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AppError {
+    /// The program was asked for what it cannot do.
+    Usage { argument: String },
+    /// The database lacks migrations that this build has.
+    MigrationsPending { pending: u64 },
+    /// No connection to the broker has been made since the start.
+    BusNotConnected,
+    /// The address of the database, or of the broker, or a call of the system's, was
+    /// refused.
+    Refused { what: What, ext_err_txt: String },
+    /// The program that is to drain cannot be told.
+    NotTold { process: i32, ext_err_txt: String },
+}
+
+/// What refused the program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum What {
+    Store,
+    Bus,
+    System,
+}
+
+impl AppError {
+    fn refused(what: What, error: &dyn std::error::Error) -> AppError {
+        AppError::Refused {
+            what,
+            ext_err_txt: error.to_string(),
+        }
+    }
+
+    pub fn store(error: &dyn std::error::Error) -> AppError {
+        AppError::refused(What::Store, error)
+    }
+
+    pub fn bus(error: &dyn std::error::Error) -> AppError {
+        AppError::refused(What::Bus, error)
+    }
+
+    pub fn system(error: &dyn std::error::Error) -> AppError {
+        AppError::refused(What::System, error)
+    }
+}
+
+impl fmt::Display for AppError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        coded_diagnostic::display(self, f)
+    }
+}
+
+impl std::error::Error for AppError {}
+
+impl Diagnostic for AppError {
+    fn code(&self) -> &str {
+        match self {
+            AppError::Usage { .. } => code!("usage"),
+            AppError::MigrationsPending { .. } => code!("migrations-pending"),
+            AppError::BusNotConnected => code!("bus-not-connected"),
+            AppError::Refused { what, .. } => match what {
+                What::Store => code!("store-refused"),
+                What::Bus => code!("bus-refused"),
+                What::System => code!("system-refused"),
+            },
+            AppError::NotTold { .. } => code!("not-told"),
+        }
+    }
+
+    fn args(&self) -> Vec<(&str, Arg)> {
+        match self {
+            AppError::Usage { argument } => vec![("argument", argument.as_str().into())],
+            AppError::MigrationsPending { pending } => vec![("pending", (*pending).into())],
+            AppError::BusNotConnected => Vec::new(),
+            AppError::Refused { ext_err_txt, .. } => {
+                vec![("ext_err_txt", ext_err_txt.as_str().into())]
+            }
+            AppError::NotTold {
+                process,
+                ext_err_txt,
+            } => vec![
+                ("process", i64::from(*process).into()),
+                ("ext_err_txt", ext_err_txt.as_str().into()),
+            ],
+        }
+    }
+}
+
+/// `why` in words.
+pub struct Told<'a>(pub &'a Report);
+
+impl fmt::Display for Told<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let messages = [
+            EN_US,
+            angzarr_embedded::EN_US,
+            angzarr_embedded::angzarr_ports::EN_US,
+            angzarr_embedded_host::EN_US,
+            angzarr_component_serve::EN_US,
+            angzarr_coordinator_grpc::EN_US,
+            angzarr_store_postgres::EN_US,
+            angzarr_bus_nats::EN_US,
+            angzarr_bus_rabbitmq::EN_US,
+            angzarr_proto::REASONS_EN_US,
+        ];
+        let messages = messages.map(|(_, messages)| messages).join("\n");
+        coded_diagnostic::catalog::render(&messages, self.0, f)
+    }
+}
+
+/// This crate's en-US Fluent catalog, its name first: the text of
+/// `locales/en-US/messages.ftl`, its ids under the crate's package name.
+const EN_US: (&str, &str) = (
+    env!("CARGO_PKG_NAME"),
+    include_str!(concat!(env!("OUT_DIR"), "/en-US.ftl")),
+);
+
+#[cfg(test)]
+#[path = "error.test.rs"]
+mod tests;

@@ -12,6 +12,7 @@ use angzarr_proto_transport_distributed::v1::readiness_admin_service_client::Rea
 use angzarr_proto_transport_distributed::v1::readiness_admin_service_server::ReadinessAdminServiceServer;
 use angzarr_proto_transport_distributed::v1::GetRuntimeReadinessRequest;
 use tonic::transport::Channel;
+use tonic::Code;
 use tonic_health::pb::health_check_response::ServingStatus;
 use tonic_health::pb::health_client::HealthClient;
 use tonic_health::pb::HealthCheckRequest;
@@ -178,5 +179,46 @@ async fn the_runtime_readiness_is_got_through_the_readiness_admin() {
     assert_eq!(next.conditions, vec![RuntimeCondition::Unwritable as i32]);
     assert_eq!(next.failures[0].cause, Some(full()));
 
+    running.shutdown().await.unwrap();
+}
+
+/// Why (C-0562, C-1185): a coordinator answers a probe before its component has said
+/// what it is, so its services come later than its server. They come on a connection
+/// that is open already, in place of those before, and the health service, which a
+/// probe goes on asking, stays the same.
+#[tokio::test]
+async fn services_can_come_once_the_server_runs() {
+    let conditions = RuntimeConditions::starting();
+    let running = Server::builder(support::spawner(), support::time())
+        .runtime(conditions.clone())
+        .listen(Listener::tcp("127.0.0.1:0".parse().unwrap()));
+    let running = running.bind().await.unwrap();
+    let BoundEndpoint::Tcp { addr, .. } = &running.bound().endpoints()[0] else {
+        panic!("a TCP listener");
+    };
+    let channel = support::tcp(*addr).await;
+    let mut admin = ReadinessAdminServiceClient::new(channel.clone());
+    let nobody = admin.get_runtime_readiness(GetRuntimeReadinessRequest {});
+    assert_eq!(nobody.await.unwrap_err().code(), Code::Unimplemented);
+    assert_eq!(
+        statuses(&channel).await,
+        [SERVING, NOT_SERVING, NOT_SERVING]
+    );
+
+    for reported in [RuntimeConditions::new(), conditions.clone()] {
+        let conditions = reported.readiness().conditions;
+        let admin = ReadinessAdminServiceServer::new(RuntimeReadiness::new(reported));
+        running.serves(|server| server.add_service(admin)).unwrap();
+        let mut admin = ReadinessAdminServiceClient::new(channel.clone());
+        let answer = admin.get_runtime_readiness(GetRuntimeReadinessRequest {});
+        assert_eq!(answer.await.unwrap().into_inner().conditions, conditions);
+    }
+    conditions.clear(RuntimeCondition::Starting, "");
+    let (mut watch, mut status) = watched(&channel, READINESS_SERVICE).await;
+    while status != SERVING {
+        status = watch.message().await.unwrap().unwrap().status;
+    }
+    // A stop waits for whoever watches.
+    drop(watch);
     running.shutdown().await.unwrap();
 }

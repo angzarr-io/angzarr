@@ -209,6 +209,8 @@ pub struct Registry {
     /// The aggregates whose streams a coordinator elsewhere owns, by name
     /// ([`Registry::remote`]): never one of `handlers`.
     remotes: BTreeMap<String, Remote>,
+    /// Where every other aggregate is ([`Registry::others`]), if anywhere.
+    others: Option<Remote>,
     /// The registered policies, in registration order: the one list.
     policies: Vec<PolicyEntry>,
     projectors: Vec<ProjectorEntry>,
@@ -795,25 +797,53 @@ impl Registry {
     /// are read ([`Remote::events`]) and fed
     /// ([`Settings::fed_by`](super::Settings::fed_by)) from there.
     pub fn remote(&mut self, aggregate: &str, remote: Remote) -> Result<&mut Self, Misconfigured> {
-        if remote.limit.is_zero() {
-            let limit = format!("Remote::limit({aggregate})");
-            return Err(Misconfigured::ZeroLimit { limit });
-        }
+        limited(aggregate, &remote)?;
         self.catalog.list_remote(aggregate)?;
         self.remotes.insert(aggregate.to_string(), remote);
         Ok(self)
     }
 
-    /// The process that has `aggregate`'s streams ([`Registry::remote`]);
-    /// `None` for one handled here, or unknown.
+    /// Route every aggregate that is registered nowhere, here or by
+    /// [`Registry::remote`], to `remote`, which finds the process that has it by
+    /// the cover of what it is given. For a program that runs one component alone: a
+    /// policy's description says what it sends, and not to which aggregates. The
+    /// last one given holds.
+    ///
+    /// **Warning:** no name is unknown then. A message for an aggregate that is
+    /// nowhere is not refused as malformed: it goes to `remote`, and what that
+    /// answers decides.
+    pub fn others(&mut self, remote: Remote) -> Result<&mut Self, Misconfigured> {
+        limited("others", &remote)?;
+        self.catalog.others_elsewhere();
+        self.others = Some(remote);
+        Ok(self)
+    }
+
+    /// The process that has `aggregate`'s streams ([`Registry::remote`],
+    /// [`Registry::others`]); `None` for one handled here, or unknown.
     pub(crate) fn elsewhere(&self, aggregate: &str) -> Option<&Remote> {
-        self.remotes.get(aggregate)
+        let other = || {
+            self.others
+                .as_ref()
+                .filter(|_| self.catalog.is_remote(aggregate))
+        };
+        self.remotes.get(aggregate).or_else(other)
     }
 
     /// Where `aggregate`'s events are read, one elsewhere ([`Remote::events`]);
     /// `None` for one handled here, or that is not read.
     pub(crate) fn events_elsewhere(&self, aggregate: &str) -> Option<&dyn DynEventRead> {
         self.elsewhere(aggregate)?.events.as_deref()
+    }
+}
+
+/// Refused where an answer of `remote`, `whose` it is, is waited for no time.
+fn limited(whose: &str, remote: &Remote) -> Result<(), Misconfigured> {
+    match remote.limit.is_zero() {
+        true => Err(Misconfigured::ZeroLimit {
+            limit: format!("Remote::limit({whose})"),
+        }),
+        false => Ok(()),
     }
 }
 

@@ -504,9 +504,11 @@ async fn writes_racing_the_opening_are_sent_from_one_on_in_order() {
     let mut books = served.subscribe(WRITER, to(1)).await.unwrap();
     writer.await.unwrap();
     served.write(1, 1, "last").await;
-    let first = sequences(&mut books, 1).await[0];
-    let got = sequences(&mut books, (40 - first) as usize).await;
-    assert_eq!(got, (first + 1..=40).collect::<Vec<_>>());
+    // The first book may have several events.
+    let mut got = sequences(&mut books, 1).await;
+    let (first, last) = (got[0], got[got.len() - 1]);
+    got.extend(sequences(&mut books, (40 - last) as usize).await);
+    assert_eq!(got, (first..=40).collect::<Vec<_>>());
 }
 
 /// Why: one commit may write several events, and a subscriber keeps no place

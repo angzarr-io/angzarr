@@ -465,7 +465,15 @@ impl Host {
         place: crate::Place,
         time: impl Time + 'static,
     ) -> crate::Attach {
-        crate::Attach::new(name.into(), place, Arc::new(time))
+        crate::Attach::new(Some(name.into()), place, Arc::new(time))
+    }
+
+    /// [`Host::attach`], whichever component the process says it is: for a
+    /// coordinator that has one process beside it and nothing else, so that a name
+    /// would only repeat what the process says. Until its first description is taken
+    /// it is told of by its place; from then on it is held to that name.
+    pub fn attach_any(place: crate::Place, time: impl Time + 'static) -> crate::Attach {
+        crate::Attach::new(None, place, Arc::new(time))
     }
 
     /// The host of one component whose process was attached to, among
