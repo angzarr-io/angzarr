@@ -21,6 +21,12 @@
 //!   exporter the application installs; no SDK and no exporter is linked,
 //!   and it builds for `wasm32-unknown-unknown`. Without it the kernel
 //!   measures through what the host hands it, else nothing.
+//! - `opentelemetry` and `tracing-opentelemetry`, with the `opentelemetry-trace`
+//!   feature (off by default; through angzarr-ports' feature of that name): the
+//!   ready-made [`Settings::traces`], which reads a step's place in its trace and goes
+//!   on from a message's. The steps themselves are `tracing`'s spans ([`trace_steps`]),
+//!   which cost nothing while nobody listens; the subscriber and the exporter are the
+//!   application's.
 //!
 //! Its tests also take rust-support's `test-dir` (a dev-dependency): a
 //! kernel-on-SQLite test's database file lives in a `TestDir` of its own,
@@ -148,6 +154,7 @@ mod suspension;
 mod sync;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
+pub mod trace_steps;
 mod upcast;
 mod upcast_rules;
 mod watched;

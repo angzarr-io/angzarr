@@ -7,6 +7,11 @@
 //! | [`Metrics::causation_depth`] | histogram [`CAUSATION_DEPTH`] | [`AGGREGATE`] | a chain of reactions is stopped at a limit (HANDLER-SEND-003): how near one comes to it shows here first, alertable |
 //! | [`Metrics::publish_failed`] | counter [`PUBLISH_FAILED`] | [`AGGREGATE`], [`REASON`] | a publish of committed events given up is never dead-lettered and loses nothing from the store, but what it carried reaches a subscriber late (with its stream's next event), so only this count shows a broker refusing (the owner's ruling) |
 //! | [`Metrics::relaunch_failed`] | counter [`RELAUNCH_FAILED`] | [`COMPONENT`], [`REASON`] | a child launched again that fails to come up is stopped and launched again after the restart backoff, and no status shows it (angzarr-project's `health.md` §8), so only this count and its log show a child that keeps failing to come back (the owner's ruling) |
+//! | [`Metrics::message_took`] | histogram [`MESSAGE_DURATION`], seconds | [`AGGREGATE`], [`MESSAGE_TYPE`], [`OUTCOME`] | how long commands and facts take: a trace shows one request, this whether all of them grew slow (MANAGE-MEASURE-002) |
+//! | [`Metrics::event_took`] | histogram [`EVENT_DURATION`], seconds | [`HANDLER`], [`OUTCOME`] | how long a handler takes with an event, each try (MANAGE-MEASURE-002) |
+//! | [`Metrics::suspended`] | gauge [`SUSPENDED`], 1 or 0 | [`HANDLER`] | a suspended handler is handed nothing until somebody resumes it, and a missed alert must not hide it (MANAGE-MEASURE-001) |
+//!
+//! No root, id or correlation is in one: each would make a series of its own.
 //!
 //! A type is named by its full protobuf name (`orders.v1.CancelOrder`).
 //!
@@ -27,6 +32,7 @@
 //! [metrics API]: https://github.com/angzarr-io/angzarr/blob/main/docs/prior-art.md#opentelemetry
 
 use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
 
 /// The counter of refusals: one per command refused.
 pub const REFUSALS: &str = "angzarr.refusals";
@@ -54,6 +60,21 @@ pub const COMPONENT: &str = "component";
 /// [`PUBLISH_FAILED`] and [`RELAUNCH_FAILED`] attribute.
 pub const REASON: &str = "reason";
 
+/// The histogram of how long commands and facts took: one for each handled.
+pub const MESSAGE_DURATION: &str = "angzarr.message.duration";
+/// The histogram of how long handlers took with an event: one for each try.
+pub const EVENT_DURATION: &str = "angzarr.event.duration";
+/// The gauge of the suspended handlers.
+pub const SUSPENDED: &str = "angzarr.handler.suspended";
+/// The command's or fact's type, a [`MESSAGE_DURATION`] attribute.
+pub const MESSAGE_TYPE: &str = "message_type";
+/// How it ended, a [`MESSAGE_DURATION`] attribute (as the log's: `accepted`,
+/// `repeated`, `refused`, `sequence_error` or `failed`) and an [`EVENT_DURATION`]
+/// attribute (`handled` or `failed`).
+pub const OUTCOME: &str = "outcome";
+/// The event handler's name, an [`EVENT_DURATION`] and [`SUSPENDED`] attribute.
+pub const HANDLER: &str = "handler";
+
 /// What a runtime measures. Each method records and returns: a measure is
 /// never an error, and never holds up what it measures.
 pub trait Metrics: Send + Sync {
@@ -74,6 +95,16 @@ pub trait Metrics: Send + Sync {
     /// with `reason` (its code), and was stopped; another is launched after
     /// the restart backoff.
     fn relaunch_failed(&self, component: &str, reason: &str);
+
+    /// `aggregate` took `took` with a command or a fact of `message_type`, from being
+    /// taken to being answered, which ended as `outcome`.
+    fn message_took(&self, aggregate: &str, message_type: &str, outcome: &str, took: Duration);
+
+    /// `handler` took `took` with one try of an event, which ended as `outcome`.
+    fn event_took(&self, handler: &str, outcome: &str, took: Duration);
+
+    /// Whether `handler` is suspended, as is known now.
+    fn suspended(&self, handler: &str, suspended: bool);
 }
 
 /// One measure, as a [`Recorder`] keeps it.
@@ -94,6 +125,21 @@ pub enum Measure {
     RelaunchFailed {
         component: String,
         reason: String,
+    },
+    MessageTook {
+        aggregate: String,
+        message_type: String,
+        outcome: String,
+        took: Duration,
+    },
+    EventTook {
+        handler: String,
+        outcome: String,
+        took: Duration,
+    },
+    Suspended {
+        handler: String,
+        suspended: bool,
     },
 }
 
@@ -197,6 +243,30 @@ impl Metrics for Recorder {
             reason: reason.to_string(),
         });
     }
+
+    fn message_took(&self, aggregate: &str, message_type: &str, outcome: &str, took: Duration) {
+        self.keep(Measure::MessageTook {
+            aggregate: aggregate.to_string(),
+            message_type: message_type.to_string(),
+            outcome: outcome.to_string(),
+            took,
+        });
+    }
+
+    fn event_took(&self, handler: &str, outcome: &str, took: Duration) {
+        self.keep(Measure::EventTook {
+            handler: handler.to_string(),
+            outcome: outcome.to_string(),
+            took,
+        });
+    }
+
+    fn suspended(&self, handler: &str, suspended: bool) {
+        self.keep(Measure::Suspended {
+            handler: handler.to_string(),
+            suspended,
+        });
+    }
 }
 
 /// Measures nothing: what a runtime measures through when the application
@@ -212,6 +282,12 @@ impl Metrics for Unmeasured {
     fn publish_failed(&self, _aggregate: &str, _reason: &str) {}
 
     fn relaunch_failed(&self, _component: &str, _reason: &str) {}
+
+    fn message_took(&self, _aggregate: &str, _type: &str, _outcome: &str, _took: Duration) {}
+
+    fn event_took(&self, _handler: &str, _outcome: &str, _took: Duration) {}
+
+    fn suspended(&self, _handler: &str, _suspended: bool) {}
 }
 
 #[cfg(feature = "opentelemetry")]
@@ -221,17 +297,28 @@ pub use otel::{GlobalOpenTelemetry, OpenTelemetry, METER};
 mod otel {
     use std::sync::{Arc, PoisonError, RwLock};
 
-    use opentelemetry::metrics::{Counter, Histogram, Meter, MeterProvider};
+    use std::time::Duration;
+
+    use opentelemetry::metrics::{Counter, Gauge, Histogram, Meter, MeterProvider};
     use opentelemetry::KeyValue;
 
     use super::{
-        Metrics, AGGREGATE, CAUSATION_DEPTH, COMMAND_TYPE, COMPONENT, PUBLISH_FAILED, REASON,
-        REFUSALS, REFUSAL_TYPE, RELAUNCH_FAILED,
+        Metrics, AGGREGATE, CAUSATION_DEPTH, COMMAND_TYPE, COMPONENT, EVENT_DURATION, HANDLER,
+        MESSAGE_DURATION, MESSAGE_TYPE, OUTCOME, PUBLISH_FAILED, REASON, REFUSALS, REFUSAL_TYPE,
+        RELAUNCH_FAILED, SUSPENDED,
     };
 
     /// The name of the meter [`GlobalOpenTelemetry`] takes from the
     /// global provider.
     pub const METER: &str = "angzarr";
+
+    /// The buckets of a duration, in seconds, for a view that sets none: OpenTelemetry's
+    /// own for the durations of HTTP requests, and below them, for a store in the
+    /// process answers within a millisecond. Its defaults are meant for milliseconds.
+    const SECONDS: [f64; 16] = [
+        0.0005, 0.001, 0.005, 0.01, 0.025, 0.05, 0.075, 0.1, 0.25, 0.5, 0.75, 1.0, 2.5, 5.0, 7.5,
+        10.0,
+    ];
 
     /// [`Metrics`] through the `opentelemetry` metrics API: the
     /// instruments, made once on the meter it was given.
@@ -241,6 +328,9 @@ mod otel {
         depth: Histogram<u64>,
         unpublished: Counter<u64>,
         unrelaunched: Counter<u64>,
+        messages: Histogram<f64>,
+        events: Histogram<f64>,
+        suspended: Gauge<u64>,
     }
 
     impl OpenTelemetry {
@@ -266,6 +356,24 @@ mod otel {
                     .with_description(
                         "children launched again that failed to come up, per component and failure code",
                     )
+                    .build(),
+                messages: meter
+                    .f64_histogram(MESSAGE_DURATION)
+                    .with_unit("s")
+                    .with_boundaries(SECONDS.to_vec())
+                    .with_description(
+                        "how long commands and facts took, per aggregate, type and outcome",
+                    )
+                    .build(),
+                events: meter
+                    .f64_histogram(EVENT_DURATION)
+                    .with_unit("s")
+                    .with_boundaries(SECONDS.to_vec())
+                    .with_description("how long one try of an event took, per handler and outcome")
+                    .build(),
+                suspended: meter
+                    .u64_gauge(SUSPENDED)
+                    .with_description("whether the handler is suspended, 1 or 0")
                     .build(),
             }
         }
@@ -305,6 +413,28 @@ mod otel {
                 KeyValue::new(REASON, reason.to_string()),
             ];
             self.unrelaunched.add(1, &attributes);
+        }
+
+        fn message_took(&self, aggregate: &str, message_type: &str, outcome: &str, took: Duration) {
+            let attributes = [
+                KeyValue::new(AGGREGATE, aggregate.to_string()),
+                KeyValue::new(MESSAGE_TYPE, message_type.to_string()),
+                KeyValue::new(OUTCOME, outcome.to_string()),
+            ];
+            self.messages.record(took.as_secs_f64(), &attributes);
+        }
+
+        fn event_took(&self, handler: &str, outcome: &str, took: Duration) {
+            let attributes = [
+                KeyValue::new(HANDLER, handler.to_string()),
+                KeyValue::new(OUTCOME, outcome.to_string()),
+            ];
+            self.events.record(took.as_secs_f64(), &attributes);
+        }
+
+        fn suspended(&self, handler: &str, suspended: bool) {
+            let attributes = [KeyValue::new(HANDLER, handler.to_string())];
+            self.suspended.record(u64::from(suspended), &attributes);
         }
     }
 
@@ -361,6 +491,20 @@ mod otel {
 
         fn relaunch_failed(&self, component: &str, reason: &str) {
             GlobalOpenTelemetry::measure(|on| on.relaunch_failed(component, reason));
+        }
+
+        fn message_took(&self, aggregate: &str, message_type: &str, outcome: &str, took: Duration) {
+            GlobalOpenTelemetry::measure(|on| {
+                on.message_took(aggregate, message_type, outcome, took);
+            });
+        }
+
+        fn event_took(&self, handler: &str, outcome: &str, took: Duration) {
+            GlobalOpenTelemetry::measure(|on| on.event_took(handler, outcome, took));
+        }
+
+        fn suspended(&self, handler: &str, suspended: bool) {
+            GlobalOpenTelemetry::measure(|on| on.suspended(handler, suspended));
         }
     }
 }

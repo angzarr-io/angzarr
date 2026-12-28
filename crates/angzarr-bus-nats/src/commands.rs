@@ -5,7 +5,8 @@
 //!   `<prefix>.<aggregate>.<edition>.<root>.<call>`: the stream's subject
 //!   (`subject.rs`), then the call's name in the service. The time that its
 //!   caller has left is in its header [`TIMEOUT`], as gRPC writes it; without a
-//!   deadline there is none.
+//!   deadline there is none. The trace that he stands in is in the headers of W3C
+//!   Trace Context (`trace.rs`).
 //! - **An answer** has the gRPC status that the call came to in its header
 //!   [`STATUS`]. Under OK it is the call's response, its protobuf; under any
 //!   other the status's details, a `google.rpc.Status`

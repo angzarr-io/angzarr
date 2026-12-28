@@ -28,6 +28,7 @@ use std::time::Duration;
 use angzarr_bus::event_hub::{self, Called, Events, Hub, Parts, StreamKey};
 use angzarr_bus::{Stop, StopHandle};
 use angzarr_ports::runtime_readiness::RuntimeConditions;
+use angzarr_ports::trace::{self, Traces};
 use angzarr_ports::{
     Backoff, BoxFuture, CommitNotify, DeadLetterStore, Follower, MaybeSend, MaybeSync, Purge,
     Spawn, Store, Time, TimeLimit,
@@ -42,6 +43,7 @@ use super::event_handler::{Answered, EventHandler, Telling};
 use super::handle::Kernel;
 use super::misconfigured::Misconfigured;
 use super::registry::Registry;
+use super::trace_steps;
 
 /// How many streams one handler works on at once.
 pub(crate) const INSTANCES: NonZeroUsize = match NonZeroUsize::new(8) {
@@ -105,6 +107,7 @@ struct Running<S: Store + Purge + DeadLetterStore + 'static> {
     hub: Mutex<State<Started<S>>>,
     cutting: StopHandle,
     cut: Stop,
+    traces: Arc<dyn Traces>,
 }
 
 /// Where `H` is.
@@ -124,6 +127,13 @@ impl<S: Store + Purge + DeadLetterStore + 'static> Running<S> {
         }
     }
 
+    /// What `asked` of the hub answers, asked for what a message brought the trace of,
+    /// or else for whoever stands at the present step.
+    fn traced<T>(&self, asked: impl FnOnce() -> T) -> T {
+        let from = trace::taken().or_else(|| trace_steps::present(&*self.traces));
+        trace::within(from, asked)
+    }
+
     /// What whoever waits for it is told once it is cut.
     fn stopped(&self) -> CodedError {
         let component = (reason_args::COMPONENT.to_string(), self.name.clone());
@@ -140,7 +150,7 @@ impl<S: Store + Purge + DeadLetterStore + 'static> Runs for Running<S> {
     fn call(&self, stream: &StreamKey, head: u64, deadline: Deadline) -> Asked {
         let stopped = Err(self.stopped());
         let call = |on: &Started<S>| {
-            let called = on.hub.call(stream, head, deadline);
+            let called = self.traced(|| on.hub.call(stream, head, deadline));
             Some(on.answered((stream, head), called))
         };
         let called = match self.hub(call, None) {
@@ -153,7 +163,7 @@ impl<S: Store + Purge + DeadLetterStore + 'static> Runs for Running<S> {
 
     fn backfill(&self, stream: &StreamKey, sequence: u64) -> Asked {
         let call = |on: &Started<S>| {
-            let called = on.hub.backfill(stream, sequence);
+            let called = self.traced(|| on.hub.backfill(stream, sequence));
             Some(on.answered((stream, sequence.saturating_add(1)), called))
         };
         self.hub(call, None)
@@ -161,7 +171,7 @@ impl<S: Store + Purge + DeadLetterStore + 'static> Runs for Running<S> {
 
     fn put_back(&self, stream: &StreamKey, sequence: u64) -> Asked {
         let call = |on: &Started<S>| {
-            let called = on.hub.put_back(stream, sequence);
+            let called = self.traced(|| on.hub.put_back(stream, sequence));
             Some(on.answered((stream, sequence.saturating_add(1)), called))
         };
         self.hub(call, None)
@@ -312,6 +322,7 @@ impl EventHandlers {
                 hub: Mutex::new(State::Runs(Started { handler, hub })),
                 cutting,
                 cut,
+                traces: Arc::clone(kernel.settings().traced_by()),
             });
             kernel.memory().runs_on_tasks(&name, &runs);
             running.push((name, runs));

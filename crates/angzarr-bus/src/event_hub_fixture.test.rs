@@ -27,6 +27,7 @@ use std::time::Duration;
 
 use angzarr_ports::faulty::FaultyStore;
 use angzarr_ports::memory::MemoryStore;
+use angzarr_ports::trace::TraceContext;
 use angzarr_ports::{
     Backoff, BoxFuture, CommitNotify, CommitSignal, DeadLetterStore, EventStore, FailedEvent,
     Follower, Letter, LetterFailure, Mark, PositionKey, PositionStore, Slice, StoreError,
@@ -197,6 +198,19 @@ impl Disk {
         self.commit_to(&ledger(root), count);
     }
 
+    /// `count` more events on the ledger of `root`, in one commit made in `trace`.
+    pub(crate) fn commit_in(&self, root: u8, count: u64, trace: &str) {
+        let (stream, trace) = (ledger(root), Arc::new(self::trace(trace)));
+        let at = StreamRef::try_from(&stream).expect("a stream");
+        let head = self.head(root);
+        let pages: Vec<EventPage> = (head..head + count).map(event).collect();
+        let write = Write {
+            trace: Some(&trace),
+            ..Write::append(at.aggregate, at, head, &pages)
+        };
+        now(self.plain().write(write)).expect("committed");
+    }
+
     /// `count` more events on `stream`, in one commit.
     pub(crate) fn commit_to(&self, stream: &Cover, count: u64) {
         append_to(self.plain(), stream, count);
@@ -286,6 +300,14 @@ pub(crate) fn append_to(store: &MemoryStore, stream: &Cover, count: u64) {
     let head = head_in(store, stream);
     let pages: Vec<EventPage> = (head..head + count).map(event).collect();
     append_pages(store, stream, &pages);
+}
+
+/// The place in a trace that a test calls `name`.
+pub(crate) fn trace(name: &str) -> TraceContext {
+    TraceContext {
+        traceparent: name.to_string(),
+        tracestate: String::new(),
+    }
 }
 
 /// `pages`, the next of `stream` in `store`, in one commit.
@@ -433,6 +455,8 @@ pub(crate) struct Ledger {
     books: Mutex<Vec<(Cover, Vec<u64>)>>,
     /// Beside each book, whether its first event may have been handed before.
     again: Mutex<Vec<(Cover, bool)>>,
+    /// Each event it was given, and the trace it is handled in.
+    traces: Mutex<Vec<(u64, Option<String>)>>,
     held: Mutex<Vec<(Option<u64>, String, u32)>>,
     seen: Mutex<Vec<(Vec<u8>, Seen)>>,
     script: Mutex<BTreeMap<Vec<u8>, VecDeque<Does>>>,
@@ -460,6 +484,7 @@ impl Ledger {
             disk,
             books: Mutex::default(),
             again: Mutex::default(),
+            traces: Mutex::default(),
             held: Mutex::default(),
             seen: Mutex::default(),
             script: Mutex::default(),
@@ -522,6 +547,11 @@ impl Ledger {
         let again = locked(&self.again);
         let of = again.iter().filter(|(stream, _)| *stream == ledger(root));
         of.map(|(_, again)| *again).collect()
+    }
+
+    /// Each event it was given, in order, and the trace that it is handled in.
+    pub(crate) fn traces(&self) -> Vec<(u64, Option<String>)> {
+        locked(&self.traces).clone()
     }
 
     /// Each time it was told that a stream is held, in order: where it stood,
@@ -697,6 +727,10 @@ impl Handler for Ledger {
             let sequences = book.pages.iter().map(|page| page.plain_sequence());
             locked(&self.books).push((stream.clone(), sequences.collect()));
             locked(&self.again).push((stream.clone(), book.may_be_again()));
+            for sequence in book.pages.iter().map(|page| page.plain_sequence()) {
+                let trace = book.trace(sequence).map(|trace| trace.traceparent.clone());
+                locked(&self.traces).push((sequence, trace));
+            }
             let first = book.pages[0].plain_sequence();
             self.sees(&stream, Seen::Tries(first));
             let how = self.comes_to(&book).await;
@@ -725,6 +759,8 @@ struct Message {
     /// The event it says it is of; none, it says nothing that can be read.
     of: Option<(Cover, u64)>,
     body: Body,
+    /// The trace beside it.
+    trace: Option<TraceContext>,
 }
 
 enum Body {
@@ -751,6 +787,7 @@ impl Message {
                 stream,
                 head: sequence + 1,
                 pages: page.into_iter().collect(),
+                trace: self.trace.clone().map(Arc::new),
                 ticket: Some(number),
             }),
             (event, _) => Brought::Unreadable(Unreadable {
@@ -813,11 +850,22 @@ impl Broker {
         self.put(Some((stream.clone(), sequence)), body)
     }
 
+    /// [`Broker::publish_whole`], the message sent in `trace`.
+    pub(crate) fn publish_in(&self, root: u8, sequence: u64, trace: &str) -> usize {
+        let number = self.publish_whole(root, sequence);
+        locked(&self.mail).messages[number].trace = Some(self::trace(trace));
+        number
+    }
+
     fn put(&self, of: Option<(Cover, u64)>, body: Body) -> usize {
         let (number, waiting) = {
             let mut mail = locked(&self.mail);
             let number = mail.messages.len();
-            mail.messages.push(Message { of, body });
+            mail.messages.push(Message {
+                of,
+                body,
+                trace: None,
+            });
             mail.unsent.push_back(number);
             mail.unanswered.insert(number);
             (number, mail.waiting.take())

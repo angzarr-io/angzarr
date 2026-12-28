@@ -294,6 +294,42 @@ const UNBOUND_HANDLER_KIND: Tag = Tag {
     why: "no step scripts this row's kind of handler for this scenario yet; its row of the kind that one does script is bound",
 };
 
+/// A trace that goes from one program to another.
+const UNBOUND_TRACE_OF_TWO: Tag = Tag {
+    name: "unbound_trace_of_two_programs",
+    why: "no scenario here shows the traces of two programs; held by angzarr-embedded-host's forwarding.test.rs (gRPC, two Apps), angzarr-coordinator-grpc's arrival and subscribe tests and angzarr-bus-nats's tests/it/commands.rs",
+};
+
+/// What business logic traces itself, in a process of its own.
+const UNBOUND_TRACE_OF_A_CHILD: Tag = Tag {
+    name: "unbound_trace_of_a_child",
+    why: "the steps of a child are its own library's to send; that it is told its place, in the headers, is held by angzarr-embedded-host's kernel.test.rs",
+};
+
+/// How long a step took, in a trace.
+const UNBOUND_TRACE_TIMES: Tag = Tag {
+    name: "unbound_trace_times",
+    why: "a tracing system times a step by the machine's own clock, which no scenario makes pass; the step is there, as angzarr-embedded's trace_steps.test.rs holds, and what it takes is measured on the host's (C-2410)",
+};
+
+/// A wait and a handing over that this runtime has none of.
+const NO_SUCH_STEP: Tag = Tag {
+    name: "unsupported_step",
+    why: "embedded has no such step: commands to one stream do not wait for each other but run again when overtaken, and the history goes to a child in the call of its business logic",
+};
+
+/// What a message says, looked for in a trace.
+const UNBOUND_TRACED_CONTENTS: Tag = Tag {
+    name: "unbound_traced_contents",
+    why: "the messages of this runner's scripts say nothing; held by angzarr-embedded's trace_steps.test.rs, whose messages, refusal and failure each quote a number that no step and no measure shows",
+};
+
+/// An application under each platform that there is.
+const UNBOUND_TRACE_PLATFORMS: Tag = Tag {
+    name: "unbound_trace_platforms",
+    why: "its other program is one that no scenario here shows the traces of; held by angzarr-embedded's trace_steps.test.rs (nothing, a listener alone) and angzarr-embedded-host's forwarding.test.rs (OpenTelemetry)",
+};
+
 /// Every tagged scenario, by ID or outline row, in the tier's file order.
 const TAGGED: &[(&str, Tag)] = &[
     // admin.feature
@@ -573,6 +609,25 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0402", NO_QUERY_SNAPSHOT),
     ("C-0404", NO_QUERY_SNAPSHOT),
     ("C-0405", NO_QUERY_SNAPSHOT),
+    // tracing.feature
+    ("C-2400#2", UNBOUND_TRACE_OF_TWO),
+    ("C-2400#3", UNBOUND_TRACE_OF_TWO),
+    ("C-2401#4", PENDING_REMOTE_FEED),
+    ("C-2401#5", PENDING_BROKER_FEED),
+    ("C-2402#2", UNBOUND_TRACE_OF_A_CHILD),
+    ("C-2402#3", UNBOUND_TRACE_OF_A_CHILD),
+    ("C-2403#2", UNBOUND_TRACE_OF_TWO),
+    ("C-2403#3", UNBOUND_TRACE_OF_TWO),
+    ("C-2403#4", UNBOUND_TRACE_OF_TWO),
+    ("C-2406", PENDING_BROKER_FEED),
+    ("C-2407#1", UNBOUND_TRACE_TIMES),
+    ("C-2407#4", NO_SUCH_STEP),
+    ("C-2407#5", UNBOUND_TRACE_TIMES),
+    ("C-2407#6", NO_SUCH_STEP),
+    ("C-2407#7", UNBOUND_TRACE_TIMES),
+    ("C-2407#8", UNBOUND_TRACE_TIMES),
+    ("C-2408", UNBOUND_TRACED_CONTENTS),
+    ("C-2409", UNBOUND_TRACE_PLATFORMS),
     // upcasting.feature
     ("C-0586#4", PARKED),
     ("C-0586#5", PARKED),

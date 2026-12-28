@@ -660,6 +660,7 @@ impl<F: Feed> Feed for Watched<F> {
             stream: notice.stream,
             head: notice.head,
             pages: notice.pages,
+            trace: notice.trace,
             ticket: Some(held),
         }))
     }

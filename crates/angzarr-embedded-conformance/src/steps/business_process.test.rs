@@ -106,7 +106,7 @@ impl Children {
             .map(|(kind, name)| Child::new(dir.path(), *kind, name))
             .collect();
         let logged = Logged::new();
-        let runtime = runtime(2, Some(&logged));
+        let runtime = runtime(2, Some(&logged.dispatch()));
         let (failed, suspended) = Default::default();
         let told = (Arc::clone(&failed), Arc::clone(&suspended));
         let app = runtime.block_on(started(&dir, &children, tries, told));

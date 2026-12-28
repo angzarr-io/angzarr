@@ -157,17 +157,20 @@ mod positions;
 mod publisher;
 mod reader;
 mod roots;
+mod traces;
 
 use std::future::Future;
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use angzarr_ports::trace::{taken, TraceContext};
 use angzarr_ports::{
     Backoff, BoxFuture, EventRead, Follower, Mark, MaybeSend, MaybeSync, Spawn, StoreError, Time,
 };
 use angzarr_proto::v1::{Cover, EventPage};
 use angzarr_proto::CodedError;
+use tracing::Span;
 
 use crate::component::{self, Cancellation, Deadline, Limits, Running};
 use crate::{RetryPolicy, StopHandle};
@@ -180,10 +183,12 @@ pub use feed::{Answer, Brought, Feed, Notice, Prefetch, Unreadable};
 pub use key::StreamKey;
 pub use positions::{positions_of, Positions};
 pub use publisher::Publisher;
+pub use traces::Missed;
 
 use feed::{attached, Taker};
 use reader::{Mail, Reader, Through};
 use roots::Roots;
+use traces::Traces;
 
 /// An event handler as the hub runs it. Its instances share it.
 pub trait Handler: MaybeSend + MaybeSync + 'static {
@@ -209,6 +214,14 @@ pub trait Handler: MaybeSend + MaybeSync + 'static {
     /// [`Book::mark`], or the dead letter of the event it gave up. It never awaits a call that can come back to this
     /// handler ([`Step`](crate::component::Step)).
     fn handle(&self, book: Book) -> BoxFuture<'_, Handled<Self::Answer>>;
+
+    /// The event of `stream` at `sequence` was missed, and is read now: the steps
+    /// begun for that, in `trace`, the one it is handled in if any is known. They
+    /// come back with the event ([`Book::take_step`]). None, unless the handler traces.
+    fn missed(&self, stream: &StreamKey, sequence: u64, trace: Option<&TraceContext>) -> Missed {
+        let _ = (stream, sequence, trace);
+        Missed::default()
+    }
 
     /// `stream` is held for `error`: what the handler needs is away
     /// ([`Handled::Away`]), a read of the hub's own failed, or an event is
@@ -305,6 +318,10 @@ pub struct Book {
     again: bool,
     /// As of [`Book::is_brokered`].
     brokered: bool,
+    /// As of [`Book::trace`].
+    traces: Traces,
+    /// As of [`Book::take_step`].
+    step: Span,
 }
 
 impl Book {
@@ -331,6 +348,20 @@ impl Book {
     /// elsewhere may take.
     pub fn is_brokered(&self) -> bool {
         self.brokered
+    }
+
+    /// The trace that its event at `sequence` is handled in, if any is known: that of
+    /// the message which brought it; of one read from the store, that of what caused it to be
+    /// read, the first event after it or whoever asked for it.
+    pub fn trace(&self, sequence: u64) -> Option<&TraceContext> {
+        self.traces.of(sequence)
+    }
+
+    /// The step begun for its first event before that was read
+    /// ([`Handler::missed`]), once: it ends when whoever took it lets it go. A disabled
+    /// one where none was.
+    pub fn take_step(&mut self) -> Span {
+        std::mem::replace(&mut self.step, Span::none())
     }
 
     /// The step is begun: a caller that leaves from here on ([`Hub::call`]) does
@@ -483,6 +514,12 @@ impl<H: Handler> Hub<H> {
     /// The component's own ([`LocalClient::call`]): the deadline passed, or
     /// the hub stopped.
     ///
+    /// Made [`within`] a trace, as [`Hub::backfill`] and [`Hub::put_back`] too, it has
+    /// the events handled in that which nobody told of in one of their own; an
+    /// operator's, all that it hands.
+    ///
+    /// [`within`]: angzarr_ports::trace::within
+    ///
     /// [`LocalClient::call`]: crate::component::LocalClient::call
     pub fn call(
         &self,
@@ -494,6 +531,7 @@ impl<H: Handler> Hub<H> {
             head,
             only: false,
             goes_on: false,
+            trace: None,
         };
         self.ask(stream, request, deadline)
     }
@@ -546,6 +584,10 @@ impl<H: Handler> Hub<H> {
             let answer = None;
             return Box::pin(std::future::ready(Ok(Called { turned, answer })));
         }
+        let request = Through {
+            trace: taken(),
+            ..request
+        };
         let client = self.running.client();
         client.call(stream.cover().clone(), request, deadline)
     }
@@ -633,6 +675,10 @@ mod copies_tests;
 #[cfg(test)]
 #[path = "event_hub_call.test.rs"]
 mod call_tests;
+
+#[cfg(test)]
+#[path = "event_hub_traces.test.rs"]
+mod traces_tests;
 
 #[cfg(test)]
 #[path = "event_hub_threads.test.rs"]

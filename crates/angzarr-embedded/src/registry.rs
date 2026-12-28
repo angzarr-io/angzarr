@@ -133,10 +133,10 @@ impl PolicyEntry {
         tries: &Attempts<'_>,
     ) -> Result<Reaction, CodedError> {
         let (service, req) = (Arc::clone(&self.service), Arc::clone(req));
-        let reactor = self.reactor.clone();
+        let (reactor, traces) = (self.reactor.clone(), tries.traces());
         let call = || async move {
             if let Some(reactor) = reactor {
-                return reactor.reacted(&req).await;
+                return reactor.reacted(&req, &*traces).await;
             }
             let answer = service.react(&req, Deadline::NONE).await?;
             Ok(Reaction {
@@ -158,7 +158,13 @@ impl PolicyEntry {
         tries: &Attempts<'_>,
     ) -> Result<cpb::HandleRefusalResponse, CodedError> {
         let (service, asked) = (Arc::clone(&self.service), Arc::clone(req));
-        let call = || async move { service.handle_refusal(&asked, Deadline::NONE).await };
+        let (reactor, traces) = (self.reactor.clone(), tries.traces());
+        let call = || async move {
+            match reactor {
+                Some(reactor) => reactor.refused(&asked, &*traces).await,
+                None => service.handle_refusal(&asked, Deadline::NONE).await,
+            }
+        };
         let answered = tries.asked(call).await;
         answered.map_err(|error| {
             let callback = cpb::policy_service_calls::HANDLE_REFUSAL;

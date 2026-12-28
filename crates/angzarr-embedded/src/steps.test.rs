@@ -4,6 +4,7 @@
 //! same functions.
 
 use crate::testing::Ready;
+use angzarr_ports::trace::Untraced;
 use angzarr_proto::v1::{EventPage, Snapshot};
 
 use crate::aggregate::Aggregate;
@@ -114,8 +115,13 @@ impl<D: Aggregate> Prepared<D> {
         sampled: Timestamp,
         registry: &Registry,
     ) -> Result<Vec<angzarr_proto::v1::EventPage>, Failure<Rejected>> {
-        crate::toys::ready(decide(&self.contextual, sampled, registry, None))
-            .map(|decided| decided.pages)
+        crate::toys::ready(decide(
+            &self.contextual,
+            sampled,
+            registry,
+            (None, &Untraced),
+        ))
+        .map(|decided| decided.pages)
     }
 
     pub fn into_stream(self) -> Stream<D> {

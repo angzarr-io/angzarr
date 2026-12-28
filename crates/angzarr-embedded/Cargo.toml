@@ -77,6 +77,10 @@ sqlite = ["dep:angzarr-store-sqlite"]
 # (`Settings::metrics`), else nothing, so a host that brings its own measures
 # (a browser's) links no metrics API.
 opentelemetry = ["angzarr-ports/opentelemetry"]
+# angzarr-ports' `trace::OpenTelemetry`, for a host whose subscriber has the layer of
+# `tracing-opentelemetry` (`Settings::traces`). OFF by default, and no default even when
+# on: the host hands it.
+opentelemetry-trace = ["angzarr-ports/opentelemetry-trace"]
 # The kernel's test support (`angzarr_embedded::testing`), for an
 # application's tests: angzarr-ports' MemoryStore and FaultyStore (its
 # `memory` and `faulty` features), and the pipeline on one stream in memory,
@@ -100,10 +104,16 @@ purge = ["angzarr-ports/purge", "angzarr-store-sqlite?/purge"]
 # angzarr-ports' `contract` is for its `put_snapshot`, which puts a snapshot
 # in a test's store.
 [dev-dependencies]
-angzarr-embedded = { path = ".", features = ["sqlite", "test-support", "purge"] }
+angzarr-embedded = { path = ".", features = ["sqlite", "test-support", "purge", "opentelemetry-trace"] }
 angzarr-ports = { path = "../angzarr-ports", features = ["memory", "faulty", "contract"] }
 angzarr-store-sqlite = { path = "../angzarr-store-sqlite" }
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time", "test-util"] }
+# What an application installs to have its traces (`traced.test.rs`): the kernel's steps
+# are read back as a tracing system is sent them.
+opentelemetry = { workspace = true, features = ["trace"] }
+opentelemetry_sdk = { workspace = true }
+tracing-opentelemetry = { workspace = true }
+tracing-subscriber = { workspace = true }
 # A kernel-on-SQLite test's database file in a directory of its own
 # (`sqlite.test.rs`), removed when its guard drops.
 test-dir.workspace = true

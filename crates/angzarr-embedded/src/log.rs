@@ -20,6 +20,11 @@
 //!   another party's text (`ext_err_txt`) word for word, and so does what a client
 //!   named: a type, an aggregate, an edition, a handler.
 //!
+//!   No line of the log is part of a step of a trace ([`crate::trace_steps`]): a text
+//!   that quotes a message may be in the log, which stays with the application, and not
+//!   in a trace, which goes to a tracing system (MANAGE-TRACE-003). The two are joined
+//!   by the ids that both name.
+//!
 //!   No line is left by a message that never reaches the kernel: one refused at
 //!   the edge (not exposed, not decoded, no longer taken in), and one whose store
 //!   could not be opened.
@@ -166,11 +171,13 @@
 use std::borrow::Cow;
 
 use angzarr_bus::{Failed, Outcome};
+use angzarr_ports::trace::Traces;
 use angzarr_ports::StoreError;
 use angzarr_proto::v1::{fact_page, reason_args as args, AngzarrReason, Cover, EventRef, Uuid};
 use angzarr_proto::Any;
 use angzarr_router::error::{CodedError, PayloadKind};
 use coded_diagnostic::{code, Arg, Diagnostic, Report};
+use tracing::Span;
 
 use super::answer::undeclared;
 use super::catalog::Catalog;
@@ -179,6 +186,7 @@ use super::error::{cover_text, crashed, Failure, KernelError, UpcastError};
 use super::handle::is_mismatch;
 use super::payload::type_name;
 use super::route::{is_handler_fault, Rejected};
+use super::trace_steps;
 
 /// The target of an aggregate's handler that failed for good or crashed: what
 /// became of the message that it failed on.
@@ -317,6 +325,7 @@ pub(crate) fn commutative_accepted(
     let pairs: Vec<String> = pairs.iter().map(|(w, a)| format!("{w}~{a}")).collect();
     tracing::info!(
         target: CONFLICT,
+        parent: None,
         stream = %cover_text(stream),
         mode = "COMMUTATIVE",
         expected,
@@ -509,6 +518,35 @@ fn outside_id(input: &Input) -> Option<Uuid> {
     }
 }
 
+/// How `taken`, of a command or a fact, ended, in the words of [`OUTCOME`], and why it
+/// was not taken: a refusal's type or a failure's code, never a text.
+pub(crate) fn became<T>(
+    arm: Arm,
+    taken: Result<&T, &Failure<Rejected>>,
+    before: impl FnOnce(&T) -> bool,
+) -> (&'static str, Option<String>) {
+    let failure = match taken {
+        Ok(taken) if before(taken) => return ("repeated", None),
+        Ok(_) => return ("accepted", None),
+        Err(failure) => failure,
+    };
+    match failure {
+        Failure::Rejected(refused) if arm == Arm::Command => {
+            let refusal = type_name(&refused.refusal_object().type_url);
+            ("refused", Some(refusal.to_string()))
+        }
+        Failure::Rejected(refused) => (
+            "failed",
+            Some(undeclared(refused.refusal_object()).code().to_string()),
+        ),
+        Failure::Kernel(error) => {
+            let stale = error.code() == AngzarrReason::ExpectedSequenceMismatch.as_str_name();
+            let outcome = if stale { "sequence_error" } else { "failed" };
+            (outcome, Some(error.code().to_string()))
+        }
+    }
+}
+
 /// What the log says of one arrival.
 struct Line<'a> {
     arm: Arm,
@@ -527,6 +565,7 @@ macro_rules! arrived {
     ($level:ident, $target:expr, $line:expr, $component:expr, $said:literal) => {
         tracing::$level!(
             target: $target,
+            parent: None,
             component = $component,
             stream = $line.stream.map(cover_text),
             command_type = $line.type_of(Arm::Command),
@@ -709,6 +748,7 @@ pub(crate) fn fact_not_taken(
     };
     tracing::error!(
         target: FACT,
+        parent: None,
         subscription = %handler,
         event = %format_args!("{}#{sequence}", of(event.stream.as_ref())),
         stream = %of(fact.cover()),
@@ -724,6 +764,7 @@ pub(crate) fn delete_not_sent(delete: &Identified) {
     let reason = angzarr_proto::v1::AngzarrReason::PurgeNotEnabled.as_str_name();
     tracing::warn!(
         target: COMMAND,
+        parent: None,
         stream = %cover_text(delete.cover()),
         command_type = %type_name(&delete.payload().type_url),
         command_id = %delete.command_id(),
@@ -738,6 +779,7 @@ pub(crate) fn ended_with_several(program: &str, streams: &[Cover]) {
     let open: Vec<String> = streams.iter().map(cover_text).collect();
     tracing::error!(
         target: HANDLER,
+        parent: None,
         component = program,
         reason = angzarr_proto::unreachable::BROKEN_OFF,
         stream = open.join(", "),
@@ -751,6 +793,7 @@ pub(crate) fn ended_with_several(program: &str, streams: &[Cover]) {
 pub(crate) fn upcaster_refused(sidecar: &str, aggregate: &str, refusal: &dyn Diagnostic) {
     tracing::error!(
         target: UPCASTER,
+        parent: None,
         sidecar = %sidecar,
         aggregate = %aggregate,
         reason = %refusal.code(),
@@ -769,6 +812,7 @@ pub(crate) fn publish_given_up(
 ) {
     tracing::error!(
         target: PUBLISH,
+        parent: None,
         stream = %cover_text(stream),
         first,
         last,
@@ -784,6 +828,7 @@ pub(crate) fn publish_given_up(
 pub(crate) fn snapshot_left_out(stream: &Cover, refused: &StoreError) {
     tracing::warn!(
         target: STORE,
+        parent: None,
         stream = %cover_text(stream),
         reason = %refused.code(),
         error = %refused,
@@ -796,6 +841,7 @@ pub(crate) fn snapshot_left_out(stream: &Cover, refused: &StoreError) {
 pub(crate) fn snapshot_unread(stream: &Cover, why: &dyn Diagnostic) {
     tracing::warn!(
         target: STORE,
+        parent: None,
         stream = %cover_text(stream),
         reason = %why.code(),
         error = %without_payload(why),
@@ -825,6 +871,7 @@ pub(crate) fn contention(component: &str, refused: &StoreError, lost: Lost) {
     if lost == Lost::GivenUp {
         tracing::error!(
             target: CONTENTION,
+            parent: None,
             component = %component,
             stream = %stream,
             expected,
@@ -837,6 +884,7 @@ pub(crate) fn contention(component: &str, refused: &StoreError, lost: Lost) {
     }
     tracing::warn!(
         target: CONTENTION,
+        parent: None,
         component = %component,
         stream = %stream,
         expected,
@@ -858,12 +906,14 @@ pub(crate) struct Act {
     ended: Vec<(&'static str, usize)>,
     failed: Option<String>,
     told: bool,
+    step: Span,
 }
 
 impl Act {
     /// `act`, asked for `asked`.
-    pub(crate) fn asked(act: &'static str, asked: String) -> Act {
+    pub(crate) fn asked(traces: &dyn Traces, act: &'static str, asked: String) -> Act {
         Act {
+            step: trace_steps::acting(traces, act),
             act,
             asked,
             left: 0,
@@ -871,6 +921,11 @@ impl Act {
             failed: None,
             told: false,
         }
+    }
+
+    /// Its step in a trace, which ends with it.
+    pub(crate) fn step(&self) -> Span {
+        self.step.clone()
     }
 
     /// It has `many` to do.
@@ -900,6 +955,7 @@ impl Act {
         }
         tracing::info!(
             target: ACTS,
+            parent: None,
             act = self.act,
             asked = %self.asked,
             outcome = %self.outcome(),
@@ -968,6 +1024,7 @@ pub(crate) fn store_in_trouble(
 ) {
     tracing::error!(
         target: STORE,
+        parent: None,
         store = %store,
         reason = %reason,
         error = %failure,
@@ -982,6 +1039,7 @@ pub(crate) fn store_in_trouble(
 pub fn child_not_serving(component: &str, failure: &dyn Diagnostic) {
     tracing::error!(
         target: CHILD,
+        parent: None,
         component = %component,
         reason = %failure.code(),
         error = %failure,
@@ -996,6 +1054,7 @@ pub fn child_not_serving(component: &str, failure: &dyn Diagnostic) {
 pub fn child_relaunch_failed(component: &str, failed: u32, failure: &dyn Diagnostic) {
     tracing::error!(
         target: CHILD,
+        parent: None,
         component = %component,
         failed_in_a_row = failed,
         reason = %failure.code(),
@@ -1019,6 +1078,7 @@ pub fn item_failed(failed: &Failed) {
     if level == tracing::Level::ERROR {
         tracing::error!(
             target: BUS,
+            parent: None,
             subscription = %failed.subscription,
             stream = %stream,
             sequence = %sequence,
@@ -1031,6 +1091,7 @@ pub fn item_failed(failed: &Failed) {
     }
     tracing::warn!(
         target: BUS,
+        parent: None,
         subscription = %failed.subscription,
         stream = %stream,
         sequence = %sequence,
@@ -1046,6 +1107,7 @@ pub fn item_failed(failed: &Failed) {
 pub(crate) fn put_back_by_age(handler: &str, stream: &Cover, sequence: u64, outcome: &str) {
     tracing::info!(
         target: BUS,
+        parent: None,
         subscription = %handler,
         stream = %cover_text(stream),
         sequence,
@@ -1059,6 +1121,7 @@ pub(crate) fn put_back_by_age(handler: &str, stream: &Cover, sequence: u64, outc
 pub fn handler_suspended(store: &str, name: &str) {
     tracing::error!(
         target: BUS,
+        parent: None,
         store = %store,
         subscription = %name,
         "a handler failed on too many streams: it is suspended until an operator resumes it",
@@ -1071,6 +1134,7 @@ pub fn handler_suspended(store: &str, name: &str) {
 pub fn child_output_failed(component: &str, output: &str, ext_err_txt: &str) {
     tracing::error!(
         target: CHILD,
+        parent: None,
         component = %component,
         output = %output,
         ext_err_txt = %ext_err_txt,
@@ -1084,6 +1148,7 @@ pub fn child_output_failed(component: &str, output: &str, ext_err_txt: &str) {
 pub fn child_kill_failed(component: &str, ext_err_txt: &str) {
     tracing::error!(
         target: CHILD,
+        parent: None,
         component = %component,
         ext_err_txt = %ext_err_txt,
         "a child's kill failed: it may be left running",

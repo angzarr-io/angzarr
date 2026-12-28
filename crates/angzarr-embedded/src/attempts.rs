@@ -27,17 +27,23 @@
 
 use std::future::Future;
 use std::num::NonZeroU32;
+use std::pin::pin;
+use std::sync::Arc;
 
 use angzarr_bus::{Failed, Lost as _, Outcome, Report};
+use angzarr_ports::trace::{brought, Traces};
 use angzarr_ports::{LetterFailure, MaybeSend, Why};
 use angzarr_proto::v1::{AngzarrReason, Cover, Diagnostic};
 use angzarr_router::error::CodedError;
+use coded_diagnostic::Diagnostic as _;
+use tracing::Instrument as _;
 
 use super::error::{broke_off, crashed, ended, fault_of_kernel, logic_away, KernelError, Recovery};
 use super::event_handler::Telling;
 use super::handle::Kernel;
 use super::open_calls::Step;
 use super::store::StoreError;
+use super::trace_steps::{self, AtHandler};
 use super::watched::watched;
 use crate::DiagnosticToWire as _;
 
@@ -108,6 +114,8 @@ pub(crate) struct Attempts<'a> {
     pub(crate) told: Option<&'a Telling>,
     /// The step they are of, as the calls that are open know it.
     pub(crate) step: &'a Step,
+    /// Its steps in a trace, one for each try.
+    pub(crate) at: &'a AtHandler<'a>,
 }
 
 impl Attempts<'_> {
@@ -138,6 +146,8 @@ impl Attempts<'_> {
         T: MaybeSend + 'static,
         F: Future<Output = Result<T, CodedError>> + MaybeSend + 'static,
     {
+        let place = trace_steps::present(&*self.traces());
+        let call = move || async move { brought(place, pin!(call())).await };
         let call = async { watched(self.kernel.watch(self.handler), self.stream, call).await };
         let (step, calls) = (self.step, self.step.calls());
         calls
@@ -145,11 +155,17 @@ impl Attempts<'_> {
             .await
     }
 
+    /// What says where the present step stands.
+    pub(crate) fn traces(&self) -> Arc<dyn Traces> {
+        Arc::clone(self.kernel.settings().traced_by())
+    }
+
     /// The tries of one call, none made yet.
     pub(crate) fn tries(&self) -> Tries<'_> {
         let memory = self.kernel.memory();
         Tries {
             of: self,
+            of_a_message: false,
             away,
             waited: 0,
             failed: memory.tried(self.handler, self.stream, self.sequence),
@@ -160,6 +176,7 @@ impl Attempts<'_> {
     pub(crate) fn sending(&self) -> Tries<'_> {
         Tries {
             of: self,
+            of_a_message: true,
             away: away_at_target,
             waited: 0,
             failed: None,
@@ -173,7 +190,7 @@ impl Attempts<'_> {
     {
         let mut tries = self.tries();
         loop {
-            match call().await {
+            match call().instrument(self.at.step()).await {
                 Ok(answer) => return Ok(answer),
                 Err(error) => tries.again(error).await?,
             }
@@ -184,6 +201,8 @@ impl Attempts<'_> {
 /// The tries of one call.
 pub(crate) struct Tries<'a> {
     of: &'a Attempts<'a>,
+    /// They are not tries of the event itself.
+    of_a_message: bool,
     /// Whether an error says that what is needed is away.
     away: fn(&KernelError) -> bool,
     /// How often in a row it was.
@@ -201,6 +220,9 @@ impl Tries<'_> {
     /// is needed is still away after as many.
     pub(crate) async fn again(&mut self, error: KernelError) -> Result<(), Ended> {
         let kernel = self.of.kernel;
+        if !self.of_a_message {
+            self.of.at.ended(trace_steps::FAILED, Some(error.code()));
+        }
         if self.of.step.was_beside() && broke_off(&error) {
             // No try of its event, which is given again alone.
             let tried = self.tried(error, None);

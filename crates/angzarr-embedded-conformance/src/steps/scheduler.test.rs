@@ -43,7 +43,7 @@ const LIST: &str = "projector-scheduler-list";
 const DELIVERY: &str = "policy-scheduler-delivery";
 
 /// The fact that an aggregate that takes alarms has a handler for.
-const RECORD_ALARM: &str = "io.angzarr.scheduler.v1.RecordAlarm";
+pub(crate) const RECORD_ALARM: &str = "io.angzarr.scheduler.v1.RecordAlarm";
 
 /// The midnight before the hours that the scenarios name, since the epoch.
 const MIDNIGHT: Duration = Duration::from_secs(1_699_920_000);
@@ -771,7 +771,7 @@ fn passes(w: &mut Coordinator, by: Duration) {
 }
 
 /// The time goes on until `text`.
-fn reaches(w: &mut Coordinator, text: &str) {
+pub(crate) fn reaches(w: &mut Coordinator, text: &str) {
     let at = hour(text);
     while reading(w) < at {
         let left = at - reading(w);
@@ -918,7 +918,7 @@ fn answers(w: &mut Coordinator, name: &str, reaction: Reaction) {
 
 /// Order `order` records OrderPlaced under `correlation`, which the scenario's
 /// policy answers with an alarm for that order.
-async fn placed_under(w: &mut Coordinator, order: &str, correlation: &str) {
+pub(crate) async fn placed_under(w: &mut Coordinator, order: &str, correlation: &str) {
     let target = w.cover("order", order);
     let alarm = ArmAlarm {
         target: Some(target.clone()),
@@ -973,7 +973,7 @@ fn told_of(w: &Coordinator, order: &str, alarm: &str) -> Vec<Told> {
 
 /// Order `order` was given one for `alarm`, which names `text`.
 #[track_caller]
-fn given_once(w: &Coordinator, order: &str, alarm: &str, text: &str) {
+pub(crate) fn given_once(w: &Coordinator, order: &str, alarm: &str, text: &str) {
     let given = told_of(w, order, alarm);
     let times: Vec<_> = given.iter().map(|told| told.at).collect();
     assert_eq!(times, [Some(instant(text))]);

@@ -20,6 +20,10 @@
 //! been taken into it, and the stream is owed that one from then on. So it is one more
 //! entry that can stay on a stream at rest, until the stream has grown that far.
 //!
+//! **The traces of the events** are kept as the events are, but for want of room: an
+//! event that is read stands in the trace of the first that came after it
+//! ([`Causes`]).
+//!
 //! It holds one rule for the messages, [`Answer::Done`]'s: the position past the
 //! event is saved. So while an instance has a stream its messages wait, and how the
 //! turn ended says which are done; a turn that handled nothing sends all of them
@@ -33,11 +37,13 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use angzarr_ports::trace::Causes;
 use angzarr_ports::{tombstone, Touched};
 use angzarr_proto::time::TimeLimit;
 use angzarr_proto::v1::EventPage;
 
 use super::reader::Ended;
+use super::traces::Trace;
 use super::StreamKey;
 use crate::component::Cancellation;
 
@@ -90,6 +96,8 @@ struct Root<T> {
     /// The events that came and that the position, as it was last read, is not
     /// past, by sequence.
     pages: BTreeMap<u64, Arc<EventPage>>,
+    /// The traces that the events came in, from where the handler stands on.
+    causes: Causes,
     /// The highest head an event was written to, as far as was told.
     told: u64,
     /// The same, as far as was told before the step's write began.
@@ -101,6 +109,14 @@ struct Root<T> {
     deleted: Arc<AtomicU64>,
     /// An instance has it.
     running: bool,
+}
+
+impl<T> Root<T> {
+    /// Whether nothing is kept of it, and nobody has it.
+    fn is_empty(&self) -> bool {
+        let kept = self.tickets.is_empty() && self.pages.is_empty() && self.causes.is_empty();
+        kept && !self.running
+    }
 }
 
 /// See the module.
@@ -138,10 +154,12 @@ impl<T> Roots<T> {
     /// after it too.
     pub(super) fn told(&mut self, stream: &StreamKey, touched: &Touched) {
         self.claimed(stream, touched);
-        if touched.pages.is_empty() && !self.roots.contains_key(stream) {
+        let brings = !(touched.pages.is_empty() && touched.causes.is_empty());
+        if !brings && !self.roots.contains_key(stream) {
             return;
         }
         let root = self.root(stream);
+        root.causes.add(&touched.causes);
         if touched.from < touched.head {
             root.told = root.told.max(touched.head);
         }
@@ -226,6 +244,17 @@ impl<T> Roots<T> {
         })
     }
 
+    /// What follows on `stream` up to `end` is handled for who stands in `trace`, as far
+    /// as nobody told of it in one of its own.
+    pub(super) fn goes_on(&mut self, stream: &StreamKey, end: u64, trace: Trace) {
+        if let Some(trace) = trace {
+            let causes = &mut self.root(stream).causes;
+            if causes.end_of(end.saturating_sub(1)) != Some(end) {
+                causes.told(end, trace);
+            }
+        }
+    }
+
     /// Whether a broker brings the events ([`Roots::came`]).
     pub(super) fn is_brokered(&self) -> bool {
         self.brokered
@@ -264,6 +293,15 @@ impl<T> Roots<T> {
         {
             self.handed.remove(stream);
         }
+        if let Some(root) = self.roots.get_mut(stream) {
+            root.causes.passed(position);
+        }
+    }
+
+    /// The traces of `stream`'s events from `position` on, as far as any is known.
+    pub(super) fn causes(&self, stream: &StreamKey) -> Causes {
+        let root = self.roots.get(stream);
+        root.map(|root| root.causes.clone()).unwrap_or_default()
     }
 
     /// The events of `stream` that wait from `next` on, each following the one
@@ -283,7 +321,9 @@ impl<T> Roots<T> {
     /// step's write began: one told of since is nobody's to let go.
     pub(super) fn let_go(&mut self, stream: &StreamKey) -> u64 {
         self.passed(stream, u64::MAX);
-        self.root(stream).before
+        let root = self.root(stream);
+        root.causes.passed(root.before);
+        root.before
     }
 
     /// A broker's message came: `stream` has events up to `head`. Its `ticket` is
@@ -369,6 +409,10 @@ impl<T> Roots<T> {
             self.stands(stream, *next);
         }
         let root = self.root(stream);
+        if matches!(how, Ended::Paused { .. }) {
+            // Once it is resumed the stream's next event has it read.
+            root.causes = Causes::default();
+        }
         let waiting = match how {
             Ended::At { next, .. } => root.tickets.split_off(&(next + 1)),
             Ended::Stopped { .. } | Ended::Paused { .. } | Ended::Away { .. } => BTreeMap::new(),
@@ -392,6 +436,7 @@ impl<T> Roots<T> {
     /// long as the dead letter does. Whether a message waits for a turn.
     pub(super) fn stopped(&mut self, stream: &StreamKey, let_go: &Range<u64>) -> bool {
         self.passed(stream, let_go.end);
+        self.root(stream).causes.passed(let_go.end);
         self.settle(stream);
         self.roots
             .get(stream)
@@ -400,10 +445,7 @@ impl<T> Roots<T> {
 
     /// Forget `stream` if nothing is kept of it.
     fn settle(&mut self, stream: &StreamKey) {
-        let empty = self
-            .roots
-            .get(stream)
-            .is_some_and(|root| root.tickets.is_empty() && root.pages.is_empty() && !root.running);
+        let empty = self.roots.get(stream).is_some_and(Root::is_empty);
         if empty {
             self.roots.remove(stream);
         }
@@ -414,6 +456,7 @@ impl<T> Roots<T> {
         root.or_insert_with(|| Root {
             tickets: BTreeMap::new(),
             pages: BTreeMap::new(),
+            causes: Causes::default(),
             told: 0,
             before: 0,
             writing: Cancellation::default(),

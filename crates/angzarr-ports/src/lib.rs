@@ -71,6 +71,13 @@
 //! and the coordinators measure through it and this crate is one either
 //! may depend on. [`metrics::Recorder`] keeps every measure for a test.
 //!
+//! # Traces
+//!
+//! [`trace::Traces`] is the port through which a step's place in a trace is read
+//! from a message and written to one, beside the metrics and for the same reason.
+//! [`trace::Untraced`] is what a part given none runs on; the feature
+//! `opentelemetry-trace` adds `trace::OpenTelemetry`.
+//!
 //! # Time
 //!
 //! [`Time`] is the host's clock, timer and randomness: every part of
@@ -104,6 +111,7 @@ pub mod dyn_store;
 pub mod metrics;
 pub mod migrate;
 pub mod runtime_readiness;
+pub mod trace;
 
 #[cfg(feature = "contract")]
 pub mod contract;

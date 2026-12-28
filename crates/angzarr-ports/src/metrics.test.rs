@@ -94,6 +94,36 @@ fn a_recorder_counts_each_failed_relaunch_per_component_and_reason() {
     Unmeasured.relaunch_failed("player", "angzarr-embedded-host-not-serving");
 }
 
+/// Why (MANAGE-MEASURE-001 and -002): a test reads back what a runtime measured of how
+/// long things took, and of who is suspended.
+#[test]
+fn a_recorder_keeps_durations_and_suspensions() {
+    let recorder = Recorder::new();
+    let took = Duration::from_millis(3);
+    recorder.message_took("order", "orders.v1.CancelOrder", "accepted", took);
+    recorder.event_took("stock-levels", "failed", took);
+    recorder.suspended("stock-levels", true);
+    let (handler, outcome) = ("stock-levels".to_string(), "failed".to_string());
+    let expected = [
+        Measure::MessageTook {
+            aggregate: "order".to_string(),
+            message_type: "orders.v1.CancelOrder".to_string(),
+            outcome: "accepted".to_string(),
+            took,
+        },
+        Measure::EventTook {
+            handler: handler.clone(),
+            outcome,
+            took,
+        },
+        Measure::Suspended {
+            handler,
+            suspended: true,
+        },
+    ];
+    assert_eq!(recorder.measures(), expected);
+}
+
 #[cfg(feature = "opentelemetry")]
 mod opentelemetry_api {
     use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -133,6 +163,14 @@ mod opentelemetry_api {
         }
     }
 
+    /// A duration's, kept in milliseconds.
+    impl SyncInstrument<f64> for Instrument {
+        fn measure(&self, seconds: f64, attributes: &[KeyValue]) {
+            let millis = (seconds * 1000.0).round() as u64;
+            SyncInstrument::<u64>::measure(self, millis, attributes);
+        }
+    }
+
     impl Taking {
         fn instrument(&self, name: &str) -> Arc<Instrument> {
             Arc::new(Instrument {
@@ -152,6 +190,13 @@ mod opentelemetry_api {
         }
 
         fn u64_histogram(&self, builder: HistogramBuilder<'_, Histogram<u64>>) -> Histogram<u64> {
+            Histogram::new(self.instrument(&builder.name))
+        }
+
+        fn f64_histogram(&self, builder: HistogramBuilder<'_, Histogram<f64>>) -> Histogram<f64> {
+            assert_eq!(builder.unit.as_deref(), Some("s"));
+            let least = builder.boundaries.as_ref().and_then(|all| all.first());
+            assert!(least.is_some_and(|least| *least < 0.01), "for seconds");
             Histogram::new(self.instrument(&builder.name))
         }
 
@@ -340,5 +385,52 @@ mod opentelemetry_api {
             .map(|(name, _, _)| name)
             .collect();
         assert_eq!(names, ["angzarr.refusals"]);
+    }
+
+    /// Why (MANAGE-MEASURE-001 and -002, ruling 625): an operator's alert on what grew
+    /// slow, or on a handler that nobody has resumed, names the measure and its
+    /// attributes. No root or id is among them: each would be a series of its own.
+    #[test]
+    fn opentelemetry_records_durations_and_suspensions_under_the_documented_names() {
+        let took = Duration::from_millis(1500);
+        let measured = |metrics: &dyn Metrics| {
+            metrics.message_took("order", "orders.v1.CancelOrder", "refused", took);
+            metrics.event_took("stock-levels", "handled", took);
+            metrics.suspended("stock-levels", true);
+            metrics.suspended("stock-levels", false);
+        };
+        let named = |name: &str, value, with: &[(&str, &str)]| {
+            let with = with.iter().map(|(key, value)| pair(key, value));
+            (name.to_string(), value, with.collect::<Vec<_>>())
+        };
+        let handler = ("handler", "stock-levels");
+        let expected = [
+            named(
+                "angzarr.message.duration",
+                1500,
+                &[
+                    ("aggregate", "order"),
+                    ("message_type", "orders.v1.CancelOrder"),
+                    ("outcome", "refused"),
+                ],
+            ),
+            named(
+                "angzarr.event.duration",
+                1500,
+                &[handler, ("outcome", "handled")],
+            ),
+            named("angzarr.handler.suspended", 1, &[handler]),
+            named("angzarr.handler.suspended", 0, &[handler]),
+        ];
+        let taking = Taking::default();
+        measured(&OpenTelemetry::of(&taking));
+        assert_eq!(taking.taken(), expected);
+
+        let global = Taking::default();
+        let _held = global_provider();
+        opentelemetry::global::set_meter_provider(global.clone());
+        measured(&GlobalOpenTelemetry);
+        assert_eq!(global.taken(), expected);
+        measured(&Unmeasured);
     }
 }

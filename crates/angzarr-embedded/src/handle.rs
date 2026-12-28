@@ -85,12 +85,14 @@ use super::store::StreamRef;
 use super::store::{Store, StoreError, StorePort};
 use super::stream::Stream;
 use super::sync::{Hearers, Listening, Waited};
+use super::trace_steps::{self, Arriving};
 #[cfg(feature = "opentelemetry")]
 use angzarr_ports::metrics::GlobalOpenTelemetry;
 use angzarr_ports::metrics::Metrics;
 #[cfg(not(feature = "opentelemetry"))]
 use angzarr_ports::metrics::Unmeasured;
 use angzarr_ports::{Backoff, Purge, SignedDuration, Time};
+use tracing::{Instrument as _, Span};
 
 /// The caps the kernel judges by unless told otherwise: the pipeline's
 /// ([`angzarr_coordinator_base::rules`]).
@@ -244,7 +246,9 @@ impl Kernel {
     /// The store port of a call on `store`: where the kernel publishes, and
     /// the state cache it keeps.
     pub(crate) fn port<'s, S>(&'s self, store: &'s S) -> StorePort<'s, S> {
-        StorePort::new(store, self.publishing()).cached(self.cache.as_ref())
+        StorePort::new(store, self.publishing())
+            .cached(self.cache.as_ref())
+            .traced(&**self.settings.traced_by())
     }
 
     /// Which of the snapshots each aggregate's state offers this kernel stores.
@@ -699,19 +703,38 @@ impl Kernel {
         waited: Option<&mut Waited<'_>>,
         arrival: &mut log::Arrival<'_>,
     ) -> Result<Handled, Failure<Rejected>> {
-        let mut port = self.port(store);
-        let port = &mut port;
+        let step = Arriving::of(self, identified);
         let mut run = Run::new(self, now);
-        let mut tries = Tries::default();
-        let origin = loop {
-            let failure = match run.origin(port, identified.clone()).await {
-                Err(failure) => failure,
-                answer => break answer,
-            };
-            if let Err(given_up) = run.again(failure, &mut tries, identified).await {
-                break Err(given_up);
+        // Boxed: with the steps of a trace around each other a caller's future would
+        // nest deeper than the compiler goes by default.
+        let arrived = Box::pin(self.taken_in(store, (identified, &mut run), waited, arrival));
+        let (became, answered) = arrived.instrument(step.step()).await;
+        step.answered(&became);
+        match answered? {
+            Origin::Duplicate(events) | Origin::Forwarded(Forwarded::Duplicate(events)) => {
+                Ok(Handled::Duplicate(events))
             }
-        };
+            Origin::Forwarded(Forwarded::Applied(_)) | Origin::Wrote(_) => {
+                Ok(Handled::Applied(run.recorded))
+            }
+        }
+    }
+
+    /// `identified` handled by `run`, and the handlers that `waited` names waited for:
+    /// what became of it, and its answer.
+    async fn taken_in<S: Store>(
+        &self,
+        store: &S,
+        (identified, run): (&Identified, &mut Run<'_>),
+        waited: Option<&mut Waited<'_>>,
+        arrival: &mut log::Arrival<'_>,
+    ) -> (
+        (&'static str, Option<String>),
+        Result<Origin, Failure<Rejected>>,
+    ) {
+        let origin = run.first(&mut self.port(store), identified).await;
+        let before = |origin: &Origin| origin.taken().before && !run.unsure;
+        let became = log::became(identified.arm(), origin.as_ref(), before);
         // The input's own failure is its caller's, who holds it: answered, and
         // nothing is kept of it.
         match &origin {
@@ -724,26 +747,21 @@ impl Kernel {
             }
             Err(failure) => arrival.not_taken(failure, false),
         }
-        match origin? {
-            Origin::Duplicate(events) => {
-                // A SIMPLE call waits again for the handlers it names;
-                // one past the command's events is handed nothing.
-                self.wait_for_handlers(store, Some(&events), waited).await;
-                Ok(Handled::Duplicate(events))
-            }
-            Origin::Forwarded(Forwarded::Duplicate(events)) => Ok(Handled::Duplicate(events)),
-            Origin::Forwarded(Forwarded::Applied(events)) => {
+        let handled = match &origin {
+            // A SIMPLE call waits again for the handlers it names;
+            // one past the command's events is handed nothing.
+            Ok(Origin::Duplicate(events)) => Some(events),
+            Ok(Origin::Forwarded(Forwarded::Duplicate(_))) | Err(_) => None,
+            Ok(Origin::Forwarded(Forwarded::Applied(events))) => {
                 let left_out = events.cover.is_none();
                 run.recorded.left_out = left_out.then(|| identified.cover().clone());
-                run.answered(events);
-                (self.wait_for_handlers(store, run.recorded.steps.last(), waited)).await;
-                Ok(Handled::Applied(run.recorded))
+                run.answered(events.clone());
+                run.recorded.steps.last()
             }
-            Origin::Wrote(_) => {
-                (self.wait_for_handlers(store, run.recorded.steps.last(), waited)).await;
-                Ok(Handled::Applied(run.recorded))
-            }
-        }
+            Ok(Origin::Wrote(_)) => run.recorded.steps.last(),
+        };
+        self.wait_for_handlers(store, handled, waited).await;
+        (became, origin)
     }
 
     /// The handlers `waited` names, if any, waited for on `book`, what the
@@ -909,6 +927,13 @@ struct Tries {
     races: u32,
 }
 
+impl Tries {
+    /// Which run the next is, from 1.
+    fn run(&self) -> u32 {
+        self.retries.saturating_add(self.races).saturating_add(1)
+    }
+}
+
 /// What became of a handler's message, sent.
 enum Sent {
     /// Its target took it, or had it already.
@@ -951,6 +976,23 @@ impl<'k> Run<'k> {
         }
     }
 
+    /// The originating `command`'s step ([`Run::origin`]), run again as [`Run::again`]
+    /// says.
+    async fn first<S: Store>(
+        &mut self,
+        port: &mut StorePort<'_, S>,
+        command: &Identified,
+    ) -> Result<Origin, Failure<Rejected>> {
+        let mut tries = Tries::default();
+        loop {
+            let failure = match self.origin(port, command.clone(), tries.run()).await {
+                Err(failure) => failure,
+                answer => return answer,
+            };
+            self.again(failure, &mut tries, command).await?;
+        }
+    }
+
     /// [`decide`], measured: the input's causation depth for the aggregate
     /// taking it (how near a chain comes to its limit shows here), and
     /// its refusal per command and refusal type (rule A13: a refusal is an
@@ -974,7 +1016,8 @@ impl<'k> Run<'k> {
         self.kernel
             .measured_by()
             .causation_depth(input.aggregate(), input.depth());
-        let mut decided = decide(&contextual, self.now, registry, watch).await;
+        let by = (watch, &**self.kernel.settings().traced_by());
+        let mut decided = decide(&contextual, self.now, registry, by).await;
         let superseded = contextual.snapshot_superseded(registry)
             && !matches!(&decided, Err(failure) if retried(failure));
         let undecoded = contextual.snapshot_undecoded(&decided);
@@ -983,7 +1026,7 @@ impl<'k> Run<'k> {
         }
         if superseded || undecoded.is_some() {
             contextual = contextual.without_its_snapshot(port).await?;
-            decided = decide(&contextual, self.now, registry, watch).await;
+            decided = decide(&contextual, self.now, registry, by).await;
         }
         if let Err(Failure::Rejected(rejected)) = &decided {
             let command_type = super::payload::type_name(&contextual.current.payload.type_url);
@@ -1062,31 +1105,33 @@ impl<'k> Run<'k> {
     }
 
     /// The originating command's step: load then deduplicate, then
-    /// dispatch through the router and write its events, alone.
+    /// dispatch through the router and write its events, alone. It is its `run`th run.
     async fn origin<S: Store>(
         &mut self,
         port: &mut StorePort<'_, S>,
         identified: Identified,
+        run: u32,
     ) -> Result<Origin, Failure<Rejected>> {
+        let traces = &**self.kernel.settings().traced_by();
         if let Some(remote) = (self.kernel.registry()).elsewhere(identified.aggregate()) {
             let limit = self.kernel.limit_elsewhere(remote);
-            let forwarded = forward(&*remote.coordinator, &identified, limit).await?;
+            let forwarded = forward(&*remote.coordinator, &identified, limit, traces).await?;
             return Ok(Origin::Forwarded(forwarded));
         }
         let cover = identified.cover().clone();
-        let novel = match deduplicate(port, self.kernel.registry(), identified).await? {
+        let step = trace_steps::loading(&identified);
+        let loaded = self.loaded(port, identified).instrument(step.clone());
+        let contextual = match trace_steps::loaded(step, loaded.await)? {
             Deduplicated::Duplicate { events } => return Ok(Origin::Duplicate(*events)),
-            Deduplicated::Novel(novel) => novel,
+            Deduplicated::Novel(contextual) => *contextual,
         };
-        let contextual = load(
-            port,
-            *novel,
-            self.kernel.registry(),
-            self.kernel.window_capped_at(),
-        )
-        .await?;
         let head = contextual.head();
-        let (contextual, decided) = self.decided(port, contextual).await?;
+        let step = trace_steps::deciding(&contextual.command, run);
+        let arm = contextual.command.arm();
+        let decided = self.decided(port, contextual).instrument(step.clone());
+        let decided = decided.await;
+        trace_steps::decided(step, &log::became(arm, decided.as_ref(), |_| false));
+        let (contextual, decided) = decided?;
         let (pages, history) = (decided.pages, decided.history);
         if !pages.is_empty() {
             let state = (self.kernel.snapshots()).judged(
@@ -1106,6 +1151,22 @@ impl<'k> Run<'k> {
         let recorded = (last > head).then(|| (head, last - 1));
         self.record(cover, head, pages);
         Ok(Origin::Wrote(recorded))
+    }
+
+    /// `command`'s stream loaded, deduplicated and admitted: what it is decided on, or
+    /// the events that it recorded before.
+    async fn loaded<S: Store>(
+        &self,
+        port: &mut StorePort<'_, S>,
+        command: Identified,
+    ) -> Result<Deduplicated<Contextual>, Failure<Rejected>> {
+        let registry = self.kernel.registry();
+        let novel = match deduplicate(port, registry, command).await? {
+            Deduplicated::Duplicate { events } => return Ok(Deduplicated::Duplicate { events }),
+            Deduplicated::Novel(novel) => novel,
+        };
+        let contextual = load(port, *novel, registry, self.kernel.window_capped_at());
+        Ok(Deduplicated::Novel(Box::new(contextual.await?)))
     }
 
     /// `due`, the messages of `turn`'s event, each sent as a step of its own
@@ -1263,7 +1324,8 @@ impl<'k> Run<'k> {
     ) -> Result<Sent, Ended> {
         let mut tries = turn.tries.sending();
         loop {
-            match self.sent(port, turn, message).await {
+            let sent = self.sent(port, turn, message);
+            match sent.instrument(turn.tries.at.step()).await {
                 Ok(sent) => return Ok(sent),
                 Err(error) => tries.again(error).await?,
             }
@@ -1334,7 +1396,7 @@ impl<'k> Run<'k> {
         };
         let stepped = match unlisted {
             Ok(true) => return Ok(self.passed_over(delivered, arrival)),
-            Ok(false) => self.step(port, delivered).await,
+            Ok(false) => self.sent_on(port, delivered).await,
             Err(error) => Err(Failure::Kernel(error)),
         };
         let failure = match stepped {
@@ -1468,6 +1530,31 @@ impl<'k> Run<'k> {
         within.map_err(|past| KernelError::Router(route::verdict(past)))
     }
 
+    /// [`Run::step`] of `message`, a handler's, in the step of its sending, and in that,
+    /// where its aggregate is here, the step of what it comes to there.
+    async fn sent_on<S: Store>(
+        &mut self,
+        port: &mut StorePort<'_, S>,
+        message: &Identified,
+    ) -> Result<log::Taken, Failure<Rejected>> {
+        let kernel = self.kernel;
+        let sending = trace_steps::sending(&**kernel.settings().traced_by(), message);
+        let handled = async {
+            let elsewhere = kernel.registry().catalog().is_remote(message.aggregate());
+            let arriving = (!elsewhere).then(|| Arriving::of(kernel, message));
+            let step = arriving.as_ref().map_or_else(Span::none, Arriving::step);
+            let taken = self.step(port, message).instrument(step).await;
+            let became = log::became(message.arm(), taken.as_ref(), |taken| taken.before);
+            if let Some(arriving) = arriving {
+                arriving.answered(&became);
+            }
+            (became, taken)
+        };
+        let ((outcome, why), taken) = handled.instrument(sending.clone()).await;
+        trace_steps::ended(&sending, outcome, why.as_deref());
+        taken
+    }
+
     /// `command`, a handler's message, as a step of its own, as
     /// [`Run::attempt`] runs it, run again while it loses the race at its
     /// write, to its cap.
@@ -1478,7 +1565,7 @@ impl<'k> Run<'k> {
     ) -> Result<log::Taken, Failure<Rejected>> {
         let mut tries = Tries::default();
         loop {
-            let failure = match self.attempt(port, command.clone()).await {
+            let failure = match self.attempt(port, command.clone(), tries.run()).await {
                 Err(failure) => failure,
                 taken => return taken,
             };
@@ -1498,8 +1585,9 @@ impl<'k> Run<'k> {
         &mut self,
         port: &mut StorePort<'_, S>,
         command: Identified,
+        run: u32,
     ) -> Result<log::Taken, Failure<Rejected>> {
-        let origin = self.origin(port, command).await?;
+        let origin = self.origin(port, command, run).await?;
         let taken = origin.taken();
         self.hear_recorded(&origin);
         if let Origin::Forwarded(Forwarded::Applied(events)) = origin {

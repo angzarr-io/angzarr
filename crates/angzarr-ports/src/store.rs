@@ -33,6 +33,7 @@ use crate::runtime_store::Suspended;
 use crate::send::{MaybeSend, MaybeSync};
 use crate::stream::{Head, PositionKey, Slice, StreamRef};
 use crate::time::{Timestamp, WireTime};
+use crate::trace::TraceContext;
 
 // =================================================================== write
 
@@ -68,6 +69,9 @@ pub struct Write<'a> {
     /// letters (no [`DeadLetterStore`]) lands the rest of the write and drops
     /// it: the writer has it already.
     pub failure: Option<FailedEvent<'a>>,
+    /// The step's place in a trace, for the followers told of its events
+    /// ([`Touched::causes`](crate::Touched::causes)). It is not saved.
+    pub trace: Option<&'a Arc<TraceContext>>,
 }
 
 /// A write's owner failed on the event at `position` of `stream`, where it
@@ -153,6 +157,7 @@ impl<'a> Write<'a> {
             events: None,
             marks: &[],
             failure: None,
+            trace: None,
         }
     }
 
@@ -469,7 +474,9 @@ impl<T: Store + ?Sized> Store for Arc<T> {
 /// Answers how many events it removed (a tombstone is no event: a purge of
 /// a stream with nothing after its last tombstone answers 0 and changes
 /// nothing, a dead letter about that tombstone included). The tombstone carries `meta`, the delete's own, and its command
-/// id is found on the stream, as any event's is.
+/// id is found on the stream, as any event's is. The followers told of the tombstone
+/// are told of the trace beside this call too ([`taken`](crate::trace::taken)), which is
+/// not saved.
 pub trait Purge: MaybeSend + MaybeSync {
     fn purge(
         &self,

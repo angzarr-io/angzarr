@@ -68,7 +68,7 @@ impl StoreEach {
         let sent = aggregates.iter().map(|of| (*of, "RecordNoted"));
         sent.for_each(|(of, command)| w.business(of).sent(command));
         let registry = w.registry();
-        let runtime = hosted::runtime(2, Some(&w.logged));
+        let runtime = hosted::runtime(2, Some(&w.listener()));
         let dir = TestDir::new("angzarr-conformance-store-each");
         let stores = aggregates.iter().map(|aggregate| {
             let file = dir.path().join(format!("{aggregate}.db"));
