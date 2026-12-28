@@ -187,6 +187,17 @@ impl Causes {
         self.by_head.insert(end, Arc::default());
     }
 
+    /// `others` too, of what came after the events up to `head`, which were told of: one
+    /// of those that came in no trace was not missed, so it stands in an empty one, and
+    /// not in that of what came after it.
+    pub fn add_after(&mut self, head: u64, others: &Causes) {
+        let untraced = head > 0 && self.of(head - 1).is_none();
+        if untraced && !others.is_empty() {
+            self.told(head, Arc::default());
+        }
+        self.add(others);
+    }
+
     /// `others` too.
     pub fn add(&mut self, others: &Causes) {
         for (head, trace) in &others.by_head {

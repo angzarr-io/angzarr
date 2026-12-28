@@ -166,13 +166,16 @@ impl Following {
             if self.only.as_ref().is_some_and(|wanted| !wanted(stream)) {
                 continue;
             }
+            let before = self.behind.get(stream).map(|behind| &behind.written);
+            let before = before.filter(|written| !written.is_empty());
+            let before = before.map_or(0, |written| written.end);
             let behind = (self.behind.entry(stream.clone())).or_insert_with(|| Behind {
                 written: *from..*head,
                 pages: BTreeMap::new(),
                 causes: Causes::default(),
             });
-            behind.causes.add(causes);
             let written = behind.written.clone();
+            behind.causes.add_after(before, causes);
             behind.written = written.start.min(*from)..written.end.max(*head);
             for page in pages {
                 if tombstone::is(page) {

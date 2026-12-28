@@ -159,7 +159,9 @@ impl<T> Roots<T> {
             return;
         }
         let root = self.root(stream);
-        root.causes.add(&touched.causes);
+        let waiting = root.pages.last_key_value();
+        let waiting = waiting.map_or(0, |(sequence, _)| sequence + 1);
+        root.causes.add_after(waiting, &touched.causes);
         if touched.from < touched.head {
             root.told = root.told.max(touched.head);
         }
@@ -409,6 +411,10 @@ impl<T> Roots<T> {
             self.stands(stream, *next);
         }
         let root = self.root(stream);
+        if matches!(how, Ended::Paused { .. }) {
+            // Once it is resumed the stream's next event has it read.
+            root.causes = Causes::default();
+        }
         let waiting = match how {
             Ended::At { next, .. } => root.tickets.split_off(&(next + 1)),
             Ended::Stopped { .. } | Ended::Paused { .. } | Ended::Away { .. } => BTreeMap::new(),

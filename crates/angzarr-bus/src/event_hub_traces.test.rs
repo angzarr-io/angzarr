@@ -164,6 +164,31 @@ fn an_event_whose_trace_was_not_kept_is_in_no_other_requests() {
     }
 }
 
+/// Why (MANAGE-TRACE-001): an event recorded in no trace was not missed: it was told
+/// of, and waits. One that comes after it in a trace is another request's, which had
+/// nothing to do with it, told of with it or later.
+#[test]
+fn an_event_that_came_in_no_trace_is_not_in_that_of_the_next() {
+    for told_of_together in [false, true] {
+        let mut world = World::one_a_call();
+        let _hub = world.start(1);
+        let open = world.ledger.waits_on(2);
+        world.disk.commit(2, 1);
+        world.run();
+        world.disk.commit(1, 2);
+        if !told_of_together {
+            world.run();
+        }
+        world.disk.commit_in(1, 1, "later");
+        drop(open);
+        world.run();
+        let traces = world.ledger.traces().split_off(1);
+        let empty = |sequence| in_trace(sequence, "");
+        let want = [empty(0), empty(1), in_trace(2, "later")];
+        assert_eq!(traces, want, "together: {told_of_together}");
+    }
+}
+
 /// Why: the traces kept are of what waits. Were those of handled events counted, a
 /// stream that never waits would have its later events begin traces of their own.
 #[test]

@@ -201,6 +201,20 @@ fn what_is_let_go_leaves_no_event_and_says_how_far_it_went() {
     assert!(roots.roots.is_empty());
 }
 
+/// Why: a suspension can last for months, and each stream told of meanwhile by a notice
+/// that brings no event but a trace would keep an entry until it ends.
+#[test]
+fn a_stream_of_a_suspended_handler_leaves_nothing() {
+    let mut roots: Roots<char> = Roots::new();
+    let mut touched = [Touched::at(ledger(1), 3)];
+    Touched::within(&mut touched, Some(&Arc::new(trace("a commit's"))));
+    roots.told(&key(1), &touched[0]);
+    roots.begin(&key(1));
+    roots.let_go(&key(1));
+    roots.end(&key(1), &Ended::Paused { at: 0 }, NOW, LATER);
+    assert!(roots.roots.is_empty());
+}
+
 /// Why: a purge's tombstone stands for every event before it. Those that wait
 /// are deleted: given, a handler would do what it was told to forget.
 #[test]
