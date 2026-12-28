@@ -248,6 +248,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "angzarr-component-serve"
+version = "0.1.0"
+dependencies = [
+ "angzarr-coordinator-grpc",
+ "angzarr-embedded",
+ "angzarr-embedded-host",
+ "angzarr-proto-component",
+ "coded-diagnostic",
+ "test-dir",
+ "tokio",
+]
+
+[[package]]
+name = "angzarr-component-serve-app"
+version = "0.0.0"
+dependencies = [
+ "angzarr-build",
+ "angzarr-component-serve",
+ "angzarr-embedded",
+ "angzarr-embedded-host",
+ "libc",
+ "prost",
+ "test-dir",
+ "tokio",
+ "tonic",
+]
+
+[[package]]
 name = "angzarr-coordinator"
 version = "0.1.0"
 dependencies = [

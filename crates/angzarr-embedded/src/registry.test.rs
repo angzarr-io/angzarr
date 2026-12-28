@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use super::{Attempts, PolicyEntry};
+use super::{Attempts, Logic, PolicyEntry};
 use crate::angzarr_router::error::CodedError;
 use crate::angzarr_router::send::BoxFuture;
 use crate::angzarr_router::Deadline;
@@ -666,6 +666,63 @@ fn a_component_of_a_name_another_kind_of_component_holds_is_refused() {
         let others = others_after(first);
         assert_eq!(others, [refused(), refused()], "after {first}");
     }
+}
+
+/// What `registry` holds, and the kind of its logic where it can be served
+/// alone.
+fn alone(registry: &Registry) -> (Vec<&str>, Option<&'static str>) {
+    let names = registry.descriptors().iter().map(|one| one.name.as_str());
+    let kind = registry.logic().map(|logic| match logic {
+        Logic::Aggregate(_) => "aggregate",
+        Logic::Policy(_) => "policy",
+        Logic::Projector(_) => "projector",
+    });
+    (names.collect(), kind)
+}
+
+/// A program that holds one component serves its logic: its own kind's, found
+/// by no name.
+///
+/// Why: served as another kind, or not at all, the component would be asked
+/// calls that it does not answer.
+#[test]
+fn one_component_alone_is_its_kinds_logic() {
+    for kind in KINDS {
+        let mut registry = Registry::new();
+        register_named(&mut registry, kind).unwrap();
+        assert_eq!(alone(&registry), (vec!["reader"], Some(kind)));
+    }
+}
+
+/// None, several, and an aggregate whose old events something
+/// upcasts are no logic to serve alone; every descriptor is there all the same.
+///
+/// Why: what is served alone is all that its coordinator is told of, so what
+/// the rest needs would be missing in silence.
+#[test]
+fn no_other_registry_is_one_components_logic() {
+    let mut registry = Registry::new();
+    assert_eq!(alone(&registry), (vec![], None));
+    register_named(&mut registry, "aggregate").unwrap();
+    registry
+        .upcast_with("reader", Upcaster::new("u", "reader"))
+        .unwrap();
+    assert_eq!(alone(&registry), (vec!["reader"], None), "upcast");
+    registry.dispatch_policy(policy_named("audit")).unwrap();
+    assert_eq!(alone(&registry), (vec!["reader", "audit"], None));
+}
+
+/// A component refused leaves no descriptor.
+///
+/// Why: it would count as a second one, and a program of one be refused.
+#[test]
+fn a_refused_component_leaves_no_descriptor() {
+    let mut registry = Registry::new();
+    register_named(&mut registry, "aggregate").unwrap();
+    for kind in KINDS {
+        register_named(&mut registry, kind).unwrap_err();
+    }
+    assert_eq!(alone(&registry), (vec!["reader"], Some("aggregate")));
 }
 
 /// Readers of distinct names are each registered: the check refuses a

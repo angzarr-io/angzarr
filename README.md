@@ -59,6 +59,8 @@ fields, the `LICENSE-*` files and this table to it.
 | `angzarr-store-postgres` | Postgres adapter of the storage ports, the distributed runtime's event store |
 | `sqlite-store-opener` | places and opens a project's SQLite event store under a caller-chosen file name |
 | `angzarr-embedded` | the in-process runtime (kernel) |
+| `angzarr-component-serve` | serves one component from a business program of its own, to the coordinator beside it |
+| `angzarr-component-serve-app` | test-only: the example shop, whose four components are a program each |
 | `angzarr-embedded-serve` | serves an embedded kernel over the coordinator edges |
 | `angzarr-embedded-host` | hosts remote components as child processes |
 | `angzarr-embedded-host-config` | the schema and loader of angzarr.yaml |
@@ -177,7 +179,9 @@ Components spread over machines, each beside a coordinator of its own, are
 planned ([Where it runs](docs/high-level-design.md#where-it-runs)). Parts of it
 are here already: the coordinators' gRPC server (`angzarr-coordinator-grpc`), the
 NATS adapter (`angzarr-bus-nats`) and the client that reads another program's
-store (`angzarr-store-remote`). An earlier runtime, on another design, is kept in
+store (`angzarr-store-remote`), and what a business program's `main` calls to serve
+one component to its coordinator (`angzarr-component-serve`; an example of four such
+programs is `crates/angzarr-component-serve-app`). An earlier runtime, on another design, is kept in
 the archive under the tag
 [`distributed-runtime-final`](https://github.com/angzarr-io/angzarr-legacy/tree/distributed-runtime-final).
 

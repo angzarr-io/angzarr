@@ -1,0 +1,121 @@
+syntax = "proto3";
+
+// A shop: an order asks for stock, which is reserved, or refused where there is
+// too little, and the order is told so.
+package shop.v1;
+
+import "io/angzarr/v1/options.proto";
+
+message Order {
+  option (io.angzarr.v1.component) = {
+    component_name: "order"
+    aggregate: {aggregate: "order"}
+  };
+  message Takes {
+    PlaceOrder place_order = 1;
+    RecordShortage record_shortage = 2;
+  }
+}
+
+message PlaceOrder {
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    OrderPlaced order_placed = 1;
+  }
+
+  string item = 1;
+  uint32 quantity = 2;
+}
+
+message OrderPlaced {
+  string item = 1;
+  uint32 quantity = 2;
+}
+
+// The stock had too little for the order.
+message RecordShortage {
+  option (io.angzarr.v1.fact) = {};
+  message Emits {
+    OrderShort order_short = 1;
+  }
+
+  uint32 left = 1;
+}
+
+message OrderShort {
+  uint32 left = 1;
+}
+
+// The stock of one item, whose stream is the item's.
+message Stock {
+  option (io.angzarr.v1.component) = {
+    component_name: "stock"
+    aggregate: {aggregate: "stock"}
+  };
+  message Takes {
+    ReceiveStock receive_stock = 1;
+    ReserveStock reserve_stock = 2;
+  }
+}
+
+message ReceiveStock {
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    StockReceived stock_received = 1;
+  }
+
+  string item = 1 [(io.angzarr.v1.root) = true];
+  uint32 quantity = 2;
+}
+
+message StockReceived {
+  uint32 quantity = 1;
+}
+
+message ReserveStock {
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    StockReserved stock_reserved = 1;
+  }
+  message Refuses {
+    TooLittle too_little = 1;
+  }
+
+  string item = 1 [(io.angzarr.v1.root) = true];
+  uint32 quantity = 2;
+}
+
+message TooLittle {
+  uint32 left = 1;
+}
+
+message StockReserved {
+  string item = 1;
+  uint32 quantity = 2;
+}
+
+// An order placed reserves its stock; a refusal is recorded on the order.
+message Reservation {
+  option (io.angzarr.v1.component) = {
+    component_name: "policy-order-stock"
+    policy: {}
+  };
+  message Follows {
+    OrderPlaced order_placed = 1;
+  }
+  message Sends {
+    ReserveStock reserve_stock = 1;
+    RecordShortage record_shortage = 2;
+  }
+}
+
+// A line for each reservation.
+message Reservations {
+  option (io.angzarr.v1.component) = {
+    component_name: "projector-stock-reservations"
+    projector: {}
+  };
+  message Follows {
+    StockReserved stock_reserved = 1;
+  }
+}

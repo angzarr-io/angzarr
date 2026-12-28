@@ -611,6 +611,19 @@ fn a_stop_ends_the_wait_of_a_fact_that_is_to_be_tried_again() {
     assert_eq!(db.lock().unwrap().held, Some(2));
 }
 
+/// WHY: an ingester is served by no program alone yet: a program told that it
+/// is one component would serve a feed that no coordinator reads.
+#[test]
+fn an_ingester_alone_is_no_logic_to_serve() {
+    let mut registry = Registry::new();
+    let descriptor = ingester_descriptor(INGESTER, &[]);
+    let ingester = Payments { db: Arc::default() };
+    let added = registry.described_ingester(descriptor.clone(), ingester);
+    added.expect("registered");
+    assert_eq!(registry.descriptors(), [descriptor]);
+    assert!(registry.logic().is_none());
+}
+
 /// WHY: an ingester's sends are the whole set of facts it may record
 /// (decision 14.126's rule, an ingester's by decision 14.173): one its
 /// sends do not list is its bug, ANGZARR_REASON_UNDECLARED_OUTPUT, never
