@@ -2,6 +2,7 @@
 //! its tasks run by the check and gone with it; all of them share one store, which has
 //! the events, the handler's positions and its dead letters.
 
+use std::collections::HashSet;
 use std::convert::Infallible;
 use std::future::{poll_fn, Future};
 use std::num::{NonZeroU32, NonZeroUsize};
@@ -19,12 +20,15 @@ use angzarr_proto::google::rpc::Code;
 use angzarr_proto::v1::{ComponentKind, Cover, Diagnostic, EventPage};
 use angzarr_proto::CodedError;
 
-use super::{event, ledger, soon, stream_of, Broker, AGGREGATE, NEWER, SHARED_OUT};
+use super::{event, ledger, soon, stream_of, Broker, AGGREGATE, LONG, NEWER, SHARED_OUT};
 use crate::event_hub::{
     positions_of, start, Answer, Book, Brought, Events, Feed, Handled, Handler, Hub, Notice, Parts,
     Prefetch, StreamKey, Unreadable,
 };
 use crate::Scope;
+
+/// How long a stream that is held waits, where a check sees it go on.
+const SHORT: SignedDuration = SignedDuration::from_secs(1);
 
 /// The handler's name.
 const HANDLER: &str = "projector-ledger-noted";
@@ -64,6 +68,8 @@ struct Told {
     /// How many messages it was brought, and how many of them it answered done.
     brought: AtomicU32,
     done: AtomicU32,
+    /// The streams that it was brought an event of.
+    streams: Mutex<HashSet<StreamKey>>,
 }
 
 impl Told {
@@ -183,7 +189,10 @@ impl<F: Feed> Feed for Counted<F> {
         let brought = self.feed.next().await?;
         self.told.brought.fetch_add(1, Ordering::SeqCst);
         let ticket = match &brought {
-            Brought::Notice(Notice { ticket, .. }) => ticket.as_ref(),
+            Brought::Notice(Notice { ticket, stream, .. }) => {
+                locked(&self.told.streams).insert(stream.clone());
+                ticket.as_ref()
+            }
             Brought::Unreadable(Unreadable { ticket, .. }) => Some(ticket),
         };
         assert!(ticket.is_some(), "a broker expects an answer");
@@ -248,12 +257,13 @@ struct World<B> {
 }
 
 impl<B: Broker> World<B> {
-    fn new(broker: B) -> World<B> {
+    async fn new(mut broker: B, delay: SignedDuration) -> World<B> {
+        broker.made(delay).await;
         World {
             broker,
             store: Arc::new(MemoryStore::new()),
             head: 0,
-            delay: SignedDuration::from_secs(1),
+            delay,
         }
     }
 
@@ -264,6 +274,11 @@ impl<B: Broker> World<B> {
 
     /// The same, of a release that reads `scope`.
     async fn reading(&self, scope: Scope, does: Does) -> Copy {
+        self.holding(Prefetch::default(), scope, does).await
+    }
+
+    /// The same, which holds at most `prefetch` messages.
+    async fn holding(&self, prefetch: Prefetch, scope: Scope, does: Does) -> Copy {
         let store = &self.store;
         let told = Arc::new(Told {
             store: Arc::clone(store),
@@ -273,6 +288,7 @@ impl<B: Broker> World<B> {
             looked: AtomicU32::default(),
             brought: AtomicU32::default(),
             done: AtomicU32::default(),
+            streams: Mutex::default(),
         });
         let parts = Parts {
             handler: Arc::new(Noted {
@@ -293,7 +309,7 @@ impl<B: Broker> World<B> {
         let tasks = Arc::new(Tasks::default());
         let hub = start(HANDLER, parts, &*tasks, self.broker.time());
         let attached = hub.attach(Counted {
-            feed: self.broker.copy(&scope, Prefetch::default()).await,
+            feed: self.broker.copy(&scope, prefetch).await,
             told: Arc::clone(&told),
         });
         tasks.spawn(Box::pin(async move {
@@ -303,6 +319,18 @@ impl<B: Broker> World<B> {
             told,
             tasks,
             _hub: hub,
+        }
+    }
+
+    /// The first event of the ledger of `root`, committed, and put on the broker as often
+    /// as `times` says.
+    async fn begin(&self, root: u8, times: usize) {
+        let stream = StreamKey::try_from(&ledger(root)).expect("a stream");
+        let pages = [event(0)];
+        let write = Write::append(AGGREGATE, stream.at(), 0, &pages);
+        self.store.write(write).await.expect("committed");
+        for _ in 0..times {
+            self.broker.publish(&ledger(root), &pages[0]).await;
         }
     }
 
@@ -397,7 +425,7 @@ fn in_memory<T>(future: impl Future<Output = T>) -> T {
 /// and is not handled. The broker brings it again, and that is all it takes for it to
 /// be handled once what was wrong is mended: no later event, and no person.
 pub async fn an_event_that_failed_is_handled_when_the_broker_brings_it_again(broker: impl Broker) {
-    let mut world = World::new(broker);
+    let mut world = World::new(broker, SHORT).await;
     let copy = world.copy(Does::Fails).await;
     world.publish().await;
     world
@@ -414,7 +442,7 @@ pub async fn an_event_that_failed_is_handled_when_the_broker_brings_it_again(bro
 /// Why (C-1476): the broker keeps the events of a suspended stream, and brings them
 /// once it goes on, with no later event.
 pub async fn a_suspended_streams_event_is_handled_once_it_goes_on(broker: impl Broker) {
-    let mut world = World::new(broker);
+    let mut world = World::new(broker, SHORT).await;
     let copy = world.copy(Does::Handles).await;
     copy.told.paused.store(true, Ordering::SeqCst);
     world.publish().await;
@@ -434,8 +462,7 @@ pub async fn a_suspended_streams_event_is_handled_once_it_goes_on(broker: impl B
 pub async fn streams_that_are_held_leave_room_for_another(broker: impl Broker) {
     const MISSING: u8 = 103;
     const EACH: u64 = 300;
-    let mut world = World::new(broker);
-    world.delay = SignedDuration::from_hours(1);
+    let mut world = World::new(broker, LONG).await;
     let stopped = StreamKey::try_from(&ledger(STOPPED)).expect("a stream");
     let pages: Vec<EventPage> = (0..=EACH).map(event).collect();
     let write = Write::append(AGGREGATE, stopped.at(), 0, &pages);
@@ -453,11 +480,43 @@ pub async fn streams_that_are_held_leave_room_for_another(broker: impl Broker) {
     assert!(brought <= 3 * EACH + 1, "again, and too soon: {brought}");
 }
 
+/// Why (BUS-FEED-003): one event may be on the broker twice, as where its publisher did
+/// not hear that the first was taken. Both are brought while the handler is at the event,
+/// and each is answered: one that is not keeps its place in the prefetch for as long as its
+/// copy lives, and enough of them leave no room for anything. So the copy can be brought as
+/// many again as it may hold.
+pub async fn each_message_of_an_event_that_came_doubled_is_answered(broker: impl Broker) {
+    const PREFETCH: u8 = 3;
+    let world = World::new(broker, LONG).await;
+    let prefetch = NonZeroUsize::new(PREFETCH.into()).expect("three");
+    let scope = Scope::aggregate(AGGREGATE);
+    let copy = world.holding(Prefetch(prefetch), scope, Does::Waits).await;
+    world.begin(1, 2).await;
+    world.begin(2, 1).await;
+    let seen = |root| {
+        let stream = StreamKey::try_from(&ledger(root)).expect("a stream");
+        locked(&copy.told.streams).contains(&stream)
+    };
+    let what = "both of the one, and the other after them";
+    world.until(what, &[&copy], || seen(2)).await;
+    copy.told.does(Does::Handles);
+    let handled = || [1, 2].map(|root| world.position_on(&ledger(root))) == [1, 1];
+    world.until("each handled", &[&copy], handled).await;
+
+    copy.told.does(Does::Waits);
+    let others = 3..3 + PREFETCH;
+    for root in others.clone() {
+        world.begin(root, 1).await;
+    }
+    let all = || others.clone().all(seen);
+    world.until("as many as it may hold", &[&copy], all).await;
+}
+
 /// Why (C-1483): a copy that the broker damaged is no failure of its event. Nothing is
 /// handed for it and no letter kept; the next event of the stream has the first read
 /// from the store, whole. The damaged copy is then done when it comes again.
 pub async fn a_damaged_copy_fails_nothing_and_its_event_comes_with_the_next(broker: impl Broker) {
-    let mut world = World::new(broker);
+    let mut world = World::new(broker, SHORT).await;
     let copy = world.copy(Does::Handles).await;
     world.commit().await;
     world.broker.publish_damaged(&ledger(1), 0).await;
@@ -478,7 +537,7 @@ pub async fn a_damaged_copy_fails_nothing_and_its_event_comes_with_the_next(brok
 /// itself, in order; what the slow copy then has is dropped, for the position is past
 /// it, and all of it is done.
 pub async fn a_copy_given_a_later_event_first_handles_the_one_another_is_at(broker: impl Broker) {
-    let mut world = World::new(broker);
+    let mut world = World::new(broker, SHORT).await;
     let [slow, other] = world.two_at_one_event().await;
     let head = world.head;
     other.told.does(Does::Handles);
@@ -502,7 +561,7 @@ pub async fn a_copy_given_a_later_event_first_handles_the_one_another_is_at(brok
 pub async fn an_event_that_failed_in_one_copy_and_was_handled_by_another_leaves_no_letter(
     broker: impl Broker,
 ) {
-    let mut world = World::new(broker);
+    let mut world = World::new(broker, SHORT).await;
     let [slow, other] = world.two_at_one_event().await;
     let head = world.head;
     other.told.does(Does::Handles);
@@ -522,7 +581,7 @@ pub async fn an_event_that_failed_in_one_copy_and_was_handled_by_another_leaves_
 /// Why (C-2369): a copy ends in the middle of an event. The broker gives it to another,
 /// with nobody to say that the first is gone and no later event of the stream.
 pub async fn what_a_copy_had_not_finished_when_it_ended_is_handled_by_another(broker: impl Broker) {
-    let mut world = World::new(broker);
+    let mut world = World::new(broker, SHORT).await;
     let one = world.copy(Does::Waits).await;
     world.publish().await;
     let at_it = || !one.told.books().is_empty();
@@ -541,7 +600,7 @@ pub async fn what_a_copy_had_not_finished_when_it_ended_is_handled_by_another(br
 /// handled by nobody.
 pub async fn what_an_older_copy_does_not_read_is_handled_by_a_newer_one(broker: impl Broker) {
     const STREAMS: u8 = 20;
-    let world = World::new(broker);
+    let world = World::new(broker, SHORT).await;
     let older = world.copy(Does::Handles).await;
     let scope = Scope::of(AGGREGATE, &[NEWER]);
     let newer = world.reading(scope, Does::Handles).await;

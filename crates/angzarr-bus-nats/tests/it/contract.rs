@@ -30,6 +30,9 @@ impl Nats {
 impl Broker for Nats {
     type Feed = DurableFeed;
 
+    /// The first copy makes it, of all that is there: each message has a delay of its own.
+    async fn made(&mut self, _: SignedDuration) {}
+
     async fn copy(&self, scope: &Scope, prefetch: Prefetch) -> DurableFeed {
         let settings = Settings {
             prefetch,

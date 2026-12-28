@@ -60,6 +60,7 @@ pub fn sized(sequence: u64, size: usize) -> EventPage {
             value: vec![7; size].into(),
         })),
         meta: None,
+        serialization: None,
     }
 }
 

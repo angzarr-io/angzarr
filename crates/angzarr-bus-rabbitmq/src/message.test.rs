@@ -23,6 +23,7 @@ fn page(sequence: u64) -> EventPage {
             value: vec![1, 2].into(),
         })),
         meta: None,
+        serialization: None,
     }
 }
 

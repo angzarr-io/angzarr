@@ -44,10 +44,10 @@ pub struct Notice<T> {
     /// What the message is answered by; none where the feed expects no
     /// answer, as one from the one process that commits the events. A feed with
     /// tickets is a broker's: an event of it may have been handed to another copy
-    /// of the handler ([`Book::may_be_again`](super::Book::may_be_again)). The hub keeps one for each event not yet answered: a message
-    /// brought again replaces the ticket of its earlier delivery, which is
-    /// dropped with no answer. So a feed that hands tickets out bounds how
-    /// many messages are unanswered at once, as a broker's window does.
+    /// of the handler ([`Book::may_be_again`](super::Book::may_be_again)). Each is answered, two for one event too: the hub does not know whether
+    /// the broker has the event twice or brought one message again. So a feed that
+    /// hands tickets out bounds how many are unanswered at once, as a broker's window
+    /// does.
     pub ticket: Option<T>,
 }
 
@@ -74,8 +74,8 @@ pub enum Answer {
     /// stream; what the handler needs is away; the copy cannot be read; this copy of
     /// the handler does not read its stream, which a newer one sharing the consumer
     /// may; or its stream names an edition, which nobody knows. It may come later than
-    /// that, where a broker's delay is not each message's own: RabbitMQ's is a queue's
-    /// over AMQP 0.9.1, and a message's over AMQP 1.0.
+    /// that, where a broker's delay is not each message's own: RabbitMQ's is one for a
+    /// whole queue, where a message is given back over AMQP 0.9.1.
     Again(SignedDuration),
 }
 
@@ -126,7 +126,8 @@ pub trait Feed: MaybeSend + MaybeSync {
     /// Its future may be dropped: a message it was about to give comes again.
     fn next(&self) -> impl Future<Output = Result<Brought<Self::Ticket>, Self::Error>> + MaybeSend;
 
-    /// Answer the message `ticket` is of. No message is taken while it runs, so
+    /// Answer the message `ticket` is of. That it was brought again since, or is gone, is
+    /// no failure: each ticket is answered. No message is taken while it runs, so
     /// it hands the answer over and does not wait for the other side.
     fn answer(
         &self,

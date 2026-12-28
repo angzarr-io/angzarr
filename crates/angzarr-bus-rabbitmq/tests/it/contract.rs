@@ -10,6 +10,7 @@ use angzarr_bus_rabbitmq::lapin::options::BasicPublishOptions;
 use angzarr_bus_rabbitmq::lapin::types::{AMQPValue, FieldTable};
 use angzarr_bus_rabbitmq::lapin::BasicProperties;
 use angzarr_bus_rabbitmq::{RabbitFeed, RabbitTransport, Settings};
+use angzarr_proto::time::SignedDuration;
 use angzarr_proto::v1::{Cover, EventPage};
 
 use crate::server::{port, time, Server};
@@ -36,6 +37,8 @@ impl Rabbit {
 
 impl Broker for Rabbit {
     type Feed = RabbitFeed;
+
+    async fn made(&mut self, _: SignedDuration) {}
 
     async fn copy(&self, scope: &Scope, prefetch: Prefetch) -> RabbitFeed {
         let settings = Settings {

@@ -49,6 +49,11 @@ pub trait Broker {
     /// The driver. One that is dropped is a copy whose process has ended.
     type Feed: Feed<Ticket: 'static> + 'static;
 
+    /// The handler's one consumer, of [`AGGREGATE`]: made first, before any event is put
+    /// there and any copy is opened. Its host asks for a message again after `longest` at
+    /// most. A driver whose broker has one delay for a whole queue sets it to that.
+    fn made(&mut self, longest: SignedDuration) -> impl Future<Output = ()> + MaybeSend;
+
     /// One more copy's feed of the handler's one consumer, holding at most `prefetch`
     /// messages. The consumer has every event of `scope`, put there before it was
     /// opened or after: of the last one opened, where a new release reads more. What a
@@ -86,14 +91,15 @@ const NEWER: &str = "till";
 const NEVER: Duration = Duration::from_secs(90);
 
 /// How long a message is asked to wait where a check sees that it did.
-const SOON: Duration = Duration::from_secs(1);
+const SOON: SignedDuration = SignedDuration::from_millis(100);
 
 /// How often a message is asked for again: more often than a broker brings one that
 /// has a limit of deliveries by default (a quorum queue of RabbitMQ's: 20).
 const ATTEMPTS: u32 = 25;
 
 /// Longer than a check takes.
-const LATER: Answer = Answer::Again(SignedDuration::from_hours(1));
+const LONG: SignedDuration = SignedDuration::from_hours(1);
+const LATER: Answer = Answer::Again(LONG);
 
 /// More events of one stream than a window kept small to bound memory holds.
 const WAITING: u64 = 2_000;
@@ -171,6 +177,12 @@ impl<F: Feed + 'static> Kept<F> {
     }
 }
 
+/// `broker` with the consumer of a host that waits `longest` at most.
+async fn made<B: Broker>(mut broker: B, longest: SignedDuration) -> B {
+    broker.made(longest).await;
+    broker
+}
+
 /// One more copy of a handler of [`AGGREGATE`].
 async fn copy<B: Broker>(broker: &B, prefetch: Prefetch) -> Kept<B::Feed> {
     let scope = Scope::aggregate(AGGREGATE);
@@ -229,6 +241,7 @@ async fn either<F: Feed>(
 /// the store. So the message has to say which it is, carry it as it is, and be
 /// answered.
 pub async fn a_message_brings_its_stream_its_event_and_a_ticket(broker: impl Broker) {
+    let broker = made(broker, LONG).await;
     let copy = copy(&broker, Prefetch::default()).await;
     for (root, sequence) in [(1, 0), (1, 1), (2, 7)] {
         broker.publish(&ledger(root), &event(sequence)).await;
@@ -243,23 +256,21 @@ pub async fn a_message_brings_its_stream_its_event_and_a_ticket(broker: impl Bro
 /// be read for it; and not before the delay, or a handler that is away
 /// would be asked all the time.
 pub async fn a_message_asked_for_again_comes_with_its_event_and_no_sooner(broker: impl Broker) {
+    let broker = made(broker, SOON).await;
     let copy = copy(&broker, Prefetch::default()).await;
     broker.publish(&ledger(1), &event(4)).await;
     let time = broker.time();
-    let mut asked: Option<(Duration, Duration)> = None;
-    for attempt in 0..ATTEMPTS {
+    let mut asked: Option<Duration> = None;
+    for _ in 0..ATTEMPTS {
         let (root, page, ticket) = soon(&broker, "the event, again", told(&copy)).await;
         assert_eq!((root, page), (1, event(4)));
         let now = time.steady();
-        if let Some((before, delay)) = asked {
+        if let Some(before) = asked {
             let waited = now - before;
-            assert!(waited >= delay, "too soon: {waited:?} of {delay:?}");
+            assert!(waited >= SOON.unsigned_abs(), "too soon: {waited:?}");
         }
-        // The first few show the delay; the others how often it may be asked for.
-        let delay = if attempt < 3 { SOON } else { SOON / 100 };
-        asked = Some((now, delay));
-        let after = SignedDuration::try_from(delay).expect("a short time");
-        copy.answer(ticket, Answer::Again(after)).await;
+        asked = Some(now);
+        copy.answer(ticket, Answer::Again(SOON)).await;
     }
 }
 
@@ -268,6 +279,7 @@ pub async fn a_message_asked_for_again_comes_with_its_event_and_no_sooner(broker
 /// event, and nobody has to say that the copy is gone. The event that is done does
 /// not: the one after it comes first.
 pub async fn only_a_message_that_is_done_is_forgotten(broker: impl Broker) {
+    let broker = made(broker, LONG).await;
     let copy = copy(&broker, Prefetch::default()).await;
     for sequence in 0..3 {
         broker.publish(&ledger(1), &event(sequence)).await;
@@ -298,6 +310,7 @@ pub async fn only_a_message_that_is_done_is_forgotten(broker: impl Broker) {
 /// brought all of them, every event would be handled as often as there are copies,
 /// and more of them would be no faster.
 pub async fn two_copies_share_the_messages(broker: impl Broker) {
+    let broker = made(broker, LONG).await;
     let all = Prefetch::default();
     let copies = [copy(&broker, all).await, copy(&broker, all).await];
     let mut brought = Vec::new();
@@ -322,6 +335,7 @@ pub async fn two_copies_share_the_messages(broker: impl Broker) {
 /// ended had is given away meanwhile, though it was brought later: so the broker's own
 /// wait has passed for both.
 pub async fn what_a_copy_holds_is_given_to_no_other(broker: impl Broker) {
+    let broker = made(broker, LONG).await;
     let all = Prefetch::default();
     let (living, ended) = (copy(&broker, all).await, copy(&broker, all).await);
     let (mut holds, mut lost) = (Vec::new(), Vec::new());
@@ -360,6 +374,7 @@ pub async fn what_a_copy_holds_is_given_to_no_other(broker: impl Broker) {
 pub async fn a_copy_that_comes_later_is_given_the_backlog_past_the_firsts_prefetch(
     broker: impl Broker,
 ) {
+    let broker = made(broker, LONG).await;
     const BACKLOG: u64 = 40;
     let prefetch = Prefetch(NonZeroUsize::MIN.saturating_add(7));
     for sequence in 0..BACKLOG {
@@ -385,6 +400,7 @@ pub async fn a_copy_that_comes_later_is_given_the_backlog_past_the_firsts_prefet
 /// Why (ruling 633): all that a copy holds can wait behind events that fail. Given back
 /// to the broker they make room, though none is done, and other streams go on.
 pub async fn a_full_prefetch_goes_on_once_some_are_given_back(broker: impl Broker) {
+    let broker = made(broker, LONG).await;
     let prefetch = Prefetch(NonZeroUsize::MIN.saturating_add(3));
     let copy = copy(&broker, prefetch).await;
     for sequence in 0..4 {
@@ -408,6 +424,7 @@ pub async fn a_full_prefetch_goes_on_once_some_are_given_back(broker: impl Broke
 /// next message when an answer makes room. Not woken by it, the feed would wait for
 /// ever, with work for it at the broker.
 pub async fn a_full_copy_that_waits_is_brought_more_once_there_is_room(broker: impl Broker) {
+    let broker = made(broker, LONG).await;
     let copy = copy(&broker, Prefetch(NonZeroUsize::MIN)).await;
     broker.publish(&ledger(1), &event(0)).await;
     broker.publish(&ledger(1), &event(1)).await;
@@ -416,7 +433,7 @@ pub async fn a_full_copy_that_waits_is_brought_more_once_there_is_room(broker: i
 
     let mut next = pin!(told(&copy));
     let time = broker.time();
-    let mut waits = time.sleep(SOON / 10);
+    let mut waits = time.sleep(SOON.unsigned_abs());
     poll_fn(|cx| {
         assert!(next.as_mut().poll(cx).is_pending(), "it has no room");
         waits.as_mut().poll(cx)
@@ -433,6 +450,7 @@ pub async fn a_full_copy_that_waits_is_brought_more_once_there_is_room(broker: i
 /// event would be missing until the next of its stream; told as a notice, its try would
 /// be counted. By its name such a copy is let go once the event is handled.
 pub async fn a_damaged_copy_says_whose_it_is_and_comes_again(broker: impl Broker) {
+    let broker = made(broker, SOON).await;
     let copy = copy(&broker, Prefetch::default()).await;
     broker.publish_damaged(&ledger(1), 4).await;
     let again = Answer::Again(SignedDuration::ZERO);
@@ -457,6 +475,7 @@ pub async fn a_damaged_copy_says_whose_it_is_and_comes_again(broker: impl Broker
 /// brought and not done. A broker lets only so many be so at once, and then
 /// brings nothing more of any stream: one stream that stopped would stop them all.
 pub async fn a_stream_with_many_waiting_events_stops_no_other(broker: impl Broker) {
+    let broker = made(broker, LONG).await;
     let copy = copy(&broker, Prefetch::default()).await;
     for sequence in 0..WAITING {
         broker.publish(&ledger(1), &event(sequence)).await;
@@ -500,6 +519,7 @@ macro_rules! bus_contract {
             an_event_that_failed_is_handled_when_the_broker_brings_it_again,
             a_suspended_streams_event_is_handled_once_it_goes_on,
             streams_that_are_held_leave_room_for_another,
+            each_message_of_an_event_that_came_doubled_is_answered,
             a_damaged_copy_fails_nothing_and_its_event_comes_with_the_next,
             a_copy_given_a_later_event_first_handles_the_one_another_is_at,
             an_event_that_failed_in_one_copy_and_was_handled_by_another_leaves_no_letter,

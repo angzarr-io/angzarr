@@ -82,25 +82,23 @@ fn a_position_answers_what_came_during_its_turn_too() {
     roots.begin(&key(1));
     came(&mut roots, 1, 'b');
     came(&mut roots, 2, 'c');
-    assert_eq!(roots.end(&key(1), &at(1), NOW, LATER), ['b']);
+    assert_eq!(roots.end(&key(1), &at(1), NOW, LATER), ['a', 'b']);
     roots.begin(&key(1));
     assert_eq!(roots.end(&key(1), &at(2), NOW, LATER), ['c']);
 }
 
-/// Why: a handler that takes longer than the broker's ack wait has its message
-/// sent again for as long as it takes. Each takes the place of the last, or one
-/// message would hold two places in the broker's window.
+/// Why: an event can be on the broker twice, and each of the two messages holds a place
+/// in the broker's window until it is answered. The hub does not know them from one that
+/// was sent again, so it answers all.
 #[test]
-fn a_message_sent_again_during_its_turn_takes_the_place_of_the_last() {
+fn each_message_that_came_for_an_event_is_answered() {
     let mut roots = Roots::new();
     came(&mut roots, 1, 'a');
     roots.begin(&key(1));
     came(&mut roots, 1, 'b');
     came(&mut roots, 1, 'c');
-    let root = &roots.roots[&key(1)];
-    assert_eq!(root.tickets.len(), 1);
     let stopped = stopped();
-    assert_eq!(roots.end(&key(1), &stopped, NOW, LATER), ['c']);
+    assert_eq!(roots.end(&key(1), &stopped, NOW, LATER), ['a', 'b', 'c']);
     assert!(roots.roots.is_empty());
 }
 
