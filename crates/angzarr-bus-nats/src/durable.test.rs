@@ -38,7 +38,8 @@ fn message(subject: &str, id: Option<&str>, payload: Vec<u8>) -> async_nats::Mes
 /// be that event only. Bytes that decode as something
 /// else (no bytes at all are a page with nothing in it) must never be handed.
 /// What names the event is read whatever is wrong with its bytes, so that a copy
-/// of a handled event can be let go of.
+/// of a handled event can be let go of. An event announced without its content is
+/// one to be read from its source: taken for damage it would be asked for again for ever.
 #[test]
 fn a_message_gives_its_event_or_says_which_it_cannot_give() {
     let ours = subject::message_id(SUBJECT, 4);
@@ -49,8 +50,10 @@ fn a_message_gives_its_event_or_says_which_it_cannot_give() {
     };
     let hollow = EventPage {
         body: None,
+        meta: Some(Default::default()),
         ..event(4)
     };
+    let announced = event(4).announced();
     let last = event(u64::MAX);
     let cases = [
         (Some(&*ours), whole.clone(), Ok(event(4))),
@@ -61,6 +64,11 @@ fn a_message_gives_its_event_or_says_which_it_cannot_give() {
         (Some(&*ours), Vec::new(), Err(Some(4))),
         (Some(&*ours), nameless.encode_to_vec(), Err(Some(4))),
         (Some(&*ours), hollow.encode_to_vec(), Err(Some(4))),
+        (
+            Some(&*ours),
+            announced.encode_to_vec(),
+            Ok(announced.clone()),
+        ),
         (Some(&*ours), event(6).encode_to_vec(), Err(Some(4))),
         (None, vec![0xff], Err(None)),
     ];

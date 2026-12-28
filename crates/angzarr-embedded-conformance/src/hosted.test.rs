@@ -33,12 +33,12 @@ use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_embedded::angzarr_ports::Cause;
 use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::testing::{FaultyStore, Logged};
-use angzarr_embedded::v1::{CommandBook, Cover, EventPage};
+use angzarr_embedded::v1::{CommandBook, Cover};
 use angzarr_embedded::Backoff;
 use angzarr_embedded::{
     Answer, Failure, HandledSync, Input, Registry, Spawn, StoreError, Time, Timestamp,
 };
-use angzarr_embedded::{PositionKey, PositionStore as _, PublishFailure, Publishes, StreamRef};
+use angzarr_embedded::{PositionKey, PositionStore as _, StreamRef};
 use angzarr_embedded_host::report::Report;
 use angzarr_embedded_host::{App, AppBuilder, HostError};
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
@@ -51,6 +51,7 @@ use test_dir::TestDir;
 use tokio::runtime::{Handle, Runtime};
 use tokio::task::JoinHandle;
 
+use crate::tests::apart::Events;
 use crate::tests::clock::ManualClock;
 use crate::tests::hold::Hold;
 use crate::tests::policy::locked;
@@ -64,7 +65,8 @@ const HOSTED: &[&str] = &[
     "C-0677", "C-0808", "C-0838", "C-0880", "C-0883", "C-0884", "C-0886", "C-0887", "C-0965",
     "C-1069#5", "C-1120", "C-1124", "C-1125", "C-1138", "C-1185", "C-1188", "C-1189", "C-1190",
     "C-1191", "C-1192", "C-1193", "C-1199", "C-1210", "C-1276", "C-1435", "C-1449", "C-1450",
-    "C-1475#1", "C-1485", "C-1494#2", "C-1494#3", "C-1503", "C-1504", "C-1530", "C-1531", "C-1535",
+    "C-1265", "C-1266", "C-1452", "C-1475", "C-1474#2", "C-1485", "C-1494#2", "C-1494#3", "C-1503",
+    "C-1504", "C-1506", "C-1518", "C-1519", "C-1520", "C-1532", "C-1530", "C-1531", "C-1535",
     "C-1536", "C-1538", "C-1541#1", "C-1547", "C-1725", "C-1727", "C-1800#1", "C-1801", "C-1802",
     "C-1803", "C-1804", "C-1805", "C-1806", "C-1807", "C-1810", "C-1811", "C-1812", "C-1816",
     "C-1920", "C-1921", "C-1922", "C-1923", "C-1924", "C-1925", "C-1926", "C-1927", "C-1928",
@@ -130,8 +132,10 @@ pub(crate) struct Hosted {
     pub(crate) waits_between_tries: bool,
     /// How long the platform waits for a coordinator elsewhere, if it says.
     pub(crate) elsewhere_within: Option<Duration>,
-    /// The projector that goes on to what a call recorded, from where it is held,
-    /// before the call takes up its wait, if a Given says.
+    /// The event bus that it publishes to, if a Given says.
+    pub(crate) publishes_to: Option<Events>,
+    /// The projector that is held in the middle of an event, if a Given says
+    /// ([`Hosted::overtaken`]).
     pub(crate) overtakes: Option<(String, Arc<Midway>)>,
     /// The handler that is still at work, or never done, when the time of a call
     /// that names it has passed, if a Given says ([`Coordinator::outlasted`]).
@@ -227,39 +231,6 @@ impl Spawn for Tasks {
             let _living = living;
             logged.during(running).await;
         }));
-    }
-}
-
-/// The App's broker, which a call publishes to between its write and its wait:
-/// it takes what follows a stream's first event once `projector`, let go from
-/// where it is `held`, has handled it.
-struct Overtaken {
-    projector: String,
-    held: Arc<Midway>,
-    store: Arc<Store>,
-}
-
-impl Publishes for Overtaken {
-    fn publish_committed<'a>(
-        &'a self,
-        stream: &'a Cover,
-        pages: &'a [EventPage],
-    ) -> BoxFuture<'a, Result<(), Box<dyn PublishFailure + 'a>>> {
-        Box::pin(async move {
-            let last = pages.last().expect("an event").plain_sequence();
-            if last == 0 {
-                return Ok(());
-            }
-            self.held.goes_on.notify_one();
-            let key = PositionKey {
-                handler: &self.projector,
-                stream: StreamRef::try_from(stream).expect("a stream"),
-            };
-            while self.store.position(key).await.expect("a position") <= last {
-                tokio::time::sleep(Duration::from_millis(1)).await;
-            }
-            Ok(())
-        })
     }
 }
 
@@ -409,6 +380,7 @@ impl Hosted {
             put_back_after: None,
             waits_between_tries: false,
             elsewhere_within: None,
+            publishes_to: None,
             overtakes: None,
             outlasts: None,
             next_hangs: None,
@@ -456,6 +428,24 @@ impl Hosted {
         work: impl Future<Output = T> + Send + 'static,
     ) -> JoinHandle<T> {
         self.outside.spawn(work)
+    }
+
+    /// The projector that is held goes on to what the next call records, and is done
+    /// with it before the call takes up its wait: the store's answer comes then.
+    pub(crate) fn overtaken(&self, stream: Cover, last: u64) {
+        let (handler, held) = self.overtakes.clone().expect("it is held");
+        let store = self.running().store.clone();
+        self.running().store.answer_late(async move {
+            held.goes_on.notify_one();
+            let stream = StreamRef::try_from(&stream).expect("a stream");
+            let key = PositionKey {
+                handler: &handler,
+                stream,
+            };
+            while store.position(key).await.expect("a position") <= last {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        });
     }
 
     /// The run in hand.
@@ -782,7 +772,13 @@ impl Running {
     /// Every stream that the handler `name` is behind on, caught up, as an
     /// operator asks it.
     pub(crate) fn caught_up(&self, name: &str) -> Vec<StreamCatchUp> {
-        let asked = caught_up(Arc::clone(&self.app), name.to_string());
+        let behind = Scope::Behind(CatchUpBehind { aggregate: None });
+        self.caught_up_on(name, behind)
+    }
+
+    /// The handler `name`, caught up on `scope`, as an operator asks it.
+    pub(crate) fn caught_up_on(&self, name: &str, scope: Scope) -> Vec<StreamCatchUp> {
+        let asked = caught_up_on(Arc::clone(&self.app), name.to_string(), scope);
         self.block_on("the catch-up", asked)
     }
 
@@ -806,7 +802,12 @@ pub(crate) async fn called(
 /// [`Running::caught_up`], by `app`.
 pub(crate) async fn caught_up(app: Arc<App<Arc<Store>>>, name: String) -> Vec<StreamCatchUp> {
     let behind = Scope::Behind(CatchUpBehind { aggregate: None });
-    let asked = app.catch_up(&(), &name, behind).await;
+    caught_up_on(app, name, behind).await
+}
+
+/// [`Running::caught_up_on`], by `app`.
+async fn caught_up_on(app: Arc<App<Arc<Store>>>, name: String, scope: Scope) -> Vec<StreamCatchUp> {
+    let asked = app.catch_up(&(), &name, scope).await;
     let mut streams = asked.unwrap_or_else(|e| panic!("{name} is caught up: {e}"));
     let mut caught = Vec::new();
     while let Some(one) = streams.next().await {
@@ -859,6 +860,7 @@ impl Coordinator {
         let snapshots = self.snapshots.clone();
         let suspend_after = self.suspend_after;
         let max_hops = self.max_hops;
+        let source = self.apps.source.clone();
         let hosted = self.hosted();
         let hangs = hosted.write_hangs.clone();
         let (busy, updates) = (hosted.refuses_busy, hosted.updates);
@@ -914,12 +916,12 @@ impl Coordinator {
             Some(age) => builder.put_back_after(age),
             None => builder,
         };
-        let builder = match hosted.overtakes.clone() {
-            Some((projector, held)) => builder.publish_to(Arc::new(Overtaken {
-                projector,
-                held,
-                store: Arc::clone(&store),
-            })),
+        let builder = match &source {
+            Some(source) => source.feeds(builder),
+            None => builder,
+        };
+        let builder = match hosted.publishes_to.clone() {
+            Some(events) => builder.publish_to(events),
             None => builder,
         };
         let builder = match hosted.component_within.clone() {
@@ -955,6 +957,7 @@ impl Coordinator {
         if self.hosted().running.is_none() {
             let copy = self.copy();
             self.hosted().running = Some(copy);
+            self.starts_apart();
         }
         self.hosted().running()
     }
@@ -1130,11 +1133,16 @@ impl Coordinator {
     /// Every handler has done what it was told of, unless one hangs or is
     /// held ([`Hosted::settles`]).
     pub(crate) fn settled(&mut self) {
-        let hosted = self.hosted();
-        if hosted.settles {
-            let running = hosted.running();
-            running.block_on("the handlers' work", running.app.quiet());
+        if self.hosted().settles {
+            self.quiet();
+            self.settled_apart();
         }
+    }
+
+    /// The App has nothing left to do of what it was told.
+    pub(crate) fn quiet(&mut self) {
+        let running = self.hosted().running();
+        running.block_on("the handlers' work", running.app.quiet());
     }
 }
 

@@ -45,6 +45,22 @@ fn a_message_says_its_stream_and_carries_its_event() {
     assert_eq!((named.cover(), event), (&stream(), page(7)));
 }
 
+/// Why: an event that is too large, or that its publisher cannot translate, comes
+/// without its content, and is read from its source. Taken for a damaged one it would be
+/// asked for without end.
+#[test]
+fn an_event_that_is_announced_is_told_from_a_damaged_one() {
+    let announced = page(7).announced();
+    let read_as = |page: &EventPage| read(&of(&stream(), 7), &page.encode_to_vec().into());
+    let (named, event) = read_as(&announced).expect("whole");
+    assert_eq!((named.cover(), event), (&stream(), announced.clone()));
+    let damaged = EventPage {
+        meta: Some(Default::default()),
+        ..announced
+    };
+    assert!(read_as(&damaged).is_err());
+}
+
 /// Why (C-1483): whatever the damage to the body, the copy is still of the event that
 /// its headers name; so it is let go once that event is handled. A body that is another
 /// event's would have the stream handled out of its order.

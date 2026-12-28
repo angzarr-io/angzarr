@@ -3,7 +3,8 @@
 
 use angzarr_ports::{Arg, Cause, EventRead, ListStreams, Slice, StoreError, StreamRef};
 use angzarr_proto::time::StoredInstant;
-use angzarr_proto::v1::{Cover, Sequence};
+use angzarr_proto::v1::{reason_args, Cover, Sequence};
+use angzarr_proto_status::from_status;
 use angzarr_proto_transport_distributed::v1::event_query_service_client::EventQueryServiceClient;
 use angzarr_proto_transport_distributed::v1::event_stream_service_client::EventStreamServiceClient;
 use angzarr_proto_transport_distributed::v1::{
@@ -13,7 +14,7 @@ use angzarr_proto_transport_distributed::v1::{
 use tonic::service::interceptor::InterceptedService;
 use tonic::service::Interceptor;
 use tonic::transport::Channel;
-use tonic::{Request, Status, Streaming};
+use tonic::{Code, Request, Status, Streaming};
 
 /// The writer's store, read from another process: `EventRead` over
 /// `EventQueryService.GetEvents`, `ListStreams` over its `ListStreams`, and
@@ -40,6 +41,28 @@ pub(crate) fn unavailable(status: &Status) -> StoreError {
             ("ext_err_txt", Arg::Str(status.message().to_string())),
         ],
     ))
+}
+
+/// A read of `stream` that did not come back as an answer: of an event that the
+/// writer has and cannot give in the form that it has now, whoever asks and however
+/// often, [`StoreError::Unreadable`]; else as of any call.
+fn unread(stream: StreamRef<'_>, status: &Status) -> StoreError {
+    if !matches!(status.code(), Code::Internal | Code::DataLoss) {
+        return unavailable(status);
+    }
+    let why = from_status(status);
+    let sequence = why.args.get(reason_args::SEQUENCE);
+    match sequence.and_then(|sequence| sequence.parse().ok()) {
+        Some(sequence) => StoreError::Unreadable {
+            stream: Box::new(stream.to_cover()),
+            sequence,
+            reason: Cause::new(
+                "angzarr-store-remote-unreadable",
+                [("cause", Arg::Str(why.to_string()))],
+            ),
+        },
+        None => unavailable(status),
+    }
 }
 
 impl RemoteStore {
@@ -148,13 +171,13 @@ impl<I: Interceptor + Clone + Send + Sync> RemoteStore<I> {
             .queries()
             .get_events(request)
             .await
-            .map_err(|status| unavailable(&status))?
+            .map_err(|status| unread(stream, &status))?
             .into_inner();
         let mut part = Slice::default();
         while let Some(book) = books
             .message()
             .await
-            .map_err(|status| unavailable(&status))?
+            .map_err(|status| unread(stream, &status))?
         {
             part.next_sequence = book.next_sequence.map_or(0, |next| next.sequence);
             part.pages.extend(book.pages);
@@ -164,13 +187,22 @@ impl<I: Interceptor + Clone + Send + Sync> RemoteStore<I> {
 }
 
 impl<I: Interceptor + Clone + Send + Sync> EventRead for RemoteStore<I> {
+    /// The writer answers a read whole or not at all, so where it cannot give one of
+    /// the events, those before that are asked for alone.
     async fn read(
         &self,
         stream: StreamRef<'_>,
         from: u64,
-        to: Option<u64>,
+        mut to: Option<u64>,
     ) -> Result<Slice, StoreError> {
-        let mut slice = self.part(stream, from, to).await?;
+        let mut read = self.part(stream, from, to).await;
+        if let Err(StoreError::Unreadable { sequence, .. }) = read {
+            if sequence > from {
+                to = Some(sequence);
+                read = self.part(stream, from, to).await;
+            }
+        }
+        let mut slice = read?;
         if let Some(to) = to.filter(|to| !slice.pages.is_empty() && slice.next_sequence == *to) {
             // Filled up to where it was to stop: a read of nothing from there
             // says where the stream ends.

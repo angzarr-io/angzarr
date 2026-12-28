@@ -32,7 +32,7 @@ impl<'s, S: Store> Coordinator<'s, S> {
     /// Step 3: load, then look the command id up.
     pub fn deduplicate(&mut self, command: Identified) -> Result<Deduplicated, Failure<Rejected>> {
         ready(deduplicate(
-            &mut StorePort::new(self.store, None),
+            &mut StorePort::new(self.store),
             self.registry,
             command,
         ))
@@ -42,7 +42,7 @@ impl<'s, S: Store> Coordinator<'s, S> {
     /// under the default window cap.
     pub fn load(&mut self, command: Box<Novel>) -> Result<Contextual, Failure<Rejected>> {
         ready(load(
-            &mut StorePort::new(self.store, None),
+            &mut StorePort::new(self.store),
             *command,
             self.registry,
             crate::DEFAULT_WINDOW_CAP,

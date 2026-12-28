@@ -2089,8 +2089,12 @@ impl crate::toys::DeclaredPolicy for Unlucky {
 /// alone.
 pub struct Reports {
     kept: Kept,
+    lost: std::sync::Arc<std::sync::Mutex<Vec<Lost>>>,
     told: crate::Telling,
 }
+
+/// A handler's connection that failed: why, by its code, and whether it alerts.
+type Lost = (String, bool);
 
 type Kept = std::sync::Arc<std::sync::Mutex<Vec<angzarr_bus::Failed>>>;
 
@@ -2098,10 +2102,20 @@ impl Reports {
     /// Nothing reported yet.
     pub fn new() -> Reports {
         let kept = Kept::default();
+        let lost = std::sync::Arc::<std::sync::Mutex<Vec<Lost>>>::default();
         let keeping = std::sync::Arc::clone(&kept);
+        let losing = std::sync::Arc::clone(&lost);
         let told = move |report: &angzarr_bus::Report<'_>| {
-            let angzarr_bus::Report::Failed(failed) = report else {
-                return;
+            let failed = match report {
+                angzarr_bus::Report::Failed(failed) => failed,
+                angzarr_bus::Report::Suspended { .. } => return,
+                angzarr_bus::Report::Disconnected { cause, alert, .. } => {
+                    losing
+                        .lock()
+                        .unwrap()
+                        .push((cause.code().to_string(), *alert));
+                    return;
+                }
             };
             let mut kept = keeping
                 .lock()
@@ -2110,8 +2124,14 @@ impl Reports {
         };
         Reports {
             kept,
+            lost,
             told: std::sync::Arc::new(told),
         }
+    }
+
+    /// Each connection that failed, in order.
+    pub fn lost(&self) -> Vec<Lost> {
+        self.lost.lock().unwrap().clone()
     }
 
     /// The observer a [`crate::testing::Attended`] is told its reports by: each

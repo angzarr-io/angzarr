@@ -53,7 +53,7 @@ impl World {
     }
 
     /// Its handlers, running, what they report told to `told`.
-    async fn telling(&self, told: Telling) -> EventHandlers {
+    pub(crate) async fn telling(&self, told: Telling) -> EventHandlers {
         let on = OnTasks {
             spawn: &Tasks,
             retry: RETRY,
@@ -65,8 +65,16 @@ impl World {
 
     /// The account's `n`th command, answered once `PROJECTOR` has seen it.
     async fn commit_sync(&self, n: u128) -> Result<crate::HandledSync, KernelError> {
+        self.commit_sync_on(&*self.store, n).await
+    }
+
+    /// The same through `store`, which is its own underneath.
+    async fn commit_sync_on<S>(&self, store: &S, n: u128) -> Result<crate::HandledSync, KernelError>
+    where
+        S: crate::Store + angzarr_ports::Purge,
+    {
         let (names, when) = ([PROJECTOR.to_string()], at(n as i64));
-        let handled = (self.kernel).handle_sync(&*self.store, nth(n), &names, when);
+        let handled = (self.kernel).handle_sync(store, nth(n), &names, when);
         match handled.await {
             Ok(crate::Answer::Accepted(handled)) => Ok(handled),
             Ok(crate::Answer::Refused(rejected)) => panic!("refused: {rejected:?}"),
@@ -85,7 +93,7 @@ impl World {
     }
 
     /// What catching `handler` up on the account came to.
-    async fn catch_up(&self, handler: &str) -> Vec<CatchUpOutcome> {
+    pub(crate) async fn catch_up(&self, handler: &str) -> Vec<CatchUpOutcome> {
         let scope = crate::toys::Scope::Stream(account());
         let caught = (self.kernel).catch_up(&*self.store, handler, scope);
         let caught = crate::testing::to_end(caught).await.expect("caught up");
@@ -114,7 +122,7 @@ pub(crate) fn busy(of: &Scripted) -> Arc<tokio::sync::Notify> {
 
 /// How often the handlers over `store` read a stream from now on, up to ten
 /// times.
-fn reads(store: &FaultyStore<Arc<MemoryStore>>) -> Arc<AtomicUsize> {
+pub(crate) fn reads(store: &FaultyStore<Arc<MemoryStore>>) -> Arc<AtomicUsize> {
     let count = Arc::new(AtomicUsize::new(0));
     for nth in 1..=10 {
         let count = Arc::clone(&count);
@@ -358,25 +366,6 @@ async fn a_sync_call_waits_once_and_is_answered_what_each_projector_did_by_then(
     assert_eq!((view.handed(), world.position(PROJECTOR)), (vec![0], 1));
 }
 
-/// A broker that takes an event once [`PROJECTOR`] has handled it.
-struct AfterIt(Arc<MemoryStore>);
-
-impl crate::Publishes for AfterIt {
-    fn publish_committed<'a>(
-        &'a self,
-        stream: &'a Cover,
-        pages: &'a [crate::v1::EventPage],
-    ) -> BoxFuture<'a, Result<(), Box<dyn crate::PublishFailure + 'a>>> {
-        Box::pin(async move {
-            let last = pages.last().map_or(0, |page| page.plain_sequence());
-            while position(&self.0, PROJECTOR, stream).await <= last {
-                tokio::task::yield_now().await;
-            }
-            Ok(())
-        })
-    }
-}
-
 async fn position(store: &MemoryStore, handler: &str, stream: &Cover) -> u64 {
     let stream = crate::StreamRef::try_from(stream).expect("a stream");
     let key = crate::PositionKey { handler, stream };
@@ -386,22 +375,22 @@ async fn position(store: &MemoryStore, handler: &str, stream: &Cover) -> u64 {
 }
 
 /// Why (C-1531): the commit's own notice is on its way as the call goes on to its
-/// wait, so the projector is often done with the event first. Here it always is:
-/// the event is published between the two, by a broker that waits for it. The
-/// caller is still told that it is done, not that it was handled before.
+/// wait, so the projector is often done with the event first. Here it always is: the
+/// store's answer is late. The caller is still told that it is done, not that it was
+/// handled before.
 #[tokio::test(start_paused = true)]
 async fn a_sync_call_has_the_result_of_a_projector_that_was_faster_than_the_call() {
     let view = Scripted::default();
-    let store = Arc::new(MemoryStore::new());
-    let broker = AfterIt(Arc::clone(&store));
-    let mut registry = registry();
-    (registry.handler_projector(&["account"], View(view.clone()))).unwrap();
-    let world = World {
-        store,
-        ..World::new(registry, |settings| settings.publish_to(Arc::new(broker)))
-    };
-    let _handlers = world.running().await;
-    let answered = world.commit_sync(1).await.expect("accepted");
+    let world = World::projecting(&view);
+    let store = Arc::new(FaultyStore::new(Arc::clone(&world.store)));
+    let _handlers = world.running_over(&store).await;
+    let under = Arc::clone(&world.store);
+    store.answer_late(async move {
+        while position(&under, PROJECTOR, &account()).await == 0 {
+            tokio::task::yield_now().await;
+        }
+    });
+    let answered = world.commit_sync_on(&*store, 1).await.expect("accepted");
     assert_eq!(answered.results[0].outcome, Some(done()));
     assert_eq!(view.handed(), [0], "once");
 }
@@ -860,7 +849,8 @@ fn a_policy_of_an_aggregate_registered_nowhere_is_not_admitted() {
         .on_event("shipping", "shipping.v1.Sent", |_, _| Ok(vec![]));
     let mut registry = crate::toys::registry();
     registry.dispatch_policy(policy).unwrap();
-    let refused = EventHandlers::admitted(&registry).expect_err("it would never run");
+    let refused =
+        EventHandlers::admitted(&crate::Settings::new(registry)).expect_err("it would never run");
     assert_eq!(refused.code(), "ANGZARR_REASON_INPUT_AGGREGATE_ABSENT");
     let args: Vec<_> = (refused.args().into_iter())
         .map(|(name, value)| match value {

@@ -12,19 +12,41 @@ fn run() -> Output {
 }
 
 /// `printed`, with what the components printed between two of the app's own
-/// lines put in order of component: each runs on its own tasks, so its lines
-/// are in order and no two components' are.
+/// lines put in order of component and, within it, of the stream that it was
+/// given: order is kept within a stream alone, so a component's lines of one stream
+/// stay as they came, and its count of all it has seen goes up from line to line.
 fn by_component(printed: &str) -> Vec<String> {
     let component = |line: &str| {
         ["audit refused:", "tally:", "view:"]
             .iter()
             .position(|name| line.starts_with(name))
     };
+    let stream = |line: &str| {
+        ["from ledger", "from audit"]
+            .iter()
+            .position(|name| line.contains(name))
+    };
     let mut lines: Vec<String> = printed.lines().map(str::to_string).collect();
     lines
         .chunk_by_mut(|a, b| component(a).is_some() && component(b).is_some())
-        .for_each(|chunk| chunk.sort_by_key(|line| component(line)));
+        .for_each(|chunk| {
+            chunk.sort_by_key(|line| (component(line), stream(line)));
+            counts_go_up(chunk);
+        });
     lines
+}
+
+/// The counts that `lines` end with, `(1)`, given to them anew in rising order.
+fn counts_go_up(lines: &mut [String]) {
+    let counted = |line: &String| line.starts_with("view:");
+    let mut counts: Vec<String> = (lines.iter().filter(|line| counted(line)))
+        .map(|line| line.rsplit(' ').next().unwrap_or_default().to_string())
+        .collect();
+    counts.sort();
+    for (line, count) in lines.iter_mut().filter(|line| counted(line)).zip(counts) {
+        let said = line.len() - count.len();
+        line.replace_range(said.., &count);
+    }
 }
 
 /// The generated domain layer of a typed refusal
@@ -89,4 +111,17 @@ fn test_the_kinds_app_refuses_records_and_projects_as_generated() {
             "hand-written policy: 842b6f4bb633525aa42505289c41f3e9",
         ]
     );
+}
+
+/// Why: two streams of one projector are handled side by side, so whichever is
+/// first is right, and the test above must not tell them apart. Two events of one
+/// stream out of their order are wrong, and it must.
+#[test]
+fn test_only_the_order_between_streams_is_left_open() {
+    let ledger_first = by_component("view: Posted from ledger (1)\nview: Audited from audit (2)");
+    let audit_first = by_component("view: Audited from audit (1)\nview: Posted from ledger (2)");
+    assert_eq!(ledger_first, audit_first);
+    let in_order = by_component("tally: Posted from ledger\ntally: Noted from ledger");
+    let reversed = by_component("tally: Noted from ledger\ntally: Posted from ledger");
+    assert_ne!(in_order, reversed);
 }

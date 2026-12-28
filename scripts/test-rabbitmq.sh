@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# `just test-rabbitmq`: angzarr-bus-rabbitmq's integration tests, against one
-# RabbitMQ in a container of its own, removed at the end. CONTAINER_ENGINE picks
-# podman (the default) or docker.
+# `just test-rabbitmq`: angzarr-bus-rabbitmq's integration tests, and the
+# coordinator contract's rows over RabbitMQ, against one RabbitMQ in a container of
+# its own, removed at the end. CONTAINER_ENGINE picks podman (the default) or docker.
 #
 # The tests are given the server's port, its container and the engine
 # (ANGZARR_TEST_RABBITMQ_*), and make an exchange each. Those that stop or
@@ -42,4 +42,7 @@ tests() {
 rc=0
 tests -E 'not test(/^alone::/)' || rc=$?
 tests --test-threads 1 -E 'test(/^alone::/)' || rc=$?
+gates/jobserver.sh cargo nextest run --hide-progress-bar \
+    --package angzarr-embedded-conformance --features rabbitmq \
+    -E 'test(=tests::over_rabbitmq)' || rc=$?
 exit "$rc"

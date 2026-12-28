@@ -1,0 +1,769 @@
+//! Why: a handler may be in another process than its aggregate, or have copies that
+//! share a broker's events. Its positions and dead letters are its own, the events the
+//! other's; and whatever dies, is lost or comes twice, each event is handled once.
+//!
+//! Two processes, each a [`World`]: `there` has the bank and publishes, `here` has the
+//! policy of it. The broker between them is in memory. The clock is tokio's, stopped.
+
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use angzarr_bus::event_hub::{Answer, AnyFeed, Brought, Feed, Feeds, Notice, StreamKey};
+use angzarr_bus::Publish as _;
+use angzarr_bus::Scope;
+use angzarr_ports::faulty::{At, Fault};
+
+use angzarr_ports::{
+    BoxFuture, Cause, EventRead, RuntimeStore as _, Slice, Store as _, StoreError, StreamRef,
+    Suspended, Suspension,
+};
+use angzarr_proto_transport_distributed::v1 as wire;
+use angzarr_proto_transport_distributed::v1::CatchUpOutcome;
+use coded_diagnostic::Report;
+use tokio::sync::Notify;
+
+use super::direct_tests::{
+    aggregate, does, message, notes, Desk, Does, Fails, Live, OfDesk, Rule, World, HOUR,
+};
+use crate::angzarr_router::error::{Code, CodedError};
+use crate::angzarr_router::Deadline;
+use crate::event_handlers::EventHandlers;
+use crate::testing::{FaultyStore, MemoryStore};
+use crate::toys::Declares as _;
+use crate::toys::{at, cover, position, BrokerDown};
+use crate::v1::{
+    CommandBook, Cover, DeleteStreamRequest, EventPage, ReadinessCondition, ReferenceBook,
+};
+use crate::{Misconfigured, Registry, Remote, Settings};
+use coded_diagnostic::Diagnostic as _;
+
+/// The policy here of the bank there.
+const POLICY: &str = "BankToStock";
+
+/// A broker in memory: it keeps every event, and brings each to one connection of
+/// each consumer until it is answered.
+#[derive(Clone, Default)]
+struct Broker(Arc<(Mutex<Held>, Notify)>);
+
+#[derive(Default)]
+struct Held {
+    log: Vec<(Cover, EventPage)>,
+    /// Of each consumer, what waits, by its place in the log.
+    waiting: BTreeMap<String, VecDeque<usize>>,
+    /// Of each consumer, what a connection was brought and has not answered.
+    out: Vec<(String, usize)>,
+    /// So many connections are refused first.
+    refuses: usize,
+    opened: usize,
+    /// The connections up to this one are broken.
+    broken: usize,
+    /// Every event is brought so many times over.
+    copies: usize,
+}
+
+impl Broker {
+    fn held(&self) -> std::sync::MutexGuard<'_, Held> {
+        self.0 .0.lock().unwrap()
+    }
+
+    /// Every connection breaks: what it had not answered is another's.
+    fn breaks(&self) {
+        let mut held = self.held();
+        held.broken = held.opened;
+        for (consumer, nth) in std::mem::take(&mut held.out) {
+            held.waiting.entry(consumer).or_default().push_front(nth);
+        }
+        drop(held);
+        self.0 .1.notify_waiters();
+    }
+
+    /// Whether `consumer` was opened, and has answered everything.
+    fn owes_nothing(&self, consumer: &str) -> bool {
+        let held = self.held();
+        let waiting = held.waiting.get(consumer);
+        let out = held.out.iter().any(|(of, _)| of == consumer);
+        waiting.is_some_and(VecDeque::is_empty) && !out
+    }
+
+    /// Until `consumer` has answered everything.
+    async fn is_empty_for(&self, consumer: &str) {
+        let empty = async {
+            while !self.owes_nothing(consumer) {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        };
+        let empty = tokio::time::timeout(HOUR, empty).await;
+        empty.expect("everything is answered");
+    }
+}
+
+impl angzarr_bus::Publish for Broker {
+    type Error = BrokerDown;
+
+    async fn publish<'a>(
+        &'a self,
+        stream: &'a Cover,
+        pages: &'a [EventPage],
+    ) -> Result<(), BrokerDown> {
+        let mut held = self.held();
+        let copies = held.copies.max(1);
+        for page in pages {
+            let nth = held.log.len();
+            held.log.push((stream.clone(), page.clone()));
+            for waiting in held.waiting.values_mut() {
+                waiting.extend(std::iter::repeat_n(nth, copies));
+            }
+        }
+        drop(held);
+        self.0 .1.notify_waiters();
+        Ok(())
+    }
+}
+
+impl Feeds for Broker {
+    fn open<'a>(
+        &'a self,
+        component: &'a str,
+        scope: &'a Scope,
+        _: Arc<dyn crate::Time>,
+    ) -> BoxFuture<'a, Result<AnyFeed, Report>> {
+        assert_eq!(
+            scope,
+            &Scope::aggregate("bank"),
+            "what is read, and no more"
+        );
+        let mut held = self.held();
+        if held.refuses > 0 {
+            held.refuses -= 1;
+            let refused = Report::of(&BrokerDown::at(0));
+            return Box::pin(std::future::ready(Err(refused)));
+        }
+        held.opened += 1;
+        let all = (0..held.log.len()).collect();
+        held.waiting.entry(component.to_string()).or_insert(all);
+        let connection = Connection {
+            broker: self.clone(),
+            consumer: component.to_string(),
+            nth: held.opened,
+        };
+        Box::pin(std::future::ready(Ok(AnyFeed::new(connection))))
+    }
+}
+
+/// A consumer's connection, the `nth` that the broker opened.
+struct Connection {
+    broker: Broker,
+    consumer: String,
+    nth: usize,
+}
+
+impl Feed for Connection {
+    type Ticket = usize;
+    type Error = BrokerDown;
+
+    async fn next(&self) -> Result<Brought<usize>, BrokerDown> {
+        loop {
+            let told = self.broker.0 .1.notified();
+            {
+                let mut held = self.broker.held();
+                if self.nth <= held.broken {
+                    return Err(BrokerDown::at(0));
+                }
+                let next = held.waiting.get_mut(&self.consumer).unwrap().pop_front();
+                if let Some(nth) = next {
+                    held.out.push((self.consumer.clone(), nth));
+                    let (stream, page) = held.log[nth].clone();
+                    return Ok(Brought::Notice(Notice {
+                        stream: StreamKey::try_from(&stream).unwrap(),
+                        head: page.plain_sequence() + 1,
+                        pages: vec![page],
+                        ticket: Some(nth),
+                    }));
+                }
+            }
+            told.await;
+        }
+    }
+
+    async fn answer(&self, ticket: usize, answer: Answer) -> Result<(), BrokerDown> {
+        let mut held = self.broker.held();
+        if self.nth <= held.broken {
+            return Err(BrokerDown::at(0));
+        }
+        let of = (self.consumer.clone(), ticket);
+        let out = held.out.iter().position(|one| one == &of);
+        let Answer::Again(after) = answer else {
+            held.out.remove(out.expect("brought"));
+            return Ok(());
+        };
+        drop(held);
+        let (broker, nth) = (self.broker.clone(), self.nth);
+        tokio::spawn(async move {
+            tokio::time::sleep(after.unsigned_abs()).await;
+            let mut held = broker.held();
+            // Broken meanwhile, it waits already.
+            if nth <= held.broken {
+                return;
+            }
+            let out = held.out.iter().position(|one| one == &of);
+            held.out.remove(out.expect("brought"));
+            held.waiting.get_mut(&of.0).unwrap().push_back(of.1);
+            drop(held);
+            broker.0 .1.notify_waiters();
+        });
+        Ok(())
+    }
+}
+
+/// The coordinator of another process, as this one's reaches it.
+struct Process(Arc<World>);
+
+impl wire::CommandHandlerCoordinatorService for Process {
+    fn handle<'a>(
+        &'a self,
+        _: &'a CommandBook,
+        _: Deadline,
+    ) -> BoxFuture<'a, Result<wire::CommandResult, CodedError>> {
+        unreachable!("nothing here commands the bank")
+    }
+
+    fn record<'a>(
+        &'a self,
+        book: &'a ReferenceBook,
+        _: Deadline,
+    ) -> BoxFuture<'a, Result<wire::Accepted, CodedError>> {
+        Box::pin(async move {
+            let world = &self.0;
+            let recorded = world
+                .kernel
+                .record_any(&*world.store, book.clone(), at(5000));
+            let recorded = recorded.await.expect("recorded");
+            Ok(wire::Accepted {
+                events: None,
+                delivery: recorded.delivery().into(),
+            })
+        })
+    }
+
+    crate::toys::never_called! {
+        handle_sync(wire::HandleSyncRequest) -> wire::CommandSyncResult,
+        record_sync(wire::RecordSyncRequest) -> wire::AcceptedSync,
+    }
+}
+
+/// The process that has the bank, putting its events on `broker`.
+fn there(broker: &Broker) -> Arc<World> {
+    let mut banks = Registry::new();
+    let bank = OfDesk(Arc::new(Desk::default()));
+    let added = banks.command_handler("bank", bank, aggregate("bank", None));
+    added.expect("registered");
+    let to = Arc::new(broker.clone());
+    let set = |settings: Settings| settings.publish_to(to);
+    Arc::new(World::set(banks, 0, [], set))
+}
+
+/// A process that has `rule`, of the bank of `there`, fed by `broker`.
+fn here(there: &Arc<World>, broker: &Broker, rule: Rule) -> World {
+    here_trying(0, there, broker, rule)
+}
+
+fn here_trying(retries: u32, there: &Arc<World>, broker: &Broker, rule: Rule) -> World {
+    here_reading(Arc::clone(&there.store), retries, there, broker, rule)
+}
+
+/// [`here_trying`], the bank's events read as `events` gives them.
+fn here_reading(
+    events: impl EventRead + 'static,
+    retries: u32,
+    there: &Arc<World>,
+    broker: &Broker,
+    rule: Rule,
+) -> World {
+    let remote = Remote::new(Process(Arc::clone(there))).events(events);
+    let mut registry = Registry::new();
+    registry.remote("bank", remote).expect("registered");
+    let feeds = Arc::new(broker.clone());
+    let set = |settings: Settings| settings.fed_by(&["bank"], feeds);
+    World::set(registry, retries, [rule], set)
+}
+
+/// The next sequence of the bank `n` that the policy has yet to handle, by its store.
+fn stands_at(world: &World, n: u128) -> u64 {
+    position(world.store.inner(), POLICY, &cover("bank", n))
+}
+
+fn noting() -> Rule {
+    Rule::new((POLICY, "bank"), |value, _| vec![notes("stock", 7, value)])
+}
+
+/// `broker` has brought everything that `there` published, and `live` is done with it.
+async fn all_handled(there: &Live, broker: &Broker, here: &Live) {
+    there.quiet().await;
+    broker.is_empty_for(POLICY).await;
+    here.quiet().await;
+}
+
+/// Why: that the handler is elsewhere must show nowhere: its events come in order,
+/// what it sends goes out, and its positions are in its own store, not the bank's.
+#[tokio::test(start_paused = true)]
+async fn a_policy_handles_the_events_of_an_aggregate_in_another_process() {
+    let broker = Broker::default();
+    let there = there(&broker);
+    let here = here(&there, &broker, noting());
+    let (banks, live) = (there.started().await, here.started().await);
+    for value in [10, 11, 12] {
+        there.records("bank", 3, value).await;
+    }
+    all_handled(&banks, &broker, &live).await;
+    assert_eq!(here.recorded("stock", 7), [10, 11, 12]);
+    assert_eq!(stands_at(&here, 3), 3);
+    assert_eq!(stands_at(&there, 3), 0, "nothing of it is the bank's");
+    assert_eq!(here.recorded("bank", 3), [0; 0], "nor the events its own");
+    let ready = here.kernel.component_readiness(&*here.store, POLICY).await;
+    assert_eq!(ready.unwrap().conditions, [0; 0]);
+}
+
+/// Why (rulings 442, C-1453): what a handler missed is read from the store that has it,
+/// once a later event shows the gap, or an operator asks; his catch-up of all that is
+/// behind finds the streams there too.
+#[tokio::test(start_paused = true)]
+async fn what_was_missed_is_read_from_the_process_that_has_it() {
+    let broker = Broker::default();
+    let there = there(&broker);
+    for value in [10, 11] {
+        there.records("bank", 3, value).await;
+    }
+    there.records("bank", 4, 20).await;
+    let here = here(&there, &broker, noting());
+    let banks = there.started().await;
+    let live = here.started().await;
+    all_handled(&banks, &broker, &live).await;
+    assert_eq!(here.asked(POLICY), [0; 0], "a start asks for nothing");
+    // The first word of the stream is of its last event.
+    there.records("bank", 3, 12).await;
+    banks.quiet().await;
+    broker.is_empty_for(POLICY).await;
+    assert_eq!(here.asked(POLICY), [10, 11, 12]);
+
+    let behind = crate::toys::Scope::Behind(wire::CatchUpBehind { aggregate: None });
+    let caught = here.kernel.catch_up(&*here.store, POLICY, behind);
+    let caught = crate::testing::to_end(caught).await.expect("answered");
+    let caught: Vec<_> = (caught.iter())
+        .map(|one| (one.cover.clone().unwrap(), one.outcome()))
+        .collect();
+    assert_eq!(caught, [(cover("bank", 4), CatchUpOutcome::CaughtUp)]);
+    assert_eq!(here.asked(POLICY), [10, 11, 12, 20]);
+}
+
+/// Why (rulings 528, 607): the process dies once the refusal is compensated and before
+/// the position is saved, and the event comes again as if it were new. The bank's stream,
+/// in the other process, is where the compensation is: not asked there, the stock would
+/// take the command now, and the hold and its decline both stand.
+#[tokio::test(start_paused = true)]
+async fn a_compensation_is_looked_for_where_the_aggregate_is() {
+    // Beside it, a stream with more events than one read brings.
+    for later in [0_u64, 100] {
+        let told = Arc::new(AtomicUsize::new(0));
+        let heard = Arc::clone(&told);
+        let rule = Rule::new((POLICY, "bank"), |value, _| match value {
+            10 => vec![does("stock", 7, value)],
+            _ => Vec::new(),
+        });
+        let gate = Arc::new(Notify::new());
+        let rule = rule.sending("test.bank.v1.Note").working_until(&gate);
+        let rule = rule.refused(move |_| {
+            heard.fetch_add(1, Ordering::SeqCst);
+            Some(message("bank", "Note", 99))
+        });
+        let broker = Broker::default();
+        let there = there(&broker);
+        let here = here(&there, &broker, rule);
+        here.desk.answers(&cover("stock", 7), [Does::Refuses]);
+        let (banks, live) = (there.started().await, here.started().await);
+        // The position's writes, and nothing else is written here.
+        here.store.fail(std::iter::repeat_n(Fault::Unavailable, 99));
+        there.records("bank", 3, 10).await;
+        for value in 0..later {
+            there.records("bank", 3, 1000 + value).await;
+        }
+        gate.notify_one();
+        banks.quiet().await;
+        live.stuck().await;
+        assert_eq!(there.recorded("bank", 3).last(), Some(&99), "compensated");
+        assert_eq!(stands_at(&here, 3), 0, "and nothing says so");
+        live.crash().await;
+        broker.breaks();
+        here.store.fail([]);
+
+        let live = here.started().await;
+        all_handled(&banks, &broker, &live).await;
+        assert_eq!(here.desk.reached(&cover("stock", 7)).len(), 1, "sent once");
+        assert_eq!(told.load(Ordering::SeqCst), 1, "told once");
+        assert_eq!(here.recorded("stock", 7), [0; 0]);
+        assert_eq!(stands_at(&here, 3), later + 2);
+        assert_eq!(here.letters(), []);
+    }
+}
+
+/// Why: a crash after the policy's message is taken and before its position is saved
+/// brings the event again. Its message goes out under the same id, so the target has it
+/// once; and the event is not lost, though the broker's connection went with it.
+#[tokio::test(start_paused = true)]
+async fn a_crash_between_the_send_and_the_position_loses_and_doubles_nothing() {
+    let broker = Broker::default();
+    let there = there(&broker);
+    let here = here(&there, &broker, noting());
+    let (banks, live) = (there.started().await, here.started().await);
+    let mut faults = vec![Fault::Sound];
+    faults.extend(std::iter::repeat_n(Fault::Unavailable, 99));
+    here.store.fail(faults);
+    there.records("bank", 3, 10).await;
+    banks.quiet().await;
+    live.stuck().await;
+    assert_eq!(here.recorded("stock", 7), [10], "sent");
+    assert_eq!(stands_at(&here, 3), 0, "and not saved");
+    live.crash().await;
+    broker.breaks();
+    here.store.fail([]);
+
+    let live = here.started().await;
+    all_handled(&banks, &broker, &live).await;
+    assert_eq!(here.recorded("stock", 7), [10], "once");
+    assert_eq!(stands_at(&here, 3), 1);
+}
+
+/// Why (ruling 607): two copies of a handler share one store, and a broker may give one
+/// event to both. Each write of a position is conditional on the one that it read, so
+/// the one that comes second drops its work: nothing is doubled, and no failure is told.
+#[tokio::test(start_paused = true)]
+async fn of_two_copies_that_have_one_event_the_second_drops_its_work() {
+    let broker = Broker::default();
+    broker.held().copies = 2;
+    let there = there(&broker);
+    let gates = [(); 2].map(|()| Arc::new(Notify::new()));
+    let copy = |gate| here(&there, &broker, noting().working_until(gate));
+    let [one, other] = [copy(&gates[0]), copy(&gates[1])];
+    let banks = there.started().await;
+    let (live, second) = (one.started().await, other.started_over(&one.store).await);
+    there.records("bank", 3, 10).await;
+    banks.quiet().await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let asked = [&one, &other].map(|copy| copy.asked(POLICY));
+    assert_eq!(asked, [[10], [10]], "both are at it");
+    gates.iter().for_each(|gate| gate.notify_one());
+    there.records("bank", 3, 11).await;
+    all_handled(&banks, &broker, &live).await;
+    second.quiet().await;
+    assert_eq!(one.recorded("stock", 7), [10, 11]);
+    assert_eq!(stands_at(&one, 3), 2);
+    for copy in [&one, &other] {
+        assert_eq!(copy.letters(), []);
+        assert_eq!(copy.alerts(), 0);
+    }
+}
+
+/// Why: an event that a handler cannot handle stops its own stream. The broker's
+/// messages of it wait, and those of every other stream must go on coming.
+#[tokio::test(start_paused = true)]
+async fn a_stopped_stream_holds_up_no_other_of_the_feed() {
+    let broker = Broker::default();
+    let there = there(&broker);
+    let fails = std::iter::repeat_n(Fails::With(Code::Internal, "BROKEN"), 1);
+    let here = here(&there, &broker, noting().failing(fails));
+    let (banks, live) = (there.started().await, here.started().await);
+    there.records("bank", 3, 10).await;
+    banks.quiet().await;
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    live.quiet().await;
+    assert_eq!(here.letter(), (0, "BROKEN".to_string(), 1));
+    for n in 4..=6 {
+        there.records("bank", n, n as u64).await;
+    }
+    banks.quiet().await;
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    live.quiet().await;
+    for n in 4..=6 {
+        assert_eq!(stands_at(&here, n), 1, "{n}");
+    }
+    assert_eq!(stands_at(&here, 3), 0, "it is not passed over");
+}
+
+/// The banks' store, whose process cannot give the first event of bank 3 in the form
+/// that it has now, until it can.
+struct Withholding {
+    store: Arc<FaultyStore<MemoryStore>>,
+    withholds: Arc<AtomicBool>,
+}
+
+impl EventRead for Withholding {
+    async fn read(
+        &self,
+        stream: StreamRef<'_>,
+        from: u64,
+        to: Option<u64>,
+    ) -> Result<Slice, StoreError> {
+        let withheld = stream.to_cover() == cover("bank", 3) && from == 0;
+        if withheld && self.withholds.load(Ordering::SeqCst) {
+            return Err(StoreError::Unreadable {
+                stream: Box::new(stream.to_cover()),
+                sequence: 0,
+                reason: Cause::new("test-old-form", []),
+            });
+        }
+        self.store.read(stream, from, to).await
+    }
+
+    async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
+        self.store.covers(aggregate).await
+    }
+}
+
+/// Why (C-1519): the process that has an event cannot translate it, and no waiting mends
+/// that. Held as if that process were away, the stream would wait for ever and nobody be
+/// told of an event to look at. It is the event's failure, of its stream alone, and
+/// passes as any does once the event can be given.
+#[tokio::test(start_paused = true)]
+async fn an_event_that_its_process_cannot_give_is_the_handlers_failure_at_it() {
+    let broker = Broker::default();
+    let there = there(&broker);
+    let withholds = Arc::new(AtomicBool::new(true));
+    let events = Withholding {
+        store: Arc::clone(&there.store),
+        withholds: Arc::clone(&withholds),
+    };
+    let here = here_reading(events, 0, &there, &broker, noting());
+    for n in [3, 4] {
+        for value in [10 * n as u64, 10 * n as u64 + 1] {
+            there.records("bank", n, value).await;
+        }
+    }
+    let live = here.started().await;
+    let behind = crate::toys::Scope::Behind(wire::CatchUpBehind { aggregate: None });
+    let caught = here.kernel.catch_up(&*here.store, POLICY, behind);
+    let caught = crate::testing::to_end(caught).await.expect("answered");
+    let caught: Vec<_> = caught.iter().map(|one| one.outcome()).collect();
+    assert_eq!(caught, [CatchUpOutcome::Failed, CatchUpOutcome::CaughtUp]);
+    let (sequence, code, failures) = here.letter();
+    assert_eq!((sequence, failures), (0, 1));
+    assert_eq!(code, "angzarr-embedded-unreadable");
+    assert_eq!(
+        here.asked(POLICY),
+        [40, 41],
+        "the other bank's, and none of its"
+    );
+
+    withholds.store(false, Ordering::SeqCst);
+    let banks = there.started().await;
+    there.records("bank", 3, 32).await;
+    all_handled(&banks, &broker, &live).await;
+    assert_eq!(here.asked(POLICY), [40, 41, 30, 31, 32]);
+    assert_eq!(here.letters(), []);
+}
+
+/// The bank `n` deleted by the process that has it.
+async fn deleted(there: &World, n: u128) {
+    let request = DeleteStreamRequest {
+        stream: Some(cover("bank", n)),
+        request_id: Some(crate::toys::another_id()),
+        ..DeleteStreamRequest::default()
+    };
+    let deleted = there.kernel.delete_stream(&*there.store, &request).await;
+    deleted.expect("deleted");
+}
+
+/// Always failing for good, on a delete too.
+fn failing() -> Rule {
+    let fails = std::iter::repeat_n(Fails::With(Code::Internal, "BROKEN"), 99);
+    noting().failing(fails)
+}
+
+/// Why (ruling 682): a delete is of everything that angzarr holds of the stream, and
+/// this store, which has a dead letter with the event in it, hears of it by the event
+/// alone. It must go though the handler fails on the delete as on all else, and though it
+/// is suspended and is handed nothing.
+#[tokio::test(start_paused = true)]
+async fn a_delete_elsewhere_wipes_what_is_kept_here_of_the_stream() {
+    for suspended in [false, true] {
+        let broker = Broker::default();
+        let there = there(&broker);
+        let here = here(&there, &broker, failing());
+        let (banks, live) = (there.started().await, here.started().await);
+        for n in [3, 4] {
+            there.records("bank", n, 10).await;
+            banks.quiet().await;
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            live.quiet().await;
+        }
+        assert_eq!(here.letters().len(), 2);
+        if suspended {
+            let whole = crate::toys::cover("bank", 3);
+            let whole = angzarr_ports::StreamRef::try_from(&whole).unwrap();
+            let suspension = Suspended {
+                suspension: Suspension::of_stream(whole, POLICY),
+                since: at(1),
+            };
+            let runtime = here.store.inner().runtime_store();
+            runtime.suspend(&suspension).await.expect("suspended");
+        }
+        deleted(&there, 3).await;
+        banks.quiet().await;
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        live.quiet().await;
+
+        let left = here.letters().into_iter().map(|letter| {
+            let stream = letter.stream.clone();
+            (stream, letter.event.plain_sequence())
+        });
+        let other = (cover("bank", 4), 0);
+        match suspended {
+            true => assert_eq!(left.collect::<Vec<_>>(), [other]),
+            // What it failed on is the delete, which has nothing of the event.
+            false => {
+                let mut left: Vec<_> = left.collect();
+                left.sort_by_key(|(_, sequence)| *sequence);
+                assert_eq!(left, [other, (cover("bank", 3), 1)]);
+            }
+        }
+        assert_eq!(stands_at(&here, 3), 1, "at the delete");
+    }
+}
+
+/// Why (ruling 682): the delete is made while the handler is writing its dead letter,
+/// before this process can have heard of it. The letter lands, and must not outlive
+/// the word of the delete.
+#[tokio::test(start_paused = true)]
+async fn a_dead_letter_written_as_the_stream_is_deleted_elsewhere_goes_too() {
+    let broker = Broker::default();
+    let there = there(&broker);
+    let here = here(&there, &broker, failing());
+    let kept = Arc::new(AtomicUsize::new(0));
+    let (deleting, keeps) = (Arc::clone(&there), Arc::clone(&kept));
+    here.store.before_nth(At::Write, 1, move |_| {
+        keeps.fetch_add(1, Ordering::SeqCst);
+        let deleting = Box::pin(deleted(&deleting, 3));
+        futures_util::FutureExt::now_or_never(deleting).expect("at once");
+    });
+    let (banks, live) = (there.started().await, here.started().await);
+    there.records("bank", 3, 10).await;
+    banks.quiet().await;
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    live.quiet().await;
+    assert_eq!(kept.load(Ordering::SeqCst), 1, "one was written");
+    let (sequence, ..) = here.letter();
+    assert_eq!(sequence, 1, "of the delete, and none of the event");
+    assert_eq!(stands_at(&here, 3), 1);
+}
+
+/// Why (rulings 607, 682): one copy is at an event as another hears that its stream is
+/// deleted. What the first keeps after that would never be wiped: nobody hears of the
+/// delete again.
+#[tokio::test(start_paused = true)]
+async fn no_copy_keeps_a_dead_letter_of_a_stream_that_another_heard_deleted() {
+    let (broker, others) = (Broker::default(), Broker::default());
+    let there = there(&broker);
+    let gate = Arc::new(Notify::new());
+    let once = [Fails::With(Code::Internal, "BROKEN")];
+    let late = here(&there, &broker, noting().failing(once).working_until(&gate));
+    let quick = here(&there, &others, noting());
+    let (banks, live) = (there.started().await, late.started().await);
+    there.records("bank", 3, 10).await;
+    banks.quiet().await;
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    assert_eq!(late.asked(POLICY), [10], "at it");
+    // The broker goes, and only the other copy hears of the delete.
+    banks.crash().await;
+    deleted(&there, 3).await;
+    let second = quick.started_over(&late.store).await;
+    let tombstone = crate::toys::pages(there.store.inner(), &cover("bank", 3));
+    (others.publish(&cover("bank", 3), &tombstone).await).expect("published");
+    others.is_empty_for(POLICY).await;
+    second.quiet().await;
+    assert_eq!(stands_at(&late, 3), 2, "the other copy is past the delete");
+
+    gate.notify_one();
+    broker.is_empty_for(POLICY).await;
+    live.quiet().await;
+    assert_eq!(late.letters(), []);
+    assert_eq!(late.recorded("stock", 7), [u64::MAX], "the delete, once");
+}
+
+/// Why (C-1452, C-1520): a connection that is down is nobody's failure to handle an
+/// event: it is made again however often it takes, an operator hears of it once it is
+/// no blip, and may ask whether it is down.
+#[tokio::test(start_paused = true)]
+async fn a_connection_is_made_again_until_it_stands_and_told_of_each_time() {
+    let broker = Broker::default();
+    broker.held().refuses = 4;
+    let there = there(&broker);
+    let here = here_trying(2, &there, &broker, noting());
+    let ready = || here.kernel.component_readiness(&*here.store, POLICY);
+    let disconnected = [i32::from(ReadinessCondition::Disconnected)];
+    let (banks, live) = (there.started().await, here.started().await);
+    there.records("bank", 3, 10).await;
+    banks.quiet().await;
+    assert_eq!(ready().await.unwrap().conditions, disconnected);
+    broker.is_empty_for(POLICY).await;
+    live.quiet().await;
+    assert_eq!(ready().await.unwrap().conditions, [0; 0]);
+    let down = BrokerDown::at(0).code().to_string();
+    let lost = |alert| (down.clone(), alert);
+    let told = [lost(false), lost(false), lost(true), lost(true)];
+    assert_eq!(here.reports.lost(), told);
+
+    broker.breaks();
+    there.records("bank", 3, 11).await;
+    all_handled(&banks, &broker, &live).await;
+    assert_eq!(here.recorded("stock", 7), [10, 11]);
+    assert_eq!(here.reports.lost().len(), 5);
+}
+
+/// Why: a stop must not wait for a broker that is away, and leaves no connection behind
+/// that takes an event nobody will handle.
+#[tokio::test(start_paused = true)]
+async fn a_stop_ends_the_connection_whether_it_stands_or_not() {
+    for refuses in [0, usize::MAX] {
+        let broker = Broker::default();
+        broker.held().refuses = refuses;
+        let there = there(&broker);
+        let here = here(&there, &broker, noting());
+        let (_banks, live) = (there.started().await, here.started().await);
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        let stopped = tokio::time::timeout(Duration::from_secs(1), live.stops()).await;
+        stopped.expect("at once");
+        broker.breaks();
+        tokio::time::sleep(HOUR).await;
+        assert_eq!(broker.held().opened, usize::from(refuses == 0));
+    }
+}
+
+/// Why (ruling 684, [`Misconfigured::InputAggregateAbsent`]): a handler of an aggregate
+/// elsewhere that nothing brings events, or whose events cannot be read, would never
+/// run, or never mend a gap, and nothing would say so.
+#[test]
+fn a_handler_of_an_aggregate_elsewhere_starts_only_where_its_events_come_and_are_read() {
+    for (read, fed) in [(true, true), (true, false), (false, true)] {
+        let mut registry = Registry::new();
+        let remote = Remote::new(crate::toys::Elsewhere);
+        let remote = match read {
+            true => remote.events(angzarr_ports::memory::MemoryStore::new()),
+            false => remote,
+        };
+        registry.remote("bank", remote).unwrap();
+        let policy = angzarr_router::policy::PolicyDispatch::new(POLICY);
+        let policy = policy.on_event("bank", "test.bank.v1.Done", |_, _| Ok(Vec::new()));
+        registry.dispatch_policy(policy).unwrap();
+        let settings = Settings::new(registry);
+        let settings = match fed {
+            true => settings.fed_by(&["bank"], Arc::new(Broker::default())),
+            false => settings,
+        };
+        let absent = Err(Misconfigured::InputAggregateAbsent {
+            component: POLICY.to_string(),
+            aggregate: "bank".to_string(),
+        });
+        let expected = if read && fed { Ok(()) } else { absent };
+        assert_eq!(EventHandlers::admitted(&settings), expected, "{read} {fed}");
+    }
+}

@@ -1,7 +1,7 @@
 //! The reads and the credential, against a scripted writer.
 
 use angzarr_ports::contract::{main_stream, page};
-use angzarr_ports::{EventRead, ListStreams};
+use angzarr_ports::{EventRead, ListStreams, StoreError};
 use angzarr_proto::time::WireTime;
 use angzarr_proto::v1::{Cover, Sequence};
 use angzarr_proto_transport_distributed::v1::SequenceRange;
@@ -105,6 +105,29 @@ async fn a_read_knows_the_last_recording_time_only_when_it_reached_the_end() {
     assert_eq!(whole.last_recorded_at, last.and_then(|at| at.time()));
     let short = store.read(s, 0, Some(1)).await.unwrap();
     assert_eq!(short.last_recorded_at, None);
+}
+
+/// Why (C-1519): one event that the writer cannot translate fails the whole read that takes
+/// it in. The events before it are good, and what is wrong with it no later try mends:
+/// answered as if the writer were away, its handler would wait for ever.
+#[tokio::test]
+async fn an_event_that_the_writer_cannot_give_is_named_and_those_before_it_are_read() {
+    let writer = Writer::default();
+    let s = main_stream("a", 1);
+    writer.holds(s.to_cover(), vec![page(0, 1), page(1, 2), page(2, 3)]);
+    writer.withholds(1);
+    let store = writer.serve().await;
+    let read = store.read(s, 0, None).await.unwrap();
+    assert_eq!((read.pages, read.next_sequence), (vec![page(0, 1)], 3));
+    let refused = store.read(s, 1, None).await.unwrap_err();
+    let StoreError::Unreadable {
+        stream, sequence, ..
+    } = refused
+    else {
+        panic!("{refused}");
+    };
+    assert_eq!((*stream, sequence), (s.to_cover(), 1));
+    assert_eq!(store.read(s, 2, None).await.unwrap().pages, [page(2, 3)]);
 }
 
 /// Why: the writer's gate identifies the subscriber by what the host's

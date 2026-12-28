@@ -8,6 +8,8 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
 use angzarr_proto::v1::{Cover, EventBook, EventPage, Sequence};
+use angzarr_proto::CodedError;
+use angzarr_proto_status::to_status;
 use angzarr_proto_transport_distributed::v1::event_query_service_server::{
     EventQueryService, EventQueryServiceServer,
 };
@@ -60,6 +62,7 @@ pub enum Asked {
 struct Held {
     streams: Vec<(Cover, Vec<EventPage>)>,
     script: VecDeque<(Vec<EventBook>, Then)>,
+    withheld: Option<u64>,
     asked: Vec<Asked>,
 }
 
@@ -73,6 +76,12 @@ impl Writer {
     /// `stream` holds `pages`.
     pub fn holds(&self, stream: Cover, pages: Vec<EventPage>) {
         self.held.lock().unwrap().streams.push((stream, pages));
+    }
+
+    /// The event at `sequence` of any stream cannot be given: a read that takes it in
+    /// is refused as an upcaster's failure is.
+    pub fn withholds(&self, sequence: u64) {
+        self.held.lock().unwrap().withheld = Some(sequence);
     }
 
     /// The next `Subscribe` is opened and answers `books`, then goes on as
@@ -185,6 +194,16 @@ impl EventQueryService for Writer {
         };
         let selected = pages.iter().filter(|page| within(page, range.as_ref()));
         let selected: Vec<EventPage> = selected.cloned().collect();
+        let withheld = selected.iter().map(EventPage::plain_sequence);
+        if let Some(sequence) = withheld.into_iter().find(|at| Some(*at) == held.withheld) {
+            let args = [("sequence".to_string(), sequence.to_string())];
+            let failed = CodedError::new(
+                angzarr_proto::google::rpc::Code::Internal,
+                "test-old-form",
+                args,
+            );
+            return Err(to_status(&failed));
+        }
         // As the reads engine answers: after the last of them, or the head.
         let next = selected.last().or(pages.last());
         let next = next.map_or(0, |last| last.plain_sequence() + 1);

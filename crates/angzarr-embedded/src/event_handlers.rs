@@ -1,5 +1,10 @@
 //! A store's event handlers, running: each on tasks of its own, fed by the
-//! store's commits ([`EventHandlers`]).
+//! store's commits ([`EventHandlers`]). Beside them runs the publisher, where the
+//! host publishes ([`crate::Settings::publish_to`]).
+//!
+//! Their events come from outside the process besides, where the host says from where
+//! ([`crate::Settings::fed_by`]): those of another program's aggregates, and those
+//! that another user of the store commits.
 //!
 //! No call runs a handler. A call's answer is its own commit; what the handlers
 //! make of it comes after, and one that is slow or held delays neither the
@@ -21,27 +26,34 @@
 //! handed when its stream is next heard of. Who waits for a handler then is
 //! answered that it is stopped, as its steps are cut off.
 
+use std::convert::Infallible;
 use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use angzarr_bus::event_hub::{self, Called, Events, Hub, Parts, StreamKey};
+use angzarr_bus::event_hub::{
+    self, AnyFeed, Called, Events, Handler, Hub, Parts, Positions, StreamKey,
+};
 use angzarr_bus::{Stop, StopHandle};
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::{
-    Backoff, BoxFuture, CommitNotify, DeadLetterStore, Follower, MaybeSend, MaybeSync, Purge,
-    Spawn, Store, Time, TimeLimit,
+    Backoff, BoxFuture, CommitNotify, DeadLetterStore, EventRead, Follower, MaybeSend, MaybeSync,
+    Purge, Spawn, Store, Time, TimeLimit,
 };
 use angzarr_proto::v1::{reason_args, AngzarrReason};
 use angzarr_router::error::CodedError;
 use angzarr_router::Deadline;
-use futures_util::future::Shared;
+use coded_diagnostic::Report as Cause;
+use futures_util::future::{join_all, Shared};
 use futures_util::FutureExt as _;
 
 use super::event_handler::{Answered, EventHandler, Telling};
+use super::feeds::Keeping;
 use super::handle::Kernel;
 use super::misconfigured::Misconfigured;
-use super::registry::Registry;
+use super::publish::{Publishing, PUBLISHER};
+use super::settings::Settings;
+use super::sources::Sources;
 
 /// How many streams one handler works on at once.
 pub(crate) const INSTANCES: NonZeroUsize = match NonZeroUsize::new(8) {
@@ -71,6 +83,9 @@ pub(crate) trait Runs: MaybeSend + MaybeSync {
     /// [`Hub::quiet`].
     fn quiet(&self) -> BoxFuture<'static, u64>;
 
+    /// [`Hub::attach`]; at its end at once, where it is stopped.
+    fn attach(&self, feed: AnyFeed) -> BoxFuture<'static, Result<(), Cause>>;
+
     /// [`Hub::cut`], fired. Again, it does nothing.
     fn cut(&self);
 
@@ -79,30 +94,38 @@ pub(crate) trait Runs: MaybeSend + MaybeSync {
     fn stop(&self) -> BoxFuture<'static, ()>;
 }
 
-/// A handler, and the hub that runs it.
-struct Started<S: Store + Purge + DeadLetterStore + 'static> {
-    handler: Arc<EventHandler<S>>,
-    hub: Hub<EventHandler<S>>,
+/// A reader of a store's events that a hub runs here.
+pub(crate) trait Runnable: Handler<Answer = Answered> {
+    /// What a call for `stream`'s events below `head` came to where the disk keeps
+    /// them from being saved ([`EventHandler::unsaved`]): pending where nothing of it
+    /// waits for that.
+    fn unsaved<'a>(&'a self, stream: &'a StreamKey, head: u64) -> BoxFuture<'a, Called<Answered>> {
+        let _ = (stream, head);
+        Box::pin(std::future::pending())
+    }
 }
 
-impl<S: Store + Purge + DeadLetterStore + 'static> Started<S> {
+/// A handler, and the hub that runs it.
+struct Started<H: Runnable> {
+    handler: Arc<H>,
+    hub: Hub<H>,
+}
+
+impl<H: Runnable> Started<H> {
     /// `called` for `stream`'s events below `head`, of the hub, unless the disk
-    /// keeps them from being saved ([`EventHandler::unsaved`]): the hub goes on
+    /// keeps them from being saved ([`Runnable::unsaved`]): the hub goes on
     /// with them by itself.
     fn answered(&self, (stream, head): (&StreamKey, u64), called: Answering) -> Answering {
         let (handler, stream) = (Arc::clone(&self.handler), stream.clone());
-        let unsaved = async move {
-            let places = INSTANCES.get();
-            Ok(handler.unsaved(&stream, head, places).await)
-        };
+        let unsaved = async move { Ok(handler.unsaved(&stream, head).await) };
         Box::pin(first(called, Box::pin(unsaved)))
     }
 }
 
 /// A handler's hub.
-struct Running<S: Store + Purge + DeadLetterStore + 'static> {
+struct Running<H: Runnable> {
     name: String,
-    hub: Mutex<State<Started<S>>>,
+    hub: Mutex<State<Started<H>>>,
     cutting: StopHandle,
     cut: Stop,
 }
@@ -114,10 +137,10 @@ enum State<H> {
     Ends(Shared<BoxFuture<'static, ()>>),
 }
 
-impl<S: Store + Purge + DeadLetterStore + 'static> Running<S> {
+impl<H: Runnable> Running<H> {
     /// `asked` of the hub; `stopped`, once there is none. No future is made
     /// under the lock that borrows the hub.
-    fn hub<T>(&self, asked: impl FnOnce(&Started<S>) -> T, stopped: T) -> T {
+    fn hub<T>(&self, asked: impl FnOnce(&Started<H>) -> T, stopped: T) -> T {
         match &*self.hub.lock().unwrap_or_else(PoisonError::into_inner) {
             State::Runs(on) => asked(on),
             State::Ends(_) => stopped,
@@ -136,10 +159,10 @@ fn now<T: MaybeSend + 'static>(value: T) -> BoxFuture<'static, T> {
     Box::pin(std::future::ready(value))
 }
 
-impl<S: Store + Purge + DeadLetterStore + 'static> Runs for Running<S> {
+impl<H: Runnable> Runs for Running<H> {
     fn call(&self, stream: &StreamKey, head: u64, deadline: Deadline) -> Asked {
         let stopped = Err(self.stopped());
-        let call = |on: &Started<S>| {
+        let call = |on: &Started<H>| {
             let called = on.hub.call(stream, head, deadline);
             Some(on.answered((stream, head), called))
         };
@@ -152,7 +175,7 @@ impl<S: Store + Purge + DeadLetterStore + 'static> Runs for Running<S> {
     }
 
     fn backfill(&self, stream: &StreamKey, sequence: u64) -> Asked {
-        let call = |on: &Started<S>| {
+        let call = |on: &Started<H>| {
             let called = on.hub.backfill(stream, sequence);
             Some(on.answered((stream, sequence.saturating_add(1)), called))
         };
@@ -160,7 +183,7 @@ impl<S: Store + Purge + DeadLetterStore + 'static> Runs for Running<S> {
     }
 
     fn put_back(&self, stream: &StreamKey, sequence: u64) -> Asked {
-        let call = |on: &Started<S>| {
+        let call = |on: &Started<H>| {
             let called = on.hub.put_back(stream, sequence);
             Some(on.answered((stream, sequence.saturating_add(1)), called))
         };
@@ -169,6 +192,13 @@ impl<S: Store + Purge + DeadLetterStore + 'static> Runs for Running<S> {
 
     fn quiet(&self) -> BoxFuture<'static, u64> {
         self.hub(|on| Box::pin(on.hub.quiet()), now(0))
+    }
+
+    fn attach(&self, feed: AnyFeed) -> BoxFuture<'static, Result<(), Cause>> {
+        let on = |on: &Started<H>| -> BoxFuture<'static, Result<(), Cause>> {
+            Box::pin(on.hub.attach(feed))
+        };
+        self.hub(on, now(Ok(())))
     }
 
     fn cut(&self) {
@@ -206,6 +236,46 @@ pub struct OnTasks<'a> {
     pub told: Telling,
 }
 
+/// What the readers of one store are started with.
+struct Starting<'a, S> {
+    kernel: &'a Kernel,
+    on: &'a OnTasks<'a>,
+    time: Arc<dyn Time>,
+    events: Arc<Events<Sources<Arc<S>>>>,
+    commits: &'a dyn Fn() -> Follower,
+}
+
+impl<S: EventRead + 'static> Starting<'_, S> {
+    /// `handler` begun on a hub of its own as `name`, `positions` its own, and known to
+    /// the kernel by that name.
+    fn begun<H: Runnable>(
+        &self,
+        name: String,
+        handler: H,
+        positions: Arc<dyn Positions>,
+    ) -> (String, Arc<dyn Runs>) {
+        let handler = Arc::new(handler);
+        let parts = Parts {
+            positions,
+            handler: Arc::clone(&handler),
+            events: Arc::clone(&self.events),
+            commits: (self.commits)(),
+            instances: INSTANCES,
+            retry: self.on.retry,
+        };
+        let hub = event_hub::start(&name, parts, self.on.spawn, Arc::clone(&self.time));
+        let (cutting, cut) = angzarr_bus::stop();
+        let runs: Arc<dyn Runs> = Arc::new(Running {
+            name: name.clone(),
+            hub: Mutex::new(State::Runs(Started { handler, hub })),
+            cutting,
+            cut,
+        });
+        self.kernel.memory().runs_on_tasks(&name, &runs);
+        (name, runs)
+    }
+}
+
 /// A store's event handlers, running on tasks of their own. See the module.
 ///
 /// Dropped, they stop, the steps running finished
@@ -214,21 +284,26 @@ pub struct EventHandlers {
     /// Each, by its name. Kept once they are stopped: a call under way that comes to its wait only
     /// then is told so ([`Runs::call`]).
     pub(crate) running: Vec<(String, Arc<dyn Runs>)>,
+    /// Ends the connections that bring them events from outside ([`super::feeds`]).
+    disconnect: StopHandle,
+    /// Once every one of those has ended.
+    disconnected: Shared<BoxFuture<'static, ()>>,
     time: Arc<dyn Time>,
 }
 
 impl EventHandlers {
-    /// Whether every event handler of `registry` can run over a store of its
+    /// Whether every event handler of `settings`' registry can run over a store of its
     /// application: asked before any store is opened.
     ///
     /// # Errors
     ///
     /// A policy with nothing to handle
-    /// ([`Misconfigured::NoInputAggregate`]) or of an aggregate registered
-    /// nowhere ([`Misconfigured::InputAggregateAbsent`]), or a handler of an aggregate of
-    /// another application, whose events no store here holds
-    /// ([`Misconfigured::RemoteSource`]).
-    pub fn admitted(registry: &Registry) -> Result<(), Misconfigured> {
+    /// ([`Misconfigured::NoInputAggregate`]), or of an aggregate registered
+    /// nowhere; and a handler of an aggregate elsewhere whose events are not both read
+    /// ([`Remote::events`](crate::Remote::events)) and fed
+    /// ([`Settings::fed_by`]) ([`Misconfigured::InputAggregateAbsent`]).
+    pub fn admitted(settings: &Settings) -> Result<(), Misconfigured> {
+        let registry = settings.registry();
         let mut policies = registry.all_policies();
         if let Some(owner) = policies.find(|owner| owner.sources().is_empty()) {
             return Err(Misconfigured::NoInputAggregate {
@@ -236,29 +311,25 @@ impl EventHandlers {
                 kind: owner.kind.as_str_name().to_string(),
             });
         }
-        let reacting = registry
-            .all_policies()
-            .map(|owner| (owner.name(), owner.sources()));
-        let projecting = (registry.projectors().iter()).map(|one| (&*one.name, &one.sources[..]));
         let catalog = registry.catalog();
-        for (name, sources) in reacting.chain(projecting) {
-            if let Some(remote) = sources.iter().find(|source| catalog.is_remote(source)) {
-                return Err(Misconfigured::RemoteSource {
-                    aggregate: remote.clone(),
-                    component: name.to_string(),
-                });
-            }
+        let comes = |source: &String| {
+            let fed = settings.fed().iter().any(|by| by.brings(source));
+            fed && registry.events_elsewhere(source).is_some()
+        };
+        let absent = |source: &&String| !catalog.is_here(source) && !comes(source);
+        let elsewhere = |source: &&String| catalog.is_remote(source) && !comes(source);
+        let reacting = (registry.all_policies())
+            .map(|owner| (owner.name(), owner.sources().iter().find(absent)));
+        let projecting = (registry.projectors().iter())
+            .map(|one| (&*one.name, one.sources.iter().find(elsewhere)));
+        let mut refused = reacting.chain(projecting);
+        match refused.find_map(|(name, source)| Some((name, source?))) {
+            Some((component, aggregate)) => Err(Misconfigured::InputAggregateAbsent {
+                component: component.to_string(),
+                aggregate: aggregate.clone(),
+            }),
+            None => Ok(()),
         }
-        let absent = |source: &&String| !catalog.is_here(source);
-        for owner in registry.all_policies() {
-            if let Some(aggregate) = owner.sources().iter().find(absent) {
-                return Err(Misconfigured::InputAggregateAbsent {
-                    component: owner.name().to_string(),
-                    aggregate: aggregate.clone(),
-                });
-            }
-        }
-        Ok(())
     }
 
     /// Every event handler of `kernel`'s registry started over `store`, and
@@ -286,40 +357,50 @@ impl EventHandlers {
     where
         S: Store + Purge + DeadLetterStore + 'static,
     {
-        let handlers = EventHandler::all(kernel, store);
-        let events = Arc::new(Events::new(Arc::clone(store)));
-        let mut running = Vec::with_capacity(handlers.len());
-        for handler in handlers {
+        let sources = Sources::new(Arc::clone(store), kernel);
+        let starting = Starting {
+            kernel,
+            on,
+            time,
+            events: Arc::new(Events::new(Arc::new(sources))),
+            commits,
+        };
+        let handlers = EventHandler::all(kernel, store).into_iter();
+        let handlers = handlers.map(|handler| {
             let name = handler.name().to_string();
-            let handler = Arc::new(
-                handler
-                    .paused_by(on.conditions.clone())
-                    .telling(Arc::clone(&on.told))
-                    .waiting(on.retry, Arc::clone(&time)),
-            );
-            let parts = Parts {
-                positions: handler.positions(),
-                handler: Arc::clone(&handler),
-                events: Arc::clone(&events),
-                commits: commits(),
-                instances: INSTANCES,
-                retry: on.retry,
-            };
-            let hub = event_hub::start(&name, parts, on.spawn, Arc::clone(&time));
-            let (cutting, cut) = angzarr_bus::stop();
-            let runs: Arc<dyn Runs> = Arc::new(Running {
-                name: name.clone(),
-                hub: Mutex::new(State::Runs(Started { handler, hub })),
-                cutting,
-                cut,
-            });
-            kernel.memory().runs_on_tasks(&name, &runs);
-            running.push((name, runs));
+            let handler = (handler.paused_by(on.conditions.clone()))
+                .telling(Arc::clone(&on.told))
+                .waiting(on.retry, Arc::clone(&starting.time));
+            let positions = handler.positions();
+            starting.begun(name, handler, positions)
+        });
+        let mut running: Vec<_> = handlers.collect();
+        let (disconnect, stop) = angzarr_bus::stop();
+        let keeping = Keeping {
+            kernel,
+            retry: on.retry,
+            time: &starting.time,
+            told: &on.told,
+            stop: &stop,
+        };
+        let connections = (running.iter()).flat_map(|(name, runs)| keeping.of(name, runs));
+        let connections = connections.map(|kept| spawned(on.spawn, kept));
+        let disconnected = join_all(connections.collect::<Vec<_>>()).map(drop);
+        let disconnected: BoxFuture<'static, ()> = Box::pin(disconnected);
+        let disconnected = disconnected.shared();
+        if let Some((publishing, positions)) = Publishing::of(kernel, store, &on.told) {
+            running.push(starting.begun(PUBLISHER.to_string(), publishing, positions));
         }
-        EventHandlers { running, time }
+        let time = starting.time;
+        EventHandlers {
+            running,
+            disconnect,
+            disconnected,
+            time,
+        }
     }
 
-    /// Wait until no handler owes anything: every event is handled, and every
+    /// Wait until no handler owes anything, nor the publisher: every event is handled, and every
     /// event that led to. One that is held is waited for, for as long as it
     /// fails; one whose event was given up is not.
     pub async fn quiet(&self) {
@@ -351,10 +432,22 @@ impl EventHandlers {
         }
         // Whatever ended the wait, what runs now had its time.
         self.running.iter().for_each(|(_, runs)| runs.cut());
+        self.disconnect.fire();
         for (_, runs) in &self.running {
             runs.stop().await;
         }
+        self.disconnected.clone().await;
     }
+}
+
+/// `task` run by `spawn`: once it has ended, finished or dropped.
+fn spawned(spawn: &dyn Spawn, task: BoxFuture<'static, ()>) -> BoxFuture<'static, ()> {
+    let (running, ended) = futures_channel::oneshot::channel::<Infallible>();
+    spawn.spawn(Box::pin(async move {
+        let _running = running;
+        task.await;
+    }));
+    Box::pin(ended.map(drop))
 }
 
 /// Wait for whichever of the two is first.

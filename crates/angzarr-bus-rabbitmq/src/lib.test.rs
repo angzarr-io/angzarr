@@ -56,12 +56,6 @@ fn every_error_has_its_message() {
             aggregate: text(),
             sequence: 1,
         },
-        RabbitError::TooLarge {
-            aggregate: text(),
-            sequence: 1,
-            size: 2,
-            limit: 1,
-        },
     ];
     let samples: Vec<Box<dyn coded_diagnostic::Diagnostic>> = (errors.into_iter())
         .map(|error| Box::new(error) as Box<dyn coded_diagnostic::Diagnostic>)

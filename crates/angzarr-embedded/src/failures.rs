@@ -1,7 +1,7 @@
 //! What the runtime remembers of its components in memory, never in the
 //! store (decision 14.165).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use angzarr_proto::v1::{Cover, EventPage};
@@ -30,6 +30,9 @@ pub struct RuntimeMemory {
     /// handler needs is away. One for each stream of a handler: it is at one
     /// event of it.
     tried: Mutex<Vec<Counted>>,
+    /// The connections that are down of the handlers here, each by its handler and
+    /// which of the handler's it is (`crate::feeds`).
+    down: Mutex<BTreeSet<(String, usize)>>,
     /// The synchronous calls under way.
     listening: Mutex<Vec<Weak<Listening>>>,
 }
@@ -75,6 +78,22 @@ impl RuntimeMemory {
     pub(crate) fn on_tasks(&self, handler: &str) -> Option<Arc<dyn Runs>> {
         let on_tasks = self.on_tasks.lock().unwrap_or_else(PoisonError::into_inner);
         on_tasks.get(handler)?.upgrade()
+    }
+
+    /// `handler`'s connection `nth` is up, or down.
+    pub(crate) fn connected(&self, (handler, nth): (&str, usize), up: bool) {
+        let mut down = self.down.lock().unwrap_or_else(PoisonError::into_inner);
+        let connection = (handler.to_string(), nth);
+        match up {
+            true => down.remove(&connection),
+            false => down.insert(connection),
+        };
+    }
+
+    /// Whether a connection that `handler`'s events come over is down.
+    pub(crate) fn is_disconnected(&self, handler: &str) -> bool {
+        let down = self.down.lock().unwrap_or_else(PoisonError::into_inner);
+        down.iter().any(|(of, _)| of == handler)
     }
 
     /// `listening` hears of what is handled for as long as it is held.

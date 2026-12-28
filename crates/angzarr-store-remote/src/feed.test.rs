@@ -3,6 +3,7 @@
 use std::convert::Infallible;
 
 use angzarr_bus::event_hub::{Brought, Feed, Notice, StreamKey};
+use angzarr_bus::Scope;
 use angzarr_ports::contract::page;
 use angzarr_ports::EventRead as _;
 use angzarr_proto::v1::{event_page, Cover, EventBook, Sequence, Uuid};
@@ -34,7 +35,7 @@ async fn fed(books: Vec<EventBook>, then: Then) -> SubscribeFeed {
     let writer = Writer::default();
     writer.answers(books, then);
     let store = writer.serve().await;
-    let opened = SubscribeFeed::open(&store, "session").await;
+    let opened = SubscribeFeed::open(&store, &Scope::aggregate("session")).await;
     opened.expect("subscribed")
 }
 
@@ -60,7 +61,7 @@ async fn noticed(feed: &SubscribeFeed) -> Notice<Infallible> {
 async fn it_subscribes_to_its_aggregate_and_asks_for_no_history() {
     let writer = Writer::default();
     let store = writer.serve().await;
-    let _feed = SubscribeFeed::open(&store, "session")
+    let _feed = SubscribeFeed::open(&store, &Scope::aggregate("session"))
         .await
         .expect("subscribed");
     assert_eq!(
@@ -126,6 +127,31 @@ async fn a_subscription_that_ends_is_a_failure() {
     assert!(why.contains("SUBSCRIBER_TOO_SLOW"), "{why}");
 }
 
+/// Why: a handler of two aggregates has one connection, and one of them may never be
+/// quiet. The other's events must come all the same; and where one of the two calls
+/// ends, the handler would go on without that aggregate for ever, had the feed not failed.
+#[tokio::test]
+async fn a_busy_aggregate_keeps_no_other_waiting_and_either_calls_end_is_the_feeds() {
+    let writer = Writer::default();
+    let busy = (0..5000).map(|at| book(session(1), at..at + 1));
+    writer.answers(busy.collect(), Then::Hold);
+    let table = Cover {
+        aggregate: "table".to_string(),
+        ..session(2)
+    };
+    writer.answers(vec![book(table.clone(), 0..1)], Then::End);
+    let store = writer.serve().await;
+    let feed = SubscribeFeed::open(&store, &Scope::of("session", &["table"])).await;
+    let feed = feed.expect("subscribed");
+    let mut before = 0;
+    while noticed(&feed).await.stream.cover() != &table {
+        before += 1;
+    }
+    assert!(before < 5000, "it waits for the other's {before}");
+    let ends = async { while feed.next().await.is_ok() {} };
+    soon(ends).await;
+}
+
 /// Why: a caller the writer will not have is told so at once, by the writer's
 /// own word.
 #[tokio::test]
@@ -133,7 +159,9 @@ async fn a_subscription_refused_is_not_opened() {
     let writer = Writer::default();
     writer.answers(vec![], Then::Refuse);
     let store = writer.serve().await;
-    let refused = SubscribeFeed::open(&store, "session").await.err();
+    let refused = SubscribeFeed::open(&store, &Scope::aggregate("session"))
+        .await
+        .err();
     let why = refused.expect("refused").to_string();
     assert!(why.contains("PermissionDenied"), "{why}");
 }
@@ -165,7 +193,7 @@ async fn an_event_of_ten_mebibytes_is_told_of_and_read() {
     writer.holds(session(1), large.pages.clone());
     writer.answers(vec![large.clone()], Then::Hold);
     let store = writer.serve().await;
-    let feed = SubscribeFeed::open(&store, "session").await;
+    let feed = SubscribeFeed::open(&store, &Scope::aggregate("session")).await;
     let notice = noticed(&feed.expect("subscribed")).await;
     assert!(notice.pages == large.pages, "told of");
     let of = session(1);

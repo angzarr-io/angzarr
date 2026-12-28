@@ -20,6 +20,12 @@
 //! [`UNREADABLE`]; it is done once its event is handled. One that names no event of
 //! angzarr's comes again until an operator removes it.
 //!
+//! # An event that is too large
+//!
+//! An event above [`Settings::max_message`] is announced: its message has the page's
+//! sequence and nothing else, and its feed tells of it without a page. Its handler reads it
+//! from its source, as any event that is missing, so it waits where the source is away.
+//!
 //! # Order, with several copies
 //!
 //! | | What it gives | What it costs |
@@ -123,10 +129,12 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
-use angzarr_bus::event_hub::Prefetch;
+use angzarr_bus::event_hub::{AnyFeed, Feeds, Prefetch};
 use angzarr_bus::{Publish, Scope, Time};
 use angzarr_proto::time::{SignedDuration, TimeLimit};
 use angzarr_proto::v1::{Cover, EventPage};
+use angzarr_proto::BoxFuture;
+use coded_diagnostic::Report;
 use lapin::options::{BasicConsumeOptions, ExchangeDeclareOptions, QueueDeclareOptions};
 use lapin::protocol::{AMQPErrorKind, AMQPSoftError};
 use lapin::types::{AMQPValue, FieldTable, ShortString};
@@ -195,8 +203,11 @@ pub struct Settings {
     pub prefetch: Prefetch,
     /// The largest message that the server takes, in bytes: its own
     /// [`max_message_size`](https://www.rabbitmq.com/docs/limits), 16 MiB by default, which
-    /// it tells no client. One that is larger is refused here. The server would close the
-    /// channel, and with it fail what others publish at that moment.
+    /// it tells no client. An event that is larger is announced
+    /// ([an event that is too large](crate#an-event-that-is-too-large)). **Not above the
+    /// server's own**: the server closes the channel at a message that is, which fails
+    /// what others publish at that moment, and the event's stream is held at it until the
+    /// setting is right.
     pub max_message: usize,
     /// How long the server may take to confirm a message. 30 seconds by default.
     pub answer_within: SignedDuration,
@@ -247,6 +258,23 @@ impl Current {
 
     fn consumes(&self) -> Arc<lapin::Connection> {
         Arc::clone(&self.lock().consumes)
+    }
+}
+
+/// The feed of each handler ([`RabbitTransport::feed`]), its queue named as it is. The
+/// waits are on the transport's own time. While the host has not given a new connection
+/// for a lost one ([`RabbitTransport::reconnected`]) each try fails.
+impl Feeds for RabbitTransport {
+    fn open<'a>(
+        &'a self,
+        component: &'a str,
+        scope: &'a Scope,
+        _: Arc<dyn Time>,
+    ) -> BoxFuture<'a, Result<AnyFeed, Report>> {
+        Box::pin(async move {
+            let opened = self.feed(component, scope).await;
+            (opened.map(AnyFeed::new)).map_err(|error| Report::of(&error))
+        })
     }
 }
 
@@ -489,7 +517,8 @@ impl Publish for RabbitTransport {
     /// Each page (a stored event) to the exchange under its aggregate's name, its payload
     /// the encoded page, its stream and sequence in headers. Each is sent once the server
     /// has confirmed the one before it: sent together, a refused one would be queued after
-    /// its successors at the next attempt.
+    /// its successors at the next attempt. One that is too large is
+    /// [announced](crate#an-event-that-is-too-large).
     ///
     /// While the connection is lost it fails at once. An event that no handler has a queue
     /// for is published, and kept by nobody. One for several is confirmed once all their
@@ -510,16 +539,10 @@ impl Publish for RabbitTransport {
 impl RabbitTransport {
     async fn publish_one(&self, stream: &Cover, page: &EventPage) -> Result<(), RabbitError> {
         let (aggregate, sequence) = (stream.aggregate.clone(), page.plain_sequence());
-        let body = page.encode_to_vec();
-        if body.len() > self.settings.max_message {
-            let bytes = |size: usize| u64::try_from(size).unwrap_or(u64::MAX);
-            return Err(RabbitError::TooLarge {
-                aggregate,
-                sequence,
-                size: bytes(body.len()),
-                limit: bytes(self.settings.max_message),
-            });
-        }
+        let body = match page.encode_to_vec() {
+            whole if whole.len() <= self.settings.max_message => whole,
+            _ => page.announced().encode_to_vec(),
+        };
         let (exchange, key) = (short(&self.settings.exchange)?, short(&stream.aggregate)?);
         let sent = (self.outlet).send((exchange, key), message::of(stream, sequence), &body);
         sent.await.map_err(|why| match why {

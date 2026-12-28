@@ -128,10 +128,9 @@ fn an_upcaster_for_an_aggregate_not_registered_is_refused() {
 }
 
 /// A remote aggregate is listed apart from the aggregates handled here, and is
-/// no kind here; a policy or projector of its events, refused, keeps
-/// nothing, and an aggregate of its name is refused as taken.
+/// no kind here; an aggregate of its name is refused as taken.
 #[test]
-fn a_remote_aggregate_is_listed_apart_and_keeps_its_readers_out() {
+fn a_remote_aggregate_is_listed_apart() {
     let mut registry = registry();
     registry
         .remote("bank", crate::Remote::new(crate::toys::Elsewhere))
@@ -144,30 +143,6 @@ fn a_remote_aggregate_is_listed_apart_and_keeps_its_readers_out() {
     assert!(catalog.is_remote("bank") && !catalog.is_here("bank"));
     assert!(catalog.is_here("account") && !catalog.is_remote("account"));
 
-    let remote_source = Some(Misconfigured::RemoteSource {
-        aggregate: "bank".to_string(),
-        component: "till".to_string(),
-    });
-    assert_eq!(
-        registry
-            .dispatch_policy(PolicyDispatch::new("till").on_event(
-                "bank",
-                "bank.v1.Rang",
-                |_, _| Ok(vec![])
-            ))
-            .err(),
-        remote_source
-    );
-    assert_eq!(
-        registry
-            .handler_projector(&["account", "bank"], Named("till"))
-            .err(),
-        remote_source
-    );
-    assert_eq!(registry.catalog().policy_names().count(), 0);
-    assert_eq!(registry.catalog().projector_names().count(), 0);
-    assert_eq!(registry.all_policies().count(), 0);
-    assert!(registry.projectors().is_empty());
     assert_eq!(
         registry
             .remote("account", crate::Remote::new(crate::toys::Elsewhere))
@@ -204,7 +179,6 @@ fn every_misconfiguration_is_a_spec_key_with_its_declared_args() {
             "ANGZARR_REASON_DUPLICATE_COMPONENT",
             "ANGZARR_REASON_MISSING_RULES_VERSION",
             "ANGZARR_REASON_NO_INPUT_AGGREGATE",
-            "ANGZARR_REASON_REMOTE_SOURCE",
             "ANGZARR_REASON_UNDECLARED_OUTPUT",
             "ANGZARR_REASON_UPCASTER_NOT_ITS_COMPONENT",
             "ANGZARR_REASON_UPCASTER_OTHER_AGGREGATE",

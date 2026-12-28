@@ -14,7 +14,9 @@
 //!   sequence builds it: the tag's `why` names the piece, which binds the
 //!   scenario and drops the tag.
 //!
-//! No kind promises a pass. The tagged scenarios run on their own after the
+//! - `run_*`: bound, and run by a recipe of its own, which has the server it needs.
+//!
+//! No kind promises a pass here. The tagged scenarios run on their own after the
 //! rest ([`angzarr_scenario_tags::stale`]): one that passes fails the run,
 //! naming its tag, which no longer holds: bind its scenario, or, if
 //! embedded does not meet it, make the binding that let it pass assert what
@@ -134,27 +136,18 @@ const UNBOUND_STORE_AWAY: Tag = Tag {
     why: "nothing here takes the App's SQLite store away from its handlers and gives it back; held by angzarr-embedded's tries.test.rs over a store in memory",
 };
 
-/// A broker as a feed (NATS): an event settled once handled or given up, read
-/// again from the store when its bytes are damaged. A broker here is a
-/// server this runner does not have; the rows that need none are bound.
-const PENDING_BROKER_FEED: Tag = Tag {
-    name: "pending_broker_feed",
-    why: "piece K7 (NATS as a feed): a broker is not a dependency of this runner, and its feed is rewritten by that piece",
+/// What a broker is told of an event, and is given back, that its handler is not
+/// done with.
+const UNBOUND_BROKER_TOLD: Tag = Tag {
+    name: "unbound_broker_told",
+    why: "nothing here sees what a broker is told of an event, or damages its copy; angzarr-bus's contract holds a feed to it, which angzarr-bus-nats runs on a real server (tests/it/contract.rs)",
 };
 
-/// A handler in another process fed by a coordinator's stream
-/// (`Subscribe`, followed), from its own positions.
-const PENDING_REMOTE_FEED: Tag = Tag {
-    name: "pending_remote_feed",
-    why:
-        "piece K6 (gRPC's feed): no handler in another process is fed by a coordinator's stream yet",
-};
-
-/// Events a broker could not be sent, kept and published in order when it
-/// is back.
-const PENDING_PUBLISH_OUTBOX: Tag = Tag {
-    name: "pending_publish_outbox",
-    why: "piece C2 (PublishOutbox): events a broker did not take are not kept",
+/// A scenario's row over RabbitMQ, bound, and run where there is a server
+/// ([`crate::tests::over_rabbitmq`]).
+pub(crate) const RUN_OVER_RABBITMQ: Tag = Tag {
+    name: "run_over_rabbitmq",
+    why: "it needs a RabbitMQ server, which this run has none of: `just test-rabbitmq` starts one and runs the row",
 };
 
 /// A build without the feature `purge`.
@@ -363,13 +356,12 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1215#3", UNBOUND_HANDLER_KIND),
     ("C-1217#2", UNBOUND_HANDLER_KIND),
     ("C-1217#3", UNBOUND_HANDLER_KIND),
-    ("C-1476", PENDING_BROKER_FEED),
-    ("C-1510", PENDING_BROKER_FEED),
-    ("C-1511", PENDING_BROKER_FEED),
+    ("C-1476", UNBOUND_BROKER_TOLD),
+    ("C-1510", UNBOUND_BROKER_TOLD),
+    ("C-1511", UNBOUND_BROKER_TOLD),
     ("C-1218#4", PARKED),
     ("C-1218#5", PARKED),
-    ("C-1518", PENDING_REMOTE_FEED),
-    ("C-1532", PENDING_BROKER_FEED),
+    ("C-1532#2", RUN_OVER_RABBITMQ),
     ("C-2431", PARKED),
     ("C-2432", PARKED),
     ("C-2433", PARKED),
@@ -410,20 +402,12 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2387", PARKED),
     ("C-2388", PARKED),
     ("C-2389", PARKED),
-    ("C-1265#2", PENDING_BROKER_FEED),
-    ("C-1265#3", PENDING_REMOTE_FEED),
-    ("C-1265#4", PARKED),
-    ("C-1265#5", PARKED),
-    ("C-1265#6", PARKED),
-    ("C-1266#1", PENDING_BROKER_FEED),
-    ("C-1266#2", PENDING_BROKER_FEED),
-    ("C-1266#3", PENDING_REMOTE_FEED),
-    ("C-1266#4", PARKED),
-    ("C-1266#5", PARKED),
-    ("C-1475#2", PENDING_REMOTE_FEED),
-    ("C-1475#3", PENDING_BROKER_FEED),
-    ("C-1475#4", PARKED),
-    ("C-1483", PENDING_BROKER_FEED),
+    ("C-1265#5", RUN_OVER_RABBITMQ),
+    ("C-1265#6", RUN_OVER_RABBITMQ),
+    ("C-1266#4", RUN_OVER_RABBITMQ),
+    ("C-1266#5", RUN_OVER_RABBITMQ),
+    ("C-1475#4", RUN_OVER_RABBITMQ),
+    ("C-1483", UNBOUND_BROKER_TOLD),
     // ended_streams.feature
     // event_receiver.feature
     ("C-2365", PARKED),
@@ -461,7 +445,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1159#5", UNBOUND_HANDLER_KIND),
     ("C-1160#2", UNBOUND_HANDLER_KIND),
     ("C-1160#3", UNBOUND_HANDLER_KIND),
-    ("C-1519", PENDING_REMOTE_FEED),
     ("C-1485#3", PARKED),
     ("C-1485#4", PARKED),
     ("C-2256#3", UNBOUND_HANDLER_KIND),
@@ -477,10 +460,9 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2288", UNBOUND_STORE_AWAY),
     ("C-1540", PENDING_HOLDS),
     ("C-1549", PENDING_HOLDS),
-    ("C-1506", PENDING_PUBLISH_OUTBOX),
+    ("C-1506#2", RUN_OVER_RABBITMQ),
     ("C-2305", PENDING_CURRENT_TYPES_GO_ON),
     // handler_sources.feature
-    ("C-1452", PENDING_REMOTE_FEED),
     // handler_suspension.feature
     ("C-1176", PARKED),
     ("C-1177", PARKED),
@@ -550,7 +532,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1800#2", UNBOUND_POWER_LOSS),
     ("C-1800#3", UNBOUND_POWER_LOSS),
     ("C-1803#3", CONTRADICTED),
-    ("C-1520", PENDING_REMOTE_FEED),
     ("C-0569#2", PENDING_OLDER_SNAPSHOT),
     // store_transfer.feature
     ("C-2392", PARKED),
@@ -565,7 +546,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0824", UNBOUND_SUBSCRIPTION),
     ("C-0825", UNBOUND_SUBSCRIPTION),
     // sync_modes.feature
-    ("C-1474#2", PENDING_BROKER_FEED),
     ("C-1522#1", UNBOUND_ONE_STREAM),
     ("C-1522#2", PARKED),
     ("C-1458#2", PARKED),
@@ -591,7 +571,7 @@ const TAGGED: &[(&str, Tag)] = &[
 /// The coordinator-contract tier's tags, of the four kinds.
 pub(crate) const TIER: Tier = Tier {
     name: "coordinator-contract",
-    kinds: &["divergence_", "unsupported_", "unbound", "pending_"],
+    kinds: &["divergence_", "unsupported_", "unbound", "pending_", "run_"],
     tagged: TAGGED,
 };
 

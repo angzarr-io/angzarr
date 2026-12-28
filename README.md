@@ -179,12 +179,13 @@ tag. A crate that is later published gets `<crate>-vX.Y.Z` for it alone.
 Components spread over machines, each beside a coordinator of its own, are
 planned ([Where it runs](docs/high-level-design.md#where-it-runs)). Parts of it
 are here already: the coordinators' gRPC server (`angzarr-coordinator-grpc`), the
-adapters of NATS (`angzarr-bus-nats`) and RabbitMQ (`angzarr-bus-rabbitmq`), the
-client that reads another program's store (`angzarr-store-remote`), and what a
-business program's `main` calls to serve one component to its coordinator
-(`angzarr-component-serve`; an example of four such programs is
-`crates/angzarr-component-serve-app`). An earlier runtime, on another design, is
-kept in the archive under the tag
+adapters of NATS (`angzarr-bus-nats`) and RabbitMQ (`angzarr-bus-rabbitmq`) and the
+client that reads another program's store (`angzarr-store-remote`), by any of which an
+application's handlers follow the aggregates of another program
+(`AppBuilder::fed_by`), and what a business program's `main` calls to serve one
+component to its coordinator (`angzarr-component-serve`; an example of four such
+programs is `crates/angzarr-component-serve-app`). An earlier runtime, on another
+design, is kept in the archive under the tag
 [`distributed-runtime-final`](https://github.com/angzarr-io/angzarr-legacy/tree/distributed-runtime-final).
 
 ## Other languages

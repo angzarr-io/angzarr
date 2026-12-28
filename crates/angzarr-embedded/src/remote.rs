@@ -2,8 +2,10 @@
 //! ([`Registry::remote`](crate::Registry::remote)): what its process is called
 //! through, and for how long an answer is waited for.
 
-use angzarr_ports::TimeLimit;
+use std::sync::Arc;
 use std::time::Duration;
+
+use angzarr_ports::{DynEventRead, EventRead, TimeLimit};
 
 use angzarr_proto_transport_distributed::v1::{
     CommandHandlerCoordinatorService, StreamAdminService,
@@ -17,6 +19,7 @@ const LIMIT: Duration = Duration::from_secs(30);
 pub struct Remote {
     pub(crate) coordinator: Box<dyn CommandHandlerCoordinatorService>,
     pub(crate) admin: Option<Box<dyn StreamAdminService>>,
+    pub(crate) events: Option<Arc<dyn DynEventRead>>,
     pub(crate) limit: Duration,
 }
 
@@ -29,6 +32,7 @@ impl Remote {
         Remote {
             coordinator: Box::new(coordinator),
             admin: None,
+            events: None,
             limit: LIMIT,
         }
     }
@@ -39,6 +43,16 @@ impl Remote {
     /// not declared, so no start can refuse it.
     pub fn deletes(mut self, admin: impl StreamAdminService + 'static) -> Remote {
         self.admin = Some(Box::new(admin));
+        self
+    }
+
+    /// Its events are read through `events`, by the handlers here of the
+    /// aggregate: those that a handler missed, and whether a refused command was
+    /// compensated. A handler of it is fed besides
+    /// ([`Settings::fed_by`](crate::Settings::fed_by)); without both it is refused at
+    /// the start ([`Misconfigured::InputAggregateAbsent`](crate::Misconfigured::InputAggregateAbsent)).
+    pub fn events(mut self, events: impl EventRead + 'static) -> Remote {
+        self.events = Some(Arc::new(events));
         self
     }
 

@@ -20,6 +20,8 @@ use cucumber::writer::{self, Stats as _};
 
 #[path = "answer.test.rs"]
 mod answer;
+#[path = "apart.test.rs"]
+mod apart;
 #[path = "bind.test.rs"]
 mod bind;
 #[path = "built_here.test.rs"]
@@ -46,6 +48,8 @@ pub(crate) mod hosted;
 mod policy;
 #[path = "processes.test.rs"]
 mod processes;
+#[path = "rabbit.test.rs"]
+mod rabbit;
 #[path = "restarts.test.rs"]
 mod restarts;
 #[path = "../../angzarr-bus-nats/tests/it/server.rs"]
@@ -99,10 +103,14 @@ pub(crate) mod delivery_configurations;
 mod earlier_release;
 #[path = "steps/ended_streams.test.rs"]
 pub(crate) mod ended_streams;
+#[path = "steps/event_buses.test.rs"]
+mod event_buses;
 #[path = "steps/facts.test.rs"]
 mod facts;
 #[path = "steps/failed_messages.test.rs"]
 pub(crate) mod failed_messages;
+#[path = "steps/fed_elsewhere.test.rs"]
+mod fed_elsewhere;
 #[path = "steps/handler_deletes.test.rs"]
 pub(crate) mod handler_deletes;
 #[path = "steps/handler_failure.test.rs"]
@@ -256,6 +264,7 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
         how_it_stands::STEPS,
         put_back_by_age::STEPS,
         late_copies::STEPS,
+        event_buses::STEPS,
         facts::STEPS,
         failed_messages::STEPS,
         handler_failure::STEPS,
@@ -289,6 +298,7 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
         kept_store::STEPS,
         on_tasks::STEPS,
         health::STEPS,
+        fed_elsewhere::STEPS,
         store_alerts::STEPS,
         store_each::STEPS,
         earlier_release::STEPS,
@@ -297,10 +307,13 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
     ])
 }
 
-/// The tier, run: every untagged scenario passes, and no tagged one does.
-#[test]
-fn coordinator_contract() {
-    let writer = block_on(
+/// What a run of scenarios ended in.
+type Ran =
+    writer::FailOnSkipped<writer::Summarize<writer::Normalize<world::Coordinator, writer::Basic>>>;
+
+/// The scenarios of the tier that `runs` says, by the tag of each, run.
+fn run(runs: fn(Option<tags::Tag>) -> bool) -> Ran {
+    block_on(
         cucumber::Cucumber::new()
             .steps(steps())
             .with_default_cli()
@@ -314,15 +327,42 @@ fn coordinator_contract() {
             // ([`hosted::SAFETY_NET`]), and fail them too.
             .max_concurrent_scenarios(1)
             .fail_on_skipped()
-            .filter_run(features(), |_, _, scenario| {
-                tags::TIER.of(scenario).is_none()
+            .filter_run(features(), move |_, _, scenario| {
+                runs(tags::TIER.of(scenario))
             }),
-    );
+    )
+}
+
+/// The tier, run: every untagged scenario passes, and no tagged one does.
+#[test]
+fn coordinator_contract() {
+    let writer = run(|tag| tag.is_none());
     let ended = tagged_run();
     print!(
         "{}",
         tags::TIER.listing(&fs(), std::path::Path::new(&features()), &ended, &[])
     );
+    passed(&writer);
+    let stale = tags::stale(&ended);
+    assert!(
+        stale.is_empty(),
+        "tags that no longer hold:\n{}",
+        stale.join("\n")
+    );
+}
+
+/// Why: the rows over RabbitMQ need a server that only `just test-rabbitmq` starts, and
+/// hold it to what the rows over NATS are held to.
+#[cfg(feature = "rabbitmq")]
+#[test]
+fn over_rabbitmq() {
+    let writer = run(|tag| tag.is_some_and(|tag| tag.name == tags::RUN_OVER_RABBITMQ.name));
+    assert!(writer.scenarios_stats().passed > 0, "none was run");
+    passed(&writer);
+}
+
+/// Every scenario of the run did what it says.
+fn passed(writer: &Ran) {
     assert!(
         !writer.execution_has_failed(),
         "{} scenarios failed ({} steps failed, {} skipped), {} parsing errors: see the output above",
@@ -330,12 +370,6 @@ fn coordinator_contract() {
         writer.steps_stats().failed,
         writer.steps_stats().skipped,
         writer.parsing_errors(),
-    );
-    let stale = tags::stale(&ended);
-    assert!(
-        stale.is_empty(),
-        "tags that no longer hold:\n{}",
-        stale.join("\n")
     );
 }
 

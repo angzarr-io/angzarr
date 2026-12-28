@@ -10,4 +10,3 @@ lost = the connection that brings the messages of { $queue } is lost: { $ext_err
 publish = sequence { $sequence } of a stream of { $aggregate } could not be published: { $ext_err_txt }
 refused = the server refused sequence { $sequence } of a stream of { $aggregate }: a queue that it goes to is full
 unanswered = the server did not confirm sequence { $sequence } of a stream of { $aggregate } in time
-too-large = sequence { $sequence } of a stream of { $aggregate } makes a message of { $size } bytes, more than the { $limit } that the server takes, and was not sent

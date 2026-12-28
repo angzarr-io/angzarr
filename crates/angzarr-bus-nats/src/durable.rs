@@ -146,7 +146,11 @@ impl Feed for DurableFeed {
             Ok((stream, page)) => Brought::Notice(Notice {
                 stream,
                 head: page.plain_sequence().saturating_add(1),
-                pages: vec![page],
+                // One announced is read from its source.
+                pages: Some(page)
+                    .filter(|page| page.body.is_some())
+                    .into_iter()
+                    .collect(),
                 ticket: Some(ticket),
             }),
             Err(event) => {
@@ -187,8 +191,9 @@ impl Feed for DurableFeed {
     }
 }
 
-/// The event that `message` carries, and its stream; or, where that cannot be read,
-/// which event it is a copy of, if it says so. Its subject names the stream and its
+/// The event that `message` carries, or announces with no content
+/// ([`EventPage::announced`]), and its stream; or, where that cannot be read, which
+/// event it is a copy of, if it says so. Its subject names the stream and its
 /// id the sequence, the page only where there is no id of ours. An edition is no
 /// stream that anybody knows (ruling 417).
 fn read(
@@ -207,7 +212,8 @@ fn read(
         .and_then(|id| subject::sequence(&message.subject, id.as_str()));
     let page = EventPage::decode(message.payload.clone()).ok();
     // Bytes that are no event's can decode as a page with nothing in it.
-    let page = page.filter(|page| page.sequence.is_some() && page.body.is_some());
+    let page = page.filter(|page| page.sequence.is_some());
+    let page = page.filter(|page| page.body.is_some() || *page == page.announced());
     let page = page.filter(|page| named.is_none_or(|named| named == page.plain_sequence()));
     match page {
         Some(page) => Ok((stream, page)),

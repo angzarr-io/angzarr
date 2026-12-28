@@ -55,6 +55,7 @@ use std::convert::Infallible;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
+use angzarr_bus::event_hub::StreamKey;
 use angzarr_coordinator_base::Written;
 use angzarr_proto::v1::{
     AngzarrReason, CommandBook, Cover, EventBook, EventMeta, EventPage, EventRef, ReferenceBook,
@@ -80,6 +81,7 @@ use super::registry::{PolicyEntry, Registry};
 use super::route::{self, Rejected};
 use super::settings::Settings;
 use super::snapshot_policy::SnapshotPolicy;
+use super::sources::any_caused_by;
 use super::state_cache::StateCache;
 use super::store::StreamRef;
 use super::store::{Store, StoreError, StorePort};
@@ -90,7 +92,7 @@ use angzarr_ports::metrics::GlobalOpenTelemetry;
 use angzarr_ports::metrics::Metrics;
 #[cfg(not(feature = "opentelemetry"))]
 use angzarr_ports::metrics::Unmeasured;
-use angzarr_ports::{Backoff, Purge, SignedDuration, Time};
+use angzarr_ports::{Backoff, DynEventRead, Purge, SignedDuration, Time};
 
 /// The caps the kernel judges by unless told otherwise: the pipeline's
 /// ([`angzarr_coordinator_base::rules`]).
@@ -112,12 +114,9 @@ pub use angzarr_coordinator_base::rules::{
 /// `jitter` of it), its draw the host's ([`Time::draw`]). On by default;
 /// `max_retries = 0` turns it off: one call, and given up.
 ///
-/// A publish of a step's committed events that fails
-/// ([`Settings::publish_to`]) is tried again the same way: up to
-/// `max_retries` more times, each after its backoff (by default two,
-/// after about 0.1 and 0.2 s, each a fifth either side), the step's
-/// answer waiting; then given up and reported, the commit standing
-/// (`crate::publish`).
+/// An event that a broker does not take ([`Settings::publish_to`]) is never given
+/// up: `max_retries` is how many of its tries fail before the host is told with an
+/// alert.
 ///
 /// A command or fact that loses the race at its write (another write to
 /// its stream landed between its load and its append) is run again on the
@@ -228,23 +227,9 @@ impl Kernel {
         self.settings.window_capped_at()
     }
 
-    /// Where and how this kernel publishes a step's committed events, if it
-    /// publishes ([`Settings::publish_to`]): retried with its retry settings
-    /// on its timer, a publish given up counted by its metrics.
-    pub(crate) fn publishing(&self) -> Option<crate::publish::Publishing<'_>> {
-        let to = self.settings.publishes()?;
-        Some(crate::publish::Publishing {
-            to,
-            retry: self.retryable(),
-            time: self.time(),
-            metrics: self.measured_by(),
-        })
-    }
-
-    /// The store port of a call on `store`: where the kernel publishes, and
-    /// the state cache it keeps.
+    /// The store port of a call on `store`, with the state cache the kernel keeps.
     pub(crate) fn port<'s, S>(&'s self, store: &'s S) -> StorePort<'s, S> {
-        StorePort::new(store, self.publishing()).cached(self.cache.as_ref())
+        StorePort::new(store).cached(self.cache.as_ref())
     }
 
     /// Which of the snapshots each aggregate's state offers this kernel stores.
@@ -937,6 +922,32 @@ struct Turn<'a> {
     compensates: bool,
 }
 
+/// Whether `port` has an event in `stream` that one of `ids` produced.
+async fn is_any_recorded<S: Store>(
+    port: &mut StorePort<'_, S>,
+    stream: &Cover,
+    ids: &[Uuid],
+) -> Result<bool, StoreError> {
+    for id in ids {
+        if !port.find_command(stream, id).await?.is_empty() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Whether `events` has one, after `turn`'s, that one of `ids` produced: a process
+/// elsewhere answers its events, and is not asked for an id.
+async fn caused_elsewhere(
+    events: &dyn DynEventRead,
+    turn: Turn<'_>,
+    ids: &[Uuid],
+) -> Result<bool, StoreError> {
+    let after = (turn.event.pages.last()).map_or(0, |page| page.plain_sequence() + 1);
+    let stream = StreamKey::try_from(turn.tries.stream)?;
+    any_caused_by(events, (&stream, after), ids).await
+}
+
 impl<'k> Run<'k> {
     fn new(kernel: &'k Kernel, now: Timestamp) -> Run<'k> {
         Run {
@@ -1236,21 +1247,20 @@ impl<'k> Run<'k> {
         if !turn.again || message.arm() != Arm::Command {
             return Ok(false);
         }
-        let (stream, catalog) = (turn.tries.stream, self.kernel.registry().catalog());
+        let (stream, registry) = (turn.tries.stream, self.kernel.registry());
         let declared = turn.policy.declared();
-        for id in compensation_ids(declared, catalog, message.command_id(), stream) {
-            let mut tries = turn.tries.tries();
-            let recorded = loop {
-                match port.find_command(stream, &id).await {
-                    Ok(events) => break events,
-                    Err(error) => tries.again(KernelError::Store(error)).await?,
-                }
+        let ids = compensation_ids(declared, registry.catalog(), message.command_id(), stream);
+        let mut tries = turn.tries.tries();
+        loop {
+            let found = match registry.events_elsewhere(&stream.aggregate) {
+                Some(events) => caused_elsewhere(events, turn, &ids).await,
+                None => is_any_recorded(port, stream, &ids).await,
             };
-            if !recorded.is_empty() {
-                return Ok(true);
+            match found {
+                Ok(found) => return Ok(found),
+                Err(error) => tries.again(KernelError::Store(error)).await?,
             }
         }
-        Ok(false)
     }
 
     /// `message`, of `turn`'s event, as a step of its own, sent a few times
