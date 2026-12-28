@@ -1001,6 +1001,83 @@ async fn a_call_that_reached_nobody_says_that_nothing_was_sent() {
     assert!(causes::is_away(causes::TRANSPORT));
 }
 
+/// An HTTP/2 frame of a `kind` with no flag, on `stream`.
+fn frame(kind: u8, stream: u32, payload: &[u8]) -> Vec<u8> {
+    let length = u32::try_from(payload.len())
+        .expect("a small one")
+        .to_be_bytes();
+    let head = [&length[1..], &[kind, 0], &stream.to_be_bytes()].concat();
+    [&head, payload].concat()
+}
+
+/// A server that has a call's first message and answers it with `frames`, and then
+/// closes the connection. Its one connection, to be called.
+async fn ends_with(frames: Vec<u8>) -> Channel {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    const PREFACE: usize = 24;
+    const DATA: u8 = 0;
+    const SETTINGS: u8 = 4;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut client, _) = listener.accept().await.unwrap();
+        client.read_exact(&mut [0; PREFACE]).await.unwrap();
+        client.write_all(&frame(SETTINGS, 0, &[])).await.unwrap();
+        loop {
+            let mut head = [0; 9];
+            client.read_exact(&mut head).await.unwrap();
+            let length = u32::from_be_bytes([0, head[0], head[1], head[2]]);
+            let mut payload = vec![0; length as usize];
+            client.read_exact(&mut payload).await.unwrap();
+            if head[3] == DATA {
+                break;
+            }
+        }
+        client.write_all(&frames).await.unwrap();
+        client.shutdown().await.unwrap();
+        // It reads on, or its close would cut off what it wrote.
+        while client.read(&mut [0; 1024]).await.is_ok_and(|read| read > 0) {}
+    });
+    let endpoint = tonic::transport::Endpoint::from_shared(format!("http://{addr}")).unwrap();
+    endpoint.connect().await.unwrap()
+}
+
+/// Why (BUS-AWAY-001): a server that closes in good order, as in a rolling restart
+/// or at a connection's age, says which calls it never looked at, though they had
+/// been sent. Taken for calls that broke off, each restart would cost their events a
+/// try. A call that it did look at may have been handled, however it ends.
+// @spec BUS-AWAY-001
+#[tokio::test]
+async fn a_call_that_the_server_says_it_never_processed_was_not_begun() {
+    const RESET: u8 = 3;
+    const GO_AWAY: u8 = 7;
+    const REFUSED_STREAM: u32 = 7;
+    const INTERNAL_ERROR: u32 = 2;
+    // The connection's first call is its stream 1.
+    let reset = |why: u32| frame(RESET, 1, &why.to_be_bytes());
+    let goes_away = |last: u32, why: u32, text: &[u8]| {
+        let payload = [&last.to_be_bytes()[..], &why.to_be_bytes(), text].concat();
+        frame(GO_AWAY, 0, &payload)
+    };
+    for (frames, cause) in [
+        (goes_away(0, 0, b""), causes::TRANSPORT),
+        (goes_away(0, INTERNAL_ERROR, b"why"), causes::TRANSPORT),
+        (reset(REFUSED_STREAM), causes::TRANSPORT),
+        (goes_away(1, 0, b""), causes::BROKEN_OFF),
+        (reset(INTERNAL_ERROR), causes::BROKEN_OFF),
+        (Vec::new(), causes::BROKEN_OFF),
+    ] {
+        let link = Arc::new(Link::default());
+        *link.channel.write().unwrap() = Ok(ends_with(frames.clone()).await);
+        let descriptor = Default::default();
+        let policy = RemotePolicyHandler::new("player".to_string(), descriptor, link, timed(LONG));
+        let error = policy.react(&book_of("account"), Deadline::NONE).await;
+        let error = error.expect_err("it was not answered");
+        let said = error.args.get(args::CAUSE).map(String::as_str);
+        assert_eq!(said, Some(cause), "{frames:?}: {error}");
+    }
+}
+
 /// Why: logic that passes on that another service was not reached was reached
 /// itself. Taken at its word, it would count as away, and its event be given
 /// again without end with nobody told what fails.

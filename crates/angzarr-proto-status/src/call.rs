@@ -17,7 +17,9 @@
 //!   service's own close is the same under `cause` [`BROKEN_OFF`]: whether
 //!   anything had been sent, this side knows, and what the service did with
 //!   it, nobody (handler-contract.md section 9). An answer whose close is
-//!   missing is one;
+//!   missing is one. One that the server says it never processed had not
+//!   begun for all that: HTTP/2 tells of each, in the `GOAWAY` of a server
+//!   that closes in good order and as `REFUSED_STREAM`;
 //! - UNIMPLEMENTED with no key, what a server of any language answers for a
 //!   method it does not have, names the call ([`CodedError::missing`]).
 //!
@@ -73,6 +75,15 @@ pub const TRANSPORT: &str = unreachable::TRANSPORT;
 /// The `cause` of a call that broke off: it had begun to be sent, and ended
 /// without the service's close.
 pub const BROKEN_OFF: &str = unreachable::BROKEN_OFF;
+
+/// How h2 says that a call's stream is past the last one that the server's
+/// `GOAWAY` names as processed, or was never sent after it. A stream that the
+/// server did process never has this error, but the connection's own end.
+const PAST_THE_LAST: &str = "connection error received: ";
+
+/// How h2 says that the server refused a call's stream (`REFUSED_STREAM`).
+const REFUSED: &str =
+    "stream error received: refused stream before processing any application logic";
 
 /// Which call is asked, and of whom.
 #[derive(Clone, Copy, Debug)]
@@ -133,7 +144,7 @@ where
         begun: Arc::clone(&begun),
     };
     timed(time, deadline, Request::new(sending), rpc, move |status| {
-        let cause = match begun.load(Ordering::Acquire) {
+        let cause = match begun.load(Ordering::Acquire) && !never_processed(status) {
             true => BROKEN_OFF,
             false => TRANSPORT,
         };
@@ -317,6 +328,17 @@ fn not_reached(call: Call<'_>, status: &Status, cause: &str) -> Option<CodedErro
     let mut error = unavailable(call.component, cause);
     (error.args).insert(reason_args::EXT_ERR_TXT.to_string(), text);
     Some(error)
+}
+
+/// Whether the server said of the call that `status` ended that it processed
+/// nothing of it. h2's error, whose text is all that tonic hands on of it
+/// without a dependency on h2, is the transport's cause.
+fn never_processed(status: &Status) -> bool {
+    let first = std::error::Error::source(status);
+    std::iter::successors(first, |error| error.source()).any(|error| {
+        let said = error.to_string();
+        said.starts_with(PAST_THE_LAST) || said == REFUSED
+    })
 }
 
 /// `status`, the service's own, as the caller of `call` is told.
