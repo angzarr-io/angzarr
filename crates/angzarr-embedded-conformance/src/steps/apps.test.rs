@@ -41,6 +41,10 @@ pub(crate) struct Apps {
     /// The other processes, and how the App reaches the streams they hold.
     pub(crate) processes: Vec<crate::tests::processes::Process>,
     pub(crate) reached: Option<crate::tests::processes::Reached>,
+    /// The process that has the handlers, where they do not run beside the store,
+    /// and, in that one, where the events are.
+    pub(crate) apart: Option<crate::tests::apart::Apart>,
+    pub(crate) source: Option<std::sync::Arc<crate::tests::apart::Source>>,
     /// The command bus and who joined it, where a scenario has one, and what
     /// reaches the aggregate that this process sends to over it.
     pub(crate) bus: Option<crate::tests::buses::Bus>,
@@ -132,9 +136,12 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     given(
         r#"^(?:a runtime whose event bus is <event bus>, and )?a projector "(\w+)" of aggregate "([\w-]+)", (?:beside the store|running <handler runs>, its events carried by <event bus>)$"#,
         |w, c| {
-            w.holds_for("event bus", "the in-process bus");
-            if w.row.contains_key("handler runs") {
-                w.holds_for("handler runs", "beside the store");
+            match w.row.get("handler runs").cloned() {
+                Some(runs) => {
+                    let bus = w.row["event bus"].clone();
+                    w.configured_as(&runs, &bus);
+                }
+                None => w.holds_for("event bus", "the in-process bus"),
             }
             run_inline(w, c.text(0), c.text(1));
             done()
@@ -186,7 +193,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             let events = handed(w, c.text(0), "order-1");
             assert!(events.iter().all(|e| e == "OrderCreated"), "{events:?}");
             assert!(!events.is_empty(), "it was handed the event it fails on");
-            let letters = w.letters();
+            let letters = w.handlers().letters();
             let [letter] = &letters[..] else {
                 panic!("one dead letter: {letters:?}");
             };

@@ -433,7 +433,10 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     ),
     // C-1474
     given(r"^the application's event bus is <event bus>$", |w, _| {
-        w.holds_for("event bus", "the in-process bus");
+        let bus = w.row["event bus"].clone();
+        if bus != "the in-process bus" {
+            w.configured_as("beside the store", &bus);
+        }
         done()
     }),
     given(

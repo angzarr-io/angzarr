@@ -73,7 +73,7 @@ harm.
 angzarr holds no copy. The in-process bus keeps them in memory, up to a limit; past it, it drops them, and they are read later as a
 gap. It lets go of them too when the event before them goes on the DLQ. Nothing is saved for them, since the event store has them.
 
-**Several copies of a handler** *(planned)* share its events, and no stream belongs to a copy. That takes a broker, and one store for the handler's records that all of them reach. What a copy did is saved only if
+**Several copies of a handler** share its events, and no stream belongs to a copy. That takes a broker, and one store for the handler's records that all of them reach. What a copy did is saved only if
 the position still stands where that copy read it. So if two work on one event, the first to finish is saved; the other drops
 its work and its answer, a failure included, and goes on from the new position. If one is given event 6 while another is still at 5, it finds a gap, reads 5
 and handles both. What is saved stays whole and in order. What can happen twice, or late, is what angzarr does not save:
@@ -106,7 +106,7 @@ coordinator looks at the position again.
 
 **Two cases to know** of an event that comes with its message:
 - Its stream may have been deleted meanwhile. The handler may still be given the event, and then the delete.
-- A broker *(planned)* may bring an event in an old form. It is brought to its current form before the handler is given it `[proposed]`.
+- A broker may bring an event in an old form. It is brought to its current form before the handler is given it `[proposed]`.
 
 ### When it fails
 **A failure.** A permanent failure puts the event on the DLQ at once. A transient is tried a few times with short pauses ([retry](../../prior-art.md#retry)), and
@@ -215,7 +215,7 @@ The bus owns its DLQ and manages it.
 it stand the handler, how often it failed, and when and why, the first time and the latest. Every handler has dead letters
 of its own. A failed command, fact or delete is never a dead letter: the event that led to it is.
 
-**When it leaves.** By itself, once it is handled, in the write that moves the position past it. It also goes when its stream is deleted (Store). Afterwards only the log tells of the failure.
+**When it leaves.** By itself, once it is handled, in the write that moves the position past it. It also goes when its stream is deleted (Store): with the events where the handler's records are beside them, else as soon as its coordinator hears of the delete. Afterwards only the log tells of the failure.
 
 **Throwing one away** is something a broker offers, with its own tools. angzarr does not, and so neither does its own bus. An operator should not do it before a
 release copes with the event: logic that treats it as a no-op, or an upcaster. The event is still in the store and its stream still
@@ -310,13 +310,13 @@ every failed one raises an alert.
 
 | | The in-process bus | A broker: NATS, RabbitMQ *(planned)* |
 |---|---|---|
-| Who uses it | A handler beside the store; or one in another process, over a gRPC connection *(planned)* | Handlers in other processes |
+| Who uses it | A handler beside the store; or one in another process, over a gRPC connection | Handlers in other processes |
 | How a handler hears | Each commit hands over its events; over gRPC, the store's owner passes them on | A durable consumer for each handler (a [durable subscriber](../../prior-art.md#durable-subscriber)), named by the platform, and shared by the handler's copies |
 | Who keeps events while a handler is busy | The bus, in memory, up to a limit | The broker |
 | Events a handler missed while away | Given at the stream's next event, or at a backfill | Brought again, unless they are past the age or amount that the platform lets the broker keep |
 
-**A broker must be durable** *(planned)*: it keeps an event for each handler until that handler's coordinator says "done",
-within the limits of age and amount that the platform sets. [NATS](../../prior-art.md#nats) and RabbitMQ are the first; others are added
+**A broker must be durable**: it keeps an event for each handler until that handler's coordinator says "done",
+within the limits of age and amount that the platform sets. [NATS](../../prior-art.md#nats) and RabbitMQ *(planned)* are the first; others are added
 as they are needed, and each passes the same shared tests.
 
 **How events reach a broker.** The process that has the store runs a *publisher* beside its handlers: one more reader of every stream, with a
@@ -325,9 +325,10 @@ broker and the event store is read only for a gap. While the broker is away it t
 order once the broker is back. After a crash what was not sent goes out with the stream's next event, or as an operator has the publisher
 backfilled, by its name, `angzarr.publisher` `[proposed]`. An event sent before the position was saved is sent again, and dropped by the broker or by the handler's position.
 The event is sent in its current form. One that cannot be brought to it, or that is larger than the broker takes, is announced without its
-content, and its handler reads it from the event store.
+content, and its handler reads it from the event store. If the process that has the store cannot translate it for the handler either, that is
+the event's failure at that handler, and permanent: it goes on the handler's DLQ, without its content.
 
-**When a broker is told "done"** *(planned)*. Only when the event is handled. Otherwise the answer is no (a nack), and the
+**When a broker is told "done"**. Only when the event is handled. Otherwise the answer is no (a nack), and the
 broker brings the event again, up to its own limit; then it goes on the broker's DLQ. That holds for an event that failed, one too damaged to read, one of a
 suspended handler, one of an aggregate that only a newer copy of the handler reads, and one that waits behind a failed event. For the last, the failed event is read from the event store and tried
 first. If it is handled now, the later one follows at once, without a further event of the stream. A stream that stopped is tried once a
@@ -335,7 +336,7 @@ pause: what the broker brings before the next try is due goes back until then, a
 NATS has no DLQ of its own: past its limit of deliveries it drops the event for that handler, so by default it has no limit.
 The costs: events stand on the broker's DLQ that never failed themselves, and a long suspension or outage fills that DLQ, since each time one is brought counts.
 
-**How much one copy holds** *(planned)*. At most 256 of a broker's events that are not finished, unless the platform says otherwise: the *prefetch*, one
+**How much one copy holds**. At most 256 of a broker's events that are not finished, unless the platform says otherwise: the *prefetch*, one
 setting, the same for every broker. The rest is there for the other copies. An event whose stream is not tried yet goes back to the
 broker at once, so streams that wait take no places from the others. The cost: they are brought and sent back again each pause.
 
@@ -366,7 +367,7 @@ message to another target is new, and both stand. What makes a message the same 
 | Nothing saves or searches for the streams that wait | A list saved with every write, or at an orderly stop; comparing every stream at a start | Events and positions are saved already, and a stream's next event brings all that is missing. A list is one more thing to write and to keep right, and a comparison would load everything just when everything restarts. The cost stands under *Stops and crashes*. |
 | An event that ends the process waits for a corrected release, until events can be blanked (Store) | Suspend before the start; count the crashes and stop by itself | What is stored is never rewritten, and an aggregate loads the event again with the next command. The cost: until the release the application goes down each time the event is given or loaded. |
 | A handler that a crash cut off is asked again | Save its messages first and send them afterwards (an [outbox](../../prior-art.md#transactional-outbox)) | A policy decides from its saved event alone, and what joins several aggregates records its decision before a policy sends (Handlers). So the same message is sent again, and its id stops the repeat. The costs: a policy that a new release has changed meanwhile leaves both messages standing; and a target that is away holds the whole source stream. |
-| A handler in another process may do without a broker *(planned)* | Always a broker | The same bus and the same rules serve both. What is recorded while it is away waits for the stream's next event. |
+| A handler in another process may do without a broker | Always a broker | The same bus and the same rules serve both. What is recorded while it is away waits for the stream's next event. |
 | Give one event in each call | Several in one book | A failure belongs to one event. Catching up takes more calls. |
 | Give the event that came with the message, and read the event store only for a gap | Read the event store for every event | Reading each time would swamp the store as handlers and events grow. The cost: the bus has two ways to come by an event, and both must give the same. |
 | Read the position and the suspension each time | Keep them in memory | Several consumers may serve one handler, and an operator may act at any moment. It is the coordinator's local store, not the event store. |

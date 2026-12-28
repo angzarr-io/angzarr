@@ -121,6 +121,11 @@ impl Bus {
         self.others.push(Other { world, joined });
     }
 
+    /// The event bus, as the process of `world` has it.
+    pub(crate) fn events_for(&self, world: &mut Coordinator) -> NatsTransport {
+        Joined::to(world, &self.door).events(world)
+    }
+
     /// Each process, by the connection that its host made.
     fn clients(&self) -> Vec<async_nats::Client> {
         let others = self.others.iter().map(|other| other.joined.client.clone());

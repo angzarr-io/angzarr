@@ -14,6 +14,8 @@ publish = false
 angzarr-ports = { path = "../angzarr-ports" }
 angzarr-proto = { path = "../angzarr-proto" }
 angzarr-bus = { path = "../angzarr-bus" }
+# Why the writer cannot give an event back, read from its status.
+angzarr-proto-status = { path = "../angzarr-proto-status" }
 # `EventQueryService` and `EventStreamService` clients.
 angzarr-proto-transport-distributed = { path = "../angzarr-proto-transport-distributed" }
 # The client's channel (no TLS: the caller hands the channel it made).

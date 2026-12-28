@@ -467,6 +467,7 @@ impl StreamAdminService for Remote {
 
 /// A policy as registered: its name, source and destination, and its
 /// script.
+#[derive(Clone)]
 pub(crate) struct PolicyDef {
     pub(crate) name: String,
     /// The aggregates whose events it reacts to, the first the scenario's
@@ -953,12 +954,6 @@ impl Coordinator {
         for (aggregate, sidecar) in &self.sidecars {
             crate::tests::upcasting::register(&mut registry, aggregate, sidecar);
         }
-        for projector in &self.projecting {
-            (projector.register(&mut registry)).expect("the projector registers");
-        }
-        if self.caught.inline || self.configured.registered {
-            self.register_projectors(&mut registry);
-        }
         if let Some(reached) = &self.apps.reached {
             let within = self.hosted.as_ref().and_then(|app| app.elsewhere_within);
             reached.register(&mut registry, within);
@@ -966,6 +961,9 @@ impl Coordinator {
         if let Some(bus) = &self.apps.sends_over {
             let within = self.hosted.as_ref().and_then(|app| app.elsewhere_within);
             bus.register(&mut registry, within);
+        }
+        if let Some(source) = &self.apps.source {
+            source.register(&mut registry);
         }
         self.apps.objects.register(&mut registry);
         self.reactors.register(&mut registry);
@@ -975,6 +973,20 @@ impl Coordinator {
         if let Some(projector) = &self.apps.own_database {
             projector.register(&mut registry);
         }
+        if self.apps.apart.is_none() {
+            self.register_handlers(&mut registry);
+        }
+        registry
+    }
+
+    /// The scenario's projectors and policies, registered into `registry`.
+    fn register_handlers(&self, registry: &mut Registry) {
+        for projector in &self.projecting {
+            (projector.register(registry)).expect("the projector registers");
+        }
+        if self.caught.inline || self.configured.registered {
+            self.register_projectors(registry);
+        }
         for def in &self.policies {
             let (descriptor, policy) = self.policy_parts(&def.name);
             let registered = match def.reactor {
@@ -983,7 +995,6 @@ impl Coordinator {
             };
             registered.unwrap_or_else(|e| panic!("{} registers: {e}", def.name));
         }
-        registry
     }
 
     /// The policy `name`'s descriptor, and its scripted business process.

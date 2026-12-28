@@ -144,3 +144,34 @@ async fn the_alert_of_a_suspended_handler_names_the_store_it_is_suspended_in() {
     assert_eq!(alerts, [Some("tenant a"), Some("tenant b")], "{lines:?}");
     app.shutdown(Duration::ZERO).await;
 }
+
+/// Why: while a handler's connection to another program is down nothing fails, so
+/// no other line tells of it. The quick tries warn; what outlasts them is an alert.
+#[tokio::test]
+async fn a_connection_lost_is_logged_and_told_to_the_host() {
+    let logged = Logged::new();
+    let told = Arc::new(Mutex::new(0));
+    let hears = Arc::clone(&told);
+    let tell = super::logged(Arc::new(move |_| *hears.lock().unwrap() += 1));
+    let cause = coded_diagnostic::Report::of(&StoreError::PurgeNotEnabled);
+    let telling = logged.during(async {
+        for alert in [false, true] {
+            tell(&Report::Served {
+                store: "tenant a",
+                report: &angzarr_bus::Report::Disconnected {
+                    subscription: BROKEN,
+                    cause: &cause,
+                    alert,
+                },
+            });
+        }
+    });
+    telling.await;
+    let lines = logged.of(angzarr_embedded::log::BUS);
+    let lines: Vec<_> = (lines.iter())
+        .map(|line| (line.level.to_string(), line.field("reason")))
+        .collect();
+    let why = Some(coded_diagnostic::Diagnostic::code(&cause));
+    assert_eq!(lines, [("WARN".into(), why), ("ERROR".into(), why)]);
+    assert_eq!(*told.lock().unwrap(), 2);
+}

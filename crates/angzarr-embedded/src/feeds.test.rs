@@ -6,7 +6,7 @@
 //! policy of it. The broker between them is in memory. The clock is tokio's, stopped.
 
 use std::collections::{BTreeMap, VecDeque};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -15,7 +15,10 @@ use angzarr_bus::Publish as _;
 use angzarr_bus::Scope;
 use angzarr_ports::faulty::{At, Fault};
 
-use angzarr_ports::{BoxFuture, RuntimeStore as _, Store as _, Suspended, Suspension};
+use angzarr_ports::{
+    BoxFuture, Cause, EventRead, RuntimeStore as _, Slice, Store as _, StoreError, StreamRef,
+    Suspended, Suspension,
+};
 use angzarr_proto_transport_distributed::v1 as wire;
 use angzarr_proto_transport_distributed::v1::CatchUpOutcome;
 use coded_diagnostic::Report;
@@ -27,6 +30,7 @@ use super::direct_tests::{
 use crate::angzarr_router::error::{Code, CodedError};
 use crate::angzarr_router::Deadline;
 use crate::event_handlers::EventHandlers;
+use crate::testing::{FaultyStore, MemoryStore};
 use crate::toys::Declares as _;
 use crate::toys::{at, cover, position, BrokerDown};
 use crate::v1::{
@@ -266,7 +270,18 @@ fn here(there: &Arc<World>, broker: &Broker, rule: Rule) -> World {
 }
 
 fn here_trying(retries: u32, there: &Arc<World>, broker: &Broker, rule: Rule) -> World {
-    let remote = Remote::new(Process(Arc::clone(there))).events(Arc::clone(&there.store));
+    here_reading(Arc::clone(&there.store), retries, there, broker, rule)
+}
+
+/// [`here_trying`], the bank's events read as `events` gives them.
+fn here_reading(
+    events: impl EventRead + 'static,
+    retries: u32,
+    there: &Arc<World>,
+    broker: &Broker,
+    rule: Rule,
+) -> World {
+    let remote = Remote::new(Process(Arc::clone(there))).events(events);
     let mut registry = Registry::new();
     registry.remote("bank", remote).expect("registered");
     let feeds = Arc::new(broker.clone());
@@ -473,6 +488,78 @@ async fn a_stopped_stream_holds_up_no_other_of_the_feed() {
         assert_eq!(stands_at(&here, n), 1, "{n}");
     }
     assert_eq!(stands_at(&here, 3), 0, "it is not passed over");
+}
+
+/// The banks' store, whose process cannot give the first event of bank 3 in the form
+/// that it has now, until it can.
+struct Withholding {
+    store: Arc<FaultyStore<MemoryStore>>,
+    withholds: Arc<AtomicBool>,
+}
+
+impl EventRead for Withholding {
+    async fn read(
+        &self,
+        stream: StreamRef<'_>,
+        from: u64,
+        to: Option<u64>,
+    ) -> Result<Slice, StoreError> {
+        let withheld = stream.to_cover() == cover("bank", 3) && from == 0;
+        if withheld && self.withholds.load(Ordering::SeqCst) {
+            return Err(StoreError::Unreadable {
+                stream: Box::new(stream.to_cover()),
+                sequence: 0,
+                reason: Cause::new("test-old-form", []),
+            });
+        }
+        self.store.read(stream, from, to).await
+    }
+
+    async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
+        self.store.covers(aggregate).await
+    }
+}
+
+/// Why (C-1519): the process that has an event cannot translate it, and no waiting mends
+/// that. Held as if that process were away, the stream would wait for ever and nobody be
+/// told of an event to look at. It is the event's failure, of its stream alone, and
+/// passes as any does once the event can be given.
+#[tokio::test(start_paused = true)]
+async fn an_event_that_its_process_cannot_give_is_the_handlers_failure_at_it() {
+    let broker = Broker::default();
+    let there = there(&broker);
+    let withholds = Arc::new(AtomicBool::new(true));
+    let events = Withholding {
+        store: Arc::clone(&there.store),
+        withholds: Arc::clone(&withholds),
+    };
+    let here = here_reading(events, 0, &there, &broker, noting());
+    for n in [3, 4] {
+        for value in [10 * n as u64, 10 * n as u64 + 1] {
+            there.records("bank", n, value).await;
+        }
+    }
+    let live = here.started().await;
+    let behind = crate::toys::Scope::Behind(wire::CatchUpBehind { aggregate: None });
+    let caught = here.kernel.catch_up(&*here.store, POLICY, behind);
+    let caught = crate::testing::to_end(caught).await.expect("answered");
+    let caught: Vec<_> = caught.iter().map(|one| one.outcome()).collect();
+    assert_eq!(caught, [CatchUpOutcome::Failed, CatchUpOutcome::CaughtUp]);
+    let (sequence, code, failures) = here.letter();
+    assert_eq!((sequence, failures), (0, 1));
+    assert_eq!(code, "angzarr-embedded-unreadable");
+    assert_eq!(
+        here.asked(POLICY),
+        [40, 41],
+        "the other bank's, and none of its"
+    );
+
+    withholds.store(false, Ordering::SeqCst);
+    let banks = there.started().await;
+    there.records("bank", 3, 32).await;
+    all_handled(&banks, &broker, &live).await;
+    assert_eq!(here.asked(POLICY), [40, 41, 30, 31, 32]);
+    assert_eq!(here.letters(), []);
 }
 
 /// The bank `n` deleted by the process that has it.

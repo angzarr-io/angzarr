@@ -1,10 +1,11 @@
 //! delivery_configurations.feature (decision 14.171), its Background's
 //! projectors and policy as sync_modes.feature's steps register them, here
-//! the registry's for every call: every event handler running in process.
-//! Over a broker is not bound here (the tags say why).
+//! the registry's for every call, run where a row says and fed by what it says
+//! ([`Coordinator::configured_as`]).
 
-use angzarr_embedded::v1::EventBook;
+use angzarr_embedded::v1::{EventBook, EventPage};
 
+use crate::tests::apps::records_each;
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::policy::locked;
 use crate::tests::projecting::event_names;
@@ -47,12 +48,47 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     given(
         r"^the application's event bus is <event bus>, and its handlers run <handler runs>$",
         |w, _| {
-            w.holds_for("event bus", "the in-process bus");
-            w.holds_for("handler runs", "beside the store");
-            w.configured.registered = true;
+            let (runs, bus) = (w.row["handler runs"].clone(), w.row["event bus"].clone());
+            w.configured_as(&runs, &bus);
             done()
         },
     ),
+    // C-1266
+    given(
+        r#"^"(\w+)" has processed the first of an order's three events, running <handler runs>, over <event bus>$"#,
+        |w, c| {
+            Box::pin(async move {
+                w.configured.registered = true;
+                let (runs, bus) = (w.row["handler runs"].clone(), w.row["event bus"].clone());
+                w.configured_as(&runs, &bus);
+                create(w, "order-1").await;
+                assert_eq!(sequences(w, c.text(0)), [0]);
+            })
+        },
+    ),
+    given(
+        r"^it now runs <new handler runs>, over <new event bus>$",
+        |w, _| {
+            moves(w);
+            done()
+        },
+    ),
+    when(r"^the order's next event is committed$", |w, _| {
+        Box::pin(async move { records_each(w, &[("order-1", "AddItem")]).await })
+    }),
+    then(
+        r#"^"(\w+)" is handed each of the order's events from its position on, exactly once, in sequence order$"#,
+        |w, c| {
+            // The first was the other configuration's.
+            assert_eq!(sequences(w, c.text(0)), [0, 1, 2]);
+            done()
+        },
+    ),
+    then(r"^it is handed no event below its position$", |w, _| {
+        w.quiet();
+        assert_eq!(sequences(w, "OrderSummary"), [0, 1, 2]);
+        done()
+    }),
     when(r"^a CreateOrder command is handled$", |w, _| {
         Box::pin(async move { create(w, "order-1").await })
     }),
@@ -74,6 +110,27 @@ fn registered_once(w: &mut Coordinator) {
     for name in ["OrderSummary", "OrderAudit", "StockLevels", POLICY] {
         assert!(registry.kind_of(name).is_some(), "{name} registered");
     }
+}
+
+/// The application stopped, and started as the row says next, the handlers' records
+/// with them wherever they run; the order's second event was committed between.
+fn moves(w: &mut Coordinator) {
+    w.hosted().stops();
+    let records = w.hosted().backed_up();
+    w.write(&w.cover("order", "order-1"), &["ItemAdded"]);
+    let runs = w.row["new handler runs"].clone();
+    let bus = w.row["new event bus"].clone();
+    w.configured_as(&runs, &bus);
+    if w.apps.apart.is_some() {
+        w.handlers().hosted().moves_to(records);
+    }
+}
+
+/// The sequences of the order that `name` was handed, in the order handed.
+fn sequences(w: &Coordinator, name: &str) -> Vec<u64> {
+    let books = handed(w, name);
+    let pages = books.iter().flat_map(|book| &book.pages);
+    pages.map(EventPage::plain_sequence).collect()
 }
 
 /// A CreateOrder command for order `order`, handled.

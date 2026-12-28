@@ -215,15 +215,20 @@ pub(crate) fn moved(w: &mut Coordinator) {
         letters: w.letters(),
     };
     forgets(w);
-    let pool = descriptor_pool(&[&descriptors()]).expect("the application's descriptors");
     let mut first = std::mem::replace(w.hosted(), Hosted::new());
     first.crash();
     let file = exported(&first);
     // Nothing is left of the first.
     drop(first);
-    let imported = (w.hosted()).outside(|store| import(store, &pool, file.as_slice()));
-    imported.expect("imported");
+    imported(w.hosted(), &file);
     w.started();
+}
+
+/// `file`, an export, imported into the empty store of `hosted`.
+pub(crate) fn imported(hosted: &Hosted, file: &[u8]) {
+    let pool = descriptor_pool(&[&descriptors()]).expect("the application's descriptors");
+    let imported = hosted.outside(|store| import(store, &pool, file));
+    imported.expect("imported");
 }
 
 /// This module's steps, bound.

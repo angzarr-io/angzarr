@@ -54,7 +54,7 @@ use futures_util::future::{select, Either};
 
 use super::attempts::{Attempts, Ended, Tried};
 use super::disk_waits::{DiskWaits, Found};
-use super::error::{ended_by, fault_of_kernel, on_write, KernelError};
+use super::error::{ended_by, fault_of_kernel, on_write, unreadable, KernelError};
 use super::event_handlers::{Runnable, INSTANCES};
 use super::handle::{Kernel, Reacted};
 use super::hatch::Projector;
@@ -64,7 +64,7 @@ use super::open_calls::Step;
 use super::projector::project_request;
 use super::registry::PolicyEntry;
 use super::route;
-use super::sources::Sources;
+use super::sources::{readable, Sources};
 use super::start_time::StartTime;
 use super::store::{Store, StoreError};
 use super::suspension;
@@ -344,6 +344,9 @@ impl<S: Store + Purge + DeadLetterStore + 'static> EventHandler<S> {
             told: self.told.as_ref(),
             step,
         };
+        if page.body.is_none() {
+            return self.without_its_content(book, page, &attempts).await;
+        }
         let stepped = match &self.receives {
             Receives::Projector(projector) => {
                 self.projected(projector, book, page, &attempts).await
@@ -373,9 +376,51 @@ impl<S: Store + Purge + DeadLetterStore + 'static> EventHandler<S> {
                 }
             },
         };
+        self.not_stepped(book, page, (&attempts, ended)).await
+    }
+
+    /// The step on `page` ended in none of its writes.
+    async fn not_stepped(
+        &self,
+        book: &Book,
+        page: &EventPage,
+        (attempts, ended): (&Attempts<'_>, Ended),
+    ) -> Handled<Answered> {
         match ended {
             Ended::Away(tried) => Handled::Away(coded(&tried.error), tried.tries.get()),
-            Ended::Failed(tried) => self.given_up(book, page, (&attempts, *tried)).await,
+            Ended::Failed(tried) => self.given_up(book, page, (attempts, *tried)).await,
+        }
+    }
+
+    /// The step on `page`, whose content the process that has it could not give
+    /// ([`Sources`]): the event's failure, for the reason that it is given there now,
+    /// or no step, where it can be had after all.
+    async fn without_its_content(
+        &self,
+        book: &Book,
+        page: &EventPage,
+        attempts: &Attempts<'_>,
+    ) -> Handled<Answered> {
+        let registry = self.kernel.registry();
+        let events = registry.events_elsewhere(&attempts.stream.aggregate);
+        let read = || async {
+            let read = match events {
+                Some(events) => readable(events, (&book.stream, page)).await,
+                None => Ok(()),
+            };
+            read.map_err(|error| match error {
+                // Damage to that one event, there: no wait mends it.
+                error @ StoreError::Unreadable { .. } => unreadable(
+                    attempts.stream,
+                    attempts.sequence,
+                    coded_diagnostic::Report::of(&error),
+                ),
+                error => KernelError::Store(error),
+            })
+        };
+        match attempts.trying(read).await {
+            Ok(()) => Handled::Moved,
+            Err(ended) => self.not_stepped(book, page, (attempts, ended)).await,
         }
     }
 

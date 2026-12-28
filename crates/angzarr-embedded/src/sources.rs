@@ -11,7 +11,7 @@ use angzarr_ports::{
     DynEventRead, EventRead, Head, MaybeSend, MaybeSync, Slice, StoreError, StreamRef,
 };
 use angzarr_proto::v1::event_meta::Causation;
-use angzarr_proto::v1::{Cover, EventPage, Uuid};
+use angzarr_proto::v1::{Cover, EventPage, Sequence, Uuid};
 
 use super::handle::Kernel;
 
@@ -48,7 +48,19 @@ where
         to: Option<u64>,
     ) -> Result<Slice, StoreError> {
         match self.elsewhere(stream.aggregate) {
-            Some(there) => EventRead::read(there, stream, from, to).await,
+            // Told of without its content, as a feed tells of it: the handler's
+            // failure at it, and not the stream's.
+            Some(there) => match EventRead::read(there, stream, from, to).await {
+                Err(StoreError::Unreadable { sequence, .. }) if sequence == from => Ok(Slice {
+                    pages: vec![EventPage {
+                        sequence: Some(Sequence::at(sequence)),
+                        ..EventPage::default()
+                    }],
+                    next_sequence: sequence.saturating_add(1),
+                    ..Slice::default()
+                }),
+                read => read,
+            },
             None => EventRead::read(&*self.own, stream, from, to).await,
         }
     }
@@ -66,6 +78,20 @@ where
             None => EventRead::covers(&*self.own, aggregate).await,
         }
     }
+}
+
+/// `page`, of `stream` as `events` gives it, or why it cannot be given.
+///
+/// # Errors
+///
+/// The source's, on the read.
+pub(crate) async fn readable(
+    events: &dyn DynEventRead,
+    (stream, page): (&StreamKey, &EventPage),
+) -> Result<(), StoreError> {
+    let at = page.plain_sequence();
+    let read = EventRead::read(events, stream.at(), at, Some(at.saturating_add(1)));
+    read.await.map(drop)
 }
 
 /// Whether `events` has one in `stream`, from sequence `at` on, that an input with

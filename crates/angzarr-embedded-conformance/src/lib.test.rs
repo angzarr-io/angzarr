@@ -20,6 +20,8 @@ use cucumber::writer::{self, Stats as _};
 
 #[path = "answer.test.rs"]
 mod answer;
+#[path = "apart.test.rs"]
+mod apart;
 #[path = "bind.test.rs"]
 mod bind;
 #[path = "built_here.test.rs"]
@@ -105,6 +107,8 @@ mod event_buses;
 mod facts;
 #[path = "steps/failed_messages.test.rs"]
 pub(crate) mod failed_messages;
+#[path = "steps/fed_elsewhere.test.rs"]
+mod fed_elsewhere;
 #[path = "steps/handler_deletes.test.rs"]
 pub(crate) mod handler_deletes;
 #[path = "steps/handler_failure.test.rs"]
@@ -292,6 +296,7 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
         kept_store::STEPS,
         on_tasks::STEPS,
         health::STEPS,
+        fed_elsewhere::STEPS,
         store_alerts::STEPS,
         store_each::STEPS,
         earlier_release::STEPS,
