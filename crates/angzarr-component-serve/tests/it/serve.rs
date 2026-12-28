@@ -342,6 +342,8 @@ fn a_refused_registration_says_why() {
     };
     assert_eq!(refused.code(), cause.code());
     assert_eq!(refused.to_string(), cause.to_string());
+    let said = format!("{refused:?}");
+    assert!(said.contains("rules version"), "in words: {said}");
 }
 
 /// A program told nothing, a path that depends on where it runs, or an address
@@ -378,4 +380,6 @@ async fn a_place_that_is_taken_is_refused() {
     let error = served.expect_err("refused");
     assert!(matches!(error, ServeError::Listen(_)), "{error:?}");
     assert_eq!(error.code(), "angzarr-coordinator-grpc-listen-io");
+    let said = format!("{error:?}");
+    assert!(!said.contains("listen-io"), "in words: {said}");
 }

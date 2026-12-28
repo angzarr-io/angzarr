@@ -12,13 +12,14 @@ rust-version = "1.96"
 # The registry that the generated `register` fills: the component's descriptor
 # and its service come out of it.
 angzarr-embedded = { path = "../angzarr-embedded" }
-# TokioSpawn and TokioTime: the program's runtime as the host's spawner and time,
-# unless it gives others.
+# TokioSpawn and TokioTime: the program's runtime as the host's spawner and time.
 angzarr-embedded-host = { path = "../angzarr-embedded-host" }
 # The server: its listener's policy, its health and its bounded stop.
 angzarr-coordinator-grpc = { path = "../angzarr-coordinator-grpc" }
 # The component contract's services, as tonic serves them.
 angzarr-proto-component = { path = "../angzarr-proto-component", features = ["services"] }
+# The spec's messages, for an error under one of its keys.
+angzarr-proto = { path = "../angzarr-proto" }
 # Every error is a Diagnostic.
 coded-diagnostic.workspace = true
 # The signals that stop a program (`terminated`), which the program asks for.

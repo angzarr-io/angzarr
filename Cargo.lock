@@ -254,6 +254,7 @@ dependencies = [
  "angzarr-coordinator-grpc",
  "angzarr-embedded",
  "angzarr-embedded-host",
+ "angzarr-proto",
  "angzarr-proto-component",
  "coded-diagnostic",
  "test-dir",
