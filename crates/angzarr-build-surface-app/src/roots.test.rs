@@ -10,7 +10,7 @@ use angzarr_embedded::{Answer, Failure, KernelError};
 use std::sync::Arc;
 
 use crate::adapters;
-use crate::domain::*;
+use crate::domain::surface::v1::*;
 use crate::fixtures::*;
 
 /// A wallet other than the fixtures' [`root`].

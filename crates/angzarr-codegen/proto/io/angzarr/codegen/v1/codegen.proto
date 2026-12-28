@@ -2,8 +2,8 @@ syntax = "proto3";
 
 // What angzarr's generators read besides the component options
 // (io/angzarr/v1/options.proto): how a message's domain type is generated
-// (`angzarr_build::markup_domain`), and how its prost type is written as
-// JSON (`angzarr_build::wire_with`, `json`). Every option is opt-in: a
+// (`angzarr_build::generate`), and how its prost type is written as
+// JSON (`angzarr_build::Generation::json`). Every option is opt-in: a
 // proto declaring none generates exactly what it generates without this
 // file, and its JSON is the canonical proto3 mapping.
 //

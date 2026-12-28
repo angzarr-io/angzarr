@@ -9,7 +9,7 @@ use angzarr_embedded::v1::{AngzarrReason, Cover};
 use angzarr_embedded::{Any, Registry, log};
 
 use crate::adapters;
-use crate::domain::*;
+use crate::domain::surface::v1::*;
 use crate::fixtures::*;
 
 fn at_root(aggregate: &str) -> Cover {

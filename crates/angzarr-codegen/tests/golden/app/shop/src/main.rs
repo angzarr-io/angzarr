@@ -7,12 +7,11 @@
 //! your own way. The generated layer (the wire types, the domain layer, the
 //! adapters, `register()` over each component's first implementation and
 //! `register_<component>(registry, implementation)` over one you build with
-//! what it depends on) is `angzarr-app.rs`, which build.rs writes into
-//! OUT_DIR every build; a host with a main of its own includes it and hands
-//! a registration of its own to `angzarr_embedded_host::run_with`, or to
-//! `App::builder`.
+//! what it depends on) is one file that build.rs writes every build; a host
+//! with a main of its own includes it as here and hands a registration of its
+//! own to `angzarr_embedded_host::run_with`, or to `App::builder`.
 
-include!(concat!(env!("OUT_DIR"), "/angzarr-app.rs"));
+angzarr_embedded::include_generated!();
 
 pub mod default_cart;
 pub mod driver;

@@ -2,7 +2,7 @@
 //! twice is thrown away, so it is declared idempotent.
 
 use crate::carrier::Carrier;
-use crate::domain::*;
+use crate::domain::surface::v1::*;
 
 #[derive(Clone, Debug, Default)]
 pub struct DefaultLabelPrinter {

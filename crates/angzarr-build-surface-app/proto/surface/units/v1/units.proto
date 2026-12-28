@@ -1,0 +1,14 @@
+syntax = "proto3";
+
+// Types alone, which those of another package hold.
+package surface.units.v1;
+
+message Money {
+  int64 cents = 1;
+  Currency currency = 2;
+}
+
+enum Currency {
+  CURRENCY_UNSPECIFIED = 0;
+  CURRENCY_EURO = 1;
+}

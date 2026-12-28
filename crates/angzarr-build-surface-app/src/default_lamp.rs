@@ -3,7 +3,7 @@
 //! It is aimed at a stream by its `Cover`, angzarr-proto's own type, and
 //! it keeps where and when it was lit, read from the page it folds.
 
-use crate::domain::*;
+use crate::domain::surface::v1::*;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DefaultLamp {
@@ -29,6 +29,14 @@ impl Lamp for DefaultLamp {
         Ok(Aimed { at: cmd.at.clone() }.into())
     }
 
+    fn warn(&self, cmd: &Warn, _ctx: &Context) -> Result<WarnEmits<Self>, Failed<LampDark>> {
+        let severity = cmd.severity;
+        match self.on {
+            true => Ok(Warned { severity }.into()),
+            false => Err(LampDark { severity }.into()),
+        }
+    }
+
     fn apply_switched_on(state: &mut Self, _event: &SwitchedOn, page: &PageContext<'_>) {
         state.on = true;
         let recorded_at = page.recorded_at();
@@ -38,6 +46,8 @@ impl Lamp for DefaultLamp {
     fn apply_aimed(state: &mut Self, event: &Aimed, _page: &PageContext<'_>) {
         state.aimed_at = Some(event.at.clone());
     }
+
+    fn apply_warned(_state: &mut Self, _event: &Warned, _page: &PageContext<'_>) {}
 }
 
 #[cfg(test)]

@@ -4,8 +4,8 @@
 // Regenerated every build; the implementations are the user's and are
 // never touched.
 
-/// The adapter layer: each component's implementation of angzarr-embedded's kernel traits, every handler delegating to the component's interface (the domain layer's trait) on its implementation (the user's). An aggregate's handlers fail with the generated layer's `Failed`, whose size is not the application's to choose.
-#[allow(clippy::result_large_err)]
+/// The adapter layer: each component's implementation of angzarr-embedded's kernel traits, every handler delegating to the component's interface (the domain layer's trait) on its implementation (the user's). An aggregate's handlers fail with the generated layer's `Failed`, whose size is not the application's to choose, and are as long as what it declares.
+#[allow(clippy::excessive_nesting, clippy::result_large_err, clippy::too_many_lines)]
 pub mod adapters {
     #[allow(unused_imports)]
     use ::angzarr_embedded::markup::{PolicyContext, Refused};

@@ -1,7 +1,7 @@
 //! DefaultPot: a STRICT stake beside an AGGREGATE_HANDLES settle, which is
 //! handed its window and answers through it.
 
-use crate::domain::*;
+use crate::domain::surface::v1::*;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DefaultPot {

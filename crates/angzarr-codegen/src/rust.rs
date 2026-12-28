@@ -121,7 +121,9 @@ pub(crate) fn markup_package(package: &Package, name: &str, paths: &Paths) -> St
     for message in &package.messages {
         items.extend(structure(message, &at));
     }
-    items.extend(handler_context(!package.components.is_empty()));
+    if !package.components.is_empty() {
+        items.extend(handler_context());
+    }
     items.extend(window_reexports(package));
     items.extend(reactor_reexports(package.components.iter()));
     for fact in &package.shared_facts {
@@ -137,7 +139,7 @@ pub(crate) fn markup_package(package: &Package, name: &str, paths: &Paths) -> St
         items.extend(payloads(component));
     }
     for refusal in refusals {
-        items.extend(refusal_diagnostic(refusal));
+        items.extend(refusal_diagnostic(refusal, &at));
     }
     items.extend(package.components.iter().map(choices_of_refusals));
     items.extend(package.components.iter().map(|c| client::items(c, &at)));
@@ -334,7 +336,7 @@ pub(crate) fn one_item_of_each_name(package: &Package) -> Result<(), ProtoError>
         items.extend(declared(source).map(|name| (component.clone(), name)));
     }
     let read: Vec<String> = declared_in(reactor_reexports(package.components.iter())).collect();
-    let runtime = [handler_context(true), window_reexports(package)];
+    let runtime = [handler_context(), window_reexports(package)];
     let runtime: Vec<String> = runtime.into_iter().flat_map(declared_in).collect();
     let mut named = (messages.iter().filter(|(_, name)| runtime.contains(name)))
         .chain((items.iter()).filter(|(_, name)| runtime.contains(name) || read.contains(name)));
@@ -375,6 +377,7 @@ fn declared(file: syn::File) -> impl Iterator<Item = String> {
         syn::Item::Enum(item) => vec![item.ident],
         syn::Item::Struct(item) => vec![item.ident],
         syn::Item::Trait(item) => vec![item.ident],
+        syn::Item::Type(item) => vec![item.ident],
         syn::Item::Use(item) => imported(item.tree),
         _ => Vec::new(),
     });
@@ -395,7 +398,7 @@ fn imported(tree: syn::UseTree) -> Vec<syn::Ident> {
 /// The wiring layer of `policies` (decision 14.153): its handler context and
 /// `Bug`, then `items`, each policy's choices and interface, as source.
 pub(crate) fn wiring_layer(policies: &[&Component], items: &[String]) -> String {
-    let context = handler_context(true);
+    let context = handler_context();
     let reactor = reactor_reexports(policies.iter().copied());
     let file: syn::File =
         syn::parse2(quote!(#context #reactor)).expect("the emitter writes valid Rust");
@@ -407,9 +410,9 @@ pub(crate) fn wiring_layer(policies: &[&Component], items: &[String]) -> String 
     out
 }
 
-/// The facts of other packages that this one's aggregates take, each named here
-/// as its own package's layer names it; nothing where that is this layer's own
-/// path.
+/// The facts of other packages that this one's aggregates take, and the events of
+/// other packages that they record, each named here as its own package's layer
+/// names it; nothing where that is this layer's own path.
 fn taken_from_elsewhere(package: &Package, at: &Layer) -> TokenStream {
     let text = |package: &str| {
         let path = at.paths.domain.get(package);
@@ -421,7 +424,14 @@ fn taken_from_elsewhere(package: &Package, at: &Layer) -> TokenStream {
         .map(|fact| {
             let path = &at.paths.domain[fact.package_name()];
             let name = ident(fact.name());
-            let doc = format!(" `{}`, which any aggregate may take.", fact.full_name());
+            let shared = package.components.iter().any(|c| c.takes(fact));
+            let doc = match shared {
+                true => format!(" `{}`, which any aggregate may take.", fact.full_name()),
+                false => format!(
+                    " `{}`, an event that its package declares.",
+                    fact.full_name()
+                ),
+            };
             quote! {
                 #[doc = #doc]
                 pub use #path::#name;
@@ -432,12 +442,14 @@ fn taken_from_elsewhere(package: &Package, at: &Layer) -> TokenStream {
 
 /// The `DomainMessage` impl of every aggregate's state, and every input,
 /// refusal and event of the package's components this layer holds, of each
-/// state it holds of a component of another package, and of each fact it
+/// state and event it holds of an aggregate of another package, and of each fact it
 /// declares that any aggregate may take, each once.
 fn domain_messages(package: &Package, at: &Layer) -> TokenStream {
     let mut items = TokenStream::new();
-    let mut messages: Vec<&MessageDescriptor> =
-        package.states.iter().chain(&package.shared_facts).collect();
+    let mut messages: Vec<&MessageDescriptor> = package.kept_elsewhere.iter().collect();
+    let kept: Vec<&str> = messages.iter().map(|m| m.full_name()).collect();
+    let facts = package.shared_facts.iter();
+    messages.extend(facts.filter(|fact| !kept.contains(&fact.full_name())));
     for component in &package.components {
         let declared = (component.state.iter())
             .chain(
@@ -540,7 +552,7 @@ fn no_events_message(component: &crate::model::Component, wire: &syn::Path) -> T
 /// The prost settings the domain layer is generated for, checked where the
 /// wire types are compiled: a `bytes` field is a `Vec<u8>` (prost's
 /// default) and a map a `BTreeMap` (`btree_map(["."])`), as
-/// `angzarr_build::wire` builds them. A prost crate built otherwise fails
+/// `angzarr_build::generate` builds them. A prost crate built otherwise fails
 /// to compile with the named error, `angzarr-codegen-wire-bytes` or
 /// `angzarr-codegen-wire-map`, at the field, instead of a type mismatch
 /// deep in a conversion. Nothing is emitted for messages holding neither.
@@ -594,7 +606,7 @@ fn wire_settings(messages: &[MessageDescriptor], at: &Layer) -> TokenStream {
             #[diagnostic::on_unimplemented(
                 message = #message,
                 label = "not `Vec<u8>`",
-                note = "build the prost types with angzarr_build::wire, or prost-build with its default bytes"
+                note = "build the prost types with angzarr_build::generate, or prost-build with its default bytes"
             )]
             pub trait Bytes {}
 
@@ -612,7 +624,7 @@ fn wire_settings(messages: &[MessageDescriptor], at: &Layer) -> TokenStream {
             #[diagnostic::on_unimplemented(
                 message = #message,
                 label = "not a `BTreeMap`",
-                note = "build the prost types with angzarr_build::wire, or prost-build with btree_map([\".\"])"
+                note = "build the prost types with angzarr_build::generate, or prost-build with btree_map([\".\"])"
             )]
             pub trait Map {}
 
@@ -744,20 +756,9 @@ fn reactor_reexports<'a>(mut components: impl Iterator<Item = &'a Component>) ->
 /// contexts and its `Failed`, `Unrefusable` and `RetryableStatus`
 /// re-exported ([`handler_reexports`]), and `Bug`, a
 /// defect: a diagnostic key and its args, never text (decision 14.37).
-///
-/// A layer `serving` no handler (a package of types alone, which another
-/// package's component reaches) re-exports only what its own refusals and
-/// `Bug` name, so nothing it imports goes unused.
-fn handler_context(serving: bool) -> TokenStream {
+fn handler_context() -> TokenStream {
     let root = root();
-    let reexports = if serving {
-        handler_reexports()
-    } else {
-        quote! {
-            /// What a command handler fails with.
-            pub use #root::markup::{Failed, Unrefusable};
-        }
-    };
+    let reexports = handler_reexports();
     quote! {
         #reexports
 
@@ -872,7 +873,7 @@ fn handler_context(serving: bool) -> TokenStream {
 /// nested `Reason` enum as its `reason` field, the reason's wire name; its
 /// args the fields that are set, each by its proto name (see
 /// [`field_arg`]).
-fn refusal_diagnostic(message: &MessageDescriptor) -> TokenStream {
+fn refusal_diagnostic(message: &MessageDescriptor, at: &Layer) -> TokenStream {
     let name = ident(&message_name(message));
     let code = match refusal_reason(message) {
         Some(e) => {
@@ -889,7 +890,7 @@ fn refusal_diagnostic(message: &MessageDescriptor) -> TokenStream {
             quote!(#key)
         }
     };
-    let args: Vec<TokenStream> = message.fields().filter_map(|f| field_arg(&f)).collect();
+    let args: Vec<TokenStream> = message.fields().filter_map(|f| field_arg(&f, at)).collect();
     let args = if args.is_empty() {
         quote!(Vec::new())
     } else {
@@ -1028,7 +1029,7 @@ fn refusal_choice(input: &crate::model::Input) -> TokenStream {
 /// integer is its number, a string itself, an enum its value's wire
 /// name ([`wire_name`]), bytes their lower-case hex, a bool or a float
 /// its Rust text. A message, list or map field is not an arg (`None`).
-fn field_arg(field: &FieldDescriptor) -> Option<TokenStream> {
+fn field_arg(field: &FieldDescriptor, at: &Layer) -> Option<TokenStream> {
     if field.is_list()
         || field.is_map()
         || field.containing_oneof().is_some_and(|o| !o.is_synthetic())
@@ -1039,7 +1040,7 @@ fn field_arg(field: &FieldDescriptor) -> Option<TokenStream> {
     let value = match field.kind() {
         Kind::Message(_) => return None,
         Kind::Enum(e) => {
-            let ty = ident(&enum_name(&e));
+            let ty = at.domain(e.package_name(), &enum_name(&e));
             let arms = e.values().filter(|v| v.number() != 0).map(|v| {
                 let variant = ident(&camel(wire_name(&e, v.name())));
                 let wire = wire_name(&e, v.name());
@@ -2002,62 +2003,4 @@ fn camel(screaming: &str) -> String {
                 .unwrap_or_default()
         })
         .collect()
-}
-
-/// The modules of the prost types of `files`' packages (`<package>.rs` in
-/// `OUT_DIR`), nested as the packages are (`io::angzarr::examples::v1`) so
-/// prost's `super::` paths resolve, each part, and the file prost writes
-/// for the package, escaped as prost escapes it (`acme::r#type::v1` in
-/// `acme.r#type.v1.rs`), each package's module carrying the
-/// allowance its output needs (its oneofs nest past the complexity gate's
-/// threshold): what a crate root `include!`s as its wire types, no
-/// allowance of its own. angzarr's own package is angzarr-proto's, never
-/// here.
-pub(crate) fn wire_modules(packages: &[String]) -> String {
-    /// One module of the tree: its children by name, and the package whose
-    /// types it holds, when one ends here.
-    #[derive(Default)]
-    struct Node {
-        children: std::collections::BTreeMap<String, Node>,
-        package: Option<String>,
-    }
-    fn tokens(name: &str, node: &Node) -> TokenStream {
-        let module = prost_field(name);
-        let children = node.children.iter().map(|(n, child)| tokens(n, child));
-        let (allow, include) = match &node.package {
-            Some(package) => {
-                let parts: Vec<String> = package
-                    .split('.')
-                    .map(|p| prost_field(p).to_string())
-                    .collect();
-                let file = format!("/{}.rs", parts.join("."));
-                (
-                    quote!(#[allow(clippy::excessive_nesting)]),
-                    quote!(include!(concat!(env!("OUT_DIR"), #file));),
-                )
-            }
-            None => (quote!(), quote!()),
-        };
-        quote! {
-            #allow
-            pub mod #module {
-                #include
-                #(#children)*
-            }
-        }
-    }
-    let mut root = Node::default();
-    for package in packages {
-        let mut node = &mut root;
-        for part in package.split('.') {
-            node = node.children.entry(part.to_string()).or_default();
-        }
-        node.package = Some(package.clone());
-    }
-    let modules = root.children.iter().map(|(n, child)| tokens(n, child));
-    let file: syn::File = syn::parse2(quote!(#(#modules)*)).expect("the emitter writes valid Rust");
-    format!(
-        "// @generated by angzarr-codegen. Do not edit: every build rewrites it.\n\n{}",
-        prettyplease::unparse(&file)
-    )
 }

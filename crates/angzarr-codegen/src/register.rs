@@ -59,31 +59,36 @@ pub fn register_with(
 
 /// The generated registration of the components of `files` named in
 /// `names` alone (by [`crate::component_name`]): what an application's
-/// host config lists in process.
+/// host config lists in process; each interface read as [`register_with`]
+/// reads it.
 pub fn register_only(
     descriptor_set: &[u8],
     files: &[&str],
     names: &[&str],
     rules_version: &str,
+    domain: &[(&str, &str)],
 ) -> Result<String, CodegenError> {
+    crate::Paths::of(&[], domain)?;
     let keep = |c: &Component| names.contains(&c.component_name.as_str());
     let kept = Kept {
         keep: &keep,
         generation: Generation::Ordinary,
     };
-    registration(descriptor_set, files, rules_version, &kept, &[])
+    registration(descriptor_set, files, rules_version, &kept, domain)
 }
 
-/// The registration of the policies and reactors declared in `files` alone, each with
+/// The registration of the policies and reactors declared in `files` alone, but for
+/// those of `by_hand`, each with
 /// its generated descriptor at `rules_version`, its interface in the wiring
 /// layer, `crate::domain` (decision 14.153, [`crate::policies`]).
 pub(crate) fn policies(
     descriptor_set: &[u8],
     files: &[&str],
+    by_hand: &[&str],
     rules_version: &str,
 ) -> Result<String, CodegenError> {
     let kept = Kept {
-        keep: &|_| true,
+        keep: &|c| !by_hand.contains(&c.component_name.as_str()),
         generation: Generation::PoliciesAlone,
     };
     registration(descriptor_set, files, rules_version, &kept, &[])

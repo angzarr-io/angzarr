@@ -982,3 +982,12 @@ fn test_a_scaffolds_wire_state_is_at_its_packages_wire_path() {
 }
 
 // endregion components of several packages
+
+/// Why: the adapters grow with what an author declares, and he cannot mend them: a
+/// crate that denies clippy's warnings must not have to allow them in all its code.
+#[test]
+fn the_adapters_answer_to_no_lint_of_their_size() {
+    let source = adapters_with(&descriptors(SHAPES), SHAPES, &[], DOMAIN).unwrap();
+    let (before, _) = source.split_once("pub mod adapters").unwrap();
+    assert!(before.contains("clippy::too_many_lines"), "{before}");
+}

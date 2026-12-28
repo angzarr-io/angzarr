@@ -7,6 +7,7 @@ package surface.v1;
 
 import "io/angzarr/v1/options.proto";
 import "io/angzarr/v1/types.proto";
+import "surface/alarms/v1/alarms.proto";
 
 message Lamp {
   option (io.angzarr.v1.component) = {
@@ -16,6 +17,7 @@ message Lamp {
   message Takes {
     SwitchOn switch_on = 1;
     Aim aim = 2;
+    Warn warn = 3;
   }
 }
 
@@ -39,6 +41,24 @@ message Aim {
 
 message Aimed {
   io.angzarr.v1.Cover at = 1;
+}
+
+// The lamp blinks: its event, and what its refusal says, are the alarms'
+// package's.
+message Warn {
+  option (io.angzarr.v1.command) = {};
+  message Emits {
+    surface.alarms.v1.Warned warned = 1;
+  }
+  message Refuses {
+    LampDark lamp_dark = 1;
+  }
+
+  surface.alarms.v1.Severity severity = 1;
+}
+
+message LampDark {
+  surface.alarms.v1.Severity severity = 1;
 }
 
 // SwitchedOn as an earlier build stored it: a retired shape, no event of

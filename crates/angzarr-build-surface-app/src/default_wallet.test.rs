@@ -18,7 +18,7 @@ use angzarr_proto::time::{SignedDuration, Timestamp, WireTime};
 use super::*;
 use crate::adapters;
 use crate::fixtures::*;
-use crate::wire;
+use crate::wire::surface::v1 as wire;
 
 /// The wallet as its fields would be: open, not closed, not rewarded,
 /// holding `cents`, last moved at `moved` seconds, configured by default.

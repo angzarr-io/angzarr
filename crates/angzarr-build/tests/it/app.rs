@@ -2,33 +2,25 @@
 //! driver and each in-process component's first implementation written once
 //! and never overwritten, build.rs rewritten every run from the protos and
 //! the host config on disk, a refused config writing nothing;
-//! and `app`, the one call the generated build.rs makes.
+//! and what the build of such an application generates.
 
 use std::path::{Path, PathBuf};
 
 use angzarr_build::{
-    AppSeed, BuildError, DomainCrate, Includes, Out, Protoc, RetrySeed, Scaffolded, app_into,
-    app_scaffold_into, app_without_domain_into, lint_app,
+    AppSeed, BuildError, DomainCrate, Includes, Protoc, RetrySeed, Scaffolded, app_scaffold_into,
+    lint_app,
 };
 use angzarr_codegen::{AppError, AppLint, CodegenError};
 use coded_diagnostic::Diagnostic;
 
 use test_dir::TestDir;
 
+use crate::project::Project;
+
 /// The real filesystem the tests' paths are on, a relative one resolved
 /// against the crate's directory (Cargo's working directory for a test).
 fn real_fs() -> file_system::Os {
     file_system::Os::new(os::host(), Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap()
-}
-
-/// What a generation into `dir` on `fs` is handed: protoc as
-/// `std::process::Command` finds it on `PATH`.
-fn into<'a>(fs: &'a dyn file_system::Fs, dir: &'a Path) -> Out<'a> {
-    Out {
-        fs,
-        dir,
-        protoc: Path::new("protoc"),
-    }
 }
 
 const BUYIN: &[&str] = &[
@@ -328,7 +320,7 @@ fn main_is_written_once_with_the_in_process_implementations() {
         assert!(main.contains(module), "{module}:\n{main}");
     }
     assert!(
-        main.contains("include!(concat!(env!(\"OUT_DIR\"), \"/angzarr-app.rs\"));"),
+        main.contains("angzarr_embedded::include_generated!();"),
         "{main}"
     );
     let config = read(&root, "angzarr.yaml").replace(
@@ -398,117 +390,86 @@ fn a_config_with_lints_is_refused_and_nothing_is_written() {
     assert_eq!(crate::disk::entries(&root).unwrap().len(), 0);
 }
 
-#[test]
-fn app_into_writes_the_whole_layer_the_configs_remote_aggregates_as_command_and_event_sets() {
-    let out = empty_dir();
-    let config = out.join("angzarr.yaml");
-    crate::disk::write(
-        &config,
-        "schema_version: 7\
-         \ncomponent:\
-         \n  - name: wallet\
-         \n    kind: aggregate\
-         \n    language: rust\
-         \n  - name: buyin\
-         \n    kind: aggregate\
-         \n    language: python\
-         \n",
-    )
-    .unwrap();
-    app_into(
-        &into(&real_fs(), &out),
-        &config,
-        BUYIN,
-        &Includes::embedded(&[&fixtures()]),
-        "1.0.0",
-    )
-    .unwrap();
-    for file in [
-        "buyin.v1.rs",
-        "buyin.v1.domain.rs",
-        "angzarr-adapters.rs",
-        "angzarr-descriptors.rs",
-        "angzarr-register.rs",
-        "angzarr-app.rs",
-    ] {
-        assert!(crate::disk::exists(out.join(file)), "{file}");
-    }
-    let layer = crate::disk::read_to_string(out.join("angzarr-app.rs")).unwrap();
-    assert!(
-        layer.contains("pub mod domain {\n    include!(concat!(env!(\"OUT_DIR\"), \"/buyin.v1.domain.rs\"));\n}"),
-        "{layer}"
-    );
-    let register = crate::disk::read_to_string(out.join("angzarr-register.rs")).unwrap();
-    assert!(register.contains("adapters::Wallet"), "{register}");
-    // The Python child's aggregate is its command and event sets.
-    let adapters = crate::disk::read_to_string(out.join("angzarr-adapters.rs")).unwrap();
-    assert!(
-        adapters.contains("`buyin.v1.BuyIn`, served by a child process"),
-        "{adapters}"
-    );
-    assert!(
-        adapters.contains("`buyin.v1.Wallet`, delegating to"),
-        "{adapters}"
-    );
-    assert!(
-        !register.contains("adapters::BuyIn>"),
-        "the buy-in is the Python child's: {register}"
-    );
+/// A host config of the wallet, in this process, and the buy-in, in a child.
+const WALLET_HERE: &str = "schema_version: 7
+component:
+  - name: wallet
+    kind: aggregate
+    language: rust
+  - name: buyin
+    kind: aggregate
+    language: python
+";
+
+/// An application of `protos`, its host config `config` and its manifest `manifest`.
+fn application(protos: &[&str], config: &str, manifest: &str) -> Project {
+    let project = Project::new();
+    project.fixtures("app", protos);
+    project.put("app/angzarr.yaml", config);
+    project.put("app/Cargo.toml", manifest);
+    project
 }
 
+/// Why: an application's host config says what runs in it, and the build reads it from
+/// beside the manifest, unasked. An aggregate that a child serves is only named, as
+/// what a policy sends to: an adapter would name an implementation that is not here.
 #[test]
-fn app_without_domain_into_writes_the_layer_but_the_wire_types_and_domain_layer() {
-    let out = empty_dir();
-    let config = out.join("angzarr.yaml");
-    crate::disk::write(
-        &config,
-        "schema_version: 7\
-         \ncomponent:\
-         \n  - name: wallet\
-         \n    kind: aggregate\
-         \n    language: rust\
-         \n  - name: buyin\
-         \n    kind: aggregate\
-         \n    language: python\
-         \n",
-    )
-    .unwrap();
-    crate::disk::write(
-        out.join("Cargo.toml"),
-        "[package]\nname = \"x\"\n\n[package.metadata.angzarr.domain]\ncrate = \"buyin_proto\"\nwire = \"buyin_proto::v1\"\n",
-    )
-    .unwrap();
-    app_without_domain_into(
-        &into(&real_fs(), &out),
-        &config,
-        BUYIN,
-        &Includes::embedded(&[&fixtures()]),
-        "1.0.0",
-    )
-    .unwrap();
-    for file in [
-        "angzarr-adapters.rs",
-        "angzarr-descriptors.rs",
-        "angzarr-register.rs",
-        "angzarr-app.rs",
+fn a_host_config_says_what_is_registered_and_what_a_child_serves() {
+    let project = application(BUYIN, WALLET_HERE, "[package]\nname = \"app\"\n");
+    let made = project.generate("app", &[]);
+    for named in [
+        "pub struct Hold ",
+        "`buyin.v1.BuyIn`, served by a child process",
+        "`buyin.v1.Wallet`, delegating to",
+        "pub fn register_wallet<",
     ] {
-        assert!(crate::disk::exists(out.join(file)), "{file}");
+        assert!(made.source.contains(named), "{named}: {}", made.source);
     }
-    for file in ["buyin.v1.rs", "buyin.v1.domain.rs"] {
-        assert!(
-            !crate::disk::exists(out.join(file)),
-            "{file} is the domain crate's"
-        );
+    for absent in ["pub fn register_buy_in<", "pub fn register_table<"] {
+        assert!(!made.source.contains(absent), "{absent}: {}", made.source);
     }
-    // The layer main.rs includes names the manifest's domain crate.
-    let layer = crate::disk::read_to_string(out.join("angzarr-app.rs")).unwrap();
-    for expected in [
+    for read in ["app/angzarr.yaml", "app/Cargo.toml"] {
+        assert!(made.reruns_on(&project.path(read)), "{:?}", made.told);
+    }
+}
+
+/// Why: an application may take its types from a crate that its manifest names, whoever
+/// generates that crate; generated here too, they would be others.
+#[test]
+fn an_application_over_a_domain_crate_has_no_types_of_its_own() {
+    let manifest = "[package]\nname = \"app\"\n\n[package.metadata.angzarr.domain]\n\
+                    crate = \"buyin_proto\"\nwire = \"buyin_proto::v1\"\n";
+    let project = application(BUYIN, WALLET_HERE, manifest);
+    let made = project.generate("app", &[]).source;
+    for named in [
         "\npub use buyin_proto::domain;\n",
         "\npub use buyin_proto::v1 as wire;\n",
-        "include!(concat!(env!(\"OUT_DIR\"), \"/angzarr-adapters.rs\"));",
+        "pub fn register_wallet<I: crate::domain::Wallet>",
     ] {
-        assert!(layer.contains(expected), "{expected}:\n{layer}");
+        assert!(made.contains(named), "{named}: {made}");
     }
+    assert!(!made.contains("pub struct Hold "), "{made}");
+    let without = manifest.replace("wire = \"buyin_proto::v1\"\n", "");
+    let project = application(BUYIN, WALLET_HERE, &without);
+    let made = project.generate("app", &[]).source;
+    assert!(!made.contains(" as wire;"), "{made}");
+}
+
+/// Why: a proto that the author adds is generated at the next build, not when he runs
+/// the scaffold again: the build script of the common layout names none. Where
+/// `proto/` holds others too, it names them.
+#[test]
+fn the_build_script_names_protos_where_the_directory_has_others() {
+    let project = Project::new();
+    project.fixtures("app", SHOP);
+    let root = project.path("app");
+    scaffold(&root, SHOP, &seed());
+    let build = read(&root, "build.rs");
+    assert!(build.contains("angzarr_build::generate()"), "{build}");
+    project.fixtures("app", BUYIN);
+    scaffold(&root, SHOP, &seed());
+    let build = read(&root, "build.rs");
+    assert!(build.contains(".proto(\"shop/v1/shop.proto\")"), "{build}");
 }
 
 #[test]
@@ -531,7 +492,7 @@ fn rescaffolding_follows_the_domain_crate_the_manifest_on_disk_names() {
             ("src/main.rs".to_string(), "kept"),
         ]
     );
-    assert!(read(&root, "build.rs").contains("angzarr_build::app_without_domain("));
+    assert!(read(&root, "build.rs").contains("are shop_proto's"));
     assert_eq!(read(&root, "Cargo.toml"), manifest);
     // A seed's domain crate does not rewrite the user's manifest.
     let over = AppSeed {
@@ -640,17 +601,28 @@ fn a_config_that_does_not_load_is_named_by_its_path_with_its_cause() {
     assert!(cause.to_string().contains("bogus"), "{cause}");
 }
 
+/// An application of one aggregate and two reactors, whose host config lists the first.
+fn booking() -> crate::project::Made {
+    let config = "schema_version: 7
+component:
+  - name: order
+    kind: aggregate
+    language: rust
+";
+    let protos = &["booking/v1/booking.proto"];
+    application(protos, config, "[package]\nname = \"app\"\n").generate("app", &[])
+}
+
 /// Why: a host config lists no reactor, so the application's generated main has
 /// no module of a reactor's first implementation. An adapter that named one would
 /// stop every such application whose protos hold a reactor from compiling.
 #[test]
 fn an_application_of_a_host_config_has_no_adapter_of_a_reactor() {
-    let root = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-app-reactor"));
-    booking_app(&root);
-    let adapters = crate::disk::read_to_string(root.join("out/angzarr-adapters.rs")).unwrap();
-    assert!(adapters.contains("crate::default_order::"), "{adapters}");
+    let made = booking().source;
+    assert!(made.contains("crate::default_order::"), "{made}");
     for reactor in ["shipment_booker", "parcel_labeller"] {
-        assert!(!adapters.contains(reactor), "{reactor}: {adapters}");
+        let module = format!("crate::default_{reactor}");
+        assert!(!made.contains(&module), "{reactor}: {made}");
     }
 }
 
@@ -658,11 +630,6 @@ fn an_application_of_a_host_config_has_no_adapter_of_a_reactor() {
 /// for it. So the build names each that it leaves out, and no other component.
 #[test]
 fn an_application_of_a_host_config_names_each_reactor_that_it_leaves_out() {
-    let root = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-app-reactor-named"));
-    let told = booking_app(&root);
-    let warnings = told
-        .iter()
-        .filter(|line| line.starts_with("cargo:warning="));
     let left_out = |reactor: &str| {
         format!(
             "cargo:warning=the reactor {reactor} was left out, and nothing will run it: a host \
@@ -671,34 +638,10 @@ fn an_application_of_a_host_config_names_each_reactor_that_it_leaves_out() {
         )
     };
     assert_eq!(
-        warnings.collect::<Vec<_>>(),
+        booking().warnings(),
         [
             &left_out("booking.v1.ShipmentBooker"),
             &left_out("booking.v1.ParcelLabeller"),
         ]
     );
-}
-
-/// The booking application's layer, of a host config, into `root`'s `out`: what
-/// it tells Cargo.
-fn booking_app(root: &TestDir) -> angzarr_build::Told {
-    let config = root.join("angzarr.yaml");
-    crate::disk::write(
-        &config,
-        "schema_version: 7\
-         \ncomponent:\
-         \n  - name: order\
-         \n    kind: aggregate\
-         \n    language: rust\
-         \n",
-    )
-    .unwrap();
-    app_into(
-        &into(&real_fs(), &root.join("out")),
-        &config,
-        &["booking/v1/booking.proto"],
-        &Includes::embedded(&[&fixtures()]),
-        "1.0.0",
-    )
-    .unwrap()
 }

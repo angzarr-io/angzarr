@@ -2,8 +2,8 @@
 //! and the pot of the order's root, each named with its root, since any aggregate
 //! may take an alarm. The pot does not.
 
-use crate::alarms::RecordAlarm;
-use crate::domain::*;
+use crate::domain::surface::alarms::v1::RecordAlarm;
+use crate::domain::surface::v1::*;
 
 #[derive(Clone, Debug, Default)]
 pub struct DefaultAlarmPolicy;

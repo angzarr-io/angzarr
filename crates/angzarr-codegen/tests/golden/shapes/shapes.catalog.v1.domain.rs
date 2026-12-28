@@ -467,6 +467,16 @@ impl<S> ListItemEmits<S> {
         ListItemEmits::Then(::std::boxed::Box::new(self), step)
     }
 }
+impl<S> ::core::iter::FromIterator<ItemListed> for ListItemEmits<S> {
+    fn from_iter<I: IntoIterator<Item = ItemListed>>(events: I) -> Self {
+        ListItemEmits::Each(events.into_iter().map(ListItemEmits::ItemListed).collect())
+    }
+}
+impl<S> ::core::iter::FromIterator<ListItemEmits<S>> for ListItemEmits<S> {
+    fn from_iter<I: IntoIterator<Item = ListItemEmits<S>>>(events: I) -> Self {
+        ListItemEmits::Each(events.into_iter().collect())
+    }
+}
 impl<S> ListItemEmits<S> {
     /// These events, and then the stream's end: it keeps its events, its
     /// handlers are told, and it takes no other command or fact. It is
@@ -655,7 +665,7 @@ mod wire_settings {
     #[diagnostic::on_unimplemented(
         message = "angzarr-codegen-wire-map: a map field of the prost types is `{Self}`; the domain layer is generated for `BTreeMap`",
         label = "not a `BTreeMap`",
-        note = "build the prost types with angzarr_build::wire, or prost-build with btree_map([\".\"])"
+        note = "build the prost types with angzarr_build::generate, or prost-build with btree_map([\".\"])"
     )]
     pub trait Map {}
     impl<K, V> Map for ::std::collections::BTreeMap<K, V> {}
