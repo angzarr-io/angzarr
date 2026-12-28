@@ -8,8 +8,8 @@
 //! to [`LOG`] as it comes ([`Given`]), before anything else. A
 //! scenario has it break a call off by [`BREAKS`] ([`Breaks`]), and keeps it away
 //! by [`AWAY`]: as long as that file is there, it ends as soon as it is started.
-//! By [`GATHERS`] a call that was given everything waits until so many are open, and
-//! by [`ONE_ONLY`] the process ends as soon as two are.
+//! By [`GATHERS`] a call that was given everything waits until so many were, and
+//! by [`ONE_ONLY`] the process ends as soon as two were.
 //!
 //! An aggregate answers each command and fact with the one event of its type
 //! ([`TAKES`]), the message's bytes its own; a projector and a policy make
@@ -23,7 +23,9 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::task::{Context, Poll};
+use std::time::Duration;
 
 use angzarr_embedded::angzarr_ports::runtime_readiness::{LIVENESS_SERVICE, READINESS_SERVICE};
 use angzarr_embedded::angzarr_proto::payload::Value;
@@ -327,11 +329,22 @@ fn shared(name: &str) -> PathBuf {
 /// How many calls are open.
 static OPEN: AtomicUsize = AtomicUsize::new(0);
 
+/// How many of them were given everything. A call is open here once its headers came,
+/// when the coordinator may have sent nothing of it yet: ended then, it is one that
+/// never reached the logic.
+static WHOLE: AtomicUsize = AtomicUsize::new(0);
+
+/// Held while a call looks whether it waits, and by the one that ends the process,
+/// so that no other goes on and is answered meanwhile.
+static LOOKS: Mutex<()> = Mutex::new(());
+
 /// One call to it, and how it breaks off, if it is to.
 struct Call {
     number: usize,
     breaks: Option<Breaks>,
     parts: usize,
+    /// Whether it is counted in [`WHOLE`].
+    whole: bool,
 }
 
 impl Call {
@@ -343,6 +356,7 @@ impl Call {
             number: CALLS.fetch_add(1, Ordering::SeqCst),
             breaks: breaks.map(|text| Breaks::read(&text)),
             parts: 0,
+            whole: false,
         }
     }
 
@@ -391,28 +405,45 @@ impl Call {
     }
 }
 
-impl Drop for Call {
-    fn drop(&mut self) {
-        OPEN.fetch_sub(1, Ordering::SeqCst);
+impl Call {
+    /// It was given everything. Resolves once as many calls were as are to be
+    /// ([`GATHERS`]), which ends the process if it is said to.
+    async fn gathered(&mut self) {
+        self.whole = true;
+        WHOLE.fetch_add(1, Ordering::SeqCst);
+        while !goes_on() {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
     }
 }
 
-/// Resolves once as many calls are open as are to be ([`GATHERS`]), which ends the
-/// process if it is said to.
-async fn gathered() {
-    while let Ok(text) = fs().read_to_string(&shared(GATHERS)) {
-        let (many, ends) = text.split_once(' ').expect("a count, and whether it ends");
-        if OPEN.load(Ordering::SeqCst) >= many.parse().expect("a count") {
-            let _ = fs().remove_file(&shared(GATHERS));
-            if ends == "true" {
-                std::process::exit(7);
-            }
+/// Whether a call that was given everything is to wait no longer.
+fn goes_on() -> bool {
+    let _looks = LOOKS.lock().unwrap_or_else(PoisonError::into_inner);
+    let whole = WHOLE.load(Ordering::SeqCst);
+    let Ok(text) = fs().read_to_string(&shared(GATHERS)) else {
+        if whole > 1 && fs().exists(&shared(ONE_ONLY)).expect("it says") {
+            std::process::exit(7);
         }
-        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        return true;
+    };
+    let (many, ends) = text.split_once(' ').expect("a count, and whether it ends");
+    if whole < many.parse().expect("a count") {
+        return false;
     }
-    let two = OPEN.load(Ordering::SeqCst) > 1;
-    if two && fs().exists(&shared(ONE_ONLY)).expect("it says") {
+    let _ = fs().remove_file(&shared(GATHERS));
+    if ends == "true" {
+        // Time for any other to be answered, if it could be.
+        tokio::task::block_in_place(|| std::thread::sleep(Duration::from_millis(20)));
         std::process::exit(7);
+    }
+    true
+}
+
+impl Drop for Call {
+    fn drop(&mut self) {
+        OPEN.fetch_sub(1, Ordering::SeqCst);
+        WHOLE.fetch_sub(self.whole.into(), Ordering::SeqCst);
     }
 }
 
@@ -562,7 +593,7 @@ async fn everything<T>(
         call.given(sequence, &root, &payload);
         given.push((sequence, payload));
     }
-    gathered().await;
+    call.gathered().await;
     Ok((call, given))
 }
 

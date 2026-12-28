@@ -40,7 +40,7 @@ use tokio::runtime::Runtime;
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::child::{self, Breaks, Child, Given, When, ORDER};
-use crate::tests::hosted::{comes_within, runtime, until};
+use crate::tests::hosted::{comes_within, runtime, until, SAFETY_NET};
 use crate::tests::policy::locked;
 use crate::tests::world::{sref, Coordinator};
 
@@ -254,6 +254,24 @@ impl Children {
         let failed = locked(&self.failed);
         let of = failed.iter().filter(|failed| failed.stream == *stream);
         of.filter(tried).filter(broke_off).count()
+    }
+
+    /// What there is to see of the calls that ended: what the process was given, how
+    /// each call that failed ended, and what was logged of it.
+    fn seen(&self) -> String {
+        let given = self.ends().given();
+        let failed: Vec<_> = locked(&self.failed)
+            .iter()
+            .map(|one| {
+                (
+                    child::hex(one.stream.root.as_ref()),
+                    one.outcome,
+                    one.cause.to_string(),
+                )
+            })
+            .collect();
+        let logged = self.logged.of(HANDLER);
+        format!("given: {given:?}\nfailed: {failed:?}\nlogged: {logged:?}")
     }
 
     /// How many failures say that logic gave no answer, for `cause`.
@@ -928,15 +946,22 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         |w, _| {
             let named: Vec<String> = five().iter().map(|order| root_of(w, order)).collect();
             let children = children(w);
-            until("an alert names all five", || {
-                let alerts = children.logged.of(HANDLER);
-                let names = |line: &LoggedEvent| {
-                    let streams = line.field("stream").unwrap_or_default().replace('-', "");
-                    line.level.to_string() == "ERROR"
-                        && named.iter().all(|stream| streams.contains(stream))
-                };
-                alerts.iter().filter(|line| names(line)).count() == 1
-            });
+            let names = |line: &LoggedEvent| {
+                let streams = line.field("stream").unwrap_or_default().replace('-', "");
+                line.level.to_string() == "ERROR"
+                    && named.iter().all(|stream| streams.contains(stream))
+            };
+            let named_all = || {
+                children
+                    .logged
+                    .of(HANDLER)
+                    .iter()
+                    .filter(|line| names(line))
+                    .count()
+                    == 1
+            };
+            let told = comes_within(SAFETY_NET, named_all);
+            assert!(told, "one alert names all five:\n{}", children.seen());
             done()
         },
     ),
