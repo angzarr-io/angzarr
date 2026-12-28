@@ -63,16 +63,14 @@ impl<I: Interceptor + Clone> RemoteStore<I> {
         InterceptedService::new(self.channel.clone(), self.interceptor.clone())
     }
 
-    /// The query service, an answer taken whatever its size. The daemon keeps
-    /// its books small; one is large only for an event that is, and refused it
-    /// would stop its stream, and a subscription every other stream with it.
+    /// The query service.
     fn queries(&self) -> EventQueryServiceClient<InterceptedService<Channel, I>> {
-        EventQueryServiceClient::new(self.service()).max_decoding_message_size(usize::MAX)
+        EventQueryServiceClient::new(self.service())
     }
 
-    /// The stream service, as [`queries`](Self::queries).
+    /// The stream service.
     fn streams(&self) -> EventStreamServiceClient<InterceptedService<Channel, I>> {
-        EventStreamServiceClient::new(self.service()).max_decoding_message_size(usize::MAX)
+        EventStreamServiceClient::new(self.service())
     }
 
     /// Subscribe to what commits to every stream of `aggregate`:

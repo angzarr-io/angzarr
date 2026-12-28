@@ -121,6 +121,11 @@ mod elsewhere;
 #[path = "large_errors.test.rs"]
 mod large_errors;
 
+// A message larger than gRPC's own limit, over every call.
+#[cfg(test)]
+#[path = "large_events.test.rs"]
+mod large_events;
+
 // A stored older shape, read over gRPC.
 #[cfg(test)]
 #[path = "upcast_reads.test.rs"]

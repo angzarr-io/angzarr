@@ -657,8 +657,11 @@ tells!(ProjectorService:
 );
 tells!(UpcasterService: upcast(cpb::UpcastCall) -> Vec<cpb::UpcastResponse>);
 
-/// [`Told`], every service of it served.
-fn all_of(told: &Arc<Told>) -> tonic::service::Routes {
+/// `told`, every service of it served.
+fn all_of<T>(told: &Arc<T>) -> tonic::service::Routes
+where
+    T: CommandHandlerService + PolicyService + ProjectorService + UpcasterService + 'static,
+{
     use angzarr_proto_component::v1::{
         command_handler_service_server::CommandHandlerServiceServer,
         policy_service_server::PolicyServiceServer,
@@ -1036,53 +1039,138 @@ async fn logic_that_says_that_somebody_is_away_is_not_away_itself() {
     );
 }
 
-/// Why (handler-contract.md section 9): what a store holds, its logic can be
-/// given, and what the logic answers can be recorded. gRPC's own limit of 4 MiB
-/// left in place, one large event would end every command to its stream for good.
-#[tokio::test]
-async fn an_event_and_an_answer_larger_than_grpcs_own_limit_cross() {
-    struct SaysItBack;
-    impl PolicyService for SaysItBack {
-        fn react<'a>(
-            &'a self,
-            request: &'a cpb::ReactRequest,
-            _: Deadline,
-        ) -> BoxFuture<'a, Result<cpb::ReactResponse, CodedError>> {
-            let page = request.events.as_ref().and_then(|book| book.pages.first());
-            let body = page.and_then(|page| match &page.body {
-                Some(pb::event_page::Body::Event(event)) => Some(event.clone()),
-                _ => None,
-            });
-            let output = cpb::Output {
-                body: body.map(cpb::output::Body::Command),
-                ..Default::default()
-            };
-            let answer = cpb::ReactResponse {
-                outputs: vec![output],
-            };
-            Box::pin(std::future::ready(Ok(answer)))
-        }
-    }
-    use angzarr_proto_component::v1::policy_service_server::PolicyServiceServer;
-    let served = PolicyServiceServer::new(policy_service_grpc::Server(Arc::new(SaysItBack)));
-    let served = served.max_decoding_message_size(usize::MAX);
-    let link = child(tonic::service::Routes::new(served)).await;
-    let descriptor = Default::default();
-    let policy = RemotePolicyHandler::new("player".to_string(), descriptor, link, timed(LONG));
-    let large = Any {
+/// More than twice gRPC's own limit.
+const LARGE: usize = 10 << 20;
+
+/// A payload of [`LARGE`] bytes.
+fn large() -> Any {
+    Any {
         type_url: "/test.table.v1.Large".to_string(),
-        value: vec![7; 5 << 20].into(),
-    };
-    let mut asked = book_of("account");
+        value: vec![7; LARGE].into(),
+    }
+}
+
+/// A book of one large event.
+fn large_book() -> pb::EventBook {
     let page = pb::EventPage {
-        body: Some(pb::event_page::Body::Event(large.clone())),
+        body: Some(pb::event_page::Body::Event(large())),
         ..Default::default()
     };
-    asked.events.as_mut().expect("a book").pages = vec![page];
-    let answered = policy
-        .react(&asked, Deadline::NONE)
-        .await
-        .expect("it crosses");
-    let back = answered.outputs[0].body.as_ref();
-    assert!(back == Some(&cpb::output::Body::Command(large)), "whole");
+    pb::EventBook {
+        pages: vec![page],
+        ..Default::default()
+    }
+}
+
+/// Every component's service at once, which is handed something large and
+/// answers something as large.
+struct SaysMuch;
+
+macro_rules! says_much {
+    ($service:ident: $($call:ident($request:ty) -> $answer:ty, $much:expr);+ $(;)?) => {
+        impl $service for SaysMuch {
+            $(fn $call<'a>(
+                &'a self,
+                _: &'a $request,
+                _: Deadline,
+            ) -> BoxFuture<'a, Result<$answer, CodedError>> {
+                Box::pin(std::future::ready(Ok($much)))
+            })+
+        }
+    };
+}
+
+says_much!(CommandHandlerService:
+    handle(cpb::HandleCall) -> cpb::HandleResponse, cpb::HandleResponse {
+        answer: Some(cpb::handle_response::Answer::Refused(large())),
+        ..Default::default()
+    };
+    record(cpb::RecordCall) -> cpb::RecordResponse, cpb::RecordResponse {
+        accepted: Some(cpb::Accepted { events: vec![large()], state: None }),
+        ..Default::default()
+    };
+);
+says_much!(PolicyService:
+    react(cpb::ReactRequest) -> cpb::ReactResponse, cpb::ReactResponse {
+        outputs: vec![cpb::Output {
+            body: Some(cpb::output::Body::Command(large())),
+            ..Default::default()
+        }],
+    };
+    handle_refusal(pb::RefusedCommand) -> cpb::HandleRefusalResponse, cpb::HandleRefusalResponse {
+        compensation: Some(large()),
+        ..Default::default()
+    };
+);
+says_much!(ProjectorService:
+    project(cpb::ProjectRequest) -> cpb::ProjectResponse, cpb::ProjectResponse {
+        publish: vec![large()],
+        ..Default::default()
+    };
+);
+says_much!(UpcasterService:
+    upcast(cpb::UpcastCall) -> Vec<cpb::UpcastResponse>, vec![cpb::UpcastResponse {
+        payload: Some(large()),
+        ..Default::default()
+    }];
+);
+
+/// Why (ruling 255; handler-contract.md section 9): what a store holds, its logic
+/// can be given, and what the logic answers can be recorded. gRPC's own limit of
+/// 4 MiB left in place at either end, one large event would end every command to
+/// its stream for good. Whoever serves a component here says nothing of a size:
+/// one who had to know would be told by the first large event.
+#[tokio::test]
+async fn ten_mebibytes_cross_to_every_kind_of_component_and_back() {
+    let link = child(all_of(&Arc::new(SaysMuch))).await;
+    let link = || Arc::clone(&link);
+    let name = || "toy".to_string();
+    let none = Deadline::NONE;
+
+    let aggregate = RemoteCommandHandler::new(name(), Default::default(), link(), timed(LONG));
+    let command = cpb::HandleCall {
+        history: large_book(),
+        ..Default::default()
+    };
+    let handled = aggregate.handle(&command, none).await.expect("handled");
+    let refused = Some(cpb::handle_response::Answer::Refused(large()));
+    assert!(handled.answer == refused, "whole");
+    let fact = cpb::RecordCall {
+        history: large_book(),
+        ..Default::default()
+    };
+    let recorded = aggregate.record(&fact, none).await.expect("recorded");
+    assert!(recorded.accepted.expect("accepted").events == [large()]);
+
+    let events = Some(large_book());
+    let policy = RemotePolicyHandler::new(name(), Default::default(), link(), timed(LONG));
+    let trigger = cpb::ReactRequest {
+        events: events.clone(),
+    };
+    let sent = policy.react(&trigger, none).await.expect("answered");
+    let command = Some(cpb::output::Body::Command(large()));
+    assert!(sent.outputs[0].body == command);
+    let refusal = pb::RefusedCommand {
+        refusal: Some(large()),
+        ..Default::default()
+    };
+    let undone = policy.handle_refusal(&refusal, none).await;
+    assert!(undone.expect("answered").compensation == Some(large()));
+
+    let projector = RemoteProjectorHandler::new(name(), Default::default(), link(), timed(LONG));
+    let shown = projector
+        .project(&cpb::ProjectRequest { events }, none)
+        .await;
+    assert!(shown.expect("projected").publish == [large()]);
+
+    let upcaster = RemoteUpcaster::new(name(), name(), link(), timed(LONG));
+    let old = cpb::UpcastRequest {
+        input: Some(cpb::upcast_request::Input::LonePayload(large())),
+        ..Default::default()
+    };
+    let old = cpb::UpcastCall {
+        payloads: vec![old],
+    };
+    let new = upcaster.upcast(&old, none).await.expect("upcast");
+    assert!(new[0].payload == Some(large()));
 }

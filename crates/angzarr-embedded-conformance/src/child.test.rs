@@ -395,18 +395,17 @@ async fn serves() {
         .layer(tower::util::MapResponseLayer::new(unclosed))
         .add_service(health)
         .add_service(component::ComponentServiceServer::new(Logic));
-    const ANY_SIZE: usize = usize::MAX;
     server = match kind() {
-        ComponentKindConfig::Aggregate => server.add_service(
-            commands::CommandHandlerServiceServer::new(Logic).max_decoding_message_size(ANY_SIZE),
-        ),
+        ComponentKindConfig::Aggregate => {
+            server.add_service(commands::CommandHandlerServiceServer::new(Logic))
+        }
         ComponentKindConfig::Policy => server.add_service(policy::PolicyServiceServer::new(Logic)),
         ComponentKindConfig::Projector => {
             server.add_service(projector::ProjectorServiceServer::new(Logic))
         }
-        ComponentKindConfig::Upcaster => server.add_service(
-            upcaster::UpcasterServiceServer::new(Logic).max_decoding_message_size(ANY_SIZE),
-        ),
+        ComponentKindConfig::Upcaster => {
+            server.add_service(upcaster::UpcasterServiceServer::new(Logic))
+        }
     };
     let served = server.serve_with_incoming(connections).await;
     served.expect("it serves until it ends");

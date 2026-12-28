@@ -27,7 +27,7 @@ const AGGREGATE: &str = "table";
 pub(crate) const SEAT: &str = "test.table.v1.Seat";
 /// The command the table accepts and records nothing of.
 pub(crate) const WAIT: &str = "test.table.v1.Wait";
-const SEATED: &str = "test.table.v1.Seated";
+pub(crate) const SEATED: &str = "test.table.v1.Seated";
 const GREETED: &str = "test.table.v1.Greeted";
 pub(crate) const OVERFILL: &str = "test.table.v1.Overfill";
 pub(crate) const TABLE_FULL: &str = "test.table.v1.TableFull";
