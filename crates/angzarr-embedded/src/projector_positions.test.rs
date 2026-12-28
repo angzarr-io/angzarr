@@ -379,6 +379,13 @@ impl PositionStore for Faulted {
             None => self.inner.position(key).await,
         }
     }
+
+    async fn start(
+        &self,
+        start: angzarr_ports::Start<'_>,
+    ) -> Result<Option<angzarr_ports::Started>, StoreError> {
+        self.inner.start(start).await
+    }
 }
 
 /// Its commits and what was processed are the store's underneath,

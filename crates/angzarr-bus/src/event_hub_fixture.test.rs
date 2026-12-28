@@ -371,6 +371,13 @@ impl PositionStore for Disk {
         }
         self.faulty.position(key).await
     }
+
+    async fn start(
+        &self,
+        start: angzarr_ports::Start<'_>,
+    ) -> Result<Option<angzarr_ports::Started>, StoreError> {
+        self.faulty.start(start).await
+    }
 }
 
 /// A store that cannot be read for a moment.

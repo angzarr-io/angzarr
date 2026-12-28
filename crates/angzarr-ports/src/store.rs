@@ -32,7 +32,7 @@ use crate::error::StoreError;
 use crate::runtime_store::Suspended;
 use crate::send::{MaybeSend, MaybeSync};
 use crate::stream::{Head, PositionKey, Slice, StreamRef};
-use crate::time::{Timestamp, WireTime};
+use crate::time::{SignedDuration, Timestamp, WireTime};
 
 // =================================================================== write
 
@@ -393,6 +393,62 @@ pub trait PositionStore: MaybeSend + MaybeSync {
         &self,
         key: PositionKey<'_>,
     ) -> impl Future<Output = Result<u64, StoreError>> + MaybeSend;
+
+    /// Begin the reactor's start `start`, durably, or change how long the one it names
+    /// ([`Start::started`]) goes on to hold: one atomic call, and no handling step's
+    /// [`Write`].
+    ///
+    /// It answers the start, or none, having changed nothing:
+    /// - where the handler no longer stands at [`Start::position`];
+    /// - to one who begins, where another holds, whoever began it;
+    /// - to one who goes on, where that start is no longer the one there. One whose
+    ///   time is up, and that nobody replaced, is still there.
+    ///
+    /// A [`Mark`] that moves the position takes the start on the stream with it, in
+    /// the same write. Nothing else does: neither a dead letter nor a purge. It is no
+    /// position: a stream that has only a start reads 0 and is in no handler's record
+    /// ([`Processed`]). Nor is it exported, for it is over before a store is moved.
+    fn start(
+        &self,
+        start: Start<'_>,
+    ) -> impl Future<Output = Result<Option<Started>, StoreError>> + MaybeSend;
+}
+
+/// A reactor's start at the event that it stands at: which of its copies is at work
+/// there, before it acts outside angzarr (HANDLER-ACT-002; angzarr-project's
+/// `reactors.md` §6). It is asked of the store in one call, [`PositionStore::start`],
+/// to begin it, to go on with it, or to end it.
+///
+/// It holds until its time is up, by the clock of a store that has one of its own (a
+/// database server), so that the copies' clocks need not agree; a store in this
+/// process has none and goes by [`Start::now`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Start<'a> {
+    /// The reactor, and the stream.
+    pub key: PositionKey<'a>,
+    /// Where the copy read that the reactor stands.
+    pub position: u64,
+    /// The start that this goes on with; none begins one.
+    pub started: Option<Started>,
+    /// The time, as the caller has it.
+    pub now: Timestamp,
+    /// For how long it holds from now on. Of zero, it is over: another may begin.
+    pub holds: SignedDuration,
+}
+
+/// What a store tells one start on a stream by from every other
+/// ([`PositionStore::start`]).
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub struct Started(pub i64);
+
+impl Start<'_> {
+    /// [`Start::holds`] in nanoseconds: at least none, and at most 50 years, so that
+    /// a store can add it to any time.
+    pub fn holds_nanos(&self) -> i64 {
+        const MOST: i64 = 50 * 365 * 24 * 60 * 60 * 1_000_000_000;
+        let nanos = self.holds.as_nanos().clamp(0, i128::from(MOST));
+        i64::try_from(nanos).unwrap_or(MOST)
+    }
 }
 
 /// Every base port at once, and the runtime's operational state
@@ -924,6 +980,12 @@ impl<T: PositionStore + ?Sized> PositionStore for Arc<T> {
         key: PositionKey<'_>,
     ) -> impl Future<Output = Result<u64, StoreError>> + MaybeSend {
         (**self).position(key)
+    }
+    fn start(
+        &self,
+        start: Start<'_>,
+    ) -> impl Future<Output = Result<Option<Started>, StoreError>> + MaybeSend {
+        (**self).start(start)
     }
 }
 

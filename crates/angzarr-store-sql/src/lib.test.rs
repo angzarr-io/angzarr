@@ -3,7 +3,7 @@
 //! answered as the store's own error.
 
 use angzarr_ports::angzarr_proto::v1::Cover;
-use angzarr_ports::{Arg, Cause, StoreError, StreamRef, Uuid};
+use angzarr_ports::{Arg, Cause, StoreError, StreamRef, Timestamp, Uuid};
 use sea_query::{Cond, Condition, SimpleExpr};
 
 use crate::statements::stream_key;
@@ -23,6 +23,10 @@ impl Dialect for Probe {
 
     fn next_id() -> SimpleExpr {
         SimpleExpr::cust("DEFAULT")
+    }
+
+    fn clock(_: Timestamp) -> SimpleExpr {
+        SimpleExpr::cust("now()")
     }
 
     fn page_holds(_: Vec<u8>) -> Condition {

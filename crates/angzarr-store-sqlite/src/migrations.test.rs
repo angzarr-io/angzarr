@@ -185,7 +185,7 @@ async fn a_run_below_the_stamps_migration_stamps_nothing() {
 /// applied it records this checksum and refuses a build whose file differs
 /// ([`StoreError::MigrationChanged`]). A change to the schema is a
 /// new migration after the last one, pinned here as it is added.
-const PINNED: [(&str, &str); 26] = [
+const PINNED: [(&str, &str); 27] = [
     (
         "0001_initial_schema.sql",
         "33a399da7876fc3cc923efd4afaf686628fa44897cbd8ddffb1412a8687a1fbaf14a1e3abbd2d39e6c2b25b78e6f9ee7",
@@ -288,6 +288,10 @@ const PINNED: [(&str, &str); 26] = [
     (
         "0026_no_reactor_states.sql",
         "cec71939ab53ab3f1a46821ca029f0e5c937b03c34673406c420e4a5825b1e02436a5f4b8a6a80af4433c28c4f2ea5a8",
+    ),
+    (
+        "0027_reactor_starts.sql",
+        "33c7d6f717581beb90c35d45b8dc1eac03cea852db6ba16f277a64ee521ef816b3f0cd5e4f532bd75ae8524c308cc0b5",
     ),
 ];
 
@@ -557,7 +561,7 @@ async fn a_populated_store_of_every_consumers_level_keeps_its_history_and_no_let
         let store = crate::test_database::open(&path).await.unwrap();
         let ledger = angzarr_ports::Migrations::applied(&store).await.unwrap();
         let levels: Vec<u64> = ledger.iter().map(|r| r.version).collect();
-        assert_eq!(levels, (1..=26).collect::<Vec<_>>(), "from {level}");
+        assert_eq!(levels, (1..=27).collect::<Vec<_>>(), "from {level}");
         let stream = root("order", 1);
         let events = store.read(stream, 0, None).await.unwrap();
         assert_eq!(events.pages, [page(0, 1), page(1, 1)], "from {level}");
@@ -602,6 +606,10 @@ async fn an_upgrade_takes_the_parks_the_replays_and_what_a_position_waited_on() 
         .unwrap();
     conn.close().await.unwrap();
     assert_eq!(left, Vec::<String>::new());
+    let starts = ["start_until", "starts"];
+    let columns: Vec<&str> = (columns.iter().map(String::as_str))
+        .filter(|column| !starts.contains(column))
+        .collect();
     assert_eq!(columns, ["domain", "edition", "handler", "next", "root"]);
 }
 

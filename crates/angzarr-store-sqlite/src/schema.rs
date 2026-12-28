@@ -82,7 +82,15 @@ pub(crate) const TABLES: [(&str, &[&str]); 9] = [
     ),
     (
         "positions",
-        &["domain", "edition", "root", "handler", "next"],
+        &[
+            "domain",
+            "edition",
+            "root",
+            "handler",
+            "next",
+            "starts",
+            "start_until",
+        ],
     ),
     (
         "runtime_state",

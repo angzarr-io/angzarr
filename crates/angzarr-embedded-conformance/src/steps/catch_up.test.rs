@@ -549,6 +549,13 @@ impl PositionStore for Yielding {
         tokio::task::yield_now().await;
         self.store.position(key).await
     }
+
+    async fn start(
+        &self,
+        start: angzarr_embedded::angzarr_ports::Start<'_>,
+    ) -> Result<Option<angzarr_embedded::angzarr_ports::Started>, StoreError> {
+        self.store.start(start).await
+    }
 }
 
 impl ListStreams for Yielding {

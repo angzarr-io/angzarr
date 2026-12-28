@@ -15,8 +15,8 @@
 //!   the test says it takes them again: a full disk, then room.
 //! - **Interleavings** ([`FaultyStore::before`]): what another process
 //!   does to the store, run just before the call the [`At`] names (the
-//!   next write, purge, stream read, read unit's read, position read, read
-//!   of the dead letters, lookup of a command, or whichever of the first three
+//!   next write, purge, stream read, read unit's read, position read, reactor's
+//!   start, read of the dead letters, lookup of a command, or whichever of the first three
 //!   comes first).
 //! - **What happened**: every write as it was made ([`WriteRecord`]), the
 //!   attempts, the read units begun and the pages they read.
@@ -43,7 +43,7 @@ use coded_diagnostic::code;
 use crate::notify::{CommitNotify, CommitWait, Follower};
 use crate::store::{
     ChangeToken, DeadLetterStore, EventStore, Letter, LetterId, ListStreams, PositionStore,
-    Processed, ReadStore, ReadUnit, SnapshotStore, Watch, Write, Written,
+    Processed, ReadStore, ReadUnit, SnapshotStore, Start, Started, Watch, Write, Written,
 };
 use crate::stream::{PositionKey, Slice, StreamRef};
 use crate::{Cause, StoreError, Timestamp, Uuid};
@@ -87,6 +87,8 @@ pub enum At {
     /// policy's run reads before it reads its stream, so another writer
     /// can run between a commit and the run it sets off.
     Position,
+    /// A reactor's start begun, gone on with or ended ([`PositionStore::start`]).
+    Start,
     /// A read of the dead letters ([`DeadLetterStore::letters`]).
     Letters,
     /// A look for a command's events ([`EventStore::find_command`]).
@@ -97,10 +99,11 @@ pub enum At {
 
 impl At {
     /// Whether a call made `at` is one this names. `Any` names every kind of
-    /// call but a read unit's read, a position read, a read of the dead
-    /// letters and a lookup; `at` is a call, so never `Any`.
+    /// call but a read unit's read, a position read, a reactor's start, a read of the
+    /// dead letters and a lookup; `at` is a call, so never `Any`.
     fn names(self, at: At) -> bool {
-        let unnamed = matches!(at, At::UnitRead | At::Position | At::Letters | At::Lookup);
+        use At::{Letters, Lookup, Position, Start, UnitRead};
+        let unnamed = matches!(at, UnitRead | Position | Start | Letters | Lookup);
         self == at || (self == At::Any && !unnamed)
     }
 }
@@ -599,6 +602,15 @@ impl<S: PositionStore> PositionStore for FaultyStore<S> {
     async fn position(&self, key: PositionKey<'_>) -> Result<u64, StoreError> {
         self.interleave(At::Position);
         self.inner.position(key).await
+    }
+
+    /// The store underneath's: refused while the medium refuses
+    /// ([`FaultyStore::refuse_writes`]), and by no scripted fault, which is a
+    /// write's.
+    async fn start(&self, start: Start<'_>) -> Result<Option<Started>, StoreError> {
+        self.interleave(At::Start);
+        self.medium_takes_writes()?;
+        self.inner.start(start).await
     }
 }
 

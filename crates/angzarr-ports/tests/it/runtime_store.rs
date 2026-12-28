@@ -431,6 +431,13 @@ impl angzarr_ports::PositionStore for Kept {
     async fn position(&self, key: angzarr_ports::PositionKey<'_>) -> Result<u64, StoreError> {
         self.events.position(key).await
     }
+
+    async fn start(
+        &self,
+        start: angzarr_ports::Start<'_>,
+    ) -> Result<Option<angzarr_ports::Started>, StoreError> {
+        self.events.start(start).await
+    }
 }
 
 impl Export for Kept {

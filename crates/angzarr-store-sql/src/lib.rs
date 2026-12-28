@@ -32,7 +32,7 @@ pub mod schema;
 mod session;
 pub mod statements;
 
-use angzarr_ports::{Cause, StoreError};
+use angzarr_ports::{Cause, StoreError, Timestamp};
 use sea_query::{Condition, SimpleExpr};
 
 pub use session::{Listed, Session, SqlStatement, Stored};
@@ -51,6 +51,11 @@ pub trait Dialect {
 
     /// What a dead letter's id is where the database gives it the next one.
     fn next_id() -> SimpleExpr;
+
+    /// The time that a reactor's start holds until is counted from, in nanoseconds
+    /// since the epoch: the database server's own, or `caller` where the database
+    /// runs in the caller's process.
+    fn clock(caller: Timestamp) -> SimpleExpr;
 
     /// Whether an event's page holds the bytes `marker`.
     fn page_holds(marker: Vec<u8>) -> Condition;

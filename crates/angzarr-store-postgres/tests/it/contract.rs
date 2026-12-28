@@ -3,7 +3,8 @@
 //! `shared_handles_watch`, `dead_letters_watch` and `import_watch`, `backup`,
 //! `migrate_on_open_backup` (the store has neither port), `migrate_on_open` (an
 //! open never migrates: `migrations.rs` holds its refusal) and `migrate_to` (the
-//! set is one migration, with no down).
+//! set has no down), and `callers_time` (the server has a clock: `races.rs` holds the
+//! store to it).
 
 use crate::server::{pair, sharing, store};
 

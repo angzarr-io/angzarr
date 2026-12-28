@@ -39,10 +39,10 @@ use crate::runtime_store::{RuntimeStore, Suspended, Suspension};
 use crate::store::{
     ChangeToken, DeadLetterStore, EventStore, Export, ExportRow, FailedEvent, Import, ImportRow,
     Imported, Letter, LetterId, ListStreams, PositionStore, Processed, ReadStore, ReadUnit,
-    ReadUntilTime, SnapshotStore, Watch, Write, Written,
+    ReadUntilTime, SnapshotStore, Start, Started, Watch, Write, Written,
 };
 use crate::stream::{cover, key, Key, PositionKey, Slice, StreamRef};
-use crate::time::{StoredInstant as _, Timestamp};
+use crate::time::{SignedDuration, StoredInstant as _, Timestamp};
 use crate::tombstone;
 
 /// A position's place: the stream, then the handler.
@@ -187,6 +187,9 @@ struct Data {
     snapshots: Arc<BTreeMap<Key, Snapshot>>,
     /// Each above 0: one never written reads as 0.
     positions: Arc<BTreeMap<PositionPlace, u64>>,
+    /// The last start at each position that had one, and until when it holds; none,
+    /// once the position has moved.
+    starts: Arc<BTreeMap<PositionPlace, (Started, Option<Timestamp>)>>,
     /// Each handler's dead letter on each stream, keyed as its position there
     /// is.
     dead_letters: Arc<BTreeMap<PositionPlace, Letter>>,
@@ -213,6 +216,10 @@ impl Data {
             if mark.moves() && self.dead_letters.contains_key(&at) {
                 Arc::make_mut(&mut self.dead_letters).remove(&at);
             }
+            if mark.moves() && self.starts.contains_key(&at) {
+                let last = Arc::make_mut(&mut self.starts).get_mut(&at);
+                last.into_iter().for_each(|(_, until)| *until = None);
+            }
             let positions = Arc::make_mut(&mut self.positions);
             match mark.next {
                 0 => positions.remove(&at),
@@ -227,6 +234,24 @@ impl Data {
             let since = failure.latest.at;
             self.suspend_at(limit, write.owner, since)
         })
+    }
+
+    /// `start` as [`PositionStore::start`] has it.
+    fn start(&mut self, start: Start<'_>) -> Option<Started> {
+        let at = place(start.key);
+        if self.positions.get(&at).copied().unwrap_or_default() != start.position {
+            return None;
+        }
+        let (last, until) = self.starts.get(&at).copied().unwrap_or_default();
+        let started = match (start.started, until) {
+            (Some(started), Some(_)) if started == last => started,
+            (None, until) if until.is_none_or(|until| until <= start.now) => Started(last.0 + 1),
+            _ => return None,
+        };
+        let holds = SignedDuration::from_nanos(start.holds_nanos());
+        let until = start.now.saturating_add(holds).unwrap_or(Timestamp::MAX);
+        Arc::make_mut(&mut self.starts).insert(at, (started, Some(until)));
+        Some(started)
     }
 
     /// Suspend `handler` whole, since `since`, if as many as `limit` of its
@@ -746,6 +771,15 @@ impl PositionStore for MemoryStore {
             .get(&place(key))
             .copied()
             .unwrap_or_default())
+    }
+
+    async fn start(&self, start: Start<'_>) -> Result<Option<Started>, StoreError> {
+        let mut state = self.lock();
+        let started = Arc::make_mut(&mut state.data).start(start);
+        if started.is_some() {
+            self.committed(state);
+        }
+        Ok(started)
     }
 }
 

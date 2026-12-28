@@ -9,7 +9,7 @@ use std::sync::Arc;
 use angzarr_ports::contract::{append, every_letter, fails, main_stream, mark, page, put_failure};
 use angzarr_ports::{
     CommitNotify, EventStore, Import, ImportRow, PositionKey, PositionStore, RuntimeStore,
-    SignedDuration, StoreError, StreamRef, Unavailability, Write, Written,
+    SignedDuration, Start, StoreError, StreamRef, Timestamp, Unavailability, Write, Written,
 };
 use angzarr_store_postgres::sqlx::{self, PgConnection};
 use angzarr_store_postgres::{PostgresStore, Settings};
@@ -254,7 +254,7 @@ async fn a_write_behind_a_newer_releases_migration_is_refused() {
     held.waiting(1).await;
     sqlx::raw_sql(
         "INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time) \
-         VALUES (2, 'later', true, '\\x00', 0); COMMIT",
+         VALUES (3, 'later', true, '\\x00', 0); COMMIT",
     )
     .execute(&mut newer)
     .await
@@ -497,4 +497,58 @@ async fn a_write_overtaken_by_a_writer_without_locks_is_tried_again() {
     assert!(passes, "{overtaken:?}");
     let again = append(&*store, s, 1, &[page(1, 2)]).await;
     assert_eq!(again, Err(StoreError::conflict(s, 1, 2)));
+}
+
+/// Two copies of a reactor at one event: one begins, and the other, which waited for
+/// it, is told that it did not, whether or not the position had a row to wait for.
+#[tokio::test]
+async fn two_copies_of_a_reactor_begin_one() {
+    let mut held = Held::new().await;
+    let s = stream(1);
+    for position in [0, 1] {
+        let begin = move |store: PostgresStore| async move {
+            let start = Start {
+                key: key("h", s),
+                position,
+                started: None,
+                now: Timestamp::UNIX_EPOCH,
+                holds: SignedDuration::from_hours(1),
+            };
+            store.start(start).await.expect("answers")
+        };
+        let (first, second) = held.race(begin, begin).await;
+        assert!(first.is_some() && second.is_none(), "{first:?} {second:?}");
+        let next = marked(held.database.open().await, s, position).await;
+        assert!(next.is_ok(), "{next:?}");
+    }
+}
+
+/// Why: copies on two machines whose clocks differ must agree on when a start is over,
+/// or one acts beside the other. The server's clock says it, whatever time either has:
+/// a start is not over for a copy years ahead, and one whose time is up is over for a
+/// copy years behind.
+#[tokio::test]
+async fn a_reactors_start_is_over_by_the_servers_clock() {
+    let store = Database::new().await.open().await;
+    let hour = SignedDuration::from_hours(1);
+    let begin = Start {
+        key: key("h", stream(1)),
+        position: 0,
+        started: None,
+        now: Timestamp::UNIX_EPOCH,
+        holds: hour,
+    };
+    let ahead = Start {
+        now: Timestamp::MAX,
+        ..begin
+    };
+    let started = store.start(begin).await.expect("begun");
+    assert_eq!(store.start(ahead).await.expect("asked"), None);
+    let ended = Start {
+        started,
+        holds: SignedDuration::ZERO,
+        ..ahead
+    };
+    assert_eq!(store.start(ended).await.expect("ended"), started);
+    assert!(store.start(begin).await.expect("begun").is_some());
 }

@@ -32,7 +32,8 @@ use angzarr_ports::{
     Append, ChangeToken, CommitNotify, CommitSignal, CommitWait, DeadLetterStore, EventStore,
     Export, ExportRow, FailedEvent, Follower, Head, Import, ImportRow, Imported, Letter, LetterId,
     ListStreams, Mark, PositionKey, PositionStore, Processed, ReadStore, ReadUnit, ReadUntilTime,
-    Slice, SnapshotStore, StoreError, StreamRef, Touched, Uuid, Watch, Write, Written,
+    Slice, SnapshotStore, Start, Started, StoreError, StreamRef, Touched, Uuid, Watch, Write,
+    Written,
 };
 
 /// What a [`Broken`] store gets wrong: one bug each.
@@ -82,6 +83,20 @@ enum Bug {
     PositionIgnoresHandler,
     /// A mark lands over whatever position is stored: no condition.
     MarkUnconditional,
+    /// A start begins beside another that holds.
+    StartHoldsNobodyBack,
+    /// One that another start replaced goes on.
+    StartGoesOnReplaced,
+    /// A start is begun wherever its reactor stands.
+    StartAnywhere,
+    /// A position moves and leaves a start that holds.
+    MoveLeavesAStart,
+    /// A start moves its reactor's position.
+    StartIsAPosition,
+    /// A start holds until its copy ends it, whatever the time.
+    StartOutlivesItsTime,
+    /// A failure frees the start beside it.
+    FailureFreesTheStart,
     /// A snapshot write lands an event on its stream too.
     SnapshotIsAnEvent,
     /// A write lands without the snapshot it carries.
@@ -496,6 +511,25 @@ impl Broken {
                 _ => {}
             }
         }
+    }
+
+    /// [`Bug::MoveLeavesAStart`]: one that holds, where each mark of `bent` moved to.
+    async fn starts_left(&self, bent: &Bent<'_>) -> Result<(), StoreError> {
+        let moved = bent.positions.iter().filter(|mark| mark.moves());
+        for mark in moved.filter(|_| self.is(Bug::MoveLeavesAStart)) {
+            let left = Start {
+                key: PositionKey {
+                    handler: bent.owner,
+                    stream: mark.stream,
+                },
+                position: mark.next,
+                started: None,
+                now: contract::at(1),
+                holds: angzarr_ports::SignedDuration::from_hours(1),
+            };
+            self.inner.start(left).await?;
+        }
+        Ok(())
     }
 
     /// A failure landed, remembered as a letter of its own.
@@ -917,6 +951,7 @@ impl EventStore for Broken {
             Err(refused) => self.on_refusal(refused, &mut bent).await?,
         };
         self.landed(&bent).await;
+        self.starts_left(&bent).await?;
         self.failure_landed(&bent);
         self.letters_marked(&bent, &letters);
         self.rows_after(&bent).await?;
@@ -1032,6 +1067,32 @@ impl angzarr_ports::Store for Broken {
 impl PositionStore for Broken {
     async fn position(&self, key: PositionKey<'_>) -> Result<u64, StoreError> {
         self.inner.position(self.position_key(key)).await
+    }
+
+    async fn start(&self, start: Start<'_>) -> Result<Option<Started>, StoreError> {
+        let mut bent = Start {
+            key: self.position_key(start.key),
+            ..start
+        };
+        if self.is(Bug::StartAnywhere) {
+            bent.position = self.inner.position(bent.key).await?;
+        }
+        if self.is(Bug::StartOutlivesItsTime) {
+            bent.now = contract::at(1);
+        }
+        let started = self.inner.start(bent).await?;
+        let another = Some(Started(i64::MAX));
+        Ok(match (self.bug, started, start.started) {
+            (Bug::StartHoldsNobodyBack, None, None) => another,
+            (Bug::StartGoesOnReplaced, None, went_on) => went_on,
+            (Bug::FailureFreesTheStart, None, None) if !self.listed().await?.is_empty() => another,
+            (Bug::StartIsAPosition, Some(_), _) => {
+                let next = start.position + 1;
+                contract::put(&self.inner, bent.key, next).await?;
+                started
+            }
+            _ => started,
+        })
     }
 }
 
@@ -2072,6 +2133,51 @@ fn the_snapshot_and_position_checks_catch_a_store_that_judges_or_merges() {
     );
 }
 
+/// Why: a start that two copies have, or that outlives its event, has a reactor act
+/// twice at once, or not at all.
+#[test]
+fn the_start_checks_catch_one_that_is_nobodys_or_outlives_its_event() {
+    catches!(
+        a_reactors_start_is_one_copys_until_it_is_over,
+        broken,
+        StartHoldsNobodyBack,
+        StartGoesOnReplaced,
+    );
+    catches!(
+        a_start_ends_as_its_reactors_position_moves,
+        broken,
+        StartAnywhere,
+        MoveLeavesAStart,
+    );
+    catches!(
+        a_start_is_over_by_its_callers_time,
+        broken,
+        StartOutlivesItsTime
+    );
+    catches!(
+        a_start_is_no_position,
+        broken,
+        StartIsAPosition,
+        PositionIgnoresHandler
+    );
+    catches!(
+        processed_leaves_out_a_stream_only_begun_at,
+        broken,
+        StartIsAPosition
+    );
+    catches!(export_leaves_out_a_reactors_start, broken, StartIsAPosition);
+    catches!(
+        a_failed_event_leaves_its_reactors_start,
+        broken,
+        FailureFreesTheStart
+    );
+    catches!(
+        two_copies_beginning_at_one_event_begin_one,
+        broken_pair,
+        StartHoldsNobodyBack
+    );
+}
+
 /// Why: a store that lands a write without its snapshot, or a refused
 /// write's snapshot without its events, passes every check of the events.
 #[test]
@@ -2563,6 +2669,7 @@ fn the_shared_handles_checks_catch_handles_that_share_nothing() {
     isolated!(
         two_writers_racing_on_one_stream_land_one,
         two_instances_racing_on_one_position_land_one,
+        two_copies_beginning_at_one_event_begin_one,
         a_change_token_changes_when_another_handle_commits,
         a_commit_through_another_handle_wakes_a_wait,
         a_read_unit_sees_the_store_as_it_began,
@@ -2944,6 +3051,13 @@ mod migrations {
     impl PositionStore for SimStore {
         async fn position(&self, key: PositionKey<'_>) -> Result<u64, StoreError> {
             self.data.position(key).await
+        }
+
+        async fn start(
+            &self,
+            start: angzarr_ports::Start<'_>,
+        ) -> Result<Option<angzarr_ports::Started>, StoreError> {
+            self.data.start(start).await
         }
     }
 

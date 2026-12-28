@@ -10,8 +10,9 @@ use angzarr_ports::angzarr_proto::v1::{Cover, EventPage, Snapshot};
 use angzarr_ports::import::ImportPlan;
 use angzarr_ports::tombstone;
 use angzarr_ports::{
-    Append, Cause, ExportRow, FailedEvent, Head, Letter, LetterId, PositionKey, Slice, StoreError,
-    StoredInstant as _, StreamRef, Suspended, Suspension, Timestamp, Uuid, Write, Written,
+    Append, Cause, ExportRow, FailedEvent, Head, Letter, LetterId, PositionKey, Slice, Start,
+    Started, StoreError, StoredInstant as _, StreamRef, Suspended, Suspension, Timestamp, Uuid,
+    Write, Written,
 };
 use sea_query::QueryStatementWriter;
 use sqlx::{ColumnIndex, Decode, Row, Type};
@@ -356,6 +357,27 @@ pub trait Session: Send {
             let rows = self.rows(statements::position(key)).await?;
             rows.first()
                 .map_or(Ok(0), |row| stored_position::<Self::Dialect>(row, 0))
+        }
+    }
+
+    /// `start` begun, or changed for as long as it is still there
+    /// ([`angzarr_ports::PositionStore::start`]).
+    fn start(
+        &mut self,
+        start: &Start<'_>,
+    ) -> impl Future<Output = Result<Option<Started>, StoreError>> + Send {
+        async move {
+            if let Some(started) = start.started {
+                let renew = statements::renew_start::<Self::Dialect>(start, started);
+                let there = self.execute(renew).await? == 1;
+                return Ok(there.then_some(started));
+            }
+            let begin = statements::begin_start::<Self::Dialect>(start);
+            let rows = self
+                .rows(begin.map_err(Self::Dialect::unbuildable)?)
+                .await?;
+            let begun = rows.first().map(|row| row.number(0)).transpose();
+            Ok(begun.map_err(Self::Dialect::unavailable)?.map(Started))
         }
     }
 

@@ -225,6 +225,13 @@ impl PositionStore for Closable {
     async fn position(&self, key: PositionKey<'_>) -> Result<u64, StoreError> {
         self.store.position(key).await
     }
+
+    async fn start(
+        &self,
+        start: angzarr_ports::Start<'_>,
+    ) -> Result<Option<angzarr_ports::Started>, StoreError> {
+        self.store.start(start).await
+    }
 }
 
 impl Processed for Closable {

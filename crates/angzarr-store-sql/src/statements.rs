@@ -9,8 +9,8 @@ use angzarr_ports::angzarr_proto::v1::event_meta::Causation;
 use angzarr_ports::angzarr_proto::v1::{EventPage, Snapshot};
 use angzarr_ports::tombstone;
 use angzarr_ports::{
-    FailedEvent, LetterFailure, LetterId, Mark, PositionKey, StoredInstant as _, StreamRef,
-    Suspension, Timestamp, Uuid, Why, WireTime as _, WireVersion,
+    FailedEvent, LetterFailure, LetterId, Mark, PositionKey, Start, Started, StoredInstant as _,
+    StreamRef, Suspension, Timestamp, Uuid, Why, WireTime as _, WireVersion,
 };
 use prost::{Message, Name};
 use sea_query::{
@@ -157,6 +157,14 @@ const POSITION: [Positions; 5] = [
     Positions::Next,
 ];
 
+/// The columns of a position's primary key.
+const POSITION_KEY: [Positions; 4] = [
+    Positions::Domain,
+    Positions::Edition,
+    Positions::Root,
+    Positions::Handler,
+];
+
 /// Whether a `positions` row is `key`'s: its handler's, on its stream.
 fn position_of(key: PositionKey<'_>) -> Condition {
     keyed::<Positions>(stream_key(key.stream)).add(Expr::col(Positions::Handler).eq(key.handler))
@@ -169,6 +177,11 @@ pub fn position(key: PositionKey<'_>) -> SelectStatement {
         .from(Positions::Table)
         .cond_where(position_of(key))
         .to_owned()
+}
+
+/// Where `key`'s handler stands, as a scalar: 0 where it has no row.
+fn standing(key: PositionKey<'_>) -> SimpleExpr {
+    Func::coalesce([scalar(position(key)), literal(0)]).into()
 }
 
 /// Rows `(domain, edition, root, next)` of `handler`'s positions above 0,
@@ -187,14 +200,13 @@ pub fn handler_positions(handler: &str) -> SelectStatement {
 /// Move `owner`'s position on `mark`'s stream to `mark.next`, only if it
 /// stands at `mark.expected` (no row standing at 0): one row changed when
 /// it moved, none when the position is elsewhere (another instance moved
-/// it).
+/// it). A start there is over as it moves.
 pub fn put_position(owner: &str, mark: &Mark<'_>) -> Built {
     let (aggregate, edition, root) = stream_key(mark.stream);
     let key = PositionKey {
         handler: owner,
         stream: mark.stream,
     };
-    let standing = Func::coalesce([scalar(position(key)), literal(0)]);
     let moved = Query::select()
         .exprs([
             Expr::val(aggregate),
@@ -203,23 +215,73 @@ pub fn put_position(owner: &str, mark: &Mark<'_>) -> Built {
             Expr::val(owner),
             Expr::val(sequence_column(mark.next)),
         ])
-        .cond_where(Expr::expr(standing).eq(sequence_column(mark.expected)))
+        .cond_where(Expr::expr(standing(key)).eq(sequence_column(mark.expected)))
         .to_owned();
+    let mut there = OnConflict::columns(POSITION_KEY);
+    there.update_column(Positions::Next);
+    if mark.moves() {
+        there.value(Positions::StartUntil, None::<i64>);
+    }
     Ok(Query::insert()
         .into_table(Positions::Table)
         .columns(POSITION)
         .select_from(moved)?
-        .on_conflict(
-            OnConflict::columns([
-                Positions::Domain,
-                Positions::Edition,
-                Positions::Root,
-                Positions::Handler,
-            ])
-            .update_column(Positions::Next)
-            .to_owned(),
-        )
+        .on_conflict(there)
         .to_owned())
+}
+
+/// Row `(starts)`: `start` begun, only where its handler stands at its position (no
+/// row standing at 0) and no start there holds; no row where it is not.
+pub fn begin_start<D: Dialect>(start: &Start<'_>) -> Built {
+    let (aggregate, edition, root) = stream_key(start.key.stream);
+    let begun = Query::select()
+        .exprs([
+            Expr::val(aggregate),
+            Expr::val(edition),
+            Expr::val(root),
+            Expr::val(start.key.handler),
+            Expr::val(sequence_column(start.position)),
+            literal(1),
+            holds_until::<D>(start),
+        ])
+        .cond_where(Expr::expr(standing(start.key)).eq(sequence_column(start.position)))
+        .to_owned();
+    let until = || Expr::col((Positions::Table, Positions::StartUntil));
+    let over = Cond::any()
+        .add(until().is_null())
+        .add(until().lte(D::clock(start.now)));
+    let another = Expr::col((Positions::Table, Positions::Starts)).add(literal(1));
+    let replaced = OnConflict::columns(POSITION_KEY)
+        .value(Positions::Starts, another)
+        .update_column(Positions::StartUntil)
+        .action_cond_where(over)
+        .to_owned();
+    let columns = POSITION.into_iter();
+    Ok(Query::insert()
+        .into_table(Positions::Table)
+        .columns(columns.chain([Positions::Starts, Positions::StartUntil]))
+        .select_from(begun)?
+        .on_conflict(replaced)
+        .returning_col(Positions::Starts)
+        .to_owned())
+}
+
+/// Until when `start`'s own holds from now on, where it is still the one there: one
+/// row changed, none where it is not.
+pub fn renew_start<D: Dialect>(start: &Start<'_>, started: Started) -> UpdateStatement {
+    Query::update()
+        .table(Positions::Table)
+        .value(Positions::StartUntil, holds_until::<D>(start))
+        .cond_where(position_of(start.key))
+        .cond_where(Expr::col(Positions::Next).eq(sequence_column(start.position)))
+        .cond_where(Expr::col(Positions::Starts).eq(started.0))
+        .cond_where(Expr::col(Positions::StartUntil).is_not_null())
+        .to_owned()
+}
+
+/// The time until when `start` holds, as its column has it.
+fn holds_until<D: Dialect>(start: &Start<'_>) -> SimpleExpr {
+    D::clock(start.now).add(start.holds_nanos())
 }
 
 /// `count` as a statement's `LIMIT`, saturating at SQL's 64-bit signed
