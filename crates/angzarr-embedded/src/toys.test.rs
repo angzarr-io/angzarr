@@ -1236,8 +1236,10 @@ impl Toy for Account {
         // text standing in for the external id.
         let external_id = match &ctx.source {
             Some(source) => {
-                assert_eq!(ctx.command_id, ids::external_fact_id(&source.external_id));
-                source.external_id.clone()
+                let external_id = source.external_id.clone();
+                let derived = ctx.command_id == ids::external_fact_id(&external_id);
+                assert_eq!(derived, !external_id.is_empty());
+                external_id
             }
             None => ctx.command_id.to_string(),
         };
