@@ -1322,7 +1322,7 @@ impl<'k> Run<'k> {
         turn: Turn<'_>,
         message: &Identified,
     ) -> Result<Sent, Ended> {
-        let mut tries = turn.tries.sending();
+        let mut tries = turn.tries.sending(Some(message.command_id()));
         loop {
             let sent = self.sent(port, turn, message);
             match sent.instrument(turn.tries.at.step()).await {

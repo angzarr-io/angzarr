@@ -13,9 +13,8 @@ use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::business::{recorded, rejection, Delivered};
 use crate::tests::catch_up::Yielding;
 use crate::tests::dead_letter_queue::puts_back;
-use crate::tests::failed_messages::away;
 use crate::tests::policies::{last_policy, reaction};
-use crate::tests::policy::{bare, locked, Root, Translation};
+use crate::tests::policy::{bare, internal, locked, Root, Translation};
 use crate::tests::world::{package, root, Coordinator};
 
 const STARTED: &str = "BuyInStarted";
@@ -56,7 +55,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                 let note = reaction(STARTED, "wallet", NOTE, Root::Named(OTHER.to_string()));
                 let script = Arc::clone(&w.policies.last().expect("a policy").script);
                 locked(&script).reactions.push(note);
-                (w.business("wallet")).turns_away(Some((root(OTHER), away())));
+                (w.business("wallet")).turns_away(Some((root(OTHER), internal("NOTE_LOST"))));
                 w.begin();
                 w.record(&buy_in(w), STARTED, None).await;
                 assert_eq!(held(w), [STARTED, recorded(DECLINE)]);

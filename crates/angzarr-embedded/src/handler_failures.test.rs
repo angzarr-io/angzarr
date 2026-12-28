@@ -388,8 +388,7 @@ fn code_of(failed: &angzarr_bus::Failed) -> &str {
 
 /// An unreachable remote handler is a retryable failure, never a
 /// rejection. At the origin the caller retries; as a policy's
-/// step it fails the event, which is tried again when its stream is next told
-/// of.
+/// step it holds the event up, with no dead letter, and the event is handed again.
 #[test]
 fn an_unreachable_remote_handler_is_retried_by_position() {
     let up = Arc::new(AtomicBool::new(false));
@@ -422,14 +421,14 @@ fn an_unreachable_remote_handler_is_retried_by_position() {
         Some(angzarr_proto::google::rpc::Code::Unavailable),
         "a retry's: {held:?}"
     );
-    assert_eq!(crate::toys::one_letter(&store).failures, 1);
+    assert_eq!(crate::toys::letters(&store), []);
     assert!(pages(&store, &ledger_cover()).is_empty());
 
     up.store(true, SeqCst);
     let account = [cover("account", 1)];
     let told = kernel.told_of(&store, &account);
     told.ready().expect("started");
-    assert_eq!(crate::toys::letters(&store), [], "handled, its letter gone");
+    assert_eq!(crate::toys::letters(&store), [], "handled");
     assert_eq!(
         pages(&store, &ledger_cover()).len(),
         1,
@@ -614,11 +613,11 @@ fn a_facts_retryable_failure_is_handed_back_and_never_dead_lettered() {
     assert!(pages(&store, &ledger_cover()).is_empty(), "nothing written");
 }
 
-/// As a policy's step, the same: retried up to the cap, then its event is
-/// dead-lettered, every try counted. A destination unreachable to the cap has
-/// not answered, so the event is not handled.
+/// As a policy's step, the same: retried up to the cap, then its event waits, with no
+/// dead letter. A destination unreachable to the cap has not answered, so the event
+/// is not handled.
 #[test]
-fn a_policy_steps_retryable_failure_fails_its_event_after_the_cap() {
+fn a_policy_step_whose_target_is_away_holds_its_event_up_after_the_cap() {
     let (registry, calls) = recovering(usize::MAX);
     let store = MemoryStore::new();
     let waits = Arc::new(Waits::default());
@@ -637,7 +636,7 @@ fn a_policy_steps_retryable_failure_fails_its_event_after_the_cap() {
     );
     assert_eq!(calls.load(SeqCst), 4);
     assert_eq!(waits.micros(), [10_000, 30_000, 50_000]);
-    assert_eq!(crate::toys::one_letter(&store).failures, 4);
+    assert_eq!(crate::toys::letters(&store), []);
     let account = cover("account", 1);
     let position = crate::toys::position(&store, "account-ledger", &account);
     assert_eq!(position, 1, "at the deposit");

@@ -15,7 +15,7 @@ use async_nats::client::RequestErrorKind;
 use async_nats::connection::State;
 use async_nats::HeaderMap;
 use prost::Message;
-use tonic::{Response, Status};
+use tonic::{ConnectError, Response, Status};
 
 use crate::commands::{size, Question, PREFIX, STATUS, TIMEOUT};
 use crate::error::CallError;
@@ -32,6 +32,7 @@ use crate::{subject, trace, NatsError};
 /// | What happened | What its caller is told | Again? |
 /// |---|---|---|
 /// | nobody listens for the stream, or the server is away | UNAVAILABLE `ANGZARR_REASON_HANDLER_UNAVAILABLE`, `cause` `transport`, at once | yes |
+/// | the client gave the question up after it was sent | the same, `cause` `broken-off`: it may have been handled | yes |
 /// | the receiver is stopping | UNAVAILABLE `ANGZARR_REASON_COMPONENT_STOPPED` | yes |
 /// | the caller's time was over before an answer: it was lost, or the coordinator hangs | `ANGZARR_REASON_DEADLINE_PASSED`, by this end or by the coordinator, which is told the time left | yes |
 /// | the message is larger than the server takes | OUT_OF_RANGE [`NatsError::TooLarge`]; it was not sent | no |
@@ -110,7 +111,7 @@ impl CommandSender {
             .map_err(|error| to_status(&error.coded(Code::InvalidArgument)))?;
         let state = self.client.connection_state();
         if state != State::Connected {
-            return Err(away(state.to_string()));
+            return Err(away(ConnectError(state.to_string().into())));
         }
         let body = body.into_inner();
         let size = size(&headers, &body);
@@ -129,16 +130,18 @@ impl CommandSender {
                 };
                 to_status(&bad.coded(Code::Internal))
             }
-            _ => away(error.to_string()),
+            RequestErrorKind::NoResponders => away(ConnectError(error.to_string().into())),
+            _ => away(error),
         })?;
         read(&subject, &answer).map(Response::new)
     }
 }
 
-/// The answer of no service: the call failed on the way, which `text` says.
-fn away(text: String) -> Status {
-    let mut status = Status::unavailable(text.as_str());
-    status.set_source(Arc::new(std::io::Error::other(text)));
+/// The answer of no service: the call failed on the way for `error`, a
+/// [`ConnectError`] where nobody was there to be given it.
+fn away(error: impl std::error::Error + Send + Sync + 'static) -> Status {
+    let mut status = Status::unavailable(error.to_string());
+    status.set_source(Arc::new(error));
     status
 }
 

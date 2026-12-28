@@ -14,7 +14,8 @@
 //! - **A handler stopped so on too many streams** is suspended by the write of
 //!   that dead letter, and is handed nothing of any stream ([`super::suspension`]).
 //!   The host is told of it apart, once.
-//! - **What the handler needs being away** (the store, its logic, an upcaster) is no
+//! - **What the event needs being away** (the store, the handler's logic, an upcaster,
+//!   the target of a message) is no
 //!   failure of the event: the hub holds the stream and goes on by itself, for
 //!   as long as it takes. No dead letter is written, and the host is told each time.
 //! - **An event whose handling runs past its limit** is the dead letter at once.
@@ -317,6 +318,7 @@ impl<S: Store + Purge + DeadLetterStore + 'static> EventHandler<S> {
             told: self.told.as_ref(),
             step,
             at,
+            has_waited: book.has_waited(),
         };
         let stepped = match &self.receives {
             Receives::Projector(projector) => {
@@ -354,6 +356,9 @@ impl<S: Store + Purge + DeadLetterStore + 'static> EventHandler<S> {
         match ended {
             Ended::Away(tried) => {
                 at.kept();
+                if tried.at_target {
+                    step.outlived();
+                }
                 Handled::Away(coded(&tried.error), tried.tries.get())
             }
             Ended::Failed(tried) => self.given_up(book, page, (&attempts, *tried)).await,
@@ -377,7 +382,8 @@ impl<S: Store + Purge + DeadLetterStore + 'static> EventHandler<S> {
 
     /// The step on `page`, once, and where it is a suspect ([`Step::is_suspect`]) or
     /// becomes one, again and again, for as long as its logic is away: each time in
-    /// its turn, and after a delay where the logic was not reached.
+    /// its turn, and after a delay where the logic was not reached. Where only the
+    /// target of its message is away, the others need not wait for it.
     async fn given_alone(
         &self,
         (book, page): (&Book, &EventPage),

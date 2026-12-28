@@ -53,6 +53,8 @@ faults. What caused what is in the events, by cause and correlation, whether any
 | The loading of what the handler missed; each message that it sends; a reactor's verdict, and its act | `load_missed`; `send`; `verdict`, `act` | the event at the handler | how many events were loaded; target and type; the verdict |
 | A put-back, a backfill, and any other act of an operator | `operator` | whoever asked | which act |
 
+An event that waits because something it needs is away, the target of its message for one, is tried once a round, and shows as one `event` for each round, with the messages sent in it; the wait between is in no step and no measure.
+
 Two commands to one stream do not wait for each other: one is run again when the other overtook it, and shows as a second `decide`. Handing a history to logic in another process is part of `decide` `[proposed]`.
 
 **What an operator searches by** is in every step to which it applies, in every trace. So he finds by its correlation id a request and all that followed it, in whichever traces that was.

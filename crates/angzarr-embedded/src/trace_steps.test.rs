@@ -4,7 +4,9 @@
 //!
 //! The clock is tokio's, stopped: it moves only when every task waits.
 
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use angzarr_ports::faulty::{Fault, FaultyStore};
 use angzarr_ports::metrics::{Measure, Recorder, UNDECLARED};
@@ -13,12 +15,14 @@ use angzarr_ports::trace::{
     HANDLER, HANDLER_KIND, LAST_SEQUENCE, MESSAGE_ID, MESSAGE_TYPE, OUTCOME, ROOT, SEQUENCE,
 };
 use angzarr_ports::{BoxFuture, RuntimeStore as _, Suspended, Suspension};
+use angzarr_proto::v1::AngzarrReason;
 use angzarr_proto_transport_distributed::v1 as wire;
 use angzarr_proto_transport_distributed::v1::replay_dead_letters_request::Which;
 use opentelemetry::trace::{SpanId, TraceId};
 use tracing::Instrument as _;
 
 use super::present;
+use crate::angzarr_router::cpb;
 use crate::angzarr_router::error::CodedError;
 use crate::event_handler::tests::{
     account, away, bug, Books, Scripted, View, World, POLICY, PROJECTOR,
@@ -613,7 +617,7 @@ async fn a_loading_that_failed_says_so_in_both_its_steps() {
     let handlers = world.running_over(&faulty).await;
     faulty.fail_read(1);
     world.commit(2).await;
-    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+    tokio::time::sleep(Duration::from_secs(60)).await;
     handlers.quiet().await;
 
     let says = |steps: Vec<Step>| {
@@ -651,7 +655,7 @@ async fn the_tries_of_an_event_are_counted_on_while_the_store_is_away() {
     let handlers = world.running_over(&faulty).await;
     faulty.fail([Fault::Unavailable, Fault::Unavailable]);
     world.commit(1).await;
-    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+    tokio::time::sleep(Duration::from_secs(60)).await;
     world.commit(2).await;
     handlers.quiet().await;
 
@@ -662,4 +666,128 @@ async fn the_tries_of_an_event_are_counted_on_while_the_store_is_away() {
     });
     let want = ["0 1 failed", "0 2 failed", "0 3 handled", "1 1 handled"];
     assert_eq!(tries.collect::<Vec<_>>(), want);
+}
+
+/// Tokio's clock, its steady one with it.
+struct Steady(tokio::time::Instant);
+
+impl crate::Time for Steady {
+    fn sleep(&self, span: Duration) -> BoxFuture<'_, ()> {
+        Box::pin(tokio::time::sleep(span))
+    }
+
+    fn draw(&self) -> f64 {
+        0.5
+    }
+
+    fn now(&self) -> crate::Timestamp {
+        crate::Timestamp::UNIX_EPOCH
+    }
+
+    fn steady(&self) -> Duration {
+        self.0.elapsed()
+    }
+}
+
+/// The ledger's logic in a process that does not run, for so many calls; then it does.
+struct Down {
+    calls: AtomicU32,
+    logic: Arc<dyn cpb::CommandHandlerService>,
+}
+
+impl cpb::CommandHandlerService for Down {
+    fn handle<'a>(
+        &'a self,
+        request: &'a cpb::HandleCall,
+        deadline: crate::angzarr_router::Deadline,
+    ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
+        let left = self.calls.load(Ordering::Relaxed).checked_sub(1);
+        let Some(left) = left else {
+            return self.logic.handle(request, deadline);
+        };
+        self.calls.store(left, Ordering::Relaxed);
+        let not_running = angzarr_proto::unreachable::NOT_RUNNING;
+        let cause = [("cause".to_string(), not_running.to_string())];
+        let error = CodedError::spec(AngzarrReason::HandlerUnavailable, cause);
+        Box::pin(std::future::ready(Err(error)))
+    }
+
+    crate::toys::never_called! {
+        record(cpb::RecordCall) -> cpb::RecordResponse,
+    }
+}
+
+/// Why (C-2407, BUS-AWAY-001, MANAGE-MEASURE-002): an event waits for the target of its
+/// message for as long as that is away. Each round is one try, under the command, with
+/// the messages sent in it; the wait between is nobody's work. Counted as the handler's
+/// time, or each message as a try, the handler would look slow, or to fail often, where
+/// it is the target that is down.
+#[tokio::test(start_paused = true)]
+async fn an_event_that_waits_for_a_target_is_one_try_a_round_and_the_wait_is_in_none() {
+    let mut registry = crate::Registry::new();
+    crate::toys::register::<Account>(&mut registry, crate::toys::account_upcaster()).unwrap();
+    // Three quick ones in the first round, then one in each of two.
+    let toys = crate::toys::registry();
+    let ledger = Down {
+        calls: 5.into(),
+        logic: Arc::clone(toys.handler("ledger").expect("registered")),
+    };
+    let descriptor = crate::toys::generated::<crate::toys::Ledger>();
+    registry
+        .command_handler("ledger", ledger, descriptor)
+        .unwrap();
+    let policy = Books(Scripted::default());
+    registry.component_policy(policy).unwrap();
+    let listened = Listened::to(registry, |set| {
+        let set = set.time_with(Arc::new(Steady(tokio::time::Instant::now())));
+        set.on_retryable(crate::OnRetryable {
+            max_retries: 2,
+            ..Default::default()
+        })
+    });
+    let world = &listened.world;
+    let handlers = world.running().await;
+    world.commit(1).await;
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    handlers.quiet().await;
+    assert_eq!(world.position(POLICY), 1);
+    assert_eq!(world.letters(), []);
+
+    let down = AngzarrReason::HandlerUnavailable.as_str_name();
+    let command = listened.one("command");
+    let tries = listened.events(POLICY);
+    let sent = listened.traced.named("send");
+    let says: Vec<_> = (tries.iter())
+        .map(|step| {
+            assert_eq!(step.under, Some(command.id));
+            let sent = sent.iter().filter(|sent| sent.under == Some(step.id));
+            let says = [ATTEMPT, OUTCOME, ERROR_TYPE].map(|field| step.field(field));
+            (says, sent.count())
+        })
+        .collect();
+    assert_eq!(
+        says,
+        [
+            (["1", "failed", down], 3),
+            (["2", "failed", down], 1),
+            (["3", "failed", down], 1),
+            (["4", "handled", ""], 1),
+        ]
+    );
+    let measured: Vec<_> = (listened.measured.measures().into_iter())
+        .filter_map(|measure| match measure {
+            Measure::EventTook { outcome, took, .. } => Some((outcome, took)),
+            _ => None,
+        })
+        .collect();
+    let [(first, quick), rest @ ..] = &measured[..] else {
+        panic!("one a round: {measured:?}");
+    };
+    assert_eq!(first, "failed");
+    assert!(
+        *quick < Duration::from_secs(1),
+        "its quick tries: {quick:?}"
+    );
+    let none = |outcome: &str| (outcome.to_string(), Duration::ZERO);
+    assert_eq!(rest, [none("failed"), none("failed"), none("handled")]);
 }

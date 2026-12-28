@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
-use angzarr_proto::v1::{Cover, EventPage};
+use angzarr_proto::v1::{Cover, EventPage, Uuid};
 
 use crate::attempts::Before;
 use crate::event_handlers::Runs;
@@ -34,11 +34,14 @@ pub struct RuntimeMemory {
     listening: Mutex<Vec<Weak<Listening>>>,
 }
 
-/// The tries counted of `stream`'s event at `sequence` at `handler`.
+/// The tries counted of `stream`'s event at `sequence` at `handler`, or of a
+/// `message` that it led to.
 struct Counted {
     handler: String,
     stream: Cover,
     sequence: u64,
+    /// The message that they are of; none, they are the event's own.
+    message: Option<Uuid>,
     /// Those that failed and were counted, if any did.
     before: Option<Before>,
     /// How many were begun, whatever they failed on.
@@ -46,9 +49,10 @@ struct Counted {
 }
 
 impl Counted {
-    /// Whether it is of the event `at`: a handler's, of a stream, at a sequence.
-    fn is_of(&self, at: (&str, &Cover, u64)) -> bool {
-        (&*self.handler, &self.stream, self.sequence) == at
+    /// Whether it is of the event `at`, a handler's, of a stream, at a sequence, or of
+    /// `message`, which that led to.
+    fn is_of(&self, at: (&str, &Cover, u64), message: Option<&Uuid>) -> bool {
+        (&*self.handler, &self.stream, self.sequence) == at && self.message.as_ref() == message
     }
 }
 
@@ -107,46 +111,66 @@ impl RuntimeMemory {
             .collect()
     }
 
-    /// The tries counted of `stream`'s event at `sequence` at `handler`, kept
-    /// while what it needs was away.
-    pub(crate) fn tried(&self, handler: &str, stream: &Cover, sequence: u64) -> Option<Before> {
+    /// The tries counted of `stream`'s event at `sequence` at `handler`, or of
+    /// `message`, which the event led to, kept while what it needs was away.
+    pub(crate) fn tried(
+        &self,
+        (handler, stream, sequence): (&str, &Cover, u64),
+        message: Option<&Uuid>,
+    ) -> Option<Before> {
         let tried = self.tried.lock().unwrap_or_else(PoisonError::into_inner);
         let mut tried = tried.iter();
-        let kept = tried.find(|kept| kept.is_of((handler, stream, sequence)))?;
+        let at = (handler, stream, sequence);
+        let kept = tried.find(|kept| kept.is_of(at, message))?;
         kept.before.clone()
     }
 
     /// `before` kept for [`RuntimeMemory::tried`].
-    pub(crate) fn keep_tried(&self, at: (&str, &Cover, u64), before: Before) {
-        self.counted(at, |counted| counted.before = Some(before));
+    pub(crate) fn keep_tried(
+        &self,
+        at: (&str, &Cover, u64),
+        message: Option<Uuid>,
+        before: Before,
+    ) {
+        self.counted(at, message, |counted| counted.before = Some(before));
     }
 
-    /// How many tries of the event `at` were begun, kept while what its handler needs
-    /// was away.
+    /// How many tries of the event `at` were begun, kept while what it needs was away.
     pub(crate) fn begun(&self, at: (&str, &Cover, u64)) -> u32 {
         let tried = self.tried.lock().unwrap_or_else(PoisonError::into_inner);
-        let kept = tried.iter().find(|kept| kept.is_of(at));
+        let kept = tried.iter().find(|kept| kept.is_of(at, None));
         kept.map_or(0, |kept| kept.begun)
     }
 
     /// `begun` kept for [`RuntimeMemory::begun`].
     pub(crate) fn keep_begun(&self, at: (&str, &Cover, u64), begun: u32) {
-        self.counted(at, |counted| counted.begun = begun);
+        self.counted(at, None, |counted| counted.begun = begun);
     }
 
-    /// `keeps` done to what is counted of the event `at`, in place of any other event
-    /// that its handler was at of the stream.
-    fn counted(&self, at: (&str, &Cover, u64), keeps: impl FnOnce(&mut Counted)) {
+    /// `keeps` done to what is counted of the event `at`, or of `message`, which it led
+    /// to; what is counted of any other event of the stream at its handler goes.
+    fn counted(
+        &self,
+        at: (&str, &Cover, u64),
+        message: Option<Uuid>,
+        keeps: impl FnOnce(&mut Counted),
+    ) {
         let (handler, stream, sequence) = at;
         let mut tried = self.tried.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(kept) = tried.iter_mut().find(|kept| kept.is_of(at)) {
+        if let Some(kept) = tried
+            .iter_mut()
+            .find(|kept| kept.is_of(at, message.as_ref()))
+        {
             return keeps(kept);
         }
-        tried.retain(|kept| (&*kept.handler, &kept.stream) != (handler, stream));
+        tried.retain(|kept| {
+            (&*kept.handler, &kept.stream) != (handler, stream) || kept.sequence == sequence
+        });
         let mut counted = Counted {
             handler: handler.to_string(),
             stream: stream.clone(),
             sequence,
+            message,
             before: None,
             begun: 0,
         };

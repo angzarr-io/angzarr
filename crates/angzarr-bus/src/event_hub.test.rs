@@ -184,6 +184,26 @@ fn a_held_stream_counts_the_tries_its_handler_made() {
     assert_eq!(world.ledger.held(), [away(3), away(2)]);
 }
 
+/// Why: a handler has few places, and one that tries again by itself keeps its own
+/// while it pauses. It can leave that to the hub only if it is told that the stream
+/// waits already; told so of an event that never did, it would not try that again.
+#[test]
+fn a_handler_is_told_that_its_stream_has_waited() {
+    let mut world = World::one_a_call();
+    for _ in 0..2 {
+        world.ledger.next_on(1, Does::Away("target-away"));
+    }
+    let _hub = world.start(1);
+    world.disk.commit(1, 2);
+    world.disk.commit(2, 1);
+    world.run();
+    for _ in 0..8 {
+        world.pass(SECOND);
+    }
+    assert_eq!(world.ledger.waited_on(1), [false, true, true, false]);
+    assert_eq!(world.ledger.waited_on(2), [false]);
+}
+
 /// Why: the reason a stream waits at a hole reaches an operator as text, so
 /// the crate's catalog has a message for it, using exactly its args.
 #[test]

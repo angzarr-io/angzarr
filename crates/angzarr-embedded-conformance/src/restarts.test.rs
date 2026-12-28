@@ -1,7 +1,6 @@
-//! A target that restarts, away for longer than the few tries of a step take: what
-//! its senders' platform sets so that nothing is left for a person
-//! (docs/intent/bus/bus-design.md, *A target that restarts*), and what is left
-//! where it sets nothing.
+//! A target that restarts, away for longer than the few tries of a step take
+//! (docs/intent/bus/bus-design.md, *How long it waits*): nothing is left for a
+//! person, and with more tries nobody is alerted either.
 //!
 //! Two programs, each an App on a file of its own, over the command bus of a real
 //! nats-server ([`crate::tests::buses`]): the policy of one sends the inventory of
@@ -28,8 +27,7 @@ use crate::tests::server::NatsServer;
 use crate::tests::world::Coordinator;
 
 const POLICY: &str = "OrderToInventory";
-/// The age that the platform has dead letters put back at.
-const TEN_MINUTES: Duration = Duration::from_secs(10 * 60);
+const SIX_HOURS: Duration = Duration::from_secs(6 * 60 * 60);
 /// Longer than any test lets pass: no call here ends because time does.
 const NEVER: Duration = Duration::from_secs(365 * 24 * 60 * 60);
 /// More orders than a policy handles at once.
@@ -46,8 +44,7 @@ struct Programs {
 }
 
 impl Programs {
-    /// Both, the sender set as the Bus page says for a target that restarts, if it
-    /// is `patient`.
+    /// Both, the sender set to more tries than a restart takes, if it is `patient`.
     fn new(patient: bool) -> Programs {
         let mut w = Coordinator::on_an_app();
         let reserve = (Arm::Command, "ReserveStock");
@@ -61,7 +58,6 @@ impl Programs {
             };
         }
         let hosted = w.hosted();
-        hosted.put_back_after = patient.then_some(TEN_MINUTES);
         hosted.waits_between_tries = true;
         hosted.settles = false;
         hosted.elsewhere_within = Some(NEVER);
@@ -160,7 +156,7 @@ impl Programs {
 }
 
 /// WHY: a program that is released again is away for seconds, and whoever runs its
-/// senders should not hear of it (ruling 583). With the two settings the tries
+/// senders should not hear of it (ruling 583). With more tries they
 /// last for longer than the restart does: no dead letter is written, so nobody is
 /// alerted, though the default tries of every command were over by then.
 #[test]
@@ -179,59 +175,25 @@ fn a_restart_passes_unnoticed_where_the_tries_outlast_it() {
     assert_eq!(programs.w.alerts(), Vec::<String>::new());
 }
 
-/// WHY: a restart can take longer than any number of tries. The dead letters that it
-/// left are put back by their age, so none is left for a person then either
-/// (ruling 583). Here each is of its order's last event.
+/// WHY: a restart can take longer than any number of tries, and whoever runs the
+/// senders has nothing to do after it all the same (rulings 686, 690). With the
+/// defaults the tries are over in less than a second: each order waits, somebody is
+/// told, and it goes on by itself with what follows, no order recording again.
 #[test]
-fn what_a_longer_absence_left_is_put_back_by_its_age() {
-    let mut programs = Programs::new(true);
-    programs.target_stops(0..2);
-    programs.passes_until("every order's tries are over", |all| {
-        all.w.letters().len() == ORDERS
-    });
-    programs.target_starts();
-    programs.passes_until("every event is handled", |all| {
-        all.handled() == all.recorded
-    });
-    programs.recorded_once();
-    assert_eq!(programs.w.letters(), []);
-}
-
-/// WHY: every order that recorded again while the target was away has events behind
-/// the one that the dead letter is of. Nothing is left for a person only if they are
-/// handled too, and not when that order next records something, which may be never
-/// (ruling 587; docs/intent/bus/bus-design.md, *A target that restarts*).
-#[test]
-fn what_waited_behind_a_dead_letter_is_handled_after_it_is_put_back() {
-    let mut programs = Programs::new(true);
-    programs.target_stops(0..ORDERS);
-    programs.passes_until("every order's tries are over", |all| {
-        all.w.letters().len() == ORDERS
-    });
-    programs.target_starts();
-    programs.passes_until("every event is handled", |all| {
-        all.handled() == all.recorded
-    });
-    programs.recorded_once();
-    assert_eq!(programs.w.letters(), []);
-}
-
-/// WHY: this is why a platform sets them. With the defaults the tries are over in
-/// less than a second, and each order's dead letter still waits for a person
-/// long after the target is back, holding up what follows it.
-#[test]
-fn with_the_defaults_a_restart_leaves_dead_letters() {
+fn a_longer_absence_leaves_no_dead_letter() {
     let mut programs = Programs::new(false);
     programs.target_stops(0..ORDERS);
     programs.passes_until("every order's tries are over", |all| {
-        all.w.letters().len() == ORDERS
+        all.w.alerts().len() >= ORDERS
     });
-    programs.target_starts();
+    assert_eq!(programs.w.letters(), []);
     let clock = Arc::clone(&programs.w.hosted().clock);
-    clock.advance(2 * TEN_MINUTES);
-    programs.w.hosted().settles = true;
-    programs.w.settled();
-    assert_eq!(programs.w.letters().len(), ORDERS);
-    programs.recorded_once();
+    clock.advance(SIX_HOURS);
     assert_eq!(programs.handled(), 2, "those before it stopped");
+    programs.target_starts();
+    programs.passes_until("every event is handled", |all| {
+        all.handled() == all.recorded
+    });
+    programs.recorded_once();
+    assert_eq!(programs.w.letters(), []);
 }

@@ -43,7 +43,9 @@ pub(crate) fn unavailable(status: &Status) -> StoreError {
 }
 
 impl RemoteStore {
-    /// A store reached over `channel`, its calls as they are.
+    /// A store reached over `channel`, its calls as they are. The host gives the
+    /// channel a time to connect in (`Endpoint::connect_timeout`): a machine that is
+    /// gone refuses nothing, and tonic waits for it without end.
     pub fn new(channel: Channel) -> RemoteStore {
         RemoteStore::intercepted(channel, Ok)
     }
