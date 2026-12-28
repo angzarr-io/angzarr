@@ -80,7 +80,7 @@
 //!   connection (and does each TLS handshake) on a task it starts on tokio
 //!   itself, tonic's server having no executor to give ([`Running`]), so
 //!   the spawner runs its tasks on a tokio runtime. Services are added once and served on every
-//!   [`Listener`]; `grpc.health.v1.Health` is always served, with the
+//!   [`Listener`], and can come once the server runs ([`Running::serves`]); `grpc.health.v1.Health` is always served, with the
 //!   runtime's named statuses (decision 14.164): `angzarr-liveness`,
 //!   `angzarr-readiness` and the overall `""`, registered before any
 //!   listener serves and following the runtime's conditions
@@ -149,6 +149,7 @@
 
 mod arrival;
 mod bearer;
+mod current;
 mod deadline;
 mod edge;
 mod error;

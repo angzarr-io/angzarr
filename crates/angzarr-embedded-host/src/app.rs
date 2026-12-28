@@ -559,9 +559,7 @@ impl<R: Stores> App<R> {
     /// recorded the input.
     fn maybe_there(&self, cover: Option<&Cover>, stopped: CodedError) -> CodedError {
         let catalog = self.registry().catalog();
-        let Some(stream) =
-            cover.filter(|cover| (catalog.remotes()).any(|one| one == cover.aggregate))
-        else {
+        let Some(stream) = cover.filter(|cover| catalog.is_remote(&cover.aggregate)) else {
             return stopped;
         };
         let unanswered = KernelError::HandlerUnavailable {

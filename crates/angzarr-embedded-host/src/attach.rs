@@ -9,7 +9,7 @@
 //! description of the same component, of a new release too, is registered in
 //! place of the one held. Refused, with an alert, are one that the
 //! coordinator's validation refuses (C-0564, C-0687), another name than the
-//! platform gave, another kind than before, and other routing of a policy or a
+//! platform gave, or than the first one if it gave none, another kind than before, and other routing of a policy or a
 //! projector, which an application registers as it is built: the
 //! [`Observer`] is told, so that the program can end and begin anew with it
 //! (C-1127). A process refused is asked again once its connection has ended.
@@ -34,7 +34,7 @@
 use std::convert::Infallible;
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use angzarr_coordinator::angzarr_coordinator_base::DiagnosticToWire;
@@ -106,10 +106,12 @@ impl fmt::Display for Place {
 }
 
 /// A business process about to be attached to
-/// ([`Host::attach`](crate::Host::attach)): the component it is to be, where it
-/// serves, and the platform's settings, each its default until set.
+/// ([`Host::attach`](crate::Host::attach), or
+/// [`Host::attach_any`](crate::Host::attach_any)): the component it is to be, if the
+/// platform says, where it serves, and the platform's settings, each its default
+/// until set.
 pub struct Attach {
-    component: String,
+    component: Option<String>,
     place: Place,
     time: Arc<dyn Time>,
     spawn: Option<Arc<dyn Spawn>>,
@@ -121,7 +123,7 @@ pub struct Attach {
 }
 
 impl Attach {
-    pub(crate) fn new(component: String, place: Place, time: Arc<dyn Time>) -> Attach {
+    pub(crate) fn new(component: Option<String>, place: Place, time: Arc<dyn Time>) -> Attach {
         let conditions = RuntimeConditions::starting();
         conditions.set(RuntimeCondition::Unregistered, "", None);
         Attach {
@@ -204,8 +206,12 @@ impl Attach {
             socket => Place(socket),
         };
         let link = Arc::new(Link::default());
+        let component = Arc::new(Named {
+            place: place.to_string(),
+            name: self.component.map_or_else(OnceLock::new, OnceLock::from),
+        });
         let keeper = Keeper {
-            component: self.component.clone(),
+            component: Arc::clone(&component),
             place,
             clock: Clock::of(Arc::clone(&self.time)),
             time: Arc::clone(&self.time),
@@ -225,9 +231,10 @@ impl Attach {
         }));
         let (kind, descriptor) = came_up.await.map_err(|_| HostError::RuntimeGone)?;
         let timed = (self.call_within, self.time);
-        let parts = (self.component.clone(), descriptor, link, timed);
+        let name = component.get().to_string();
+        let parts = (name.clone(), descriptor, link, timed);
         let supervised = Supervised {
-            name: self.component,
+            name,
             hosted: hosted(kind, parts, String::new()),
             stop: Mutex::new(Some(stop)),
             ended: tokio::sync::Mutex::new(End::Awaited(ended)),
@@ -236,9 +243,22 @@ impl Attach {
     }
 }
 
+/// A component by its name: the platform's, or that of the first description taken;
+/// before that, where its process serves.
+struct Named {
+    place: String,
+    name: OnceLock<String>,
+}
+
+impl Named {
+    fn get(&self) -> &str {
+        self.name.get().unwrap_or(&self.place)
+    }
+}
+
 /// What keeps the connection to one business process.
 struct Keeper {
-    component: String,
+    component: Arc<Named>,
     place: Place,
     clock: Clock,
     time: Arc<dyn Time>,
@@ -318,7 +338,7 @@ impl Keeper {
     /// of that one connection, the connection's end, and the descriptor.
     async fn described(&self) -> Result<(Channel, Ended, pb::ComponentDescriptor), HostError> {
         let unreached = |ext_err_txt| HostError::DescribeUnreached {
-            aggregate: self.component.clone(),
+            aggregate: self.component.get().to_string(),
             ext_err_txt,
         };
         let connected = tokio::select! {
@@ -328,7 +348,8 @@ impl Keeper {
         };
         let (channel, ended) = connected.map_err(unreached)?;
         let descriptor = describe(&channel, self.call_within, &*self.time).await;
-        let descriptor = descriptor.map_err(|status| described_not(&self.component, &status))?;
+        let descriptor =
+            descriptor.map_err(|status| described_not(self.component.get(), &status))?;
         Ok((channel, ended, descriptor))
     }
 
@@ -339,10 +360,11 @@ impl Keeper {
         descriptor: &pb::ComponentDescriptor,
         first: bool,
     ) -> Result<ComponentKindConfig, HostError> {
-        described_well(&self.component, descriptor)?;
-        let kind = attachable(&self.component, descriptor)?;
-        let of = (self.component.as_str(), kind);
-        registered_by(of, &self.link, descriptor, first)?;
+        let name = self.component.name.get().unwrap_or(&descriptor.name);
+        described_well(name, descriptor)?;
+        let kind = attachable(name, descriptor)?;
+        registered_by((name, kind), &self.link, descriptor, first)?;
+        let _ = self.component.name.set(descriptor.name.clone());
         Ok(kind)
     }
 
@@ -351,7 +373,7 @@ impl Keeper {
     async fn not_described(&self, failed: u32, error: &HostError) {
         let alert = failed >= 2 && self.retry.base(failed - 2) >= self.retry.max;
         let place = self.place.to_string();
-        angzarr_embedded::log::not_described((&self.component, &place), failed, alert, error);
+        angzarr_embedded::log::not_described((self.component.get(), &place), failed, alert, error);
         self.unregistered(Some(error));
         self.told(SupervisorEvent::NotDescribed { error, alert })
             .await;
@@ -360,7 +382,7 @@ impl Keeper {
     /// The descriptor refused, an alert at once.
     async fn refused(&self, error: &HostError) {
         let place = self.place.to_string();
-        angzarr_embedded::log::descriptor_refused((&self.component, &place), error);
+        angzarr_embedded::log::descriptor_refused((self.component.get(), &place), error);
         self.unregistered(Some(error));
         self.told(SupervisorEvent::Misconfigured(error)).await;
     }
@@ -372,7 +394,7 @@ impl Keeper {
     }
 
     async fn told(&self, event: SupervisorEvent<'_>) {
-        (self.observer)(&self.component, &event).await;
+        (self.observer)(self.component.get(), &event).await;
     }
 }
 

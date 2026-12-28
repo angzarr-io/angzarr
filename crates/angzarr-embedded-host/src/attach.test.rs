@@ -400,18 +400,28 @@ async fn a_process_that_is_back_gets_no_work_until_it_is_described() {
 }
 
 /// A process that comes back as another component is refused with an alert, and the
-/// runtime stays not ready; once the right one is back, it is taken.
+/// runtime stays not ready; once the right one is back, it is taken. So too where the
+/// platform named none, and the first description did.
 ///
 /// Why: two deployments that name one address by mistake would otherwise have one
 /// component's commands decided by the other's rules.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_process_that_comes_back_as_another_component_is_refused() {
+    let named = |place| Host::attach("orders", place, TokioTime::new());
+    let unnamed = |place| Host::attach_any(place, TokioTime::new());
+    for attach in [named as fn(Place) -> Attach, unnamed] {
+        another_is_refused(attach).await;
+    }
+}
+
+async fn another_is_refused(attach: fn(Place) -> Attach) {
     let (socket, renamed) = files();
     let first = Started::on(&socket, &renamed);
-    let (attach, mut told) = orders_on(&socket);
+    let (attach, mut told) = observed(attach(Place::socket(&*socket)));
     let conditions = attach.runtime_conditions();
     let host = attach.start().await.expect("attached");
     assert_eq!(told.next_but_tries().await, "published");
+    assert_eq!(host.names().collect::<Vec<_>>(), ["orders"]);
     let aggregate = host.handler("order").expect("the aggregate");
 
     crate::disk::write(&renamed, "stock").expect("written");
