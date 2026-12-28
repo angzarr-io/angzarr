@@ -72,6 +72,9 @@ pub trait SharedFact: DomainMessage {}
 /// key under that aggregate: generated, one type per aggregate, so another
 /// aggregate's root does not compile where this one's is taken.
 pub trait AggregateRoot: Sized {
+    /// The aggregate's events: what a stream of it is read as.
+    type Event: crate::Payload;
+
     /// The aggregate whose streams it roots.
     const AGGREGATE: &'static str;
 
@@ -80,6 +83,15 @@ pub trait AggregateRoot: Sized {
 
     /// The root as a UUID.
     fn uuid(&self) -> &Uuid;
+
+    /// The stream that it names.
+    fn stream(&self) -> Cover {
+        Cover {
+            aggregate: Self::AGGREGATE.to_string(),
+            root: Some(self.uuid().clone()),
+            edition: None,
+        }
+    }
 
     /// The stream a natural `key` names: `compute_root(AGGREGATE, key)`.
     fn natural(key: &str) -> Result<Self, UuidError> {

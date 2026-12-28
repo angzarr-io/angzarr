@@ -108,17 +108,15 @@ use angzarr_embedded::v1::{
 };
 use angzarr_embedded::{
     catch_up_unopened, delete_unopened, end_unopened, known_edition, list_dead_letters,
-    put_back_unopened, resume_unopened, CatchUp, CatchUpError, DeadLetterStore, EventStore,
-    Failure, Handled, Kernel, KernelError, Observed, PutBack, Registry, Settings, StateCache,
-    StoreError, StreamRef, Suspension, Time, TimeLimit,
+    put_back_unopened, resume_unopened, CatchUp, CatchUpBehind, CatchUpError, DeadLetterStore,
+    EventStore, Failure, Handled, Kernel, KernelError, Observed, PutBack, Registry, Scope,
+    Settings, StateCache, StoreError, StreamRef, Suspension, Time, TimeLimit, Which,
 };
 use angzarr_embedded::{Answer, HandledSync, Timestamp};
 use angzarr_proto::v1::{reason_args, AngzarrReason, RuntimeCondition, RuntimeReadiness};
-use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
-use angzarr_proto_transport_distributed::v1::replay_dead_letters_request::Which;
 use angzarr_proto_transport_distributed::v1::{
     DeleteStreamResponse, EndStreamRequest, EndStreamResponse, ListDeadLettersRequest,
-    ListDeadLettersResponse, ResumeSuspensionRequest,
+    ListDeadLettersResponse, ResumeSuspensionRequest, StreamCatchUp,
 };
 use angzarr_store_sqlite::SqliteStore;
 
@@ -352,11 +350,9 @@ impl<R: Stores> App<R> {
     /// [`App::shutdown`].
     ///
     /// `scope` is one stream ([`Scope::Stream`]) or every stream that it is
-    /// behind on ([`Scope::Behind`]); the type is at
-    /// `angzarr_embedded::angzarr_proto_transport_distributed::v1::catch_up_request::Scope`.
-    /// `None`, which a request without one brings, is refused
+    /// behind on ([`Scope::Behind`]). `None`, which a request without one brings, is refused
     /// ([`CatchUpError::RequestInvalid`]).
-    pub async fn catch_up(
+    pub async fn catch_up_in(
         &self,
         key: &R::Key,
         component: &str,
@@ -371,7 +367,7 @@ impl<R: Stores> App<R> {
 
     /// The page of the dead letters in the store of `key` that `request` asks
     /// for ([`list_dead_letters`]).
-    pub async fn dead_letters(
+    pub async fn dead_letters_in(
         &self,
         key: &R::Key,
         request: &ListDeadLettersRequest,
@@ -387,14 +383,15 @@ impl<R: Stores> App<R> {
     /// told of as it ends, its stream then going on by itself
     /// ([`Kernel::put_back`], [`PutBack::next`]). What it
     /// answers borrows nothing of the App, and ends with [`App::shutdown`].
-    pub async fn put_back(
+    pub async fn put_back_in(
         &self,
         key: &R::Key,
-        which: Option<Which>,
+        which: impl Into<Option<Which>>,
     ) -> Result<PutBack<Arc<Observed<R::Store>>>, CodedError>
     where
         R::Store: DeadLetterStore,
     {
+        let which = which.into();
         let open = self.open_in(key).await;
         let open = open.map_err(|cause| put_back_unopened(which.as_ref(), cause))?;
         let store = Arc::clone(&open.store);
@@ -404,7 +401,7 @@ impl<R: Stores> App<R> {
     /// The one stream that `request` names deleted, in the store of `key`
     /// ([`Kernel::delete_stream`]), its request an operator's or a handler's of
     /// another process.
-    pub async fn delete_stream(
+    pub async fn delete_stream_in(
         &self,
         key: &R::Key,
         request: &DeleteStreamRequest,
@@ -421,7 +418,7 @@ impl<R: Stores> App<R> {
 
     /// The one stream that `request` names ended, in the store of `key`
     /// ([`Kernel::end_stream`]): it keeps its events and takes no other.
-    pub async fn end_stream(
+    pub async fn end_stream_in(
         &self,
         key: &R::Key,
         request: &EndStreamRequest,
@@ -445,20 +442,20 @@ impl<R: Stores> App<R> {
     ///
     /// [`StoreError::SuspensionNotFound`] where it is not in place, and the
     /// store's own failure.
-    pub async fn resume(&self, key: &R::Key, suspension: &Suspension) -> Result<(), StoreError> {
+    pub async fn resume_in(&self, key: &R::Key, suspension: &Suspension) -> Result<(), StoreError> {
         let open = self.open_in(key).await?;
         open.kernel.resume(&*open.store, suspension).await?;
         open.resumed();
         Ok(())
     }
 
-    /// [`App::resume`] as an operator's request names the suspension
+    /// [`App::resume_in`] as an operator's request names the suspension
     /// ([`Kernel::resume_suspension`]).
     ///
     /// # Errors
     ///
     /// The kernel's, and the store's that could not be opened.
-    pub async fn resume_suspension(
+    pub async fn resume_suspension_in(
         &self,
         key: &R::Key,
         request: &ResumeSuspensionRequest,
@@ -477,7 +474,7 @@ impl<R: Stores> App<R> {
     /// # Errors
     ///
     /// The kernel's, and the store's that could not be opened.
-    pub async fn component_readiness(
+    pub async fn component_readiness_in(
         &self,
         key: &R::Key,
         component: &str,
@@ -933,6 +930,128 @@ impl<R: Stores<Key = ()>> App<R> {
         from: u64,
     ) -> Result<Vec<EventPage>, KernelError> {
         self.events_in_from(&(), cover, from).await
+    }
+
+    /// [`App::catch_up_in`] the one store.
+    pub async fn catch_up(
+        &self,
+        component: &str,
+        scope: impl Into<Option<Scope>>,
+    ) -> Result<CatchUp<Arc<Observed<R::Store>>>, CatchUpError> {
+        self.catch_up_in(&(), component, scope).await
+    }
+
+    /// Every event handler caught up on every stream that it is behind on: the
+    /// projectors, the policies and the reactors, one after the other. Only when
+    /// asked. What was caught up on: the handler's name, and how its stream ended.
+    ///
+    /// A reactor does again what it is not known to have done: one that must not
+    /// is left out by [`App::catch_up_all_but`].
+    ///
+    /// # Errors
+    ///
+    /// The first of a handler that could not be caught up, once the others had
+    /// their turn. What was handed stays handled.
+    pub async fn catch_up_all(&self) -> Result<Vec<(String, StreamCatchUp)>, CatchUpError> {
+        self.catch_up_all_but(&[]).await
+    }
+
+    /// [`App::catch_up_all`] without the handlers named in `left_out`.
+    ///
+    /// # Errors
+    ///
+    /// Before anything is handed, for a name that is no event handler's: the
+    /// one that it was meant for would be caught up.
+    pub async fn catch_up_all_but(
+        &self,
+        left_out: &[&str],
+    ) -> Result<Vec<(String, StreamCatchUp)>, CatchUpError> {
+        let handlers: Vec<&str> = self.registry().event_handlers().collect();
+        if let Some(unknown) = left_out.iter().find(|name| !handlers.contains(name)) {
+            let component = unknown.to_string();
+            return Err(CatchUpError::ComponentNotFound { component });
+        }
+        let (mut caught, mut failed) = (Vec::new(), None);
+        for handler in handlers.iter().filter(|name| !left_out.contains(name)) {
+            if let Err(error) = self.caught_up(handler, &mut caught).await {
+                failed.get_or_insert(error);
+            }
+        }
+        failed.map_or(Ok(caught), Err)
+    }
+
+    /// `handler` caught up on every stream that it is behind on, each told to
+    /// `caught`.
+    async fn caught_up(
+        &self,
+        handler: &str,
+        caught: &mut Vec<(String, StreamCatchUp)>,
+    ) -> Result<(), CatchUpError> {
+        let behind = Scope::Behind(CatchUpBehind::default());
+        let mut streams = self.catch_up(handler, behind).await?;
+        while let Some(stream) = streams.next().await {
+            caught.push((handler.to_string(), stream?));
+        }
+        Ok(())
+    }
+
+    /// [`App::dead_letters_in`] the one store.
+    pub async fn dead_letters(
+        &self,
+        request: &ListDeadLettersRequest,
+    ) -> Result<ListDeadLettersResponse, CodedError>
+    where
+        R::Store: DeadLetterStore,
+    {
+        self.dead_letters_in(&(), request).await
+    }
+
+    /// [`App::put_back_in`] the one store.
+    pub async fn put_back(
+        &self,
+        which: impl Into<Option<Which>>,
+    ) -> Result<PutBack<Arc<Observed<R::Store>>>, CodedError>
+    where
+        R::Store: DeadLetterStore,
+    {
+        self.put_back_in(&(), which).await
+    }
+
+    /// [`App::delete_stream_in`] the one store.
+    pub async fn delete_stream(
+        &self,
+        request: &DeleteStreamRequest,
+    ) -> Result<DeleteStreamResponse, CodedError> {
+        self.delete_stream_in(&(), request).await
+    }
+
+    /// [`App::end_stream_in`] the one store.
+    pub async fn end_stream(
+        &self,
+        request: &EndStreamRequest,
+    ) -> Result<EndStreamResponse, CodedError> {
+        self.end_stream_in(&(), request).await
+    }
+
+    /// [`App::resume_in`] the one store.
+    pub async fn resume(&self, suspension: &Suspension) -> Result<(), StoreError> {
+        self.resume_in(&(), suspension).await
+    }
+
+    /// [`App::resume_suspension_in`] the one store.
+    pub async fn resume_suspension(
+        &self,
+        request: &ResumeSuspensionRequest,
+    ) -> Result<(), CodedError> {
+        self.resume_suspension_in(&(), request).await
+    }
+
+    /// [`App::component_readiness_in`] the one store.
+    pub async fn component_readiness(
+        &self,
+        component: &str,
+    ) -> Result<ComponentReadiness, CodedError> {
+        self.component_readiness_in(&(), component).await
     }
 }
 

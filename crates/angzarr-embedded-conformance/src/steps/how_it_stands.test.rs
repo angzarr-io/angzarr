@@ -301,7 +301,7 @@ async fn asks(w: &mut Coordinator, name: &str) {
     let answered = match w.hosted.is_some() {
         true => {
             let running = w.started();
-            let asked = running.app.component_readiness(&(), name);
+            let asked = running.app.component_readiness(name);
             running.block_on("how it stands", asked)
         }
         false => {

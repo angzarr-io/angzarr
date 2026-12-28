@@ -502,7 +502,7 @@ fn comes_back(w: &mut Coordinator, what: &str) {
     }
     children.block_on(async {
         let asked = Some(Which::Handler(handler));
-        let mut asked = children.app.put_back(&(), asked).await.expect("asked");
+        let mut asked = children.app.put_back(asked).await.expect("asked");
         tokio::join!(asked.next(), async {
             tokio::task::block_in_place(|| waits(children, &of));
         });

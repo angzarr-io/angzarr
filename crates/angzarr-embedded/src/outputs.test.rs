@@ -77,6 +77,8 @@ impl DomainMessage for StockCounted {
 struct InventoryRoot(Uuid);
 
 impl AggregateRoot for InventoryRoot {
+    type Event = crate::toys::AccountEvent;
+
     const AGGREGATE: &'static str = "inventory";
 
     fn of(uuid: Uuid) -> Self {
@@ -225,6 +227,8 @@ fn a_uuid_field_names_its_stream_by_its_value() {
 struct OrderRoot(Uuid);
 
 impl AggregateRoot for OrderRoot {
+    type Event = crate::toys::AccountEvent;
+
     const AGGREGATE: &'static str = "order";
 
     fn of(uuid: Uuid) -> Self {

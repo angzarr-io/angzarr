@@ -806,7 +806,7 @@ pub(crate) async fn called(
 /// [`Running::caught_up`], by `app`.
 pub(crate) async fn caught_up(app: Arc<App<Arc<Store>>>, name: String) -> Vec<StreamCatchUp> {
     let behind = Scope::Behind(CatchUpBehind { aggregate: None });
-    let asked = app.catch_up(&(), &name, behind).await;
+    let asked = app.catch_up(&name, behind).await;
     let mut streams = asked.unwrap_or_else(|e| panic!("{name} is caught up: {e}"));
     let mut caught = Vec::new();
     while let Some(one) = streams.next().await {

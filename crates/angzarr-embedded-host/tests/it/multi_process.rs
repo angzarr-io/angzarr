@@ -660,7 +660,7 @@ async fn a_projector_is_handed_the_other_processs_commits_from_its_mark() {
 async fn caught_up(app: &App<Arc<SqliteStore>>, handler: &str) {
     use angzarr_proto_transport_distributed::v1::{catch_up_request::Scope, CatchUpBehind};
     let behind = Scope::Behind(CatchUpBehind { aggregate: None });
-    let caught = to_end(app.catch_up(&(), handler, behind)).await;
+    let caught = to_end(app.catch_up(handler, behind)).await;
     caught.expect("caught up");
 }
 

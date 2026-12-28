@@ -429,6 +429,7 @@ impl ::angzarr_embedded::Payload for CatalogCommand {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CatalogRoot(::angzarr_embedded::v1::Uuid);
 impl ::angzarr_embedded::markup::AggregateRoot for CatalogRoot {
+    type Event = CatalogEvent;
     const AGGREGATE: &'static str = "catalog";
     fn of(uuid: ::angzarr_embedded::v1::Uuid) -> Self {
         CatalogRoot(uuid)
@@ -729,7 +730,9 @@ impl ::angzarr_embedded::markup::DomainMessage for ItemListed {
 /// input's emits enum, exactly the events its `emits` lists (`Each` for
 /// several, `then` a step deciding more once they are applied). Each `apply_`
 /// folds an event into the state, and only assigns it; its `PageContext` says
-/// where and when the event was recorded (its sequence and `EventMeta`).
+/// where and when the event was recorded (its sequence and `EventMeta`). `fold`
+/// folds a list of its events, those that `App::read_stream` answers, from a
+/// fresh state.
 #[allow(clippy::result_large_err)]
 pub trait Catalog: Sized + ::core::default::Default + ::core::clone::Clone + ::core::fmt::Debug + ::core::marker::Send + ::core::marker::Sync + 'static {
     fn list_item(
@@ -739,4 +742,12 @@ pub trait Catalog: Sized + ::core::default::Default + ::core::clone::Clone + ::c
     ) -> Result<ListItemEmits<Self>, Failed<ItemRefused>>;
 
     fn apply_item_listed(state: &mut Self, event: &ItemListed, page: &PageContext<'_>);
+
+    fn apply(state: &mut Self, event: &CatalogEvent, page: &PageContext<'_>) {
+        match event { CatalogEvent::ItemListed(event) => Self::apply_item_listed(state, event, page), }
+    }
+
+    fn fold(events: &[:: angzarr_embedded::Envelope<CatalogEvent>]) -> Self {
+        :: angzarr_embedded::markup::fold(events, Self::apply)
+    }
 }

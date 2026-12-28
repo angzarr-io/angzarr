@@ -206,6 +206,8 @@ pub use aggregate::{Aggregate, NotSnapshotted, State};
 /// angzarr-bus, the components on tasks and the hub of event handlers this
 /// crate runs on, re-exported so a dependent names the one it is built on.
 pub use angzarr_bus;
+/// What a catch-up and a put-back are asked for, and what ends a handler's wait.
+pub use angzarr_bus::Stop;
 pub use angzarr_coordinator_base::{DiagnosticToWire, WireDiagnosticExt};
 /// angzarr-ports, angzarr's shared storage contract, which the kernel runs
 /// on, re-exported. Its en-US catalog, the messages for the store errors
@@ -238,6 +240,9 @@ pub use angzarr_proto_transport_distributed;
 /// An aggregate's coordinator's service, generated from the spec: what
 /// [`Registry::remote`] is given, and what [`local::Local`] calls.
 pub use angzarr_proto_transport_distributed::v1::CommandHandlerCoordinatorService;
+pub use angzarr_proto_transport_distributed::v1::{
+    catch_up_request::Scope, replay_dead_letters_request::Which, CatchUpBehind,
+};
 /// angzarr's shared client router, which the kernel dispatches through.
 pub use angzarr_router;
 /// A component's service, by its kind, generated from the spec: what one
@@ -304,7 +309,7 @@ pub use store::{
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use stream::execute::Executed;
-pub use stream::{Envelope, Stream};
+pub use stream::{decode_events, Envelope, Stream};
 pub use suspension::resume_unopened;
 pub use sync::{HandledSync, DEFAULT_SYNC_DEADLINE};
 pub use unwritten::Unwritten;

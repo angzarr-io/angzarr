@@ -652,6 +652,7 @@ impl ::angzarr_embedded::Payload for OrderCommand {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OrderRoot(::angzarr_embedded::v1::Uuid);
 impl ::angzarr_embedded::markup::AggregateRoot for OrderRoot {
+    type Event = OrderEvent;
     const AGGREGATE: &'static str = "orders";
     fn of(uuid: ::angzarr_embedded::v1::Uuid) -> Self {
         OrderRoot(uuid)
@@ -1017,7 +1018,9 @@ impl ::angzarr_embedded::markup::DomainMessage for OrderPlaced {
 /// input's emits enum, exactly the events its `emits` lists (`Each` for
 /// several, `then` a step deciding more once they are applied). Each `apply_`
 /// folds an event into the state, and only assigns it; its `PageContext` says
-/// where and when the event was recorded (its sequence and `EventMeta`).
+/// where and when the event was recorded (its sequence and `EventMeta`). `fold`
+/// folds a list of its events, those that `App::read_stream` answers, from a
+/// fresh state.
 ///
 /// `snapshot` and `restore` are its snapshots, its state as its declared
 /// state's domain type, which angzarr-embedded stores as that type's wire type
@@ -1031,6 +1034,14 @@ pub trait Order: Sized + ::core::default::Default + ::core::clone::Clone + ::cor
     ) -> Result<PlaceOrderEmits<Self>, Failed<OrderRefused>>;
 
     fn apply_order_placed(state: &mut Self, event: &OrderPlaced, page: &PageContext<'_>);
+
+    fn apply(state: &mut Self, event: &OrderEvent, page: &PageContext<'_>) {
+        match event { OrderEvent::OrderPlaced(event) => Self::apply_order_placed(state, event, page), }
+    }
+
+    fn fold(events: &[:: angzarr_embedded::Envelope<OrderEvent>]) -> Self {
+        :: angzarr_embedded::markup::fold(events, Self::apply)
+    }
 
     fn snapshot(&self) -> Option<OrderState>;
 

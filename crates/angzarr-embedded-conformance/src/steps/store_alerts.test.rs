@@ -244,7 +244,7 @@ const READS: u32 = 20;
 /// comes of it.
 async fn looked_for(app: Arc<App<Arc<Store>>>) {
     let behind = Scope::Behind(CatchUpBehind { aggregate: None });
-    if let Ok(mut streams) = app.catch_up(&(), NAME, behind).await {
+    if let Ok(mut streams) = app.catch_up(NAME, behind).await {
         while streams.next().await.is_some() {}
     }
 }

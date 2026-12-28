@@ -222,7 +222,8 @@ impl Method {
             true => format!("{prefix}{}", self.receiver),
             false => self.receiver.to_string(),
         };
-        let params: Vec<String> = std::iter::once(receiver)
+        let receiver = Some(receiver).filter(|receiver| !receiver.is_empty());
+        let params: Vec<String> = (receiver.into_iter())
             .chain(self.params.iter().map(|(p, t)| format!("{prefix}{p}: {t}")))
             .collect();
         let line = format!(
@@ -506,6 +507,46 @@ pub(crate) fn compensation_choice(sender: &Component, pool: &[Component]) -> Opt
     .then(|| format!("{}Compensation", sender.name))
 }
 
+/// What an aggregate's interface provides over its folds: `apply`, any event handed to
+/// its own, and `fold`, a list of them from a fresh state. No author writes either.
+fn fold_methods(component: &Component) -> [Method; 2] {
+    let root = crate::rust::root().to_string();
+    let event = format!("{}Event", component.name);
+    let arms = component.events.iter().map(|e| {
+        let (arm, apply) = (ident(&message_name(e)), snake(e.name()));
+        format!("{event}::{arm}(event) => Self::apply_{apply}(state, event, page),")
+    });
+    let arms = match component.events.is_empty() {
+        true => "let _ = (state, page); match *event {}".to_string(),
+        false => format!("match event {{ {} }}", arms.collect::<String>()),
+    };
+    let provided = |name: &str, receiver, params, returns: Option<&str>, body: String| Method {
+        name: name.to_string(),
+        receiver,
+        params,
+        returns: returns.map(str::to_string),
+        asynchronous: false,
+        refused: false,
+        body: None,
+        default: Some(body),
+    };
+    let page = vec![
+        param("event", format!("&{event}")),
+        param("page", "&PageContext<'_>"),
+    ];
+    let events = vec![param("events", format!("&[{root}::Envelope<{event}>]"))];
+    [
+        provided("apply", "state: &mut Self", page, None, arms),
+        provided(
+            "fold",
+            "",
+            events,
+            Some("Self"),
+            format!("{root}::markup::fold(events, Self::apply)"),
+        ),
+    ]
+}
+
 /// The domain layer's choice of the commands `policy` sends that can be
 /// refused (`<Policy>Command`): the command its refusal callback is handed.
 pub(crate) fn sent_command_name(policy: &Component) -> String {
@@ -516,7 +557,8 @@ pub(crate) fn sent_command_name(policy: &Component) -> String {
 /// pattern): a pure decision per command and a record per fact, each over the
 /// state as folded so far (`&self`) and returning its emits enum; a pure fold
 /// per event of the state (`apply_*(state, event, page)`: [`fold_params`]);
-/// then its snapshots ([`snapshot_methods`]).
+/// what folds any of them, and a list ([`fold_methods`]); then its snapshots
+/// ([`snapshot_methods`]).
 fn aggregate_methods(
     component: &Component,
     paths: &crate::Paths,
@@ -565,6 +607,7 @@ fn aggregate_methods(
     });
     Ok(decisions
         .chain(folds)
+        .chain(fold_methods(component))
         .chain(snapshot_methods(component, paths)?)
         .collect())
 }
@@ -673,7 +716,8 @@ fn handling(kind: ComponentKind) -> &'static str {
              emits enum, exactly the events its `emits` lists (`Each` for several, \
              `then` a step deciding more once they are applied). Each `apply_` folds an \
              event into the state, and only assigns it; its `PageContext` says where and \
-             when the event was recorded (its sequence and `EventMeta`)."
+             when the event was recorded (its sequence and `EventMeta`). `fold` folds a list \
+             of its events, those that `App::read_stream` answers, from a fresh state."
         }
     }
 }

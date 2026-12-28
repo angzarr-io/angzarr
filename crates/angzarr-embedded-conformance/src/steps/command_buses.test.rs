@@ -422,7 +422,7 @@ fn put_back(w: &mut Coordinator) {
     let policy = w.policies.last().expect("the policy").name.clone();
     let app = Arc::clone(&w.started().app);
     let asked = async move {
-        let put_back = app.put_back(&(), Some(Which::Handler(policy))).await;
+        let put_back = app.put_back(Some(Which::Handler(policy))).await;
         let mut put_back = put_back.expect("the store answers");
         while let Some(one) = put_back.next().await {
             one.expect("it is put back");

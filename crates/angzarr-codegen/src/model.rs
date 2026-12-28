@@ -223,7 +223,7 @@ impl Component {
 
     /// Its interface's handlers, each by its method's name, with the message it
     /// takes: one per input of an aggregate and a fold (`apply_<event>`) per
-    /// event; one per event a handler follows, and one for a delete and for an
+    /// event, and the two that fold any of them; one per event a handler follows, and one for a delete and for an
     /// end, each beside its verdict's where a reactor has one. After them, with
     /// itself, what it has besides: the refusal callback of one that `components`
     /// may refuse, and the functions of a reactor's adapter that read the event
@@ -236,8 +236,11 @@ impl Component {
                 let fold = format!("apply_{}", crate::common::snake(m.name()));
                 (fold, m.full_name().to_string())
             });
+            let own = ["apply", "fold"];
+            let own = own.map(|name| (name.to_string(), self.marker.full_name().to_string()));
             return (self.inputs.iter().map(|i| handled(&i.message)))
                 .chain(folds)
+                .chain(own)
                 .collect();
         }
         let reactor = self.kind == ComponentKind::Reactor;

@@ -99,6 +99,8 @@ each further question its kind is asked, such as what follows a refusal. A react
 follows, and for a refusal: its **verdict**, whether the act was already done (Handlers).
 An aggregate has one more for each event it records, which brings the state up to date (a [decider](../../prior-art.md#decider)). It may
 be left empty, but not left out, so an event added later cannot be forgotten.
+In Rust the interface also has `fold`, which nobody writes: a list of the aggregate's events, as `App::read_stream` answers
+them, folded by those same functions from a fresh state. So who shows or checks a stream folds it as the aggregate does.
 
 What a function may answer is a closed choice: the events or refusals declared for that command, or the messages
 declared for that handler. Several events are answered as the list that they stand in; a list of any of the aggregate's

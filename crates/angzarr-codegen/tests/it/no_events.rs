@@ -53,8 +53,6 @@ fn the_event_type_of_an_aggregate_without_events_is_an_aggregate_message_nothing
 /// the weekly bare-app does, and a warning there fails nothing.)
 #[test]
 fn the_fold_of_an_aggregate_without_events_leaves_no_parameter_unused() {
-    let flat = adapters(&descriptors(BARE), BARE, &[])
-        .unwrap()
-        .replace([' ', '\n'], "");
+    let flat = aggregate().replace([' ', '\n'], "");
     assert!(flat.contains("let_=(state,page);match*event{}"), "{flat}");
 }

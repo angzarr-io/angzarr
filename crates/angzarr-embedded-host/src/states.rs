@@ -1,12 +1,15 @@
 //! What an application reads of its aggregates' states, and decides from
-//! them: a stream loaded ([`App::load`]), a command shaped from the state it
+//! them: a stream loaded ([`App::load`]) or its events read ([`App::read_stream`]), a command shaped from the state it
 //! is decided on ([`App::handle_shaped`]), and every stream folded
 //! ([`App::fold_digest`]).
 
 use std::convert::Infallible;
 
+use angzarr_embedded::markup::AggregateRoot;
 use angzarr_embedded::v1::{Cover, Uuid};
-use angzarr_embedded::{Aggregate, Answer, Failure, Folded, KernelError, Payload, Stream};
+use angzarr_embedded::{
+    decode_events, Aggregate, Answer, Envelope, Failure, Folded, KernelError, Payload, Stream,
+};
 
 use crate::app::{unopened, App};
 use crate::spawn::off_worker;
@@ -26,6 +29,23 @@ impl<R: Stores> App<R> {
         let open = self.open_in(key).await?;
         let call = open.kernel.load(&*open.store, stream);
         off_worker(self.may_block, call).await
+    }
+
+    /// Every event of the stream that `root` names, in the store of `key`, each of
+    /// its aggregate's own type, with where and when it was recorded
+    /// ([`App::events_in`]). A stream that nobody wrote to, or that is deleted, has
+    /// none.
+    ///
+    /// # Errors
+    ///
+    /// An event that cannot be read: it is never left out.
+    pub async fn read_stream_in<A: AggregateRoot>(
+        &self,
+        key: &R::Key,
+        root: &A,
+    ) -> Result<Vec<Envelope<A::Event>>, KernelError> {
+        let stream = root.stream();
+        decode_events(&stream, &self.events_in(key, &stream).await?)
     }
 
     /// The command `command_id`, shaped from the state of the `D` stream `stream` in the
@@ -68,6 +88,14 @@ impl<R: Stores<Key = ()>> App<R> {
         stream: &Cover,
     ) -> Result<(Stream<D>, u64), KernelError> {
         self.load_in(&(), stream).await
+    }
+
+    /// [`App::read_stream_in`] the one store.
+    pub async fn read_stream<A: AggregateRoot>(
+        &self,
+        root: &A,
+    ) -> Result<Vec<Envelope<A::Event>>, KernelError> {
+        self.read_stream_in(&(), root).await
     }
 
     /// [`App::handle_shaped_in`] the one store.

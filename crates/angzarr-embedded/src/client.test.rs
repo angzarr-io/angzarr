@@ -104,6 +104,8 @@ impl Payload for Bought {
 struct ShopRoot(Uuid);
 
 impl AggregateRoot for ShopRoot {
+    type Event = crate::toys::AccountEvent;
+
     const AGGREGATE: &'static str = "shop";
 
     fn of(uuid: Uuid) -> Self {

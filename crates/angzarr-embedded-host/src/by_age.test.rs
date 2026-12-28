@@ -345,7 +345,7 @@ async fn a_suspended_handlers_dead_letters_wait_for_its_resume_without_being_tri
     assert_eq!(next_wake(&clock), Some(2 * HOUR), "a whole age later");
 
     let whole = Suspension::of_handler(VIEW);
-    app.resume(&(), &whole).await.expect("resumed");
+    app.resume(&whole).await.expect("resumed");
     settled().await;
     assert_eq!(
         (view.handed(), letters(&store).await),

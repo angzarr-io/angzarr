@@ -227,6 +227,13 @@ impl Registry {
         &self.catalog
     }
 
+    /// The name of every event handler: the projectors', then the policies' and the
+    /// reactors', each in the order of their registration.
+    pub fn event_handlers(&self) -> impl Iterator<Item = &str> {
+        let projectors = self.projectors.iter().map(|entry| entry.name.as_str());
+        projectors.chain(self.policies.iter().map(PolicyEntry::name))
+    }
+
     /// The kind of the component registered as `name`: a projector, a policy or
     /// a reactor by its registered name, an aggregate handled here by its
     /// component's; `None` for a name none is registered as, an aggregate's

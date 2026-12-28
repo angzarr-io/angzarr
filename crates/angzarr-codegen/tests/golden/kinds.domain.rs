@@ -782,6 +782,7 @@ impl ::angzarr_embedded::Payload for LedgerCommand {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LedgerRoot(::angzarr_embedded::v1::Uuid);
 impl ::angzarr_embedded::markup::AggregateRoot for LedgerRoot {
+    type Event = LedgerEvent;
     const AGGREGATE: &'static str = "ledger";
     fn of(uuid: ::angzarr_embedded::v1::Uuid) -> Self {
         LedgerRoot(uuid)
@@ -1512,6 +1513,7 @@ impl ::angzarr_embedded::Payload for AuditCommand {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AuditRoot(::angzarr_embedded::v1::Uuid);
 impl ::angzarr_embedded::markup::AggregateRoot for AuditRoot {
+    type Event = AuditEvent;
     const AGGREGATE: &'static str = "audit";
     fn of(uuid: ::angzarr_embedded::v1::Uuid) -> Self {
         AuditRoot(uuid)
@@ -2839,7 +2841,9 @@ impl ::angzarr_embedded::markup::DomainMessage for Audited {
 /// input's emits enum, exactly the events its `emits` lists (`Each` for
 /// several, `then` a step deciding more once they are applied). Each `apply_`
 /// folds an event into the state, and only assigns it; its `PageContext` says
-/// where and when the event was recorded (its sequence and `EventMeta`).
+/// where and when the event was recorded (its sequence and `EventMeta`). `fold`
+/// folds a list of its events, those that `App::read_stream` answers, from a
+/// fresh state.
 #[allow(clippy::result_large_err)]
 pub trait Ledger: Sized + ::core::default::Default + ::core::clone::Clone + ::core::fmt::Debug + ::core::marker::Send + ::core::marker::Sync + 'static {
     fn post(&self, cmd: &Post, ctx: &Context) -> Result<PostEmits<Self>, Failed<PostRefuses>>;
@@ -2871,6 +2875,14 @@ pub trait Ledger: Sized + ::core::default::Default + ::core::clone::Clone + ::co
     fn apply_cleared(state: &mut Self, event: &Cleared, page: &PageContext<'_>);
 
     fn apply_closed(state: &mut Self, event: &Closed, page: &PageContext<'_>);
+
+    fn apply(state: &mut Self, event: &LedgerEvent, page: &PageContext<'_>) {
+        match event { LedgerEvent::Posted(event) => Self::apply_posted(state, event, page),LedgerEvent::Noted(event) => Self::apply_noted(state, event, page),LedgerEvent::Cleared(event) => Self::apply_cleared(state, event, page),LedgerEvent::Closed(event) => Self::apply_closed(state, event, page), }
+    }
+
+    fn fold(events: &[:: angzarr_embedded::Envelope<LedgerEvent>]) -> Self {
+        :: angzarr_embedded::markup::fold(events, Self::apply)
+    }
 }
 
 /// Audit: the interface of `kinds.v1.Audit`, generated from its protos: its
@@ -2884,7 +2896,9 @@ pub trait Ledger: Sized + ::core::default::Default + ::core::clone::Clone + ::co
 /// input's emits enum, exactly the events its `emits` lists (`Each` for
 /// several, `then` a step deciding more once they are applied). Each `apply_`
 /// folds an event into the state, and only assigns it; its `PageContext` says
-/// where and when the event was recorded (its sequence and `EventMeta`).
+/// where and when the event was recorded (its sequence and `EventMeta`). `fold`
+/// folds a list of its events, those that `App::read_stream` answers, from a
+/// fresh state.
 #[allow(clippy::result_large_err)]
 pub trait Audit: Sized + ::core::default::Default + ::core::clone::Clone + ::core::fmt::Debug + ::core::marker::Send + ::core::marker::Sync + 'static {
     fn run_audit(
@@ -2894,6 +2908,14 @@ pub trait Audit: Sized + ::core::default::Default + ::core::clone::Clone + ::cor
     ) -> Result<RunAuditEmits<Self>, Failed<RunAuditRefuses>>;
 
     fn apply_audited(state: &mut Self, event: &Audited, page: &PageContext<'_>);
+
+    fn apply(state: &mut Self, event: &AuditEvent, page: &PageContext<'_>) {
+        match event { AuditEvent::Audited(event) => Self::apply_audited(state, event, page), }
+    }
+
+    fn fold(events: &[:: angzarr_embedded::Envelope<AuditEvent>]) -> Self {
+        :: angzarr_embedded::markup::fold(events, Self::apply)
+    }
 }
 
 /// LedgerView: the interface of `kinds.v1.LedgerView`, generated from its

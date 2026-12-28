@@ -217,7 +217,7 @@ async fn a_call_beyond_the_room_is_turned_away_at_once() {
         stream: Some(cover("order", 2)),
         ..Default::default()
     };
-    let deleted = app.delete_stream(&(), &deleted).await.expect_err("no room");
+    let deleted = app.delete_stream(&deleted).await.expect_err("no room");
     assert_eq!(deleted.key, BUSY);
     applied(app.handle(book("payment", 1, 3, MEET)).await);
     gate.let_go(usize::MAX);

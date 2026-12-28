@@ -763,6 +763,8 @@ pub use super::outputs::{
     natural_root, uuid_root, AggregateRoot, Continuation, Outputs, RootError, Rooted, Sendable,
     Sends, SharedFact, Unrooted, Unsendable,
 };
+/// What an aggregate's generated `fold` calls.
+pub use super::stream::fold;
 
 /// What a policy's reaction to an event returns as its `Ok` (its `Err`
 /// is a [`Bug`]: tried again first when it is retryable): what it

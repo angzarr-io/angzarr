@@ -580,7 +580,9 @@ fn test_an_aggregates_adapter_and_scaffold_name_its_interface() {
 
 /// The interface of an aggregate declaring its state ends with its snapshots
 /// over that state's domain type, `snapshot` and `restore`, both required
-/// (decision 14.170).
+/// (decision 14.170). Before them stands what no author writes: `apply`, any of its
+/// events folded, and `fold`, a list of them, so that a stream that was read is
+/// folded by the aggregate's own folds, and nobody writes them a second time.
 #[test]
 fn test_an_interface_requires_snapshots_of_its_declared_state() {
     let order = layer("shapes.order.v1");
@@ -596,6 +598,18 @@ fn test_an_interface_requires_snapshots_of_its_declared_state() {
                 "fnapply_order_placed(state:&mutSelf,event:&OrderPlaced,page:&PageContext<'_>)"
                     .to_string(),
                 None
+            ),
+            (
+                "fnapply(state:&mutSelf,event:&OrderEvent,page:&PageContext<'_>)".to_string(),
+                Some(
+                    "{matchevent{OrderEvent::OrderPlaced(event)=>\
+                     Self::apply_order_placed(state,event,page),}}"
+                        .to_string()
+                )
+            ),
+            (
+                "fnfold(events:&[::angzarr_embedded::Envelope<OrderEvent>])->Self".to_string(),
+                Some("{::angzarr_embedded::markup::fold(events,Self::apply)}".to_string())
             ),
             ("fnsnapshot(&self)->Option<OrderState>".to_string(), None),
             (

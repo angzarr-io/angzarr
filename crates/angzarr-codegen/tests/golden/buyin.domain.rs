@@ -713,6 +713,7 @@ impl ::angzarr_embedded::Payload for WalletCommand {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WalletRoot(::angzarr_embedded::v1::Uuid);
 impl ::angzarr_embedded::markup::AggregateRoot for WalletRoot {
+    type Event = WalletEvent;
     const AGGREGATE: &'static str = "wallet";
     fn of(uuid: ::angzarr_embedded::v1::Uuid) -> Self {
         WalletRoot(uuid)
@@ -1141,6 +1142,7 @@ impl ::angzarr_embedded::Payload for BuyInCommand {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BuyInRoot(::angzarr_embedded::v1::Uuid);
 impl ::angzarr_embedded::markup::AggregateRoot for BuyInRoot {
+    type Event = BuyInEvent;
     const AGGREGATE: &'static str = "buyin";
     fn of(uuid: ::angzarr_embedded::v1::Uuid) -> Self {
         BuyInRoot(uuid)
@@ -1526,6 +1528,7 @@ impl ::angzarr_embedded::Payload for TableCommand {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TableRoot(::angzarr_embedded::v1::Uuid);
 impl ::angzarr_embedded::markup::AggregateRoot for TableRoot {
+    type Event = TableEvent;
     const AGGREGATE: &'static str = "table";
     fn of(uuid: ::angzarr_embedded::v1::Uuid) -> Self {
         TableRoot(uuid)
@@ -2773,7 +2776,9 @@ impl ::angzarr_embedded::markup::DomainMessage for Seated {
 /// input's emits enum, exactly the events its `emits` lists (`Each` for
 /// several, `then` a step deciding more once they are applied). Each `apply_`
 /// folds an event into the state, and only assigns it; its `PageContext` says
-/// where and when the event was recorded (its sequence and `EventMeta`).
+/// where and when the event was recorded (its sequence and `EventMeta`). `fold`
+/// folds a list of its events, those that `App::read_stream` answers, from a
+/// fresh state.
 ///
 /// `snapshot` and `restore` are its snapshots, its state as its declared
 /// state's domain type, which angzarr-embedded stores as that type's wire type
@@ -2804,6 +2809,14 @@ pub trait Wallet: Sized + ::core::default::Default + ::core::clone::Clone + ::co
 
     fn apply_refunded(state: &mut Self, event: &Refunded, page: &PageContext<'_>);
 
+    fn apply(state: &mut Self, event: &WalletEvent, page: &PageContext<'_>) {
+        match event { WalletEvent::Deposited(event) => Self::apply_deposited(state, event, page),WalletEvent::Held(event) => Self::apply_held(state, event, page),WalletEvent::Captured(event) => Self::apply_captured(state, event, page),WalletEvent::Refunded(event) => Self::apply_refunded(state, event, page), }
+    }
+
+    fn fold(events: &[:: angzarr_embedded::Envelope<WalletEvent>]) -> Self {
+        :: angzarr_embedded::markup::fold(events, Self::apply)
+    }
+
     fn snapshot(&self) -> Option<WalletState>;
 
     fn restore(&mut self, state: WalletState) -> Result<(), Report>;
@@ -2820,7 +2833,9 @@ pub trait Wallet: Sized + ::core::default::Default + ::core::clone::Clone + ::co
 /// input's emits enum, exactly the events its `emits` lists (`Each` for
 /// several, `then` a step deciding more once they are applied). Each `apply_`
 /// folds an event into the state, and only assigns it; its `PageContext` says
-/// where and when the event was recorded (its sequence and `EventMeta`).
+/// where and when the event was recorded (its sequence and `EventMeta`). `fold`
+/// folds a list of its events, those that `App::read_stream` answers, from a
+/// fresh state.
 ///
 /// `snapshot` and `restore` are its snapshots, its state as its declared
 /// state's domain type, which angzarr-embedded stores as that type's wire type
@@ -2847,6 +2862,14 @@ pub trait BuyIn: Sized + ::core::default::Default + ::core::clone::Clone + ::cor
 
     fn apply_buy_in_failed(state: &mut Self, event: &BuyInFailed, page: &PageContext<'_>);
 
+    fn apply(state: &mut Self, event: &BuyInEvent, page: &PageContext<'_>) {
+        match event { BuyInEvent::BuyInStarted(event) => Self::apply_buy_in_started(state, event, page),BuyInEvent::BuyInHeld(event) => Self::apply_buy_in_held(state, event, page),BuyInEvent::BuyInFailed(event) => Self::apply_buy_in_failed(state, event, page), }
+    }
+
+    fn fold(events: &[:: angzarr_embedded::Envelope<BuyInEvent>]) -> Self {
+        :: angzarr_embedded::markup::fold(events, Self::apply)
+    }
+
     fn snapshot(&self) -> Option<BuyInState>;
 
     fn restore(&mut self, state: BuyInState) -> Result<(), Report>;
@@ -2863,7 +2886,9 @@ pub trait BuyIn: Sized + ::core::default::Default + ::core::clone::Clone + ::cor
 /// input's emits enum, exactly the events its `emits` lists (`Each` for
 /// several, `then` a step deciding more once they are applied). Each `apply_`
 /// folds an event into the state, and only assigns it; its `PageContext` says
-/// where and when the event was recorded (its sequence and `EventMeta`).
+/// where and when the event was recorded (its sequence and `EventMeta`). `fold`
+/// folds a list of its events, those that `App::read_stream` answers, from a
+/// fresh state.
 ///
 /// `snapshot` and `restore` are its snapshots, its state as its declared
 /// state's domain type, which angzarr-embedded stores as that type's wire type
@@ -2885,6 +2910,14 @@ pub trait Table: Sized + ::core::default::Default + ::core::clone::Clone + ::cor
     fn apply_seat_requested(state: &mut Self, event: &SeatRequested, page: &PageContext<'_>);
 
     fn apply_seated(state: &mut Self, event: &Seated, page: &PageContext<'_>);
+
+    fn apply(state: &mut Self, event: &TableEvent, page: &PageContext<'_>) {
+        match event { TableEvent::SeatRequested(event) => Self::apply_seat_requested(state, event, page),TableEvent::Seated(event) => Self::apply_seated(state, event, page), }
+    }
+
+    fn fold(events: &[:: angzarr_embedded::Envelope<TableEvent>]) -> Self {
+        :: angzarr_embedded::markup::fold(events, Self::apply)
+    }
 
     fn snapshot(&self) -> Option<TableState>;
 
