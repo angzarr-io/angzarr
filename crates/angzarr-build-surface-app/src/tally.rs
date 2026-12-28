@@ -11,7 +11,7 @@ use angzarr_embedded::{Aggregate, Any, Decoder, PageContext, Payload, PayloadErr
 use angzarr_router::aggregate::{AggregateDispatch, Emit};
 use prost::Name as _;
 
-use crate::wire::{Count, Counted, TallyState};
+use crate::wire::surface::v1::{Count, Counted, TallyState};
 
 /// A prost state is its own anchor, and takes snapshots of itself.
 impl State for TallyState {

@@ -22,13 +22,14 @@ mod register;
 mod rust;
 mod scaffold;
 mod warnings;
+mod whole;
 
 /// The host config's file name, `angzarr.yaml`, in an application's root:
 /// what [`app`] writes and [`lint_app`] reads.
 pub use angzarr_embedded_host_config::FILE_NAME as HOST_CONFIG;
 pub use app::{
     ANGZARR_BUILD_GIT, ANGZARR_BUILD_REV, ANGZARR_EMBEDDED_GIT, ANGZARR_EMBEDDED_REV, AppLint,
-    AppSeed, DomainCrate, Exposure, Linted, RetrySeed, app, app_layer, app_lint_samples,
+    AppSeed, DomainCrate, Exposure, Linted, PROTO_DIR, RetrySeed, app, app_lint_samples,
     child_components, in_process_components, lint_app, manifest_domain_crate, remote_aggregates,
 };
 pub use common::refusal_key;
@@ -38,6 +39,7 @@ pub use json::json;
 pub use names::{ComponentName, NameKind, component_names};
 pub use policies::{PolicyLayer, policies};
 pub use warnings::{Warning, skipped, warnings};
+pub use whole::{Whole, module};
 
 /// The one comment line every file the generator writes opens with, in
 /// the file's own comment syntax: what the generator writes is the user's
@@ -117,32 +119,31 @@ pub use python::{
 pub use register::{register, register_only, register_with};
 pub use scaffold::{
     Completion, Existing, Notes, Owner, PinDrift, ScaffoldFile, adapters, adapters_with, complete,
-    markup_domain, markup_domain_with, scaffold, scaffold_with, stand_ins,
+    domain_packages, markup_domain, markup_domain_with, scaffold, scaffold_with,
 };
 
-/// The modules of the prost types of `files`' packages, nested as the
-/// packages are, each with the allowance its output needs (`angzarr-wire.rs`,
-/// written beside prost's output by `angzarr_build::wire`). angzarr's own
-/// package and google's are angzarr-proto's and prost's, never here.
-pub fn wire_modules(descriptor_set: &[u8], files: &[&str]) -> Result<String, CodegenError> {
-    let pool = model::decode(descriptor_set)?;
-    let mut packages: Vec<String> = files
-        .iter()
-        .filter_map(|f| pool.get_file_by_name(f))
-        .map(|f| f.package_name().to_string())
-        .filter(|p| p != "io.angzarr.v1" && !p.starts_with("google."))
-        .collect();
-    packages.sort();
-    packages.dedup();
-    Ok(headed(".rs", rust::wire_modules(&packages)))
+/// A proto file that a generation reads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileRead {
+    /// The name that others import it by.
+    pub name: String,
+    /// The package of its messages.
+    pub package: String,
+    /// The names of the files that it imports.
+    pub imports: Vec<String>,
 }
 
-/// The import name of every file of `descriptor_set`, in its order: every
-/// file a generation over it reads, each import included (protoc's
-/// `--include_imports`), so a build reruns when any of them changes.
-pub fn files_read(descriptor_set: &[u8]) -> Result<Vec<String>, CodegenError> {
+/// Every file of `descriptor_set`, in its order: every file a generation over it
+/// reads, each import included (protoc's `--include_imports`), so a build reruns when
+/// any of them changes.
+pub fn files_read(descriptor_set: &[u8]) -> Result<Vec<FileRead>, CodegenError> {
     let pool = model::decode(descriptor_set)?;
-    Ok(pool.files().map(|f| f.name().to_string()).collect())
+    let read = pool.files().map(|file| FileRead {
+        name: file.name().to_string(),
+        package: file.package_name().to_string(),
+        imports: file.dependencies().map(|f| f.name().to_string()).collect(),
+    });
+    Ok(read.collect())
 }
 
 /// The Rust source generated for one proto package.

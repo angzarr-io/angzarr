@@ -751,6 +751,16 @@ impl<S> DepositEmits<S> {
         DepositEmits::Then(::std::boxed::Box::new(self), step)
     }
 }
+impl<S> ::core::iter::FromIterator<Deposited> for DepositEmits<S> {
+    fn from_iter<I: IntoIterator<Item = Deposited>>(events: I) -> Self {
+        DepositEmits::Each(events.into_iter().map(DepositEmits::Deposited).collect())
+    }
+}
+impl<S> ::core::iter::FromIterator<DepositEmits<S>> for DepositEmits<S> {
+    fn from_iter<I: IntoIterator<Item = DepositEmits<S>>>(events: I) -> Self {
+        DepositEmits::Each(events.into_iter().collect())
+    }
+}
 impl<S> DepositEmits<S> {
     /// These events, and then the stream's end: it keeps its events, its
     /// handlers are told, and it takes no other command or fact. It is
@@ -813,6 +823,16 @@ impl<S> HoldEmits<S> {
         HoldEmits::Then(::std::boxed::Box::new(self), step)
     }
 }
+impl<S> ::core::iter::FromIterator<Held> for HoldEmits<S> {
+    fn from_iter<I: IntoIterator<Item = Held>>(events: I) -> Self {
+        HoldEmits::Each(events.into_iter().map(HoldEmits::Held).collect())
+    }
+}
+impl<S> ::core::iter::FromIterator<HoldEmits<S>> for HoldEmits<S> {
+    fn from_iter<I: IntoIterator<Item = HoldEmits<S>>>(events: I) -> Self {
+        HoldEmits::Each(events.into_iter().collect())
+    }
+}
 impl<S> HoldEmits<S> {
     /// These events, and then the stream's end: it keeps its events, its
     /// handlers are told, and it takes no other command or fact. It is
@@ -857,6 +877,18 @@ impl CaptureHeldEmits {
         CaptureHeldEmits::Each(vec![self, next.into()])
     }
 }
+impl ::core::iter::FromIterator<Captured> for CaptureHeldEmits {
+    fn from_iter<I: IntoIterator<Item = Captured>>(events: I) -> Self {
+        CaptureHeldEmits::Each(
+            events.into_iter().map(CaptureHeldEmits::Captured).collect(),
+        )
+    }
+}
+impl ::core::iter::FromIterator<CaptureHeldEmits> for CaptureHeldEmits {
+    fn from_iter<I: IntoIterator<Item = CaptureHeldEmits>>(events: I) -> Self {
+        CaptureHeldEmits::Each(events.into_iter().collect())
+    }
+}
 impl CaptureHeldEmits {
     /// These events, and then the stream's end: it keeps its events, its
     /// handlers are told, and it takes no other command or fact. It is
@@ -899,6 +931,18 @@ impl RefundCapturedEmits {
     /// These events, then `next`'s.
     pub fn and(self, next: impl Into<RefundCapturedEmits>) -> Self {
         RefundCapturedEmits::Each(vec![self, next.into()])
+    }
+}
+impl ::core::iter::FromIterator<Refunded> for RefundCapturedEmits {
+    fn from_iter<I: IntoIterator<Item = Refunded>>(events: I) -> Self {
+        RefundCapturedEmits::Each(
+            events.into_iter().map(RefundCapturedEmits::Refunded).collect(),
+        )
+    }
+}
+impl ::core::iter::FromIterator<RefundCapturedEmits> for RefundCapturedEmits {
+    fn from_iter<I: IntoIterator<Item = RefundCapturedEmits>>(events: I) -> Self {
+        RefundCapturedEmits::Each(events.into_iter().collect())
     }
 }
 impl RefundCapturedEmits {
@@ -1117,6 +1161,18 @@ impl RecordSeatRequestedEmits {
         RecordSeatRequestedEmits::Each(vec![self, next.into()])
     }
 }
+impl ::core::iter::FromIterator<BuyInStarted> for RecordSeatRequestedEmits {
+    fn from_iter<I: IntoIterator<Item = BuyInStarted>>(events: I) -> Self {
+        RecordSeatRequestedEmits::Each(
+            events.into_iter().map(RecordSeatRequestedEmits::BuyInStarted).collect(),
+        )
+    }
+}
+impl ::core::iter::FromIterator<RecordSeatRequestedEmits> for RecordSeatRequestedEmits {
+    fn from_iter<I: IntoIterator<Item = RecordSeatRequestedEmits>>(events: I) -> Self {
+        RecordSeatRequestedEmits::Each(events.into_iter().collect())
+    }
+}
 impl RecordSeatRequestedEmits {
     /// These events, and then the stream's end: it keeps its events, its
     /// handlers are told, and it takes no other command or fact. It is
@@ -1162,6 +1218,18 @@ impl RecordHeldEmits {
         RecordHeldEmits::Each(vec![self, next.into()])
     }
 }
+impl ::core::iter::FromIterator<BuyInHeld> for RecordHeldEmits {
+    fn from_iter<I: IntoIterator<Item = BuyInHeld>>(events: I) -> Self {
+        RecordHeldEmits::Each(
+            events.into_iter().map(RecordHeldEmits::BuyInHeld).collect(),
+        )
+    }
+}
+impl ::core::iter::FromIterator<RecordHeldEmits> for RecordHeldEmits {
+    fn from_iter<I: IntoIterator<Item = RecordHeldEmits>>(events: I) -> Self {
+        RecordHeldEmits::Each(events.into_iter().collect())
+    }
+}
 impl RecordHeldEmits {
     /// These events, and then the stream's end: it keeps its events, its
     /// handlers are told, and it takes no other command or fact. It is
@@ -1204,6 +1272,18 @@ impl RecordHoldRefusedEmits {
     /// These events, then `next`'s.
     pub fn and(self, next: impl Into<RecordHoldRefusedEmits>) -> Self {
         RecordHoldRefusedEmits::Each(vec![self, next.into()])
+    }
+}
+impl ::core::iter::FromIterator<BuyInFailed> for RecordHoldRefusedEmits {
+    fn from_iter<I: IntoIterator<Item = BuyInFailed>>(events: I) -> Self {
+        RecordHoldRefusedEmits::Each(
+            events.into_iter().map(RecordHoldRefusedEmits::BuyInFailed).collect(),
+        )
+    }
+}
+impl ::core::iter::FromIterator<RecordHoldRefusedEmits> for RecordHoldRefusedEmits {
+    fn from_iter<I: IntoIterator<Item = RecordHoldRefusedEmits>>(events: I) -> Self {
+        RecordHoldRefusedEmits::Each(events.into_iter().collect())
     }
 }
 impl RecordHoldRefusedEmits {
@@ -1484,6 +1564,18 @@ impl<S> JoinTableEmits<S> {
         JoinTableEmits::Then(::std::boxed::Box::new(self), step)
     }
 }
+impl<S> ::core::iter::FromIterator<SeatRequested> for JoinTableEmits<S> {
+    fn from_iter<I: IntoIterator<Item = SeatRequested>>(events: I) -> Self {
+        JoinTableEmits::Each(
+            events.into_iter().map(JoinTableEmits::SeatRequested).collect(),
+        )
+    }
+}
+impl<S> ::core::iter::FromIterator<JoinTableEmits<S>> for JoinTableEmits<S> {
+    fn from_iter<I: IntoIterator<Item = JoinTableEmits<S>>>(events: I) -> Self {
+        JoinTableEmits::Each(events.into_iter().collect())
+    }
+}
 impl<S> JoinTableEmits<S> {
     /// These events, and then the stream's end: it keeps its events, its
     /// handlers are told, and it takes no other command or fact. It is
@@ -1545,6 +1637,16 @@ impl<S> SeatPlayerEmits<S> {
             ctx: &Context|
         step(state, ctx).map(Into::into));
         SeatPlayerEmits::Then(::std::boxed::Box::new(self), step)
+    }
+}
+impl<S> ::core::iter::FromIterator<Seated> for SeatPlayerEmits<S> {
+    fn from_iter<I: IntoIterator<Item = Seated>>(events: I) -> Self {
+        SeatPlayerEmits::Each(events.into_iter().map(SeatPlayerEmits::Seated).collect())
+    }
+}
+impl<S> ::core::iter::FromIterator<SeatPlayerEmits<S>> for SeatPlayerEmits<S> {
+    fn from_iter<I: IntoIterator<Item = SeatPlayerEmits<S>>>(events: I) -> Self {
+        SeatPlayerEmits::Each(events.into_iter().collect())
     }
 }
 impl<S> SeatPlayerEmits<S> {
@@ -2343,7 +2445,7 @@ mod wire_settings {
     #[diagnostic::on_unimplemented(
         message = "angzarr-codegen-wire-bytes: a bytes field of the prost types is `{Self}`; the domain layer is generated for `Vec<u8>`",
         label = "not `Vec<u8>`",
-        note = "build the prost types with angzarr_build::wire, or prost-build with its default bytes"
+        note = "build the prost types with angzarr_build::generate, or prost-build with its default bytes"
     )]
     pub trait Bytes {}
     impl Bytes for Vec<u8> {}

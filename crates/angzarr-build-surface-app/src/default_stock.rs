@@ -1,7 +1,7 @@
 //! DefaultStock: the stock of one thing, which [`IN_STOCK`] reservations empty.
 
-use crate::alarms::RecordAlarm;
-use crate::domain::*;
+use crate::domain::surface::alarms::v1::RecordAlarm;
+use crate::domain::surface::v1::*;
 
 /// How many reservations a stock takes.
 pub const IN_STOCK: u32 = 2;

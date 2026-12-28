@@ -8,9 +8,9 @@ use angzarr_embedded::{SignedDuration, Timestamp, WireError};
 use proptest::prelude::*;
 use prost::Message;
 
-use crate::domain::catalog::{Item, ItemListed, ListItem, ListingId, Stock};
-use crate::domain::common::Money;
-use crate::domain::order::{
+use crate::domain::shapes::catalog::v1::{Item, ItemListed, ListItem, ListingId, Stock};
+use crate::domain::shapes::common::v1::Money;
+use crate::domain::shapes::order::v1::{
     CustomerId, OrderPlaced, OrderState, PlaceOrder, PlaceOrderGift, PlaceOrderGiftWrap,
     PlaceOrderPayment, PlaceOrderSpeed,
 };

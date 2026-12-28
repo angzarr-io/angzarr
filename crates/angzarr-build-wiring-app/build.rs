@@ -1,30 +1,11 @@
-//! The wiring layer, the adapters and register() of the policies and the
-//! reactor between approvals and the scheduler, generated alone into OUT_DIR
-//! (decision 14.153): both aggregates' protos and theirs, each aggregate's
-//! package read at its crate's public domain layer.
-
-const PROTOS: &[&str] = &[
-    "wiring/approvals/v1/approvals.proto",
-    "wiring/scheduler/v1/scheduler.proto",
-    "wiring/policies/v1/policies.proto",
-    "wiring/reactors/v1/reactors.proto",
-];
-const INCLUDES: angzarr_build::Includes<'static> =
-    angzarr_build::Includes::embedded(&["../angzarr-codegen/tests/fixtures"]);
+//! The generated code of the policies and the reactor between approvals and the
+//! scheduler (decision 14.153), from the generator's fixtures: each aggregate's types
+//! are its own crate's.
 
 fn main() -> Result<(), angzarr_build::BuildError> {
-    angzarr_build::policies(
-        PROTOS,
-        &INCLUDES,
-        &[
-            (
-                "wiring.approvals.v1",
-                "::angzarr_build_wiring_approvals_app::domain",
-            ),
-            (
-                "wiring.scheduler.v1",
-                "::angzarr_build_wiring_scheduler_app::domain",
-            ),
-        ],
-    )
+    angzarr_build::Generation::new()
+        .include("../angzarr-codegen/tests/fixtures")
+        .proto("wiring/policies/v1/policies.proto")
+        .proto("wiring/reactors/v1/reactors.proto")
+        .generate()
 }

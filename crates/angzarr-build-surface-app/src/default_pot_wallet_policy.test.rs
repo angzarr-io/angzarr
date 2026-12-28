@@ -7,7 +7,7 @@ use angzarr_embedded::Registry;
 use angzarr_embedded::v1::Cover;
 
 use crate::adapters;
-use crate::domain::*;
+use crate::domain::surface::v1::*;
 use crate::fixtures::*;
 
 /// Why: a refused command still comes back to its sender's callback where the

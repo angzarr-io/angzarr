@@ -15,6 +15,8 @@ pub(crate) enum CliError {
     ExposeMalformed { value: String },
     /// A `--language` that is not `<name>=<language>`.
     LanguageMalformed { value: String },
+    /// A `--package` that is not `<package>=<crate>`.
+    PackageMalformed { value: String },
     /// The lint found `count` problems in `config`.
     Lints { config: String, count: usize },
     /// A scaffold or the lint failed: said as that error.
@@ -51,6 +53,7 @@ impl Diagnostic for CliError {
         match self {
             CliError::ExposeMalformed { .. } => code!("expose-malformed"),
             CliError::LanguageMalformed { .. } => code!("language-malformed"),
+            CliError::PackageMalformed { .. } => code!("package-malformed"),
             CliError::Lints { .. } => code!("lints"),
             CliError::Build(error) => error.code(),
             CliError::Host(error) => error.code(),
@@ -66,7 +69,9 @@ impl Diagnostic for CliError {
 
     fn args(&self) -> Vec<(&str, Arg)> {
         match self {
-            CliError::ExposeMalformed { value } | CliError::LanguageMalformed { value } => {
+            CliError::ExposeMalformed { value }
+            | CliError::LanguageMalformed { value }
+            | CliError::PackageMalformed { value } => {
                 vec![("value", value.as_str().into())]
             }
             CliError::Lints { config, count } => vec![
@@ -116,6 +121,7 @@ impl ExitClass for CliError {
         match self {
             CliError::ExposeMalformed { .. }
             | CliError::LanguageMalformed { .. }
+            | CliError::PackageMalformed { .. }
             | CliError::ProbeNotListed { .. }
             | CliError::ProbeNoInput { .. } => Exit::REFUSED,
             CliError::Lints { .. } => Exit::FATAL_FINDINGS,
@@ -141,7 +147,9 @@ fn asks_in_vain(error: &BuildError) -> bool {
             | BuildError::Codegen(
                 CodegenError::App(AppError::Refused { .. } | AppError::DomainPath { .. })
                     | CodegenError::Use(
-                        UseError::PythonNoAggregate { .. } | UseError::PythonUnsendable { .. }
+                        UseError::NoDomainPath { .. }
+                            | UseError::PythonNoAggregate { .. }
+                            | UseError::PythonUnsendable { .. }
                     )
             )
     )

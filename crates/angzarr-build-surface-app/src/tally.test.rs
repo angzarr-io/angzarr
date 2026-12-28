@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use super::*;
 use crate::adapters;
-use crate::domain::{Deposited, Open, Opened};
+use crate::domain::surface::v1::{Deposited, Open, Opened};
 use crate::fixtures::*;
 
 /// One registry holds the generated components (`register()`) and the

@@ -3,4 +3,5 @@
 
 mod client;
 mod compiled;
+mod emits;
 mod undeclared_send;

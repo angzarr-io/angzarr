@@ -7,7 +7,7 @@ use angzarr_embedded::Registry;
 use angzarr_embedded::angzarr_router::page_event;
 
 use crate::adapters;
-use crate::domain::*;
+use crate::domain::surface::v1::*;
 use crate::fixtures::*;
 
 /// Why (C-0861): SwitchOn can come back to nobody, so its policy is written

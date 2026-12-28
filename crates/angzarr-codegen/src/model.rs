@@ -190,6 +190,20 @@ impl Component {
         input.message.package_name() == self.marker.package_name()
     }
 
+    /// Whether `message` is a command or a fact it takes.
+    pub fn takes(&self, message: &MessageDescriptor) -> bool {
+        self.inputs.iter().any(|input| input.message == *message)
+    }
+
+    /// An aggregate's events that another package declares.
+    pub fn events_elsewhere(&self) -> impl Iterator<Item = &MessageDescriptor> {
+        let own = self.marker.package_name();
+        let events = self.events.iter();
+        events.filter(move |event| {
+            self.kind == ComponentKind::Aggregate && event.package_name() != own
+        })
+    }
+
     /// Whether its Sends names a delete.
     pub fn deletes(&self) -> bool {
         self.sends.iter().any(|sent| sent == DELETE_STREAM)
@@ -283,10 +297,10 @@ pub(crate) struct Package {
     /// Each component's interface the package's layer declares, with what it is
     /// over, as source, after the component's marker.
     pub interfaces: Vec<(String, String)>,
-    /// The states this package declares of components marked in another
-    /// (decision 14.170): domain types of this layer, which their
-    /// components' layers name at its path.
-    pub states: Vec<MessageDescriptor>,
+    /// The states (decision 14.170) and the events this package declares of
+    /// aggregates marked in another: domain types of this layer, which their
+    /// aggregates' layers name at its path.
+    pub kept_elsewhere: Vec<MessageDescriptor>,
     /// The facts this package declares that any aggregate may take
     /// (component-options.md section 7): domain types of this layer, which the
     /// layers of the aggregates that take them name at its path.
@@ -338,18 +352,23 @@ impl Package {
 
 impl Package {
     /// The facts of other packages that this one's aggregates take
-    /// ([`Component::at_home`]), each once: its layer names them as its own.
+    /// ([`Component::at_home`]) and the events of other packages that they
+    /// record, each once: its layer names them as its own.
     pub(crate) fn taken_from_elsewhere(&self) -> impl Iterator<Item = &MessageDescriptor> {
         let mut seen = BTreeSet::new();
         (self.components.iter())
-            .flat_map(|c| c.inputs.iter().filter(|input| !c.at_home(input)))
-            .map(|input| &input.message)
+            .flat_map(|c| {
+                let taken = c.inputs.iter().filter(|input| !c.at_home(input));
+                taken
+                    .map(|input| &input.message)
+                    .chain(c.events_elsewhere())
+            })
             .filter(move |message| seen.insert(message.full_name().to_string()))
     }
 
     /// Each type of another package a message of this one holds, as the
     /// holding message's full name and the other package, in order; and each
-    /// fact of another package its aggregates take.
+    /// fact or event of another package its aggregates take or record.
     pub(crate) fn foreign(&self) -> Vec<(String, String)> {
         let mut foreign: Vec<(String, String)> = (self.taken_from_elsewhere())
             .map(|m| (m.full_name().to_string(), m.package_name().to_string()))
@@ -408,7 +427,9 @@ pub(crate) fn refuse_taken(names: &[(String, String)]) -> Result<(), ProtoError>
 /// emits, and an aggregate none of another package's fact it takes: those are
 /// generated with the files that declare them, here or, for a reference, in
 /// their own generation. A projector's or a reactor's event of its own package is its
-/// layer's, as that package's one layer holds every type of it.
+/// layer's, as that package's one layer holds every type of it. A package that
+/// declares no component has every type that `files` declare of it, since who
+/// uses them may be generated elsewhere, and reads them there.
 pub(crate) fn build_markup(
     descriptor_set: &[u8],
     files: &[&str],
@@ -449,6 +470,15 @@ pub(crate) fn build_markup(
         (packages.entry(fact.package_name().to_string()).or_default())
             .shared_facts
             .push(fact);
+    }
+    for (package, declared) in types_alone(&pool, descriptor_set, files)? {
+        hold(&mut packages, declared.clone());
+        let kept = &mut packages.entry(package.clone()).or_default().kept_elsewhere;
+        // One of another package that these hold is that package's.
+        let own = |message: &MessageDescriptor| message.package_name() == package;
+        for message in declared.messages.into_iter().filter(own) {
+            add(kept, message);
+        }
     }
     for package in packages.values() {
         let names = package.names();
@@ -549,11 +579,44 @@ pub(crate) fn id_parts(message: &MessageDescriptor) -> Vec<u32> {
     parts.unwrap_or_default()
 }
 
+/// What `files` declare of each package with none of `components`, those of the
+/// whole descriptor set: every message and enum, and what they reach.
+fn types_alone(
+    components: &[Component],
+    descriptor_set: &[u8],
+    files: &[&str],
+) -> Result<BTreeMap<String, Reach>, CodegenError> {
+    let pool = decode(descriptor_set)?;
+    let mut declared: BTreeMap<String, Reach> = BTreeMap::new();
+    for file in files.iter().filter_map(|file| pool.get_file_by_name(file)) {
+        let package = file.package_name();
+        if (components.iter()).any(|c| c.marker.package_name() == package) {
+            continue;
+        }
+        let reach = declared.entry(package.to_string()).or_default();
+        for message in file.messages() {
+            reach.message(&message)?;
+        }
+        for e in file.enums() {
+            reach.enumeration(&e)?;
+        }
+    }
+    Ok(declared)
+}
+
 /// Every marked-up component of every file in the descriptor set, so a
 /// scaffold finds the owners of a policy's aggregates declared outside the
 /// files it scaffolds.
 pub(crate) fn pool_components(descriptor_set: &[u8]) -> Result<Vec<Component>, CodegenError> {
     declare(descriptor_set, None)
+}
+
+/// `message` added to `held`, unless one of its name is there: the descriptors of one
+/// message read from the set twice are not equal.
+fn add(held: &mut Vec<MessageDescriptor>, message: MessageDescriptor) {
+    if !held.iter().any(|m| m.full_name() == message.full_name()) {
+        held.push(message);
+    }
 }
 
 /// Every type `reach` found, held by its own package's layer.
@@ -562,13 +625,15 @@ fn hold(packages: &mut BTreeMap<String, Package>, reach: Reach) {
         let package = packages
             .entry(message.package_name().to_string())
             .or_default();
-        if !package.messages.contains(&message) {
-            package.messages.push(message);
-        }
+        add(&mut package.messages, message);
     }
     for e in reach.enums {
         let package = packages.entry(e.package_name().to_string()).or_default();
-        if !package.enums.contains(&e) {
+        if !package
+            .enums
+            .iter()
+            .any(|held| held.full_name() == e.full_name())
+        {
             package.enums.push(e);
         }
     }
@@ -587,14 +652,13 @@ fn packages(
             reach.message(&root)?;
         }
         hold(&mut packages, reach);
-        if let Some(state) = (component.state.as_ref())
-            .filter(|state| state.package_name() != component.marker.package_name())
-        {
-            let states = &mut (packages.entry(state.package_name().to_string()))
-                .or_default()
-                .states;
-            if !states.contains(state) {
-                states.push(state.clone());
+        let state = (component.state.iter())
+            .filter(|state| state.package_name() != component.marker.package_name());
+        for kept in state.chain(component.events_elsewhere()) {
+            let package = packages.entry(kept.package_name().to_string());
+            let others = &mut package.or_default().kept_elsewhere;
+            if !others.contains(kept) {
+                others.push(kept.clone());
             }
         }
         packages
@@ -665,7 +729,7 @@ fn declare(descriptor_set: &[u8], files: Option<&[&str]>) -> Result<Vec<Componen
 }
 
 /// The messages and enums reachable from a component's roots.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Reach {
     seen: BTreeSet<String>,
     messages: Vec<MessageDescriptor>,

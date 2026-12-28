@@ -1,0 +1,11 @@
+syntax = "proto3";
+
+// Types alone that hold another package's: that they compile is what is tested.
+package surface.parts.v1;
+
+import "surface/units/v1/units.proto";
+
+message Price {
+  surface.units.v1.Money each = 1;
+  repeated surface.units.v1.Money rebates = 2;
+}

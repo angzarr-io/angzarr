@@ -294,7 +294,7 @@ impl Registry {
     /// `CommandHandlerService` (an `AggregateDispatch` built by hand, or a handler in
     /// another process behind one), described by `descriptor`, its
     /// generated `ComponentDescriptor` (decision 14.42: angzarr-build's
-    /// `angzarr-descriptors.rs`, or the one a child answers `Describe`
+    /// `descriptors::DESCRIPTORS`, or the one a child answers `Describe`
     /// with). The kernel knows only what the descriptor says: its state's
     /// descriptor and its rules version, which its events are stamped
     /// with. Refused as [`validate_descriptor`](super::validate_descriptor)

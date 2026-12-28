@@ -1,7 +1,7 @@
 //! DefaultOrder: an order, placed as often as its customer places one, on
 //! which what was booked, was short and was labelled for it is recorded.
 
-use crate::domain::*;
+use crate::domain::surface::v1::*;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DefaultOrder;

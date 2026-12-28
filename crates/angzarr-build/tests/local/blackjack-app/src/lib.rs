@@ -4,18 +4,9 @@
 //! and all: written into this directory by tests/local.rs before it builds,
 //! never committed. The point is that what is generated and what is
 //! scaffolded compile against angzarr-embedded and angzarr-router.
-
-pub mod wire {
-    include!(concat!(env!("OUT_DIR"), "/io.angzarr.examples.v1.rs"));
-}
-pub mod domain {
-    include!(concat!(
-        env!("OUT_DIR"),
-        "/io.angzarr.examples.v1.domain.rs"
-    ));
-}
-include!(concat!(env!("OUT_DIR"), "/angzarr-adapters.rs"));
-include!(concat!(env!("OUT_DIR"), "/angzarr-register.rs"));
+// What `angzarr_embedded::include_generated!()` writes, which the pinned
+// angzarr-embedded does not have.
+include!(concat!(env!("OUT_DIR"), "/angzarr.rs"));
 
 pub mod default_buy_in_aggregate;
 pub mod default_buy_in_table_policy;

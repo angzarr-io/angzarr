@@ -5,7 +5,7 @@
 
 use angzarr_embedded::Timestamp;
 
-use crate::domain::*;
+use crate::domain::surface::v1::*;
 
 /// The balance at which a wallet is rewarded, once.
 pub const REWARD_AT: i64 = 100;
@@ -178,9 +178,7 @@ impl Wallet for DefaultWallet {
     ) -> Result<SweepEmits<Self>, Failed<WalletRefused>> {
         positive(cmd.chunk)?;
         let pieces = self.ledger.pieces(cmd.chunk).into_iter();
-        Ok(pieces.fold(SweepEmits::none(), |emits, cents| {
-            emits.and(Withdrew { cents })
-        }))
+        Ok(pieces.map(|cents| Withdrew { cents }).collect())
     }
 
     /// One event or none: closing a closed wallet is nothing.

@@ -543,15 +543,66 @@ fn test_markup_domain_maps_a_map_field_without_a_type_for_its_entry() {
     assert!(!names.iter().any(|n| n.ends_with("Entry")), "{names:?}");
 }
 
+/// Why: types that several crates use are generated once, in a crate that declares no
+/// component: nothing there reaches them, and each that is missing would be written
+/// again, another type, wherever it is used. The layer has what a message's user needs
+/// and nothing that a handler does, so a crate that imports two layers has one `Bug`.
+// @spec GEN-DECLARE-001
 #[test]
-fn test_markup_domain_without_a_component_generates_nothing() {
-    let generated = markup_domain(
-        &descriptors(&["io/angzarr/v1/options.proto"]),
-        &["io/angzarr/v1/options.proto"],
-        &[],
-    )
-    .unwrap();
-    assert_eq!(generated, Vec::new());
+fn test_a_package_of_types_alone_has_every_type_of_it() {
+    let files = &["words/v1/words.proto"];
+    let source = r#"syntax = "proto3";
+        package words.v1;
+        message Name { string text = 1; Tone tone = 2; }
+        message Place { oneof at { string city = 1; Name named = 2; } }
+        enum Tone { TONE_UNSPECIFIED = 0; TONE_LOUD = 1; }
+        enum Unused { UNUSED_UNSPECIFIED = 0; UNUSED_ONE = 1; }"#;
+    let set = common::descriptors_of(&[(files[0], source)], files);
+    let layers = markup_domain(&set, files, &[("words.v1", "crate::wire")]).unwrap();
+    let packages: Vec<&str> = layers.iter().map(|layer| layer.package.as_str()).collect();
+    assert_eq!(packages, ["words.v1"]);
+    let layer = squash(&layers[0].source);
+    for has in [
+        "pubstructName{",
+        "pubstructPlace{",
+        "pubenumTone{",
+        "pubenumUnused{",
+        "markup::DomainMessageforName{",
+        "markup::DomainMessageforPlace{",
+    ] {
+        assert_eq!(layer.matches(has).count(), 1, "{has}: {layer}");
+    }
+    assert!(
+        !layer.contains("Bug") && !layer.contains("Failed"),
+        "{layer}"
+    );
+}
+
+/// Why: a type has one layer, its own package's. A package of types alone that wrote
+/// what another's message needs would do it for a type that is not there, and not
+/// compile (surface-app's `parts` and `units` are compiled).
+// @spec GEN-DECLARE-001
+#[test]
+fn test_a_package_of_types_alone_has_nothing_of_the_types_that_it_holds() {
+    let units = r#"syntax = "proto3"; package units.v1; message Money { int64 cents = 1; }"#;
+    let parts = r#"syntax = "proto3"; package parts.v1; import "units/v1/units.proto";
+        message Price { units.v1.Money each = 1; }"#;
+    let files = &["parts/v1/parts.proto", "units/v1/units.proto"];
+    let set = common::descriptors_of(&[(files[0], parts), (files[1], units)], files);
+    let wire = [
+        ("parts.v1", "crate::wire::parts"),
+        ("units.v1", "crate::wire::units"),
+    ];
+    let domain = [
+        ("parts.v1", "crate::domain::parts"),
+        ("units.v1", "crate::domain::units"),
+    ];
+    let layers = markup_domain_with(&set, files, &wire, &domain).unwrap();
+    let mut both = layers.iter().map(|layer| squash(&layer.source));
+    let (parts, units) = (both.next().unwrap(), both.next().unwrap());
+    assert!(parts.contains("DomainMessageforPrice{"), "{parts}");
+    assert!(!parts.contains("DomainMessageforMoney{"), "{parts}");
+    assert!(units.contains("DomainMessageforMoney{"), "{units}");
 }
 
 #[test]
@@ -674,7 +725,7 @@ fn test_every_entry_point_taking_rust_paths_refuses_one_that_does_not_parse() {
             "register_with",
             register_with(&set, &[SHOP], &[], "1.0.0", bad).err(),
         ),
-        ("policies", policies(&set, &[SHOP], bad, "1.0.0").err()),
+        ("policies", policies(&set, &[SHOP], bad, &[], "1.0.0").err()),
     ];
     for (entry, refused) in refusals {
         let refused = refused.unwrap_or_else(|| panic!("{entry}: generated"));

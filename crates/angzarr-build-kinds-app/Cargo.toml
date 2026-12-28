@@ -28,10 +28,6 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 angzarr-build.workspace = true
 # The spec's protos (angzarr's options.proto), at the workspace's one pin.
 angzarr-project.workspace = true
-# The filesystem seam (rust-support) the build writes the components' names
-# through, and the host's syscalls and file modes it is made with.
-file-system.workspace = true
-os.workspace = true
 
 [lints]
 workspace = true

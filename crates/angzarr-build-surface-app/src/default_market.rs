@@ -1,6 +1,6 @@
 //! DefaultMarket: a market that takes every delivery and every sale.
 
-use crate::domain::*;
+use crate::domain::surface::v1::*;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DefaultMarket;

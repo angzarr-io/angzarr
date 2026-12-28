@@ -12,6 +12,8 @@ authors = ["Benjamin Abbitt"]
 license = "Apache-2.0 OR BSD-3-Clause"
 publish = false
 rust-version = "1.96"
+# Cargo hands its protos to the build scripts of the crates that depend on it.
+links = "angzarr_scheduler_shop_app"
 
 [dependencies]
 angzarr-embedded = { path = "../angzarr-embedded" }
