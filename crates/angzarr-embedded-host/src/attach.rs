@@ -38,6 +38,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use angzarr_coordinator::angzarr_coordinator_base::DiagnosticToWire;
+use angzarr_coordinator_grpc::Keepalive;
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_embedded::{Backoff, Misconfigured, SignedDuration, Spawn, Time, TimeLimit};
 use angzarr_proto::v1::{self as pb, component_descriptor::Kind, RuntimeCondition};
@@ -87,10 +88,9 @@ impl Place {
         Place(At::Socket(path.into()))
     }
 
-    /// At `endpoint`'s address, over TCP, with whatever the endpoint sets: TLS,
-    /// and how soon a machine that vanished is noticed
-    /// (angzarr-coordinator-grpc's `Keepalive`; without it, never while nothing
-    /// is sent).
+    /// At `endpoint`'s address, over TCP, with whatever the endpoint sets, TLS for
+    /// one; how soon a machine that vanished is noticed is
+    /// [`Attach::keepalive`]'s. A host name is looked up at each dial.
     pub fn address(endpoint: Endpoint) -> Place {
         Place(At::Address(Box::new(endpoint)))
     }
@@ -115,6 +115,7 @@ pub struct Attach {
     spawn: Option<Arc<dyn Spawn>>,
     call_within: Duration,
     retry: Backoff,
+    keepalive: Keepalive,
     observer: Observer,
     conditions: RuntimeConditions,
 }
@@ -130,6 +131,7 @@ impl Attach {
             spawn: None,
             call_within: CALL_WITHIN,
             retry: RETRY,
+            keepalive: Keepalive::default(),
             observer: unobserved(),
             conditions,
         }
@@ -156,6 +158,14 @@ impl Attach {
     /// alert.
     pub fn retry_on(mut self, backoff: Backoff) -> Attach {
         self.retry = backoff;
+        self
+    }
+
+    /// How soon a machine that vanished is noticed while it is called, over TCP:
+    /// about a minute until given, whatever pings the endpoint was set to. A Unix
+    /// socket's process is of this machine, which closes its connection.
+    pub fn keepalive(mut self, keepalive: Keepalive) -> Attach {
+        self.keepalive = keepalive;
         self
     }
 
@@ -189,10 +199,14 @@ impl Attach {
                 Arc::new(TokioSpawn::new(runtime.map_err(|_| HostError::NoRuntime)?))
             }
         };
+        let place = match self.place.0 {
+            At::Address(endpoint) => Place::address(self.keepalive.on(*endpoint)),
+            socket => Place(socket),
+        };
         let link = Arc::new(Link::default());
         let keeper = Keeper {
             component: self.component.clone(),
-            place: self.place,
+            place,
             clock: Clock::of(Arc::clone(&self.time)),
             time: Arc::clone(&self.time),
             spawn: Arc::clone(&spawn),
@@ -300,7 +314,7 @@ impl Keeper {
         0
     }
 
-    /// The process dialled and asked, all within the limit of a call: a channel
+    /// The process dialled and asked, each within the limit of a call: a channel
     /// of that one connection, the connection's end, and the descriptor.
     async fn described(&self) -> Result<(Channel, Ended, pb::ComponentDescriptor), HostError> {
         let unreached = |ext_err_txt| HostError::DescribeUnreached {

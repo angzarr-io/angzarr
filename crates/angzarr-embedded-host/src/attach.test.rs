@@ -580,6 +580,57 @@ async fn a_slow_description_is_waited_for_and_then_asked_again() {
     assert!(host.handler("order").is_some());
 }
 
+/// What stands between a coordinator and `to`, and can go silent: from then on it
+/// carries nothing either way and says nothing, as a network does whose other
+/// machine has vanished.
+async fn silenced(to: SocketAddr) -> (SocketAddr, Arc<Semaphore>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await;
+    let listener = listener.expect("bound");
+    let at = listener.local_addr().expect("an address");
+    let silence = Arc::new(Semaphore::new(0));
+    let falls = Arc::clone(&silence);
+    tokio::spawn(async move {
+        let (mut near, _) = listener.accept().await.expect("accepted");
+        let mut far = tokio::net::TcpStream::connect(to).await.expect("reached");
+        tokio::select! {
+            _ = tokio::io::copy_bidirectional(&mut near, &mut far) => {}
+            _ = falls.acquire() => std::future::pending().await,
+        }
+    });
+    (at, silence)
+}
+
+/// A machine that vanishes while it is called is noticed after about a minute, with
+/// nothing set: its component is withdrawn, and dialled anew.
+///
+/// Why: nothing closes such a connection. Every call on it would run out its time,
+/// and the component stay ready, for ever.
+#[tokio::test]
+async fn a_machine_that_vanished_is_noticed_by_itself() {
+    let process = Process::describing(orders("1.4.2", owning("order")), None, None);
+    let (at, silence) = silenced(process.at.expect("on a port")).await;
+    let endpoint = Endpoint::from_shared(format!("http://{at}")).expect("an address");
+    let attach = Host::attach("orders", Place::address(endpoint), ManualClock::new());
+    let (attach, mut told) = observed(attach);
+    let host = attach.start().await.expect("attached");
+    assert_eq!(told.next().await, "published");
+    silence.add_permits(1);
+    tokio::task::yield_now().await;
+
+    // tokio's clock goes on by itself while nothing is to be done: to the ping,
+    // then to the end of its time.
+    tokio::time::pause();
+    let began = tokio::time::Instant::now();
+    let call = tokio::spawn(async move { commanded(&host).await });
+    let withdrawn = tokio::time::timeout(Duration::from_secs(600), told.0.recv()).await;
+    let withdrawn = withdrawn.expect("noticed").expect("still observed");
+    assert_eq!(withdrawn, "withdrawn");
+    let after = began.elapsed().as_secs();
+    assert!((45..=61).contains(&after), "after {after} s");
+    let failed = call.await.expect("ran").expect_err("cut off");
+    assert!(crate::is_retryable(&failed), "{failed:?}");
+}
+
 /// Every task is the host's: with a spawner of its own given, none runs on the
 /// runtime that the start is awaited on.
 #[test]

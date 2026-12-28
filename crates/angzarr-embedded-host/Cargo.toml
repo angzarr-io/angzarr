@@ -37,6 +37,9 @@ angzarr-coordinator = { path = "../angzarr-coordinator", default-features = fals
 coded-diagnostic = { workspace = true }
 # The store `run` opens: SQLite, at the config's [store] path or in memory.
 angzarr-store-sqlite = { path = "../angzarr-store-sqlite" }
+# `Keepalive`: the pings by which a business process of another machine is found to
+# have vanished.
+angzarr-coordinator-grpc = { path = "../angzarr-coordinator-grpc" }
 # The host's filesystem, which every file `run` and a `Host` touch is on
 # (`Fs`, rust-support's seam), and the system calls the host makes it with:
 # both re-exported, so an application makes one of the same crates.
@@ -109,7 +112,6 @@ file-system = { workspace = true, features = ["test-support"] }
 # library (a dev-dependency cycle Cargo allows), so the served App is that
 # build's, named through its re-export.
 angzarr-coordinator = { path = "../angzarr-coordinator" }
-angzarr-coordinator-grpc = { path = "../angzarr-coordinator-grpc" }
 angzarr-embedded-serve = { path = "../angzarr-embedded-serve" }
 # The benchmark harness (benches/embedded): criterion measures command
 # latency, write throughput and rehydration over a file-backed SQLite store.
