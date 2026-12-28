@@ -24,7 +24,7 @@ use angzarr_embedded::{
 };
 use angzarr_ports::faulty::{At, Fault, FaultyStore};
 use angzarr_proto_transport_distributed::v1 as wire;
-use tokio::sync::{Notify, Semaphore};
+use tokio::sync::Notify;
 
 use super::door_tests::{
     applied, events, gated, goes_on, limited, open, order, over, seconds, sent, turned,
@@ -297,86 +297,20 @@ impl Publishes for Away {
     }
 }
 
-/// Why (C-1125): between the write and its answer the event goes to the host's
-/// broker, which may be away. The caller is not held by it past the stop, nor
-/// told that nothing ran.
+/// Why: what is recorded goes to the host's broker by itself. One that is away has
+/// no caller wait, nor takes anyone's place at the door, and a stop is not held by it.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_stop_ends_a_publish_and_the_caller_is_told_that_its_command_is_recorded() {
-    let clock = ManualClock::new();
-    let retry = OnRetryable {
-        max_retries: 0,
-        ..OnRetryable::default()
-    };
-    let app = over(
-        Arc::new(MemoryStore::new()),
-        gated(&[("order", &open())]),
-        &clock,
-    );
-    let app = app.publish_to(Arc::new(Away)).on_retryable(retry).start();
-    let app = Arc::new(app.await.expect("the app starts"));
-    let mut call = Box::pin(app.handle(order(1)));
-    while events(&app, &cover("order", 1)).await == 0 {
-        assert!(goes_on(&mut call).await);
-    }
-    app.shutdown(Duration::ZERO).await;
-    let told = tokio::time::timeout(SAFETY_NET, call).await;
-    applied(told.expect("it is answered"));
-}
-
-/// A broker that takes nothing until the test lets it.
-struct Held {
-    open: Semaphore,
-    taken: Mutex<Vec<u64>>,
-}
-
-impl Publishes for Held {
-    fn publish_committed<'a>(
-        &'a self,
-        _: &'a Cover,
-        pages: &'a [EventPage],
-    ) -> BoxFuture<'a, Result<(), Box<dyn PublishFailure + 'a>>> {
-        Box::pin(async {
-            self.open.acquire().await.expect("open").forget();
-            let sequences = pages.iter().map(|page| page.plain_sequence());
-            self.taken.lock().unwrap().extend(sequences);
-            Ok(())
-        })
-    }
-}
-
-/// Why: what is recorded is published whoever waits for it, and a broker that is
-/// slow with an event whose caller left has no other caller turned away. A stop
-/// serves it as any call under way.
-#[tokio::test(flavor = "multi_thread")]
-async fn what_a_caller_that_left_recorded_is_published_and_takes_nobodys_place() {
-    let clock = ManualClock::new();
-    let broker = Arc::new(Held {
-        open: Semaphore::new(0),
-        taken: Mutex::default(),
-    });
+async fn a_broker_that_is_away_holds_neither_a_caller_nor_the_stop() {
     let registry = gated(&[("order", &open())]);
-    let app = over(Arc::new(MemoryStore::new()), registry, &clock);
-    let app = app
-        .publish_to(broker.clone())
+    let app = over(Arc::new(MemoryStore::new()), registry, &ManualClock::new())
+        .publish_to(Arc::new(Away))
         .calls_at_once(NonZeroUsize::MIN);
     let app = Arc::new(app.start().await.expect("the app starts"));
-    let mut left = Box::pin(app.handle(order(1)));
-    while events(&app, &cover("order", 1)).await == 0 {
-        assert!(goes_on(&mut left).await);
+    for command in [order(1), order(2)] {
+        applied(told(sent(&app, command)).await);
     }
-    drop(left);
-    let second = sent(&app, book("order", 2, 2, MEET));
-    while events(&app, &cover("order", 2)).await == 0 {
-        assert!(!second.is_finished(), "it is not turned away");
-        tokio::task::yield_now().await;
-    }
-    let mut stop = Box::pin(app.shutdown(seconds(10)));
-    assert!(goes_on(&mut stop).await);
-    broker.open.add_permits(2);
-    applied(told(second).await);
-    stop.await;
-    assert_eq!(*broker.taken.lock().unwrap(), [0, 0], "both");
-    assert_eq!(clock.elapsed(), Duration::ZERO);
+    let stopped = tokio::time::timeout(SAFETY_NET, app.shutdown(Duration::ZERO)).await;
+    stopped.expect("it stops");
 }
 
 /// Why: a page that its reader closed waits for nothing any more. Its place at
@@ -562,20 +496,6 @@ async fn a_call_whose_destructor_panics_as_it_is_given_up_has_crashed() {
     assert!(why.contains("ANGZARR_REASON_HANDLER_PANICKED"), "{why}");
 }
 
-/// A broker that says it is asked, and never answers.
-struct Asked(Arc<Notify>);
-
-impl Publishes for Asked {
-    fn publish_committed<'a>(
-        &'a self,
-        _: &'a Cover,
-        _: &'a [EventPage],
-    ) -> BoxFuture<'a, Result<(), Box<dyn PublishFailure + 'a>>> {
-        self.0.notify_one();
-        Box::pin(std::future::pending())
-    }
-}
-
 /// Why (C-1125): a projector that angzarr suspended needs an operator, and one
 /// that a stop cut needs the call sent again. A call that comes to its wait only
 /// once the handlers have ended is told which it was.
@@ -602,39 +522,6 @@ async fn a_projector_that_a_stop_cut_says_so_to_a_call_that_was_in_its_write() {
     assert_eq!(recorded, 1);
     unheard(&results[0]);
     stop.await;
-}
-
-/// Why: as above, of a call that was in its publish.
-#[tokio::test(flavor = "multi_thread")]
-async fn a_projector_that_a_stop_cut_says_so_to_a_call_that_was_in_its_publish() {
-    let clock = ManualClock::new();
-    let (gate, asked) = (Arc::<Gate>::default(), Arc::<Notify>::default());
-    let retry = OnRetryable {
-        max_retries: 0,
-        ..OnRetryable::default()
-    };
-    let registry = viewed(&[("view", &gate)]);
-    let app = over(Arc::new(MemoryStore::new()), registry, &clock)
-        .publish_to(Arc::new(Asked(Arc::clone(&asked))))
-        .on_retryable(retry);
-    let app = Arc::new(app.start().await.expect("the app starts"));
-    let mut call = Box::pin(waiting(&app, 1, &["view"]));
-    let publishes = async {
-        while tokio::time::timeout(Duration::ZERO, asked.notified())
-            .await
-            .is_err()
-        {
-            assert!(goes_on(&mut call).await);
-        }
-    };
-    let publishes = tokio::time::timeout(SAFETY_NET, publishes).await;
-    publishes.expect("it publishes");
-    app.shutdown(Duration::ZERO).await;
-    let answered = tokio::time::timeout(SAFETY_NET, call).await;
-    let (_, recorded, results) = accepted(answered.expect("it is answered"));
-    assert_eq!(recorded, 1);
-    unheard(&results[0]);
-    gate.let_go(usize::MAX);
 }
 
 /// Logic that says it is asked, and waits for ever on something whose destructor
@@ -830,35 +717,31 @@ async fn a_store_that_opens_late_closes_no_other_before_the_stop_does() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_caller_waits_for_no_event_that_came_after_its_own() {
     for asks_first in [false, true] {
-        let (clock, gate) = (ManualClock::new(), Arc::<Gate>::default());
-        let broker = Arc::new(Held {
-            open: Semaphore::new(0),
-            taken: Mutex::default(),
-        });
-        let registry = viewed(&[("view", &gate)]);
-        let app = over(Arc::new(MemoryStore::new()), registry, &clock)
-            .publish_to(broker.clone())
-            .logic_without_limit();
-        let app = Arc::new(app.start().await.expect("the app starts"));
+        let gate = Arc::<Gate>::default();
+        let store = Arc::new(FaultyStore::new(MemoryStore::new()));
+        let app = over(
+            Arc::clone(&store),
+            viewed(&[("view", &gate)]),
+            &ManualClock::new(),
+        );
+        let app = app.logic_without_limit().start().await;
+        let app = Arc::new(app.expect("the app starts"));
+        let written = Arc::<Notify>::default();
+        if !asks_first {
+            let until = Arc::clone(&written);
+            store.answer_late(async move { until.notified().await });
+        }
+        // In one turn it is recorded, and at its wait or its store's late answer.
         let mut call = Box::pin(waiting(&app, 1, &["view"]));
-        // In one turn it is recorded, and at the broker.
         assert!(goes_on(&mut call).await);
         gate.came(1);
         let later = sent(&app, order(2));
         while events(&app, &cover("order", 1)).await < 2 {
             tokio::task::yield_now().await;
         }
-        if asks_first {
-            broker.open.add_permits(2);
-            // Until it is done with the broker, and at its wait.
-            while broker.taken.lock().unwrap().is_empty() {
-                assert!(goes_on(&mut call).await);
-            }
-            assert!(goes_on(&mut call).await);
-        }
         gate.let_go(1);
         gate.came(2);
-        broker.open.add_permits(2);
+        written.notify_one();
         // The projector's gate opens by itself at the net's end.
         let answered = tokio::time::timeout(SAFETY_NET / 2, call).await;
         let (_, _, results) = accepted(answered.expect("it does not wait"));

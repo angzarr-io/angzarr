@@ -37,12 +37,12 @@ fn a_recorder_keeps_every_measure_and_counts_per_type_pair() {
     );
 }
 
-/// Why: a publish given up is never dead-lettered, and what it carried
-/// reaches a subscriber late, so its count is what shows a broker
-/// refusing (the owner's ruling): a test reads it back per
+/// Why: an event that a broker does not take is never dead-lettered, and its
+/// handlers have it late, so the count of failed tries is what shows how the
+/// broker is doing: a test reads it back per
 /// aggregate and reason, and another pair's count is not it.
 #[test]
-fn a_recorder_counts_each_publish_given_up_per_aggregate_and_reason() {
+fn a_recorder_counts_each_failed_publish_per_aggregate_and_reason() {
     let recorder = Recorder::new();
     recorder.publish_failed("order", "angzarr-bus-nats-publish");
     recorder.publish_failed("order", "angzarr-bus-nats-publish");
@@ -263,12 +263,12 @@ mod opentelemetry_api {
         );
     }
 
-    /// Why: an operator alerts on publishes given up by the documented
+    /// Why: an operator alerts on failed publishes by the documented
     /// counter and its attributes (the aggregate, the broker's code),
-    /// whatever exporter the application installs; one publish given up is
+    /// whatever exporter the application installs; one failed try is
     /// one count.
     #[test]
-    fn opentelemetry_counts_a_publish_given_up_under_the_documented_name() {
+    fn opentelemetry_counts_a_failed_publish_under_the_documented_name() {
         let taking = Taking::default();
         let metrics = OpenTelemetry::new(&Meter::new(Arc::new(taking.clone())));
         metrics.publish_failed("order", "angzarr-bus-nats-publish");
@@ -313,10 +313,10 @@ mod opentelemetry_api {
     }
 
     /// Why: the kernel's default measures through the global provider, so
-    /// a publish given up must reach the provider the application
+    /// a failed publish must reach the provider the application
     /// installed, under the same name.
     #[test]
-    fn the_global_default_counts_a_publish_given_up_through_the_installed_provider() {
+    fn the_global_default_counts_a_failed_publish_through_the_installed_provider() {
         let taking = Taking::default();
         let _held = global_provider();
         opentelemetry::global::set_meter_provider(taking.clone());

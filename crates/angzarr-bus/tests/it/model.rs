@@ -46,6 +46,8 @@ pub enum Flaw {
     DropsDamaged,
     DamagedAsNotice,
     DamagedIsNameless,
+    /// An event that is announced is told as if it came whole.
+    AnnouncedAsWhole,
     /// It lets no more than a thousand messages wait.
     SmallWindow,
     /// It drops a message at its twentieth delivery.
@@ -291,6 +293,9 @@ impl Copy {
         };
         match page {
             Some(_) if hollow => Some(notice(Vec::new())),
+            Some(page) if page.body.is_none() && !has(Flaw::AnnouncedAsWhole) => {
+                Some(notice(Vec::new()))
+            }
             Some(page) => Some(notice(vec![page])),
             None if has(Flaw::DropsDamaged) => {
                 state.messages.remove(&number);

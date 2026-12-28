@@ -520,6 +520,7 @@ macro_rules! bus_contract {
             a_suspended_streams_event_is_handled_once_it_goes_on,
             streams_that_are_held_leave_room_for_another,
             each_message_of_an_event_that_came_doubled_is_answered,
+            an_event_that_is_announced_is_handled_as_the_store_has_it,
             a_damaged_copy_fails_nothing_and_its_event_comes_with_the_next,
             a_copy_given_a_later_event_first_handles_the_one_another_is_at,
             an_event_that_failed_in_one_copy_and_was_handled_by_another_leaves_no_letter,

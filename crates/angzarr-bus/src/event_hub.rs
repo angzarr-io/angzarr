@@ -150,6 +150,7 @@
 //!
 //! [sequential convoy]: https://github.com/angzarr-io/angzarr/blob/main/docs/prior-art.md#sequential-convoy
 
+mod any_feed;
 mod events;
 mod feed;
 mod key;
@@ -158,8 +159,6 @@ mod publisher;
 mod reader;
 mod roots;
 
-use std::any::TypeId;
-use std::convert::Infallible;
 use std::future::Future;
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -178,6 +177,7 @@ use crate::{RetryPolicy, StopHandle};
 /// Why a store fails the hub that does not hold the event to be handed next.
 const MISSING: &str = coded_diagnostic::code!("predecessor-missing");
 
+pub use any_feed::{AnyFeed, AnyTicket, Feeds};
 pub use events::Events;
 pub use feed::{Answer, Brought, Feed, Notice, Prefetch, Unreadable};
 pub use key::StreamKey;
@@ -206,6 +206,18 @@ pub trait Handler: MaybeSend + MaybeSync + 'static {
     /// that is kept, at every turn. Nothing tells of its end: the stream is
     /// read again with its next event, or when somebody asks for it.
     fn paused<'a>(&'a self, stream: &'a StreamKey) -> BoxFuture<'a, Result<bool, StoreError>>;
+
+    /// The hub was told that `stream` is deleted, by its event at `at`, and the handler,
+    /// paused on it at `position`, is not handed that. What it keeps of the events
+    /// before is to go all the same, where no store does that for it. By default nothing.
+    fn deleted<'a>(
+        &'a self,
+        stream: &'a StreamKey,
+        (position, at): (u64, u64),
+    ) -> BoxFuture<'a, Result<(), StoreError>> {
+        let _ = (stream, position, at);
+        Box::pin(std::future::ready(Ok(())))
+    }
 
     /// The handler's whole step for `book`: its business code, with its short
     /// tries, its outputs, and its one write, which holds
@@ -583,9 +595,15 @@ impl<H: Handler> Hub<H> {
         self.running.lost()
     }
 
-    /// Take what `feed` brings, and answer it, until the hub has stopped. From here on
-    /// the hub is a broker's ([`Book::is_brokered`]), if the feed can have tickets: so a
-    /// host attaches one before it serves its operators. The host runs the future; it borrows nothing of the hub.
+    /// A broker brings the events from here on ([`Book::is_brokered`]), though no feed of
+    /// it is attached yet: for a host that serves its operators before one is.
+    pub fn is_a_brokers(&self) {
+        locked(&self.mail).is_a_brokers();
+    }
+
+    /// Take what `feed` brings, and answer it, until the hub has stopped; a broker's
+    /// makes the hub one ([`Hub::is_a_brokers`]). The host runs the future; it borrows
+    /// nothing of the hub.
     /// Dropped, it is a connection lost: what it left unanswered the feed
     /// brings again.
     ///
@@ -596,8 +614,8 @@ impl<H: Handler> Hub<H> {
         &self,
         feed: F,
     ) -> impl Future<Output = Result<(), F::Error>> + MaybeSend + 'static {
-        if TypeId::of::<F::Ticket>() != TypeId::of::<Infallible>() {
-            locked(&self.mail).is_a_brokers();
+        if feed.is_a_brokers() {
+            self.is_a_brokers();
         }
         let taker = Taker {
             handler: Arc::clone(&self.handler),

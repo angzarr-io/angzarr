@@ -346,16 +346,11 @@ mod deleted {
     }
 
     /// Why (the bus's "Deletes"): a state kept in memory is made of the events
-    /// that were to go, and a broker's readers are told of the delete as of any
-    /// event.
+    /// that were to go.
     #[test]
-    fn what_memory_kept_of_the_stream_goes_and_the_mark_is_published() {
+    fn what_memory_kept_of_the_stream_goes() {
         let cache = crate::StateCache::new(64 * 1024);
-        let published = Arc::new(Published::default());
-        let (store, kernel) = kept(|settings| {
-            let settings = settings.state_cache(cache.clone());
-            settings.publish_to(published.clone())
-        });
+        let (store, kernel) = kept(|settings| settings.state_cache(cache.clone()));
         let stream = cover("account", 1);
         let state = angzarr_ports::contract::snapshot(1, "v2");
         cache.put(&stream, &state, None);
@@ -370,28 +365,5 @@ mod deleted {
             .ready();
         assert_eq!(purged, Ok(2));
         assert_eq!(cache.held(), 0);
-        assert_eq!(
-            *published.0.lock().unwrap(),
-            [(stream, pages(&store, &cover("account", 1)))]
-        );
-    }
-
-    /// A broker that keeps what it is given.
-    #[derive(Default)]
-    struct Published(std::sync::Mutex<Vec<(crate::v1::Cover, Vec<crate::v1::EventPage>)>>);
-
-    impl angzarr_bus::Publish for Published {
-        type Error = crate::toys::BrokerDown;
-
-        fn publish<'a>(
-            &'a self,
-            stream: &'a crate::v1::Cover,
-            pages: &'a [crate::v1::EventPage],
-        ) -> impl std::future::Future<Output = Result<(), Self::Error>> + angzarr_ports::MaybeSend + 'a
-        {
-            let published = (stream.clone(), pages.to_vec());
-            self.0.lock().unwrap().push(published);
-            std::future::ready(Ok(()))
-        }
     }
 }

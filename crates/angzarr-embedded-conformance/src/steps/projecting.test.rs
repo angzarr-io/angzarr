@@ -21,7 +21,7 @@ use crate::tests::world::Coordinator;
 #[derive(Clone)]
 pub(crate) struct Projecting {
     pub(crate) name: String,
-    sources: Vec<String>,
+    pub(crate) sources: Vec<String>,
     /// The events it projected, by stream and bare type name, in order.
     pub(crate) projected: Arc<Mutex<Vec<(Cover, String)>>>,
     /// The events it was handed, by stream and bare type name, in order.

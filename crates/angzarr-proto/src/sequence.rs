@@ -17,6 +17,16 @@ impl v1::EventPage {
         self.sequence.as_ref().map_or(0, |at| at.sequence)
     }
 
+    /// It without its content, its sequence alone: how a stored event is told of
+    /// where it cannot travel whole. Who is told reads it from its source.
+    #[must_use]
+    pub fn announced(&self) -> Self {
+        Self {
+            sequence: self.sequence,
+            ..Self::default()
+        }
+    }
+
     /// About how many bytes of memory it takes, its event counted by its
     /// bytes: what a limit on the events held in memory counts. None takes
     /// nothing.

@@ -63,18 +63,6 @@ pub enum RabbitError {
         /// Its sequence on its stream.
         sequence: u64,
     },
-    /// An event is larger than the server takes
-    /// ([`Settings::max_message`](crate::Settings::max_message)): it was not sent.
-    TooLarge {
-        /// Its stream's aggregate.
-        aggregate: String,
-        /// Its sequence on its stream.
-        sequence: u64,
-        /// The message's size in bytes.
-        size: u64,
-        /// The most the server takes.
-        limit: u64,
-    },
 }
 
 impl fmt::Display for RabbitError {
@@ -96,7 +84,6 @@ impl Diagnostic for RabbitError {
             RabbitError::Publish { .. } => code!("publish"),
             RabbitError::Refused { .. } => code!("refused"),
             RabbitError::Unanswered { .. } => code!("unanswered"),
-            RabbitError::TooLarge { .. } => code!("too-large"),
         }
     }
 
@@ -131,17 +118,6 @@ impl Diagnostic for RabbitError {
             } => vec![
                 ("aggregate", text(aggregate)),
                 ("sequence", Arg::Uint(*sequence)),
-            ],
-            RabbitError::TooLarge {
-                aggregate,
-                sequence,
-                size,
-                limit,
-            } => vec![
-                ("aggregate", text(aggregate)),
-                ("sequence", Arg::Uint(*sequence)),
-                ("size", Arg::Uint(*size)),
-                ("limit", Arg::Uint(*limit)),
             ],
         }
     }

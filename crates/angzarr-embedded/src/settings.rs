@@ -6,6 +6,7 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 use std::time::Duration;
 
+use angzarr_bus::event_hub::Feeds;
 use angzarr_coordinator_base::rules::DEFAULT_MAX_HOPS;
 #[cfg(feature = "opentelemetry")]
 use angzarr_ports::metrics::GlobalOpenTelemetry as DefaultMetrics;
@@ -15,6 +16,7 @@ use angzarr_ports::metrics::Unmeasured as DefaultMetrics;
 use angzarr_ports::time::Inert;
 use angzarr_ports::{SignedDuration, Spawn, Time, TimeLimit, Timestamp};
 
+use super::feeds::FedBy;
 use super::handle::{OnRetryable, DEFAULT_WINDOW_CAP};
 use super::publish::Publishes;
 use super::registry::Registry;
@@ -60,6 +62,7 @@ pub struct Settings {
     /// ([`Settings::state_cache`]).
     cache: Option<StateCache>,
     publish: Option<Arc<dyn Publishes>>,
+    fed: Vec<FedBy>,
     window_cap: u64,
     suspend_after: NonZeroU32,
     metrics: Arc<dyn Metrics>,
@@ -82,6 +85,7 @@ impl Settings {
             snapshots: SnapshotPolicy::default(),
             cache: None,
             publish: None,
+            fed: Vec::new(),
             window_cap: DEFAULT_WINDOW_CAP,
             suspend_after: DEFAULT_SUSPEND_AFTER,
             metrics: Arc::new(DefaultMetrics),
@@ -120,23 +124,47 @@ impl Settings {
         self
     }
 
-    /// Publishes each step's committed events to `publish`, right after
-    /// the step's write lands ([`crate::Publishes`]): what other processes
-    /// hear of a commit by. A publish that fails is tried again as the kernel retries
-    /// ([`Settings::on_retryable`]), then given up and reported
-    /// ([`crate::log::PUBLISH`], [`Settings::metrics`]); the commit stands.
-    /// None by default.
+    /// Publishes what is committed through `publish` ([`crate::Publishes`]), a
+    /// broker's driver: what other processes hear of a commit by. The publisher runs
+    /// beside the store's event handlers ([`crate::EventHandlers`]): no call waits for
+    /// it, each stream is sent in order, and while the broker is away it goes on trying
+    /// for as long as it takes, telling the host as of a handler that is held. What it
+    /// has sent is its position on each stream, in the store, under
+    /// [`crate::PUBLISHER`]. Nowhere by default.
+    ///
+    /// **Warning:** a store that has events before this is first given has each of its
+    /// streams sent from its first event, once the stream has another.
     pub fn publish_to(mut self, publish: Arc<dyn Publishes>) -> Settings {
         self.publish = Some(publish);
+        self
+    }
+
+    /// The events of `aggregates` come to the event handlers here through `feeds`: a
+    /// broker's driver, or another process's own stream of them
+    /// ([`Feeds`]). What they carry are the events of one store: this one's, whose
+    /// other users commit there too, or, for aggregates that are elsewhere
+    /// ([`Registry::remote`]), the one that [`Remote::events`](crate::Remote::events)
+    /// reads.
+    ///
+    /// Each handler has a connection of its own, opened under its name: copies of the
+    /// application share a broker's events between them, and whichever saves its
+    /// position first has handled the event. One that is down is made again after a
+    /// delay, as often as it takes, and the host is told
+    /// ([`Report::Disconnected`](angzarr_bus::Report::Disconnected)). May be called again
+    /// for the aggregates of another place; those of one broker belong in one call, for
+    /// it knows a handler by its name.
+    ///
+    /// **Warning:** an application of several stores gives each store's handlers the
+    /// same names, so a broker would split the events between the stores.
+    pub fn fed_by(mut self, aggregates: &[&str], feeds: Arc<dyn Feeds>) -> Settings {
+        self.fed.push(FedBy::new(aggregates, feeds));
         self
     }
 
     /// Retries what may pass as `retry` says ([`OnRetryable::default`] unless
     /// told otherwise; `max_retries = 0` turns it off): a step whose caller
     /// waits, then answers it; an event at its handler, then keeps its dead
-    /// letter. A failed publish of a step's
-    /// committed events is retried the same way, then reported
-    /// ([`Settings::publish_to`]).
+    /// letter.
     pub fn on_retryable(mut self, retry: OnRetryable) -> Settings {
         self.retry = retry;
         self
@@ -373,9 +401,13 @@ impl Settings {
         self.spawn.as_deref()
     }
 
-    /// Where a step's committed events are published
-    /// ([`Settings::publish_to`]).
-    pub(crate) fn publishes(&self) -> Option<&dyn Publishes> {
-        self.publish.as_deref()
+    /// What brings events from outside ([`Settings::fed_by`]).
+    pub(crate) fn fed(&self) -> &[FedBy] {
+        &self.fed
+    }
+
+    /// Where what is committed is published ([`Settings::publish_to`]).
+    pub(crate) fn publishes(&self) -> Option<&Arc<dyn Publishes>> {
+        self.publish.as_ref()
     }
 }

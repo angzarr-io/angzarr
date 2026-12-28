@@ -445,6 +445,7 @@ name = "angzarr-embedded-conformance"
 version = "0.1.0"
 dependencies = [
  "angzarr-bus-nats",
+ "angzarr-bus-rabbitmq",
  "angzarr-coordinator",
  "angzarr-coordinator-grpc",
  "angzarr-embedded",
@@ -457,6 +458,7 @@ dependencies = [
  "angzarr-reads",
  "angzarr-scenario-tags",
  "angzarr-scheduler",
+ "angzarr-store-remote",
  "angzarr-store-sqlite",
  "angzarr-store-transfer",
  "async-nats",
@@ -464,6 +466,7 @@ dependencies = [
  "file-system",
  "http-body",
  "hyper-util",
+ "lapin",
  "os",
  "prost",
  "prost-types",
@@ -755,6 +758,7 @@ dependencies = [
  "angzarr-coordinator-grpc",
  "angzarr-ports",
  "angzarr-proto",
+ "angzarr-proto-status",
  "angzarr-proto-transport-distributed",
  "angzarr-reads",
  "tokio",

@@ -232,7 +232,15 @@ impl<T> Roots<T> {
         self.brokered = true;
     }
 
-    /// Whether a broker brings the events.
+    /// The newest tombstone of `stream` that was told of, by its sequence.
+    pub(super) fn deleted(&mut self, stream: &StreamKey) -> Option<u64> {
+        self.root(stream)
+            .deleted
+            .load(Ordering::Relaxed)
+            .checked_sub(1)
+    }
+
+    /// Whether a broker brings the events ([`Roots::is_a_brokers`]).
     pub(super) fn is_brokered(&self) -> bool {
         self.brokered
     }

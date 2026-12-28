@@ -16,7 +16,7 @@ use angzarr_proto::v1::{Cover, EventPage, Uuid};
 use futures_channel::oneshot;
 
 use super::fixture::{event, failure, key, Broker, Does, Seen, World};
-use super::{Answer, Brought, Feed, Hub, Notice, Turned};
+use super::{Answer, AnyFeed, Brought, Feed, Hub, Notice, Turned};
 use crate::component::fixture::poll_once;
 use crate::component::local_pool::locked;
 use crate::component::Deadline;
@@ -636,13 +636,18 @@ fn an_event_that_a_broker_brought_may_always_be_again() {
     assert_eq!(world.disk.position(1), 1);
     assert_eq!(world.disk.reads(), [], "it kept its event");
 
-    let mut world = World::one_a_call();
-    world.disk.commit(1, 1);
-    let hub = world.start_fed(1);
-    let feed = Unanswered(Mutex::new(Some(event(0))));
-    let _attached = world.pool.spawn_watched(hub.attach(feed));
-    world.run();
-    assert_eq!(world.ledger.again_on(1), [false], "no broker");
+    for any in [false, true] {
+        let mut world = World::one_a_call();
+        world.disk.commit(1, 1);
+        let hub = world.start_fed(1);
+        let feed = Unanswered(Mutex::new(Some(event(0))));
+        let _attached: Box<dyn std::any::Any> = match any {
+            false => Box::new(world.pool.spawn_watched(hub.attach(feed))),
+            true => Box::new(world.pool.spawn_watched(hub.attach(AnyFeed::new(feed)))),
+        };
+        world.run();
+        assert_eq!(world.ledger.again_on(1), [false], "no broker, {any}");
+    }
 }
 
 /// Another process's stream of events, with one event of root 1: it expects no

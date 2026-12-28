@@ -117,6 +117,7 @@ mod error;
 mod event_handler;
 mod event_handlers;
 mod failures;
+mod feeds;
 mod fixture;
 mod handle;
 mod hatch;
@@ -140,6 +141,7 @@ mod remote;
 mod route;
 mod settings;
 mod snapshot_policy;
+mod sources;
 mod start_time;
 mod starts;
 mod state_cache;
@@ -289,7 +291,7 @@ pub use misconfigured::{kind_of, validate_descriptor, Misconfigured};
 pub use observed::{Observed, ObservedReads};
 pub use payload::{decode_as, pack, type_name, Decoder, Payload};
 pub use policy::{no_refusal_handler, CommandTarget, EventSource, Order, Policy, Refused};
-pub use publish::{PublishFailure, Publishes};
+pub use publish::{PublishFailure, Publishes, PUBLISHER};
 pub use registry::{Logic, Registry, UpcastersChecked};
 pub use remote::Remote;
 pub use route::{rejection, spec_coded, Rejected, SpecKey};
@@ -676,10 +678,6 @@ pub(crate) fn misconfigured_samples() -> Vec<Misconfigured> {
         Misconfigured::NoInputAggregate {
             component: "balances".to_string(),
             kind: kind(v1::ComponentKind::Projector),
-        },
-        Misconfigured::RemoteSource {
-            aggregate: component(),
-            component: "bookkeeping".to_string(),
         },
         Misconfigured::UpcasterNotItsComponent {
             component: component(),

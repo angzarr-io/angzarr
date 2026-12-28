@@ -79,7 +79,7 @@ pub(crate) struct Reached {
 
 /// A connection within this machine: the end of who connected, and that of who
 /// accepted, where nothing listens any more.
-async fn connected() -> (TcpStream, TcpStream) {
+pub(crate) async fn connected() -> (TcpStream, TcpStream) {
     let listener = TcpListener::bind("127.0.0.1:0").await.expect("a free port");
     let at = listener.local_addr().expect("an address");
     let (opened, accepted) = tokio::join!(TcpStream::connect(at), listener.accept());
@@ -462,6 +462,22 @@ impl Coordinator {
 impl hosted::Running {
     /// Its App, served over `end` alone to who may do what `allowed` lists.
     fn served_over(&self, end: TcpStream, allowed: Allowlist, time: Arc<ManualClock>) -> Running {
+        let one = tonic::codegen::tokio_stream::once(Ok(end));
+        self.served(
+            one.chain(tonic::codegen::tokio_stream::pending()),
+            allowed,
+            time,
+        )
+    }
+
+    /// Its App, served over each of `ends` to who may do what `allowed` lists.
+    pub(crate) fn served<E>(&self, ends: E, allowed: Allowlist, time: Arc<ManualClock>) -> Running
+    where
+        E: tonic::codegen::tokio_stream::Stream<Item = std::io::Result<TcpStream>>
+            + Send
+            + Unpin
+            + 'static,
+    {
         let running = self;
         let app = Arc::clone(&running.app);
         let store = Arc::clone(&running.store);
@@ -476,9 +492,7 @@ impl hosted::Running {
                 spawn.clone(),
                 time.clone(),
             );
-            let one = tonic::codegen::tokio_stream::once(Ok::<_, std::io::Error>(end));
-            let one = one.chain(tonic::codegen::tokio_stream::pending());
-            let listener = Listener::incoming(one, Arrival::Loopback);
+            let listener = Listener::incoming(ends, Arrival::Loopback);
             let server = Server::builder(spawn, time).listen(listener);
             serve(server, edge).bind().await.expect("served")
         };

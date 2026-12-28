@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use angzarr_bus::event_hub::{Called, StreamKey, Turned};
+use angzarr_bus::event_hub::{AnyFeed, Called, StreamKey, Turned};
 use angzarr_ports::memory::MemoryStore;
 
 use super::{reason, Answered, Hearers, Listening, Told, Waited};
@@ -803,6 +803,10 @@ impl Runs for Past {
         unreachable!("it is asked alone")
     }
 
+    fn attach(&self, _: AnyFeed) -> BoxFuture<'static, Result<(), coded_diagnostic::Report>> {
+        unreachable!("nothing feeds it")
+    }
+
     fn cut(&self) {}
 
     fn stop(&self) -> BoxFuture<'static, ()> {
@@ -974,6 +978,10 @@ impl Runs for AtWork {
         unreachable!("it is asked alone")
     }
 
+    fn attach(&self, _: AnyFeed) -> BoxFuture<'static, Result<(), coded_diagnostic::Report>> {
+        unreachable!("nothing feeds it")
+    }
+
     fn cut(&self) {}
 
     fn stop(&self) -> BoxFuture<'static, ()> {
@@ -1079,6 +1087,10 @@ impl Runs for GoesOn {
 
     fn quiet(&self) -> BoxFuture<'static, u64> {
         unreachable!("it is asked alone")
+    }
+
+    fn attach(&self, _: AnyFeed) -> BoxFuture<'static, Result<(), coded_diagnostic::Report>> {
+        unreachable!("nothing feeds it")
     }
 
     fn cut(&self) {}

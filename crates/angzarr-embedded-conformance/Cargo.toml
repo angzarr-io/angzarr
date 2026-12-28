@@ -12,6 +12,12 @@ rust-version = "1.96"
 # (angzarr-router's conformance crate), at the same version. The kernel runs
 # over angzarr-ports' MemoryStore (angzarr-embedded's `test-support`), and an
 # App over a SQLite file.
+# `rabbitmq`: the rows over RabbitMQ run (src/lib.test.rs), which need a server, off by
+# default as angzarr-bus-rabbitmq's `server` is; `just test-rabbitmq` starts one and
+# turns it on.
+[features]
+rabbitmq = []
+
 [dev-dependencies]
 angzarr-project.workspace = true
 angzarr-embedded = { path = "../angzarr-embedded", features = ["purge", "test-support"] }
@@ -43,6 +49,13 @@ angzarr-reads = { path = "../angzarr-reads" }
 # adapter's version.
 angzarr-bus-nats = { path = "../angzarr-bus-nats" }
 async-nats = { version = "0.53", default-features = false, features = ["jetstream", "ring", "server_2_10", "server_2_11", "server_2_12", "server_2_14"] }
+# The same over RabbitMQ (src/rabbit.test.rs): lapin's `tokio` is the runtime of the
+# connections, which a host opens.
+angzarr-bus-rabbitmq = { path = "../angzarr-bus-rabbitmq" }
+lapin = { version = "4.13.1", default-features = false, features = ["tokio"] }
+# What an App whose handlers run apart reads the events' own process with, and is
+# fed by (src/apart.test.rs).
+angzarr-store-remote = { path = "../angzarr-store-remote" }
 angzarr-proto-transport-distributed = { path = "../angzarr-proto-transport-distributed" }
 # The scheduler that an application adds, its clock run as a host runs it
 # (scheduler.feature, C-2264, C-2272).

@@ -9,8 +9,9 @@
 //! It never runs on its own. An event handler catches a stream up when an
 //! event of it arrives: the stream is read from the handler's position
 //! before the new event is handed. This one is for a stream no new event
-//! arrives on: work a crash left owed, a lost publish, a handler added over
-//! existing history.
+//! arrives on: work a crash left owed, a handler added over existing history, or
+//! an event that the publisher ([`crate::PUBLISHER`], named as a handler is) had not
+//! sent when its process ended.
 //!
 //! [`Kernel::catch_up`] hands one named stream, or every stream the handler
 //! is behind on as the call starts, from the handler's position, through the
@@ -44,6 +45,8 @@ use coded_diagnostic::{Arg, Diagnostic};
 use super::*;
 use crate::error::cover_text;
 use crate::event_handlers::Runs;
+use crate::sources::Sources;
+use crate::PUBLISHER;
 
 /// Why a catch-up was refused, under the spec's keys
 /// (readiness-admin.md §1).
@@ -218,10 +221,16 @@ impl Kernel {
             .collect();
         let at = |cover: &Cover| positions.get(&key(cover)).copied().unwrap_or_default();
         let mut behind = Vec::new();
+        let events = Sources::new(store, self);
         for source in &sources {
-            for cover in store.covers(source).await.map_err(unavailable)? {
+            for cover in EventRead::covers(&events, source)
+                .await
+                .map_err(unavailable)?
+            {
                 let stream = StreamRef::try_from(&cover).map_err(unavailable)?;
-                let head = store.head(stream).await.map_err(unavailable)?;
+                let head = EventRead::head(&events, stream)
+                    .await
+                    .map_err(unavailable)?;
                 if head.next_sequence > at(&cover) {
                     behind.push(cover);
                 }
@@ -281,7 +290,9 @@ impl Kernel {
     where
         S: EventRead + Processed,
     {
-        self.handler_named(component)?;
+        if component != PUBLISHER || self.settings().publishes().is_none() {
+            self.handler_named(component)?;
+        }
         match scope.ok_or(CatchUpError::RequestInvalid { field: "scope" })? {
             Scope::Stream(cover) => {
                 valid_stream(&cover)?;
@@ -388,7 +399,10 @@ where
         let mut port = self.kernel.port(&*self.store);
         let name = &self.component;
         let from = port.position(name, &cover).await.map_err(unavailable)?;
-        let head = port.head(&cover).await.map_err(unavailable)?;
+        let events = Sources::new(&*self.store, &self.kernel);
+        let head = StreamRef::try_from(&cover).map_err(unavailable)?;
+        let head = EventRead::head(&events, head).await;
+        let head = head.map_err(unavailable)?.next_sequence;
         let Some(runs) = self.kernel.memory().on_tasks(name) else {
             // The registry has it, or the call was refused.
             return Err(CatchUpError::Away(stopped(name)));

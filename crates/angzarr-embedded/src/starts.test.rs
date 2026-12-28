@@ -11,7 +11,9 @@ use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use angzarr_bus::event_hub::{start, Answer, Brought, Events, Feed, Hub, Notice, Parts, Turned};
+use angzarr_bus::event_hub::{
+    start, Answer, AnyFeed, Brought, Events, Feed, Feeds, Hub, Notice, Parts, Turned,
+};
 use angzarr_bus::Outcome;
 use angzarr_ports::faulty::{At, Fault, FaultyStore};
 use angzarr_ports::{Backoff, BoxFuture, CommitNotify as _, StoreError};
@@ -27,6 +29,7 @@ use crate::angzarr_router::policy::{caused_by, command};
 use crate::angzarr_router::Deadline;
 use crate::event_handler::tests::{account, away, bug, key, Heard};
 use crate::event_handler::EventHandler;
+use crate::event_handlers::{EventHandlers, OnTasks};
 use crate::toys::prelude::*;
 use crate::toys::{
     at, cover, ledger, ledger_root, letters, nth, pages, registry, Account, AccountCmd,
@@ -1109,5 +1112,66 @@ async fn a_stop_ends_the_work_and_one_cut_off_keeps_its_start() {
         let asked: &[usize] = if cut { &[1, 2] } else { &[1] };
         assert_eq!(world.outside.asked(), asked);
         assert_eq!(world.outside.bookings(), [(1, 0)]);
+    }
+}
+
+/// A place that a handler is fed from which cannot be reached.
+struct Down {
+    a_broker: bool,
+}
+
+impl Feeds for Down {
+    fn is_a_broker(&self) -> bool {
+        self.a_broker
+    }
+
+    fn open<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a angzarr_bus::Scope,
+        _: Arc<dyn crate::Time>,
+    ) -> BoxFuture<'a, Result<AnyFeed, coded_diagnostic::Report>> {
+        Box::pin(std::future::pending())
+    }
+}
+
+/// Why: a program begins while its broker is away, and an operator has a stream caught
+/// up. That it has a second copy is not first known once a connection stands: both would
+/// act. Fed by the one process that has the events, it has none, and writes no start.
+#[tokio::test(start_paused = true)]
+async fn a_reactor_whose_broker_is_away_begins_as_one_behind_it() {
+    for a_broker in [true, false] {
+        let world = World::with(1).await;
+        let mut registry = registry();
+        let booker = Booker {
+            copy: 1,
+            outside: world.outside.clone(),
+            refused: false,
+        };
+        registry.reactor(descriptor(false), booker).unwrap();
+        let program = Program::default();
+        let kernel = Kernel::new(
+            Settings::new(registry)
+                .time_with(Arc::new(Clocks {
+                    from: Instant::now(),
+                    ahead: Mutex::default(),
+                }))
+                .spawn_on(Arc::new(program.clone()))
+                .fed_by(&["account"], Arc::new(Down { a_broker })),
+        );
+        let store = Arc::new(FaultyStore::new(world.store.clone()));
+        store.before(At::Start, |_| {});
+        let on = OnTasks {
+            spawn: &program,
+            retry: PAUSE,
+            conditions: &angzarr_ports::runtime_readiness::RuntimeConditions::starting(),
+            told: Arc::new(|_| {}),
+        };
+        let handlers = EventHandlers::start(&kernel, &store, &on);
+        let (_, booker) = &handlers.running[0];
+        let caught = booker.backfill(&key(), 0).expect("it runs").await;
+        assert_eq!(caught.expect("answered").turned, Turned::To { next: 1 });
+        assert_eq!(store.ran(At::Start), a_broker);
+        program.ends();
     }
 }

@@ -18,6 +18,7 @@ use std::any::Any as AnyType;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use angzarr_ports::DynEventRead;
 use angzarr_proto::v1::{ComponentDescriptor, Cover};
 use angzarr_proto::v1::{ComponentKind, ReactorDescriptor, RefusedCommand};
 use angzarr_router::aggregate::AggregateDispatch;
@@ -482,9 +483,8 @@ impl Registry {
     /// runs every policy of a source in, for each of its events. Refused for
     /// a descriptor that is not a policy's
     /// ([`Misconfigured::DescriptorNoKind`]) or names a source `P` does not
-    /// read ([`Misconfigured::DescriptorNotItsComponent`]), a name
-    /// registered already ([`Misconfigured::DuplicateComponent`]) and a
-    /// remote aggregate's events ([`Misconfigured::RemoteSource`]).
+    /// read ([`Misconfigured::DescriptorNotItsComponent`]), and a name
+    /// registered already ([`Misconfigured::DuplicateComponent`]).
     pub fn policy<P: super::Policy>(
         &mut self,
         descriptor: ComponentDescriptor,
@@ -531,7 +531,7 @@ impl Registry {
         entry: PolicyEntry,
     ) -> Result<&mut Self, Misconfigured> {
         self.catalog.unnamed(&entry.name)?;
-        (self.catalog).list_reader(&entry.name, entry.kind, &entry.sources)?;
+        self.catalog.list_reader(&entry.name, entry.kind);
         self.policies.push(entry);
         self.descriptors.push(descriptor);
         Ok(self)
@@ -691,8 +691,7 @@ impl Registry {
         let declared = super::hatch::projector_of(&descriptor)?;
         let name = descriptor.name.clone();
         self.catalog.unnamed(&name)?;
-        let sources = &declared.input_aggregates;
-        (self.catalog).list_reader(&name, ComponentKind::Projector, sources)?;
+        (self.catalog).list_reader(&name, ComponentKind::Projector);
         self.descriptors.push(descriptor);
         self.projectors.push(ProjectorEntry {
             handler: Projector::new(name.clone(), projector),
@@ -792,10 +791,9 @@ impl Registry {
     /// retry is deduplicated there), then handed to it (`Handle`, or
     /// `Record` for a fact), and nothing of it is loaded or written here.
     /// Its answer comes back as a local aggregate's would. Refused for an aggregate
-    /// registered already, here or remote, and for one whose events a
-    /// policy or projector here handles
-    /// ([`Misconfigured::RemoteSource`]), whichever registered first: a
-    /// remote aggregate stays remote, its events never here.
+    /// registered already, here or remote. Its events are handled here only where they
+    /// are read ([`Remote::events`]) and fed
+    /// ([`Settings::fed_by`](super::Settings::fed_by)) from there.
     pub fn remote(&mut self, aggregate: &str, remote: Remote) -> Result<&mut Self, Misconfigured> {
         if remote.limit.is_zero() {
             let limit = format!("Remote::limit({aggregate})");
@@ -810,6 +808,12 @@ impl Registry {
     /// `None` for one handled here, or unknown.
     pub(crate) fn elsewhere(&self, aggregate: &str) -> Option<&Remote> {
         self.remotes.get(aggregate)
+    }
+
+    /// Where `aggregate`'s events are read, one elsewhere ([`Remote::events`]);
+    /// `None` for one handled here, or that is not read.
+    pub(crate) fn events_elsewhere(&self, aggregate: &str) -> Option<&dyn DynEventRead> {
+        self.elsewhere(aggregate)?.events.as_deref()
     }
 }
 

@@ -56,15 +56,6 @@ pub enum Misconfigured {
         component: String,
         aggregate: String,
     },
-    /// A policy or projector here, `component`, handles the events of
-    /// `aggregate`, a remote aggregate ([`Registry::remote`](super::Registry::remote)):
-    /// a remote aggregate's events are its coordinator's, never written or
-    /// read here, so a local component of them would never run. Remote
-    /// stays remote. `ANGZARR_REASON_REMOTE_SOURCE`.
-    RemoteSource {
-        aggregate: String,
-        component: String,
-    },
     /// A hand-written component registered by a name its generated
     /// descriptors do not hold ([`GeneratedDescriptors`](super::GeneratedDescriptors)):
     /// its proto declares no component of that name.
@@ -148,7 +139,6 @@ impl Diagnostic for Misconfigured {
             M::DescriptorNotItsComponent { .. } => AngzarrReason::DescriptorNotItsComponent,
             M::NoInputAggregate { .. } => AngzarrReason::NoInputAggregate,
             M::InputAggregateAbsent { .. } => AngzarrReason::InputAggregateAbsent,
-            M::RemoteSource { .. } => AngzarrReason::RemoteSource,
             M::UnknownComponent { .. } => AngzarrReason::ComponentNotDeclared,
             M::DescriptorUndecodable { .. } => AngzarrReason::DescriptorUndecodable,
             M::UpcasterNotItsComponent { .. } => AngzarrReason::UpcasterNotItsComponent,
@@ -193,10 +183,6 @@ impl Diagnostic for Misconfigured {
             M::InputAggregateAbsent {
                 component,
                 aggregate,
-            }
-            | M::RemoteSource {
-                aggregate,
-                component,
             } => {
                 vec![
                     text(args::COMPONENT, component),

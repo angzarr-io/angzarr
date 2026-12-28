@@ -230,6 +230,11 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
     ) -> Result<Stepped<H::Answer>, CodedError> {
         let coded = |error| self.handler.coded(&error);
         if self.handler.paused(stream).await.map_err(coded)? {
+            let deleted = locked(&self.mail).deleted(stream);
+            if let Some(at) = deleted.filter(|at| *at > position) {
+                let forgotten = self.handler.deleted(stream, (position, at)).await;
+                forgotten.map_err(coded)?;
+            }
             locked(&self.mail).let_go(stream);
             return Ok((Ended::Paused { at: position }, None));
         }

@@ -8,7 +8,7 @@
 use angzarr_proto::time::{SignedDuration, TimeLimit};
 use std::collections::VecDeque;
 use std::num::NonZeroUsize;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use angzarr_bus::event_hub::{start, Events, Hub, Parts, StreamKey, Turned};
@@ -185,7 +185,9 @@ impl crate::Time for Clock {
     }
 
     fn steady(&self) -> Duration {
-        Duration::ZERO
+        static BEGAN: OnceLock<tokio::time::Instant> = OnceLock::new();
+        let now = tokio::time::Instant::now();
+        now.saturating_duration_since(*BEGAN.get_or_init(|| now))
     }
 }
 

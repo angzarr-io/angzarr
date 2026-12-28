@@ -10,13 +10,11 @@
 //!   recorded nothing by then is cut off with the same answer.
 //! - **A write that has begun is finished**, and a caller whose input is recorded
 //!   is told so. A stop waits for such a write, whatever its time. The call then
-//!   goes on to its answer: what it waits for ends with the stop, the handlers
-//!   that are cut off and the publish that is given up ([`Hurried`]). One that
+//!   goes on to its answer: what it waits for, the handlers, are cut off with the stop. One that
 //!   may be recorded, the store having failed at the write, is answered what the
 //!   store said ([`CutOff::Unsure`]).
 //! - **A caller that leaves** takes with it a call that has written nothing, or
-//!   that has nothing left but to wait. A write in hand, and the publish after it,
-//!   go to the host's executor; the publish keeps no other caller out.
+//!   that has nothing left but to wait. A write in hand goes to the host's executor.
 //!
 //! What a policy or a reactor sends does not pass the door: it
 //! is never turned away for want of room, and is taken while the application
@@ -37,9 +35,8 @@ use angzarr_embedded::angzarr_ports::{
 };
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::v1::{Cover, EventMeta, EventPage, Snapshot};
-use angzarr_embedded::{Observed, PublishFailure, Publishes, SignedDuration, Spawn, StoreError};
+use angzarr_embedded::{Observed, SignedDuration, Spawn, StoreError};
 use angzarr_proto::v1::{reason_args, AngzarrReason};
-use coded_diagnostic::{Arg, Diagnostic};
 use tokio::sync::Notify;
 
 /// How many calls of one aggregate are under way at most, until the application
@@ -57,11 +54,6 @@ pub(crate) struct Door {
     fewer: Notify,
     cutting: StopHandle,
     cut: Stop,
-    /// Fired once the stop's time is over with calls under way.
-    hurrying: StopHandle,
-    hurry: Stop,
-    /// Whether what a call records is published before it is answered.
-    publishes: bool,
 }
 
 /// What is under way.
@@ -69,8 +61,6 @@ pub(crate) struct Door {
 pub(crate) struct Inside {
     /// How many calls of each component; none is zero.
     pub(crate) calls: BTreeMap<String, usize>,
-    /// How many whose callers left have what they recorded still to publish.
-    leaving: usize,
     /// How many of their writes the store has in hand.
     writes: usize,
     /// No call enters any more.
@@ -92,7 +82,7 @@ impl Inside {
 
     /// Whether no call is under way.
     fn is_idle(&self) -> bool {
-        self.calls.is_empty() && self.leaving == 0
+        self.calls.is_empty()
     }
 }
 
@@ -103,28 +93,15 @@ fn refusal(component: &str, reason: AngzarrReason) -> CodedError {
 }
 
 impl Door {
-    /// With `room` for each aggregate's calls. Whether what they record is
-    /// published (`publishes`), through [`Door::hurried`].
-    pub(crate) fn new(room: NonZeroUsize, publishes: bool) -> Arc<Door> {
+    /// With `room` for each aggregate's calls.
+    pub(crate) fn new(room: NonZeroUsize) -> Arc<Door> {
         let (cutting, cut) = angzarr_bus::stop();
-        let (hurrying, hurry) = angzarr_bus::stop();
         Arc::new(Door {
             room,
             inside: Mutex::default(),
             fewer: Notify::new(),
             cutting,
             cut,
-            hurrying,
-            hurry,
-            publishes,
-        })
-    }
-
-    /// `publisher`, given up on once a stop's time is over.
-    pub(crate) fn hurried(&self, publisher: Arc<dyn Publishes>) -> Arc<dyn Publishes> {
-        Arc::new(Hurried {
-            publisher,
-            hurry: self.hurry.clone(),
         })
     }
 
@@ -173,9 +150,6 @@ impl Door {
         };
         self.inside().cut = true;
         self.cutting.fire();
-        if !ended {
-            self.hurrying.fire();
-        }
         ended
     }
 
@@ -216,11 +190,9 @@ enum Step {
     Deciding,
     /// The store has its write in hand.
     Writing,
-    /// Its write has landed. What is left is to publish it and to wait for
-    /// handlers.
-    Written,
-    /// Its input was recorded before it. What is left is to wait for handlers.
-    Found,
+    /// Its input is recorded, by its own write or before it. What is left is to
+    /// wait for handlers.
+    Recorded,
 }
 
 /// Where a call is.
@@ -229,8 +201,6 @@ struct At {
     step: Step,
     /// What the store said of a write that may have landed.
     unsure: Option<StoreError>,
-    /// Its caller left, and its room is another's.
-    left: bool,
 }
 
 /// What a call that a stop cut off is answered.
@@ -257,34 +227,13 @@ impl Place {
         self.at().step
     }
 
-    /// Whether the call has nothing left but to wait for handlers.
-    fn only_waits(&self) -> bool {
-        match self.step() {
-            Step::Deciding | Step::Writing => false,
-            Step::Written => !self.door.publishes,
-            Step::Found => true,
-        }
-    }
-
-    /// The caller of a call that has written has left: its room is another's.
-    fn leaves(&self) {
-        let mut inside = self.door.inside();
-        if std::mem::replace(&mut self.at().left, true) {
-            return;
-        }
-        inside.leaving += 1;
-        inside.has_left(&self.component);
-        drop(inside);
-        self.door.fewer.notify_waiters();
-    }
-
     /// The store holds what the call's input recorded, `found`: nothing, if it is
     /// empty.
     fn found(&self, found: &[EventPage]) {
         let mut at = self.at();
         at.unsure = None;
         if !found.is_empty() {
-            at.step = Step::Found;
+            at.step = Step::Recorded;
         }
     }
 
@@ -298,7 +247,7 @@ impl Place {
         };
         let written = written.await;
         match &written {
-            Ok(_) => writing.ends = Step::Written,
+            Ok(_) => writing.ends = Step::Recorded,
             Err(error) if matches!(error.first(), StoreError::Unavailable { .. }) => {
                 self.at().unsure = Some(error.clone());
             }
@@ -334,10 +283,7 @@ impl Place {
 impl Drop for Place {
     fn drop(&mut self) {
         let mut inside = self.door.inside();
-        match self.at().left {
-            true => inside.leaving -= 1,
-            false => inside.has_left(&self.component),
-        }
+        inside.has_left(&self.component);
         drop(inside);
         self.door.fewer.notify_waiters();
     }
@@ -359,7 +305,7 @@ impl Drop for Writing<'_> {
 }
 
 /// A call under way. Dropped, by a caller that leaves, it is over, unless it has
-/// a write in hand or a publish to make: that is then the host's executor's.
+/// a write in hand: that is then the host's executor's.
 pub(crate) struct Call<T: Send + 'static> {
     work: Option<Work<T>>,
     spawn: Arc<dyn Spawn>,
@@ -426,12 +372,9 @@ struct Work<T> {
 
 impl<T> Work<T> {
     /// Whether nothing is left to do of it with its caller gone: it has written
-    /// nothing, its write that failed included, or has only to wait.
+    /// nothing, its write that failed included, or has only to wait for handlers.
     fn is_over(&self) -> bool {
-        if self.place.step() == Step::Written {
-            self.place.leaves();
-        }
-        self.place.step() == Step::Deciding || self.place.only_waits()
+        self.place.step() != Step::Writing
     }
 
     /// Its answer; none, it is cut off. Not while its write is made, nor once its
@@ -448,51 +391,6 @@ impl<T> Work<T> {
             Poll::Pending if cut && deciding() => Poll::Ready(None),
             Poll::Pending => Poll::Pending,
         }
-    }
-}
-
-/// A publisher until a stop's time is over: what it is at then, and all it is
-/// asked after, has failed.
-struct Hurried {
-    publisher: Arc<dyn Publishes>,
-    hurry: Stop,
-}
-
-impl Publishes for Hurried {
-    fn publish_committed<'a>(
-        &'a self,
-        stream: &'a Cover,
-        pages: &'a [EventPage],
-    ) -> BoxFuture<'a, Result<(), Box<dyn PublishFailure + 'a>>> {
-        Box::pin(async move {
-            tokio::select! {
-                biased;
-                published = self.publisher.publish_committed(stream, pages) => published,
-                () = self.hurry.fired() => Err(Box::new(StoppedPublishing) as Box<_>),
-            }
-        })
-    }
-}
-
-/// A publish was given up on, as the application stopped.
-#[derive(Debug)]
-struct StoppedPublishing;
-
-impl std::fmt::Display for StoppedPublishing {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        coded_diagnostic::display(self, f)
-    }
-}
-
-impl std::error::Error for StoppedPublishing {}
-
-impl Diagnostic for StoppedPublishing {
-    fn code(&self) -> &str {
-        AngzarrReason::ComponentStopped.as_str_name()
-    }
-
-    fn args(&self) -> Vec<(&str, Arg)> {
-        vec![(reason_args::COMPONENT, "publisher".into())]
     }
 }
 

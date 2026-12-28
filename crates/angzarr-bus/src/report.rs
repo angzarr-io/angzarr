@@ -82,4 +82,16 @@ pub enum Report<'a> {
         /// The handler's name.
         subscription: &'a str,
     },
+    /// The connection its events come over is down, or could not be made. It is made
+    /// again by itself, after a delay, as often as it takes; what was missed meanwhile
+    /// is handed all the same.
+    Disconnected {
+        /// The handler's name.
+        subscription: &'a str,
+        /// Why.
+        cause: &'a Cause,
+        /// The few quick tries are spent, and an operator is to hear of each failure
+        /// from here on.
+        alert: bool,
+    },
 }

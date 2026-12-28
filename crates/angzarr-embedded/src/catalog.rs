@@ -300,12 +300,10 @@ pub struct Catalog {
     open_calls: OpenCalls,
 }
 
-/// A reader listed here: its name, its kind and the aggregates whose
-/// events it reads.
+/// A reader listed here: its name and its kind.
 struct Reader {
     name: String,
     kind: ComponentKind,
-    sources: Vec<String>,
 }
 
 /// What each registered ingester sends (C-1301), by its name, in
@@ -444,44 +442,20 @@ impl Catalog {
     }
 
     /// List `aggregate` as a coordinator elsewhere's. Refused when the name is
-    /// taken, and when a reader here reads its events: a policy, reactor or
-    /// projector listed here.
+    /// taken.
     pub(crate) fn list_remote(&mut self, aggregate: &str) -> Result<(), Misconfigured> {
         self.free(aggregate)?;
-        let listed = (self.readers.iter())
-            .find(|reader| reader.sources.iter().any(|s| s == aggregate))
-            .map(|reader| reader.name.as_str());
-        if let Some(reader) = listed {
-            return Err(Misconfigured::RemoteSource {
-                aggregate: aggregate.to_string(),
-                component: reader.to_string(),
-            });
-        }
         self.remotes.insert(aggregate.to_string());
         Ok(())
     }
 
-    /// List reader `name`, a policy, reactor or projector of `kind`, of
-    /// the events of `sources`. Refused for a remote source; its
-    /// registration has refused a name taken and no source.
-    pub(crate) fn list_reader(
-        &mut self,
-        name: &str,
-        kind: ComponentKind,
-        sources: &[String],
-    ) -> Result<(), Misconfigured> {
-        if let Some(remote) = sources.iter().find(|s| self.remotes.contains(*s)) {
-            return Err(Misconfigured::RemoteSource {
-                aggregate: remote.clone(),
-                component: name.to_string(),
-            });
-        }
+    /// List reader `name`, a policy, reactor or projector of `kind`: its registration
+    /// has refused a name taken and no source.
+    pub(crate) fn list_reader(&mut self, name: &str, kind: ComponentKind) {
         self.readers.push(Reader {
             name: name.to_string(),
             kind,
-            sources: sources.to_vec(),
         });
-        Ok(())
     }
 
     /// Refused when an ingester listed here sends a command the aggregate
@@ -522,12 +496,13 @@ impl Catalog {
     }
 
     /// Refused when a component here is named `name`: an aggregate's, a reader or
-    /// an ingester. Its platform knows each by its name, and a reader's
+    /// an ingester, or the publisher ([`PUBLISHER`](super::PUBLISHER)). Its platform knows each by its name, and a reader's
     /// position is keyed by it, so two readers of one name would share one
     /// position, each skipping the events the other handled.
     pub(crate) fn unnamed(&self, name: &str) -> Result<(), Misconfigured> {
         let ingests = |(ingester, _): &Sending| ingester == name;
-        match self.owns_as(name)
+        match name == super::PUBLISHER
+            || self.owns_as(name)
             || self.reader_kind(name).is_some()
             || self.ingesters.read().iter().any(ingests)
         {
@@ -655,11 +630,13 @@ impl Catalog {
         })
     }
 
-    /// Whether `aggregate`, one handled here, declares `input`, a full name,
-    /// among its facts: what a compensation to it may be (policies.md §3).
+    /// Whether `aggregate` may declare `input`, a full name, among its facts:
+    /// what a compensation to it may be (policies.md §3). One elsewhere may
+    /// declare any: its own coordinator says.
     pub(crate) fn takes_fact(&self, aggregate: &str, input: &str) -> bool {
-        (self.aggregates.get(aggregate))
-            .is_some_and(|listed| listed.described().facts.contains_key(input))
+        self.is_remote(aggregate)
+            || (self.aggregates.get(aggregate))
+                .is_some_and(|listed| listed.described().facts.contains_key(input))
     }
 
     /// Whether an aggregate handled here declares `input`, a full name,

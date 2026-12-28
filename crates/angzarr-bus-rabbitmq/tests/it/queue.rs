@@ -3,7 +3,7 @@
 
 use std::time::{Duration, Instant};
 
-use angzarr_bus::event_hub::{Answer, Brought, Feed as _, Notice};
+use angzarr_bus::event_hub::{Answer, Brought, Feed as _, Feeds as _, Notice};
 use angzarr_bus::{Publish as _, Scope};
 use angzarr_bus_rabbitmq::lapin::options::{BasicGetOptions, QueueDeclareOptions};
 use angzarr_bus_rabbitmq::lapin::types::{AMQPValue, FieldTable};
@@ -12,7 +12,7 @@ use angzarr_proto::time::SignedDuration;
 use angzarr_proto::v1::{Cover, EventPage};
 use futures_util::StreamExt as _;
 
-use crate::server::{port, rabbitmqctl, Server, HANGS};
+use crate::server::{port, rabbitmqctl, time, Server, HANGS};
 use crate::world::{ledger, page, sized, HANDLER, LEDGER};
 
 /// A copy's feed.
@@ -31,6 +31,15 @@ impl Opened {
                 let page = pages.pop().expect("an event");
                 (stream.cover().clone(), page, ticket.expect("a ticket"))
             }
+            Brought::Unreadable(unreadable) => panic!("it is whole: {:?}", unreadable.event),
+        }
+    }
+
+    /// The next message, as the hub is told of it.
+    async fn told(&self) -> (Cover, Vec<EventPage>, u64) {
+        let brought = tokio::time::timeout(HANGS, self.0.next()).await;
+        match brought.expect("it never came").expect("the feed is sound") {
+            Brought::Notice(told) => (told.stream.cover().clone(), told.pages, told.head),
             Brought::Unreadable(unreadable) => panic!("it is whole: {:?}", unreadable.event),
         }
     }
@@ -73,6 +82,35 @@ async fn counts(queue: &str) -> Vec<String> {
 pub async fn emptied(queue: &str) -> bool {
     let looks = async { while counts(queue).await != ["0", "0", "0"] {} };
     tokio::time::timeout(HANGS, looks).await.is_ok()
+}
+
+/// Why: an application is given the transport as what feeds its handlers (`fed_by`), and
+/// asks again by the same call when a feed has ended. While its host has no connection the
+/// call fails; over the new one the handler is brought what its queue kept.
+#[tokio::test]
+async fn an_application_opens_a_handlers_feed_again_once_its_host_is_connected() {
+    let (server, transport) = made().await;
+    let scope = Scope::aggregate(LEDGER);
+    let lost = server.connections_by(port()).await;
+    let closed = lost.consumes.close(200, "lost".into()).await;
+    closed.expect("closed");
+    transport.reconnected(lost);
+    let away = transport.open(HANDLER, &scope, time()).await;
+    assert!(away.is_err(), "there is no connection");
+
+    transport.reconnected(server.connections_by(port()).await);
+    let feed = transport.open(HANDLER, &scope, time()).await;
+    let feed = feed.map_err(|why| why.to_string()).expect("opened");
+    let sent = transport.publish(&ledger(1), &[page(0)]).await;
+    sent.expect("published");
+    let brought = tokio::time::timeout(HANGS, feed.next()).await;
+    let Ok(Ok(Brought::Notice(told))) = brought else {
+        panic!("the event is brought");
+    };
+    assert_eq!(
+        (told.stream.cover(), told.pages),
+        (&ledger(1), vec![page(0)])
+    );
 }
 
 /// Why: during a release an old copy opens its feed again after a new one, which reads one
@@ -273,10 +311,10 @@ async fn a_queue_that_is_there_with_another_delay_is_refused() {
 }
 
 /// Why (the limit of a message is the server's, 16 MiB by default): an event just under it
-/// goes there and back whole, and again when it is asked for again; one over it is refused
-/// before it is sent.
+/// goes there and back whole, and again when it is asked for again; one over it is told of
+/// without its content, for refused it would hold up its stream for ever.
 #[tokio::test]
-async fn an_event_near_the_servers_limit_is_brought_whole_and_a_larger_one_is_not_sent() {
+async fn an_event_near_the_servers_limit_is_brought_whole_and_a_larger_one_is_announced() {
     const LIMIT: usize = 16 * 1024 * 1024;
     let (server, transport) = made().await;
     let feed = opened(&server, &Scope::aggregate(LEDGER)).await;
@@ -292,8 +330,9 @@ async fn an_event_near_the_servers_limit_is_brought_whole_and_a_larger_one_is_no
         feed.answer(ticket, answer).await;
     }
     let sent = transport.publish(&ledger(1), &[sized(1, LIMIT)]).await;
-    let refused = sent.expect_err("too large");
-    assert!(matches!(refused, RabbitError::TooLarge { sequence: 1, .. }));
+    sent.expect("announced");
+    let (stream, pages, head) = feed.told().await;
+    assert_eq!((stream, pages, head), (ledger(1), vec![], 2));
 }
 
 /// Why: a server whose limit is lower than the host said closes the channel at a message

@@ -20,6 +20,7 @@ use angzarr_bus::event_hub::{
     positions_of, start, Answer, Book, Brought, Events, Feed, Handled, Handler, Hub, Parts,
     StreamKey, Turned,
 };
+use angzarr_bus::Scope;
 use angzarr_coordinator_grpc::Follow;
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{
@@ -234,7 +235,7 @@ impl Process {
 
     /// A new connection.
     async fn attach(&self) -> Attachment {
-        let feed = SubscribeFeed::open(&self.remote, AGGREGATE).await;
+        let feed = SubscribeFeed::open(&self.remote, &Scope::aggregate(AGGREGATE)).await;
         tokio::spawn(self.hub.attach(feed.expect("subscribed")))
     }
 
@@ -474,7 +475,7 @@ async fn a_busy_handler_is_never_dropped_as_too_slow() {
     let mut runner = Process::started(daemon.remote().await, &own);
     let gates = [runner.waits_on(1), runner.waits_on(2)];
     let (heard, mut told) = mpsc::unbounded_channel();
-    let feed = SubscribeFeed::open(&runner.remote, AGGREGATE).await;
+    let feed = SubscribeFeed::open(&runner.remote, &Scope::aggregate(AGGREGATE)).await;
     let feed = feed.expect("subscribed");
     let attachment = tokio::spawn(runner.hub.attach(Heard { feed, heard }));
     let large = Any {
@@ -631,7 +632,7 @@ async fn a_revoked_runner_is_handed_nothing_more_and_told_why() {
     commit(&events, &stream(1), 1).await;
     let why = ended(attachment).await;
     assert!(why.contains("Unauthenticated"), "{why}");
-    let refused = SubscribeFeed::open(&runner.remote, AGGREGATE).await;
+    let refused = SubscribeFeed::open(&runner.remote, &Scope::aggregate(AGGREGATE)).await;
     let why = refused.err().expect("refused").to_string();
     assert!(why.contains("Unauthenticated"), "{why}");
     runner.stop().await;

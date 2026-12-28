@@ -8,10 +8,11 @@ use angzarr_bus::event_hub::{positions_of, Publisher};
 use angzarr_bus::Publish;
 use angzarr_bus_nats::{NatsError, NatsTransport, Settings};
 use angzarr_ports::CommitNotify as _;
-use angzarr_proto::v1::{Cover, EventPage};
+use angzarr_proto::v1::{Cover, EventMeta, EventPage};
 use tokio::sync::watch;
 
-use crate::world::{failure, ledger, soon, Process, World, HELD};
+use crate::server::NatsServer;
+use crate::world::{failure, ledger, page, soon, Process, World, HELD};
 
 const PUBLISHER: &str = "publisher";
 
@@ -183,6 +184,31 @@ async fn an_event_published_twice_is_one_message() {
     }
     world.publish(2, 0..1).await;
     assert_eq!(held(&world, 2).await, ["01:0", "02:0"]);
+}
+
+/// Why: what a broker carries must not limit what is recorded. An event that is
+/// larger than the server takes is told of without its content, and its handler
+/// reads it from its source, in its place; refused, it would hold up its stream for
+/// ever.
+#[tokio::test]
+async fn an_event_larger_than_the_server_takes_is_announced_and_read_from_its_source() {
+    let server = NatsServer::set_to("max_payload: 16384\n");
+    let world = World::on(server, Duration::from_secs(5), Settings::default()).await;
+    let large = EventPage {
+        meta: Some(EventMeta {
+            rules_version: "v".repeat(32 * 1024),
+            ..EventMeta::default()
+        }),
+        ..page(1)
+    };
+    let (_publisher, _) = publishing(&world).await;
+    let (_handler, _attached) = world.attached(HELD).await;
+    world.append(1, &[page(0)]).await;
+    world.append(1, &[large]).await;
+    world.append(1, &[page(2)]).await;
+    let seen = world.until(|seen| seen.done(1) == [1, 2, 3]).await;
+    assert_eq!(seen.books_of(1), [0, 1, 2]);
+    assert_eq!(held(&world, 3).await, ["01:0", "01:1", "01:2"]);
 }
 
 /// Why: a full stream refuses the new event, which the publisher then holds. To

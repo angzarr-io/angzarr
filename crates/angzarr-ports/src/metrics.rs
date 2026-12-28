@@ -5,7 +5,7 @@
 //! |---|---|---|---|
 //! | [`Metrics::refused`] | counter [`REFUSALS`] | [`COMMAND_TYPE`], [`REFUSAL_TYPE`] | a refusal is an OK answer (rule A13, decision 14.124), so status metrics no longer show it |
 //! | [`Metrics::causation_depth`] | histogram [`CAUSATION_DEPTH`] | [`AGGREGATE`] | a chain of reactions is stopped at a limit (HANDLER-SEND-003): how near one comes to it shows here first, alertable |
-//! | [`Metrics::publish_failed`] | counter [`PUBLISH_FAILED`] | [`AGGREGATE`], [`REASON`] | a publish of committed events given up is never dead-lettered and loses nothing from the store, but what it carried reaches a subscriber late (with its stream's next event), so only this count shows a broker refusing (the owner's ruling) |
+//! | [`Metrics::publish_failed`] | counter [`PUBLISH_FAILED`] | [`AGGREGATE`], [`REASON`] | a broker that refuses an event is tried again until it takes it, and nothing is dead-lettered: this count shows how it is doing |
 //! | [`Metrics::relaunch_failed`] | counter [`RELAUNCH_FAILED`] | [`COMPONENT`], [`REASON`] | a child launched again that fails to come up is stopped and launched again after the restart backoff, and no status shows it (angzarr-project's `health.md` §8), so only this count and its log show a child that keeps failing to come back (the owner's ruling) |
 //!
 //! A type is named by its full protobuf name (`orders.v1.CancelOrder`).
@@ -37,11 +37,10 @@ pub const COMMAND_TYPE: &str = "command_type";
 /// The refusal's type, a [`REFUSALS`] attribute.
 pub const REFUSAL_TYPE: &str = "refusal_type";
 /// The aggregate: that took the input, a [`CAUSATION_DEPTH`] attribute;
-/// whose stream's events were not published, a [`PUBLISH_FAILED`]
+/// whose stream's event a broker did not take, a [`PUBLISH_FAILED`]
 /// attribute.
 pub const AGGREGATE: &str = "aggregate";
-/// The counter of publishes given up: one per publish of a step's
-/// committed events that still failed at its last attempt.
+/// The counter of failed tries to publish committed events: one for each.
 pub const PUBLISH_FAILED: &str = "angzarr.publish_failed";
 /// The counter of a host's child launches that failed: one per child
 /// launched again (once its component's first came up) that did not come
@@ -66,8 +65,8 @@ pub trait Metrics: Send + Sync {
     /// one, one more than its trigger's for a produced one.
     fn causation_depth(&self, aggregate: &str, depth: u32);
 
-    /// A publish of committed events of a stream of `aggregate` was given
-    /// up, failing with `reason` (the broker's code) at its last attempt.
+    /// A try to publish a committed event of a stream of `aggregate` failed with
+    /// `reason` (the broker's code). It is tried again.
     fn publish_failed(&self, aggregate: &str, reason: &str);
 
     /// A child of `component` launched again did not come up, failing
@@ -138,8 +137,7 @@ impl Recorder {
         depths.collect()
     }
 
-    /// How many publishes of `aggregate`'s events were given up failing
-    /// with `reason`.
+    /// How many tries to publish `aggregate`'s events failed with `reason`.
     pub fn publish_failures(&self, aggregate: &str, reason: &str) -> u64 {
         let held = self.held();
         let counted = held.iter().filter(|measure| {
@@ -258,7 +256,7 @@ mod otel {
                 unpublished: meter
                     .u64_counter(PUBLISH_FAILED)
                     .with_description(
-                        "publishes of committed events given up, per aggregate and failure code",
+                        "failed tries to publish committed events, per aggregate and failure code",
                     )
                     .build(),
                 unrelaunched: meter

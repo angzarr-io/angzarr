@@ -519,11 +519,14 @@ fn is_projecting(w: &mut Coordinator, projector: String, order: &str) {
 
 /// The command said, sent to the App through HandleSync naming `projector`,
 /// which is let go once its event is recorded and done with it before the call
-/// goes on ([`Overtaken`](crate::tests::hosted)).
+/// goes on.
 fn goes_straight_on(w: &mut Coordinator, projector: String) {
     let Some(Input::Command(sent)) = w.said.message.clone() else {
         panic!("the command said");
     };
+    let stream = w.order();
+    let last = w.pages(&stream).len() as u64;
+    w.hosted().overtaken(stream, last);
     w.synced_on_app(sent.into(), &[projector]);
 }
 

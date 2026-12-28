@@ -65,7 +65,11 @@ impl Feed for RabbitFeed {
             Ok((stream, page)) => Brought::Notice(Notice {
                 stream,
                 head: page.plain_sequence().saturating_add(1),
-                pages: vec![page],
+                // One announced is read from its source.
+                pages: Some(page)
+                    .filter(|page| page.body.is_some())
+                    .into_iter()
+                    .collect(),
                 ticket: Some(ticket),
             }),
             Err(event) => {
