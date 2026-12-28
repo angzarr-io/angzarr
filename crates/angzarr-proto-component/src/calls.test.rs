@@ -115,6 +115,47 @@ fn a_stream_that_is_not_whole_is_no_call() {
     }
 }
 
+/// Parts out of their order are no call: the head of a stream is read off its last
+/// event, so logic would decide on a state that the stream never had, and what it
+/// answers would be put after an event that is not the last.
+#[test]
+fn parts_out_of_their_order_are_no_call() {
+    let whole = handle(stream(Some(4), 5..7, 7)).parts();
+    // The snapshot, two events, the window's page, the command.
+    let [state, five, six, window, command] = [0, 1, 2, 3, 4].map(|n| &whole[n]);
+    for parts in [
+        vec![state, state, five, six, window, command],
+        vec![five, state, six, window, command],
+        vec![window, state, five, six, command],
+        vec![state, five, window, six, command],
+        vec![state, six, five, window, command],
+        vec![state, five, five, window, command],
+        vec![state, five, six, window, window, command],
+        vec![state, window, five, six, command],
+    ] {
+        let parts = parts.into_iter().cloned().collect();
+        assert_eq!(HandleCall::gathered(parts), None);
+    }
+    let whole = record(stream(Some(4), 5..7, 7)).parts();
+    let [state, five, six, fact] = [0, 1, 2, 3].map(|n| &whole[n]);
+    for parts in [
+        vec![state, state, five, six, fact],
+        vec![five, six, state, fact],
+        vec![state, six, five, fact],
+        vec![state, five, five, fact],
+    ] {
+        let parts = parts.into_iter().cloned().collect();
+        assert_eq!(RecordCall::gathered(parts), None);
+    }
+}
+
+/// An event that its snapshot holds already would be applied twice.
+#[test]
+fn an_event_that_the_snapshot_holds_is_no_part_of_a_call() {
+    let call = handle(stream(Some(4), 4..7, 7));
+    assert_eq!(HandleCall::gathered(call.parts()), None);
+}
+
 /// Each payload of a load is a message of its own, in its stream's order.
 #[test]
 fn a_load_to_upcast_is_its_payloads() {

@@ -57,7 +57,10 @@ pub trait Parts<Part>: Sized {
     fn parts(&self) -> Vec<Part>;
 
     /// `parts`, in the order that they came in, whole again; `None` where the
-    /// part that says that the rest is whole is not the last, once.
+    /// part that says that the rest is whole is not the last, once, or a part
+    /// is out of its place: a history's snapshot, at most one, comes before its
+    /// events, those before the window, and each event's sequence is past the
+    /// one before it.
     fn gathered(parts: Vec<Part>) -> Option<Self>;
 }
 
@@ -83,8 +86,12 @@ impl Parts<HandleRequest> for HandleCall {
         let mut parts = parts.into_iter();
         while let Some(part) = parts.next() {
             match part.part? {
-                Part::Snapshot(snapshot) => call.history.snapshot = Some(snapshot),
-                Part::Event(page) => call.history.pages.push(page),
+                Part::Snapshot(_) | Part::Event(_) if !call.window.is_empty() => return None,
+                Part::Snapshot(snapshot) => starts(&mut call.history, snapshot)?,
+                Part::Event(page) => goes_on(&mut call.history, page)?,
+                Part::Window(page) if page.plain_sequence() < head(None, &call.window) => {
+                    return None;
+                }
                 Part::Window(page) => call.window.push(page),
                 Part::Command(CommandToDecide {
                     command,
@@ -126,8 +133,8 @@ impl Parts<RecordRequest> for RecordCall {
         let mut parts = parts.into_iter();
         while let Some(part) = parts.next() {
             match part.part? {
-                Part::Snapshot(snapshot) => call.history.snapshot = Some(snapshot),
-                Part::Event(page) => call.history.pages.push(page),
+                Part::Snapshot(snapshot) => starts(&mut call.history, snapshot)?,
+                Part::Event(page) => goes_on(&mut call.history, page)?,
                 Part::Fact(FactToRecord { fact, recorded_at }) => {
                     let (fact, recorded_at) = (fact?, recorded_at);
                     let history = history(call.history, fact.cover.clone());
@@ -154,6 +161,18 @@ impl Parts<UpcastRequest> for UpcastCall {
     }
 }
 
+/// `history` starts at `snapshot`, unless it has started.
+fn starts(history: &mut EventBook, snapshot: Snapshot) -> Option<()> {
+    let started = history.snapshot.is_some() || !history.pages.is_empty();
+    (!started).then(|| history.snapshot = Some(snapshot))
+}
+
+/// `history` goes on with `page`, unless it holds one of that sequence or a later one.
+fn goes_on(history: &mut EventBook, page: EventPage) -> Option<()> {
+    let follows = page.plain_sequence() >= head(history.snapshot.as_ref(), &history.pages);
+    follows.then(|| history.pages.push(page))
+}
+
 /// `sent`, a history as it came, on `cover`'s stream, and its head
 /// (`EventBook.next_sequence`): one past its last event, past its snapshot
 /// where no event follows, else 0 (handler-contract.md section 5).
@@ -169,7 +188,7 @@ fn history(sent: EventBook, cover: Option<Cover>) -> EventBook {
 fn head(snapshot: Option<&Snapshot>, pages: &[EventPage]) -> u64 {
     let last = pages.last().map(EventPage::plain_sequence);
     last.or(snapshot.map(Snapshot::plain_sequence))
-        .map_or(0, |last| last + 1)
+        .map_or(0, |last| last.saturating_add(1))
 }
 
 #[cfg(test)]
