@@ -13,11 +13,15 @@ use angzarr_embedded::v1::{Cover, EventPage};
 use angzarr_embedded::{BoxFuture, PublishFailure, Publishes, Time};
 use async_nats::connection::State;
 use async_nats::jetstream::{self, ErrorCode, context::GetStreamErrorKind};
+use async_nats::{ClientError, ConnectErrorKind};
 use coded_diagnostic::Report;
+use lapin::protocol::{AMQPErrorKind, AMQPSoftError};
+use lapin::uri::AMQPUri;
 use tokio::task::JoinHandle;
 
 use crate::error::{AppError, Told};
-use crate::settings::{Bus, BusKind, Secret};
+use crate::secret::{Login, Nats, Secret};
+use crate::settings::{Broker, Bus, name::EVENT_BUS_URL};
 use crate::store::RETRY;
 
 /// How long the broker may take to be connected to, or to take what is still to be
@@ -45,9 +49,9 @@ pub struct Joined {
 
 /// `bus` joined: connected to from here on, whether it is there yet or not.
 pub async fn joined(bus: &Bus, time: Arc<dyn Time>) -> Result<Joined, Report> {
-    match bus.kind {
-        BusKind::Nats => joined_nats(bus, time).await,
-        BusKind::RabbitMq => Ok(joined_rabbit(bus, time)),
+    match &bus.at {
+        Broker::Nats(at) => joined_nats(&at.0, &bus.name, time).await,
+        Broker::RabbitMq(at) => Ok(joined_rabbit(at.clone(), &bus.name, time)),
     }
 }
 
@@ -85,16 +89,43 @@ fn told(why: &str) {
     tracing::warn!(why, "the event bus is tried again");
 }
 
-async fn joined_nats(bus: &Bus, time: Arc<dyn Time>) -> Result<Joined, Report> {
+/// The broker lets nobody in with what its address says: told each time, as nothing but
+/// another address, or another password there, mends it.
+fn login_refused() {
+    tracing::error!(
+        "the event bus refuses the user or the password in {EVENT_BUS_URL}: no event leaves, \
+         and none is brought, until they are right"
+    );
+}
+
+/// What the client of NATS says of itself, of which a refused login is told.
+async fn heard(event: async_nats::Event) {
+    let refused = [
+        ConnectErrorKind::AuthorizationViolation,
+        ConnectErrorKind::Authentication,
+    ];
+    if let async_nats::Event::ClientError(ClientError::Other(why)) = event
+        && refused.iter().any(|kind| kind.to_string() == why)
+    {
+        login_refused();
+    }
+}
+
+async fn joined_nats(at: &Nats, name: &str, time: Arc<dyn Time>) -> Result<Joined, Report> {
     let options = async_nats::ConnectOptions::new()
         .name("angzarr-coordinator")
+        .event_callback(heard)
         .retry_on_initial_connect();
-    let servers: Vec<&str> = bus.at.0.split(',').collect();
-    let client = options.connect(&servers[..]).await;
+    let options = match at.login.clone() {
+        Some(Login::User { name, password }) => options.user_and_password(name, password),
+        Some(Login::Token(token)) => options.token(token),
+        None => options,
+    };
+    let client = options.connect(&at.servers[..]).await;
     let client = client.map_err(|error| Report::of(&AppError::bus(&error)))?;
     let settings = angzarr_bus_nats::Settings {
-        stream: bus.name.to_ascii_uppercase(),
-        prefix: bus.name.clone(),
+        stream: name.to_ascii_uppercase(),
+        prefix: name.to_string(),
         ..angzarr_bus_nats::Settings::default()
     };
     let transport = NatsTransport::new(client.clone(), settings);
@@ -166,11 +197,11 @@ fn half_taken(unanswered: usize, window: usize) -> bool {
     unanswered >= window.div_ceil(2)
 }
 
-fn joined_rabbit(bus: &Bus, time: Arc<dyn Time>) -> Joined {
+fn joined_rabbit(at: Secret<AMQPUri>, name: &str, time: Arc<dyn Time>) -> Joined {
     let rabbit = Arc::new(Rabbit {
-        at: bus.at.clone(),
+        at,
         settings: angzarr_bus_rabbitmq::Settings {
-            exchange: bus.name.clone(),
+            exchange: name.to_string(),
             ..angzarr_bus_rabbitmq::Settings::default()
         },
         time: Arc::clone(&time),
@@ -190,7 +221,7 @@ fn joined_rabbit(bus: &Bus, time: Arc<dyn Time>) -> Joined {
 /// RabbitMQ, whose client leaves it to the program to connect anew. Until the first
 /// connection it takes nothing and brings nothing, and is asked again.
 struct Rabbit {
-    at: Secret,
+    at: Secret<AMQPUri>,
     settings: angzarr_bus_rabbitmq::Settings,
     time: Arc<dyn Time>,
     transport: OnceLock<RabbitTransport>,
@@ -224,7 +255,12 @@ impl Rabbit {
     /// Two new connections, given to the transport, the exchange there.
     async fn connected(&self) -> Result<Connections, String> {
         let connections = tokio::select! {
-            connected = self.connect() => connected.map_err(|error| error.to_string())?,
+            connected = self.connect() => connected.map_err(|error| {
+                if is_refused_login(&error) {
+                    login_refused();
+                }
+                error.to_string()
+            })?,
             () = self.time.sleep(WITHIN) => return Err("not connected in time".to_string()),
         };
         let transport = self.transport.get_or_init(|| {
@@ -240,13 +276,19 @@ impl Rabbit {
     async fn connect(&self) -> lapin::Result<Connections> {
         let one = async || {
             let properties = lapin::ConnectionProperties::default();
-            lapin::Connection::connect(&self.at.0, properties).await
+            lapin::Connection::connect_uri(self.at.0.clone(), properties).await
         };
         Ok(Connections {
             publishes: Arc::new(one().await?),
             consumes: Arc::new(one().await?),
         })
     }
+}
+
+/// Whether RabbitMQ knows no such user, or not with this password.
+fn is_refused_login(error: &lapin::Error) -> bool {
+    matches!(error.kind(), lapin::ErrorKind::ProtocolError(error)
+        if *error.kind() == AMQPErrorKind::Soft(AMQPSoftError::ACCESSREFUSED))
 }
 
 impl Publishes for Rabbit {

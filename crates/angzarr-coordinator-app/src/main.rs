@@ -20,6 +20,13 @@
 //! a setting, a database without this program's migrations, or a process that is back
 //! with other inputs or outputs, which a new start takes.
 //!
+//! **What does not arrive, at present:** a coordinator that ends without a stop, by
+//! SIGKILL, for want of memory or with its machine, leaves behind what it recorded and
+//! had not yet handed to the broker, all of it since the broker went away. So does a stop
+//! whose time is over. Those events are safe in the database, but no handler is brought
+//! them until something later happens to the same stream, or an operator catches the
+//! publisher up over the management port.
+//!
 //! **Warning:** neither port asks who calls. A network policy says who reaches them; the
 //! management port deletes streams.
 
@@ -32,6 +39,7 @@ mod error;
 mod lines;
 mod not_yet;
 mod run;
+mod secret;
 mod settings;
 mod store;
 
@@ -77,11 +85,7 @@ fn one(why: &impl Diagnostic) -> Vec<Report> {
 /// What was `asked` for; else all that kept it from being done.
 async fn done(asked: &[String], told: &BTreeMap<String, String>) -> Result<(), Vec<Report>> {
     let asked: Vec<&str> = asked.iter().map(String::as_str).collect();
-    let usage = |argument: &str| {
-        one(&AppError::Usage {
-            argument: argument.to_string(),
-        })
-    };
+    let usage = |argument: &str| one(&AppError::usage(argument));
     let time = TokioTime::new();
     match asked[..] {
         [] => {
@@ -90,8 +94,11 @@ async fn done(asked: &[String], told: &BTreeMap<String, String>) -> Result<(), V
         }
         ["migrate"] => {
             let store = settings::told_store(told).map_err(wrong)?;
-            let applied = store::migrate(&store, &time).await;
-            let applied = applied.map_err(|why| vec![why])?;
+            let terminated = angzarr_component_serve::terminated().map_err(|why| one(&why))?;
+            let applied = tokio::select! {
+                applied = store::migrate(&store, &time) => applied.map_err(|why| vec![why])?,
+                () = terminated => return Err(one(&AppError::MigrationStopped)),
+            };
             tracing::info!(applied, "the database is up to date");
             Ok(())
         }

@@ -90,12 +90,13 @@ pub async fn run(settings: Settings) -> Result<(), Report> {
     };
     let (rerouted, mut refused) = mpsc::unbounded_channel();
     let attach = attaching(&settings, &on, rerouted);
-    let ports = ports(&settings, &on, &attach).await?;
     let is_drained = drained_port(&settings).await?;
+    // The two ports last: nothing after them ends the program but by a stop.
     let mut opened = Opened {
-        pool: store::pool(&settings.store)?,
+        pool: store::pool(&settings.store),
         joined: bus::joined(&settings.bus, on.time.clone()).await?,
     };
+    let ports = ports(&settings, &on, &attach).await?;
     let mut coordinator = None;
     let ending = tokio::select! {
         biased;
@@ -177,10 +178,18 @@ async fn ports(settings: &Settings, on: &On, attach: &Attach) -> Result<Ports, R
     let early = CommandHandlerCoordinatorServiceServer::new(early);
     let ordinary = server(settings.listen).add_service(early).bind().await;
     let management = server(settings.management).bind().await;
-    Ok(Ports {
-        ordinary: ordinary.map_err(report)?,
-        management: management.map_err(report)?,
-    })
+    match (ordinary, management) {
+        (Ok(ordinary), Ok(management)) => Ok(Ports {
+            ordinary,
+            management,
+        }),
+        (Err(why), Err(_)) => Err(report(why)),
+        (Ok(open), Err(why)) | (Err(why), Ok(open)) => {
+            // Why the program ends is `why`, whatever comes of this.
+            let _ = open.shutdown_within(LAST).await;
+            Err(report(why))
+        }
+    }
 }
 
 /// The aggregates whose events the component handles; none for an aggregate, which

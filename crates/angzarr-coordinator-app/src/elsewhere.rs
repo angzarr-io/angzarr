@@ -17,7 +17,7 @@ use angzarr_embedded::{
 };
 use angzarr_embedded_host::{Keepalive, RemoteCoordinator, coded};
 use angzarr_store_remote::RemoteStore;
-use tonic::transport::Channel;
+use tonic::transport::{Channel, Endpoint};
 
 use crate::addresses::Addresses;
 
@@ -38,6 +38,12 @@ fn aggregate(cover: Option<&Cover>) -> &str {
     cover.map_or("", |cover| cover.aggregate.as_str())
 }
 
+/// `endpoint`, whose connection notices that its machine is gone: as it is made, and
+/// while a call is open on it.
+fn noticing(endpoint: Endpoint) -> Endpoint {
+    Keepalive::default().on(endpoint.connect_timeout(CONNECT_WITHIN))
+}
+
 impl Elsewhere {
     pub fn at(addresses: Addresses, time: Arc<dyn Time>) -> Elsewhere {
         Elsewhere {
@@ -55,8 +61,7 @@ impl Elsewhere {
             return Some(channel.clone());
         }
         let endpoint = self.addresses.of(aggregate)?;
-        let endpoint = Keepalive::default().on(endpoint.connect_timeout(CONNECT_WITHIN));
-        let channel = endpoint.connect_lazy();
+        let channel = noticing(endpoint).connect_lazy();
         channels.insert(aggregate.to_string(), channel.clone());
         Some(channel)
     }
@@ -133,3 +138,7 @@ impl CommandHandlerCoordinatorService for Elsewhere {
         })
     }
 }
+
+#[cfg(test)]
+#[path = "elsewhere.test.rs"]
+mod tests;

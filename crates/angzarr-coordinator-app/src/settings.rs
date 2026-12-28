@@ -6,7 +6,7 @@
 //! |---|---|---|
 //! | `ANGZARR_SOCKET` | Where the business process serves: the absolute path of its socket, as the process itself is told, or its host and port | has to be set |
 //! | `ANGZARR_STORE_URL` | The Postgres database of this component alone, `postgres://user:password@host:5432/database` | has to be set |
-//! | `ANGZARR_EVENT_BUS_URL` | The broker of the application: `nats://host:4222`, or `amqp://user:password@host:5672` for RabbitMQ | has to be set |
+//! | `ANGZARR_EVENT_BUS_URL` | The broker of the application: `nats://user:password@host:4222`, or without the login, several, each in full, with commas between them and one login for all; or `amqp://user:password@host:5672` for RabbitMQ | has to be set |
 //! | `ANGZARR_COORDINATOR_ADDRESS` | Where the coordinator of any other aggregate answers, `{aggregate}` in place of its name | `http://agg-{aggregate}:50051` |
 //! | `ANGZARR_COORDINATOR_ADDRESS_<AGGREGATE>` | The same of one aggregate, its name in capitals with `_` for `-` | as the one above says |
 //! | `ANGZARR_LISTEN` | Where ordinary calls are answered | `0.0.0.0:50051` |
@@ -18,7 +18,9 @@
 //! | `ANGZARR_STOP_WITHIN` | How long a stop waits for what is under way | `20s` |
 //! | `ANGZARR_LOG` | The least that is logged: `error`, `warn`, `info`, `debug` or `trace` | `info` |
 //!
-//! A variable that is set to nothing counts as not set.
+//! A variable that is set to nothing counts as not set. In an address, whatever has a
+//! meaning there is written by its code, such as `%2F` for a `/` in a password. No
+//! address that may hold a password is told in an error or in the log.
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -27,10 +29,13 @@ use std::time::Duration;
 
 use angzarr_embedded_host::Place;
 use angzarr_proto::time::{SignedDuration, TimeLimit};
+use angzarr_store_postgres::sqlx::postgres::PgConnectOptions;
+use lapin::uri::AMQPUri;
 use tonic::transport::Endpoint;
 
 use crate::addresses::Addresses;
 use crate::error::{Asked, Wrong};
+use crate::secret::{self, Nats, Secret};
 
 /// The variables, each by its name.
 pub mod name {
@@ -65,32 +70,22 @@ pub struct Settings {
 /// The database, and how many connections to it.
 #[derive(Clone, Debug)]
 pub struct Store {
-    pub at: Secret,
+    pub at: Secret<PgConnectOptions>,
     pub connections: u32,
 }
 
-/// The broker, by its address's scheme.
+/// The broker, and the application's name on it.
 #[derive(Clone, Debug)]
 pub struct Bus {
-    pub kind: BusKind,
-    pub at: Secret,
+    pub at: Broker,
     pub name: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BusKind {
-    Nats,
-    RabbitMq,
-}
-
-/// An address that may hold a password: never told to anyone.
-#[derive(Clone, PartialEq, Eq)]
-pub struct Secret(pub String);
-
-impl std::fmt::Debug for Secret {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("(not told)")
-    }
+/// Which broker it is, by its address's scheme.
+#[derive(Clone, Debug)]
+pub enum Broker {
+    Nats(Secret<Nats>),
+    RabbitMq(Secret<AMQPUri>),
 }
 
 /// The environment, and what was found wrong in it so far.
@@ -213,15 +208,12 @@ fn level(value: &str) -> Option<tracing::Level> {
 }
 
 fn store(from: &mut Reading<'_>) -> Option<Store> {
-    let is_postgres = |value: &str| {
-        let after = ["postgres://", "postgresql://"]
-            .iter()
-            .find_map(|scheme| value.strip_prefix(scheme));
-        after.is_some_and(|rest| !rest.is_empty())
+    let strange = (from.set(name::STORE_URL)).is_some_and(secret::has_unknown_parameter);
+    let asked = match strange {
+        true => Asked::PostgresParameter,
+        false => Asked::Postgres,
     };
-    let at = from.one((name::STORE_URL, Asked::Postgres), None, |value| {
-        is_postgres(value).then(|| Secret(value.to_string()))
-    });
+    let at = from.one((name::STORE_URL, asked), None, secret::postgres);
     let asked = (name::STORE_CONNECTIONS, Asked::Count);
     let connections = from.one(asked, Some("10"), |value| {
         value.parse().ok().filter(|count| *count > 0)
@@ -233,21 +225,17 @@ fn store(from: &mut Reading<'_>) -> Option<Store> {
 }
 
 fn bus(from: &mut Reading<'_>) -> Option<Bus> {
-    let kinds = [("nats://", BusKind::Nats), ("amqp://", BusKind::RabbitMq)];
     let at = from.one((name::EVENT_BUS_URL, Asked::Broker), None, |value| {
-        let of = |(scheme, kind)| Some((kind, value.strip_prefix(scheme)?));
-        let (kind, rest) = kinds.into_iter().find_map(of)?;
-        (!rest.is_empty()).then(|| (kind, Secret(value.to_string())))
+        let nats = secret::nats(value).map(Broker::Nats);
+        nats.or_else(|| secret::rabbitmq(value).map(Broker::RabbitMq))
     });
     let asked = (name::EVENT_BUS_NAME, Asked::Name);
     let name = from.one(asked, Some("angzarr"), |value| {
         let taken = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
         value.chars().all(taken).then(|| value.to_string())
     });
-    let (kind, at) = at?;
     Some(Bus {
-        kind,
-        at,
+        at: at?,
         name: name?,
     })
 }
@@ -258,7 +246,7 @@ fn place(value: &str) -> Option<Place> {
         return Some(Place::socket(value));
     }
     let (host, port) = value.rsplit_once(':')?;
-    let is_host = !host.is_empty() && !host.contains('/') && port.parse::<u16>().is_ok();
+    let is_host = !host.is_empty() && !host.contains(['/', '@']) && port.parse::<u16>().is_ok();
     let endpoint = Endpoint::from_shared(format!("http://{value}")).ok();
     endpoint.filter(|_| is_host).map(Place::address)
 }

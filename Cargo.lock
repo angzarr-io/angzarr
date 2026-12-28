@@ -380,6 +380,7 @@ dependencies = [
  "angzarr-store-remote",
  "async-nats",
  "coded-diagnostic",
+ "futures-util",
  "lapin",
  "libc",
  "test-dir",

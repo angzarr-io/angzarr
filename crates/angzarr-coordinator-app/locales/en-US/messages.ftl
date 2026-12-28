@@ -4,8 +4,9 @@
 # that a library refused the program with has that library's message, never one here.
 
 setting-place = { $variable } is "{ $value }": it takes the absolute path of the socket that the business process serves, as /run/angzarr/component.sock, or its host and port, as 127.0.0.1:50050
-setting-postgres = { $variable } is missing, or no address of a Postgres database: it takes one of this component's own, as postgres://user:password@host:5432/database
-setting-broker = { $variable } is missing, or no address of a broker: it takes that of NATS, as nats://host:4222, or of RabbitMQ, as amqp://user:password@host:5672
+setting-postgres = { $variable } is missing, or no address of a Postgres database: it takes one of this component's own, as postgres://user:password@host:5432/database, in which a character of a password that means something in an address is written by its code, as %2F for a slash
+setting-postgres-parameter = { $variable } has a parameter that is not known: after its question mark it takes sslmode, sslrootcert, sslcert, sslkey, statement-cache-capacity, host, hostaddr, port, dbname, user, password, application_name and options
+setting-broker = { $variable } is missing, or no address of a broker: it takes that of NATS, as nats://user:password@host:4222 or without the login, or of RabbitMQ, as amqp://user:password@host:5672, in which a character of a password that means something in an address is written by its code, as %2F for a slash
 setting-pattern = { $variable } is "{ $value }": it takes an http address that holds { $placeholder } where an aggregate's name goes, as { $example }
 setting-address = { $variable } is "{ $value }": it takes the http address of that aggregate's coordinator, as http://agg-order:50051
 setting-listener = { $variable } is "{ $value }": it takes an IP address of this machine and a port, as 0.0.0.0:50051, and no host name
@@ -16,7 +17,7 @@ setting-name = { $variable } is "{ $value }": it takes letters, digits, "-" and 
 usage = the program does not know "{ $argument }": without a word it runs the coordinator, and it takes `migrate`, which updates the database once and ends, and `drain`, which has the running coordinator hand off its work
 migrations-pending = the database lacks { $pending } of this program's migrations, and it is updated only on request: run `angzarr-coordinator migrate` with the same ANGZARR_STORE_URL once, then start this again
 bus-not-connected = the event bus has not been reached since the start: it is tried on, and nothing that is recorded is lost
+migration-stopped = the update of the database was told to stop before it was done: what was not finished is taken back, and `angzarr-coordinator migrate` goes on from there
 not-told = the coordinator, process { $process }, cannot be told to drain: { $ext_err_txt }
-store-refused = the address in ANGZARR_STORE_URL cannot be used: { $ext_err_txt }
 bus-refused = the address in ANGZARR_EVENT_BUS_URL cannot be used: { $ext_err_txt }
 system-refused = the operating system refused the program what it needs: { $ext_err_txt }

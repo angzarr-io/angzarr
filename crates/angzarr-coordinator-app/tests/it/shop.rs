@@ -117,7 +117,7 @@ async fn a_release_under_load_loses_nothing(world: &mut World) {
 /// Why: Kubernetes sends customers to a pod for a moment after it began to end it, and
 /// one who finds the pod gone waits for over a minute.
 async fn an_order_is_taken_by_a_coordinator_that_is_to_end(world: &World) {
-    let mut drain = world.draining("order");
+    let mut drain = world.drain("order");
     tokio::time::sleep(Duration::from_secs(1)).await;
     world.callers.orders(300, "sofa", 1).await;
     assert!(drain.ended().await.success(), "drained");

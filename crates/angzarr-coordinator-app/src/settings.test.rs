@@ -31,7 +31,7 @@ fn what_is_not_set_has_the_common_value() {
     assert_eq!(settings.management, "0.0.0.0:50052".parse().unwrap());
     assert_eq!(settings.drained, "0.0.0.0:50053".parse().unwrap());
     assert_eq!(settings.store.connections, 10);
-    assert_eq!(settings.bus.kind, BusKind::Nats);
+    assert!(matches!(settings.bus.at, Broker::Nats(_)));
     assert_eq!(settings.bus.name, "angzarr");
     assert_eq!(settings.logic_within, Duration::from_secs(30));
     assert_eq!(settings.stop_within, Duration::from_secs(20));
@@ -55,7 +55,7 @@ fn everything_can_be_set() {
     ]);
     let settings = settings.expect("taken");
     assert_eq!(settings.place.to_string(), "http://component:50050/");
-    assert_eq!(settings.bus.kind, BusKind::RabbitMq);
+    assert!(matches!(settings.bus.at, Broker::RabbitMq(_)));
     assert_eq!(settings.bus.name, "shop-2");
     assert_eq!(settings.store.connections, 3);
     assert_eq!(settings.listen, "[::1]:1".parse().unwrap());

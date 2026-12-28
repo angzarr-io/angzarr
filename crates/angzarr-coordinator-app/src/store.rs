@@ -1,13 +1,12 @@
 //! The component's own database: opened, waited for while it is away, and migrated on
 //! request alone.
 
-use std::str::FromStr as _;
 use std::sync::Arc;
 use std::time::Duration;
 
 use angzarr_embedded::angzarr_ports::migrate::Migrations as _;
 use angzarr_embedded::{Backoff, SignedDuration, StoreError, Time};
-use angzarr_store_postgres::sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions};
+use angzarr_store_postgres::sqlx::postgres::{PgPool, PgPoolOptions};
 use angzarr_store_postgres::{PostgresConnections, PostgresSchema, PostgresStore, Settings};
 use coded_diagnostic::Report;
 
@@ -28,13 +27,12 @@ pub const RETRY: Backoff = Backoff {
 const CONNECTED_WITHIN: Duration = Duration::from_secs(5);
 
 /// The pool of `store`, which connects when it is first used.
-pub fn pool(store: &Store) -> Result<PgPool, Report> {
-    let options = PgConnectOptions::from_str(&store.at.0);
-    let options = options.map_err(|error| Report::of(&AppError::store(&error)))?;
-    let pool = PgPoolOptions::new()
+pub fn pool(store: &Store) -> PgPool {
+    let options = store.at.0.clone().application_name("angzarr-coordinator");
+    PgPoolOptions::new()
         .max_connections(store.connections)
-        .acquire_timeout(CONNECTED_WITHIN);
-    Ok(pool.connect_lazy_with(options.application_name("angzarr-coordinator")))
+        .acquire_timeout(CONNECTED_WITHIN)
+        .connect_lazy_with(options)
 }
 
 /// What `ask` answers of the database, asked again while the database is away.
@@ -69,7 +67,7 @@ pub async fn opened(pool: &PgPool, time: &dyn Time) -> Result<Arc<PostgresStore>
 
 /// The database of `store` brought to this program's migrations; how many it lacked.
 pub async fn migrate(store: &Store, time: &dyn Time) -> Result<usize, Report> {
-    let pool = pool(store)?;
+    let pool = pool(store);
     let schema = PostgresSchema::new(PostgresConnections::new(pool.clone()));
     let applied = asked(time, async || schema.run().await).await;
     pool.close().await;
