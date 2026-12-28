@@ -413,11 +413,9 @@ impl<R: Stores> AppBuilder<R> {
             app.shutdown(Duration::ZERO).await;
             return Err(HostError::Register { cause });
         }
-        if let Err(cause) = app.opened_at_start().await {
+        if let Err(refused) = app.opened_at_start().await {
             app.shutdown(Duration::ZERO).await;
-            return Err(HostError::Store {
-                cause: Report::of(&cause),
-            });
+            return Err(refused);
         }
         app.opening.conditions.clear(RuntimeCondition::Starting, "");
         Ok(app)

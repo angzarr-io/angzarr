@@ -823,10 +823,8 @@ pub struct OrderClient(::angzarr_embedded::markup::Client);
 )]
 impl OrderClient {
     /// The client over `calls`: tonic's client, or the application itself.
-    pub fn new(
-        calls: impl ::angzarr_embedded::CommandHandlerCoordinatorService + 'static,
-    ) -> Self {
-        OrderClient(::angzarr_embedded::markup::Client::new(calls))
+    pub fn new(calls: impl Into<::angzarr_embedded::markup::Client>) -> Self {
+        OrderClient(calls.into())
     }
     /// The command `PlaceOrder`.
     pub fn place_order(&self, root: OrderRoot) -> PlaceOrderCall {
@@ -904,14 +902,14 @@ impl PlaceOrderCall {
     }
     /// Sends it, decided once under `id`.
     /// A field that it must have and that nobody gave is an error naming it, and
-    /// nothing is sent. An answer that has not come within `limit`, jiff's duration
-    /// or Rust's own, is a failure that says so: sending again under the same id is safe.
+    /// nothing is sent. An answer that has not come within the client's limit, 30
+    /// seconds unless it says otherwise, is a failure that says so: sending again
+    /// under the same id is safe.
     pub async fn send(
         self,
         id: impl Into<::angzarr_embedded::v1::Uuid>,
-        limit: impl Into<::angzarr_embedded::TimeLimit>,
     ) -> Result<PlaceOrderAnswer, ::angzarr_embedded::KernelError> {
-        self.send_with(::angzarr_embedded::SendOptions::new(id, limit)).await
+        self.send_with(::angzarr_embedded::SendOptions::new(id)).await
     }
     /// As `send`, with what else `options` says about the sending.
     pub async fn send_with(

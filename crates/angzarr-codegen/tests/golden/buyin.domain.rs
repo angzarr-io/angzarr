@@ -1857,10 +1857,8 @@ pub struct WalletClient(::angzarr_embedded::markup::Client);
 )]
 impl WalletClient {
     /// The client over `calls`: tonic's client, or the application itself.
-    pub fn new(
-        calls: impl ::angzarr_embedded::CommandHandlerCoordinatorService + 'static,
-    ) -> Self {
-        WalletClient(::angzarr_embedded::markup::Client::new(calls))
+    pub fn new(calls: impl Into<::angzarr_embedded::markup::Client>) -> Self {
+        WalletClient(calls.into())
     }
     /// The command `Deposit`.
     pub fn deposit(&self, root: WalletRoot) -> DepositCall {
@@ -1916,14 +1914,14 @@ impl DepositCall {
     }
     /// Sends it, decided once under `id`.
     /// A field that it must have and that nobody gave is an error naming it, and
-    /// nothing is sent. An answer that has not come within `limit`, jiff's duration
-    /// or Rust's own, is a failure that says so: sending again under the same id is safe.
+    /// nothing is sent. An answer that has not come within the client's limit, 30
+    /// seconds unless it says otherwise, is a failure that says so: sending again
+    /// under the same id is safe.
     pub async fn send(
         self,
         id: impl Into<::angzarr_embedded::v1::Uuid>,
-        limit: impl Into<::angzarr_embedded::TimeLimit>,
     ) -> Result<DepositAnswer, ::angzarr_embedded::KernelError> {
-        self.send_with(::angzarr_embedded::SendOptions::new(id, limit)).await
+        self.send_with(::angzarr_embedded::SendOptions::new(id)).await
     }
     /// As `send`, with what else `options` says about the sending.
     pub async fn send_with(
@@ -1968,14 +1966,14 @@ impl HoldCall {
     }
     /// Sends it, decided once under `id`.
     /// A field that it must have and that nobody gave is an error naming it, and
-    /// nothing is sent. An answer that has not come within `limit`, jiff's duration
-    /// or Rust's own, is a failure that says so: sending again under the same id is safe.
+    /// nothing is sent. An answer that has not come within the client's limit, 30
+    /// seconds unless it says otherwise, is a failure that says so: sending again
+    /// under the same id is safe.
     pub async fn send(
         self,
         id: impl Into<::angzarr_embedded::v1::Uuid>,
-        limit: impl Into<::angzarr_embedded::TimeLimit>,
     ) -> Result<HoldAnswer, ::angzarr_embedded::KernelError> {
-        self.send_with(::angzarr_embedded::SendOptions::new(id, limit)).await
+        self.send_with(::angzarr_embedded::SendOptions::new(id)).await
     }
     /// As `send`, with what else `options` says about the sending.
     pub async fn send_with(
@@ -2020,17 +2018,17 @@ impl CaptureHeldCall {
     }
     /// Records it, once under `id`, its sender's name for it.
     /// A field that it must have and that nobody gave is an error naming it, and
-    /// nothing is sent. An answer that has not come within `limit`, jiff's duration
-    /// or Rust's own, is a failure that says so: sending again under the same id is safe.
+    /// nothing is sent. An answer that has not come within the client's limit, 30
+    /// seconds unless it says otherwise, is a failure that says so: sending again
+    /// under the same id is safe.
     pub async fn send(
         self,
         id: &str,
-        limit: impl Into<::angzarr_embedded::TimeLimit>,
     ) -> Result<
         ::angzarr_embedded::Accepted<WalletEvent>,
         ::angzarr_embedded::KernelError,
     > {
-        self.send_with(::angzarr_embedded::SendOptions::new(id, limit)).await
+        self.send_with(::angzarr_embedded::SendOptions::new(id)).await
     }
     /// As `send`, with what else `options` says about the sending.
     pub async fn send_with(
@@ -2073,17 +2071,17 @@ impl RefundCapturedCall {
     }
     /// Records it, once under `id`, its sender's name for it.
     /// A field that it must have and that nobody gave is an error naming it, and
-    /// nothing is sent. An answer that has not come within `limit`, jiff's duration
-    /// or Rust's own, is a failure that says so: sending again under the same id is safe.
+    /// nothing is sent. An answer that has not come within the client's limit, 30
+    /// seconds unless it says otherwise, is a failure that says so: sending again
+    /// under the same id is safe.
     pub async fn send(
         self,
         id: &str,
-        limit: impl Into<::angzarr_embedded::TimeLimit>,
     ) -> Result<
         ::angzarr_embedded::Accepted<WalletEvent>,
         ::angzarr_embedded::KernelError,
     > {
-        self.send_with(::angzarr_embedded::SendOptions::new(id, limit)).await
+        self.send_with(::angzarr_embedded::SendOptions::new(id)).await
     }
     /// As `send`, with what else `options` says about the sending.
     pub async fn send_with(
@@ -2113,10 +2111,8 @@ pub struct BuyInClient(::angzarr_embedded::markup::Client);
 )]
 impl BuyInClient {
     /// The client over `calls`: tonic's client, or the application itself.
-    pub fn new(
-        calls: impl ::angzarr_embedded::CommandHandlerCoordinatorService + 'static,
-    ) -> Self {
-        BuyInClient(::angzarr_embedded::markup::Client::new(calls))
+    pub fn new(calls: impl Into<::angzarr_embedded::markup::Client>) -> Self {
+        BuyInClient(calls.into())
     }
     /// The fact `RecordSeatRequested`.
     pub fn record_seat_requested(&self, root: BuyInRoot) -> RecordSeatRequestedCall {
@@ -2170,17 +2166,17 @@ impl RecordSeatRequestedCall {
     }
     /// Records it, once under `id`, its sender's name for it.
     /// A field that it must have and that nobody gave is an error naming it, and
-    /// nothing is sent. An answer that has not come within `limit`, jiff's duration
-    /// or Rust's own, is a failure that says so: sending again under the same id is safe.
+    /// nothing is sent. An answer that has not come within the client's limit, 30
+    /// seconds unless it says otherwise, is a failure that says so: sending again
+    /// under the same id is safe.
     pub async fn send(
         self,
         id: &str,
-        limit: impl Into<::angzarr_embedded::TimeLimit>,
     ) -> Result<
         ::angzarr_embedded::Accepted<BuyInEvent>,
         ::angzarr_embedded::KernelError,
     > {
-        self.send_with(::angzarr_embedded::SendOptions::new(id, limit)).await
+        self.send_with(::angzarr_embedded::SendOptions::new(id)).await
     }
     /// As `send`, with what else `options` says about the sending.
     pub async fn send_with(
@@ -2228,17 +2224,17 @@ impl RecordHeldCall {
     }
     /// Records it, once under `id`, its sender's name for it.
     /// A field that it must have and that nobody gave is an error naming it, and
-    /// nothing is sent. An answer that has not come within `limit`, jiff's duration
-    /// or Rust's own, is a failure that says so: sending again under the same id is safe.
+    /// nothing is sent. An answer that has not come within the client's limit, 30
+    /// seconds unless it says otherwise, is a failure that says so: sending again
+    /// under the same id is safe.
     pub async fn send(
         self,
         id: &str,
-        limit: impl Into<::angzarr_embedded::TimeLimit>,
     ) -> Result<
         ::angzarr_embedded::Accepted<BuyInEvent>,
         ::angzarr_embedded::KernelError,
     > {
-        self.send_with(::angzarr_embedded::SendOptions::new(id, limit)).await
+        self.send_with(::angzarr_embedded::SendOptions::new(id)).await
     }
     /// As `send`, with what else `options` says about the sending.
     pub async fn send_with(
@@ -2276,17 +2272,17 @@ impl RecordHoldRefusedCall {
     }
     /// Records it, once under `id`, its sender's name for it.
     /// A field that it must have and that nobody gave is an error naming it, and
-    /// nothing is sent. An answer that has not come within `limit`, jiff's duration
-    /// or Rust's own, is a failure that says so: sending again under the same id is safe.
+    /// nothing is sent. An answer that has not come within the client's limit, 30
+    /// seconds unless it says otherwise, is a failure that says so: sending again
+    /// under the same id is safe.
     pub async fn send(
         self,
         id: &str,
-        limit: impl Into<::angzarr_embedded::TimeLimit>,
     ) -> Result<
         ::angzarr_embedded::Accepted<BuyInEvent>,
         ::angzarr_embedded::KernelError,
     > {
-        self.send_with(::angzarr_embedded::SendOptions::new(id, limit)).await
+        self.send_with(::angzarr_embedded::SendOptions::new(id)).await
     }
     /// As `send`, with what else `options` says about the sending.
     pub async fn send_with(
@@ -2316,10 +2312,8 @@ pub struct TableClient(::angzarr_embedded::markup::Client);
 )]
 impl TableClient {
     /// The client over `calls`: tonic's client, or the application itself.
-    pub fn new(
-        calls: impl ::angzarr_embedded::CommandHandlerCoordinatorService + 'static,
-    ) -> Self {
-        TableClient(::angzarr_embedded::markup::Client::new(calls))
+    pub fn new(calls: impl Into<::angzarr_embedded::markup::Client>) -> Self {
+        TableClient(calls.into())
     }
     /// The command `JoinTable`.
     pub fn join_table(&self, root: TableRoot) -> JoinTableCall {
@@ -2371,14 +2365,14 @@ impl JoinTableCall {
     }
     /// Sends it, decided once under `id`.
     /// A field that it must have and that nobody gave is an error naming it, and
-    /// nothing is sent. An answer that has not come within `limit`, jiff's duration
-    /// or Rust's own, is a failure that says so: sending again under the same id is safe.
+    /// nothing is sent. An answer that has not come within the client's limit, 30
+    /// seconds unless it says otherwise, is a failure that says so: sending again
+    /// under the same id is safe.
     pub async fn send(
         self,
         id: impl Into<::angzarr_embedded::v1::Uuid>,
-        limit: impl Into<::angzarr_embedded::TimeLimit>,
     ) -> Result<JoinTableAnswer, ::angzarr_embedded::KernelError> {
-        self.send_with(::angzarr_embedded::SendOptions::new(id, limit)).await
+        self.send_with(::angzarr_embedded::SendOptions::new(id)).await
     }
     /// As `send`, with what else `options` says about the sending.
     pub async fn send_with(
@@ -2428,14 +2422,14 @@ impl SeatPlayerCall {
     }
     /// Sends it, decided once under `id`.
     /// A field that it must have and that nobody gave is an error naming it, and
-    /// nothing is sent. An answer that has not come within `limit`, jiff's duration
-    /// or Rust's own, is a failure that says so: sending again under the same id is safe.
+    /// nothing is sent. An answer that has not come within the client's limit, 30
+    /// seconds unless it says otherwise, is a failure that says so: sending again
+    /// under the same id is safe.
     pub async fn send(
         self,
         id: impl Into<::angzarr_embedded::v1::Uuid>,
-        limit: impl Into<::angzarr_embedded::TimeLimit>,
     ) -> Result<SeatPlayerAnswer, ::angzarr_embedded::KernelError> {
-        self.send_with(::angzarr_embedded::SendOptions::new(id, limit)).await
+        self.send_with(::angzarr_embedded::SendOptions::new(id)).await
     }
     /// As `send`, with what else `options` says about the sending.
     pub async fn send_with(

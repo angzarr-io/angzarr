@@ -119,10 +119,12 @@ use angzarr_proto_transport_distributed::v1::{
     ListDeadLettersResponse, ResumeSuspensionRequest, StreamCatchUp,
 };
 use angzarr_store_sqlite::SqliteStore;
+use coded_diagnostic::Report;
 
 pub use crate::builder::AppBuilder;
 use crate::by_age::PutBackAfter;
 use crate::door::{AtDoor, Call, CutOff, Door};
+use crate::error::HostError;
 use crate::host::{ChildExit, Host};
 use crate::open::{Open, Opening, Slot};
 use crate::spawn::{off_worker, OffWorker};
@@ -233,9 +235,13 @@ impl<R: Stores> App<R> {
     /// `health.md` §5: refused at open, the start fails). A refusal here is
     /// never retried, so it never sets UNWRITABLE: a file the store may not
     /// open is the operator's to fix, as migrations pending are.
-    pub(crate) async fn opened_at_start(&self) -> Result<(), StoreError> {
+    pub(crate) async fn opened_at_start(&self) -> Result<(), HostError> {
         for key in self.stores.at_start() {
-            self.open_in(&key).await?;
+            let opened = self.open_in(&key).await;
+            opened.map_err(|refused| HostError::Store {
+                store: self.stores.named(&key),
+                cause: Report::of(&refused),
+            })?;
         }
         Ok(())
     }

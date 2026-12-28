@@ -41,7 +41,7 @@ impl angzarr_embedded::SpecKey for Embedded {
 /// store that cannot be opened, a runtime gone) keeps this crate's code. A
 /// `component_kind` is a `ComponentKind`'s name
 /// (`COMPONENT_KIND_AGGREGATE`).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum HostError {
     /// Two `component` entries with one name:
     /// `ANGZARR_REASON_DUPLICATE_COMPONENT`, naming it as the one registered
@@ -203,8 +203,9 @@ pub enum HostError {
     /// The registry refused an aggregate: answered as `cause`, the kernel's
     /// `Misconfigured`, its key and args.
     Register { cause: Report },
-    /// The store could not be opened (the kernel's store error).
-    Store { cause: Report },
+    /// The store named `store`, its file, could not be opened (the kernel's store
+    /// error).
+    Store { store: String, cause: Report },
     /// The host was given no spawner and was not awaited on a tokio
     /// runtime: it has no executor of its own to hand its supervisors to.
     /// `ANGZARR_REASON_NO_EXECUTOR`.
@@ -227,6 +228,23 @@ pub(crate) fn component_kind(kind: crate::config::ComponentKindConfig) -> &'stat
         Config::Upcaster => ComponentKind::Upcaster,
     }
     .as_str_name()
+}
+
+/// A `main` that returns the error prints it with `Debug`, where a person reads it: its
+/// English, from the catalog that has its code; one that none has, its code and args.
+impl fmt::Debug for HostError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let line = format!("{} =", self.code());
+        let catalogs = [
+            crate::EN_US.1,
+            angzarr_embedded::EN_US.1,
+            angzarr_proto::REASONS_EN_US.1,
+            angzarr_proto_transport_embedded::REASONS_EN_US.1,
+        ];
+        let has = |ftl: &&str| ftl.lines().any(|it| it.starts_with(&line));
+        let ftl = catalogs.into_iter().find(has).unwrap_or_default();
+        coded_diagnostic::catalog::render(ftl, self, f)
+    }
 }
 
 impl fmt::Display for HostError {
@@ -442,7 +460,12 @@ impl HostError {
                 ("kind", text(kind)),
                 (core_args::EXT_ERR_TXT, text(ext_err_txt)),
             ],
-            HostError::Store { cause } => vec![("cause", Arg::nested(cause))],
+            HostError::Store { store, cause } => {
+                vec![
+                    ("store", store.as_str().into()),
+                    ("cause", Arg::nested(cause)),
+                ]
+            }
             _ => Vec::new(),
         }
     }
@@ -588,6 +611,7 @@ fn host_samples() -> Vec<HostError> {
             }),
         },
         HostError::Store {
+            store: "store".to_string(),
             cause: Report::new(code!("runtime-gone")),
         },
         HostError::NoRuntime,

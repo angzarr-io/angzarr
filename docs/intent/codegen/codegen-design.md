@@ -238,6 +238,7 @@ It is small: only what is the same in every generated file, or what a caller of 
 - **It reads a failed call** *(planned)*: what went wrong, by its stable name, whether sending the same message again may help, and
   whether it may have been recorded.
 - **It holds the type `Sealed`.** *(planned)*
+- **In Rust, it gives up a call after 30 seconds**, unless the client, or the one call, says otherwise.
 
 **What the caller hands it** *(planned)* is a connection, set up as the caller likes. The library
 makes none, reads no settings, and never sends again by itself; gRPC can do that, if the caller sets it up.

@@ -233,12 +233,17 @@ impl Program {
         }
     }
 
+    /// Its limit an hour, said once for every call.
+    fn client(&self) -> angzarr_embedded::markup::Client {
+        angzarr_embedded::markup::Client::new(Arc::clone(&self.calls)).within(LIMIT)
+    }
+
     fn wallet(&self) -> WalletClient {
-        WalletClient::new(Arc::clone(&self.calls))
+        WalletClient::new(self.client())
     }
 
     fn market(&self) -> MarketClient {
-        MarketClient::new(Arc::clone(&self.calls))
+        MarketClient::new(self.client())
     }
 
     /// How many events the wallet at `root` has.
@@ -251,7 +256,7 @@ impl Program {
     async fn opened(&self, root: Uuid) -> WalletClient {
         let wallet = self.wallet();
         let call = wallet.open(WalletRoot::of(root.clone())).bonus(100);
-        let opened = call.send(id(200), LIMIT).await.expect("an answer");
+        let opened = call.send(id(200)).await.expect("an answer");
         assert!(opened.accepted().is_some());
         wallet
     }
@@ -358,7 +363,7 @@ async fn a_command_is_accepted_once_or_refused_by_type() {
         let wallet = program.opened(id(1)).await;
         for delivery in [DeliveryOutcome::Applied, DeliveryOutcome::Duplicate] {
             let hold = wallet.hold().wallet(id(1)).cents(30);
-            let HoldAnswer::Accepted(accepted) = hold.send(id(2), LIMIT).await.unwrap() else {
+            let HoldAnswer::Accepted(accepted) = hold.send(id(2)).await.unwrap() else {
                 panic!("it has 100")
             };
             assert_eq!(
@@ -368,12 +373,12 @@ async fn a_command_is_accepted_once_or_refused_by_type() {
             assert_eq!(accepted.delivery(), delivery);
         }
         let hold = wallet.hold().wallet(id(1)).cents(80);
-        match hold.send(id(3), LIMIT).await.unwrap() {
+        match hold.send(id(3)).await.unwrap() {
             HoldAnswer::Refused(HoldRefuses::InsufficientFunds(why)) => assert_eq!(why.short, 10),
             other => panic!("it has 70: {other:?}"),
         }
         let closed = wallet.hold().wallet(id(9)).cents(1);
-        let refused = closed.send(id(4), LIMIT).await.unwrap();
+        let refused = closed.send(id(4)).await.unwrap();
         assert_eq!(refused.refused(), Some(&HoldRefuses::from(WalletClosed {})));
         assert_eq!(
             program.recorded(id(1)).await,
@@ -393,7 +398,7 @@ async fn a_fact_is_recorded_once() {
         let wallet = program.wallet();
         for delivery in [DeliveryOutcome::Applied, DeliveryOutcome::Duplicate] {
             let gift = wallet.gift(WalletRoot::of(id(1))).cents(5);
-            let accepted = gift.send("gift-1", LIMIT).await.unwrap();
+            let accepted = gift.send("gift-1").await.unwrap();
             assert!(matches!(
                 &accepted.events().unwrap()[..],
                 [WalletEvent::Deposited(Deposited { cents: 5, .. })]
@@ -403,7 +408,7 @@ async fn a_fact_is_recorded_once() {
         let market = program.market();
         let sale = |till: u32, cents| {
             let sale = market.record_sale().market("north").day("monday");
-            sale.till(till).cents(cents).send(None, LIMIT)
+            sale.till(till).cents(cents).send(None)
         };
         for (till, cents, delivery, recorded) in [
             (7, 5, DeliveryOutcome::Applied, 5),
@@ -429,18 +434,15 @@ async fn a_sequence_gone_by_is_answered_as_the_command_declares() {
     of_both(async |program: Program| {
         let wallet = program.opened(id(1)).await;
         let hold = || wallet.hold().wallet(id(1)).cents(1);
-        let on = |n, head| SendOptions::new(id(n), LIMIT).expected_sequence(head);
+        let on = |n, head| {
+            SendOptions::new(id(n))
+                .within(LIMIT)
+                .expected_sequence(head)
+        };
         let stale = hold().send_with(on(2, 1)).await;
         let (key, _) = told(&stale.unwrap_err());
         assert_eq!(key, "ANGZARR_REASON_EXPECTED_SEQUENCE_MISMATCH");
-        assert!(
-            hold()
-                .send(id(3), LIMIT)
-                .await
-                .unwrap()
-                .accepted()
-                .is_some()
-        );
+        assert!(hold().send(id(3)).await.unwrap().accepted().is_some());
 
         let note = || wallet.note(WalletRoot::of(id(1)));
         for (n, head) in [(4, 3), (5, 3)] {
@@ -458,10 +460,14 @@ async fn the_handlers_named_are_waited_for() {
     of_both(async |program: Program| {
         let wallet = program.opened(id(1)).await;
         let gift = || wallet.gift(WalletRoot::of(id(1))).cents(5);
-        let waiting = SendOptions::new("one", LIMIT).wait_for(["projector-balances"]);
+        let waiting = SendOptions::new("one")
+            .within(LIMIT)
+            .wait_for(["projector-balances"]);
         let gifted = gift().send_with(waiting).await.unwrap();
         let hold = wallet.hold().wallet(id(1)).cents(5);
-        let waiting = SendOptions::new(id(2), LIMIT).wait_for(["projector-balances"]);
+        let waiting = SendOptions::new(id(2))
+            .within(LIMIT)
+            .wait_for(["projector-balances"]);
         let held = hold
             .send_with(waiting)
             .await
@@ -475,7 +481,9 @@ async fn the_handlers_named_are_waited_for() {
             assert_eq!(result.handler, "projector-balances");
             assert!(!matches!(result.outcome, None | Some(Outcome::Failed(_))));
         }
-        let nobody = SendOptions::new("two", LIMIT).wait_for(["projector-of-none"]);
+        let nobody = SendOptions::new("two")
+            .within(LIMIT)
+            .wait_for(["projector-of-none"]);
         let nobody = gift().send_with(nobody).await;
         let (key, args) = told(&nobody.unwrap_err());
         assert_eq!(key, "ANGZARR_REASON_SYNC_HANDLER_NOT_SUBSCRIBED");
@@ -496,7 +504,9 @@ async fn a_handler_that_fails_is_told_of_beside_what_was_recorded() {
         program.port.fail.store(true, Ordering::SeqCst);
         let wallet = program.opened(id(1)).await;
         let gift = wallet.gift(WalletRoot::of(id(1))).cents(5);
-        let waiting = SendOptions::new("one", LIMIT).wait_for(["projector-balances"]);
+        let waiting = SendOptions::new("one")
+            .within(LIMIT)
+            .wait_for(["projector-balances"]);
         let gifted = gift.send_with(waiting).await.expect("recorded");
         let deposited = gifted.events().unwrap();
         assert!(matches!(
@@ -505,7 +515,9 @@ async fn a_handler_that_fails_is_told_of_beside_what_was_recorded() {
         ));
 
         let hold = wallet.hold().wallet(id(1)).cents(5);
-        let waiting = SendOptions::new(id(2), LIMIT).wait_for(["projector-balances"]);
+        let waiting = SendOptions::new(id(2))
+            .within(LIMIT)
+            .wait_for(["projector-balances"]);
         let held = hold
             .send_with(waiting)
             .await
@@ -541,7 +553,7 @@ async fn a_field_that_must_be_there_is_named_and_nothing_is_sent() {
     of_both(async |program: Program| {
         let market = program.market();
         let short = market.restock(MarketRoot::of(id(1))).call("a");
-        let missing = short.send(id(1), LIMIT).await.unwrap_err();
+        let missing = short.send(id(1)).await.unwrap_err();
         let (key, args) = told(&missing);
         assert_eq!(key, "angzarr-embedded-wire-missing");
         let named = [
@@ -557,7 +569,7 @@ async fn a_field_that_must_be_there_is_named_and_nothing_is_sent() {
 
         let restock = market.restock(MarketRoot::of(id(1))).call("a");
         let restock = restock.expected_sequence(1).correlation_id("c").wait_for(2);
-        let accepted = restock.note("n".to_string()).send(id(1), LIMIT).await;
+        let accepted = restock.note("n".to_string()).send(id(1)).await;
         let restocked = Restocked {
             call: "a".to_string(),
             note: Some("n".to_string()),
@@ -623,8 +635,9 @@ async fn a_field_is_never_taken_for_what_is_said_about_the_sending() {
         let restock = market.restock(MarketRoot::of(id(1))).call("a");
         restock.expected_sequence(1).correlation_id("c").wait_for(2)
     };
-    restock().send(id(1), LIMIT).await.unwrap();
-    let options = SendOptions::new(id(1), LIMIT)
+    restock().send(id(1)).await.unwrap();
+    let options = SendOptions::new(id(1))
+        .within(LIMIT)
         .expected_sequence(7)
         .correlation_id(id(9))
         .wait_for(["projector-shelves"]);
@@ -661,9 +674,9 @@ async fn a_field_is_never_taken_for_what_is_said_about_the_sending() {
 async fn an_empty_field_that_names_the_stream_is_refused_before_anything_is_sent() {
     of_both(async |program: Program| {
         let sale = program.market().record_sale().market("").day("monday");
-        let sale = sale.till(1).cents(1).send(None, LIMIT).await.unwrap_err();
+        let sale = sale.till(1).cents(1).send(None).await.unwrap_err();
         let hold = program.wallet().hold().wallet(Uuid::default()).cents(1);
-        let hold = hold.send(id(1), LIMIT).await.unwrap_err();
+        let hold = hold.send(id(1)).await.unwrap_err();
         for (error, message, field) in [
             (sale, "surface.v1.RecordSale", "market"),
             (hold, "surface.v1.Hold", "wallet"),
@@ -690,7 +703,7 @@ async fn a_call_past_its_limit_is_sent_again_safely() {
         let hold = || wallet.hold().wallet(id(1)).cents(30);
         let before = program.calls.asked();
         program.time.0.store(true, Ordering::SeqCst);
-        let silent = hold().send(id(2), LIMIT).await.unwrap_err();
+        let silent = hold().send(id(2)).await.unwrap_err();
         program.time.0.store(false, Ordering::SeqCst);
         assert_eq!(told(&silent).0, "ANGZARR_REASON_DEADLINE_PASSED");
         assert_eq!(silent.recovery(), Recovery::Retry);
@@ -700,7 +713,7 @@ async fn a_call_past_its_limit_is_sent_again_safely() {
             "nothing is sent again by itself"
         );
 
-        let again = hold().send(id(2), LIMIT).await.unwrap();
+        let again = hold().send(id(2)).await.unwrap();
         assert!(again.accepted().is_some());
         assert_eq!(
             program.recorded(id(1)).await,
@@ -716,14 +729,9 @@ async fn a_call_past_its_limit_is_sent_again_safely() {
 async fn a_program_that_is_away_is_told_of_once() {
     let calls = Calls::to(coordinator("wallet", away(), Arc::<Hurried>::default()));
     let wallet = WalletClient::new(Arc::clone(&calls));
-    let command = wallet
-        .hold()
-        .wallet(id(1))
-        .cents(1)
-        .send(id(1), LIMIT)
-        .await;
+    let command = wallet.hold().wallet(id(1)).cents(1).send(id(1)).await;
     let gift = wallet.gift(WalletRoot::of(id(1))).cents(1);
-    let fact = gift.send("gift-1", LIMIT).await;
+    let fact = gift.send("gift-1").await;
     for error in [command.unwrap_err(), fact.unwrap_err()] {
         assert_eq!(told(&error).0, "ANGZARR_REASON_HANDLER_UNAVAILABLE");
         assert_eq!(error.recovery(), Recovery::Retry);
@@ -802,7 +810,7 @@ async fn a_fact_known_by_its_parts_goes_through_an_application_to_another() {
     let market = MarketClient::new(here);
     let sale = |till: u32, cents| {
         let sale = market.record_sale().market("north").day("monday");
-        sale.till(till).cents(cents).send(None, LIMIT)
+        sale.till(till).cents(cents).send(None)
     };
     for (till, cents, recorded) in [(7, 5, 5), (7, 6, 5), (8, 6, 6)] {
         let accepted = sale(till, cents).await.expect("recorded there");
@@ -889,9 +897,9 @@ async fn events_left_out_on_the_way_to_an_application_are_told_by_it() {
 
             let note = || wallet.note(WalletRoot::of(id(1)));
             let gift = || wallet.gift(WalletRoot::of(id(1))).cents(5);
-            let noted = note().send(id(2), LIMIT).await.unwrap();
+            let noted = note().send(id(2)).await.unwrap();
             let noted = noted.accepted().expect("accepted");
-            let gifted = gift().send("gift-1", LIMIT).await.unwrap();
+            let gifted = gift().send("gift-1").await.unwrap();
             for accepted in [noted, gifted] {
                 assert_eq!(accepted.delivery(), delivery);
                 let stream = Box::new(cover("wallet", id(1)));
@@ -902,9 +910,13 @@ async fn events_left_out_on_the_way_to_an_application_are_told_by_it() {
                 assert_eq!(accepted.events(), told, "{delivery:?}");
             }
 
-            let waiting = SendOptions::new(id(3), LIMIT).wait_for(["projector-balances"]);
+            let waiting = SendOptions::new(id(3))
+                .within(LIMIT)
+                .wait_for(["projector-balances"]);
             let noted = note().send_with(waiting).await.map(drop);
-            let waiting = SendOptions::new("gift-2", LIMIT).wait_for(["projector-balances"]);
+            let waiting = SendOptions::new("gift-2")
+                .within(LIMIT)
+                .wait_for(["projector-balances"]);
             let gifted = gift().send_with(waiting).await.map(drop);
             for refused in [noted, gifted] {
                 let (key, _) = told(&refused.unwrap_err());
@@ -947,7 +959,7 @@ async fn started(table: &Arc<Application>, root: u8, cents: i64) {
     let buy_in = BuyInClient::new(Arc::clone(table));
     let start = buy_in.start_buy_in(BuyInRoot::of(id(root)));
     let start = start.wallet(id(1).value.to_vec()).cents(cents);
-    let started = start.send(id(root), LIMIT).await.unwrap();
+    let started = start.send(id(root)).await.unwrap();
     assert!(started.accepted().is_some());
 }
 
@@ -983,7 +995,7 @@ async fn a_generated_policy_sends_to_another_program() {
     let of = |calls: &Arc<Calls>| Remote::new(Arc::clone(calls));
     let table = table(of(&wallet), of(&stock), time.clone()).await;
     let opened = WalletClient::new(Arc::clone(&there)).open(WalletRoot::of(id(1)));
-    opened.bonus(100).send(id(1), LIMIT).await.unwrap();
+    opened.bonus(100).send(id(1)).await.unwrap();
 
     started(&table, 10, 60).await;
     wallet.answered(1).await;
@@ -997,7 +1009,7 @@ async fn a_generated_policy_sends_to_another_program() {
     assert_eq!(buy_in(&table, 10, 1).await, failed[..1]);
 
     let order = OrderClient::new(Arc::clone(&table)).place_order(OrderRoot::of(id(20)));
-    order.address("here").send(id(20), LIMIT).await.unwrap();
+    order.address("here").send(id(20)).await.unwrap();
     stock.answered(1).await;
     let alarmed = there.events(&cover("stock", id(20))).await.unwrap();
     assert_eq!(alarmed.len(), 1);
@@ -1059,7 +1071,7 @@ async fn what_a_generated_policy_sends_outlasts_the_other_program() {
     let time: Arc<dyn Time> = Arc::new(TokioTime::new());
     let there = application(shop(), time.clone()).await;
     let opened = WalletClient::new(Arc::clone(&there)).open(WalletRoot::of(id(1)));
-    opened.bonus(100).send(id(1), LIMIT).await.unwrap();
+    opened.bonus(100).send(id(1)).await.unwrap();
     let returning = Arc::new(Returning {
         away: coordinator("wallet", away(), time.clone()),
         there: Arc::clone(&there),

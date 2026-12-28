@@ -136,7 +136,12 @@ pub async fn run_with(
     let store = match opened {
         Ok(store) => store,
         Err(e) => {
+            let name = match config.store.in_memory {
+                true => "memory".to_string(),
+                false => config.store.path.display().to_string(),
+            };
             let error = HostError::Store {
+                store: name,
                 cause: Report::of(&KernelError::Store(e)),
             };
             configured.shutdown().await;

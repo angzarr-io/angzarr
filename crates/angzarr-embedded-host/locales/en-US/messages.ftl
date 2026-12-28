@@ -14,6 +14,6 @@ describe-unreached = component "{ $aggregate }": Describe did not reach its chil
 runtime-gone = the host's executor dropped a task of its start before it ended: its runtime shut down while it started
 probe-refused = the probe's command to component "{ $component }" was refused ({ $type_url }): the handle step needs an input the child handles
 config-unreadable = the config { $path } could not be read ({ $kind }: { $ext_err_txt })
-store = the store could not be opened: { $cause }
+store = the store { $store } could not be opened: { $cause }
 wedged-write-factor-too-small = { $key_path } is { $factor }: the wedge bound is at least { $least } lock waits
 put-back-after-zero = dead letters cannot be put back after no time at all: the age to put one back at is above zero

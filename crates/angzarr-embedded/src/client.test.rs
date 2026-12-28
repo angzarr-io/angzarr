@@ -225,7 +225,7 @@ fn id(n: u8) -> Uuid {
 
 /// A command sent under the id `n`, of which nothing more is said.
 fn named(n: u8) -> SendOptions<Uuid> {
-    SendOptions::new(id(n), LIMIT)
+    SendOptions::new(id(n)).within(LIMIT)
 }
 
 /// The answer accepted with `bodies`.
@@ -350,7 +350,7 @@ fn a_fact_goes_under_its_senders_name_for_it_or_none() {
     for name in [Some("sale-1"), None] {
         let (shop, coordinator) = client(did(Vec::new()));
         let call = shop.call().to(ShopRoot::of(id(9)));
-        let options = SendOptions::new(name, LIMIT).correlation_id(id(7));
+        let options = SendOptions::new(name).within(LIMIT).correlation_id(id(7));
         let accepted = block_on_ready(call.fact::<_, Bought>(buy(), options)).expect("recorded");
         assert!(accepted.results().is_empty(), "nobody was waited for");
         let (Given::Fact(book, handlers), deadline) = given(&coordinator) else {
@@ -378,7 +378,7 @@ fn a_fact_goes_under_its_senders_name_for_it_or_none() {
 fn a_fact_under_an_empty_name_is_refused_before_anything_is_sent() {
     let (shop, coordinator) = client(None);
     let call = shop.call().to(ShopRoot::of(id(9)));
-    let empty = block_on_ready(call.fact::<_, Bought>(buy(), SendOptions::new("", LIMIT)));
+    let empty = block_on_ready(call.fact::<_, Bought>(buy(), SendOptions::new("").within(LIMIT)));
     let (code, key, args, recovery) = told(&empty.unwrap_err());
     assert_eq!(
         (code, &*key),
@@ -396,7 +396,7 @@ fn a_fact_under_an_empty_name_is_refused_before_anything_is_sent() {
 fn a_fact_waits_for_the_handlers_named() {
     let (shop, coordinator) = client(did(Vec::new()));
     let call = shop.call().to(ShopRoot::of(id(9)));
-    let options = SendOptions::new("sale-1", LIMIT).wait_for(["stock"]);
+    let options = SendOptions::new("sale-1").within(LIMIT).wait_for(["stock"]);
     let accepted = block_on_ready(call.fact::<_, Bought>(buy(), options));
     assert_eq!(accepted.expect("recorded").results(), [result()]);
     let (Given::Fact(_, handlers), deadline) = given(&coordinator) else {
@@ -525,7 +525,9 @@ fn a_failure_of_the_call_is_its_callers_to_judge() {
         let call = || shop.call().to(ShopRoot::of(id(9)));
         let options = named(1).wait_for(handlers.to_vec());
         let command = block_on_ready(call().unrefusable::<_, Bought>(buy(), options));
-        let options = SendOptions::new(None, LIMIT).wait_for(handlers.to_vec());
+        let options = SendOptions::new(None)
+            .within(LIMIT)
+            .wait_for(handlers.to_vec());
         let fact = block_on_ready(call().fact::<_, Bought>(buy(), options));
         for error in [command.unwrap_err(), fact.unwrap_err()] {
             assert_eq!(error.recovery(), Recovery::Retry);
@@ -591,7 +593,9 @@ fn events_that_were_not_sent_back_are_an_error_and_none_recorded_is_none() {
             let call = || shop.call().to(ShopRoot::of(id(9)));
             let options = named(1).wait_for(handlers.to_vec());
             let command = block_on_ready(call().unrefusable::<_, Bought>(buy(), options));
-            let options = SendOptions::new("sale-1", LIMIT).wait_for(handlers.to_vec());
+            let options = SendOptions::new("sale-1")
+                .within(LIMIT)
+                .wait_for(handlers.to_vec());
             let fact = block_on_ready(call().fact::<_, Bought>(buy(), options));
             [command.expect("accepted"), fact.expect("recorded")]
         };
@@ -631,4 +635,31 @@ fn an_answer_with_neither_arm_is_accepted_with_nothing() {
     let accepted = block_on_ready(call.unrefusable::<_, Bought>(buy(), named(1))).unwrap();
     assert_eq!(accepted.events().unwrap(), []);
     assert_eq!(accepted.delivery(), DeliveryOutcome::Unspecified);
+}
+
+/// Why (ruling 630): a call with no limit waits for ever, and one whose caller must say
+/// one asks a question that most answer alike. So a call is given up after 30 seconds;
+/// an application says otherwise once, for its client, and a call for itself.
+#[test]
+fn a_call_is_given_up_after_30_seconds_unless_its_client_or_it_says_otherwise() {
+    let limits = |said: fn(Client) -> Client| {
+        [None, Some(LIMIT)].map(|own| {
+            let (shop, coordinator) = client(Ok(None));
+            let options = SendOptions::new(id(1));
+            let options = match own {
+                Some(limit) => options.within(limit),
+                None => options,
+            };
+            let call = said(shop).call().to(ShopRoot(id(9)));
+            drop(block_on_ready(
+                call.command::<_, Bought, SoldOut>(buy(), options),
+            ));
+            given(&coordinator).1.span()
+        })
+    };
+    let half = Some(SignedDuration::from_secs(30));
+    assert_eq!(limits(|client| client), [half, Some(LIMIT)]);
+    let minute = Some(SignedDuration::from_secs(60));
+    let said = limits(|client| client.within(SignedDuration::from_secs(60)));
+    assert_eq!(said, [minute, Some(LIMIT)]);
 }

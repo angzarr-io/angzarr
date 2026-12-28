@@ -500,7 +500,7 @@ fn returns_events_or_a_refusal(w: &mut Generator, message: String, refusals: Str
 fn client_answer(w: &mut Generator, message: String, refusals: String) {
     let file = domain(w);
     let source = w.interfaces().domain.replace([' ', '\n'], "");
-    let send = format!("limit:implInto<::angzarr_embedded::TimeLimit>,)->Result<{message}Answer,");
+    let send = format!(",)->Result<{message}Answer,");
     assert!(source.contains(&send), "{send}");
     let answer = file.items.iter().find_map(|item| match item {
         syn::Item::Type(t) if t.ident == format!("{message}Answer") => Some(text(&t.ty)),
