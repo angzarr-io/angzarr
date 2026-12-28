@@ -67,6 +67,18 @@ fn seed() -> AppSeed {
     }
 }
 
+/// [`seed`], of an application that needs a host config: it says how often a race is run
+/// again.
+fn configured() -> AppSeed {
+    AppSeed {
+        retry: RetrySeed {
+            max_retries: Some(3),
+            max_race_runs: None,
+        },
+        ..seed()
+    }
+}
+
 fn scaffold(root: &Path, protos: &[&str], seed: &AppSeed) -> Vec<Scaffolded> {
     app_scaffold_into(
         &real_fs(),
@@ -125,7 +137,7 @@ fn implementations(root: &Path, done: &[Scaffolded]) -> Vec<String> {
 #[test]
 fn scaffolding_an_app_writes_its_startup_and_each_module_its_main_declares() {
     let root = empty_dir();
-    let done = actions(&root, &scaffold(&root, BUYIN, &seed()));
+    let done = actions(&root, &scaffold(&root, BUYIN, &configured()));
     assert!(done.iter().all(|(_, action)| *action == "created"));
     for path in APP_FILES {
         assert!(done.iter().any(|(written, _)| written == path), "{path}");
@@ -155,7 +167,7 @@ fn scaffolding_an_app_writes_its_startup_and_each_module_its_main_declares() {
 fn a_run_cut_short_after_any_file_is_finished_by_the_next() {
     let root = empty_dir();
     // In the order they were written.
-    let written: Vec<PathBuf> = (scaffold(&root, BUYIN, &seed()).into_iter())
+    let written: Vec<PathBuf> = (scaffold(&root, BUYIN, &configured()).into_iter())
         .map(|done| match done {
             Scaffolded::Created(path) => path,
             other => panic!("{other:?}"),
@@ -165,7 +177,7 @@ fn a_run_cut_short_after_any_file_is_finished_by_the_next() {
         for lost in &written[done..] {
             crate::disk::remove_file(lost).unwrap();
         }
-        scaffold(&root, BUYIN, &seed());
+        scaffold(&root, BUYIN, &configured());
         for path in &written {
             let there = crate::disk::exists(path);
             assert!(there, "{path:?}, a run cut short at {:?}", written[done]);
@@ -189,7 +201,7 @@ fn a_dangling_link_at_a_file_of_the_authors_is_refused_and_left() {
             scratch: &scratch(),
             program: Path::new("protoc"),
         },
-        &seed(),
+        &configured(),
     );
     let Err(BuildError::DanglingLink { path, target }) = &refused else {
         panic!("{refused:?}");
@@ -207,7 +219,7 @@ fn scaffolding_an_app_writes_no_implementation_of_a_childs_component() {
     let root = empty_dir();
     let remote = AppSeed {
         languages: vec![("wallet".to_string(), "python".to_string())],
-        ..seed()
+        ..configured()
     };
     let written = implementations(&root, &scaffold(&root, BUYIN, &remote));
     assert!(written.contains(&"buy_in.rs".to_string()), "{written:?}");
@@ -220,9 +232,9 @@ fn scaffolding_an_app_writes_no_implementation_of_a_childs_component() {
 #[test]
 fn rescaffolding_an_app_does_not_bring_back_an_implementation_its_author_deleted() {
     let root = empty_dir();
-    scaffold(&root, BUYIN, &seed());
+    scaffold(&root, BUYIN, &configured());
     crate::disk::remove_file(root.join("src/default_wallet.rs")).unwrap();
-    let done = scaffold(&root, BUYIN, &seed());
+    let done = scaffold(&root, BUYIN, &configured());
     assert_eq!(implementations(&root, &done), Vec::<String>::new());
     assert!(!crate::disk::exists(root.join("src/default_wallet.rs")));
 }
@@ -230,9 +242,12 @@ fn rescaffolding_an_app_does_not_bring_back_an_implementation_its_author_deleted
 #[test]
 fn rescaffolding_an_app_unchanged_keeps_every_file_byte_for_byte() {
     let root = empty_dir();
-    scaffold(&root, SHOP, &seed());
+    scaffold(&root, SHOP, &configured());
     let before: Vec<String> = APP_FILES.iter().map(|p| read(&root, p)).collect();
-    assert_eq!(actions(&root, &scaffold(&root, SHOP, &seed())), all("kept"));
+    assert_eq!(
+        actions(&root, &scaffold(&root, SHOP, &configured())),
+        all("kept")
+    );
     let after: Vec<String> = APP_FILES.iter().map(|p| read(&root, p)).collect();
     assert_eq!(before, after);
 }
@@ -240,11 +255,9 @@ fn rescaffolding_an_app_unchanged_keeps_every_file_byte_for_byte() {
 #[test]
 fn rescaffolding_never_overwrites_the_users_files_and_rewrites_the_clis_build_script() {
     let root = empty_dir();
-    scaffold(&root, SHOP, &seed());
-    let config = format!(
-        "{}\nretry:\n  max_retries: 9\n",
-        read(&root, "angzarr.yaml")
-    );
+    scaffold(&root, SHOP, &configured());
+    let config = read(&root, "angzarr.yaml").replace("max_retries: 3", "max_retries: 9");
+    assert!(config.contains("max_retries: 9"), "{config}");
     let driver = "// mine\npub async fn drive(_: &angzarr_embedded_host::App) -> Result<(), Box<dyn std::error::Error>> { Ok(()) }\n";
     let main = format!("{}\npub mod mine;\n", read(&root, "src/main.rs"));
     crate::disk::write(root.join("angzarr.yaml"), &config).unwrap();
@@ -260,7 +273,7 @@ fn rescaffolding_never_overwrites_the_users_files_and_rewrites_the_clis_build_sc
             max_retries: Some(1),
             max_race_runs: Some(std::num::NonZeroU32::MIN),
         },
-        ..seed()
+        ..configured()
     };
     assert_eq!(
         actions(&root, &scaffold(&root, SHOP, &other)),
@@ -283,7 +296,7 @@ fn rescaffolding_never_overwrites_the_users_files_and_rewrites_the_clis_build_sc
 #[test]
 fn a_build_script_without_the_marker_is_refused() {
     let root = empty_dir();
-    scaffold(&root, SHOP, &seed());
+    scaffold(&root, SHOP, &configured());
     crate::disk::write(root.join("build.rs"), "// mine\nfn main() {}\n").unwrap();
     let refused = app_scaffold_into(
         &real_fs(),
@@ -294,7 +307,7 @@ fn a_build_script_without_the_marker_is_refused() {
             scratch: &scratch(),
             program: Path::new("protoc"),
         },
-        &seed(),
+        &configured(),
     );
     assert!(
         matches!(&refused, Err(BuildError::GeneratedUnmarked { path }) if path.ends_with("build.rs")),
@@ -310,7 +323,7 @@ fn a_build_script_without_the_marker_is_refused() {
 #[test]
 fn main_is_written_once_with_the_in_process_implementations() {
     let root = empty_dir();
-    scaffold(&root, BUYIN, &seed());
+    scaffold(&root, BUYIN, &configured());
     let main = read(&root, "src/main.rs");
     for module in [
         "pub mod default_buy_in;",
@@ -330,7 +343,7 @@ fn main_is_written_once_with_the_in_process_implementations() {
     );
     assert_ne!(config, read(&root, "angzarr.yaml"));
     crate::disk::write(root.join("angzarr.yaml"), &config).unwrap();
-    scaffold(&root, BUYIN, &seed());
+    scaffold(&root, BUYIN, &configured());
     assert_eq!(read(&root, "src/main.rs"), main);
 }
 
@@ -339,11 +352,11 @@ fn main_is_written_once_with_the_in_process_implementations() {
 #[test]
 fn a_manifests_drifted_pin_is_reported_and_the_manifest_kept() {
     let root = empty_dir();
-    scaffold(&root, SHOP, &seed());
+    scaffold(&root, SHOP, &configured());
     let rev = angzarr_build::ANGZARR_EMBEDDED_REV;
     let manifest = read(&root, "Cargo.toml").replace(rev, "0123abcd");
     crate::disk::write(root.join("Cargo.toml"), &manifest).unwrap();
-    let done = scaffold(&root, SHOP, &seed());
+    let done = scaffold(&root, SHOP, &configured());
     let drift = done
         .iter()
         .find_map(|d| match d {
@@ -367,7 +380,7 @@ fn a_config_with_lints_is_refused_and_nothing_is_written() {
     let root = empty_dir();
     let dealer = AppSeed {
         languages: vec![("dealer".to_string(), "python".to_string())],
-        ..seed()
+        ..configured()
     };
     let refused = app_scaffold_into(
         &real_fs(),
@@ -463,11 +476,11 @@ fn the_build_script_names_protos_where_the_directory_has_others() {
     let project = Project::new();
     project.fixtures("app", SHOP);
     let root = project.path("app");
-    scaffold(&root, SHOP, &seed());
+    scaffold(&root, SHOP, &configured());
     let build = read(&root, "build.rs");
     assert!(build.contains("angzarr_build::generate()"), "{build}");
     project.fixtures("app", BUYIN);
-    scaffold(&root, SHOP, &seed());
+    scaffold(&root, SHOP, &configured());
     let build = read(&root, "build.rs");
     assert!(build.contains(".proto(\"shop/v1/shop.proto\")"), "{build}");
 }
@@ -475,13 +488,13 @@ fn the_build_script_names_protos_where_the_directory_has_others() {
 #[test]
 fn rescaffolding_follows_the_domain_crate_the_manifest_on_disk_names() {
     let root = empty_dir();
-    scaffold(&root, SHOP, &seed());
+    scaffold(&root, SHOP, &configured());
     let manifest = read(&root, "Cargo.toml").replace(
         "\n[dependencies]\n",
         "\n[package.metadata.angzarr.domain]\ncrate = \"shop_proto\"\n\n[dependencies]\n",
     );
     crate::disk::write(root.join("Cargo.toml"), &manifest).unwrap();
-    let done = scaffold(&root, SHOP, &seed());
+    let done = scaffold(&root, SHOP, &configured());
     assert_eq!(
         actions(&root, &done),
         [
@@ -500,7 +513,7 @@ fn rescaffolding_follows_the_domain_crate_the_manifest_on_disk_names() {
             path: "other".to_string(),
             wire: None,
         }),
-        ..seed()
+        ..configured()
     };
     scaffold(&root, SHOP, &over);
     assert!(!read(&root, "build.rs").contains("other"));
@@ -519,7 +532,7 @@ fn a_config_that_cannot_be_read_is_an_error_not_a_new_config() {
             scratch: &scratch(),
             program: Path::new("protoc"),
         },
-        &seed(),
+        &configured(),
     );
     assert!(matches!(refused, Err(BuildError::Io { .. })), "{refused:?}");
 }
@@ -639,7 +652,7 @@ fn an_application_of_a_host_config_gives_every_component_that_no_child_serves() 
 #[test]
 fn a_scaffolded_application_has_its_reactors() {
     let root = empty_dir();
-    let done = scaffold(&root, &["booking/v1/booking.proto"], &seed());
+    let done = scaffold(&root, &["booking/v1/booking.proto"], &configured());
     let written = implementations(&root, &done);
     let all = [
         "order.rs",
@@ -659,4 +672,43 @@ fn a_scaffolded_application_has_its_reactors() {
             "{main}"
         );
     }
+}
+
+/// Why (ruling 637): an application in Rust alone needs no host config. It is written
+/// whole, each component's first implementation with it, and a second run leaves it as
+/// it is and adds none.
+#[test]
+fn an_application_in_rust_alone_is_written_without_a_config() {
+    let root = empty_dir();
+    let done = actions(&root, &scaffold(&root, SHOP, &seed()));
+    let files = [
+        "Cargo.toml",
+        "build.rs",
+        "src/default_cart.rs",
+        "src/main.rs",
+    ];
+    assert_eq!(done, files.map(|path| (path.to_string(), "created")));
+    let again = actions(&root, &scaffold(&root, SHOP, &seed()));
+    let kept = ["Cargo.toml", "build.rs", "src/main.rs"];
+    assert_eq!(again, kept.map(|path| (path.to_string(), "kept")));
+}
+
+/// Why: whose domain layer an application uses is said in its manifest, whether it has
+/// a host config or not. Passed over, it would have types of its own beside the crate's.
+#[test]
+fn an_application_without_a_config_uses_the_domain_crate_of_its_manifest() {
+    let manifest = "[package]\nname = \"app\"\n\n[package.metadata.angzarr.domain]\n\
+                    crate = \"buyin_proto\"\n";
+    let project = Project::new();
+    project.fixtures("app", BUYIN);
+    project.put("app/Cargo.toml", manifest);
+    let made = project.generate("app", &[]);
+    let named = "\npub use buyin_proto::domain;\n";
+    assert!(made.source.contains(named), "{}", made.source);
+    assert!(!made.source.contains("pub struct Hold "), "{}", made.source);
+    assert!(
+        made.reruns_on(&project.path("app/Cargo.toml")),
+        "{:?}",
+        made.told
+    );
 }

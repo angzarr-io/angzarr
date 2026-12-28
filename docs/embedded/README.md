@@ -7,13 +7,16 @@ application, not firmware. What it promises is in the
 [Platform](../intent/platform/platform-design.md); this page is a map of the
 crates.
 
-An application uses `App` (angzarr-embedded-host). `App` runs the kernel
+An application in Rust alone is started by angzarr-app
+(`angzarr_app::on_file(..)`), one that has components in another language by
+angzarr-embedded-host from its `angzarr.yaml`. Either is an `App`
+(angzarr-embedded-host). `App` runs the kernel
 (angzarr-embedded), which takes commands and facts, and one task group for each
 event handler, on a hub of angzarr-bus, handed each stream's events by the
 store's commits.
 
 The crates know nothing of the applications that use them. An application names
-only the crates it uses (angzarr-embedded, angzarr-embedded-host and
+only the crates it uses (angzarr-embedded, angzarr-app or angzarr-embedded-host, and
 angzarr-proto, and angzarr-build for its build script,
 which is one call: `angzarr_build::generate()`). angzarr-embedded
 re-exports at its root the crates that it is built on: `angzarr_proto`,

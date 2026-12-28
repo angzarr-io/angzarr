@@ -64,11 +64,13 @@ dependencies = [
 name = "angzarr-build-buyin-app"
 version = "0.0.0"
 dependencies = [
+ "angzarr-app",
  "angzarr-build",
  "angzarr-embedded",
  "angzarr-embedded-host",
  "angzarr-router",
  "prost",
+ "test-dir",
  "tokio",
 ]
 

@@ -236,10 +236,11 @@ fn wire_only() -> coded_diagnostic::Report {
 }
 
 /// The startup of an angzarr-embedded application (see
-/// `angzarr_codegen::app`) under `root`, the crate root: `angzarr.yaml`,
-/// `Cargo.toml`, `src/main.rs` and `src/driver.rs` written once from `seed`
-/// and the user's from then on; `build.rs` the CLI's, rewritten from the
-/// protos and the `angzarr.yaml` and `Cargo.toml` on disk on every run. With
+/// `angzarr_codegen::app`) under `root`, the crate root: `Cargo.toml` and
+/// `src/main.rs`, and `angzarr.yaml` and `src/driver.rs` where it needs a host config,
+/// written once from `seed` and the user's from then on; `build.rs` the CLI's,
+/// rewritten from the protos and the `angzarr.yaml` and `Cargo.toml` on disk on every
+/// run. With
 /// a new `src/main.rs` comes the first implementation of each component it
 /// declares a module for, as [`scaffold_into`] writes it, so the project
 /// builds; an application that has its main is not given them again, since
@@ -288,8 +289,8 @@ pub fn app_scaffold_into(
 /// An application's main, from its root.
 const MAIN: &str = "src/main.rs";
 
-/// The first implementation of each component that the host config among
-/// `startup`, an application's startup files, runs in process: under `src`,
+/// The first implementation of each component that the application of `startup`, its
+/// startup files, a host config among them or not, runs in process: under `src`,
 /// where the startup's main.rs declares its module.
 fn implementations(
     descriptor_set: &[u8],
@@ -297,11 +298,10 @@ fn implementations(
     startup: &[angzarr_codegen::ScaffoldFile],
 ) -> Result<Vec<angzarr_codegen::ScaffoldFile>, BuildError> {
     let codegen = BuildError::Codegen;
-    let mut in_process = Vec::new();
-    for config in (startup.iter()).filter(|f| f.path == angzarr_codegen::HOST_CONFIG) {
-        let named = angzarr_codegen::in_process_components(&config.source, descriptor_set, protos);
-        in_process.extend(named.map_err(codegen)?);
-    }
+    let config = (startup.iter()).find(|f| f.path == angzarr_codegen::HOST_CONFIG);
+    let config = config.map(|file| file.source.as_str());
+    let in_process = angzarr_codegen::in_process_components(config, descriptor_set, protos);
+    let in_process = in_process.map_err(codegen)?;
     let names = angzarr_codegen::component_names(descriptor_set, protos).map_err(codegen)?;
     let listed = |component: &str| {
         (names.iter()).any(|n| n.component == component && in_process.contains(&n.name))

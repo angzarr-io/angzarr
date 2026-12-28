@@ -1,8 +1,9 @@
 //! An angzarr-embedded application's startup, generated from its protos
 //! and its host config (`angzarr scaffold app`):
 //!
-//! - the user's, written once and never rewritten: `angzarr.yaml`, the
-//!   host config, seeded from the [`AppSeed`] (which component runs in
+//! - the user's, written once and never rewritten: `angzarr.yaml`, only where the
+//!   application has one or needs one (a component in another language, or a setting
+//!   that is said there, [`AppSeed`]), the host config, seeded from the [`AppSeed`] (which component runs in
 //!   which language, what is exposed, the retry and store settings) and the
 //!   user's to edit from then on; `Cargo.toml`, the crate's manifest, with
 //!   angzarr-embedded pinned at [`ANGZARR_EMBEDDED_REV`] (an existing one
@@ -13,8 +14,9 @@
 //!   included by `angzarr_embedded::include_generated!()`, a module per in-process
 //!   component's implementation, the driver's, and an async `main` running
 //!   the host with the generated `Components`, a value for each of the
-//!   in-process components the config lists); and `src/driver.rs`, what the
-//!   application does once it is up;
+//!   in-process components); and, beside a config, `src/driver.rs`, what the
+//!   application does once it is up, which without one stands in `main` itself,
+//!   between `angzarr_app::on_file(..).with(..).start()` and `stop()`;
 //! - the CLI's, rewritten on every run from the protos, the host config
 //!   and the manifest as they are on disk: `build.rs` (one call,
 //!   `angzarr_build::generate()`), which writes the generated code every build.
@@ -51,7 +53,7 @@ use crate::warnings::Warning;
 // A gate (scripts/scaffold-pins.sh) holds this to them: a call is listed in the commit
 // that adds it, and the next change after that one is on main moves the pins and empties
 // the list.
-// not-at-the-pins:
+// not-at-the-pins: angzarr_app::on_file angzarr_app::in_memory
 /// The angzarr-embedded commit a generated application's `Cargo.toml` pins
 /// (its kernel, which re-exports the diagnostics, its markup and its host): the one this generator's output is
 /// written against.
@@ -126,6 +128,19 @@ pub struct AppSeed {
     pub domain: Option<DomainCrate>,
 }
 
+impl AppSeed {
+    /// Whether the application needs an `angzarr.yaml`: a component in another language,
+    /// one that is exposed, or a retry setting is said there. Any other is started by
+    /// its `main` alone (ruling 637).
+    fn needs_config(&self) -> bool {
+        self.languages
+            .iter()
+            .any(|(_, language)| language != "rust")
+            || !self.expose.is_empty()
+            || self.retry != RetrySeed::default()
+    }
+}
+
 /// A domain layer another crate generates, which an application uses
 /// instead of generating its own: the manifest's
 /// `[package.metadata.angzarr.domain]`, `crate` and `wire`. Its generated
@@ -145,8 +160,9 @@ pub struct DomainCrate {
 }
 
 /// The startup of the application declared in `files`, paths relative to
-/// the crate root: `angzarr.yaml`, `Cargo.toml`, `src/main.rs` and
-/// `src/driver.rs` (the user's) and `build.rs` (the CLI's). `config` and
+/// the crate root: `Cargo.toml` and `src/main.rs` (the user's) and `build.rs` (the
+/// CLI's), and, where it has a host config or the seed needs one, `angzarr.yaml` and
+/// `src/driver.rs` (the user's). `config` and
 /// `manifest` are the host config and the manifest on disk, when there are
 /// ones: the generated files are derived from them (the manifest's
 /// [`DomainCrate`]), and the seed's are unused. Refused
@@ -163,19 +179,16 @@ pub fn app(
     manifest: Option<&str>,
 ) -> Result<Vec<ScaffoldFile>, CodegenError> {
     let components = model::components(descriptor_set, files)?;
+    let seeded = || crate::headed(FILE_NAME, seeded_config(&components, seed));
     let config_text = match config {
-        Some(text) => text.to_string(),
-        None => crate::headed(FILE_NAME, seeded_config(&components, seed)),
+        Some(text) => Some(text.to_string()),
+        None => seed.needs_config().then(seeded),
     };
-    let mut lints = lint(&read(FILE_NAME, &config_text)?, &components).into_iter();
-    if let Some(first) = lints.next() {
-        let more = lints.collect();
-        return Err(AppError::Refused { first, more }.into());
-    }
-    let host = read(FILE_NAME, &config_text)?;
+    let host = config_text.as_deref().map(|text| linted(text, &components));
+    let host = host.transpose()?;
     // The manifest as this CLI writes it: created when there is none, and
     // what an existing one's pins are judged against.
-    let manifest_text = crate::headed("Cargo.toml", self::manifest(seed));
+    let manifest_text = crate::headed("Cargo.toml", self::manifest(seed, host.is_some()));
     let domain = match manifest {
         Some(text) => manifest_domain(text)?,
         None => seed.domain.clone(),
@@ -195,19 +208,38 @@ pub fn app(
     };
     // The host config on disk, the user's, passes through as it is; what
     // is generated here carries the licence header.
-    Ok(vec![
-        user(FILE_NAME, config_text),
+    let mut files = vec![
         user("Cargo.toml", manifest_text),
         generated(
             "build.rs",
             crate::headed(".rs", build_script(files, seed, domain.as_ref())),
         ),
-        user("src/driver.rs", crate::headed(".rs", driver(&seed.name))),
         user(
             "src/main.rs",
-            crate::headed(".rs", main_rs(&seed.name, &components, &host)),
+            crate::headed(".rs", main_rs(seed, &components, host.as_ref())),
         ),
-    ])
+    ];
+    if let Some(config) = config_text {
+        files.push(user(FILE_NAME, config));
+        files.push(user(
+            "src/driver.rs",
+            crate::headed(".rs", driver(&seed.name)),
+        ));
+    }
+    Ok(files)
+}
+
+/// The host config `text`, refused where it has lints.
+fn linted(text: &str, components: &[Component]) -> Result<HostConfig, AppError> {
+    let host = read(FILE_NAME, text)?;
+    let mut lints = lint(&host, components).into_iter();
+    match lints.next() {
+        None => Ok(host),
+        Some(first) => Err(AppError::Refused {
+            first,
+            more: lints.collect(),
+        }),
+    }
 }
 
 /// The domain layer an application's manifest (`Cargo.toml`) names
@@ -276,28 +308,29 @@ pub fn child_components(config: &str) -> Result<Vec<String>, CodegenError> {
         .collect())
 }
 
-/// The components of `files` that the application of a host config runs in process, by
-/// name: every one that the config gives to no child process, listed or not. What a
+/// The components of `files` that their application runs in process, by name: every one
+/// that its host config, if it has one, gives to no child process, listed or not. What a
 /// build's `Components` holds, so that none is left out in silence.
 pub fn in_process_components(
-    config: &str,
+    config: Option<&str>,
     descriptor_set: &[u8],
     files: &[&str],
 ) -> Result<Vec<String>, CodegenError> {
     let components = model::components(descriptor_set, files)?;
-    let config = read(FILE_NAME, config)?;
-    let served = in_this_process(&components, &config);
+    let config = config.map(|text| read(FILE_NAME, text)).transpose()?;
+    let served = in_this_process(&components, config.as_ref());
     Ok(served.map(|c| c.component_name.clone()).collect())
 }
 
 /// Those of `components` that `config` gives to no child process.
 fn in_this_process<'a>(
     components: &'a [Component],
-    config: &'a HostConfig,
+    config: Option<&'a HostConfig>,
 ) -> impl Iterator<Item = &'a Component> {
-    let children: Vec<&ComponentConfig> = (config.components.iter())
-        .filter(|c| !in_process(c))
-        .collect();
+    let children: Vec<&ComponentConfig> =
+        (config.into_iter().flat_map(|config| &config.components))
+            .filter(|c| !in_process(c))
+            .collect();
     let elsewhere = move |c: &Component| {
         (children.iter())
             .any(|child| config_kind(c.kind) == Some(child.kind) && child.name == c.component_name)
@@ -753,7 +786,11 @@ fn package_name(name: &str) -> String {
 /// wire types name io.angzarr.v1's messages as its) at
 /// [`ANGZARR_EMBEDDED_REV`], prost and tokio, angzarr-build for the build
 /// script, and [`PROFILES`].
-fn manifest(seed: &AppSeed) -> String {
+fn manifest(seed: &AppSeed, configured: bool) -> String {
+    let host = match configured {
+        true => "angzarr-embedded-host",
+        false => "angzarr-app",
+    };
     let embedded =
         format!("{{ git = \"{ANGZARR_EMBEDDED_GIT}\", rev = \"{ANGZARR_EMBEDDED_REV}\" }}");
     let build = seed.angzarr_build.clone().unwrap_or_else(|| {
@@ -770,8 +807,8 @@ fn manifest(seed: &AppSeed) -> String {
          {domain}\
          \n\
          [dependencies]\n\
+         {host} = {embedded}\n\
          angzarr-embedded = {embedded}\n\
-         angzarr-embedded-host = {embedded}\n\
          # The wire types name io.angzarr.v1's messages as this crate's.\n\
          angzarr-proto = {embedded}\n\
          prost = \"0.14\"\n\
@@ -854,8 +891,8 @@ fn build_script(files: &[&str], seed: &AppSeed, domain: Option<&DomainCrate>) ->
     format!(
         "// @generated by `angzarr scaffold app`. Do not edit: every run rewrites it.\n\
          \n\
-         //! The application's generated code, made from its protos and angzarr.yaml at\n\
-         //! every build. A crate with a build script of its own makes this call from it\n\
+         //! The application's generated code, made from its protos, and its angzarr.yaml\n\
+         //! if it has one, at every build. A crate with a build script of its own makes this call from it\n\
          //! instead of running `angzarr scaffold app`, which would rewrite it.{doc}\n\
          \n\
          fn main() -> Result<(), angzarr_build::BuildError> {{\n    \
@@ -891,14 +928,15 @@ pub(crate) const SOCKET_FALLBACK: &str = "/tmp";
 
 /// The user's main, written once: the application's generated code, included by
 /// `angzarr_embedded::include_generated!()`, a module per in-process component's
-/// implementation (each that no child serves), the driver, and an
-/// async `main`.
-fn main_rs(name: &str, components: &[Component], config: &HostConfig) -> String {
+/// implementation (each that no child serves), and an async `main`, by the host config
+/// that the application has, or without one.
+fn main_rs(seed: &AppSeed, components: &[Component], config: Option<&HostConfig>) -> String {
     let served: Vec<&Component> = in_this_process(components, config).collect();
     let mut modules: Vec<String> = served.iter().map(|c| c.default_module()).collect();
-    modules.push("driver".to_string());
+    modules.extend(config.map(|_| "driver".to_string()));
     modules.sort_unstable();
     modules.dedup();
+    let modules: String = modules.iter().map(|m| format!("pub mod {m};\n")).collect();
     let given = served.iter().map(|c| {
         let field = snake(&c.name);
         // As the scaffold wrote it: without a state it is a unit.
@@ -910,7 +948,54 @@ fn main_rs(name: &str, components: &[Component], config: &HostConfig) -> String 
         none if none.is_empty() => none,
         given => format!("\n{given}        "),
     };
-    let modules: String = modules.iter().map(|m| format!("pub mod {m};\n")).collect();
+    match config {
+        Some(_) => configured_main(&seed.name, &modules, &given),
+        None => main_alone(seed, &modules, &given, &served),
+    }
+}
+
+/// The main of an application in Rust alone, which `angzarr_app` starts: its `modules`
+/// declared, and its components `given`, which are `served`.
+fn main_alone(seed: &AppSeed, modules: &str, given: &str, served: &[&Component]) -> String {
+    let file = format!("{}.db", package_name(&seed.name));
+    let (on, whereabouts) = match seed.in_memory {
+        true => ("angzarr_app::in_memory()".to_string(), "memory".to_string()),
+        false => (format!("angzarr_app::on_file({file:?})"), file),
+    };
+    let client = (served.iter())
+        .find(|c| c.kind == ComponentKind::Aggregate)
+        .map(|c| format!(" Its commands: `{}Client::new(&app)`.", c.name))
+        .unwrap_or_default();
+    format!(
+        "//! {name} on angzarr-embedded, one program in Rust. Written once by `angzarr\n\
+         //! scaffold app` and yours from then on: add your modules here. The generated\n\
+         //! layer (the wire types, the domain layer, the adapters and `Components`, a\n\
+         //! value for each component) is one file that build.rs writes every build.\n\
+         \n\
+         angzarr_embedded::include_generated!();\n\
+         \n\
+         {modules}\
+         \n\
+         /// Starts the application, its events in {whereabouts}, and stops it once everything below\n\
+         /// is done. What else can be said of a start is in angzarr_app's documentation.\n\
+         #[tokio::main]\n\
+         async fn main() -> Result<(), Box<dyn std::error::Error>> {{\n    \
+             let app = {on}\n        \
+                 .with(Components {{{given}}})\n        \
+                 .start()\n        \
+                 .await?;\n\
+         \n    \
+             // What the application does goes here.{client}\n\
+         \n    \
+             app.stop().await?;\n    \
+             Ok(())\n\
+         }}\n",
+        name = seed.name
+    )
+}
+
+/// The main of an application that `angzarr_embedded_host` starts from its host config.
+fn configured_main(name: &str, modules: &str, given: &str) -> String {
     format!(
         "//! {name} on angzarr-embedded: the Rust components in process, every\n\
          //! component angzarr.yaml serves from a child process launched by the host,\n\

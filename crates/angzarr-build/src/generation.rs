@@ -480,25 +480,27 @@ struct Config {
 
 impl App {
     fn of(fs: &dyn Fs, dir: &Path) -> Result<App, BuildError> {
-        let config = dir.join(angzarr_codegen::HOST_CONFIG);
-        if !crate::exists(fs, &config)? {
-            return Ok(App::default());
-        }
-        let manifest = dir.join("Cargo.toml");
-        let told = [&config, &manifest].map(|path| rerun_if_changed(fs, path));
-        let text = read_text(fs, &config)?;
+        let (config, manifest) = (
+            dir.join(angzarr_codegen::HOST_CONFIG),
+            dir.join("Cargo.toml"),
+        );
         let codegen = BuildError::Codegen;
-        let domain = read_text(fs, &manifest)?;
-        let domain = angzarr_codegen::manifest_domain_crate(&domain).map_err(codegen)?;
-        Ok(App {
-            config: Some(Config {
+        let mut app = App::default();
+        if crate::exists(fs, &manifest)? {
+            let text = read_text(fs, &manifest)?;
+            app.domain = angzarr_codegen::manifest_domain_crate(&text).map_err(codegen)?;
+            app.told.push(rerun_if_changed(fs, &manifest)?);
+        }
+        if crate::exists(fs, &config)? {
+            let text = read_text(fs, &config)?;
+            app.config = Some(Config {
                 aggregates_elsewhere: angzarr_codegen::remote_aggregates(&text).map_err(codegen)?,
                 others_elsewhere: angzarr_codegen::child_components(&text).map_err(codegen)?,
                 text,
-            }),
-            domain,
-            told: told.into_iter().collect::<Result<_, _>>()?,
-        })
+            });
+            app.told.push(rerun_if_changed(fs, &config)?);
+        }
+        Ok(app)
     }
 
     /// Which of `components` this process has no adapter of, as the generator names
@@ -644,14 +646,10 @@ impl Layout {
             whole.root.extend([layer.adapters, layer.register]);
             return Ok(whole);
         }
-        let here = (app.config.as_ref()).map(|config| {
-            angzarr_codegen::in_process_components(&config.text, bytes, &protos).map_err(codegen)
-        });
-        let here = here.transpose()?;
-        let mut registered: Vec<&str> = match &here {
-            Some(here) => strs(here),
-            None => self.components.iter().map(|c| c.name.as_str()).collect(),
-        };
+        let config = app.config.as_ref().map(|config| config.text.as_str());
+        let here = angzarr_codegen::in_process_components(config, bytes, &protos);
+        let here = here.map_err(codegen)?;
+        let mut registered = strs(&here);
         registered.retain(|name| !by_hand.contains(name));
         if registered.is_empty() && app.config.is_none() {
             return Ok(whole);

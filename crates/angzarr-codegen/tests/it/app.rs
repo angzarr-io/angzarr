@@ -48,6 +48,17 @@ fn seed(name: &str) -> AppSeed {
     }
 }
 
+/// [`seed`], of an application whose races are run again as often as its config says.
+fn configured(name: &str) -> AppSeed {
+    AppSeed {
+        retry: RetrySeed {
+            max_retries: Some(3),
+            max_race_runs: None,
+        },
+        ..seed(name)
+    }
+}
+
 /// What blackjack's e2e and examples-rust's `remote_player` hand-write:
 /// the player a Python child, every other component in process, the store in
 /// memory.
@@ -76,21 +87,22 @@ fn golden(app: &str, path: &str) -> String {
     crate::common::read_to_string(format!("{GOLDEN}/{app}/{path}")).unwrap()
 }
 
-/// Every file of `files` is `app`'s golden (rewritten under
-/// `ANGZARR_BLESS`), and owned as the split says: the host config, the
+/// The files of an application with a host config, and of one without.
+const CONFIGURED: &[&str] = &[
+    "Cargo.toml",
+    "angzarr.yaml",
+    "build.rs",
+    "src/driver.rs",
+    "src/main.rs",
+];
+const ON_FILE: &[&str] = &["Cargo.toml", "build.rs", "src/main.rs"];
+
+/// Every file of `files`, which are those at `expected`, is `app`'s golden (rewritten
+/// under `ANGZARR_BLESS`), and owned as the split says: the host config, the
 /// manifest, main.rs and the driver the user's, build.rs the CLI's (item S
 /// Q7).
-fn assert_golden(app: &str, files: &[ScaffoldFile]) {
-    assert_eq!(
-        paths(files),
-        [
-            "Cargo.toml",
-            "angzarr.yaml",
-            "build.rs",
-            "src/driver.rs",
-            "src/main.rs"
-        ]
-    );
+fn assert_golden(app: &str, files: &[ScaffoldFile], expected: &[&str]) {
+    assert_eq!(paths(files), expected);
     for f in files {
         let owner = match f.path.as_str() {
             "angzarr.yaml" | "Cargo.toml" | "src/driver.rs" | "src/main.rs" => Owner::User,
@@ -107,16 +119,53 @@ fn assert_golden(app: &str, files: &[ScaffoldFile]) {
     }
 }
 
+/// Why (ruling 637): an application written in Rust alone has nothing to say that
+/// `main` does not say. It is a manifest, a build script and a `main`, and no
+/// angzarr.yaml.
 #[test]
-fn a_single_aggregate_rust_app_is_its_golden_config_build_script_main_and_driver() {
+fn an_application_in_rust_alone_is_started_by_its_main_and_has_no_config() {
     let files = app(&descriptors(SHOP), SHOP, &seed("shop"), None, None).unwrap();
-    assert_golden("shop", &files);
+    assert_golden("shop", &files, ON_FILE);
+    let memory = AppSeed {
+        in_memory: true,
+        ..seed("shop")
+    };
+    let files = app(&descriptors(SHOP), SHOP, &memory, None, None).unwrap();
+    let main = &file(&files, "src/main.rs").source;
+    assert!(main.contains("angzarr_app::in_memory()\n"), "{main}");
+    assert!(!main.contains("on_file"), "{main}");
+}
+
+/// Why: what only angzarr.yaml can say needs one: a component in another language, one
+/// that is reached from outside, how often a race is run again. So does an application
+/// that has one already.
+#[test]
+fn an_application_that_needs_a_config_or_has_one_gets_the_form_with_it() {
+    let seeds = [
+        AppSeed {
+            languages: vec![("carts".to_string(), "python".to_string())],
+            ..seed("shop")
+        },
+        AppSeed {
+            expose: vec![("carts".to_string(), Exposure::Loopback)],
+            ..seed("shop")
+        },
+        configured("shop"),
+    ];
+    let mut config = String::new();
+    for seeded in seeds {
+        let files = app(&descriptors(SHOP), SHOP, &seeded, None, None).unwrap();
+        assert_eq!(paths(&files), CONFIGURED, "{seeded:?}");
+        config = file(&files, "angzarr.yaml").source.clone();
+    }
+    let there = app(&descriptors(SHOP), SHOP, &seed("shop"), Some(&config), None);
+    assert_eq!(paths(&there.unwrap()), CONFIGURED);
 }
 
 #[test]
 fn the_mixed_blackjack_app_is_its_golden_rust_table_python_player_and_policies() {
     let files = app(&descriptors(BLACKJACK), BLACKJACK, &blackjack(), None, None).unwrap();
-    assert_golden("blackjack", &files);
+    assert_golden("blackjack", &files, CONFIGURED);
 }
 
 /// examples-rust's layout: the domain layer is a library crate's
@@ -135,7 +184,7 @@ fn an_app_over_a_domain_crate_reuses_its_domain_layer_and_generates_none() {
         ..blackjack()
     };
     let files = app(&descriptors(BLACKJACK), BLACKJACK, &seeded, None, None).unwrap();
-    assert_golden("blackjack-domain-crate", &files);
+    assert_golden("blackjack-domain-crate", &files, CONFIGURED);
     let main = &file(&files, "src/main.rs").source;
     assert!(
         main.contains("angzarr_embedded::include_generated!();"),
@@ -387,7 +436,7 @@ fn the_generated_blackjack_config_is_the_one_its_e2e_hand_writes() {
 /// startup; main.rs says how.
 #[test]
 fn the_seeded_header_names_build_rs_alone_as_rewritten_and_main_says_how_to_replace_it() {
-    let files = app(&descriptors(SHOP), SHOP, &seed("shop"), None, None).unwrap();
+    let files = app(&descriptors(SHOP), SHOP, &configured("shop"), None, None).unwrap();
     let config = &file(&files, "angzarr.yaml").source;
     let header: String = config
         .lines()
@@ -495,6 +544,27 @@ fn the_generated_main_is_code_this_workspace_compiles_and_runs() {
     let generated = of(&file(&files, "src/main.rs").source);
     let compiled = of(include_str!("../../../angzarr-build-buyin-app/src/main.rs"));
     assert_eq!(generated, compiled);
+}
+
+/// Why: the same for the form without a config, whose compiled and run copy is the
+/// buy-in app's `src/on_file.rs`, all of it but the line that calls its driver.
+#[test]
+fn the_generated_main_without_a_config_is_code_this_workspace_compiles_and_runs() {
+    const BUYIN: &[&str] = &[
+        "buyin/v1/wallet.proto",
+        "buyin/v1/buy_in.proto",
+        "buyin/v1/policies.proto",
+    ];
+    let of = |main: &str| {
+        let from = main.find("/// Starts the application").expect("its main");
+        let main = main[from..].lines();
+        let kept: Vec<&str> = main.filter(|line| !line.contains("driver::")).collect();
+        kept.join("\n")
+    };
+    let files = app(&descriptors(BUYIN), BUYIN, &seed("buyin"), None, None).unwrap();
+    let generated = of(&file(&files, "src/main.rs").source);
+    let compiled = include_str!("../../../angzarr-build-buyin-app/src/on_file.rs");
+    assert_eq!(generated, of(compiled));
 }
 
 #[test]
@@ -648,17 +718,11 @@ fn lints(config: &str, files: &[&str]) -> Vec<AppLint> {
 
 #[test]
 fn the_generated_configs_have_no_lints() {
-    assert_eq!(
-        lint_app(
-            "angzarr.yaml",
-            &golden("shop", "angzarr.yaml"),
-            &descriptors(SHOP),
-            SHOP
-        )
-        .unwrap()
-        .lints,
-        []
-    );
+    let set = descriptors(SHOP);
+    let shop = app(&set, SHOP, &configured("shop"), None, None).unwrap();
+    let shop = &file(&shop, "angzarr.yaml").source;
+    let linted = lint_app("angzarr.yaml", shop, &set, SHOP).unwrap();
+    assert_eq!(linted.lints, []);
     assert_eq!(lints(&golden("blackjack", "angzarr.yaml"), BLACKJACK), []);
 }
 
@@ -1095,7 +1159,7 @@ fn in_process_components_are_all_that_no_child_serves() {
                   \n";
     let set = descriptors(BLACKJACK);
     assert_eq!(
-        in_process_components(config, &set, TABLE_AND_PLAYER).unwrap(),
+        in_process_components(Some(config), &set, TABLE_AND_PLAYER).unwrap(),
         ["player".to_string(), "policy-player-table".to_string()]
     );
 }
@@ -1117,24 +1181,24 @@ fn a_projector_of_a_child_processs_aggregate_is_listed() {
     };
     // The ledger is two projectors, each of one aggregate's events.
     for name in ["projector-wallet-ledger", "projector-table-ledger"] {
-        assert!(listed(name, WITH_LEDGER, &seed("ledger")), "{name}");
+        assert!(listed(name, WITH_LEDGER, &configured("ledger")), "{name}");
     }
     // A Python aggregate that is not one of its sources leaves it listed.
     let player = AppSeed {
         languages: vec![("player".to_string(), "python".to_string())],
-        ..seed("ledger")
+        ..configured("ledger")
     };
     assert!(listed("projector-wallet-ledger", WITH_LEDGER, &player));
     // The wallet a Python child: the host records its events, so the
     // projector of it runs in process all the same.
     let python = AppSeed {
         languages: vec![("wallet".to_string(), "python".to_string())],
-        ..seed("ledger")
+        ..configured("ledger")
     };
     assert!(listed("projector-wallet-ledger", WITH_LEDGER, &python));
     // A projector of one source, in an application of its one aggregate.
     const LONE: &[&str] = &["lone/v1/lone.proto"];
-    let files = app(&descriptors(LONE), LONE, &seed("lone"), None, None).unwrap();
+    let files = app(&descriptors(LONE), LONE, &configured("lone"), None, None).unwrap();
     assert!(
         file(&files, "angzarr.yaml")
             .source
@@ -1155,7 +1219,7 @@ fn a_projector_is_listed_wherever_its_aggregates_are() {
     ];
     let set = descriptors(DUO);
     let listed = |name: &str, files: &[&str]| {
-        let generated = app(&set, files, &seed("duo"), None, None).unwrap();
+        let generated = app(&set, files, &configured("duo"), None, None).unwrap();
         file(&generated, "angzarr.yaml")
             .source
             .contains(&format!("- name: {name}\n    kind: projector\n"))
@@ -1266,7 +1330,7 @@ fn a_seed_puts_a_projector_in_its_language() {
     ];
     let seeded = AppSeed {
         languages: vec![language("projector-wallet-ledger", "python")],
-        ..seed("ledger")
+        ..configured("ledger")
     };
     let files = app(&descriptors(WITH_LEDGER), WITH_LEDGER, &seeded, None, None).unwrap();
     assert_eq!(
