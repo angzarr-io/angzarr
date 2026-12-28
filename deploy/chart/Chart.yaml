@@ -1,0 +1,12 @@
+apiVersion: v2
+name: angzarr
+description: The components of a distributed angzarr application, each a pod of its program and angzarr's coordinator beside it.
+type: application
+# The workspace's one version (VERSION), which `just deploy::chart` holds both to.
+version: 0.5.1
+appVersion: 0.5.1
+# Sidecar containers are stable from 1.33, the `sleep` hook from 1.34.
+kubeVersion: ">=1.34.0-0"
+home: https://angzarr.io
+sources:
+  - https://github.com/angzarr-io/angzarr

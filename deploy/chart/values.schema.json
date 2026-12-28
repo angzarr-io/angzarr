@@ -1,0 +1,38 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "global": { "type": "object" },
+    "components": {
+      "type": "object",
+      "propertyNames": { "pattern": "^[a-z]([a-z0-9-]*[a-z0-9])?$", "maxLength": 55 },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["image"],
+        "properties": {
+          "image": { "type": "string", "minLength": 1 },
+          "replicas": { "type": "integer", "minimum": 0 },
+          "storeSecret": { "type": "string", "minLength": 1 },
+          "env": { "type": "array", "items": { "type": "object", "required": ["name"] } },
+          "resources": { "type": "object" }
+        }
+      }
+    },
+    "eventBusSecret": { "type": "string", "minLength": 1 },
+    "migrate": { "type": "boolean" },
+    "stopSeconds": { "type": "integer", "minimum": 1 },
+    "resources": { "type": "object" },
+    "coordinator": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "image": { "type": "string", "minLength": 1 },
+        "tag": { "type": "string" },
+        "env": { "type": "array", "items": { "type": "object", "required": ["name"] } },
+        "resources": { "type": "object" }
+      }
+    }
+  }
+}

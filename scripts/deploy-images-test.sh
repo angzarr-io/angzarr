@@ -18,7 +18,7 @@ fail() { echo "$*" >&2; exit 1; }
 beside=$(sed -n 's/^FROM \(.*\) AS builder$/\1/p' deploy/Containerfile)
 socket=/run/angzarr/component/component.sock
 run=angzarr-deploy-test-$$
-trap '"$engine" rm --force "$run" > /dev/null 2>&1; "$engine" volume rm "$run" > /dev/null 2>&1' EXIT
+trap '"$engine" rm --force "$run" > /dev/null 2>&1; "$engine" volume rm "$run" > /dev/null 2>&1 || true' EXIT
 
 # One unary call without arguments (an empty gRPC message), its answer in hex. It
 # is tried again until the program listens.

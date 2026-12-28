@@ -65,12 +65,16 @@ default:
 # code that removes history) and the `purge` feature with every other
 # optional capability (`purge_flavour`; the owner's rule: both are built and
 # released, and CI runs every suite in both).
-check: fmt-check lint lint-purge archlint lint-deps _dev-image-check plain-purge router-no-grpc test test-purge selftest
+check: fmt-check lint lint-purge archlint lint-deps _dev-image-check _deploy-chart plain-purge router-no-grpc test test-purge selftest
 
-# `check` cannot name a module's recipe as a dependency.
+# `check` cannot name a module's recipe as a dependency: these two do.
 [no-exit-message]
 _dev-image-check:
     @just dev-image::check
+
+[no-exit-message]
+_deploy-chart:
+    @just deploy::chart
 
 # The default build refuses every purge and keeps all history: on
 # angzarr-embedded, angzarr-embedded-host and angzarr-store-sqlite built

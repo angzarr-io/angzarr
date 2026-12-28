@@ -1,0 +1,34 @@
+# Every value of the chart, each unlike its default. every-value.yaml beside it is
+# what Helm makes of it.
+components:
+  agg-order:
+    image: registry.example/orders:1
+    replicas: 0
+  projector-order-list:
+    image: registry.example/order-list:2
+    replicas: 3
+    storeSecret: order-list
+    env:
+      - name: LIST_URL
+        valueFrom:
+          secretKeyRef:
+            name: order-list
+            key: list
+    resources:
+      limits:
+        memory: 1Gi
+eventBusSecret: broker
+migrate: true
+stopSeconds: 45
+resources:
+  requests:
+    cpu: "1"
+coordinator:
+  image: registry.example/coordinator
+  tag: test
+  env:
+    - name: ANGZARR_LOG
+      value: debug
+  resources:
+    limits:
+      memory: 2Gi

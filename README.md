@@ -122,6 +122,19 @@ All of these tools, at the versions CI uses, are in the Linux dev image
 docker, by `CONTAINER_ENGINE=docker`), git, just and versionator alone on the
 machine, `just dev-image::run <recipe>` builds it and runs a recipe in it.
 
+### Images, chart and test cluster
+
+`deploy/` holds what distributed mode runs as: the Containerfile, a target for each
+program; the Helm chart, a pod for each component, its program beside angzarr's
+coordinator; and Postgres, NATS and RabbitMQ for a test cluster. With podman (or
+docker, by `CONTAINER_ENGINE=docker`), kind, kubectl and Helm 3.19 or 4 on the machine:
+
+```bash
+just deploy::check   # what this machine lacks for the cluster, in sentences
+just deploy::test    # images, cluster, servers and chart, each tried; then all taken down
+just --list deploy   # the steps, one by one
+```
+
 ## The `angzarr` command
 
 It starts a project from its protos, checks it, and tests a component that a

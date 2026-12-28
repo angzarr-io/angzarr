@@ -1,0 +1,9 @@
+{{ len .Values.components }} components: {{ keys .Values.components | sortAlpha | join ", " }}.
+{{- if not .Values.migrate }}
+No database was updated. A pod that stays unready because its database lacks an
+update says so in its coordinator's log: run this again with --set migrate=true.
+{{- end }}
+
+WARNING: the links between the pods are neither encrypted nor authenticated. Any pod
+that reaches a coordinator can send it commands on port 50051, and delete streams on
+port 50052. Run this in a test, or where a network policy says who reaches them.

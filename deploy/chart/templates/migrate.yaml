@@ -1,0 +1,35 @@
+{{- if .Values.migrate }}
+{{- range $component, $is := .Values.components }}
+{{- $at := dict "root" $ "component" $component "is" $is }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $component }}-migrate
+  labels:
+    {{- include "angzarr.labels" $at | nindent 4 }}
+  annotations:
+    # Before a pod of the release is made or replaced.
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 3
+  template:
+    spec:
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      securityContext:
+        {{- include "angzarr.podSecurity" $ | nindent 8 }}
+      containers:
+        - name: migrate
+          image: {{ include "angzarr.coordinatorImage" $ }}
+          imagePullPolicy: IfNotPresent
+          args: [migrate]
+          env:
+            {{- include "angzarr.storeUrl" $at | nindent 12 }}
+          securityContext:
+            {{- include "angzarr.containerSecurity" $ | nindent 12 }}
+          resources:
+            {{- toYaml $.Values.coordinator.resources | nindent 12 }}
+{{- end }}
+{{- end }}

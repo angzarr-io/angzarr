@@ -21,13 +21,18 @@ tag:
     name=$(just dev-image::name)
     echo "${name##*:}"
 
-# CARGO_BUILD_JOBS is the caller's; another number of jobs builds all again.
+# CARGO_BUILD_JOBS is the caller's; another number of jobs builds all again. A tree
+# whose Cargo.lock names a local checkout is refused: no image can hold that.
 # Build the example shop's images, ghcr.io/angzarr-io/angzarr-shop-<component>.
 [no-exit-message]
 images:
     #!/usr/bin/env bash
     set -euo pipefail
     cd '{{TOP}}'
+    if [ -f .cargo/local-pins.toml ]; then
+        echo "Cargo.lock names local checkouts (.cargo/local-pins.toml), which an image is not built from: run 'cargo local-pins clear' first." >&2
+        exit 1
+    fi
     tag=$(just deploy::tag)
     for component in {{shop}}; do
         just _run "deploy-image-$component" "{{engine}}, $tag" cargo \
@@ -103,3 +108,30 @@ services-test:
 [positional-arguments]
 in-cluster +command:
     @{{TOP}}/scripts/deploy-cluster.sh '{{engine}}' run "$@"
+
+# Needs Helm alone, no cluster: lint, the rendered pods against the kept copies in
+# deploy/rendered/ (ANGZARR_BLESS=1 writes them), the values that must be refused.
+# Check the chart.
+[no-exit-message]
+chart:
+    @just _run deploy-chart 'deploy/chart' cargo {{TOP}}/scripts/deploy-chart.sh
+
+# Have the cluster check what the chart renders, and make none of it.
+[no-exit-message]
+chart-test:
+    @just _run deploy-chart-test '{{engine}}' cargo \
+        {{TOP}}/scripts/deploy-cluster.sh '{{engine}}' run {{TOP}}/scripts/deploy-chart-test.sh
+
+# With podman, then with CONTAINER_ENGINE=docker, it is what a change to deploy/ is
+# tried with. The cluster is taken down whatever the outcome.
+# Test all of it: the images, a cluster, its services and the chart.
+[no-exit-message]
+test: chart images-test
+    #!/usr/bin/env bash
+    set -euo pipefail
+    just deploy::up
+    trap 'just deploy::down' EXIT
+    just deploy::load
+    just deploy::services
+    just deploy::services-test
+    just deploy::chart-test

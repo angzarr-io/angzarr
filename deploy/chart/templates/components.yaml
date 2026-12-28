@@ -1,0 +1,131 @@
+{{- range $component, $is := .Values.components }}
+{{- $at := dict "root" $ "component" $component "is" $is }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $component }}
+  labels:
+    {{- include "angzarr.labels" $at | nindent 4 }}
+spec:
+  replicas: {{ if hasKey $is "replicas" }}{{ $is.replicas }}{{ else }}1{{ end }}
+  selector:
+    matchLabels:
+      {{- include "angzarr.selector" $at | nindent 6 }}
+  strategy:
+    rollingUpdate:
+      # A new pod is ready before an old one ends.
+      maxUnavailable: 0
+      maxSurge: 1
+  template:
+    metadata:
+      labels:
+        {{- include "angzarr.labels" $at | nindent 8 }}
+    spec:
+      # angzarr asks nothing of the Kubernetes API.
+      automountServiceAccountToken: false
+      # Twice the time for the work under way: the coordinator finishes its own while
+      # the program is kept, then the program ends, then the coordinator.
+      terminationGracePeriodSeconds: {{ add (mul 2 $.Values.stopSeconds) 10 }}
+      securityContext:
+        {{- include "angzarr.podSecurity" $ | nindent 8 }}
+      volumes:
+        - name: angzarr
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+      initContainers:
+        # A sidecar: it starts before the program and ends after it.
+        - name: coordinator
+          image: {{ include "angzarr.coordinatorImage" $ }}
+          imagePullPolicy: IfNotPresent
+          restartPolicy: Always
+          env:
+            - name: ANGZARR_SOCKET
+              value: /run/angzarr/component/component.sock
+            {{- include "angzarr.storeUrl" $at | nindent 12 }}
+            - name: ANGZARR_EVENT_BUS_URL
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $.Values.eventBusSecret }}
+                  key: url
+            - name: ANGZARR_STOP_WITHIN
+              value: {{ $.Values.stopSeconds }}s
+            {{- with $.Values.coordinator.env }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          ports:
+            - name: calls
+              containerPort: 50051
+            - name: management
+              containerPort: 50052
+          # Alive without the program, which starts only once this has.
+          startupProbe:
+            grpc:
+              port: 50052
+              service: angzarr-liveness
+            periodSeconds: 1
+            failureThreshold: 60
+          livenessProbe:
+            grpc:
+              port: 50052
+              service: angzarr-liveness
+            periodSeconds: 10
+          # The pod's readiness: the program is there and is described.
+          readinessProbe:
+            grpc:
+              port: 50052
+              service: angzarr-readiness
+            periodSeconds: 5
+          lifecycle:
+            preStop:
+              exec:
+                command: [/usr/local/bin/angzarr-coordinator, drain]
+          securityContext:
+            {{- include "angzarr.containerSecurity" $ | nindent 12 }}
+          resources:
+            {{- toYaml $.Values.coordinator.resources | nindent 12 }}
+          volumeMounts:
+            - name: angzarr
+              mountPath: /run/angzarr
+      containers:
+        - name: component
+          image: {{ $is.image }}
+          imagePullPolicy: IfNotPresent
+          env:
+            # In a directory that the program makes for itself: the volume is
+            # everyone's in the pod.
+            - name: ANGZARR_SOCKET
+              value: /run/angzarr/component/component.sock
+            {{- with $is.env }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          lifecycle:
+            preStop:
+              # While the coordinator drains, which has begun at the same time.
+              sleep:
+                seconds: {{ $.Values.stopSeconds }}
+          securityContext:
+            {{- include "angzarr.containerSecurity" $ | nindent 12 }}
+          resources:
+            {{- toYaml ($is.resources | default $.Values.resources) | nindent 12 }}
+          volumeMounts:
+            - name: angzarr
+              mountPath: /run/angzarr
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $component }}
+  labels:
+    {{- include "angzarr.labels" $at | nindent 4 }}
+spec:
+  selector:
+    {{- include "angzarr.selector" $at | nindent 4 }}
+  # Not the management port, which deletes streams and asks nobody who they are.
+  ports:
+    - name: calls
+      port: 50051
+      targetPort: calls
+      appProtocol: kubernetes.io/h2c
+{{- end }}

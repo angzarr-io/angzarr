@@ -137,6 +137,15 @@ RUN fetch gitleaks.tar.gz \
             e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080 \
     && tar -xzf gitleaks.tar.gz -C /out/bin gitleaks
 
+# `just deploy::chart`.
+ARG HELM_VERSION=4.3.3
+RUN fetch helm.tar.gz \
+        amd64 https://get.helm.sh/helm-v${HELM_VERSION}-linux-amd64.tar.gz \
+            6cdf79e68da335e67f615c89c9ff090ff4733dbfef5ee8fd5f93ffbdd7460656 \
+        arm64 https://get.helm.sh/helm-v${HELM_VERSION}-linux-arm64.tar.gz \
+            4df87b2eb63600185b960efb3eb16524e4cc50a0165555943639fae4ca462637 \
+    && tar -xzf helm.tar.gz --strip-components=1 -C /out/bin --wildcards '*/helm'
+
 # `just dev-image::name`, and the release (doc/versionator.md).
 ARG VERSIONATOR_VERSION=0.3.0
 RUN fetch versionator.tar.gz \
@@ -209,6 +218,6 @@ RUN useradd --uid 1000 --user-group --create-home --shell /bin/bash vscode
 # Each tool starts, or the build fails.
 RUN just --version && cargo nextest --version && cargo deny --version && mold --version && ld.mold --version \
     && protoc --version && node --version && wasm-bindgen-test-runner --version && lefthook version \
-    && gitleaks version && versionator help > /dev/null && uv --version && uv python find --no-python-downloads 3.11 \
+    && gitleaks version && versionator help > /dev/null && helm version --short && uv --version && uv python find --no-python-downloads 3.11 \
     && rustc --version && cargo clippy --version && cargo fmt --version \
     && { [ "$(uname -m)" != x86_64 ] || cherenkov --version; }

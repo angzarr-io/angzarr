@@ -1,0 +1,50 @@
+# One entry for each component of the application, and that is all that has to be
+# said. The entry's name is the name of its Deployment, its Service and its pods, and
+# other components find an aggregate by it: agg-<aggregate>, as agg-order.
+#
+# components:
+#   agg-order:
+#     image: registry.example/shop-agg-order:1.4.0
+#   projector-order-list:
+#     image: registry.example/shop-projector-order-list:1.4.0
+#     replicas: 2                    # 1 unless said
+#     storeSecret: order-list        # <component>-store unless said
+#     env:                           # of your program, as Kubernetes writes it
+#       - name: LIST_URL
+#         valueFrom: {secretKeyRef: {name: order-list, key: list}}
+#     resources: {}                  # of your program; as `resources` below unless said
+components: {}
+
+# Addresses that hold passwords are in Secrets that you make, under the key `url`.
+# A component's database, its own alone: the Secret <component>-store, as
+# postgres://user:password@host:5432/database.
+# The application's one broker, as nats://host:4222 or amqp://user:password@host:5672:
+eventBusSecret: event-bus
+
+# true: before the pods are replaced, a Job for each component updates its database.
+# A coordinator never does so itself; it refuses a database that lacks an update, a
+# new one included. So: `--set migrate=true` on the first installation, and when a
+# release of angzarr says so.
+migrate: false
+
+# How long a pod that is to end has for the work under way. Its program is kept that
+# long, needed or not, so that the coordinator can finish with it.
+stopSeconds: 20
+
+# What each program asks for, unless its component says otherwise.
+resources:
+  requests:
+    cpu: 50m
+    memory: 32Mi
+
+# angzarr's coordinator, beside each program.
+coordinator:
+  image: ghcr.io/angzarr-io/angzarr-coordinator
+  # v<this chart's version> unless said.
+  tag: ""
+  # Its further settings, as Kubernetes writes them: ANGZARR_LOG, for one.
+  env: []
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
