@@ -326,7 +326,8 @@ first. If it is handled now, the later one follows at once, without a further ev
 pause: what the broker brings before the next try is due goes back until then, and is no try. An event that is new, or put back, causes a try at once.
 NATS has no DLQ of its own: past its limit of deliveries it drops the event for that handler, so by default it has no limit.
 On RabbitMQ, 4.3 or later, an event that is asked for again waits in its queue for one delay, the same for all of them: the longest that the bus asks for `[proposed]`. The
-broker has no delay for one message alone. The pauses hold all the same, since the bus itself tries again what waits for something that is away; a stream that an operator resumes waits for up to that delay.
+broker has no delay for one message alone. The pauses hold all the same, since the bus itself tries again what waits for something that is away.
+A handler that was repaired or resumed may wait for up to that delay for what already waited; a new event is brought at once and has its stream go on, and a replay does not wait either.
 Events that waited come before new ones, so with more of them than the copies can take in one delay, hundreds of thousands, the good streams wait too.
 Asking again never counts against RabbitMQ's limit. Its DLQ has only what it brought, 20 times and more unless its operator says otherwise, to copies that ended without an answer.
 **angzarr tells nobody of such an event**: no alert, no dead letter of its own. Its stream goes on with its next event, or a backfill. An operator sees it as the length of the queue `<exchange>.<handler>.dead-letters`, in

@@ -46,7 +46,8 @@
 //!   is away the hub tries again itself, after its own shorter and rising pauses. What is
 //!   lost: an operator who resumes a stream or mends a handler waits for up to the whole
 //!   delay, and what the hub has handled meanwhile stands in the queue for as long. Servers
-//!   before 4.3 have no such delay; [`RabbitTransport::feed`] finds out and refuses them.
+//!   before 4.3 have no such delay; [`RabbitTransport::ensure_queue`] finds out before it makes
+//!   anything, and refuses them.
 //! - **Word that a message is still worked on.** A consumer that holds one for 30 minutes
 //!   loses it, by default. Each feed asks for 30 days.
 //! - **Events from before a queue was there.** They are not kept for it. A handler is given
@@ -358,10 +359,13 @@ impl RabbitTransport {
     ///
     /// # Errors
     ///
+    /// - [`RabbitError::NoDelay`]: the server is older than 4.3. It would bring a message
+    ///   that is asked for again at once, and so without end. Nothing is made there.
     /// - [`RabbitError::BadName`]: the consumer's, or an aggregate's.
     /// - [`RabbitError::Topology`]: the server refused, or a queue of that name has other
     ///   properties, another [`Settings::again_after`] among them.
     pub async fn ensure_queue(&self, consumer: &str, scope: &Scope) -> Result<(), RabbitError> {
+        self.holds_back().await?;
         self.ensure_exchange().await?;
         let queue = self.queue(consumer);
         let dead = dead_letters(&queue);
@@ -369,7 +373,7 @@ impl RabbitTransport {
         let durable = QueueDeclareOptions::durable();
         let made = channel.queue_declare(short(&dead)?, durable, quorum(&[]));
         made.await.map_err(unmade(&dead))?;
-        let made = channel.queue_declare(short(&queue)?, durable, self.kept(&queue, "returned"));
+        let made = channel.queue_declare(short(&queue)?, durable, self.kept(&queue));
         made.await.map_err(unmade(&queue))?;
         for aggregate in scope.aggregates() {
             let (exchange, none) = (short(&self.settings.exchange)?, FieldTable::default());
@@ -380,9 +384,8 @@ impl RabbitTransport {
         Ok(())
     }
 
-    /// The properties of a handler's `queue`, which holds back what is `delayed` of all that
-    /// comes back to it: what is given back, and not what a copy had that ended.
-    fn kept(&self, queue: &str, delayed: &str) -> FieldTable {
+    /// The properties of a handler's `queue`.
+    fn kept(&self, queue: &str) -> FieldTable {
         let after = milliseconds(self.settings.again_after);
         quorum(&[
             ("x-dead-letter-exchange", text("")),
@@ -391,9 +394,11 @@ impl RabbitTransport {
             // next.
             ("x-dead-letter-strategy", text("at-least-once")),
             ("x-overflow", text("reject-publish")),
-            ("x-delayed-retry-type", text(delayed)),
+            // What is given back waits, and not what a copy had that ended.
+            ("x-delayed-retry-type", text("returned")),
             ("x-delayed-retry-min", after.clone()),
-            // As long for one that copies ended with before.
+            // It would grow with each copy that ended with the message, if an operator's
+            // policy has a higher one.
             ("x-delayed-retry-max", after),
         ])
     }
@@ -405,16 +410,13 @@ impl RabbitTransport {
     ///
     /// # Errors
     ///
-    /// - [`RabbitError::NoDelay`]: the server is older than 4.3. It would bring a message
-    ///   that is asked for again at once, and so without end.
-    /// - [`RabbitError::BadName`]: the consumer's, or an aggregate's.
-    /// - [`RabbitError::Topology`], [`RabbitError::Consume`]: the server refused.
+    /// Those of [`RabbitTransport::ensure_queue`], and [`RabbitError::Consume`]: the server
+    /// refused.
     ///
     /// [`Hub::attach`]: angzarr_bus::event_hub::Hub::attach
     pub async fn feed(&self, consumer: &str, scope: &Scope) -> Result<RabbitFeed, RabbitError> {
         self.ensure_queue(consumer, scope).await?;
         let queue = self.queue(consumer);
-        self.holds_back(&queue).await?;
         let channel = self.channel(&queue).await?;
         let opened = self.consumed(&channel, short(&queue)?).await;
         let messages = opened.map_err(|error| RabbitError::Consume {
@@ -439,29 +441,41 @@ impl RabbitTransport {
 
     /// Whether the server holds back what is given back, found out once: an older one
     /// ignores what it does not know of a queue's properties, and the client does not say
-    /// what it is connected to. So `queue`, which is there, is asked for with another kind of
-    /// delay, and only a server that knows it refuses that. The refusal is in its log.
-    async fn holds_back(&self, queue: &str) -> Result<(), RabbitError> {
+    /// what it is connected to. So a classic queue is asked for with that delay, which only
+    /// a quorum queue has: a server that knows the delay refuses, makes nothing and says so
+    /// in its log; an older one makes a queue of this connection's own, removed at once.
+    async fn holds_back(&self) -> Result<(), RabbitError> {
+        const WHAT: &str = "x-delayed-retry-type";
         if self.held_back.load(Ordering::Relaxed) {
             return Ok(());
         }
-        let channel = self.channel(queue).await?;
-        let (durable, other) = (QueueDeclareOptions::durable(), self.kept(queue, "all"));
-        match channel.queue_declare(short(queue)?, durable, other).await {
-            Ok(_) => Err(RabbitError::NoDelay),
-            Err(error) if is_other_properties(&error) => {
+        let channel = self.channel(WHAT).await?;
+        let mut classic = FieldTable::default();
+        classic.insert("x-queue-type".into(), text("classic"));
+        classic.insert(WHAT.into(), text("returned"));
+        let own = QueueDeclareOptions {
+            exclusive: true,
+            ..QueueDeclareOptions::default()
+        };
+        match (channel.queue_declare(ShortString::default(), own, classic)).await {
+            Ok(made) => {
+                let removed = channel.queue_delete(made.name().clone(), Default::default());
+                removed.await.map_err(unmade(WHAT))?;
+                Err(RabbitError::NoDelay)
+            }
+            Err(error) if is_refused(&error) => {
                 self.held_back.store(true, Ordering::Relaxed);
                 Ok(())
             }
-            Err(error) => Err(unmade(queue)(error)),
+            Err(error) => Err(unmade(WHAT)(error)),
         }
     }
 }
 
-/// Whether the server says that a queue is there with other properties.
-fn is_other_properties(error: &lapin::Error) -> bool {
-    let differs = AMQPErrorKind::Soft(AMQPSoftError::PRECONDITIONFAILED);
-    matches!(error.kind(), ErrorKind::ProtocolError(error) if *error.kind() == differs)
+/// Whether the server refuses a queue for its properties.
+fn is_refused(error: &lapin::Error) -> bool {
+    let refused = AMQPErrorKind::Soft(AMQPSoftError::PRECONDITIONFAILED);
+    matches!(error.kind(), ErrorKind::ProtocolError(error) if *error.kind() == refused)
 }
 
 /// The dead letter queue of `queue`.

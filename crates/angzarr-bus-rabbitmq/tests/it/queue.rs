@@ -1,7 +1,7 @@
 //! What a handler's queue is on the server: who takes from it, what it takes in, where a
 //! message goes that is brought too often, and what is too large for it.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use angzarr_bus::event_hub::{Answer, Brought, Feed as _, Notice};
 use angzarr_bus::{Publish as _, Scope};
@@ -225,6 +225,36 @@ async fn a_name_that_the_server_does_not_take_fails_and_names_itself() {
     }
     let sent = transport.publish(&ledger(1), &[page(0)]).await;
     sent.expect("the next is published");
+}
+
+/// Why: the server lengthens the delay with each copy that ended with the message, up to a
+/// maximum, which an operator's policy may put higher. The queue's own holds, or a stream
+/// that a crash or two has met would wait for many times the hub's pause.
+#[tokio::test]
+async fn a_message_that_copies_ended_with_waits_no_longer_than_any_other() {
+    const ENDED: u32 = 8;
+    let (server, transport) = made().await;
+    let pattern = format!("^{}\\.", server.exchange);
+    let higher = r#"{"delayed-retry-max": 60000}"#;
+    rabbitmqctl(&["set_policy", &server.exchange, &pattern, higher]).await;
+    let sent = transport.publish(&ledger(1), &[page(0)]).await;
+    sent.expect("published");
+    let scope = Scope::aggregate(LEDGER);
+    for _ in 0..ENDED {
+        let feed = opened(&server, &scope).await;
+        let unanswered = feed.taken().await;
+        drop((feed, unanswered));
+    }
+    let feed = opened(&server, &scope).await;
+    let (_, _, ticket) = feed.taken().await;
+    let asked = Instant::now();
+    let again = Answer::Again(server.again_after);
+    feed.answer(ticket, again).await;
+    let (_, _, ticket) = feed.taken().await;
+    let waited = asked.elapsed();
+    let most = server.again_after.unsigned_abs() * ENDED / 2;
+    assert!(waited < most, "{waited:?}");
+    feed.answer(ticket, Answer::Done).await;
 }
 
 /// Why: a host that changes the delay finds its queue made with the old one. It is told so,
