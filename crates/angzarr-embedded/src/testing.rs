@@ -14,6 +14,7 @@
 //!   `faulty` features), re-exported: the store-agnostic half lives with
 //!   the ports, and this module adds what needs the kernel.
 //! - angzarr-ports' [`ManualTime`]: a clock that a test moves.
+//! - [`Intake`]: an ingester's coordinator in memory.
 //! - [`Logged`]: the kernel's log seam ([`crate::log`]) captured, its
 //!   events by target and their fields as text.
 
@@ -34,6 +35,10 @@ pub use logged::{Logged, LoggedEvent};
 #[path = "attended.rs"]
 mod attended;
 pub use attended::{Attended, Managed};
+
+#[path = "intake.rs"]
+mod intake;
+pub use intake::Intake;
 
 use std::convert::Infallible;
 

@@ -129,6 +129,7 @@ mod fixture;
 mod handle;
 mod hatch;
 mod hearers;
+mod ingest;
 mod ingester;
 pub mod local;
 pub mod log;
@@ -392,6 +393,9 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
     }));
     samples.push(Box::new(markup::AnswerUnwritten {
         at: "src/default_wallet.rs:12",
+    }));
+    samples.push(Box::new(ingest::UnreadablePosition {
+        feed: "account-1".to_string(),
     }));
     samples.push(Box::new(NotSnapshotted {
         anchor: "toy.wallet.v1.WalletState".to_string(),

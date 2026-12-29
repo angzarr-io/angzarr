@@ -682,7 +682,7 @@ impl<X> crate::Unwritten for Failed<X> {
     }
 }
 
-/// The failure of a command handler that has the marker `unwritten!`, `at` its file and
+/// The failure of a command handler, or an ingester, that has the marker `unwritten!`, `at` its file and
 /// line.
 #[derive(Debug)]
 pub(crate) struct AnswerUnwritten {
@@ -694,6 +694,8 @@ impl fmt::Display for AnswerUnwritten {
         coded_diagnostic::display(self, f)
     }
 }
+
+impl std::error::Error for AnswerUnwritten {}
 
 impl coded_diagnostic::Diagnostic for AnswerUnwritten {
     fn code(&self) -> &str {
@@ -758,6 +760,11 @@ pub use angzarr_router::cpb::Output;
 /// What a generated client of an aggregate calls with: see
 /// [`client`](super::client).
 pub use super::client::{required, Call, Client, Refusals};
+
+/// What a generated ingester is made of: see [`ingest`](super::ingest).
+pub use super::ingest::{
+    Fact, Facts, Feed, FeedPosition, Feeds, IngestClient, IngestError, Ingester, IntoFact,
+};
 
 /// What a generated policy's reaction answers, and what generated code
 /// implements for it: see [`outputs`](super::outputs).

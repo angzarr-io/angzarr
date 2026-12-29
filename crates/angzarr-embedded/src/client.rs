@@ -330,7 +330,7 @@ pub fn required<T>(
 
 /// `why` a call was not sent, its caller's mistake, as the coordinator says what
 /// it refuses.
-fn unsent(why: &angzarr_proto::v1::Diagnostic) -> KernelError {
+pub(crate) fn unsent(why: &angzarr_proto::v1::Diagnostic) -> KernelError {
     KernelError::Router(CodedError::from_diagnostic(Code::InvalidArgument, why))
 }
 
