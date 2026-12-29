@@ -1,13 +1,12 @@
 //! A start: what the outbox has for a handler is taken up, so that what a crash, a stop
 //! or a suspension left reaches it with no further event ([`Opener`]).
 //!
-//! The streams are asked for a page at a time ([`Positions::open`]), and the next page
-//! once each stream of this one had a turn: a new event waits behind one page at most,
-//! however many streams there are, and a stream that has more to do goes behind all the
-//! others. None of them is looked at here: a turn reads the handler's position and finds
+//! It has 256 streams in hand at most, however many the store has. Each of them is given a
+//! turn, and one that has nothing more to do makes room for the next that the store names
+//! ([`Positions::open`]). So a new event waits behind that many at most, on a stream that
+//! waited itself too, and what is remembered does not grow with what waits. None of them is looked at here: a turn reads the handler's position and finds
 //! what follows it, so one whose events came meanwhile is given none twice.
 
-use std::collections::VecDeque;
 use std::future::{poll_fn, Future};
 use std::pin::pin;
 use std::sync::Arc;
@@ -24,7 +23,7 @@ use super::{Called, Handler, Positions, StreamKey};
 use crate::component::Opening;
 use crate::{RetryPolicy, Stop};
 
-/// How many of a start's streams a handler is told of at once.
+/// How many streams a start has in hand for a handler.
 const STREAMS: usize = 256;
 
 /// One handler's start. See the module.
@@ -65,21 +64,21 @@ impl<H: Handler> Opener<H> {
 
     /// Each stream until nothing is left of it that was there; none, once the hub stops.
     async fn all(&self) -> Option<()> {
-        let (mut after, mut more) = (None, VecDeque::new());
+        let (mut after, mut in_hand) = (None, Vec::new());
+        let mut all_named = false;
         loop {
-            let page = self.page(after.as_ref()).await;
-            let is_last = page.len() < STREAMS;
-            after = page.last().and_then(|(last, _)| last.try_into().ok());
-            more.extend(self.round(page).await?);
-            if is_last || after.is_none() {
-                break;
+            let room = STREAMS - in_hand.len();
+            if !all_named && room > 0 {
+                let page = self.page(after.as_ref(), room).await;
+                after = page.last().and_then(|(last, _)| last.try_into().ok());
+                all_named = page.len() < room || after.is_none();
+                in_hand.extend(page);
             }
+            if in_hand.is_empty() {
+                return Some(());
+            }
+            in_hand = self.round(in_hand).await?;
         }
-        while !more.is_empty() {
-            let next: Vec<_> = more.drain(..more.len().min(STREAMS)).collect();
-            more.extend(self.round(next).await?);
-        }
-        Some(())
     }
 
     async fn round(&self, streams: Vec<(Cover, u64)>) -> Option<Vec<(Cover, u64)>> {
@@ -94,11 +93,11 @@ impl<H: Handler> Opener<H> {
         self.opening.round(streams.collect()).await
     }
 
-    /// The streams after `after`, asked for until the store answers.
-    async fn page(&self, after: Option<&StreamKey>) -> Vec<(Cover, u64)> {
+    /// The next `room` streams after `after`, asked for until the store answers.
+    async fn page(&self, after: Option<&StreamKey>, room: usize) -> Vec<(Cover, u64)> {
         let mut failures = 0;
         loop {
-            let error = match self.positions.open(after, STREAMS).await {
+            let error = match self.positions.open(after, room).await {
                 Ok(page) => return page,
                 Err(error) => error,
             };

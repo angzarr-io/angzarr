@@ -23,7 +23,7 @@ rules are in the feature files, as `@STORE-...`. What `[proposed]`, `[open]`, `[
 | **Events** | each stream | the stream is deleted, and with it what *Deleting a stream* names |
 | **Newest [snapshot](../../prior-art.md#snapshot)** | each stream whose aggregate declares a state | a newer one, or a shred of a subject with a value in it |
 | **Position** | each handler and stream | replaced; it outlasts its stream |
-| **[Outbox](../../prior-art.md#transactional-outbox)** | each event and each that has to hear of it, a handler or the broker *(planned)*: only which event, and who | that handler has handled it or has it as a dead letter, or the broker has it ([Bus](../bus/bus-design.md#the-outbox)); or the stream is deleted |
+| **[Outbox](../../prior-art.md#transactional-outbox)** | each event and each that has to hear of it, a handler or the broker *(planned)*: only which event, who, and when the event was recorded | that handler has handled it or has it as a dead letter, or the broker has it ([Bus](../bus/bus-design.md#the-outbox)); or the stream is deleted |
 | **Dead letters**, the bus's DLQ | each event that a handler failed on | it is handled, or its stream is deleted |
 | **Sensitive values**, encrypted, and an index of where each subject's are *(planned)* | whatever holds one | what holds them goes; an event's also by a shred, while its index entry stays |
 | **Suspensions** | what an operator set, and the bus's own | an operator changes it |

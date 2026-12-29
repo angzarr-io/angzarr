@@ -806,6 +806,10 @@ pub trait Session: Send {
             // from its latest tombstone, so it holds events after `from` exactly
             // when its head is past `from`.
             let closed = [tombstone::page(actual, meta.clone())];
+            // The dead letters on it go: each holds one of its events whole. They go
+            // before the entries in the outbox, as in a handler's own write, or the two
+            // could each wait for the other.
+            self.execute(statements::delete_letters_on(stream)).await?;
             let deleted = if actual == 0 {
                 0
             } else {
@@ -820,8 +824,6 @@ pub trait Session: Send {
             self.execute(statements::delete_snapshot_of(stream)).await?;
             // The positions on it stay: they are its drivers' record of what
             // their handlers processed, which a purge never touches (14.68).
-            // The dead letters on it go: each holds one of its events whole.
-            self.execute(statements::delete_letters_on(stream)).await?;
             if deleted > 0 {
                 self.touch(stream, &closed);
             }

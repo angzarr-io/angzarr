@@ -31,7 +31,7 @@ fn every_shipped_migration_is_pinned_at_its_bytes() {
 }
 
 /// Every migration shipped, with its sha384 checksum.
-const PINNED: &[(&str, &str)] = &[("0001_schema.sql", "01245a8ae974f7094452938509acf95bfb2439b64b2f5251b3d1435dcab7a2ee98dbc4a06c1faade74eaa38c4c778350"), ("0002_event_outbox.sql", "9fc23ccca55acff4c9d50a33b90180db0de52df93927d4198e7aa539b3dfc6a56053aafb1cfbc296c64c827a476881af")];
+const PINNED: &[(&str, &str)] = &[("0001_schema.sql", "01245a8ae974f7094452938509acf95bfb2439b64b2f5251b3d1435dcab7a2ee98dbc4a06c1faade74eaa38c4c778350"), ("0002_event_outbox.sql", "eed0fa04ea6ce203b28a85c5a3f1eee6391958f559e97ddac1b815bf5e7b5a2d219f824fdbdd6111054ac71dcaebfc10")];
 
 /// No migration has a down: an undo is refused as irreversible, never
 /// attempted.

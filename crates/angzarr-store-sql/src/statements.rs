@@ -533,7 +533,7 @@ fn all_of(selects: impl IntoIterator<Item = SelectStatement>) -> Option<SelectSt
     })
 }
 
-/// An entry for each event held that `made` names, unless it is there already; none, for
+/// An entry for each event held that `made` names, with when that was recorded, unless it is there already; none, for
 /// none.
 pub fn add_entries(made: &[Entries<'_>]) -> Option<Built> {
     let of_events = all_of(made.iter().map(
@@ -545,7 +545,7 @@ pub fn add_entries(made: &[Entries<'_>]) -> Option<Built> {
             Query::select()
                 .expr(Expr::val(*hearer))
                 .columns(Events::KEY)
-                .column(Events::Sequence)
+                .columns([Events::Sequence, Events::RecordedAt])
                 .from(Events::Table)
                 .cond_where(keyed::<Events>(stream_key(*stream)))
                 .and_where(Expr::col(Events::Sequence).gte(sequence_column(events.start)))
@@ -561,7 +561,8 @@ pub fn add_entries(made: &[Entries<'_>]) -> Option<Built> {
         Outbox::Sequence,
     ];
     let mut insert = Query::insert();
-    insert.into_table(Outbox::Table).columns(entry);
+    let columns = entry.into_iter().chain([Outbox::RecordedAt]);
+    insert.into_table(Outbox::Table).columns(columns);
     if let Err(unbuildable) = insert.select_from(of_events) {
         return Some(Err(unbuildable));
     }

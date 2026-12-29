@@ -82,7 +82,14 @@ pub(crate) const TABLES: [(&str, &[&str]); 10] = [
     ),
     (
         "outbox",
-        &["hearer", "domain", "edition", "root", "sequence"],
+        &[
+            "hearer",
+            "domain",
+            "edition",
+            "root",
+            "sequence",
+            "recorded_at",
+        ],
     ),
     (
         "positions",

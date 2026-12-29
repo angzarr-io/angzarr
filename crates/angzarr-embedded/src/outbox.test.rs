@@ -488,6 +488,76 @@ async fn a_new_event_waits_behind_no_more_than_256_of_those_that_wait_at_a_start
     }
 }
 
+/// F2 of the race review (BUS-RUN-006). Why: a client who acts on an order that itself
+/// waited since the outage must see a reaction as soon as one who acts on another. The
+/// stream may be one that the start has told of, with no turn yet, or one that it has not
+/// come to.
+#[tokio::test(start_paused = true)]
+async fn a_new_event_on_a_stream_that_waited_itself_waits_no_longer() {
+    for of_the_first in [true, false] {
+        let summary = Summary::held();
+        let world = summed_by(&[&summary]);
+        let waits = waiting(1_000);
+        for stream in &waits {
+            left(&world, stream, 1, &[PROJECTOR]).await;
+        }
+        let handlers = world.running().await;
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        let begun = summary.handed();
+        let of_it = match of_the_first {
+            true => &waits[..AHEAD],
+            false => &waits[AHEAD..],
+        };
+        let has_begun = |one: &Cover| begun.iter().any(|(stream, _)| stream == one);
+        let one = of_it.iter().rev().find(|one| !has_begun(one));
+        let one = one.expect("one with no turn yet");
+        left(&world, one, 1, &[PROJECTOR]).await;
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        summary.goes_on();
+        handlers.quiet().await;
+
+        let handed = summary.handed();
+        let place = |sequence| {
+            let place = handed
+                .iter()
+                .position(|one_of| *one_of == (one.clone(), sequence));
+            place.expect("handed")
+        };
+        let (old, new) = (place(0), place(1));
+        assert!(old <= AHEAD, "of the first: {of_the_first}: after {old}");
+        let others = new - old - 1;
+        assert!(others <= AHEAD, "of the first: {of_the_first}: {others}");
+        assert_eq!(handed.len(), waits.len() + 1);
+    }
+}
+
+/// Why: after a long outage every stream may have more waiting than one turn takes. A start
+/// that kept each of them in memory for its next turn would keep as many as the store holds.
+#[tokio::test(start_paused = true)]
+async fn a_start_has_no_more_than_256_streams_in_hand() {
+    let summary = Summary::free(PROJECTOR);
+    let world = summed_by(&[&summary]);
+    let waits = waiting(1_000);
+    for stream in &waits {
+        left(&world, stream, 3, &[PROJECTOR]).await;
+    }
+    let handlers = world.running().await;
+    handlers.quiet().await;
+
+    let mut in_hand = std::collections::BTreeSet::new();
+    let mut most = 0;
+    for (stream, sequence) in summary.handed() {
+        let root = stream.root.expect("a root").to_string();
+        match sequence {
+            2 => in_hand.remove(&root),
+            _ => in_hand.insert(root),
+        };
+        most = most.max(in_hand.len());
+    }
+    assert!(in_hand.is_empty(), "each was handed its last");
+    assert!(most <= AHEAD, "{most} begun and not ended");
+}
+
 /// B15 (BUS-RUN-006, C-2471). Why: a handler that never answers has one of its own
 /// streams wait, not the other handlers; and once its time has run out it goes on
 /// with its next streams, or all but its first 256 would wait for the next start.

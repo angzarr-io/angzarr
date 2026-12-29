@@ -31,7 +31,7 @@ pub(crate) const MADE: [&str; 21] = [
      payload_format)",
     "events(domain edition root sequence command_id page correlation_id recorded_at wire \
      payload_format)",
-    "outbox(hearer domain edition root sequence)",
+    "outbox(hearer domain edition root sequence recorded_at)",
     "positions(domain edition root handler next)",
     "runtime_state(kind domain edition root component since)",
     "snapshots(domain edition root snapshot wire payload_format)",

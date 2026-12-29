@@ -3,7 +3,9 @@
 //! made.
 
 use angzarr_ports::contract::{append, heard, main_stream, mark, page};
-use angzarr_ports::{EventStore, Hearer, Migrations, PositionKey, StreamRef, Write};
+use angzarr_ports::{
+    EventStore, Hearer, Import, ImportRow, Migrations, PositionKey, StreamRef, Write,
+};
 use angzarr_store_postgres::{sqlx, PostgresSchema, PostgresStore};
 
 use crate::server::Database;
@@ -127,4 +129,65 @@ async fn a_save_answers_what_waits_in_the_round_trip_that_adds_its_entries() {
         trips.push(store.round_trips() - before);
     }
     assert_eq!(trips, [trips[0], trips[0] + 1, trips[0] + 1]);
+}
+
+/// Why (ruling 725): how long the oldest entry has waited is told by the time that its
+/// event was recorded, and to look each up among the events takes eight times as long. An
+/// entry that came without it, once the store is in use, would never have it.
+#[tokio::test]
+async fn an_entry_keeps_when_its_event_was_recorded() {
+    let s = main_stream("account", 1);
+    let timeless = angzarr_ports::angzarr_proto::v1::EventPage {
+        meta: None,
+        ..page(1, 1)
+    };
+    let pages = [page(0, 1), timeless, page(2, 1)];
+    let entry = |sequence| ImportRow::Outbox {
+        stream: s.to_cover(),
+        hearer: A.name.to_string(),
+        sequence,
+    };
+    let rows = pages.iter().map(|page| ImportRow::Page {
+        stream: s.to_cover(),
+        page: Box::new(page.clone()),
+    });
+    let rows: Vec<_> = rows.chain((0..3).map(entry)).collect();
+    for imports in [false, true] {
+        let database = Database::new().await;
+        let store = database.open().await;
+        if imports {
+            store.import(&rows).await.expect("lands");
+        } else {
+            let write = heard(Write::append("account", s, 0, &pages), &[A]);
+            store.write(write).await.expect("lands");
+        }
+        let expected = [Some(nanos(&pages[0])), None, Some(nanos(&pages[2]))];
+        assert_eq!(times(&database).await, expected, "imported: {imports}");
+        #[cfg(feature = "purge")]
+        {
+            use angzarr_ports::contract::deleting;
+            let purged = angzarr_ports::Purge::purge(&store, s, 3, &deleting(), &[A]).await;
+            assert_eq!(purged, Ok(3));
+            let tombstone = angzarr_ports::tombstone::page(3, deleting());
+            assert_eq!(times(&database).await, [Some(nanos(&tombstone))]);
+        }
+    }
+}
+
+/// When `page` was recorded, in nanoseconds since the epoch.
+fn nanos(page: &angzarr_ports::angzarr_proto::v1::EventPage) -> i64 {
+    let at = page
+        .meta
+        .as_ref()
+        .and_then(|meta| meta.recorded_at.as_ref());
+    let at = at.expect("a time");
+    at.seconds * 1_000_000_000 + i64::from(at.nanos)
+}
+
+/// What each entry says of when its event was recorded, lowest sequence first.
+async fn times(database: &Database) -> Vec<Option<i64>> {
+    sqlx::query_scalar("SELECT recorded_at FROM outbox ORDER BY sequence")
+        .fetch_all(&mut database.connect().await)
+        .await
+        .expect("read")
 }

@@ -75,6 +75,7 @@ pub enum Outbox {
     Edition,
     Root,
     Sequence,
+    RecordedAt,
 }
 
 /// The runtime's operational state: a row

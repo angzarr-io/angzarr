@@ -291,7 +291,7 @@ const PINNED: [(&str, &str); 27] = [
     ),
     (
         "0027_event_outbox.sql",
-        "38bc293acc26d7c8a06394a33e1e31b8a9880bef82bec955eeb93023be97f11064579228094552abf9d272e73cd93147",
+        "a081f88b91ad9e818a57ee3e9db26a503109b0a24474662e7c5eab6260249d2644cd2429ab520dd4196df8a881156635",
     ),
 ];
 

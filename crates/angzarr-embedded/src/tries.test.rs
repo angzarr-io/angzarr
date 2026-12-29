@@ -541,6 +541,44 @@ async fn a_catch_up_of_many_held_streams_tries_each_once_and_holds_up_no_other()
     live.crash().await;
 }
 
+/// Why: a start, a hold and an operator's catch-up can meet on one stream. The pause is
+/// the hold's alone: were the start or the stream's next event to try beside it, a target
+/// that is down would be called more often the more happens. And the catch-up that finds
+/// the target back lets the stream go on at once, with what the start had brought.
+// @spec BUS-AWAY-001 BUS-RUN-005
+#[tokio::test(start_paused = true)]
+async fn a_start_a_hold_and_a_catch_up_on_one_stream_try_it_once_a_round() {
+    let to = |value, _: &crate::v1::Cover| vec![does("stock", u128::from(value / 10), value)];
+    let world = World::usual([Rule::new((POLICY, "order"), to)]);
+    let stock = cover("stock", 1);
+    // Nobody runs: two events that a crash left.
+    world.records("order", 1, 10).await;
+    world.records("order", 1, 11).await;
+    world.desk.answers(&stock, [Does::Away; 10_000]);
+    let live = world.started().await;
+    tokio::time::sleep(HOUR).await;
+    let rounds = alerted(&world).len();
+    let before = world.desk.reached(&stock).len();
+    while alerted(&world).len() == rounds {
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+    let tried = world.desk.reached(&stock).len();
+    assert_eq!(tried, before + 1, "once a round");
+    world.records("order", 1, 12).await;
+    tokio::time::sleep(MOMENT).await;
+    assert_eq!(world.desk.reached(&stock).len(), tried, "it is held");
+
+    world.desk.answers(&stock, []);
+    let scope = crate::toys::Scope::Stream(cover("order", 1));
+    let caught = world.kernel.catch_up(&*world.store, POLICY, scope);
+    crate::testing::to_end(caught).await.expect("caught up");
+    tokio::time::sleep(MOMENT).await;
+    assert_eq!(world.recorded("stock", 1), [10, 11, 12]);
+    tokio::time::sleep(HOUR).await;
+    assert_eq!(world.desk.reached(&stock).len(), tried + 3, "each once");
+    live.crash().await;
+}
+
 /// Why (C-2456): what cannot mend by itself would wait unseen for as long as another
 /// target is away. So it is where a message's tries are over: with the other away for
 /// long, it would be sent three times more in each round, for ever.

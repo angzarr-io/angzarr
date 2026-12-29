@@ -347,9 +347,9 @@ is slow or suspended keeps no other's entries.
 
 **A start** opens no stream to look whether something waits. It asks, for each hearer apart, on which streams it has entries, and has these taken up like
 any others, a reactor's verdict first.
-- **256 streams at a time**, for each hearer. Its next ones are read once each of these has had a **turn**: the handler was given what it takes at once, mostly one event, however that ended. A stream
-  that has more waits for its next turn behind the others.
-- So a new event waits, for that handler, behind at most 256 of the streams that waited at the start, however many there are. After an outage in a running program this bound does not hold: there all that waited is taken up again.
+- **256 streams at a time**, for each hearer. Once each of these has had a **turn** (the handler was given what it takes at once, mostly one event, however that ended), those with more waiting have their next one, and the next streams are read into the places of the others `[proposed]`. So only the names of 256 streams
+  are in memory for each handler, however many wait. The exception is streams whose target is away: each keeps a name and its pause in memory, as in a running program. The cost: if 256 streams each have very many events waiting, the rest wait until one of these is done.
+- So a new event waits, for that handler, behind at most 256 of the streams that waited at the start, however many there are, also on a stream that waited itself. After an outage in a running program this bound does not hold: there all that waited is taken up again.
 - A handler that is slow, or whose target is away, holds up no other handler. Its own next streams wait until the slowest of these turns has ended, with its few tries; each call has its limit.
 - Meanwhile the program takes calls. Between streams there is no order, as everywhere. If the entries cannot be read, that is tried again, as whenever the store is away.
 - Whoever asks whether the program is at rest is answered only when the start's streams had their turn. A store that is opened later has its entries read then `[proposed]`.

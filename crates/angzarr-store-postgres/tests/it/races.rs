@@ -231,6 +231,48 @@ async fn a_command_does_not_wait_for_a_handler_that_finishes() {
     assert_eq!(held.left("b", s).await, [0, 1]);
 }
 
+/// M1 of the race review (STORE-DELETE-001). A delete and a handler that finishes a dead
+/// letter's event both take the letter and the handler's entries. In opposite orders each
+/// would hold what the other waits for, and the server would end one: an operator's
+/// delete, refused for nothing that he did. Forced: the delete waits for an entry that the
+/// test holds, the handler then begins, and the entry is let go.
+#[cfg(feature = "purge")]
+#[tokio::test]
+async fn a_delete_and_a_handler_with_a_dead_letter_wait_in_one_order() {
+    use angzarr_ports::contract::deleting;
+    let mut held = Held::new().await;
+    let s = stream(1);
+    let store = held.database.open().await;
+    told(held.database.open().await, s, 0, 2)
+        .await
+        .expect("saved");
+    let failed = put_failure(&store, "a", &fails(s, 0, 1, 1)).await;
+    failed.expect("a dead letter");
+    let mut entry = held.database.connect().await;
+    sqlx::raw_sql("BEGIN; SELECT FROM outbox WHERE hearer = 'a' AND sequence = 1 FOR UPDATE")
+        .execute(&mut entry)
+        .await
+        .expect("held");
+    let deletes = held.database.open().await;
+    let deletes = tokio::spawn(async move {
+        let meta = deleting();
+        angzarr_ports::Purge::purge(&deletes, s, 2, &meta, &HEARERS).await
+    });
+    held.waiting(1).await;
+    let handles = tokio::spawn(passed(held.database.open().await, "a", s, (0, 2)));
+    held.waiting(2).await;
+    sqlx::raw_sql("COMMIT")
+        .execute(&mut entry)
+        .await
+        .expect("let go");
+    let ended = async { (deletes.await.expect("ends"), handles.await.expect("ends")) };
+    let (deleted, handled) = tokio::time::timeout(HANGS, ended).await.expect("both end");
+    assert_eq!(deleted, Ok(2));
+    assert!(handled.is_ok(), "{handled:?}");
+    assert_eq!(every_letter(&store).await, []);
+    assert_eq!(held.left("a", s).await, [2], "the delete's own");
+}
+
 /// S27 (BUS-RUN-005). A handler finishes 0 while a command saves 1: 1 waits for it and 0
 /// does not, whichever of the two is first. A range that took "all there is" would take
 /// an event that the handler has not had.
