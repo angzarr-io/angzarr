@@ -74,11 +74,11 @@ impl Telemetry {
     }
 
     fn told_that_it_is_off(&self) {
-        let why = match (self.settings.is_disabled, self.settings.unusable.is_empty()) {
-            (true, _) => "OTEL_SDK_DISABLED is true",
-            (_, true) => "OTEL_EXPORTER_OTLP_ENDPOINT is not set",
-            (_, false) => "what is set cannot be used",
-        };
+        let unusable = self.settings.unusable.is_empty();
+        let why = self.settings.off.unwrap_or(match unusable {
+            true => "OTEL_EXPORTER_OTLP_ENDPOINT is not set",
+            false => "what is set cannot be used",
+        });
         tracing::debug!("OpenTelemetry is built in and off: {why}");
     }
 }

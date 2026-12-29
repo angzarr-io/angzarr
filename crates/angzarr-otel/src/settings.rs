@@ -40,6 +40,14 @@ impl Signal {
         }
     }
 
+    /// The variable that says by what it is sent.
+    fn exporter(self) -> &'static str {
+        match self {
+            Signal::Measures => "OTEL_METRICS_EXPORTER",
+            Signal::Traces => "OTEL_TRACES_EXPORTER",
+        }
+    }
+
     /// What is asked for over HTTP, where the address names the collector alone.
     fn path(self) -> &'static str {
         match self {
@@ -81,23 +89,22 @@ pub(crate) struct Settings {
     /// What the service is told by, over what its program says of it.
     pub attributes: BTreeMap<String, String>,
     pub unusable: Vec<Unusable>,
-    /// Whether `OTEL_SDK_DISABLED` says that nothing is sent, wherever to.
-    pub is_disabled: bool,
+    /// The variables that say that nothing is sent, wherever to, if any do.
+    pub off: Option<&'static str>,
 }
 
 impl Settings {
     /// What `told`, the environment, says, a certificate read on `fs`.
     pub(crate) fn told(told: &BTreeMap<String, String>, fs: &dyn Fs) -> Settings {
         let from = Told { told, fs };
-        let disabled = from.set(DISABLED);
         let mut settings = Settings {
             measures: None,
             traces: None,
             attributes: BTreeMap::new(),
             unusable: Vec::new(),
-            is_disabled: disabled.is_some_and(|value| value.eq_ignore_ascii_case("true")),
+            off: from.off(),
         };
-        if settings.is_disabled {
+        if settings.off.is_some() {
             return settings;
         }
         settings.measures = settings.used(from.measures());
@@ -158,6 +165,22 @@ impl<'a> Told<'a> {
         })
     }
 
+    /// What says that neither is sent.
+    fn off(&self) -> Option<&'static str> {
+        let disabled = self.set(DISABLED);
+        let is_none = |signal| !self.is_wanted(signal);
+        if disabled.is_some_and(|value| value.eq_ignore_ascii_case("true")) {
+            return Some("OTEL_SDK_DISABLED is true");
+        }
+        let are_none = is_none(Signal::Measures) && is_none(Signal::Traces);
+        are_none.then_some("OTEL_TRACES_EXPORTER and OTEL_METRICS_EXPORTER are none")
+    }
+
+    /// Whether `signal` is to be sent at all: `none` is the standard's way to leave it out.
+    fn is_wanted(&self, signal: Signal) -> bool {
+        self.set(signal.exporter()) != Some("none")
+    }
+
     fn measures(&self) -> Result<Option<(To, Duration)>, Unusable> {
         let Some(to) = self.to(Signal::Measures)? else {
             return Ok(None);
@@ -184,7 +207,8 @@ impl<'a> Told<'a> {
     /// Where `signal` goes; none where no address is given: the standard's own,
     /// `localhost`, would have most programs send to nobody.
     fn to(&self, signal: Signal) -> Result<Option<To>, Unusable> {
-        let Some((said_by, address)) = self.of(signal, "ENDPOINT") else {
+        let address = self.of(signal, "ENDPOINT");
+        let Some((said_by, address)) = address.filter(|_| self.is_wanted(signal)) else {
             return Ok(None);
         };
         let uri = address_of(address).ok_or_else(|| unusable(&said_by, Takes::Address))?;

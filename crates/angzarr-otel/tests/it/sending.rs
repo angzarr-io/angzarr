@@ -173,6 +173,25 @@ async fn traces_that_are_not_wanted_are_not_sent() {
     assert_eq!(told_of(&collector.got()), (vec![], vec![1]));
 }
 
+/// Why: `none` is how the standard leaves one of the two out, and platforms set it. Sent all
+/// the same, an operator would pay for traces that he switched off.
+// @spec MANAGE-MEASURE-007
+#[tokio::test(flavor = "multi_thread")]
+async fn what_is_said_to_be_none_is_not_sent() {
+    for (exporter, told) in [
+        ("OTEL_TRACES_EXPORTER", (vec![], vec![1])),
+        (
+            "OTEL_METRICS_EXPORTER",
+            (vec!["command".to_string()], vec![]),
+        ),
+    ] {
+        let collector = Collector::grpc(|usual| usual).await;
+        let address = format!("http://{}", collector.at);
+        refuses_one(&[(ADDRESS, &address), (exporter, "none")]).await;
+        assert_eq!(told_of(&collector.got()), told, "{exporter}");
+    }
+}
+
 /// Why: a collector outside the cluster is reached over an encrypted connection, and its
 /// certificate is often the company's own, which no system knows. One who shows another is
 /// not told anything.

@@ -9,11 +9,18 @@ const ADDRESS: &str = "OTEL_EXPORTER_OTLP_ENDPOINT";
 async fn nothing_is_made_ready_without_an_address() {
     let address = (ADDRESS, "http://collector.example:4317");
     let often = ("OTEL_METRIC_EXPORT_INTERVAL", "never");
-    let nothing: [&[(&str, &str)]; 4] = [
+    let none = "none";
+    let nothing: [&[(&str, &str)]; 5] = [
         &[],
         &[(ADDRESS, "  "), ("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "")],
         &[often, ("OTEL_EXPORTER_OTLP_HEADERS", "authorization=x")],
         &[address, ("OTEL_SDK_DISABLED", "True"), often],
+        &[
+            address,
+            ("OTEL_TRACES_EXPORTER", none),
+            ("OTEL_METRICS_EXPORTER", none),
+            often,
+        ],
     ];
     for told in nothing {
         let telemetry = telemetry(told);
@@ -30,7 +37,9 @@ async fn nothing_is_made_ready_without_an_address() {
         3
     );
     assert_eq!(lines("off: OTEL_SDK_DISABLED is true").len(), 1);
-    let said = lines("OpenTelemetry");
+    let none = "off: OTEL_TRACES_EXPORTER and OTEL_METRICS_EXPORTER are none";
+    assert_eq!(lines(none).len(), 1);
+    let said = lines("built in and off: OTEL_");
     assert!(
         said.iter().all(|line| line.starts_with("DEBUG")),
         "{said:?}"

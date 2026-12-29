@@ -19,6 +19,7 @@
 //! | `OTEL_TRACES_SAMPLER`, `OTEL_TRACES_SAMPLER_ARG` | which traces are recorded | all, or as the sender decided |
 //! | `OTEL_BSP_SCHEDULE_DELAY` | how long a step waits at most for others to be sent with it, in milliseconds | 5000 |
 //! | `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES` | who sends | as the program says ([`Service`]) |
+//! | `OTEL_TRACES_EXPORTER`, `OTEL_METRICS_EXPORTER` | `none`: that one is not sent; any other value changes nothing | |
 //! | `OTEL_SDK_DISABLED` | `true`: nothing is sent | |
 //!
 //! No other is heeded, but `OTEL_EXPORTER_OTLP_METRICS_TEMPORALITY_PREFERENCE`, which the
