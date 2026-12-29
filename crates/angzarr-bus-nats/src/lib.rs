@@ -160,6 +160,7 @@
 //! | not connected; no answer in time; the request dropped; no stream listens on the subject | [`NatsError::Unreached`] | away |
 //! | [10077](https://github.com/nats-io/nats-server/blob/main/server/errors.json), the stream could not store it: its limit of messages or bytes, or the server's disk | [`NatsError::Full`] | full |
 //! | 10002, the account is at its limit; 10023, the server is | [`NatsError::Full`] | full |
+//! | 10167, the stream is sent more than it stores, and the message was dropped | [`NatsError::Full`] | full |
 //! | anything else, such as 10054, larger than the stream takes | [`NatsError::Publish`] | there, and refuses this event |
 //!
 //! ## What a handler can miss
@@ -656,6 +657,7 @@ fn is_full(error: &PublishError) -> bool {
             ErrorCode::STREAM_STORE_FAILED
                 | ErrorCode::ACCOUNT_RESOURCES_EXCEEDED
                 | ErrorCode::INSUFFICIENT_RESOURCES
+                | ErrorCode::STREAM_TOO_MANY_REQUESTS
         )
     })
 }

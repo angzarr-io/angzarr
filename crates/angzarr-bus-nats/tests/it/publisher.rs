@@ -11,6 +11,8 @@ use angzarr_bus_nats::{NatsError, NatsTransport, Settings};
 use angzarr_ports::{EventStore, Hearer, Touched, Write};
 use angzarr_proto::v1::{Cover, EventMeta, EventPage};
 use angzarr_proto::CodedError;
+use async_nats::jetstream;
+use futures_util::StreamExt as _;
 use tokio::sync::watch;
 
 use crate::server::NatsServer;
@@ -276,4 +278,36 @@ async fn a_full_stream_refuses_an_event_and_keeps_those_it_has() {
         "it is there"
     );
     assert_eq!(held(&world, 2).await, ["01:0", "01:1"]);
+}
+
+/// Why: a server that is given more than it stores drops what comes for the stream while its
+/// queue is over its limit, and says so (10167). That passes by itself, and says nothing of
+/// the event: counted as a refusal of this one, the stream's later events would go out past it.
+/// Here somebody answers in the place of the stream, as nats-server does.
+#[tokio::test]
+async fn a_server_with_too_much_to_do_has_no_room_for_an_event() {
+    const DROPPED: &str = r#"{"error":{"code":429,"err_code":10167,"description":"too many requests"},"stream":"ANGZARR","seq":0}"#;
+    let world = World::new(Settings::default()).await;
+    let Settings { stream, prefix, .. } = Settings::default();
+    let deleted = jetstream::new(world.client.clone())
+        .delete_stream(stream)
+        .await;
+    deleted.expect("deleted");
+    let sent = world.client.subscribe(format!("{prefix}.>")).await;
+    let mut sent = sent.expect("listening");
+    world.client.flush().await.expect("it listens");
+    let answers = async {
+        let message = sent.next().await.expect("sent");
+        let to = message.reply.expect("an answer is asked for");
+        let answered = world.client.publish(to, DROPPED.into()).await;
+        answered.expect("answered");
+    };
+    let stream = ledger(1);
+    let (sent, ()) = tokio::join!(world.try_publish(&stream, 0..1), answers);
+    let refused = sent.expect_err("dropped");
+    assert!(
+        matches!(refused, NatsError::Full { sequence: 0, .. }),
+        "{refused}"
+    );
+    assert_eq!(refused.fault(), PublishFault::Full);
 }

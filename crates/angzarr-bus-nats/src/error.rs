@@ -59,7 +59,7 @@ pub enum NatsError {
         ext_err_txt: String,
     },
     /// The server did not store an event: the stream is at its limits, which refuses new
-    /// messages, or the server or the account is.
+    /// messages, or the server or the account is, or more comes for it than it can store.
     Full {
         /// The subject it was published to.
         subject: String,
