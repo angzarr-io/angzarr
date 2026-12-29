@@ -141,7 +141,7 @@ async fn surfaces(
     let kernel = refused(kernel.purge(store, stream(2), HEAD, &id, at(9)).await);
     let one = refused(app.purge(&cover(3), HEAD, &id).await);
     let keyed = refused(app.purge_in(&(), &cover(4), HEAD, &id).await);
-    let requested = match app.delete_stream(&(), &request(5)).await {
+    let requested = match app.delete_stream(&request(5)).await {
         Err(error) if error.key == "ANGZARR_REASON_PURGE_NOT_ENABLED" => None,
         other => Some(format!("{other:?}")),
     };
@@ -339,7 +339,7 @@ async fn gone_already(app: &App<Arc<SqliteStore>>) -> Result<Option<String>, Str
     let marked = Write::append(AGGREGATE, stream(GONE), 0, &mark);
     store.write(marked).await.map_err(text)?;
     let was = held(store, stream(GONE)).await.map_err(text)?;
-    let answered = app.delete_stream(&(), &request(GONE)).await.map_err(text)?;
+    let answered = app.delete_stream(&request(GONE)).await.map_err(text)?;
     let now = held(store, stream(GONE)).await.map_err(text)?;
     let done = matches!(answered.outcome, Some(Outcome::Deleted(_))) && now == was;
     Ok((!done).then(|| format!("plain purge check: a deleted stream was answered {answered:?}")))
@@ -354,7 +354,7 @@ async fn ended(app: &App<Arc<SqliteStore>>) -> Result<Option<String>, String> {
         request_id: Some(angzarr_embedded::v1::Uuid::from_bytes([0x11; 16])),
         ..EndStreamRequest::default()
     };
-    app.end_stream(&(), &request).await.map_err(text)?;
+    app.end_stream(&request).await.map_err(text)?;
     let happen = Any {
         type_url: "/probe.v1.Happen".to_string(),
         value: Default::default(),
