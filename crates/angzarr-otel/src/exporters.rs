@@ -8,8 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use opentelemetry_otlp::{
-    Compression, MetricExporter, Protocol, SpanExporter, WithExportConfig, WithHttpConfig,
-    WithTonicConfig,
+    MetricExporter, Protocol, SpanExporter, WithExportConfig, WithHttpConfig, WithTonicConfig,
 };
 use opentelemetry_sdk::Resource;
 use opentelemetry_sdk::error::{OTelSdkError, OTelSdkResult};
@@ -62,15 +61,11 @@ fn over_http<B: WithExportConfig + WithHttpConfig>(builder: B, to: &To) -> B {
         let value = value.to_str().ok()?;
         Some((name.to_string(), value.to_string()))
     });
-    let builder = builder
+    builder
         .with_protocol(Protocol::HttpBinary)
         .with_endpoint(&to.address)
         .with_timeout(to.within)
-        .with_headers(headers.collect());
-    match to.zipped {
-        true => builder.with_compression(Compression::Gzip),
-        false => builder,
-    }
+        .with_headers(headers.collect())
 }
 
 fn over_grpc<B: WithExportConfig + WithTonicConfig>(builder: B, to: &To) -> B {
@@ -86,10 +81,6 @@ fn over_grpc<B: WithExportConfig + WithTonicConfig>(builder: B, to: &To) -> B {
         .with_endpoint(&to.address)
         .with_timeout(to.within)
         .with_interceptor(with_headers);
-    let builder = match to.zipped {
-        true => builder.with_compression(Compression::Gzip),
-        false => builder,
-    };
     let trusted = match &to.certificate {
         _ if !to.is_encrypted => return builder,
         Some((_, pem)) => ClientTlsConfig::new().ca_certificate(Certificate::from_pem(pem)),

@@ -12,7 +12,8 @@ pub(crate) enum Takes {
     /// An address of `http`: over HTTP nothing is encrypted here.
     Unencrypted,
     Protocol,
-    Compression,
+    /// Nothing: it asks for compression, which there is none of.
+    Uncompressed,
     Milliseconds,
     Headers,
     Certificate,
@@ -53,7 +54,7 @@ impl Diagnostic for Unusable {
             Takes::Address => code!("variable-address"),
             Takes::Unencrypted => code!("variable-encrypted"),
             Takes::Protocol => code!("variable-protocol"),
-            Takes::Compression => code!("variable-compression"),
+            Takes::Uncompressed => code!("variable-compression"),
             Takes::Milliseconds => code!("variable-milliseconds"),
             Takes::Headers => code!("variable-headers"),
             Takes::Certificate => code!("variable-certificate"),

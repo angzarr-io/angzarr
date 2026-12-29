@@ -23,7 +23,7 @@ opentelemetry_sdk = { workspace = true, features = ["metrics"] }
 # enough: reqwest, its usual one, brings 33 crates more. Encrypted over gRPC, by the
 # `ring` that async-nats has already. Without its defaults: it logs what it sends, an
 # address with a password among it, and errors by the SDK's own choice.
-opentelemetry-otlp = { version = "0.33", default-features = false, features = ["grpc-tonic", "gzip-http", "gzip-tonic", "http-proto", "hyper-client", "metrics", "tls-ring", "tls-roots", "trace"] }
+opentelemetry-otlp = { version = "0.33", default-features = false, features = ["grpc-tonic", "http-proto", "hyper-client", "metrics", "tls-ring", "tls-roots", "trace"] }
 # The runtime that sends, which is the host's.
 tokio = { version = "1", default-features = false, features = ["macros", "rt", "sync"] }
 # An address read, and the headers that go along.
@@ -47,7 +47,7 @@ angzarr-embedded-host = { path = "../angzarr-embedded-host" }
 prost.workspace = true
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "time"] }
 tokio-stream = { version = "0.1", features = ["net"] }
-tonic = { version = "0.14", default-features = false, features = ["codegen", "gzip", "router", "tls-ring"] }
+tonic = { version = "0.14", default-features = false, features = ["codegen", "router", "tls-ring"] }
 
 [lints]
 workspace = true

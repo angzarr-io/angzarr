@@ -13,7 +13,7 @@
 //! | `OTEL_EXPORTER_OTLP_HEADERS` | sent along; often a password | none |
 //! | `OTEL_EXPORTER_OTLP_PROTOCOL` | `grpc` or `http/protobuf` | `grpc` |
 //! | `OTEL_EXPORTER_OTLP_TIMEOUT` | how long one sending may take, in milliseconds | 10000 |
-//! | `OTEL_EXPORTER_OTLP_COMPRESSION` | `gzip` or `none` | `none` |
+//! | `OTEL_EXPORTER_OTLP_COMPRESSION` | nothing is compressed: asked for, one warning says so | `none` |
 //! | `OTEL_EXPORTER_OTLP_CERTIFICATE` | the file by which the collector's certificate is checked | the system's |
 //! | `OTEL_METRIC_EXPORT_INTERVAL` | how often measures are collected, in milliseconds | 60000 |
 //! | `OTEL_TRACES_SAMPLER`, `OTEL_TRACES_SAMPLER_ARG` | which traces are recorded | all, or as the sender decided |

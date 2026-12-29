@@ -5,7 +5,7 @@
 variable-address = { $variable } is no address that can be sent to: it takes one as http://collector:4317, in which a character of a password that means something in an address is written by its code, as %2F for a slash
 variable-encrypted = { $variable } asks for an encrypted connection, which there is over gRPC alone: set OTEL_EXPORTER_OTLP_PROTOCOL to grpc, or send to a collector near by over http
 variable-protocol = { $variable } is no protocol that is known here: it takes grpc or http/protobuf
-variable-compression = { $variable } is no compression that is known here: it takes gzip or none
+variable-compression = { $variable } asks for what is sent to be compressed: nothing here does, so it is sent as it is
 variable-milliseconds = { $variable } is no time: it takes milliseconds, from 1 to 86400000, a day, as 10000
 variable-headers = { $variable } is no list of headers: it takes them as authorization=Basic%20abc,tenant=shop, each character that is no letter or digit written by its code
 variable-certificate = { $variable } names no file with a certificate that can be read: it takes the path of one in PEM

@@ -8,7 +8,7 @@ fn every_error_has_its_message() {
         Takes::Address,
         Takes::Unencrypted,
         Takes::Protocol,
-        Takes::Compression,
+        Takes::Uncompressed,
         Takes::Milliseconds,
         Takes::Headers,
         Takes::Certificate,

@@ -51,12 +51,7 @@ impl Telemetry {
     }
 
     fn told_in_the_log(&self) {
-        for unusable in &self.settings.unusable {
-            tracing::error!(
-                why = unusable.told(),
-                "OpenTelemetry: what this variable is for is not sent"
-            );
-        }
+        self.told_what_is_not_heeded();
         let measures = self.measures.as_ref().map(|(one, _)| one.place());
         let traces = self.traces.as_ref().map(|one| one.exporter.place());
         let sent = match (measures, traces) {
@@ -71,6 +66,18 @@ impl Telemetry {
             (None, Some(traces)) => format!("traces are sent to {traces}, no measures"),
         };
         tracing::info!("OpenTelemetry is on: {sent} (off: OTEL_SDK_DISABLED=true)");
+    }
+
+    fn told_what_is_not_heeded(&self) {
+        for unusable in &self.settings.unusable {
+            tracing::error!(
+                why = unusable.told(),
+                "OpenTelemetry: what this variable is for is not sent"
+            );
+        }
+        if let Some(compressed) = &self.settings.compressed {
+            tracing::warn!(why = compressed.told(), "OpenTelemetry: not compressed");
+        }
     }
 
     fn told_that_it_is_off(&self) {

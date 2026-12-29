@@ -70,7 +70,6 @@ async fn a_collector_receives_the_steps_and_the_measures() {
             assert_eq!(sender["service.version"], "1.2.3");
             assert_eq!(sender["service.instance.id"].len(), 32);
             assert_eq!(sender["telemetry.sdk.name"], "opentelemetry");
-            assert!(!got.was_zipped);
         }
         let on = format!("OpenTelemetry is on: measures and traces are sent to {address} (off");
         assert_eq!(lines(&on).len(), 1, "{on}");
@@ -127,14 +126,12 @@ async fn each_of_the_two_goes_where_its_own_variables_say() {
     let told = [
         (ADDRESS, at_both.as_str()),
         ("OTEL_EXPORTER_OTLP_HEADERS", "authorization=Basic%20both"),
-        ("OTEL_EXPORTER_OTLP_COMPRESSION", "gzip"),
         ("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", own.as_str()),
         ("OTEL_EXPORTER_OTLP_TRACES_PROTOCOL", "http/protobuf"),
         (
             "OTEL_EXPORTER_OTLP_TRACES_HEADERS",
             "authorization=Bearer traces",
         ),
-        ("OTEL_EXPORTER_OTLP_TRACES_COMPRESSION", "none"),
     ];
     refuses_one(&told).await;
     assert_eq!(told_of(&both.got()), (vec![], vec![1]));
@@ -142,24 +139,29 @@ async fn each_of_the_two_goes_where_its_own_variables_say() {
         told_of(&traces.got()),
         (vec!["command".to_string()], vec![])
     );
-    let shown = |of: &Collector| (of.got()[0].authorization.clone(), of.got()[0].was_zipped);
-    assert_eq!(shown(&both), (Some("Basic both".to_string()), true));
-    assert_eq!(shown(&traces), (Some("Bearer traces".to_string()), false));
+    let shown = |of: &Collector| of.got()[0].authorization.clone().expect("shown");
+    assert_eq!(shown(&both), "Basic both");
+    assert_eq!(shown(&traces), "Bearer traces");
     let on = format!("measures are sent to {at_both}, traces to {at_traces} (off");
     assert_eq!(lines(&on).len(), 1, "{on}");
 }
 
-/// Why: over HTTP too the sender may ask for less to be sent.
+/// Why: one who has compression set for all his programs gets his measures here too, and
+/// reads once why they are not compressed.
 // @spec MANAGE-MEASURE-007
 #[tokio::test(flavor = "multi_thread")]
-async fn what_goes_over_http_is_compressed_on_request() {
+async fn what_is_to_be_compressed_arrives_as_it_is() {
     let collector = Collector::http().await;
     let address = format!("http://{}/", collector.at);
     let zipped = ("OTEL_EXPORTER_OTLP_COMPRESSION", "gzip");
     refuses_one(&[(ADDRESS, &address), PROTOCOL, zipped]).await;
-    let got = collector.got();
-    assert_eq!(got.len(), 2);
-    assert!(got.iter().all(|got| got.was_zipped));
+    let one = (vec!["command".to_string()], vec![1]);
+    assert_eq!(told_of(&collector.got()), one);
+    let warned = lines("OpenTelemetry: not compressed");
+    assert!(
+        warned.len() == 1 && warned[0].starts_with("WARN") && warned[0].contains(zipped.0),
+        "{warned:?}"
+    );
 }
 
 /// Why: an operator with many requests records a part of them, or none, and still wants

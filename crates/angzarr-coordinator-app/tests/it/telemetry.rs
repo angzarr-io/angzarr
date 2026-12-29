@@ -256,8 +256,7 @@ mod shop {
         collector.sees("the order's step", who_was_asked).await;
         is_warned_of(&world, &said).await;
         let got = collector.got();
-        let shown =
-            |got: &Got| got.was_zipped && got.authorization.as_deref() == Some("Basic marker");
+        let shown = |got: &Got| got.authorization.as_deref() == Some("Basic marker");
         assert!(got.iter().all(shown));
         assert!(!got.iter().any(|got| got.holds("marker")));
         assert!(!said.all().join("\n").contains("marker"));

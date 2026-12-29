@@ -66,7 +66,6 @@ pub(crate) struct To {
     pub place: String,
     pub over_http: bool,
     pub within: Duration,
-    pub zipped: bool,
     pub headers: Headers,
     /// The certificate that the collector's is checked by, in place of the system's, and
     /// the variable that names it.
@@ -89,6 +88,8 @@ pub(crate) struct Settings {
     /// What the service is told by, over what its program says of it.
     pub attributes: BTreeMap<String, String>,
     pub unusable: Vec<Unusable>,
+    /// What asks for it to be compressed: it is sent as it is.
+    pub compressed: Option<Unusable>,
     /// The variables that say that nothing is sent, wherever to, if any do.
     pub off: Option<&'static str>,
 }
@@ -102,6 +103,7 @@ impl Settings {
             traces: None,
             attributes: BTreeMap::new(),
             unusable: Vec::new(),
+            compressed: None,
             off: from.off(),
         };
         if settings.off.is_some() {
@@ -112,6 +114,10 @@ impl Settings {
         if settings.measures.is_none() && settings.traces.is_none() {
             return settings;
         }
+        let measures = settings.measures.as_ref().map(|_| Signal::Measures);
+        let traces = settings.traces.as_ref().map(|_| Signal::Traces);
+        let sent = [measures, traces].into_iter().flatten();
+        settings.compressed = { sent }.find_map(|signal| from.compressed(signal));
         match from.attributes() {
             Ok(attributes) => settings.attributes = attributes,
             Err(unusable) => {
@@ -236,7 +242,6 @@ impl<'a> Told<'a> {
             place,
             over_http,
             within: milliseconds(self.of(signal, "TIMEOUT"), Duration::from_secs(10))?,
-            zipped: self.zipped(signal)?,
             headers: self.headers(signal)?,
             certificate,
             is_encrypted,
@@ -251,12 +256,10 @@ impl<'a> Told<'a> {
         }
     }
 
-    fn zipped(&self, signal: Signal) -> Result<bool, Unusable> {
-        match self.of(signal, "COMPRESSION") {
-            None | Some((_, "none")) => Ok(false),
-            Some((_, "gzip")) => Ok(true),
-            Some((variable, _)) => Err(unusable(&variable, Takes::Compression)),
-        }
+    /// The variable that asks for `signal` to be compressed, which nothing here can.
+    fn compressed(&self, signal: Signal) -> Option<Unusable> {
+        let (variable, _) = (self.of(signal, "COMPRESSION")).filter(|(_, how)| *how != "none")?;
+        Some(unusable(&variable, Takes::Uncompressed))
     }
 
     fn headers(&self, signal: Signal) -> Result<Headers, Unusable> {

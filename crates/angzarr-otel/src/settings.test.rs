@@ -38,7 +38,7 @@ fn an_address_is_enough() {
         (ADDRESS.1, ADDRESS.1)
     );
     assert_eq!(to.within, Duration::from_secs(10));
-    assert!(!to.over_http && !to.zipped && !to.is_encrypted);
+    assert!(!to.over_http && !to.is_encrypted);
     assert!(to.headers.is_empty() && to.certificate.is_none());
 }
 
@@ -91,7 +91,6 @@ fn each_variable_is_checked() {
         ("ENDPOINT", "http://me:12#marker@collector", Takes::Address),
         ("ENDPOINT", "http://collector:port", Takes::Address),
         ("PROTOCOL", "http/json", Takes::Protocol),
-        ("COMPRESSION", "zstd", Takes::Compression),
         ("TIMEOUT", "10s", Takes::Milliseconds),
         ("TIMEOUT", "0", Takes::Milliseconds),
         ("TIMEOUT", "86400001", Takes::Milliseconds),
@@ -127,6 +126,27 @@ fn each_variable_is_checked() {
     }
     let settings = told(&[(ADDRESS.0, encrypted), HTTP]);
     assert_eq!(settings.unusable, [unusable(ADDRESS.0, Takes::Unencrypted)]);
+}
+
+/// Why: compression saves nothing in a cluster, and every receiver takes what is not
+/// compressed. An operator who has it set for all his programs must get his measures.
+// @spec MANAGE-MEASURE-007
+#[test]
+fn what_is_to_be_compressed_is_sent_as_it_is() {
+    let both = "OTEL_EXPORTER_OTLP_COMPRESSION";
+    let own = "OTEL_EXPORTER_OTLP_TRACES_COMPRESSION";
+    let compressed = |settings: &[(&str, &str)]| {
+        let settings = told(&[&[ADDRESS], settings].concat());
+        assert!(settings.unusable.is_empty() && settings.measures.is_some());
+        assert!(settings.traces.is_some());
+        settings.compressed.map(|unusable| unusable.variable)
+    };
+    assert_eq!(compressed(&[(both, "none")]), None);
+    assert_eq!(compressed(&[(both, "gzip")]).as_deref(), Some(both));
+    assert_eq!(
+        compressed(&[(both, "none"), (own, "zstd")]).as_deref(),
+        Some(own)
+    );
 }
 
 /// Why: a file that is not there, or is another one, would have every connection refused,

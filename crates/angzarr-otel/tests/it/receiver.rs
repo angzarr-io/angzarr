@@ -15,9 +15,7 @@ use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _, AsyncWriteExt as _, Buf
 use tokio::net::{TcpListener, TcpStream};
 use tokio_stream::wrappers::TcpListenerStream;
 use tonic::body::Body;
-use tonic::codec::{
-    Codec, CompressionEncoding, DecodeBuf, Decoder, EnabledCompressionEncodings, EncodeBuf, Encoder,
-};
+use tonic::codec::{Codec, DecodeBuf, Decoder, EncodeBuf, Encoder};
 use tonic::codegen::{Service, http};
 use tonic::server::{Grpc, NamedService, UnaryService};
 use tonic::transport::Server;
@@ -45,7 +43,6 @@ pub async fn until<T>(what: &str, seen: impl Fn() -> Option<T>) -> T {
 pub struct Got {
     pub is_traces: bool,
     pub authorization: Option<String>,
-    pub was_zipped: bool,
     body: Vec<u8>,
 }
 
@@ -163,7 +160,6 @@ impl Collector {
                     other => panic!("{other}"),
                 },
                 authorization: header("authorization"),
-                was_zipped: header("content-encoding").is_some(),
                 body,
             };
             let quoted = format!("{:?}", got.authorization);
@@ -203,27 +199,15 @@ impl<const TRACES: bool> Service<http::Request<Body>> for Of<TRACES> {
 
     fn call(&mut self, asked: http::Request<Body>) -> Self::Future {
         let of = self.clone();
-        let mut zipped = EnabledCompressionEncodings::default();
-        zipped.enable(CompressionEncoding::Gzip);
-        let was_zipped = asked.headers().contains_key("grpc-encoding");
         Box::pin(async move {
-            let mut grpc = Grpc::new(Raw).apply_compression_config(zipped, zipped);
-            Ok(grpc
-                .unary(
-                    Keeps::<TRACES> {
-                        of: of.0,
-                        was_zipped,
-                    },
-                    asked,
-                )
-                .await)
+            let mut grpc = Grpc::new(Raw);
+            Ok(grpc.unary(Keeps::<TRACES> { of: of.0 }, asked).await)
         })
     }
 }
 
 struct Keeps<const TRACES: bool> {
     of: Collector,
-    was_zipped: bool,
 }
 
 impl<const TRACES: bool> UnaryService<Vec<u8>> for Keeps<TRACES> {
@@ -237,7 +221,6 @@ impl<const TRACES: bool> UnaryService<Vec<u8>> for Keeps<TRACES> {
         let got = Got {
             is_traces: TRACES,
             authorization: shown.first().map(ToString::to_string),
-            was_zipped: self.was_zipped,
             body: sent.into_inner(),
         };
         let quoted = format!("{:?}", got.authorization);
