@@ -2,7 +2,7 @@
 //! something else, or stands behind a broker with a door: the projector of the shop, in
 //! this process, which handles nothing until it is let go.
 
-use std::process::Command;
+use std::process::{Command, ExitStatus};
 use std::time::{Duration, Instant};
 
 use angzarr_component_serve_app::domain::shop::v1::{
@@ -13,6 +13,8 @@ use angzarr_embedded::v1::component_descriptor::Kind;
 use angzarr_embedded::{Logic, Misconfigured, Registry};
 use futures_util::StreamExt as _;
 use lapin::options::ExchangeDeclareOptions;
+use tokio::io::AsyncReadExt as _;
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, watch};
 
 use crate::alone::elsewhere;
@@ -307,4 +309,129 @@ async fn a_place_that_fills_up_is_told_of() {
         told.starts_with("ERROR") && told.contains(PROJECTOR),
         "{told}"
     );
+}
+
+/// The database at `url`, reached through this process until it `is_silent`: whatever is
+/// sent then arrives, which `asked` is told, and nothing comes back. Its address here.
+async fn falls_silent(
+    url: &str,
+    is_silent: watch::Receiver<bool>,
+    asked: mpsc::UnboundedSender<()>,
+) -> String {
+    let (login, place) = url.rsplit_once('@').expect("a login");
+    let (server, database) = place.split_once('/').expect("a database");
+    let listens = TcpListener::bind("127.0.0.1:0").await.expect("bound");
+    let at = listens.local_addr().expect("an address");
+    let server = server.to_string();
+    tokio::spawn(async move {
+        while let Ok((caller, _)) = listens.accept().await {
+            let behind = TcpStream::connect(&server)
+                .await
+                .expect("Postgres is there");
+            tokio::spawn(passes(caller, behind, is_silent.clone(), asked.clone()));
+        }
+    });
+    format!("{login}@{at}/{database}?sslmode=disable")
+}
+
+/// What `caller` and `server` say, passed to each other until it `is_silent`.
+async fn passes(
+    mut caller: TcpStream,
+    mut server: TcpStream,
+    mut is_silent: watch::Receiver<bool>,
+    asked: mpsc::UnboundedSender<()>,
+) {
+    tokio::select! {
+        biased;
+        silent = is_silent.wait_for(|silent| *silent) => drop(silent.expect("the test runs")),
+        _ = tokio::io::copy_bidirectional(&mut caller, &mut server) => return,
+    }
+    let mut said = [0; 4096];
+    while caller.read(&mut said).await.is_ok_and(|read| read > 0) {
+        let _ = asked.send(());
+    }
+}
+
+/// The shop called `name` with a [`Held`] projector, `component`'s coordinator on a
+/// database that falls silent once it is told to, and what it is asked from then on.
+struct Silenced {
+    world: World,
+    begins: mpsc::UnboundedReceiver<u32>,
+    go: watch::Sender<bool>,
+    silent: watch::Sender<bool>,
+    asked: mpsc::UnboundedReceiver<()>,
+}
+
+async fn silenced(name: &str, component: &str) -> Silenced {
+    let (mut world, begins, go) = held(name).await;
+    let (silent, is_silent) = watch::channel(false);
+    let (asks, asked) = mpsc::unbounded_channel();
+    let store = falls_silent(&world.database(component), is_silent, asks).await;
+    world.settings = vec![
+        ("ANGZARR_STORE_URL", store),
+        ("ANGZARR_STOP_WITHIN", format!("{}s", WITHIN.as_secs())),
+    ];
+    (world.restart_coordinator(component, &Lines::default())).await;
+    Silenced {
+        world,
+        begins,
+        go,
+        silent,
+        asked,
+    }
+}
+
+/// How long a stop may take for what is under way.
+const WITHIN: Duration = Duration::from_secs(2);
+
+/// That a stop that `began` then ended well, and in its time: a second more for each of
+/// what it lets go of. The store itself waits a minute for an answer.
+fn in_time(ended: ExitStatus, began: Instant) {
+    let took = began.elapsed();
+    assert!(ended.success(), "{ended}");
+    assert!(took < WITHIN + Duration::from_secs(5), "{took:?}");
+}
+
+/// Why: a machine that is gone without a word leaves a command, and the lock of its
+/// stream, without an answer for a minute, and Kubernetes gives a pod half of that. The
+/// stop must not wait for the store's own patience.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_command_that_a_silent_database_leaves_open_holds_up_no_stop() {
+    let mut at = silenced("silent_order", "order").await;
+    at.world.callers.orders(1, "lamp", 1).await;
+    at.silent.send_replace(true);
+    let callers = at.world.callers.clone();
+    let _ordered = tokio::spawn(async move { callers.adds(2, "lamp", 2).await });
+    at.asked.recv().await.expect("the command asks");
+    let began = Instant::now();
+    in_time(at.world.terminate("order").await, began);
+}
+
+/// Why: the same of a handler, whose step is done and not recorded. The database falls
+/// silent before the stop begins, or while it waits for that step to end.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_step_that_a_silent_database_leaves_open_holds_up_no_stop() {
+    for (name, is_before) in [("silent_before", true), ("silent_after", false)] {
+        let mut at = silenced(name, PROJECTOR).await;
+        at.world.callers.orders(1, "lamp", 3).await;
+        assert_eq!(at.begins.recv().await, Some(3));
+        if is_before {
+            at.silent.send_replace(true);
+            at.go.send_replace(true);
+            at.asked.recv().await.expect("the step is recorded");
+        }
+        let health_at = at.world.management(PROJECTOR);
+        let began = Instant::now();
+        let falls = async {
+            let away = async || {
+                let ready = health(health_at, "angzarr-readiness").await;
+                (ready != Some(true)).then_some(())
+            };
+            until("the stop has begun", away).await;
+            at.silent.send_replace(true);
+            at.go.send_replace(true);
+        };
+        let (ended, ()) = tokio::join!(at.world.terminate(PROJECTOR), falls);
+        in_time(ended, began);
+    }
 }

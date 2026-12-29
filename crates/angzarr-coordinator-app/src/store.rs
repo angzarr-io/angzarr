@@ -84,3 +84,7 @@ pub async fn migrate(store: &Store, time: Arc<dyn Time>) -> Result<usize, Report
     closed(&pool, CONNECTED_WITHIN, &*time).await;
     applied.map(|applied| applied.len())
 }
+
+#[cfg(test)]
+#[path = "store.test.rs"]
+mod tests;

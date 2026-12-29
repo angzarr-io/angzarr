@@ -6,7 +6,7 @@ use super::*;
 
 /// What is written, kept.
 #[derive(Clone, Default)]
-struct Kept(Arc<Mutex<Vec<u8>>>);
+pub struct Kept(Arc<Mutex<Vec<u8>>>);
 
 impl std::io::Write for Kept {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
@@ -18,6 +18,15 @@ impl std::io::Write for Kept {
     }
 }
 
+impl Kept {
+    /// Its lines, each from its level on.
+    pub fn lines(&self) -> Vec<String> {
+        let written = String::from_utf8(self.0.lock().unwrap().clone()).unwrap();
+        let lines = written.lines().map(|line| line.trim_start().to_string());
+        lines.collect()
+    }
+}
+
 /// The lines that are written of `log` from `least` on.
 fn logged(least: Level, log: impl FnOnce()) -> Vec<String> {
     let kept = Kept::default();
@@ -25,11 +34,7 @@ fn logged(least: Level, log: impl FnOnce()) -> Vec<String> {
     let layer = layer(least, move || to.clone());
     let subscriber = tracing_subscriber::registry().with(layer);
     tracing::subscriber::with_default(subscriber, log);
-    let written = String::from_utf8(kept.0.lock().unwrap().clone()).unwrap();
-    written
-        .lines()
-        .map(|line| line.trim_start().to_string())
-        .collect()
+    kept.lines()
 }
 
 /// Why: an alert is the only word an operator has of a stopped stream, and a log
