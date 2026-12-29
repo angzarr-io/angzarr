@@ -8,9 +8,10 @@
 # selects is a commit slowed for nothing; `--dependents` (`just test-staged
 # dependents`, by hand) adds them.
 #
-# Over a throwaway workspace (a, b depending on a, c alone): a staged change
+# Over a throwaway workspace (a, b depending on a, c alone; d, whose tests alone depend
+# on c, and e depending on d): a staged change
 # to a selects a alone, and with `--dependents` a and its dependent b; one to
-# c selects c alone either way; a staged file in no crate and not
+# c selects c alone, with `--dependents` d too and never e; a staged file in no crate and not
 # workspace-wide selects nothing; a staged workspace-wide file, or Rust
 # source no crate owns, selects the workspace, in either mode.
 set -euo pipefail
@@ -22,17 +23,19 @@ trap 'rm -rf "$tmp"' EXIT
 fail() { echo "FAIL affected.selftest: $*" >&2; exit 1; }
 
 ws=$tmp/ws
-mkdir -p "$ws/crates/a/src" "$ws/crates/b/src" "$ws/crates/c/src"
+mkdir -p "$ws"/crates/{a,b,c,d,e}/src
 cat > "$ws/Cargo.toml" <<'T'
 [workspace]
 resolver = "2"
-members = ["crates/a", "crates/b", "crates/c"]
+members = ["crates/*"]
 T
-for crate in a b c; do
+for crate in a b c d e; do
     printf '[package]\nname = "%s"\nversion = "0.0.0"\nedition = "2021"\n' "$crate" > "$ws/crates/$crate/Cargo.toml"
     echo "pub fn f() {}" > "$ws/crates/$crate/src/lib.rs"
 done
 printf '\n[dependencies]\na = { path = "../a" }\n' >> "$ws/crates/b/Cargo.toml"
+printf '\n[dependencies]\nd = { path = "../d" }\n' >> "$ws/crates/e/Cargo.toml"
+printf '\n[dev-dependencies]\nc = { path = "../c" }\n' >> "$ws/crates/d/Cargo.toml"
 echo "readme" > "$ws/README.md"
 echo "# lock" > "$ws/Cargo.lock"
 git -C "$ws" init -q
@@ -65,8 +68,19 @@ expect "a file in no crate" none README.md
 expect "a workspace-wide file" "workspace Cargo.lock" Cargo.lock
 expect "Rust no crate owns" "workspace src/stray.rs" src/stray.rs
 expect --dependents "a crate and its dependent" $'changed a\na\nb' crates/a/src/lib.rs
-expect --dependents "a crate no crate depends on" $'changed c\nc' crates/c/src/lib.rs
-expect --dependents "two crates and a dependent" $'changed a c\na\nb\nc' crates/a/src/lib.rs crates/c/src/lib.rs
+expect --dependents "a crate no crate depends on" $'changed e\ne' crates/e/src/lib.rs
+expect --dependents "a crate that another's tests depend on" $'changed c\nc\nd' crates/c/src/lib.rs
+expect --dependents "two crates and a dependent" $'changed a c\na\nb\nc\nd' crates/a/src/lib.rs crates/c/src/lib.rs
 expect --dependents "a file in no crate" none README.md
 expect --dependents "a workspace-wide file" "workspace Cargo.lock" Cargo.lock
+
+# A push's range is judged as committed, whatever is staged beside it.
+git -C "$ws" reset -q --hard
+base=$(git -C "$ws" rev-parse HEAD)
+echo "// changed" >> "$ws/crates/a/src/lib.rs"
+git -C "$ws" -c user.name=t -c user.email=t@t commit -qam a
+echo "// changed" >> "$ws/crates/c/src/lib.rs"
+git -C "$ws" add -A
+got=$(cd "$ws" && "$root/gates/affected.sh" --dependents --range "$base..HEAD" "$ws" "$wide")
+[ "$got" = $'changed a\na\nb' ] || fail "a range: got [$got]"
 echo "ok   affected.selftest"

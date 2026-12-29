@@ -325,10 +325,15 @@ impl World {
         pair.coordinator.terminated().await
     }
 
+    /// `component`'s business process gone, and nothing in its place.
+    pub fn loses(&mut self, component: &str) {
+        self.pairs.get_mut(component).expect("it runs").process = None;
+    }
+
     /// `component`'s business process gone, and in its place, at its socket, what
     /// `register` registers, in this process.
     pub fn stand_in(&mut self, component: &str, register: impl Register) {
-        self.pairs.get_mut(component).expect("it runs").process = None;
+        self.loses(component);
         let served = Component::registered(register).expect("one component");
         let served = served.serve(Some(self.socket(component).into()), std::future::pending());
         tokio::spawn(async move { served.await.expect("served") });

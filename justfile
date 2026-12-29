@@ -152,6 +152,7 @@ _lint:
     fi
     scripts/scaffold-pins.sh
     just licence-check
+    python3 -I scripts/sidecar-settings.py .
 
 # Hold every crate to licences.tsv: its Cargo `license` (Apache-2.0 OR
 # BSD-3-Clause), its LICENSE-APACHE and LICENSE-BSD and the README's crate
@@ -192,7 +193,8 @@ wasm:
 # verdict (`_mutants-verdict`) over fixture cargo-mutants outputs, and the
 # Cherenkov gate's check for unbuilt files (`_cherenkov-judge`), and every
 # workspace member's place in the mutation pass (a group, a threshold, its
-# sources), and the pre-push gate's shared mutation lock, and the gates'
+# sources), and the pre-push gate's shared mutation lock, and its choice of the
+# tests against a server (gates/push-servers.sh), and the gates'
 # joining of the machine jobserver (gates/jobserver.sh), and the test gates'
 # fetch of the nats-server before they test a crate that spawns it (`test_setup`),
 # and the dev image's name and pin check (just/dev-image.just; needs versionator),
@@ -206,6 +208,7 @@ selftest:
     @{{justfile_directory()}}/gates/selftest/mutation-coverage.selftest.sh
     @{{justfile_directory()}}/gates/selftest/pre-push.selftest.sh
     @{{justfile_directory()}}/gates/selftest/push-covered.selftest.sh
+    @{{justfile_directory()}}/gates/selftest/push-servers.selftest.sh
     @{{justfile_directory()}}/gates/selftest/affected.selftest.sh
     @{{justfile_directory()}}/gates/selftest/plain-purge-check.selftest.sh
     @{{justfile_directory()}}/gates/selftest/router-no-grpc-check.selftest.sh

@@ -19,6 +19,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use angzarr_coordinator::angzarr_coordinator_base::DiagnosticToWire;
+use angzarr_coordinator::Unimplemented;
 use angzarr_coordinator_grpc::{RuntimeReadiness, Server};
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::dead_letter_queue_service_server::{
     DeadLetterQueueService, DeadLetterQueueServiceServer,
@@ -76,6 +77,11 @@ fn refused(error: CatchUpError) -> Status {
         CatchUpError::Away(error) => error,
         error => CodedError::from_diagnostic(error.status(), &error.to_wire()),
     })
+}
+
+/// What `operation` is answered, which is not built.
+fn unbuilt(operation: &'static str) -> Status {
+    to_status(&Unimplemented { operation }.coded())
 }
 
 /// `app`'s `ReadinessAdminService`.
@@ -193,14 +199,14 @@ impl<R: Stores<Key = ()> + 'static> SuspensionAdminService for Suspensions<R> {
         &self,
         _: Request<SuspendStreamRequest>,
     ) -> Result<Response<v1::Suspension>, Status> {
-        Err(Status::unimplemented("suspend_stream"))
+        Err(unbuilt("suspend_stream"))
     }
 
     async fn suspend_aggregate(
         &self,
         _: Request<SuspendAggregateRequest>,
     ) -> Result<Response<v1::Suspension>, Status> {
-        Err(Status::unimplemented("suspend_aggregate"))
+        Err(unbuilt("suspend_aggregate"))
     }
 
     async fn resume_suspension(

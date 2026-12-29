@@ -269,7 +269,9 @@ async fn a_suspended_handler_is_resumed_by_a_call() {
     let whole = admin.suspend_aggregate(SuspendAggregateRequest::default());
     for unbuilt in [stream, whole.await] {
         let unbuilt = unbuilt.expect_err("not built");
-        assert_eq!(unbuilt.code(), tonic::Code::Unimplemented);
+        let unbuilt = from_status(&unbuilt);
+        let key = "angzarr-coordinator-unimplemented";
+        assert_eq!((unbuilt.code, &*unbuilt.key), (Code::Unimplemented, key));
     }
 }
 

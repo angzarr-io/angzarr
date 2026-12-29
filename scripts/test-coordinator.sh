@@ -77,5 +77,5 @@ tests -E 'not test(/_over_rabbitmq/)' || rc=$?
 tests --test-threads 1 -E 'test(/_over_rabbitmq/)' || rc=$?
 # The other build of the program, which deletes streams for good.
 features=server,purge
-tests -E 'test(/^deletes::purging::/)' || rc=$?
+tests -E 'test(/^(calls|deletes::purging)::/)' || rc=$?
 exit "$rc"

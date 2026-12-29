@@ -2,14 +2,17 @@
 //! `shop`, the example shop with a coordinator beside each of its programs, over
 //! real brokers and a real database (`just test-coordinator`, feature `server`);
 //! `held`, the shop with a test for its projector; `receipts`, its reactor, in several
-//! copies too; `released`, what a caller sees as its old pod ends; `deletes`, its streams removed, or not; `upcaster`, the order and the
-//! policy with a second program beside each, which knows old events; `telemetry`, what it sends to a
+//! copies too; `released`, what a caller sees as its old pod ends; `deletes`, its
+//! streams removed, or not; `upcaster`, the order and the policy with a second program
+//! beside each, which knows old events; `calls`, every call that the specification has,
+//! each as its row says; `telemetry`, what it sends to a
 //! collector; and `cluster`, that shop's pods in
 //! Kubernetes (`just deploy::slice-test`, feature `cluster`).
 
 mod alone;
 #[cfg(any(feature = "server", feature = "cluster"))]
 mod callers;
+mod calls;
 #[cfg(feature = "cluster")]
 mod cluster;
 #[cfg(feature = "server")]

@@ -405,6 +405,7 @@ dependencies = [
  "libc",
  "os",
  "prost",
+ "prost-types",
  "test-dir",
  "tokio",
  "tokio-stream",
