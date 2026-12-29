@@ -76,6 +76,8 @@ spec:
     spec:
       # angzarr asks nothing of the Kubernetes API.
       automountServiceAccountToken: false
+      imagePullSecrets:
+        - name: registry-login
       # Twice the time for the work under way: the coordinator finishes its own while
       # the program is kept, then the program ends, then the coordinator.
       terminationGracePeriodSeconds: 100
@@ -109,6 +111,10 @@ spec:
                 secretKeyRef:
                   name: broker
                   key: url
+            # Another for each application on one broker. A release's name may have a
+            # dot, which a stream's may not.
+            - name: ANGZARR_EVENT_BUS_NAME
+              value: "shop"
             - name: ANGZARR_STOP_WITHIN
               value: 45s
             - name: ANGZARR_LOG
@@ -218,6 +224,8 @@ spec:
     spec:
       # angzarr asks nothing of the Kubernetes API.
       automountServiceAccountToken: false
+      imagePullSecrets:
+        - name: registry-login
       # Twice the time for the work under way: the coordinator finishes its own while
       # the program is kept, then the program ends, then the coordinator.
       terminationGracePeriodSeconds: 100
@@ -251,6 +259,10 @@ spec:
                 secretKeyRef:
                   name: broker
                   key: url
+            # Another for each application on one broker. A release's name may have a
+            # dot, which a stream's may not.
+            - name: ANGZARR_EVENT_BUS_NAME
+              value: "shop"
             - name: ANGZARR_STOP_WITHIN
               value: 45s
             - name: ANGZARR_LOG
@@ -351,6 +363,8 @@ spec:
   template:
     spec:
       automountServiceAccountToken: false
+      imagePullSecrets:
+        - name: registry-login
       restartPolicy: Never
       securityContext:
         runAsNonRoot: true
@@ -401,6 +415,8 @@ spec:
   template:
     spec:
       automountServiceAccountToken: false
+      imagePullSecrets:
+        - name: registry-login
       restartPolicy: Never
       securityContext:
         runAsNonRoot: true

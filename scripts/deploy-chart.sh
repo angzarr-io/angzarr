@@ -21,6 +21,12 @@ for field in version appVersion; do
         || fail "deploy/chart/Chart.yaml's $field is not the workspace's, $version (VERSION)"
 done
 
+# Named, or Helm takes the one of its own time, and the chart refuses that of a Helm
+# older than it.
+kube=$(sed -n 's/^kubeVersion: ">=\(.*\)-0"$/\1/p' deploy/chart/Chart.yaml)
+[ -n "$kube" ] || fail "deploy/chart/Chart.yaml's kubeVersion is not of the form \">=1.33.0-0\""
+template() { "$helm" template "$@" --kube-version "$kube"; }
+
 "$helm" lint --strict deploy/chart
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -28,7 +34,7 @@ for values in deploy/rendered/*.values.yaml; do
     kept=${values%.values.yaml}.yaml
     "$helm" lint --strict deploy/chart --values "$values"
     # Helm 4 sets blank lines between the manifests, Helm 3 none.
-    "$helm" template shop deploy/chart --values "$values" | sed '/^$/d' > "$work/rendered.yaml"
+    template shop deploy/chart --values "$values" | sed '/^$/d' > "$work/rendered.yaml"
     if [ "${ANGZARR_BLESS:-}" = 1 ]; then cp "$work/rendered.yaml" "$kept"; fi
     diff -u "$kept" "$work/rendered.yaml" \
         || fail "$kept is not what the chart renders: if the change is meant, ANGZARR_BLESS=1 just deploy::chart writes it"
@@ -36,10 +42,20 @@ done
 
 # refused <what> <values>: by the schema.
 refused() {
-    if "$helm" template shop deploy/chart --values - <<< "$2" > /dev/null 2>&1; then fail "$1 is taken: $2"; fi
+    if template shop deploy/chart --values - <<< "$2" > /dev/null 2>&1; then fail "$1 is taken: $2"; fi
 }
 refused "a misspelt value" 'migrat: true'
 refused "a component's misspelt value" 'components: {agg-order: {image: a, replica: 2}}'
 refused "a component without an image" 'components: {agg-order: {replicas: 2}}'
 refused "a name that no Service can have" 'components: {agg_order: {image: a}}'
 refused "a time that is none" 'stopSeconds: 0'
+refused "a login's Secret by its bare name" 'imagePullSecrets: [registry-login]'
+
+# An upgrade updates no database unless it is told to, and an installation does.
+one='components: {agg-order: {image: a}}'
+jobs() { template a.shop deploy/chart --values - "$@" <<< "$one" | grep -c '^kind: Job$' || true; }
+[ "$(jobs)" = 1 ] || fail "a first installation makes no database ready"
+[ "$(jobs --is-upgrade)" = 0 ] || fail "an upgrade updates databases, not being told to"
+[ "$(jobs --is-upgrade --set migrate=true)" = 1 ] || fail "an upgrade that is told to update databases does not"
+template a.shop deploy/chart --values - <<< "$one" | grep -A 1 'name: ANGZARR_EVENT_BUS_NAME' | grep -q '"a-shop"' \
+    || fail "the application's name on the broker is not its release's"

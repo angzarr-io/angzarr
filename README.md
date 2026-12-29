@@ -136,6 +136,9 @@ just deploy::test    # images, cluster, servers and chart, each tried; then all 
 just --list deploy   # the steps, one by one
 ```
 
+What an application sets is in `deploy/chart/values.yaml`, with what an upgrade that
+updates the databases interrupts, and what `helm rollback` does not undo.
+
 ## The `angzarr` command
 
 It starts a project from its protos, checks it, and tests a component that a

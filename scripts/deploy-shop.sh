@@ -5,6 +5,7 @@
 #
 #   scripts/deploy-shop.sh install <tag> nats|rabbitmq   new, with empty databases and an empty broker
 #   scripts/deploy-shop.sh upgrade   every pod replaced, as a release does
+#   scripts/deploy-shop.sh logs      its pods, and what their coordinators and the updates of the databases say
 #   scripts/deploy-shop.sh remove
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -36,16 +37,26 @@ case "$1" in
             images+=(--set "components.$component.image=ghcr.io/angzarr-io/angzarr-shop-$component:$tag")
         done
         "$helm" install shop deploy/chart --namespace shop --values deploy/rendered/shop.values.yaml \
-            "${images[@]}" --set migrate=true --wait --timeout 180s
+            "${images[@]}" --wait --timeout 180s || { scripts/deploy-shop.sh logs; exit 1; }
         kubectl --namespace shop apply --filename deploy/cluster/outside.yaml
         ;;
     upgrade)
         # Any value that is in every pod makes a release of all of them.
         "$helm" upgrade shop deploy/chart --namespace shop --reuse-values --set stopSeconds=15 --wait --timeout 180s
         ;;
+    logs)
+        kubectl --namespace shop get pods
+        for component in "${components[@]}"; do
+            echo "the coordinator of $component:"
+            kubectl --namespace shop logs --tail 40 --container coordinator \
+                --selector "app.kubernetes.io/name=$component" || true
+            # Gone, once it has gone well.
+            kubectl --namespace shop logs --tail 40 "job/$component-migrate" 2> /dev/null || true
+        done
+        ;;
     remove) kubectl delete namespace shop --ignore-not-found ;;
     *)
-        echo "$1 is none of install, upgrade and remove" >&2
+        echo "$1 is none of install, upgrade, logs and remove" >&2
         exit 2
         ;;
 esac

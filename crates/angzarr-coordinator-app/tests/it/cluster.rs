@@ -3,6 +3,10 @@
 //! shown here of their pods: that Kubernetes and the chart start them, end them and
 //! replace them so that nothing is lost. Each step prints a line that says what it
 //! showed.
+//!
+//! Two fields of a pod can be lost with every step passed, the coordinator's readiness and
+//! its startup probe: without them a pod is called too early, and its callers are told to
+//! send again. That the chart has them, `just deploy::chart` holds, by its kept copies.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
@@ -137,6 +141,49 @@ impl Written {
 impl Drop for Written {
     fn drop(&mut self) {
         self.over.store(true, Ordering::Relaxed);
+    }
+}
+
+/// How long the shop's pods take to end that are told to while this is watched.
+struct Endings {
+    ending: std::thread::JoinHandle<BTreeMap<String, Duration>>,
+    over: Arc<AtomicBool>,
+}
+
+impl Endings {
+    fn watched() -> Endings {
+        let over = Arc::new(AtomicBool::new(false));
+        let seen = Arc::clone(&over);
+        let ending = std::thread::spawn(move || {
+            let (mut told, mut took) = (BTreeMap::new(), BTreeMap::new());
+            loop {
+                let ending = Endings::now();
+                if seen.load(Ordering::Relaxed) && ending.is_empty() {
+                    return took;
+                }
+                for pod in ending {
+                    let since = *told.entry(pod.clone()).or_insert_with(Instant::now);
+                    took.insert(pod, since.elapsed());
+                }
+                std::thread::sleep(Duration::from_millis(300));
+            }
+        });
+        Endings { ending, over }
+    }
+
+    /// The pods that are told to end and are still there.
+    fn now() -> Vec<String> {
+        let what = "jsonpath={range .items[?(@.metadata.deletionTimestamp)]}\
+                    {.metadata.name}{\"\\n\"}{end}";
+        let listed = kubectl("shop", &["get", "pods", "-o", what]);
+        listed.lines().map(str::to_string).collect()
+    }
+
+    /// The time of each, once the last has ended.
+    async fn all(self) -> BTreeMap<String, Duration> {
+        self.over.store(true, Ordering::Relaxed);
+        let ended = tokio::task::spawn_blocking(|| self.ending.join());
+        ended.await.expect("ran").expect("watched")
     }
 }
 
@@ -346,6 +393,7 @@ async fn a_release_under_load_loses_nothing(cluster: &mut Cluster) {
     for item in ITEMS {
         cluster.callers.receives(item, 10_000_000).await;
     }
+    let endings = Endings::watched();
     let release = tokio::task::spawn_blocking(released);
     // Orders before, all through, and after it.
     let mut ordered: BTreeMap<&str, Vec<u32>> = BTreeMap::new();
@@ -384,6 +432,11 @@ async fn a_release_under_load_loses_nothing(cluster: &mut Cluster) {
     assert!(caught_up < Duration::from_secs(20), "{caught_up:?}");
     // A call that goes to a pod that is gone is not refused: it waits for a minute.
     assert!(longest < Duration::from_secs(10), "one took {longest:?}");
+    let endings = endings.all().await;
+    let ended = *endings.values().max().expect("the old pods were watched");
+    // One whose coordinator is not told to drain has its program wait for that until the
+    // time that Kubernetes gives it is up, and is then killed: 50 s here.
+    assert!(ended < Duration::from_secs(20), "{endings:?}");
     let (count, longest) = (n - 100, longest.as_millis());
     let caught_up = caught_up.as_secs();
     cluster.shown(
@@ -391,7 +444,8 @@ async fn a_release_under_load_loses_nothing(cluster: &mut Cluster) {
         &format!(
             "every pod replaced by a release under {count} orders, none of which waited longer \
              than {longest} ms: all reserved within {caught_up}s of it, each once, every stream \
-             shown in its order, no dead letter"
+             shown in its order, no dead letter, and each old pod gone within {}s",
+            ended.as_secs(),
         ),
     );
 }
@@ -417,14 +471,24 @@ async fn an_order_waits_for_the_stock(cluster: &mut Cluster) {
     let away = away.elapsed().as_secs();
     cluster.no_dead_letter().await;
     assert_eq!(cluster.callers.events(50).await.expect("read"), [PLACED]);
+    // What waits is the broker's, or it would be lost with the policy's memory of it. Over
+    // RabbitMQ this would take the queue's one delay, over a minute.
+    let and_killed = cluster.broker == "nats";
+    if and_killed {
+        killed(POLICY);
+    }
     scaled("shop", "deployment/agg-stock", 1).await;
     cluster.reserved("clock", &[9]).await;
     cluster.no_dead_letter().await;
     cluster.shown(
         6,
         &format!(
-            "an order whose stock was away for {away}s, past the quick tries: it waited, was \
-             reserved once the stock was back, no dead letter"
+            "an order whose stock was away for {away}s, past the quick tries{}: it waited, was \
+             reserved once the stock was back, no dead letter",
+            match and_killed {
+                true => ", and whose policy's pod was killed meanwhile",
+                false => "",
+            }
         ),
     );
 }

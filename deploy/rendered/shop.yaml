@@ -153,6 +153,10 @@ spec:
                 secretKeyRef:
                   name: event-bus
                   key: url
+            # Another for each application on one broker. A release's name may have a
+            # dot, which a stream's may not.
+            - name: ANGZARR_EVENT_BUS_NAME
+              value: "shop"
             - name: ANGZARR_STOP_WITHIN
               value: 20s
           ports:
@@ -291,6 +295,10 @@ spec:
                 secretKeyRef:
                   name: event-bus
                   key: url
+            # Another for each application on one broker. A release's name may have a
+            # dot, which a stream's may not.
+            - name: ANGZARR_EVENT_BUS_NAME
+              value: "shop"
             - name: ANGZARR_STOP_WITHIN
               value: 20s
           ports:
@@ -429,6 +437,10 @@ spec:
                 secretKeyRef:
                   name: event-bus
                   key: url
+            # Another for each application on one broker. A release's name may have a
+            # dot, which a stream's may not.
+            - name: ANGZARR_EVENT_BUS_NAME
+              value: "shop"
             - name: ANGZARR_STOP_WITHIN
               value: 20s
           ports:
@@ -567,6 +579,10 @@ spec:
                 secretKeyRef:
                   name: event-bus
                   key: url
+            # Another for each application on one broker. A release's name may have a
+            # dot, which a stream's may not.
+            - name: ANGZARR_EVENT_BUS_NAME
+              value: "shop"
             - name: ANGZARR_STOP_WITHIN
               value: 20s
           ports:
@@ -638,3 +654,195 @@ spec:
           volumeMounts:
             - name: angzarr
               mountPath: /run/angzarr
+---
+# Source: angzarr/templates/migrate.yaml
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: agg-order-migrate
+  labels:
+    app.kubernetes.io/name: agg-order
+    app.kubernetes.io/instance: shop
+    app.kubernetes.io/part-of: shop
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: angzarr-0.5.1
+  annotations:
+    # Before a pod of the release is made or replaced.
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 3
+  template:
+    spec:
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: migrate
+          image: ghcr.io/angzarr-io/angzarr-coordinator:v0.5.1
+          imagePullPolicy: IfNotPresent
+          args: [migrate]
+          env:
+            - name: ANGZARR_STORE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: agg-order-store
+                  key: url
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+---
+# Source: angzarr/templates/migrate.yaml
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: agg-stock-migrate
+  labels:
+    app.kubernetes.io/name: agg-stock
+    app.kubernetes.io/instance: shop
+    app.kubernetes.io/part-of: shop
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: angzarr-0.5.1
+  annotations:
+    # Before a pod of the release is made or replaced.
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 3
+  template:
+    spec:
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: migrate
+          image: ghcr.io/angzarr-io/angzarr-coordinator:v0.5.1
+          imagePullPolicy: IfNotPresent
+          args: [migrate]
+          env:
+            - name: ANGZARR_STORE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: agg-stock-store
+                  key: url
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+---
+# Source: angzarr/templates/migrate.yaml
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: policy-order-stock-migrate
+  labels:
+    app.kubernetes.io/name: policy-order-stock
+    app.kubernetes.io/instance: shop
+    app.kubernetes.io/part-of: shop
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: angzarr-0.5.1
+  annotations:
+    # Before a pod of the release is made or replaced.
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 3
+  template:
+    spec:
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: migrate
+          image: ghcr.io/angzarr-io/angzarr-coordinator:v0.5.1
+          imagePullPolicy: IfNotPresent
+          args: [migrate]
+          env:
+            - name: ANGZARR_STORE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: policy-order-stock-store
+                  key: url
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+---
+# Source: angzarr/templates/migrate.yaml
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: projector-stock-reservations-migrate
+  labels:
+    app.kubernetes.io/name: projector-stock-reservations
+    app.kubernetes.io/instance: shop
+    app.kubernetes.io/part-of: shop
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: angzarr-0.5.1
+  annotations:
+    # Before a pod of the release is made or replaced.
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 3
+  template:
+    spec:
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: migrate
+          image: ghcr.io/angzarr-io/angzarr-coordinator:v0.5.1
+          imagePullPolicy: IfNotPresent
+          args: [migrate]
+          env:
+            - name: ANGZARR_STORE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: projector-stock-reservations-store
+                  key: url
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi

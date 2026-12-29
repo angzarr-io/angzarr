@@ -28,12 +28,7 @@ for bus; do
     cluster run gates/jobserver.sh cargo nextest run --cargo-quiet --hide-progress-bar --no-capture \
         --package angzarr-coordinator-app --features cluster -E 'test(/^cluster::/)' || rc=$?
     if [ "$rc" -ne 0 ]; then
-        cluster run kubectl --namespace shop get pods
-        for component in agg-order agg-stock policy-order-stock projector-stock-reservations; do
-            echo "the coordinator of $component:"
-            cluster run kubectl --namespace shop logs --tail 40 --container coordinator \
-                --selector "app.kubernetes.io/name=$component" || true
-        done
+        cluster run scripts/deploy-shop.sh logs
         exit "$rc"
     fi
     cluster run scripts/deploy-shop.sh remove

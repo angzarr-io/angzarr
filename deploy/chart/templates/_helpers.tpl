@@ -15,6 +15,11 @@ helm.sh/chart: {{ .root.Chart.Name }}-{{ .root.Chart.Version }}
 {{ .Values.coordinator.image }}:{{ .Values.coordinator.tag | default (printf "v%s" .Chart.AppVersion) }}
 {{- end }}
 
+{{/* Whether this run updates the databases: true, or empty. */}}
+{{- define "angzarr.migrates" -}}
+{{ if or .Values.migrate .Release.IsInstall }}true{{ end }}
+{{- end }}
+
 {{/* Both containers run as one user: a socket is its owner's alone. */}}
 {{- define "angzarr.podSecurity" -}}
 runAsNonRoot: true

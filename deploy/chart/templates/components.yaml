@@ -24,6 +24,10 @@ spec:
     spec:
       # angzarr asks nothing of the Kubernetes API.
       automountServiceAccountToken: false
+      {{- with $.Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       # Twice the time for the work under way: the coordinator finishes its own while
       # the program is kept, then the program ends, then the coordinator.
       terminationGracePeriodSeconds: {{ add (mul 2 $.Values.stopSeconds) 10 }}
@@ -49,6 +53,10 @@ spec:
                 secretKeyRef:
                   name: {{ $.Values.eventBusSecret }}
                   key: url
+            # Another for each application on one broker. A release's name may have a
+            # dot, which a stream's may not.
+            - name: ANGZARR_EVENT_BUS_NAME
+              value: {{ $.Release.Name | replace "." "-" | quote }}
             - name: ANGZARR_STOP_WITHIN
               value: {{ $.Values.stopSeconds }}s
             {{- with $.Values.coordinator.env }}

@@ -15,8 +15,9 @@ trap 'rm -f "$said"; kubectl delete namespace "$space" --ignore-not-found > /dev
 kubectl create namespace "$space"
 kubectl label namespace "$space" pod-security.kubernetes.io/enforce=restricted pod-security.kubernetes.io/warn=restricted
 
+kube=$(kubectl version --output json | jq --raw-output '.serverVersion.gitVersion')
 for values in deploy/rendered/*.values.yaml; do
-    "$helm" template shop deploy/chart --values "$values" \
+    "$helm" template shop deploy/chart --values "$values" --kube-version "$kube" \
         | kubectl apply --namespace "$space" --dry-run=server --validate=strict --filename - 2> "$said" \
         || { cat "$said"; exit 1; }
     if [ -s "$said" ]; then cat "$said"; echo "the cluster warns of what the chart renders for $values"; exit 1; fi

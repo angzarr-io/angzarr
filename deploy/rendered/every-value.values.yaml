@@ -20,6 +20,8 @@ components:
 eventBusSecret: broker
 migrate: true
 stopSeconds: 45
+imagePullSecrets:
+  - name: registry-login
 resources:
   requests:
     cpu: "1"

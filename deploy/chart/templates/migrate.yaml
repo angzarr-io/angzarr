@@ -1,4 +1,4 @@
-{{- if .Values.migrate }}
+{{- if include "angzarr.migrates" . }}
 {{- range $component, $is := .Values.components }}
 {{- $at := dict "root" $ "component" $component "is" $is }}
 ---
@@ -17,6 +17,10 @@ spec:
   template:
     spec:
       automountServiceAccountToken: false
+      {{- with $.Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       restartPolicy: Never
       securityContext:
         {{- include "angzarr.podSecurity" $ | nindent 8 }}

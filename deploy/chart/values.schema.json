@@ -23,6 +23,7 @@
     "eventBusSecret": { "type": "string", "minLength": 1 },
     "migrate": { "type": "boolean" },
     "stopSeconds": { "type": "integer", "minimum": 1 },
+    "imagePullSecrets": { "type": "array", "items": { "type": "object", "required": ["name"] } },
     "resources": { "type": "object" },
     "coordinator": {
       "type": "object",

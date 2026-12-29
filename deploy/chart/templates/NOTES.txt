@@ -1,7 +1,11 @@
 {{ len .Values.components }} components: {{ keys .Values.components | sortAlpha | join ", " }}.
-{{- if not .Values.migrate }}
+{{- if not (include "angzarr.migrates" .) }}
 No database was updated. A pod that stays unready because its database lacks an
 update says so in its coordinator's log: run this again with --set migrate=true.
+{{- else if .Release.IsUpgrade }}
+The databases were updated first. If there was an update for them, the old copies
+were refused from then on, and restarted until they were replaced. `helm rollback`
+does not undo it: an older release refuses the newer database.
 {{- end }}
 
 WARNING: the links between the pods are neither encrypted nor authenticated. Any pod

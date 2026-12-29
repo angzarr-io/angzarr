@@ -18,13 +18,20 @@ components: {}
 # Addresses that hold passwords are in Secrets that you make, under the key `url`.
 # A component's database, its own alone: the Secret <component>-store, as
 # postgres://user:password@host:5432/database.
-# The application's one broker, as nats://host:4222 or amqp://user:password@host:5672:
+# The application's one broker, as nats://host:4222 or amqp://user:password@host:5672.
+# On it the application has its release's name, so two releases of one name, in two
+# namespaces, need a broker each, or ANGZARR_EVENT_BUS_NAME in `coordinator.env` below.
 eventBusSecret: event-bus
 
 # true: before the pods are replaced, a Job for each component updates its database.
-# A coordinator never does so itself; it refuses a database that lacks an update, a
-# new one included. So: `--set migrate=true` on the first installation, and when a
-# release of angzarr says so.
+# A coordinator never does so itself; it refuses a database that lacks an update. The
+# first installation does it whatever is said here; an upgrade that adds a component, or
+# that a release of angzarr says needs it, wants `--set migrate=true`.
+#
+# Such an upgrade interrupts the application: from the update on, an old copy is refused
+# by its database, and restarts until its new one takes its place. No event is lost.
+# `helm rollback` does not undo an update: the older release refuses the newer database.
+# To go back, restore the databases too, from a backup made before.
 migrate: false
 
 # The longest that the work under way may take when a pod is to end. One that has
@@ -32,7 +39,14 @@ migrate: false
 # it calls.
 stopSeconds: 20
 
-# What each program asks for, unless its component says otherwise.
+# The Secrets by which the images are pulled from a registry that wants a login, as
+# Kubernetes writes them: [{name: registry-login}].
+imagePullSecrets: []
+
+# What each program asks for, unless its component says otherwise. No memory limit is
+# set, here or for the coordinator: a program that reaches one is killed in the midst of
+# its work, and how much is enough depends on your events. Set `limits: {memory: ...}`
+# once you have seen what it takes.
 resources:
   requests:
     cpu: 50m
