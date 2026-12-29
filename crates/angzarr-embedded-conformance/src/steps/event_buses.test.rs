@@ -15,6 +15,7 @@ use angzarr_embedded::{Answer, PublishFailure, Publishes, PUBLISHER};
 use crate::tests::apart::Events;
 use crate::tests::apps::records_each;
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
+use crate::tests::buses::Message;
 use crate::tests::fed_elsewhere::follows_orders;
 use crate::tests::hosted::{until, until_passing};
 use crate::tests::policy::locked;
@@ -377,6 +378,14 @@ fn sent(w: &mut Coordinator) -> Vec<EventPage> {
     match (w.apps.bus.take(), w.apps.rabbit.take()) {
         (Some(bus), _) => bus.this.sent(w),
         (None, bus) => bus.expect("a bus").sent(w),
+    }
+}
+
+/// The same, each with the format that its header names.
+pub(crate) fn messages(w: &mut Coordinator) -> Vec<Message> {
+    match (w.apps.bus.take(), w.apps.rabbit.take()) {
+        (Some(bus), _) => bus.this.messages(w),
+        (None, bus) => bus.expect("a bus").messages(w),
     }
 }
 

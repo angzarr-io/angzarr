@@ -3,10 +3,13 @@
 //! the registry's for every call, run where a row says and fed by what it says
 //! ([`Coordinator::configured_as`]).
 
+use angzarr_embedded::angzarr_bus::format;
 use angzarr_embedded::v1::{EventBook, EventPage};
 
 use crate::tests::apps::records_each;
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
+use crate::tests::buses::MOST;
+use crate::tests::event_buses::messages;
 use crate::tests::policy::locked;
 use crate::tests::projecting::event_names;
 use crate::tests::world::Coordinator;
@@ -96,6 +99,67 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         r#"^"(\w+)" is handed the OrderCreated event once, as the same request in every configuration$"#,
         |w, c| {
             same_request(w, &c.arg::<String>(0));
+            done()
+        },
+    ),
+    // C-2375
+    given(
+        r"^an application whose platform has business messages written in ([^,]+), its events carried by <event bus>, a broker$",
+        |w, _| {
+            assert_eq!(
+                w.row["format"],
+                format::PROTOBUF,
+                "the platform hands in none"
+            );
+            w.configured.registered = true;
+            let bus = w.row["event bus"].clone();
+            w.configured_as("in another process", &bus);
+            if let Some(bus) = w.apps.rabbit.take() {
+                bus.witnesses(w, "order");
+                w.apps.rabbit = Some(bus);
+            }
+            done()
+        },
+    ),
+    when(
+        r#"^order "([\w-]+)" records an event, and then one that is larger than the broker carries$"#,
+        |w, c| {
+            let order = c.arg::<String>(0);
+            Box::pin(async move {
+                for size in [1, MOST + 1] {
+                    let cover = w.cover("order", &order);
+                    let mut book = w.command(&cover, "AddItem");
+                    let page = book.page.as_mut().expect("a page");
+                    page.payload.as_mut().expect("a payload").value = vec![7; size].into();
+                    w.handle(book).await;
+                }
+            })
+        },
+    ),
+    then(
+        r#"^"(\w+)" is handed both, the same as in every other format$"#,
+        |w, c| {
+            let books = handed(w, c.text(0));
+            let pages = books.into_iter().flat_map(|book| book.pages);
+            let stored = w.pages(&w.cover("order", "order-1"));
+            assert_eq!(stored.len(), 2);
+            assert!(pages.collect::<Vec<_>>() == stored, "each whole, as stored");
+            done()
+        },
+    ),
+    then(
+        r"^what the store keeps and the broker is sent names (.+) for each of the two$",
+        |w, c| {
+            let name = c.text(0).to_string();
+            let stored = w.pages(&w.cover("order", "order-1"));
+            assert_eq!(
+                stored.iter().map(format::of).collect::<Vec<_>>(),
+                [&name; 2]
+            );
+            let sent = messages(w).into_iter();
+            let (pages, names): (Vec<_>, Vec<_>) = sent.unzip();
+            assert!(pages[1].body.is_none(), "it was too large");
+            assert_eq!(names, [Some(name.clone()), Some(name)]);
             done()
         },
     ),

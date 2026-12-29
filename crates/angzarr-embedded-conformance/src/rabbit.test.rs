@@ -6,14 +6,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use angzarr_bus_rabbitmq::lapin::options::BasicGetOptions;
+use angzarr_bus_rabbitmq::lapin::types::AMQPValue;
 use angzarr_bus_rabbitmq::lapin::{Connection, ConnectionProperties};
 use angzarr_bus_rabbitmq::{Connections, RabbitTransport, Settings};
-use angzarr_embedded::angzarr_bus::{Scope, Time};
+use angzarr_embedded::angzarr_bus::{format, Scope, Time};
 use angzarr_embedded::v1::EventPage;
 use angzarr_embedded::SignedDuration;
 use angzarr_embedded_host::TokioTime;
 use prost::Message as _;
 
+use crate::tests::buses::{Message, MOST};
 use crate::tests::world::Coordinator;
 
 /// Another handler's queue: what the broker was sent.
@@ -49,6 +51,8 @@ impl Rabbit {
             exchange: format!("tier-{}-{count}", std::process::id()),
             // Of the server's time, which no test moves.
             again_after: SignedDuration::from_millis(200),
+            // As NATS's own default.
+            max_message: MOST,
             ..Settings::default()
         };
         let this = Rabbit::process(w, &settings);
@@ -95,16 +99,23 @@ impl Rabbit {
 
     /// Every message that the witness was brought, in the order that the server took them.
     pub(crate) fn sent(&self, w: &mut Coordinator) -> Vec<EventPage> {
+        let messages = self.messages(w).into_iter();
+        messages.map(|(page, _)| page).collect()
+    }
+
+    /// The same, each with the format that its header names.
+    pub(crate) fn messages(&self, w: &mut Coordinator) -> Vec<Message> {
         self.kept(w, WITNESS)
     }
 
     /// Every dead letter that the server itself keeps for the handler `name`.
     pub(crate) fn dead_letters(&self, w: &mut Coordinator, name: &str) -> Vec<EventPage> {
-        self.kept(w, &format!("{name}.dead-letters"))
+        let kept = self.kept(w, &format!("{name}.dead-letters"));
+        kept.into_iter().map(|(page, _)| page).collect()
     }
 
     /// Every message of the exchange's `queue`, taken from it.
-    fn kept(&self, w: &mut Coordinator, queue: &str) -> Vec<EventPage> {
+    fn kept(&self, w: &mut Coordinator, queue: &str) -> Vec<Message> {
         let queue = format!("{}.{queue}", self.settings.exchange);
         w.hosted().block_outside(async {
             let connection = connection().await;
@@ -115,7 +126,10 @@ impl Rabbit {
                 .expect("the queue is there")
             {
                 let page = EventPage::decode(got.delivery.data.as_slice());
-                sent.push(page.expect("a page"));
+                let headers = got.delivery.properties.headers().as_ref();
+                let format = headers.and_then(|headers| headers.inner().get(format::HEADER));
+                let format = format.and_then(AMQPValue::as_long_string);
+                sent.push((page.expect("a page"), format.map(ToString::to_string)));
             }
             sent
         })
