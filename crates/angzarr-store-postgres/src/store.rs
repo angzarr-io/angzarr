@@ -31,6 +31,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
+use angzarr_ports::admission;
 use angzarr_ports::angzarr_proto::v1::{Cover, EventMeta, EventPage, Snapshot};
 use angzarr_ports::outbox::Step;
 use angzarr_ports::{
@@ -590,6 +591,7 @@ impl EventStore for PostgresStore {
     /// kept as its dead letter, the owner suspended if it is one too many.
     /// Nothing is held open after it returns; a failure lands nothing.
     async fn write(&self, write: Write<'_>) -> Result<Written, StoreError> {
+        admission::named(&write)?;
         self.conn
             .written(Locks::of(&write), async |ex| {
                 let written = ex.write(&write).await?;

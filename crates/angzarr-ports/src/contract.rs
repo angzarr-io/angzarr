@@ -494,6 +494,13 @@ pub async fn a_stream_with_a_nul_in_its_name_is_refused<S: Store>(store: S) {
     ] {
         let refused = append(&store, stream, 0, &[page(0, 1)]).await;
         assert_eq!(refused, Err(StoreError::malformed_stream(stream)));
+        let key = PositionKey {
+            handler: "summary",
+            stream,
+        };
+        let marks = [mark(key, 0, 1)];
+        let refused = store.write(Write::marks(key.handler, &marks)).await;
+        assert_eq!(refused, Err(StoreError::malformed_stream(stream)), "a mark");
     }
     let aggregates = store.covers("account").await;
     assert_eq!(aggregates, Ok(Vec::new()), "nothing written");
