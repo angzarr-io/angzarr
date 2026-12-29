@@ -4,6 +4,7 @@
 
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::task::{Context, Waker};
 use std::time::Duration;
 
 use angzarr_embedded::v1::Cover;
@@ -226,9 +227,14 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                 None => reached(w, "inventory", true),
             }
             let clock = clock(w);
+            // One that sleeps throughout: the last of the others may be done between the
+            // look at the clock and its move, which is for sleepers alone.
+            let mut sleeps = angzarr_embedded::Time::sleep(&*clock, Duration::MAX / 2);
+            let begun = (sleeps.as_mut()).poll(&mut Context::from_waker(Waker::noop()));
+            assert!(begun.is_pending());
             until("each has its stock", || {
                 // At work, none of them waits for the clock.
-                if !clock.wakes().is_empty() {
+                if clock.wakes().len() > 1 {
                     clock.advance(Duration::from_secs(1));
                 }
                 w.store_covers("inventory").len() == BOTH_WAIT
