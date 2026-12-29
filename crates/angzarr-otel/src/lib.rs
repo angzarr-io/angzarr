@@ -35,6 +35,9 @@
 //!   line that it is over; neither is an alert.
 //! - **A value that cannot be used** keeps no program from starting: what it is for is not
 //!   sent, and an error in the log names the variable, not the value.
+//! - **Warning: the exporter reads the headers of the process's own environment too**, and
+//!   sends them, whatever the host hands over ([`Telemetry::told`]). A host that is not to
+//!   send a password of `OTEL_EXPORTER_OTLP_HEADERS` keeps it out of its environment.
 //! - **No password is told**: of an address its scheme, host and port, of a header nothing.
 //!
 //! [MANAGE-MEASURE-007]: https://github.com/angzarr-io/angzarr-project/blob/main/docs/design/measures.md
@@ -107,7 +110,8 @@ struct Steps {
 
 impl Telemetry {
     /// As `told`, the environment, says, a certificate read on `fs`. It logs nothing yet,
-    /// as the listener is not there before the layer.
+    /// as the listener is not there before the layer. A value that is no UTF-8 is handed over
+    /// as [`String::from_utf8_lossy`] has it, and is one that cannot be used.
     // @spec MANAGE-MEASURE-007
     pub fn told(told: &BTreeMap<String, String>, fs: &dyn Fs, host: Host) -> Telemetry {
         let mut settings = Settings::told(told, fs);

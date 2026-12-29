@@ -268,7 +268,9 @@ impl<'a> Told<'a> {
         };
         let header = |(name, value): (String, String)| {
             let name = MetadataKey::from_bytes(name.as_bytes()).ok()?;
-            Some((name, MetadataValue::try_from(value).ok()?))
+            let value = MetadataValue::try_from(value).ok()?;
+            // Over HTTP one beyond ASCII would be left out, and the collector refuse.
+            value.to_str().is_ok().then_some((name, value))
         };
         let headers = pairs(value).and_then(|pairs| pairs.into_iter().map(header).collect());
         headers.ok_or_else(|| unusable(&variable, Takes::Headers))
@@ -314,6 +316,7 @@ impl<'a> Told<'a> {
         let listed = listed.ok_or_else(|| unusable(ATTRIBUTES, Takes::Attributes))?;
         let mut attributes = BTreeMap::from_iter(listed);
         if let Some(name) = self.set(SERVICE_NAME) {
+            is_text(name).ok_or_else(|| unusable(SERVICE_NAME, Takes::Text))?;
             attributes.insert(NAME.to_string(), name.to_string());
         }
         Ok(attributes)
@@ -353,6 +356,12 @@ fn place(uri: &Uri) -> String {
     format!("{scheme}://{host}{}", port.unwrap_or_default())
 }
 
+/// Nothing where `text` was no UTF-8: a host tells what of it was none by the character for
+/// that ([`String::from_utf8_lossy`]).
+fn is_text(text: &str) -> Option<()> {
+    (!text.contains(char::REPLACEMENT_CHARACTER)).then_some(())
+}
+
 /// `text`, a list as `name=value,name=value`, read, the values without their codes; none
 /// where one is no such pair.
 fn pairs(text: &str) -> Option<Vec<(String, String)>> {
@@ -363,6 +372,7 @@ fn pairs(text: &str) -> Option<Vec<(String, String)>> {
         (!name.is_empty()).then_some(())?;
         Some((name.to_string(), decoded(value.trim())?))
     };
+    is_text(text)?;
     listed.map(pair).collect()
 }
 

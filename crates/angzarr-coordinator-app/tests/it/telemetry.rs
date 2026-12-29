@@ -1,12 +1,14 @@
 //! What a coordinator sends of its measures and its steps, received by a collector over the
 //! network. The rules of the variables themselves are held by angzarr-otel's tests.
 
+use std::ffi::OsString;
+use std::os::unix::ffi::OsStringExt as _;
 use std::time::{Duration, Instant};
 
 use tokio::net::TcpListener;
 
 use crate::alone::elsewhere;
-use crate::program::{Lines, Program, SAFETY_NET, free, until};
+use crate::program::{Lines, Program, SAFETY_NET, until};
 
 const ADDRESS: &str = "OTEL_EXPORTER_OTLP_ENDPOINT";
 
@@ -72,8 +74,11 @@ async fn nothing_is_sent_that_nobody_asked_for() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_collector_that_cannot_be_is_an_error_and_no_end() {
     let lines = Lines::default();
-    let address = format!("me:marker@{}", free());
-    let mut program = Program::started(&mut elsewhere(&[(ADDRESS, &address)]), &lines);
+    let mut command = elsewhere(&[]);
+    // No UTF-8, which would be passed over without a word.
+    let address = [b"http://marker".as_slice(), b"\xff"].concat();
+    command.env(ADDRESS, OsString::from_vec(address));
+    let mut program = Program::started(&mut command, &lines);
     let told = async || (lines.all().into_iter()).find(|line| line.contains(ADDRESS));
     let told = until("it says what to mend", told).await;
     assert!(told.trim_start().starts_with("ERROR"), "{told}");
@@ -138,7 +143,7 @@ const OTHERS: [&str; 10] = [
 #[cfg(feature = "server")]
 mod shop {
     use super::*;
-    use crate::program::health;
+    use crate::program::{free, health};
     use crate::receiver::{Collector, Does, Got, Step};
     use crate::world::{Broker, World};
 

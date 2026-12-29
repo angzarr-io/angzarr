@@ -99,6 +99,8 @@ fn each_variable_is_checked() {
         ("HEADERS", "a b=x", Takes::Headers),
         ("HEADERS", "a=%zz", Takes::Headers),
         ("HEADERS", "a=%0a", Takes::Headers),
+        ("HEADERS", "a=\u{e9}", Takes::Headers),
+        ("HEADERS", "a=%C3%A9", Takes::Headers),
     ];
     for (name, value, takes) in wrong {
         for prefix in [own, both] {
@@ -115,6 +117,9 @@ fn each_variable_is_checked() {
         ("OTEL_METRIC_EXPORT_INTERVAL", "-1", Takes::Milliseconds),
         ("OTEL_BSP_SCHEDULE_DELAY", "0", Takes::Milliseconds),
         ("OTEL_RESOURCE_ATTRIBUTES", "team", Takes::Attributes),
+        // No UTF-8, as a host tells it.
+        ("OTEL_RESOURCE_ATTRIBUTES", "a=\u{fffd}", Takes::Attributes),
+        ("OTEL_SERVICE_NAME", "\u{fffd}", Takes::Text),
     ];
     for (variable, value, takes) in alone {
         let settings = told(&[ADDRESS, (variable, value)]);

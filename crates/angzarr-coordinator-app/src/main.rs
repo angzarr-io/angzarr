@@ -75,7 +75,15 @@ fn main() -> ExitCode {
 /// What the program was asked for, its log and what it measures set up before.
 async fn asked() -> Result<(), Vec<Report>> {
     let told: BTreeMap<String, String> = std::env::vars_os()
-        .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
+        .filter_map(|(name, value)| {
+            let name = name.into_string().ok()?;
+            // What is wrong with one of the standard's, angzarr-otel tells.
+            let value = match name.starts_with("OTEL_") {
+                true => value.to_string_lossy().into_owned(),
+                false => value.into_string().ok()?,
+            };
+            Some((name, value))
+        })
         .collect();
     let least = settings::log_level(&told);
     let asked: Vec<String> = (std::env::args_os().skip(1))

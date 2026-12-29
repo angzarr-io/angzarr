@@ -20,6 +20,7 @@ pub(crate) enum Takes {
     Sampler,
     Ratio,
     Attributes,
+    Text,
 }
 
 /// A variable that is set to what cannot be used.
@@ -61,6 +62,7 @@ impl Diagnostic for Unusable {
             Takes::Sampler => code!("variable-sampler"),
             Takes::Ratio => code!("variable-ratio"),
             Takes::Attributes => code!("variable-attributes"),
+            Takes::Text => code!("variable-text"),
         }
     }
 

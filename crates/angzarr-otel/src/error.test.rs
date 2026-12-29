@@ -15,6 +15,7 @@ fn every_error_has_its_message() {
         Takes::Sampler,
         Takes::Ratio,
         Takes::Attributes,
+        Takes::Text,
     ];
     let samples: Vec<Box<dyn Diagnostic>> = takes
         .map(|takes| {
