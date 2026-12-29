@@ -787,32 +787,28 @@ async fn a_store_that_opens_after_the_set_is_closed_is_closed_too() {
 }
 
 /// Why: the set closes every store at once. Closed for one that opened late
-/// while a write of another is in hand, it would close the store under that; and
-/// the stop closes it all the same.
+/// while a handler is at work in another, it would close the store under that; and
+/// the stop closes it all the same. The handler blocks its thread, so the stop
+/// waits for it past its time.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_store_that_opens_late_closes_no_other_before_the_stop_does() {
-    let (clock, writing) = (ManualClock::new(), Arc::<Gate>::default());
+    let (clock, gate) = (ManualClock::new(), Arc::<Gate>::default());
     let keeps = Keeps::new(false, &open());
-    let held = Arc::clone(&writing);
-    (keeps.store).before(At::Write, move |_| held.pass());
-    let app = over(
-        Tenants(Arc::clone(&keeps)),
-        gated(&[("order", &open())]),
-        &clock,
-    );
+    let registry = viewed(&[("view", &gate)]);
+    let app = over(Tenants(Arc::clone(&keeps)), registry, &clock).logic_without_limit();
     let app = Arc::new(app.start().await.expect("the app starts"));
-    let writes = sent_in(&app, "other");
-    writing.came(1);
+    applied(told(sent_in(&app, "other")).await);
+    gate.came(1);
     let late = sent_in(&app, "late");
     keeps.late.came(1);
     let mut stop = Box::pin(app.shutdown(Duration::ZERO));
     assert!(goes_on(&mut stop).await);
     keeps.late.let_go(1);
     assert_eq!(turned_away(told(late).await), turned(STOPPED, "order"));
-    assert_eq!(keeps.did(), ["opened"], "a write is in hand");
-    writing.let_go(1);
+    assert!(goes_on(&mut stop).await, "a handler is at work");
+    assert_eq!(keeps.did(), ["opened"]);
+    gate.let_go(usize::MAX);
     stop.await;
-    applied(told(writes).await);
     assert_eq!(keeps.did(), ["opened", "closes", "closed"]);
 }
 

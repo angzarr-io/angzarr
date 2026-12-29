@@ -20,6 +20,7 @@ use angzarr_embedded::{PositionKey, PositionStore as _, ReadStore as _, StoreErr
 use angzarr_ports::faulty::{At, Fault, FaultyStore};
 use angzarr_ports::{Arg, Cause, SignedDuration};
 use angzarr_store_sqlite::{connect, SqliteStore};
+use test_dir::TestDir;
 
 use super::tests::fixtures::{any, book, cover, decided, descriptor, no_facts, MET, VERSION};
 use super::{App, AppBuilder};
@@ -465,6 +466,41 @@ async fn a_stop_cuts_off_a_write_that_does_not_end() {
         other => panic!("{:?}", other.map(drop)),
     }
     drop(reads);
+}
+
+/// Why: a stop waits for no write of a call, so the store may be closed, and the file
+/// opened by the next start of the same process, while a thread is still about to
+/// make one. That write must reach neither: it lands in no closed store, holds no
+/// lock on the file, and its caller is not told that it was made.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_made_after_its_store_is_closed_reaches_no_file() {
+    let dir = TestDir::new("door");
+    let path = dir.path().join("events.db");
+    let opened = async || {
+        let connections = connect::to_write(&path, &Default::default()).await;
+        Arc::new(FaultyStore::new(SqliteStore::over(connections.unwrap())))
+    };
+    let (clock, gate) = (ManualClock::new(), Arc::<Gate>::default());
+    let store = opened().await;
+    let app = over(Arc::clone(&store), gated(&[("order", &open())]), &clock);
+    let app = Arc::new(app.start().await.expect("the app starts"));
+    let call = held_writing(&app, &gate, |_| {});
+    soon(app.shutdown(Duration::ZERO)).await;
+    soon(store.inner().close()).await.expect("closed");
+
+    let next = opened().await;
+    let again = over(Arc::clone(&next), gated(&[("order", &open())]), &clock);
+    let again = again.start().await.expect("the next start");
+    gate.let_go(usize::MAX);
+    match soon(call).await.expect("answered") {
+        Err(Failure::Kernel(KernelError::Store(_))) => {}
+        other => panic!("{:?}", other.map(drop)),
+    }
+    assert_eq!(events(&again, &cover("order", 1)).await, 0);
+    applied(soon(again.handle(order(1))).await);
+    assert_eq!(events(&again, &cover("order", 1)).await, 1);
+    again.shutdown(Duration::ZERO).await;
+    next.inner().close().await.expect("closed");
 }
 
 /// Why: as above, of the test write that is made while a store refuses writes: a
