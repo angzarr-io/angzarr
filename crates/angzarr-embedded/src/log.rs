@@ -1180,6 +1180,20 @@ pub fn descriptor_refused((component, place): (&str, &str), failure: &dyn Diagno
     );
 }
 
+/// The business process at `place`, of `component`, that something else runs, and that
+/// does not say that it is alive, `failure` the host's: at error, an alert, under
+/// [`CHILD`].
+pub fn not_alive((component, place): (&str, &str), failure: &dyn Diagnostic) {
+    tracing::error!(
+        target: CHILD,
+        component = %component,
+        process = %place,
+        reason = %failure.code(),
+        error = %failure,
+        "a business process does not answer its health check that it is alive: it is given no work until it does, or is replaced",
+    );
+}
+
 /// `failed`, an event a handler failed on, under [`BUS`]: at error, an alert,
 /// when it was dead-lettered, or is held and its quick tries are spent; at warn
 /// otherwise.

@@ -11,12 +11,14 @@
 
 use std::future::Future;
 use std::panic::AssertUnwindSafe;
-use std::task::Poll;
+use std::task::{Context, Poll};
 
 use angzarr_embedded::angzarr_ports::BoxFuture;
 use angzarr_embedded::Spawn;
 use tokio::runtime::Handle;
 use tokio::sync::oneshot;
+use tonic::codegen::Service;
+use tonic::server::NamedService;
 
 /// Each task spawned on the tokio runtime the host hands in, by its
 /// [`Handle`]: no runtime of its own, and none looked up later.
@@ -66,6 +68,34 @@ pub(crate) async fn off_worker<F: Future>(may_block: bool, work: F) -> F::Output
         false => work.as_mut().poll(cx),
     })
     .await
+}
+
+/// A gRPC service of a program's own whose calls may block the thread that they are
+/// polled on ([`off_worker`]): the program's server answers its other calls meanwhile,
+/// its health checks among them, on one processor too. Not on a current-thread runtime.
+#[derive(Clone, Debug)]
+pub struct MayBlock<S>(pub S);
+
+impl<S, Request> Service<Request> for MayBlock<S>
+where
+    S: Service<Request>,
+    S::Future: Send + 'static,
+{
+    type Response = S::Response;
+    type Error = S::Error;
+    type Future = BoxFuture<'static, Result<S::Response, S::Error>>;
+
+    fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), S::Error>> {
+        self.0.poll_ready(cx)
+    }
+
+    fn call(&mut self, request: Request) -> Self::Future {
+        Box::pin(off_worker(true, self.0.call(request)))
+    }
+}
+
+impl<S: NamedService> NamedService for MayBlock<S> {
+    const NAME: &'static str = S::NAME;
 }
 
 /// The host's spawner, for tasks whose steps may block the thread they are

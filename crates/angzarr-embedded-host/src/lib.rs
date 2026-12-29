@@ -120,7 +120,7 @@ pub use angzarr_coordinator_grpc::Keepalive;
 pub use angzarr_embedded_host_config;
 pub use answer::coded;
 pub use app::{App, AppBuilder, Shutdown};
-pub use attach::{Attach, Place};
+pub use attach::{Attach, Hangs, Place};
 pub use config::{
     ComponentConfig, ComponentKindConfig, Expose, HostConfig, Language, Languages, Launch,
     Placement, StoreConfig, Supervision,
@@ -136,7 +136,7 @@ pub use remote::{
     RemoteReactorHandler, RemoteUpcaster,
 };
 pub use run::{run, run_with, run_with_languages, Configured, RunApp};
-pub use spawn::TokioSpawn;
+pub use spawn::{MayBlock, TokioSpawn};
 pub use stores::Stores;
 pub use time::TokioTime;
 /// rust-support's filesystem seam and the operating system's calls it is

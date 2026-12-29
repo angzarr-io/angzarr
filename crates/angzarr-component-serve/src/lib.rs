@@ -29,6 +29,12 @@
 //! itself: `main` hands in where to serve and when to stop. Its tasks and its time
 //! are those of the tokio runtime that it is awaited on.
 //!
+//! A call may take long, and may block its thread: the program answers its coordinator's
+//! health checks meanwhile, and one that does not is taken to hang, given no work and,
+//! in Kubernetes, restarted. For that it needs tokio's runtime of several threads, as
+//! `#[tokio::main]` is; one of a single thread (`flavor = "current_thread"`) answers
+//! nothing while a call blocks.
+//!
 //! It ends when it is told to, never when its input does: a container's is empty
 //! from the start. The host that launches a child ends one so too, by the signal
 //! that follows.
@@ -45,7 +51,7 @@ use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::{Deadline, cpb};
 use angzarr_embedded::v1::ComponentDescriptor;
 use angzarr_embedded::{BoxFuture, Logic, Register, Registry, TimeLimit, Upcaster};
-use angzarr_embedded_host::{TokioSpawn, TokioTime};
+use angzarr_embedded_host::{MayBlock, TokioSpawn, TokioTime};
 use angzarr_proto_component::v1::command_handler_service_server::CommandHandlerServiceServer;
 use angzarr_proto_component::v1::component_service_server::ComponentServiceServer;
 use angzarr_proto_component::v1::policy_service_server::PolicyServiceServer;
@@ -136,21 +142,26 @@ impl Component {
         let server =
             Server::builder(spawn, time).add_service(ComponentServiceServer::new(describes));
         let server = match self.does {
-            Does::Upcasts(upcaster) => server.add_service(UpcasterServiceServer::new(
-                upcaster_service_grpc::Server(upcaster),
-            )),
-            Does::Logic(Logic::Aggregate(service)) => server.add_service(
-                CommandHandlerServiceServer::new(command_handler_service_grpc::Server(service)),
-            ),
-            Does::Logic(Logic::Policy(service)) => server.add_service(PolicyServiceServer::new(
-                policy_service_grpc::Server(service),
-            )),
-            Does::Logic(Logic::Projector(service)) => server.add_service(
-                ProjectorServiceServer::new(projector_service_grpc::Server(service)),
-            ),
-            Does::Logic(Logic::Reactor(service)) => server.add_service(ReactorServiceServer::new(
-                reactor_service_grpc::Server(service),
-            )),
+            Does::Upcasts(upcaster) => {
+                let service = upcaster_service_grpc::Server(upcaster);
+                server.add_service(MayBlock(UpcasterServiceServer::new(service)))
+            }
+            Does::Logic(Logic::Aggregate(service)) => {
+                let service = command_handler_service_grpc::Server(service);
+                server.add_service(MayBlock(CommandHandlerServiceServer::new(service)))
+            }
+            Does::Logic(Logic::Policy(service)) => {
+                let service = policy_service_grpc::Server(service);
+                server.add_service(MayBlock(PolicyServiceServer::new(service)))
+            }
+            Does::Logic(Logic::Projector(service)) => {
+                let service = projector_service_grpc::Server(service);
+                server.add_service(MayBlock(ProjectorServiceServer::new(service)))
+            }
+            Does::Logic(Logic::Reactor(service)) => {
+                let service = reactor_service_grpc::Server(service);
+                server.add_service(MayBlock(ReactorServiceServer::new(service)))
+            }
         };
         let running = server.listen(listener).bind().await;
         let running = running.map_err(ServeError::Listen)?;
