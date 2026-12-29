@@ -99,6 +99,11 @@
 //!   ([`REASON`]) and its code and args ([`ERROR`]). It says who holds a store
 //!   whose write hangs, and whether a restart is needed.
 //!
+//! - what waits for the handlers of a store, which their measures tell, could not be read
+//!   (MANAGE-MEASURE-003): at warn under [`STORE`], once until a read has succeeded, naming
+//!   the store, by the host's name for it ([`STORE_NAME`]), and its failure: its code
+//!   ([`REASON`]) and its code and args ([`ERROR`]).
+//!
 //! - a snapshot too large for the store, left out of the write of its events
 //!   (ruling 271): at warn under [`STORE`], naming the stream ([`STREAM`]) and
 //!   the store's refusal: its code ([`REASON`]) and its code and args
@@ -1036,6 +1041,19 @@ pub(crate) fn store_in_trouble(
         error = %failure,
         "{}",
         trouble.text(),
+    );
+}
+
+/// The store that the host names `store` cannot be read, for `failure`, for what the
+/// measures tell of its handlers, at warn under [`STORE`]: told once until it can.
+pub(crate) fn measures_unread(store: &str, failure: &StoreError) {
+    tracing::warn!(
+        target: STORE,
+        parent: None,
+        store = %store,
+        reason = %failure.code(),
+        error = %failure,
+        "the measures of what waits for the handlers cannot be read: the last ones are told for an hour",
     );
 }
 

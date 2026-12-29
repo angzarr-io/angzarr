@@ -5,10 +5,12 @@
 //! The clock is tokio's, stopped; a target is away until the test says otherwise.
 
 use super::direct_tests::{does, Does, Live, Rule, World, GONE, HOUR, POLICY};
-use crate::angzarr_router::error::Code;
+use crate::angzarr_router::error::{Code, CodedError};
+use crate::event_handler::EventHandler;
 use crate::toys::{at, command_id, cover, sref};
 use crate::v1::Cover;
 use crate::{StoreError, Suspension};
+use angzarr_bus::event_hub::{Handler, StreamKey};
 use angzarr_ports::{Cause, Suspended};
 use angzarr_proto_transport_distributed::v1::CatchUpOutcome;
 use std::time::Duration;
@@ -248,4 +250,41 @@ async fn an_alert_of_a_position_that_could_not_be_read_ends_too() {
     assert!(world.alerts() > 0);
     assert_eq!(world.stands_at(1), 2);
     assert_eq!(released(&world), [0], "the one that it stood at");
+}
+
+/// Why (BUS-AWAY-002): the position could not be read for a moment, which the host hears of
+/// as of any failure, and no alert is raised. An end of what nobody was alerted to would
+/// have people look for an alert that there never was.
+// @spec BUS-AWAY-002
+#[tokio::test(start_paused = true)]
+async fn a_moments_failure_that_raised_no_alert_ends_in_silence_too() {
+    let world = World::usual([to_its_stock()]);
+    world.records("order", 1, 9).await;
+    let live = world.started().await;
+    let unread = StoreError::transient(Cause::new("test-away", []));
+    world.store.fail_read_with(2, unread);
+    world.records("order", 1, 10).await;
+    live.quiet().await;
+    tokio::time::sleep(HOUR).await;
+    assert_eq!(world.reports.failed().len(), 1, "the host heard of it");
+    assert_eq!(world.stands_at(1), 2);
+    assert_eq!((world.alerts(), released(&world)), (0, Vec::new()));
+}
+
+/// Why (BUS-AWAY-002): another copy may handle what this one was alerted to while it could
+/// not read where it stands. Nothing is left on the stream, so no later event ends the wait:
+/// it is over as soon as the hub finds that. Where an event waits still, it is not.
+// @spec BUS-AWAY-002
+#[tokio::test(start_paused = true)]
+async fn an_alert_ends_when_the_stream_is_found_with_nothing_left_to_handle() {
+    let world = World::usual([to_its_stock()]);
+    let away = CodedError::new(Code::Unavailable, "test-away", []);
+    let order = StreamKey::try_from(&cover("order", 1)).expect("a stream");
+    for (waits, told) in [(true, vec![]), (false, vec![1])] {
+        let handler = EventHandler::all(&world.kernel, &world.store).remove(0);
+        let handler = handler.telling(world.reports.told());
+        handler.held(&order, None, &away, 100);
+        handler.stands(&order, 2, waits);
+        assert_eq!(released(&world), told, "waits: {waits}");
+    }
 }

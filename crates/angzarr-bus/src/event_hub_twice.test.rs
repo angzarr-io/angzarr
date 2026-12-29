@@ -137,6 +137,55 @@ fn a_message_that_was_given_back_is_not_told_of_when_it_comes_again() {
     }
 }
 
+/// Why (R5, C-2489): the stream's next events wait behind the one whose target is away, and
+/// their messages are given back as they come. The hub's own try handles them all, and then
+/// each comes again, as it was asked to.
+// @spec MANAGE-MEASURE-004, BUS-FEED-003
+#[test]
+fn a_message_given_back_because_its_stream_waits_is_not_told_of_when_it_comes_again() {
+    let mut world = World::new();
+    let broker = Broker::new(&world.disk);
+    let hub = world.start_fed(1);
+    let _attached = world.attach(&hub, &broker);
+    world.disk.commit(1, 1);
+    world.ledger.next_on(1, Does::Away("away"));
+    broker.publish_whole(1, 0);
+    world.run();
+    world.disk.commit(1, 1);
+    let next = broker.publish_whole(1, 1);
+    world.run();
+    world.pass(Duration::from_secs(1));
+    assert_eq!(world.disk.position(1), 2, "the hub's own try");
+    for message in [0, next] {
+        broker.bring_again(message);
+        world.run();
+    }
+    assert_eq!(broker.unanswered(), []);
+    assert_eq!(world.ledger.skipped(1), NONE);
+}
+
+/// Why (R5, C-2489): a copy that cannot be read says nothing of its event, so it is asked
+/// for again. That the event was read and handled meanwhile makes it no message too many.
+// @spec MANAGE-MEASURE-004, BUS-FEED-003
+#[test]
+fn an_unreadable_copy_that_was_given_back_is_not_told_of_when_it_comes_again() {
+    let mut world = World::new();
+    let broker = Broker::new(&world.disk);
+    let hub = world.start_fed(1);
+    let _attached = world.attach(&hub, &broker);
+    world.disk.commit(1, 2);
+    let damaged = broker.publish_damaged(1, 0);
+    world.run();
+    assert_eq!(broker.answers(), [(damaged, LATER)]);
+    broker.publish_whole(1, 1);
+    world.run();
+    assert_eq!(world.disk.position(1), 2);
+    broker.bring_again(damaged);
+    world.run();
+    assert_eq!(broker.unanswered(), []);
+    assert_eq!(world.ledger.skipped(1), NONE);
+}
+
 /// Why (R5, C-2489): the same for a dead letter that a person puts back and a stream that
 /// he resumes: his act has the event handled, and its message is still under way.
 // @spec MANAGE-MEASURE-004, BUS-FEED-003

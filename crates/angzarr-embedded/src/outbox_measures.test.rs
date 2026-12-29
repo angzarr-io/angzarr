@@ -17,6 +17,7 @@ use tokio::sync::oneshot;
 use crate::event_handler::tests::{bug, Clock, Scripted, View, World, PROJECTOR};
 use crate::event_handlers::tests::busy;
 use crate::event_handlers::EventHandlers;
+use crate::testing::Logged;
 use crate::toys::prelude::*;
 use crate::toys::{registry, Named};
 use angzarr_ports::memory::MemoryStore;
@@ -25,16 +26,23 @@ use angzarr_ports::memory::MemoryStore;
 const DAY: i64 = 86_400;
 
 /// Tokio's clock for what is waited for, and one that the test sets for what is
-/// recorded: it stands at two hours after the epoch.
-struct Set(AtomicI64);
+/// recorded, and for how long ago a read was: it stands at two hours after the epoch.
+struct Set(AtomicI64, AtomicI64);
 
 impl Set {
     fn new() -> Arc<Set> {
-        Arc::new(Set(AtomicI64::new(7_200)))
+        Arc::new(Set(AtomicI64::new(7_200), AtomicI64::new(0)))
     }
 
+    /// It is set.
     fn to(&self, seconds: i64) {
         self.0.store(seconds, Ordering::SeqCst);
+    }
+
+    /// So long passes.
+    fn passes(&self, seconds: i64) {
+        self.0.fetch_add(seconds, Ordering::SeqCst);
+        self.1.fetch_add(seconds, Ordering::SeqCst);
     }
 }
 
@@ -52,7 +60,7 @@ impl crate::Time for Set {
     }
 
     fn steady(&self) -> Duration {
-        Duration::ZERO
+        Duration::from_secs(self.1.load(Ordering::SeqCst).unsigned_abs())
     }
 }
 
@@ -237,6 +245,87 @@ async fn a_read_that_fails_leaves_the_numbers_as_they_are() {
     assert_eq!(app.told().await, [waits(3, 7_199, (0, 0))]);
     settled().await;
     assert_eq!(app.recorder.waits(), [waits(4, 7_199, (0, 0))]);
+}
+
+/// How often the log says that the measures cannot be read, and for what each time.
+fn told_unread(logged: &Logged) -> Vec<String> {
+    let lines = logged.of(crate::log::STORE).into_iter();
+    let unread = lines.filter(|line| {
+        line.field("message")
+            .is_some_and(|m| m.contains("measures"))
+    });
+    let reasons = unread.map(|line| line.field("error").unwrap_or_default().to_string());
+    reasons.collect()
+}
+
+/// Why (the review's MUST): nothing waited when the store was read last, and no read has
+/// succeeded since. A 0 that goes on for days says that all is well while events pile up;
+/// a gap in the series raises the alarm that a 0 keeps silent. The log says why, once and
+/// not at each collection, and again only after a read that succeeded.
+// @spec MANAGE-MEASURE-003
+#[tokio::test(start_paused = true)]
+async fn numbers_that_could_not_be_read_again_for_an_hour_are_told_no_more() {
+    let logged = Logged::new();
+    let _here = tracing::dispatcher::set_default(&logged.dispatch());
+    let view = Scripted::default();
+    let app = Collected::projecting(&view);
+    app.recorded(1).await;
+    let (store, handlers) = faulted(&app).await;
+    handlers.quiet().await;
+    assert_eq!(app.told().await, [waits(0, 0, (0, 0))]);
+    settled().await;
+    let _gate = busy(&view);
+    app.world.commit(2).await;
+    for round in 1..=2 {
+        store.fail_outbox_reads(1_000);
+        for _ in 1..=60 {
+            app.clock.passes(60);
+            assert_eq!(app.recorder.waits().len(), 1, "an hour old at most");
+            settled().await;
+        }
+        for _ in 0..20 {
+            app.clock.passes(60);
+            assert_eq!(app.recorder.waits(), [], "neither a 0 nor what was");
+            settled().await;
+        }
+        assert_eq!(told_unread(&logged).len(), round);
+        store.fail_outbox_reads(0);
+        assert_eq!(app.told().await[0].entries, 1, "the store is well again");
+        settled().await;
+    }
+}
+
+/// Why (the review's MUST): a connection may die without a word, and the read with it. The
+/// numbers would stand still until a restart, though the store is well again; and where
+/// nobody collects, nobody misses it, so no clock is waited on for it.
+// @spec MANAGE-MEASURE-003
+#[tokio::test(start_paused = true)]
+async fn a_read_that_never_comes_back_is_given_up_after_a_minute() {
+    let logged = Logged::new();
+    let _here = tracing::dispatcher::set_default(&logged.dispatch());
+    let view = Scripted::default();
+    let app = Collected::projecting(&view);
+    app.recorded(1).await;
+    let _gate = busy(&view);
+    let (store, _handlers) = faulted(&app).await;
+    assert_eq!(app.told().await[0].entries, 1);
+    settled().await;
+    app.world.commit(2).await;
+    let before = store.backlogs();
+    store.hold_outbox_read(std::future::pending());
+    app.recorder.waits();
+    settled().await;
+    for (after, reads) in [(59, 1), (1, 2)] {
+        app.clock.passes(after);
+        assert_eq!(app.recorder.waits()[0].entries, 1);
+        settled().await;
+        assert_eq!(store.backlogs() - before, reads, "after {after} more");
+    }
+    assert_eq!(app.recorder.waits()[0].entries, 2);
+    let [told] = &told_unread(&logged)[..] else {
+        panic!("told once");
+    };
+    assert!(told.contains("angzarr-embedded-measures-overdue"), "{told}");
 }
 
 /// Why (C-2486): the read passes over every entry. An application that nobody measures,

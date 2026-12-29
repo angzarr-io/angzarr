@@ -148,8 +148,9 @@ pub trait Metrics: MaybeSend + MaybeSync {
 pub trait OutboxWaits: MaybeSend + MaybeSync {
     /// What was read of the store last, one for each handler, the ages as of now; and it
     /// is read again, for the next to ask. Never waits: a store that does not answer holds
-    /// up no other measure. Nothing until the first read has come back, and none once the
-    /// runtime has stopped.
+    /// up no other measure. Nothing until the first read has come back, none once the
+    /// runtime has stopped, and none once the last read is too old to be believed: a
+    /// series that ends says that nobody knows, where a 0 says that nothing waits.
     fn now(&self) -> Vec<OutboxWait>;
 }
 

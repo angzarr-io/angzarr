@@ -501,6 +501,7 @@ pub(crate) struct Ledger {
     waited: Mutex<Vec<(Cover, bool)>>,
     held: Mutex<Vec<(Option<u64>, String, u32)>>,
     skipped: Mutex<Vec<(Cover, u64)>>,
+    stands: Mutex<Vec<(Cover, u64, bool)>>,
     seen: Mutex<Vec<(Vec<u8>, Seen)>>,
     script: Mutex<BTreeMap<Vec<u8>, VecDeque<Does>>>,
     paused: Mutex<BTreeSet<Vec<u8>>>,
@@ -540,6 +541,7 @@ impl Ledger {
             waited: Mutex::default(),
             held: Mutex::default(),
             skipped: Mutex::default(),
+            stands: Mutex::default(),
             seen: Mutex::default(),
             script: Mutex::default(),
             paused: Mutex::default(),
@@ -623,6 +625,14 @@ impl Ledger {
         let skipped = locked(&self.skipped);
         let of = skipped.iter().filter(|(stream, _)| *stream == ledger(root));
         of.map(|(_, sequence)| *sequence).collect()
+    }
+
+    /// The last that it was told of where it stands on the ledger of `root`, and whether
+    /// an event waits there.
+    pub(crate) fn stands(&self, root: u8) -> Option<(u64, bool)> {
+        let stands = locked(&self.stands);
+        let mut of = stands.iter().filter(|(of, ..)| *of == ledger(root));
+        of.next_back().map(|(_, next, waits)| (*next, *waits))
     }
 
     /// This happened to `stream` now.
@@ -818,6 +828,10 @@ impl Handler for Ledger {
 
     fn held(&self, _: &StreamKey, next: Option<u64>, error: &CodedError, failures: u32) {
         locked(&self.held).push((next, error.key.clone(), failures));
+    }
+
+    fn stands(&self, stream: &StreamKey, next: u64, waits: bool) {
+        locked(&self.stands).push((stream.cover().clone(), next, waits));
     }
 
     fn skipped(&self, stream: &StreamKey, sequences: &[u64]) {

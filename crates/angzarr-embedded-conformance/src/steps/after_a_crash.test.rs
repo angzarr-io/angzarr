@@ -4,7 +4,7 @@
 
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
-use std::task::{Context, Waker};
+use std::task::Poll;
 use std::time::Duration;
 
 use angzarr_embedded::v1::Cover;
@@ -15,8 +15,8 @@ use crate::tests::handler_failure::handed_to;
 use crate::tests::hold::Hold;
 use crate::tests::hosted::until;
 use crate::tests::on_tasks::{
-    clock, crash, fails_with, follows, forgets, given_since, is_run, of_the_stream, quiet, records,
-    sequences_in, speaks_of, starts_again, starts_by_commits,
+    block_on, clock, crash, fails_with, follows, forgets, given_since, is_run, of_the_stream,
+    quiet, records, sequences_in, speaks_of, starts_again, starts_by_commits,
 };
 use crate::tests::policies::{reaction, reacts, Header};
 use crate::tests::policy::{internal, locked, Root};
@@ -230,8 +230,8 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             // One that sleeps throughout: the last of the others may be done between the
             // look at the clock and its move, which is for sleepers alone.
             let mut sleeps = angzarr_embedded::Time::sleep(&*clock, Duration::MAX / 2);
-            let begun = (sleeps.as_mut()).poll(&mut Context::from_waker(Waker::noop()));
-            assert!(begun.is_pending());
+            let begins = std::future::poll_fn(|cx| Poll::Ready(sleeps.as_mut().poll(cx)));
+            assert!(block_on(w, "the sleep's start", begins).is_pending());
             until("each has its stock", || {
                 // At work, none of them waits for the clock.
                 if clock.wakes().len() > 1 {

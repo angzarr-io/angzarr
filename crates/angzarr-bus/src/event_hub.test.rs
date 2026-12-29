@@ -756,3 +756,29 @@ fn the_fixtures_events_are_dense_from_zero() {
     ));
     assert_eq!(read.expect("read").pages, [event(0), event(1)]);
 }
+
+/// Why (BUS-AWAY-002): another copy handled the event while this one could not read where
+/// it stands. Told of a position alone, the handler's host could not know whether an event
+/// waits there still, and an alert would stay open on a stream that owes nothing.
+// @spec BUS-AWAY-002
+#[test]
+fn a_stream_with_nothing_left_is_told_of_as_one_where_nothing_waits() {
+    let mut world = World::new();
+    let hub = world.start_fed(1);
+    world.disk.commit(1, 1);
+    world.disk.hide_positions(1);
+    tell(&hub, 1, 1);
+    world.run();
+    assert_eq!(world.ledger.stands(1), None, "nobody knows");
+    world.disk.put(1, 1);
+    world.pass(SECOND);
+    assert_eq!(world.ledger.stands(1), Some((1, false)));
+    world.disk.commit(1, 1);
+    let gate = world.ledger.waits_on(1);
+    tell(&hub, 1, 2);
+    world.run();
+    assert_eq!(world.ledger.stands(1), Some((1, true)), "an event waits");
+    drop(gate);
+    world.run();
+    assert_eq!(world.disk.position(1), 2);
+}

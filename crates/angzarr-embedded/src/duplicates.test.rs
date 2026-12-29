@@ -56,6 +56,33 @@ async fn work_that_another_copy_was_faster_with_is_told_of_by_the_slower() {
     }
 }
 
+/// Why (R4, C-2488): the handler's position was put back while its logic ran, by a person or
+/// a store that was restored. The work is lost and done again, but no other copy did it:
+/// told of as a duplicate, it would have an operator look for copies that collide.
+// @spec MANAGE-MEASURE-004
+#[tokio::test(start_paused = true)]
+async fn work_that_is_lost_with_no_other_copy_having_done_it_is_no_duplicate() {
+    let recorder = Arc::new(Recorder::new());
+    let (view, metrics) = (Scripted::default(), Arc::clone(&recorder));
+    let world = World::projecting_so(&view, |set| set.metrics(metrics));
+    let handlers = world.running().await;
+    world.commit(1).await;
+    world.commit(2).await;
+    handlers.quiet().await;
+    let gate = busy(&view);
+    world.commit(3).await;
+    settled().await;
+    assert_eq!(view.handed(), [0, 1, 2]);
+    let stream = key();
+    let marked = crate::testing::mark(&*world.store, PROJECTOR, stream.at(), 1);
+    marked.await.expect("put back");
+    view.0.lock().unwrap().busy = None;
+    gate.notify_one();
+    handlers.quiet().await;
+    assert_eq!(view.handed(), [0, 1, 2, 1, 2]);
+    assert_eq!(twice(&recorder, PROJECTOR), (0, 0));
+}
+
 /// A broker of the account's events: the head that each message tells of.
 struct Broker(tokio::sync::Mutex<mpsc::UnboundedReceiver<u64>>);
 

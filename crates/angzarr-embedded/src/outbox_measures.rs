@@ -4,8 +4,14 @@
 //! each collection is told what was read last, and has it read again for the next
 //! ([`OutboxWaits::now`]). The numbers are a collection old at most, the ages as of now;
 //! where nobody collects, nothing is read. The reading is one task on the host's
-//! executor, one read at a time: whoever asks meanwhile asks together for one more. A
-//! read that fails leaves the numbers as they are, and the ages go on.
+//! executor, one read at a time: whoever asks meanwhile asks together for one more.
+//!
+//! A read that fails leaves the numbers as they are, and the ages go on, until they were
+//! read more than an hour ago ([`KEPT`]): nothing is told then, for a 0 that nobody can
+//! vouch for says that all is well. A read that has not come back after a minute
+//! ([`LIMIT`]) has failed: the next collection finds it so, and has the store read anew.
+//! No clock is waited on for either. The log is told of the first failure, and of no
+//! other until a read has succeeded.
 
 use std::pin::pin;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,22 +20,78 @@ use std::time::Duration;
 
 use angzarr_bus::StopHandle;
 use angzarr_ports::metrics::{Metrics, OutboxWait, OutboxWaits};
-use angzarr_ports::{Backlog, EventStore, Spawn, Time, Timestamp};
-use futures_util::future::select;
+use angzarr_ports::{Backlog, Cause, EventStore, Spawn, StoreError, Time, Timestamp};
+use coded_diagnostic::{code, Diagnostic};
+use futures_util::future::{select, Either};
 use futures_util::task::AtomicWaker;
+
+use super::log;
+
+/// How long after they were read the numbers are told: as long as a store may be out of
+/// reach and what waits be known all the same (C-2485).
+const KEPT: Duration = Duration::from_secs(60 * 60);
+/// How long a read may take.
+const LIMIT: Duration = Duration::from_secs(60);
+
+/// A read of what waits that did not come back in time.
+#[derive(Debug)]
+pub(crate) struct MeasuresOverdue;
+
+impl std::fmt::Display for MeasuresOverdue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        coded_diagnostic::display(self, f)
+    }
+}
+
+impl Diagnostic for MeasuresOverdue {
+    fn code(&self) -> &str {
+        code!("measures-overdue")
+    }
+
+    fn args(&self) -> Vec<(&str, coded_diagnostic::Arg)> {
+        Vec::new()
+    }
+}
 
 /// The numbers read last, and whether they are to be read again.
 struct Read {
-    /// None until the first read has come back, and once there are no more.
-    last: Mutex<Vec<Backlog>>,
+    /// With when they were read; none until the first read has come back, and once there
+    /// are no more.
+    last: Mutex<Option<(Duration, Vec<Backlog>)>>,
     asked: AtomicBool,
     reader: AtomicWaker,
     time: Arc<dyn Time>,
 }
 
 impl Read {
-    fn last(&self) -> MutexGuard<'_, Vec<Backlog>> {
+    fn last(&self) -> MutexGuard<'_, Option<(Duration, Vec<Backlog>)>> {
         self.last.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The numbers, unless they were read too long ago.
+    fn kept(&self) -> Vec<Backlog> {
+        let last = self.last();
+        let kept = (last.as_ref()).filter(|(read, _)| self.since(*read) <= KEPT);
+        kept.map(|(_, backlogs)| backlogs.clone())
+            .unwrap_or_default()
+    }
+
+    fn since(&self, then: Duration) -> Duration {
+        self.time.steady().saturating_sub(then)
+    }
+
+    /// Wait until somebody asks, [`LIMIT`] after `begun` or later: that is still to be
+    /// answered, by the next read.
+    async fn overdue(&self, begun: Duration) {
+        std::future::poll_fn(|cx| {
+            self.reader.register(cx.waker());
+            let asked = self.asked.load(Ordering::Acquire);
+            match asked && self.since(begun) >= LIMIT {
+                true => std::task::Poll::Ready(()),
+                false => std::task::Poll::Pending,
+            }
+        })
+        .await;
     }
 
     /// Wait until somebody asks; what was asked before is one ask.
@@ -47,7 +109,7 @@ impl Read {
 
 impl OutboxWaits for Read {
     fn now(&self) -> Vec<OutboxWait> {
-        let last = self.last().clone();
+        let last = self.kept();
         self.asked.store(true, Ordering::Release);
         self.reader.wake();
         let now = self.time.now();
@@ -86,10 +148,31 @@ impl<S: EventStore> Reading<S> {
     /// Read each time it is asked for, for ever.
     async fn goes_on(&self) {
         let names: Vec<&str> = self.handlers.iter().map(String::as_str).collect();
+        let read = &self.end.read;
+        let mut fails = false;
         loop {
-            self.end.read.asked().await;
-            if let Ok(backlogs) = self.store.backlog(&names).await {
-                *self.end.read.last() = backlogs;
+            read.asked().await;
+            let failed = self.reads(&names).await.err();
+            if let Some(failure) = failed.as_ref().filter(|_| !fails) {
+                log::measures_unread(self.store.name(), failure);
+            }
+            fails = failed.is_some();
+        }
+    }
+
+    /// The numbers read once. Who asks meanwhile asks for the next.
+    async fn reads(&self, names: &[&str]) -> Result<(), StoreError> {
+        let read = &self.end.read;
+        let begun = read.time.steady();
+        let backlogs = pin!(self.store.backlog(names));
+        match select(backlogs, pin!(read.overdue(begun))).await {
+            Either::Left((backlogs, _)) => {
+                *read.last() = Some((read.time.steady(), backlogs?));
+                Ok(())
+            }
+            Either::Right(_) => {
+                let cause = Cause::new(MeasuresOverdue.code(), []);
+                Err(StoreError::transient(cause))
             }
         }
     }
@@ -103,7 +186,7 @@ struct End {
 
 impl Drop for End {
     fn drop(&mut self) {
-        self.read.last().clear();
+        *self.read.last() = None;
         self.ended.fire();
     }
 }

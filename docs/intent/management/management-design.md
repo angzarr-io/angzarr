@@ -33,7 +33,7 @@ The first two cost the same however long the history is.
 **Measures.** Without being asked, angzarr reports how long commands and facts take, by aggregate, type and outcome; how long a handler takes with an event, by handler and outcome, each try by itself; and
 whether a handler is suspended. No root is in a measure, since each would make a series of its own; for the same reason every type that nobody declared is the one label `_OTHER`, never what its sender wrote. For each handler there are two pairs more. The first says how many events wait for it in the outbox, and how old the oldest is: work still to be done, which happens by itself. The second says how many dead letters it has, and how old the oldest
 is: what has failed and needs someone. An event is in one of them, never in both, so what waits behind a dead letter is counted in the first. All of these go out through [OpenTelemetry](../../prior-art.md#opentelemetry), on the meter that the platform hands in.
-A collection is given the numbers read last, so it never waits for the store, and where nobody collects nothing is read. Each copy of a program reports the whole: take the highest, not the sum.
+A collection is given the numbers read last, so it never waits for the store, and where nobody collects nothing is read. A store that cannot be read is told of in the log, once; the last numbers are reported for an hour more, and then none until it can be read `[proposed]`: a gap says that nobody knows, where a 0 would say that all is well. So collect at least once an hour. Each copy of a program reports the whole: take the highest, not the sum.
 The limit: what was recorded before a handler was added, or before the release that brought the outbox, is in neither. Nobody sees that such a quiet stream waits, short of a backfill.
 
 | The measure | What it says of a handler |
@@ -42,6 +42,8 @@ The limit: what was recorded before a handler was added, or before the release t
 | `angzarr.dead_letters.entries`, `angzarr.dead_letters.oldest_age` `[proposed]` | what it failed on |
 | `angzarr.event.duplicates`, by `outcome` | how many events came to it twice: `skipped`, nothing was done for them; `discarded`, its logic ran and another copy was first |
 | `angzarr.handler.suspended` | whether it is suspended |
+
+`skipped` also counts an event whose first message comes after the handler has read the event from the store, because a later one came first. With several copies of a handler that is normal, and nothing can tell it from a repeat. So watch how the number changes, not that it is above 0.
 
 Every component's coordinator follows the stream of shreds. There it is looked at, replayed and backfilled like a handler *(planned)*.
 
