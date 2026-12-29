@@ -729,23 +729,72 @@ async fn a_save_wakes_the_handler_and_brings_its_event() {
     assert!(!store.ran(At::Read), "the event was at hand");
 }
 
-/// Ruling 737. Why: whoever saved an event may be gone before the answer, or never have
-/// it, or be another program. Nobody then wakes the handler, and the event must still
-/// reach it, once and before the next: with that one, or at the next start.
+/// Why: a save, or a delete, may have landed though its answer was lost, and its retry
+/// saves nothing. A handler that nobody woke would stand still in a program that runs,
+/// until that stream's next event. It looks for itself, once the store answers again,
+/// at that stream alone.
 #[tokio::test(start_paused = true)]
-async fn an_event_whose_save_nobody_had_the_answer_of_comes_with_the_next_or_at_a_start() {
-    for starts_again in [false, true] {
+async fn a_save_or_delete_that_nobody_knows_the_outcome_of_has_its_handlers_look() {
+    for (lands, deletes) in [(true, false), (false, false), (true, true)] {
         let view = Scripted::default();
         let world = World::projecting(&view);
         let store = Arc::new(FaultyStore::new(Arc::clone(&world.store)));
         let handlers = world.running_over(&store).await;
         handlers.quiet().await;
-        store.fail([Fault::LandsThenFails]);
-        let handled = (world.kernel).handle::<Account, _>(&*store, crate::toys::nth(1), at(1));
-        handled.await.expect_err("nobody knows whether it landed");
+        // Nobody told of this one, which came after the start.
+        left(&world, &cover("account", 2), 1, &[PROJECTOR]).await;
+        if deletes {
+            world.commit(1).await;
+        }
+        handlers.quiet().await;
+        let before = view.handed().len();
+
+        // The store is still away as they look for the first time.
+        let (away, meets) = (
+            Arc::clone(&store),
+            if deletes { At::Purge } else { At::Write },
+        );
+        store.before(meets, move |_| {
+            away.fail([match lands {
+                true => Fault::LandsThenFails,
+                false => Fault::Unavailable,
+            }]);
+            away.fail_read(1);
+        });
+        if deletes {
+            let (stream, request) = (account(), another_id());
+            let stream = crate::toys::sref(&stream);
+            let purged = (world.kernel).purge(&*store, stream, 1, &request, at(1));
+            purged.await.expect_err("nobody knows");
+        } else {
+            let first = crate::toys::nth(1);
+            let handled = (world.kernel).handle::<Account, _>(&*store, first, at(1));
+            handled.await.expect_err("nobody knows");
+        }
+        handlers.quiet().await;
+        assert_eq!(view.handed().len() - before, usize::from(lands));
+        let left = waits_for(&world, PROJECTOR, &account()).await;
+        assert!(left.is_empty(), "{left:?}");
+        assert_eq!(
+            waits_for(&world, PROJECTOR, &cover("account", 2)).await,
+            [0]
+        );
+    }
+}
+
+/// Ruling 737. Why: an event may be saved here by nobody who runs these handlers, another
+/// program or an import. Nobody then wakes them, and the event must still reach them,
+/// once and before the next: with that one, or at the next start.
+#[tokio::test(start_paused = true)]
+async fn an_event_saved_beside_the_kernel_comes_with_the_next_or_at_a_start() {
+    for starts_again in [false, true] {
+        let view = Scripted::default();
+        let world = World::projecting(&view);
+        let handlers = world.running().await;
+        handlers.quiet().await;
+        left(&world, &account(), 1, &[PROJECTOR]).await;
         handlers.quiet().await;
         assert!(view.handed().is_empty(), "nobody is woken");
-        assert_eq!(waits_for(&world, PROJECTOR, &account()).await, [0]);
 
         if starts_again {
             handlers.shutdown(Duration::ZERO).await;
@@ -754,7 +803,7 @@ async fn an_event_whose_save_nobody_had_the_answer_of_comes_with_the_next_or_at_
             assert_eq!(view.handed(), [0]);
             continue;
         }
-        world.commit(2).await;
+        one_more(&world, &account()).await;
         handlers.quiet().await;
         assert_eq!(view.handed(), [0, 1]);
     }

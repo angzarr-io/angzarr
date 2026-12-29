@@ -645,6 +645,7 @@ async fn a_writer_that_stops_holds_no_other_up() {
     let settings = Settings {
         idle_timeout: SignedDuration::from_millis(200),
         lock_timeout: SignedDuration::from_secs(60),
+        ..Settings::default()
     };
     let paused = database.open_with(1, settings).await;
     let mut holder = database.connect().await;

@@ -296,7 +296,8 @@ impl EventHandlers {
     /// waits there for it, and from here on what a call of `kernel` saves there. `kernel`'s memory knows of
     /// them, so a call on it that names a handler reaches it here. The registry
     /// is one that is [`admitted`](Self::admitted): a handler of another
-    /// application's events would hear of none.
+    /// application's events would hear of none. Once for each memory: of two sets of
+    /// handlers on one, a save wakes the later alone.
     pub fn start<S>(kernel: &Kernel, store: &Arc<S>, on: &OnTasks<'_>) -> EventHandlers
     where
         S: Store + Purge + DeadLetterStore + 'static,

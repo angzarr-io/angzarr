@@ -366,7 +366,8 @@ so no start tells a handler of the other. Several copies need a store server
 *(planned)*. A SQLite file has one copy at a time `[proposed]`: a second one that starts takes up what the first is at work on, and though only one of them saves it, a reactor may act twice.
 
 **The limits:**
-- **A save whose answer nobody has** `[proposed]`: its caller left while the store was at it, or the connection broke. If it landed, its entries are there but nobody was woken, a delete's likewise. The handler has it with the stream's next event, or at the next start; a running program does not look again.
+- **A save or delete whose outcome nobody knows**, because the store failed or fell silent meanwhile: each handler here that follows the stream looks at that stream alone, as soon as the store answers again `[proposed]`. So what landed does not wait for the next event. Three cases still wait for it, or for the next start: the store finishes the save only after that look; the program stops; or a host without angzarr's own (`angzarr-embedded-host`) drops the call while the save is in hand. Angzarr's own finishes the save when its caller leaves, and wakes the handlers.
+- **An import, or a write by another program**, wakes nobody either.
 - **A delete, with several copies.** Another copy that has just read an event may still send it to the broker, after the delete. Handlers pass over it, but the broker has had the deleted content.
 - **A handler that is taken out** gets no new entries. Its old ones stay until their stream is deleted, and nobody reads them. If it comes back under its name, a start goes on with them.
 - **A new handler** has no entries for what was recorded before it. An old stream reaches it with its next event, or when an operator has it backfilled. The same holds for what an older copy

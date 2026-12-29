@@ -599,8 +599,8 @@ async fn a_delete_whose_answer_was_lost_is_done() {
 }
 
 /// Why: a store can delete the event's own stream, fail to say so, and be tried
-/// no more. Nobody is told that the event is gone, so it is tried again; but no letter
-/// of an event that is not there may be left, and the handler goes on from the delete.
+/// no more. The event is given up, but it is gone: no letter of an event that is
+/// not there may be left, and the handler goes on from the delete.
 #[tokio::test(start_paused = true)]
 async fn an_event_that_went_with_its_stream_leaves_no_letter() {
     let own = cover("order", 1);
@@ -615,7 +615,7 @@ async fn an_event_that_went_with_its_stream_leaves_no_letter() {
     live.quiet().await;
     assert!(is_gone(&world, &own));
     assert_eq!(world.letters(), []);
-    assert_eq!(world.asked(POLICY), [10, 10, GONE]);
+    assert_eq!(world.asked(POLICY), [10, GONE]);
     assert_eq!(world.stands_at(1), 2);
 }
 

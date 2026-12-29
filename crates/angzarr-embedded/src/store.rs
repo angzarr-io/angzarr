@@ -149,6 +149,26 @@ impl<'s, S> StorePort<'s, S> {
         }
     }
 
+    /// `outcome`, of a write to `stream` that is to be heard by `hearers`. If nobody can
+    /// say whether it landed, each that runs here looks for what follows its position on
+    /// that stream, as soon as the store answers.
+    fn known<T>(
+        &self,
+        stream: &Cover,
+        hearers: &[Hearer<'_>],
+        outcome: Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        let unknown = |error: &StoreError| matches!(error.first(), StoreError::Unavailable { .. });
+        if outcome.as_ref().is_err_and(unknown) {
+            let running = self.running.into_iter();
+            let running = running.flat_map(|all| hearers.iter().map(|one| all.on_tasks(one.name)));
+            for runs in running.flatten() {
+                runs.told(Touched::at(stream.clone(), 0));
+            }
+        }
+        outcome
+    }
+
     /// `stream`'s state as the cache holds it, if it keeps one, and the
     /// sequence of its stored snapshot.
     pub(crate) fn cached_state(&self, stream: &Cover) -> Option<(Snapshot, Option<u64>)> {
@@ -243,12 +263,13 @@ impl<S: Store> StorePort<'_, S> {
                 if due.is_some() && matches!(refused.first(), StoreError::TooLarge { .. }) =>
             {
                 let written = self.store.write(write(None)).instrument(step.clone());
-                let written = trace_steps::written(&step, written.await)?;
+                let written = trace_steps::written(&step, written.await);
+                let written = self.known(stream, &hearers, written)?;
                 log::snapshot_left_out(stream, &refused);
                 due = None;
                 written
             }
-            answered => trace_steps::written(&step, answered)?,
+            answered => self.known(stream, &hearers, trace_steps::written(&step, answered))?,
         };
         drop(step);
         let stored = due.map(Snapshot::plain_sequence).or(state.since);
@@ -288,7 +309,7 @@ impl<S: Store> StorePort<'_, S> {
         let hearers = self.following(at.aggregate);
         let removed = {
             let removed = pin!(self.store.purge(at, expected, meta, &hearers));
-            brought(trace.clone(), removed).await?
+            self.known(stream, &hearers, brought(trace.clone(), removed).await)?
         };
         self.forget_state(stream);
         if removed > 0 {
