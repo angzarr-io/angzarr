@@ -138,7 +138,7 @@ metadata:
 spec:
   selector:
     {{- include "angzarr.selector" $at | nindent 4 }}
-  # Not the management port, which deletes streams and asks nobody who they are.
+  # Not the management port, which is an operator's and asks nobody who they are.
   ports:
     - name: calls
       port: 50051

@@ -38,4 +38,9 @@ impl Receipts for DefaultReceipts {
         self.printer.print(ctx.key(), &receipt).await?;
         Ok(Outputs::new())
     }
+
+    async fn stream_deleted(&self, _ctx: &ReactorContext) -> Result<Outputs<ReceiptsSends>, Bug> {
+        // The receipt is on paper, and the customer has it.
+        Ok(Outputs::new())
+    }
 }

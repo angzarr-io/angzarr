@@ -5,6 +5,7 @@
 #
 #   scripts/deploy-shop.sh install <tag> nats|rabbitmq   new, with empty databases and an empty broker
 #   scripts/deploy-shop.sh upgrade   every pod replaced, as a release does
+#   scripts/deploy-shop.sh purging   the same, to the coordinator that deletes streams
 #   scripts/deploy-shop.sh logs      its pods, and what their coordinators and the updates of the databases say
 #   scripts/deploy-shop.sh remove
 set -euo pipefail
@@ -47,6 +48,9 @@ case "$1" in
         # Any value that is in every pod makes a release of all of them.
         "$helm" upgrade shop deploy/chart --namespace shop --reuse-values --set stopSeconds=15 --wait --timeout 180s
         ;;
+    purging)
+        "$helm" upgrade shop deploy/chart --namespace shop --reuse-values --set coordinator.purge=true --wait --timeout 180s
+        ;;
     logs)
         kubectl --namespace shop get pods
         for component in "${components[@]}"; do
@@ -62,7 +66,7 @@ case "$1" in
         kubectl delete --filename deploy/cluster/printer.yaml --ignore-not-found
         ;;
     *)
-        echo "$1 is none of install, upgrade, logs and remove" >&2
+        echo "$1 is none of install, upgrade, purging, logs and remove" >&2
         exit 2
         ;;
 esac

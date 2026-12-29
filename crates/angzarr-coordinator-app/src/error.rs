@@ -97,6 +97,8 @@ impl Diagnostic for Wrong {
 pub enum AppError {
     /// The program was asked for what it cannot do.
     Usage { argument: String },
+    /// An operator's call on the port of the calls.
+    OperatorsCall { call: &'static str },
     /// The database lacks migrations that this build has.
     MigrationsPending { pending: u64 },
     /// No connection to the broker has been made since the start.
@@ -165,6 +167,7 @@ impl Diagnostic for AppError {
     fn code(&self) -> &str {
         match self {
             AppError::Usage { .. } => code!("usage"),
+            AppError::OperatorsCall { .. } => code!("operators-call"),
             AppError::MigrationsPending { .. } => code!("migrations-pending"),
             AppError::BusNotConnected => code!("bus-not-connected"),
             AppError::Refused { what, .. } => match what {
@@ -181,6 +184,7 @@ impl Diagnostic for AppError {
     fn args(&self) -> Vec<(&str, Arg)> {
         match self {
             AppError::Usage { argument } => vec![("argument", argument.as_str().into())],
+            AppError::OperatorsCall { call } => vec![("call", (*call).into())],
             AppError::MigrationsPending { pending } => vec![("pending", (*pending).into())],
             AppError::ProjectorHandlesAll { component }
             | AppError::AggregateHandlesNone { component } => {

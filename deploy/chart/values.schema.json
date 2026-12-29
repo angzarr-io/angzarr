@@ -34,6 +34,7 @@
       "additionalProperties": false,
       "properties": {
         "image": { "type": "string", "minLength": 1 },
+        "purge": { "type": "boolean" },
         "tag": { "type": "string" },
         "env": { "type": "array", "items": { "type": "object", "required": ["name"] } },
         "resources": { "type": "object" }

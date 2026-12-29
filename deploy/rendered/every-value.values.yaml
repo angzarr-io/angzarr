@@ -29,6 +29,7 @@ resources:
   requests:
     cpu: "1"
 coordinator:
+  purge: true
   image: registry.example/coordinator
   tag: test
   env:

@@ -14,7 +14,7 @@ spec:
   selector:
     app.kubernetes.io/name: agg-order
     app.kubernetes.io/instance: shop
-  # Not the management port, which deletes streams and asks nobody who they are.
+  # Not the management port, which is an operator's and asks nobody who they are.
   ports:
     - name: calls
       port: 50051
@@ -36,7 +36,7 @@ spec:
   selector:
     app.kubernetes.io/name: agg-stock
     app.kubernetes.io/instance: shop
-  # Not the management port, which deletes streams and asks nobody who they are.
+  # Not the management port, which is an operator's and asks nobody who they are.
   ports:
     - name: calls
       port: 50051
@@ -58,7 +58,7 @@ spec:
   selector:
     app.kubernetes.io/name: policy-order-stock
     app.kubernetes.io/instance: shop
-  # Not the management port, which deletes streams and asks nobody who they are.
+  # Not the management port, which is an operator's and asks nobody who they are.
   ports:
     - name: calls
       port: 50051
@@ -80,7 +80,7 @@ spec:
   selector:
     app.kubernetes.io/name: projector-stock-reservations
     app.kubernetes.io/instance: shop
-  # Not the management port, which deletes streams and asks nobody who they are.
+  # Not the management port, which is an operator's and asks nobody who they are.
   ports:
     - name: calls
       port: 50051
@@ -102,7 +102,7 @@ spec:
   selector:
     app.kubernetes.io/name: reactor-order-receipt
     app.kubernetes.io/instance: shop
-  # Not the management port, which deletes streams and asks nobody who they are.
+  # Not the management port, which is an operator's and asks nobody who they are.
   ports:
     - name: calls
       port: 50051

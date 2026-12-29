@@ -14,7 +14,7 @@ spec:
   selector:
     app.kubernetes.io/name: agg-order
     app.kubernetes.io/instance: shop
-  # Not the management port, which deletes streams and asks nobody who they are.
+  # Not the management port, which is an operator's and asks nobody who they are.
   ports:
     - name: calls
       port: 50051
@@ -36,7 +36,7 @@ spec:
   selector:
     app.kubernetes.io/name: projector-order-list
     app.kubernetes.io/instance: shop
-  # Not the management port, which deletes streams and asks nobody who they are.
+  # Not the management port, which is an operator's and asks nobody who they are.
   ports:
     - name: calls
       port: 50051
@@ -58,7 +58,7 @@ spec:
   selector:
     app.kubernetes.io/name: reactor-order-receipt
     app.kubernetes.io/instance: shop
-  # Not the management port, which deletes streams and asks nobody who they are.
+  # Not the management port, which is an operator's and asks nobody who they are.
   ports:
     - name: calls
       port: 50051
@@ -117,7 +117,7 @@ spec:
       initContainers:
         # A sidecar: it starts before the program and ends after it.
         - name: coordinator
-          image: registry.example/coordinator:test
+          image: registry.example/coordinator-purge:test
           imagePullPolicy: IfNotPresent
           restartPolicy: Always
           env:
@@ -265,7 +265,7 @@ spec:
       initContainers:
         # A sidecar: it starts before the program and ends after it.
         - name: coordinator
-          image: registry.example/coordinator:test
+          image: registry.example/coordinator-purge:test
           imagePullPolicy: IfNotPresent
           restartPolicy: Always
           env:
@@ -417,7 +417,7 @@ spec:
       initContainers:
         # A sidecar: it starts before the program and ends after it.
         - name: coordinator
-          image: registry.example/coordinator:test
+          image: registry.example/coordinator-purge:test
           imagePullPolicy: IfNotPresent
           restartPolicy: Always
           env:
@@ -546,7 +546,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: migrate
-          image: registry.example/coordinator:test
+          image: registry.example/coordinator-purge:test
           imagePullPolicy: IfNotPresent
           args: [migrate]
           env:
@@ -598,7 +598,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: migrate
-          image: registry.example/coordinator:test
+          image: registry.example/coordinator-purge:test
           imagePullPolicy: IfNotPresent
           args: [migrate]
           env:
@@ -650,7 +650,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: migrate
-          image: registry.example/coordinator:test
+          image: registry.example/coordinator-purge:test
           imagePullPolicy: IfNotPresent
           args: [migrate]
           env:

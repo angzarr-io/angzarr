@@ -366,6 +366,17 @@ impl World {
         self.places[component].management
     }
 
+    /// Where `component`'s coordinator takes commands.
+    pub fn calls(&self, component: &str) -> SocketAddr {
+        self.places[component].ordinary
+    }
+
+    /// The address of `component`'s database.
+    #[cfg(feature = "purge")]
+    pub fn database(&self, component: &str) -> String {
+        self.places[component].database.clone()
+    }
+
     /// Waits until `component`'s coordinator is ready, and its handler, if it is one,
     /// is fed.
     pub async fn works(&self, component: &str) {

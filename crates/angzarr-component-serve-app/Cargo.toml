@@ -15,6 +15,8 @@ rust-version = "1.96"
 [dependencies]
 angzarr-component-serve = { path = "../angzarr-component-serve" }
 angzarr-embedded = { path = "../angzarr-embedded" }
+# The delete of a stream, which the policy sends: the generated messages name it.
+angzarr-proto = { path = "../angzarr-proto" }
 # The time that the printer takes.
 angzarr-embedded-host = { path = "../angzarr-embedded-host" }
 prost.workspace = true

@@ -67,6 +67,30 @@ coordinator:
   image: ghcr.io/angzarr-io/angzarr-coordinator
   # v<this chart's version> unless said.
   tag: ""
+  # true: the image <image>-purge, which deletes streams for good when it is asked. The
+  # ordinary one refuses every delete, and keeps all history.
+  #
+  # WARNING: no port asks who calls. With this image, whoever reaches a coordinator can
+  # remove history for good: on port 50052 by an operator's request, and on port 50051,
+  # where a handler's delete goes, so whoever may send an aggregate commands can purge
+  # its streams too. Close both with a NetworkPolicy, which the cluster's network has to
+  # enforce, in the release's namespace. Let port 50051 be reached by the release's own
+  # pods, and by those of yours that send commands; and 50052 by an operator's alone:
+  #
+  #   apiVersion: networking.k8s.io/v1
+  #   kind: NetworkPolicy
+  #   metadata: {name: coordinators}
+  #   spec:
+  #     podSelector: {matchLabels: {app.kubernetes.io/part-of: <release>}}
+  #     policyTypes: [Ingress]
+  #     ingress:
+  #       - from: [{podSelector: {matchLabels: {app.kubernetes.io/part-of: <release>}}}]
+  #         ports: [{port: 50051}]
+  #       - from: [{namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: operators}}}]
+  #         ports: [{port: 50052}]
+  #
+  # Kubernetes' own probes, from the pod's node, are let through all the same.
+  purge: false
   # Its further settings, as Kubernetes writes them: ANGZARR_LOG, for one.
   env: []
   resources:

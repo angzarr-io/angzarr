@@ -20,6 +20,7 @@ fn samples() -> Vec<Box<dyn Diagnostic>> {
     let wrong = asked.map(|asked| Box::new(Wrong::new("X", None, asked)) as Box<dyn Diagnostic>);
     let own = [
         AppError::usage("help"),
+        AppError::OperatorsCall { call: "EndStream" },
         AppError::MigrationsPending { pending: 2 },
         AppError::BusNotConnected,
         AppError::MigrationStopped,

@@ -17,6 +17,7 @@ setting-count = { $variable } is "{ $value }": it takes a number, 1 or more
 setting-log-level = { $variable } is "{ $value }": it takes error, warn, info, debug or trace
 setting-name = { $variable } is "{ $value }": it takes letters, digits, "-" and "_"
 usage = the program does not know "{ $argument }": without a word it runs the coordinator, and it takes `migrate`, which updates the database once and ends, and `drain`, which has the running coordinator hand off its work
+operators-call = this port, that of commands and facts, takes no { $call } but the DeleteStream of a handler, which names the handler and the event that led to it: ask the coordinator's management port, 50052 unless ANGZARR_MANAGEMENT_LISTEN says otherwise
 migrations-pending = the database lacks { $pending } of this program's migrations, and it is updated only on request: run `angzarr-coordinator migrate` with the same ANGZARR_STORE_URL once, then start this again
 handle-from-projector = ANGZARR_HANDLE_FROM is set for "{ $component }", a projector, which takes no start time: it shows the whole history, and would lack all that is older. Take the setting away
 handle-from-aggregate = ANGZARR_HANDLE_FROM is set for "{ $component }", an aggregate, which takes no start time: it handles no other component's events. Take the setting away

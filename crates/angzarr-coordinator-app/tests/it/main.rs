@@ -2,7 +2,8 @@
 //! `shop`, the example shop with a coordinator beside each of its programs, over
 //! real brokers and a real database (`just test-coordinator`, feature `server`);
 //! `held`, the shop with a test for its projector; `receipts`, its reactor, in several
-//! copies too; `telemetry`, what it sends to a
+//! copies too; `deletes`, its streams
+//! removed, or not; `telemetry`, what it sends to a
 //! collector; and `cluster`, that shop's pods in
 //! Kubernetes (`just deploy::slice-test`, feature `cluster`).
 
@@ -11,6 +12,8 @@ mod alone;
 mod callers;
 #[cfg(feature = "cluster")]
 mod cluster;
+#[cfg(feature = "server")]
+mod deletes;
 #[cfg(feature = "server")]
 mod held;
 mod ports;

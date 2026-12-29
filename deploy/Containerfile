@@ -48,13 +48,17 @@ RUN find crates -name '*.rs' -exec touch {} + \
     && cargo build --release --locked --offline --package angzarr-component-serve-app --bins
 
 # ---- The coordinator (crates/angzarr-coordinator-app), one program for every kind.
+# With COORDINATOR_FEATURES=purge it deletes streams for good, on request: that image has
+# a name of its own, angzarr-coordinator-purge.
 FROM dependencies AS coordinator-deps
-RUN cargo build --release --locked --package angzarr-coordinator-app --bins
+ARG COORDINATOR_FEATURES=
+ENV COORDINATOR_FEATURES=$COORDINATOR_FEATURES
+RUN cargo build --release --locked --package angzarr-coordinator-app --bins --features "$COORDINATOR_FEATURES"
 
 FROM coordinator-deps AS coordinator-build
 COPY . .
 RUN find crates -name '*.rs' -exec touch {} + \
-    && cargo build --release --locked --offline --package angzarr-coordinator-app --bins
+    && cargo build --release --locked --offline --package angzarr-coordinator-app --bins --features "$COORDINATOR_FEATURES"
 
 # ---- What a program runs on: glibc, libgcc and the certificates, and no shell.
 # The user is a number, by which Kubernetes sees that it is not root.

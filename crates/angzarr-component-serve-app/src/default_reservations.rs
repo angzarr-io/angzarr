@@ -1,4 +1,5 @@
-//! DefaultReservations: a line on the program's output for each reservation.
+//! DefaultReservations: a line on the program's output for each reservation, and for
+//! each stock that is deleted.
 
 use crate::domain::*;
 
@@ -12,6 +13,11 @@ impl Reservations for DefaultReservations {
         _ctx: &ProjectionContext,
     ) -> Result<(), Bug> {
         println!("reserved {} of {}", event.quantity, event.item);
+        Ok(())
+    }
+
+    async fn stream_deleted(&mut self, _ctx: &ProjectionContext) -> Result<(), Bug> {
+        println!("deleted a stock");
         Ok(())
     }
 }

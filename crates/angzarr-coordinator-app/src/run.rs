@@ -7,8 +7,9 @@ use std::time::Duration;
 use angzarr_coordinator::{Exposure, NoReads, Reach, Trusted};
 use angzarr_coordinator_grpc::{Edge, Listener, Running, Server};
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_server::CommandHandlerCoordinatorServiceServer;
+use angzarr_embedded::angzarr_proto_transport_distributed::v1::stream_admin_service_server::StreamAdminServiceServer;
 use angzarr_embedded::v1::{ComponentDescriptor, component_descriptor::Kind};
-use angzarr_embedded::{Registry, Remote, Spawn, Time};
+use angzarr_embedded::{Registry, Spawn, Time};
 use angzarr_embedded_host::{App, AppBuilder, Attach, Elsewhere, Host, HostError, SupervisorEvent, TokioSpawn, TokioTime};
 use angzarr_embedded_serve::{ServedApp, edge, reads, serve, serve_admin};
 use angzarr_otel::{Sending, Service, Telemetry};
@@ -20,6 +21,7 @@ use tokio::net::TcpListener;
 use tokio::sync::{mpsc, watch};
 
 use crate::bus::{self, Joined};
+use crate::deletes::Deletes;
 use crate::drained;
 use crate::error::AppError;
 use crate::not_yet::NotYet;
@@ -207,7 +209,9 @@ async fn ports(settings: &Settings, on: &On, attach: &Attach) -> Result<Ports, R
     let halves = angzarr_coordinator::Coordinator::new(NotYet, NoReads, Trusted);
     let early = Edge::new(Arc::new(halves), Arc::clone(&on.spawn), on.time.clone());
     let early = CommandHandlerCoordinatorServiceServer::new(early);
-    let ordinary = server(settings.listen).add_service(early).bind().await;
+    let ordinary = server(settings.listen).add_service(early);
+    let ordinary = ordinary.add_service(StreamAdminServiceServer::new(Deletes(None)));
+    let ordinary = ordinary.bind().await;
     let management = server(settings.management).bind().await;
     match (ordinary, management) {
         (Ok(ordinary), Ok(management)) => Ok(Ports {
@@ -288,7 +292,7 @@ async fn started(
             let remote = registry.remote(aggregate, elsewhere.remote(aggregate));
             remote.map_err(report)?;
         }
-        registry.others(Remote::new(elsewhere)).map_err(report)?;
+        registry.others(elsewhere.others()).map_err(report)?;
     }
     let builder = App::builder(store, registry, on.time.clone())
         .host(host)
@@ -328,7 +332,10 @@ fn served(ports: &Ports, app: &Coordinator, on: &On) -> Result<(), Report> {
     let commands = ServedApp::new(Arc::clone(app));
     let (spawn, time) = (Arc::clone(&on.spawn), on.time.clone());
     let edge = edge(commands, reads, Trusted, spawn, time);
-    let ordinary = ports.ordinary.serves(|server| serve(server, edge));
+    let ordinary = ports.ordinary.serves(|server| {
+        let deletes = Deletes(Some(Arc::clone(app)));
+        serve(server, edge).add_service(StreamAdminServiceServer::new(deletes))
+    });
     ordinary.map_err(report)?;
     let management = ports.management.serves(|server| serve_admin(server, app));
     management.map_err(report)

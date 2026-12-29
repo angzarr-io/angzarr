@@ -143,7 +143,7 @@ _lint:
     cargo clippy "${terse[@]}" -p angzarr-bus-rabbitmq --all-targets --features server -- -D warnings
     cargo clippy "${terse[@]}" -p angzarr-embedded-conformance --all-targets --features rabbitmq -- -D warnings
     # angzarr-coordinator-app's (`just test-coordinator`, `just deploy::slice-test`).
-    cargo clippy "${terse[@]}" -p angzarr-coordinator-app --all-targets --features server,cluster -- -D warnings
+    cargo clippy "${terse[@]}" -p angzarr-coordinator-app --all-targets --features "server,cluster${GATE_FEATURES:+,purge}" -- -D warnings
     if [ -z "${GATE_FEATURES:-}" ]; then
         scripts/plain-lint.sh
     fi

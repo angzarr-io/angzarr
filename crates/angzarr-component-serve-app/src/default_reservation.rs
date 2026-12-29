@@ -1,5 +1,7 @@
 //! DefaultReservation: an order placed asks the item's stock for its quantity, and
-//! a refusal is recorded on the order.
+//! a refusal is recorded on the order. The stock of an item that is recalled is deleted.
+
+use angzarr_embedded::markup::Rooted as _;
 
 use crate::domain::*;
 
@@ -16,6 +18,25 @@ impl Reservation for DefaultReservation {
             item: event.item.clone(),
             quantity: event.quantity,
         }))
+    }
+
+    fn item_recalled(
+        &self,
+        event: &ItemRecalled,
+        _ctx: &PolicyContext,
+    ) -> Result<Outputs<ReservationSends>, Bug> {
+        let stock = ReceiveStock {
+            item: event.item.clone(),
+            quantity: 0,
+        };
+        let root = stock.root();
+        let root = root.map_err(|error| Bug::new("item-unnamed").arg("ext_err_txt", error))?;
+        Ok(Outputs::new().delete(StockRoot::of(root)))
+    }
+
+    fn stream_deleted(&self, _ctx: &PolicyContext) -> Result<Outputs<ReservationSends>, Bug> {
+        // What an order reserved is the stock's.
+        Ok(Outputs::new())
     }
 
     fn refused(

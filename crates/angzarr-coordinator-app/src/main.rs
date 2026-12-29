@@ -30,11 +30,15 @@
 //! or with its machine, or by a stop whose time is over: what it recorded and had not
 //! handed to the broker is kept beside the events, and is sent at the next start.
 //!
-//! **Warning:** neither port asks who calls. A network policy says who reaches them; the
-//! management port deletes streams.
+//! **Warning:** neither port asks who calls. A network policy says who reaches them.
+//! Built with the feature `purge`, the program deletes streams for good: an operator's
+//! request on the management port, a handler's on the port of the calls, so whoever may
+//! send an aggregate commands can purge its streams too. Built without it, it refuses
+//! every delete, and sends none that a handler here answers with; the log says so.
 
 mod addresses;
 mod bus;
+mod deletes;
 mod drain;
 mod drained;
 mod error;

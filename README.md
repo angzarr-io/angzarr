@@ -139,7 +139,16 @@ just --list deploy   # the steps, one by one
 
 **For tests or a closed network only.** The links between the parts, to Postgres and to
 the broker are not encrypted, and no port asks who calls: whoever reaches a coordinator
-can send it commands (port 50051) and delete streams (port 50052).
+can send it commands (port 50051) and end streams (port 50052).
+
+**Deleting streams takes another image.** The coordinator's ordinary image,
+`angzarr-coordinator`, refuses every delete and keeps all history; a policy or a reactor
+whose answer to an event is a delete has the event handled and the delete not sent, with a
+line in the log. `angzarr-coordinator-purge`, which `coordinator.purge: true` picks in the
+chart, deletes for good. With it, **whoever reaches either port can remove history**: port
+50052 takes an operator's delete, and port 50051 a handler's, so whoever may send an
+aggregate commands can purge its streams too. `deploy/chart/values.yaml` says how a
+NetworkPolicy closes the ports.
 
 What an application sets is in `deploy/chart/values.yaml`, with what an upgrade that
 updates the databases interrupts, and what `helm rollback` does not undo.

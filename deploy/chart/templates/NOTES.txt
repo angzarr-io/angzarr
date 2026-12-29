@@ -10,5 +10,13 @@ does not undo it: an older release refuses the newer database.
 
 WARNING: nothing here is encrypted: neither the links between the pods, nor those to
 Postgres and to the broker. And no port asks who calls: any pod that reaches a
-coordinator can send it commands on port 50051, and delete streams on port 50052. Run
+coordinator can send it commands on port 50051, and end streams on port 50052. Run
 this in a test, or in a closed network only.
+{{- if .Values.coordinator.purge }}
+
+WARNING: this coordinator deletes streams for good (coordinator.purge). Any pod that
+reaches port 50052, or port 50051, where the commands go, can remove history with it.
+The chart's values.yaml says how a NetworkPolicy closes them.
+{{- else }}
+No stream can be deleted: this coordinator refuses it (coordinator.purge is false).
+{{- end }}
