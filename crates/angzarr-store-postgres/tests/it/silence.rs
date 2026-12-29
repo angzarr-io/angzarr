@@ -8,7 +8,8 @@ use std::time::Duration;
 
 use angzarr_ports::contract::{append, main_stream, page};
 use angzarr_ports::{
-    CommitNotify, EventStore, ReadStore, StoreError, StreamRef, TimeLimit, Unavailability,
+    CommitNotify, EventStore, ListStreams, ReadStore, StoreError, StreamRef, TimeLimit,
+    Unavailability,
 };
 use angzarr_store_postgres::sqlx::postgres::{PgPool, PgPoolOptions};
 use angzarr_store_postgres::sqlx::raw_sql;
@@ -231,24 +232,40 @@ async fn an_answer_that_goes_on_coming_is_not_cut_off() {
     assert!(waits > 3, "past the limit in all: {waits}");
 }
 
-/// A wait for a lock is no silence: a write behind a migrator, or behind other writers,
-/// has the lock's own limit beside the one on the server's answer, or each in the
-/// queue would lose its connection.
+/// A listing says each stream as it comes to it. Sorted at its end it would be silent
+/// for as long as it takes, and one of some millions be cut off at every try. Seen from
+/// one that comes to a stream it cannot pass: the streams before it have come by then.
 #[tokio::test]
-async fn a_wait_for_a_lock_is_no_silence() {
+async fn a_listing_says_each_stream_as_it_comes_to_it() {
     let far = Far::new().await;
-    let mut other = far.database.connect().await;
-    let whole = "BEGIN; SELECT pg_advisory_xact_lock(\
-         hashtextextended('public angzarr format', 0))";
-    raw_sql(whole).execute(&mut other).await.expect("held");
+    append(&*far.store, stream(1), 0, &[page(0, 1)])
+        .await
+        .expect("lands");
+    far.database
+        .run(
+            "INSERT INTO events (domain, edition, root, sequence, page, wire, payload_format) \
+             SELECT domain, edition, decode(lpad(to_hex(n), 32, 'f'), 'hex'), 0, page, wire, \
+             payload_format FROM events, generate_series(1048576, 1050575) AS n; \
+             ALTER TABLE events RENAME TO held; \
+             CREATE FUNCTION passes() RETURNS bool LANGUAGE plpgsql AS $$ \
+             BEGIN PERFORM pg_advisory_xact_lock_shared(1); RETURN true; END $$; \
+             CREATE VIEW events AS SELECT * FROM held WHERE CASE \
+             WHEN root = decode(lpad(to_hex(1050575), 32, 'f'), 'hex') THEN passes() \
+             ELSE true END",
+        )
+        .await;
+    let mut holder = far.database.connect().await;
+    let hold = "SELECT pg_advisory_lock(1)";
+    raw_sql(hold).execute(&mut holder).await.expect("held");
     let store = Arc::clone(&far.store);
-    let write = tokio::spawn(async move { append(&*store, stream(1), 0, &[page(0, 1)]).await });
-    let waiting = "SELECT count(*) FROM pg_stat_activity \
-         WHERE datname = current_database() AND wait_event_type = 'Lock'";
-    let waits = async { while far.database.number(waiting).await == 0 {} };
-    let waits = tokio::time::timeout(HANGS, waits).await;
-    waits.expect("it comes to wait");
-    far.time.pass(limit());
-    raw_sql("COMMIT").execute(&mut other).await.expect("let go");
-    assert_eq!(write.await.expect("no panic"), Ok(1));
+    let slept = far.time.slept();
+    let listed = tokio::spawn(async move { store.list_streams(None).await });
+    // One wait for the first of its answer, and another for what follows.
+    far.time.sleeps_after(slept + 1).await;
+    assert!(!listed.is_finished(), "the last stream is not passed");
+    let let_go = "SELECT pg_advisory_unlock(1)";
+    raw_sql(let_go).execute(&mut holder).await.expect("let go");
+    let listed = listed.await.expect("no panic").expect("lists");
+    assert_eq!(listed.len(), 2_001);
+    assert!(listed.is_sorted_by_key(|(cover, _)| cover.root.clone().map(|root| root.value)));
 }

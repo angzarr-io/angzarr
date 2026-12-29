@@ -36,7 +36,6 @@ pub(crate) struct Lent {
 pub(crate) struct Patience {
     time: Arc<dyn Time>,
     answer: Duration,
-    lock: Duration,
     /// A wait came to its limit: whatever the server says next answers that.
     lost: bool,
 }
@@ -50,7 +49,6 @@ impl Lent {
         let patience = Patience {
             time,
             answer: TimeLimit::from(settings.answer_timeout).into(),
-            lock: TimeLimit::from(settings.lock_timeout).into(),
             lost: false,
         };
         Lent { conn, patience }
@@ -126,18 +124,21 @@ impl Patience {
         &mut self,
         work: impl Future<Output = Result<T, sqlx::Error>>,
     ) -> Result<T, sqlx::Error> {
-        self.within(self.answer, work).await
-    }
-
-    /// `work` that waits for `count` locks, each for as long as it may.
-    pub(crate) async fn for_locks<T>(
-        &mut self,
-        count: usize,
-        work: impl Future<Output = Result<T, sqlx::Error>>,
-    ) -> Result<T, sqlx::Error> {
-        let count = u32::try_from(count).unwrap_or(u32::MAX);
-        let limit = self.answer.saturating_add(self.lock.saturating_mul(count));
-        self.within(limit, work).await
+        let Patience { time, answer, lost } = self;
+        let mut work = pin!(work);
+        let mut silence = None;
+        poll_fn(|cx| {
+            if let Poll::Ready(done) = work.as_mut().poll(cx) {
+                return Poll::Ready(done);
+            }
+            let silence = silence.get_or_insert_with(|| time.sleep(*answer));
+            silence.as_mut().poll(cx).map(|()| {
+                *lost = true;
+                let silent = std::io::Error::from(std::io::ErrorKind::TimedOut);
+                Err(sqlx::Error::from(silent))
+            })
+        })
+        .await
     }
 
     /// Every row that `next` polls for, each waited for anew.
@@ -150,27 +151,5 @@ impl Patience {
             rows.push(row);
         }
         Ok(rows)
-    }
-
-    async fn within<T>(
-        &mut self,
-        limit: Duration,
-        work: impl Future<Output = Result<T, sqlx::Error>>,
-    ) -> Result<T, sqlx::Error> {
-        let Patience { time, lost, .. } = self;
-        let mut work = pin!(work);
-        let mut silence = None;
-        poll_fn(|cx| {
-            if let Poll::Ready(done) = work.as_mut().poll(cx) {
-                return Poll::Ready(done);
-            }
-            let silence = silence.get_or_insert_with(|| time.sleep(limit));
-            silence.as_mut().poll(cx).map(|()| {
-                *lost = true;
-                let silent = std::io::Error::from(std::io::ErrorKind::TimedOut);
-                Err(sqlx::Error::from(silent))
-            })
-        })
-        .await
     }
 }

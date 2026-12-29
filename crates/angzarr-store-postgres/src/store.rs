@@ -106,8 +106,7 @@ pub const IDLE_TIMEOUT: SignedDuration = SignedDuration::from_secs(10);
 
 /// How long the server may be silent while a call waits for it, unless the host
 /// says ([`Settings::answer_timeout`]). Nearly every statement of a store's is
-/// answered in milliseconds; a minute is well past a long one's, a big stream's
-/// delete or a listing of every stream.
+/// answered in milliseconds, and a delete of a million events in seconds.
 pub const ANSWER_TIMEOUT: SignedDuration = SignedDuration::from_secs(60);
 
 /// What the host sets of a store's behaviour.
@@ -127,10 +126,13 @@ pub struct Settings {
     /// without a word ends nothing by itself: past this the call fails as with a
     /// server that is away, and its connection is dropped. Counted anew for each
     /// statement and each row, so a call of many (an import, an export) runs for as
-    /// long as it goes on; a wait for locks has [`Settings::lock_timeout`] beside it.
-    /// It has to be longer than the longest single statement takes to begin its
-    /// answer: a healthy one cut off is cut off at every try. A migration's own
-    /// statements have no limit.
+    /// long as it goes on. A run of migrations has no limit.
+    ///
+    /// Longer than [`Settings::lock_timeout`], and than the longest statement takes to
+    /// begin its answer: a healthy one that is cut off is rolled back, and cut off
+    /// again at every try. That is a delete, one statement for all of a stream's
+    /// events. For a stream of very many, delete through a store of its own, opened
+    /// over the same [`PostgresConnections`] with a limit long enough.
     pub answer_timeout: SignedDuration,
 }
 
@@ -158,7 +160,8 @@ pub struct PostgresConnections {
 impl PostgresConnections {
     /// The connections of `pool`, the host's, with a commit signal of their own.
     /// `time`, the host's, says when a server has been silent for too long
-    /// ([`Settings::answer_timeout`]).
+    /// ([`Settings::answer_timeout`]): one that lets no time pass
+    /// ([`Inert`](angzarr_ports::time::Inert)) finds it so at once.
     pub fn new(pool: PgPool, time: Arc<dyn Time>) -> PostgresConnections {
         PostgresConnections {
             pool,
@@ -316,12 +319,11 @@ fn named(what: &str, handler: &str, stream: StreamRef<'_>) -> String {
 
 /// `locks` waited for on `conn` and held until its transaction ends.
 pub(crate) async fn locked(conn: &mut Lent, locks: Locks) -> Result<(), StoreError> {
-    let count = locks.names.len();
     let wanted = sqlx::query(statements::LOCKS)
         .bind(locks.names)
         .bind(locks.alone);
     let (conn, patience) = conn.asks();
-    (patience.for_locks(count, wanted.execute(conn)))
+    (patience.until(wanted.execute(conn)))
         .await
         .map(drop)
         .map_err(unavailable)
@@ -554,9 +556,10 @@ impl Session for Exec<'_> {
     /// One statement ([`statements::streams`]), one moment.
     async fn streams(&mut self, aggregate: Option<&str>) -> Result<Vec<Listed>, StoreError> {
         let rows = self.rows(statements::streams(aggregate)).await?;
-        (rows.iter())
-            .map(|row| Ok(Listed::of::<PostgresDialect>(row)?.1))
-            .collect()
+        let listed = rows.iter().map(Listed::of::<PostgresDialect>);
+        let mut listed = listed.collect::<Result<Vec<_>, _>>()?;
+        listed.sort_by(|(one, _), (other, _)| one.cmp(other));
+        Ok(listed.into_iter().map(|(_, listed)| listed).collect())
     }
 }
 

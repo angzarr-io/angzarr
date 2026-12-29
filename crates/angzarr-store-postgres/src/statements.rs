@@ -53,10 +53,11 @@ pub(crate) const MADE_IN: &str = "SELECT made.relname::text || '(' || \
      AND NOT rule.tgisinternal AND rule.tgenabled <> 'D'";
 
 /// Rows `(domain, edition, root, next_sequence, before_last)` of every stream
-/// held, of `aggregate` when there is one, in the key's order
-/// ([`angzarr_store_sql::Listed::of`]). One statement that goes from each stream
-/// to the next by the primary key, then to its last row and the one before it: a
-/// few seeks a stream, however many events it holds.
+/// held, of `aggregate` when there is one ([`angzarr_store_sql::Listed::of`]). One
+/// statement that goes from each stream to the next by the primary key, then to its
+/// last row and the one before it: a few seeks a stream, however many events it
+/// holds. Its order is not asked for, since the server would then say nothing until
+/// it had sorted them all; whoever needs one sorts what has come.
 pub(crate) fn streams(aggregate: Option<&str>) -> WithQuery {
     let listed = || Alias::new("listed");
     let (first, next, last) = (Alias::new("first"), Alias::new("next"), Alias::new("last"));
@@ -104,9 +105,6 @@ pub(crate) fn streams(aggregate: Option<&str>) -> WithQuery {
             last.clone(),
             Expr::cust("TRUE"),
         )
-        .order_by((listed(), Events::Domain), Order::Asc)
-        .order_by((listed(), Events::Edition), Order::Asc)
-        .order_by((listed(), Events::Root), Order::Asc)
         .to_owned();
     let streams = CommonTableExpression::new()
         .query(from_first)

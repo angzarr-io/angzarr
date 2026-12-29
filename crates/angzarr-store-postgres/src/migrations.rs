@@ -95,9 +95,9 @@ async fn run_locked(
     connections: &PostgresConnections,
     target: u64,
 ) -> Result<Vec<AppliedMigration>, StoreError> {
-    // Nothing but the server's own limits ends its wait for the writes before it.
+    // It waits for as long as the writes before it, and its own statements, take.
     let settings = Settings {
-        lock_timeout: SignedDuration::MAX,
+        answer_timeout: SignedDuration::MAX,
         ..Settings::default()
     };
     let mut tx = connections.begin(begin_migrating(), &settings).await?;
