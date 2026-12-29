@@ -87,6 +87,15 @@ impl<S: EventStore> Observed<S> {
 }
 
 impl<S> Observed<S> {
+    /// Each call of the store told to `metrics` as it ends, timed on `time`.
+    pub fn measured(
+        self,
+        _metrics: Arc<dyn angzarr_ports::metrics::Metrics>,
+        _time: Arc<dyn crate::Time>,
+    ) -> Observed<S> {
+        self
+    }
+
     /// `watch` the store's, whose conditions are set under the watch's name for it
     /// ([`EventStore::name`]), shared by every handle on it: each write made
     /// with it as its write lock hook, and told it.

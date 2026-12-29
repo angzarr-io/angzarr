@@ -481,6 +481,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                         aggregate: "order".to_string(),
                         message_type: typed("order", "PlaceOrder"),
                         outcome,
+                        why: None,
                         took,
                     };
                     (taken.collect(), message)
@@ -490,9 +491,11 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                         |one| matches!(one, Measure::EventTook { handler, .. } if handler == TO_INVENTORY),
                     );
                     let handler = TO_INVENTORY.to_string();
+                    let why = (outcome == "failed").then(|| UNHANDLED.to_string());
                     let event = Measure::EventTook {
                         handler,
                         outcome,
+                        why,
                         took,
                     };
                     (taken.collect(), event)
@@ -528,6 +531,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             })
         },
     ),
+    // What was read last is told, and has the next read made: so they are read until it is so.
     when(r"^the measures are read$", |_, _| done()),
     then(
         r#"^they say that "(\w+)" is (suspended|not suspended), and that "(\w+)" is not suspended$"#,
@@ -540,8 +544,11 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                 });
                 of.next()
             };
-            assert_eq!(last(c.text(0)), Some(c.text(1) == "suspended"));
-            assert_eq!(last(c.text(2)), Some(false));
+            until("they say so", || {
+                w.metrics.waits();
+                let told = (last(c.text(0)), last(c.text(2)));
+                told == (Some(c.text(1) == "suspended"), Some(false))
+            });
             done()
         },
     ),

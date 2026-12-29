@@ -75,7 +75,8 @@ const HOSTED: &[&str] = &[
     "C-2104", "C-2105", "C-2106", "C-2109", "C-2110", "C-2111", "C-2112", "C-2113", "C-2120",
     "C-2123", "C-2251", "C-2264", "C-2265", "C-2266", "C-2268", "C-2269", "C-2272", "C-2294",
     "C-2300", "C-2404#4", "C-2405", "C-2301", "C-2302", "C-2303", "C-2304", "C-2306", "C-2307",
-    "C-2308", "C-2309", "C-2311", "C-2314", "C-1541#2", "C-1541#3", "C-2467",
+    "C-2308", "C-2309", "C-2311", "C-2314", "C-1541#2", "C-1541#3", "C-2467", "C-2493#1",
+    "C-2494#1", "C-2494#2", "C-2494#3", "C-2495#1", "C-2495#2",
 ];
 
 /// How long a wait lasts before it fails the scenario: for an application
@@ -859,6 +860,7 @@ impl Coordinator {
             retry.backoff.max = SignedDuration::ZERO;
         }
         let logged = self.listener();
+        let metrics = Arc::clone(&self.metrics);
         let snapshots = self.snapshots.clone();
         let suspend_after = self.suspend_after;
         let max_hops = self.max_hops;
@@ -877,6 +879,7 @@ impl Coordinator {
             asked: Arc::clone(&hosted.slept),
         };
         let builder = App::builder(Arc::clone(&store), registry, time)
+            .metrics(metrics)
             .on_retryable(retry)
             .exposed(exposure)
             .spawn_on(Arc::new(Tasks {

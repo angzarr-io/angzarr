@@ -24,13 +24,21 @@ use sqlx::postgres::PgDatabaseError;
 pub enum PgError {
     /// The database failed: the store could not say. `sqlstate` is the
     /// server's SQLSTATE, when it answered one (`unavailable`); without one
-    /// the driver failed before the server answered, an I/O error or the
-    /// pool timing out, under a key of its own (`driver-failed`). `detail`
-    /// is the server's or the driver's text, verbatim.
+    /// the driver failed in a way that is none of the next three, under a key of
+    /// its own (`driver-failed`). `detail` is the server's or the driver's text,
+    /// verbatim.
     Unavailable {
         sqlstate: Option<String>,
         detail: String,
     },
+    /// The server was silent for longer than it is waited for: `detail` is the
+    /// system's text, verbatim, as with the next.
+    Unanswered { detail: String },
+    /// No connection to the server could be made.
+    ConnectRefused { detail: String },
+    /// Every connection of the pool stayed in use for as long as one is waited for:
+    /// `detail` is the pool's text, verbatim.
+    PoolTimedOut { detail: String },
     /// A stored value's bytes do not decode as what was written: `detail`
     /// is the decoder's text, verbatim.
     Undecodable { detail: String },
@@ -50,6 +58,9 @@ impl PgError {
                 sqlstate: Some(_), ..
             } => code!("unavailable"),
             PgError::Unavailable { sqlstate: None, .. } => code!("driver-failed"),
+            PgError::Unanswered { .. } => code!("unanswered"),
+            PgError::ConnectRefused { .. } => code!("connect-refused"),
+            PgError::PoolTimedOut { .. } => code!("pool-timed-out"),
             PgError::Undecodable { .. } => code!("undecodable"),
             PgError::BadRoot { .. } => code!("bad-root"),
             PgError::BadIdentity { .. } => code!("bad-identity"),
@@ -66,7 +77,10 @@ impl PgError {
                 .into_iter()
                 .chain([text(detail)])
                 .collect(),
-            PgError::Undecodable { detail } => vec![text(detail)],
+            PgError::Unanswered { detail }
+            | PgError::ConnectRefused { detail }
+            | PgError::PoolTimedOut { detail }
+            | PgError::Undecodable { detail } => vec![text(detail)],
             PgError::BadRoot { length } | PgError::BadIdentity { length } => {
                 vec![("length", Arg::Uint(*length as u64))]
             }
@@ -119,6 +133,9 @@ pub fn errors() -> Vec<PgError> {
             sqlstate: None,
             detail: detail(),
         },
+        PgError::Unanswered { detail: detail() },
+        PgError::ConnectRefused { detail: detail() },
+        PgError::PoolTimedOut { detail: detail() },
         PgError::Undecodable { detail: detail() },
         PgError::BadRoot { length: 3 },
         PgError::BadIdentity { length: 2 },

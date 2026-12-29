@@ -79,6 +79,8 @@ pub(crate) struct Apps {
     pub(crate) trouble: crate::tests::health::Trouble,
     /// What an operator is alerted of it.
     pub(crate) alerted: crate::tests::store_alerts::Alerted,
+    /// Of the scenarios of what is away, and of why something failed.
+    pub(crate) away: crate::tests::whats_away::Away,
     /// The application that has a store for each aggregate.
     pub(crate) store_each: Option<crate::tests::store_each::StoreEach>,
     /// Handlers that go on running between the steps.

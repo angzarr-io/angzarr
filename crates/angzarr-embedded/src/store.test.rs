@@ -218,8 +218,8 @@ fn a_publish_that_fails_once_is_tried_again_after_its_backoff_and_reports_nothin
 /// given up and reported once, never at an attempt before the last:
 /// logged at error under [`crate::log::PUBLISH`], naming the stream, the
 /// first and last sequence not published, the attempts and the broker's
-/// error (its code, and its code and args), and counted once by aggregate
-/// and code. The commit stands: the step answers its new length.
+/// error (its code, and its code and args). The commit stands: the step
+/// answers its new length.
 #[test]
 fn a_publish_that_keeps_failing_is_given_up_at_the_cap_and_reported_once() {
     let (store, account, pages) = committing();
@@ -239,7 +239,6 @@ fn a_publish_that_keeps_failing_is_given_up_at_the_cap_and_reported_once() {
         );
         assert_eq!(broker.tried(), attempt);
         assert_eq!(logged.of(crate::log::PUBLISH), [], "not yet given up");
-        assert_eq!(metrics.measures(), [], "not yet counted");
         wait.release();
     }
     let Poll::Ready(answered) = poll_once(write.as_mut()) else {
@@ -262,8 +261,7 @@ fn a_publish_that_keeps_failing_is_given_up_at_the_cap_and_reported_once() {
     assert_eq!(field(crate::log::ATTEMPTS), "3");
     assert_eq!(field(crate::log::REASON), BrokerDown::CODE);
     assert_eq!(field(crate::log::ERROR), "toy-broker-down sequence=0");
-    assert_eq!(metrics.publish_failures("account", BrokerDown::CODE), 1);
-    assert_eq!(metrics.measures().len(), 1, "counted once");
+    assert_eq!(metrics.measures(), [], "an alert, and no measure");
 }
 
 /// A retry of a publish waits what the kernel's retry settings say

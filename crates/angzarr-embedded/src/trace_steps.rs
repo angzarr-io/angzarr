@@ -255,7 +255,7 @@ impl<'a> Arriving<'a> {
         if self.here {
             let took = self.kernel.time().steady().saturating_sub(self.began);
             let aggregate = self.input.aggregate();
-            (self.kernel.measured_by()).message_took(aggregate, self.kind, outcome, took);
+            (self.kernel.measured_by()).message_took(aggregate, self.kind, (outcome, None), took);
         }
     }
 }
@@ -440,7 +440,7 @@ impl<'a> AtHandler<'a> {
         ended(&present.step, outcome, why);
         let took = self.kernel.time().steady().saturating_sub(present.began);
         let handler = self.handler.0;
-        (self.kernel.measured_by()).event_took(handler, outcome, took);
+        (self.kernel.measured_by()).event_took(handler, (outcome, None), took);
     }
 }
 

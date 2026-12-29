@@ -86,8 +86,9 @@ const PENDING_FULL_AT_START: Tag = Tag {
 
 /// What decision 14.164 asks of a runtime beyond reporting its conditions,
 /// not built in angzarr-embedded yet: the distributed coordinator's own
-/// conditions (C-1197, C-1198: no embedded component answers Describe
-/// late, and no sidecar's reach is a runtime condition there).
+/// conditions (C-1197, C-1198, C-2493: no embedded component answers Describe
+/// late, and neither a sidecar's reach nor a child's is a runtime condition there;
+/// that a child's end is counted is held by angzarr-embedded-host's host.test.rs).
 const UNBUILT_RUNTIME_HEALTH: Tag = Tag {
     name: "unbound_runtime_health_unbuilt",
     why: "decision 14.164's coordinator conditions are not built in angzarr-embedded yet",
@@ -472,6 +473,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0786#9", PARKED),
     ("C-1600#9", PARKED),
     // handler_failure.feature
+    ("C-2500", PARKED),
     ("C-2123#6", PARKED),
     ("C-2123#7", PARKED),
     ("C-2123#8", PARKED),
@@ -641,6 +643,14 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2407#8", UNBOUND_TRACE_TIMES),
     ("C-2408", UNBOUND_TRACED_CONTENTS),
     ("C-2409", UNBOUND_TRACE_PLATFORMS),
+    ("C-2493#2", UNBUILT_RUNTIME_HEALTH),
+    ("C-2493#3", PARKED),
+    ("C-2493#4", PARKED),
+    ("C-2495#3", PARKED),
+    ("C-2495#4", PARKED),
+    ("C-2495#5", PARKED),
+    ("C-2496", PARKED),
+    ("C-2497", PARKED),
     // upcasting.feature
     ("C-0586#4", PARKED),
     ("C-0586#5", PARKED),

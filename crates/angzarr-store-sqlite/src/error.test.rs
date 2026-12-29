@@ -174,6 +174,7 @@ fn every_cause_has_this_crates_code_once() {
         codes,
         [
             code!("unavailable"),
+            code!("full"),
             code!("driver-failed"),
             code!("undecodable"),
             code!("backup-uncreatable"),
@@ -395,6 +396,20 @@ fn a_failure_is_classed_by_sqlites_extended_result_code() {
         "transient",
         "a driver failure with no code of SQLite's is transient"
     );
+}
+
+/// Why (C-2495): a full disk is the failure an operator can end himself, and it is told
+/// him by its code alone, in a measure: "the database failed" with a number of SQLite's
+/// in an arg would not reach him there.
+// @spec MANAGE-MEASURE-006
+#[test]
+fn a_full_disk_has_a_code_of_its_own() {
+    for (errno, expected) in [(13, code!("full")), (10, code!("unavailable"))] {
+        let StoreError::Unavailable { cause, .. } = unavailable(Coded(errno)) else {
+            panic!("unavailable: {errno}");
+        };
+        assert_eq!(cause.code, expected);
+    }
 }
 
 /// A store opened with migrations pending and told not to run them is

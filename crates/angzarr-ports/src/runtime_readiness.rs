@@ -25,7 +25,7 @@
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::task::{Context, Poll, Waker};
 
 use angzarr_proto::v1::{Diagnostic, RuntimeCondition, RuntimeFailure, RuntimeReadiness};
@@ -207,6 +207,53 @@ impl RuntimeConditions {
             seen,
         }
     }
+}
+
+/// A runtime's conditions, for who reads them for as long as the runtime is there.
+#[derive(Clone)]
+pub(crate) struct WeakConditions(Weak<Mutex<State>>);
+
+impl std::fmt::Debug for WeakConditions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("WeakConditions")
+    }
+}
+
+impl WeakConditions {
+    /// Whether anybody still has the conditions.
+    #[cfg(feature = "opentelemetry")]
+    pub(crate) fn is_there(&self) -> bool {
+        self.0.strong_count() > 0
+    }
+}
+
+impl RuntimeConditions {
+    /// These, which do not outlast the runtime for it.
+    pub(crate) fn weak(&self) -> WeakConditions {
+        WeakConditions(Arc::downgrade(&self.state))
+    }
+}
+
+/// Each condition there is, by its name in the measures, and whether it holds for any of
+/// `runtimes` still there; none where none is.
+pub(crate) fn of_all(runtimes: &[WeakConditions]) -> Vec<(String, bool)> {
+    let states = runtimes.iter().filter_map(|one| one.0.upgrade());
+    let there: Vec<_> = states.map(|state| RuntimeConditions { state }).collect();
+    if there.is_empty() {
+        return Vec::new();
+    }
+    let conditions = (1..).map_while(|number| RuntimeCondition::try_from(number).ok());
+    let holds = |condition| there.iter().any(|one| one.holds(condition));
+    conditions
+        .map(|condition| (measured_as(condition), holds(condition)))
+        .collect()
+}
+
+/// `condition` as a measure names it: in small letters, without the enum's prefix.
+fn measured_as(condition: RuntimeCondition) -> String {
+    let name = condition.as_str_name();
+    let name = name.strip_prefix("RUNTIME_CONDITION_").unwrap_or(name);
+    name.to_ascii_lowercase()
 }
 
 /// A change recorded: the version bumped, every watcher woken.

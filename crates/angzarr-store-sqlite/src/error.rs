@@ -18,13 +18,17 @@ use std::fmt;
 use angzarr_ports::coded_diagnostic::{self, code, Diagnostic};
 use angzarr_ports::{Arg, Cause, StoreError};
 
+/// SQLITE_FULL: the disk has no room, or the file is as large as it may be.
+const FULL: u64 = 13;
+
 /// The database's own failures, as causes.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum SqlError {
     /// The database itself failed: the store could not say. `errno` is
     /// SQLite's extended result code, when the driver gave one; `detail`
     /// the driver's text, verbatim. With an errno it is SQLite's answer
-    /// (`angzarr-store-sqlite-unavailable`); without one the driver failed
+    /// (`angzarr-store-sqlite-unavailable`; a full disk, SQLITE_FULL,
+    /// `angzarr-store-sqlite-full`); without one the driver failed
     /// before SQLite answered, an I/O error or a pool timing out, under a
     /// key of its own whose message names no errno
     /// (`angzarr-store-sqlite-driver-failed`).
@@ -219,6 +223,10 @@ pub fn errors() -> Vec<SqlError> {
     Vec::from([
         SqlError::Unavailable {
             errno: Some(1),
+            detail: detail(),
+        },
+        SqlError::Unavailable {
+            errno: Some(FULL),
             detail: detail(),
         },
         SqlError::Unavailable {

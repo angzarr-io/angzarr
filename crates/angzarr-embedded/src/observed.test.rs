@@ -599,3 +599,81 @@ async fn a_read_inside_a_read_unit_is_observed_as_the_stores_own() {
         assert!(!conditions.statuses().liveness, "{read:?}");
     }
 }
+
+/// The machine's steady clock, which a test moves.
+#[derive(Default)]
+struct Moved(std::sync::atomic::AtomicU64);
+
+impl crate::Time for Moved {
+    fn sleep(&self, _: std::time::Duration) -> angzarr_ports::BoxFuture<'_, ()> {
+        Box::pin(std::future::pending())
+    }
+
+    fn draw(&self) -> f64 {
+        0.0
+    }
+
+    fn now(&self) -> crate::Timestamp {
+        panic!("a duration is taken by the steady clock")
+    }
+
+    fn steady(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.0.load(std::sync::atomic::Ordering::SeqCst))
+    }
+}
+
+/// Why (C-2495): an operator tells a slow or failing database from slow business logic by
+/// this alone. A step's one write, the reading of a history and the rest are three things
+/// to look at, and why one failed is the disk's own code, not that the store failed.
+// @spec MANAGE-MEASURE-006
+#[tokio::test]
+async fn each_call_of_the_store_is_measured_with_how_long_it_took_and_why_it_failed() {
+    use angzarr_ports::faulty::At;
+    use angzarr_ports::metrics::{Measure, Recorder};
+    use angzarr_ports::{PositionKey, PositionStore as _, RuntimeStore as _, Store as _};
+    use std::sync::atomic::Ordering;
+    use std::sync::Arc;
+
+    let (recorder, clock) = (Arc::new(Recorder::new()), Arc::new(Moved::default()));
+    let (store, _) = observed();
+    let store = store.measured(recorder.clone(), clock.clone());
+    let takes = |at, seconds: u64| {
+        let clock = clock.clone();
+        (store.inner()).before(at, move |_| {
+            clock.0.fetch_add(seconds, Ordering::SeqCst);
+        });
+    };
+    let stream = StreamRef::main("order", Uuid::from_bytes([1; 16]));
+
+    takes(At::Write, 2);
+    append(&store).await.expect("it lands");
+    takes(At::Read, 3);
+    store.read(stream, 0, None).await.expect("read");
+    store.read_snapshot(stream).await.expect("read");
+    let full = StoreError::unwritable(cause());
+    store.inner().fail([Fault::Error(full)]);
+    append(&store).await.expect_err("the disk is full");
+    let handler = "stock";
+    let key = PositionKey { handler, stream };
+    store.position(key).await.expect("read");
+    let suspensions = store.runtime_store().suspensions(handler);
+    suspensions.await.expect("read");
+    // A race lost is told apart by its code too.
+    append(&store).await.expect_err("it is at 1 now");
+
+    let took = |operation: &str, why: Option<&str>, seconds| Measure::StoreTook {
+        operation: operation.to_string(),
+        why: why.map(str::to_string),
+        took: std::time::Duration::from_secs(seconds),
+    };
+    let expected = [
+        took("write", None, 2),
+        took("load", None, 3),
+        took("load", None, 0),
+        took("write", Some("x-disk"), 0),
+        took("other", None, 0),
+        took("other", None, 0),
+        took("write", Some("angzarr-ports-store-conflict"), 0),
+    ];
+    assert_eq!(recorder.measures(), expected);
+}

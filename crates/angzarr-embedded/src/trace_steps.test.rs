@@ -5,7 +5,7 @@
 //! The clock is tokio's, stopped: it moves only when every task waits.
 
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use angzarr_ports::faulty::{Fault, FaultyStore};
@@ -39,8 +39,8 @@ use crate::Settings;
 /// What the toys' deposits and refusals hold, as text: never in a trace.
 const CENTS: &str = "987654321";
 
-/// The code of what a handler's business code failed on.
-const UNHANDLED: &str = "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR";
+/// The code of a handler's business code that says it cannot go on now ([`away`]).
+const TOY_AWAY: &str = "toy-away";
 
 /// The application's tracing over the account's projector and policy, and what is
 /// measured there.
@@ -230,8 +230,8 @@ async fn each_try_of_an_event_is_a_step_beside_the_others() {
     assert_eq!(
         says,
         [
-            ["1", "failed", UNHANDLED],
-            ["2", "failed", UNHANDLED],
+            ["1", "failed", TOY_AWAY],
+            ["2", "failed", TOY_AWAY],
             ["3", "handled", ""],
         ]
     );
@@ -488,7 +488,7 @@ async fn nothing_that_a_message_says_is_in_a_trace() {
     assert!(refused.contains(&("account", refusal)), "{refused:?}");
     assert!(refused.contains(&("ledger", refusal)), "{refused:?}");
     let steps = listened.traced.steps();
-    assert!(steps.iter().any(|step| step.field(ERROR_TYPE) == UNHANDLED));
+    assert!(steps.iter().any(|step| step.field(ERROR_TYPE) == "toy-bug"));
     for step in steps {
         let step = format!("{step:?}");
         assert!(!step.contains(CENTS), "{step}");
@@ -665,7 +665,7 @@ async fn a_loading_that_failed_says_so_in_both_its_steps() {
         says(listened.account("load_missed")),
         says(listened.events(PROJECTOR)),
     );
-    let failed = ["failed", "angzarr-ports-store-unavailable"].map(str::to_string);
+    let failed = ["failed", angzarr_ports::faulty::INJECTED].map(str::to_string);
     assert_eq!(loads[0], (failed.clone(), recorded), "{loads:?}");
     assert_eq!(events[0], (failed, recorded), "{events:?}");
     let handled = ["handled", ""].map(str::to_string);
@@ -720,6 +720,218 @@ impl crate::Time for Steady {
     fn steady(&self) -> Duration {
         self.0.elapsed()
     }
+}
+
+/// [`Steady`], and a time of day that goes on with it, from so many seconds after the
+/// epoch, until it is set.
+struct OfDay(Steady, std::sync::atomic::AtomicI64);
+
+impl OfDay {
+    fn new() -> Arc<OfDay> {
+        let steady = Steady(tokio::time::Instant::now());
+        Arc::new(OfDay(steady, 86_400.into()))
+    }
+}
+
+impl crate::Time for OfDay {
+    fn sleep(&self, span: Duration) -> BoxFuture<'_, ()> {
+        self.0.sleep(span)
+    }
+
+    fn draw(&self) -> f64 {
+        self.0.draw()
+    }
+
+    fn now(&self) -> crate::Timestamp {
+        at(self.1.load(Ordering::Relaxed)) + self.steady()
+    }
+
+    fn steady(&self) -> Duration {
+        self.0.steady()
+    }
+}
+
+impl Listened {
+    /// Its account's `n`th command, recorded at the clock's time.
+    async fn commit_now(&self, n: u128, clock: &OfDay) {
+        let (kernel, store) = (&self.world.kernel, &*self.world.store);
+        let now = crate::Time::now(clock);
+        let handled = kernel.handle::<Account, _>(store, nth(n), now).await;
+        crate::toys::accepted(handled.expect("handled"));
+    }
+
+    /// How each try of an event at `handler` ended, but for those that went well.
+    fn failed(&self, handler: &str) -> Vec<(String, Option<String>)> {
+        let measures = self.measured.measures().into_iter();
+        let tries = measures.filter_map(|measure| match measure {
+            Measure::EventTook {
+                handler: of,
+                outcome,
+                why,
+                ..
+            } if of == handler => Some((outcome, why)),
+            _ => None,
+        });
+        let well = ("handled".to_string(), None);
+        tries.filter(|one| *one != well).collect()
+    }
+}
+
+/// Why (C-2492): an operator asks whether a handler is late, and a try that failed says
+/// nothing of that: only when the event was handled does. One that waited hours for a
+/// person is hours late.
+// @spec MANAGE-MEASURE-005
+#[tokio::test(start_paused = true)]
+async fn an_event_is_as_late_as_it_is_handled_after_its_recording() {
+    let view = Scripted::failing([away(), bug()]);
+    let clock = OfDay::new();
+    let listened = Listened::new(&view, &Scripted::default(), |set| {
+        let set = set.time_with(Arc::clone(&clock) as Arc<dyn crate::Time>);
+        set.on_retryable(crate::OnRetryable::default())
+    });
+    let lags = |handler| listened.measured.lags(handler);
+    let handlers = listened.world.running().await;
+    listened.commit_now(1, &clock).await;
+    handlers.quiet().await;
+    // Its quick try fails, and the next one for good: it has its dead letter.
+    assert_eq!(view.handed(), [0, 0]);
+    assert_eq!(lags(PROJECTOR), [], "not handled yet");
+    assert_eq!(lags(POLICY), [Duration::ZERO]);
+
+    let waited = Duration::from_secs(2 * 60 * 60);
+    tokio::time::sleep(waited).await;
+    listened.commit_now(2, &clock).await;
+    handlers.quiet().await;
+    let late = lags(PROJECTOR);
+    assert_eq!(late.len(), 2, "one for each event: {late:?}");
+    assert!(late[0] >= waited, "{late:?}");
+    assert_eq!(late[1], Duration::ZERO);
+    assert_eq!(lags(POLICY), [Duration::ZERO; 2]);
+}
+
+/// Why (C-2492): the clock of another computer, or one that is set back, would otherwise
+/// show an event handled before it was recorded.
+// @spec MANAGE-MEASURE-005
+#[tokio::test(start_paused = true)]
+async fn an_event_is_never_handled_before_its_recording() {
+    let clock = OfDay::new();
+    let listened = Listened::new(&Scripted::default(), &Scripted::default(), |set| {
+        set.time_with(Arc::clone(&clock) as Arc<dyn crate::Time>)
+    });
+    listened.commit_now(1, &clock).await;
+    clock.1.store(0, Ordering::Relaxed);
+    let handlers = listened.world.running().await;
+    handlers.quiet().await;
+    assert_eq!(listened.measured.lags(PROJECTOR), [Duration::ZERO]);
+}
+
+/// The ways that business logic gives no answer, or a bad one, each as the runtime is told
+/// of it, and the code that a measure has for it.
+fn failures() -> [(CodedError, &'static str); 4] {
+    use angzarr_proto::unreachable;
+    [
+        (CodedError::panicked(), "ANGZARR_REASON_HANDLER_PANICKED"),
+        (crate::watched::late("a", &account()), unreachable::TIMEOUT),
+        (gave_no_answer(unreachable::BROKEN_OFF), "broken-off"),
+        (bug(), "toy-bug"),
+    ]
+}
+
+fn gave_no_answer(cause: &str) -> CodedError {
+    let cause = [("cause".to_string(), cause.to_string())];
+    CodedError::spec(AngzarrReason::HandlerUnavailable, cause)
+}
+
+/// Why (C-2494): "failed" alone sends an operator to the log of every program. A crash, a
+/// call that took too long, a process that ended and the logic's own word are four things
+/// to do, and what is only away is none: it goes on by itself.
+// @spec MANAGE-MEASURE-006
+#[tokio::test(start_paused = true)]
+async fn each_failed_try_of_an_event_says_why_and_one_that_is_away_says_what() {
+    let not_running = angzarr_proto::unreachable::NOT_RUNNING;
+    let script = failures().map(|(error, _)| error).into_iter();
+    let view = Scripted::failing(script.chain([gave_no_answer(not_running)]));
+    let listened = Listened::new(&view, &Scripted::default(), |set| set);
+    let handlers = listened.world.running().await;
+    for n in 1..=5 {
+        listened.world.commit(n).await;
+        handlers.quiet().await;
+    }
+    let mut expected: Vec<_> = (failures().iter())
+        .map(|(_, why)| ("failed".to_string(), Some((*why).to_string())))
+        .collect();
+    expected.push(("away".to_string(), Some(not_running.to_string())));
+    assert_eq!(listened.failed(PROJECTOR), expected);
+    assert_eq!(listened.failed(POLICY), []);
+    assert_eq!(listened.measured.lags(PROJECTOR).len(), 5);
+}
+
+/// The ledger's logic, failing as its script says, then not.
+struct Fails {
+    failures: Mutex<Vec<CodedError>>,
+    logic: Arc<dyn cpb::CommandHandlerService>,
+}
+
+impl cpb::CommandHandlerService for Fails {
+    fn handle<'a>(
+        &'a self,
+        request: &'a cpb::HandleCall,
+        deadline: crate::angzarr_router::Deadline,
+    ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
+        match self.failures.lock().unwrap().pop() {
+            Some(failure) => Box::pin(std::future::ready(Err(failure))),
+            None => self.logic.handle(request, deadline),
+        }
+    }
+
+    crate::toys::never_called! {
+        record(cpb::RecordCall) -> cpb::RecordResponse,
+    }
+}
+
+/// Why (C-2494): a command fails for the same reasons as an event, and an operator tells
+/// them apart in the same way. What was refused has not failed.
+// @spec MANAGE-MEASURE-006
+#[tokio::test(start_paused = true)]
+async fn each_failed_command_says_why() {
+    let toys = registry();
+    let failing = failures().map(|(error, _)| error).into_iter();
+    let ledger = Fails {
+        failures: Mutex::new(failing.rev().collect()),
+        logic: Arc::clone(toys.handler("ledger").expect("registered")),
+    };
+    let mut registry = crate::Registry::new();
+    let descriptor = crate::toys::generated::<crate::toys::Ledger>();
+    registry
+        .command_handler("ledger", ledger, descriptor)
+        .unwrap();
+    let listened = Listened::to(registry, |set| set);
+    let (kernel, store) = (&listened.world.kernel, &*listened.world.store);
+    let too_much = |cents| {
+        crate::pack(&crate::toys::ledger::Record {
+            source_sequence: 0,
+            cents,
+        })
+    };
+    let amounts = [1, 1, 1, 1, 1, CENTS.parse().expect("a number")];
+    for (n, cents) in amounts.into_iter().enumerate() {
+        let command = crate::toys::command(cover("ledger", 1), too_much(cents));
+        let _answered = kernel
+            .handle_any(store, command.id(n as u128 + 1), at(1))
+            .await;
+    }
+    let ends: Vec<_> = (listened.measured.measures().into_iter())
+        .filter_map(|measure| match measure {
+            Measure::MessageTook { outcome, why, .. } => Some((outcome, why)),
+            _ => None,
+        })
+        .collect();
+    let mut expected: Vec<_> = (failures().iter())
+        .map(|(_, why)| ("failed".to_string(), Some((*why).to_string())))
+        .collect();
+    expected.push(("accepted".to_string(), None));
+    expected.push(("refused".to_string(), None));
+    assert_eq!(ends, expected);
 }
 
 /// The ledger's logic in a process that does not run, for so many calls; then it does.
@@ -786,7 +998,7 @@ async fn an_event_that_waits_for_a_target_is_one_try_a_round_and_the_wait_is_in_
     assert_eq!(world.position(POLICY), 1);
     assert_eq!(world.letters(), []);
 
-    let down = AngzarrReason::HandlerUnavailable.as_str_name();
+    let down = angzarr_proto::unreachable::NOT_RUNNING;
     let command = listened.one("command");
     let tries = listened.events(POLICY);
     let sent = listened.traced.named("send");
@@ -816,11 +1028,11 @@ async fn an_event_that_waits_for_a_target_is_one_try_a_round_and_the_wait_is_in_
     let [(first, quick), rest @ ..] = &measured[..] else {
         panic!("one a round: {measured:?}");
     };
-    assert_eq!(first, "failed");
+    assert_eq!(first, "away");
     assert!(
         *quick < Duration::from_secs(1),
         "its quick tries: {quick:?}"
     );
     let none = |outcome: &str| (outcome.to_string(), Duration::ZERO);
-    assert_eq!(rest, [none("failed"), none("failed"), none("handled")]);
+    assert_eq!(rest, [none("away"), none("away"), none("handled")]);
 }

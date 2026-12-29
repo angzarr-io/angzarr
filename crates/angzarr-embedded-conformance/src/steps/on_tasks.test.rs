@@ -44,6 +44,8 @@ pub(crate) struct OnTasks {
     before: usize,
     /// What the App's clock reads as it starts, since the epoch.
     reads: Duration,
+    /// How long after a failed try a handler is tried again; at once where none.
+    pub(crate) retried_after: SignedDuration,
     /// The handler that its host gives a start time, and that.
     pub(crate) start_time: Option<(String, Timestamp)>,
     /// The first event of it that the handler had not handled.
@@ -624,11 +626,12 @@ fn starts_as_it_is(w: &mut Coordinator) {
     let store = Arc::new(Yielding::over(&w.store));
     let runtime = runtime(4, Some(&w.listener()));
     // Its time stands, or a step moves it: no limit passes, and a try waits for
-    // nothing.
+    // nothing but what its scenario says.
+    let retried_after = w.apps.on_tasks.retried_after;
     let retry = OnRetryable {
         backoff: Backoff {
-            initial: SignedDuration::ZERO,
-            max: SignedDuration::ZERO,
+            initial: retried_after,
+            max: retried_after,
             ..w.retry.backoff
         },
         ..w.retry

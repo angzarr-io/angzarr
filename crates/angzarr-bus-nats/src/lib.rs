@@ -172,6 +172,12 @@
 //! skipped by a person. How many places are taken is the consumer's
 //! `num_ack_pending`, for the host to watch.
 //!
+//! # A server that is away
+//!
+//! The host's client makes its connection again by itself, and says nothing louder than
+//! an event to the host's callback. A [`ConnectionWatch`] there tells the host's measures
+//! whether the connection stands and how often it was lost, and alerts while it is away.
+//!
 //! # Dependencies
 //!
 //! - `angzarr-proto-transport-distributed`: `CommandHandlerCoordinatorService`,
@@ -189,11 +195,13 @@
 //! - `futures-util`: `StreamExt::next` over the messages that async-nats
 //!   yields as a `futures` stream, and the calls that a receiver has under way.
 //! - `prost`: the protobuf bytes of what a message carries.
-//! - `angzarr-ports`: the trace beside a message ([`angzarr_ports::trace`]).
+//! - `angzarr-ports`: the trace beside a message ([`angzarr_ports::trace`]), and the
+//!   host's measures, which a [`ConnectionWatch`] tells.
 //! - `tracing` (the workspace's): a message on the feed's subjects that it
 //!   cannot read is nobody's failure and has no caller, so it
 //!   is a `tracing` event under [`UNREADABLE`], for whatever
-//!   subscriber the application installs (none, no output).
+//!   subscriber the application installs (none, no output); and a server that stays
+//!   away is one under [`CONNECTION`].
 //!
 //! [NATS]: https://github.com/angzarr-io/angzarr/blob/main/docs/prior-art.md#nats
 //! [request and reply]: https://github.com/angzarr-io/angzarr/blob/main/docs/prior-art.md#request-reply
@@ -207,6 +215,7 @@ mod receiver;
 mod sender;
 mod subject;
 mod trace;
+mod watch;
 
 use std::sync::Arc;
 
@@ -227,6 +236,7 @@ pub use error::NatsError;
 pub use receiver::{CommandReceiver, Commands};
 pub use sender::CommandSender;
 pub use subject::command_subject;
+pub use watch::ConnectionWatch;
 
 use pulls::Pulls;
 
@@ -240,6 +250,9 @@ pub const EN_US: (&str, &str) = (
 /// The `tracing` target of a message on the feed's subjects that it
 /// cannot read.
 pub const UNREADABLE: &str = "angzarr_bus_nats::unreadable";
+
+/// The `tracing` target of a connection that stays away ([`ConnectionWatch`]).
+pub const CONNECTION: &str = "angzarr_bus_nats::connection";
 
 /// How long the stream keeps a message by default: a handler that was away over a
 /// long weekend is brought what it missed.

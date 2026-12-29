@@ -2,11 +2,12 @@
 # StoreError as a cause's code and args. A third party's text (SQLite's, the
 # driver's, prost's) is the arg ext_err_txt, verbatim; SQLite's extended
 # result code is errno, where SQLite answered: a driver failure without one
-# is driver-failed. A Damage, which an integrity check returns, has its
+# is driver-failed, a full disk full. A Damage, which an integrity check returns, has its
 # args. Each id is a code without the crate's name, which the build prefixes
 # (coded_diagnostic::build).
 
 unavailable = the database failed (SQLite code { $errno }): { $ext_err_txt }
+full = the disk is full (SQLite code { $errno }): { $ext_err_txt }
 driver-failed = the database driver failed: { $ext_err_txt }
 undecodable = a stored value does not decode: { $ext_err_txt }
 backup-uncreatable = the backup { $path } could not be created: { $ext_err_txt }

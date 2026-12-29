@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use angzarr_coordinator::coded_diagnostic::{Arg, Diagnostic as _};
 use angzarr_embedded::angzarr_bus::{self as bus, Failed, Outcome};
+use angzarr_embedded::angzarr_ports::metrics::Recorder;
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::replay_dead_letters_request::Which;
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::{
     command_result, CommandHandlerCoordinatorService,
@@ -100,16 +101,27 @@ impl Children {
     /// The order aggregate, and `others` beside it, each in a child, every one
     /// tried as often as a platform that sets `tries` has it.
     fn run(others: &[(ComponentKindConfig, &str)], tries: u32) -> Children {
+        Children::measured(others, tries, &Default::default(), |_| {})
+    }
+
+    /// The same, measured by `metrics`, each child `set` before it starts.
+    pub(crate) fn measured(
+        others: &[(ComponentKindConfig, &str)],
+        tries: u32,
+        metrics: &Arc<Recorder>,
+        set: impl Fn(&Child),
+    ) -> Children {
         let dir = TestDir::new("angzarr-conformance-children");
         let order = [(ComponentKindConfig::Aggregate, ORDER)];
         let children: Vec<Child> = (order.iter().chain(others))
             .map(|(kind, name)| Child::new(dir.path(), *kind, name))
             .collect();
+        children.iter().for_each(set);
         let logged = Logged::new();
         let runtime = runtime(2, Some(&logged.dispatch()));
         let (failed, suspended) = Default::default();
         let told = (Arc::clone(&failed), Arc::clone(&suspended));
-        let app = runtime.block_on(started(&dir, &children, tries, told));
+        let app = runtime.block_on(started(&dir, &children, (tries, metrics), told));
         Children {
             app,
             since: vec![0; children.len()],
@@ -126,6 +138,17 @@ impl Children {
             runtime,
             _dir: dir,
         }
+    }
+
+    /// What the host logged of its children, each line's level and reason.
+    pub(crate) fn of_children(&self) -> Vec<(String, Option<String>)> {
+        let lines = self.logged.of(angzarr_embedded::log::CHILD).into_iter();
+        let of = |line: LoggedEvent| {
+            assert_eq!(line.field("component"), Some(ORDER), "{line:?}");
+            let reason = line.field(angzarr_embedded::log::REASON);
+            (line.level.to_string(), reason.map(str::to_string))
+        };
+        lines.map(of).collect()
     }
 
     fn child(&self, name: &str) -> &Child {
@@ -298,7 +321,7 @@ type Told<T> = Arc<Mutex<Vec<T>>>;
 async fn started(
     dir: &TestDir,
     children: &[Child],
-    tries: u32,
+    (tries, metrics): (u32, &Arc<Recorder>),
     (failed, suspended): (Told<Failed>, Told<String>),
 ) -> App<Arc<SqliteStore>> {
     let ms = |ms| NonZeroU64::new(ms).expect("not zero");
@@ -308,6 +331,9 @@ async fn started(
             handshake_timeout_ms: ms(20_000),
             initial_backoff_ms: ms(20),
             max_backoff_ms: ms(40),
+            // Of a child that says it is not well.
+            unhealthy_grace_ms: 1,
+            unhealthy_restart_limit: 1,
             ..Supervision::default()
         },
         store: StoreConfig::default(),
@@ -315,7 +341,8 @@ async fn started(
     };
     let files = Arc::new(crate::tests::fs());
     // A socket's path is short, whatever `$TMPDIR` is.
-    let host = Host::start(config, "/tmp", files, TokioTime::new()).await;
+    let host = Host::launcher(config, "/tmp", files, TokioTime::new()).metrics(metrics.clone());
+    let host = host.start().await;
     let host = host.expect("its children start");
     let mut registry = Registry::new();
     host.register(&mut registry).expect("registered");
@@ -331,6 +358,7 @@ async fn started(
     App::builder(Arc::new(store), registry, TokioTime::new())
         .host(host)
         .spawn_on(Arc::new(TokioSpawn::current()))
+        .metrics(metrics.clone())
         .retry_on(short)
         .suspend_after(NonZeroU32::new(THREE).expect("not zero"))
         .on_retryable(OnRetryable {
@@ -351,6 +379,20 @@ async fn started(
         .start()
         .await
         .expect("it starts")
+}
+
+/// The process of its handler ended, and none comes up in its place: the first event of
+/// `order` is recorded then.
+pub(crate) fn loses_its_handler(w: &mut Coordinator, order: &str) {
+    let first = w.cover("order", "order-of-before");
+    let stream = w.cover("order", order);
+    let children = children(w);
+    children.records(&first, "PlaceOrder", Vec::new());
+    let handler = children.handler().to_string();
+    until("it is up", || children.position(&handler, &first) == 1);
+    children.ends().stays_away();
+    children.ends().is_stopped();
+    children.records(&stream, "PlaceOrder", Vec::new());
 }
 
 /// The scenario's application, [`Children::run`]: its logic, or its upcaster, in

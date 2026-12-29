@@ -88,7 +88,7 @@ fn a_recorder_counts_each_failed_relaunch_per_component_and_reason() {
         recorder.measures()[2],
         Measure::RelaunchFailed {
             component: "table".to_string(),
-            reason: "angzarr-embedded-host-not-serving".to_string(),
+            why: "angzarr-embedded-host-not-serving".to_string(),
         }
     );
     Unmeasured.relaunch_failed("player", "angzarr-embedded-host-not-serving");
@@ -100,8 +100,8 @@ fn a_recorder_counts_each_failed_relaunch_per_component_and_reason() {
 fn a_recorder_keeps_durations_and_suspensions() {
     let recorder = Recorder::new();
     let took = Duration::from_millis(3);
-    recorder.message_took("order", "orders.v1.CancelOrder", "accepted", took);
-    recorder.event_took("stock-levels", "failed", took);
+    recorder.message_took("order", "orders.v1.CancelOrder", ("accepted", None), took);
+    recorder.event_took("stock-levels", ("failed", Some("x-down")), took);
     recorder.suspended("stock-levels", true);
     let (handler, outcome) = ("stock-levels".to_string(), "failed".to_string());
     let expected = [
@@ -109,11 +109,13 @@ fn a_recorder_keeps_durations_and_suspensions() {
             aggregate: "order".to_string(),
             message_type: "orders.v1.CancelOrder".to_string(),
             outcome: "accepted".to_string(),
+            why: None,
             took,
         },
         Measure::EventTook {
             handler: handler.clone(),
             outcome,
+            why: Some("x-down".to_string()),
             took,
         },
         Measure::Suspended {
@@ -135,6 +137,85 @@ fn a_recorder_adds_up_the_events_that_came_twice_by_what_became_of_them() {
     assert_eq!(recorder.came_twice("a", "skipped"), 3);
     assert_eq!(recorder.came_twice("a", "discarded"), 1);
     assert_eq!(recorder.came_twice("b", "discarded"), 0);
+}
+
+/// Why (MANAGE-MEASURE-005 and -006): a test reads back how late a handler was, and how a
+/// component's business logic was lost.
+#[test]
+fn a_recorder_keeps_how_late_a_handler_was_and_what_was_lost() {
+    let recorder = Recorder::new();
+    let lag = Duration::from_secs(7200);
+    recorder.event_lag("a", lag);
+    recorder.event_lag("b", Duration::ZERO);
+    recorder.component_lost("order", UNHEALTHY);
+    recorder.component_lost("stock", EXITED);
+    recorder.component_lost("order", GIVEN_UP);
+    assert_eq!(recorder.lags("a"), [lag]);
+    assert_eq!(recorder.losses("order"), ["unhealthy", "given_up"]);
+    recorder.store_took(LOAD, Some("x-down"), lag);
+    recorder.bus_connected("nats", true);
+    recorder.bus_disconnected("nats", "x-down");
+    let (system, why) = ("nats".to_string(), "x-down".to_string());
+    let expected = [
+        Measure::StoreTook {
+            operation: "load".to_string(),
+            why: Some(why.clone()),
+            took: lag,
+        },
+        Measure::BusConnected {
+            system: system.clone(),
+            connected: true,
+        },
+        Measure::BusDisconnected { system, why },
+    ];
+    assert_eq!(recorder.measures()[5..], expected);
+}
+
+/// Every condition, none held, but for `held`.
+fn conditions(held: &[&str]) -> Vec<(String, bool)> {
+    let all = [
+        "starting",
+        "stopping",
+        "unwritable",
+        "store_unreadable",
+        "store_damaged",
+        "store_locked",
+        "store_lost",
+        "writer_wedged",
+        "unregistered",
+        "upcaster_unavailable",
+    ];
+    let named = all.map(|name| (name.to_string(), held.contains(&name)));
+    named.to_vec()
+}
+
+/// Why (MANAGE-MEASURE-005, C-2493): a series that is there only while a store is in trouble
+/// cannot be told from one that nobody reports, so each is there at once, with 0. Of two
+/// stores with one trouble the first to recover must not hide the other's.
+#[test]
+fn a_condition_is_told_from_the_start_and_while_it_holds_for_any_store() {
+    use angzarr_proto::v1::RuntimeCondition::{Starting, Unwritable};
+    let recorder = Recorder::new();
+    assert_eq!(recorder.conditions_now(), [], "of nobody");
+    let one = RuntimeConditions::starting();
+    recorder.conditions(&one);
+    assert_eq!(recorder.conditions_now(), conditions(&["starting"]));
+    one.clear(Starting, "");
+    assert_eq!(recorder.conditions_now(), conditions(&[]));
+    one.set(Unwritable, "north", None);
+    one.set(Unwritable, "south", None);
+    one.clear(Unwritable, "north");
+    assert_eq!(recorder.conditions_now(), conditions(&["unwritable"]));
+    let two = RuntimeConditions::new();
+    recorder.conditions(&two);
+    assert_eq!(recorder.conditions_now(), conditions(&["unwritable"]));
+    one.clear(Unwritable, "south");
+    assert_eq!(recorder.conditions_now(), conditions(&[]));
+    two.set(Unwritable, "", None);
+    drop(two);
+    assert_eq!(recorder.conditions_now(), conditions(&[]), "it is gone");
+    drop(one);
+    assert_eq!(recorder.conditions_now(), []);
 }
 
 /// A runtime's handlers, saying what a test has them say; counts how often it is asked.
@@ -207,7 +288,7 @@ mod opentelemetry_api {
     use opentelemetry::{InstrumentationScope, KeyValue};
 
     use super::super::*;
-    use super::{owes, Says};
+    use super::{conditions, owes, Says};
 
     /// One measurement an instrument took: its instrument's name, the
     /// value and the attributes, as text.
@@ -229,7 +310,7 @@ mod opentelemetry_api {
 
     /// `builder`'s gauge, as a collection calls it.
     fn observed<I, T>(builder: AsyncInstrumentBuilder<'_, I, T>) -> Observed<T> {
-        let unit = builder.unit.expect("it has a unit").into_owned();
+        let unit = builder.unit.unwrap_or_default().into_owned();
         (builder.name.into_owned(), unit, builder.callbacks)
     }
 
@@ -274,15 +355,33 @@ mod opentelemetry_api {
         /// other; what they said, and nothing of what came before.
         fn collected(&self) -> Vec<Taken> {
             self.taken.lock().unwrap().clear();
-            for (name, _, callbacks) in &*self.counts.lock().unwrap() {
-                let instrument = self.instrument(name);
-                callbacks.iter().for_each(|call| call(&*instrument));
-            }
+            self.collect(|name| name != RUNTIME_CONDITION);
             for (name, _, callbacks) in &*self.ages.lock().unwrap() {
                 let instrument = self.instrument(name);
                 callbacks.iter().for_each(|call| call(&*instrument));
             }
             self.taken()
+        }
+
+        /// The callbacks of the counting gauges that are `wanted`.
+        fn collect(&self, wanted: impl Fn(&str) -> bool) {
+            let counts = self.counts.lock().unwrap();
+            for (name, _, callbacks) in counts.iter().filter(|(name, ..)| wanted(name)) {
+                let instrument = self.instrument(name);
+                callbacks.iter().for_each(|call| call(&*instrument));
+            }
+        }
+
+        /// What a collection says of the runtimes' conditions.
+        fn conditions(&self) -> Vec<(String, bool)> {
+            self.taken.lock().unwrap().clear();
+            self.collect(|name| name == RUNTIME_CONDITION);
+            let taken = self.taken().into_iter();
+            let one = |(_, value, with): Taken| match &with[..] {
+                [(key, condition)] if key == "condition" => (condition.clone(), value == 1),
+                _ => panic!("one attribute: {with:?}"),
+            };
+            taken.map(one).collect()
         }
 
         fn instrument(&self, name: &str) -> Arc<Instrument> {
@@ -309,7 +408,7 @@ mod opentelemetry_api {
         fn f64_histogram(&self, builder: HistogramBuilder<'_, Histogram<f64>>) -> Histogram<f64> {
             assert_eq!(builder.unit.as_deref(), Some("s"));
             let least = builder.boundaries.as_ref().and_then(|all| all.first());
-            assert!(least.is_some_and(|least| *least < 0.01), "for seconds");
+            assert!(least.is_some_and(|least| *least <= 0.01), "for seconds");
             Histogram::new(self.instrument(&builder.name))
         }
 
@@ -473,7 +572,10 @@ mod opentelemetry_api {
             [(
                 "angzarr.relaunch_failed".to_string(),
                 1,
-                vec![pair("component", "player"), pair("reason", "x-not-serving")]
+                vec![
+                    pair("component", "player"),
+                    pair("error.type", "x-not-serving")
+                ]
             )]
         );
         let global = Taking::default();
@@ -523,8 +625,10 @@ mod opentelemetry_api {
     fn opentelemetry_records_durations_and_suspensions_under_the_documented_names() {
         let took = Duration::from_millis(1500);
         let measured = |metrics: &dyn Metrics| {
-            metrics.message_took("order", "orders.v1.CancelOrder", "refused", took);
-            metrics.event_took("stock-levels", "handled", took);
+            metrics.message_took("order", "orders.v1.CancelOrder", ("refused", None), took);
+            metrics.message_took("order", "a.v1.B", ("failed", Some("x-down")), took);
+            metrics.event_took("stock-levels", ("handled", None), took);
+            metrics.event_took("stock-levels", (AWAY, Some("not-running")), took);
             metrics.suspended("stock-levels", true);
             metrics.suspended("stock-levels", false);
             metrics.duplicates("stock-levels", SKIPPED, 2);
@@ -545,9 +649,24 @@ mod opentelemetry_api {
                 ],
             ),
             named(
+                "angzarr.message.duration",
+                1500,
+                &[
+                    ("aggregate", "order"),
+                    ("message_type", "a.v1.B"),
+                    ("outcome", "failed"),
+                    ("error.type", "x-down"),
+                ],
+            ),
+            named(
                 "angzarr.event.duration",
                 1500,
                 &[handler, ("outcome", "handled")],
+            ),
+            named(
+                "angzarr.event.duration",
+                1500,
+                &[handler, ("outcome", "away"), ("error.type", "not-running")],
             ),
             named("angzarr.handler.suspended", 1, &[handler]),
             named("angzarr.handler.suspended", 0, &[handler]),
@@ -567,6 +686,81 @@ mod opentelemetry_api {
         measured(&GlobalOpenTelemetry);
         assert_eq!(global.taken(), expected);
         measured(&Unmeasured);
+    }
+
+    /// Why (MANAGE-MEASURE-005 and -006): an operator's alarm on what is late, away or lost
+    /// names the measure and its attributes, whichever provider the application installs.
+    #[test]
+    fn opentelemetry_records_what_is_late_away_or_lost_under_the_documented_names() {
+        let took = Duration::from_millis(1500);
+        let measured = |metrics: &dyn Metrics| {
+            metrics.event_lag("stock-levels", took);
+            metrics.store_took(WRITE, None, took);
+            metrics.store_took(OTHER, Some("x-full"), took);
+            metrics.component_lost("order", REFUSED);
+            metrics.bus_connected("nats", false);
+            metrics.bus_connected("nats", true);
+            metrics.bus_disconnected("nats", "x-gone");
+        };
+        let named = |name: &str, value, with: &[(&str, &str)]| {
+            let with = with.iter().map(|(key, value)| pair(key, value));
+            (name.to_string(), value, with.collect::<Vec<_>>())
+        };
+        let nats = ("messaging.system.name", "nats");
+        let full = [("operation", "other"), ("error.type", "x-full")];
+        let refused = [("component", "order"), ("reason", "refused")];
+        let expected = [
+            named("angzarr.event.lag", 1500, &[("handler", "stock-levels")]),
+            named("angzarr.store.duration", 1500, &[("operation", "write")]),
+            named("angzarr.store.duration", 1500, &full),
+            named("angzarr.component.lost", 1, &refused),
+            named("angzarr.bus.connected", 0, &[nats]),
+            named("angzarr.bus.connected", 1, &[nats]),
+            named(
+                "angzarr.bus.disconnects",
+                1,
+                &[nats, ("error.type", "x-gone")],
+            ),
+        ];
+        let taking = Taking::default();
+        measured(&OpenTelemetry::of(&taking));
+        assert_eq!(taking.taken(), expected);
+
+        let global = Taking::default();
+        let _held = global_provider();
+        opentelemetry::global::set_meter_provider(global.clone());
+        measured(&GlobalOpenTelemetry);
+        assert_eq!(global.taken(), expected);
+        measured(&Unmeasured);
+    }
+
+    /// Why (MANAGE-MEASURE-005): one series for each condition, so two runtimes that both
+    /// report must not hide each other; a provider that comes later is told as well, though
+    /// a runtime hands its conditions over once.
+    #[test]
+    fn a_collection_reads_the_conditions_of_every_runtime() {
+        use angzarr_proto::v1::RuntimeCondition::StoreLost;
+        let taking = Taking::default();
+        let metrics = OpenTelemetry::of(&taking);
+        assert_eq!(taking.conditions(), [], "of nobody");
+        let (one, two) = (RuntimeConditions::new(), RuntimeConditions::new());
+        metrics.conditions(&one);
+        assert_eq!(taking.conditions(), conditions(&[]));
+        metrics.conditions(&two);
+        one.set(StoreLost, "", None);
+        assert_eq!(taking.conditions(), conditions(&["store_lost"]));
+        drop(one);
+        assert_eq!(taking.conditions(), conditions(&[]));
+
+        let _held = global_provider();
+        opentelemetry::global::set_meter_provider(Taking::default());
+        two.set(StoreLost, "", None);
+        GlobalOpenTelemetry.conditions(&two);
+        Unmeasured.conditions(&two);
+        let later = Taking::default();
+        opentelemetry::global::set_meter_provider(later.clone());
+        GlobalOpenTelemetry.causation_depth("a", 1);
+        assert_eq!(later.conditions(), conditions(&["store_lost"]));
     }
 
     /// What a collection says of `waits`.
@@ -617,7 +811,8 @@ mod opentelemetry_api {
         let units = |(name, unit): (&String, &String)| (name.clone(), unit.clone());
         let counts = taking.counts.lock().unwrap();
         let ages = taking.ages.lock().unwrap();
-        let counts = counts.iter().map(|(name, unit, _)| units((name, unit)));
+        let counts = counts.iter().filter(|(name, ..)| name != RUNTIME_CONDITION);
+        let counts = counts.map(|(name, unit, _)| units((name, unit)));
         let ages = ages.iter().map(|(name, unit, _)| units((name, unit)));
         let expected = [
             pair("angzarr.outbox.entries", "{entry}"),

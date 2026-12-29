@@ -70,6 +70,8 @@ const AWAY: &str = "away";
 /// Its file of how many calls are to be open before any is answered, and whether the
 /// process ends then. It is gone once they were.
 const GATHERS: &str = "gathers";
+/// Its file of how it answers of its liveness from the moment that it is up.
+const HEALTH: &str = "health";
 /// Its file that is there if it can do one thing at a time alone.
 const ONE_ONLY: &str = "one-only";
 
@@ -241,6 +243,12 @@ impl Child {
     /// No call is answered before `open` of them are, and if it `ends` then, none is.
     pub(crate) fn gathers(&self, open: usize, ends: bool) {
         writes(&self.file(GATHERS), &format!("{open} {ends}"));
+    }
+
+    /// Each of its processes says of itself that it is not well, or, `silent`, not how it
+    /// is, once it is up.
+    pub(crate) fn is_unwell(&self, silent: bool) {
+        writes(&self.file(HEALTH), &silent.to_string());
     }
 
     /// Whether the calls that were to be open together are still waited for.
@@ -490,6 +498,7 @@ async fn serves() {
     let _ = fs().remove_file(Path::new(&socket));
     let connections = Connections(UnixListener::bind(&socket).expect("it listens"));
     let (reporter, health) = tonic_health::server::health_reporter();
+    let _ = REPORTER.set(reporter.clone());
     for service in [LIVENESS_SERVICE, READINESS_SERVICE] {
         let serving = tonic_health::ServingStatus::Serving;
         reporter.set_service_status(service, serving).await;
@@ -562,6 +571,27 @@ impl Body for Withheld {
         let closes = matches!(&frame, Some(Ok(frame)) if frame.is_trailers());
         Poll::Ready(frame.filter(|_| !closes))
     }
+}
+
+/// What the process says of its health.
+static REPORTER: std::sync::OnceLock<tonic_health::server::HealthReporter> =
+    std::sync::OnceLock::new();
+
+/// The last that its host asks of a process before it is up: from here on it says of its
+/// liveness what its scenario has it say ([`HEALTH`]).
+async fn is_up() {
+    let Ok(silent) = fs().read_to_string(&shared(HEALTH)) else {
+        return;
+    };
+    let reporter = REPORTER.get().expect("it serves");
+    if silent == "true" {
+        return reporter
+            .clone()
+            .clear_service_status(LIVENESS_SERVICE)
+            .await;
+    }
+    let unwell = tonic_health::ServingStatus::NotServing;
+    reporter.set_service_status(LIVENESS_SERVICE, unwell).await;
 }
 
 /// The business logic of whatever it is.
@@ -754,6 +784,7 @@ impl component::ComponentService for Logic {
         &self,
         _: Request<DescribeRequest>,
     ) -> Result<Response<pb::ComponentDescriptor>, Status> {
+        is_up().await;
         let name = std::env::var(NAME).expect("a name");
         let input_aggregates = vec!["order".to_string()];
         let kind = match kind() {

@@ -24,6 +24,7 @@ use crate::tests::handler_failure::handed_to;
 use crate::tests::policies::{reaction, reacts, Header};
 use crate::tests::policy::{internal, locked, Root};
 use crate::tests::projecting::{inline_named, run_inline, run_inline_of, Broken};
+use crate::tests::whats_away::given_up;
 use crate::tests::world::Coordinator;
 
 /// The event that a handler of these scenarios stops at.
@@ -306,6 +307,9 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     when(r"^<what happens>$", |w, _| {
         Box::pin(async move {
             let happens = w.row["what happens"].clone();
+            if happens.starts_with("its child process") {
+                return given_up(w, &happens);
+            }
             to_a_suspended_handler(w, &happens).await;
         })
     }),

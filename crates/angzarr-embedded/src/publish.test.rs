@@ -12,7 +12,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use angzarr_ports::memory::MemoryStore;
-use angzarr_ports::metrics::Recorder as Measured;
+use angzarr_ports::metrics::{Measure, Recorder as Measured};
 
 use crate::testing::Ready as _;
 use crate::toys::{
@@ -132,8 +132,10 @@ impl crate::Time for Waits {
 
 /// Why: the kernel hands the store port its own seams, so a publish the
 /// broker refuses is retried with the kernel's retry settings, waited out
-/// on the kernel's timer, and, given up, logged and counted through the
-/// kernel's metrics; and the commit stands.
+/// on the kernel's timer, and alerted at each one whose quick tries are spent; and
+/// the commits stand. It is no measure: a broker that is away has one of its own, and
+/// what sends to it is no event handler
+/// (`docs/design/measures.md` 2 and 5 of angzarr-project).
 #[test]
 fn a_publish_the_broker_refuses_leaves_the_commit_standing_and_is_reported_through_the_kernel() {
     let registry = Arc::new(registry());
@@ -170,8 +172,16 @@ fn a_publish_the_broker_refuses_leaves_the_commit_standing_and_is_reported_throu
     assert_eq!(*waits.0.lock().unwrap(), [Duration::from_millis(5)]);
     let given_up = logged.of(crate::log::PUBLISH);
     assert_eq!(given_up.len(), 1, "{given_up:?}");
+    assert_eq!(given_up[0].level, tracing::Level::ERROR);
     assert_eq!(given_up[0].field(crate::log::ATTEMPTS), Some("2"));
-    assert_eq!(measured.publish_failures("account", BrokerDown::CODE), 1);
+    let measures = measured.measures();
+    let of_a_message = |one: &Measure| {
+        matches!(
+            one,
+            Measure::CausationDepth { .. } | Measure::MessageTook { .. }
+        )
+    };
+    assert!(measures.iter().all(of_a_message), "{measures:?}");
 }
 
 /// Why: the kernel holds a broker as `&dyn Publishes`, so the broker's

@@ -170,8 +170,8 @@ async fn a_database_silent_at_a_commit_ends_the_write() {
         &written,
         Err(StoreError::Unavailable {
             class: Unavailability::Unwritable,
-            ..
-        })
+            cause,
+        }) if cause.code == "angzarr-store-postgres-unanswered"
     );
     assert!(away, "{written:?}");
     let told = tokio::time::timeout(HANGS, follower.next()).await;

@@ -15,3 +15,4 @@ subject-too-long = the names of a stream make a subject of { $length } bytes on 
 bad-subject = { $subject } is no subject of the command bus: { $ext_err_txt }
 misaddressed = a message on { $subject } names another stream than its subject
 stranger = what answered on { $subject } is no receiver of the command bus: a JetStream stream that covers the subject, or another program
+disconnected = the connection to the server is away: { $ext_err_txt }
