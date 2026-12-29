@@ -637,7 +637,7 @@ async fn goes_on(w: &mut Coordinator, name: &str, happens: &str) {
 /// The application started again: nothing of what it remembered is left.
 async fn restarts(w: &mut Coordinator) {
     w.memory = Arc::default();
-    w.hears_of(&[]).await;
+    w.restarted().await;
 }
 
 /// Whether `name` is suspended whole, on every aggregate it follows.

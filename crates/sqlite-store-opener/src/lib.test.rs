@@ -278,6 +278,7 @@ fn snapshot_alone(snapshot: &Snapshot) -> Write<'_> {
         expected: 0,
         pages: &[],
         snapshot: Some(snapshot),
+        hearers: &[],
     };
     Write {
         events: Some(events),

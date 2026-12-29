@@ -1,10 +1,9 @@
-//! A store's event handlers, running: each on tasks of its own, fed by the
-//! store's commits ([`EventHandlers`]). Beside them runs the publisher, where the
+//! A store's event handlers, running: each on tasks of its own, woken by what a
+//! save answers waits for it ([`EventHandlers`]). Beside them runs the publisher, where the
 //! host publishes ([`crate::Settings::publish_to`]).
 //!
 //! Their events come from outside the process besides, where the host says from where
-//! ([`crate::Settings::fed_by`]): those of another program's aggregates, and those
-//! that another user of the store commits.
+//! ([`crate::Settings::fed_by`]): those of another program's aggregates.
 //!
 //! No call runs a handler. A call's answer is its own commit; what the handlers
 //! make of it comes after, and one that is slow or held delays neither the
@@ -15,16 +14,17 @@
 //! - [`EventHandlers::caught_up`]: everything committed so far;
 //! - [`EventHandlers::quiet`]: everything, and all it leads to.
 //!
-//! **At a start** nothing is compared, nothing is caught up and nothing is
-//! tried again: a handler hears of a stream when something is recorded on it,
-//! or when a person asks ([`Kernel::catch_up`]). The one exception is a host's to
-//! make: angzarr-embedded-host's `put_back_after` puts dead letters back by their
-//! age.
+//! **At a start** each handler is handed what was saved for it and it has not had: what a
+//! crash, a stop or a suspension left ([`Hub`]). Nothing is compared, and nothing else is
+//! caught up or tried again: a handler that is new hears of a stream when something is
+//! recorded on it, or when a person asks ([`Kernel::catch_up`]), and what is a dead
+//! letter waits likewise. The one exception is a host's to make: angzarr-embedded-host's
+//! `put_back_after` puts dead letters back by their age.
 //!
 //! **At a stop** nothing more is taken of a broker, and what it brought that no step has
 //! begun goes back, for another copy of the handler. What is pending otherwise is handed
 //! out for as long as the host allows ([`EventHandlers::shutdown`]). What is left keeps
-//! its position, and is handed when its stream is next heard of. Who waits for a handler then is
+//! its position, and is handed at the next start. Who waits for a handler then is
 //! answered that it is stopped, as its steps are cut off.
 
 use std::convert::Infallible;
@@ -39,10 +39,10 @@ use angzarr_bus::{Stop, StopHandle};
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::trace::{self, Traces};
 use angzarr_ports::{
-    Backoff, BoxFuture, CommitNotify, DeadLetterStore, EventRead, Follower, MaybeSend, MaybeSync,
-    Purge, Spawn, Store, Time, TimeLimit,
+    Backoff, BoxFuture, DeadLetterStore, EventRead, MaybeSend, MaybeSync, Purge, Spawn, Store,
+    Time, TimeLimit, Touched,
 };
-use angzarr_proto::v1::{reason_args, AngzarrReason};
+use angzarr_proto::v1::{reason_args, AngzarrReason, Cover};
 use angzarr_router::error::CodedError;
 use angzarr_router::Deadline;
 use coded_diagnostic::Report as Cause;
@@ -72,6 +72,10 @@ type Answering = BoxFuture<'static, Result<Called<Answered>, CodedError>>;
 
 /// One event handler that runs on tasks of its own, as the kernel reaches it.
 pub(crate) trait Runs: MaybeSend + MaybeSync {
+    /// [`Hub::told`]. At head 0 nobody knows what became of a save there: the handler looks
+    /// once that has ended.
+    fn told(&self, saved: Touched);
+
     /// [`Hub::call`]; answered `ANGZARR_REASON_COMPONENT_STOPPED` once it is
     /// [`cut`](Self::cut), whatever its logic does then, and with the failure
     /// where a full disk keeps the events from being saved.
@@ -109,6 +113,12 @@ pub(crate) trait Runnable: Handler<Answer = Answered> {
         let _ = (stream, head);
         Box::pin(std::future::pending())
     }
+
+    /// Nobody knows what became of a save on `stream`: it is looked at once that has ended
+    /// ([`EventHandler::unsure`]).
+    fn unsure_of(&self, stream: &Cover) {
+        let _ = stream;
+    }
 }
 
 /// A handler, and the hub that runs it.
@@ -135,6 +145,8 @@ struct Running<H: Runnable> {
     cutting: StopHandle,
     cut: Stop,
     traces: Arc<dyn Traces>,
+    /// As of [`Hears::woken`].
+    woken: bool,
 }
 
 /// Where `H` is.
@@ -174,6 +186,18 @@ fn now<T: MaybeSend + 'static>(value: T) -> BoxFuture<'static, T> {
 }
 
 impl<H: Runnable> Runs for Running<H> {
+    fn told(&self, saved: Touched) {
+        if self.woken {
+            let tell = |on: &Started<H>| {
+                if saved.head == 0 {
+                    on.handler.unsure_of(&saved.stream);
+                }
+                on.hub.told(saved);
+            };
+            self.hub(tell, ());
+        }
+    }
+
     fn call(&self, stream: &StreamKey, head: u64, deadline: Deadline) -> Asked {
         let stopped = Err(self.stopped());
         let call = |on: &Started<H>| {
@@ -260,7 +284,7 @@ struct Starting<'a, S> {
     on: &'a OnTasks<'a>,
     time: Arc<dyn Time>,
     events: Arc<Events<Sources<Arc<S>>>>,
-    commits: &'a dyn Fn() -> Follower,
+    hears: &'a Hears,
 }
 
 impl<S: EventRead + 'static> Starting<'_, S> {
@@ -275,14 +299,14 @@ impl<S: EventRead + 'static> Starting<'_, S> {
     ) -> (String, Arc<dyn Runs>) {
         let handler = Arc::new(handler);
         let parts = Parts {
-            positions,
+            positions: (self.hears.positions)(positions),
             handler: Arc::clone(&handler),
             events: Arc::clone(&self.events),
-            commits: (self.commits)(),
             instances: INSTANCES,
             retry: self.on.retry,
         };
-        let hub = event_hub::start(&name, parts, self.on.spawn, Arc::clone(&self.time));
+        let begins = Begins::default();
+        let hub = event_hub::start(&name, parts, &begins, Arc::clone(&self.time));
         if shared {
             hub.is_a_brokers();
         }
@@ -293,10 +317,22 @@ impl<S: EventRead + 'static> Starting<'_, S> {
             cutting,
             cut,
             traces: Arc::clone(self.kernel.settings().traced_by()),
+            woken: self.hears.woken,
         });
+        // From here on a save finds it; what was saved before, its start reads.
         self.kernel.memory().runs_on_tasks(&name, &runs);
+        begins.on(self.on.spawn);
         (name, runs)
     }
+}
+
+/// What each handler hears of its streams by.
+pub(crate) struct Hears {
+    /// By each save that leaves something for it. If not, whoever runs it tells it.
+    pub(crate) woken: bool,
+    /// Its positions, which say what waits for it as it starts
+    /// ([`Positions::open`]).
+    pub(crate) positions: fn(Arc<dyn Positions>) -> Arc<dyn Positions>,
 }
 
 /// A store's event handlers, running on tasks of their own. See the module.
@@ -355,27 +391,31 @@ impl EventHandlers {
         }
     }
 
-    /// Every event handler of `kernel`'s registry started over `store`, and
-    /// told of what commits there from here on. `kernel`'s memory knows of
+    /// Every event handler of `kernel`'s registry started over `store`, handed what
+    /// waits there for it, and from here on what a call of `kernel` saves there. `kernel`'s memory knows of
     /// them, so a call on it that names a handler reaches it here. The registry
     /// is one that is [`admitted`](Self::admitted): a handler of another
-    /// application's events would hear of none.
+    /// application's events would hear of none. Once for each memory: of two sets of
+    /// handlers on one, a save wakes the later alone.
     pub fn start<S>(kernel: &Kernel, store: &Arc<S>, on: &OnTasks<'_>) -> EventHandlers
     where
-        S: Store + Purge + DeadLetterStore + CommitNotify + 'static,
+        S: Store + Purge + DeadLetterStore + 'static,
     {
         let time = Arc::clone(kernel.settings().time());
-        EventHandlers::told_by(kernel, store, (on, time), &|| store.follow())
+        let hears = Hears {
+            woken: true,
+            positions: |kept| kept,
+        };
+        EventHandlers::told_by(kernel, store, (on, time), &hears)
     }
 
     /// [`EventHandlers::start`], a held stream's delays waited out on `time`
-    /// in place of the kernel's, and each handler told of what `commits` has to
-    /// tell.
+    /// in place of the kernel's, and each handler told as `hears` says.
     pub(crate) fn told_by<S>(
         kernel: &Kernel,
         store: &Arc<S>,
         (on, time): (&OnTasks<'_>, Arc<dyn Time>),
-        commits: &dyn Fn() -> Follower,
+        hears: &Hears,
     ) -> EventHandlers
     where
         S: Store + Purge + DeadLetterStore + 'static,
@@ -386,7 +426,7 @@ impl EventHandlers {
             on,
             time,
             events: Arc::new(Events::new(Arc::new(sources))),
-            commits,
+            hears,
         };
         let handlers = EventHandler::all(kernel, store).into_iter();
         let handlers = handlers.map(|handler| {
@@ -477,6 +517,24 @@ fn spawned(spawn: &dyn Spawn, task: BoxFuture<'static, ()>) -> BoxFuture<'static
     Box::pin(ended.map(drop))
 }
 
+/// The tasks of a handler that is not yet begun.
+#[derive(Default)]
+struct Begins(Mutex<Vec<BoxFuture<'static, ()>>>);
+
+impl Spawn for Begins {
+    fn spawn(&self, task: BoxFuture<'static, ()>) {
+        let mut tasks = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        tasks.push(task);
+    }
+}
+
+impl Begins {
+    fn on(self, spawn: &dyn Spawn) {
+        let tasks = self.0.into_inner().unwrap_or_else(PoisonError::into_inner);
+        tasks.into_iter().for_each(|task| spawn.spawn(task));
+    }
+}
+
 /// Wait for whichever of the two is first.
 async fn first<T>(mut one: BoxFuture<'_, T>, mut other: BoxFuture<'_, T>) -> T {
     std::future::poll_fn(|cx| match one.as_mut().poll(cx) {
@@ -489,3 +547,7 @@ async fn first<T>(mut one: BoxFuture<'_, T>, mut other: BoxFuture<'_, T>) -> T {
 #[cfg(test)]
 #[path = "event_handlers.test.rs"]
 pub(crate) mod tests;
+
+#[cfg(test)]
+#[path = "outbox.test.rs"]
+mod outbox_tests;

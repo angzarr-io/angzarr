@@ -28,7 +28,7 @@ use crate::angzarr_router::cpb;
 use crate::angzarr_router::error::CodedError;
 use crate::angzarr_router::policy::{caused_by, command};
 use crate::angzarr_router::Deadline;
-use crate::event_handler::tests::{account, away, bug, key, Heard};
+use crate::event_handler::tests::{account, away, bug, key, told_by, Heard};
 use crate::event_handler::EventHandler;
 use crate::event_handlers::{EventHandlers, OnTasks};
 use crate::toys::prelude::*;
@@ -302,7 +302,7 @@ struct One {
     store: Arc<Faulty>,
     clocks: Arc<Clocks>,
     program: Program,
-    hub: Hub<EventHandler<Faulty>>,
+    hub: Arc<Hub<EventHandler<Faulty>>>,
     bring: mpsc::UnboundedSender<u64>,
     answers: Arc<Mutex<Vec<(u64, Answer)>>>,
     told: Heard,
@@ -486,16 +486,16 @@ impl World {
             positions: handler.positions(),
             handler: Arc::new(handler),
             events: Arc::new(Events::new(Arc::clone(&store))),
-            commits: match brokered {
-                // Another process's commits: this copy hears of none.
-                true => MemoryStore::new().follow(),
-                false => self.store.follow(),
-            },
             instances: NonZeroUsize::MIN,
             retry: pause,
         };
         let time = Arc::clone(&clocks) as Arc<dyn crate::Time>;
         let hub = start(BOOKER, parts, &program, time);
+        // Another process's saves tell this copy of none.
+        let hub = match brokered {
+            true => Arc::new(hub),
+            false => told_by(hub, self.store.follow()),
+        };
         let (bring, messages) = mpsc::unbounded_channel();
         let answers = Arc::default();
         if brokered {
@@ -1176,7 +1176,7 @@ async fn a_stop_ends_the_work_and_one_cut_off_keeps_its_start() {
         let (one, two) = world.two();
         one.brought(0).await;
         let cuts = one.hub.cut();
-        let stopped = tokio::spawn(one.hub.stop());
+        let stopped = tokio::spawn(Arc::into_inner(one.hub).expect("nobody else has it").stop());
         settled().await;
         assert!(!stopped.is_finished(), "it waits for the step");
         match cut {

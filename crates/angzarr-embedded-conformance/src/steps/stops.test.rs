@@ -7,10 +7,7 @@ use std::time::Duration;
 
 use angzarr_coordinator_grpc::{BoundEndpoint, Listener, RuntimeReadiness, Server};
 use angzarr_embedded::angzarr_ports::runtime_readiness::{LIVENESS_SERVICE, READINESS_SERVICE};
-use angzarr_embedded::v1::{
-    event_page, Cover, EventMeta, EventPage, RuntimeCondition, Sequence, Uuid,
-};
-use angzarr_embedded::{Any, EventStore, StreamRef, Write};
+use angzarr_embedded::v1::RuntimeCondition;
 use angzarr_embedded_host::{TokioSpawn, TokioTime};
 use angzarr_proto_transport_distributed::v1::readiness_admin_service_client::ReadinessAdminServiceClient;
 use angzarr_proto_transport_distributed::v1::readiness_admin_service_server::ReadinessAdminServiceServer;
@@ -22,7 +19,8 @@ use tonic_health::pb::HealthCheckRequest;
 
 use crate::tests::apps::{handed, of_order, records_each, INSTANCES};
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
-use crate::tests::hosted::{until, Stopping, Store};
+use crate::tests::hosted::{until, Stopping};
+use crate::tests::on_tasks::starts_again;
 use crate::tests::policy::locked;
 use crate::tests::projecting::{inline_named, run_inline, Pace, Projecting};
 use crate::tests::world::Coordinator;
@@ -33,7 +31,7 @@ const NAME: &str = "OrderSummary";
 /// How many other orders' events wait at the stop: many times what the
 /// projector gets through before it ends. Not the scenario's fifty thousand,
 /// which take a quarter of a minute to record.
-const WAITING: u32 = 2_000;
+const WAITING: u32 = 500;
 
 /// What the stopped projector had done of orders "order-1" and "order-2", and
 /// how its stop went.
@@ -41,6 +39,8 @@ const WAITING: u32 = 2_000;
 pub(crate) struct Stop {
     handled: Vec<Vec<String>>,
     handed: Vec<usize>,
+    /// How many events it had been handed of any order.
+    handed_in_all: usize,
     /// How many calls the projector was still in as the stop ended.
     in_hand: usize,
     /// Whether the stop ended with the clock no further than the time that it
@@ -133,24 +133,28 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     when(
-        r#"^the runtime starts again, and orders "([\w-]+)" and "([\w-]+)" each record one event more$"#,
-        |w, c| {
-            Box::pin(async move {
-                locked(&projector(w).paces).clear();
-                let more = [(c.text(0), "RecordLater"), (c.text(1), "RecordLater")];
-                records_each(w, &more).await;
-            })
+        r"^the runtime starts again, and none of the orders records anything more$",
+        |w, _| {
+            locked(&projector(w).paces).clear();
+            starts_again(w);
+            done()
         },
     ),
     then(
-        r#"^"OrderSummary" is handed what it had not handled of these two orders, the new events last, each order's in sequence$"#,
+        r#"^"OrderSummary" is handed what it had not handled of every order, each order's in sequence$"#,
         |w, _| {
             for (at, order) in ORDERS.into_iter().enumerate() {
-                let mut all = recorded(order).to_vec();
-                all.push("Later");
-                let left = &all[w.apps.stop.handled[at].len()..];
+                let left = &recorded(order)[w.apps.stop.handled[at].len()..];
                 assert_eq!(handed_since(w, at), left, "{order}");
             }
+            // Of those that it was at when it was cut off as well.
+            let since = locked(&projector(w).handed).split_off(w.apps.stop.handed_in_all);
+            let others = since.iter().filter(|(_, event)| event == "Waiting");
+            let mut others: Vec<_> = others.map(|(order, _)| order.root.clone()).collect();
+            others.sort_by_key(|root| root.as_ref().map(|root| root.value.clone()));
+            let handed = others.len();
+            others.dedup();
+            assert_eq!((others.len(), handed), (WAITING as usize, WAITING as usize));
             done()
         },
     ),
@@ -194,52 +198,22 @@ async fn busy(w: &mut Coordinator) {
     projector.paced(None, Pace::hangs());
     let projector = projector.clone();
     w.hosted().settles = false;
-    // Declared before the App starts: it is sent once the first is handled.
-    w.business("order").sent("RecordSecond");
+    // Declared before the App starts: they are sent once the first are handled.
+    for later in ["RecordSecond", "RecordWaiting"] {
+        w.business("order").sent(later);
+    }
     records_each(w, &[("order-1", "RecordFirst"), ("order-2", "RecordFirst")]).await;
     until("both orders' events are handled", || {
         locked(&projector.handed).len() == 2
     });
     records_each(w, &[("order-1", "RecordSecond")]).await;
-    let url = w.type_url("order", "Waiting");
-    let running = w.started();
-    let store = Arc::clone(&running.store);
-    let waiting = running.begin(async move { others_recorded(&store, &url).await });
-    let recorded = async { waiting.await.expect("the others' events are recorded") };
-    running.block_on("the others' events", recorded);
+    let others: Vec<_> = (0..WAITING).map(|n| format!("another-{n}")).collect();
+    let others: Vec<_> = others.iter().map(|one| (&**one, "RecordWaiting")).collect();
+    records_each(w, &others).await;
     until("as many are handled as are at once", || {
         locked(&projector.handed).len() == INSTANCES
     });
     assert_eq!(projector.in_hand.load(Ordering::SeqCst), INSTANCES);
-}
-
-/// One event of each of [`WAITING`] other orders, recorded by the App's store,
-/// which tells the App's handlers.
-async fn others_recorded(store: &Store, type_url: &str) {
-    let page = EventPage {
-        sequence: Some(Sequence::at(0)),
-        body: Some(event_page::Body::Event(Any {
-            type_url: type_url.to_string(),
-            value: Default::default(),
-        })),
-        meta: Some(EventMeta {
-            correlation_id: Some(Uuid::from_bytes([7; 16])),
-            ..EventMeta::default()
-        }),
-        serialization: None,
-    };
-    for n in 0..WAITING {
-        let mut root = [0x5a; 16];
-        root[..4].copy_from_slice(&n.to_be_bytes());
-        let cover = Cover {
-            aggregate: "order".to_string(),
-            root: Some(Uuid::from_bytes(root)),
-            edition: None,
-        };
-        let stream = StreamRef::try_from(&cover).expect("a stream");
-        let write = Write::append("order", stream, 0, std::slice::from_ref(&page));
-        store.write(write).await.expect("recorded");
-    }
 }
 
 /// The end of `stopping`, given no more time, and what the projector had done
@@ -252,6 +226,7 @@ fn keep(w: &mut Coordinator, stopping: Stopping) {
     w.apps.stop = Stop {
         handled: handled.to_vec(),
         handed: handed.to_vec(),
+        handed_in_all: locked(&done.handed).len(),
         in_hand,
         in_time,
     };

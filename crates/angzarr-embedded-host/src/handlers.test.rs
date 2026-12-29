@@ -292,8 +292,8 @@ async fn a_failed_event_is_told_to_the_host_and_handled_with_the_streams_next() 
     app.shutdown(Duration::ZERO).await;
 }
 
-/// C-1477 (ruling 423): a start hands no event of itself. What had failed when
-/// the process stopped is handed with the stream's next event, before it.
+/// Why (C-1477): a start hands no dead letter, behind which nothing waits. What had
+/// failed when the process stopped is handed with the stream's next event, before it.
 #[tokio::test(flavor = "multi_thread")]
 async fn what_failed_before_a_stop_is_handed_with_the_streams_next_event() {
     let (store, view) = (MemoryStore::new(), View::default());
@@ -308,7 +308,7 @@ async fn what_failed_before_a_stop_is_handed_with_the_streams_next_event() {
     view.seen.lock().unwrap().clear();
     let app = running(&store, viewed(&view), current()).await;
     app.quiet().await;
-    assert!(view.seen().is_empty(), "a start hands nothing");
+    assert!(view.seen().is_empty(), "nothing waits behind it");
     seat(&app, 2).await;
     app.quiet().await;
     assert_eq!(view.seen(), [SEATED, SEATED]);
@@ -449,9 +449,12 @@ async fn a_shutdown_leaves_no_task_of_an_open_store_running() {
 /// A stop meanwhile would wait for no disk.
 #[tokio::test(flavor = "multi_thread")]
 async fn handlers_that_met_a_full_disk_go_on_after_it_with_no_call() {
-    let store = MemoryStore::new();
-    let faulty = FaultyStore::new(store.clone());
-    let view = View::default();
+    let faulty = FaultyStore::new(MemoryStore::new());
+    let busy = Arc::new(Notify::new());
+    let view = View {
+        busy: Some(Arc::clone(&busy)),
+        ..View::default()
+    };
     let app = App::builder(
         Arc::new(faulty.clone()),
         viewed(&view),
@@ -462,10 +465,12 @@ async fn handlers_that_met_a_full_disk_go_on_after_it_with_no_call() {
     .start()
     .await
     .expect("it starts");
+    let first = app.handle(send("table", 1, "test.table.v1.Seat"));
+    first.await.expect("recorded");
+    begun(&view, 1).await;
     let full = StoreError::unwritable(Cause::new("x-disk-full", []));
     faulty.refuse_writes(Some(full));
-    let writer = running(&store, registry(), current()).await;
-    seat(&writer, 1).await;
+    busy.notify_one();
     let conditions = app.runtime_conditions();
     let met = async {
         while !conditions.holds(RuntimeCondition::Unwritable) {
@@ -476,10 +481,10 @@ async fn handlers_that_met_a_full_disk_go_on_after_it_with_no_call() {
     met.expect("a step met the full disk");
 
     faulty.refuse_writes(None);
+    busy.notify_one();
     app.quiet().await;
     assert!(app.runtime_readiness().conditions.is_empty());
     app.shutdown(Duration::ZERO).await;
-    writer.shutdown(Duration::ZERO).await;
 }
 
 /// Why: a failed event is held for a while before it is tried again, and the

@@ -4,9 +4,12 @@
 //! reads of one stream share one condition, its key ([`keyed`]).
 
 use std::num::NonZeroU32;
+#[cfg(feature = "purge")]
+use std::ops::Range;
 
 use angzarr_ports::angzarr_proto::v1::event_meta::Causation;
 use angzarr_ports::angzarr_proto::v1::{EventPage, Snapshot};
+use angzarr_ports::outbox::{Entries, WAITING_PAGE};
 use angzarr_ports::tombstone;
 use angzarr_ports::{
     FailedEvent, LetterFailure, LetterId, Mark, PositionKey, Start, Started, StoredInstant as _,
@@ -20,7 +23,7 @@ use sea_query::{
 
 use crate::rows;
 use crate::schema::{
-    BulkLoad, DeadLetters, Events, Keyed, Positions, RuntimeState, Snapshots, StoreIdentity,
+    BulkLoad, DeadLetters, Events, Keyed, Outbox, Positions, RuntimeState, Snapshots, StoreIdentity,
 };
 use crate::Dialect;
 
@@ -580,6 +583,148 @@ pub fn delete_letters_on(stream: StreamRef<'_>) -> DeleteStatement {
     Query::delete()
         .from_table(DeadLetters::Table)
         .cond_where(letters_on(stream))
+        .to_owned()
+}
+
+/// Whether an `outbox` row is one of `entries`.
+fn entries_of(
+    Entries {
+        stream,
+        hearer,
+        events,
+    }: &Entries<'_>,
+) -> Condition {
+    keyed::<Outbox>(stream_key(*stream))
+        .add(Expr::col(Outbox::Hearer).eq(*hearer))
+        .add(Expr::col(Outbox::Sequence).gte(sequence_column(events.start)))
+        .add(Expr::col(Outbox::Sequence).lt(sequence_column(events.end)))
+}
+
+/// Every one of `selects`, in one statement; none, of none.
+fn all_of(selects: impl IntoIterator<Item = SelectStatement>) -> Option<SelectStatement> {
+    selects.into_iter().reduce(|mut all, one| {
+        all.union(UnionType::All, one);
+        all
+    })
+}
+
+/// An entry for each event held that `made` names, with when that was recorded, unless it
+/// is there already; none, for none.
+pub fn add_entries(made: &[Entries<'_>]) -> Option<Built> {
+    let of_events = all_of(made.iter().map(
+        |Entries {
+             stream,
+             hearer,
+             events,
+         }| {
+            Query::select()
+                .expr(Expr::val(*hearer))
+                .columns(Events::KEY)
+                .columns([Events::Sequence, Events::RecordedAt])
+                .from(Events::Table)
+                .cond_where(keyed::<Events>(stream_key(*stream)))
+                .and_where(Expr::col(Events::Sequence).gte(sequence_column(events.start)))
+                .and_where(Expr::col(Events::Sequence).lt(sequence_column(events.end)))
+                .to_owned()
+        },
+    ))?;
+    let entry = [
+        Outbox::Hearer,
+        Outbox::Domain,
+        Outbox::Edition,
+        Outbox::Root,
+        Outbox::Sequence,
+    ];
+    let mut insert = Query::insert();
+    let columns = entry.into_iter().chain([Outbox::RecordedAt]);
+    insert.into_table(Outbox::Table).columns(columns);
+    if let Err(unbuildable) = insert.select_from(of_events) {
+        return Some(Err(unbuildable));
+    }
+    insert.on_conflict(OnConflict::columns(entry).do_nothing().to_owned());
+    Some(Ok(insert))
+}
+
+/// Delete `entries`, those that are there.
+pub fn remove_entries(entries: &Entries<'_>) -> DeleteStatement {
+    Query::delete()
+        .from_table(Outbox::Table)
+        .cond_where(entries_of(entries))
+        .to_owned()
+}
+
+/// Delete the entries of `events` of `stream`, whoever they are for.
+#[cfg(feature = "purge")]
+pub fn remove_everybodys(stream: StreamRef<'_>, events: &Range<u64>) -> DeleteStatement {
+    Query::delete()
+        .from_table(Outbox::Table)
+        .cond_where(keyed::<Outbox>(stream_key(stream)))
+        .and_where(Expr::col(Outbox::Sequence).gte(sequence_column(events.start)))
+        .and_where(Expr::col(Outbox::Sequence).lt(sequence_column(events.end)))
+        .to_owned()
+}
+
+/// Rows `(hearer, sequence)`: the lowest `count` that wait for `hearer` on `stream` from
+/// `from` on, in order.
+pub fn waiting(stream: StreamRef<'_>, hearer: &str, from: u64, count: usize) -> SelectStatement {
+    let events = from..u64::MAX;
+    Query::select()
+        .columns([Outbox::Hearer, Outbox::Sequence])
+        .from(Outbox::Table)
+        .cond_where(entries_of(&Entries {
+            stream,
+            hearer,
+            events,
+        }))
+        .order_by(Outbox::Sequence, Order::Asc)
+        .limit(limit(count))
+        .to_owned()
+}
+
+/// Rows `(hearer, sequence)`: [`waiting`]'s, the lowest [`WAITING_PAGE`] for each of
+/// `hearers`; none, for none.
+pub fn waiting_for_each(stream: StreamRef<'_>, hearers: &[&str]) -> Option<SelectStatement> {
+    all_of(hearers.iter().map(|hearer| {
+        let of_it = waiting(stream, hearer, 0, WAITING_PAGE);
+        Query::select()
+            .columns([Outbox::Hearer, Outbox::Sequence])
+            .from_subquery(of_it, Alias::new("lowest"))
+            .to_owned()
+    }))
+}
+
+/// Rows `(domain, edition, root, next)`: the streams on which something waits for
+/// `hearer`, each with the sequence after its last, after `after`, at most `count`, in the
+/// key's order.
+pub fn open_streams(hearer: &str, after: Option<StreamRef<'_>>, count: usize) -> SelectStatement {
+    let mut of = Cond::all().add(Expr::col(Outbox::Hearer).eq(hearer));
+    if let Some(after) = after {
+        let (aggregate, edition, root) = stream_key(after);
+        let after: [SimpleExpr; 3] = [aggregate.into(), edition.into(), root.into()];
+        let key = Expr::tuple(Outbox::KEY.map(Expr::col));
+        of = of.add(key.gt(Expr::tuple(after)));
+    }
+    Query::select()
+        .columns(Outbox::KEY)
+        .expr(Func::max(Expr::col(Outbox::Sequence)).add(1))
+        .from(Outbox::Table)
+        .cond_where(of)
+        .group_by_columns(Outbox::KEY)
+        .order_by_columns(ascending(Outbox::KEY))
+        .limit(limit(count))
+        .to_owned()
+}
+
+/// Rows `(domain, edition, root, hearer, sequence)`: every entry, by stream, hearer and
+/// sequence.
+pub fn export_outbox() -> SelectStatement {
+    Query::select()
+        .columns(Outbox::KEY)
+        .columns([Outbox::Hearer, Outbox::Sequence])
+        .from(Outbox::Table)
+        .order_by_columns(ascending(Outbox::KEY))
+        .order_by(Outbox::Hearer, Order::Asc)
+        .order_by(Outbox::Sequence, Order::Asc)
         .to_owned()
 }
 

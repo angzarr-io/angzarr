@@ -147,8 +147,8 @@ program or a reactor. No handler can send it in an answer.
 **The event first, then the key** ([intent and reconciliation](../../prior-art.md#write-ahead-intent)). *Shreds'* coordinator records *ShredRequested*, with the subject's id, has the key
 destroyed at once, and then answers. **"Done" means that the key is destroyed**: nobody can read the values again. The
 call waits for no stream or handler. If the key store is away, the answer is "recorded, not yet done": the values can
-still be read, and angzarr goes on by itself when it is back. After a crash it goes on at the next shred, at an
-operator's backfill, or when the shred is asked for again. The answer also says if the subject never had a key, since the id may then be mistyped `[proposed]`; asking *IsDeleted* before the shred shows
+still be read, and angzarr goes on by itself when it is back. After a crash it goes on at the next start, since the
+shred has entries in the outbox like any event, one for each coordinator that follows *Shreds* `[proposed]`; or when the shred is asked for again. The answer also says if the subject never had a key, since the id may then be mistyped `[proposed]`; asking *IsDeleted* before the shred shows
 the same.
 
 **Telling the streams.** Every component's coordinator follows *Shreds* as a handler follows a stream, with a position,
@@ -166,7 +166,7 @@ dead letter (Code generation). Where they hold none, unwritten code does nothing
 
 **How to see how far it is.** Look first at the coordinator's position in *Shreds*: once it is past the request, all
 streams of that component have been told. Only then does a handler's position in those streams say that it has handled
-the shred. A coordinator that missed the event hears of it at the next shred, or when an operator has it brought
+the shred. A coordinator of another program that missed the event with no broker between hears of it at the next shred, or when an operator has it brought
 up to date (Bus). Until then its streams are not told, and the bytes stay,
 unreadable.
 

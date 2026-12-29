@@ -149,29 +149,38 @@ async fn the_store_is_read_once_and_only_for_what_is_older() {
     world.records(older + 1).await;
     let store = Arc::new(FaultyStore::new(Arc::clone(&world.store)));
     let kept = positions_of(Arc::clone(&store), POLICY);
-    let begin = |start| StartTime::new(at(start), Arc::clone(&kept));
+    let begin = |start| StartTime::new(at(start), POLICY, Arc::clone(&kept));
     let key = key();
 
     let first = begin(1);
     store.fail_read(1);
-    let passed = first.passes(&*store, &key, &world.event(0)).await;
+    let passed = first
+        .passes((&*store, &*store), &key, &world.event(0))
+        .await;
     assert_eq!(passed, Ok(false), "it began since");
 
     let late = begin(older as i64 + 1);
-    let passed = late.passes(&*store, &key, &world.event(0)).await;
+    let passed = late.passes((&*store, &*store), &key, &world.event(0)).await;
     assert!(passed.is_err(), "it looks for the first: {passed:?}");
     assert_eq!(late.position(&key).await, Ok(0), "and will again");
-    let passed = late.passes(&*store, &key, &world.event(0)).await;
+    let passed = late.passes((&*store, &*store), &key, &world.event(0)).await;
     assert_eq!(passed, Ok(true));
     assert_eq!(late.position(&key).await, Ok(older));
 
     let later = begin(i64::from(u32::MAX));
-    assert_eq!(later.passes(&*store, &key, &world.event(0)).await, Ok(true));
+    assert_eq!(
+        later
+            .passes((&*store, &*store), &key, &world.event(0))
+            .await,
+        Ok(true)
+    );
     let head = later.position(&key).await.expect("read");
     assert_eq!(head, older + 1);
     world.commit(u128::from(head) + 1).await;
     store.fail_read(1);
-    let passed = later.passes(&*store, &key, &world.event(head)).await;
+    let passed = later
+        .passes((&*store, &*store), &key, &world.event(head))
+        .await;
     assert_eq!(passed, Ok(true), "without a read");
     assert_eq!(later.position(&key).await, Ok(head + 1));
 }

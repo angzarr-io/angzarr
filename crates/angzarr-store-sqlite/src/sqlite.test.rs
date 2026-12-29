@@ -282,6 +282,12 @@ mod shared_handles_export {
     angzarr_ports::store_contract!(shared_handles_export, #[tokio::test], pair(&database()).await);
 }
 
+#[cfg(feature = "purge")]
+mod export_purge {
+    use super::*;
+    angzarr_ports::store_contract!(export_purge, #[tokio::test], open_in_memory().await.unwrap());
+}
+
 mod export_dead_letters {
     use super::*;
     angzarr_ports::store_contract!(
@@ -438,11 +444,11 @@ async fn every_kind_of_commit_is_pushed() {
     put_snapshot(&store, s, &snapshot(0, "v1")).await.unwrap();
     assert!(resolved(&mut wait), "a snapshot");
     let mut wait = store.next_commit();
-    store.purge(s, 1, &Default::default()).await.unwrap();
+    store.purge(s, 1, &Default::default(), &[]).await.unwrap();
     assert!(resolved(&mut wait), "a purge");
     let mut wait = store.next_commit();
     assert!(
-        store.purge(s, 7, &Default::default()).await.is_err(),
+        store.purge(s, 7, &Default::default(), &[]).await.is_err(),
         "a stale purge is refused"
     );
     assert!(!resolved(&mut wait), "and pushes nothing");
@@ -1345,7 +1351,7 @@ async fn the_builds_migration_set_is_what_an_open_applies() {
         build.iter().map(|m| m.version).collect::<Vec<_>>(),
         [
             1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
-            25, 26, 27
+            25, 26, 27, 28
         ]
     );
     let ledger = store.applied().await.unwrap();
@@ -2305,6 +2311,7 @@ async fn a_write_whose_snapshot_the_database_refuses_lands_nothing() {
                 expected: 0,
                 pages: &pages_of_it,
                 snapshot: Some(&taken),
+                hearers: &[],
             }),
             ..angzarr_ports::Write::by("stepper")
         })
@@ -2340,7 +2347,7 @@ async fn a_purge_where_it_is_not_enabled_sends_no_statement() {
         .unwrap();
     let before = store.round_trips();
     assert_eq!(
-        store.purge(s, 2, &Default::default()).await,
+        store.purge(s, 2, &Default::default(), &[]).await,
         Err(StoreError::PurgeNotEnabled)
     );
     assert_eq!(store.round_trips(), before, "no statement sent");
@@ -2392,7 +2399,7 @@ async fn a_purge_that_fails_part_way_deletes_nothing() {
     let path = database();
     let s = stream(1);
     let store = refusing_to_delete_snapshots(&path, s).await;
-    let purged = store.purge(s, 2, &Default::default()).await;
+    let purged = store.purge(s, 2, &Default::default(), &[]).await;
     assert_eq!(
         purged.as_ref().map_err(code),
         Err(Some(code!("unavailable"))),
@@ -2438,7 +2445,7 @@ async fn a_purge_racing_an_append_waits_for_it_then_is_refused() {
     let writing = inserting(&path, &page(1, 2)).await;
 
     let hasty = impatient(&path).await;
-    let refused = hasty.purge(s, read, &Default::default()).await;
+    let refused = hasty.purge(s, read, &Default::default(), &[]).await;
     assert_eq!(
         refused.as_ref().map_err(code),
         Err(Some(code!("unavailable"))),
@@ -2446,7 +2453,7 @@ async fn a_purge_racing_an_append_waits_for_it_then_is_refused() {
     );
 
     let meta = Default::default();
-    let (purged, ()) = tokio::join!(purger.purge(s, read, &meta), async {
+    let (purged, ()) = tokio::join!(purger.purge(s, read, &meta, &[]), async {
         pause(Duration::from_millis(20)).await;
         end(writing, true).await
     });
@@ -2458,7 +2465,7 @@ async fn a_purge_racing_an_append_waits_for_it_then_is_refused() {
     assert_eq!(pages(&writer, s).await, [page(0, 1), page(1, 2)]);
     assert_eq!(writer.covers("tasks").await, Ok(covers(&[s])));
     assert_eq!(
-        purger.purge(s, 2, &Default::default()).await,
+        purger.purge(s, 2, &Default::default(), &[]).await,
         Ok(2),
         "re-read, purged"
     );
@@ -2576,7 +2583,7 @@ async fn a_read_outside_a_unit_is_one_moment_across_a_purge() {
             .await
             .unwrap();
             writer
-                .purge(stream(1), head + 2, &Default::default())
+                .purge(stream(1), head + 2, &Default::default(), &[])
                 .await
                 .unwrap();
         }
@@ -2691,7 +2698,7 @@ async fn a_writer_waits_on_no_open_read_unit() {
         let mut first = writable_reader.begin_read().await.unwrap();
         let mut second = read_only_reader.begin_read().await.unwrap();
         assert_eq!(append(&hasty, s, 0, &[page(0, 1)]).await, Ok(1));
-        assert_eq!(hasty.purge(s, 1, &Default::default()).await, Ok(1));
+        assert_eq!(hasty.purge(s, 1, &Default::default(), &[]).await, Ok(1));
         assert_eq!(first.covers("tasks").await, Ok(vec![]));
         assert_eq!(second.read(s, 0, None).await, Ok(Slice::default()));
     }
@@ -2861,7 +2868,7 @@ fn every_open_is_a_send_future() {
 fn every_purge_is_a_send_future() {
     drop(send(async {
         let store = open_in_memory().await?;
-        store.purge(stream(1), 0, &Default::default()).await
+        store.purge(stream(1), 0, &Default::default(), &[]).await
     }));
 }
 
@@ -2961,7 +2968,7 @@ async fn a_damaged_event_keeps_no_stream_out_of_the_listing() {
         append(&store, stream(root), 0, &pages).await.unwrap();
     }
     store
-        .purge(stream(4), 2, &Default::default())
+        .purge(stream(4), 2, &Default::default(), &[])
         .await
         .unwrap();
     tamper(&path, "UPDATE events SET page = x'ff'").await;
@@ -2991,8 +2998,8 @@ async fn a_handle_counts_the_statements_it_sends() {
 /// Why: every command and every handled event is one write, so a statement
 /// more in judging it is paid on each. What a step costs is what it holds:
 /// `BEGIN` and `COMMIT`; two for its events,
-/// as above; one a mark, which moves it; two for a state, its version and
-/// itself.
+/// as above; two a mark, which moves it and takes the entries that it passes; two for a
+/// state, its version and itself.
 #[tokio::test]
 async fn a_step_is_judged_by_the_statements_that_land_it() {
     let store = open_in_memory().await.unwrap();
@@ -3009,13 +3016,13 @@ async fn a_step_is_judged_by_the_statements_that_land_it() {
         store.round_trips() - before
     };
     let marks = [mark_of(trigger, 0)];
-    assert_eq!(cost(Write::marks("wallet", &marks)).await, 3, "a mark");
+    assert_eq!(cost(Write::marks("wallet", &marks)).await, 4, "a mark");
     let (marks, first) = ([mark_of(trigger, 1)], [page(0, 1)]);
     let step = Write {
         marks: &marks,
         ..Write::append("wallet", own, 0, &first)
     };
-    assert_eq!(cost(step).await, 5, "a whole step");
+    assert_eq!(cost(step).await, 6, "a whole step");
 }
 
 /// Why: a read to the end, from any sequence, is the range and the head

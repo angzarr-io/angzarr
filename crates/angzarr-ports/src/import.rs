@@ -4,11 +4,13 @@
 //! [`Import`](crate::Import) plans, then lands the plan at once.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 
 use crate::time::Timestamp;
 use angzarr_proto::v1::{event_page, meta_event, Cover, EventPage, Snapshot};
 
 use crate::error::StoreError;
+use crate::outbox::Entries;
 use crate::runtime_store::{Suspended, Suspension};
 use crate::store::{ImportRow, Imported, Letter, LetterId};
 use crate::stream::{cover, key, Key, StreamRef};
@@ -21,15 +23,39 @@ pub struct PlannedStream {
     pub pages: Vec<EventPage>,
 }
 
+/// One hearer's entries in the outbox for a run of a stream's events.
+#[derive(Clone, PartialEq, Debug)]
+pub struct PlannedEntries {
+    pub stream: Cover,
+    pub hearer: String,
+    pub events: Range<u64>,
+}
+
+impl PlannedEntries {
+    /// Them, as a store adds them.
+    ///
+    /// # Errors
+    ///
+    /// None of a plan's: its streams are well formed.
+    pub fn of(&self) -> Result<Entries<'_>, StoreError> {
+        Ok(Entries {
+            stream: StreamRef::try_from(&self.stream)?,
+            hearer: &self.hearer,
+            events: self.events.clone(),
+        })
+    }
+}
+
 /// What an import lands, checked: each stream's pages; each stream's
 /// snapshot; each handler's position on a stream, above 0; each dead
-/// letter; each suspension, in its order; and their counts.
+/// letter; the outbox's entries, by stream and hearer; each suspension, in its order; and their counts.
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct ImportPlan {
     pub streams: Vec<PlannedStream>,
     pub snapshots: Vec<(Cover, Snapshot)>,
     pub positions: Vec<(Cover, String, u64)>,
     pub dead_letters: Vec<Letter>,
+    pub outbox: Vec<PlannedEntries>,
     pub suspensions: Vec<Suspended>,
     pub imported: Imported,
 }
@@ -52,19 +78,22 @@ impl ImportPlan {
 ///   of the pages;
 /// - every cover is a stream ([`StoreError::MalformedStream`]);
 /// - a stream has one snapshot, a handler one position and one dead letter on it, an id one dead
-///   letter, a suspension one
+///   letter, a hearer one entry for an event, a suspension one
 ///   row: a second is a bad file
 ///   ([`StoreError::ImportDuplicateRow`]); and a snapshot is below its
 ///   stream's head as imported ([`StoreError::ImportSnapshotPastHead`]);
 /// - a stream's end is its last event, and no snapshot covers it
 ///   ([`StoreError::ImportPastEnd`]): whether a stream has ended is seen by its
-///   last event.
+///   last event;
+/// - an entry in the outbox is for one of the events
+///   ([`StoreError::ImportEventMissing`]).
 pub fn plan(rows: &[ImportRow]) -> Result<ImportPlan, StoreError> {
     let Gathered {
         mut pages,
         snapshots,
         mut positions,
         letters,
+        outbox,
         suspensions,
         ids: _,
     } = Gathered::of(rows)?;
@@ -74,6 +103,7 @@ pub fn plan(rows: &[ImportRow]) -> Result<ImportPlan, StoreError> {
         ends_last(k, run, snapshots.get(k))?;
     }
     below_heads(&snapshots, &pages)?;
+    of_events(&outbox, &pages)?;
     positions.retain(|_, next| *next > 0);
     let mut streams: BTreeSet<&Key> = pages.keys().collect();
     streams.extend(snapshots.keys());
@@ -85,6 +115,7 @@ pub fn plan(rows: &[ImportRow]) -> Result<ImportPlan, StoreError> {
         snapshots: snapshots.len() as u64,
         positions: positions.len() as u64,
         dead_letters: letters.len() as u64,
+        outbox: outbox.len() as u64,
         suspensions: suspensions.len() as u64,
     };
     Ok(ImportPlan {
@@ -101,6 +132,7 @@ pub fn plan(rows: &[ImportRow]) -> Result<ImportPlan, StoreError> {
             .map(|((k, handler), next)| (cover(&k), handler, next))
             .collect(),
         dead_letters: letters.into_values().collect(),
+        outbox: runs(outbox),
         suspensions: (suspensions.into_iter())
             .map(|(suspension, since)| Suspended { suspension, since })
             .collect(),
@@ -108,25 +140,30 @@ pub fn plan(rows: &[ImportRow]) -> Result<ImportPlan, StoreError> {
     })
 }
 
+/// An entry in the outbox: the stream, its hearer, the event's sequence.
+type Entry = (Key, String, u64);
+
 /// The rows by kind and key, each key's row once.
 struct Gathered {
     pages: BTreeMap<Key, Vec<EventPage>>,
     snapshots: BTreeMap<Key, Snapshot>,
     positions: BTreeMap<(Key, String), u64>,
     letters: BTreeMap<(Key, String), Letter>,
+    outbox: BTreeSet<Entry>,
     suspensions: BTreeMap<Suspension, Timestamp>,
     ids: BTreeSet<LetterId>,
 }
 
 impl Gathered {
     /// `rows` gathered, refused [`StoreError::ImportDuplicateRow`] at the
-    /// second row of a snapshot, position or dead letter.
+    /// second row of a snapshot, position, dead letter or entry in the outbox.
     fn of(rows: &[ImportRow]) -> Result<Gathered, StoreError> {
         let mut gathered = Gathered {
             pages: BTreeMap::new(),
             snapshots: BTreeMap::new(),
             positions: BTreeMap::new(),
             letters: BTreeMap::new(),
+            outbox: BTreeSet::new(),
             suspensions: BTreeMap::new(),
             ids: BTreeSet::new(),
         };
@@ -185,6 +222,16 @@ impl Gathered {
                     return twice(stream, "dead-letter", handler);
                 }
             }
+            ImportRow::Outbox {
+                stream,
+                hearer,
+                sequence,
+            } => {
+                let entry = (key(StreamRef::try_from(stream)?), hearer.clone(), *sequence);
+                if !self.outbox.insert(entry) {
+                    return twice(stream, "outbox", &format!("{hearer} {sequence}"));
+                }
+            }
             ImportRow::Suspension(Suspended { suspension, since }) => {
                 if (self.suspensions.insert(suspension.clone(), *since)).is_some() {
                     return twice(&suspension.scope(), "suspension", &suspension.component);
@@ -214,6 +261,46 @@ fn below_heads(
         }
     }
     Ok(())
+}
+
+/// That each entry of `outbox` is for one of `pages`, each stream's in order.
+fn of_events(
+    outbox: &BTreeSet<Entry>,
+    pages: &BTreeMap<Key, Vec<EventPage>>,
+) -> Result<(), StoreError> {
+    let held = |k, sequence: &u64| {
+        let run = pages.get(k).map_or(&[][..], Vec::as_slice);
+        (run.binary_search_by_key(sequence, EventPage::plain_sequence)).is_ok()
+    };
+    match outbox.iter().find(|(k, _, sequence)| !held(k, sequence)) {
+        None => Ok(()),
+        Some((k, hearer, sequence)) => Err(StoreError::ImportEventMissing {
+            stream: Box::new(cover(k)),
+            sequence: *sequence,
+            hearer: hearer.clone(),
+        }),
+    }
+}
+
+/// `outbox` in runs of one hearer's events.
+fn runs(outbox: BTreeSet<Entry>) -> Vec<PlannedEntries> {
+    let mut runs: Vec<(Key, PlannedEntries)> = Vec::new();
+    for (k, hearer, sequence) in outbox {
+        match runs.last_mut() {
+            Some((of, run)) if *of == k && run.hearer == hearer && run.events.end == sequence => {
+                run.events.end += 1;
+            }
+            _ => {
+                let run = PlannedEntries {
+                    stream: cover(&k),
+                    hearer,
+                    events: sequence..sequence + 1,
+                };
+                runs.push((k, run));
+            }
+        }
+    }
+    runs.into_iter().map(|(_, run)| run).collect()
 }
 
 /// That nothing of a stream, whose pages are `run`, is at or past its end but the

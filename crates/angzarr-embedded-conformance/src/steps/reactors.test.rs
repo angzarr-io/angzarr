@@ -62,24 +62,20 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         r#"^the program crashed while "(\w+)" was at work on the order's "(\w+)"$"#,
         |w, c| Box::pin(async move { crashed_at_work(w, c.text(0), c.text(1)).await }),
     ),
-    when(
-        r"^the program has started again, and the order records its next event$",
-        |w, _| {
-            Box::pin(async move {
-                w.business("order").sent("RecordLater");
-                w.hosted().settles = true;
-                records_each(w, &[(ORDER, "RecordLater")]).await;
-            })
-        },
-    ),
+    when(r"^the program has started again$", |w, _| {
+        w.hosted().settles = true;
+        w.started();
+        w.settled();
+        done()
+    }),
     then(
         r#"^"(\w+)" is asked for its verdict on "OrderPlaced" at once$"#,
         |w, c| {
             let asked: Vec<_> = (locked(&reactor(w, c.text(0)).outside).asked.iter())
                 .map(|(at, _, answer)| (*at, answer.clone()))
                 .collect();
-            let both = [0, 0, 1].map(|at| (at, Answered::Deliver));
-            assert_eq!(asked, both, "again, and then the new one");
+            let both = [0, 0].map(|at| (at, Answered::Deliver));
+            assert_eq!(asked, both, "before the crash, and again");
             assert_eq!(w.hosted().clock.elapsed(), Duration::ZERO, "nothing waited");
             done()
         },

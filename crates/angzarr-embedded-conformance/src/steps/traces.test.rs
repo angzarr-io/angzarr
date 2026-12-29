@@ -207,6 +207,9 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         );
         done()
     }),
+    when(r"^its program starts again$", |w, _| {
+        Box::pin(async move { w.restarted().await })
+    }),
     when(
         r#"^a command under another correlation records OrderConfirmed on order "order-1"$"#,
         |w, _| Box::pin(async move { confirms(w).await }),
@@ -233,6 +236,11 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         |w, _| {
             let cause = match &*w.row["the trace"] {
                 "the trace of the command that recorded OrderConfirmed" => the_later(w),
+                "a new trace" if &*w.row["cause"] == "its program starts again" => {
+                    let event = placed_at_the_policy(w);
+                    assert_eq!((event.under, event.links.len()), (None, 0));
+                    event
+                }
                 "a new trace" => {
                     let putting_back = one(w, "operator", &[]);
                     assert_eq!((putting_back.under, putting_back.links.len()), (None, 0));
@@ -735,17 +743,23 @@ fn finds(w: &mut Coordinator, so: impl Fn(&Step) -> bool) {
     w.traced.as_mut().expect("traces are shown").found = found;
 }
 
-/// Order "order-1" answers `command` with `event`, sent edited as `edit` says.
-async fn sends(
+/// Order "order-1" answers `command` with `event`: the command, edited as `edit` says.
+fn command(
     w: &mut Coordinator,
     (command, event): (&str, &str),
     edit: impl Fn(&mut CommandBook),
-) {
+) -> CommandBook {
     let events = Some(vec![event.to_string()]);
     w.business("order").every(|answer| answer.events = events);
     let order = w.cover("order", ORDER);
     let mut book = w.command(&order, command);
     edit(&mut book);
+    book
+}
+
+/// [`command`], sent.
+async fn sends(w: &mut Coordinator, named: (&str, &str), edit: impl Fn(&mut CommandBook)) {
+    let book = command(w, named, edit);
     w.handle(book).await;
 }
 
@@ -779,9 +793,9 @@ async fn not_handled(w: &mut Coordinator, correlation: &str, why: &str) {
         w.hosted().put_back_after = Some(HOUR);
     }
     let fails = away_for_now || why.starts_with("it failed");
-    let away = match fails {
-        true => Vec::new(),
-        false => std::mem::take(&mut w.policies),
+    let away = match why.starts_with("it was not part") {
+        true => std::mem::take(&mut w.policies),
+        false => Vec::new(),
     };
     if fails {
         let why = match away_for_now {
@@ -795,7 +809,11 @@ async fn not_handled(w: &mut Coordinator, correlation: &str, why: &str) {
             page.correlation_id = Some(root(correlation));
         }
     };
-    sends(w, ("PlaceOrder", PLACED), under).await;
+    let book = command(w, ("PlaceOrder", PLACED), under);
+    match why.starts_with("its program crashed") {
+        true => w.handle_and_end(book).await,
+        false => w.handle(book).await,
+    }
     w.policies.extend(away);
     assert_eq!(w.position(TO_INVENTORY, &w.cover("order", ORDER)), 0);
     assert_eq!(w.letters().len(), usize::from(fails));

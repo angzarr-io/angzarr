@@ -305,36 +305,6 @@ fn an_event_told_of_after_its_delete_is_not_kept() {
     assert_eq!(given, [8]);
 }
 
-/// Why (ruling 592): a save that nobody has the events of is remembered beside its
-/// stream. Forgotten as a turn ends, one told of meanwhile would be forgotten with it,
-/// and the stream tried for good; never forgotten, it would fill the memory.
-#[test]
-fn a_save_whose_events_did_not_come_is_remembered_until_the_handler_is_past_it() {
-    let claim = |from, head| Touched {
-        from,
-        ..Touched::at(ledger(1), head)
-    };
-    let stop = Ended::Stopped {
-        let_go: 0..3,
-        error: CodedError::panicked(),
-    };
-    let mut roots = Roots::<char>::new();
-    roots.told(&key(1), &claim(2, 3));
-    assert!(roots.unseen.is_empty(), "no store ends within one event");
-    roots.told(&key(1), &claim(0, 3));
-    let paused = Ended::Paused { at: 0 };
-    for ended in [at(1), stop, paused, away(Duration::ZERO), at(2)] {
-        roots.begin(&key(1));
-        assert_eq!(roots.goes_to(&key(1), 3, 0), 3, "it may be there yet");
-        assert_eq!(roots.goes_to(&key(1), 3, 1), 1, "another has its place");
-        assert_eq!(roots.goes_to(&key(1), 4, 1), 4, "more was told of");
-        roots.end(&key(1), &ended, NOW, LATER);
-    }
-    roots.begin(&key(1));
-    roots.end(&key(1), &at(3), NOW, LATER);
-    assert!(roots.unseen.is_empty());
-}
-
 /// A turn of the stream of `root` that ended so at `now`, a broker having told of it.
 fn ends(roots: &mut Roots<char>, root: u8, ended: &Ended, now: Duration) {
     roots.came(&key(root), 1, 'a');

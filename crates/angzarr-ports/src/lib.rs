@@ -98,6 +98,7 @@ mod error;
 pub mod import;
 pub mod jitter;
 mod notify;
+pub mod outbox;
 mod runtime_store;
 mod send;
 mod store;
@@ -126,6 +127,7 @@ pub use migrate::{
     AppliedMigration, Backup, Migration, MigrationInfo, MigrationStatus, Migrations,
 };
 pub use notify::{CommitNotify, CommitSignal, CommitWait, Follower, Touched, WeakCommitSignal};
+pub use outbox::{Hearer, Waiting, WAITING_PAGE};
 pub use runtime_store::{RuntimeStore, Suspended, SuspendedStream, Suspension};
 pub use send::{MaybeSend, MaybeSync, Spawn};
 pub use store::Purge;

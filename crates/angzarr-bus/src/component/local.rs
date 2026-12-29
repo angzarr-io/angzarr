@@ -14,6 +14,9 @@ use futures_channel::mpsc::UnboundedSender;
 use futures_channel::oneshot;
 
 use super::instance::Call;
+use super::rounds::More;
+#[cfg(doc)]
+use super::Opening;
 
 /// What the dispatcher is sent.
 pub(super) enum Message<Req, Resp> {
@@ -26,6 +29,13 @@ pub(super) enum Message<Req, Resp> {
     Left { stream: Cover },
     /// The stream is to be looked at.
     Told(Touched),
+    /// The streams of an [`Opening`]'s round, and who waits for its end.
+    Round {
+        streams: Vec<Touched>,
+        done: oneshot::Sender<More>,
+    },
+    /// Whether an [`Opening`] may have more to tell.
+    Open(bool),
     /// Tell this once nothing is owed.
     Quiet(oneshot::Sender<u64>),
 }
@@ -74,7 +84,12 @@ impl<Req, Resp> Reach<Req, Resp> {
 
     /// `ask` told once the component owes nothing; dropped once it stops.
     pub(super) fn quiet(&self, ask: oneshot::Sender<u64>) {
-        let _ = self.inbox.unbounded_send(Message::Quiet(ask));
+        self.send_any(Message::Quiet(ask));
+    }
+
+    /// `message` sent; dropped once the component stops.
+    pub(super) fn send_any(&self, message: Message<Req, Resp>) {
+        let _ = self.inbox.unbounded_send(message);
     }
 
     /// `request` sent to the dispatcher, unless the component stops.

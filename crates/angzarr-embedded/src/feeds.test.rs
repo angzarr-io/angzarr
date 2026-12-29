@@ -402,12 +402,15 @@ async fn a_command_and_its_event_in_another_process_are_one_trace() {
 async fn what_was_missed_is_read_from_the_process_that_has_it() {
     let broker = Broker::default();
     let there = there(&broker);
+    let banks = there.started().await;
     for value in [10, 11] {
         there.records("bank", 3, value).await;
     }
     there.records("bank", 4, 20).await;
+    banks.quiet().await;
+    // It keeps nothing for a handler that it does not know yet.
+    broker.held().log.clear();
     let here = here(&there, &broker, noting());
-    let banks = there.started().await;
     let live = here.started().await;
     all_handled(&banks, &broker, &live).await;
     assert_eq!(here.asked(POLICY), [0; 0], "a start asks for nothing");

@@ -29,9 +29,9 @@ use angzarr_ports::faulty::FaultyStore;
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::trace::TraceContext;
 use angzarr_ports::{
-    Backoff, BoxFuture, CommitNotify, CommitSignal, DeadLetterStore, EventStore, FailedEvent,
-    Follower, Letter, LetterFailure, Mark, PositionKey, PositionStore, Slice, StoreError,
-    StreamRef, Touched, Uuid, Why, Write, Written,
+    Backoff, BoxFuture, CommitNotify, DeadLetterStore, EventStore, FailedEvent, Follower, Hearer,
+    Letter, LetterFailure, Mark, PositionKey, PositionStore, Slice, StoreError, StreamRef, Touched,
+    Uuid, Why, Write, Written,
 };
 use angzarr_proto::google::rpc::Code;
 use angzarr_proto::v1::{event_page, ComponentKind, Cover, Diagnostic, EventPage, Sequence};
@@ -134,14 +134,22 @@ pub(crate) struct Disk {
     stood: Mutex<BTreeMap<Vec<u8>, u64>>,
     lost: Mutex<Option<(Cover, Range<u64>)>>,
     blind: AtomicU32,
-    /// The next read of events waits for this, once it has them.
-    slow: Mutex<Option<oneshot::Receiver<()>>>,
     /// As of [`Disk::hang_position`].
     hanging: Mutex<Option<oneshot::Receiver<()>>>,
     panicking: AtomicBool,
+    /// The hubs told of what is saved, each until it has stopped.
+    telling: Mutex<Vec<Telling>>,
 }
 
+/// Tells one hub of what was saved since the last time; whether it still takes that.
+type Telling = Box<dyn FnMut() -> bool + Send>;
+
 impl Disk {
+    /// Every hub told of what was saved, as whoever saved it does once he has the answer.
+    fn tell(&self) {
+        locked(&self.telling).retain_mut(|tell| tell());
+    }
+
     /// Each read of a stream's events made so far: which, from where and to
     /// where.
     pub(crate) fn reads(&self) -> Vec<(Cover, u64, Option<u64>)> {
@@ -168,14 +176,6 @@ impl Disk {
         self.blind.store(times, Ordering::Relaxed);
     }
 
-    /// The next read of events has what there is as it is made, and answers once this
-    /// is sent to, or dropped.
-    pub(crate) fn slow_read(&self) -> oneshot::Sender<()> {
-        let (open, gate) = oneshot::channel();
-        *locked(&self.slow) = Some(gate);
-        open
-    }
-
     /// The hub's next read of a position answers once this is sent to, or dropped.
     pub(crate) fn hang_position(&self) -> oneshot::Sender<()> {
         let (open, gate) = oneshot::channel();
@@ -198,6 +198,22 @@ impl Disk {
         self.commit_to(&ledger(root), count);
     }
 
+    /// `count` more events on the ledger of `root`, in one commit, saved for the handler.
+    pub(crate) fn commit_waiting(&self, root: u8, count: u64) {
+        let (stream, head) = (key(root), self.head(root));
+        let pages: Vec<EventPage> = (head..head + count).map(event).collect();
+        let hearers = [Hearer {
+            name: COMPONENT,
+            aggregate: stream.at().aggregate,
+        }];
+        let mut write = Write::append(COMPONENT, stream.at(), head, &pages);
+        if let Some(events) = &mut write.events {
+            events.hearers = &hearers;
+        }
+        now(self.plain().write(write)).expect("committed");
+        self.tell();
+    }
+
     /// `count` more events on the ledger of `root`, in one commit made in `trace`.
     pub(crate) fn commit_in(&self, root: u8, count: u64, trace: &str) {
         let (stream, trace) = (ledger(root), Arc::new(self::trace(trace)));
@@ -209,11 +225,13 @@ impl Disk {
             ..Write::append(at.aggregate, at, head, &pages)
         };
         now(self.plain().write(write)).expect("committed");
+        self.tell();
     }
 
     /// `count` more events on `stream`, in one commit.
     pub(crate) fn commit_to(&self, stream: &Cover, count: u64) {
         append_to(self.plain(), stream, count);
+        self.tell();
     }
 
     /// One more event of `bytes` on the ledger of `root`.
@@ -228,6 +246,7 @@ impl Disk {
             any.value = vec![0; bytes].into();
         }
         append_pages(self.plain(), stream, &[page]);
+        self.tell();
     }
 
     /// The ledger of `root` is deleted: its events go, and its tombstone is
@@ -235,8 +254,9 @@ impl Disk {
     pub(crate) fn delete(&self, root: u8) {
         let (stream, meta) = (key(root), Default::default());
         let deleted =
-            angzarr_ports::Purge::purge(self.plain(), stream.at(), self.head(root), &meta);
+            angzarr_ports::Purge::purge(self.plain(), stream.at(), self.head(root), &meta, &[]);
         now(deleted).expect("deleted");
+        self.tell();
     }
 
     /// Whether what the ledger of `root` has at `sequence` is a tombstone.
@@ -353,10 +373,6 @@ impl EventStore for Disk {
                 (read.pages).retain(|page| !lost.contains(&page.plain_sequence()));
             }
         }
-        let gate = locked(&self.slow).take();
-        if let Some(gate) = gate {
-            let _ = gate.await;
-        }
         Ok(read)
     }
 
@@ -374,6 +390,25 @@ impl EventStore for Disk {
 
     async fn probe(&self) -> Result<(), StoreError> {
         self.faulty.probe().await
+    }
+
+    async fn open_streams(
+        &self,
+        hearer: &str,
+        after: Option<StreamRef<'_>>,
+        limit: usize,
+    ) -> Result<Vec<(Cover, u64)>, StoreError> {
+        self.faulty.open_streams(hearer, after, limit).await
+    }
+
+    async fn waiting(
+        &self,
+        stream: StreamRef<'_>,
+        hearer: &str,
+        from: u64,
+        limit: usize,
+    ) -> Result<Vec<u64>, StoreError> {
+        self.faulty.waiting(stream, hearer, from, limit).await
     }
 }
 
@@ -1079,7 +1114,7 @@ impl World {
         }
     }
 
-    /// The hub, told by the store's own commits, on `instances` instances.
+    /// The hub, told of whatever is committed to the store, on `instances` instances.
     pub(crate) fn start(&self, instances: usize) -> Hub<Ledger> {
         let commits = self.disk.plain().follow();
         self.start_with(instances, commits, &self.disk)
@@ -1087,22 +1122,37 @@ impl World {
 
     /// The hub, told by nothing but what is attached to it.
     pub(crate) fn start_fed(&self, instances: usize) -> Hub<Ledger> {
-        self.start_with(instances, CommitSignal::new().follow(), &self.disk)
+        self.hub(instances, &self.disk)
     }
 
-    /// The hub, told by `commits` and reading `events`, which need not be the
-    /// store the handler's own records are in.
+    /// The hub, told of what `commits` is, and reading `events`.
     pub(crate) fn start_with(
         &self,
         instances: usize,
         commits: Follower,
         events: &Arc<Disk>,
     ) -> Hub<Ledger> {
+        let hub = self.hub(instances, events);
+        let (notices, mut commits) = (hub.running.notices(), commits);
+        locked(&self.disk.telling).push(Box::new(move || {
+            let now = &mut Context::from_waker(Waker::noop());
+            while let Poll::Ready(saved) = pin!(commits.next()).poll(now) {
+                if saved.into_iter().any(|one| notices.tell(one).is_err()) {
+                    return false;
+                }
+            }
+            true
+        }));
+        hub
+    }
+
+    /// The hub, told of nothing, and reading `events`, which need not be the store the
+    /// handler's own records are in.
+    pub(crate) fn hub(&self, instances: usize, events: &Arc<Disk>) -> Hub<Ledger> {
         let parts = Parts {
             handler: Arc::clone(&self.ledger),
             positions: positions_of(Arc::clone(&self.disk), COMPONENT),
             events: Arc::new(Events::new(Arc::clone(events))),
-            commits,
             instances: some(instances),
             retry: RETRY,
         };
@@ -1116,6 +1166,7 @@ impl World {
     }
 
     pub(crate) fn run(&mut self) {
+        self.disk.tell();
         self.pool.run_until_stalled();
     }
 
@@ -1154,4 +1205,18 @@ impl World {
         };
         self.ledger = Arc::new(ledger);
     }
+}
+
+/// `hub` told of each of `commits` as it lands, as by whoever saved it.
+pub(crate) fn told_by<H: Handler>(hub: &Hub<H>, mut commits: Follower) -> BoxFuture<'static, ()> {
+    let notices = hub.running.notices();
+    Box::pin(async move {
+        loop {
+            for one in commits.next().await {
+                if notices.tell(one).is_err() {
+                    return;
+                }
+            }
+        }
+    })
 }

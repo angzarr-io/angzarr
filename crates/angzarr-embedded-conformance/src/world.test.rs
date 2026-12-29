@@ -15,6 +15,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tracing::instrument::WithSubscriber as _;
 
+use angzarr_embedded::angzarr_ports::Hearer;
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::{
     command_result, delete_stream_response, Accepted, AcceptedSync,
     CommandHandlerCoordinatorService, CommandResult, CommandSyncResult, DeleteStreamResponse,
@@ -773,7 +774,29 @@ impl Coordinator {
     /// command of the past recorded them.
     pub(crate) fn write(&mut self, cover: &Cover, names: &[&str]) {
         let head = self.head(cover);
-        let pages: Vec<EventPage> = (head..)
+        let pages = self.happened(cover, names);
+        self.append(cover, head, &pages);
+    }
+
+    /// [`Coordinator::write`], by a program that ended before its `handlers` were
+    /// told.
+    pub(crate) fn write_untold(&mut self, cover: &Cover, names: &[&str], handlers: &[&str]) {
+        let head = self.head(cover);
+        let pages = self.happened(cover, names);
+        let hearers = handlers.iter().map(|handler| Hearer {
+            name: handler,
+            aggregate: &cover.aggregate,
+        });
+        let hearers: Vec<_> = hearers.collect();
+        let mut write = Write::append(sref(cover).aggregate, sref(cover), head, &pages);
+        write.events.as_mut().expect("it appends").hearers = &hearers;
+        stored!(self, store => store.write(write));
+    }
+
+    /// The next events of `cover`, one of each of the types `names`.
+    fn happened(&mut self, cover: &Cover, names: &[&str]) -> Vec<EventPage> {
+        let head = self.head(cover);
+        (head..)
             .zip(names)
             .map(|(sequence, name)| EventPage {
                 sequence: Some(Sequence::at(sequence)),
@@ -789,8 +812,7 @@ impl Coordinator {
                 }),
                 serialization: None,
             })
-            .collect();
-        self.append(cover, head, &pages);
+            .collect()
     }
 
     /// One event of the type `name` written to `cover` at its head, as a
@@ -1203,6 +1225,16 @@ impl Coordinator {
         self.handled.push((input, result));
     }
 
+    /// `book`, handled by a program that ends as soon as what it records is saved.
+    pub(crate) async fn handle_and_end(&mut self, book: CommandBook) {
+        let registry = Arc::new(self.registry());
+        let (now, _) = self.next_sample();
+        let kernel = self.kernel(&registry);
+        let call = kernel.kernel().handle_any(&self.store, book.clone(), now);
+        let result = self.heard(call).await;
+        self.handled.push((book.into(), result));
+    }
+
     /// `input` sent through HandleSync or RecordSync naming `projectors`,
     /// the scenario's projectors registered for the call,
     /// kept with its answer as Handle's and Record's are, its results
@@ -1318,6 +1350,14 @@ impl Coordinator {
         let kernel = self.kernel(&registry);
         let told = self.heard(kernel.told_of(&store, streams)).await;
         told.expect("the streams' heads are read");
+    }
+
+    /// The application started again: its event handlers have what waits for them.
+    pub(crate) async fn restarted(&mut self) {
+        let registry = Arc::new(self.registry());
+        let store = self.store.clone();
+        let kernel = self.kernel(&registry);
+        self.heard(kernel.started(&store)).await;
     }
 
     /// [`Coordinator::hears_of`] over the store in a build that cannot delete:

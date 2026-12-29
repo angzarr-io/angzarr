@@ -6,14 +6,16 @@
 use std::future::Future;
 use std::sync::Arc;
 
-use angzarr_ports::contract::{append, every_letter, fails, main_stream, mark, page, put_failure};
+use angzarr_ports::contract::{
+    append, every_letter, fails, heard, main_stream, mark, page, put_failure,
+};
 use angzarr_ports::{
-    Begun, CommitNotify, EventStore, Import, ImportRow, PositionKey, PositionStore, RuntimeStore,
-    SignedDuration, Start, StoreError, StreamRef, Timestamp, Unavailability, Write, Written,
+    Begun, CommitNotify, EventStore, Hearer, Import, ImportRow, PositionKey, PositionStore,
+    RuntimeStore, SignedDuration, Start, StoreError, StreamRef, Timestamp, Unavailability, Write,
+    Written,
 };
 use angzarr_store_postgres::sqlx::{self, PgConnection};
 use angzarr_store_postgres::{PostgresStore, Settings};
-use std::task::Poll;
 use tokio::task::JoinHandle;
 
 use crate::server::{Database, HANGS};
@@ -60,15 +62,27 @@ impl Held {
     /// Return once `count` transactions wait for a lock: each has decided and is
     /// held in its commit, or waits for one that has.
     async fn waiting(&mut self, count: i64) {
+        let waiting = "SELECT count(*) FROM pg_stat_activity \
+                       WHERE datname = current_database() AND wait_event_type = 'Lock'";
+        self.seen(waiting, count).await;
+    }
+
+    /// Return once `count` transactions are held in their commit.
+    async fn committing(&mut self, count: i64) {
+        let committing = "SELECT count(*) FROM pg_locks JOIN pg_database ON oid = database \
+                          WHERE datname = current_database() AND locktype = 'advisory' \
+                          AND classid = 0 AND objid = 1 AND NOT granted";
+        self.seen(committing, count).await;
+    }
+
+    /// Return once `sql` answers `count`.
+    async fn seen(&mut self, sql: &'static str, count: i64) {
         let seen = async {
             loop {
-                let waiting: i64 = sqlx::query_scalar(
-                    "SELECT count(*) FROM pg_stat_activity \
-                     WHERE datname = current_database() AND wait_event_type = 'Lock'",
-                )
-                .fetch_one(&mut self.holder)
-                .await
-                .expect("the server says who waits");
+                let waiting: i64 = sqlx::query_scalar(sql)
+                    .fetch_one(&mut self.holder)
+                    .await
+                    .expect("the server says who waits");
                 if waiting == count {
                     return;
                 }
@@ -121,6 +135,165 @@ async fn marked(
 ) -> Result<Written, StoreError> {
     let marks = [mark(key("h", stream), expected, expected + 1)];
     store.write(Write::marks("h", &marks)).await
+}
+
+/// Who hears of the tasks' events in what follows.
+const HEARERS: [Hearer<'static>; 2] = [hears("a"), hears("b")];
+
+const fn hears(name: &str) -> Hearer<'_> {
+    Hearer {
+        name,
+        aggregate: "task",
+    }
+}
+
+/// `count` events on `stream` from `from` on, for [`HEARERS`].
+async fn told(
+    store: PostgresStore,
+    stream: StreamRef<'static>,
+    from: u64,
+    count: u64,
+) -> Result<Written, StoreError> {
+    let pages: Vec<_> = (from..from + count).map(|at| page(at, 1)).collect();
+    let write = Write::append("task", stream, from, &pages);
+    store.write(heard(write, &HEARERS)).await
+}
+
+/// `handler`'s position on `stream` moved from `from` to `to`.
+async fn passed(
+    store: PostgresStore,
+    handler: &'static str,
+    stream: StreamRef<'static>,
+    (from, to): (u64, u64),
+) -> Result<Written, StoreError> {
+    let marks = [mark(key(handler, stream), from, to)];
+    store.write(Write::marks(handler, &marks)).await
+}
+
+impl Held {
+    /// What waits for `handler` on `stream`.
+    async fn left(&self, handler: &str, stream: StreamRef<'_>) -> Vec<u64> {
+        let store = self.database.open().await;
+        let left = store.waiting(stream, handler, 0, 100).await;
+        left.expect("read")
+    }
+}
+
+/// S19 (BUS-RUN-005). Two handlers finish one event at one moment: neither waits for the
+/// other, for each takes its own entry, and none is left. Had they one entry between
+/// them, each would see the other's position as it was and leave it for good.
+#[tokio::test]
+async fn two_handlers_that_finish_one_event_at_once_leave_no_entry() {
+    let mut held = Held::new().await;
+    let s = stream(1);
+    told(held.database.open().await, s, 0, 1)
+        .await
+        .expect("saved");
+    for name in ["a", "b"] {
+        assert_eq!(held.left(name, s).await, [0], "{name}");
+    }
+    held.hold().await;
+    let (one, other) = (held.database.open().await, held.database.open().await);
+    let one = tokio::spawn(passed(one, "a", s, (0, 1)));
+    let other = tokio::spawn(passed(other, "b", s, (0, 1)));
+    // Neither waited for the other's transaction.
+    held.committing(2).await;
+    held.let_go().await;
+    assert!(one.await.expect("ends").is_ok());
+    assert!(other.await.expect("ends").is_ok());
+    for name in ["a", "b"] {
+        assert_eq!(held.left(name, s).await, [0_u64; 0], "{name}");
+    }
+}
+
+/// S20 (BUS-RUN-005). A command never waits for a handler: one that is slow to save its
+/// position would else hold up every client of that stream.
+#[tokio::test]
+async fn a_command_does_not_wait_for_a_handler_that_finishes() {
+    let mut held = Held::new().await;
+    let s = stream(1);
+    told(held.database.open().await, s, 0, 1)
+        .await
+        .expect("saved");
+    held.database
+        .run("DROP TRIGGER held_events ON events")
+        .await;
+    held.hold().await;
+    let finishing = tokio::spawn(passed(held.database.open().await, "a", s, (0, 1)));
+    held.waiting(1).await;
+    let command = told(held.database.open().await, s, 1, 1);
+    let command = tokio::time::timeout(HANGS, command).await;
+    let written = command.expect("it does not wait").expect("saved");
+    assert_eq!(written.next_sequence, Some(2));
+    held.let_go().await;
+    assert!(finishing.await.expect("ends").is_ok());
+    assert_eq!(held.left("a", s).await, [1]);
+    assert_eq!(held.left("b", s).await, [0, 1]);
+}
+
+/// M1 of the race review (STORE-DELETE-001). A delete and a handler that finishes a dead
+/// letter's event both take the letter and the handler's entries. In opposite orders each
+/// would hold what the other waits for, and the server would end one: an operator's
+/// delete, refused for nothing that he did. Forced: the delete waits for an entry that the
+/// test holds, the handler then begins, and the entry is let go.
+#[cfg(feature = "purge")]
+#[tokio::test]
+async fn a_delete_and_a_handler_with_a_dead_letter_wait_in_one_order() {
+    use angzarr_ports::contract::deleting;
+    let mut held = Held::new().await;
+    let s = stream(1);
+    let store = held.database.open().await;
+    told(held.database.open().await, s, 0, 2)
+        .await
+        .expect("saved");
+    let failed = put_failure(&store, "a", &fails(s, 0, 1, 1)).await;
+    failed.expect("a dead letter");
+    let mut entry = held.database.connect().await;
+    sqlx::raw_sql("BEGIN; SELECT FROM outbox WHERE hearer = 'a' AND sequence = 1 FOR UPDATE")
+        .execute(&mut entry)
+        .await
+        .expect("held");
+    let deletes = held.database.open().await;
+    let deletes = tokio::spawn(async move {
+        let meta = deleting();
+        angzarr_ports::Purge::purge(&deletes, s, 2, &meta, &HEARERS).await
+    });
+    held.waiting(1).await;
+    let handles = tokio::spawn(passed(held.database.open().await, "a", s, (0, 2)));
+    held.waiting(2).await;
+    sqlx::raw_sql("COMMIT")
+        .execute(&mut entry)
+        .await
+        .expect("let go");
+    let ended = async { (deletes.await.expect("ends"), handles.await.expect("ends")) };
+    let (deleted, handled) = tokio::time::timeout(HANGS, ended).await.expect("both end");
+    assert_eq!(deleted, Ok(2));
+    assert!(handled.is_ok(), "{handled:?}");
+    assert_eq!(every_letter(&store).await, []);
+    assert_eq!(held.left("a", s).await, [2], "the delete's own");
+}
+
+/// S27 (BUS-RUN-005). A handler finishes 0 while a command saves 1: 1 waits for it and 0
+/// does not, whichever of the two is first. A range that took "all there is" would take
+/// an event that the handler has not had.
+#[tokio::test]
+async fn an_event_saved_while_the_one_before_it_is_finished_still_waits() {
+    let mut held = Held::new().await;
+    for (n, saved_first) in [(1, true), (2, false)] {
+        let s = stream(n);
+        told(held.database.open().await, s, 0, 1)
+            .await
+            .expect("saved");
+        let save = |store| told(store, s, 1, 1);
+        let finish = |store| passed(store, "a", s, (0, 1));
+        let (one, other) = match saved_first {
+            true => held.race(save, finish).await,
+            false => held.race(finish, save).await,
+        };
+        assert!(one.is_ok() && other.is_ok(), "{one:?} {other:?}");
+        assert_eq!(held.left("a", s).await, [1], "saved first: {saved_first}");
+        assert_eq!(held.left("b", s).await, [0, 1]);
+    }
 }
 
 /// Two processes append at one length: one lands, and the other is refused by the
@@ -225,7 +398,8 @@ async fn a_failure_behind_a_delete_keeps_no_deleted_event() {
     append(&held.database.open().await, s, 0, &[page(0, 1)])
         .await
         .expect("lands");
-    let delete = move |store: PostgresStore| async move { store.purge(s, 1, &deleting()).await };
+    let delete =
+        move |store: PostgresStore| async move { store.purge(s, 1, &deleting(), &[]).await };
     let fail = move |store| async move { put_failure(&store, "h", &fails(s, 0, 1, 1)).await };
     let (deleted, failed) = held.race(delete, fail).await;
     assert_eq!(deleted, Ok(1));
@@ -234,6 +408,92 @@ async fn a_failure_behind_a_delete_keeps_no_deleted_event() {
         "{failed:?}"
     );
     assert_eq!(every_letter(&held.database.open().await).await, []);
+}
+
+/// S26 (STORE-DELETE-001). A handler finishes an event while another copy deletes the
+/// stream, in both orders: what is left waits for the delete alone, and neither fails.
+#[cfg(feature = "purge")]
+#[tokio::test]
+async fn an_event_finished_while_its_stream_is_deleted_leaves_the_deletes_entries() {
+    use angzarr_ports::contract::deleting;
+    use angzarr_ports::Purge;
+    let mut held = Held::new().await;
+    for (n, deleted_first) in [(1, true), (2, false)] {
+        let s = stream(n);
+        told(held.database.open().await, s, 0, 2)
+            .await
+            .expect("saved");
+        let delete = |store: PostgresStore| async move {
+            let deleted = store.purge(s, 2, &deleting(), &HEARERS).await;
+            deleted.map(|_| ())
+        };
+        let finish = |store| async move { passed(store, "a", s, (0, 1)).await.map(|_| ()) };
+        let (one, other) = match deleted_first {
+            true => held.race(delete, finish).await,
+            false => held.race(finish, delete).await,
+        };
+        assert_eq!(
+            (one, other),
+            (Ok(()), Ok(())),
+            "deleted first: {deleted_first}"
+        );
+        for name in ["a", "b"] {
+            assert_eq!(held.left(name, s).await, [2], "{name}");
+        }
+    }
+}
+
+/// S26 (the same). The delete and the handler take the entries in opposite order, and the
+/// database breaks one of them off: that is contention, which the store's caller tries
+/// again, and nothing of the one that was broken off is there.
+#[cfg(feature = "purge")]
+#[tokio::test]
+async fn entries_taken_in_opposite_order_are_contention_and_the_second_try_lands() {
+    use angzarr_ports::contract::deleting;
+    use angzarr_ports::Purge;
+    let mut held = Held::new().await;
+    let s = stream(1);
+    told(held.database.open().await, s, 0, 2)
+        .await
+        .expect("saved");
+    // Another transaction has the second entry and then wants the first, which the
+    // handler or the delete took.
+    let mut other = held.database.connect().await;
+    let (first, second) = (
+        "DELETE FROM outbox WHERE sequence = 0",
+        "BEGIN; DELETE FROM outbox WHERE sequence = 1",
+    );
+    sqlx::raw_sql(second)
+        .execute(&mut other)
+        .await
+        .expect("has it");
+    let store = Arc::new(held.database.open().await);
+    let deleting_store = Arc::clone(&store);
+    let delete =
+        tokio::spawn(async move { deleting_store.purge(s, 2, &deleting(), &HEARERS).await });
+    held.waiting(1).await;
+    let crossed = sqlx::raw_sql(first).execute(&mut other).await;
+    let end = if crossed.is_ok() {
+        "COMMIT"
+    } else {
+        "ROLLBACK"
+    };
+    sqlx::raw_sql(end).execute(&mut other).await.expect("ends");
+    let deleted = delete.await.expect("ends");
+    assert!(crossed.is_err() || deleted.is_err(), "one was broken off");
+    if let Err(broken_off) = deleted {
+        assert_eq!(
+            broken_off.recovery(),
+            angzarr_ports::Recovery::Retry,
+            "{broken_off:?}"
+        );
+        assert_eq!(store.head(s).await.expect("read").next_sequence, 2);
+        let again = store.purge(s, 2, &deleting(), &HEARERS).await;
+        assert_eq!(again, Ok(2));
+    }
+    for name in ["a", "b"] {
+        assert_eq!(held.left(name, s).await, [2], "{name}");
+    }
 }
 
 /// A newer release migrates while this one runs: a write that waited for it lands
@@ -254,7 +514,7 @@ async fn a_write_behind_a_newer_releases_migration_is_refused() {
     held.waiting(1).await;
     sqlx::raw_sql(
         "INSERT INTO _sqlx_migrations (version, description, success, checksum, execution_time) \
-         VALUES (3, 'later', true, '\\x00', 0); COMMIT",
+         VALUES (4, 'later', true, '\\x00', 0); COMMIT",
     )
     .execute(&mut newer)
     .await
@@ -365,45 +625,110 @@ async fn a_write_dropped_after_any_poll_leaves_the_connection_clean() {
     }
 }
 
+fn is_transient<T>(ended: &Result<T, StoreError>) -> bool {
+    let class = match ended {
+        Err(StoreError::Unavailable { class, .. }) => Some(class),
+        _ => None,
+    };
+    matches!(class, Some(Unavailability::Transient))
+}
+
 /// A process is paused, or its host is gone, in the middle of a write: the server
 /// ends the write and lets its locks go, or no other process could write to that
-/// stream again. Paused here: the write is polled until it has its locks, then no
-/// more until another has landed.
+/// stream again. Paused here: the write has its locks and waits for a table that the
+/// test holds, which is work and not idleness, so the test may take its time to see it.
+/// Let through, it is polled no more until another has landed. A write that was idle
+/// for too long before it came there, on a loaded machine, is ended as rightly, and the
+/// next one is tried.
 #[tokio::test]
 async fn a_writer_that_stops_holds_no_other_up() {
     let database = Database::new().await;
     let settings = Settings {
         idle_timeout: SignedDuration::from_millis(200),
+        lock_timeout: SignedDuration::from_secs(60),
         ..Settings::default()
     };
     let paused = database.open_with(1, settings).await;
+    let mut holder = database.connect().await;
+    sqlx::raw_sql("BEGIN; LOCK TABLE events IN SHARE MODE")
+        .execute(&mut holder)
+        .await
+        .expect("held");
     let s = stream(1);
     let pages = [page(0, 1)];
-    let mut write = Box::pin(paused.write(Write::append("task", s, 0, &pages)));
+    let begins = || Box::pin(paused.write(Write::append("task", s, 0, &pages)));
+    let mut write = begins();
     let has_its_locks = "SELECT count(DISTINCT pid) FROM pg_stat_activity \
          JOIN pg_locks USING (pid) \
-         WHERE datname = current_database() AND state = 'idle in transaction' \
+         WHERE datname = current_database() AND wait_event_type = 'Lock' \
          AND locktype = 'advisory' AND granted";
     let locked = async {
-        while database.number(has_its_locks).await == 0 {
-            let polled = std::future::poll_fn(|cx| Poll::Ready(write.as_mut().poll(cx))).await;
-            assert!(polled.is_pending(), "paused before it ends");
+        loop {
+            tokio::select! {
+                ended = &mut write => {
+                    assert!(is_transient(&ended), "{ended:?}");
+                    write = begins();
+                }
+                waiting = database.number(has_its_locks) => {
+                    if waiting > 0 {
+                        break;
+                    }
+                }
+            }
         }
     };
     tokio::time::timeout(HANGS, locked).await.expect("locked");
+    sqlx::raw_sql("COMMIT")
+        .execute(&mut holder)
+        .await
+        .expect("let through");
     let other = append(&database.open().await, s, 0, &[page(0, 2)]).await;
     assert_eq!(other, Ok(1));
     let cut_off = write.await;
-    let contention = matches!(
-        &cut_off,
-        Err(StoreError::Unavailable {
-            class: Unavailability::Transient,
-            ..
-        })
-    );
-    assert!(contention, "{cut_off:?}");
+    assert!(is_transient(&cut_off), "{cut_off:?}");
     let read = paused.read(s, 0, None).await.expect("it serves on");
     assert_eq!(read.pages, [page(0, 2)]);
+}
+
+/// Why: a save whose answer was lost may still be landing. Who asks what became of it
+/// writes nothing to its stream first, which has to come after it: too early, it would
+/// find no event, and never ask again.
+#[tokio::test]
+async fn a_write_of_nothing_comes_after_the_write_in_hand_on_its_stream() {
+    let database = Database::new().await;
+    let settings = Settings {
+        lock_timeout: SignedDuration::from_millis(100),
+        ..Settings::default()
+    };
+    let (writes, asks) = (database.open().await, database.open_with(1, settings).await);
+    let mut holder = database.connect().await;
+    sqlx::raw_sql("BEGIN; LOCK TABLE events IN SHARE MODE")
+        .execute(&mut holder)
+        .await
+        .expect("held");
+    let (s, pages) = (stream(1), [page(0, 1)]);
+    let mut write = Box::pin(append(&writes, s, 0, &pages));
+    let nothing = || append(&asks, s, 0, &[]);
+    let locked = async {
+        // It lands nothing while the write in hand does not have the lock.
+        while !is_transient(&nothing().await) {}
+    };
+    let held = async {
+        tokio::select! {
+            ended = &mut write => panic!("it is held: {ended:?}"),
+            () = locked => {}
+        }
+    };
+    tokio::time::timeout(HANGS, held).await.expect("locked");
+    let read = asks.read(s, 0, None).await.expect("read");
+    assert_eq!(read.pages, [], "not landed yet");
+    sqlx::raw_sql("COMMIT")
+        .execute(&mut holder)
+        .await
+        .expect("let through");
+    assert_eq!(write.await, Ok(1));
+    let conflict = StoreError::conflict(s, 0, 1);
+    assert_eq!(nothing().await, Err(conflict));
 }
 
 /// A `COMMIT` that a proxy or a dying server answers for may have landed: the

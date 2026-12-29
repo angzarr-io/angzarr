@@ -115,7 +115,9 @@ dependencies = [
  "angzarr-embedded",
  "angzarr-embedded-host",
  "angzarr-router",
+ "angzarr-store-sqlite",
  "prost",
+ "test-dir",
  "tokio",
 ]
 
@@ -606,7 +608,7 @@ dependencies = [
 [[package]]
 name = "angzarr-project"
 version = "0.1.0"
-source = "git+https://github.com/angzarr-io/angzarr-project?rev=393bccb2a8c597eccda6e8f9c3928c2a046a4080#393bccb2a8c597eccda6e8f9c3928c2a046a4080"
+source = "git+https://github.com/angzarr-io/angzarr-project?rev=faa4826f0c03a5e482a77ca5455db3b8a9d48d08#faa4826f0c03a5e482a77ca5455db3b8a9d48d08"
 
 [[package]]
 name = "angzarr-proto"
@@ -786,6 +788,7 @@ dependencies = [
 name = "angzarr-store-postgres"
 version = "0.1.0"
 dependencies = [
+ "angzarr-bus",
  "angzarr-ports",
  "angzarr-store-sql",
  "coded-diagnostic",
@@ -827,6 +830,7 @@ dependencies = [
 name = "angzarr-store-sqlite"
 version = "0.1.0"
 dependencies = [
+ "angzarr-bus",
  "angzarr-ports",
  "angzarr-reads",
  "angzarr-store-sql",

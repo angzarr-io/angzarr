@@ -20,12 +20,9 @@
 //! a setting, a database without this program's migrations, or a process that is back
 //! with other inputs or outputs, which a new start takes.
 //!
-//! **What does not arrive, at present:** a coordinator that ends without a stop, by
-//! SIGKILL, for want of memory or with its machine, leaves behind what it recorded and
-//! had not yet handed to the broker, all of it since the broker went away. So does a stop
-//! whose time is over. Those events are safe in the database, but no handler is brought
-//! them until something later happens to the same stream, or an operator catches the
-//! publisher up over the management port.
+//! **What a coordinator leaves** that ends without a stop, by SIGKILL, for want of memory
+//! or with its machine, or by a stop whose time is over: what it recorded and had not
+//! handed to the broker is kept beside the events, and is sent at the next start.
 //!
 //! **Warning:** neither port asks who calls. A network policy says who reaches them; the
 //! management port deletes streams.
@@ -45,6 +42,7 @@ mod store;
 
 use std::collections::BTreeMap;
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use angzarr_embedded_host::TokioTime;
 use coded_diagnostic::{Diagnostic, Report};
@@ -86,7 +84,7 @@ fn one(why: &impl Diagnostic) -> Vec<Report> {
 async fn done(asked: &[String], told: &BTreeMap<String, String>) -> Result<(), Vec<Report>> {
     let asked: Vec<&str> = asked.iter().map(String::as_str).collect();
     let usage = |argument: &str| one(&AppError::usage(argument));
-    let time = TokioTime::new();
+    let time = Arc::new(TokioTime::new());
     match asked[..] {
         [] => {
             let settings = Settings::told(told).map_err(wrong)?;
@@ -96,7 +94,7 @@ async fn done(asked: &[String], told: &BTreeMap<String, String>) -> Result<(), V
             let store = settings::told_store(told).map_err(wrong)?;
             let terminated = angzarr_component_serve::terminated().map_err(|why| one(&why))?;
             let applied = tokio::select! {
-                applied = store::migrate(&store, &time) => applied.map_err(|why| vec![why])?,
+                applied = store::migrate(&store, time.clone()) => applied.map_err(|why| vec![why])?,
                 () = terminated => return Err(one(&AppError::MigrationStopped)),
             };
             tracing::info!(applied, "the database is up to date");
@@ -107,7 +105,7 @@ async fn done(asked: &[String], told: &BTreeMap<String, String>) -> Result<(), V
             let running = process.parse().ok().filter(|process| *process > 0);
             let running = running.ok_or_else(|| usage(process))?;
             let management = settings::told_management(told).map_err(wrong)?;
-            let drained = drain::drain(running, management, &time).await;
+            let drained = drain::drain(running, management, &*time).await;
             drained.map_err(|why| vec![why])
         }
         ref other => Err(usage(&other.join(" "))),

@@ -20,11 +20,9 @@ use angzarr_embedded::angzarr_router::error::{AngzarrReason, Code, CodedError};
 use angzarr_embedded::angzarr_router::pb::RefusedCommand;
 use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::angzarr_router::Deadline;
-use angzarr_embedded::testing::MemoryStore;
 use angzarr_embedded::v1::{Cover, DeleteStreamRequest, EventBook};
 use angzarr_embedded::{type_name, Any};
 
-use crate::tests::business::deleted_meanwhile;
 use crate::tests::hold::Hold;
 use crate::tests::world::{package, root as root_of, Waits};
 
@@ -117,8 +115,8 @@ pub(crate) struct Script {
     /// Every event it was asked for its verdict on, each with how many it had
     /// been handed by then.
     pub(crate) asked: Vec<(EventBook, usize)>,
-    /// A stream that is deleted before its next answer, in this store.
-    pub(crate) meanwhile: Option<(MemoryStore, Cover)>,
+    /// What happens before its next answer.
+    pub(crate) meanwhile: Option<BoxFuture<'static, ()>>,
     /// Where it hangs before each answer.
     pub(crate) hangs: Option<Arc<Hold>>,
     /// How many events it answers before it does.
@@ -348,8 +346,8 @@ impl Policy {
         }
         let outputs = outputs?;
         let meanwhile = locked(&self.script).meanwhile.take();
-        if let Some((store, stream)) = meanwhile {
-            deleted_meanwhile(&store, &stream).await;
+        if let Some(meanwhile) = meanwhile {
+            meanwhile.await;
         }
         Ok(outputs)
     }

@@ -40,7 +40,8 @@ fn status(error: &StoreError) -> Code {
         | StoreError::MigrationIrreversible { .. }
         | StoreError::ImportDuplicateRow { .. }
         | StoreError::ImportSnapshotPastHead { .. }
-        | StoreError::ImportPastEnd { .. } => Code::InvalidArgument,
+        | StoreError::ImportPastEnd { .. }
+        | StoreError::ImportEventMissing { .. } => Code::InvalidArgument,
         StoreError::Unreadable { .. }
         | StoreError::DeadLetterUnreadable { .. }
         | StoreError::WireUnrecognised

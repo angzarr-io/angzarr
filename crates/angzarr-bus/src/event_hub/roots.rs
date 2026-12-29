@@ -12,14 +12,6 @@
 //! ([`Roots::let_go`]). A stream at rest leaves nothing, but for one number where
 //! its handler stands at an event it was handed ([`Roots::handing`]).
 //!
-//! **A save may be told of that never landed**: its caller left, and nobody knows how
-//! it ended. It is remembered from its first event on ([`Roots::told`]), so that a store
-//! that ends within it shows that it failed ([`Roots::goes_to`]), and is forgotten once
-//! the handler is past where it was to end. Not sooner, though it is known to have
-//! failed or the stream is let go: another that is told of while a turn ends may have
-//! been taken into it, and the stream is owed that one from then on. So it is one more
-//! entry that can stay on a stream at rest, until the stream has grown that far.
-//!
 //! **The traces of the events** are kept as the events are, but for want of room: an
 //! event that is read stands in the trace of the first that came after it
 //! ([`Causes`]).
@@ -128,10 +120,6 @@ pub(super) struct Roots<T> {
     /// One past the last event that the handler was handed of a stream, for as
     /// long as its position is not known to be past it ([`Roots::handing`]).
     handed: HashMap<StreamKey, u64>,
-    /// Of each stream, the furthest that a save was to go whose last events did not
-    /// come (there was no room for them, or they may not be stored), from its first
-    /// event on.
-    unseen: HashMap<StreamKey, Range<u64>>,
     /// Each stream that waits for its next try, or was let go further than it has come.
     pauses: HashMap<StreamKey, Pause>,
     /// A broker brings the events ([`Roots::is_a_brokers`]).
@@ -147,7 +135,6 @@ impl<T> Roots<T> {
             roots: HashMap::new(),
             kept: 0,
             handed: HashMap::new(),
-            unseen: HashMap::new(),
             pauses: HashMap::new(),
             brokered: false,
             left: None,
@@ -158,7 +145,6 @@ impl<T> Roots<T> {
     /// room. A purge's tombstone stands for every event before it, those that come
     /// after it too.
     pub(super) fn told(&mut self, stream: &StreamKey, touched: &Touched) {
-        self.claimed(stream, touched);
         let brings = !(touched.pages.is_empty() && touched.causes.is_empty());
         if !brings && !self.roots.contains_key(stream) {
             return;
@@ -188,44 +174,6 @@ impl<T> Roots<T> {
                 self.kept -= again.map_or(0, |page| page.size());
             }
         }
-    }
-
-    /// `touched` is remembered if the last of the events that it says were written did
-    /// not come, unless one that goes further is. Nothing ends within a single event.
-    fn claimed(&mut self, stream: &StreamKey, touched: &Touched) {
-        let Touched { from, head, .. } = *touched;
-        let came = (touched.pages.last()).map_or(from, |page| page.plain_sequence() + 1);
-        if came >= head || head - from < 2 {
-            return;
-        }
-        let unseen = self.unseen.entry(stream.clone()).or_insert(from..head);
-        if (unseen.end, from) < (head, unseen.start) {
-            *unseen = from..head;
-        }
-    }
-
-    /// How far `stream` goes, which was `told` to go there and which a read found to
-    /// `end`. Within what is remembered, the store's end is the stream's: the store is
-    /// the authority on what it holds, and only its own commits are told of without
-    /// their events, each once it has ended ([`CommitNotify::follow`]). So all that
-    /// landed of it when it was told of is in a read that begins then. One told of
-    /// after the read began has a turn of its own. What is remembered need be no single
-    /// save: a follower tells of several as one, whose range a true end can lie
-    /// within only if the last of them failed. A store that ends where the range
-    /// begins says no more than one that cannot answer for now.
-    ///
-    /// [`CommitNotify::follow`]: angzarr_ports::CommitNotify::follow
-    pub(super) fn goes_to(&mut self, stream: &StreamKey, told: u64, end: u64) -> u64 {
-        let within = |save: &Range<u64>| save.start < end && end < save.end;
-        let failed = (self.unseen.get(stream)).is_some_and(|save| within(save) && told <= save.end);
-        if !failed {
-            return told;
-        }
-        let root = self.root(stream);
-        // Saves told of since then came with their events.
-        let last = root.pages.last_key_value();
-        root.told = last.map_or(end, |(sequence, _)| end.max(sequence + 1));
-        end
     }
 
     /// The events of `stream` below `position` are not to be given from here any
@@ -298,15 +246,8 @@ impl<T> Roots<T> {
     }
 
     /// The handler stands at `position` of `stream`: nothing that it was handed
-    /// before it is given again, and no save up to there is waited for.
+    /// before it is given again.
     fn stands(&mut self, stream: &StreamKey, position: u64) {
-        if self
-            .unseen
-            .get(stream)
-            .is_some_and(|save| save.end <= position)
-        {
-            self.unseen.remove(stream);
-        }
         if self
             .handed
             .get(stream)

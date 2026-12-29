@@ -14,7 +14,9 @@ use angzarr_proto::CodedError;
 
 use super::fixture::{held, ledger, some, COMPONENT};
 use super::local_pool::locked;
-use super::{start, Answered, Asked, Behind, Deadline, Limits, LocalClient, Outcome, Step};
+use super::{
+    start, Answered, Asked, Behind, Deadline, Limits, LocalClient, Notices, Outcome, Step,
+};
 
 const STREAMS: u32 = 11;
 const CALLERS: u32 = 16;
@@ -147,12 +149,12 @@ impl Step for Busy {
 
 /// One caller's calls, a quarter of them with a deadline that may pass, and
 /// the commits it makes between them.
-async fn caller(number: u32, client: LocalClient<u32, u32>, commits: CommitSignal) {
+async fn caller(number: u32, client: LocalClient<u32, u32>, notices: Notices<u32, u32>) {
     for made in 0..CALLS {
         let id = number * CALLS + made;
         let stream = ledger((id % STREAMS) as u8);
         let head = HEAD * u64::from(made + 1) / u64::from(CALLS);
-        commits.wrote(&[Touched::at(stream.clone(), head)]);
+        let _ = notices.tell(Touched::at(stream.clone(), head));
         let deadline = match id % 4 {
             0 => Deadline::within(Duration::from_micros(150)),
             _ => Deadline::NONE,
@@ -183,23 +185,22 @@ fn assert_answered(id: u32, answer: Result<u32, CodedError>) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn under_threads_no_stream_is_run_twice_and_nobody_is_forgotten() {
     for _ in 0..3 {
-        let commits = CommitSignal::new();
         let step = Arc::new(Busy::default());
         let limits = Limits {
             instances: some(6),
             waiting: 12,
         };
-        let (events, time) = (commits.follow(), Arc::new(Tokio));
-        let running = start(COMPONENT, step.clone(), events, limits, &Tokio, time);
+        let running = start(COMPONENT, step.clone(), limits, &Tokio, Arc::new(Tokio));
+        let notices = running.notices();
         let callers: Vec<_> = (0..CALLERS)
-            .map(|number| tokio::spawn(caller(number, running.client(), commits.clone())))
+            .map(|number| tokio::spawn(caller(number, running.client(), notices.clone())))
             .collect();
         for caller in callers {
             caller.await.expect("every call was answered");
         }
         for root in 0..STREAMS as u8 {
             let stream = ledger(root);
-            commits.wrote(&[Touched::at(stream, HEAD)]);
+            let _ = notices.tell(Touched::at(stream, HEAD));
         }
 
         let done = tokio::time::timeout(HANGS, step.done()).await;

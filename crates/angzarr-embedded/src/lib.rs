@@ -127,6 +127,7 @@ mod feeds;
 mod fixture;
 mod handle;
 mod hatch;
+mod hearers;
 mod ingester;
 pub mod local;
 pub mod log;

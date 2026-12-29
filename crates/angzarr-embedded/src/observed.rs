@@ -232,8 +232,9 @@ impl<S: angzarr_ports::Purge> angzarr_ports::Purge for Observed<S> {
         stream: StreamRef<'_>,
         expected: u64,
         meta: &EventMeta,
+        hearers: &[angzarr_ports::Hearer<'_>],
     ) -> Result<u64, StoreError> {
-        let purged = self.store.purge(stream, expected, meta).await;
+        let purged = self.store.purge(stream, expected, meta, hearers).await;
         let landed = match &purged {
             Ok(1..) => Landed::Work,
             _ => Landed::Nothing,
@@ -297,6 +298,25 @@ impl<S: EventStore> EventStore for Observed<S> {
     ) -> impl std::future::Future<Output = Result<Option<angzarr_proto::uuid::Uuid>, StoreError>>
            + angzarr_ports::MaybeSend {
         self.store.identity()
+    }
+
+    async fn open_streams(
+        &self,
+        hearer: &str,
+        after: Option<StreamRef<'_>>,
+        limit: usize,
+    ) -> Result<Vec<(Cover, u64)>, StoreError> {
+        self.answered(self.store.open_streams(hearer, after, limit).await)
+    }
+
+    async fn waiting(
+        &self,
+        stream: StreamRef<'_>,
+        hearer: &str,
+        from: u64,
+        limit: usize,
+    ) -> Result<Vec<u64>, StoreError> {
+        self.answered(self.store.waiting(stream, hearer, from, limit).await)
     }
 }
 

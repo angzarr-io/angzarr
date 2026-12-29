@@ -26,6 +26,11 @@ use crate::tests::world::{root, Coordinator};
 /// The projector of these rows.
 const SUMMARY: &str = "OrderSummary";
 
+/// What a store holds that owes nobody anything, and a projector that the
+/// application has since it was moved.
+const HANDLED: &str = "an event of order \"order-1\" that every handler had handled";
+const NEW: &str = "OrderBoard";
+
 /// The messages that these rows' stores hold, each with one text.
 const MESSAGES: &[&str] = &["OrderPlacedV1", "OrderPlaced", "ItemAdded", "OrderNoted"];
 
@@ -136,7 +141,12 @@ async fn holds(w: &mut Coordinator, held: &str) {
         "an event of order \"order-1\" that the projector \"OrderSummary\" had still to handle" => {
             w.record(&order, "OrderPlaced", None).await;
             // By another process, so that nothing here hears of it.
-            w.write(&order, &["ItemAdded"]);
+            w.write_untold(&order, &["ItemAdded"], &[SUMMARY]);
+            assert_eq!(w.position(SUMMARY, &order), 1);
+        }
+        HANDLED => {
+            run_inline(w, SUMMARY, "order");
+            w.record(&order, "OrderPlaced", None).await;
             assert_eq!(w.position(SUMMARY, &order), 1);
         }
         "angzarr's suspension of the projector \"OrderSummary\", and an event of order \"order-1\" recorded since" => {
@@ -221,6 +231,9 @@ pub(crate) fn moved(w: &mut Coordinator) {
     // Nothing is left of the first.
     drop(first);
     imported(w.hosted(), &file);
+    if w.row.get("held").is_some_and(|held| held == HANDLED) {
+        run_inline(w, NEW, "order");
+    }
     w.started();
 }
 
@@ -277,14 +290,21 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^at the order's next event, "(\w+)" is handed both$"#,
+        r#"^"(\w+)" is handed it at this start, with no further event of the order$"#,
         |w, c| {
-            Box::pin(async move {
-                let order = w.order();
-                w.record(&order, "OrderNoted", None).await;
-                let both = ["ItemAdded", "OrderNoted"].map(|event| (order.clone(), event.into()));
-                assert_eq!(handed_to(w, c.text(0)), both);
-            })
+            w.settled();
+            let left = (w.order(), "ItemAdded".to_string());
+            assert_eq!(handed_to(w, c.text(0)), [left]);
+            done()
+        },
+    ),
+    then(
+        r"^a projector that is new in the application is not handed it at this start$",
+        |w, _| {
+            w.settled();
+            assert_eq!(handed_to(w, NEW), []);
+            assert_eq!(w.position(NEW, &w.order()), 0);
+            done()
         },
     ),
     then(

@@ -5,7 +5,6 @@
 use std::future::Future;
 use std::num::NonZeroUsize;
 use std::pin::Pin;
-use std::sync::atomic::Ordering;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
@@ -17,14 +16,15 @@ use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::angzarr_router::{page_event, Deadline};
 use angzarr_embedded::v1::{CommandBook, Cover, DeleteStreamRequest};
 use angzarr_embedded::{Answer, Failure, Handled, KernelError, Registry, Spawn};
-use angzarr_embedded::{PositionKey, PositionStore as _, ReadStore as _, StreamRef};
-use angzarr_ports::faulty::{At, FaultyStore};
-use angzarr_store_sqlite::SqliteStore;
+use angzarr_embedded::{PositionKey, PositionStore as _, ReadStore as _, StoreError, StreamRef};
+use angzarr_ports::faulty::{At, Fault, FaultyStore};
+use angzarr_ports::{Arg, Cause, SignedDuration};
+use angzarr_store_sqlite::{connect, SqliteStore};
+use test_dir::TestDir;
 
 use super::tests::fixtures::{any, book, cover, decided, descriptor, no_facts, MET, VERSION};
 use super::{App, AppBuilder};
 use crate::clock::ManualClock;
-use crate::counted::Living;
 use crate::described::Described as _;
 use crate::stores::tests::Opening;
 use crate::stores::Stores;
@@ -369,8 +369,19 @@ async fn a_second_stop_waits_for_the_first() {
     assert_eq!(second.await.stores, Ok(()));
 }
 
+/// What `work` comes to, which nothing the test holds keeps waiting.
+async fn soon<F: Future>(work: F) -> F::Output {
+    let ended = tokio::time::timeout(SAFETY_NET, work).await;
+    ended.expect("it ends")
+}
+
+/// Its one connection is waited for as if for ever.
 async fn in_memory() -> SqliteStore {
-    let connections = angzarr_store_sqlite::connect::in_memory(&Default::default()).await;
+    let settings = connect::Settings {
+        busy_timeout: SignedDuration::from_hours(1),
+        ..Default::default()
+    };
+    let connections = connect::in_memory(&settings).await;
     SqliteStore::over(connections.unwrap())
 }
 
@@ -410,7 +421,7 @@ async fn writing(
 
 /// Why (C-1125): a caller that leaves once the store has the write cannot know
 /// whether it landed. It is finished, so that the event is there for a resend to
-/// find; a stop waits for it, or the store would be closed under it.
+/// find.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_write_that_has_begun_is_finished_though_its_caller_leaves() {
     let (clock, gate) = (ManualClock::new(), Arc::<Gate>::default());
@@ -431,24 +442,102 @@ async fn a_write_that_has_begun_is_finished_though_its_caller_leaves() {
     }
 }
 
-/// Why: as above, at a stop: its time is over, and the write still has to end
-/// before the stores are closed. Its caller is there, and has its answer.
+/// Why: a store that does not answer, its machine gone without a word, answers no
+/// write either, and a stop that waited for one would outlast its time and be
+/// killed. A write that is cut off is what a crash leaves: it may have landed, so its
+/// caller is told what is known, and sends the same again.
 #[tokio::test(flavor = "multi_thread")]
-async fn a_stop_waits_for_a_write_that_has_begun() {
+async fn a_stop_cuts_off_a_write_that_does_not_end() {
     let (clock, gate) = (ManualClock::new(), Arc::<Gate>::default());
-    let living = Living::default();
-    let (app, call) = writing(&clock, &gate, Arc::new(living.clone())).await;
-    let mut stop = Box::pin(app.shutdown(Duration::ZERO));
-    assert!(goes_on(&mut stop).await);
-    while living.0.load(Ordering::SeqCst) > 0 {
-        assert!(goes_on(&mut stop).await);
-        tokio::task::yield_now().await;
-    }
-    assert!(goes_on(&mut stop).await, "all else has ended");
+    let (app, call) = writing(&clock, &gate, crate::counted::current()).await;
+    // The one connection: the write waits for it from here on.
+    let reads = app.store().begin_read().await.expect("a unit");
     gate.let_go(usize::MAX);
-    stop.await;
-    assert_eq!(events(&app, &cover("order", 1)).await, 1);
-    applied(call.await.expect("answered"));
+    let mut stop = Box::pin(app.shutdown(seconds(10)));
+    assert!(goes_on(&mut stop).await);
+    clock.advance(seconds(10));
+    assert_eq!(soon(stop).await.stores, Ok(()));
+    match soon(call).await.expect("answered") {
+        Err(Failure::Kernel(KernelError::Store(unsure))) => {
+            let named = [("component", Arg::Str("order".to_string()))];
+            let stopped = StoreError::transient(Cause::new(STOPPED, named));
+            assert_eq!(unsure, stopped);
+        }
+        other => panic!("{:?}", other.map(drop)),
+    }
+    drop(reads);
+}
+
+/// Why: a stop waits for no write of a call, so the store may be closed, and the file
+/// opened by the next start of the same process, while a thread is still about to
+/// make one. That write must reach neither: it lands in no closed store, holds no
+/// lock on the file, and its caller is not told that it was made.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_made_after_its_store_is_closed_reaches_no_file() {
+    let dir = TestDir::new("door");
+    let path = dir.path().join("events.db");
+    let opened = async || {
+        let connections = connect::to_write(&path, &Default::default()).await;
+        Arc::new(FaultyStore::new(SqliteStore::over(connections.unwrap())))
+    };
+    let (clock, gate) = (ManualClock::new(), Arc::<Gate>::default());
+    let store = opened().await;
+    let app = over(Arc::clone(&store), gated(&[("order", &open())]), &clock);
+    let app = Arc::new(app.start().await.expect("the app starts"));
+    let call = held_writing(&app, &gate, |_| {});
+    soon(app.shutdown(Duration::ZERO)).await;
+    soon(store.inner().close()).await.expect("closed");
+
+    let next = opened().await;
+    let again = over(Arc::clone(&next), gated(&[("order", &open())]), &clock);
+    let again = again.start().await.expect("the next start");
+    gate.let_go(usize::MAX);
+    match soon(call).await.expect("answered") {
+        Err(Failure::Kernel(KernelError::Store(_))) => {}
+        other => panic!("{:?}", other.map(drop)),
+    }
+    assert_eq!(events(&again, &cover("order", 1)).await, 0);
+    applied(soon(again.handle(order(1))).await);
+    assert_eq!(events(&again, &cover("order", 1)).await, 1);
+    again.shutdown(Duration::ZERO).await;
+    next.inner().close().await.expect("closed");
+}
+
+/// Why: as above, of the test write that is made while a store refuses writes: a
+/// store that is silent is one that has just refused some.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stop_cuts_off_a_test_write_that_does_not_end() {
+    let clock = ManualClock::new();
+    let store = Arc::new(FaultyStore::new(in_memory().await));
+    let app = over(Arc::clone(&store), gated(&[("order", &open())]), &clock);
+    let app = Arc::new(app.start().await.expect("the app starts"));
+    let full = StoreError::unwritable(Cause::new("x-disk-full", []));
+    store.fail([Fault::Error(full)]);
+    let call = sent(&app, order(1));
+    // The next try, as the test write, is made once the clock moves.
+    let refused = async {
+        while store.attempts() == 0 || clock.wakes().is_empty() {
+            tokio::task::yield_now().await;
+        }
+    };
+    soon(refused).await;
+    let reads = store.begin_read().await.expect("a unit");
+    let tested = async {
+        while store.probes() == 0 {
+            if !clock.wakes().is_empty() {
+                clock.advance(seconds(1));
+            }
+            tokio::task::yield_now().await;
+        }
+    };
+    soon(tested).await;
+    assert_eq!(soon(app.shutdown(Duration::ZERO)).await.stores, Ok(()));
+    soon(call)
+        .await
+        .expect("answered")
+        .map(drop)
+        .expect_err("cut off");
+    drop(reads);
 }
 
 /// Why: a write that lost its race leaves nothing to finish, and its caller is

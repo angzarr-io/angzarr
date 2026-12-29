@@ -19,8 +19,8 @@ use angzarr_bus::{Backoff, Publish as _, Scope};
 use angzarr_bus_rabbitmq::{RabbitError, RabbitTransport};
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{
-    BoxFuture, CommitSignal, DeadLetterStore as _, EventStore as _, FailedEvent, LetterFailure,
-    SignedDuration, Spawn, StoreError, Why, Write,
+    BoxFuture, DeadLetterStore as _, EventStore as _, FailedEvent, LetterFailure, SignedDuration,
+    Spawn, StoreError, Why, Write,
 };
 use angzarr_proto::google::rpc::Code;
 use angzarr_proto::v1::{event_page, ComponentKind, Cover, Diagnostic, EventPage, Sequence, Uuid};
@@ -194,7 +194,6 @@ impl World {
             }),
             positions: positions_of(Arc::clone(&self.store), HANDLER),
             events: Arc::new(Events::new(Arc::clone(&self.store))),
-            commits: CommitSignal::new().follow(),
             instances: NonZeroUsize::new(4).expect("four"),
             retry: Backoff {
                 initial: pause,

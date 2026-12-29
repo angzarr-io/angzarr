@@ -15,6 +15,10 @@ use angzarr_proto::time::SignedDuration;
 
 use crate::world::{time, World, CONSUMER, LEDGER};
 
+/// How long a message given back waits: as long as a copy's request stands, so that each
+/// copy has asked again when it comes. A host's delays are longer, a minute by default.
+const DELAY: SignedDuration = SignedDuration::from_secs(1);
+
 /// The time as it is, and chance as the test has it: the first draw is `first`, and every
 /// later one all but the highest.
 struct Drawn {
@@ -63,9 +67,9 @@ async fn brought(feed: &DurableFeed) -> Ticket {
     notice.ticket.expect("a broker's")
 }
 
-/// Every message is given back by `older`, to come again after a second, until `newer` is
+/// Every message is given back by `older`, to come again after [`DELAY`], until `newer` is
 /// brought one: how many were given back.
-async fn given_back(older: &DurableFeed, newer: impl Future<Output = Ticket>) -> usize {
+async fn given_back(older: &DurableFeed, newer: impl Future<Output = Ticket>) -> u32 {
     let mut newer = pin!(newer);
     let mut times = 0;
     loop {
@@ -73,7 +77,7 @@ async fn given_back(older: &DurableFeed, newer: impl Future<Output = Ticket>) ->
             _ = &mut newer => return times,
             ticket = brought(older) => ticket,
         };
-        let again = Answer::Again(SignedDuration::from_secs(1));
+        let again = Answer::Again(DELAY);
         let answered = older.answer(ticket, again).await;
         answered.expect("its connection stands");
         times += 1;
@@ -84,24 +88,25 @@ async fn given_back(older: &DurableFeed, newer: impl Future<Output = Ticket>) ->
 /// one reads. The server gives a message to whichever copy has waited longest since it last
 /// asked. Two that ask in step always ask in one order, so the message comes to the older
 /// one each time and is handled by nobody until the release is over. Here the older asks
-/// first, the newer just after, and the message comes well after both.
+/// first, the newer a fifth of a second later, and the message comes a fifth after that:
+/// requests that end in one moment the server may let go of in either order.
 #[tokio::test(flavor = "multi_thread")]
 async fn what_one_copy_gives_back_does_not_come_to_it_every_time() {
-    const TRIES: usize = 8;
+    const TRIES: u32 = 3;
     let world = World::new(Settings::default()).await;
     let (older, newer) = (feed(&world, 0.999).await, feed(&world, 0.0).await);
     let all = async {
         let newer = async {
-            tokio::time::sleep(Duration::from_millis(20)).await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
             brought(&newer).await
         };
         let published = async {
-            tokio::time::sleep(Duration::from_millis(250)).await;
+            tokio::time::sleep(Duration::from_millis(400)).await;
             world.write(1, 1).await;
         };
         tokio::join!(given_back(&older, newer), published).0
     };
-    let limit = Duration::from_secs(TRIES as u64 + 2);
+    let limit = DELAY.unsigned_abs() * TRIES + Duration::from_secs(3);
     let given_back = tokio::time::timeout(limit, all).await;
     let given_back = given_back.expect("the newer copy is brought it");
     assert!((1..=TRIES).contains(&given_back), "{given_back}");

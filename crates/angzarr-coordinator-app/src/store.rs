@@ -59,17 +59,17 @@ async fn asked<T>(
 }
 
 /// The store in the database of `pool`, once it is there.
-pub async fn opened(pool: &PgPool, time: &dyn Time) -> Result<Arc<PostgresStore>, Report> {
-    let connections = PostgresConnections::new(pool.clone());
+pub async fn opened(pool: &PgPool, time: Arc<dyn Time>) -> Result<Arc<PostgresStore>, Report> {
+    let connections = PostgresConnections::new(pool.clone(), Arc::clone(&time));
     let open = async || PostgresStore::open(connections.clone(), Settings::default()).await;
-    asked(time, open).await.map(Arc::new)
+    asked(&*time, open).await.map(Arc::new)
 }
 
 /// The database of `store` brought to this program's migrations; how many it lacked.
-pub async fn migrate(store: &Store, time: &dyn Time) -> Result<usize, Report> {
+pub async fn migrate(store: &Store, time: Arc<dyn Time>) -> Result<usize, Report> {
     let pool = pool(store);
-    let schema = PostgresSchema::new(PostgresConnections::new(pool.clone()));
-    let applied = asked(time, async || schema.run().await).await;
+    let schema = PostgresSchema::new(PostgresConnections::new(pool.clone(), Arc::clone(&time)));
+    let applied = asked(&*time, async || schema.run().await).await;
     pool.close().await;
     applied.map(|applied| applied.len())
 }

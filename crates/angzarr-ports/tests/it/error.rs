@@ -94,6 +94,7 @@ fn rendered(code: &str, args: &[(&'static str, Arg)]) -> String {
 fn every() -> Vec<(StoreError, &'static str, Recovery)> {
     [
         stream_errors(),
+        import_errors(),
         migration_errors(),
         purge_errors(),
         runtime_errors(),
@@ -213,6 +214,50 @@ fn purge_errors() -> Vec<(StoreError, &'static str, Recovery)> {
     )]
 }
 
+/// The errors of an import.
+fn import_errors() -> Vec<(StoreError, &'static str, Recovery)> {
+    use Recovery::Invalid;
+    vec![
+        (
+            StoreError::ImportTargetNotEmpty,
+            "ANGZARR_REASON_IMPORT_REFUSED",
+            Invalid,
+        ),
+        (
+            StoreError::import_duplicate_row(stream(), "position", "h"),
+            code!("store-import-duplicate-row"),
+            Invalid,
+        ),
+        (
+            StoreError::ImportSnapshotPastHead {
+                stream: Box::new(stream()),
+                sequence: 2,
+                head: 2,
+            },
+            code!("store-import-snapshot-past-head"),
+            Invalid,
+        ),
+        (
+            StoreError::ImportPastEnd {
+                stream: Box::new(stream()),
+                sequence: 3,
+                end: 2,
+            },
+            code!("store-import-past-end"),
+            Invalid,
+        ),
+        (
+            StoreError::ImportEventMissing {
+                stream: Box::new(stream()),
+                sequence: 4,
+                hearer: "account-summary".to_string(),
+            },
+            code!("store-import-event-missing"),
+            Invalid,
+        ),
+    ]
+}
+
 /// The errors of opening a store: its migrations and backups.
 fn migration_errors() -> Vec<(StoreError, &'static str, Recovery)> {
     use Recovery::*;
@@ -258,34 +303,6 @@ fn migration_errors() -> Vec<(StoreError, &'static str, Recovery)> {
                 target: "/p/state.db.backup".to_string(),
             },
             code!("store-backup-exists"),
-            Invalid,
-        ),
-        (
-            StoreError::ImportTargetNotEmpty,
-            "ANGZARR_REASON_IMPORT_REFUSED",
-            Invalid,
-        ),
-        (
-            StoreError::import_duplicate_row(stream(), "position", "h"),
-            code!("store-import-duplicate-row"),
-            Invalid,
-        ),
-        (
-            StoreError::ImportSnapshotPastHead {
-                stream: Box::new(stream()),
-                sequence: 2,
-                head: 2,
-            },
-            code!("store-import-snapshot-past-head"),
-            Invalid,
-        ),
-        (
-            StoreError::ImportPastEnd {
-                stream: Box::new(stream()),
-                sequence: 3,
-                end: 2,
-            },
-            code!("store-import-past-end"),
             Invalid,
         ),
         (

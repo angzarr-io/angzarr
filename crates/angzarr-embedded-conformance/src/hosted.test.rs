@@ -34,12 +34,11 @@ use angzarr_embedded::angzarr_ports::trace::OpenTelemetry;
 use angzarr_embedded::angzarr_ports::Cause;
 use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::testing::FaultyStore;
-use angzarr_embedded::v1::{CommandBook, Cover};
+use angzarr_embedded::v1::{CommandBook, Cover, Sequence};
 use angzarr_embedded::Backoff;
 use angzarr_embedded::{
     Answer, Failure, HandledSync, Input, Registry, Spawn, StoreError, Time, Timestamp,
 };
-use angzarr_embedded::{PositionKey, PositionStore as _, StreamRef};
 use angzarr_embedded_host::report::Report;
 use angzarr_embedded_host::{App, AppBuilder, HostError};
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
@@ -77,7 +76,8 @@ const HOSTED: &[&str] = &[
     "C-2104", "C-2105", "C-2106", "C-2109", "C-2110", "C-2111", "C-2112", "C-2113", "C-2120",
     "C-2123", "C-2251", "C-2264", "C-2265", "C-2266", "C-2268", "C-2269", "C-2272", "C-2294",
     "C-2300", "C-2401", "C-2404#4", "C-2405", "C-2301", "C-2302", "C-2303", "C-2304", "C-2306",
-    "C-2307", "C-2308", "C-2309", "C-2311", "C-2426", "C-2314", "C-2459",
+    "C-2307", "C-2308", "C-2309", "C-2311", "C-2426", "C-2314", "C-2459", "C-1541#2", "C-1541#3",
+    "C-2467",
 ];
 
 /// How long a wait lasts before it fails the scenario: for an application
@@ -434,20 +434,17 @@ impl Hosted {
     }
 
     /// The projector that is held goes on to what the next call records, and is done
-    /// with it before the call takes up its wait: the store's answer comes then.
+    /// with it before the call takes up its wait: the store's answer comes then. An
+    /// operator tells it of the event, for the save itself tells of it with that answer.
     pub(crate) fn overtaken(&self, stream: Cover, last: u64) {
         let (handler, held) = self.overtakes.clone().expect("it is held");
-        let store = self.running().store.clone();
-        self.running().store.answer_late(async move {
+        let running = self.running();
+        let app = Arc::clone(&running.app);
+        running.store.answer_late(async move {
             held.goes_on.notify_one();
-            let stream = StreamRef::try_from(&stream).expect("a stream");
-            let key = PositionKey {
-                handler: &handler,
-                stream,
-            };
-            while store.position(key).await.expect("a position") <= last {
-                tokio::time::sleep(Duration::from_millis(1)).await;
-            }
+            let caught = caught_up_on(app, handler, Scope::Stream(stream)).await;
+            let past: Vec<_> = caught.iter().filter_map(|one| one.position).collect();
+            assert_eq!(past, [Sequence::at(last + 1)], "done with the call's event");
         });
     }
 
@@ -1000,8 +997,15 @@ impl Coordinator {
         let built = self.built(&runtime, &halted, &living)?;
         let started = runtime.block_on(built.builder.start());
         let app = Arc::new(started.expect("the App starts"));
-        let lasting = living.load(Ordering::SeqCst);
         let hosted = self.hosted();
+        // Those that look for what waits end once nothing does.
+        use angzarr_embedded::angzarr_ports::{Export as _, ExportRow};
+        let waits = |row: &ExportRow| matches!(row, ExportRow::Outbox { .. });
+        let kept = hosted.outside(|store| store.export());
+        if kept.is_ok_and(|rows| !rows.iter().any(waits)) {
+            runtime.block_on(app.quiet());
+        }
+        let lasting = living.load(Ordering::SeqCst);
         let ticking = built.alarms.map(|alarms| {
             let (clock, runs) = (&hosted.clock, hosted.runs.clone());
             Ticking::on(runtime.handle(), &alarms, &app, clock, runs)

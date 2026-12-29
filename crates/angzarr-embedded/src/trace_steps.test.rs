@@ -256,9 +256,11 @@ async fn each_try_of_an_event_is_a_step_beside_the_others() {
 #[tokio::test(start_paused = true)]
 async fn an_event_that_was_missed_stands_where_it_was_found_out() {
     let listened = Listened::new(&Scripted::default(), &Scripted::default(), |set| set);
-    // Nobody runs: two events that no handler was told of.
+    // Two events of before there were handlers.
     listened.world.commit(1).await;
     listened.world.commit(2).await;
+    listened.world.was_without(PROJECTOR).await;
+    listened.world.was_without(POLICY).await;
     let handlers = listened.world.running().await;
     listened.world.commit(3).await;
     handlers.quiet().await;
@@ -281,6 +283,32 @@ async fn an_event_that_was_missed_stands_where_it_was_found_out() {
     assert!(events.iter().any(|event| load.under == Some(event.id)));
 }
 
+/// Why (MANAGE-TRACE-002, C-2404): an event that a start hands on was recorded in a
+/// request that may have ended hours ago, and nothing with a trace had it read. So each
+/// begins a trace of its own: under its command it would stand in a request long over, and
+/// all in one would make a trace as large as the outage. The correlation id finds it.
+#[tokio::test(start_paused = true)]
+async fn an_event_that_a_start_hands_on_begins_a_trace_of_its_own() {
+    let listened = Listened::new(&Scripted::default(), &Scripted::default(), |set| set);
+    // Nobody runs: the process ended with two events saved for its handlers.
+    listened.world.commit(1).await;
+    listened.world.commit(2).await;
+    let handlers = listened.world.running().await;
+    handlers.quiet().await;
+
+    let commands = listened.account("command");
+    let events = listened.events(PROJECTOR);
+    let seen: Vec<_> = events.iter().map(|step| step.field(SEQUENCE)).collect();
+    assert_eq!(seen, ["0", "1"]);
+    assert_ne!(events[0].trace, events[1].trace);
+    for (event, command) in events.iter().zip(&commands) {
+        assert_eq!((event.under, event.links.len()), (None, 0), "{event:?}");
+        assert!(commands.iter().all(|command| command.trace != event.trace));
+        let [of_event, of_command] = [event, command].map(|step| step.field(CORRELATION_ID));
+        assert_eq!(of_event, of_command);
+    }
+}
+
 /// Why (C-2407): a step says how long it took. The first try of an event that was missed
 /// goes on from the step that its loading began, and were that held until the event is
 /// done, the first try would seem to take as long as all of them.
@@ -290,8 +318,10 @@ async fn the_first_try_of_a_missed_event_ends_before_the_second() {
     let listened = Listened::new(&view, &Scripted::default(), |set| {
         set.on_retryable(crate::OnRetryable::default())
     });
-    // Nobody runs: one event that no handler was told of.
+    // One event of before there were handlers.
     listened.world.commit(1).await;
+    listened.world.was_without(PROJECTOR).await;
+    listened.world.was_without(POLICY).await;
     let handlers = listened.world.running().await;
     listened.world.commit(2).await;
     handlers.quiet().await;
@@ -319,6 +349,9 @@ async fn one_stream_is_caught_up_in_the_request_and_many_each_in_a_trace_linked_
         let handled = kernel.handle::<Account, _>(&*world.store, opened.id(n), at(1));
         handled.await.expect("handled");
     }
+    // From before there were handlers, or the start would hand them on.
+    world.was_without(PROJECTOR).await;
+    world.was_without(POLICY).await;
     let handlers = world.running().await;
     let traces = OpenTelemetry;
     let caught_up = async |scope: Scope| {

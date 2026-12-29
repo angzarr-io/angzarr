@@ -48,6 +48,25 @@ impl EventStore for RcStore {
     async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
         self.0.covers(aggregate).await
     }
+
+    async fn open_streams(
+        &self,
+        hearer: &str,
+        after: Option<StreamRef<'_>>,
+        limit: usize,
+    ) -> Result<Vec<(Cover, u64)>, StoreError> {
+        self.0.open_streams(hearer, after, limit).await
+    }
+
+    async fn waiting(
+        &self,
+        stream: StreamRef<'_>,
+        hearer: &str,
+        from: u64,
+        limit: usize,
+    ) -> Result<Vec<u64>, StoreError> {
+        self.0.waiting(stream, hearer, from, limit).await
+    }
 }
 
 impl SnapshotStore for RcStore {

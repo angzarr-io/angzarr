@@ -2,19 +2,18 @@
 //! (C-1506), over a real nats-server ([`crate::tests::buses`]) or RabbitMQ
 //! ([`crate::tests::rabbit`]).
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use angzarr_embedded::angzarr_bus::Outcome;
+use angzarr_embedded::v1::EventPage;
 use angzarr_embedded::PUBLISHER;
 
 use crate::tests::apps::records_each;
-use crate::tests::bind::{done, given, then, when, Binding};
-use crate::tests::buses::Bus;
+use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
+use crate::tests::fed_elsewhere::follows_orders;
 use crate::tests::hosted::until;
 use crate::tests::policy::locked;
-use crate::tests::rabbit::Rabbit;
-use crate::tests::server::NatsServer;
+use crate::tests::processed::handed;
 use crate::tests::world::Coordinator;
 
 /// Longer than any pause between two tries: gRPC's longest, and a fifth.
@@ -23,23 +22,21 @@ const A_PAUSE: Duration = Duration::from_secs(144);
 /// This module's steps, bound.
 pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     given(
-        r"^a runtime that publishes its events to <event bus>, a broker, which is away$",
-        |w, _| {
-            match w.row["event bus"].as_str() {
-                "NATS" => {
-                    let mut bus = Bus::joined_by(w, NatsServer::start());
-                    w.hosted().publishes_to = Some(Arc::new(bus.this.events(w)));
-                    bus.server_goes();
-                    w.apps.bus = Some(bus);
-                }
-                "RabbitMQ" => {
-                    let bus = Rabbit::joined_by(w);
-                    bus.witnesses(w, "order");
-                    bus.goes(w);
-                    w.hosted().publishes_to = Some(bus.this.clone());
-                    w.apps.rabbit = Some(bus);
-                }
-                other => panic!("no such event bus: {other}"),
+        r#"^a runtime that publishes its events to <event bus>, a broker, which is away, and a projector "(\w+)" in another program$"#,
+        |w, c| {
+            let bus = w.row["event bus"].clone();
+            follows_orders(w, c.text(0), "in another process", &bus);
+            // Its queue is there from before, and it runs again once the broker does.
+            w.ran_apart(c.text(0), "order");
+            w.apart().away = true;
+            if let Some(mut bus) = w.apps.bus.take() {
+                bus.server_goes();
+                w.apps.bus = Some(bus);
+            }
+            if let Some(bus) = w.apps.rabbit.take() {
+                bus.witnesses(w, "order");
+                bus.goes(w);
+                w.apps.rabbit = Some(bus);
             }
             // The publisher is not done until the broker is back.
             w.hosted().settles = false;
@@ -84,23 +81,37 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         // It waits for its next try.
         w.hosted().clock.advance_ending(A_PAUSE);
         w.hosted().settles = true;
+        w.apart().away = false;
+        w.starts_apart();
         w.settled();
         done()
     }),
+    then(r"^the broker is sent the order's three events$", |w, _| {
+        let stored = w.pages(&w.cover("order", "order-1"));
+        assert_eq!(stored.len(), 3);
+        let sent = match (w.apps.bus.take(), w.apps.rabbit.take()) {
+            (Some(bus), _) => bus.this.sent(w),
+            (None, bus) => bus.expect("a bus").sent(w),
+        };
+        assert_eq!(sent, stored);
+        done()
+    }),
     then(
-        r"^the broker is sent the order's three events, once each, in sequence order$",
-        |w, _| {
+        r#"^"(\w+)" handles each of them once, in sequence order$"#,
+        |w, c| {
+            let handed = handed(w, c.text(0), &w.cover("order", "order-1"));
+            let pages = handed.into_iter().flat_map(|book| book.pages);
             let stored = w.pages(&w.cover("order", "order-1"));
-            assert_eq!(stored.len(), 3);
-            let sent = match (w.apps.bus.take(), w.apps.rabbit.take()) {
-                (Some(bus), _) => bus.this.sent(w),
-                (None, bus) => bus.expect("a bus").sent(w),
-            };
-            assert_eq!(sent, stored);
+            let (pages, stored) = (pages.map(sequence), stored.iter().cloned().map(sequence));
+            assert_eq!(pages.collect::<Vec<_>>(), stored.collect::<Vec<_>>());
             done()
         },
     ),
 ];
+
+fn sequence(page: EventPage) -> u64 {
+    page.plain_sequence()
+}
 
 /// What the host was told of each try of the publisher's.
 fn tried(w: &Coordinator) -> Vec<Outcome> {

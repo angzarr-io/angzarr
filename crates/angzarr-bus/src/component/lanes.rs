@@ -247,6 +247,11 @@ impl<C> Lanes<C> {
         lane.is_some_and(|lane| lane.running.is_some())
     }
 
+    /// Whether something of `stream` waits, runs or is held.
+    pub(super) fn has(&self, stream: &Cover) -> bool {
+        self.lanes.contains_key(stream)
+    }
+
     /// How many calls will start, one more made to `stream` among them, on the
     /// instances that had the streams which have `ended`: one each, of those whose
     /// stream nothing else runs on.

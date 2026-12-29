@@ -403,6 +403,9 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1511", UNBOUND_BROKER_TOLD),
     ("C-1218#4", PARKED),
     ("C-1218#5", PARKED),
+    ("C-1479#3", PARKED),
+    ("C-1479#4", PARKED),
+    ("C-1479#5", PARKED),
     ("C-1532#2", RUN_OVER_RABBITMQ),
     ("C-2431", PARKED),
     ("C-2432", PARKED),
@@ -444,6 +447,9 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2387", PARKED),
     ("C-2388", PARKED),
     ("C-2389", PARKED),
+    ("C-2473", PARKED),
+    ("C-2478", PARKED),
+    ("C-2479", PARKED),
     ("C-1265#5", RUN_OVER_RABBITMQ),
     ("C-1265#6", RUN_OVER_RABBITMQ),
     ("C-1266#4", RUN_OVER_RABBITMQ),
@@ -498,6 +504,8 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2455#1", PARKED),
     ("C-2455#2", PARKED),
     ("C-2459#2", RUN_OVER_RABBITMQ),
+    ("C-2466", PARKED),
+    ("C-2474", PARKED),
     ("C-1165#4", UNBOUND_HANDLER_KIND),
     ("C-2288", UNBOUND_STORE_AWAY),
     ("C-1540", PENDING_HOLDS),
@@ -520,7 +528,7 @@ const TAGGED: &[(&str, Tag)] = &[
     // ingester_delivery.feature
     ("C-1300", NO_INGESTER_LETTER),
     // per_call_delivery.feature
-    ("C-1466#2", PARKED),
+    ("C-1466#3", PARKED),
     // policy_addressing.feature
     ("C-0656#3", UNBOUND_ROOT_FIELD),
     ("C-1349", NOT_A_DELETE_BUILD_HERE),
@@ -564,9 +572,12 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1195", PARKED),
     ("C-1197", UNBUILT_RUNTIME_HEALTH),
     ("C-1198", UNBUILT_RUNTIME_HEALTH),
-    ("C-1541#2", PARKED),
-    ("C-1541#3", PARKED),
     ("C-1541#4", PARKED),
+    ("C-1541#5", PARKED),
+    ("C-2469", PARKED),
+    // scheduler.feature
+    ("C-2467#4", PARKED),
+    ("C-2467#5", PARKED),
     // store_failure.feature
     ("C-1187#2", PARKED),
     // store_keeping.feature

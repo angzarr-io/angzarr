@@ -99,8 +99,8 @@ async fn a_failure_that_will_not_pass_is_called_once_for_each_look() {
     assert_eq!(world.letters(), []);
 }
 
-/// Why (C-1477, ruling 423): a start hands nothing: a process that ends at an
-/// event would otherwise end at every start.
+/// Why (BUS-RUN-005, ruling 423): a dead letter with nothing behind it is not tried by a
+/// start: a process that ends at an event would otherwise end at every start.
 #[tokio::test(start_paused = true)]
 async fn a_start_tries_no_failed_event() {
     for fails in [
@@ -450,6 +450,133 @@ async fn a_put_back_and_a_backfill_say_that_the_target_is_away() {
         assert_eq!(world.letters(), [], "of a target: {targets}");
         assert_eq!(world.recorded("stock", 8), [10], "of a target: {targets}");
     }
+}
+
+/// An order whose event waits for a target that is away, held for as long as a hold
+/// ever is, and the target back.
+async fn back_in_the_middle_of_the_longest_hold(orders: u64) -> (World, Live) {
+    let to = |value, _: &crate::v1::Cover| vec![does("stock", u128::from(value / 10), value)];
+    let world = World::usual([Rule::new((POLICY, "order"), to)]);
+    let live = world.started().await;
+    let stocks = || (1..=orders).map(|n| cover("stock", u128::from(n)));
+    stocks().for_each(|stock| world.desk.answers(&stock, [Does::Away; 10_000]));
+    for n in 1..=orders {
+        world.records("order", u128::from(n), n * 10).await;
+    }
+    tokio::time::sleep(HOUR).await;
+    // A try has just failed, and the next is due in a minute or two.
+    let tried = alerted(&world).len();
+    while alerted(&world).len() == tried {
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+    stocks().for_each(|stock| world.desk.answers(&stock, []));
+    (world, live)
+}
+
+/// Far less than a hold that has grown.
+const MOMENT: std::time::Duration = std::time::Duration::from_millis(10);
+
+/// Why: an operator, or an application that sees the target come back, need not wait
+/// for the rest of a hold that has grown to minutes. And once the stream is caught up
+/// nothing holds it: its next event is handed as it is recorded.
+// @spec BUS-AWAY-001
+#[tokio::test(start_paused = true)]
+async fn a_catch_up_tries_a_held_stream_at_once_and_ends_its_hold() {
+    use crate::toys::Scope;
+    let behind = || Scope::Behind(distributed::CatchUpBehind { aggregate: None });
+    for scope in [Scope::Stream(cover("order", 1)), behind()] {
+        let (world, live) = back_in_the_middle_of_the_longest_hold(1).await;
+        let since = tokio::time::Instant::now();
+        let caught = world.kernel.catch_up(&*world.store, POLICY, scope.clone());
+        let caught = crate::testing::to_end(caught).await.expect("caught up");
+        assert_eq!(caught[0].outcome(), CatchUpOutcome::CaughtUp, "{scope:?}");
+        assert_eq!(world.recorded("stock", 1), [10], "{scope:?}");
+        assert!(since.elapsed() < MOMENT, "{scope:?}");
+        world.records("order", 1, 11).await;
+        tokio::time::sleep(MOMENT).await;
+        assert_eq!(world.recorded("stock", 1), [10, 11], "{scope:?}");
+        live.crash().await;
+    }
+}
+
+/// Why: one call for a target that many streams wait for sends each of their
+/// messages once and ends, and an event of another stream is handed meanwhile. While
+/// the target is still away the call ends with the first try, and says so.
+// @spec BUS-AWAY-001
+#[tokio::test(start_paused = true)]
+async fn a_catch_up_of_many_held_streams_tries_each_once_and_holds_up_no_other() {
+    const WAITING: u64 = 200;
+    let (world, live) = back_in_the_middle_of_the_longest_hold(WAITING).await;
+    let since = tokio::time::Instant::now();
+    let reached = |world: &World| -> usize {
+        let stocks = (1..=WAITING).map(|n| cover("stock", u128::from(n)));
+        stocks.map(|stock| world.desk.reached(&stock).len()).sum()
+    };
+    let behind = || crate::toys::Scope::Behind(distributed::CatchUpBehind { aggregate: None });
+    let before = reached(&world);
+    (1..=WAITING).for_each(|n| (world.desk).answers(&cover("stock", n.into()), [Does::Away]));
+    let caught = world.kernel.catch_up(&*world.store, POLICY, behind());
+    let away = crate::testing::to_end(caught).await.expect_err("away");
+    assert!(away.to_string().contains("ANGZARR_REASON"), "{away}");
+    assert_eq!(reached(&world), before + 1, "one try, and no more");
+
+    (1..=WAITING).for_each(|n| world.desk.answers(&cover("stock", n.into()), []));
+    let caught = world.kernel.catch_up(&*world.store, POLICY, behind());
+    let mut caught = caught.await.expect("begun");
+    let mut ended = 0;
+    while let Some(one) = caught.next().await {
+        assert_eq!(one.expect("ended").outcome(), CatchUpOutcome::CaughtUp);
+        ended += 1;
+        if ended == 1 {
+            world.records("order", 5000, 50_000).await;
+            tokio::time::sleep(MOMENT).await;
+            assert_eq!(world.stands_at(5000), 1, "another stream goes on");
+        }
+    }
+    assert_eq!(ended, WAITING);
+    assert!(since.elapsed() < 3 * MOMENT, "{:?}", since.elapsed());
+    tokio::time::sleep(HOUR).await;
+    assert_eq!(reached(&world), before + 1 + WAITING as usize, "each once");
+    assert_eq!(world.recorded("stock", 1), [10]);
+    live.crash().await;
+}
+
+/// Why: a start, a hold and an operator's catch-up can meet on one stream. The pause is
+/// the hold's alone: were the start or the stream's next event to try beside it, a target
+/// that is down would be called more often the more happens. And the catch-up that finds
+/// the target back lets the stream go on at once, with what the start had brought.
+// @spec BUS-AWAY-001 BUS-RUN-005
+#[tokio::test(start_paused = true)]
+async fn a_start_a_hold_and_a_catch_up_on_one_stream_try_it_once_a_round() {
+    let to = |value, _: &crate::v1::Cover| vec![does("stock", u128::from(value / 10), value)];
+    let world = World::usual([Rule::new((POLICY, "order"), to)]);
+    let stock = cover("stock", 1);
+    // Nobody runs: two events that a crash left.
+    world.records("order", 1, 10).await;
+    world.records("order", 1, 11).await;
+    world.desk.answers(&stock, [Does::Away; 10_000]);
+    let live = world.started().await;
+    tokio::time::sleep(HOUR).await;
+    let rounds = alerted(&world).len();
+    let before = world.desk.reached(&stock).len();
+    while alerted(&world).len() == rounds {
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+    let tried = world.desk.reached(&stock).len();
+    assert_eq!(tried, before + 1, "once a round");
+    world.records("order", 1, 12).await;
+    tokio::time::sleep(MOMENT).await;
+    assert_eq!(world.desk.reached(&stock).len(), tried, "it is held");
+
+    world.desk.answers(&stock, []);
+    let scope = crate::toys::Scope::Stream(cover("order", 1));
+    let caught = world.kernel.catch_up(&*world.store, POLICY, scope);
+    crate::testing::to_end(caught).await.expect("caught up");
+    tokio::time::sleep(MOMENT).await;
+    assert_eq!(world.recorded("stock", 1), [10, 11, 12]);
+    tokio::time::sleep(HOUR).await;
+    assert_eq!(world.desk.reached(&stock).len(), tried + 3, "each once");
+    live.crash().await;
 }
 
 /// Why (C-2456): what cannot mend by itself would wait unseen for as long as another

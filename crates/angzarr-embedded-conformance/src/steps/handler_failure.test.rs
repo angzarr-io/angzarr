@@ -11,6 +11,7 @@ use std::sync::Arc;
 use angzarr_embedded::angzarr_router::error::{Code, CodedError};
 use angzarr_embedded::v1::Cover;
 
+use crate::tests::after_a_crash::nothing_since_the_resume;
 use crate::tests::apps::{handed, of_order, records_each};
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::hold::Hold;
@@ -331,7 +332,10 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     then(
         r#"^"(\w+)" is handed nothing of order "[\w-]+", and the dead letter is as it was$"#,
         |w, c| {
-            still_hangs(w, c.text(0));
+            match w.apps.hangs {
+                Some(_) => still_hangs(w, c.text(0)),
+                None => nothing_since_the_resume(w, c.text(0)),
+            }
             done()
         },
     ),

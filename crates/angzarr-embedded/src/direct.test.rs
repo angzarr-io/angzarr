@@ -612,7 +612,7 @@ pub(super) struct World {
 
 /// The handlers of a [`World`], running in a process of their own.
 pub(super) struct Live {
-    handlers: EventHandlers,
+    pub(super) handlers: EventHandlers,
     process: Process,
 }
 
@@ -927,11 +927,9 @@ async fn a_refusal_is_answered_before_its_event_counts_as_handled() {
 
 // --------------------------------------------------------------- the crash
 
-/// Why (C-1495, C-1477): a process can stop with one message taken and the
-/// next one not sent. Nothing says so at the next start, which sends nothing.
-/// The order's next event brings the policy up to date: it is handed the
-/// first event again, sends the same messages under the same ids, and the
-/// stock that has one records nothing more.
+/// Why (C-1495, BUS-RUN-005): a process can stop with one message taken and the
+/// next one not sent. The next start hands the policy its event again: it sends the
+/// same messages under the same ids, and the stock that has one records nothing more.
 #[tokio::test(start_paused = true)]
 async fn after_a_crash_between_two_messages_nothing_is_recorded_twice() {
     let both = |value, _: &Cover| vec![notes("stock", 7, value), notes("stock", 8, value)];
@@ -947,8 +945,9 @@ async fn after_a_crash_between_two_messages_nothing_is_recorded_twice() {
 
     let live = world.started().await;
     live.quiet().await;
-    assert_eq!(world.asked(POLICY), [10], "a start tries nothing itself");
-    assert_eq!(world.recorded("stock", 8), [0; 0]);
+    assert_eq!(world.asked(POLICY), [10, 10]);
+    assert_eq!(world.recorded("stock", 7), [10], "once");
+    assert_eq!(world.recorded("stock", 8), [10]);
 
     world.records("order", 1, 11).await;
     live.quiet().await;
@@ -1149,7 +1148,7 @@ async fn a_message_to_a_deleted_stream_holds_nothing_up_and_does_not_begin_it_ag
         world.records("stock", 7, 1).await;
         world
             .store
-            .purge(sref(&stock), 1, &Default::default())
+            .purge(sref(&stock), 1, &Default::default(), &[])
             .await
             .expect("deleted");
         let left = pages(world.store.inner(), &stock);

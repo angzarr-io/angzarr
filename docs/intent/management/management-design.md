@@ -33,7 +33,7 @@ The first two cost the same however long the history is.
 **Measures.** Without being asked, angzarr reports how long commands and facts take, by aggregate, type and outcome; how long a handler takes with an event, by handler and outcome, each try by itself; and
 whether a handler is suspended. No root is in a measure, since each would make a series of its own; for the same reason every type that nobody declared is the one label `_OTHER`, never what its sender wrote. Planned beside them: how many dead letters each handler has, and how old the oldest is *(planned)*, so that a missed alert
 still shows. They go out through [OpenTelemetry](../../prior-art.md#opentelemetry), on the meter that the platform hands in. How far a handler is behind is shown nowhere, since that would compare every stream. The cost:
-nobody can see that a quiet stream waits, short of having it brought up to date.
+nobody can see that a quiet stream waits for a handler that was added later, short of having it brought up to date.
 
 Every component's coordinator follows the stream of shreds. There it is looked at, replayed and backfilled like a handler *(planned)*.
 
@@ -84,7 +84,7 @@ A step also says how long it took and how it ended. **It never says what a messa
 the message (Platform, *Transports*). The cost: it grows long where events lead to events, and a tracing system may cut it.
 
 **Not saved.** No trace is stored with an event. One that is read from the store is handled in the trace of **what caused it to be read**: the arriving event that showed the gap, and so the command behind it, or an operator's put-back or backfill. A new trace
-begins only where nothing with a trace caused it: a dead letter put back by its age, or an alarm. The correlation id joins the event to its own request. An event that a broker gives again brings its trace with it, since the broker kept
+begins only where nothing with a trace caused it: a dead letter put back by its age, an alarm, or an event that a start hands on from the [outbox](../bus/bus-design.md#the-outbox), each in a trace of its own `[proposed]`. The correlation id joins the event to its own request. An event that a broker gives again brings its trace with it, since the broker kept
 the whole message `[proposed]`. While the events of one stream wait at a handler, the traces of its first 64 commits that wait are kept, and no more, so that what is kept does not grow with the wait. An event of
 a later commit begins a trace of its own, and never stands in another request's `[proposed]`.
 
@@ -123,7 +123,7 @@ aggregate, and a resume ends only the suspension it names.
 
 **Suspended by the bus.** The bus sets a suspension itself (a [circuit breaker](../../prior-art.md#circuit-breaker)) when too many streams of a handler are stopped by permanent
 failures or crashes (Bus); an operator resumes the handler once the corrected release runs. Meanwhile nothing can be replayed.
-A resume looks for nothing: the handler takes up what it missed on a stream at that stream's next event, or at a backfill.
+A resume looks for nothing: the handler takes up what it missed on a stream at that stream's next event, at the program's next start, or at a backfill.
 
 **Forget a handler** *(planned)* removes all that is kept under the name of one that no longer exists: positions, dead letters
 and suspensions. Until it is built, the dead letters of such a handler stay. Events are not touched. It is

@@ -28,7 +28,7 @@ use sqlx::postgres::PgConnection;
 use crate::error::unavailable;
 use crate::schema::{SqlxMigrations, MADE};
 use crate::statements;
-use crate::store::{begin_migrating, locked, Locks, PostgresConnections, PostgresStore};
+use crate::store::{begin_migrating, locked, Locks, PostgresConnections, PostgresStore, Settings};
 
 /// The build's migrations, `migrations/postgres/`.
 pub(crate) static MIGRATOR: Migrator = sqlx::migrate!("./migrations/postgres");
@@ -95,7 +95,12 @@ async fn run_locked(
     connections: &PostgresConnections,
     target: u64,
 ) -> Result<Vec<AppliedMigration>, StoreError> {
-    let mut tx = connections.begin(begin_migrating()).await?;
+    // It waits for as long as the writes before it, and its own statements, take.
+    let settings = Settings {
+        answer_timeout: SignedDuration::MAX,
+        ..Settings::default()
+    };
+    let mut tx = connections.begin(begin_migrating(), &settings).await?;
     locked(&mut tx, Locks::whole()).await?;
     let before = ledger(&mut tx).await?;
     let planned = plan_run(&build(), &before, target)?;
@@ -121,9 +126,18 @@ async fn run_locked(
 /// tables that are not those the migrations make: something other than angzarr has
 /// changed them. What a host adds beside them is its own. A read: nothing is
 /// changed. Answers the build's highest migration.
-pub(crate) async fn current(connections: &PostgresConnections) -> Result<i64, StoreError> {
-    let mut conn = connections.acquire().await?;
-    let found = ledger(&mut conn).await?;
+pub(crate) async fn current(
+    connections: &PostgresConnections,
+    settings: &Settings,
+) -> Result<i64, StoreError> {
+    let mut lent = connections.acquire(settings).await?;
+    let (conn, patience) = lent.asks();
+    let checked = patience.until(async { Ok(checked(conn).await) }).await;
+    checked.map_err(unavailable)?
+}
+
+async fn checked(conn: &mut PgConnection) -> Result<i64, StoreError> {
+    let found = ledger(conn).await?;
     let build = build();
     validate(&build, &found)?;
     let latest = latest(&build);
@@ -139,7 +153,7 @@ pub(crate) async fn current(connections: &PostgresConnections) -> Result<i64, St
     if !MADE.iter().all(|one| made.contains(*one)) {
         return Err(StoreError::WireUnrecognised);
     }
-    stamped(&mut conn).await?;
+    stamped(conn).await?;
     Ok(i64::try_from(latest).unwrap_or(i64::MAX))
 }
 
@@ -180,7 +194,10 @@ impl PostgresSchema {
 async fn applied_on(
     connections: &PostgresConnections,
 ) -> Result<Vec<AppliedMigration>, StoreError> {
-    ledger(&mut *connections.acquire().await?).await
+    let mut lent = connections.acquire(&Settings::default()).await?;
+    let (conn, patience) = lent.asks();
+    let read = patience.until(async { Ok(ledger(conn).await) }).await;
+    read.map_err(unavailable)?
 }
 
 /// Over a connection of `connections`' pool, planned first without the

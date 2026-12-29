@@ -58,7 +58,8 @@ as the refusal's message says.
 | 0024 | Whether a dead letter counts towards suspending its whole handler (`dead_letters.counts`), with the index that counts them; and since when a suspension is in place (`runtime_state.since`). |
 | 0025 | When a dead letter's latest failure was, if it can pass by itself (`dead_letters.passing_at`, NULL of a permanent one), with the index that finds the one that failed the longest ago. |
 | 0026 | No reactors' states: their table with its triggers, and any row still in it. |
-| 0027 | A reactor's start beside its position (`positions.starts`, `positions.start_until`; angzarr-ports' `Start`). |
+| 0027 | Who has yet to have which event (`outbox`), with the index that a deleted event's entries are found by. |
+| 0028 | A reactor's start beside its position (`positions.starts`, `positions.start_until`; angzarr-ports' `Start`). |
 
 A dead letter (0023; angzarr-ports' `Letter`) is the event its handler's
 position is at. A failure there again counts on the dead letter it finds
@@ -125,6 +126,12 @@ one stream names (`''` for main; decision 14.180), a whole aggregate's being
 `''` and `x''`. A row of 0013 held its root in main and in every edition, so
 it becomes one row for main and one for each edition the store knows the root
 in, by its events or a position: an upgrade hands nothing suspended on.
+
+Migration 0027 adds `outbox` (angzarr-ports' `EventStore`): who has yet to have which
+event. A row comes in the event's own transaction, and goes in the one in which its
+hearer has the event or the event is deleted. The migration adds the table empty: a
+store that is brought up to it knows of nothing that waited before, which a backfill of
+each handler finds.
 
 Migration 0011 lets an import (angzarr-ports' `Import`) land a stream as
 purges left it, which 0010's trigger refuses: one starting at its tombstone.

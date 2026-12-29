@@ -196,8 +196,10 @@ erases its copies. If the events it follows hold sensitive fields and its author
 "unimplemented", which is a permanent failure.
 
 **Who has heard.** A call that ends or deletes a stream may name handlers to wait for; each answers, or its error is given.
-A call that shreds waits for none (Sealing). One that was suspended or away, or that a crash
-cut off, hears only when an operator has it brought up to date, since the stream has no next event (Bus).
+A call that shreds waits for none (Sealing). The stream has no next event, so for the rest:
+- one that a crash cut off, or whose logic was away, hears by itself, at the latest at the next start;
+- one that was suspended hears at the first start after its resume, or when an operator has it brought up to date;
+- one that was not in the program, or is fed by another program with no broker between and was away, hears only when an operator has it brought up to date (Bus).
 
 ## Decisions
 | Decision | Refused | Why |
@@ -213,7 +215,7 @@ cut off, hears only when an operator has it brought up to date, since the stream
 | What a reactor has to remember is a fact | angzarr keeps a state for each reactor and stream | An aggregate records it already, in order, where all can read it. The cost: a message, and an event more |
 
 ## Relies on
-- **Bus**: *What the handler is given*, for the start time; order, failures, waiting callers and a handler asked again: BUS-STUCK-001, -002, BUS-CALL-001, -002.
+- **Bus**: *What the handler is given*, for the start time; *The outbox*, for what a crash cut off; order, failures, waiting callers and a handler asked again: BUS-STUCK-001, -002, BUS-CALL-001, -002.
 - **Aggregates**: *Repeats and conflicts*, for a message's id; *Ended and deleted streams*, AGG-DELETE-001.
 - **Store**: *Writing*, for the position; *Deleting a stream*, STORE-DELETE-001.
 - **Management**: *Acting*, for backfill and suspend *(planned)*.

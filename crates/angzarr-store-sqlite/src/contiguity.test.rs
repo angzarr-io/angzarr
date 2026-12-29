@@ -181,13 +181,13 @@ async fn a_purges_tombstone_lands_at_the_head_and_the_stream_runs_on() {
     append(&store, s, 0, &[page(0, 1), page(1, 2), page(2, 3)])
         .await
         .unwrap();
-    assert_eq!(store.purge(s, 3, &Default::default()).await, Ok(3));
+    assert_eq!(store.purge(s, 3, &Default::default(), &[]).await, Ok(3));
     let after = store.read(s, 0, None).await.unwrap();
     assert_eq!(after.next_sequence, 4);
     assert!(after.pages.iter().all(tombstone::is), "{after:?}");
     assert_eq!(append(&store, s, 4, &[page(4, 4)]).await, Ok(5));
     assert_eq!(
-        store.purge(s, 5, &Default::default()).await,
+        store.purge(s, 5, &Default::default(), &[]).await,
         Ok(1),
         "purged again past it"
     );

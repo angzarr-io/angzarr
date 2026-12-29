@@ -16,9 +16,9 @@ use std::sync::{Arc, Mutex};
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_embedded::angzarr_ports::Backoff;
 use angzarr_embedded::angzarr_ports::{
-    CommitNotify, CommitSignal, CommitWait, EventStore, Follower, Head, ListStreams, PositionKey,
-    PositionStore, Processed, Purge, ReadStore, Slice, SnapshotStore, StoredInstant, Timestamp,
-    Uuid, WireTime, Write, WriteLockHook, Written,
+    CommitNotify, CommitWait, EventStore, Follower, Head, ListStreams, PositionKey, PositionStore,
+    Processed, Purge, ReadStore, Slice, SnapshotStore, StoredInstant, Timestamp, Uuid, WireTime,
+    Write, WriteLockHook, Written,
 };
 use angzarr_embedded::testing::MemoryStore;
 use angzarr_embedded::v1::Sequence;
@@ -391,12 +391,11 @@ pub(crate) struct Yielding {
     pub(crate) ends: Option<Arc<tokio::sync::Notify>>,
     /// It ends so at a write as well, once this many streams were written.
     pub(crate) ends_after: Option<usize>,
-    /// Every event read of a stream by itself, in order.
+    /// Every event read for a handler, up to a sequence, in order: a command has its
+    /// stream read to the end.
     pub(crate) read: Arc<Mutex<Vec<(Cover, u64)>>>,
     /// How often its streams were listed.
     pub(crate) listed: Arc<AtomicUsize>,
-    /// What tells its followers, in place of its commits.
-    pub(crate) told: Option<CommitSignal>,
 }
 
 impl Yielding {
@@ -429,7 +428,6 @@ impl Yielding {
             ends_after: None,
             read: Arc::default(),
             listed: Arc::default(),
-            told: None,
         }
     }
 }
@@ -464,10 +462,11 @@ impl Purge for Yielding {
         stream: StreamRef<'_>,
         expected: u64,
         meta: &EventMeta,
+        hearers: &[angzarr_embedded::angzarr_ports::Hearer<'_>],
     ) -> Result<u64, StoreError> {
         tokio::task::yield_now().await;
         self.ended().await;
-        let purged = self.store.purge(stream, expected, meta).await;
+        let purged = self.store.purge(stream, expected, meta, hearers).await;
         self.keep(Some(stream.to_cover()), purged)
     }
 }
@@ -492,7 +491,10 @@ impl EventStore for Yielding {
         tokio::task::yield_now().await;
         let slice = self.store.read(stream, from, to).await?;
         let read = (slice.pages.iter()).map(|page| (stream.to_cover(), page.plain_sequence()));
-        self.read.lock().unwrap().extend(read);
+        self.read
+            .lock()
+            .unwrap()
+            .extend(read.filter(|_| to.is_some()));
         Ok(slice)
     }
 
@@ -528,6 +530,25 @@ impl EventStore for Yielding {
         tokio::task::yield_now().await;
         let stream = write.events.as_ref().map(|events| events.stream.to_cover());
         self.keep(stream, self.store.write_hooked(write, hook).await)
+    }
+
+    async fn open_streams(
+        &self,
+        hearer: &str,
+        after: Option<StreamRef<'_>>,
+        limit: usize,
+    ) -> Result<Vec<(Cover, u64)>, StoreError> {
+        self.store.open_streams(hearer, after, limit).await
+    }
+
+    async fn waiting(
+        &self,
+        stream: StreamRef<'_>,
+        hearer: &str,
+        from: u64,
+        limit: usize,
+    ) -> Result<Vec<u64>, StoreError> {
+        self.store.waiting(stream, hearer, from, limit).await
     }
 }
 
@@ -580,10 +601,7 @@ impl CommitNotify for Yielding {
     }
 
     fn follow(&self) -> Follower {
-        match &self.told {
-            Some(told) => told.follow(),
-            None => self.store.follow(),
-        }
+        self.store.follow()
     }
 }
 

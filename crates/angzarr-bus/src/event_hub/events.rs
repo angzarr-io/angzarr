@@ -18,14 +18,11 @@ pub(super) const PAGE: u64 = 64;
 ///
 /// The store is the authoritative one of its streams: the file the events were
 /// committed to, or the process that committed them. The hub rests on it: an
-/// event it was told of, by a commit or by a [`Feed`](super::Feed), shows in a
+/// event it was told of, by who saved it or by a [`Feed`](super::Feed), shows in a
 /// read that begins afterwards. Where one does not, and nothing later shows
-/// either, no loss is proved: its commit failed once its caller had left, or the store
-/// is not the authority after all but a copy that lags, which nothing here can tell.
-/// Its stream is held until the store has it, or until the store ends past the first
-/// event of what was committed and short of its last: that shows that the commit
-/// failed, and is asked only of the store's own commits, never of a feed's messages. An event that is
-/// absent though a later one is there is lost, and the store damaged.
+/// either, no loss is proved: the store may not be the authority after all but a copy
+/// that lags, which nothing here can tell. Its stream is held until the store has it.
+/// An event that is absent though a later one is there is lost, and the store damaged.
 pub struct Events<S> {
     store: Arc<S>,
 }
@@ -77,9 +74,8 @@ impl<S> Events<S> {
 }
 
 impl<S: EventRead> Events<S> {
-    /// `stream`'s next events from the position `from`, at most `most`. `goes_to`
-    /// says how far the stream goes as the hub was told, given where the store has
-    /// its end: an end before that is no end yet.
+    /// `stream`'s next events from the position `from`, at most `most`. `told`
+    /// is how far the stream goes as the hub was told: an end before that is no end yet.
     ///
     /// # Errors
     ///
@@ -92,7 +88,7 @@ impl<S: EventRead> Events<S> {
         stream: &StreamKey,
         from: u64,
         most: u64,
-        goes_to: impl FnOnce(u64) -> u64,
+        told: u64,
     ) -> Result<Read, StoreError> {
         let mut at = from;
         let mut span = most;
@@ -118,7 +114,7 @@ impl<S: EventRead> Events<S> {
                 if from < end {
                     return Err(lost(stream, from));
                 }
-                return match from < goes_to(end) {
+                return match from < told {
                     true => Err(StoreError::transient(missing(stream, from))),
                     false => Ok(Read::End),
                 };

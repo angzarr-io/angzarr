@@ -24,8 +24,8 @@ use angzarr_bus::Scope;
 use angzarr_coordinator_grpc::Follow;
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{
-    contract, tombstone, Backoff, BoxFuture, CommitSignal, EventRead, EventStore, Purge, Slice,
-    StoreError, StreamRef, Write,
+    contract, tombstone, Backoff, BoxFuture, EventRead, EventStore, Purge, Slice, StoreError,
+    StreamRef, Write,
 };
 use angzarr_proto::google::rpc::Code;
 use angzarr_proto::v1::{event_page, Cover, EventPage, Uuid};
@@ -207,7 +207,6 @@ impl Process {
             handler: Arc::clone(&runner),
             positions: positions_of(Arc::clone(own), RUNNER),
             events: Arc::new(Events::new(Arc::clone(&reads))),
-            commits: CommitSignal::new().follow(),
             instances: NonZeroUsize::new(2).expect("two"),
             retry: Backoff {
                 initial: TimeLimit::from(quick).into(),
@@ -373,13 +372,13 @@ async fn a_purge_while_away_is_told_at_the_streams_next_event() {
 async fn purge(store: &MemoryStore, stream: &Cover) {
     let head = head(store, stream).await;
     let stream = StreamRef::try_from(stream).expect("a stream");
-    Purge::purge(store, stream, head, &Default::default())
+    Purge::purge(store, stream, head, &Default::default(), &[])
         .await
         .expect("purged");
 }
 
-/// Why (C-1477, ruling 423): a start hands nothing, whatever feeds the
-/// handler: what it was held at when its process died is handed with the
+/// Why (C-1477): a handler that another program feeds has no entries in an outbox, so
+/// its start hands nothing: what it was held at when its process died is handed with the
 /// stream's next event, first and in order.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_held_root_carries_on_after_a_restart_with_its_next_event() {

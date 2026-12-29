@@ -144,8 +144,8 @@ pub enum StoreError {
     /// row: an import lands only into an empty store. Nothing was written.
     ImportTargetNotEmpty,
     /// An import holding a second row of one key on `stream`: a second
-    /// snapshot, or a second position or dead letter of one handler (`place`,
-    /// the handler). An import is one file into an empty store, so a
+    /// snapshot, a second position or dead letter of one handler (`place`,
+    /// the handler), or a second entry of one hearer for one event. An import is one file into an empty store, so a
     /// duplicate is a bad file. Nothing was written.
     ImportDuplicateRow {
         stream: Box<Cover>,
@@ -167,6 +167,13 @@ pub enum StoreError {
         stream: Box<Cover>,
         sequence: u64,
         end: u64,
+    },
+    /// An import's entry in the outbox says that `hearer` has yet to have the event of
+    /// `stream` at `sequence`, and the import holds no such event. Nothing was written.
+    ImportEventMissing {
+        stream: Box<Cover>,
+        sequence: u64,
+        hearer: String,
     },
     /// A store a newer wire package wrote (decision 14.113): its stamp's
     /// newest version, `stamped`, is beyond the newest this build decodes,
@@ -348,7 +355,8 @@ impl StoreError {
             | StoreError::DeadLetterUnreadable { stream, .. }
             | StoreError::ImportDuplicateRow { stream, .. }
             | StoreError::ImportSnapshotPastHead { stream, .. }
-            | StoreError::ImportPastEnd { stream, .. } => Some(stream),
+            | StoreError::ImportPastEnd { stream, .. }
+            | StoreError::ImportEventMissing { stream, .. } => Some(stream),
             StoreError::Unavailable { .. }
             | StoreError::Damaged { .. }
             | StoreError::Lost { .. }
@@ -518,6 +526,7 @@ impl StoreError {
             StoreError::ImportDuplicateRow { .. } => code!("store-import-duplicate-row"),
             StoreError::ImportSnapshotPastHead { .. } => code!("store-import-snapshot-past-head"),
             StoreError::ImportPastEnd { .. } => code!("store-import-past-end"),
+            StoreError::ImportEventMissing { .. } => code!("store-import-event-missing"),
             StoreError::WireNewerThanBuild { .. } => code!("store-wire-newer-than-build"),
             StoreError::WireUnrecognised => code!("store-wire-unrecognised"),
             StoreError::WireUnknownVersion { .. } => code!("store-wire-unknown-version"),
@@ -583,7 +592,8 @@ impl StoreError {
             | StoreError::FormatChanged => Vec::new(),
             StoreError::ImportDuplicateRow { .. }
             | StoreError::ImportSnapshotPastHead { .. }
-            | StoreError::ImportPastEnd { .. } => self.import_args(),
+            | StoreError::ImportPastEnd { .. }
+            | StoreError::ImportEventMissing { .. } => self.import_args(),
             StoreError::SuspensionNotFound { .. } => self.runtime_args(),
             StoreError::WireNewerThanBuild { stamped, build } => vec![
                 ("stamped", Arg::Uint(u64::from(*stamped))),
@@ -708,6 +718,15 @@ impl StoreError {
                 ("sequence", Arg::Uint(*sequence)),
                 ("end", Arg::Uint(*end)),
             ],
+            StoreError::ImportEventMissing {
+                stream,
+                sequence,
+                hearer,
+            } => vec![
+                ("stream", stream_arg(stream)),
+                ("sequence", Arg::Uint(*sequence)),
+                ("hearer", Arg::Str(hearer.clone())),
+            ],
             _ => Vec::new(),
         }
     }
@@ -732,6 +751,7 @@ impl StoreError {
             | StoreError::ImportDuplicateRow { .. }
             | StoreError::ImportSnapshotPastHead { .. }
             | StoreError::ImportPastEnd { .. }
+            | StoreError::ImportEventMissing { .. }
             | StoreError::SuspensionNotFound { .. } => Recovery::Invalid,
             StoreError::NewerThanBuild { .. }
             | StoreError::BackupExists { .. }
@@ -867,6 +887,11 @@ pub fn store_error_samples() -> Vec<StoreError> {
             stream: Box::new(stream()),
             sequence: 3,
             end: 2,
+        },
+        StoreError::ImportEventMissing {
+            stream: Box::new(stream()),
+            sequence: 4,
+            hearer: "account-summary".to_string(),
         },
         StoreError::WireNewerThanBuild {
             stamped: 2,

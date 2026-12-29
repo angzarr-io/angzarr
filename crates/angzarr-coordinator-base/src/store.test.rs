@@ -245,6 +245,16 @@ fn import_rows() -> Vec<Row> {
             Code::InvalidArgument,
             [("stream", &stream), ("sequence", "3"), ("end", "2")],
         ),
+        row(
+            StoreError::ImportEventMissing {
+                stream: Box::new(cover()),
+                sequence: 3,
+                hearer: "h".to_string(),
+            },
+            "angzarr-ports-store-import-event-missing",
+            Code::InvalidArgument,
+            [("stream", &stream), ("sequence", "3"), ("hearer", "h")],
+        ),
     ]
 }
 

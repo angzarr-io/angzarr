@@ -8,11 +8,13 @@
 //! - **A stop** closes it: a later call is `ANGZARR_REASON_COMPONENT_STOPPED`.
 //!   The calls under way are served until the stop's time is over, and what has
 //!   recorded nothing by then is cut off with the same answer.
-//! - **A write that has begun is finished**, and a caller whose input is recorded
-//!   is told so. A stop waits for such a write, whatever its time. The call then
-//!   goes on to its answer: what it waits for, the handlers, are cut off with the stop. One that
-//!   may be recorded, the store having failed at the write, is answered what the
-//!   store said ([`CutOff::Unsure`]).
+//! - **A write that the store still has in hand** as the stop's time is over is cut
+//!   off too: a store that does not answer would hold the stop for as long. What it
+//!   leaves is what a crash leaves. It may have landed, and its caller is told that
+//!   the store has not said so ([`CutOff::Unsure`]); so is one whose store failed at
+//!   the write, with what the store said.
+//! - **A caller whose input is recorded** is told so: the call goes on to its answer,
+//!   and what it waits for, the handlers, are cut off with the stop.
 //! - **A caller that leaves** takes with it a call that has written nothing, or
 //!   that has nothing left but to wait. A write in hand goes to the host's executor.
 //!
@@ -28,10 +30,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 
 use angzarr_embedded::angzarr_bus::{self, Fired, Stop, StopHandle};
-use angzarr_embedded::angzarr_ports::Uuid;
+use angzarr_embedded::angzarr_ports::{Arg as CauseArg, Cause, Uuid};
 use angzarr_embedded::angzarr_ports::{
-    Begun, BoxFuture, EventStore, Head, PositionKey, PositionStore, Purge, RuntimeStore, Slice,
-    SnapshotStore, Start, Store, StreamRef, Write, Written,
+    Begun, BoxFuture, EventStore, Head, Hearer, PositionKey, PositionStore, Purge, RuntimeStore,
+    Slice, SnapshotStore, Start, Store, StreamRef, Write, Written,
 };
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::v1::{Cover, EventMeta, EventPage, Snapshot};
@@ -50,7 +52,7 @@ pub(crate) const ROOM: NonZeroUsize = match NonZeroUsize::new(256) {
 pub(crate) struct Door {
     room: NonZeroUsize,
     inside: Mutex<Inside>,
-    /// Told as a call leaves and as a write ends.
+    /// Told as a call leaves.
     fewer: Notify,
     cutting: StopHandle,
     cut: Stop,
@@ -61,8 +63,6 @@ pub(crate) struct Door {
 pub(crate) struct Inside {
     /// How many calls of each component; none is zero.
     pub(crate) calls: BTreeMap<String, usize>,
-    /// How many of their writes the store has in hand.
-    writes: usize,
     /// No call enters any more.
     closed: bool,
     /// No write begins any more.
@@ -163,11 +163,6 @@ impl Door {
         self.cut.fired()
     }
 
-    /// Wait until the store has no call's write in hand.
-    pub(crate) async fn written(&self) {
-        self.until(|inside| inside.writes == 0).await;
-    }
-
     /// Wait until what is under way is `so`.
     pub(crate) async fn until(&self, so: impl Fn(&Inside) -> bool) {
         loop {
@@ -257,13 +252,27 @@ impl Place {
     }
 
     fn write_begins(&self) -> Option<Writing<'_>> {
-        let mut inside = self.door.inside();
-        if inside.cut {
+        if self.door.inside().cut {
             return None;
         }
-        inside.writes += 1;
         let ends = std::mem::replace(&mut self.at().step, Step::Writing);
         Some(Writing { place: self, ends })
+    }
+
+    /// The stop's time is over. Whether that cuts the call off: its input is not
+    /// known to be recorded.
+    fn is_cut_off(&self) -> bool {
+        match self.step() {
+            Step::Deciding => true,
+            Step::Writing => {
+                let component = CauseArg::Str(self.component.clone());
+                let reason = AngzarrReason::ComponentStopped.as_str_name();
+                let cause = Cause::new(reason, [(reason_args::COMPONENT, component)]);
+                self.at().unsure = Some(StoreError::transient(cause));
+                true
+            }
+            Step::Recorded => false,
+        }
     }
 
     /// What the stop answers the call that it cut off.
@@ -299,8 +308,6 @@ struct Writing<'p> {
 impl Drop for Writing<'_> {
     fn drop(&mut self) {
         self.place.at().step = self.ends;
-        self.place.door.inside().writes -= 1;
-        self.place.door.fewer.notify_waiters();
     }
 }
 
@@ -377,8 +384,7 @@ impl<T> Work<T> {
         self.place.step() != Step::Writing
     }
 
-    /// Its answer; none, it is cut off. Not while its write is made, nor once its
-    /// input is recorded.
+    /// Its answer; none, it is cut off. Not once its input is recorded.
     fn poll(&mut self, cx: &mut Context<'_>) -> Poll<Option<T>> {
         let cut = Pin::new(&mut self.cut).poll(cx).is_ready();
         let deciding = || self.place.step() == Step::Deciding;
@@ -387,8 +393,7 @@ impl<T> Work<T> {
         }
         match self.call.as_mut().poll(cx) {
             Poll::Ready(answer) => Poll::Ready(Some(answer)),
-            // The write it had in hand has ended, and did not land.
-            Poll::Pending if cut && deciding() => Poll::Ready(None),
+            Poll::Pending if cut && self.place.is_cut_off() => Poll::Ready(None),
             Poll::Pending => Poll::Pending,
         }
     }
@@ -413,8 +418,9 @@ impl<S: Purge + Send + Sync> Purge for AtDoor<S> {
         stream: StreamRef<'_>,
         expected: u64,
         meta: &EventMeta,
+        hearers: &[Hearer<'_>],
     ) -> Result<u64, StoreError> {
-        let purged = self.store.purge(stream, expected, meta);
+        let purged = self.store.purge(stream, expected, meta, hearers);
         self.place.writes(purged).await
     }
 }
@@ -465,6 +471,25 @@ impl<S: EventStore + Send + Sync> EventStore for AtDoor<S> {
 
     async fn identity(&self) -> Result<Option<Uuid>, StoreError> {
         self.store.identity().await
+    }
+
+    async fn open_streams(
+        &self,
+        hearer: &str,
+        after: Option<StreamRef<'_>>,
+        limit: usize,
+    ) -> Result<Vec<(Cover, u64)>, StoreError> {
+        self.store.open_streams(hearer, after, limit).await
+    }
+
+    async fn waiting(
+        &self,
+        stream: StreamRef<'_>,
+        hearer: &str,
+        from: u64,
+        limit: usize,
+    ) -> Result<Vec<u64>, StoreError> {
+        self.store.waiting(stream, hearer, from, limit).await
     }
 }
 

@@ -268,7 +268,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
 ];
 
 /// The projector `name` of the orders, its events carried as the words say.
-fn follows_orders(w: &mut Coordinator, name: &str, runs: &str, bus: &str) {
+pub(crate) fn follows_orders(w: &mut Coordinator, name: &str, runs: &str, bus: &str) {
     w.business("order").sent("RecordHappened");
     let orders = || Projected {
         aggregates: vec!["order".to_string()],

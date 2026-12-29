@@ -46,14 +46,19 @@ pub(crate) enum Race {
     Deletes(Cover),
 }
 
-/// `stream` of `store` deleted by somebody else, and heard of by whoever follows
-/// the store, for each has a turn meanwhile.
+/// `stream` of `store` deleted by somebody else, each other task having a turn
+/// meanwhile.
 pub(crate) async fn deleted_meanwhile(store: &MemoryStore, stream: &Cover) {
     let at = StreamRef::try_from(stream).expect("a stream");
     let read = store.read(at, 0, None).await.expect("read");
     let meta = EventMeta::default();
-    let purged = store.purge(at, read.next_sequence, &meta);
+    let purged = store.purge(at, read.next_sequence, &meta, &[]);
     purged.await.expect("deleted");
+    all_have_a_turn().await;
+}
+
+/// Each task that has something to do has had a turn.
+pub(crate) async fn all_have_a_turn() {
     for _ in 0..10 {
         let mut yielded = false;
         std::future::poll_fn(|cx| match std::mem::replace(&mut yielded, true) {

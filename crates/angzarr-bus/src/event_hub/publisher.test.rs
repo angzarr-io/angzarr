@@ -17,7 +17,7 @@ use angzarr_proto::v1::{Cover, EventPage};
 use angzarr_proto::CodedError;
 use coded_diagnostic::{Arg, Diagnostic};
 
-use super::super::fixture::{append_to, event, ledger, now, position_in, put_in, RETRY};
+use super::super::fixture::{append_to, event, ledger, now, position_in, put_in, told_by, RETRY};
 use super::super::{positions_of, start, Events, Hub, Parts};
 use super::Publisher;
 use crate::component::fixture::{some, ManualTime, COMPONENT};
@@ -124,11 +124,13 @@ impl World {
             handler: Arc::new(publisher),
             positions,
             events: Arc::new(Events::new(Arc::clone(&self.store))),
-            commits: self.store.inner().follow(),
             instances: some(1),
             retry: RETRY,
         };
-        start(COMPONENT, parts, &*self.pool.spawner(), self.time.clone())
+        let hub = start(COMPONENT, parts, &*self.pool.spawner(), self.time.clone());
+        let commits = self.store.inner().follow();
+        self.pool.spawner().spawn(told_by(&hub, commits));
+        hub
     }
 
     fn commit(&self, root: u8, count: u64) {

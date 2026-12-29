@@ -9,18 +9,19 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
 
-use angzarr_bus::event_hub::StreamKey;
+use angzarr_bus::event_hub::{Positions, StreamKey};
 use angzarr_bus::{Outcome, Report};
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::trace::{self, TraceContext};
 use angzarr_ports::{
-    Backoff, BoxFuture, CommitNotify, CommitSignal, DeadLetterStore, Follower, ListStreams,
-    Processed, Purge, SignedDuration, Spawn, Time, Touched,
+    Backoff, BoxFuture, CommitNotify, DeadLetterStore, Follower, ListStreams, Mark, Processed,
+    Purge, SignedDuration, Spawn, Time, Touched,
 };
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
 use angzarr_proto_transport_distributed::v1::StreamCatchUp;
 
 use crate::angzarr_router::Deadline;
+use crate::event_handlers::Hears;
 use crate::v1::{CommandBook, Cover, ReferenceBook, Uuid};
 use crate::{
     Aggregate, Answer, CatchUpError, EventHandlers, Failure, Handled, HandledSync, Kernel, OnTasks,
@@ -31,7 +32,9 @@ use crate::{
 /// no runtime: each call made here starts them over the call's store, and
 /// returns once they have handled all it led to, or given it up, or are held,
 /// and have stopped. So a test reads what they made of a call as soon as it has
-/// its answer, and every call is also a restart.
+/// its answer. The calls are those of one program that goes on: what waits for a
+/// handler since before a call it is handed by its stream's next event, and by a
+/// restart, [`Attended::started`].
 ///
 /// An event's own tries are waited out on the kernel's time. A stream whose
 /// event was given up, or that is held, has no other turn in the call: its next
@@ -101,7 +104,7 @@ impl Attended {
     {
         // Boxed: a call's whole chain is one future.
         let call = Box::pin(call);
-        self.running(store, async |handlers| {
+        self.running(store, GoesOn::on, async |handlers| {
             let mut commits = store.follow();
             let answered = call.await;
             handlers.settled(&mut commits).await;
@@ -120,7 +123,7 @@ impl Attended {
     where
         S: Store + Purge + DeadLetterStore + CommitNotify + Clone + 'static,
     {
-        self.running(store, async |handlers| {
+        self.running(store, GoesOn::on, async |handlers| {
             let mut commits = store.follow();
             for stream in streams {
                 let head = store.head(StreamRef::try_from(stream)?).await?;
@@ -132,8 +135,31 @@ impl Attended {
         .await
     }
 
-    /// `run` with the event handlers started over `store`, and stopped after.
-    async fn running<S, T>(&self, store: &S, run: impl AsyncFnOnce(&Handlers) -> T) -> T
+    /// The program started again over `store`: each handler handed what waits there for
+    /// it, and all that leads to.
+    pub async fn started<S>(&self, store: &S)
+    where
+        S: Store + Purge + DeadLetterStore + CommitNotify + Clone + 'static,
+    {
+        self.running(
+            store,
+            |kept| kept,
+            async |handlers| {
+                let mut commits = store.follow();
+                handlers.settled(&mut commits).await;
+            },
+        )
+        .await;
+    }
+
+    /// `run` with the event handlers started over `store`, each at what `positions`
+    /// makes of its own, and stopped after.
+    async fn running<S, T>(
+        &self,
+        store: &S,
+        positions: fn(Arc<dyn Positions>) -> Arc<dyn Positions>,
+        run: impl AsyncFnOnce(&Handlers) -> T,
+    ) -> T
     where
         S: Store + Purge + DeadLetterStore + CommitNotify + Clone + 'static,
     {
@@ -151,9 +177,14 @@ impl Attended {
         // by nothing beside it: a turn that nobody waits for, a later event's
         // on a stream given up, would be cut off by the end of the call or not
         // by how often the call yields.
-        let quiet = CommitSignal::new();
         let store = Arc::new(store.clone());
-        let running = EventHandlers::told_by(&self.kernel, &store, (&on, time), &|| quiet.follow());
+        let running = {
+            let hears = Hears {
+                woken: false,
+                positions,
+            };
+            EventHandlers::told_by(&self.kernel, &store, (&on, time), &hears)
+        };
         let handlers = Handlers { running, holds };
         let ran = tasks.beside(run(&handlers)).await;
         tasks
@@ -273,6 +304,33 @@ impl Attended {
     ) -> Result<Vec<StreamCatchUp>, CatchUpError> {
         let call = super::to_end(self.kernel.catch_up(store, component, scope));
         self.during(store, call).await
+    }
+}
+
+/// A handler's positions in a program that goes on: nothing is taken up again.
+struct GoesOn(Arc<dyn Positions>);
+
+impl GoesOn {
+    fn on(kept: Arc<dyn Positions>) -> Arc<dyn Positions> {
+        Arc::new(GoesOn(kept))
+    }
+}
+
+impl Positions for GoesOn {
+    fn position<'a>(&'a self, stream: &'a StreamKey) -> BoxFuture<'a, Result<u64, StoreError>> {
+        self.0.position(stream)
+    }
+
+    fn open<'a>(
+        &'a self,
+        _after: Option<&'a StreamKey>,
+        _limit: usize,
+    ) -> BoxFuture<'a, Result<Vec<(Cover, u64)>, StoreError>> {
+        Box::pin(std::future::ready(Ok(Vec::new())))
+    }
+
+    fn save<'a>(&'a self, marks: &'a [Mark<'a>]) -> BoxFuture<'a, Result<(), StoreError>> {
+        self.0.save(marks)
     }
 }
 

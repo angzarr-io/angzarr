@@ -268,10 +268,15 @@ async fn an_old_event_is_sent_in_its_present_form_or_announced() {
     toys::register::<toys::Account>(&mut upcasts, toys::account_upcaster()).unwrap();
     let to = Arc::new(broker.clone());
     let world = World::new(upcasts, |settings| settings.publish_to(to));
-    let handlers = world.running().await;
     let stream = account();
-    let write = Write::append("account", sref(&stream), 0, &stored);
+    let hearers = [angzarr_ports::Hearer {
+        name: PUBLISHER,
+        aggregate: "account",
+    }];
+    let mut write = Write::append("account", sref(&stream), 0, &stored);
+    write.events.as_mut().expect("events").hearers = &hearers;
     world.store.write(write).await.expect("written");
+    let handlers = world.running().await;
     handlers.quiet().await;
     let [present, _, last] = &stored;
     let present = EventPage {

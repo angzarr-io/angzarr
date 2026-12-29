@@ -74,6 +74,7 @@ use super::coordinator::{decide, deduplicate, load, read_history, Deduplicated};
 use super::coordinator::{forward, router_failure, Contextual, Decided, Forwarded};
 use super::error::{fault_of_kernel, malformed_output, on_write, Failure, KernelError};
 use super::failures::RuntimeMemory;
+use super::hearers::OutboxHearers;
 use super::log;
 use super::payload::type_name;
 use super::policy::{addressed, answered, compensation, compensation_ids, refusal_request, Order};
@@ -229,10 +230,12 @@ impl Kernel {
         self.settings.window_capped_at()
     }
 
-    /// The store port of a call on `store`, with the state cache the kernel keeps.
+    /// The store port of a call on `store`: the state cache the kernel keeps, and who
+    /// has to hear of what it saves.
     pub(crate) fn port<'s, S>(&'s self, store: &'s S) -> StorePort<'s, S> {
         StorePort::new(store)
             .cached(self.cache.as_ref())
+            .heard_by(OutboxHearers::of(&self.settings), &self.memory)
             .traced(&**self.settings.traced_by())
     }
 

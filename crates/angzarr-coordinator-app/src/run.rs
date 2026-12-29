@@ -211,7 +211,7 @@ async fn started(
     attach: Attach,
     opened: &mut Opened,
 ) -> Result<Started, Report> {
-    let store = store::opened(&opened.pool, &*on.time).await?;
+    let store = store::opened(&opened.pool, on.time.clone()).await?;
     let host = attach.start().await.map_err(report)?;
     let mut registry = Registry::new();
     host.register(&mut registry).map_err(report)?;

@@ -13,8 +13,8 @@ use std::task::{Context, Poll};
 
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{
-    Backoff, BoxFuture, CommitSignal, DeadLetterStore as _, EventStore as _, FailedEvent,
-    LetterFailure, PositionKey, PositionStore as _, SignedDuration, Spawn, StoreError, Why, Write,
+    Backoff, BoxFuture, DeadLetterStore as _, EventStore as _, FailedEvent, LetterFailure,
+    PositionKey, PositionStore as _, SignedDuration, Spawn, StoreError, Why, Write,
 };
 use angzarr_proto::google::rpc::Code;
 use angzarr_proto::v1::{ComponentKind, Cover, Diagnostic, EventPage};
@@ -33,7 +33,7 @@ const SHORT: SignedDuration = SignedDuration::from_secs(1);
 /// The handler's name.
 const HANDLER: &str = "projector-ledger-noted";
 
-fn locked<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(super) fn locked<T>(shared: &Mutex<T>) -> MutexGuard<'_, T> {
     shared.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -124,7 +124,7 @@ impl Told {
 
 const FAILURE: &str = "bad-event";
 
-fn failure_of(code: &str) -> CodedError {
+pub(super) fn failure_of(code: &str) -> CodedError {
     CodedError::new(Code::Unavailable, code, [])
 }
 
@@ -222,7 +222,7 @@ impl<F: Feed> Feed for Counted<F> {
 
 /// A process's tasks, run by the check.
 #[derive(Default)]
-struct Tasks(Mutex<Vec<BoxFuture<'static, ()>>>);
+pub(super) struct Tasks(Mutex<Vec<BoxFuture<'static, ()>>>);
 
 impl Spawn for Tasks {
     fn spawn(&self, task: BoxFuture<'static, ()>) {
@@ -232,7 +232,7 @@ impl Spawn for Tasks {
 
 impl Tasks {
     /// Each is polled once, those that they start among them.
-    fn poll(&self, cx: &mut Context<'_>) {
+    pub(super) fn poll(&self, cx: &mut Context<'_>) {
         let mut waiting = Vec::new();
         loop {
             let tasks = std::mem::take(&mut *locked(&self.0));
@@ -307,7 +307,6 @@ impl<B: Broker> World<B> {
             }),
             positions: positions_of(Arc::clone(store), HANDLER),
             events: Arc::new(Events::new(Arc::clone(store))),
-            commits: CommitSignal::new().follow(),
             instances: NonZeroUsize::MIN,
             retry: Backoff {
                 initial: self.delay,

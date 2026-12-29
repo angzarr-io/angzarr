@@ -157,8 +157,9 @@ impl angzarr_ports::Purge for Closable {
         stream: StreamRef<'_>,
         expected: u64,
         meta: &angzarr_proto::v1::EventMeta,
+        hearers: &[angzarr_embedded::angzarr_ports::Hearer<'_>],
     ) -> Result<u64, StoreError> {
-        self.store.purge(stream, expected, meta).await
+        self.store.purge(stream, expected, meta, hearers).await
     }
 }
 
@@ -206,6 +207,25 @@ impl EventStore for Closable {
 
     fn name(&self) -> &str {
         "closable"
+    }
+
+    async fn open_streams(
+        &self,
+        hearer: &str,
+        after: Option<StreamRef<'_>>,
+        limit: usize,
+    ) -> Result<Vec<(angzarr_embedded::v1::Cover, u64)>, StoreError> {
+        self.store.open_streams(hearer, after, limit).await
+    }
+
+    async fn waiting(
+        &self,
+        stream: StreamRef<'_>,
+        hearer: &str,
+        from: u64,
+        limit: usize,
+    ) -> Result<Vec<u64>, StoreError> {
+        self.store.waiting(stream, hearer, from, limit).await
     }
 }
 

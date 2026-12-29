@@ -965,6 +965,27 @@ impl EventStore for SqliteStore {
     async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
         self.conn.exec().await?.covers(aggregate).await
     }
+
+    async fn open_streams(
+        &self,
+        hearer: &str,
+        after: Option<StreamRef<'_>>,
+        limit: usize,
+    ) -> Result<Vec<(Cover, u64)>, StoreError> {
+        let mut ex = self.conn.exec().await?;
+        ex.open_streams(hearer, after, limit).await
+    }
+
+    async fn waiting(
+        &self,
+        stream: StreamRef<'_>,
+        hearer: &str,
+        from: u64,
+        limit: usize,
+    ) -> Result<Vec<u64>, StoreError> {
+        let mut ex = self.conn.exec().await?;
+        ex.waiting(stream, hearer, from, limit).await
+    }
 }
 
 impl SnapshotStore for SqliteStore {
@@ -1003,11 +1024,12 @@ impl angzarr_ports::Purge for SqliteStore {
         stream: StreamRef<'_>,
         expected: u64,
         meta: &EventMeta,
+        hearers: &[angzarr_ports::Hearer<'_>],
     ) -> Result<u64, StoreError> {
         let trace = angzarr_ports::trace::taken();
         self.conn
             .erased(async |ex| {
-                let deleted = ex.purge(stream, expected, meta).await?;
+                let deleted = ex.purge(stream, expected, meta, hearers).await?;
                 Touched::within(&mut ex.touched, trace.as_ref());
                 self.midway(Point::Purge).await;
                 Ok(deleted)
@@ -1026,6 +1048,7 @@ impl angzarr_ports::Purge for SqliteStore {
         _stream: StreamRef<'_>,
         _expected: u64,
         _meta: &EventMeta,
+        _hearers: &[angzarr_ports::Hearer<'_>],
     ) -> Result<u64, StoreError> {
         Err(StoreError::PurgeNotEnabled)
     }
@@ -1296,6 +1319,10 @@ mod held_tests;
 #[cfg(test)]
 #[path = "probe_write.test.rs"]
 mod probe_write_tests;
+
+#[cfg(test)]
+#[path = "outbox.test.rs"]
+mod outbox_tests;
 
 #[cfg(test)]
 #[path = "runtime_state.test.rs"]

@@ -24,13 +24,14 @@ pub(crate) enum PgTables {
 /// with its columns, and the indexes and triggers beside the tables' own keys. It is
 /// by name alone: a primary key dropped, a column's type, or the body of a function
 /// or an index is not seen.
-pub(crate) const MADE: [&str; 20] = [
+pub(crate) const MADE: [&str; 22] = [
     "bulk_load(id)",
     "dead_letters(id handler handler_kind domain edition root event failures first_at \
      first_why_kind first_why latest_at latest_why_kind latest_why counts passing_at \
      payload_format)",
     "events(domain edition root sequence command_id page correlation_id recorded_at wire \
      payload_format)",
+    "outbox(hearer domain edition root sequence recorded_at)",
     "positions(domain edition root handler next starts start_until)",
     "runtime_state(kind domain edition root component since)",
     "snapshots(domain edition root snapshot wire payload_format)",
@@ -42,6 +43,7 @@ pub(crate) const MADE: [&str; 20] = [
     "dead_letters_that_count",
     "events_by_command",
     "events_by_time",
+    "outbox_by_event",
     "positions_by_handler",
     "a_first_event_handled_takes_its_dead_letter",
     "a_moved_position_takes_its_dead_letter",

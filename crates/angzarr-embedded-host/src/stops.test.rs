@@ -4,7 +4,6 @@
 
 use std::future::Future;
 use std::num::NonZeroUsize;
-use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -33,7 +32,6 @@ use super::door_tests::{
 use super::tests::fixtures::{book, cover, descriptor};
 use super::App;
 use crate::clock::ManualClock;
-use crate::counted::Living;
 use crate::described::{Described as _, Named};
 use crate::stores::Stores;
 
@@ -503,25 +501,19 @@ async fn a_call_whose_destructor_panics_as_it_is_given_up_has_crashed() {
 async fn a_projector_that_a_stop_cut_says_so_to_a_call_that_was_in_its_write() {
     let (clock, writing) = (ManualClock::new(), Arc::<Gate>::default());
     let store = Arc::new(FaultyStore::new(MemoryStore::new()));
-    let living = Living::default();
     let app = over(Arc::clone(&store), viewed(&[("view", &open())]), &clock);
-    let app = app.spawn_on(Arc::new(living.clone())).start().await;
+    let app = app.start().await;
     let app = Arc::new(app.expect("the app starts"));
     let held = Arc::clone(&writing);
     store.before(At::Write, move |_| held.pass());
     let call = waits(&app, 1, &["view"]);
     writing.came(1);
-    let mut stop = Box::pin(app.shutdown(Duration::ZERO));
-    while living.0.load(Ordering::SeqCst) > 0 {
-        assert!(goes_on(&mut stop).await);
-        tokio::task::yield_now().await;
-    }
-    assert!(goes_on(&mut stop).await, "the handlers have ended");
+    // The write has its thread until then, so the stop finds the call in it.
+    app.shutdown(Duration::ZERO).await;
     writing.let_go(usize::MAX);
     let (_, recorded, results) = accepted(told(call).await);
     assert_eq!(recorded, 1);
     unheard(&results[0]);
-    stop.await;
 }
 
 /// Logic that says it is asked, and waits for ever on something whose destructor
@@ -682,32 +674,28 @@ async fn a_store_that_opens_after_the_set_is_closed_is_closed_too() {
 }
 
 /// Why: the set closes every store at once. Closed for one that opened late
-/// while a write of another is in hand, it would close the store under that; and
-/// the stop closes it all the same.
+/// while a handler is at work in another, it would close the store under that; and
+/// the stop closes it all the same. The handler blocks its thread, so the stop
+/// waits for it past its time.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_store_that_opens_late_closes_no_other_before_the_stop_does() {
-    let (clock, writing) = (ManualClock::new(), Arc::<Gate>::default());
+    let (clock, gate) = (ManualClock::new(), Arc::<Gate>::default());
     let keeps = Keeps::new(false, &open());
-    let held = Arc::clone(&writing);
-    (keeps.store).before(At::Write, move |_| held.pass());
-    let app = over(
-        Tenants(Arc::clone(&keeps)),
-        gated(&[("order", &open())]),
-        &clock,
-    );
+    let registry = viewed(&[("view", &gate)]);
+    let app = over(Tenants(Arc::clone(&keeps)), registry, &clock).logic_without_limit();
     let app = Arc::new(app.start().await.expect("the app starts"));
-    let writes = sent_in(&app, "other");
-    writing.came(1);
+    applied(told(sent_in(&app, "other")).await);
+    gate.came(1);
     let late = sent_in(&app, "late");
     keeps.late.came(1);
     let mut stop = Box::pin(app.shutdown(Duration::ZERO));
     assert!(goes_on(&mut stop).await);
     keeps.late.let_go(1);
     assert_eq!(turned_away(told(late).await), turned(STOPPED, "order"));
-    assert_eq!(keeps.did(), ["opened"], "a write is in hand");
-    writing.let_go(1);
+    assert!(goes_on(&mut stop).await, "a handler is at work");
+    assert_eq!(keeps.did(), ["opened"]);
+    gate.let_go(usize::MAX);
     stop.await;
-    applied(told(writes).await);
     assert_eq!(keeps.did(), ["opened", "closes", "closed"]);
 }
 

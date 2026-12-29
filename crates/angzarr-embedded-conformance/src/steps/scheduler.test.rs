@@ -404,6 +404,13 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             why if why.starts_with("the application crashes just after the fact was given") => {
                 crashed_once_given(w, c.text(0));
             }
+            why if why
+                .starts_with("the application crashes after the alarm was recorded as fired") =>
+            {
+                crashed_once_fired(w, c.text(0));
+                w.started();
+                rests(w);
+            }
             other => panic!("why twice: {other}"),
         }
         done()
@@ -648,6 +655,46 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             ticking(w).line.opens();
             rests(w);
             given_once(w, "order-1", "pay", "10:15");
+            done()
+        },
+    ),
+    // C-2467
+    given(
+        r#"^an application whose events are carried by <event bus>, and a policy that sets the alarm "(\w+)" for (\d\d:\d\d) once order "([\w-]+)" is placed$"#,
+        |w, c| {
+            w.holds_for("event bus", "the in-process bus");
+            let target = w.cover("order", c.text(2));
+            speaks_of(w, &target, c.text(0));
+            let alarm = ArmAlarm {
+                target: Some(target),
+                alarm_id: c.arg(0),
+                at: Some(WireTime::of(instant(c.text(1)))),
+            };
+            let arm = answered("OrderPlaced", "ArmAlarm", &alarm.target, &alarm);
+            answers(w, "PaymentDeadline", arm);
+            done()
+        },
+    ),
+    given(r"^the application crashed (just after .+)$", |w, c| {
+        Box::pin(async move { crashes(w, c.text(0)).await })
+    }),
+    when(
+        r"^it is started again, and nobody does anything more$",
+        |w, _| {
+            w.started();
+            rests(w);
+            done()
+        },
+    ),
+    then(
+        r#"^order "([\w-]+)" is given the RecordAlarm fact of "(\w+)", not before (\d\d:\d\d), and records it once$"#,
+        |w, c| {
+            if reading(w) < hour(c.text(2)) {
+                assert_eq!(told(w), []);
+            }
+            reaches(w, c.text(2));
+            given_once(w, c.text(0), c.text(1), c.text(2));
+            assert_eq!(alarms_on(w, c.text(0)), [c.text(1)]);
             done()
         },
     ),
@@ -1001,7 +1048,8 @@ fn still_fires(w: &mut Coordinator, alarm: &str, text: &str) {
 fn alarms_on(w: &Coordinator, order: &str) -> Vec<String> {
     let pages = w.pages(&w.cover("order", order));
     let events = (pages.iter()).filter_map(angzarr_embedded::angzarr_router::page_event);
-    let recorded = events.map(|event| {
+    let alarms = events.filter(|event| bare(event) != "OrderPlaced");
+    let recorded = alarms.map(|event| {
         let alarm = RecordAlarm::decode(event.value.clone()).expect("as it was given");
         alarm.alarm_id
     });
@@ -1075,32 +1123,78 @@ fn found_again(w: &mut Coordinator, text: &str) {
 }
 
 /// Order "order-1" has recorded the fact, and the application crashes before
-/// Delivery's position is saved. What it owes there goes with the stream's next
-/// event: another alarm of that order, which fires after the next start.
+/// Delivery's position is saved, and is started again.
 fn crashed_once_given(w: &mut Coordinator, text: &str) {
-    let target = w.cover("order", "order-1");
-    let stream = schedule(&target);
-    sets(w, &target, "remind", "10:20");
+    let stream = schedule(&w.cover("order", "order-1"));
     let hold = w.business("order").hangs_on(vec![root("order-1")]);
     while reading(w) < hour(text) - MINUTE {
         passes(w, MINUTE);
     }
     w.hosted().clock.advance(MINUTE);
     hold.blocks(1);
-    // Two set and one fired: the list has followed, so what is written from here
-    // on is the order's event, and then Delivery's position.
-    until("the list has followed", || w.position(LIST, &stream) == 3);
+    // Set and fired: the list has followed, so what is written from here on is
+    // the order's event, and then Delivery's position.
+    until("the list has followed", || w.position(LIST, &stream) == 2);
     w.hosted().halts_before_write(2);
     hold.let_go();
     until("the fact is given", || w.hosted().running().has_halted());
     w.hosted().crash();
     assert_eq!(alarms_on(w, "order-1"), ["pay"]);
-    assert!(w.position(DELIVERY, &stream) < 3, "it is not saved");
+    assert!(w.position(DELIVERY, &stream) < 2, "it is not saved");
     w.started();
     rests(w);
-    reaches(w, "10:20");
-    assert_eq!(w.position(DELIVERY, &stream), 4);
-    assert_eq!(told_of(w, "order-1", "remind").len(), 1);
+    assert_eq!(w.position(DELIVERY, &stream), 2, "with no further alarm");
+}
+
+/// The alarm of order "order-1" is recorded as fired at `text`, and the
+/// application crashes before anybody is told of that.
+fn crashed_once_fired(w: &mut Coordinator, text: &str) {
+    let stream = schedule(&w.cover("order", "order-1"));
+    while reading(w) < hour(text) - MINUTE {
+        passes(w, MINUTE);
+    }
+    w.hosted().halts_once_recorded();
+    w.hosted().clock.advance(MINUTE);
+    until("it is recorded as fired", || w.pages(&stream).len() == 2);
+    w.hosted().crash();
+    assert_eq!(told(w), []);
+}
+
+/// The application crashes at the moment that the scenario's row names, order
+/// "order-1" being placed at 10:00 and its alarm "pay" set for 10:15 by a policy.
+async fn crashes(w: &mut Coordinator, moment: &str) {
+    let order = w.cover("order", "order-1");
+    let stream = schedule(&order);
+    w.started();
+    rests(w);
+    match moment {
+        "just after the order was placed, before the policy heard of it" => {
+            w.hosted().halts_once_recorded();
+            w.record(&order, "OrderPlaced", None).await;
+            w.hosted().crash();
+            assert_eq!(w.pages(&stream), []);
+        }
+        "just after the alarm was recorded as set, before the list had it" => {
+            // The order's event is one write, and the alarm's the next.
+            w.hosted().halts_before_write(3);
+            w.record(&order, "OrderPlaced", None).await;
+            until("the alarm is set", || w.hosted().running().has_halted());
+            w.hosted().crash();
+            assert_eq!(w.pages(&stream).len(), 1);
+            assert_eq!(w.position(LIST, &stream), 0);
+            // The list's own table is written before its position is.
+            w.hosted()
+                .changes("DELETE FROM \"projector-scheduler-list\"");
+        }
+        "just after the alarm was recorded as fired, before anybody was told" => {
+            let looks = ticking(w).looks.many();
+            w.record(&order, "OrderPlaced", None).await;
+            ticking(w).looked_since(looks);
+            rests(w);
+            crashed_once_fired(w, "10:15");
+        }
+        other => panic!("no such moment: {other}"),
+    }
 }
 
 // ------------------------------------------------------- a long history
