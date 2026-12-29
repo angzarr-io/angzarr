@@ -7,6 +7,7 @@ use sea_query::{PostgresQueryBuilder, QueryStatementWriter, SqliteQueryBuilder};
 use super::{
     add_entries, backlog, instant_column, open_streams, remove_entries, waiting, waiting_for_each,
 };
+use crate::schema::Outbox;
 
 /// An instant is kept as nanoseconds since the epoch, before it as well as
 /// after, saturating where an `i64` ends.
@@ -46,12 +47,12 @@ fn the_outboxs_statements_are_these() {
     let of_two = waiting_for_each(stream, &["a", "b"]).expect("two ask");
     let added = add_entries(std::slice::from_ref(&entries)).expect("one is made");
     let texts = [
-        text(&remove_entries(&entries)),
-        text(&waiting(stream, "a", 3, 10)),
+        text(&remove_entries::<Outbox>(&entries)),
+        text(&waiting::<Outbox>(stream, "a", 3, 10)),
         text(&of_two),
-        text(&open_streams("a", None, 10)),
-        text(&open_streams("a", Some(stream), 10)),
-        text(&backlog(&["a", "b"])),
+        text(&open_streams::<Outbox>("a", None, 10)),
+        text(&open_streams::<Outbox>("a", Some(stream), 10)),
+        text(&backlog::<Outbox>(&["a", "b"])),
         text(&added.expect("it is built")),
     ];
     let expected = [

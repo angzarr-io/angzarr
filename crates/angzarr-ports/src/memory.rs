@@ -215,21 +215,27 @@ impl Data {
         self.streams.get(k).map_or(&EMPTY, |log| log.as_ref())
     }
 
-    /// What `hearer` has yet to do. An entry's time is its event's, which is here.
-    fn backlog(&self, hearer: &str) -> Backlog {
-        let waits = self.outbox.for_one(hearer);
-        let recorded = |(k, sequence): (&Key, u64)| {
+    /// When the event of each entry that waits for `hearer` in the outbox was recorded, if it
+    /// says so.
+    fn recorded<'a>(&'a self, hearer: &'a str) -> impl Iterator<Item = Option<Timestamp>> + 'a {
+        self.outbox.for_one(hearer).map(|(k, sequence)| {
             let page = self.log(k).get(usize::try_from(sequence).ok()?)?;
             let recorded = page.meta.as_ref()?.recorded_at.as_ref()?;
             Some(recorded.nearest())
-        };
+        })
+    }
+
+    /// What `hearer` has yet to do, `entries` saying of each that waits for it when its event
+    /// was recorded.
+    fn backlog(&self, hearer: &str, entries: impl Iterator<Item = Option<Timestamp>>) -> Backlog {
+        let entries: Vec<_> = entries.collect();
         let letters = self.dead_letters.values();
         let letters: Vec<&Letter> = letters.filter(|one| one.handler == hearer).collect();
         let first = letters.iter().min_by_key(|one| one.id);
         Backlog {
             hearer: hearer.to_string(),
-            entries: self.outbox.for_one(hearer).count() as u64,
-            oldest: waits.filter_map(recorded).min(),
+            entries: entries.len() as u64,
+            oldest: entries.into_iter().flatten().min(),
             dead_letters: letters.len() as u64,
             oldest_dead_letter: first.map(|one| one.first.at),
         }
@@ -808,7 +814,7 @@ impl EventStore for MemoryStore {
         let state = self.lock();
         Ok(hearers
             .iter()
-            .map(|hearer| state.data.backlog(hearer))
+            .map(|hearer| state.data.backlog(hearer, state.data.recorded(hearer)))
             .collect())
     }
 }

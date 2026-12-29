@@ -153,6 +153,23 @@ impl Keyed for Outbox {
     const KEY: [Self; 3] = [Outbox::Domain, Outbox::Edition, Outbox::Root];
 }
 
+/// A table of entries: a row for each event that waits for a hearer. The statements that read
+/// and remove entries are of the one they are given.
+pub trait EntryTable: Keyed {
+    const TABLE: Self;
+    const HEARER: Self;
+    const SEQUENCE: Self;
+    /// When the event was recorded.
+    const RECORDED_AT: Self;
+}
+
+impl EntryTable for Outbox {
+    const TABLE: Self = Outbox::Table;
+    const HEARER: Self = Outbox::Hearer;
+    const SEQUENCE: Self = Outbox::Sequence;
+    const RECORDED_AT: Self = Outbox::RecordedAt;
+}
+
 impl Keyed for DeadLetters {
     const KEY: [Self; 3] = [DeadLetters::Domain, DeadLetters::Edition, DeadLetters::Root];
 }
