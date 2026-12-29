@@ -804,7 +804,7 @@ impl<S: Store + Purge + DeadLetterStore + 'static> EventHandler<S> {
         let now = self.kernel.time().now();
         let at = (attempts.stream, stored);
         let step = (now, attempts, book.may_be_again());
-        let step = (self.kernel).react_served(&*self.store, policy, at, step);
+        let step = Box::pin((self.kernel).react_served(&*self.store, policy, at, step));
         step.await
     }
 }
@@ -917,7 +917,7 @@ impl<S: Store + Purge + DeadLetterStore + 'static> Handler for EventHandler<S> {
             if step.calls().is_behind(&step) {
                 return self.after_the_suspects(&book, &step).await;
             }
-            let handled = self.given_alone((&book, page), (&step, missed)).await;
+            let handled = Box::pin(self.given_alone((&book, page), (&step, missed))).await;
             if !matches!(
                 handled,
                 Handled::Away(..) | Handled::NeedAway(..) | Handled::Elsewhere(..)
