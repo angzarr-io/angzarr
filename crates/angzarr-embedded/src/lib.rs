@@ -275,11 +275,6 @@ pub use angzarr_router::cpb::{
 /// Where a folded event sits, angzarr-router's: its stream's cover, its
 /// sequence and its metadata, what [`Aggregate::apply`] is given.
 pub use angzarr_router::PageContext;
-/// angzarr-store-sqlite, the shared SQLite store, re-exported so an
-/// application pins it through angzarr-embedded. Behind the `sqlite`
-/// feature, off by default: it brings sqlx and SQLite.
-#[cfg(feature = "sqlite")]
-pub use angzarr_store_sqlite;
 pub use answer::{Answer, Handled, Recorded};
 pub use book::{CommandBookExt, CoverExt, ReferenceBookExt};
 pub use catalog::{Catalog, Description};

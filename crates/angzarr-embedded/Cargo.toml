@@ -59,16 +59,8 @@ futures-channel = "0.3.32"
 # for, and finishes where another was dropped at it (`event_handlers`). No
 # executor and no macros; it builds for wasm32-unknown-unknown.
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
-# angzarr's shared SQLite store, re-exported (`angzarr_embedded::angzarr_store_sqlite`)
-# so an application pins it through angzarr-embedded, at the rev the kernel
-# is built with. Behind the `sqlite` feature, off by default: it brings
-# sqlx and SQLite, which an application on another store, and the wasm
-# build, have no use for.
-angzarr-store-sqlite = { path = "../angzarr-store-sqlite", optional = true }
 
 [features]
-# Re-export angzarr-store-sqlite.
-sqlite = ["dep:angzarr-store-sqlite"]
 # The kernel's default measure is the global OpenTelemetry meter provider's
 # (angzarr-ports' `opentelemetry` feature: the OpenTelemetry metrics API, no
 # SDK, no exporter; the application installs its provider); the one
@@ -87,26 +79,25 @@ opentelemetry-trace = ["angzarr-ports/opentelemetry-trace"]
 # with no store (`Stream::execute`), for tests of the pipeline's steps.
 # Tests only; an application runs `Kernel::handle`.
 test-support = ["angzarr-ports/memory", "angzarr-ports/faulty"]
-# The purge capability: purging enabled on the ports, on the SQLite store and
-# in `Kernel::purge`. OFF by default: the default build keeps all history;
+# The purge capability: purging enabled on the ports and in `Kernel::purge`,
+# not in a store, which has a `purge` of its own. OFF by default: the default build keeps all history;
 # `Purge` and `Kernel::purge` are in it and refuse (`PurgeNotEnabled`), and
 # no code that removes history is compiled in. Reading a tombstone is in
 # every build.
-purge = ["angzarr-ports/purge", "angzarr-store-sqlite?/purge"]
+purge = ["angzarr-ports/purge"]
 
 # The kernel's tests run on angzarr-ports' MemoryStore and, on a tokio
 # runtime, on the shared SQLite adapter (sqlite.test.rs); components written
 # by hand on angzarr-embedded as a dependent sees it (`::angzarr_embedded`,
-# hand_written.test.rs); with `sqlite` on, so the re-export is tested, and
-# `test-support`, its fixtures. Its handlers' tests run them
+# hand_written.test.rs); with `test-support` on, its fixtures. Its handlers' tests run them
 # concurrently on tokio, each bounded by tokio's timer (`time`). `purge` is on
 # for the tests so the purge path is compiled, tested and mutated.
 # angzarr-ports' `contract` is for its `put_snapshot`, which puts a snapshot
 # in a test's store.
 [dev-dependencies]
-angzarr-embedded = { path = ".", features = ["sqlite", "test-support", "purge", "opentelemetry-trace"] }
+angzarr-embedded = { path = ".", features = ["test-support", "purge", "opentelemetry-trace"] }
 angzarr-ports = { path = "../angzarr-ports", features = ["memory", "faulty", "contract"] }
-angzarr-store-sqlite = { path = "../angzarr-store-sqlite" }
+angzarr-store-sqlite = { path = "../angzarr-store-sqlite", features = ["purge"] }
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time", "test-util"] }
 # What an application installs to have its traces (`traced.test.rs`): the kernel's steps
 # are read back as a tracing system is sent them.

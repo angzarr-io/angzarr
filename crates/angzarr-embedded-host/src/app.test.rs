@@ -13,7 +13,8 @@ use super::*;
 use crate::config::{HostConfig, Languages};
 use crate::error::HostError;
 use crate::fake_child::{aggregate, config, mode, noted, SOCKETS};
-use crate::run::{run, run_with, RunApp};
+use crate::Configured;
+use angzarr_store_sqlite::{connect, SqliteStore};
 use coded_diagnostic::Report;
 use test_dir::TestDir;
 
@@ -25,21 +26,26 @@ pub(crate) fn written(dir: &Path, body: &str) -> PathBuf {
     path
 }
 
-/// [`run_with`] on `config`, in the built-in languages.
+/// An application on a SQLite store, as an application of angzarr-app is.
+pub(crate) type SqliteApp = App<Arc<SqliteStore>>;
+
+/// The application of `config`, in the built-in languages, on a SQLite store at the
+/// path that it names, or in memory.
 pub(crate) async fn run_config(
     config: &HostConfig,
     register: impl FnOnce(&mut Registry) -> Result<(), Misconfigured>,
-) -> Result<RunApp, HostError> {
-    run_with(
-        config.clone(),
-        SOCKETS,
-        Languages::builtin(),
-        crate::disk::given(),
-        crate::counted::current(),
-        crate::TokioTime::new(),
-        register,
-    )
-    .await
+) -> Result<SqliteApp, HostError> {
+    let (time, spawn) = (crate::TokioTime::new(), crate::counted::current());
+    let host = Host::launcher(config.clone(), SOCKETS, crate::disk::given(), time.clone());
+    let host = host.spawn_on(spawn.clone()).start().await?;
+    let configured = Configured::of(config, &Languages::builtin(), host, register).await?;
+    let settings = Default::default();
+    let opened = match config.store.in_memory {
+        true => connect::in_memory(&settings).await,
+        false => connect::to_write(&config.store.path, &settings).await,
+    };
+    let store = Arc::new(SqliteStore::over(opened.expect("the store opens")));
+    configured.stores(store, time).spawn_on(spawn).start().await
 }
 
 /// A player aggregate served by the fake child.
@@ -285,7 +291,7 @@ async fn a_stream_whose_rule_fails_is_a_refused_read() {
 /// The player's application, its upcaster registered by `register`.
 async fn upcast_through(
     register: impl FnOnce(&mut Registry) -> Result<(), Misconfigured>,
-) -> RunApp {
+) -> SqliteApp {
     let mut config = player_config();
     config.store.in_memory = true;
     (run_config(&config, register).await).expect("the app runs")
@@ -432,7 +438,7 @@ async fn a_purge_that_names_an_edition_is_refused() {
 #[test]
 fn the_app_is_shareable() {
     fn shareable<T: Send + Sync + 'static>() {}
-    shareable::<App>();
+    shareable::<SqliteApp>();
 }
 
 /// In-process aggregates for the concurrency and exposure tests,
@@ -613,7 +619,7 @@ mod concurrency {
 
     /// A config listing the in-process aggregates `aggregates`, and an
     /// in-memory store.
-    fn in_memory(dir: &Path, aggregates: &[&str]) -> PathBuf {
+    fn in_memory(aggregates: &[&str]) -> HostConfig {
         let mut text = String::from("component:\n");
         for aggregate in aggregates {
             text.push_str(&format!(
@@ -621,11 +627,11 @@ mod concurrency {
             ));
         }
         text.push_str("store:\n  in_memory: true\n");
-        written(dir, &text)
+        crate::config::parse(&crate::config::stamped(&text), "angzarr.yaml").unwrap()
     }
 
     /// The payloads of `cover`'s stream.
-    async fn payloads(app: &App, cover: &Cover) -> Vec<String> {
+    async fn payloads(app: &SqliteApp, cover: &Cover) -> Vec<String> {
         app.events(cover)
             .await
             .unwrap()
@@ -644,15 +650,10 @@ mod concurrency {
     /// handled one after the other would leave the first [`ALONE`].
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn two_aggregates_handle_commands_concurrently() {
-        let dir = TestDir::new("angzarr-host-app");
         let rendezvous = Arc::new(Rendezvous::of(2));
         let meeting = rendezvous.clone();
-        let app = run(
-            in_memory(&dir, &["left", "right"]),
-            SOCKETS,
-            crate::disk::given(),
-            crate::counted::current(),
-            crate::TokioTime::new(),
+        let app = run_config(
+            &in_memory(&["left", "right"]),
             move |registry: &mut Registry| {
                 for aggregate in ["left", "right"] {
                     registry.command_handler(
@@ -695,20 +696,12 @@ mod concurrency {
     /// included.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn two_streams_of_one_aggregate_handle_commands_concurrently() {
-        let dir = TestDir::new("angzarr-host-app");
         let rendezvous = Arc::new(Rendezvous::of(2));
         let meeting = rendezvous.clone();
-        let app = run(
-            in_memory(&dir, &["left"]),
-            SOCKETS,
-            crate::disk::given(),
-            crate::counted::current(),
-            crate::TokioTime::new(),
-            move |registry: &mut Registry| {
-                registry.command_handler("left", Meeting(meeting), descriptor("left"))?;
-                Ok(())
-            },
-        )
+        let app = run_config(&in_memory(&["left"]), move |registry: &mut Registry| {
+            registry.command_handler("left", Meeting(meeting), descriptor("left"))?;
+            Ok(())
+        })
         .await
         .expect("the app runs");
         let app = Arc::new(app);
@@ -1501,7 +1494,7 @@ mod parts {
 
 /// The App built as a host that owns its runtime, store, output and
 /// ports builds it (ctxloom's daemon): from its config through
-/// [`App::from_config`], its store its own, each kernel seam given.
+/// [`Configured::of`], its store its own, each kernel seam given.
 mod hosted {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
@@ -1561,7 +1554,7 @@ mod hosted {
         .unwrap();
         let published = Arc::new(Published::default());
         let metrics = Arc::new(Recorder::new());
-        let app = App::from_config(&config, &Languages::builtin(), host, nothing)
+        let app = Configured::of(&config, &Languages::builtin(), host, nothing)
             .await
             .unwrap()
             .stores(Arc::new(MemoryStore::new()), crate::TokioTime::new())
@@ -1620,7 +1613,7 @@ mod hosted {
             .start()
             .await
             .unwrap();
-            App::from_config(&config, &Languages::builtin(), host, nothing)
+            Configured::of(&config, &Languages::builtin(), host, nothing)
                 .await
                 .unwrap()
                 .stores(Arc::new(MemoryStore::new()), crate::TokioTime::new())
@@ -1677,7 +1670,7 @@ mod hosted {
         let stores = crate::stores::tests::Opening::on_close(move || {
             gone.store(crate::disk::exists(&eof), Ordering::SeqCst);
         });
-        let app = App::from_config(&config, &Languages::builtin(), host, nothing)
+        let app = Configured::of(&config, &Languages::builtin(), host, nothing)
             .await
             .unwrap()
             .stores(stores.clone(), crate::TokioTime::new())

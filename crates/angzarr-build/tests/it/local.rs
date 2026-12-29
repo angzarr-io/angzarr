@@ -345,14 +345,13 @@ fn write_generated_app(root: &Path, protos: &[&str], retry: RetrySeed) {
 
 /// A generated application builds at the pins the generator writes into its
 /// manifest, main.rs included: what is generated once and the user's
-/// (main.rs calls `angzarr_app`, or with a host config `angzarr_embedded_host`, at
-/// `ANGZARR_EMBEDDED_REV`) and
+/// (main.rs calls `angzarr_app`, at `ANGZARR_EMBEDDED_REV`) and
 /// what its build.rs generates every build (angzarr-build at
 /// `ANGZARR_BUILD_REV`) agree with the runtime they pin. The goldens hold
 /// main.rs's text; only this compiles it. Both forms are built, with a host config and
 /// without one.
 #[test]
-#[ignore = "builds angzarr-embedded-host and angzarr-build at the pins: slow; `just test-ignored`"]
+#[ignore = "builds angzarr-app and angzarr-build at the pins: slow; `just test-ignored`"]
 fn test_the_blackjack_example_generated_as_an_app_builds_its_main_at_the_pins() {
     builds_at_the_pins(configured());
     builds_at_the_pins(RetrySeed::default());
@@ -378,7 +377,7 @@ fn builds_at_the_pins(retry: RetrySeed) {
 /// name. A generator's change that the pins do not hold yet is seen here first. Both
 /// forms are built, with a host config and without one.
 #[test]
-#[ignore = "builds angzarr-embedded-host and angzarr-build: slow; `just test-ignored`"]
+#[ignore = "builds angzarr-app and angzarr-build: slow; `just test-ignored`"]
 fn test_the_blackjack_example_generated_as_an_app_builds_its_main_on_this_tree() {
     builds_on_this_tree(configured());
     builds_on_this_tree(RetrySeed::default());

@@ -457,7 +457,7 @@ fn the_seeded_header_names_build_rs_alone_as_rewritten_and_main_says_how_to_repl
     assert_eq!(file(&files, "build.rs").owner, Owner::Generated);
     let main = &file(&files, "src/main.rs").source;
     for how in [
-        "angzarr_embedded_host::run_with",
+        "angzarr_app::run_with",
         "`Components`, a value for each component",
     ] {
         assert!(main.contains(how), "{how}:\n{main}");
@@ -476,7 +476,7 @@ fn the_generated_main_gives_the_host_a_short_socket_directory() {
     let main = &file(&files, "src/main.rs").source;
     for chosen in [
         "std::env::var_os(\"XDG_RUNTIME_DIR\")",
-        "angzarr_embedded_host::runtime_socket_dir(runtime).unwrap_or_else(|| \"/tmp\".into())",
+        "angzarr_app::runtime_socket_dir(runtime).unwrap_or_else(|| \"/tmp\".into())",
         "\"angzarr.yaml\",\n        socket_dir(),\n",
     ] {
         assert!(main.contains(chosen), "{chosen}:\n{main}");
@@ -497,8 +497,8 @@ fn the_generated_main_hands_the_host_its_runtimes_spawner() {
     let main = &file(&files, "src/main.rs").source;
     for handed in [
         "#[tokio::main]",
-        "std::sync::Arc::new(angzarr_embedded_host::TokioSpawn::current()),",
-        "angzarr_embedded_host::TokioTime::new(),",
+        "std::sync::Arc::new(angzarr_app::TokioSpawn::current()),",
+        "angzarr_app::TokioTime::new(),",
         "files(),",
     ] {
         assert!(main.contains(handed), "{handed}:\n{main}");

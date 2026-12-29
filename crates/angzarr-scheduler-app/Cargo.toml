@@ -29,7 +29,7 @@ angzarr-scheduler-shop-app = { path = "../angzarr-scheduler-shop-app" }
 angzarr-embedded = { path = "../angzarr-embedded", features = ["purge", "test-support"] }
 # The App over a SQLite file that holds the list too, as a host builds it.
 angzarr-embedded-host = { path = "../angzarr-embedded-host", features = ["purge"] }
-angzarr-store-sqlite = { path = "../angzarr-store-sqlite" }
+angzarr-store-sqlite = { path = "../angzarr-store-sqlite", features = ["purge"] }
 # The tests on Postgres (`server`).
 angzarr-store-postgres = { path = "../angzarr-store-postgres" }
 test-dir.workspace = true

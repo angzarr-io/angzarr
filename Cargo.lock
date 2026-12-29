@@ -138,9 +138,9 @@ dependencies = [
 name = "angzarr-build-kinds-app"
 version = "0.0.0"
 dependencies = [
+ "angzarr-app",
  "angzarr-build",
  "angzarr-embedded",
- "angzarr-embedded-host",
  "angzarr-project",
  "angzarr-router",
  "prost",
@@ -151,11 +151,11 @@ dependencies = [
 name = "angzarr-build-reactors-app"
 version = "0.0.0"
 dependencies = [
+ "angzarr-app",
  "angzarr-build",
  "angzarr-build-reactors-orders-app",
  "angzarr-build-reactors-payments-app",
  "angzarr-embedded",
- "angzarr-embedded-host",
  "prost",
  "tokio",
 ]
@@ -209,11 +209,11 @@ dependencies = [
 name = "angzarr-build-wiring-app"
 version = "0.0.0"
 dependencies = [
+ "angzarr-app",
  "angzarr-build",
  "angzarr-build-wiring-approvals-app",
  "angzarr-build-wiring-scheduler-app",
  "angzarr-embedded",
- "angzarr-embedded-host",
  "tokio",
 ]
 

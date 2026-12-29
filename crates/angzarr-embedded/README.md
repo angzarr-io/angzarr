@@ -9,10 +9,9 @@ types (angzarr-proto, with prost and prost-types), which the kernel,
 angzarr-coordinator-base, angzarr-bus and `tracing`; angzarr-proto's build reads the spec from the
 `angzarr-project` git package and runs `protoc`.
 Each is re-exported at the root (`angzarr_embedded::angzarr_proto`,
-`angzarr_ports`, `coded_diagnostic`, `angzarr_router`, `angzarr_bus`), and the shared
-SQLite store too (`angzarr_embedded::angzarr_store_sqlite`) with the
-`sqlite` feature, off by default, so an application pins none of them
-itself.
+`angzarr_ports`, `coded_diagnostic`, `angzarr_router`, `angzarr_bus`), so an application
+pins none of them itself. It names no store: whoever has one, as angzarr-app has
+angzarr-store-sqlite, hands it in.
 
 The registry's projectors, policies and reactors run on
 tasks of their own (`EventHandlers`), each on angzarr-bus's hub, told of a

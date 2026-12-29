@@ -9,7 +9,7 @@
 //! `language` is a closed set, populated by the languages loaded
 //! ([`Languages`]): the built-in Rust (in process) and Python (a child,
 //! `uv run --locked`), and any the application loads before it starts
-//! ([`crate::run_with_languages`]); one not loaded is refused with its key
+//! ([`crate::Configured::of`]); one not loaded is refused with its key
 //! path and the languages loaded ([`HostError::UnknownLanguage`]). A loaded
 //! language with no default launch command needs each component's
 //! `launch`.
@@ -23,15 +23,15 @@
 //! A child's descriptor must agree with its `kind`
 //! ([`HostError::KindMismatch`]); a sidecar has none, and is up while its
 //! health reports SERVING. An in-process component (Rust, no `launch`) is
-//! registered by the application's `register`, and [`run`](crate::run)
-//! holds the two to each other: one listed that `register` did not
+//! registered by the application's `register`, and
+//! [`Configured::of`](crate::Configured::of) holds the two to each other: one listed that `register` did not
 //! register ([`HostError::NotRegistered`]), and one registered that no
 //! `component` entry lists ([`HostError::NotListed`]), are refused, by name
 //! and kind; an in-process upcaster's `upcasts` is an aggregate registered
 //! here.
 
 use angzarr_coordinator::{Exposure, Reach};
-use angzarr_embedded::{Catalog, OnRetryable, SignedDuration, SnapshotPolicy, TimeLimit};
+use angzarr_embedded::{Catalog, OnRetryable, SignedDuration, SnapshotPolicy, Spawn, TimeLimit};
 pub use angzarr_embedded_host_config::{
     loader, stamped, AggregateSnapshots, ComponentConfig, ComponentKindConfig, Expose, Fraction,
     HostConfig, Language, Languages, Launch, Multiplier, Placement, RetryConfig, SnapshotsConfig,
@@ -39,6 +39,8 @@ pub use angzarr_embedded_host_config::{
 };
 use coded_diagnostic::Report;
 use file_system::Fs;
+use std::path::PathBuf;
+use std::sync::Arc;
 
 use crate::error::HostError;
 
@@ -120,6 +122,18 @@ pub fn read(fs: &dyn Fs, path: &std::path::Path) -> Result<HostConfig, HostError
     // A child is started by the system, which places a path itself.
     let on_disk = fs.real_path(folder).map_err(unreadable)?;
     Ok(config.in_folder(folder, &on_disk))
+}
+
+/// [`read`], which blocks, on a task handed to `spawn`, the host's spawner, whose
+/// executor it blocks while it runs. A panic in it is the caller's; dropped by the
+/// host's executor before it ends, it is [`HostError::RuntimeGone`].
+pub async fn read_on(
+    spawn: &dyn Spawn,
+    fs: Arc<dyn Fs>,
+    path: PathBuf,
+) -> Result<HostConfig, HostError> {
+    let mut read = crate::spawn::spawned(spawn, async move { read(&*fs, &path) });
+    read.ended().await.ok_or(HostError::RuntimeGone)?
 }
 
 /// Who may reach each aggregate of `catalog` from outside: as far as the

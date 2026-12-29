@@ -53,7 +53,7 @@ use crate::warnings::Warning;
 // A gate (scripts/scaffold-pins.sh) holds this to them: a call is listed in the commit
 // that adds it, and the next change after that one is on main moves the pins and empties
 // the list.
-// not-at-the-pins:
+// not-at-the-pins: angzarr_app::file_system angzarr_app::run angzarr_app::runtime_socket_dir angzarr_app::TokioSpawn angzarr_app::TokioTime
 /// The angzarr-embedded commit a generated application's `Cargo.toml` pins
 /// (its kernel, which re-exports the diagnostics, its markup and its host): the one this generator's output is
 /// written against.
@@ -188,7 +188,7 @@ pub fn app(
     let host = host.transpose()?;
     // The manifest as this CLI writes it: created when there is none, and
     // what an existing one's pins are judged against.
-    let manifest_text = crate::headed("Cargo.toml", self::manifest(seed, host.is_some()));
+    let manifest_text = crate::headed("Cargo.toml", self::manifest(seed));
     let domain = match manifest {
         Some(text) => manifest_domain(text)?,
         None => seed.domain.clone(),
@@ -790,11 +790,7 @@ fn package_name(name: &str) -> String {
 /// wire types name io.angzarr.v1's messages as its) at
 /// [`ANGZARR_EMBEDDED_REV`], prost and tokio, angzarr-build for the build
 /// script, and [`PROFILES`].
-fn manifest(seed: &AppSeed, configured: bool) -> String {
-    let host = match configured {
-        true => "angzarr-embedded-host",
-        false => "angzarr-app",
-    };
+fn manifest(seed: &AppSeed) -> String {
     let embedded =
         format!("{{ git = \"{ANGZARR_EMBEDDED_GIT}\", rev = \"{ANGZARR_EMBEDDED_REV}\" }}");
     let build = seed.angzarr_build.clone().unwrap_or_else(|| {
@@ -811,7 +807,7 @@ fn manifest(seed: &AppSeed, configured: bool) -> String {
          {domain}\
          \n\
          [dependencies]\n\
-         {host} = {embedded}\n\
+         angzarr-app = {embedded}\n\
          angzarr-embedded = {embedded}\n\
          # The wire types name io.angzarr.v1's messages as this crate's.\n\
          angzarr-proto = {embedded}\n\
@@ -916,7 +912,7 @@ fn driver(name: &str) -> String {
          //! and yours: send commands with `app.handle(book).await`, read\n\
          //! a stream with `app.events(&cover).await`.\n\
          \n\
-         use angzarr_embedded_host::App;\n\
+         use angzarr_app::App;\n\
          \n\
          pub async fn drive(app: &App) -> Result<(), Box<dyn std::error::Error>> {{\n    \
              let _ = app;\n    \
@@ -1004,7 +1000,7 @@ fn main_alone(seed: &AppSeed, modules: &str, given: &str, served: &[&Component])
     )
 }
 
-/// The main of an application that `angzarr_embedded_host` starts from its host config.
+/// The main of an application that `angzarr_app` starts from its host config.
 fn configured_main(name: &str, modules: &str, given: &str) -> String {
     format!(
         "//! {name} on angzarr-embedded: the Rust components in process, every\n\
@@ -1015,7 +1011,7 @@ fn configured_main(name: &str, modules: &str, given: &str) -> String {
          //! your own way. The generated layer (the wire types, the domain layer, the\n\
          //! adapters and `Components`, a value for each component) is one file that\n\
          //! build.rs writes every build; a host with a main of its own includes it as\n\
-         //! here and gives its components to `angzarr_embedded_host::run_with`, or to the\n\
+         //! here and gives its components to `angzarr_app::run_with`, or to the\n\
          //! registry of an `App::builder` (`Registry::with`).\n\
          \n\
          angzarr_embedded::include_generated!();\n\
@@ -1029,13 +1025,13 @@ fn configured_main(name: &str, modules: &str, given: &str) -> String {
          /// the library's, which reads no environment.\n\
          fn socket_dir() -> std::path::PathBuf {{\n    \
              let runtime = std::env::var_os(\"XDG_RUNTIME_DIR\").map(std::path::PathBuf::from);\n    \
-             angzarr_embedded_host::runtime_socket_dir(runtime).unwrap_or_else(|| \"{SOCKET_FALLBACK}\".into())\n\
+             angzarr_app::runtime_socket_dir(runtime).unwrap_or_else(|| \"{SOCKET_FALLBACK}\".into())\n\
          }}\n\
          \n\
          /// The filesystem the application's files are on: the operating system's, a\n\
          /// relative path the working directory's.\n\
-         fn files() -> std::sync::Arc<dyn angzarr_embedded_host::file_system::Fs> {{\n    \
-             use angzarr_embedded_host::{{file_system::Os, os}};\n    \
+         fn files() -> std::sync::Arc<dyn angzarr_app::file_system::Fs> {{\n    \
+             use angzarr_app::{{file_system::Os, os}};\n    \
              let cwd = std::env::current_dir().expect(\"a working directory\");\n    \
              std::sync::Arc::new(Os::new(os::host(), &cwd).expect(\"an absolute working directory\"))\n\
          }}\n\
@@ -1054,12 +1050,12 @@ fn configured_main(name: &str, modules: &str, given: &str) -> String {
          /// then the store's.\n\
          #[tokio::main]\n\
          async fn main() -> Result<(), Box<dyn std::error::Error>> {{\n    \
-             let app = angzarr_embedded_host::run(\n        \
+             let app = angzarr_app::run(\n        \
                  \"angzarr.yaml\",\n        \
                  socket_dir(),\n        \
                  files(),\n        \
-                 std::sync::Arc::new(angzarr_embedded_host::TokioSpawn::current()),\n        \
-                 angzarr_embedded_host::TokioTime::new(),\n        \
+                 std::sync::Arc::new(angzarr_app::TokioSpawn::current()),\n        \
+                 angzarr_app::TokioTime::new(),\n        \
                  Components {{{given}}},\n    \
              )\n    \
              .await?;\n    \

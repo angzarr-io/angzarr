@@ -53,6 +53,9 @@
 //! | how long a stop waits for work in hand | 10 seconds | [`Starting::stop_within`] |
 //! | everything else | what `App::builder` says | [`Starting::settings`] |
 //!
+//! An application with an angzarr.yaml, which may have components in other languages, is
+//! started by [`run`]: its host gives it the files, the tasks and the time.
+//!
 //! It starts no runtime, handles no signal and answers on no port. At the start each
 //! handler is handed what still waited for it when the last program ended; what was
 //! recorded before a handler was there it is handed when that is asked for
@@ -73,11 +76,18 @@ use angzarr_embedded::{
     KernelError, Misconfigured, Register, Registry, Spawn, StoreError, Time, TimeLimit,
     coded_diagnostic::Report,
 };
-pub use angzarr_embedded_host::AppError;
+use angzarr_embedded_host::AppBuilder;
 use angzarr_embedded_host::file_system::{Fs, Os};
-use angzarr_embedded_host::{AppBuilder, HostError, TokioSpawn, TokioTime, os};
+/// What the arguments and the answers of [`run`] are made of.
+pub use angzarr_embedded_host::{
+    AppError, HostConfig, HostError, Languages, Shutdown, TokioSpawn, TokioTime, file_system, os,
+    runtime_socket_dir,
+};
 use angzarr_store_sqlite::connect::{self, Backer, Settings};
 use angzarr_store_sqlite::{SqliteConnections, SqliteStore};
+
+mod run;
+pub use run::{run, run_with, run_with_languages};
 
 /// How long a stop waits for work in hand.
 const STOP_WITHIN: Duration = Duration::from_secs(10);
@@ -202,24 +212,19 @@ impl Starting {
         let time = self.time.unwrap_or_else(|| Arc::new(TokioTime::new()));
         let spawn = (self.spawn).unwrap_or_else(|| Arc::new(TokioSpawn::current()));
         let opened = opened(self.file.as_deref(), self.store, &time).await;
-        let opened = opened.map_err(|error| HostError::Store {
-            store: (self.file).map_or("memory".to_string(), |file| file.display().to_string()),
-            cause: Report::of(&KernelError::Store(error)),
-        });
+        let opened = opened.map_err(|error| unopened(self.file.as_deref(), error));
         let store = Arc::new(SqliteStore::over(opened?));
         let app = angzarr_embedded_host::App::builder(Arc::clone(&store), self.registry, time);
-        match (self.settings)(app.spawn_on(spawn)).start().await {
-            Ok(app) => Ok(App {
-                app: Arc::new(app),
-                calls_within: self.calls_within,
-                stop_within: self.stop_within,
-            }),
-            Err(refused) => {
-                // Nothing was written: why it does not start is what matters.
-                let _ = store.close().await;
-                Err(refused)
-            }
-        }
+        let app = (self.settings)(app.spawn_on(spawn));
+        App::started(app, store, (self.calls_within, self.stop_within)).await
+    }
+}
+
+/// The store in `file`, or in memory, could not be opened, for `error`.
+fn unopened(file: Option<&Path>, error: StoreError) -> HostError {
+    HostError::Store {
+        store: file.map_or("memory".to_string(), |file| file.display().to_string()),
+        cause: Report::of(&KernelError::Store(error)),
     }
 }
 
@@ -248,29 +253,57 @@ async fn opened(
 /// it takes, tells and offers is `angzarr_embedded_host::App`'s, which it dereferences to.
 #[derive(Clone)]
 pub struct App {
-    app: Arc<angzarr_embedded_host::App>,
+    app: Arc<angzarr_embedded_host::App<Arc<SqliteStore>>>,
     calls_within: Option<TimeLimit>,
     stop_within: TimeLimit,
 }
 
 impl App {
+    /// `app` started, `store` its own, and how long a client's call and a stop may take.
+    async fn started(
+        app: AppBuilder<Arc<SqliteStore>>,
+        store: Arc<SqliteStore>,
+        (calls_within, stop_within): (Option<TimeLimit>, TimeLimit),
+    ) -> Result<App, HostError> {
+        match app.start().await {
+            Ok(app) => Ok(App {
+                app: Arc::new(app),
+                calls_within,
+                stop_within,
+            }),
+            Err(refused) => {
+                // Nothing was written: why it does not start is what matters.
+                let _ = store.close().await;
+                Err(refused)
+            }
+        }
+    }
+
     /// Stops it in order: no call is taken any more, what is under way is finished, for as
-    /// long as [`Starting::stop_within`] says, and the store is closed.
+    /// long as [`Starting::stop_within`] says (10 seconds for one that [`run`] started),
+    /// and the store is closed.
     ///
     /// **Warning:** a program that ends without it, by a `?` in `main` before the stop,
     /// loses nothing that it recorded, but leaves its handlers where they were: what they
     /// had not handled waits for the next start, and a reactor that was cut short acts again.
     pub async fn stop(&self) -> Result<(), StoreError> {
-        let stopped = self.app.shutdown(self.stop_within).await;
+        self.shutdown(self.stop_within).await.stores
+    }
+
+    /// [`App::stop`], with as long as `within` for what is under way. Answers how each
+    /// child process ended too, for whoever has any.
+    pub async fn shutdown(&self, within: impl Into<TimeLimit>) -> Shutdown {
+        let mut stopped = self.app.shutdown(within).await;
         let closed = self.app.store().close().await;
-        stopped.stores.and(closed)
+        stopped.stores = stopped.stores.and(closed);
+        stopped
     }
 }
 
 impl Deref for App {
-    type Target = angzarr_embedded_host::App;
+    type Target = angzarr_embedded_host::App<Arc<SqliteStore>>;
 
-    fn deref(&self) -> &angzarr_embedded_host::App {
+    fn deref(&self) -> &Self::Target {
         &self.app
     }
 }

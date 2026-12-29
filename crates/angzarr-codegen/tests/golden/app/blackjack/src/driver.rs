@@ -3,7 +3,7 @@
 //! and yours: send commands with `app.handle(book).await`, read
 //! a stream with `app.events(&cover).await`.
 
-use angzarr_embedded_host::App;
+use angzarr_app::App;
 
 pub async fn drive(app: &App) -> Result<(), Box<dyn std::error::Error>> {
     let _ = app;

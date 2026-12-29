@@ -58,11 +58,14 @@
 //! reaps every child itself (`waitpid(-1)`).
 //!
 //! Every file it touches is on the filesystem the application gives it
-//! ([`run`], [`Host::launcher`], [`probe`]), required, with no default: the
-//! config it reads, the backup of the store [`run`] opens, its children's
-//! socket files. An [`App`] built from its parts ([`App::builder`]) touches
-//! none. SQLite's database and a child's socket are opened by SQLite, and
-//! by the child and tokio, at the path that filesystem places them at.
+//! ([`config::read_on`], [`Host::launcher`], [`probe`]), required, with no default: the
+//! config it reads, and its children's socket files. An [`App`] built from its parts
+//! ([`App::builder`]) touches none. A child's socket is opened by the child and tokio,
+//! at the path that filesystem places it at.
+//!
+//! **It names no database.** An [`App`] is started on the store that it is handed
+//! ([`Stores`]), whose host opened it and closes it: angzarr-app opens a SQLite file,
+//! angzarr-coordinator-app a database of Postgres.
 //!
 //! **Event handlers.** An [`App`]'s policies, reactors and projectors run beside its
 //! store, on tasks handed to the host's spawner, fed by its commits; [`report`]
@@ -90,6 +93,7 @@ pub mod attach;
 mod builder;
 mod by_age;
 pub mod config;
+mod configured;
 pub mod coordinator;
 mod door;
 mod elsewhere;
@@ -101,7 +105,6 @@ pub mod probe;
 pub mod remote;
 pub mod report;
 pub mod rpc;
-pub mod run;
 pub mod spawn;
 mod states;
 pub mod stores;
@@ -125,6 +128,7 @@ pub use config::{
     ComponentConfig, ComponentKindConfig, Expose, HostConfig, Language, Languages, Launch,
     Placement, StoreConfig, Supervision,
 };
+pub use configured::Configured;
 pub use coordinator::{RemoteCoordinator, RemoteStreams};
 pub use elsewhere::Elsewhere;
 pub use error::{AppError, Embedded, HostError, NotCaughtUp};
@@ -135,13 +139,12 @@ pub use remote::{
     is_retryable, RemoteCommandHandler, RemotePolicyHandler, RemoteProjectorHandler,
     RemoteReactorHandler, RemoteUpcaster,
 };
-pub use run::{run, run_with, run_with_languages, Configured, RunApp};
 pub use spawn::TokioSpawn;
 pub use stores::Stores;
 pub use time::TokioTime;
 /// rust-support's filesystem seam and the operating system's calls it is
-/// made with, whose [`Fs`](file_system::Fs) the host gives ([`run`],
-/// [`Host::launcher`]): re-exported, so an application makes one of the
+/// made with, whose [`Fs`](file_system::Fs) the host gives
+/// ([`Host::launcher`]): re-exported, so an application makes one of the
 /// same crates.
 pub use {file_system, os};
 

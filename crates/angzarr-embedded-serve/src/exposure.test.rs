@@ -21,7 +21,7 @@ use angzarr_embedded::angzarr_ports::{BoxFuture, EventStore, StreamRef, Time, Ti
 use angzarr_embedded::testing::MemoryStore;
 use angzarr_embedded::v1::{event_page, Cover, EventBook, EventPage, Sequence, Uuid};
 use angzarr_embedded::Any;
-use angzarr_embedded_host::{config, App, AppBuilder, Host, TokioSpawn, TokioTime};
+use angzarr_embedded_host::{config, App, AppBuilder, Configured, Host, TokioSpawn, TokioTime};
 use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_server::CommandHandlerCoordinatorService as _;
 use angzarr_proto_transport_distributed::v1::event_query_service_server::EventQueryService as _;
 use angzarr_proto_transport_distributed::v1::event_stream_service_server::EventStreamService as _;
@@ -516,7 +516,7 @@ async fn a_configured_component_opens_the_aggregate_it_owns() {
     let config = config::parse(&text, "angzarr.yaml").expect("a config");
     let owners = [(HIDDEN, PUBLIC), (PUBLIC, INSIDE), (INSIDE, HIDDEN)];
     let languages = config::Languages::builtin();
-    let app = App::from_config(
+    let app = Configured::of(
         &config,
         &languages,
         Host::none(),

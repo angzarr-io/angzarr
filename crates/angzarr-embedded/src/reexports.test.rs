@@ -28,17 +28,6 @@ fn the_types_of_payloads_and_of_time_are_the_kernels_own() {
     let _: Option<::angzarr_embedded::SignedDuration> = None::<angzarr_proto::time::SignedDuration>;
 }
 
-/// With the `sqlite` feature (on in this crate's tests).
-#[test]
-fn angzarr_store_sqlite_is_the_workspaces_own() {
-    let _: Option<::angzarr_embedded::angzarr_store_sqlite::SqliteStore> =
-        None::<angzarr_store_sqlite::SqliteStore>;
-    assert_eq!(
-        ::angzarr_embedded::angzarr_store_sqlite::EN_US,
-        angzarr_store_sqlite::EN_US
-    );
-}
-
 /// Why: a component written by hand names its service's trait, its error,
 /// its future and its deadline, and an application should find all four at
 /// the root rather than know which crate generates them.

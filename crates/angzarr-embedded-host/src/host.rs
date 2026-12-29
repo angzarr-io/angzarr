@@ -54,14 +54,14 @@
 //! launched, its calls retryable (cause `not-running`) until the host ends. A call in flight on a child that
 //! is stopped fails retryably, and is never sent again.
 //!
-//! The generated `main.rs` calls [`crate::run`], which holds the
+//! The generated `main.rs` calls angzarr-app's `run`, which holds the
 //! in-process registrations to the config's listing; by hand, in
 //! outline:
 //!
 //! ```
 //! # use std::{path::PathBuf, sync::Arc, time::Duration};
 //! # use angzarr_embedded::{testing::MemoryStore, Misconfigured, Registry, Spawn};
-//! # use angzarr_embedded_host::{config, App, Host, HostError, TokioTime};
+//! # use angzarr_embedded_host::{config, Configured, Host, HostError, TokioTime};
 //! # async fn by_hand(
 //! #     path: PathBuf,
 //! #     socket_dir: PathBuf,
@@ -78,7 +78,7 @@
 //! let host = launcher.spawn_on(spawn.clone()).start().await?;
 //! // `register`: the generated in-process components; the App registers
 //! // every remote one with them, by its kind.
-//! let app = App::from_config(&config, &languages, host, register).await?;
+//! let app = Configured::of(&config, &languages, host, register).await?;
 //! let app = app.stores(store, time).spawn_on(spawn).start().await?;
 //! // ... app.handle(book) for any aggregate;
 //! app.shutdown(within).await; // or drop it: the children are told to stop
@@ -966,7 +966,7 @@ pub(crate) fn socket_dir(
 /// The runtime directory as a socket directory, from `xdg_runtime_dir`
 /// (`$XDG_RUNTIME_DIR`, which the application's host reads, never this
 /// crate): taken when it is absolute and short enough to hold the host's
-/// socket names. What the generated `main.rs` gives [`crate::run`], else
+/// socket names. What the generated `main.rs` gives angzarr-app's `run`, else
 /// `/tmp`.
 pub fn runtime_socket_dir(xdg_runtime_dir: Option<PathBuf>) -> Option<PathBuf> {
     xdg_runtime_dir.filter(|dir| dir.is_absolute() && dir.as_os_str().len() <= MAX_SOCKET_DIR)

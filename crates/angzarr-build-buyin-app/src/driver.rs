@@ -1,6 +1,7 @@
 //! What the buy-in app does once it is up: commands to the wallet and the
 //! table, and what happened printed, one line per fact the test checks.
 
+use angzarr_app::App;
 use angzarr_build_buyin_app::adapters;
 use angzarr_build_buyin_app::default_buy_in::DefaultBuyIn;
 use angzarr_build_buyin_app::default_table::DefaultTable;
@@ -9,7 +10,6 @@ use angzarr_build_buyin_app::domain::*;
 use angzarr_embedded::markup::DomainMessage;
 use angzarr_embedded::v1::{CommandBook, Cover, Uuid};
 use angzarr_embedded::{Aggregate, CommandBookExt, pack};
-use angzarr_embedded_host::App;
 
 fn root(n: u8) -> Uuid {
     Uuid {

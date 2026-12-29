@@ -35,12 +35,10 @@ angzarr-embedded-host-config = { path = "../angzarr-embedded-host-config" }
 # reads: the decision alone.
 angzarr-coordinator = { path = "../angzarr-coordinator", default-features = false }
 coded-diagnostic = { workspace = true }
-# The store `run` opens: SQLite, at the config's [store] path or in memory.
-angzarr-store-sqlite = { path = "../angzarr-store-sqlite" }
 # `Keepalive`: the pings by which a business process of another machine is found to
 # have vanished.
 angzarr-coordinator-grpc = { path = "../angzarr-coordinator-grpc" }
-# The host's filesystem, which every file `run` and a `Host` touch is on
+# The host's filesystem, which every file that a `Host` touches, and the config, is on
 # (`Fs`, rust-support's seam), and the system calls the host makes it with:
 # both re-exported, so an application makes one of the same crates.
 file-system.workspace = true
@@ -121,6 +119,9 @@ tracing-subscriber = { workspace = true }
 # library (a dev-dependency cycle Cargo allows), so the served App is that
 # build's, named through its re-export.
 angzarr-coordinator = { path = "../angzarr-coordinator" }
+# A store of a file, for the tests of what an application keeps there and of its limits,
+# and the benchmarks.
+angzarr-store-sqlite = { path = "../angzarr-store-sqlite", features = ["purge"] }
 angzarr-embedded-serve = { path = "../angzarr-embedded-serve" }
 # The benchmark harness (benches/embedded): criterion measures command
 # latency, write throughput and rehydration over a file-backed SQLite store.
@@ -145,8 +146,9 @@ opentelemetry-trace = ["angzarr-embedded/opentelemetry-trace"]
 # The application's purge enabled: `App::purge_in` over the kernel's
 # announced purge (angzarr-embedded's `Kernel::purge`). OFF by default, as the
 # ports' is: `App::purge` and `App::purge_in` are in every build and, without
-# it, refuse (`PurgeNotEnabled`) with no store opened.
-purge = ["angzarr-embedded/purge", "angzarr-store-sqlite/purge"]
+# it, refuse (`PurgeNotEnabled`) with no store opened. The core's alone: whoever opens
+# the store turns on its `purge` too.
+purge = ["angzarr-embedded/purge"]
 
 [build-dependencies]
 coded-diagnostic = { workspace = true, features = ["build"] }

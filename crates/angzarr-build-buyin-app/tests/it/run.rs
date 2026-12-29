@@ -1,5 +1,5 @@
 //! The buy-in app run as an application runs: its binary, which
-//! `angzarr_embedded_host::run` starts from its angzarr.yaml with the
+//! `angzarr_app::run` starts from its angzarr.yaml with the
 //! generated `Components`, prints what happened, one line per fact checked.
 
 use std::path::Path;
@@ -13,7 +13,7 @@ fn run(binary: &str, dir: &Path) -> Output {
         .expect("the app's binary runs")
 }
 
-/// The generated `Components` is what angzarr_embedded_host::run takes: the
+/// The generated `Components` is what angzarr_app::run takes: the
 /// app, run from its angzarr.yaml, handles one command; an aggregate joins
 /// two others, fed by policies with facts and answered by a policy with the
 /// commands that follow its events; a refused command comes back to the

@@ -258,7 +258,7 @@ fn rescaffolding_never_overwrites_the_users_files_and_rewrites_the_clis_build_sc
     scaffold(&root, SHOP, &configured());
     let config = read(&root, "angzarr.yaml").replace("max_retries: 3", "max_retries: 9");
     assert!(config.contains("max_retries: 9"), "{config}");
-    let driver = "// mine\npub async fn drive(_: &angzarr_embedded_host::App) -> Result<(), Box<dyn std::error::Error>> { Ok(()) }\n";
+    let driver = "// mine\npub async fn drive(_: &angzarr_app::App) -> Result<(), Box<dyn std::error::Error>> { Ok(()) }\n";
     let main = format!("{}\npub mod mine;\n", read(&root, "src/main.rs"));
     crate::disk::write(root.join("angzarr.yaml"), &config).unwrap();
     crate::disk::write(root.join("src/driver.rs"), driver).unwrap();

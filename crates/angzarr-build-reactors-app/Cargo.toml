@@ -19,10 +19,10 @@ rust-version = "1.96"
 angzarr-build-reactors-orders-app = { path = "../angzarr-build-reactors-orders-app" }
 angzarr-build-reactors-payments-app = { path = "../angzarr-build-reactors-payments-app" }
 angzarr-embedded = { path = "../angzarr-embedded" }
-angzarr-embedded-host = { path = "../angzarr-embedded-host" }
+angzarr-app = { path = "../angzarr-app" }
 prost.workspace = true
 # The App is async, on the caller's runtime, which is tokio's
-# (angzarr-embedded-host), already in the graph through it.
+# (angzarr-app), already in the graph through it.
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 [build-dependencies]

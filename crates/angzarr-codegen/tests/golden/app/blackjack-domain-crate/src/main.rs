@@ -7,7 +7,7 @@
 //! your own way. The generated layer (the wire types, the domain layer, the
 //! adapters and `Components`, a value for each component) is one file that
 //! build.rs writes every build; a host with a main of its own includes it as
-//! here and gives its components to `angzarr_embedded_host::run_with`, or to the
+//! here and gives its components to `angzarr_app::run_with`, or to the
 //! registry of an `App::builder` (`Registry::with`).
 
 angzarr_embedded::include_generated!();
@@ -31,13 +31,13 @@ pub mod driver;
 /// the library's, which reads no environment.
 fn socket_dir() -> std::path::PathBuf {
     let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from);
-    angzarr_embedded_host::runtime_socket_dir(runtime).unwrap_or_else(|| "/tmp".into())
+    angzarr_app::runtime_socket_dir(runtime).unwrap_or_else(|| "/tmp".into())
 }
 
 /// The filesystem the application's files are on: the operating system's, a
 /// relative path the working directory's.
-fn files() -> std::sync::Arc<dyn angzarr_embedded_host::file_system::Fs> {
-    use angzarr_embedded_host::{file_system::Os, os};
+fn files() -> std::sync::Arc<dyn angzarr_app::file_system::Fs> {
+    use angzarr_app::{file_system::Os, os};
     let cwd = std::env::current_dir().expect("a working directory");
     std::sync::Arc::new(Os::new(os::host(), &cwd).expect("an absolute working directory"))
 }
@@ -56,12 +56,12 @@ const STOP_WITHIN: std::time::Duration = std::time::Duration::from_secs(10);
 /// then the store's.
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let app = angzarr_embedded_host::run(
+    let app = angzarr_app::run(
         "angzarr.yaml",
         socket_dir(),
         files(),
-        std::sync::Arc::new(angzarr_embedded_host::TokioSpawn::current()),
-        angzarr_embedded_host::TokioTime::new(),
+        std::sync::Arc::new(angzarr_app::TokioSpawn::current()),
+        angzarr_app::TokioTime::new(),
         Components {
             table_aggregate: default_table_aggregate::DefaultTableAggregate::default(),
             table_wallet_policy: default_table_wallet_policy::DefaultTableWalletPolicy,

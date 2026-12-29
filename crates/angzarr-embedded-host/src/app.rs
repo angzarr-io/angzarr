@@ -1,31 +1,10 @@
 //! The application: an [`App`] built from its parts ([`App::builder`]: a
 //! registry, where its streams are kept ([`Stores`]), and the kernel's
-//! settings and ports), from its config with the host's own store
-//! ([`App::from_config`]), or [`run`](crate::run()) from its config, what the CLI's
-//! generated `main.rs` calls.
+//! settings and ports), or from its config ([`Configured::of`](crate::Configured::of)),
+//! on the store that the host has in either case. Most applications have it started for
+//! them, on a SQLite file, by angzarr-app.
 //!
 //! ```ignore
-//! #[tokio::main]
-//! async fn main() -> Result<(), angzarr_embedded_host::HostError> {
-//!     // The host's choice of socket directory: the runtime directory, else /tmp.
-//!     let xdg = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from);
-//!     let sockets = angzarr_embedded_host::runtime_socket_dir(xdg).unwrap_or_else(|| "/tmp".into());
-//!     // The host's filesystem: every file angzarr touches is on it.
-//!     let cwd = std::env::current_dir().expect("a working directory");
-//!     let fs = std::sync::Arc::new(file_system::Os::new(os::host(), &cwd).expect("absolute"));
-//!     // The host's executor: every task angzarr starts is handed to it.
-//!     let spawn = std::sync::Arc::new(angzarr_embedded_host::TokioSpawn::current());
-//!     // The host's time: here the system's clock, and tokio's timer.
-//!     let time = angzarr_embedded_host::TokioTime::new();
-//!     let app =
-//!         angzarr_embedded_host::run("angzarr.yaml", sockets, fs, spawn, time, register).await?;
-//!     // app.handle(book).await from any task, concurrently;
-//!     // app.events(&cover).await, app.load::<D>(&cover).await, ...
-//!     // Ten seconds for what its handlers have pending.
-//!     app.shutdown(Duration::from_secs(10)).await; // the App, then the store run opened
-//!     Ok(())
-//! }
-//!
 //! // A host that owns its executor, store, bus and output: the config's
 //! // checks and settings, everything else its own. One time for the children
 //! // and the application: a clone goes on counting from the same moment.
@@ -37,7 +16,7 @@
 //!     .start()
 //!     .await?;
 //! let store = Arc::new(SqliteStore::over(connections)); // the host's, and its to close
-//! let app = App::from_config(&config, &languages, host, register)
+//! let app = Configured::of(&config, &languages, host, register)
 //!     .await?                                   // listed, exposable
 //!     .stores(Arc::clone(&store), time)
 //!     .spawn_on(spawn)                          // required: its executor
@@ -55,9 +34,7 @@
 //! each other (ordering is per stream only). Two commands to one stream
 //! race optimistically: both decide, the store takes one write, and the
 //! loser is decided again on the new head, unless it set an expected
-//! sequence, which makes the loss its business failure. [`run`](crate::run())'s store is
-//! the SQLite store its config names, whose writes take turns on its one
-//! writer and whose reads do not wait on them.
+//! sequence, which makes the loss its business failure.
 //!
 //! An event a handler failed on is kept as a dead letter in the store (an
 //! angzarr-ports `DeadLetterStore`), told to the host's report callback and
@@ -118,7 +95,6 @@ use angzarr_proto_transport_distributed::v1::{
     CatchUpOutcome, DeleteStreamResponse, EndStreamRequest, EndStreamResponse,
     ListDeadLettersRequest, ListDeadLettersResponse, ResumeSuspensionRequest, StreamCatchUp,
 };
-use angzarr_store_sqlite::SqliteStore;
 use coded_diagnostic::Report;
 
 pub use crate::builder::AppBuilder;
@@ -135,9 +111,9 @@ type Opened<R> = Mutex<Vec<(<R as Stores>::Key, Arc<Slot<<R as Stores>::Store>>)
 
 /// A running application: its registry, its stores, its kernel's settings
 /// and its remote components. `Send + Sync`: shared (an `Arc`) by every
-/// task that sends it commands, and by the host's listener. `App` alone
-/// is [`run`](crate::run())'s: one SQLite store, the host's.
-pub struct App<R: Stores = Arc<SqliteStore>> {
+/// task that sends it commands, and by the host's listener. Over whichever stores it
+/// is handed: it names no database.
+pub struct App<R: Stores> {
     // Dropped first: the children stopped.
     pub(crate) host: Host,
     /// Whether business code may block its thread

@@ -5,13 +5,13 @@
 //! aggregate: the view projects both, the tally the ledger's; then again
 //! with the policy and the tally swapped for ones written by hand.
 
+use angzarr_app::App;
 use angzarr_build_kinds_app::default_ledger::DefaultLedger;
 use angzarr_build_kinds_app::domain::*;
 use angzarr_embedded::coded_diagnostic::{Arg, Diagnostic};
 use angzarr_embedded::markup::DomainMessage;
 use angzarr_embedded::v1::{CommandBook, Cover, Uuid};
 use angzarr_embedded::{Answer, CommandBookExt, Timestamp, pack};
-use angzarr_embedded_host::App;
 
 fn line(diagnostic: &dyn Diagnostic) -> String {
     let args: Vec<String> = diagnostic
@@ -54,13 +54,13 @@ async fn send<C: DomainMessage>(app: &App, n: u8, aggregate: &str, command: C) {
 /// chooses: the runtime directory when it fits a socket's path, else `/tmp`.
 fn socket_dir() -> std::path::PathBuf {
     let runtime = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from);
-    angzarr_embedded_host::runtime_socket_dir(runtime).unwrap_or_else(|| "/tmp".into())
+    angzarr_app::runtime_socket_dir(runtime).unwrap_or_else(|| "/tmp".into())
 }
 
 /// The filesystem the application's files are on: the operating system's, a
 /// relative path the working directory's.
-fn files() -> std::sync::Arc<dyn angzarr_embedded_host::file_system::Fs> {
-    use angzarr_embedded_host::{file_system::Os, os};
+fn files() -> std::sync::Arc<dyn angzarr_app::file_system::Fs> {
+    use angzarr_app::{file_system::Os, os};
     let cwd = std::env::current_dir().expect("a working directory");
     std::sync::Arc::new(Os::new(os::host(), &cwd).expect("an absolute working directory"))
 }
@@ -95,12 +95,12 @@ async fn main() {
     );
 
     let config = concat!(env!("CARGO_MANIFEST_DIR"), "/angzarr.yaml");
-    let app = angzarr_embedded_host::run(
+    let app = angzarr_app::run(
         config,
         socket_dir(),
         files(),
-        std::sync::Arc::new(angzarr_embedded_host::TokioSpawn::current()),
-        angzarr_embedded_host::TokioTime::new(),
+        std::sync::Arc::new(angzarr_app::TokioSpawn::current()),
+        angzarr_app::TokioTime::new(),
         angzarr_build_kinds_app::register_all,
     )
     .await
@@ -126,12 +126,12 @@ async fn main() {
     // generated ones' descriptors: the same trigger derives the same
     // command id.
     println!("swapped");
-    let app = angzarr_embedded_host::run(
+    let app = angzarr_app::run(
         config,
         socket_dir(),
         files(),
-        std::sync::Arc::new(angzarr_embedded_host::TokioSpawn::current()),
-        angzarr_embedded_host::TokioTime::new(),
+        std::sync::Arc::new(angzarr_app::TokioSpawn::current()),
+        angzarr_app::TokioTime::new(),
         angzarr_build_kinds_app::register_swapped,
     )
     .await
