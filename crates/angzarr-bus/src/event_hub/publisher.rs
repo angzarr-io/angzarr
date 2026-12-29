@@ -9,7 +9,7 @@
 //! - **A sweep** sends what waits on one stream, lowest first, at most 64 events in a turn, and
 //!   removes the entries of those that the broker took, and of no other. The events come
 //!   along with the save that wrote them, so only older ones are read.
-//! - **An event that the broker does not take** stops none after it. Its entry stays, and the
+//! - **An event that the broker does not take** stops none after it, nor do a hundred. Its entry stays, and the
 //!   stream is swept again after a pause on the host's curve, or at once when it is
 //!   told of a new event. So a later one may be on the broker first: a handler reads what it
 //!   misses from its source.

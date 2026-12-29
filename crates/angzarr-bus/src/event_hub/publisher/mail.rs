@@ -241,7 +241,7 @@ impl Mail {
 
     /// The turn on `stream` that had `page` is over, and came to `sent`.
     pub(super) fn end(&mut self, stream: &StreamKey, page: &Page, sent: Sent) -> Left {
-        let nothing = sent.taken.is_empty() && sent.refused.is_some();
+        let nothing = sent.taken.is_empty() && sent.refused.is_some() && self.away;
         let waits = self.waits(stream);
         waits.refused = waits.refused.take().or(sent.refused);
         match page.events.last() {

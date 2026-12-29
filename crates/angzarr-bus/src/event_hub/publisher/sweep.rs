@@ -239,9 +239,11 @@ where
         }
     }
 
-    /// A new event goes out though one before it was refused.
+    /// A new event goes out though one before it was refused. Behind a full page of those that
+    /// wait it does not come along with its save, which then tells of more than that page.
     fn ends_hold(&self, touched: &Touched) -> bool {
-        !touched.pages.is_empty()
+        let all = touched.head.saturating_sub(touched.from);
+        !touched.pages.is_empty() || all > WAITING_PAGE as u64
     }
 
     fn hand(&self, behind: Behind) -> BoxFuture<'_, Outcome> {

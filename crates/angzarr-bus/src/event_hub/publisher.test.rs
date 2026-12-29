@@ -451,6 +451,31 @@ fn a_sweep_ends_after_a_page_of_which_the_broker_took_nothing() {
     assert_eq!(world.broker.taken_of(1).len(), 200, "each once");
 }
 
+/// Why (C-2479, race review D5): a stream may have a page and more of events that the broker will
+/// never take. A sweep that ended there would keep every later event back for ever. It goes on
+/// behind them, in turns, so that other streams wait for one page at most, and it has an end.
+#[test]
+fn a_page_that_the_broker_refuses_whole_stops_none_behind_it() {
+    let world = World::new();
+    let mut copy = world.copy();
+    copy.run();
+    world.broker.never_takes(1..131);
+    world.commit(&copy, 1, 131);
+    copy.run();
+    assert_eq!(world.broker.attempts(), 131, "each once");
+    assert_eq!(copy.held().len(), 1, "told of once");
+    world.commit(&copy, 1, 3);
+    world.commit(&copy, 2, 1);
+    copy.run();
+    let taken = locked(&world.broker.0).taken.clone();
+    let of = |root: u8, sequence: u64| (ledger(root), sequence);
+    assert_eq!(
+        taken,
+        [of(1, 0), of(2, 0), of(1, 131), of(1, 132), of(1, 133)],
+        "the other had its turn between"
+    );
+}
+
 /// Why: a save answers at most 64 entries. Where more wait, there is a hole between these and the
 /// event that was just saved: sent behind them, that would be on the broker before the others.
 #[test]
