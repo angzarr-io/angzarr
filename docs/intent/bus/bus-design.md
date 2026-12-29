@@ -126,7 +126,7 @@ letter, and alerts again.
 - A **backfill** does the same for a stream that is behind, with or without a dead letter, or for all of them.
 
 An operator who asks for one stream waits like any caller. Many streams take their ordinary place behind other work,
-and each is reported as it ends. A stream whose target is away is reported as such, and the others go on `[proposed]`. When the call ends, by a stop too, what has not begun is dropped; it is safe to ask
+and each is reported as it ends. A stream whose target is away is reported as such, with what is away and why, and the others go on `[proposed]`. When the call ends, by a stop too, what has not begun is dropped; it is safe to ask
 again.
 
 **A message to a stream that is over**, ended or deleted, was answered, and trying again would change nothing. So the event

@@ -575,6 +575,9 @@ async fn a_catch_up_goes_on_past_a_stream_whose_target_is_away() {
         let caught = crate::testing::to_end(caught).await.expect("each ended");
         let ends = caught.into_iter().map(|one| {
             assert_eq!(one.dead_lettered, 0, "{one:?}");
+            // What is away: its operator would else have to look for the alert.
+            let away = one.outcome() == CatchUpOutcome::Away;
+            assert_eq!(one.reason.is_some(), away, "{one:?}");
             let position = one.position.expect("where it stands");
             let ended = (one.outcome(), position, (one.done, one.total));
             (one.cover.expect("its stream"), ended)

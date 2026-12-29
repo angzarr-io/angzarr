@@ -8,7 +8,7 @@
 
 use angzarr_embedded::angzarr_router::error::{AngzarrReason, CodedError};
 use angzarr_embedded::v1::{Sequence, Uuid};
-use angzarr_proto_transport_distributed::v1::CatchUpOutcome;
+use angzarr_proto_transport_distributed::v1::{CatchUpOutcome, StreamCatchUp};
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::catch_up::{asks_behind_all, caught_of, the_caught};
@@ -208,6 +208,19 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             ends(w, c.text(0), CatchUpOutcome::CaughtUp, 1);
             ends(w, c.text(1), CatchUpOutcome::Away, 0);
             ends(w, c.text(2), CatchUpOutcome::Away, 0);
+            done()
+        },
+    ),
+    then(
+        r#"^it says of each of the two that wait that "inventory" is stopping$"#,
+        |w, _| {
+            let stopping = AngzarrReason::ComponentStopped.as_str_name();
+            let (wait, others): (Vec<_>, Vec<_>) =
+                (the_caught(w).iter()).partition(|one| one.outcome() == CatchUpOutcome::Away);
+            let why = |one: &StreamCatchUp| one.reason.clone().map(|why| why.code);
+            let told: Vec<_> = wait.into_iter().filter_map(why).collect();
+            assert_eq!(told, [stopping; 2]);
+            assert!(others.iter().all(|one| one.reason.is_none()), "{others:?}");
             done()
         },
     ),

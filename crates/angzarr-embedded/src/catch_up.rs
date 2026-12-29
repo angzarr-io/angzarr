@@ -22,7 +22,8 @@
 //! at the head read as the stream began (or past it), [`CatchUpOutcome::Level`]
 //! when nothing was owed, [`CatchUpOutcome::Failed`] at an event that failed,
 //! [`CatchUpOutcome::Suspended`] where the handler is, [`CatchUpOutcome::Away`]
-//! before an event whose own need is away, such as the target of its message; and the
+//! before an event whose own need is away, such as the target of its message, with why
+//! ([`StreamCatchUp::reason`]); and the
 //! next stream goes on. Where what every event of the handler needs is away, its
 //! store or its logic, the call fails ([`CatchUpError::Away`]), and what is done
 //! stays done. A stream that waits for something away is tried at once, once, and
@@ -435,6 +436,10 @@ where
             Some(Turned::NeedAway(_)) => CatchUpOutcome::Away,
             Some(_) => CatchUpOutcome::Failed,
         };
+        let reason = match (outcome, &turned) {
+            (CatchUpOutcome::Away, Some(Turned::NeedAway(why))) => Some(why.diagnostic()),
+            _ => None,
+        };
         Ok(StreamCatchUp {
             cover: Some(cover),
             from_position: (from > 0).then(|| Sequence::at(from)),
@@ -443,6 +448,7 @@ where
             dead_lettered: matches!(turned, Some(Turned::Stopped(_))).into(),
             done: self.total + 1 - self.streams.len() as u64,
             total: self.total,
+            reason,
         })
     }
 
