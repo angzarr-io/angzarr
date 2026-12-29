@@ -1,0 +1,36 @@
+# What the core can be told and the coordinator program does not tell it: a setting of
+# AppBuilder, Attach or Remote, or a cargo feature of a crate in the program, a tab, and
+# the reason. "Missing" is what an application in one program can choose, and whoever
+# runs this one cannot. `just lint` fails for one that is neither used in the program nor
+# listed here, and for one listed that is used, or is gone (scripts/sidecar-settings.py).
+AppBuilder.retry_on	Missing: a failed event is tried again after 1 s, up to every 120 s.
+AppBuilder.suspend_after	Missing: a handler is suspended at 128 streams that fail; in one program angzarr.yaml sets it.
+AppBuilder.snapshot_policy	Missing: a snapshot is kept every 100 events; in one program angzarr.yaml sets it.
+AppBuilder.put_back_after	Missing: an operator puts each dead letter back himself.
+AppBuilder.state_cache	Missing: each command reads its stream's snapshot, and the events after it, from Postgres.
+AppBuilder.calls_at_once	Missing: 256 calls at once for the aggregate, whatever its process can take.
+AppBuilder.max_hops	Missing: a chain of messages ends after 100, the core's own limit.
+AppBuilder.window_cap	Missing: a stale command is judged against the core's own window.
+AppBuilder.on_retryable	Missing: a step is tried again as often as the core's own; in one program angzarr.yaml sets it.
+AppBuilder.business_may_block	Missing: the program has no business code of its own, and could say so; true is safe, and costs a little.
+AppBuilder.sync_within	No handler can be waited for here: each is in another pod.
+AppBuilder.sync_without_limit	As AppBuilder.sync_within.
+AppBuilder.component_within	The program has one component, whose limit AppBuilder.logic_within is.
+AppBuilder.component_without_limit	As AppBuilder.component_within.
+AppBuilder.logic_without_limit	A process that hangs would hold up its stream for good; whoever needs long says how long.
+AppBuilder.on_serve_report	Each failure is logged by the core, and the log is all that the program has to tell it to.
+AppBuilder.wedged_write_factor	It watches the one write lock of a SQLite file; Postgres has none.
+Attach.retry_on	Its pauses, 100 ms to 10 s, suit a process in the same pod, which starts beside it.
+Attach.keepalive	The process is in the same pod: no machine between the two can vanish.
+Remote.limit	Missing: another coordinator has 30 s to answer.
+angzarr-coordinator-grpc/tls	Missing: the two ports speak without TLS; whoever needs it has the cluster's network do it.
+angzarr-embedded/sqlite	The store is Postgres.
+angzarr-embedded/opentelemetry-trace	angzarr-otel, which makes the traces, turns on angzarr-ports' own.
+angzarr-embedded-host/opentelemetry-trace	As angzarr-embedded/opentelemetry-trace.
+angzarr-embedded/test-support	For tests.
+angzarr-bus/contract	For tests.
+angzarr-bus-rabbitmq/server	For tests.
+angzarr-ports/contract	For tests.
+angzarr-ports/faulty	For tests.
+angzarr-ports/memory	For tests.
+angzarr-store-postgres/server	For tests.

@@ -149,6 +149,7 @@ _lint:
     fi
     scripts/scaffold-pins.sh
     just licence-check
+    python3 -I scripts/sidecar-settings.py .
 
 # Hold every crate to licences.tsv: its Cargo `license` (Apache-2.0 OR
 # BSD-3-Clause), its LICENSE-APACHE and LICENSE-BSD and the README's crate
