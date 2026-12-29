@@ -28,19 +28,22 @@ fn a_page_answers_the_plain_sequence_of_its_stored_event() {
 }
 
 /// Why: an event told of without its content must still say which one it is, and
-/// nothing that a receiver could take for the event itself.
+/// nothing that a receiver could take for the event itself. The name of its format is that of
+/// what the receiver goes on to read: unsaid, it would say protobuf, and be wrong.
 #[test]
-fn an_announced_page_keeps_its_sequence_and_nothing_else() {
+fn an_announced_page_keeps_its_sequence_and_its_formats_name_and_nothing_else() {
     let page = v1::EventPage {
         sequence: Some(v1::Sequence::at(4)),
         meta: Some(v1::EventMeta::default()),
         body: Some(v1::event_page::Body::Event(crate::Any::default())),
-        ..Default::default()
+        serialization: Some(v1::Serialization {
+            format: "json".to_string(),
+        }),
     };
-    let sequence = Some(v1::Sequence::at(4));
     let alone = v1::EventPage {
-        sequence,
-        ..Default::default()
+        meta: None,
+        body: None,
+        ..page.clone()
     };
     assert_eq!(page.announced(), alone);
 }

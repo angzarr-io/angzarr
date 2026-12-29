@@ -34,7 +34,7 @@ pub trait PublishFailure: Diagnostic + std::error::Error + MaybeSend + MaybeSync
 /// published, with an entry that says so until the broker has it, so a publish that fails,
 /// or never happens (a crash between the two), loses nothing: it is made again.
 ///
-/// **An event announced.** A page may have a sequence and no content
+/// **An event announced.** A page may have a sequence, the name of a format and no content
 /// ([`EventPage::announced`]): it says that the event is there, and its driver
 /// brings it as a [`Notice`](crate::event_hub::Notice) with no page, so that its
 /// handler reads it from its source. A driver announces so by itself an event that
