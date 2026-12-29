@@ -54,7 +54,8 @@
 //! launched, its calls retryable (cause `not-running`) until the host ends. A call in flight on a child that
 //! is stopped fails retryably, and is never sent again.
 //!
-//! The generated `main.rs` calls [`crate::run`], which holds the
+//! A host that keeps its store in the config's own file calls
+//! [`crate::run`], which holds the
 //! in-process registrations to the config's listing; by hand, in
 //! outline:
 //!
@@ -200,9 +201,19 @@ pub struct Launcher {
     time: Arc<dyn Time>,
     observer: Observer,
     metrics: Option<Arc<dyn Metrics>>,
+    withheld: Vec<String>,
 }
 
 impl Launcher {
+    /// Environment variables of this program that no child inherits: those that the
+    /// config was read from ([`crate::config::WithVariables::taken`]). A child that is an
+    /// application of angzarr's itself would take them for its own settings, and open this
+    /// one's store. What a component's `env` names it is given all the same.
+    pub fn without(mut self, variables: Vec<String>) -> Launcher {
+        self.withheld = variables;
+        self
+    }
+
     /// The languages its components may be written in: the built-in ones
     /// ([`Languages::builtin`]) until given. A component in a language not
     /// among them is refused before any child starts
@@ -269,6 +280,7 @@ impl Launcher {
             time: self.time,
             observer: self.observer,
             metrics: self.metrics,
+            withheld: self.withheld.into(),
         };
         Host::started(self.config, &self.socket_dir, &self.languages, launched).await
     }
@@ -330,6 +342,7 @@ struct Launched {
     time: Arc<dyn Time>,
     observer: Observer,
     metrics: Option<Arc<dyn Metrics>>,
+    withheld: Arc<[String]>,
 }
 
 /// What a remote component is handed back as, by its kind.
@@ -406,7 +419,7 @@ impl Host {
     /// spawner and children's output set first if they are not the
     /// defaults. Its children's sockets go in the directory `config`
     /// names (`supervision.socket_dir`), else in `socket_dir`: the
-    /// application's host chooses it (the generated `main.rs`, the runtime
+    /// application's host chooses it (angzarr-app: the runtime
     /// directory or `/tmp`), as the library reads no environment and knows
     /// no well-known path. `fs` is the host's filesystem, which its
     /// children's socket files are on: each child is told to serve, and is
@@ -434,6 +447,7 @@ impl Host {
             time: Arc::new(time),
             observer: unobserved(),
             metrics: None,
+            withheld: Vec::new(),
         }
     }
 
@@ -461,6 +475,7 @@ impl Host {
             time,
             observer,
             metrics,
+            withheld,
         } = launched;
         let remote = remote_components(&config, languages)?;
         let socket_dir = socket_dir(&*fs, config.supervision.socket_dir.as_deref(), given)?;
@@ -492,6 +507,7 @@ impl Host {
                 time: time.clone(),
                 observer: observer.clone(),
                 metrics: metrics.clone(),
+                withheld: Arc::clone(&withheld),
             };
             spawn.spawn(Box::pin(async move {
                 let _ = end.send(supervisor.run(stopped, up).await);
@@ -846,8 +862,8 @@ pub(crate) fn socket_dir(
 /// The runtime directory as a socket directory, from `xdg_runtime_dir`
 /// (`$XDG_RUNTIME_DIR`, which the application's host reads, never this
 /// crate): taken when it is absolute and short enough to hold the host's
-/// socket names. What the generated `main.rs` gives [`crate::run`], else
-/// `/tmp`.
+/// socket names. What a host gives [`crate::run`], else a short directory of its own
+/// choice.
 pub fn runtime_socket_dir(xdg_runtime_dir: Option<PathBuf>) -> Option<PathBuf> {
     xdg_runtime_dir.filter(|dir| dir.is_absolute() && dir.as_os_str().len() <= MAX_SOCKET_DIR)
 }
@@ -1218,6 +1234,8 @@ pub(crate) struct Supervisor {
     /// What it measures through ([`Launcher::metrics`]); the kernel's
     /// default when none.
     pub(crate) metrics: Option<Arc<dyn Metrics>>,
+    /// What its child does not inherit ([`Launcher::without`]).
+    pub(crate) withheld: Arc<[String]>,
 }
 
 impl Supervisor {
@@ -1669,6 +1687,9 @@ impl Supervisor {
         let mut command = Command::new(&self.launch.program);
         if !self.launch.inherit_env {
             command.env_clear();
+        }
+        for variable in &*self.withheld {
+            command.env_remove(variable);
         }
         command
             .args(&self.launch.args)

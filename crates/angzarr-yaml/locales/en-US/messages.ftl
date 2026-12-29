@@ -89,6 +89,15 @@ decode-unknown-variant = `{ $key_path }`: unknown variant "{ $found }" (the vari
 decode-length = `{ $key_path }`: expected { $expected } items, found { $found }
 decode-invalid = `{ $key_path }`: "{ $found }" is not a valid { $expected }: { $ext_err_txt }
 
+## Settings from environment variables. $expected is a word for what the setting
+## takes (integer-from-0, number, text, list, utf-8, ...) or the words that it
+## takes, joined by a comma. What the variable holds is never told: it may be a
+## secret. Each message is one line, for a program with no Fluent library.
+
+variable-refused = the environment variable { $variable } holds what its setting does not take, which is: { $expected }
+variable-shared = the environment variable { $variable } would be that of two settings, "{ $one }" and "{ $other }": one of the two needs another name
+variable-unnamed = the setting "{ $key_path }" can have no environment variable that begins with { $variable }
+
 ## Editing a document in place. $path is the key path, written dotted, or
 ## "the root".
 

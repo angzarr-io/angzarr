@@ -242,11 +242,13 @@ impl fmt::Debug for HostError {
 }
 
 /// `error` in English, from the catalog that has its code; one that none has, its code
-/// and args.
+/// and args. Then whatever it has beside it that its own sentence does not tell: of a
+/// config that does not load, where and why.
 fn english(error: &dyn Diagnostic, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     let line = format!("{} =", error.code());
     let catalogs = [
         crate::EN_US.1,
+        crate::angzarr_embedded_host_config::angzarr_yaml::EN_US.1,
         angzarr_embedded::EN_US.1,
         angzarr_embedded::angzarr_ports::EN_US.1,
         angzarr_proto::REASONS_EN_US.1,
@@ -255,7 +257,11 @@ fn english(error: &dyn Diagnostic, f: &mut fmt::Formatter<'_>) -> fmt::Result {
     ];
     let has = |ftl: &&str| ftl.lines().any(|it| it.starts_with(&line));
     let ftl = catalogs.into_iter().find(has).unwrap_or_default();
-    coded_diagnostic::catalog::render(ftl, error, f)
+    coded_diagnostic::catalog::render(ftl, error, f)?;
+    error.related().into_iter().try_for_each(|beside| {
+        f.write_str(": ")?;
+        english(beside, f)
+    })
 }
 
 /// What an application's `main` returns: any error, as `?` hands it on, angzarr's or the

@@ -18,7 +18,8 @@
 //! #     wallet_buy_in_policy: DefaultWalletBuyInPolicy,
 //! #     wallet_table_policy: DefaultWalletTablePolicy,
 //! # };
-//! let app = angzarr_app::on_file("shop.db")
+//! let app = angzarr_app::on_file("angzarr.yaml")
+//!     .env(std::env::vars_os())
 //!     .with(components) // the generated `Components { .. }`
 //!     .start()
 //!     .await?;
@@ -39,6 +40,17 @@
 //! }
 //! ```
 //!
+//! **Its settings** are those of `angzarr.yaml`: a variable of the environment goes before
+//! the file, and the file before the default. No file is needed, and a setting that
+//! differs from one place to another is best a variable: the database's is
+//! `ANGZARR_STORE_PATH`. Each is in angzarr's docs/embedded/configuration.md. This crate
+//! does not read the environment: `main` hands it over, in the second line above, and
+//! may leave that out. The database is `angzarr.db` in the file's folder until something
+//! else is said.
+//!
+//! **Components in other languages** are listed in `angzarr.yaml`, each with how it is
+//! launched; then the ones in Rust are listed there too.
+//!
 //! angzarr's other crates open nothing, start nothing and read no clock: their host
 //! hands it all in. This crate is such a host, with the choices that most applications
 //! make, and it is the only one of angzarr's that makes any. Each is replaced by one
@@ -46,23 +58,26 @@
 //!
 //! | What | Unless said otherwise | Said by |
 //! |---|---|---|
-//! | the store | SQLite in the file given, made if there is none, a copy put beside it before a migration | [`Starting::store`] |
+//! | the store | SQLite, its file made if there is none, a copy put beside it before a migration | [`Starting::store`] |
 //! | tasks | the tokio runtime that it is started on | [`Starting::spawn_on`] |
 //! | the time | tokio's timer, and the system's clock | [`Starting::time`] |
 //! | how long a client's call may take | 30 seconds, as any client's ([`Client`]) | [`Starting::calls_within`]; for one call, `SendOptions::within` |
 //! | how long a stop waits for work in hand | 10 seconds | [`Starting::stop_within`] |
-//! | everything else | what `App::builder` says | [`Starting::settings`] |
+//! | the folder of the children's sockets | the environment's `XDG_RUNTIME_DIR`, or `/tmp` | `supervision.socket_dir` |
+//! | everything else | what `angzarr.yaml` and its variables say | [`Starting::settings`], which goes before both |
 //!
 //! It starts no runtime, handles no signal and answers on no port. At the start each
 //! handler is handed what still waited for it when the last program ended; what was
 //! recorded before a handler was there it is handed when that is asked for
 //! (`App::catch_up_all`).
 //!
-//! **One program for each file.** Nothing prevents a second one from being started on
-//! the same file. No event is lost or written twice then, but the second takes up what
+//! **One program for each database.** Nothing prevents a second one from being started on
+//! the same one. No event is lost or written twice then, but the second takes up what
 //! the first is at work on, so a reactor may act twice; and after that each program's
 //! handlers hear only of what that program records.
 
+use std::collections::BTreeMap;
+use std::ffi::{OsStr, OsString};
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -71,25 +86,35 @@ use std::time::Duration;
 use angzarr_embedded::markup::Client;
 use angzarr_embedded::{
     KernelError, Misconfigured, Register, Registry, Spawn, StoreError, Time, TimeLimit,
-    coded_diagnostic::Report,
+    coded_diagnostic::Report, log,
 };
 pub use angzarr_embedded_host::AppError;
+use angzarr_embedded_host::config::{self, HostConfig, InProgram, WithVariables};
 use angzarr_embedded_host::file_system::{Fs, Os};
-use angzarr_embedded_host::{AppBuilder, HostError, TokioSpawn, TokioTime, os};
+use angzarr_embedded_host::{
+    AppBuilder, Host, HostError, Languages, TokioSpawn, TokioTime, in_program, os,
+    runtime_socket_dir,
+};
 use angzarr_store_sqlite::connect::{self, Backer, Settings};
 use angzarr_store_sqlite::{SqliteConnections, SqliteStore};
 
 /// How long a stop waits for work in hand.
 const STOP_WITHIN: Duration = Duration::from_secs(10);
 
-/// An application whose events are kept in the file at `path`, which is made if there
-/// is none; its folder is not. A relative path counts from the working directory.
+/// Where the children's sockets go when nothing else is said: short, as a socket's path
+/// must be.
+const SOCKETS: &str = "/tmp";
+
+/// An application whose settings are in the file at `path`, `angzarr.yaml`. There need be
+/// none: what it does not say is a variable's ([`Starting::env`]), or the default. A
+/// relative path counts from the working directory; one in the file, or in a variable,
+/// from the folder that `path` names, and so does the database, `angzarr.db` there.
 pub fn on_file(path: impl AsRef<Path>) -> Starting {
     Starting::on(Some(path.as_ref().to_path_buf()))
 }
 
-/// An application whose events are kept in memory, and are gone when it stops: for a
-/// test, or a trial.
+/// An application without a file of settings, whose events are kept in memory, and are
+/// gone when it stops: for a test, or a trial. A variable may still say otherwise.
 pub fn in_memory() -> Starting {
     Starting::on(None)
 }
@@ -97,14 +122,17 @@ pub fn in_memory() -> Starting {
 /// The settings that [`Starting::settings`] changes.
 type Change = Box<dyn FnOnce(AppBuilder<Arc<SqliteStore>>) -> AppBuilder<Arc<SqliteStore>> + Send>;
 
+/// The components that [`Starting::with`] was given, registered.
+type Components = Box<dyn FnOnce(&mut Registry) -> Result<(), Misconfigured> + Send>;
+
 /// An application that is about to start: its components, and what replaces the usual
 /// choices.
 #[must_use = "nothing is started until `start` is called"]
 pub struct Starting {
+    /// Where its settings are; none, and its store is in memory.
     file: Option<PathBuf>,
-    registry: Registry,
-    /// Why the first component that was not taken was not.
-    refused: Option<Misconfigured>,
+    variables: BTreeMap<OsString, OsString>,
+    components: Components,
     store: Settings,
     spawn: Option<Arc<dyn Spawn>>,
     time: Option<Arc<dyn Time>>,
@@ -118,8 +146,8 @@ impl Starting {
     fn on(file: Option<PathBuf>) -> Starting {
         Starting {
             file,
-            registry: Registry::new(),
-            refused: None,
+            variables: BTreeMap::new(),
+            components: Box::new(|_| Ok(())),
             store: Settings::default(),
             spawn: None,
             time: None,
@@ -133,10 +161,28 @@ impl Starting {
     /// (`adapters::Wallet(value)`), or a function that registers them
     /// (`|registry: &mut Registry| ..`). Called again, it adds more. One that cannot be
     /// taken is what [`Starting::start`] fails with.
-    pub fn with(mut self, components: impl Register) -> Starting {
-        if self.refused.is_none() {
-            self.refused = self.registry.with(components).err();
-        }
+    pub fn with(mut self, components: impl Register + Send + 'static) -> Starting {
+        let before = self.components;
+        self.components = Box::new(move |registry| {
+            before(registry)?;
+            registry.with(components).map(|_| ())
+        });
+        self
+    }
+
+    /// Its settings from `variables`, before those of the file: `std::env::vars_os()`, the
+    /// program's own environment. (`std::env::vars()` serves too, but panics where any
+    /// variable, of whatever program, is not in UTF-8.) A setting's variable is
+    /// `ANGZARR_` and its key in upper case, `store.path` as `ANGZARR_STORE_PATH`; an empty
+    /// one is not set. [`Starting::start`] fails with one that its setting does not take,
+    /// and warns of one that names none. A child inherits none that was taken.
+    pub fn env<N: Into<OsString>, V: Into<OsString>>(
+        mut self,
+        variables: impl IntoIterator<Item = (N, V)>,
+    ) -> Starting {
+        let variables = variables.into_iter();
+        let variables = variables.map(|(name, value)| (name.into(), value.into()));
+        self.variables.extend(variables);
         self
     }
 
@@ -179,7 +225,8 @@ impl Starting {
     }
 
     /// Everything else that an application can be told, as `App::builder` names it:
-    /// `.settings(|app| app.max_hops(20))`. Called again, it changes more.
+    /// `.settings(|app| app.max_hops(20))`. What is said here goes before the file and the
+    /// environment. Called again, it changes more.
     pub fn settings(
         mut self,
         change: impl FnOnce(AppBuilder<Arc<SqliteStore>>) -> AppBuilder<Arc<SqliteStore>>
@@ -192,22 +239,42 @@ impl Starting {
     }
 
     /// The application, started, on the tokio runtime that this runs on. What is wrong
-    /// with a component or a setting is told before anything of it runs, and a store that
-    /// cannot be opened as it is.
+    /// with a component or a setting is told before a message is taken or a store is opened,
+    /// and a store that cannot be opened as it is.
     pub async fn start(self) -> Result<App, HostError> {
-        if let Some(refused) = self.refused {
-            let cause = Report::of(&refused);
-            return Err(HostError::Register { cause });
-        }
         let time = self.time.unwrap_or_else(|| Arc::new(TokioTime::new()));
         let spawn = (self.spawn).unwrap_or_else(|| Arc::new(TokioSpawn::current()));
-        let opened = opened(self.file.as_deref(), self.store, &time).await;
-        let opened = opened.map_err(|error| HostError::Store {
-            store: (self.file).map_or("memory".to_string(), |file| file.display().to_string()),
-            cause: Report::of(&KernelError::Store(error)),
-        });
-        let store = Arc::new(SqliteStore::over(opened?));
-        let app = angzarr_embedded_host::App::builder(Arc::clone(&store), self.registry, time);
+        let fs = files();
+        let languages = Languages::builtin();
+        let file = config::File::at(&*fs, self.file.as_deref())?;
+        let (here, components) = match file.lists_components() {
+            // They are registered once those are that run in a child: one may be about
+            // another.
+            true => (InProgram::default(), self.components),
+            false => alone(self.components)?,
+        };
+        let WithVariables {
+            config,
+            taken,
+            strange,
+        } = file.read(&*fs, &self.variables, &here, &languages)?;
+        if !strange.is_empty() {
+            log::variables_strange(&strange);
+        }
+        let sockets = sockets(&self.variables);
+        let host = Host::launcher(config.clone(), sockets, Arc::clone(&fs), Arc::clone(&time));
+        let host = host.without(taken).spawn_on(Arc::clone(&spawn));
+        let host = host.start().await?;
+        let configured =
+            angzarr_embedded_host::App::from_config(&config, &languages, host, components).await?;
+        let store = match opened(&config, self.store, fs, &time).await {
+            Ok(opened) => Arc::new(SqliteStore::over(opened)),
+            Err(refused) => {
+                configured.shutdown().await;
+                return Err(refused);
+            }
+        };
+        let app = configured.stores(Arc::clone(&store), time);
         match (self.settings)(app.spawn_on(spawn)).start().await {
             Ok(app) => Ok(App {
                 app: Arc::new(app),
@@ -223,25 +290,61 @@ impl Starting {
     }
 }
 
-/// The store in `file`, or in memory, opened as `settings` say.
-async fn opened(
-    file: Option<&Path>,
-    mut settings: Settings,
-    time: &Arc<dyn Time>,
-) -> Result<SqliteConnections, StoreError> {
-    let Some(file) = file else {
-        return connect::in_memory(&settings).await;
+/// `components`, all that the application has, and what they are.
+fn alone(components: Components) -> Result<(InProgram, Components), HostError> {
+    let mut registry = Registry::new();
+    components(&mut registry).map_err(|refused| HostError::Register {
+        cause: Report::of(&refused),
+    })?;
+    let here = in_program(registry.catalog());
+    let registered = |to: &mut Registry| {
+        *to = registry;
+        Ok(())
     };
-    let fs = Arc::new(match std::env::current_dir() {
+    Ok((here, Box::new(registered)))
+}
+
+/// The operating system's files, a relative path the working directory's.
+fn files() -> Arc<dyn Fs> {
+    Arc::new(match std::env::current_dir() {
         Ok(cwd) => Os::new(os::host(), &cwd).expect("a working directory is absolute"),
         Err(why) => Os::without_cwd(os::host(), why),
-    });
-    let real = connect::placed(&*fs, file)?;
-    settings.backer.get_or_insert_with(|| Backer {
-        time: Arc::clone(time),
-        fs: Arc::clone(&fs) as Arc<dyn Fs>,
-    });
-    connect::to_write(&real, &settings).await
+    })
+}
+
+/// The folder of the children's sockets, unless the config names one: the runtime
+/// directory of `variables`, where it is short enough.
+fn sockets(variables: &BTreeMap<OsString, OsString>) -> PathBuf {
+    let runtime = variables.get(OsStr::new("XDG_RUNTIME_DIR"));
+    runtime_socket_dir(runtime.map(PathBuf::from)).unwrap_or_else(|| SOCKETS.into())
+}
+
+/// The store that `config` names, opened as `settings` say.
+async fn opened(
+    config: &HostConfig,
+    mut settings: Settings,
+    fs: Arc<dyn Fs>,
+    time: &Arc<dyn Time>,
+) -> Result<SqliteConnections, HostError> {
+    let (store, opened) = match config.store.in_memory {
+        true => ("memory".to_string(), connect::in_memory(&settings).await),
+        false => {
+            let file = &config.store.path;
+            settings.backer.get_or_insert_with(|| Backer {
+                time: Arc::clone(time),
+                fs: Arc::clone(&fs),
+            });
+            let opened = match connect::placed(&*fs, file) {
+                Ok(real) => connect::to_write(&real, &settings).await,
+                Err(error) => Err(error),
+            };
+            (file.display().to_string(), opened)
+        }
+    };
+    opened.map_err(|error| HostError::Store {
+        store,
+        cause: Report::of(&KernelError::Store(error)),
+    })
 }
 
 /// An application that runs. It is cheap to clone, and each clone is the same one: what

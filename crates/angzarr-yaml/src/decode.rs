@@ -117,7 +117,7 @@ impl Expected {
 
     /// The token of an unsigned number that begins at 1, when `text`, which the
     /// type refused, is a 0: that is a number of its width.
-    fn begins_at_one(self, text: &str) -> Option<&'static str> {
+    pub(crate) fn begins_at_one(self, text: &str) -> Option<&'static str> {
         if text.parse::<u128>() != Ok(0) {
             return None;
         }
@@ -196,20 +196,25 @@ impl DecodeError {
     /// The path written out: keys dotted, items bracketed (`a[1].b`); empty
     /// for the root.
     pub fn key_path(&self) -> String {
-        let mut out = String::new();
-        for seg in &self.path {
-            match seg {
-                PathSeg::Key(k) => {
-                    if !out.is_empty() {
-                        out.push('.');
-                    }
-                    out.push_str(k);
-                }
-                PathSeg::Item(i) => out.push_str(&format!("[{i}]")),
-            }
-        }
-        out
+        key_path(&self.path)
     }
+}
+
+/// `path` written out ([`DecodeError::key_path`]).
+pub(crate) fn key_path(path: &[PathSeg]) -> String {
+    let mut out = String::new();
+    for seg in path {
+        match seg {
+            PathSeg::Key(k) => {
+                if !out.is_empty() {
+                    out.push('.');
+                }
+                out.push_str(k);
+            }
+            PathSeg::Item(i) => out.push_str(&format!("[{i}]")),
+        }
+    }
+    out
 }
 
 impl fmt::Display for DecodeError {

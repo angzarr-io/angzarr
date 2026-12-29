@@ -107,6 +107,10 @@
 //!   `supervision.socket_dir`, a component's `dir` and its `launch`'s program)
 //!   counts from the file's own folder ([`HostConfig::in_folder`]).
 //!
+//! - **Variables.** Each key has an environment variable, made of its name, which goes
+//!   before the file ([`HostConfig::from_yaml_and`]): `retry.max_retries` is
+//!   `ANGZARR_RETRY_MAX_RETRIES`. The host hands them in; this crate reads none.
+//!
 //! A component's `kind` is required, with no default: `aggregate` (a
 //! child serves `CommandHandlerService`), `policy` (`PolicyService`), `projector`
 //! (`ProjectorService`) or `upcaster` (an upcaster, naming the aggregate it
@@ -123,6 +127,7 @@ use serde::Deserialize;
 pub use angzarr_yaml;
 
 mod language;
+pub mod variables;
 pub use language::{Language, Languages, Launch, Placement, Unplaced, IN_PROCESS_LANGUAGE};
 
 /// The config's file name, in the application's root.

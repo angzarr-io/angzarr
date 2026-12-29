@@ -1,5 +1,5 @@
 //! The buy-in app run as an application runs: its binary, which
-//! `angzarr_embedded_host::run` starts from its angzarr.yaml with the
+//! `angzarr_app` starts from its angzarr.yaml with the
 //! generated `Components`, prints what happened, one line per fact checked.
 
 use std::path::Path;
@@ -13,7 +13,7 @@ fn run(binary: &str, dir: &Path) -> Output {
         .expect("the app's binary runs")
 }
 
-/// The generated `Components` is what angzarr_embedded_host::run takes: the
+/// The generated `Components` is what `angzarr_app` takes: the
 /// app, run from its angzarr.yaml, handles one command; an aggregate joins
 /// two others, fed by policies with facts and answered by a policy with the
 /// commands that follow its events; a refused command comes back to the
@@ -26,8 +26,8 @@ fn test_the_generated_components_run_an_integration_aggregate_policies_and_refus
 }
 
 /// Why (ruling 637): the `main` that `angzarr scaffold app` writes for an application in
-/// Rust alone, compiled and run: it does what the one with an angzarr.yaml does, and
-/// leaves one file. A second run finds the wallet there as the first left it, so its
+/// Rust alone, compiled and run: with no angzarr.yaml there it does what the one with one
+/// does, and leaves one file. A second run finds the wallet there as the first left it, so its
 /// first line is another.
 #[test]
 fn test_the_main_without_a_config_runs_the_same_application_on_its_file() {
@@ -36,7 +36,7 @@ fn test_the_main_without_a_config_runs_the_same_application_on_its_file() {
     did_it_all(run(binary, dir.path()));
     let left = std::fs::read_dir(dir.path()).unwrap();
     let left: Vec<_> = left.map(|entry| entry.unwrap().file_name()).collect();
-    assert_eq!(left, ["buyin.db"]);
+    assert_eq!(left, ["angzarr.db"]);
     let again = String::from_utf8(run(binary, dir.path()).stdout).unwrap();
     assert!(again.starts_with("wallet balance=170 held=0\n"), "{again}");
 }

@@ -17,7 +17,7 @@ use coded_diagnostic::Report;
 use file_system::Fs;
 
 use crate::app::{App, AppBuilder, Shutdown};
-use crate::config::{exposure, on_retryable, snapshot_policy, HostConfig, Languages};
+use crate::config::{exposure, on_retryable, snapshot_policy, HostConfig, InProgram, Languages};
 use crate::error::HostError;
 use crate::host::{ChildExit, Host};
 use crate::stores::Stores;
@@ -291,6 +291,20 @@ impl Registered {
             policies: new(self.policies, &before.policies),
             projectors: new(self.projectors, &before.projectors),
         }
+    }
+}
+
+/// The components that `catalog` lists, as a config would.
+pub fn in_program(catalog: &Catalog) -> InProgram {
+    use crate::config::ComponentKindConfig as Kind;
+    let registered = Registered::of(catalog);
+    let of = |names: BTreeSet<String>, kind: Kind| names.into_iter().map(move |name| (name, kind));
+    InProgram {
+        components: of(registered.aggregates, Kind::Aggregate)
+            .chain(of(registered.policies, Kind::Policy))
+            .chain(of(registered.projectors, Kind::Projector))
+            .collect(),
+        aggregates: catalog.aggregates().map(str::to_string).collect(),
     }
 }
 

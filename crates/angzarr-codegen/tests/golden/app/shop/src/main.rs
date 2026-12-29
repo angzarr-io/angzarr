@@ -8,11 +8,14 @@ angzarr_embedded::include_generated!();
 
 pub mod default_cart;
 
-/// Starts the application, its events in shop.db, does its [`work`], and stops it,
-/// however that ended. What else can be said of a start is in angzarr_app's documentation.
+/// Starts the application, does its [`work`], and stops it, however that ended. Each
+/// of its settings is a variable's (the database's is `ANGZARR_STORE_PATH`), or
+/// what angzarr.yaml says, if there is one, or the default. What else can be said of
+/// a start is in angzarr_app's documentation.
 #[tokio::main]
 async fn main() -> Result<(), angzarr_app::AppError> {
-    let app = angzarr_app::on_file("shop.db")
+    let app = angzarr_app::on_file("angzarr.yaml")
+        .env(std::env::vars_os())
         .with(Components {
             cart: default_cart::DefaultCart::default(),
         })

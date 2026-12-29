@@ -1,0 +1,153 @@
+//! What is this schema's own: each of its keys has a variable, the page lists them all,
+//! and the components of the program stand in for a list that the file has not.
+
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+
+use super::*;
+use crate::{Expose, StoreConfig};
+
+fn variables(given: &[(&str, &str)]) -> BTreeMap<OsString, OsString> {
+    let owned = given.iter().map(|(name, held)| (name.into(), held.into()));
+    owned.collect()
+}
+
+fn read(
+    text: &str,
+    given: &[(&str, &str)],
+    here: &InProgram,
+) -> Result<(HostConfig, Taken), Unread> {
+    HostConfig::from_yaml_and(text, "angzarr.yaml", &variables(given), here)
+}
+
+/// The settings as the page lists them.
+fn table() -> String {
+    let head = "| In the file | Its variable | Takes |\n|---|---|---|\n".to_string();
+    settings().listed().iter().fold(head, |table, setting| {
+        let (key, variable) = (&setting.key, &setting.variable);
+        let (more, takes) = match setting.takes.as_str() {
+            _ if key.ends_with(".env") => ("_<KEY>", "text, for the variable `<KEY>`".to_string()),
+            "integer-from-0" => ("", "a whole number".to_string()),
+            words if words.contains(',') => ("", format!("`{}`", words.replace(',', "`, `"))),
+            "number" => ("", "a number".to_string()),
+            "list" => ("", "a list".to_string()),
+            "text" => ("", "text".to_string()),
+            other => panic!("the page has no words for {other}"),
+        };
+        format!("{table}| `{key}` | `{variable}{more}` | {takes} |\n")
+    })
+}
+
+/// Why: the page is where an operator looks a variable up. A key that is added to the
+/// schema must be there at once, by its variable, and one that no variable can name
+/// must not be added at all: `settings` panics then.
+#[test]
+fn the_page_lists_the_variable_of_every_setting() {
+    let page = include_str!("../../../docs/embedded/configuration.md");
+    let (_, listed) = page
+        .split_once("holds it to that. -->\n")
+        .expect("the table");
+    assert_eq!(
+        listed.trim(),
+        table().trim(),
+        "write this table:\n{}",
+        table()
+    );
+}
+
+/// Why: these names are the owner's ruling (767), whatever the mapping is made of.
+#[test]
+fn the_names_are_those_that_were_ruled() {
+    let listed = settings().listed();
+    for (key, variable) in [
+        ("retry.max_retries", "ANGZARR_RETRY_MAX_RETRIES"),
+        ("store.snapshots.every", "ANGZARR_STORE_SNAPSHOTS_EVERY"),
+        ("component.<name>.dir", "ANGZARR_COMPONENT_<NAME>_DIR"),
+    ] {
+        let named = listed.iter().find(|s| s.key == key).expect(key);
+        assert_eq!(named.variable, variable);
+    }
+}
+
+/// Why: an application in Rust alone has no file, and must still be able to open one of
+/// its aggregates to the network, or to set how often it is snapshotted, by a variable.
+#[test]
+fn the_programs_own_components_are_listed_where_the_file_lists_none() {
+    let here = InProgram {
+        components: vec![
+            ("gift-card".to_string(), ComponentKindConfig::Aggregate),
+            ("policy-card".to_string(), ComponentKindConfig::Policy),
+        ],
+        aggregates: vec!["card".to_string()],
+    };
+    let given = [
+        ("ANGZARR_COMPONENT_GIFT_CARD_EXPOSE", "ip"),
+        ("ANGZARR_STORE_SNAPSHOTS_AGGREGATE_CARD_EVERY", "7"),
+    ];
+    for text in ["", "component: []\n"] {
+        assert!(!HostConfig::lists_components(text));
+        let (config, taken) = read(text, &given, &here).expect("read");
+        let of = |at: usize| {
+            let entry = &config.components[at];
+            (
+                entry.name.as_str(),
+                entry.kind,
+                entry.language.as_str(),
+                entry.expose,
+            )
+        };
+        let kinds = (ComponentKindConfig::Aggregate, ComponentKindConfig::Policy);
+        assert_eq!(of(0), ("gift-card", kinds.0, "rust", Expose::Ip));
+        assert_eq!(of(1), ("policy-card", kinds.1, "rust", Expose::None));
+        assert_eq!(config.components.len(), 2);
+        assert_eq!(config.store.snapshots.aggregate["card"].every.get(), 7);
+        assert_eq!(taken.unknown(), [""; 0]);
+    }
+}
+
+/// Why: a file that lists its components says which there are; one of the program's that
+/// it forgot must still be missed, as without variables.
+#[test]
+fn a_file_that_lists_components_is_not_added_to() {
+    let here = InProgram {
+        components: vec![("till".to_string(), ComponentKindConfig::Aggregate)],
+        aggregates: Vec::new(),
+    };
+    let text = "schema_version: 7\ncomponent:\n  - {name: cart, kind: aggregate, language: rust}\n";
+    assert!(HostConfig::lists_components(text));
+    let every = ("ANGZARR_STORE_SNAPSHOTS_AGGREGATE_CART_EVERY", "3");
+    let (config, _) = read(text, &[every], &here).expect("read");
+    assert_eq!(config.components.len(), 1);
+    assert_eq!(config.components[0].name, "cart");
+    assert_eq!(config.store.snapshots.aggregate["cart"].every.get(), 3);
+}
+
+/// Why: with nothing given, an application is what the defaults say, and a wrong file is
+/// still told as the file's fault, with its key.
+#[test]
+fn without_variables_the_file_and_the_defaults_are_what_they_are() {
+    let (config, taken) = read("", &[], &InProgram::default()).expect("read");
+    assert_eq!(config, HostConfig::default());
+    assert_eq!(config.store, StoreConfig::default());
+    assert_eq!(taken.set().count(), 0);
+    for text in ["retry:\n  retries: 1\n", "schema_version: 99\n", "a: [\n"] {
+        let refused = read(text, &[], &InProgram::default()).expect_err(text);
+        let alone = HostConfig::from_yaml(text, "angzarr.yaml").expect_err(text);
+        assert_eq!(refused, Unread::File(alone));
+    }
+}
+
+/// Why: a warning that is always there is read by nobody: angzarr's own variables are no
+/// slip. One that only begins like them is.
+#[test]
+fn angzarrs_other_variables_are_not_strange() {
+    let given = [
+        ("ANGZARR_COORDINATOR_ADDRESS_GIFT_CARD", "x"),
+        ("ANGZARR_LOG", "x"),
+        ("ANGZARR_LOGS", "x"),
+        ("ANGZARR_SOCKET", "x"),
+        ("ANGZARR_STORE_FILE", "x"),
+    ];
+    let (_, taken) = read("", &given, &InProgram::default()).expect("read");
+    assert_eq!(strange(&taken), ["ANGZARR_LOGS", "ANGZARR_STORE_FILE"]);
+}

@@ -87,6 +87,8 @@ pub(crate) struct Apps {
     pub(crate) on_tasks: crate::tests::on_tasks::OnTasks,
     /// What a start is to bring by itself.
     pub(crate) after_a_crash: crate::tests::after_a_crash::AfterACrash,
+    /// What the application's settings are read from.
+    pub(crate) configured: crate::tests::configuration::Configured,
     /// The handler that is to be told of a message, by name.
     pub(crate) told: Option<String>,
 }

@@ -182,6 +182,10 @@
 //!   `Killed`. At error under [`CHILD`], naming the component
 //!   ([`COMPONENT`]) and the kill's text (`ext_err_txt`).
 //!
+//! - environment variables that begin as angzarr's do and that name no setting: at warn
+//!   under [`CONFIG`], in one line that has their names (`variables`), and not what they
+//!   hold.
+//!
 //! Each event's fields are named by the constants here, so a subscriber
 //! reads them by name.
 
@@ -230,6 +234,8 @@ pub const BUS: &str = "angzarr_embedded::bus";
 pub const ACTS: &str = "angzarr_embedded::acts";
 /// The target of a host's child that breaks the child protocol.
 pub const CHILD: &str = "angzarr_embedded::child";
+/// The target of what an application's settings were read from.
+pub const CONFIG: &str = "angzarr_embedded::config";
 /// The event handler that tells of it, by name.
 pub const SUBSCRIPTION: &str = "subscription";
 /// The field naming the store a handler is suspended in, as the host names it.
@@ -1088,6 +1094,17 @@ pub fn child_not_serving(component: &str, failure: &dyn Diagnostic) {
         reason = %failure.code(),
         error = %failure,
         "a child's health does not serve its named statuses: it is stopped, and none launched",
+    );
+}
+
+/// Environment `variables` that begin as angzarr's do and that nothing of angzarr's knows,
+/// under [`CONFIG`]: by their names, never with what they hold, which may be a secret.
+pub fn variables_strange(variables: &[String]) {
+    tracing::warn!(
+        target: CONFIG,
+        parent: None,
+        variables = %variables.join(", "),
+        "environment variables that begin as angzarr's do, and that name no setting",
     );
 }
 

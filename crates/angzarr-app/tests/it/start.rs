@@ -32,7 +32,7 @@ fn told(refused: Result<angzarr_app::App, HostError>) -> String {
 #[tokio::test]
 async fn events_are_there_after_a_stop_and_a_new_start() {
     let folder = folder();
-    let file = folder.join("shop.db");
+    let file = folder.join("angzarr.yaml");
     let app = started(on_file(&file)).await;
     deposit(&app, 1, 500).await.unwrap();
     app.stop().await.expect("closed");
@@ -56,12 +56,12 @@ async fn a_stopped_application_takes_nothing_more() {
     assert!(late.contains("ANGZARR_REASON_COMPONENT_STOPPED"), "{late}");
 }
 
-/// Why: nothing prevents a second program on one file, so what it does is known: each
+/// Why: nothing prevents a second program on one database, so what it does is known: each
 /// reads what the other recorded, and neither loses or repeats an event.
 #[tokio::test]
-async fn two_applications_on_one_file_lose_nothing() {
+async fn two_applications_on_one_database_lose_nothing() {
     let folder = folder();
-    let file = folder.join("shop.db");
+    let file = folder.join("angzarr.yaml");
     let (one, two) = (started(on_file(&file)).await, started(on_file(&file)).await);
     deposit(&one, 1, 500).await.unwrap();
     deposit(&two, 2, 30).await.unwrap();
@@ -89,8 +89,9 @@ async fn a_file_that_cannot_be_opened_is_named_with_the_reason() {
         ("nowhere/shop.db", "unable to open database file"),
         ("notes.txt", "file is not a database"),
     ] {
+        let app = on_file(folder.join("angzarr.yaml")).env([("ANGZARR_STORE_PATH", file)]);
         let file = folder.join(file);
-        let refused = on_file(&file).with(components()).start().await;
+        let refused = app.with(components()).start().await;
         let told = told(refused);
         assert!(told.contains(why), "{told}");
         assert!(told.contains(&file.display().to_string()), "{told}");
@@ -102,12 +103,12 @@ async fn a_file_that_cannot_be_opened_is_named_with_the_reason() {
 #[tokio::test]
 async fn a_component_that_does_not_fit_is_refused_by_name_and_no_file_is_made() {
     let folder = folder();
-    let file = folder.join("shop.db");
+    let file = folder.join("angzarr.yaml");
     let wallet = || adapters::Wallet(DefaultWallet::default());
     let twice = on_file(&file).with(wallet()).with(wallet());
     let twice = told(twice.with(components()).start().await);
     assert!(twice.contains("wallet"), "{twice}");
-    assert!(!file.exists());
+    assert!(!folder.join("angzarr.db").exists());
 
     let alone = adapters::BuyInWalletPolicy(DefaultBuyInWalletPolicy);
     let alone = told(on_file(&file).with(wallet()).with(alone).start().await);
@@ -120,7 +121,7 @@ async fn a_component_that_does_not_fit_is_refused_by_name_and_no_file_is_made() 
 #[tokio::test]
 async fn a_component_left_out_loses_nothing_and_is_missed_by_name() {
     let folder = folder();
-    let file = folder.join("shop.db");
+    let file = folder.join("angzarr.yaml");
     let app = started(on_file(&file)).await;
     deposit(&app, 1, 500).await.unwrap();
     app.stop().await.expect("closed");

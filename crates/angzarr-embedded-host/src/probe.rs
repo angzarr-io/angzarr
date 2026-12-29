@@ -362,6 +362,7 @@ fn supervisor(
         time,
         observer: unobserved(),
         metrics: None,
+        withheld: Default::default(),
     })
 }
 

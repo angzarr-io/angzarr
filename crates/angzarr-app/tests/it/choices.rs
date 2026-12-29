@@ -118,7 +118,7 @@ async fn the_store_is_opened_as_its_settings_say() {
         migrate: Migrate::Refuse,
         ..Settings::default()
     };
-    let app = on_file(folder.join("shop.db")).store(settings);
+    let app = on_file(folder.join("angzarr.yaml")).store(settings);
     let refused = app.with(components()).start().await;
     let refused = refused
         .err()
