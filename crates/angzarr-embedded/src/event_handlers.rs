@@ -1,6 +1,6 @@
 //! A store's event handlers, running: each on tasks of its own, woken by what a
 //! save answers waits for it ([`EventHandlers`]). Beside them runs the publisher, where the
-//! host publishes ([`crate::Settings::publish_to`]).
+//! host publishes ([`crate::Settings::publish_to`]), which hears of each save as they do.
 //!
 //! Their events come from outside the process besides, where the host says from where
 //! ([`crate::Settings::fed_by`]): those of another program's aggregates.
@@ -32,17 +32,15 @@ use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use angzarr_bus::event_hub::{
-    self, AnyFeed, Called, Events, Handler, Hub, Parts, Positions, StreamKey,
-};
+use angzarr_bus::event_hub::{self, AnyFeed, Called, Events, Hub, Parts, Positions, StreamKey};
 use angzarr_bus::{Stop, StopHandle};
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::trace::{self, Traces};
 use angzarr_ports::{
-    Backoff, BoxFuture, DeadLetterStore, EventRead, MaybeSend, MaybeSync, Purge, Spawn, Store,
-    Time, TimeLimit, Touched,
+    Backoff, BoxFuture, DeadLetterStore, MaybeSend, MaybeSync, Purge, Spawn, Store, Time,
+    TimeLimit, Touched,
 };
-use angzarr_proto::v1::{reason_args, AngzarrReason, Cover};
+use angzarr_proto::v1::{reason_args, AngzarrReason};
 use angzarr_router::error::CodedError;
 use angzarr_router::Deadline;
 use coded_diagnostic::Report as Cause;
@@ -104,44 +102,30 @@ pub(crate) trait Runs: MaybeSend + MaybeSync {
     fn stop(&self) -> BoxFuture<'static, ()>;
 }
 
-/// A reader of a store's events that a hub runs here.
-pub(crate) trait Runnable: Handler<Answer = Answered> {
-    /// What a call for `stream`'s events below `head` came to where the disk keeps
-    /// them from being saved ([`EventHandler::unsaved`]): pending where nothing of it
-    /// waits for that.
-    fn unsaved<'a>(&'a self, stream: &'a StreamKey, head: u64) -> BoxFuture<'a, Called<Answered>> {
-        let _ = (stream, head);
-        Box::pin(std::future::pending())
-    }
-
-    /// Nobody knows what became of a save on `stream`: it is looked at once that has ended
-    /// ([`EventHandler::unsure`]).
-    fn unsure_of(&self, stream: &Cover) {
-        let _ = stream;
-    }
-}
-
 /// A handler, and the hub that runs it.
-struct Started<H: Runnable> {
-    handler: Arc<H>,
-    hub: Hub<H>,
+struct Started<S: Store + Purge + DeadLetterStore + 'static> {
+    handler: Arc<EventHandler<S>>,
+    hub: Hub<EventHandler<S>>,
 }
 
-impl<H: Runnable> Started<H> {
+impl<S: Store + Purge + DeadLetterStore + 'static> Started<S> {
     /// `called` for `stream`'s events below `head`, of the hub, unless the disk
-    /// keeps them from being saved ([`Runnable::unsaved`]): the hub goes on
+    /// keeps them from being saved ([`EventHandler::unsaved`]): the hub goes on
     /// with them by itself.
     fn answered(&self, (stream, head): (&StreamKey, u64), called: Answering) -> Answering {
         let (handler, stream) = (Arc::clone(&self.handler), stream.clone());
-        let unsaved = async move { Ok(handler.unsaved(&stream, head).await) };
+        let unsaved = async move {
+            let places = INSTANCES.get();
+            Ok(handler.unsaved(&stream, head, places).await)
+        };
         Box::pin(first(called, Box::pin(unsaved)))
     }
 }
 
 /// A handler's hub.
-struct Running<H: Runnable> {
+struct Running<S: Store + Purge + DeadLetterStore + 'static> {
     name: String,
-    hub: Mutex<State<Started<H>>>,
+    hub: Mutex<State<Started<S>>>,
     cutting: StopHandle,
     cut: Stop,
     traces: Arc<dyn Traces>,
@@ -150,20 +134,17 @@ struct Running<H: Runnable> {
 }
 
 /// Where `H` is.
-enum State<H> {
+pub(crate) enum State<H> {
     Runs(H),
     /// Its end, once it is stopped.
     Ends(Shared<BoxFuture<'static, ()>>),
 }
 
-impl<H: Runnable> Running<H> {
+impl<S: Store + Purge + DeadLetterStore + 'static> Running<S> {
     /// `asked` of the hub; `stopped`, once there is none. No future is made
     /// under the lock that borrows the hub.
-    fn hub<T>(&self, asked: impl FnOnce(&Started<H>) -> T, stopped: T) -> T {
-        match &*self.hub.lock().unwrap_or_else(PoisonError::into_inner) {
-            State::Runs(on) => asked(on),
-            State::Ends(_) => stopped,
-        }
+    fn hub<T>(&self, asked: impl FnOnce(&Started<S>) -> T, stopped: T) -> T {
+        asked_of(&self.hub, asked, stopped)
     }
 
     /// What `asked` of the hub answers, asked for what a message brought the trace of,
@@ -181,16 +162,16 @@ impl<H: Runnable> Running<H> {
 }
 
 /// `value`, at once.
-fn now<T: MaybeSend + 'static>(value: T) -> BoxFuture<'static, T> {
+pub(crate) fn now<T: MaybeSend + 'static>(value: T) -> BoxFuture<'static, T> {
     Box::pin(std::future::ready(value))
 }
 
-impl<H: Runnable> Runs for Running<H> {
+impl<S: Store + Purge + DeadLetterStore + 'static> Runs for Running<S> {
     fn told(&self, saved: Touched) {
         if self.woken {
-            let tell = |on: &Started<H>| {
+            let tell = |on: &Started<S>| {
                 if saved.head == 0 {
-                    on.handler.unsure_of(&saved.stream);
+                    (on.handler.unsure()).insert(saved.stream.clone(), Arc::default());
                 }
                 on.hub.told(saved);
             };
@@ -200,7 +181,7 @@ impl<H: Runnable> Runs for Running<H> {
 
     fn call(&self, stream: &StreamKey, head: u64, deadline: Deadline) -> Asked {
         let stopped = Err(self.stopped());
-        let call = |on: &Started<H>| {
+        let call = |on: &Started<S>| {
             let called = self.traced(|| on.hub.call(stream, head, deadline));
             Some(on.answered((stream, head), called))
         };
@@ -213,7 +194,7 @@ impl<H: Runnable> Runs for Running<H> {
     }
 
     fn backfill(&self, stream: &StreamKey, sequence: u64) -> Asked {
-        let call = |on: &Started<H>| {
+        let call = |on: &Started<S>| {
             let called = self.traced(|| on.hub.backfill(stream, sequence));
             Some(on.answered((stream, sequence.saturating_add(1)), called))
         };
@@ -221,7 +202,7 @@ impl<H: Runnable> Runs for Running<H> {
     }
 
     fn put_back(&self, stream: &StreamKey, sequence: u64) -> Asked {
-        let call = |on: &Started<H>| {
+        let call = |on: &Started<S>| {
             let called = self.traced(|| on.hub.put_back(stream, sequence));
             Some(on.answered((stream, sequence.saturating_add(1)), called))
         };
@@ -233,7 +214,7 @@ impl<H: Runnable> Runs for Running<H> {
     }
 
     fn attach(&self, feed: AnyFeed) -> BoxFuture<'static, Result<(), Cause>> {
-        let on = |on: &Started<H>| -> BoxFuture<'static, Result<(), Cause>> {
+        let on = |on: &Started<S>| -> BoxFuture<'static, Result<(), Cause>> {
             Box::pin(on.hub.attach(feed))
         };
         self.hub(on, now(Ok(())))
@@ -252,17 +233,34 @@ impl<H: Runnable> Runs for Running<H> {
     }
 
     fn stop(&self) -> BoxFuture<'static, ()> {
-        let mut state = self.hub.lock().unwrap_or_else(PoisonError::into_inner);
-        let ends = match std::mem::replace(&mut *state, State::Ends(now(()).shared())) {
-            State::Runs(on) => {
-                let ends: BoxFuture<'static, ()> = Box::pin(on.hub.stop());
-                ends.shared()
-            }
-            State::Ends(ends) => ends,
-        };
-        *state = State::Ends(ends.clone());
-        Box::pin(ends)
+        stopped(&self.hub, |on| Box::pin(on.hub.stop()))
     }
+}
+
+/// `asked` of what runs in `state`; `stopped`, once there is none.
+pub(crate) fn asked_of<H, T>(
+    state: &Mutex<State<H>>,
+    asked: impl FnOnce(&H) -> T,
+    stopped: T,
+) -> T {
+    match &*state.lock().unwrap_or_else(PoisonError::into_inner) {
+        State::Runs(on) => asked(on),
+        State::Ends(_) => stopped,
+    }
+}
+
+/// What runs in `state` stopped by `stop`, if it runs yet: its end, as of [`Runs::stop`].
+pub(crate) fn stopped<H>(
+    state: &Mutex<State<H>>,
+    stop: impl FnOnce(H) -> BoxFuture<'static, ()>,
+) -> BoxFuture<'static, ()> {
+    let mut state = state.lock().unwrap_or_else(PoisonError::into_inner);
+    let ends = match std::mem::replace(&mut *state, State::Ends(now(()).shared())) {
+        State::Runs(on) => stop(on).shared(),
+        State::Ends(ends) => ends,
+    };
+    *state = State::Ends(ends.clone());
+    Box::pin(ends)
 }
 
 /// What a store's event handlers run on: the host's.
@@ -278,7 +276,7 @@ pub struct OnTasks<'a> {
     pub told: Telling,
 }
 
-/// What the readers of one store are started with.
+/// What the hearers of one store are started with.
 struct Starting<'a, S> {
     kernel: &'a Kernel,
     on: &'a OnTasks<'a>,
@@ -287,39 +285,50 @@ struct Starting<'a, S> {
     hears: &'a Hears,
 }
 
-impl<S: EventRead + 'static> Starting<'_, S> {
-    /// `handler` begun on a hub of its own as `name`, `positions` its own, and known to
-    /// the kernel by that name. If it is `shared`, a broker brings its events, whether or
-    /// not it can be reached yet.
-    fn begun<H: Runnable>(
-        &self,
-        (name, shared): (String, bool),
-        handler: H,
-        positions: Arc<dyn Positions>,
-    ) -> (String, Arc<dyn Runs>) {
+impl<S: Store + Purge + DeadLetterStore + 'static> Starting<'_, S> {
+    /// `handler` begun on a hub of its own. If a broker brings its events, it knows so
+    /// whether or not that can be reached yet.
+    fn handler(&self, handler: EventHandler<S>) -> (String, Arc<dyn Runs>) {
+        let name = handler.name().to_string();
+        let handler = (handler.paused_by(self.on.conditions.clone()))
+            .telling(Arc::clone(&self.on.told))
+            .waiting(self.on.retry, Arc::clone(&self.time));
         let handler = Arc::new(handler);
         let parts = Parts {
-            positions: (self.hears.positions)(positions),
+            positions: (self.hears.positions)(handler.positions()),
             handler: Arc::clone(&handler),
             events: Arc::clone(&self.events),
             instances: INSTANCES,
             retry: self.on.retry,
         };
+        let sources = self.kernel.registry().sources_of(&name);
+        let shared = (self.kernel.settings().fed().iter()).any(|by| by.shares(&sources));
+        self.begun(name.clone(), |spawn| {
+            let hub = event_hub::start(&name, parts, spawn, Arc::clone(&self.time));
+            if shared {
+                hub.is_a_brokers();
+            }
+            let (cutting, cut) = angzarr_bus::stop();
+            Arc::new(Running {
+                name,
+                hub: Mutex::new(State::Runs(Started { handler, hub })),
+                cutting,
+                cut,
+                traces: Arc::clone(self.kernel.settings().traced_by()),
+                woken: self.hears.woken,
+            })
+        })
+    }
+
+    /// The hearer that `start` starts as `name`, known to the kernel by that name before its
+    /// tasks run: from here on a save finds it, and what was saved before, its start reads.
+    fn begun(
+        &self,
+        name: String,
+        start: impl FnOnce(&dyn Spawn) -> Arc<dyn Runs>,
+    ) -> (String, Arc<dyn Runs>) {
         let begins = Begins::default();
-        let hub = event_hub::start(&name, parts, &begins, Arc::clone(&self.time));
-        if shared {
-            hub.is_a_brokers();
-        }
-        let (cutting, cut) = angzarr_bus::stop();
-        let runs: Arc<dyn Runs> = Arc::new(Running {
-            name: name.clone(),
-            hub: Mutex::new(State::Runs(Started { handler, hub })),
-            cutting,
-            cut,
-            traces: Arc::clone(self.kernel.settings().traced_by()),
-            woken: self.hears.woken,
-        });
-        // From here on a save finds it; what was saved before, its start reads.
+        let runs = start(&begins);
         self.kernel.memory().runs_on_tasks(&name, &runs);
         begins.on(self.on.spawn);
         (name, runs)
@@ -429,16 +438,7 @@ impl EventHandlers {
             hears,
         };
         let handlers = EventHandler::all(kernel, store).into_iter();
-        let handlers = handlers.map(|handler| {
-            let name = handler.name().to_string();
-            let handler = (handler.paused_by(on.conditions.clone()))
-                .telling(Arc::clone(&on.told))
-                .waiting(on.retry, Arc::clone(&starting.time));
-            let positions = handler.positions();
-            let sources = kernel.registry().sources_of(&name);
-            let shared = (kernel.settings().fed().iter()).any(|by| by.shares(&sources));
-            starting.begun((name, shared), handler, positions)
-        });
+        let handlers = handlers.map(|handler| starting.handler(handler));
         let mut running: Vec<_> = handlers.collect();
         let (disconnect, stop) = angzarr_bus::stop();
         let keeping = Keeping {
@@ -453,8 +453,11 @@ impl EventHandlers {
         let disconnected = join_all(connections.collect::<Vec<_>>()).map(drop);
         let disconnected: BoxFuture<'static, ()> = Box::pin(disconnected);
         let disconnected = disconnected.shared();
-        if let Some((publishing, positions)) = Publishing::of(kernel, store, &on.told) {
-            running.push(starting.begun((PUBLISHER.to_string(), false), publishing, positions));
+        if let Some(publishing) = Publishing::of(kernel, store, on) {
+            let time = Arc::clone(&starting.time);
+            running.push(starting.begun(PUBLISHER.to_string(), |spawn| {
+                Arc::new(publishing.runs(spawn, time, hears.woken))
+            }));
         }
         let time = starting.time;
         EventHandlers {

@@ -1,7 +1,7 @@
 //! Why: other processes hear of a commit by the broker alone. What is committed
 //! reaches it once the store has it, each stream in order, however long it is away,
-//! and nobody who writes waits for it. What the publisher's position is worth over a
-//! crash is angzarr-bus's tests'; over a real server, angzarr-bus-nats's.
+//! and nobody who writes waits for it. What it sends when, and what other copies do
+//! meanwhile, is angzarr-bus's tests'; over a real server, angzarr-bus-nats's.
 //!
 //! The clock is tokio's, stopped: it moves only when every task waits.
 
@@ -12,8 +12,7 @@ use std::time::Duration;
 use angzarr_bus::{Outcome, Report};
 use angzarr_ports::faulty::FaultyStore;
 use angzarr_ports::metrics::Recorder;
-use angzarr_ports::BoxFuture;
-use angzarr_proto_transport_distributed::v1::CatchUpOutcome;
+use angzarr_ports::{BoxFuture, EventStore as _};
 use coded_diagnostic::Diagnostic;
 
 use super::PUBLISHER;
@@ -36,6 +35,8 @@ struct Holds {
     taken: Vec<(Cover, EventPage)>,
     /// It refuses so many tries first.
     refuses: usize,
+    /// It never takes the event at this sequence.
+    never: Option<u64>,
     /// It does not answer to an event from this sequence on.
     hangs_from: Option<u64>,
 }
@@ -85,8 +86,9 @@ impl angzarr_bus::Publish for Broker {
             tokio::time::sleep(Duration::from_secs(1)).await;
         }
         let mut holds = self.0.lock().unwrap();
-        if holds.refuses > 0 {
-            holds.refuses -= 1;
+        let never = holds.never == Some(pages[0].plain_sequence());
+        if holds.refuses > 0 || never {
+            holds.refuses = holds.refuses.saturating_sub(1);
             return Err(BrokerDown::at(pages[0].plain_sequence()));
         }
         let taken = pages.iter().map(|page| (stream.clone(), page.clone()));
@@ -147,13 +149,13 @@ async fn nobody_who_writes_waits_for_the_broker_which_has_each_stream_in_order()
 }
 
 /// Why (C-1506, ruling 36): an outage outlasts any count of tries, and an event
-/// given up in it would never reach a handler whose stream has no other. Each failed
-/// try is told and counted, an alert once the quick ones are spent; it is no
-/// failure of the event, so nothing is on the DLQ. The other stream is not held up
-/// by its neighbour's place in the line, and all goes on by itself.
+/// given up in it would never reach a handler whose stream has no other. Each
+/// sweep that left something is told, at the first event refused, an alert once the quick
+/// ones are spent, and each refusal is counted; it is no failure of the event, so nothing
+/// is on the DLQ. All goes on by itself.
 #[tokio::test(start_paused = true)]
 async fn an_outage_is_waited_out_told_and_leaves_no_dead_letter() {
-    let (broker, measured) = (Broker::refusing(5), Arc::new(Recorder::new()));
+    let (broker, measured) = (Broker::refusing(3 * 5), Arc::new(Recorder::new()));
     let world = publishing(&broker, |settings| {
         settings
             .metrics(measured.clone())
@@ -192,13 +194,37 @@ async fn an_outage_is_waited_out_told_and_leaves_no_dead_letter() {
         (of, what)
     });
     assert_eq!(*heard.lock().unwrap(), each.collect::<Vec<_>>());
-    assert_eq!(measured.publish_failures("account", BrokerDown::CODE), 5);
+    assert_eq!(
+        measured.publish_failures("account", BrokerDown::CODE),
+        3 * 5
+    );
 }
 
-/// Why (ruling 442, C-1477): a store that was read for every event published would
+/// Why (C-2479): what is wrong with one event for the broker is not wrong with the next,
+/// and a stream held up behind it would be held up for good. The handlers read what they
+/// miss from here.
+#[tokio::test(start_paused = true)]
+async fn an_event_that_the_broker_refuses_stops_none_after_it() {
+    let broker = Broker::default();
+    broker.0.lock().unwrap().never = Some(1);
+    let world = publishing(&broker, |settings| settings);
+    let handlers = world.running().await;
+    for n in 1..=3 {
+        world.commit(n).await;
+    }
+    let waited = tokio::time::timeout(HOUR, handlers.quiet()).await;
+    assert!(waited.is_err(), "it goes on trying");
+    assert_eq!(broker.sequences_of(&account()), [0, 2]);
+
+    broker.0.lock().unwrap().never = None;
+    handlers.quiet().await;
+    assert_eq!(broker.sequences_of(&account()), [0, 2, 1]);
+}
+
+/// Why (ruling 442, C-1541, C-2474): a store that was read for every event published would
 /// be read as often as it is written. What the publisher was told of comes with its
-/// commit. What a crash left is behind its position: it goes out before the
-/// stream's next event, or as an operator asks, and that alone is read.
+/// save. What a crash left is sent at the next start, on a stream that has no other event
+/// too, and that alone is read.
 #[tokio::test(start_paused = true)]
 async fn the_store_is_read_only_for_what_a_crash_left_unsent() {
     let broker = Broker::refusing(usize::MAX);
@@ -213,37 +239,35 @@ async fn the_store_is_read_only_for_what_a_crash_left_unsent() {
     assert_eq!(
         read.load(Ordering::SeqCst),
         0,
-        "its events came with their commits"
+        "its events came with their saves"
     );
     // The process ends.
     drop(handlers);
     broker.0.lock().unwrap().refuses = 0;
 
     let handlers = world.running_over(&store).await;
-    world.commit(3).await;
     handlers.quiet().await;
-    assert_eq!(broker.sequences_of(&account()), [0, 1, 2]);
+    assert_eq!(broker.sequences_of(&account()), [0, 1]);
     assert_eq!(read.load(Ordering::SeqCst), 1, "the two that were left");
-    assert_eq!(world.position(PUBLISHER), 3);
+    let left = world.store.open_streams(PUBLISHER, None, 1).await;
+    assert_eq!(left, Ok(vec![]), "and are left no more");
 }
 
-/// Why (C-1477): a stream that is never written again has no next event to bring what
-/// a crash left with it, so an operator can ask for it, by the publisher's name.
+/// Why: the publisher keeps no place on a stream that could be behind, and sends what waits
+/// by itself. An operator who asks for it by name is told that it is no event handler.
 #[tokio::test(start_paused = true)]
-async fn an_operator_has_what_a_crash_left_sent() {
+async fn nobody_catches_the_publisher_up() {
     let broker = Broker::default();
     let world = publishing(&broker, |settings| settings);
-    world.commit(1).await;
-    let _handlers = world.running().await;
-    assert_eq!(world.catch_up(PUBLISHER).await, [CatchUpOutcome::CaughtUp]);
-    assert_eq!(broker.sequences_of(&account()), [0]);
-
-    let nowhere = World::new(registry(), |settings| settings);
+    let handlers = world.running().await;
     let every = crate::toys::every_behind();
-    let asked = (nowhere.kernel).catch_up(&*nowhere.store, PUBLISHER, every);
+    let asked = (world.kernel).catch_up(&*world.store, PUBLISHER, every);
     let refused = asked.await.err().map(|refused| refused.to_string());
     let said = "ANGZARR_REASON_COMPONENT_NOT_FOUND component=angzarr.publisher";
     assert_eq!(refused.as_deref(), Some(said));
+    world.commit(1).await;
+    handlers.quiet().await;
+    assert_eq!(world.position(PUBLISHER), 0, "it keeps none");
 }
 
 /// Why: a handler in another process has no upcaster of this store's aggregates, so
@@ -336,8 +360,8 @@ async fn nothing_that_was_deleted_is_sent_after_the_send_under_way() {
     assert_eq!(broker.sequences_of(&stream), [0, 1, 5]);
 }
 
-/// Why: the publisher keeps its positions by a name, as a handler does. A component
-/// of that name would share them, and each would skip what the other had.
+/// Why: what waits for the publisher is kept under a name, as for a handler. A component
+/// of that name would share it, and each would take away what the other had to have.
 #[test]
 fn no_component_can_have_the_publishers_name() {
     struct Taken(View);

@@ -250,7 +250,8 @@ impl<S: Step> Dispatcher<S> {
         if wants {
             self.step.told(&touched);
             self.rounds.told(&touched.stream);
-            self.lanes.notice(touched);
+            let ends_hold = self.step.ends_hold(&touched);
+            self.lanes.notice(touched, ends_hold);
         }
         wants
     }

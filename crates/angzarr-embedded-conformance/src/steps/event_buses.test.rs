@@ -47,15 +47,20 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         Box::pin(async move {
             let events = ["OrderPlaced", "OrderPaid", "OrderShipped"];
             let records = events.map(|event| format!("Record{event}"));
-            let records = records.each_ref().map(|one| ("order-1", one.as_str()));
-            records_each(w, &records).await;
+            let order = w.business("order");
+            records.iter().for_each(|record| order.sent(record));
+            for (before, record) in records.iter().enumerate() {
+                records_each(w, &[("order-1", record)]).await;
+                // A new event is tried at once, and what is told of during a try joins the next.
+                until("it is tried", || tried(w).len() > before);
+            }
         })
     }),
     then(
         r"^an alert is raised at every try to connect that fails, once the few quick ones are spent, and no dead letter is written$",
         |w, _| {
             let quick = w.retry.max_retries as usize;
-            for tries in 1..quick + 4 {
+            for tries in tried(w).len()..quick + 4 {
                 until("the next try failed", || tried(w).len() == tries);
                 w.hosted().clock.advance_ending(A_PAUSE);
             }

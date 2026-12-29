@@ -1,18 +1,20 @@
-//! The publisher, a handler of the hub, over a real nats-server.
+//! The publisher over a real nats-server.
 
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Duration;
 
 use angzarr_bus::coded_diagnostic::Diagnostic;
-use angzarr_bus::event_hub::{positions_of, Publisher};
+use angzarr_bus::event_hub::{Publisher, Publishing, StreamKey};
 use angzarr_bus::Publish;
 use angzarr_bus_nats::{NatsError, NatsTransport, Settings};
-use angzarr_ports::CommitNotify as _;
+use angzarr_ports::{EventStore, Hearer, Touched, Write};
 use angzarr_proto::v1::{Cover, EventMeta, EventPage};
+use angzarr_proto::CodedError;
 use tokio::sync::watch;
 
 use crate::server::NatsServer;
-use crate::world::{failure, ledger, page, soon, Process, World, HELD};
+use crate::world::{every, failure, ledger, page, soon, time, Disk, Tasks, World, HELD, LEDGER};
 
 const PUBLISHER: &str = "publisher";
 
@@ -42,21 +44,67 @@ impl Publish for Counted {
     }
 }
 
-/// The publisher started, told of what is committed to the store; and its failures.
-async fn publishing(world: &World) -> (Process<Publisher<Counted>>, watch::Receiver<Failures>) {
-    let failures = Arc::new(watch::channel(Failures::new()).0);
-    let failed = failures.subscribe();
-    let to = Counted {
-        to: world.transport.clone(),
-        failures,
-    };
-    let positions = positions_of(Arc::clone(&world.store), PUBLISHER);
-    let coded = |error: &dyn Diagnostic| failure(error.code());
-    let publisher = Publisher::new(to, positions, coded);
-    let retry = Duration::from_millis(10);
-    let process = world.run(PUBLISHER, publisher, retry).await;
-    process.told_by(world.store.inner().follow());
-    (process, failed)
+/// One run of a program that has the store and publishes.
+struct Sends {
+    store: Arc<Disk>,
+    publisher: Publisher,
+    tasks: Tasks,
+    failed: watch::Receiver<Failures>,
+}
+
+impl Sends {
+    fn start(world: &World) -> Sends {
+        let failures = Arc::new(watch::channel(Failures::new()).0);
+        let (failed, tasks) = (failures.subscribe(), Tasks::default());
+        let publishing = Publishing {
+            to: Counted {
+                to: world.transport.clone(),
+                failures,
+            },
+            store: Arc::clone(&world.store),
+            instances: NonZeroUsize::new(4).expect("four"),
+            retry: every(Duration::from_millis(10)),
+            coded: |error: &dyn Diagnostic| failure(error.code()),
+            held: Arc::new(|_: &StreamKey, _: Option<u64>, _: &CodedError, _: u32| {}),
+        };
+        let publisher = Publisher::start(PUBLISHER, publishing, &tasks, time());
+        Sends {
+            store: Arc::clone(&world.store),
+            publisher,
+            tasks,
+            failed,
+        }
+    }
+
+    /// `pages`, the next on the stream of `root`, saved here.
+    async fn append(&self, root: u8, pages: &[EventPage]) {
+        let stream = StreamKey::try_from(&ledger(root)).expect("a stream");
+        let hearers = [Hearer {
+            name: PUBLISHER,
+            aggregate: LEDGER,
+        }];
+        let mut write = Write::append(LEDGER, stream.at(), pages[0].plain_sequence(), pages);
+        write.events.as_mut().expect("events").hearers = &hearers;
+        let written = self.store.inner().write(write).await;
+        let written = written.expect("committed");
+        let saved = Touched::wrote(ledger(root), pages);
+        self.publisher.told(written.waiting[0].told(&saved));
+    }
+
+    /// `count` more events on the stream of `root`, saved here.
+    async fn commit(&self, root: u8, count: u64) {
+        let stream = StreamKey::try_from(&ledger(root)).expect("a stream");
+        let head = EventStore::head(self.store.inner(), stream.at()).await;
+        let head = head.expect("read").next_sequence;
+        let pages: Vec<EventPage> = (head..head + count).map(page).collect();
+        self.append(root, &pages).await;
+    }
+
+    /// Once `holds` does of the publishes that failed.
+    async fn fails(&mut self, holds: impl FnMut(&Failures) -> bool) {
+        let failed = soon(self.failed.wait_for(holds)).await;
+        failed.expect("it goes on");
+    }
 }
 
 /// What the server holds, in its order: each message's subject's last token
@@ -82,11 +130,11 @@ async fn held(world: &World, count: u64) -> Vec<String> {
 #[tokio::test]
 async fn what_is_committed_reaches_a_handler_through_the_broker() {
     let world = World::new(Settings::default()).await;
-    let (_publisher, _) = publishing(&world).await;
+    let sends = Sends::start(&world);
     let (_process, _attached) = world.attached(HELD).await;
     for _ in 0..5 {
-        world.commit(1, 2).await;
-        world.commit(2, 1).await;
+        sends.commit(1, 2).await;
+        sends.commit(2, 1).await;
     }
     let seen = world
         .until(|seen| seen.done(1).last() == Some(&10) && seen.done(2).last() == Some(&5))
@@ -95,57 +143,52 @@ async fn what_is_committed_reaches_a_handler_through_the_broker() {
     assert_eq!(seen.books_of(2), (0..5).collect::<Vec<_>>());
 }
 
-/// Why: ruling 36. The server is down for longer than any count of attempts
-/// would allow. Commits go on, and each stream waits in its place. When the server returns
-/// each is published from where it stopped, in order, by itself, and once.
+/// Why (C-1506): ruling 36. The server is down for longer than any count of attempts
+/// would allow. Commits go on, and each event waits in the store. When the server returns
+/// all go out by themselves, each once, and a handler has them in order.
 #[tokio::test]
-async fn a_bare_publisher_resumes_in_order_after_an_outage() {
+async fn all_that_waited_goes_out_after_an_outage() {
     let mut world = World::new(Settings::default()).await;
-    let (_process, mut failed) = publishing(&world).await;
-    world.commit(1, 1).await;
+    let mut sends = Sends::start(&world);
+    sends.commit(1, 1).await;
     let (_handler, _attached) = world.attached(HELD).await;
     world.until(|seen| seen.done(1) == [1]).await;
 
     world.server_dies().await;
-    world.commit(1, 1).await;
-    world.commit(1, 2).await;
-    world.commit(2, 1).await;
-    soon(failed.wait_for(|failures| failures.len() >= 6))
-        .await
-        .expect("it goes on");
-    assert_eq!(world.position_of(PUBLISHER, 1).await, 1);
+    sends.commit(1, 1).await;
+    sends.commit(1, 2).await;
+    sends.commit(2, 1).await;
+    sends.fails(|failures| failures.len() >= 6).await;
 
     world.server_returns().await;
-    world
+    let seen = world
         .until(|seen| seen.done(1).last() == Some(&4) && seen.done(2) == [1])
         .await;
-    let held = held(&world, 5).await;
-    let of =
-        |root: &str| -> Vec<&String> { held.iter().filter(|id| id.starts_with(root)).collect() };
-    assert_eq!(of("01"), ["01:0", "01:1", "01:2", "01:3"]);
-    assert_eq!(of("02"), ["02:0"]);
+    assert_eq!(seen.books_of(1), [0, 1, 2, 3]);
+    soon(sends.publisher.quiet()).await;
+    let mut held = held(&world, 5).await;
+    // A sweep that was under way as the server returned has begun in the middle.
+    held.sort();
+    assert_eq!(held, ["01:0", "01:1", "01:2", "01:3", "02:0"]);
 }
 
-/// Why (C-1477): the process dies in the outage, and what it could not send is
-/// remembered by nobody but its position. The next one publishes it, before the
-/// stream's next event.
+/// Why (C-1541, C-2474): the process dies in the outage, and what it could not send is
+/// remembered by nobody but the store. The next one publishes it as it starts, though the
+/// stream has no further event.
 #[tokio::test]
-async fn what_a_publisher_killed_in_an_outage_owed_goes_out_with_the_next_event() {
+async fn what_a_publisher_killed_in_an_outage_owed_goes_out_at_the_next_start() {
     let mut world = World::new(Settings::default()).await;
-    let (process, mut failed) = publishing(&world).await;
+    let mut sends = Sends::start(&world);
     world.server_dies().await;
-    world.commit(1, 2).await;
-    soon(failed.wait_for(|failures| failures.len() >= 2))
-        .await
-        .expect("it goes on");
-    process.dies().await;
+    sends.commit(1, 2).await;
+    sends.fails(|failures| failures.len() >= 2).await;
+    sends.tasks.die().await;
     world.server_returns().await;
 
-    let (_process, _) = publishing(&world).await;
+    let _sends = Sends::start(&world);
     let (_handler, _attached) = world.attached(HELD).await;
-    world.commit(1, 1).await;
-    let seen = world.until(|seen| seen.done(1).last() == Some(&3)).await;
-    assert_eq!(seen.books_of(1), [0, 1, 2]);
+    let seen = world.until(|seen| seen.done(1).last() == Some(&2)).await;
+    assert_eq!(seen.books_of(1), [0, 1]);
 }
 
 /// Why: there are more streams here than instances, and an attempt that waited
@@ -157,14 +200,13 @@ async fn what_a_publisher_killed_in_an_outage_owed_goes_out_with_the_next_event(
 async fn an_outage_keeps_no_instance_and_every_stream_goes_on_after_it() {
     let hour = Duration::from_secs(3600);
     let mut world = World::answered_within(hour, Settings::default()).await;
-    let (_process, mut failed) = publishing(&world).await;
+    let mut sends = Sends::start(&world);
     world.server_dies().await;
     for root in 1..=60 {
-        world.commit(root, 1).await;
+        sends.commit(root, 1).await;
     }
-    soon(failed.wait_for(|failures| (1..=60).all(|root| failures.contains(&root))))
-        .await
-        .expect("it goes on");
+    let every = |failures: &Failures| (1..=60).all(|root| failures.contains(&root));
+    sends.fails(every).await;
     world.server_returns().await;
 
     let (_handler, _attached) = world.attached(HELD).await;
@@ -174,7 +216,7 @@ async fn an_outage_keeps_no_instance_and_every_stream_goes_on_after_it() {
 }
 
 /// Why: a crash, or a store that takes no write, falls between the server's
-/// answer and the position, and the event is published again. Its id keeps it to
+/// answer and the entry's removal, and the event is published again. Its id keeps it to
 /// one message there.
 #[tokio::test]
 async fn an_event_published_twice_is_one_message() {
@@ -188,8 +230,8 @@ async fn an_event_published_twice_is_one_message() {
 
 /// Why: what a broker carries must not limit what is recorded. An event that is
 /// larger than the server takes is told of without its content, and its handler
-/// reads it from its source, in its place; refused, it would hold up its stream for
-/// ever.
+/// reads it from its source, in its place; refused, it would be sent again
+/// for ever.
 #[tokio::test]
 async fn an_event_larger_than_the_server_takes_is_announced_and_read_from_its_source() {
     let server = NatsServer::set_to("max_payload: 16384\n");
@@ -201,17 +243,17 @@ async fn an_event_larger_than_the_server_takes_is_announced_and_read_from_its_so
         }),
         ..page(1)
     };
-    let (_publisher, _) = publishing(&world).await;
+    let sends = Sends::start(&world);
     let (_handler, _attached) = world.attached(HELD).await;
-    world.append(1, &[page(0)]).await;
-    world.append(1, &[large]).await;
-    world.append(1, &[page(2)]).await;
+    sends.append(1, &[page(0)]).await;
+    sends.append(1, &[large]).await;
+    sends.append(1, &[page(2)]).await;
     let seen = world.until(|seen| seen.done(1) == [1, 2, 3]).await;
     assert_eq!(seen.books_of(1), [0, 1, 2]);
     assert_eq!(held(&world, 3).await, ["01:0", "01:1", "01:2"]);
 }
 
-/// Why: a full stream refuses the new event, which the publisher then holds. To
+/// Why: a full stream refuses the new event, which the publisher then sends again. To
 /// drop an old one in its place would lose what a handler has not read, and
 /// tell nobody.
 #[tokio::test]

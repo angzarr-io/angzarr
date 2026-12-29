@@ -11,8 +11,8 @@
 //!   one that has to wait, and answers a feed's message done once its event is
 //!   handled.
 //! - [`Publish`] puts committed events on a broker, for the feeds of other
-//!   processes; [`event_hub::Publisher`] does so from the store, as a handler
-//!   of the hub.
+//!   processes; [`event_hub::Publisher`] does so with what waits for the broker in a
+//!   store.
 //! - `contract` (feature `contract`) is what the driver of every broker is held to.
 //! - [`Report`] is what a handler's host is told of its failures, [`Lost`]
 //!   which failures are a store lost for good, and [`stop`] the signal that

@@ -9,9 +9,7 @@
 //! It never runs on its own. An event handler catches a stream up when an
 //! event of it arrives: the stream is read from the handler's position
 //! before the new event is handed. This one is for a stream no new event
-//! arrives on: work a crash left owed, a handler added over existing history, or
-//! an event that the publisher ([`crate::PUBLISHER`], named as a handler is) had not
-//! sent when its process ended.
+//! arrives on: work a crash left owed, or a handler added over existing history.
 //!
 //! [`Kernel::catch_up`] hands one named stream, or every stream the handler
 //! is behind on as the call starts, from the handler's position, through the
@@ -50,7 +48,6 @@ use super::*;
 use crate::error::cover_text;
 use crate::event_handlers::Runs;
 use crate::sources::Sources;
-use crate::PUBLISHER;
 use angzarr_ports::trace::Untraced;
 
 /// Why a catch-up was refused, under the spec's keys
@@ -301,9 +298,7 @@ impl Kernel {
     where
         S: EventRead + Processed,
     {
-        if component != PUBLISHER || self.settings().publishes().is_none() {
-            self.handler_named(component)?;
-        }
+        self.handler_named(component)?;
         match scope.ok_or(CatchUpError::RequestInvalid { field: "scope" })? {
             Scope::Stream(cover) => {
                 valid_stream(&cover)?;

@@ -32,8 +32,8 @@ use angzarr_bus_nats::{NatsError, NatsTransport, Settings};
 use angzarr_ports::faulty::FaultyStore;
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{
-    BoxFuture, DeadLetterStore as _, EventStore, FailedEvent, Follower, Letter, LetterFailure,
-    PositionKey, PositionStore, Spawn, StoreError, Timestamp, Why, Write,
+    BoxFuture, DeadLetterStore as _, EventStore, FailedEvent, Letter, LetterFailure, PositionKey,
+    PositionStore, Spawn, StoreError, Timestamp, Why, Write,
 };
 use angzarr_proto::google::rpc::Code;
 use angzarr_proto::v1::{event_page, ComponentKind, Cover, Diagnostic, EventPage, Sequence, Uuid};
@@ -283,13 +283,9 @@ impl World {
         self.publish(root, sequences).await;
     }
 
-    /// Where the handler named `handler` stands on the stream of `root`.
-    pub async fn position_of(&self, handler: &str, root: u8) -> u64 {
-        position(&self.store, handler, &ledger(root)).await
-    }
-
+    /// Where the handler stands on the stream of `root`.
     pub async fn position(&self, root: u8) -> u64 {
-        self.position_of(HANDLER, root).await
+        position(&self.store, HANDLER, &ledger(root)).await
     }
 
     /// The handler's letter on the stream of `root`.
@@ -345,26 +341,16 @@ impl World {
             seen: Arc::clone(&self.seen),
             script: Arc::clone(&self.script),
         };
-        // Fed by the server alone.
-        self.run(HANDLER, handler, retry).await
-    }
-
-    /// The same for any handler.
-    pub async fn run<H: Handler>(&self, name: &str, handler: H, retry: Duration) -> Process<H> {
         let parts = Parts {
             handler: Arc::new(handler),
-            positions: positions_of(Arc::clone(&self.store), name),
+            positions: positions_of(Arc::clone(&self.store), HANDLER),
             events: Arc::new(Events::new(Arc::clone(&self.store))),
             instances: NonZeroUsize::new(4).expect("four"),
-            retry: Backoff {
-                initial: TimeLimit::from(retry).into(),
-                multiplier: 1.0,
-                max: TimeLimit::from(retry).into(),
-                jitter: 0.0,
-            },
+            retry: every(retry),
         };
         let tasks = Arc::new(Tasks::default());
-        let hub = start(name, parts, &*tasks, Arc::new(Clock));
+        // Fed by the server alone.
+        let hub = start(HANDLER, parts, &*tasks, Arc::new(Clock));
         let hub = Arc::new(hub);
         Process { hub, tasks }
     }
@@ -415,6 +401,16 @@ async fn letter(store: &Disk, stream: &Cover) -> Option<Letter> {
     letters.await.expect("read").pop()
 }
 
+/// Again after `delay`, each time.
+pub fn every(delay: Duration) -> Backoff {
+    Backoff {
+        initial: TimeLimit::from(delay).into(),
+        multiplier: 1.0,
+        max: TimeLimit::from(delay).into(),
+        jitter: 0.0,
+    }
+}
+
 /// How an attachment ended, once it has.
 pub type Attached = oneshot::Receiver<Result<(), NatsError>>;
 
@@ -431,20 +427,6 @@ pub struct Process<H: Handler> {
 }
 
 impl<H: Handler> Process<H> {
-    /// The hub told of each of `commits` as it lands, as by whoever saved it.
-    pub fn told_by(&self, mut commits: Follower) {
-        let hub = Arc::downgrade(&self.hub);
-        self.tasks.spawn(Box::pin(async move {
-            loop {
-                let saved = commits.next().await;
-                let Some(hub) = hub.upgrade() else {
-                    return;
-                };
-                saved.into_iter().for_each(|one| hub.told(one));
-            }
-        }));
-    }
-
     /// `feed` attached to the hub.
     pub fn attach<F>(&self, feed: F) -> Attached
     where
@@ -460,16 +442,21 @@ impl<H: Handler> Process<H> {
 
     /// The process dies: every task is dropped where it is.
     pub async fn dies(self) {
-        let mut tasks = std::mem::take(&mut *self.tasks.lock());
-        tasks.shutdown().await;
+        self.tasks.die().await;
     }
 }
 
 /// A process's tasks.
 #[derive(Default)]
-struct Tasks(Mutex<JoinSet<()>>);
+pub struct Tasks(Mutex<JoinSet<()>>);
 
 impl Tasks {
+    /// Each is dropped where it is.
+    pub async fn die(&self) {
+        let mut tasks = std::mem::take(&mut *self.lock());
+        tasks.shutdown().await;
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, JoinSet<()>> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -486,7 +473,7 @@ pub fn time() -> Arc<dyn Time> {
     Arc::new(Clock)
 }
 
-struct Clock;
+pub struct Clock;
 
 impl Time for Clock {
     fn sleep(&self, after: Duration) -> BoxFuture<'_, ()> {

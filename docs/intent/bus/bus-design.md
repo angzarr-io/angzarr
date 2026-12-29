@@ -22,7 +22,7 @@ rules are in the feature files, as `@BUS-...`. What `[proposed]`, `[open]`, `[in
 | **Behind** | Said of a handler whose position is not at the end of a stream, whatever the reason. |
 | **DLQ** | Short for [dead letter queue](../../prior-art.md#dead-letter-queue). Where the bus puts what a handler failed on, for whoever watches. |
 | **Dead letter** | One entry in the DLQ: the event that failed, with the cause. |
-| **Outbox** | A small table beside the events. An entry in it says that one handler, or the broker *(planned)*, has not had that event yet ([transactional outbox](../../prior-art.md#transactional-outbox)). |
+| **Outbox** | A small table beside the events. An entry in it says that one handler, or the broker, has not had that event yet ([transactional outbox](../../prior-art.md#transactional-outbox)). |
 
 ## How it works
 
@@ -307,11 +307,9 @@ Between processes it is the same, and no broker is part of it.
 passes it on when what this copy is at is done `[proposed]`. On everything else the bus works on for the time the platform allows, and then cuts off what still runs.
 
 **What they cut off goes on by itself**: at the program's next start, or with the stream's next event if that
-comes first. Nobody has to ask for it, and no further event is needed. That holds for handlers, for what is sent to a broker *(planned)*, for alarms, and for a delete or an end.
+comes first. Nobody has to ask for it, and no further event is needed. That holds for handlers, for what is sent to a broker, for alarms, and for a delete or an end.
 
 ### The outbox
-*Built for the program's own handlers. The broker as a hearer is planned, and so are its entries.*
-
 **One entry for each event and each hearer.** A **hearer** is a handler of this program that follows the aggregate, or the broker that its events go to, if there is one. An entry says: this hearer has not had this event yet. It is saved in the
 same write as the event (Store), and copies nothing of it. So whoever sent the command is answered once events and entries are saved. No handler is waited for unless he names it, and no broker: one that is away stops no command.
 
@@ -356,9 +354,13 @@ any others, a reactor's verdict first.
 - Meanwhile the program takes calls. Between streams there is no order, as everywhere. If the entries cannot be read, that is tried again, as whenever the store is away.
 - Whoever asks whether the program is at rest is answered only when the start's streams had their turn. A store that is opened later has its entries read then `[proposed]`.
 
-**Sending to a broker** *(planned)*. An event that the broker did not take stops none after it. Its entry stays, and it is sent again: after a pause while the program runs, else at the next start or with the
-stream's next event. A handler that was brought event 6 before 5 finds the gap, reads 5 from the source, and passes over 5 when that comes. So each handler has the order, though the broker may not. While the broker is
+**Sending to a broker**. An event that the broker did not take stops none after it. Its entry stays, and it is sent again: after a pause while the program runs, at once when the stream has a new event, else at the next
+start or by another copy. A handler that was brought event 6 before 5 finds the gap, reads 5 from the source, and passes over 5 when that comes. So each handler has the order, though the broker may not. While the broker is
 away, a sweep ends after 64 events of which it took none `[proposed]`.
+
+**What a copy left that is gone for good**, on a stream with no further event, another copy sends. Every 10 seconds each copy looks which streams have
+something waiting for the broker, the first 256 of them `[proposed]`. It takes up those whose lowest waiting event is the one it saw at the look before, in an order drawn by chance. It leaves alone what it is sending or waits to send
+again itself, and what another copy makes progress on. While the broker is away it forgets what it saw.
 
 **An event may be sent twice**: if the program ends after the broker took it and before the entry is gone, or if two copies send what waits on one stream at the same moment. Each handler passes over the second by its position.
 [NATS](../../prior-art.md#nats) drops a repeat itself within its window; RabbitMQ does not. A broker that is new to a store is sent only what is recorded from then on; handlers read what is older from the source.
@@ -379,7 +381,7 @@ so no start tells a handler of the other. Several copies need a store server
 - **The release that brings the outbox** begins with an empty one. What was cut off before, or waited for a suspended handler, takes one backfill of every handler.
 - **A backfill that was cut off** is not gone on with. The operator asks again.
 - **What a broker dropped** because of its age or amount is not sent again.
-- **A copy that is gone for good:** what it left on a quiet stream waits until any copy starts.
+- **A copy that is gone for good:** what it left for a handler on a quiet stream waits until any copy starts. What it left for the broker does not.
 
 The costs: an entry for each event and hearer, so a little more work for each write; and a handler that is suspended for long gathers one for each event, which each start reads.
 
@@ -400,11 +402,9 @@ every failed one raises an alert.
 within the limits of age and amount that the platform sets. [NATS](../../prior-art.md#nats) and RabbitMQ are the first; others are added
 as they are needed, and each passes the same shared tests.
 
-**How events reach a broker.** The process that has the store runs a *publisher* beside its handlers: one more reader of every stream, with a
-position in each, which says what the broker has. It is told of each commit as they are, with its events, so no call waits for the
-broker and the event store is read only for a gap. While the broker is away it tries on, and gives nothing up: every event is sent in its stream's
-order once the broker is back. After a crash or a stop what was not sent goes out with the stream's next event, or as an operator has the publisher
-backfilled, by its name, `angzarr.publisher` `[proposed]`. An event sent before the position was saved is sent again, and dropped by the broker or by the handler's position.
+**How events reach a broker.** The process that has the store runs a *publisher* beside its handlers. It is one more hearer of every stream, by
+the name `angzarr.publisher` `[proposed]`, and keeps no position: what the broker has not got yet is in the outbox. It is told of each commit as they are, with its events, so no call waits for the
+broker, and the event store is read only for what an earlier run or another copy left. While the broker is away it tries on, and gives nothing up. How it sends, and what follows a crash, is said under *The outbox*. An operator cannot backfill it, and need not.
 Of a stream that is deleted, only an event already on its way still goes out, and then the delete.
 The event is sent in its current form. One that cannot be brought to it, or that is larger than the broker takes, is announced without its
 content, and its handler reads it from the event store. If the process that has the store cannot translate it for the handler either, that is

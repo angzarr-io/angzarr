@@ -6,11 +6,10 @@ use angzarr_ports::{MaybeSend, MaybeSync};
 use angzarr_proto::v1::{Cover, EventPage};
 
 /// Puts committed events on the live feed other processes hear of a commit
-/// by. A [`Publisher`](crate::event_hub::Publisher) that follows the store calls
+/// by. A [`Publisher`](crate::event_hub::Publisher) that is told of the saves calls
 /// it, never the step that commits. A commit is in the store before it is
-/// published, so a publish that fails, or never happens (a crash between the
-/// two), loses nothing: a handler reaches the event from the store when a later
-/// one of its stream arrives.
+/// published, with an entry that says so until the broker has it, so a publish that fails,
+/// or never happens (a crash between the two), loses nothing: it is made again.
 ///
 /// **An event announced.** A page may have a sequence and no content
 /// ([`EventPage::announced`]): it says that the event is there, and its driver

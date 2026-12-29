@@ -1,115 +1,169 @@
-//! [`Publisher`]: the handler that puts a store's events on a broker.
+//! [`Publisher`]: what puts a store's events on a broker, for the handlers of other
+//! programs.
+//!
+//! To the store the broker is one more hearer of its events: each has an entry until the
+//! broker has it ([`EventStore::write`]). A save answers which wait ([`Written::waiting`]),
+//! and the publisher is told of them ([`Publisher::told`]). It keeps no position, for the
+//! entries say more.
+//!
+//! - **A sweep** sends what waits on one stream, lowest first, at most 64 events in a turn, and
+//!   removes the entries of those that the broker took, and of no other. The events come
+//!   along with the save that wrote them, so only older ones are read.
+//! - **An event that the broker does not take** stops none after it. Its entry stays, and the
+//!   stream is swept again after a pause on the host's curve, or at once when it is
+//!   told of a new event. So a later one may be on the broker first: a handler reads what it
+//!   misses from its source.
+//! - **While the broker is away** a sweep ends after a page of which it took nothing. Nothing is
+//!   given up, and there is no dead letter. A [`Publish`] whose broker is known to be away
+//!   fails at once: one that waits keeps its instance, and every stream behind it.
+//! - **At a start** it sends what the store has for it ([`Opener`]).
+//! - **Several copies** send without a lock. An event can be sent twice: by two copies, or
+//!   again after a crash between the broker's answer and the removal. Its receivers drop it by
+//!   their positions. What a copy leaves that is gone for good, another takes up
+//!   ([`second_look`]).
+//! - **What was deleted here is not sent**: it is looked at before each send, so only the
+//!   one under way as the delete is told still goes out. The delete follows it. An event that
+//!   was read before another copy deleted its stream may go out after the delete.
+//! - **With its trace.** The [`Publish`] finds the trace that the event was recorded in
+//!   beside its call ([`taken`](angzarr_ports::trace::taken)), to go beside the message.
+//!
+//! [`Written::waiting`]: angzarr_ports::Written::waiting
 
-use std::pin::pin;
+mod mail;
+mod second_look;
+mod sweep;
+
+use std::convert::Infallible;
+use std::future::Future;
+use std::num::NonZeroUsize;
 use std::sync::Arc;
 
-use angzarr_ports::trace::brought;
-use angzarr_ports::{BoxFuture, StoreError};
-use angzarr_proto::v1::Cover;
+use angzarr_ports::{Backoff, EventStore, MaybeSend, Spawn, Time, Touched};
 use angzarr_proto::CodedError;
 use coded_diagnostic::Diagnostic;
+use futures_channel::oneshot;
 
-use super::{Book, Handled, Handler, Positions, StreamKey};
-use crate::Publish;
+use super::opening::Opener;
+use super::{LetGo, StreamKey};
+use crate::component::{self, Limits, Running};
+use crate::{Publish, RetryPolicy, StopHandle};
+use second_look::SecondLook;
+use sweep::Sweeper;
 
-/// Publishes every stream of a store through a [`Publish`], as a handler of
-/// the hub like any other: told of what is saved there, with a position on
-/// each stream, the last event the broker has.
-///
-/// - **In order.** An event is sent once the broker has the one before it.
-/// - **It never gives up** and leaves no dead letter. While the broker is away the
-///   stream is held and tried again on the hub's curve, and it goes on at its
-///   position, with no further call. A stop or a crash meanwhile leaves the
-///   event to its stream's next one, or to a person. So a [`Publish`] whose
-///   broker is known to be away fails at once: one that waits keeps its
-///   instance, and every stream behind it goes untried for as long.
-/// - **An event can be sent twice**: a crash, or a store that takes no write,
-///   between the broker's answer and the position. Its receivers drop it by
-///   their positions.
-/// - **What was deleted is not sent**: it is looked at before each send, so only the
-///   one under way as the delete is told still goes out. The delete follows it.
-/// - **With its trace.** The [`Publish`] finds the trace that the event was recorded in
-///   beside its call ([`taken`](angzarr_ports::trace::taken)), to go beside the message.
-pub struct Publisher<B> {
-    to: B,
-    positions: Arc<dyn Positions>,
-    coded: fn(&dyn Diagnostic) -> CodedError,
+/// Told once for each sweep that left something, for the host: the stream, the first event
+/// that the broker did not take (none, where the store failed), why, and how many
+/// sweeps of the stream failed in a row, this one included.
+pub type Held = Arc<dyn Fn(&StreamKey, Option<u64>, &CodedError, u32) + Send + Sync>;
+
+/// What a publisher is made of.
+pub struct Publishing<B, S> {
+    /// What takes the events.
+    pub to: B,
+    /// Where they are, with the entries.
+    pub store: Arc<S>,
+    /// How many streams it sweeps at once.
+    pub instances: NonZeroUsize,
+    /// The delays between the sweeps of a stream that has something left. They never end.
+    pub retry: Backoff,
+    /// How this runtime codes a failure, the broker's and the store's.
+    pub coded: fn(&dyn Diagnostic) -> CodedError,
+    pub held: Held,
 }
 
-impl<B> Publisher<B> {
-    /// Publishing through `to`. `positions` are its own, the same its hub is
-    /// given ([`Parts::positions`](super::Parts::positions)). `coded` is how
-    /// this runtime codes a failure, the broker's and the store's.
-    pub fn new(
-        to: B,
-        positions: Arc<dyn Positions>,
-        coded: fn(&dyn Diagnostic) -> CodedError,
-    ) -> Publisher<B> {
+/// A started publisher. See the module. Dropped, it stops: the steps running finish.
+pub struct Publisher {
+    running: Running<Infallible, Infallible>,
+    /// Ends the start and the second look, at a stop and when this is dropped.
+    tasks: LetGo,
+    ended: [oneshot::Receiver<()>; 2],
+}
+
+impl Publisher {
+    /// Start the one that hears of events as `name`: its tasks go to `spawn` now, and none
+    /// after; its delays pass on `time`. It sends what waits for it, and what it is told of
+    /// from here on.
+    pub fn start<B, S>(
+        name: &str,
+        publishing: Publishing<B, S>,
+        spawn: &dyn Spawn,
+        time: Arc<dyn Time>,
+    ) -> Publisher
+    where
+        B: Publish + 'static,
+        B::Error: Diagnostic,
+        S: EventStore + 'static,
+    {
+        let limits = Limits {
+            instances: publishing.instances,
+            // Nobody calls it.
+            waiting: 0,
+        };
+        let retry = RetryPolicy {
+            backoff: publishing.retry,
+        };
+        let sweeper = Arc::new(Sweeper::new(name, publishing, Arc::clone(&time)));
+        let running = component::start(name, Arc::clone(&sweeper), limits, spawn, time.clone());
+        let (stop, stopped) = crate::stop();
+        let opener = Opener {
+            waits: Arc::clone(&sweeper),
+            retry,
+            time: Arc::clone(&time),
+            opening: running.opening(),
+        };
+        let (opens, opened) = opener.run(stopped.clone());
+        spawn.spawn(Box::pin(opens));
+        let second_look = SecondLook {
+            sweeper,
+            time,
+            notices: running.notices(),
+        };
+        let (looks, looked) = second_look.run(stopped);
+        spawn.spawn(Box::pin(looks));
         Publisher {
-            to,
-            positions,
-            coded,
+            running,
+            tasks: LetGo(stop),
+            ended: [opened, looked],
         }
     }
-}
 
-impl<B> Handler for Publisher<B>
-where
-    B: Publish + 'static,
-    B::Error: Diagnostic,
-{
-    type Answer = ();
-
-    fn wants(&self, _: &Cover) -> bool {
-        true
+    /// A save on a stream left something for the broker there ([`Waiting::told`]). Nothing,
+    /// once it stops: the store keeps it for the next start.
+    ///
+    /// [`Waiting::told`]: angzarr_ports::Waiting::told
+    pub fn told(&self, saved: Touched) {
+        let _ = self.running.notices().tell(saved);
     }
 
-    fn takes_books(&self) -> bool {
-        true
+    /// Wait until each stream that waited at the start had its turn, and nothing is left to
+    /// send. A stream that has something left is waited for as long as its sweeps fail, as of
+    /// [`Hub::quiet`](super::Hub::quiet), whose number this answers.
+    pub fn quiet(&self) -> impl Future<Output = u64> + MaybeSend + 'static {
+        self.running.quiet()
     }
 
-    fn paused<'a>(&'a self, _: &'a StreamKey) -> BoxFuture<'a, Result<bool, StoreError>> {
-        Box::pin(std::future::ready(Ok(false)))
+    /// What cuts off the steps that run, for a host whose time for the stop is up: what they
+    /// were sending keeps its entries.
+    pub fn cut(&self) -> StopHandle {
+        self.running.cut()
     }
 
-    /// One event after another: what the broker took before one it refused is
-    /// kept by the position, and is not sent again with each attempt at that
-    /// one.
-    fn handle(&self, book: Book) -> BoxFuture<'_, Handled> {
-        Box::pin(async move {
-            let stream = book.stream.cover();
-            let mut next = book.next();
-            for (sent, page) in book.pages.iter().enumerate() {
-                if book.is_deleted() {
-                    return Handled::Moved;
-                }
-                let trace = book.trace(page.plain_sequence()).cloned().map(Arc::new);
-                let published = pin!(self.to.publish(stream, std::slice::from_ref(page)));
-                match brought(trace, published).await {
-                    Ok(()) => {}
-                    Err(error) if sent == 0 => return Handled::Away((self.coded)(&error), 1),
-                    // The next turn begins with this one, and says why.
-                    Err(_) => {
-                        next = page.plain_sequence();
-                        break;
-                    }
-                }
+    /// Stop it: a sweep's turn that runs finishes, and no other begins. The future ends with
+    /// the tasks.
+    pub fn stop(self) -> impl Future<Output = ()> + MaybeSend + 'static {
+        let Publisher {
+            running,
+            tasks,
+            ended,
+        } = self;
+        drop(tasks);
+        let stopped = running.stop();
+        async move {
+            stopped.await;
+            for ended in ended {
+                // However it ended: dropped, it has let go of the store as well.
+                let _ = ended.await;
             }
-            let Some(mark) = book.mark(next) else {
-                return Handled::Moved;
-            };
-            match self.positions.save(&[mark]).await {
-                Ok(()) => Handled::To { next, answer: () },
-                Err(error) => match error.first() {
-                    StoreError::PositionMoved { .. } => Handled::Moved,
-                    _ => Handled::Away(self.coded(&error), 1),
-                },
-            }
-        })
-    }
-
-    fn coded(&self, error: &StoreError) -> CodedError {
-        (self.coded)(error)
+        }
     }
 }
 

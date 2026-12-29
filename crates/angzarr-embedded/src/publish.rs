@@ -1,23 +1,20 @@
 //! Publishing: a store's events put on a broker, for the handlers of other
 //! processes ([`Settings::publish_to`](crate::Settings::publish_to)).
 //!
-//! The publisher is one more reader of the store, run beside its event handlers
-//! as they are ([`EventHandlers`](crate::EventHandlers)): told by the commits, on
-//! tasks of its own. A call's step ends with its write and never waits for the
-//! broker. It keeps one position for each stream, under the name [`PUBLISHER`],
-//! in the store that holds the events: the last one that the broker has. The
-//! events come to it with their commits; the store is read only for those before
-//! the position's next that nobody told it of, after a crash, a stop or a long outage.
+//! The publisher runs beside the store's event handlers
+//! ([`EventHandlers`](crate::EventHandlers)), on tasks of its own. To the store it is one more
+//! hearer of every event saved here, by the name [`PUBLISHER`]: an event waits for it until
+//! the broker has it. A call's step ends with its write and never waits for the broker. The
+//! events come to the publisher with their saves; the store is read only for those that a crash,
+//! a stop or another copy of the application left ([`Publisher`]). Who may reach the broker with
+//! what, and in what order, is said there.
 //!
-//! - **While the broker is away** it goes on trying, each stream at its place, and
-//!   sends what waited in order once the broker is back. It gives nothing up,
-//!   and leaves no dead letter. The host is told of each failed try, with an
-//!   alert once the few quick ones are spent, and the metrics count each one that the
+//! - **While the broker is away**, or does not take an event, it goes on trying. It gives nothing
+//!   up, and leaves no dead letter. The host is told of each try of a stream that left something,
+//!   with an alert once the few quick ones are spent, and the metrics count each event that the
 //!   broker refused ([`Metrics::publish_failed`]).
-//! - **What a crash or a stop left** is sent with its stream's next event, or as an operator
-//!   catches the publisher up ([`Kernel::catch_up`](crate::Kernel::catch_up) of
-//!   [`PUBLISHER`]). An event whose position was not saved is sent again: a
-//!   handler drops what its own position covers.
+//! - **What a crash or a stop left** is sent at the next start, or by another copy that runs.
+//!   Nobody catches the publisher up: it has no place on a stream that could be behind.
 //! - **In its present form.** An old event is upcast first, for its handler
 //!   elsewhere has no upcaster of this store's aggregates. One that cannot be is
 //!   announced without its content ([`angzarr_bus::Publish`]): its handler reads it
@@ -26,25 +23,24 @@
 //! [`Metrics::publish_failed`]: angzarr_ports::metrics::Metrics::publish_failed
 
 use std::borrow::Cow;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
-use angzarr_bus::event_hub::{
-    positions_of, Book, Handled, Handler, Positions, Publisher, StreamKey,
-};
-use angzarr_bus::Publish;
+use angzarr_bus::event_hub::{self, AnyFeed, Publisher, StreamKey};
+use angzarr_bus::{Publish, StopHandle};
 use angzarr_ports::trace::{brought, taken};
-use angzarr_ports::{BoxFuture, EventStore, MaybeSend, MaybeSync, PositionStore, StoreError};
+use angzarr_ports::{BoxFuture, EventStore, MaybeSend, MaybeSync, Spawn, Time, Touched};
 use angzarr_router::error::{Code, CodedError};
+use angzarr_router::Deadline;
 use coded_diagnostic::{Diagnostic, Report};
 
-use crate::event_handler::{coded, held, Answered, Telling};
-use crate::event_handlers::Runnable;
+use crate::event_handler::held;
+use crate::event_handlers::{asked_of, now, stopped, Asked, OnTasks, Runs, State, INSTANCES};
 use crate::handle::Kernel;
 use crate::v1::{Cover, EventPage};
-use crate::{DiagnosticToWire as _, KernelError};
+use crate::DiagnosticToWire as _;
 
-/// The name that the publisher's positions are kept under, that its reports give,
-/// and that an operator catches it up by. No component can have it.
+/// The name by which events wait for the publisher in a store, and that its reports give. No
+/// component can have it.
 pub const PUBLISHER: &str = "angzarr.publisher";
 
 /// A broker's error as [`Publishes`] answers it, erased: its code and args
@@ -124,89 +120,88 @@ impl Publish for Outlet {
     }
 }
 
-/// The publisher as a hub of an application runs it: [`Publisher`], what holds a
-/// stream told to the host.
-pub(crate) struct Publishing {
-    publisher: Publisher<Outlet>,
-    kernel: Kernel,
-    told: Telling,
-}
+/// The publisher, not started yet.
+pub(crate) struct Publishing<S>(event_hub::Publishing<Outlet, S>);
 
-impl Publishing {
-    /// `kernel`'s publisher of what `store` holds, and its positions there; none, where
-    /// the host publishes nowhere.
-    pub(crate) fn of<S: EventStore + PositionStore + 'static>(
-        kernel: &Kernel,
-        store: &Arc<S>,
-        told: &Telling,
-    ) -> Option<(Publishing, Arc<dyn Positions>)> {
+impl<S: EventStore + 'static> Publishing<S> {
+    /// `kernel`'s publisher of what is saved in `store`; none, where the host publishes
+    /// nowhere.
+    pub(crate) fn of(kernel: &Kernel, store: &Arc<S>, on: &OnTasks<'_>) -> Option<Publishing<S>> {
         let to = Arc::clone(kernel.settings().publishes()?);
-        let kernel = kernel.clone();
-        let outlet = Outlet {
-            kernel: kernel.clone(),
-            to,
+        let (told, quick) = (Arc::clone(&on.told), kernel.retryable().max_retries);
+        let left = move |stream: &StreamKey, at: Option<u64>, error: &CodedError, failures: u32| {
+            let failed = held(PUBLISHER, (stream, at), error, failures > quick);
+            told(&angzarr_bus::Report::Failed(&failed));
         };
-        let positions = positions_of(Arc::clone(store), PUBLISHER);
-        let away = |error: &dyn Diagnostic| {
-            CodedError::from_diagnostic(Code::Unavailable, &error.to_wire())
-        };
-        let publishing = Publishing {
-            publisher: Publisher::new(outlet, Arc::clone(&positions), away),
-            kernel,
-            told: Arc::clone(told),
-        };
-        Some((publishing, positions))
+        Some(Publishing(event_hub::Publishing {
+            to: Outlet {
+                kernel: kernel.clone(),
+                to,
+            },
+            store: Arc::clone(store),
+            instances: INSTANCES,
+            retry: on.retry,
+            coded: |error| CodedError::from_diagnostic(Code::Unavailable, &error.to_wire()),
+            held: Arc::new(left),
+        }))
+    }
+
+    /// Started: its tasks go to `spawn`. It hears of each save here if it is `woken`.
+    pub(crate) fn runs(self, spawn: &dyn Spawn, time: Arc<dyn Time>, woken: bool) -> Sending {
+        let publisher = Publisher::start(PUBLISHER, self.0, spawn, time);
+        Sending {
+            publisher: Mutex::new(State::Runs(publisher)),
+            woken,
+        }
     }
 }
 
-impl Handler for Publishing {
-    type Answer = Answered;
-
-    fn wants(&self, stream: &Cover) -> bool {
-        self.publisher.wants(stream)
-    }
-
-    fn takes_books(&self) -> bool {
-        self.publisher.takes_books()
-    }
-
-    fn traces(&self) -> bool {
-        self.kernel.settings().traced_by().is_on()
-    }
-
-    fn paused<'a>(&'a self, stream: &'a StreamKey) -> BoxFuture<'a, Result<bool, StoreError>> {
-        self.publisher.paused(stream)
-    }
-
-    fn handle(&self, book: Book) -> BoxFuture<'_, Handled<Answered>> {
-        Box::pin(async move {
-            match self.publisher.handle(book).await {
-                Handled::To { next, answer: () } => Handled::To {
-                    next,
-                    answer: Answered::Nothing,
-                },
-                Handled::Moved => Handled::Moved,
-                Handled::Away(error, tries) => Handled::Away(error, tries),
-                Handled::Elsewhere(error, left) => Handled::Elsewhere(error, left),
-                Handled::Stopped(error) => Handled::Stopped(error),
-            }
-        })
-    }
-
-    fn held(&self, stream: &StreamKey, next: Option<u64>, error: &CodedError, failures: u32) {
-        let alert = failures > self.kernel.retryable().max_retries;
-        let failed = held(PUBLISHER, (stream, next), error, alert);
-        (self.told)(&angzarr_bus::Report::Failed(&failed));
-    }
-
-    fn coded(&self, error: &StoreError) -> CodedError {
-        coded(&KernelError::Store(error.clone()))
-    }
+/// The publisher, running or stopped, as the kernel reaches it: it is told of saves, and asked
+/// for no event.
+pub(crate) struct Sending {
+    publisher: Mutex<State<Publisher>>,
+    woken: bool,
 }
 
-/// It writes nothing but its position, after the broker has the event: while the
-/// disk is full it tries again as for a broker that is away.
-impl Runnable for Publishing {}
+impl Runs for Sending {
+    fn told(&self, saved: Touched) {
+        if self.woken {
+            asked_of(&self.publisher, |on| on.told(saved), ());
+        }
+    }
+
+    fn call(&self, _: &StreamKey, _: u64, _: Deadline) -> Asked {
+        None
+    }
+
+    fn backfill(&self, _: &StreamKey, _: u64) -> Asked {
+        None
+    }
+
+    fn put_back(&self, _: &StreamKey, _: u64) -> Asked {
+        None
+    }
+
+    fn quiet(&self) -> BoxFuture<'static, u64> {
+        asked_of(&self.publisher, |on| Box::pin(on.quiet()), now(0))
+    }
+
+    fn attach(&self, _: AnyFeed) -> BoxFuture<'static, Result<(), Report>> {
+        now(Ok(()))
+    }
+
+    /// It takes nothing of a broker.
+    fn leave(&self) {}
+
+    fn cut(&self) {
+        let steps: Option<StopHandle> = asked_of(&self.publisher, |on| Some(on.cut()), None);
+        steps.iter().for_each(StopHandle::fire);
+    }
+
+    fn stop(&self) -> BoxFuture<'static, ()> {
+        stopped(&self.publisher, |on| Box::pin(on.stop()))
+    }
+}
 
 #[cfg(test)]
 #[path = "publish.test.rs"]

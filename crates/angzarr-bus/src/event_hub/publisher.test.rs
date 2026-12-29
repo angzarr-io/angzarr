@@ -1,32 +1,35 @@
-//! The publisher on the hub, over a broker the test scripts: what is sent, in
-//! what order, and what is left where it cannot be. On a real server:
-//! angzarr-bus-nats, `tests/it/publisher.rs`.
+//! The publisher over a store in memory and a broker the test scripts: what is sent, in
+//! what order, by whom, and which entries go. On a real server: angzarr-bus-nats,
+//! `tests/it/publisher.rs`.
 
-use angzarr_proto::time::TimeLimit;
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::fmt;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use angzarr_ports::faulty::{Fault, FaultyStore};
 use angzarr_ports::memory::MemoryStore;
+use angzarr_ports::time::Inert;
 use angzarr_ports::trace::{self, TraceContext};
-use angzarr_ports::{CommitNotify, EventStore, StreamRef, Write};
+use angzarr_ports::{EventStore, Hearer, Purge as _, Time, Touched, Write};
 use angzarr_proto::google::rpc::Code;
+use angzarr_proto::time::TimeLimit;
 use angzarr_proto::v1::{Cover, EventPage};
 use angzarr_proto::CodedError;
 use coded_diagnostic::{Arg, Diagnostic};
+use futures_channel::oneshot;
 
-use super::super::fixture::{append_to, event, ledger, now, position_in, put_in, told_by, RETRY};
-use super::super::{positions_of, start, Events, Hub, Parts};
-use super::Publisher;
+use super::super::fixture::{event, key, ledger, now, RETRY};
+use super::{Publisher, Publishing, StreamKey};
 use crate::component::fixture::{some, ManualTime, COMPONENT};
 use crate::component::local_pool::{locked, LocalPool};
 use crate::Publish;
 
 const SECOND: Duration = Duration::from_secs(1);
+/// From one second look to the next.
+const LOOK: Duration = Duration::from_secs(10);
 
-/// The broker does not answer.
+/// The broker does not take it.
 #[derive(Debug)]
 struct Away;
 
@@ -46,19 +49,23 @@ impl Diagnostic for Away {
     }
 }
 
-/// A broker: what it was sent, in order, and which attempts it refuses.
+/// A broker: what it took, in order, and which it refuses.
 #[derive(Clone, Default)]
 struct Broker(Arc<Mutex<Sent>>);
 
 #[derive(Default)]
 struct Sent {
-    /// Each page it took: its stream's root and its sequence.
+    /// Each event it took: its stream and its sequence.
     taken: Vec<(Cover, u64)>,
     /// The trace that each came beside.
     traces: Vec<Option<String>>,
     /// For each attempt to come, whether it is refused; none, taken.
     refuses: VecDeque<bool>,
+    /// The events that it never takes.
+    never: BTreeSet<u64>,
     attempts: usize,
+    /// It answers this attempt only then.
+    hangs: HashMap<usize, oneshot::Receiver<()>>,
 }
 
 impl Broker {
@@ -66,12 +73,22 @@ impl Broker {
         locked(&self.0).refuses.extend(attempts);
     }
 
+    fn never_takes(&self, events: impl IntoIterator<Item = u64>) {
+        locked(&self.0).never = events.into_iter().collect();
+    }
+
+    /// The next attempt is not answered until this is dropped.
+    fn hangs(&self) -> oneshot::Sender<()> {
+        let (answers, hangs) = oneshot::channel();
+        let mut sent = locked(&self.0);
+        let at = sent.attempts + 1;
+        sent.hangs.insert(at, hangs);
+        answers
+    }
+
     fn taken_of(&self, root: u8) -> Vec<u64> {
         let sent = locked(&self.0);
-        let of = sent
-            .taken
-            .iter()
-            .filter(|(cover, _)| *cover == ledger(root));
+        let of = sent.taken.iter().filter(|(on, _)| *on == ledger(root));
         of.map(|(_, sequence)| *sequence).collect()
     }
 
@@ -84,216 +101,506 @@ impl Publish for Broker {
     type Error = Away;
 
     async fn publish<'a>(&'a self, stream: &'a Cover, pages: &'a [EventPage]) -> Result<(), Away> {
+        let trace = trace::taken().map(|trace| trace.traceparent.clone());
+        let hangs = {
+            let mut sent = locked(&self.0);
+            sent.attempts += 1;
+            let at = sent.attempts;
+            sent.hangs.remove(&at)
+        };
+        if let Some(hangs) = hangs {
+            let _ = hangs.await;
+        }
+        let [page] = pages else {
+            panic!("one after another");
+        };
+        let sequence = page.plain_sequence();
         let mut sent = locked(&self.0);
-        sent.attempts += 1;
-        if sent.refuses.pop_front().unwrap_or(false) {
+        if sent.refuses.pop_front().unwrap_or(false) || sent.never.contains(&sequence) {
             return Err(Away);
         }
-        let pages = pages.iter().map(|page| page.plain_sequence());
-        let taken: Vec<_> = pages.map(|sequence| (stream.clone(), sequence)).collect();
-        sent.taken.extend(taken);
-        sent.traces
-            .push(trace::taken().map(|trace| trace.traceparent.clone()));
+        sent.taken.push((stream.clone(), sequence));
+        sent.traces.push(trace);
         Ok(())
     }
 }
 
-/// One process with the publisher, over a store and a broker that outlive it.
+type Store = FaultyStore<MemoryStore>;
+
+/// What outlives a copy of the program: the store and the broker.
 struct World {
-    pool: LocalPool,
     time: Arc<ManualTime>,
-    store: Arc<FaultyStore<MemoryStore>>,
+    store: Arc<Store>,
     broker: Broker,
+}
+
+/// What a publisher told its host of each sweep that left something.
+type Held = Arc<Mutex<Vec<(Option<u64>, u32)>>>;
+
+/// One running copy of the program.
+struct Copy {
+    pool: LocalPool,
+    publisher: Publisher,
+    held: Held,
+}
+
+impl Copy {
+    fn run(&mut self) {
+        self.pool.run_until_stalled();
+    }
+
+    fn held(&self) -> Vec<(Option<u64>, u32)> {
+        std::mem::take(&mut locked(&self.held))
+    }
+}
+
+/// `count` more events on the ledger of `root`, saved for the broker in `trace`: what the
+/// save tells the publisher.
+fn saved(store: &Store, root: u8, count: u64, trace: Option<&Arc<TraceContext>>) -> Touched {
+    let (stream, store) = (key(root), store.inner());
+    let head = now(EventStore::head(store, stream.at())).expect("read");
+    let head = head.next_sequence;
+    let pages: Vec<EventPage> = (head..head + count).map(event).collect();
+    let hearers = [Hearer {
+        name: COMPONENT,
+        aggregate: stream.at().aggregate,
+    }];
+    let mut write = Write::append("ledger", stream.at(), head, &pages);
+    write.events.as_mut().expect("events").hearers = &hearers;
+    let written = now(store.write(write)).expect("saved");
+    let mut touched = [Touched::wrote(ledger(root), &pages)];
+    Touched::within(&mut touched, trace);
+    written.waiting[0].told(&touched[0])
 }
 
 impl World {
     fn new() -> World {
         World {
-            pool: LocalPool::new(),
             time: Arc::default(),
             store: Arc::new(FaultyStore::new(MemoryStore::new())),
             broker: Broker::default(),
         }
     }
 
-    fn start(&self) -> Hub<Publisher<Broker>> {
-        let positions = positions_of(Arc::clone(&self.store), COMPONENT);
-        let coded = |error: &dyn Diagnostic| CodedError::new(Code::Unavailable, error.code(), []);
-        let publisher = Publisher::new(self.broker.clone(), Arc::clone(&positions), coded);
-        let parts = Parts {
-            handler: Arc::new(publisher),
-            positions,
-            events: Arc::new(Events::new(Arc::clone(&self.store))),
+    fn copy(&self) -> Copy {
+        self.copy_on(self.time.clone())
+    }
+
+    fn copy_on(&self, time: Arc<dyn Time>) -> Copy {
+        let (pool, held) = (LocalPool::new(), Held::default());
+        let told = Arc::clone(&held);
+        let publishing = Publishing {
+            to: self.broker.clone(),
+            store: Arc::clone(&self.store),
             instances: some(1),
             retry: RETRY,
+            coded: |error: &dyn Diagnostic| CodedError::new(Code::Unavailable, error.code(), []),
+            held: Arc::new(
+                move |_: &StreamKey, at: Option<u64>, _: &CodedError, failures: u32| {
+                    locked(&told).push((at, failures));
+                },
+            ),
         };
-        let hub = start(COMPONENT, parts, &*self.pool.spawner(), self.time.clone());
-        let commits = self.store.inner().follow();
-        self.pool.spawner().spawn(told_by(&hub, commits));
-        hub
+        let publisher = Publisher::start(COMPONENT, publishing, &*pool.spawner(), time);
+        Copy {
+            pool,
+            publisher,
+            held,
+        }
     }
 
-    fn commit(&self, root: u8, count: u64) {
-        append_to(self.store.inner(), &ledger(root), count);
+    /// `count` more events on the ledger of `root`, saved by `copy`.
+    fn commit(&self, copy: &Copy, root: u8, count: u64) {
+        copy.publisher.told(saved(&self.store, root, count, None));
     }
 
-    fn position(&self, root: u8) -> u64 {
-        position_in(self.store.inner(), &ledger(root))
+    /// `count` more events there, saved by a copy that dies before it says so.
+    fn left(&self, root: u8, count: u64) {
+        drop(saved(&self.store, root, count, None));
     }
 
-    fn run(&mut self) {
-        self.pool.run_until_stalled();
+    /// The events of `root` that wait for the broker, the first 64.
+    fn waiting(&self, root: u8) -> Vec<u64> {
+        let stream = key(root);
+        let waiting = self.store.waiting(stream.at(), COMPONENT, 0, 64);
+        now(waiting).expect("read")
     }
 
-    fn pass(&mut self, span: Duration) {
+    /// `span` passes for `copies`, and what waited for it runs.
+    fn pass<const N: usize>(&self, span: Duration, copies: [&mut Copy; N]) {
         self.time.pass(span);
-        self.run();
+        copies.into_iter().for_each(Copy::run);
     }
 }
 
-/// Why: the publisher is a handler of the hub, not a step of the commit: what
-/// is committed is sent, every stream's in its own order, and the position is
-/// the last event sent.
+/// Why (BUS-FEED-007): each event reaches the broker, a stream's in its order, and its entry
+/// goes with that: one that stayed would be sent again at every start.
 #[test]
-fn what_is_committed_is_published_in_order_and_kept_by_position() {
-    let mut world = World::new();
-    let _hub = world.start();
-    world.commit(1, 3);
-    world.commit(2, 1);
-    world.run();
-    world.commit(1, 2);
-    world.run();
+fn what_is_saved_is_sent_in_order_and_its_entries_go() {
+    let world = World::new();
+    let mut copy = world.copy();
+    world.commit(&copy, 1, 3);
+    world.commit(&copy, 2, 1);
+    copy.run();
+    world.commit(&copy, 1, 2);
+    copy.run();
     assert_eq!(world.broker.taken_of(1), [0, 1, 2, 3, 4]);
     assert_eq!(world.broker.taken_of(2), [0]);
-    assert_eq!(world.position(1), 5);
+    assert_eq!((world.waiting(1), world.waiting(2)), (vec![], vec![]));
+    assert_eq!(copy.held(), []);
 }
 
-/// Why: ruling 36. However often the broker refuses, the publisher does not
-/// give up or skip: it goes on at the event that failed, by itself, and the
-/// later ones wait behind it. It writes nothing meanwhile, and leaves no
-/// letter: nothing is wrong with the event.
+/// Why (C-2479): an event may be such that the broker never takes it. It would hold up its
+/// stream's others for ever. Its own entry stays, and none but its own: were all up to 2
+/// removed as 2 is taken, 1 would be lost. A new event goes out at once, and not after the pause.
 #[test]
-fn an_outage_holds_the_stream_and_it_resumes_in_place() {
-    let mut world = World::new();
-    let _hub = world.start();
-    world.commit(1, 1);
-    world.run();
-    world.broker.refuses([true; 12]);
+fn an_event_that_the_broker_refuses_stops_none_after_it_and_is_sent_again() {
+    let world = World::new();
+    let mut copy = world.copy();
+    world.broker.never_takes([1]);
+    world.commit(&copy, 1, 3);
+    copy.run();
+    assert_eq!(world.broker.taken_of(1), [0, 2]);
+    assert_eq!(world.waiting(1), [1]);
+
+    world.commit(&copy, 1, 1);
+    copy.run();
+    assert_eq!(world.broker.taken_of(1), [0, 2, 3], "no time has passed");
+    assert_eq!(copy.held(), [(Some(1), 1), (Some(1), 2)]);
+
+    world.broker.never_takes([]);
+    world.pass(2 * SECOND, [&mut copy]);
+    assert_eq!(world.broker.taken_of(1), [0, 2, 3, 1]);
+    assert_eq!(world.waiting(1), [0; 0]);
+}
+
+/// Why (C-1506, C-2466): however long the broker is away, nothing is given up, nothing is
+/// written, and once it is back all goes out by itself, with no further event. The host
+/// hears of each sweep once.
+#[test]
+fn an_outage_is_waited_out_and_all_goes_out_by_itself() {
+    let world = World::new();
+    let mut copy = world.copy();
+    world.broker.refuses([true; 24]);
     let writes = world.store.attempts();
-    world.commit(1, 1);
-    world.run();
-    world.commit(1, 1);
-    world.run();
-    for _ in 0..12 {
-        assert_eq!(world.broker.taken_of(1), [0], "nothing overtakes it");
-        assert_eq!(world.position(1), 1);
+    world.commit(&copy, 1, 2);
+    copy.run();
+    for failures in 1..=12 {
+        assert_eq!(copy.held(), [(Some(0), failures)]);
+        assert_eq!(world.waiting(1), [0, 1]);
         assert_eq!(world.store.attempts(), writes);
-        world.pass(TimeLimit::from(RETRY.max).into());
+        world.pass(TimeLimit::from(RETRY.max).into(), [&mut copy]);
     }
-    assert_eq!(world.broker.taken_of(1), [0, 1, 2]);
-    assert_eq!(world.position(1), 3);
-}
-
-/// Why: a broker can take some events of a book and refuse one (the next is
-/// too large, or the stream is full). Were the whole book sent again at each
-/// attempt, one event that never fits would have those before it published
-/// again and again, past the broker's own window for repeats, until they fill
-/// the stream for everybody. What was taken is kept by the position.
-#[test]
-fn what_the_broker_took_of_a_book_is_not_sent_again() {
-    let mut world = World::new();
-    world.broker.refuses([false, false, true, true]);
-    let _hub = world.start();
-    world.commit(1, 5);
-    world.run();
     assert_eq!(world.broker.taken_of(1), [0, 1]);
-    assert_eq!(world.position(1), 2);
-    world.pass(SECOND);
-    world.pass(2 * SECOND);
-    assert_eq!(world.broker.taken_of(1), [0, 1, 2, 3, 4], "each once");
-    assert_eq!(world.position(1), 5);
+    assert_eq!(world.waiting(1), [0; 0]);
 }
 
-/// Why (C-1477): a process that dies in an outage forgot which streams it
-/// could not send. What was not sent goes out with the stream's next event,
-/// before it.
+/// Why (BUS-RUN-005, C-1541): a process that dies has told nobody what it had not sent. The
+/// next start sends it, on a stream that has no other event too.
 #[test]
-fn what_a_crash_left_unsent_goes_out_with_the_streams_next_event() {
-    let mut world = World::new();
-    let hub = world.start();
-    world.broker.refuses([true]);
-    world.commit(1, 2);
-    world.run();
-    drop(hub);
-    world.pool = LocalPool::new();
-
-    let _hub = world.start();
-    world.run();
-    assert!(world.broker.taken_of(1).is_empty());
-    world.commit(1, 1);
-    world.run();
-    assert_eq!(world.broker.taken_of(1), [0, 1, 2]);
-    assert_eq!(world.position(1), 3);
+fn what_a_crash_left_goes_out_at_the_next_start() {
+    let world = World::new();
+    world.left(1, 2);
+    world.left(2, 1);
+    let mut copy = world.copy();
+    copy.run();
+    assert_eq!(world.broker.taken_of(1), [0, 1]);
+    assert_eq!(world.broker.taken_of(2), [0]);
+    assert_eq!((world.waiting(1), world.waiting(2)), (vec![], vec![]));
 }
 
-/// Why: the broker has the event and the position could not be saved. The
-/// stream is held for the store's own failure and the event sent again: a
-/// repeat, which receivers drop, never a loss.
+/// Why (C-2473): the broker has the event, and the store did not take the removal. The event is
+/// sent again: a repeat, which receivers drop, never a loss.
 #[test]
-fn a_position_that_cannot_be_saved_repeats_the_event_and_loses_none() {
-    let mut world = World::new();
-    let _hub = world.start();
+fn an_entry_that_could_not_be_removed_repeats_the_event_and_loses_none() {
+    let world = World::new();
+    let mut copy = world.copy();
     world.store.fail([Fault::Unavailable]);
-    world.commit(1, 1);
-    world.run();
+    world.commit(&copy, 1, 1);
+    copy.run();
     assert_eq!(world.broker.taken_of(1), [0]);
-    assert_eq!(world.position(1), 0);
-    world.pass(SECOND);
+    assert_eq!(world.waiting(1), [0]);
+    assert_eq!(copy.held(), [(None, 1)]);
+    world.pass(SECOND, [&mut copy]);
     assert_eq!(world.broker.taken_of(1), [0, 0]);
-    assert_eq!(world.position(1), 1);
+    assert_eq!(world.waiting(1), [0; 0]);
 }
 
-/// Why: another process, or a person, moved the publisher's position while it
-/// sent. That is no failure: it goes on from there.
+/// Why (BUS-FEED-007): while the broker is away, a sweep of a long backlog would knock once for
+/// each event. It ends after a page of which none was taken, and not after one of which all
+/// but one was refused: behind that others may go.
 #[test]
-fn a_position_moved_meanwhile_is_gone_on_from() {
-    let mut world = World::new();
-    let _hub = world.start();
+fn a_sweep_ends_after_a_page_of_which_the_broker_took_nothing() {
+    let world = World::new();
+    world.left(1, 200);
+    world.broker.refuses([true; 64]);
+    let mut copy = world.copy();
+    copy.run();
+    assert_eq!(world.broker.attempts(), 64);
+
+    world.broker.refuses((0..63).map(|_| true));
+    world.pass(SECOND, [&mut copy]);
+    let first: Vec<u64> = (63..200).collect();
+    assert_eq!(world.broker.taken_of(1), first);
+    assert_eq!(world.waiting(1), (0..63).collect::<Vec<u64>>());
+
+    world.pass(2 * SECOND, [&mut copy]);
+    assert_eq!(world.waiting(1), [0; 0]);
+    assert_eq!(world.broker.taken_of(1).len(), 200, "each once");
+}
+
+/// Why: a save answers at most 64 entries. Where more wait, there is a hole between these and the
+/// event that was just saved: sent behind them, that would be on the broker before the others.
+#[test]
+fn an_event_saved_behind_a_full_page_waits_for_those_between() {
+    let world = World::new();
+    let mut copy = world.copy();
+    copy.run();
+    world.left(1, 100);
+    world.commit(&copy, 1, 1);
+    copy.run();
+    assert_eq!(world.broker.taken_of(1), (0..=100).collect::<Vec<u64>>());
+}
+
+/// Why (C-2478): the copy that records an event sends it. If it left it to the copy that is
+/// sending, which has found nothing after its own, nobody would send it. Both may send what
+/// waits, and neither sends a later event before an earlier one that it has.
+#[test]
+fn an_event_saved_while_another_copy_sends_is_sent_by_the_copy_that_saved_it() {
+    let world = World::new();
+    let (mut one, mut other) = (world.copy(), world.copy());
+    let answers = world.broker.hangs();
+    world.commit(&one, 1, 1);
+    one.run();
+    world.commit(&other, 1, 1);
+    other.run();
+    assert_eq!(world.broker.taken_of(1), [0, 1]);
+    drop(answers);
+    one.run();
+    assert_eq!(
+        world.broker.taken_of(1),
+        [0, 1, 0],
+        "a repeat, which receivers drop"
+    );
+    assert_eq!(world.waiting(1), [0; 0]);
+    assert_eq!((one.held(), other.held()), (vec![], vec![]));
+}
+
+/// Why: what another copy has sent need not be sent again, where the store is read for the
+/// stream anyway.
+#[test]
+fn what_another_copy_has_sent_is_forgotten_as_the_store_names_what_waits() {
+    let world = World::new();
+    let (mut one, mut other) = (world.copy(), world.copy());
+    world.broker.refuses([true]);
+    world.commit(&one, 1, 1);
+    one.run();
+    world.commit(&other, 1, 1);
+    other.run();
+    assert_eq!(world.broker.taken_of(1), [0, 1]);
+    world.left(1, 1);
+    world.commit(&one, 1, 1);
+    one.run();
+    assert_eq!(world.broker.taken_of(1), [0, 1, 2, 3], "each once");
+}
+
+/// Why: whoever was answered that a stream is deleted counts on its content being gone. The send
+/// under way cannot be called back, and none after it goes out but the delete.
+#[test]
+fn nothing_that_was_deleted_is_sent_after_the_send_under_way() {
+    let world = World::new();
+    let mut copy = world.copy();
+    let answers = world.broker.hangs();
+    world.commit(&copy, 1, 4);
+    copy.run();
+    copy.publisher.told(deleted(&world.store, 1));
+    copy.run();
+    drop(answers);
+    copy.run();
+    assert_eq!(world.broker.taken_of(1), [0, 4]);
+    assert_eq!(world.waiting(1), [0; 0]);
+}
+
+/// The ledger of `root` is deleted: what that tells the publisher.
+fn deleted(store: &Store, root: u8) -> Touched {
+    let (stream, store) = (key(root), store.inner());
+    let hearers = [Hearer {
+        name: COMPONENT,
+        aggregate: stream.at().aggregate,
+    }];
+    let head = now(EventStore::head(store, stream.at())).expect("read");
+    let (head, meta) = (head.next_sequence, Default::default());
+    now(store.purge(stream.at(), head, &meta, &hearers)).expect("deleted");
+    let mark = angzarr_ports::tombstone::page(head, meta);
+    Touched::wrote(ledger(root), &[mark])
+}
+
+/// Why (BUS-FEED-007, the limit after a delete): a copy that had read what waits before another
+/// deleted the stream finds nothing of it any more. That is no failure, and its delete is
+/// not lost.
+#[test]
+fn what_another_copy_deleted_is_no_failure() {
+    let world = World::new();
+    world.left(1, 3);
+    let store = Arc::clone(&world.store);
     world
         .store
-        .before(angzarr_ports::faulty::At::Write, |store| {
-            put_in(store, &ledger(1), 1);
+        .before(angzarr_ports::faulty::At::Read, move |_| {
+            let _ = deleted(&store, 1);
         });
-    world.commit(1, 1);
-    world.run();
-    assert_eq!(world.position(1), 1);
-    assert_eq!(world.broker.attempts(), 1);
+    let mut copy = world.copy();
+    copy.run();
+    assert_eq!(copy.held(), []);
+    assert_eq!(world.broker.taken_of(1), [0; 0]);
+    assert_eq!(
+        world.waiting(1),
+        [3],
+        "by the copy that deleted it, or a start"
+    );
 }
 
-/// Why (MANAGE-TRACE-001): a handler in another process stands in the trace of the
-/// command, so its event goes to the broker with that, each with its own, the ones sent
-/// after an outage too.
+/// Why: an entry whose event the store has lost can never be sent. It is no reason to keep the
+/// others back, and none to be silent.
+#[test]
+fn an_event_that_the_store_lost_is_told_of() {
+    let world = World::new();
+    world.left(1, 1);
+    world.store.hollow(true);
+    let mut copy = world.copy();
+    copy.run();
+    assert_eq!(copy.held(), [(Some(0), 1)]);
+    assert_eq!(world.broker.attempts(), 0);
+    world.store.hollow(false);
+    world.pass(SECOND, [&mut copy]);
+    assert_eq!(world.broker.taken_of(1), [0]);
+}
+
+/// Why (MANAGE-TRACE-001): a handler in another program stands in the trace of the command, so
+/// its event goes to the broker with that, each with its own, those sent after an outage too.
 #[test]
 fn an_event_is_published_with_the_trace_it_was_recorded_in() {
-    let mut world = World::new();
-    let _hub = world.start();
-    world.broker.refuses([true]);
-    let (stream, first) = (ledger(1), "first".to_string());
-    let trace = Arc::new(TraceContext {
-        traceparent: first.clone(),
+    let world = World::new();
+    let mut copy = world.copy();
+    world.broker.refuses([true; 3]);
+    let first = Arc::new(TraceContext {
+        traceparent: "first".to_string(),
         ..TraceContext::default()
     });
-    let at = StreamRef::try_from(&stream).expect("a stream");
-    let pages = [event(0), event(1)];
-    let write = Write {
-        trace: Some(&trace),
-        ..Write::append(at.aggregate, at, 0, &pages)
-    };
-    now(world.store.inner().write(write)).expect("committed");
-    world.commit(1, 1);
-    world.run();
-    world.pass(TimeLimit::from(RETRY.max).into());
+    let told = saved(&world.store, 1, 2, Some(&first));
+    copy.publisher.told(told);
+    world.commit(&copy, 1, 1);
+    copy.run();
+    world.pass(SECOND, [&mut copy]);
     assert_eq!(world.broker.taken_of(1), [0, 1, 2]);
-    let traces = locked(&world.broker.0).traces.clone();
-    assert_eq!(traces, [Some(first.clone()), Some(first), None]);
+    let first = || Some("first".to_string());
+    assert_eq!(locked(&world.broker.0).traces, [first(), first(), None]);
+}
+
+/// Why (ruling 727): a copy that is gone for good starts no more, and a quiet stream has no next
+/// event. Another copy sends what it left, but not at its first look: a copy that lives may be
+/// just about to.
+#[test]
+fn what_a_copy_left_that_is_gone_is_sent_by_another_at_its_second_look() {
+    let world = World::new();
+    let mut copy = world.copy();
+    copy.run();
+    world.left(1, 2);
+    world.pass(LOOK, [&mut copy]);
+    assert_eq!(world.broker.attempts(), 0, "seen for the first time");
+    world.pass(LOOK, [&mut copy]);
+    assert_eq!(world.broker.taken_of(1), [0, 1]);
+    assert_eq!(world.waiting(1), [0; 0]);
+}
+
+/// Why (ruling 727): a copy at work on a long backlog is alive. A look that joined it would send
+/// all of that twice.
+#[test]
+fn a_stream_that_another_copy_makes_progress_on_is_left_to_it() {
+    let world = World::new();
+    let mut copy = world.copy();
+    copy.run();
+    world.left(1, 9);
+    let taken = |event: u64| {
+        let (stream, name) = (key(1), COMPONENT);
+        let gone = [(stream.at(), event..event + 1)];
+        let write = Write {
+            taken: &gone,
+            ..Write::by(name)
+        };
+        now(world.store.inner().write(write)).expect("removed");
+    };
+    for event in 0..4 {
+        world.pass(LOOK, [&mut copy]);
+        taken(event);
+    }
+    assert_eq!(world.broker.attempts(), 0);
+}
+
+/// Why (ruling 727): what this copy waits to send again is on the host's curve. A look that took
+/// it up would end the pause every ten seconds, and one that remembered what it saw in an
+/// outage would, once that is over, send what the other copies are sending.
+#[test]
+fn a_look_neither_ends_a_pause_nor_remembers_what_it_saw_in_an_outage() {
+    let world = World::new();
+    let mut copy = world.copy();
+    world.commit(&copy, 2, 1);
+    copy.run();
+    // Seen once before the outage.
+    world.left(1, 1);
+    world.pass(LOOK, [&mut copy]);
+    world.broker.never_takes([1]);
+    world.commit(&copy, 2, 1);
+    copy.run();
+    // Its pauses: 1, 2, 4, 8 and 16 seconds.
+    for _ in 0..4 {
+        world.pass(16 * SECOND, [&mut copy]);
+    }
+    let attempts = world.broker.attempts();
+    world.pass(LOOK, [&mut copy]);
+    assert_eq!(world.broker.attempts(), attempts);
+
+    world.broker.never_takes([]);
+    world.pass(TimeLimit::from(RETRY.max).into(), [&mut copy]);
+    assert_eq!(world.broker.taken_of(2), [0, 1]);
+    assert_eq!(
+        world.broker.taken_of(1),
+        [0; 0],
+        "seen for the first time again"
+    );
+    world.pass(LOOK, [&mut copy]);
+    world.pass(LOOK, [&mut copy]);
+    assert_eq!(world.broker.taken_of(1), [0]);
+}
+
+/// Why: a host whose time does not pass has every sleep end at once. A look every ten seconds of
+/// that would read the store without end.
+#[test]
+fn a_time_that_does_not_pass_has_no_second_look() {
+    let world = World::new();
+    let mut copy = world.copy_on(Arc::new(Inert));
+    copy.run();
+    // The dispatcher and the instance.
+    assert_eq!(copy.pool.live(), 2);
+    world.commit(&copy, 1, 1);
+    copy.run();
+    assert_eq!(world.broker.taken_of(1), [0]);
+}
+
+/// Why: a host closes the store once the stop is over. Nothing may read it then, and what is not
+/// sent is the next start's.
+#[test]
+fn a_stop_ends_the_start_the_look_and_every_task() {
+    let world = World::new();
+    world.left(1, 1);
+    let (_open, hangs) = oneshot::channel::<()>();
+    world.store.hold_outbox_read(async move {
+        let _ = hangs.await;
+    });
+    let mut copy = world.copy();
+    copy.run();
+    let stopped = copy.pool.spawn_watched(copy.publisher.stop());
+    copy.pool.run_until_stalled();
+    assert_eq!(stopped.take(), Some(()));
+    assert_eq!(copy.pool.live(), 0);
+    assert_eq!(world.waiting(1), [0]);
 }

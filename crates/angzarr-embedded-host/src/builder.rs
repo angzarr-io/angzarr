@@ -160,8 +160,8 @@ impl<R: Stores> AppBuilder<R> {
     /// handlers of other processes ([`Settings::publish_to`], where a warning is). No
     /// call waits for it, and it is tried for as long as it is away, told as a handler
     /// that is held ([`AppBuilder::on_serve_report`]), under the name [`PUBLISHER`]. What
-    /// is left at a stop is sent with its stream's next event, or as an operator asks
-    /// ([`App::catch_up`]). Nowhere until given.
+    /// is left at a stop is sent at the next start, or by another copy that runs.
+    /// Nowhere until given.
     ///
     /// [`PUBLISHER`]: angzarr_embedded::PUBLISHER
     pub fn publish_to(mut self, publish: Arc<dyn Publishes + Send + Sync>) -> AppBuilder<R> {

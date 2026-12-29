@@ -4,7 +4,6 @@
 use std::sync::Arc;
 
 use angzarr_embedded::v1::{Cover, EventPage};
-use angzarr_embedded::PUBLISHER;
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
 
 use crate::tests::apps::{of_order, records_each};
@@ -246,8 +245,13 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         |w, c| {
             has_processed(w, c.text(0), c.text(1), c.arg(2));
             w.apart().away = true;
-            let sent = w.started().caught_up(PUBLISHER);
-            assert_eq!(sent.len(), 1, "{sent:?}");
+            w.started();
+            // The events were put in the store by nobody who told of them.
+            let order = w.cover("order", c.text(1));
+            let (pages, hosted) = (w.pages(&order), w.hosted());
+            let broker = hosted.publishes_to.clone().expect("a broker");
+            let sent = hosted.block_outside(broker.publish_committed(&order, &pages));
+            sent.expect("the broker has them");
             done()
         },
     ),

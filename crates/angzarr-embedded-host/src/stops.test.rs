@@ -722,11 +722,12 @@ async fn a_caller_waits_for_no_event_that_came_after_its_own() {
         // In one turn it is recorded, and at its wait or its store's late answer.
         let mut call = Box::pin(waiting(&app, 1, &["view"]));
         assert!(goes_on(&mut call).await);
-        gate.came(1);
         let later = sent(&app, order(2));
         while events(&app, &cover("order", 1)).await < 2 {
             tokio::task::yield_now().await;
         }
+        // Where the caller's own save has not answered, that of the later event names both.
+        gate.came(1);
         gate.let_go(1);
         gate.came(2);
         written.notify_one();

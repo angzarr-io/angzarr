@@ -141,12 +141,12 @@ impl Settings {
     /// broker's driver: what other processes hear of a commit by. The publisher runs
     /// beside the store's event handlers ([`crate::EventHandlers`]): no call waits for
     /// it, each stream is sent in order, and while the broker is away it goes on trying
-    /// for as long as it takes, telling the host as of a handler that is held. What it
-    /// has sent is its position on each stream, in the store, under
-    /// [`crate::PUBLISHER`]. Nowhere by default.
+    /// for as long as it takes, telling the host as of a handler that is held. Each event
+    /// waits in the store, under [`crate::PUBLISHER`], until the broker has it; a start
+    /// sends what waits, and so does another copy that runs. Nowhere by default.
     ///
-    /// **Warning:** a store that has events before this is first given has each of its
-    /// streams sent from its first event, once the stream has another.
+    /// **Warning:** only what is saved from then on is sent. What a store had before this
+    /// was first given, a handler elsewhere reads from the store as it catches up.
     pub fn publish_to(mut self, publish: Arc<dyn Publishes>) -> Settings {
         self.publish = Some(publish);
         self

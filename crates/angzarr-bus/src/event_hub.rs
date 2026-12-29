@@ -138,9 +138,8 @@
 //!
 //! # Publishing
 //!
-//! A store's events go to a broker through a handler like any other
-//! ([`Publisher`]), so a broker that is away is a failure like any other: the
-//! stream is held, and gone on with in its place.
+//! What puts a store's events on a broker for the hubs of other programs is no handler, and
+//! has a component of its own ([`Publisher`]): the order of a stream does not hold it up.
 //!
 //! # A stop
 //!
@@ -191,12 +190,12 @@ pub use events::Events;
 pub use feed::{Answer, Brought, Feed, Notice, Prefetch, Unreadable};
 pub use key::StreamKey;
 pub use positions::{positions_of, Positions};
-pub use publisher::Publisher;
+pub use publisher::{Publisher, Publishing};
 pub use traces::Missed;
 
 use feed::{attached, Taker};
 use futures_channel::oneshot;
-use opening::Opener;
+use opening::{OfHandler, Opener};
 use reader::{locked, Mail, Reader, Through};
 use roots::Roots;
 use traces::Traces;
@@ -510,8 +509,10 @@ where
     let (leave, left) = crate::stop();
     let running = component::start(name, step, limits, spawn, Arc::clone(&time));
     let opener = Opener {
-        handler: Arc::clone(&parts.handler),
-        positions: Arc::clone(&parts.positions),
+        waits: Arc::new(OfHandler {
+            handler: Arc::clone(&parts.handler),
+            positions: Arc::clone(&parts.positions),
+        }),
         retry,
         time: Arc::clone(&time),
         opening: running.opening(),

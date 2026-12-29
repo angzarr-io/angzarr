@@ -142,6 +142,14 @@ pub trait Step: MaybeSend + MaybeSync + 'static {
         let _ = touched;
     }
 
+    /// Whether `touched`, told of on a stream that is held ([`Outcome::Held`]), has it given
+    /// a turn at once: what holds it does not hold what was told of just now. By default it
+    /// waits for its delay with what was there before. Asked beside [`Step::told`].
+    fn ends_hold(&self, touched: &Touched) -> bool {
+        let _ = touched;
+        false
+    }
+
     /// Hand one book of the stream `behind` names, from the component's
     /// position on. A stream with nothing past the position is left where it
     /// is: a stream is told of again at a head it was told of before.

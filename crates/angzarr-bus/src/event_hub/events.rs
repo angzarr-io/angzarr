@@ -126,7 +126,7 @@ impl<S: EventRead> Events<S> {
 }
 
 /// The store lost the event of `stream` at `sequence`: it has a later one.
-fn lost(stream: &StreamKey, sequence: u64) -> StoreError {
+pub(super) fn lost(stream: &StreamKey, sequence: u64) -> StoreError {
     StoreError::Damaged {
         cause: missing(stream, sequence),
     }

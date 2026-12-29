@@ -60,7 +60,6 @@ use tracing::Span;
 use super::attempts::{is_unmade, Attempts, Ended, Tried};
 use super::disk_waits::{DiskWaits, Found};
 use super::error::{ended_by, fault_of_kernel, on_write, unreadable, KernelError};
-use super::event_handlers::{Runnable, INSTANCES};
 use super::handle::{Kernel, Reacted};
 use super::hatch::Projector;
 use super::log;
@@ -812,16 +811,6 @@ impl Receives {
             Receives::Projector(_) => ComponentKind::Projector,
             Receives::Reacts(policy) => policy.kind,
         }
-    }
-}
-
-impl<S: Store + Purge + DeadLetterStore + 'static> Runnable for EventHandler<S> {
-    fn unsaved<'a>(&'a self, stream: &'a StreamKey, head: u64) -> BoxFuture<'a, Called<Answered>> {
-        Box::pin(EventHandler::unsaved(self, stream, head, INSTANCES.get()))
-    }
-
-    fn unsure_of(&self, stream: &Cover) {
-        self.unsure().insert(stream.clone(), Arc::default());
     }
 }
 
