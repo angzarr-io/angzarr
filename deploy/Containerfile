@@ -36,7 +36,7 @@ FROM builder AS dependencies
 COPY --from=manifests /src/ ./
 RUN cargo fetch --locked
 
-# ---- The example shop (crates/angzarr-component-serve-app): four programs.
+# ---- The example shop (crates/angzarr-component-serve-app): its programs.
 FROM dependencies AS shop-deps
 RUN cargo build --release --locked --package angzarr-component-serve-app --bins
 
@@ -80,3 +80,9 @@ ENTRYPOINT ["/usr/local/bin/policy-order-stock"]
 FROM runtime AS shop-projector-stock-reservations
 COPY --from=shop-build /src/target/release/projector-stock-reservations /usr/local/bin/
 ENTRYPOINT ["/usr/local/bin/projector-stock-reservations"]
+
+# With the printer that it has print, no part of the application: another command of
+# the same image runs it in the test cluster.
+FROM runtime AS shop-reactor-order-receipt
+COPY --from=shop-build /src/target/release/reactor-order-receipt /src/target/release/printer /usr/local/bin/
+ENTRYPOINT ["/usr/local/bin/reactor-order-receipt"]

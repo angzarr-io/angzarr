@@ -119,3 +119,15 @@ message Reservations {
     StockReserved stock_reserved = 1;
   }
 }
+
+// A receipt for each order placed, by a printer that knows nothing of angzarr and
+// takes paper for each time that it is asked.
+message Receipts {
+  option (io.angzarr.v1.component) = {
+    component_name: "reactor-order-receipt"
+    reactor: {}
+  };
+  message Follows {
+    OrderPlaced order_placed = 1;
+  }
+}

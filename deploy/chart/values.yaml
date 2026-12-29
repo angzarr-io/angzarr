@@ -13,6 +13,16 @@
 #       - name: LIST_URL
 #         valueFrom: {secretKeyRef: {name: order-list, key: list}}
 #     resources: {}                  # of your program; as `resources` below unless said
+#   reactor-order-receipt:
+#     image: registry.example/shop-reactor-order-receipt:1.4.0
+#     handleFrom: "2027-01-01T00:00:00Z"
+#
+# Warning: a policy or a reactor without `handleFrom` handles all of history. One that
+# is added to an application that has run mails every old receipt, sends every old
+# command, as soon as the stream of each has a new event; nothing prevents it. Give it
+# the date and time, with its zone, of its first installation, and never another after
+# that. A new application needs none. A projector shows the whole history and takes
+# none, nor does an aggregate: its coordinator says so and does not run.
 components: {}
 
 # Addresses that hold passwords are in Secrets that you make, under the key `url`.

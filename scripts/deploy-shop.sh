@@ -10,7 +10,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 helm=${HELM:-helm}
-components=(agg-order agg-stock policy-order-stock projector-stock-reservations)
+components=(agg-order agg-stock policy-order-stock projector-stock-reservations reactor-order-receipt)
 declare -A schemes=([nats]=nats [rabbitmq]=amqp) ports=([nats]=4222 [rabbitmq]=5672)
 
 secret() { kubectl --namespace shop create secret generic "$1" --from-literal "url=$2"; }
@@ -27,6 +27,9 @@ case "$1" in
         kubectl rollout status "statefulset/$3" --timeout 120s
         kubectl create namespace shop
         kubectl label namespace shop pod-security.kubernetes.io/enforce=restricted
+        # The printer of the receipts, outside the shop: new, with nothing printed.
+        kubectl delete deployment/printer --ignore-not-found
+        sed "s|:TAG$|:$tag|" deploy/cluster/printer.yaml | kubectl apply --filename -
         secret event-bus "$scheme://$login@$3.default:${ports[$3]}"
         images=(--set "coordinator.tag=$tag")
         for component in "${components[@]}"; do
@@ -54,7 +57,10 @@ case "$1" in
             kubectl --namespace shop logs --tail 40 "job/$component-migrate" 2> /dev/null || true
         done
         ;;
-    remove) kubectl delete namespace shop --ignore-not-found ;;
+    remove)
+        kubectl delete namespace shop --ignore-not-found
+        kubectl delete --filename deploy/cluster/printer.yaml --ignore-not-found
+        ;;
     *)
         echo "$1 is none of install, upgrade, logs and remove" >&2
         exit 2

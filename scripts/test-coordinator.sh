@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # `just test-coordinator`: the coordinator program as it is deployed. The example
-# shop's four programs (angzarr-component-serve-app), a coordinator beside each, one
+# shop's programs (angzarr-component-serve-app), a coordinator beside each, one
 # Postgres with a database for each, and a broker: nats-server (the pinned one), then
 # RabbitMQ. Postgres and RabbitMQ are in containers of their own, removed at the end;
 # CONTAINER_ENGINE picks podman (the default) or docker.

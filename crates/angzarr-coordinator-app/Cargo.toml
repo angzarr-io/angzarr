@@ -75,7 +75,7 @@ coded-diagnostic = { workspace = true, features = ["build"] }
 [dev-dependencies]
 # The catalog's parity with the errors.
 coded-diagnostic = { workspace = true, features = ["build"] }
-# The shop's messages and clients: its four programs run in tests/it.
+# The shop's messages and clients: its programs run in tests/it.
 angzarr-component-serve-app = { path = "../angzarr-component-serve-app" }
 # The questions to a NATS server, which a test answers in its place.
 futures-util = { version = "0.3", default-features = false, features = ["std"] }

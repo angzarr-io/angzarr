@@ -59,6 +59,10 @@ spec:
               value: {{ $.Release.Name | replace "." "-" | quote }}
             - name: ANGZARR_STOP_WITHIN
               value: {{ $.Values.stopSeconds }}s
+            {{- with $is.handleFrom }}
+            - name: ANGZARR_HANDLE_FROM
+              value: {{ . | quote }}
+            {{- end }}
             {{- with $.Values.coordinator.env }}
             {{- toYaml . | nindent 12 }}
             {{- end }}

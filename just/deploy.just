@@ -9,7 +9,7 @@ engine := env("CONTAINER_ENGINE", "podman")
 
 # The example shop's components, each a target `shop-<component>` of
 # deploy/Containerfile; its other target is `coordinator`.
-shop := "agg-order agg-stock policy-order-stock projector-stock-reservations"
+shop := "agg-order agg-stock policy-order-stock projector-stock-reservations reactor-order-receipt"
 
 default:
     @just --list deploy

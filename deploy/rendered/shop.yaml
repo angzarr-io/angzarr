@@ -88,6 +88,28 @@ spec:
       appProtocol: kubernetes.io/h2c
 ---
 # Source: angzarr/templates/components.yaml
+apiVersion: v1
+kind: Service
+metadata:
+  name: reactor-order-receipt
+  labels:
+    app.kubernetes.io/name: reactor-order-receipt
+    app.kubernetes.io/instance: shop
+    app.kubernetes.io/part-of: shop
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: angzarr-0.5.1
+spec:
+  selector:
+    app.kubernetes.io/name: reactor-order-receipt
+    app.kubernetes.io/instance: shop
+  # Not the management port, which deletes streams and asks nobody who they are.
+  ports:
+    - name: calls
+      port: 50051
+      targetPort: calls
+      appProtocol: kubernetes.io/h2c
+---
+# Source: angzarr/templates/components.yaml
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -655,6 +677,150 @@ spec:
             - name: angzarr
               mountPath: /run/angzarr
 ---
+# Source: angzarr/templates/components.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: reactor-order-receipt
+  labels:
+    app.kubernetes.io/name: reactor-order-receipt
+    app.kubernetes.io/instance: shop
+    app.kubernetes.io/part-of: shop
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: angzarr-0.5.1
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: reactor-order-receipt
+      app.kubernetes.io/instance: shop
+  strategy:
+    rollingUpdate:
+      # A new pod is ready before an old one ends.
+      maxUnavailable: 0
+      maxSurge: 1
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: reactor-order-receipt
+        app.kubernetes.io/instance: shop
+        app.kubernetes.io/part-of: shop
+        app.kubernetes.io/managed-by: Helm
+        helm.sh/chart: angzarr-0.5.1
+    spec:
+      # angzarr asks nothing of the Kubernetes API.
+      automountServiceAccountToken: false
+      # Twice the time for the work under way: the coordinator finishes its own while
+      # the program is kept, then the program ends, then the coordinator.
+      terminationGracePeriodSeconds: 50
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      volumes:
+        - name: angzarr
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+      initContainers:
+        # A sidecar: it starts before the program and ends after it.
+        - name: coordinator
+          image: ghcr.io/angzarr-io/angzarr-coordinator:v0.5.1
+          imagePullPolicy: IfNotPresent
+          restartPolicy: Always
+          env:
+            - name: ANGZARR_SOCKET
+              value: /run/angzarr/component/component.sock
+            - name: ANGZARR_STORE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: reactor-order-receipt-store
+                  key: url
+            - name: ANGZARR_EVENT_BUS_URL
+              valueFrom:
+                secretKeyRef:
+                  name: event-bus
+                  key: url
+            # Another for each application on one broker. A release's name may have a
+            # dot, which a stream's may not.
+            - name: ANGZARR_EVENT_BUS_NAME
+              value: "shop"
+            - name: ANGZARR_STOP_WITHIN
+              value: 20s
+          ports:
+            - name: calls
+              containerPort: 50051
+            - name: management
+              containerPort: 50052
+            - name: drained
+              containerPort: 50053
+          # Alive without the program, which starts only once this has.
+          startupProbe:
+            grpc:
+              port: 50052
+              service: angzarr-liveness
+            periodSeconds: 1
+            failureThreshold: 60
+          livenessProbe:
+            grpc:
+              port: 50052
+              service: angzarr-liveness
+            periodSeconds: 10
+          # The pod's readiness: the program is there and is described.
+          readinessProbe:
+            grpc:
+              port: 50052
+              service: angzarr-readiness
+            periodSeconds: 5
+          lifecycle:
+            preStop:
+              exec:
+                command: [/usr/local/bin/angzarr-coordinator, drain]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+          volumeMounts:
+            - name: angzarr
+              mountPath: /run/angzarr
+      containers:
+        - name: component
+          image: ghcr.io/angzarr-io/angzarr-shop-reactor-order-receipt:v0.5.1
+          imagePullPolicy: IfNotPresent
+          env:
+            # In a directory that the program makes for itself: the volume is
+            # everyone's in the pod.
+            - name: ANGZARR_SOCKET
+              value: /run/angzarr/component/component.sock
+            - name: PRINTER
+              value: printer.default:9100
+          lifecycle:
+            preStop:
+              # Answered by the coordinator once it is drained, which began at the
+              # same time: until then it may need the program.
+              httpGet:
+                port: 50053
+                path: /drained
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 50m
+              memory: 32Mi
+          volumeMounts:
+            - name: angzarr
+              mountPath: /run/angzarr
+---
 # Source: angzarr/templates/migrate.yaml
 apiVersion: batch/v1
 kind: Job
@@ -836,6 +1002,54 @@ spec:
               valueFrom:
                 secretKeyRef:
                   name: projector-stock-reservations-store
+                  key: url
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+---
+# Source: angzarr/templates/migrate.yaml
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: reactor-order-receipt-migrate
+  labels:
+    app.kubernetes.io/name: reactor-order-receipt
+    app.kubernetes.io/instance: shop
+    app.kubernetes.io/part-of: shop
+    app.kubernetes.io/managed-by: Helm
+    helm.sh/chart: angzarr-0.5.1
+  annotations:
+    # Before a pod of the release is made or replaced.
+    helm.sh/hook: pre-install,pre-upgrade
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 3
+  template:
+    spec:
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: migrate
+          image: ghcr.io/angzarr-io/angzarr-coordinator:v0.5.1
+          imagePullPolicy: IfNotPresent
+          args: [migrate]
+          env:
+            - name: ANGZARR_STORE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: reactor-order-receipt-store
                   key: url
           securityContext:
             allowPrivilegeEscalation: false

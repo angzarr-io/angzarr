@@ -1,5 +1,5 @@
-//! The shop, distributed: its four programs, a coordinator beside each with a database
-//! of its own, and one broker.
+//! The shop, distributed: its programs, a coordinator beside each with a database of its
+//! own, and one broker; and further pods, a second copy of one among them.
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
@@ -16,7 +16,7 @@ use crate::callers::{Callers, fed, given};
 use crate::ports::free;
 use crate::program::{COORDINATOR, Lines, Program, health, until};
 
-/// The shop's components: each its name, and its program's.
+/// The components of every test's shop: each its name, and its program's.
 const COMPONENTS: [(&str, &str); 4] = [
     ("order", "agg-order"),
     ("stock", "agg-stock"),
@@ -117,6 +117,11 @@ pub async fn database(name: &str) -> String {
     format!("{server}/{name}")
 }
 
+/// The program `name` of the shop.
+pub fn program(name: &str) -> Command {
+    Command::new(PathBuf::from(given("PROGRAMS")).join(name))
+}
+
 /// The container engine asked for `what` of RabbitMQ's container.
 fn engine(what: &[&str]) {
     let asked = Command::new(given("RABBITMQ_ENGINE"))
@@ -133,8 +138,12 @@ struct Pair {
     coordinator: Program,
 }
 
-/// Where a component's two ports are, and its database.
+/// Where a pod's two ports are, and its database; the component that it is of, with its
+/// program, and what that is told besides.
 struct Place {
+    component: &'static str,
+    program: &'static str,
+    told: Vec<(&'static str, String)>,
     ordinary: SocketAddr,
     management: SocketAddr,
     database: String,
@@ -159,8 +168,11 @@ impl World {
     /// The shop over `broker`, open: each coordinator ready, each handler fed.
     pub async fn open(name: &str, broker: Broker) -> World {
         let mut places = BTreeMap::new();
-        for (component, _) in COMPONENTS {
+        for (component, program) in COMPONENTS {
             let place = Place {
+                component,
+                program,
+                told: Vec::new(),
                 ordinary: free(),
                 management: free(),
                 database: database(&format!("{name}_{}", component.replace('-', "_"))).await,
@@ -179,15 +191,55 @@ impl World {
             callers: Callers::at(orders, stock),
         };
         for (component, _) in COMPONENTS {
-            let mut migrate = world.coordinator(component);
-            let mut migrate = Program::started(migrate.arg("migrate"), &Lines::default());
-            assert!(migrate.ended().await.success(), "{component} is migrated");
+            world.migrated(component).await;
             world.start(component);
         }
         for (component, _) in COMPONENTS {
             world.works(component).await;
         }
         world
+    }
+
+    /// One more pod, `pod`, of `component`, whose program, of the same name, is `told`
+    /// this besides, open: the first of the component has a database made, and another
+    /// is a copy of that one, on its database.
+    pub async fn adds(
+        &mut self,
+        pod: &'static str,
+        component: &'static str,
+        told: Vec<(&'static str, String)>,
+    ) {
+        let mut copies = self.places.values();
+        let copy = copies.find(|place| place.component == component);
+        let database = match copy {
+            Some(copy) => Ok(copy.database.clone()),
+            None => Err(format!("{}_{}", self.name, component.replace('-', "_"))),
+        };
+        let (is_first, database) = match database {
+            Ok(of_the_first) => (false, of_the_first),
+            Err(name) => (true, self::database(&name).await),
+        };
+        let place = Place {
+            component,
+            program: component,
+            told,
+            ordinary: free(),
+            management: free(),
+            database,
+        };
+        self.places.insert(pod, place);
+        if is_first {
+            self.migrated(pod).await;
+        }
+        self.start(pod);
+        self.works(pod).await;
+    }
+
+    /// `pod`'s database brought to the coordinator's migrations.
+    async fn migrated(&self, pod: &str) {
+        let mut migrate = self.coordinator(pod);
+        let mut migrate = Program::started(migrate.arg("migrate"), &Lines::default());
+        assert!(migrate.ended().await.success(), "{pod} is migrated");
     }
 
     /// The program of `component`'s coordinator, told where all is.
@@ -220,9 +272,11 @@ impl World {
     /// `component`'s pod started: its coordinator first, as a sidecar is.
     pub fn start(&mut self, component: &'static str) {
         let coordinator = Program::started(&mut self.coordinator(component), &Lines::default());
-        let (_, program) = (COMPONENTS.iter().find(|(name, _)| *name == component)).expect("one");
-        let mut command = Command::new(PathBuf::from(given("PROGRAMS")).join(program));
-        command.env("ANGZARR_SOCKET", self.socket(component));
+        let place = &self.places[component];
+        let mut command = program(place.program);
+        command
+            .env("ANGZARR_SOCKET", self.socket(component))
+            .envs(place.told.clone());
         let written = match component {
             "projector-stock-reservations" => self.written.clone(),
             _ => Lines::default(),
@@ -290,19 +344,21 @@ impl World {
     }
 
     /// `component`'s coordinator alone started anew, on the settings of now, what it
-    /// says going to `lines`.
+    /// says going to `lines`, and working.
     pub async fn restart_coordinator(&mut self, component: &str, lines: &Lines) {
+        self.replace_coordinator(component, lines).await;
+        self.works(component).await;
+    }
+
+    /// The same, whether it works or not.
+    pub async fn replace_coordinator(&mut self, component: &str, lines: &Lines) {
         let mut pair = self.pairs.remove(component).expect("it runs");
         if pair.coordinator.runs() {
             assert!(pair.coordinator.terminated().await.success(), "{component}");
         }
         pair.coordinator = Program::started(&mut self.coordinator(component), lines);
-        let (component, _) = COMPONENTS
-            .iter()
-            .find(|(name, _)| *name == component)
-            .expect("one");
+        let (component, _) = self.places.get_key_value(component).expect("a pod");
         self.pairs.insert(component, pair);
-        self.works(component).await;
     }
 
     /// Where `component`'s coordinator answers for its health.
@@ -313,16 +369,13 @@ impl World {
     /// Waits until `component`'s coordinator is ready, and its handler, if it is one,
     /// is fed.
     pub async fn works(&self, component: &str) {
-        let at = self.places[component].management;
+        let place = &self.places[component];
+        let (at, handler) = (place.management, place.component);
         let ready = async || health(at, "angzarr-readiness").await.filter(|ready| *ready);
         until(&format!("{component} is ready"), ready).await;
-        if self
-            .places
-            .keys()
-            .any(|name| *name == component && !["order", "stock"].contains(name))
-        {
+        if !["order", "stock"].contains(&handler) {
             until(&format!("{component} is fed"), async || {
-                fed(at, component).await
+                fed(at, handler).await
             })
             .await;
         }
@@ -352,6 +405,11 @@ impl World {
 
     /// Everything stopped, in order.
     pub async fn close(mut self) {
+        let shop = COMPONENTS.map(|(component, _)| component);
+        let added = self.pairs.keys().filter(|pod| !shop.contains(pod));
+        for pod in added.copied().collect::<Vec<_>>() {
+            self.stop(pod).await;
+        }
         for (component, _) in COMPONENTS {
             self.stop(component).await;
         }
