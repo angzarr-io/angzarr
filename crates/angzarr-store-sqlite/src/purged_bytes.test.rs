@@ -11,13 +11,13 @@ use std::pin::Pin;
 use std::task::{Context, Waker};
 use std::time::Duration;
 
-use angzarr_ports::angzarr_proto::v1::EventPage;
+use angzarr_ports::angzarr_proto::v1::{event_page, EventPage};
 use angzarr_ports::contract::{
     append, fact_page, fails, main_stream, put_failure, put_snapshot, snapshot,
 };
-use angzarr_ports::{Purge, ReadStore, ReadUnit, StreamRef};
+use angzarr_ports::{Purge, ReadStore, ReadUnit, StoreError, StreamRef};
 use sqlx::sqlite::{SqliteConnectOptions, SqlitePool, SqlitePoolOptions};
-use sqlx::Connection as _;
+use sqlx::{ConnectOptions as _, Connection as _};
 
 use super::SqliteStore;
 use crate::connect::{reading, to_write, Journal, Settings};
@@ -353,4 +353,37 @@ async fn purged_bytes_are_in_neither_file_of_a_store_over_the_hosts_own_pools() 
     purged(&store, &path).await;
     assert_gone(&path);
     store.close().await.unwrap();
+}
+
+/// Why: a person's data is in the events before the last one, and no other call removes
+/// it. Damage to the last event, or to what may be an earlier mark, must not keep it: a
+/// delete needs the event's place alone, which has a column of its own.
+#[tokio::test]
+async fn a_stream_whose_last_event_is_damaged_can_be_deleted() {
+    let mark = angzarr_ports::tombstone::page(1, Default::default()).body;
+    let Some(event_page::Body::Event(mark)) = mark else {
+        panic!("a mark is an event");
+    };
+    let looks_like_a_mark = [&[0xff], mark.type_url.as_bytes()].concat();
+    for damaged in [vec![0xff], looks_like_a_mark] {
+        let path = database();
+        let store = open(&path).await.unwrap();
+        filled(&store).await;
+        let raw = SqliteConnectOptions::new().filename(&*path);
+        // The damage itself leaves no copy of what it hits.
+        let mut raw = raw.pragma("secure_delete", "ON").connect().await.unwrap();
+        let damages = sqlx::query("UPDATE events SET page = ? WHERE sequence = 1");
+        let damages = damages.bind(damaged).execute(&mut raw).await.unwrap();
+        assert_eq!(damages.rows_affected(), 1, "stream 1 alone has two");
+        raw.close().await.unwrap();
+        let stale = store.purge(stream(1), 1, &Default::default(), &[]).await;
+        assert!(
+            matches!(stale, Err(StoreError::Conflict { .. })),
+            "{stale:?}"
+        );
+        let purged = store.purge(stream(1), 2, &Default::default(), &[]).await;
+        assert_eq!(purged, Ok(2));
+        assert_gone(&path);
+        store.close().await.unwrap();
+    }
 }

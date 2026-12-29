@@ -302,7 +302,8 @@ async fn a_sync_call_and_its_commits_notice_are_one_round_of_tries() {
         let Report::Failed(failed) = report else {
             return;
         };
-        *told.lock().unwrap() += u32::from(failed.outcome == Outcome::DeadLettered);
+        *told.lock().unwrap() +=
+            u32::from(failed.outcome == Outcome::DeadLettered { behind: false });
     })))
     .await;
     let answered = world.commit_sync(1).await.expect("accepted");
@@ -650,11 +651,7 @@ async fn a_catch_up_hands_a_stream_that_was_deleted_its_delete_once() {
     let world = World::projecting(&view);
     world.commit(1).await;
     world.commit(2).await;
-    let cover = account();
-    let stream = crate::StreamRef::try_from(&cover).expect("a stream");
-    let id = crate::toys::command_id(40);
-    let purged = (world.kernel).purge(&*world.store, stream, 2, &id, at(3));
-    purged.await.expect("deleted");
+    crate::toys::deletes(&world.kernel, &*world.store, &account(), 2).await;
     world.was_without(PROJECTOR).await;
     let _handlers = world.running().await;
     assert_eq!(world.catch_up(PROJECTOR).await, [CatchUpOutcome::CaughtUp]);

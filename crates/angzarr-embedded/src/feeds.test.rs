@@ -38,7 +38,7 @@ use crate::v1::{
     DeleteStreamRequest, EventBook, EventPage, ReactorDescriptor, ReadinessCondition,
     ReferenceBook, UpcastRule, UpcasterDescriptor,
 };
-use crate::{Misconfigured, Registry, Remote, Settings, UpcasterDescription};
+use crate::{Letter, Misconfigured, Registry, Remote, Settings, UpcasterDescription};
 use angzarr_ports::trace::{taken, OpenTelemetry, TraceContext, HANDLER, SEQUENCE};
 use coded_diagnostic::Diagnostic as _;
 use tracing::Instrument as _;
@@ -648,6 +648,18 @@ async fn deleted(there: &World, n: u128) {
     deleted.expect("deleted");
 }
 
+/// The policy suspended on the bank `n`.
+async fn suspends(here: &World, n: u128) {
+    let whole = cover("bank", n);
+    let whole = angzarr_ports::StreamRef::try_from(&whole).unwrap();
+    let suspension = Suspended {
+        suspension: Suspension::of_stream(whole, POLICY),
+        since: at(1),
+    };
+    let runtime = here.store.inner().runtime_store();
+    runtime.suspend(&suspension).await.expect("suspended");
+}
+
 /// Always failing for good, on a delete too.
 fn failing() -> Rule {
     let fails = std::iter::repeat_n(Fails::With(Code::Internal, "BROKEN"), 99);
@@ -673,14 +685,7 @@ async fn a_delete_elsewhere_wipes_what_is_kept_here_of_the_stream() {
         }
         assert_eq!(here.letters().len(), 2);
         if suspended {
-            let whole = crate::toys::cover("bank", 3);
-            let whole = angzarr_ports::StreamRef::try_from(&whole).unwrap();
-            let suspension = Suspended {
-                suspension: Suspension::of_stream(whole, POLICY),
-                since: at(1),
-            };
-            let runtime = here.store.inner().runtime_store();
-            runtime.suspend(&suspension).await.expect("suspended");
+            suspends(&here, 3).await;
         }
         deleted(&there, 3).await;
         banks.quiet().await;
@@ -702,6 +707,46 @@ async fn a_delete_elsewhere_wipes_what_is_kept_here_of_the_stream() {
             }
         }
         assert_eq!(stands_at(&here, 3), 1, "at the delete");
+    }
+}
+
+/// Why (ruling 682, STORE-DELETE-001): a dead letter of an event that the handler went on
+/// past has the event in it as any other has, and no position that moves takes it. It goes
+/// with the word of the delete, though the handler is suspended and handed nothing.
+#[tokio::test(start_paused = true)]
+async fn a_delete_elsewhere_takes_the_dead_letters_that_are_behind_here() {
+    for suspended in [false, true] {
+        let broker = Broker::default();
+        let there = there(&broker);
+        let rule = Rule::new((POLICY, "bank"), |value, _| match value {
+            10 => vec![notes("stock", 7, value)],
+            _ => Vec::new(),
+        });
+        let here = here(&there, &broker, rule);
+        let over = Does::Fails(Code::FailedPrecondition, "ANGZARR_REASON_STREAM_ENDED");
+        here.desk.answers(&cover("stock", 7), [over; 9]);
+        let (banks, live) = (there.started().await, here.started().await);
+        for n in [3, 4] {
+            for value in [10, 11] {
+                there.records("bank", n, value).await;
+            }
+        }
+        all_handled(&banks, &broker, &live).await;
+        let behind = |letter: &Letter| (letter.stream.clone(), letter.behind);
+        let both = [(cover("bank", 3), true), (cover("bank", 4), true)];
+        let mut left: Vec<_> = here.letters().iter().map(behind).collect();
+        left.sort_by_key(|(stream, _)| *stream != both[0].0);
+        assert_eq!(left, both);
+        assert_eq!(stands_at(&here, 3), 2, "it went on");
+        if suspended {
+            suspends(&here, 3).await;
+        }
+        deleted(&there, 3).await;
+        banks.quiet().await;
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        live.quiet().await;
+        let left: Vec<_> = here.letters().iter().map(behind).collect();
+        assert_eq!(left, both[1..], "suspended: {suspended}");
     }
 }
 

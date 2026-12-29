@@ -6,7 +6,7 @@
 
 use angzarr_proto::v1::{
     dead_letter_failure, handler_result, AlreadyHandled, CommandBook, Cover, DeadLetterFailure,
-    DeliveryOutcome, Diagnostic, EventBook, HandlerResult, ReferenceBook, Uuid,
+    DeliveryOutcome, Diagnostic, DiagnosticList, EventBook, HandlerResult, ReferenceBook, Uuid,
 };
 use angzarr_proto_transport_distributed::v1::{
     command_result, command_sync_result, replayed_dead_letter, subscribe_request, Accepted,
@@ -209,7 +209,9 @@ fn list_streams_takes_an_optional_aggregate() {
 fn a_replayed_letter_is_handled_failed_again_or_suspended() {
     let failure = DeadLetterFailure {
         at: None,
-        why: Some(dead_letter_failure::Why::Reason(diagnostic("ORDER_GONE"))),
+        why: Some(dead_letter_failure::Why::Reasons(DiagnosticList {
+            items: vec![diagnostic("ORDER_GONE")],
+        })),
     };
     for (outcome, tag) in [
         (replayed_dead_letter::Outcome::Handled(Handled {}), ld(2)),

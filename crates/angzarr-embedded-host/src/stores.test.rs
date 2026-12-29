@@ -149,6 +149,10 @@ impl angzarr_ports::DeadLetterStore for Closable {
     ) -> Result<Option<(angzarr_ports::Timestamp, angzarr_ports::LetterId)>, StoreError> {
         self.store.next_passing(after).await
     }
+
+    async fn discard(&self, id: angzarr_ports::LetterId) -> Result<bool, StoreError> {
+        self.store.discard(id).await
+    }
 }
 
 impl angzarr_ports::Purge for Closable {

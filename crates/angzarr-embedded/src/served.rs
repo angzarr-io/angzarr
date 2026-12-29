@@ -87,6 +87,10 @@ mod direct_tests;
 #[cfg(test)]
 #[path = "feeds.test.rs"]
 mod feeds_tests;
+// What a message to a stream that is over leaves.
+#[cfg(test)]
+#[path = "over.test.rs"]
+mod over_tests;
 
 // A delete that a policy sends.
 #[cfg(test)]

@@ -27,6 +27,12 @@ const COMPONENTS: [(&str, &str); 4] = [
     ),
 ];
 
+/// Whether the coordinators here can run `component`: the policy declares deletes, which
+/// the ordinary program makes none of (ruling 762).
+fn runs(component: &str) -> bool {
+    cfg!(feature = "purge") || component != "policy-order-stock"
+}
+
 /// The broker, which a test can stop and start where it was.
 pub enum Broker {
     Nats {
@@ -165,7 +171,7 @@ pub struct World {
 }
 
 impl World {
-    /// The shop over `broker`, open: each coordinator ready, each handler fed.
+    /// The shop over `broker`, open: each coordinator ready that can be, each handler fed.
     pub async fn open(name: &str, broker: Broker) -> World {
         let mut places = BTreeMap::new();
         for (component, program) in COMPONENTS {
@@ -194,7 +200,7 @@ impl World {
             world.migrated(component).await;
             world.start(component);
         }
-        for (component, _) in COMPONENTS {
+        for (component, _) in COMPONENTS.iter().filter(|(component, _)| runs(component)) {
             world.works(component).await;
         }
         world

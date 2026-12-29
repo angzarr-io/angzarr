@@ -52,6 +52,7 @@ fn failed<'a>(
         latest: why,
         counts: None,
         passes: false,
+        behind: false,
     }
 }
 

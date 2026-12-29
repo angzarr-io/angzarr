@@ -768,10 +768,13 @@ async fn a_save_or_delete_that_nobody_knows_the_outcome_of_has_its_handlers_look
             away.fail_read(1);
         });
         if deletes {
-            let (stream, request) = (account(), another_id());
-            let stream = crate::toys::sref(&stream);
-            let purged = (world.kernel).purge(&*store, stream, 1, &request, at(1));
-            purged.await.expect_err("nobody knows");
+            let request = crate::v1::DeleteStreamRequest {
+                stream: Some(account()),
+                request_id: Some(another_id()),
+                ..Default::default()
+            };
+            let deleted = (world.kernel).delete_stream(&*store, &request);
+            deleted.await.expect_err("nobody knows");
         } else {
             let first = crate::toys::nth(1);
             let handled = (world.kernel).handle::<Account, _>(&*store, first, at(1));

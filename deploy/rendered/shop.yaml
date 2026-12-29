@@ -159,7 +159,7 @@ spec:
       initContainers:
         # A sidecar: it starts before the program and ends after it.
         - name: coordinator
-          image: ghcr.io/angzarr-io/angzarr-coordinator:v0.5.1
+          image: ghcr.io/angzarr-io/angzarr-coordinator-purge:v0.5.1
           imagePullPolicy: IfNotPresent
           restartPolicy: Always
           env:
@@ -326,7 +326,7 @@ spec:
       initContainers:
         # A sidecar: it starts before the program and ends after it.
         - name: coordinator
-          image: ghcr.io/angzarr-io/angzarr-coordinator:v0.5.1
+          image: ghcr.io/angzarr-io/angzarr-coordinator-purge:v0.5.1
           imagePullPolicy: IfNotPresent
           restartPolicy: Always
           env:
@@ -468,7 +468,7 @@ spec:
       initContainers:
         # A sidecar: it starts before the program and ends after it.
         - name: coordinator
-          image: ghcr.io/angzarr-io/angzarr-coordinator:v0.5.1
+          image: ghcr.io/angzarr-io/angzarr-coordinator-purge:v0.5.1
           imagePullPolicy: IfNotPresent
           restartPolicy: Always
           env:
@@ -635,7 +635,7 @@ spec:
       initContainers:
         # A sidecar: it starts before the program and ends after it.
         - name: coordinator
-          image: ghcr.io/angzarr-io/angzarr-coordinator:v0.5.1
+          image: ghcr.io/angzarr-io/angzarr-coordinator-purge:v0.5.1
           imagePullPolicy: IfNotPresent
           restartPolicy: Always
           env:
@@ -777,7 +777,7 @@ spec:
       initContainers:
         # A sidecar: it starts before the program and ends after it.
         - name: coordinator
-          image: ghcr.io/angzarr-io/angzarr-coordinator:v0.5.1
+          image: ghcr.io/angzarr-io/angzarr-coordinator-purge:v0.5.1
           imagePullPolicy: IfNotPresent
           restartPolicy: Always
           env:
@@ -900,7 +900,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: migrate
-          image: ghcr.io/angzarr-io/angzarr-coordinator:v0.5.1
+          image: ghcr.io/angzarr-io/angzarr-coordinator-purge:v0.5.1
           imagePullPolicy: IfNotPresent
           args: [migrate]
           env:
@@ -948,7 +948,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: migrate
-          image: ghcr.io/angzarr-io/angzarr-coordinator:v0.5.1
+          image: ghcr.io/angzarr-io/angzarr-coordinator-purge:v0.5.1
           imagePullPolicy: IfNotPresent
           args: [migrate]
           env:
@@ -996,7 +996,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: migrate
-          image: ghcr.io/angzarr-io/angzarr-coordinator:v0.5.1
+          image: ghcr.io/angzarr-io/angzarr-coordinator-purge:v0.5.1
           imagePullPolicy: IfNotPresent
           args: [migrate]
           env:
@@ -1044,7 +1044,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: migrate
-          image: ghcr.io/angzarr-io/angzarr-coordinator:v0.5.1
+          image: ghcr.io/angzarr-io/angzarr-coordinator-purge:v0.5.1
           imagePullPolicy: IfNotPresent
           args: [migrate]
           env:
@@ -1092,7 +1092,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: migrate
-          image: ghcr.io/angzarr-io/angzarr-coordinator:v0.5.1
+          image: ghcr.io/angzarr-io/angzarr-coordinator-purge:v0.5.1
           imagePullPolicy: IfNotPresent
           args: [migrate]
           env:

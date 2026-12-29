@@ -75,6 +75,8 @@ pub(crate) struct StorePort<'s, S> {
     store: &'s S,
     /// The streams' latest states, when the kernel keeps them.
     cache: Option<&'s StateCache>,
+    /// When the present step began to read its stream ([`StateCache::began`]).
+    began: u64,
     /// Who has to hear of what is saved; none, nobody.
     hearers: Option<OutboxHearers<'s>>,
     /// Those of them that run here.
@@ -88,6 +90,7 @@ impl<'s, S> StorePort<'s, S> {
         StorePort {
             store,
             cache: None,
+            began: 0,
             hearers: None,
             running: None,
             traces: &Untraced,
@@ -166,9 +169,11 @@ impl<'s, S> StorePort<'s, S> {
     }
 
     /// `stream`'s state as the cache holds it, if it keeps one, and the
-    /// sequence of its stored snapshot.
-    pub(crate) fn cached_state(&self, stream: &Cover) -> Option<(Snapshot, Option<u64>)> {
-        self.cache?.get(stream)
+    /// sequence of its stored snapshot. A step begins with it.
+    pub(crate) fn cached_state(&mut self, stream: &Cover) -> Option<(Snapshot, Option<u64>)> {
+        let cache = self.cache?;
+        self.began = cache.began();
+        cache.get(stream)
     }
 
     /// `snapshot`, if any, kept as `stream`'s latest state, when the port
@@ -180,7 +185,7 @@ impl<'s, S> StorePort<'s, S> {
         stored: Option<u64>,
     ) {
         if let (Some(cache), Some(snapshot)) = (self.cache, snapshot) {
-            cache.put(stream, snapshot, stored);
+            cache.put(stream, snapshot, stored, self.began);
         }
     }
 
@@ -189,6 +194,13 @@ impl<'s, S> StorePort<'s, S> {
     pub(crate) fn forget_state(&self, stream: &Cover) {
         if let Some(cache) = self.cache {
             cache.forget(stream);
+        }
+    }
+
+    /// `stream` is deleted, by whomever: no state of it is kept.
+    pub(crate) fn state_deleted(&self, stream: &Cover) {
+        if let Some(cache) = self.cache {
+            cache.deleted(stream);
         }
     }
 }
@@ -276,7 +288,7 @@ impl<S: Store> StorePort<'_, S> {
             let removed = pin!(self.store.purge(at, expected, meta, &hearers));
             self.known(stream, &hearers, brought(trace.clone(), removed).await)?
         };
-        self.forget_state(stream);
+        self.state_deleted(stream);
         if removed > 0 {
             let mark = angzarr_ports::tombstone::page(expected, meta.clone());
             // It took every other event, and what waited of them.

@@ -63,6 +63,7 @@ pub(crate) const TABLES: [(&str, &[&str]); 10] = [
             "latest_why",
             "counts",
             "passing_at",
+            "behind",
         ],
     ),
     (

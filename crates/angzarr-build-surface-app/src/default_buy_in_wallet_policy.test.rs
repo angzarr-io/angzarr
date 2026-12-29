@@ -500,7 +500,7 @@ fn a_retryable_bug_fails_the_step_at_the_cap() {
     } = started_retrying(&policy);
     assert!(matches!(answered, Ok(Answer::Accepted(_))), "{answered:?}");
     let outcomes: Vec<_> = failed.iter().map(|failed| failed.outcome).collect();
-    let given_up = angzarr_bus::Outcome::DeadLettered;
+    let given_up = angzarr_bus::Outcome::DeadLettered { behind: false };
     let tried = angzarr_bus::Outcome::Tried;
     assert_eq!(outcomes, [tried, tried, tried, given_up], "given up once");
     assert_eq!(letters[0].failures, 3, "{letters:?}");

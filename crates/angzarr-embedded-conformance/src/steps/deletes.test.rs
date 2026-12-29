@@ -1,25 +1,26 @@
-//! Streams that are deleted, by the store's own purge (`Kernel::purge`): the
+//! Streams that are deleted (`Kernel::delete_stream`): the
 //! mark it leaves handed to a policy as each event is (C-1317), and what a
-//! client (C-1316) and a policy (C-1487) send to one after that.
+//! client (C-1316) sends to one after that.
 
 use std::sync::{Arc, Mutex};
 
 use angzarr_embedded::angzarr_ports::tombstone;
 use angzarr_embedded::angzarr_router::page_event;
-use angzarr_embedded::testing::{FaultyStore, LoggedEvent};
-use angzarr_embedded::v1::{CommandBook, Cover, EventBook};
-use angzarr_embedded::{log, type_name, CommandBookExt as _, Input};
+use angzarr_embedded::testing::FaultyStore;
+use angzarr_embedded::v1::{CommandBook, Cover, DeleteStreamRequest, EventBook};
+use angzarr_embedded::{CommandBookExt as _, Input};
 
+use crate::tests::asked_deletes::deleted_untold;
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::business::{all_have_a_turn, Delivered};
 use crate::tests::catch_up::started;
-use crate::tests::ended_streams::ends;
 use crate::tests::handler_deletes::delete_on;
-use crate::tests::policies::{arm_of, last_policy, of_its_rows_kind, reaction};
-use crate::tests::policy::{bare, locked, Reaction, Root, Script};
+use crate::tests::objects::Order;
+use crate::tests::policies::{last_policy, of_its_rows_kind, reaction};
+use crate::tests::policy::{bare, locked, Root, Script};
 use crate::tests::processed::Projected;
 use crate::tests::projecting::event_names;
-use crate::tests::world::{root, sref, Coordinator};
+use crate::tests::world::Coordinator;
 
 /// The event that a policy is at while its order is deleted.
 const REACTED: &str = "OrderPlaced";
@@ -91,6 +92,62 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             })
         },
     ),
+    // C-2531
+    given(
+        r#"^an application that keeps the state of its streams in memory, that of order "([\w-]+)" too$"#,
+        |w, c| {
+            Box::pin(async move {
+                w.states = Some(angzarr_embedded::StateCache::new(64 * 1024));
+                let order = w.cover("order", c.text(0));
+                w.speak_of(c.text(0));
+                w.record(&order, "OrderNoteAdded", None).await;
+                assert_eq!(remembered(w), 1);
+            })
+        },
+    ),
+    when(
+        r#"^(the application|another copy of the program on the store) deletes order "([\w-]+)"$"#,
+        |w, c| {
+            Box::pin(async move {
+                let order = w.cover("order", c.text(1));
+                if c.text(0) == "the application" {
+                    return deletes(w, &order).await;
+                }
+                let states = w.states.take();
+                deleted_untold(w, &order).await;
+                w.states = states;
+                assert_eq!(remembered(w), 1, "nobody told it");
+            })
+        },
+    ),
+    then(
+        r#"^<what is met> finds that it was deleted, and nothing of order "[\w-]+" is left in memory$"#,
+        |w, _| {
+            Box::pin(async move {
+                let order = w.order();
+                match &*w.row["what is met"].clone() {
+                    "the next command to the order" => {
+                        w.record(&order, "OrderNoteAdded", None).await;
+                        let answer = w.answer();
+                        assert_eq!(answer.reason(), Some("ANGZARR_REASON_STREAM_PURGED"));
+                    }
+                    "the next read of the order" => {
+                        let kernel = w.kernel(&Arc::new(w.registry()));
+                        let read = kernel.load::<Order, _>(&w.store, &order).await;
+                        read.expect("the mark alone");
+                    }
+                    "a handler told of the delete" => {
+                        follows(w, "projector", "OrderSummary");
+                        w.hears_of(std::slice::from_ref(&order)).await;
+                        let last = handed(w).pop().expect("the delete");
+                        assert_eq!(last.0, "StreamDeleted");
+                    }
+                    _ => assert!(is_gone(w, &order)),
+                }
+                assert_eq!(remembered(w), 0);
+            })
+        },
+    ),
     // C-1316
     given(
         r#"^a "(player|table)" aggregate "([\w-]+)" with (\d+) events$"#,
@@ -133,66 +190,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         r#"^"player" "([\w-]+)" still holds no event, only the mark that it was deleted$"#,
         |w, c| {
             assert!(is_gone(w, &w.cover("player", c.text(0))));
-            done()
-        },
-    ),
-    // C-1487
-    given(
-        r#"^the "inventory" stream "([\w-]+)" is over: it was (ended|deleted)$"#,
-        |w, c| {
-            Box::pin(async move {
-                let stock = w.cover("inventory", c.text(0));
-                w.write(&stock, &["StockAdded"]);
-                match c.text(1) {
-                    "ended" => ends(w, &stock).await,
-                    _ => deletes(w, &stock).await,
-                }
-            })
-        },
-    ),
-    given(
-        r#"^order "([\w-]+)" records (\w+) and then (\w+), and "(\w+)" answers \w+ with a (\w+) (command|fact) for "([\w-]+)"$"#,
-        |w, c| {
-            let sent = Reaction {
-                arm: arm_of(c.text(5)),
-                ..reaction(c.text(1), "inventory", c.text(4), Root::Named(c.arg(6)))
-            };
-            let script = w.policy(c.text(3), "order", "inventory");
-            locked(&script).reactions.push(sent);
-            let order = w.cover("order", c.text(0));
-            w.write(&order, &[c.text(1), c.text(2)]);
-            done()
-        },
-    ),
-    then(
-        r#"^an alert is raised that names (\w+) and "([\w-]+)", with reason (\w+), and nothing is dead-lettered$"#,
-        |w, c| {
-            let raised = over(w, log::COMMAND, c.text(2));
-            let named = raised.field(log::COMMAND_TYPE).map(type_name);
-            let sent = w.type_url("inventory", c.text(0));
-            assert_eq!(named, Some(type_name(&sent)));
-            let stream = raised.field(log::STREAM).expect("a stream");
-            assert!(stream.contains(&root(c.text(1)).to_string()), "{stream}");
-            done()
-        },
-    ),
-    then(
-        r"^the fact is only logged, and nothing is dead-lettered$",
-        |w, _| {
-            let reason = match w.apps.ended {
-                Some(_) => "ANGZARR_REASON_STREAM_ENDED",
-                None => "ANGZARR_REASON_STREAM_PURGED",
-            };
-            over(w, log::FACT, reason);
-            assert_eq!(w.alerts(), [] as [&str; 0]);
-            done()
-        },
-    ),
-    then(
-        r#"^"(\w+)" is not told that "[\w-]+" is over: nothing comes back to it as a refusal$"#,
-        |w, c| {
-            let script = w.policy(c.text(0), "order", "inventory");
-            assert_eq!(locked(&script).refusals, []);
             done()
         },
     ),
@@ -262,6 +259,11 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     }),
 ];
 
+/// Of how many streams the application has the state in memory.
+fn remembered(w: &Coordinator) -> usize {
+    w.states.as_ref().expect("it keeps them").held()
+}
+
 /// Whether only the mark that it was deleted is left of `stream`.
 pub(crate) fn is_gone(w: &Coordinator, stream: &Cover) -> bool {
     matches!(&w.pages(stream)[..], [mark] if tombstone::is(mark))
@@ -269,23 +271,27 @@ pub(crate) fn is_gone(w: &Coordinator, stream: &Cover) -> bool {
 
 /// `stream` deleted, by the application's own call.
 pub(crate) async fn deletes(w: &mut Coordinator, stream: &Cover) {
-    let last = w.pages(stream).pop();
-    let head = last.map_or(0, |last| last.plain_sequence() + 1);
+    let request = goes(w, stream);
     if w.hosted.is_some() {
-        let (_, request) = w.next_sample();
         let running = w.started();
-        let purged = running.app.purge(stream, head, &request);
-        let purged = running.block_on("the delete", purged);
-        purged.expect("the stream is deleted");
+        let deleted = running.app.delete_stream(&request);
+        let deleted = running.block_on("the delete", deleted);
+        deleted.expect("the stream is deleted");
         return w.settled();
     }
     let registry = std::sync::Arc::new(w.registry());
-    let (now, request) = w.next_sample();
     let (kernel, store) = (w.kernel(&registry), w.store.clone());
-    let purged = kernel
-        .purge(&store, sref(stream), head, &request, now)
-        .await;
-    purged.expect("the stream is deleted");
+    let deleted = kernel.delete_stream(&store, &request).await;
+    deleted.expect("the stream is deleted");
+}
+
+/// A request of its own for `stream` to go.
+pub(crate) fn goes(w: &mut Coordinator, stream: &Cover) -> DeleteStreamRequest {
+    DeleteStreamRequest {
+        stream: Some(stream.clone()),
+        request_id: Some(w.next_sample().1),
+        ..DeleteStreamRequest::default()
+    }
 }
 
 /// `order` records what the policy of `script` is to answer, and is deleted before it
@@ -296,11 +302,11 @@ fn answers_a_deleted(w: &mut Coordinator, script: &Mutex<Script>, order: &Cover)
     let (now, _) = w.next_sample();
     let kernel = w.kernel(&Arc::new(w.registry()));
     let store = Arc::new(FaultyStore::new(w.store.clone()));
-    let (deletes, held_by, order) = (kernel.kernel().clone(), store.clone(), order.clone());
-    let (at, request) = w.next_sample();
+    let (deletes, held_by) = (kernel.kernel().clone(), store.clone());
+    let request = goes(w, order);
     locked(script).meanwhile = Some(Box::pin(async move {
-        let purged = deletes.purge(&*held_by, sref(&order), 1, &request, at);
-        assert_eq!(purged.await.expect("the order is deleted"), 1);
+        let deleted = deletes.delete_stream(&*held_by, &request).await;
+        deleted.expect("the order is deleted");
         all_have_a_turn().await;
     }));
     let runtime = tokio::runtime::Builder::new_current_thread().build();
@@ -331,17 +337,6 @@ fn says(w: &mut Coordinator, player: &Cover, words: &str) -> Input {
         "a new command that states no sequence" => w.command(player, "Play").into(),
         other => panic!("no such message: {other}"),
     }
-}
-
-/// The one line that `target` had, for a message that a stream that is over
-/// did not take, for `reason`; and nothing is dead-lettered.
-pub(crate) fn over(w: &Coordinator, target: &str, reason: &str) -> LoggedEvent {
-    let mut logged = w.logged.of(target);
-    assert_eq!(logged.len(), 1, "{logged:?}");
-    assert_eq!(w.letters(), []);
-    let line = logged.remove(0);
-    assert_eq!(line.field(log::REASON), Some(reason));
-    line
 }
 
 /// The handler `name` of a `kind`, of "order".

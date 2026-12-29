@@ -399,7 +399,8 @@ pub(crate) async fn read<S: Store>(
 /// at or past the head is not usable: the stream is read from 0, and the
 /// cache forgets it. One that the store cannot read is logged and is none.
 /// A usable snapshot the store answered is kept in the
-/// cache (filled on demand, decision 14.166).
+/// cache (filled on demand, decision 14.166). Of a stream that is deleted, by another
+/// program perhaps, the cache keeps nothing, and no state is loaded.
 pub(crate) async fn read_history<S: Store>(
     port: &mut StorePort<'_, S>,
     stream: &Cover,
@@ -441,6 +442,11 @@ pub(crate) async fn read_history<S: Store>(
                 .read_from(stream, 0)
                 .await
                 .map_err(KernelError::Store)?;
+            None
+        }
+        // Deleted: what it was is told to nobody.
+        (_, read) if read.pages.last().is_some_and(tombstone::is) => {
+            port.state_deleted(stream);
             None
         }
         (held, _) => held,

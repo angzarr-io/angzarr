@@ -908,6 +908,86 @@ fn an_event_put_back_that_is_not_handled_leaves_nothing_owed() {
     }
 }
 
+/// A handler that went on past the second of the three events of a stream, which it
+/// had failed on.
+fn left_behind(world: &mut World) -> Hub<Ledger> {
+    let hub = world.start(1);
+    world.disk.commit(1, 3);
+    tell(&hub, 1, 3);
+    world.run();
+    world.ledger.leaves(1, 1);
+    hub
+}
+
+/// Why (C-2504): the event stands behind the handler's position, so the stream's turn
+/// would find nothing to give. It is given alone: what follows it was handled.
+#[test]
+fn an_event_left_behind_is_given_alone_when_it_is_put_back() {
+    let mut world = World::one_a_call();
+    let hub = left_behind(&mut world);
+    let before = world.ledger.books_of(1).len();
+    let asked = world.pool.spawn_watched(hub.put_back(&key(1), 1));
+    world.run();
+    assert_eq!(answer(&asked), went_to(2));
+    let again = world.pool.spawn_watched(hub.put_back(&key(1), 1));
+    world.run();
+    assert_eq!(answer(&again).answer, None, "it left none behind any more");
+    world.pass(Duration::from_secs(1_000));
+    assert_eq!(world.ledger.books_of(1)[before..], [[1]]);
+    assert_eq!(world.disk.position(1), 3);
+}
+
+/// Why (BUS-STUCK-008): such an event holds nothing up, neither where it fails again nor
+/// where what it needs is away: the stream's next event is given as any.
+#[test]
+fn an_event_left_behind_that_fails_again_holds_nothing() {
+    for how in [Does::Away("busy"), Does::NeedAway("busy"), Does::Panics] {
+        let mut world = World::one_a_call();
+        let hub = left_behind(&mut world);
+        let before = world.ledger.books_of(1).len();
+        world.ledger.next_on(1, how);
+        let asked = world.pool.spawn_watched(hub.put_back(&key(1), 1));
+        world.run();
+        let turned = answer(&asked).turned;
+        assert!(!matches!(turned, Turned::To { .. }), "{turned:?}");
+        world.disk.commit(1, 1);
+        tell(&hub, 1, 4);
+        world.run();
+        assert_eq!(world.ledger.books_of(1)[before..], [[1], [3]]);
+        assert_eq!(world.disk.position(1), 4);
+        assert_eq!(world.ledger.held(), [], "nobody is told that it waits");
+    }
+}
+
+/// Why (C-1905): a suspended handler is given nothing, by an operator neither.
+#[test]
+fn a_suspended_handler_is_not_given_the_event_it_left_behind() {
+    let mut world = World::one_a_call();
+    let hub = left_behind(&mut world);
+    let before = world.ledger.books_of(1).len();
+    world.ledger.pause(1, true);
+    let asked = world.pool.spawn_watched(hub.put_back(&key(1), 1));
+    world.run();
+    assert_eq!(answer(&asked).turned, Turned::Paused);
+    assert_eq!(world.ledger.books_of(1).len(), before);
+}
+
+/// Why: the stream may be deleted before the event is put back. There is nothing to
+/// give, and the delete in its place is not that event.
+#[test]
+fn an_event_left_behind_that_was_deleted_is_not_given() {
+    let mut world = World::one_a_call();
+    let hub = left_behind(&mut world);
+    world.disk.delete(1);
+    tell(&hub, 1, 4);
+    world.run();
+    let before = world.ledger.books_of(1).len();
+    let asked = world.pool.spawn_watched(hub.put_back(&key(1), 1));
+    world.run();
+    assert_eq!(answer(&asked).answer, None);
+    assert_eq!(world.ledger.books_of(1).len(), before);
+}
+
 // ------------------------------------------------------------------ quiet
 
 /// Why: a stop hands out what is pending first, a held event on its usual

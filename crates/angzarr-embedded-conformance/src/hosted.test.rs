@@ -578,10 +578,15 @@ impl Hosted {
     /// From the App's next write on, nothing of it goes on by itself, as at a
     /// crash: a call still answers, for its caller runs it.
     pub(crate) fn halts_once_recorded(&mut self) {
+        self.halts_at(At::Write);
+    }
+
+    /// The App halts, as at a crash, when its store is next at `at`.
+    pub(crate) fn halts_at(&mut self, at: At) {
         self.settles = false;
         let halted = Arc::clone(&self.running().halted);
         let halt = move |_: &SqliteStore| halted.store(true, Ordering::SeqCst);
-        self.running().store.before(At::Write, halt);
+        self.running().store.before(at, halt);
     }
 
     /// The App halts at its `nth` write from now on, as at a crash just before

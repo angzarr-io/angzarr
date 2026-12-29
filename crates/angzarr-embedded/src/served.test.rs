@@ -688,10 +688,7 @@ async fn a_targets_own_failure_is_no_answer_and_leaves_the_event_unhandled() {
 /// Every dead letter the store keeps, as the codes of their reasons.
 fn stored_letters(store: &MemoryStore) -> Vec<String> {
     let letters = letters(store).into_iter();
-    let codes = letters.map(|letter| match letter.latest.why {
-        crate::Why::Reason(reason) => reason.code,
-        other => format!("{other:?}"),
-    });
+    let codes = letters.map(|letter| crate::toys::last_code(&letter).to_string());
     codes.collect()
 }
 

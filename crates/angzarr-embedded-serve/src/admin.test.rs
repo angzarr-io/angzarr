@@ -25,10 +25,10 @@ use angzarr_proto_transport_distributed::v1::replayed_dead_letter::Outcome;
 use angzarr_proto_transport_distributed::v1::stream_admin_service_client::StreamAdminServiceClient;
 use angzarr_proto_transport_distributed::v1::suspension_admin_service_client::SuspensionAdminServiceClient;
 use angzarr_proto_transport_distributed::v1::{
-    CatchUpBehind, CatchUpOutcome, CatchUpRequest, EndStreamRequest, GetComponentReadinessRequest,
-    GetRuntimeReadinessRequest, Handled, ListComponentReadinessRequest, ListDeadLettersRequest,
-    ReplayDeadLettersRequest, ResumeSuspensionRequest, StreamCatchUp, SuspendAggregateRequest,
-    SuspendStreamRequest,
+    CatchUpBehind, CatchUpOutcome, CatchUpRequest, DiscardDeadLetterRequest, EndStreamRequest,
+    GetComponentReadinessRequest, GetRuntimeReadinessRequest, Handled,
+    ListComponentReadinessRequest, ListDeadLettersRequest, ReplayDeadLettersRequest,
+    ResumeSuspensionRequest, StreamCatchUp, SuspendAggregateRequest, SuspendStreamRequest,
 };
 use tonic::transport::{Channel, Endpoint};
 
@@ -307,6 +307,41 @@ async fn how_a_component_stands_is_answered_over_the_wire() {
     let listed = admin.list_component_readiness(ListComponentReadinessRequest::default());
     let unbuilt = listed.await.expect_err("not built");
     assert_eq!(unbuilt.code(), tonic::Code::Unimplemented);
+}
+
+/// Why (MANAGE-DISCARD-001): an operator throws a dead letter out by the id that the list
+/// gave him, and hears that there is none where there is none.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_dead_letter_is_thrown_out_over_the_wire() {
+    let mut registry = Registry::new();
+    let table = registry.command_handler("table", Table, descriptor_of("table"));
+    table.expect("registers");
+    let summary = Broken(Arc::default());
+    let summary = registry.described_projector(summary_descriptor(&["table"]), summary);
+    summary.expect("registers");
+    let app = app_on(MemoryStore::new(), registry).await;
+    seated(&app, 1).await;
+    let (_running, channel) = administered(&app).await;
+    let mut admin = DeadLetterQueueServiceClient::new(channel);
+    let reading = admin.clone();
+    let listed = async || {
+        let mut admin = reading.clone();
+        let listed = admin.list_dead_letters(ListDeadLettersRequest::default());
+        listed.await.expect("listed").into_inner().dead_letters
+    };
+    let first = listed().await;
+    assert_eq!(first.len(), 1);
+
+    let id = first[0].id;
+    let thrown_out = admin.discard_dead_letter(DiscardDeadLetterRequest { id });
+    thrown_out.await.expect("thrown out");
+    assert_eq!(listed().await, []);
+    for id in [id, 0, -1] {
+        let refused = admin.discard_dead_letter(DiscardDeadLetterRequest { id });
+        let refused = from_status(&refused.await.expect_err("there is none"));
+        let key = "ANGZARR_REASON_DEAD_LETTER_NOT_FOUND";
+        assert_eq!((refused.code, &*refused.key), (Code::NotFound, key));
+    }
 }
 
 /// Why (C-1900, C-1029, C-1030): what an operator reads on the wire is all he

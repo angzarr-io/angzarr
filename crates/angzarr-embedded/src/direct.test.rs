@@ -847,7 +847,7 @@ impl World {
         let failed = self.reports.failed().into_iter();
         let alerts = failed.filter(|failed| match failed.outcome {
             Tried | Held { alert: false } => false,
-            Held { alert: true } | DeadLettered => true,
+            Held { alert: true } | DeadLettered { .. } => true,
         });
         alerts.count()
     }
@@ -1098,10 +1098,11 @@ fn lines_to(
     lines
 }
 
-/// Why (C-1487, ruling 366): nothing can be recorded in a stream that ended or
-/// was deleted, now or later. Were that a failure, the sender's own stream
-/// would wait for ever for a target that is gone. An operator is told of a
-/// command that nobody took; a fact is only logged.
+/// Why (C-1487, BUS-STUCK-008): nothing can be recorded in a stream that ended or
+/// was deleted, now or later. Were that a failure as any other, the sender's own
+/// stream would wait for ever for a target that is gone; were it none, nobody would
+/// hear of the mistake. So its dead letter is kept, a fact's as a command's, and is
+/// the one alert.
 #[tokio::test(start_paused = true)]
 async fn a_message_to_a_stream_that_is_over_holds_nothing_up() {
     let over = [AngzarrReason::StreamEnded, AngzarrReason::StreamPurged];
@@ -1126,13 +1127,18 @@ async fn a_message_to_a_stream_that_is_over_holds_nothing_up() {
         assert_eq!(world.stands_at(1), 2, "{key}");
         assert_eq!(world.desk.reached(&cover("stock", 7)).len(), 1, "{key}");
         let told = lines_to(&logged, target, &cover("stock", 7));
-        assert_eq!(told.len(), 1, "{key} at {target}");
-        let reasons = told.iter().map(|line| line.field(crate::log::REASON));
-        assert_eq!(reasons.collect::<Vec<_>>(), [Some(key)]);
+        let told: Vec<_> = (told.iter())
+            .map(|line| (line.level, line.field(crate::log::REASON)))
+            .collect();
+        assert_eq!(told, [(tracing::Level::WARN, Some(key))], "at {target}");
+        assert_eq!(
+            (world.letter(), world.alerts()),
+            ((0, key.to_string(), 1), 1)
+        );
     }
 }
 
-/// Why (C-1487, BUS-ORDER-003): the same of a stream that was really deleted:
+/// Why (C-1487, BUS-STUCK-008): the same of a stream that was really deleted:
 /// its business code is not asked, and nothing of it begins again.
 #[cfg(feature = "purge")]
 #[tokio::test(start_paused = true)]
@@ -1166,7 +1172,10 @@ async fn a_message_to_a_deleted_stream_holds_nothing_up_and_does_not_begin_it_ag
         let reasons = told.iter().map(|line| line.field(crate::log::REASON));
         let purged = AngzarrReason::StreamPurged.as_str_name();
         assert_eq!(reasons.collect::<Vec<_>>(), [Some(purged)], "at {target}");
-        assert_eq!(world.letters(), []);
+        assert_eq!(
+            (world.letter(), world.alerts()),
+            ((0, purged.to_string(), 1), 1)
+        );
     }
 }
 

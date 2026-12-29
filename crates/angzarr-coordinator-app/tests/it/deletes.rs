@@ -1,8 +1,9 @@
 //! Streams deleted in the shop, over Postgres: by an operator, on the management port,
 //! and by the policy of another pod, on the port that its commands take. The ordinary
 //! program removes nothing; the one that is built to purge removes for good
-//! ([`purging`], feature `purge`). `just test-coordinator` runs this with the ordinary
-//! build, and [`purging`] with the other.
+//! ([`purging`], feature `purge`), and is what every other test of the shop runs, whose
+//! policy declares deletes. `just test-coordinator` runs this with the ordinary build, and
+//! [`purging`] and the others with the other.
 
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::DeleteStreamResponse;
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::stream_admin_service_client::StreamAdminServiceClient;
@@ -11,12 +12,11 @@ use angzarr_embedded::v1::{Cover, DeleteStreamRequest, EventRef, Produced, Seque
 use angzarr_proto_status::from_status;
 
 use crate::callers::order;
-use crate::program::{Lines, channel, until};
+use crate::program::{Lines, channel, health, until};
 use crate::world::{Broker, World};
 
 const POLICY: &str = "policy-order-stock";
 const PLACED: &str = "shop.v1.OrderPlaced";
-const RECALLED: &str = "shop.v1.ItemRecalled";
 
 /// The delete of `stream`, as an operator asks for it.
 fn request(stream: Cover) -> DeleteStreamRequest {
@@ -62,8 +62,8 @@ async fn an_ordinary_program_deletes_nothing() {
     let world = World::open("kept", Broker::nats()).await;
     world.callers.receives("lamp", 5).await;
     world.callers.orders(1, "lamp", 9).await;
-    let short = async || (world.callers.events(1).await).filter(|events| events.len() == 2);
-    let before = until("the order is told", short).await;
+    let before = world.callers.events(1).await.expect("read");
+    assert_eq!(before, [PLACED]);
     let (calls, management) = (world.calls("order"), world.management("order"));
 
     let operators = asked(calls, request(order(1)))
@@ -79,31 +79,26 @@ async fn an_ordinary_program_deletes_nothing() {
     world.close().await;
 }
 
-/// Why: a handler that answers with a delete asks for what an ordinary program is not to
-/// do. That is no failure of its event, which would stop the stream: it is handled, its
-/// other answers go out, and the log says what was not sent.
+/// Why (HANDLER-DELETE-003, ruling 762): the ordinary program can make no delete that a
+/// policy answers with, and its event would be counted as handled with a person's data
+/// still there. So whoever deploys the two together is to see it at once: the pod is not
+/// ready, its log says what to do, and nobody else is held up.
 #[tokio::test(flavor = "multi_thread")]
-async fn an_ordinary_program_sends_no_delete_and_says_so() {
-    let mut world = World::open("not_sent", Broker::nats()).await;
+async fn an_ordinary_program_starts_no_policy_that_deletes() {
+    let mut world = World::open("not_started", Broker::nats()).await;
     let lines = Lines::default();
-    world.restart_coordinator(POLICY, &lines).await;
-    world.callers.receives("lamp", 5).await;
-    world.callers.recalls(1, "lamp").await;
+    world.replace_coordinator(POLICY, &lines).await;
     let said = async || {
-        let lines = lines.all();
-        lines
-            .into_iter()
-            .find(|line| line.contains("a delete, in a build that deletes nothing"))
+        let mut lines = lines.all().into_iter();
+        lines.find(|line| line.contains("ANGZARR_REASON_DELETES_NOT_ENABLED"))
     };
     let said = until("the log says so", said).await;
-    assert!(said.contains("stock"), "{said}");
-    let received = world.callers.all_of("lamp").await.expect("read");
-    assert_eq!(received, ["shop.v1.StockReceived"]);
-    // The same order goes on.
+    assert!(said.starts_with("ERROR") && said.contains(POLICY), "{said}");
     world.callers.orders(1, "lamp", 3).await;
-    assert_eq!(world.reserved("lamp", 1).await, [3]);
-    let both = [RECALLED, PLACED];
-    assert_eq!(world.callers.events(1).await.expect("read"), both);
+    let at = world.management(POLICY);
+    assert_eq!(health(at, "angzarr-readiness").await, Some(false));
+    assert_eq!(world.callers.events(1).await.expect("read"), [PLACED]);
+    world.close().await;
 }
 
 #[cfg(feature = "purge")]

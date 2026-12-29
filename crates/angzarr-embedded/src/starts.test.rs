@@ -36,7 +36,7 @@ use crate::toys::{
     at, cover, ledger, ledger_root, letters, nth, pages, registry, Account, AccountCmd,
 };
 use crate::v1::{reason_args as args, AngzarrReason, Cover, EventBook};
-use crate::{Kernel, OnRetryable, Payload as _, Settings, Timestamp};
+use crate::{Kernel, OnRetryable, Payload as _, Settings, StreamRef, Timestamp};
 use angzarr_proto::v1::{component_descriptor, ComponentDescriptor, ReactorDescriptor};
 use coded_diagnostic::Diagnostic as _;
 
@@ -428,11 +428,8 @@ impl World {
     async fn deletes(&self) {
         let kernel = Kernel::new(Settings::new(registry()));
         let stream = account();
-        let purged = crate::StreamRef::try_from(&stream).expect("a stream");
-        let id = crate::toys::command_id(40);
         let head = pages(&self.store, &stream).len() as u64;
-        let deleted = kernel.purge(&self.store, purged, head, &id, at(9)).await;
-        deleted.expect("deleted");
+        crate::toys::deletes(&kernel, &self.store, &stream, head).await;
     }
 
     /// Its copy `copy`, fed by a broker.
@@ -1022,6 +1019,68 @@ async fn an_operator_is_told_that_another_copy_is_at_work() {
     settled().await;
     let turned = two.hub.backfill(&key(), 0).await.expect("answered").turned;
     assert_eq!(turned, Turned::To { next: 1 });
+}
+
+/// Event 1 is booked, and its report met the ledger deleted: it was left behind. The
+/// carrier has lost the booking since.
+async fn with_one_left_behind() -> (World, One, One) {
+    let world = World::with(1).await;
+    let (one, two) = world.two();
+    one.brought(0).await;
+    let ledger = Cover {
+        aggregate: "ledger".to_string(),
+        root: Some(ledger_root()),
+        edition: None,
+    };
+    let ledger = StreamRef::try_from(&ledger).expect("a stream");
+    let meta = Default::default();
+    let deleted = angzarr_ports::Purge::purge(&world.store, ledger, 1, &meta, &[]);
+    deleted.await.expect("deleted");
+    world.commits(2).await;
+    one.brought(1).await;
+    assert_eq!(world.position(), 2);
+    assert!(matches!(&letters(&world.store)[..], [letter] if letter.behind));
+    let mut outside = world.outside.at();
+    (outside.booked, outside.asked) = Default::default();
+    drop(outside);
+    (world, one, two)
+}
+
+/// Why (HANDLER-ACT-002): two operators may put one dead letter back at once, each in
+/// another pod. No position stands at an event left behind, and still only one copy is to
+/// act for it: both would hear from the carrier that it is not booked.
+#[tokio::test(start_paused = true)]
+async fn an_event_left_behind_is_acted_for_by_one_copy_at_a_time() {
+    let (world, one, two) = with_one_left_behind().await;
+    let (gate, waits) = gate(Act::Waits);
+    world.outside.next_acts([waits]);
+    let asked = tokio::spawn(one.hub.put_back(&key(), 1));
+    settled().await;
+    let turned = two.hub.put_back(&key(), 1).await.expect("answered").turned;
+    assert_eq!(told_at_work(&turned), Some(()), "{turned:?}");
+    gate.notify_one();
+    asked.await.unwrap().expect("answered");
+    assert_eq!(world.outside.bookings(), [(1, 1)]);
+
+    // Its start is over with it, and the next hears what the carrier has.
+    two.hub.put_back(&key(), 1).await.expect("answered");
+    assert_eq!(world.outside.asked(), [1, 2]);
+    assert_eq!(world.outside.bookings(), [(1, 1)]);
+}
+
+/// Why: the other copy may be done with it just before this one begins, and its dead
+/// letter gone. Then nothing is left to act for.
+#[tokio::test(start_paused = true)]
+async fn an_event_left_behind_that_another_copy_has_handled_is_left_alone() {
+    let (world, _, two) = with_one_left_behind().await;
+    let id = letters(&world.store)[0].id;
+    two.store.before(At::Start, move |store| {
+        let taken = Box::pin(angzarr_ports::DeadLetterStore::discard(store, id));
+        assert_eq!(futures_util::FutureExt::now_or_never(taken), Some(Ok(true)));
+    });
+    two.hub.put_back(&key(), 1).await.expect("answered");
+    assert!(two.store.ran(At::Start));
+    assert_eq!(world.outside.asked(), [0; 0]);
 }
 
 /// Why: what an operator has caught up is acted on as any event is, and a broker may

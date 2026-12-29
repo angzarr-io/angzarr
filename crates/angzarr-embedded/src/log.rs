@@ -37,10 +37,10 @@
 //!     aggregate ([`COMPONENT`]). Not one that a component sent: its sender's
 //!     dead letter is the alert. Nor a message that does not decode: its sender is
 //!     told, whose mistake it is.
-//!   - an event handler's command to a stream that ended or was deleted
-//!     (BUS-ORDER-003): nobody will take it, and its event is handled all the
-//!     same. A fact to such a stream is no alert, but for a refusal's
-//!     compensation: what it was to undo stands (policies.md §4).
+//!   - an event handler's command to its event's own stream, deleted meanwhile, and a
+//!     refusal's compensation there: what it was to undo stands (policies.md §4), and
+//!     no dead letter is kept of an event that is deleted. A message to any other
+//!     stream that is over is told of by its event's dead letter (BUS-STUCK-008).
 //!
 //!   A message for an aggregate that runs elsewhere, once answered there, is
 //!   told of by the coordinator that it arrived at, and here only where it
@@ -148,7 +148,7 @@
 //!   ([`OUTCOME`]: `handled` or `failed_again`). One passed over, its handler
 //!   suspended or not running, is not told: it comes due again and again.
 //!
-//! - an operator's act, a catch-up, dead letters put back or a
+//! - an operator's act, a catch-up, dead letters put back, one thrown out or a
 //!   stream's delete, once it has ended
 //!   (MANAGE-ANSWER-001),
 //!   done or not: one line, at info under [`ACTS`], naming the act ([`ACT`]),
@@ -232,7 +232,7 @@ pub const SUBSCRIPTION: &str = "subscription";
 /// The field naming the store a handler is suspended in, as the host names it.
 pub const STORE_NAME: &str = "store";
 
-/// The field naming an operator's act: [`CATCH_UP`], [`PUT_BACK`],
+/// The field naming an operator's act: [`CATCH_UP`], [`PUT_BACK`], [`THROW_OUT`],
 /// [`DELETE_STREAM`], [`END_STREAM`], [`RESUME`].
 pub const ACT: &str = "act";
 /// The field naming what an act was asked for.
@@ -241,6 +241,9 @@ pub const ASKED: &str = "asked";
 pub const CATCH_UP: &str = "catch_up";
 /// Dead letters put back ([`Kernel::put_back`](crate::Kernel::put_back)).
 pub const PUT_BACK: &str = "put_back";
+/// A dead letter thrown out
+/// ([`Kernel::discard_dead_letter`](crate::Kernel::discard_dead_letter)).
+pub const THROW_OUT: &str = "throw_out";
 /// A stream deleted ([`Kernel::delete_stream`](crate::Kernel::delete_stream)).
 pub const DELETE_STREAM: &str = "delete_stream";
 /// A stream ended ([`Kernel::end_stream`](crate::Kernel::end_stream)).
@@ -768,20 +771,6 @@ pub(crate) fn fact_not_taken(
     );
 }
 
-/// `delete`, an event handler's, that this build is not made to do.
-pub(crate) fn delete_not_sent(delete: &Identified) {
-    let reason = angzarr_proto::v1::AngzarrReason::PurgeNotEnabled.as_str_name();
-    tracing::warn!(
-        target: COMMAND,
-        parent: None,
-        stream = %cover_text(delete.cover()),
-        command_type = %type_name(&delete.payload().type_url),
-        command_id = %delete.command_id(),
-        reason,
-        "a delete, in a build that deletes nothing",
-    );
-}
-
 /// `program` ended while the events of `streams` were open there: none of them loses
 /// a try, and each is given again alone.
 pub(crate) fn ended_with_several(program: &str, streams: &[Cover]) {
@@ -1188,7 +1177,7 @@ pub fn item_failed(failed: &Failed) {
         Outcome::Tried => ("tried", tracing::Level::WARN),
         Outcome::Held { alert: false } => ("held", tracing::Level::WARN),
         Outcome::Held { alert: true } => ("held", tracing::Level::ERROR),
-        Outcome::DeadLettered => ("dead_lettered", tracing::Level::ERROR),
+        Outcome::DeadLettered { .. } => ("dead_lettered", tracing::Level::ERROR),
     };
     let stream = cover_text(&failed.stream);
     let sequence = failed.sequence.map(|n| n.to_string()).unwrap_or_default();
