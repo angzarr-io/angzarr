@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use angzarr_bus::contract::Broker;
 use angzarr_bus::event_hub::{Answer, Brought, Feed, Notice, Prefetch, StreamKey, Unreadable};
-use angzarr_bus::{Scope, Time};
+use angzarr_bus::{format, Scope, Time};
 use angzarr_ports::trace::{taken, TraceContext};
 use angzarr_ports::{BoxFuture, SignedDuration, StoreError, Timestamp};
 use angzarr_proto::time::TimeLimit;
@@ -52,6 +52,10 @@ pub enum Flaw {
     DropsDamaged,
     DamagedAsNotice,
     DamagedIsNameless,
+    /// An event loses the name of its format, or is told as sound though the message names
+    /// another.
+    Formatless,
+    AnyFormat,
     /// An event that is announced is told as if it came whole.
     AnnouncedAsWhole,
     /// It lets no more than a thousand messages wait.
@@ -71,7 +75,7 @@ pub enum Flaw {
 struct Message {
     stream: StreamKey,
     sequence: u64,
-    /// None where it is damaged.
+    /// None where it is damaged, or names another format than its message.
     page: Option<EventPage>,
     trace: Option<Arc<TraceContext>>,
     /// The copy that has it.
@@ -112,7 +116,12 @@ impl Shared {
         self.flaw == Some(flaw)
     }
 
-    fn put(&self, stream: &Cover, sequence: u64, page: Option<EventPage>) {
+    fn put(&self, stream: &Cover, sequence: u64, page: Option<EventPage>, format: Option<&str>) {
+        let says = |page: &EventPage| self.has(Flaw::AnyFormat) || format::is_said(page, format);
+        let mut page = page.filter(says);
+        if let Some(page) = page.as_mut().filter(|_| self.has(Flaw::Formatless)) {
+            page.serialization = None;
+        }
         let trace = taken();
         let mut state = self.state();
         let copies = match self.has(Flaw::Broadcast) {
@@ -185,11 +194,17 @@ impl Broker for Model {
 
     async fn publish(&self, stream: &Cover, event: &EventPage) {
         let page = Some(event.clone());
-        self.0.put(stream, event.plain_sequence(), page);
+        let format = Some(format::of(event));
+        self.0.put(stream, event.plain_sequence(), page, format);
+    }
+
+    async fn publish_named(&self, stream: &Cover, event: &EventPage, name: Option<&str>) {
+        let page = Some(event.clone());
+        self.0.put(stream, event.plain_sequence(), page, name);
     }
 
     async fn publish_damaged(&self, stream: &Cover, sequence: u64) {
-        self.0.put(stream, sequence, None);
+        self.0.put(stream, sequence, None, None);
     }
 
     fn time(&self) -> Arc<dyn Time> {

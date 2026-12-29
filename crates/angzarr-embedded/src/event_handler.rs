@@ -751,7 +751,7 @@ impl<S: Store + Purge + DeadLetterStore + 'static> EventHandler<S> {
                     watch.letter_kept(attempts.stream, attempts.sequence);
                 }
                 let memory = self.kernel.memory();
-                memory.forget_alerted(self.name(), attempts.stream);
+                memory.alerts().forget(self.name(), attempts.stream);
                 attempts.tell(&tried.error, Outcome::DeadLettered);
                 if written.suspended {
                     self.kernel.measured_by().suspended(self.name(), true);
@@ -938,7 +938,8 @@ impl<S: Store + Purge + DeadLetterStore + 'static> Handler for EventHandler<S> {
         // The few quick tries first.
         let alert = failures > self.kernel.retryable().max_retries;
         if alert {
-            (self.kernel.memory()).alerted(self.name(), stream.cover(), next);
+            let alerts = self.kernel.memory().alerts();
+            alerts.raised(self.name(), stream.cover(), next);
         }
         let failed = held(self.name(), (stream, next), error, alert);
         told(&Report::Failed(&failed));
@@ -950,8 +951,8 @@ impl<S: Store + Purge + DeadLetterStore + 'static> Handler for EventHandler<S> {
             return;
         };
         let subscription = self.name();
-        let memory = self.kernel.memory();
-        if let Some(sequence) = memory.released(subscription, stream, (next, waits)) {
+        let alerts = self.kernel.memory().alerts();
+        if let Some(sequence) = alerts.released(subscription, stream, (next, waits)) {
             told(&Report::Released {
                 subscription,
                 stream,

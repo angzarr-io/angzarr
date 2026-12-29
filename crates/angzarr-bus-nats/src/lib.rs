@@ -127,8 +127,19 @@
 //!   consumer has not taken (`discard: new`): a full stream fails the
 //!   publish, and loses nothing committed, which goes out once there is room.
 //!
-//! **On the server** a message is the event page's protobuf, its event under
-//! its type URL.
+//! **On the server** a message is the event page's protobuf (`io.angzarr.v1.EventPage`), its
+//! event under its type URL. Other programs may read it, so its subject, above, and these
+//! headers stay as they are:
+//!
+//! | Header | Says | There |
+//! |---|---|---|
+//! | `Nats-Msg-Id` | which event it is: `<subject>:<sequence>` | always |
+//! | `angzarr-format` ([`format::HEADER`](angzarr_bus::format::HEADER)) | the format of the event's business content, as the page's `serialization` names it: `protobuf` or another name ([`angzarr_bus::format`]) | always; a message without it is protobuf |
+//! | `traceparent`, `tracestate` | the trace | where whoever recorded the event stands in one |
+//!
+//! A message whose `angzarr-format` says something else than its page cannot be read. An event
+//! that is announced names the format that its content has in the store. A deleted stream's last
+//! event is angzarr's own message, so it is `protobuf`.
 //!
 //! **The trace** that a message belongs to, a question of the command bus as well as an
 //! event, is in the headers of W3C Trace Context, `traceparent` and `tracestate`, where
@@ -147,7 +158,8 @@
 //! ## An event that is too large
 //!
 //! The server takes no message above its `max_payload`, headers included. Such an
-//! event is announced: its message has the page's sequence and nothing else, and its
+//! event is announced: its message has the page's sequence, the name of its content's
+//! format and nothing else, and its
 //! feed tells of it without a page. Its handler reads it from its source, as any event
 //! that is missing, so it waits where the source is away.
 //!
@@ -238,8 +250,8 @@ mod watch;
 use std::sync::Arc;
 
 use angzarr_bus::event_hub::{AnyFeed, Feeds, Prefetch};
-use angzarr_bus::{Publish, Scope, Time};
-use angzarr_ports::trace::{taken, TraceContext};
+use angzarr_bus::{format, Publish, Scope, Time};
+use angzarr_ports::trace::taken;
 use angzarr_proto::time::{SignedDuration, TimeLimit};
 use angzarr_proto::v1::{Cover, EventPage};
 use angzarr_proto::BoxFuture;
@@ -249,6 +261,7 @@ use async_nats::jetstream::context::{PublishAckFuture, PublishError, PublishErro
 pub use async_nats::jetstream::stream::StorageType;
 use async_nats::jetstream::stream::{self, DiscardPolicy};
 use async_nats::jetstream::{self, message::PublishMessage, ErrorCode};
+use async_nats::{HeaderMap, HeaderValue};
 use coded_diagnostic::Report;
 use prost::Message as _;
 
@@ -614,6 +627,11 @@ impl Publish for NatsTransport {
                 sequence,
                 ext_err_txt,
             };
+            let refused = |ext_err_txt: String| NatsError::Publish {
+                subject: subject.clone(),
+                sequence,
+                ext_err_txt,
+            };
             let failed = |error: PublishError| match error.kind() {
                 PublishErrorKind::StreamNotFound
                 | PublishErrorKind::TimedOut
@@ -623,20 +641,19 @@ impl Publish for NatsTransport {
                     sequence,
                     ext_err_txt: error.to_string(),
                 },
-                _ => NatsError::Publish {
-                    subject: subject.clone(),
-                    sequence,
-                    ext_err_txt: error.to_string(),
-                },
+                _ => refused(error.to_string()),
             };
             let connection = self.context.client().connection_state();
             if connection != State::Connected {
                 return Err(unreached(connection.to_string()));
             }
-            let place = place.as_deref();
-            let sent = match self.sent(&subject, page, place).await {
+            let mut headers = trace::headers(place.as_deref());
+            let format = format::of(page).parse::<HeaderValue>();
+            let format = format.map_err(|error| refused(error.to_string()))?;
+            headers.insert(format::HEADER, format);
+            let sent = match self.sent(&subject, page, headers.clone()).await {
                 Err(error) if error.kind() == PublishErrorKind::MaxPayloadExceeded => {
-                    self.sent(&subject, &page.announced(), place).await
+                    self.sent(&subject, &page.announced(), headers).await
                 }
                 sent => sent,
             };
@@ -663,16 +680,16 @@ fn is_full(error: &PublishError) -> bool {
 }
 
 impl NatsTransport {
-    /// `page` on its way to `subject`, `place` beside it. The client compares its size, headers
+    /// `page` on its way to `subject`, `headers` beside it. The client compares its size, headers
     /// included, with what the server takes, before it sends anything.
     async fn sent(
         &self,
         subject: &str,
         page: &EventPage,
-        place: Option<&TraceContext>,
+        headers: HeaderMap,
     ) -> Result<PublishAckFuture, PublishError> {
         let outgoing = PublishMessage::build()
-            .headers(trace::headers(place))
+            .headers(headers)
             .payload(page.encode_to_vec().into())
             .message_id(subject::message_id(subject, page.plain_sequence()));
         let sent = self.context.send_publish(subject.to_string(), outgoing);
