@@ -194,7 +194,7 @@ const PARKED: Tag = Tag {
     why: "the spec parks it (@parked): nothing is built for it until its revival condition holds",
 };
 
-/// What the coordinator's own program sends to a collector, and measures of its broker.
+/// What the coordinator's own program sends to a collector, and says of its broker.
 const UNBOUND_COORDINATOR_PROGRAM: Tag = Tag {
     name: "unbound_coordinator_program",
     why: "it is of the coordinator's own program, which these scenarios do not start: angzarr-coordinator-app's tests/it/telemetry.rs holds it to them, with a collector and both brokers",
@@ -473,7 +473,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0786#9", PARKED),
     ("C-1600#9", PARKED),
     // handler_failure.feature
-    ("C-2500", PARKED),
+    ("C-2500", UNBOUND_COORDINATOR_PROGRAM),
     ("C-2123#6", PARKED),
     ("C-2123#7", PARKED),
     ("C-2123#8", PARKED),
