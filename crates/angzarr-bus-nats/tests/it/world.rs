@@ -17,6 +17,7 @@ use angzarr_proto::time::TimeLimit;
 use std::collections::{HashMap, VecDeque};
 use std::convert::Infallible;
 use std::future::Future;
+use std::hash::{BuildHasher as _, Hasher as _, RandomState};
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -492,8 +493,10 @@ impl Time for Clock {
         STARTED.elapsed()
     }
 
+    /// By chance, as a host's: what the copies of a handler do in step they do for ever.
     fn draw(&self) -> f64 {
-        0.5
+        let drawn = RandomState::new().build_hasher().finish();
+        (drawn >> 11) as f64 / (1_u64 << 53) as f64
     }
 }
 
