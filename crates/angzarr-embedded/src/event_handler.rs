@@ -347,6 +347,11 @@ impl<S: Store + Purge + DeadLetterStore + 'static> EventHandler<S> {
         (book, page): (&Book, &EventPage),
         (step, at): (&Step, &AtHandler<'_>),
     ) -> Handled<Answered> {
+        if tombstone::is(page) {
+            // Another program may have deleted it.
+            let port = self.kernel.port(&*self.store);
+            port.state_deleted(book.stream.cover());
+        }
         let attempts = Attempts {
             kernel: &self.kernel,
             handler: self.name(),

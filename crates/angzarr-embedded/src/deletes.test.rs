@@ -158,8 +158,13 @@ fn a_request_that_is_wrong_removes_nothing_and_says_what_is() {
 #[cfg(feature = "purge")]
 mod deleted {
     use super::*;
+    use crate::payload::Payload as _;
+    use crate::toys::{Edit as _, Fed};
     use crate::v1::{event_meta::Causation, EventMeta, RequestCause, Sequence, Uuid};
+    use angzarr_ports::faulty::{At, FaultyStore};
+    use angzarr_ports::tombstone;
     use angzarr_proto_transport_distributed::v1::delete_stream_response::Outcome;
+    use coded_diagnostic::Diagnostic as _;
 
     /// Why (C-1722): one call deletes one stream, and only the one that the
     /// caller expected; asked again, whatever it expects, it is deleted.
@@ -358,7 +363,7 @@ mod deleted {
         });
         let stream = cover("account", 1);
         let state = angzarr_ports::contract::snapshot(1, "v2");
-        cache.put(&stream, &state, None);
+        cache.put(&stream, &state, None, cache.began());
         let purged = kernel
             .purge(
                 &store,
@@ -374,6 +379,96 @@ mod deleted {
             *published.0.lock().unwrap(),
             [(stream, pages(&store, &cover("account", 1)))]
         );
+    }
+
+    /// A kernel that keeps states in the cache beside it, and one of another process,
+    /// which keeps none. A policy follows the accounts in each.
+    fn keeping() -> (Arc<Kernel>, crate::StateCache, Kernel) {
+        let registry = Arc::new(crate::toys::serving(crate::toys::Bookkeeping));
+        let cache = crate::StateCache::new(64 * 1024);
+        let settings = || {
+            let settings = Settings::new(Arc::clone(&registry));
+            settings.snapshot_policy(crate::toys::each_write())
+        };
+        let kernel = Kernel::new(settings().state_cache(cache.clone()));
+        (Arc::new(kernel), cache, Kernel::new(settings()))
+    }
+
+    /// Whether `cache` has the state of the account 1.
+    fn holds(cache: &crate::StateCache) -> bool {
+        cache.get(&cover("account", 1)).is_some()
+    }
+
+    /// The account 1 deleted by `kernel`.
+    fn gone<S: crate::Store + angzarr_ports::Purge>(kernel: &Kernel, store: &S) {
+        let deleted = kernel.delete_stream(store, &asks(40)).ready();
+        let outcome = deleted.expect("deleted").outcome;
+        assert!(matches!(outcome, Some(Outcome::Deleted(_))), "{outcome:?}");
+    }
+
+    /// One more cent for the account 1, by `kernel`: its key where it is refused.
+    fn deposit<S: Fed>(kernel: &Kernel, store: &S) -> Result<(), String> {
+        let cmd = crate::toys::AccountCmd::Deposit(1).into_any();
+        let book = crate::toys::command(cover("account", 1), cmd).id(7);
+        let answer = kernel.handle_any(store, book, at(50)).ready();
+        answer
+            .map(drop)
+            .map_err(|refused| refused.code().to_string())
+    }
+
+    /// Why (STORE-DELETE-001): the state is made of what the stream held, a person's
+    /// data too. A command that has read it as the delete runs would put it into memory
+    /// after the delete emptied it, for as long as the program lives: nobody asks for
+    /// the state of a deleted stream again.
+    #[test]
+    fn a_command_beside_a_delete_leaves_no_state_in_memory() {
+        let (kernel, cache, elsewhere) = keeping();
+        let store = FaultyStore::new(MemoryStore::new());
+        crate::toys::opened_by(&crate::testing::Attended::new(elsewhere), &store, 1, 5);
+        assert!(!holds(&cache), "a program that has not met the stream");
+        let deletes = Arc::clone(&kernel);
+        store.before(At::SnapshotRead, move |store| gone(&deletes, store));
+        let refused = deposit(&kernel, &store).expect_err("the root is spent");
+        assert_eq!(refused, "ANGZARR_REASON_STREAM_PURGED");
+        assert!(!holds(&cache));
+    }
+
+    /// Why: the same at the other end of a command. Its event had landed, and went with
+    /// the others.
+    #[test]
+    fn a_command_that_landed_before_a_delete_leaves_no_state_in_memory() {
+        let (kernel, cache, elsewhere) = keeping();
+        let store = FaultyStore::new(MemoryStore::new());
+        crate::toys::opened_by(&crate::testing::Attended::new(elsewhere), &store, 1, 5);
+        let deletes = Arc::clone(&kernel);
+        store.before(At::Landed, move |store| gone(&deletes, store));
+        assert_eq!(deposit(&kernel, &store), Ok(()), "it was taken");
+        let left = pages(store.inner(), &cover("account", 1));
+        assert!(matches!(&left[..], [mark] if tombstone::is(mark)));
+        assert!(!holds(&cache));
+    }
+
+    /// Why: another program over the same store tells nobody here of its delete. The
+    /// first that this one hears of it is the mark: a command here reads it, or a
+    /// handler here is handed it.
+    #[tokio::test(start_paused = true)]
+    async fn the_mark_of_another_programs_delete_takes_the_state_out_of_memory() {
+        for by_a_handler in [false, true] {
+            let (kernel, cache, elsewhere) = keeping();
+            let store = MemoryStore::new();
+            let here = crate::testing::Attended::new(Kernel::clone(&kernel));
+            crate::toys::opened_by(&here, &store, 1, 5);
+            assert!(holds(&cache));
+            gone(&elsewhere, &store);
+            assert!(holds(&cache), "nobody told it");
+            if by_a_handler {
+                let account = [cover("account", 1)];
+                here.told_of(&store, &account).await.expect("told");
+            } else {
+                deposit(&kernel, &store).expect_err("the root is spent");
+            }
+            assert!(!holds(&cache), "by a handler: {by_a_handler}");
+        }
     }
 
     /// Why (MANAGE-TRACE-001): a delete goes to the store and to a broker's readers as

@@ -309,7 +309,11 @@ pub(crate) async fn deduplicate<S: Store>(
     let loaded = read(port, registry, &command)
         .await
         .map_err(Failure::Kernel)?;
-    not_deleted(command.cover(), &loaded.history).map_err(Failure::Kernel)?;
+    if let Err(deleted) = not_deleted(command.cover(), &loaded.history) {
+        // Another program's delete, if this one still had the state.
+        port.state_deleted(command.cover());
+        return Err(Failure::Kernel(deleted));
+    }
     let recorded = port
         .find_command(command.cover(), command.command_id())
         .await
