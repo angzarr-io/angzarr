@@ -11,6 +11,7 @@ use angzarr_ports::{
     CommitNotify, EventStore, ReadStore, StoreError, StreamRef, TimeLimit, Unavailability,
 };
 use angzarr_store_postgres::sqlx::postgres::{PgPool, PgPoolOptions};
+use angzarr_store_postgres::sqlx::raw_sql;
 use angzarr_store_postgres::{PostgresConnections, PostgresStore, Settings, ANSWER_TIMEOUT};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -228,4 +229,26 @@ async fn an_answer_that_goes_on_coming_is_not_cut_off() {
     let read = read.await.expect("no panic").expect("reads");
     assert_eq!(read.pages.len(), 5_000);
     assert!(waits > 3, "past the limit in all: {waits}");
+}
+
+/// A wait for a lock is no silence: a write behind a migrator, or behind other writers,
+/// has the lock's own limit beside the one on the server's answer, or each in the
+/// queue would lose its connection.
+#[tokio::test]
+async fn a_wait_for_a_lock_is_no_silence() {
+    let far = Far::new().await;
+    let mut other = far.database.connect().await;
+    let whole = "BEGIN; SELECT pg_advisory_xact_lock(\
+         hashtextextended('public angzarr format', 0))";
+    raw_sql(whole).execute(&mut other).await.expect("held");
+    let store = Arc::clone(&far.store);
+    let write = tokio::spawn(async move { append(&*store, stream(1), 0, &[page(0, 1)]).await });
+    let waiting = "SELECT count(*) FROM pg_stat_activity \
+         WHERE datname = current_database() AND wait_event_type = 'Lock'";
+    let waits = async { while far.database.number(waiting).await == 0 {} };
+    let waits = tokio::time::timeout(HANGS, waits).await;
+    waits.expect("it comes to wait");
+    far.time.pass(limit());
+    raw_sql("COMMIT").execute(&mut other).await.expect("let go");
+    assert_eq!(write.await.expect("no panic"), Ok(1));
 }
