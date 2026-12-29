@@ -611,7 +611,7 @@ fn store_samples() -> Vec<StoreError> {
             stream: Box::new(sample_stream()),
             sequence: 0,
             reason: Cause::new(
-                "angzarr-store-sqlite-undecodable",
+                "angzarr-store-sql-undecodable",
                 [(
                     "ext_err_txt",
                     angzarr_ports::Arg::Str("buffer underflow".to_string()),

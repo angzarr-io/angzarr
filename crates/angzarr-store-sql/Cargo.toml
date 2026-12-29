@@ -10,7 +10,8 @@ rust-version = "1.96"
 # A LEAF below the SQL stores: angzarr-ports (the keys and rows the
 # statements are about, and the errors that decoding answers), prost (a row's
 # bytes are a message), sea-query (every statement is built with it) and sqlx
-# without a driver: which database runs a statement is each store's.
+# without a driver (which database runs a statement is each store's; `migrate` for
+# the type of a migration set, which each store embeds).
 # The purge capability, off by default: without it no statement that
 # removes history is compiled.
 [features]
@@ -22,7 +23,16 @@ prost = "0.14"
 prost-types = "0.14"
 # `thread-safe`: a statement is held by a future that may move between threads.
 sea-query = { version = "1.0.2", features = ["thread-safe"] }
-sqlx = { version = "0.9.1", default-features = false }
+sqlx = { version = "0.9.1", default-features = false, features = ["migrate"] }
+
+# The catalog test checks the en-US catalog against the errors.
+[dev-dependencies]
+coded-diagnostic.workspace = true
+
+# The build writes the catalog's source under the crate's name
+# (coded_diagnostic::build).
+[build-dependencies]
+coded-diagnostic = { workspace = true, features = ["build"] }
 
 [lints]
 workspace = true

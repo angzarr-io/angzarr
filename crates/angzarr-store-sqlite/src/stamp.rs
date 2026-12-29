@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 
 use angzarr_ports::angzarr_proto::v1::Cover;
 use angzarr_ports::{StoreError, WireStamp, WireVersion};
-use angzarr_store_sql::{rows, SqlStatement};
+use angzarr_store_sql::{format, rows, SqlStatement};
 use prost::Message;
 use sea_query::{Iden, SelectStatement};
 use sqlx::sqlite::{SqliteConnection, SqliteRow};
@@ -20,7 +20,7 @@ use sqlx::Row;
 
 use crate::error::{unasked, unavailable};
 use crate::schema::Snapshots;
-use crate::sqlite::{SqliteDialect, MIGRATOR};
+use crate::sqlite::MIGRATOR;
 use crate::statements::StoredKey;
 use crate::{schema, statements};
 
@@ -55,7 +55,7 @@ fn snapshot_row(row: &SqliteRow) -> Result<(StoredKey, Vec<u8>), StoreError> {
 
 /// The stream at `key`.
 fn cover_of((aggregate, edition, root): &StoredKey) -> Result<Cover, StoreError> {
-    rows::cover::<SqliteDialect>(aggregate, edition.clone(), root)
+    rows::cover(aggregate, edition.clone(), root)
 }
 
 /// Stamp the store once: one that holds an event, a snapshot or a position
@@ -189,14 +189,8 @@ fn as_made(kind: &str, name: &str, text: &str) -> bool {
 /// no stamp, which notes no format: a store has one from its migrations on.
 // @spec STORE-OPEN-002
 pub(crate) async fn check(conn: &mut SqliteConnection) -> Result<(), StoreError> {
-    match read(conn).await? {
-        Some(stamp) if stamp.newest > WireVersion::CURRENT => Err(StoreError::WireNewerThanBuild {
-            stamped: stamp.newest.0,
-            build: WireVersion::CURRENT.0,
-        }),
-        Some(_) => Ok(()),
-        None => Err(StoreError::WireUnrecognised),
-    }
+    let stamp = read(conn).await?;
+    format::stamped(stamp.map(|stamp| stamp.newest.0.into()))
 }
 
 /// Re-encode every snapshot an older package wrote as the current
@@ -211,7 +205,7 @@ async fn rewrite_snapshots(conn: &mut SqliteConnection) -> Result<u64, StoreErro
     for row in &rows {
         let (key, bytes) = snapshot_row(row)?;
         let wire: i64 = row.try_get(4).map_err(unavailable)?;
-        let snapshot = rows::snapshot::<SqliteDialect>(&cover_of(&key)?, wire, &bytes)?;
+        let snapshot = rows::snapshot(&cover_of(&key)?, wire, &bytes)?;
         let rewrite = statements::rewrite_snapshot(key, snapshot.encode_to_vec(), current);
         run(conn, rewrite).await?;
     }
@@ -238,8 +232,8 @@ pub(crate) async fn rewrite(conn: &mut SqliteConnection) -> Result<WireRewritten
         let sequence: i64 = row.try_get(3).map_err(unavailable)?;
         let bytes: Vec<u8> = row.try_get(4).map_err(unavailable)?;
         let wire: i64 = row.try_get(5).map_err(unavailable)?;
-        let cover: Cover = rows::cover::<SqliteDialect>(&aggregate, edition.clone(), &root)?;
-        let page = rows::page::<SqliteDialect>(&cover, sequence, wire, &bytes)?;
+        let cover: Cover = rows::cover(&aggregate, edition.clone(), &root)?;
+        let page = rows::page(&cover, sequence, wire, &bytes)?;
         let key = (aggregate, edition, root);
         let rewrite = statements::rewrite_page(key, sequence, page.encode_to_vec(), current);
         run(conn, rewrite).await?;

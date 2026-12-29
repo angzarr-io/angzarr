@@ -9,16 +9,12 @@
 unavailable = the database failed (SQLite code { $errno }): { $ext_err_txt }
 full = the disk is full (SQLite code { $errno }): { $ext_err_txt }
 driver-failed = the database driver failed: { $ext_err_txt }
-undecodable = a stored value does not decode: { $ext_err_txt }
 backup-uncreatable = the backup { $path } could not be created: { $ext_err_txt }
 damaged-file = the database file is too damaged to open (SQLite code { $errno }): { $ext_err_txt }
 no-data-version = the database gave no data version
 connection-lost = a connection the store held was lost, and the store opens no other in its place
 another-store = the file at the store's path is another store's: its own was moved or replaced
-bad-root = a stored root of { $length } bytes, not a UUID's 16
-bad-identity = the store's stored identity of { $length } bytes, not a UUID's 16
 bad-installed-on = the migration ledger's installed_on of migration { $version } is not a time: { $installed_on }
-bad-column = the stored value in the column { $column } is damaged
 damaged =
     the database file is damaged: { $first }{ $more ->
         [0] {""}

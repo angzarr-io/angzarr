@@ -1,65 +1,13 @@
 //! What every SQL store shares, held without a database: how a stream's key is
 //! stored and read back, and a stored value that is none a store writes,
-//! answered as the store's own error.
+//! answered as damage.
 
 use angzarr_ports::angzarr_proto::v1::Cover;
-use angzarr_ports::{Arg, Cause, StoreError, StreamRef, Timestamp, Uuid};
-use sea_query::{Cond, Condition, SimpleExpr};
+use angzarr_ports::{StoreError, StreamRef, Uuid};
 
+use crate::error::{bad_column, RowError};
+use crate::rows;
 use crate::statements::stream_key;
-use crate::{rows, Dialect};
-
-/// A store whose errors are named for these tests, so each decoder is
-/// seen to answer the store's error and not one of its own.
-struct Probe;
-
-fn length(length: usize) -> [(&'static str, Arg); 1] {
-    [("length", Arg::Uint(length as u64))]
-}
-
-impl Dialect for Probe {
-    const RANDOM_IDENTITY: &'static str = "random()";
-    const PAYLOAD_FORMAT: Option<&'static str> = None;
-
-    fn next_id() -> SimpleExpr {
-        SimpleExpr::cust("DEFAULT")
-    }
-
-    fn clock(_: Timestamp) -> SimpleExpr {
-        SimpleExpr::cust("now()")
-    }
-
-    fn page_holds(_: Vec<u8>) -> Condition {
-        Cond::all()
-    }
-
-    fn unavailable(_: sqlx::Error) -> StoreError {
-        StoreError::ImportTargetNotEmpty
-    }
-
-    fn unbuildable(_: sea_query::error::Error) -> StoreError {
-        StoreError::ImportTargetNotEmpty
-    }
-
-    fn bad_root(found: usize) -> StoreError {
-        let cause = Cause::new("probe-bad-root", length(found));
-        StoreError::Damaged { cause }
-    }
-
-    fn bad_identity(found: Option<usize>) -> StoreError {
-        let cause = Cause::new("probe-bad-identity", length(found.unwrap_or(0)));
-        StoreError::Damaged { cause }
-    }
-
-    fn undecodable(detail: String) -> Cause {
-        Cause::new("probe-undecodable", [("ext_err_txt", Arg::Str(detail))])
-    }
-
-    fn bad_column(column: &str) -> Cause {
-        let column = Arg::Str(column.to_string());
-        Cause::new("probe-bad-column", [("column", column)])
-    }
-}
 
 const ROOT: [u8; 16] = [7; 16];
 
@@ -75,7 +23,7 @@ fn main_is_stored_as_the_empty_edition_and_read_back_as_none() {
     ] {
         let (aggregate, edition, bytes) = stream_key(stream);
         assert_eq!(edition, stream.edition.unwrap_or(""));
-        let read = rows::cover::<Probe>(&aggregate, edition, &bytes);
+        let read = rows::cover(&aggregate, edition, &bytes);
         assert_eq!(read, Ok(stream.to_cover()));
     }
 }
@@ -94,10 +42,10 @@ fn a_streams_key_is_aggregate_edition_and_root_bytes() {
 /// root made up.
 #[test]
 fn a_root_not_sixteen_bytes_is_the_stores_damage() {
-    let read = rows::stream_root::<Probe>(&[1, 2, 3]);
-    assert_eq!(read, Err(Probe::bad_root(3)));
-    let read = rows::suspension::<Probe>("a".into(), String::new(), &[1], "c".into());
-    assert_eq!(read, Err(Probe::bad_root(1)));
+    let read = rows::stream_root(&[1, 2, 3]);
+    assert_eq!(read, Err(RowError::BadRoot { length: 3 }.damage()));
+    let read = rows::suspension("a".into(), String::new(), &[1], "c".into());
+    assert_eq!(read, Err(RowError::BadRoot { length: 1 }.damage()));
 }
 
 /// A dead letter whose stored value is none that a store writes is unreadable
@@ -118,25 +66,27 @@ fn a_dead_letter_with_a_bad_value_is_unreadable_naming_its_column() {
         passing_at: None,
     };
     assert_eq!(
-        row.letter::<Probe>(Cover::default()),
+        row.letter(Cover::default()),
         Err(StoreError::dead_letter_unreadable(
             Cover::default(),
-            Probe::bad_column("handler_kind")
+            bad_column("handler_kind")
         ))
     );
 }
 
-/// Bytes that do not decode are unreadable, naming the event, in the store's
-/// own words.
+/// Bytes that do not decode are unreadable, naming the event.
 #[test]
-fn a_page_that_does_not_decode_is_unreadable_in_the_stores_words() {
+fn a_page_that_does_not_decode_is_unreadable() {
     let current = i64::from(angzarr_ports::WireVersion::CURRENT.0);
-    let read = rows::page::<Probe>(&Cover::default(), 4, current, &[0xff]);
+    let read = rows::page(&Cover::default(), 4, current, &[0xff]);
     let Err(StoreError::Unreadable {
         sequence, reason, ..
     }) = read
     else {
         panic!("unreadable: {read:?}");
     };
-    assert_eq!((sequence, reason.code), (4, "probe-undecodable"));
+    assert_eq!(
+        (sequence, reason.code),
+        (4, "angzarr-store-sql-undecodable")
+    );
 }

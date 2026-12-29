@@ -147,7 +147,7 @@ async fn a_damaged_row_is_unreadable_and_named() {
     append(&store, t, 0, &[page(0, 1)]).await.expect("lands");
     let read = store.read(s, 0, None).await;
     let named = matches!(&read, Err(StoreError::Unreadable { stream, sequence: 0, reason })
-        if **stream == s.to_cover() && reason.code == "angzarr-store-postgres-undecodable");
+        if **stream == s.to_cover() && reason.code == "angzarr-store-sql-undecodable");
     assert!(named, "{read:?}");
     let listed = store.letters(Some("h"), None, None, 9).await;
     let named = matches!(&listed, Err(StoreError::DeadLetterUnreadable { stream, .. })

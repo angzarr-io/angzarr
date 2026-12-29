@@ -34,20 +34,18 @@ use std::sync::Arc;
 use angzarr_ports::angzarr_proto::v1::{Cover, EventMeta, EventPage, Snapshot};
 use angzarr_ports::outbox::Step;
 use angzarr_ports::{
-    Begun, Cause, CommitNotify, CommitSignal, CommitWait, DeadLetterStore, EventStore, Export,
-    ExportRow, Follower, Head, Import, ImportRow, Imported, Letter, LetterId, ListStreams,
-    PositionKey, PositionStore, Processed, ReadStore, ReadUnit, ReadUntilTime, RuntimeStore,
-    SignedDuration, Slice, SnapshotStore, Start, StoreError, StreamRef, Suspended, Suspension,
-    Time, Timestamp, Touched, Uuid, WireVersion, Write, Written,
+    Begun, CommitNotify, CommitSignal, CommitWait, DeadLetterStore, EventStore, Export, ExportRow,
+    Follower, Head, Import, ImportRow, Imported, Letter, LetterId, ListStreams, PositionKey,
+    PositionStore, Processed, ReadStore, ReadUnit, ReadUntilTime, RuntimeStore, SignedDuration,
+    Slice, SnapshotStore, Start, StoreError, StreamRef, Suspended, Suspension, Time, Timestamp,
+    Touched, Uuid, Write, Written,
 };
 use angzarr_store_sql::{Dialect, Listed, Session, SqlStatement};
 use sea_query::{Cond, Condition, Expr, SimpleExpr};
 use sqlx::postgres::{PgPool, PgRow};
 use sqlx::Row;
 
-use crate::error::{
-    bad_column, bad_identity, bad_root, refused, unavailable, unconnected, undecodable,
-};
+use crate::error::{refused, unavailable, unconnected};
 use crate::lent::Lent;
 use crate::statements;
 
@@ -79,22 +77,6 @@ impl Dialect for PostgresDialect {
 
     fn unbuildable(error: sea_query::error::Error) -> StoreError {
         unavailable(error)
-    }
-
-    fn bad_root(length: usize) -> StoreError {
-        bad_root(length)
-    }
-
-    fn bad_identity(length: Option<usize>) -> StoreError {
-        bad_identity(length)
-    }
-
-    fn undecodable(detail: String) -> Cause {
-        undecodable(detail)
-    }
-
-    fn bad_column(column: &str) -> Cause {
-        bad_column(column)
     }
 }
 
@@ -350,7 +332,7 @@ struct Conn {
     held: PostgresConnections,
     settings: Settings,
     /// The build's highest migration.
-    latest: i64,
+    latest: u64,
     sent: AtomicU64,
 }
 
@@ -491,11 +473,7 @@ impl Conn {
         let row = rows.first().ok_or(StoreError::FormatChanged)?;
         let applied: Option<i64> = row.try_get(0).map_err(unavailable)?;
         let wire: Option<i64> = row.try_get(1).map_err(unavailable)?;
-        let newer = |found: Option<i64>, known: i64| found.is_some_and(|found| found > known);
-        match newer(applied, self.latest) || newer(wire, i64::from(WireVersion::CURRENT.0)) {
-            true => Err(StoreError::FormatChanged),
-            false => Ok(()),
-        }
+        angzarr_store_sql::format::unchanged(applied, wire, self.latest)
     }
 
     /// `body` in one read transaction, so its reads are one moment.

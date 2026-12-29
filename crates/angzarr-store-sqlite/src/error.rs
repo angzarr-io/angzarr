@@ -33,9 +33,6 @@ pub enum SqlError {
     /// key of its own whose message names no errno
     /// (`angzarr-store-sqlite-driver-failed`).
     Unavailable { errno: Option<u64>, detail: String },
-    /// A stored value's bytes do not decode as what was written: `detail`
-    /// is the decoder's text, verbatim.
-    Undecodable { detail: String },
     /// A backup's destination, `path`, that could not be created: `detail`
     /// is the operating system's text, verbatim. (Something already there
     /// is angzarr-ports' `BackupExists`.)
@@ -56,15 +53,9 @@ pub enum SqlError {
     /// moved or replaced under it, and what it writes lands in the file
     /// moved away.
     AnotherStore,
-    /// A stored root of `length` bytes, not a UUID's 16.
-    BadRoot { length: usize },
-    /// The store's stored identity, of `length` bytes, not a UUID's 16.
-    BadIdentity { length: usize },
     /// The migration ledger's `installed_on` of migration `version`, not
     /// SQLite's `YYYY-MM-DD HH:MM:SS`.
     BadInstalledOn { version: u64, installed_on: String },
-    /// A stored value in `column` that is none that the store writes there.
-    BadColumn { column: String },
 }
 
 impl SqlError {
@@ -75,16 +66,12 @@ impl SqlError {
             } => code!("full"),
             SqlError::Unavailable { errno: Some(_), .. } => code!("unavailable"),
             SqlError::Unavailable { errno: None, .. } => code!("driver-failed"),
-            SqlError::Undecodable { .. } => code!("undecodable"),
             SqlError::BackupUncreatable { .. } => code!("backup-uncreatable"),
             SqlError::DamagedFile { .. } => code!("damaged-file"),
             SqlError::NoDataVersion => code!("no-data-version"),
             SqlError::ConnectionLost => code!("connection-lost"),
             SqlError::AnotherStore => code!("another-store"),
-            SqlError::BadRoot { .. } => code!("bad-root"),
-            SqlError::BadIdentity { .. } => code!("bad-identity"),
             SqlError::BadInstalledOn { .. } => code!("bad-installed-on"),
-            SqlError::BadColumn { .. } => code!("bad-column"),
         }
     }
 
@@ -97,7 +84,6 @@ impl SqlError {
                 .into_iter()
                 .chain([text(detail)])
                 .collect(),
-            SqlError::Undecodable { detail } => vec![text(detail)],
             SqlError::BackupUncreatable { path, detail } => {
                 vec![("path", Arg::Str(path.clone())), text(detail)]
             }
@@ -107,9 +93,6 @@ impl SqlError {
             SqlError::NoDataVersion | SqlError::ConnectionLost | SqlError::AnotherStore => {
                 Vec::new()
             }
-            SqlError::BadRoot { length } | SqlError::BadIdentity { length } => {
-                vec![("length", Arg::Uint(*length as u64))]
-            }
             SqlError::BadInstalledOn {
                 version,
                 installed_on,
@@ -117,7 +100,6 @@ impl SqlError {
                 ("version", Arg::Uint(*version)),
                 ("installed_on", Arg::Str(installed_on.clone())),
             ],
-            SqlError::BadColumn { column } => vec![("column", Arg::Str(column.clone()))],
         }
     }
 
@@ -236,7 +218,6 @@ pub fn errors() -> Vec<SqlError> {
             errno: None,
             detail: detail(),
         },
-        SqlError::Undecodable { detail: detail() },
         SqlError::BackupUncreatable {
             path: "/x/state.db.pre-4".to_string(),
             detail: detail(),
@@ -248,14 +229,9 @@ pub fn errors() -> Vec<SqlError> {
         SqlError::NoDataVersion,
         SqlError::ConnectionLost,
         SqlError::AnotherStore,
-        SqlError::BadRoot { length: 3 },
-        SqlError::BadIdentity { length: 3 },
         SqlError::BadInstalledOn {
             version: 4,
             installed_on: "yesterday".to_string(),
-        },
-        SqlError::BadColumn {
-            column: "event".to_string(),
         },
     ])
 }
@@ -407,28 +383,6 @@ pub(crate) fn unavailable(error: impl Driven) -> StoreError {
     }
 }
 
-/// A stored root of `length` bytes, not 16: the content is not what was
-/// written, damage.
-pub(crate) fn bad_root(length: usize) -> StoreError {
-    StoreError::Damaged {
-        cause: SqlError::BadRoot { length }.cause(),
-    }
-}
-
-/// A stored value in `column` that is none that the store writes there.
-pub(crate) fn bad_column(column: &str) -> Cause {
-    let column = column.to_string();
-    SqlError::BadColumn { column }.cause()
-}
-
-/// The store's stored identity of `length` bytes, not 16: the content is
-/// not what was written, damage.
-pub(crate) fn bad_identity(length: usize) -> StoreError {
-    StoreError::Damaged {
-        cause: SqlError::BadIdentity { length }.cause(),
-    }
-}
-
 /// The file at the store's path another store's, found by a test write:
 /// only a reopen mends it.
 pub(crate) fn another_store() -> StoreError {
@@ -440,15 +394,6 @@ pub(crate) fn another_store() -> StoreError {
 /// SQLite answered no row to `PRAGMA data_version`.
 pub(crate) fn no_data_version() -> StoreError {
     StoreError::transient(SqlError::NoDataVersion.cause())
-}
-
-/// A store with migrations pending, opened by settings that refuse them,
-/// refused at open: its level, `applied`, and the build's, `latest`, the
-/// difference pending.
-pub(crate) fn migrations_pending(applied: u64, latest: u64) -> StoreError {
-    StoreError::MigrationsPending {
-        pending: latest.saturating_sub(applied),
-    }
 }
 
 /// A backup's destination that could not be created, refused at open, with
@@ -472,12 +417,6 @@ pub(crate) fn damaged(errno: u64, detail: String) -> StoreError {
     StoreError::Damaged {
         cause: SqlError::DamagedFile { errno, detail }.cause(),
     }
-}
-
-/// A stored value that does not decode (`Recovery::Bug`, as `Unreadable`),
-/// with the decoder's text.
-pub(crate) fn undecodable(detail: String) -> Cause {
-    SqlError::Undecodable { detail }.cause()
 }
 
 #[cfg(test)]

@@ -710,7 +710,7 @@ async fn an_identity_row_not_sixteen_bytes_is_damage_not_no_identity() {
     let Err(StoreError::Damaged { cause }) = read else {
         panic!("damage, not {read:?}");
     };
-    assert_eq!(cause.code, code!("bad-identity"));
+    assert_eq!(cause.code, "angzarr-store-sql-bad-identity");
 }
 
 #[tokio::test]
@@ -3145,7 +3145,7 @@ async fn read_damaged(damaged: &str) -> StoreError {
 /// The column that `cause` says is damaged.
 #[track_caller]
 fn damaged_column(cause: &Cause) -> &str {
-    assert_eq!(cause.code, "angzarr-store-sqlite-bad-column", "{cause:?}");
+    assert_eq!(cause.code, "angzarr-store-sql-bad-column", "{cause:?}");
     match &cause.args[..] {
         [("column", Arg::Str(column))] => column.as_str(),
         args => panic!("the column alone: {args:?}"),

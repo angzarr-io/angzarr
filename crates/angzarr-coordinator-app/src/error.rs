@@ -218,6 +218,7 @@ impl fmt::Display for Told<'_> {
             angzarr_component_serve::EN_US,
             angzarr_coordinator_grpc::EN_US,
             angzarr_store_postgres::EN_US,
+            angzarr_store_postgres::angzarr_store_sql::EN_US,
             angzarr_bus_nats::EN_US,
             angzarr_bus_rabbitmq::EN_US,
             angzarr_proto::REASONS_EN_US,
