@@ -442,7 +442,9 @@ async fn a_root_that_waited_at_a_stop_is_brought_to_the_next_start() {
     world.until(|seen| seen.books.len() == 4).await;
     world.write(9, 1).await;
     world.until(|seen| seen.came_of(9) > 0).await;
-    let stopping = process.hub.stop();
+    let stopping = std::sync::Arc::into_inner(process.hub)
+        .expect("nobody else has it")
+        .stop();
     drop(gates);
     soon(stopping).await;
     ended(attached).await.expect("the feed is let go");

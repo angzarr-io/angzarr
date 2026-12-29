@@ -18,7 +18,7 @@ fn an_event_deleted_after_it_was_read_is_not_handed_from_memory() {
     let key = key(1);
     append_to(&store, key.cover(), 2);
     let events = Events::new(Arc::clone(&store));
-    let handed = || match now(events.book(&key, 0, PAGE, |_| 2)).expect("read") {
+    let handed = || match now(events.book(&key, 0, PAGE, 2)).expect("read") {
         Read::Book(book, _) => book.pages.iter().map(EventPage::plain_sequence).collect(),
         Read::End => Vec::new(),
     };
@@ -37,7 +37,7 @@ fn what_one_reading_brings_is_decoded_once_for_all_who_are_given_it() {
     let key = key(1);
     append_to(&store, key.cover(), 1);
     let events = Events::new(store);
-    let Read::Book(book, _) = now(events.book(&key, 0, PAGE, |_| 1)).expect("read") else {
+    let Read::Book(book, _) = now(events.book(&key, 0, PAGE, 1)).expect("read") else {
         panic!("an event");
     };
     let decoded = std::cell::Cell::new(0);
@@ -71,7 +71,7 @@ fn a_missing_event_is_named_with_its_stream() {
     for (cover, text) in [(main, named.clone()), (what_if, format!("{named}@what-if"))] {
         let stream = StreamKey::try_from(&cover).expect("a stream");
         append_to(store.inner(), &cover, 5);
-        let Err(StoreError::Damaged { cause }) = now(events.book(&stream, 4, PAGE, |_| 5)) else {
+        let Err(StoreError::Damaged { cause }) = now(events.book(&stream, 4, PAGE, 5)) else {
             panic!("event 4 is missing");
         };
         let args = [

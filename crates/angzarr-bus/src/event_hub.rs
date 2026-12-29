@@ -6,8 +6,8 @@
 //! the hub of a stream is one of three things, all into the handler's one
 //! list, where a stream has one entry however often it was told of:
 //!
-//! - **the store's commits**, through their [`Follower`], with the events they
-//!   wrote;
+//! - **who saved events there** ([`Hub::told`]), with those events: what the save
+//!   answered waits for the handler;
 //! - **a [`Feed`]** the host attached ([`Hub::attach`]): a broker, or another
 //!   process's events, with the event if the message carried it;
 //! - **the host itself** ([`Hub::call`]), with none.
@@ -171,7 +171,7 @@ use std::sync::{Arc, Mutex};
 
 use angzarr_ports::trace::{taken, TraceContext};
 use angzarr_ports::{
-    Backoff, BoxFuture, EventRead, Follower, Mark, MaybeSend, MaybeSync, Spawn, StoreError, Time,
+    Backoff, BoxFuture, EventRead, Mark, MaybeSend, MaybeSync, Spawn, StoreError, Time, Touched,
 };
 use angzarr_proto::v1::{Cover, EventPage};
 use angzarr_proto::CodedError;
@@ -358,10 +358,10 @@ impl Book {
     /// that nobody has seen may say yes, a stream's old one that is new to its
     /// handler among them.
     ///
-    /// And it may wrongly say no where two hubs of one handler are told by the
-    /// commits of one store: one was cut off in the event, and the other had it from
+    /// And it may wrongly say no where two hubs of one handler are told of the saves
+    /// in one store: one was cut off in the event, and the other had it from
     /// memory. Who relies on it to send nothing twice then sends twice. Copies of a
-    /// handler share a broker's feed, and not a store's commits.
+    /// handler share a broker's feed, and not who saves.
     pub fn may_be_again(&self) -> bool {
         self.again
     }
@@ -447,9 +447,6 @@ pub struct Parts<H, S> {
     pub positions: Arc<dyn Positions>,
     /// Where the events nobody brought are read.
     pub events: Arc<Events<S>>,
-    /// The store's commits. A handler of another process's events, which come
-    /// through a [`Feed`], has the follower of a signal nobody rings.
-    pub commits: Follower,
     /// How many streams it handles at once.
     pub instances: NonZeroUsize,
     /// The delays between a held stream's attempts. They never end.
@@ -484,7 +481,7 @@ where
     };
     let step = Arc::new(reader);
     let (stop, stopped) = crate::stop();
-    let running = component::start(name, step, parts.commits, limits, spawn, Arc::clone(&time));
+    let running = component::start(name, step, limits, spawn, Arc::clone(&time));
     let opener = Opener {
         handler: Arc::clone(&parts.handler),
         positions: Arc::clone(&parts.positions),
@@ -533,10 +530,21 @@ impl Drop for LetGo {
 }
 
 impl<H: Handler> Hub<H> {
+    /// A save on a stream left something for the handler there ([`Waiting::told`]): it is
+    /// handed what follows its position, those of the events that came along from
+    /// memory. However often one is told of, and in whatever order the saves are, it is
+    /// handed once and in its place. Nothing, once the hub stops: the store keeps it
+    /// for the next start.
+    ///
+    /// [`Waiting::told`]: angzarr_ports::Waiting::told
+    pub fn told(&self, saved: Touched) {
+        let _ = self.running.notices().tell(saved);
+    }
+
     /// Hand the handler the events of `stream` below `head`, from its position
     /// on, and wait for its answer: the synchronous call. It shares the
     /// stream's one entry with whatever else tells of it, so an event is
-    /// handed once, by the call or by its commit's notice, whichever is first.
+    /// handed once, by the call or by its save's notice, whichever is first.
     /// It goes before the streams nobody waits for, so a host that never stops
     /// calling can keep those waiting.
     ///

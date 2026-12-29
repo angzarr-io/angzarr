@@ -14,8 +14,8 @@ use angzarr_bus::{Outcome, Report};
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::trace::{self, TraceContext};
 use angzarr_ports::{
-    Backoff, BoxFuture, CommitNotify, CommitSignal, DeadLetterStore, Follower, ListStreams, Mark,
-    Processed, Purge, SignedDuration, Spawn, Time, Touched,
+    Backoff, BoxFuture, CommitNotify, DeadLetterStore, Follower, ListStreams, Mark, Processed,
+    Purge, SignedDuration, Spawn, Time, Touched,
 };
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
 use angzarr_proto_transport_distributed::v1::StreamCatchUp;
@@ -177,11 +177,10 @@ impl Attended {
         // by nothing beside it: a turn that nobody waits for, a later event's
         // on a stream given up, would be cut off by the end of the call or not
         // by how often the call yields.
-        let quiet = CommitSignal::new();
         let store = Arc::new(store.clone());
         let running = {
             let hears = Hears {
-                commits: &|| quiet.follow(),
+                woken: false,
                 positions,
             };
             EventHandlers::told_by(&self.kernel, &store, (&on, time), &hears)

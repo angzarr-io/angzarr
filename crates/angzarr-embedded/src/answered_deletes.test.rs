@@ -219,6 +219,13 @@ async fn no_delete_goes_for_an_event_that_was_deleted_while_its_handler_worked()
     assert_eq!(world.letters(), []);
 }
 
+/// The one event of `stream` deleted by a person: whoever waits for it is told so.
+async fn delete(world: &World, stream: &Cover) {
+    let (request, now) = (crate::toys::another_id(), crate::toys::at(1));
+    let purged = (world.kernel).purge(&*world.store, sref(stream), 1, &request, now);
+    assert_eq!(purged.await.expect("deleted"), 1);
+}
+
 /// How the order is deleted while its handler works on its event.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Overtaken {
@@ -240,11 +247,6 @@ async fn overtaken(
     let store = Arc::new(std::sync::OnceLock::<Arc<FaultyStore<MemoryStore>>>::new());
     let stood = Arc::new(Mutex::new(Vec::new()));
     let (held_by, stands, own) = (Arc::clone(&store), Arc::clone(&stood), order.clone());
-    let delete = |store: &FaultyStore<MemoryStore>, order: &Cover| {
-        let meta = EventMeta::default();
-        let purged = store.purge(sref(order), 1, &meta, &[]);
-        purged.ready().expect("deleted");
-    };
     let rule = Rule::new((POLICY, "order"), move |value, _| {
         let store = held_by.get().expect("the world's");
         let at = crate::toys::position(store.inner(), POLICY, &own);
@@ -253,7 +255,9 @@ async fn overtaken(
             return Vec::new();
         }
         if how == Overtaken::Unheard {
-            delete(store, &own);
+            let meta = EventMeta::default();
+            let purged = store.purge(sref(&own), 1, &meta, &[]);
+            purged.ready().expect("deleted");
         }
         answers()
     });
@@ -280,11 +284,16 @@ async fn overtaken(
         // and then its coordinator has heard of the delete.
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         assert_eq!(world.asked(POLICY), [10], "at work");
-        delete(&world.store, &order);
+        delete(&world, &order).await;
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
         gate.notify_one();
     }
     live.quiet().await;
+    if how == Overtaken::Unheard {
+        // The delete's caller has its answer.
+        live.handlers.told(&order, 2);
+        live.quiet().await;
+    }
     assert_eq!(
         world.asked(POLICY),
         [10, GONE],
@@ -590,8 +599,8 @@ async fn a_delete_whose_answer_was_lost_is_done() {
 }
 
 /// Why: a store can delete the event's own stream, fail to say so, and be tried
-/// no more. The event is given up, but it is gone: no letter of an event that is
-/// not there may be left, and the handler goes on from the delete.
+/// no more. Nobody is told that the event is gone, so it is tried again; but no letter
+/// of an event that is not there may be left, and the handler goes on from the delete.
 #[tokio::test(start_paused = true)]
 async fn an_event_that_went_with_its_stream_leaves_no_letter() {
     let own = cover("order", 1);
@@ -606,7 +615,7 @@ async fn an_event_that_went_with_its_stream_leaves_no_letter() {
     live.quiet().await;
     assert!(is_gone(&world, &own));
     assert_eq!(world.letters(), []);
-    assert_eq!(world.asked(POLICY), [10, GONE]);
+    assert_eq!(world.asked(POLICY), [10, 10, GONE]);
     assert_eq!(world.stands_at(1), 2);
 }
 
@@ -659,9 +668,7 @@ async fn overtaken_by_its_delete(view: &Scripted) -> World {
         while world.recorded("order", 1).is_empty() {
             tokio::task::yield_now().await;
         }
-        let (order, meta) = (cover("order", 1), EventMeta::default());
-        let purged = world.store.purge(sref(&order), 1, &meta, &[]);
-        purged.ready().expect("deleted");
+        delete(&world, &cover("order", 1)).await;
         let mut script = view.0.lock().unwrap();
         script.handed.clear();
         (script.failures, script.busy) = (failures, None);

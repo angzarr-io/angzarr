@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
-use angzarr_ports::{Follower, Time, Touched};
+use angzarr_ports::{Time, Touched};
 use angzarr_proto::v1::{AngzarrReason, Cover};
 use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender};
 use futures_channel::oneshot;
@@ -44,7 +44,8 @@ pub(super) struct Dispatcher<S: Step> {
     notes: UnboundedReceiver<Note>,
     /// The notes taken from there, not yet acted on.
     noted: Vec<Note>,
-    events: Follower,
+    /// What it was told of and has not taken in ([`Dispatcher::told`]).
+    news: Vec<Touched>,
     /// Where each instance is given its work, by place; emptied to end them.
     instances: Vec<UnboundedSender<GivenOf<S>>>,
     /// The stream each instance has, by place.
@@ -98,7 +99,6 @@ pub(super) struct Parts<S> {
     pub(super) component: String,
     pub(super) step: Arc<S>,
     pub(super) waiting: usize,
-    pub(super) events: Follower,
     pub(super) time: Arc<dyn Time>,
     pub(super) lost: Arc<AtomicUsize>,
 }
@@ -122,7 +122,7 @@ impl<S: Step> Dispatcher<S> {
             closed: false,
             notes,
             noted: Vec::new(),
-            events: parts.events,
+            news: Vec::new(),
             instances,
             has: vec![None; count],
             // Taken from the end: the first place first.
@@ -151,9 +151,7 @@ impl<S: Step> Dispatcher<S> {
         self.inbox.close();
         loop {
             match received(&mut self.inbox, cx) {
-                Some(Some(Message::Told(touched))) => {
-                    self.notice(touched);
-                }
+                Some(Some(Message::Told(touched))) => self.news.push(touched),
                 Some(Some(_)) => {}
                 Some(None) => break,
                 // Another thread is within its send, which was let in before
@@ -161,7 +159,7 @@ impl<S: Step> Dispatcher<S> {
                 None => std::thread::yield_now(),
             }
         }
-        self.told(cx);
+        self.told();
         Stopped {
             unhandled: self.lanes.unhandled(),
             lost: self.lost.load(Ordering::Acquire),
@@ -217,12 +215,12 @@ impl<S: Step> Dispatcher<S> {
                 break;
             };
             match message {
-                Some(message) => self.asked(message, cx),
+                Some(message) => self.asked(message),
                 None => self.close(),
             }
             heard = true;
         }
-        heard |= self.told(cx);
+        self.told();
         for note in std::mem::take(&mut self.noted) {
             self.ended(note);
         }
@@ -236,15 +234,11 @@ impl<S: Step> Dispatcher<S> {
         Poll::Pending
     }
 
-    /// Take in the streams told of; whether there were any.
-    fn told(&mut self, cx: &mut Context<'_>) -> bool {
-        let Poll::Ready(touched) = pin!(self.events.next()).poll(cx) else {
-            return false;
-        };
-        for one in touched {
-            self.notice(one);
+    /// Take in what it was told of.
+    fn told(&mut self) {
+        for touched in std::mem::take(&mut self.news) {
+            self.notice(touched);
         }
-        true
     }
 
     /// Take in one stream told of, if the component wants it: whether it does. One that panics
@@ -264,6 +258,7 @@ impl<S: Step> Dispatcher<S> {
     /// Take in the `streams` of a round, those that the component wants. One that waits
     /// here already, for a turn or for its hold to end, is not the round's.
     fn round(&mut self, streams: Vec<Touched>, done: oneshot::Sender<More>) {
+        self.told();
         let of_it = streams.into_iter().filter_map(|touched| {
             let stream = touched.stream.clone();
             let waited = self.lanes.has(&stream);
@@ -325,13 +320,11 @@ impl<S: Step> Dispatcher<S> {
         }
     }
 
-    fn asked(&mut self, message: MessageOf<S>, cx: &mut Context<'_>) {
+    fn asked(&mut self, message: MessageOf<S>) {
         match message {
-            Message::Call { stream, call } => self.called(stream, call, cx),
+            Message::Call { stream, call } => self.called(stream, call),
             Message::Left { stream } => self.lanes.withdraw(&stream, Call::left),
-            Message::Told(touched) => {
-                self.notice(touched);
-            }
+            Message::Told(touched) => self.news.push(touched),
             Message::Round { streams, done } => self.round(streams, done),
             Message::Open(open) => self.rounds.open = open,
             Message::Quiet(ask) => self.asking.push(ask),
@@ -342,12 +335,12 @@ impl<S: Step> Dispatcher<S> {
     /// else answer it busy. A call that will start on an instance which is free by a
     /// note not acted on yet needs no room, this one or any before it. What came
     /// before it is given out first, so an instance still free then has nothing else
-    /// to do. The commits of the moment are taken in after that and before the call:
-    /// one that committed and then calls has its call find the events, and no book of
+    /// to do. What it was told of just now is taken in after that and before the call:
+    /// one that saves and then calls has its call find the events, and no book of
     /// them before it.
-    fn called(&mut self, stream: Cover, call: CallOf<S>, cx: &mut Context<'_>) {
+    fn called(&mut self, stream: Cover, call: CallOf<S>) {
         self.give();
-        self.told(cx);
+        self.told();
         let starts = !self.free.is_empty() && !self.lanes.is_taken(&stream);
         let starting = self.lanes.starting(&stream, &self.having_ended());
         if starts || self.lanes.waiting() < self.waiting.saturating_add(starting) {

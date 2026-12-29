@@ -653,6 +653,7 @@ dependencies = [
 name = "angzarr-store-postgres"
 version = "0.1.0"
 dependencies = [
+ "angzarr-bus",
  "angzarr-ports",
  "angzarr-store-sql",
  "coded-diagnostic",
@@ -693,6 +694,7 @@ dependencies = [
 name = "angzarr-store-sqlite"
 version = "0.1.0"
 dependencies = [
+ "angzarr-bus",
  "angzarr-ports",
  "angzarr-reads",
  "angzarr-store-sql",

@@ -13,7 +13,7 @@ use super::{Book, Handled, Handler, Positions, StreamKey};
 use crate::Publish;
 
 /// Publishes every stream of a store through a [`Publish`], as a handler of
-/// the hub like any other: told by the store's commits, with a position on
+/// the hub like any other: told of what is saved there, with a position on
 /// each stream, the last event the broker has.
 ///
 /// - **In order.** An event is sent once the broker has the one before it.

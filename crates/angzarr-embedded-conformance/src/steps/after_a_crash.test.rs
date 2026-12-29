@@ -14,8 +14,8 @@ use crate::tests::handler_failure::handed_to;
 use crate::tests::hold::Hold;
 use crate::tests::hosted::until;
 use crate::tests::on_tasks::{
-    clock, crash, fails_with, follows, forgets, given_since, is_run, of_the_stream, quiet, records,
-    sequences_in, speaks_of, starts_again, starts_by_commits,
+    clock_never_at_rest, crash, fails_with, follows, forgets, given_since, is_run, of_the_stream,
+    quiet, records, sequences_in, speaks_of, starts_again, starts_by_commits,
 };
 use crate::tests::policies::{reaction, reacts, Header};
 use crate::tests::policy::{internal, locked, Root};
@@ -225,10 +225,10 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                 Some(hold) => hold.let_go(),
                 None => reached(w, "inventory", true),
             }
-            let clock = clock(w);
+            let clock = clock_never_at_rest(w);
             until("each has its stock", || {
                 // At work, none of them waits for the clock.
-                if !clock.wakes().is_empty() {
+                if clock.wakes().len() > 1 {
                     clock.advance(Duration::from_secs(1));
                 }
                 w.store_covers("inventory").len() == BOTH_WAIT

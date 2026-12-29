@@ -1,5 +1,5 @@
-//! A store's event handlers, running: each on tasks of its own, fed by the
-//! store's commits ([`EventHandlers`]).
+//! A store's event handlers, running: each on tasks of its own, woken by what a
+//! save answers waits for it ([`EventHandlers`]).
 //!
 //! No call runs a handler. A call's answer is its own commit; what the handlers
 //! make of it comes after, and one that is slow or held delays neither the
@@ -31,8 +31,8 @@ use angzarr_bus::{Stop, StopHandle};
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::trace::{self, Traces};
 use angzarr_ports::{
-    Backoff, BoxFuture, CommitNotify, DeadLetterStore, Follower, MaybeSend, MaybeSync, Purge,
-    Spawn, Store, Time, TimeLimit,
+    Backoff, BoxFuture, DeadLetterStore, MaybeSend, MaybeSync, Purge, Spawn, Store, Time,
+    TimeLimit, Touched,
 };
 use angzarr_proto::v1::{reason_args, AngzarrReason};
 use angzarr_router::error::CodedError;
@@ -60,6 +60,9 @@ type Answering = BoxFuture<'static, Result<Called<Answered>, CodedError>>;
 
 /// One event handler that runs on tasks of its own, as the kernel reaches it.
 pub(crate) trait Runs: MaybeSend + MaybeSync {
+    /// [`Hub::told`].
+    fn told(&self, saved: Touched);
+
     /// [`Hub::call`]; answered `ANGZARR_REASON_COMPONENT_STOPPED` once it is
     /// [`cut`](Self::cut), whatever its logic does then, and with the failure
     /// where a full disk keeps the events from being saved.
@@ -109,6 +112,8 @@ struct Running<S: Store + Purge + DeadLetterStore + 'static> {
     cutting: StopHandle,
     cut: Stop,
     traces: Arc<dyn Traces>,
+    /// As of [`Hears::woken`].
+    woken: bool,
 }
 
 /// Where `H` is.
@@ -148,6 +153,12 @@ fn now<T: MaybeSend + 'static>(value: T) -> BoxFuture<'static, T> {
 }
 
 impl<S: Store + Purge + DeadLetterStore + 'static> Runs for Running<S> {
+    fn told(&self, saved: Touched) {
+        if self.woken {
+            self.hub(|on| on.hub.told(saved), ());
+        }
+    }
+
     fn call(&self, stream: &StreamKey, head: u64, deadline: Deadline) -> Asked {
         let stopped = Err(self.stopped());
         let call = |on: &Started<S>| {
@@ -218,9 +229,9 @@ pub struct OnTasks<'a> {
 }
 
 /// What each handler hears of its streams by.
-pub(crate) struct Hears<'a> {
-    /// The commits that it is told of.
-    pub(crate) commits: &'a dyn Fn() -> Follower,
+pub(crate) struct Hears {
+    /// By each save that leaves something for it. If not, whoever runs it tells it.
+    pub(crate) woken: bool,
     /// Its positions, which say what waits for it as it starts
     /// ([`Positions::open`]).
     pub(crate) positions: fn(Arc<dyn Positions>) -> Arc<dyn Positions>,
@@ -282,17 +293,17 @@ impl EventHandlers {
     }
 
     /// Every event handler of `kernel`'s registry started over `store`, handed what
-    /// waits there for it, and told of what commits there from here on. `kernel`'s memory knows of
+    /// waits there for it, and from here on what a call of `kernel` saves there. `kernel`'s memory knows of
     /// them, so a call on it that names a handler reaches it here. The registry
     /// is one that is [`admitted`](Self::admitted): a handler of another
     /// application's events would hear of none.
     pub fn start<S>(kernel: &Kernel, store: &Arc<S>, on: &OnTasks<'_>) -> EventHandlers
     where
-        S: Store + Purge + DeadLetterStore + CommitNotify + 'static,
+        S: Store + Purge + DeadLetterStore + 'static,
     {
         let time = Arc::clone(kernel.settings().time());
         let hears = Hears {
-            commits: &|| store.follow(),
+            woken: true,
             positions: |kept| kept,
         };
         EventHandlers::told_by(kernel, store, (on, time), &hears)
@@ -304,7 +315,7 @@ impl EventHandlers {
         kernel: &Kernel,
         store: &Arc<S>,
         (on, time): (&OnTasks<'_>, Arc<dyn Time>),
-        hears: &Hears<'_>,
+        hears: &Hears,
     ) -> EventHandlers
     where
         S: Store + Purge + DeadLetterStore + 'static,
@@ -324,7 +335,6 @@ impl EventHandlers {
                 positions: (hears.positions)(handler.positions()),
                 handler: Arc::clone(&handler),
                 events: Arc::clone(&events),
-                commits: (hears.commits)(),
                 instances: INSTANCES,
                 retry: on.retry,
             };
@@ -336,6 +346,7 @@ impl EventHandlers {
                 cutting,
                 cut,
                 traces: Arc::clone(kernel.settings().traced_by()),
+                woken: hears.woken,
             });
             kernel.memory().runs_on_tasks(&name, &runs);
             running.push((name, runs));

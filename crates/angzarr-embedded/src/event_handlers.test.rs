@@ -9,7 +9,7 @@ use std::time::Duration;
 use angzarr_bus::event_hub::{StreamKey, Turned};
 use angzarr_bus::{Outcome, Report};
 use angzarr_ports::faulty::{At, FaultyStore};
-use angzarr_ports::{BoxFuture, Cause, EventStore as _, StoreError};
+use angzarr_ports::{BoxFuture, Cause, EventStore as _, StoreError, Touched};
 use angzarr_proto_transport_distributed::v1::{CatchUpOutcome, StreamCatchUp};
 
 use super::{EventHandlers, OnTasks, Telling, INSTANCES};
@@ -27,6 +27,15 @@ use crate::v1::Cover;
 use crate::{KernelError, Observed, OnRetryable};
 
 const HOUR: Duration = Duration::from_secs(3600);
+
+impl EventHandlers {
+    /// Each told of `stream`'s events up to `head`, as by a save made here.
+    pub(crate) fn told(&self, stream: &Cover, head: u64) {
+        for (_, runs) in &self.running {
+            runs.told(Touched::at(stream.clone(), head));
+        }
+    }
+}
 
 impl World {
     /// Its handlers, running.

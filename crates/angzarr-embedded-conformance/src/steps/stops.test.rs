@@ -7,11 +7,7 @@ use std::time::Duration;
 
 use angzarr_coordinator_grpc::{BoundEndpoint, Listener, RuntimeReadiness, Server};
 use angzarr_embedded::angzarr_ports::runtime_readiness::{LIVENESS_SERVICE, READINESS_SERVICE};
-use angzarr_embedded::angzarr_ports::Hearer;
-use angzarr_embedded::v1::{
-    event_page, Cover, EventMeta, EventPage, RuntimeCondition, Sequence, Uuid,
-};
-use angzarr_embedded::{Any, EventStore, StreamRef, Write};
+use angzarr_embedded::v1::RuntimeCondition;
 use angzarr_embedded_host::{TokioSpawn, TokioTime};
 use angzarr_proto_transport_distributed::v1::readiness_admin_service_client::ReadinessAdminServiceClient;
 use angzarr_proto_transport_distributed::v1::readiness_admin_service_server::ReadinessAdminServiceServer;
@@ -23,7 +19,7 @@ use tonic_health::pb::HealthCheckRequest;
 
 use crate::tests::apps::{handed, of_order, records_each, INSTANCES};
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
-use crate::tests::hosted::{until, Stopping, Store};
+use crate::tests::hosted::{until, Stopping};
 use crate::tests::on_tasks::starts_again;
 use crate::tests::policy::locked;
 use crate::tests::projecting::{inline_named, run_inline, Pace, Projecting};
@@ -202,56 +198,22 @@ async fn busy(w: &mut Coordinator) {
     projector.paced(None, Pace::hangs());
     let projector = projector.clone();
     w.hosted().settles = false;
-    // Declared before the App starts: it is sent once the first is handled.
-    w.business("order").sent("RecordSecond");
+    // Declared before the App starts: they are sent once the first are handled.
+    for later in ["RecordSecond", "RecordWaiting"] {
+        w.business("order").sent(later);
+    }
     records_each(w, &[("order-1", "RecordFirst"), ("order-2", "RecordFirst")]).await;
     until("both orders' events are handled", || {
         locked(&projector.handed).len() == 2
     });
     records_each(w, &[("order-1", "RecordSecond")]).await;
-    let url = w.type_url("order", "Waiting");
-    let running = w.started();
-    let store = Arc::clone(&running.store);
-    let waiting = running.begin(async move { others_recorded(&store, &url).await });
-    let recorded = async { waiting.await.expect("the others' events are recorded") };
-    running.block_on("the others' events", recorded);
+    let others: Vec<_> = (0..WAITING).map(|n| format!("another-{n}")).collect();
+    let others: Vec<_> = others.iter().map(|one| (&**one, "RecordWaiting")).collect();
+    records_each(w, &others).await;
     until("as many are handled as are at once", || {
         locked(&projector.handed).len() == INSTANCES
     });
     assert_eq!(projector.in_hand.load(Ordering::SeqCst), INSTANCES);
-}
-
-/// One event of each of [`WAITING`] other orders, recorded by the App's store,
-/// which tells the App's handlers.
-async fn others_recorded(store: &Store, type_url: &str) {
-    let page = EventPage {
-        sequence: Some(Sequence::at(0)),
-        body: Some(event_page::Body::Event(Any {
-            type_url: type_url.to_string(),
-            value: Default::default(),
-        })),
-        meta: Some(EventMeta {
-            correlation_id: Some(Uuid::from_bytes([7; 16])),
-            ..EventMeta::default()
-        }),
-        serialization: None,
-    };
-    for n in 0..WAITING {
-        let mut root = [0x5a; 16];
-        root[..4].copy_from_slice(&n.to_be_bytes());
-        let cover = Cover {
-            aggregate: "order".to_string(),
-            root: Some(Uuid::from_bytes(root)),
-            edition: None,
-        };
-        let stream = StreamRef::try_from(&cover).expect("a stream");
-        let mut write = Write::append("order", stream, 0, std::slice::from_ref(&page));
-        write.events.as_mut().expect("it appends").hearers = &[Hearer {
-            name: NAME,
-            aggregate: "order",
-        }];
-        store.write(write).await.expect("recorded");
-    }
 }
 
 /// The end of `stopping`, given no more time, and what the projector had done

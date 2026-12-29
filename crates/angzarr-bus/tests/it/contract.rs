@@ -14,3 +14,10 @@ mod hub {
 
     angzarr_bus::bus_contract!(hub, #[tokio::test(start_paused = true)], Model::sound());
 }
+
+/// Over the store in memory, as each store's own tests run it.
+mod saves {
+    use angzarr_ports::memory::MemoryStore;
+
+    angzarr_bus::bus_contract!(saves, #[tokio::test(start_paused = true)], MemoryStore::new());
+}

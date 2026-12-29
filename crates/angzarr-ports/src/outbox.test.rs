@@ -39,3 +39,22 @@ fn a_dead_letter_of_a_delete_takes_the_entry_of_the_delete() {
     };
     assert_eq!(step(&write).gone, [gone]);
 }
+
+/// Ruling 737. Why: what a save tells a handler is what it answers. An event that the page
+/// does not name is held back, for others wait before it; and an older one that the page
+/// names was not saved now, so it is read.
+#[test]
+fn a_hearer_is_told_of_the_events_just_saved_that_its_page_names() {
+    let saved: Vec<EventPage> = (5..8)
+        .map(|n| crate::tombstone::page(n, Default::default()))
+        .collect();
+    let saved = Touched::wrote(Default::default(), &saved);
+    let told = |events| {
+        let hearer = "a".to_string();
+        let told = Waiting { hearer, events }.told(&saved);
+        let pages = told.pages.iter().map(|page| page.plain_sequence());
+        (told.from, told.head, pages.collect::<Vec<_>>())
+    };
+    assert_eq!(told(vec![5, 6, 7]), (5, 8, vec![5, 6, 7]));
+    assert_eq!(told(vec![3, 4, 5]), (3, 8, vec![5]));
+}

@@ -10,7 +10,7 @@ use angzarr_bus::Outcome;
 use angzarr_ports::faulty::{Fault, FaultyStore};
 use angzarr_ports::{BoxFuture, CommitNotify as _};
 
-use super::tests::{account, key, Clock, Tasks, World, POLICY, PROJECTOR, RETRY};
+use super::tests::{account, key, told_by, Clock, Tasks, World, POLICY, PROJECTOR, RETRY};
 use super::EventHandler;
 use crate::angzarr_router::cpb;
 use crate::angzarr_router::error::{Code, CodedError};
@@ -250,11 +250,13 @@ async fn a_letter_that_did_not_land_is_written_while_the_call_still_runs() {
             positions: handler.positions(),
             handler: Arc::new(handler),
             events: Arc::new(Events::new(Arc::clone(store))),
-            commits: world.store.follow(),
             instances: std::num::NonZeroUsize::MIN,
             retry: RETRY,
         };
-        start(PROJECTOR, parts, &Tasks, Arc::new(Clock))
+        told_by(
+            start(PROJECTOR, parts, &Tasks, Arc::new(Clock)),
+            world.store.follow(),
+        )
     };
     let store = Arc::new(FaultyStore::new(Arc::clone(&world.store)));
     let hub = hub(&store);

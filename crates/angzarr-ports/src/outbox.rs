@@ -4,9 +4,11 @@
 
 use std::collections::BTreeSet;
 use std::ops::Range;
+use std::sync::Arc;
 
 use angzarr_proto::v1::EventPage;
 
+use crate::notify::Touched;
 use crate::store::Write;
 use crate::stream::StreamRef;
 
@@ -34,6 +36,22 @@ pub struct Waiting {
     /// The sequences, lowest first, at least one and at most [`WAITING_PAGE`]. As many as
     /// that: there may be more ([`EventStore::waiting`](crate::EventStore::waiting)).
     pub events: Vec<u64>,
+}
+
+impl Waiting {
+    /// What the hearer is told of the write that `saved`: which event waits first, and
+    /// those that were just saved, as far as the page names them. Behind a full page
+    /// there may be others before them, and these are read first.
+    pub fn told(&self, saved: &Touched) -> Touched {
+        let named = |page: &&Arc<EventPage>| self.events.contains(&page.plain_sequence());
+        Touched {
+            stream: saved.stream.clone(),
+            from: self.events.first().copied().unwrap_or(saved.from),
+            head: saved.head,
+            pages: saved.pages.iter().filter(named).cloned().collect(),
+            causes: saved.causes.clone(),
+        }
+    }
 }
 
 /// The entries of one hearer for a run of a stream's events.

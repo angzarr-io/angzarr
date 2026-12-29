@@ -45,6 +45,7 @@ use angzarr_ports::trace::{TraceContext, Traces, Untraced};
 use angzarr_proto::v1::{Cover, EventMeta, EventPage, Snapshot, Uuid};
 use tracing::Instrument as _;
 
+use super::failures::RuntimeMemory;
 use super::hearers::OutboxHearers;
 use super::log;
 use super::publish::Publishing;
@@ -59,7 +60,7 @@ pub use angzarr_ports::{
     Suspension, Watch, Why, Write, Written,
 };
 
-use angzarr_ports::Hearer;
+use angzarr_ports::{Hearer, Touched, Waiting};
 
 /// The purge port, in every build; without the `purge` feature every
 /// store angzarr ships refuses it (`StoreError::PurgeNotEnabled`).
@@ -79,6 +80,8 @@ pub(crate) struct StorePort<'s, S> {
     cache: Option<&'s StateCache>,
     /// Who has to hear of what is saved; none, nobody.
     hearers: Option<OutboxHearers<'s>>,
+    /// Those of them that run here.
+    running: Option<&'s RuntimeMemory>,
     /// What says where the present step stands ([`StorePort::traced`]).
     traces: &'s dyn Traces,
 }
@@ -90,6 +93,7 @@ impl<'s, S> StorePort<'s, S> {
             publish,
             cache: None,
             hearers: None,
+            running: None,
             traces: &Untraced,
         }
     }
@@ -107,9 +111,15 @@ impl<'s, S> StorePort<'s, S> {
         self
     }
 
-    /// This port, saving each event for those of `hearers` that follow its aggregate.
-    pub(crate) fn heard_by(mut self, hearers: OutboxHearers<'s>) -> StorePort<'s, S> {
+    /// This port, saving each event for those of `hearers` that follow its aggregate,
+    /// and waking those that are `running`.
+    pub(crate) fn heard_by(
+        mut self,
+        hearers: OutboxHearers<'s>,
+        running: &'s RuntimeMemory,
+    ) -> StorePort<'s, S> {
         self.hearers = Some(hearers);
+        self.running = Some(running);
         self
     }
 
@@ -117,6 +127,26 @@ impl<'s, S> StorePort<'s, S> {
     fn following<'a>(&'a self, aggregate: &'a str) -> Vec<Hearer<'a>> {
         let hearers = self.hearers.as_ref();
         hearers.map_or_else(Vec::new, |hearers| hearers.following(aggregate))
+    }
+
+    /// Each handler woken for what is `waiting` for it since `pages` were saved on
+    /// `stream`, in `trace`.
+    fn woken(
+        &self,
+        stream: &Cover,
+        pages: &[EventPage],
+        (waiting, trace): (&[Waiting], Option<&Arc<TraceContext>>),
+    ) {
+        let Some(running) = self.running.filter(|_| !waiting.is_empty()) else {
+            return;
+        };
+        let mut saved = [Touched::wrote(stream.clone(), pages)];
+        Touched::within(&mut saved, trace);
+        for one in waiting {
+            if let Some(runs) = running.on_tasks(&one.hearer) {
+                runs.told(one.told(&saved[0]));
+            }
+        }
     }
 
     /// `stream`'s state as the cache holds it, if it keeps one, and the
@@ -223,6 +253,7 @@ impl<S: Store> StorePort<'_, S> {
         drop(step);
         let stored = due.map(Snapshot::plain_sequence).or(state.since);
         self.keep_state(stream, state.snapshot, stored);
+        self.woken(stream, pages, (&written.waiting, trace.as_ref()));
         // Committed: the write stands whatever the publish answers.
         self.published(stream, pages, trace.as_ref()).await;
         Ok(written.next_sequence.unwrap_or(expected))
@@ -254,14 +285,25 @@ impl<S: Store> StorePort<'_, S> {
     {
         let at = StreamRef::try_from(stream)?;
         let trace = trace_steps::present(self.traces);
+        let hearers = self.following(at.aggregate);
         let removed = {
-            let hearers = self.following(at.aggregate);
             let removed = pin!(self.store.purge(at, expected, meta, &hearers));
             brought(trace.clone(), removed).await?
         };
         self.forget_state(stream);
         if removed > 0 {
             let mark = angzarr_ports::tombstone::page(expected, meta.clone());
+            // It took every other event, and what waited of them.
+            let waits = |hearer: &Hearer<'_>| Waiting {
+                hearer: hearer.name.to_string(),
+                events: vec![expected],
+            };
+            let waiting: Vec<_> = hearers.iter().map(waits).collect();
+            self.woken(
+                stream,
+                std::slice::from_ref(&mark),
+                (&waiting, trace.as_ref()),
+            );
             self.published(stream, &[mark], trace.as_ref()).await;
         }
         Ok(removed)

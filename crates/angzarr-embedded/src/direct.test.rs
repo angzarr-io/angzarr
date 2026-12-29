@@ -612,7 +612,7 @@ pub(super) struct World {
 
 /// The handlers of a [`World`], running in a process of their own.
 pub(super) struct Live {
-    handlers: EventHandlers,
+    pub(super) handlers: EventHandlers,
     process: Process,
 }
 

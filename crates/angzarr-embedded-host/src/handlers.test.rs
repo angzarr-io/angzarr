@@ -449,9 +449,12 @@ async fn a_shutdown_leaves_no_task_of_an_open_store_running() {
 /// A stop meanwhile would wait for no disk.
 #[tokio::test(flavor = "multi_thread")]
 async fn handlers_that_met_a_full_disk_go_on_after_it_with_no_call() {
-    let store = MemoryStore::new();
-    let faulty = FaultyStore::new(store.clone());
-    let view = View::default();
+    let faulty = FaultyStore::new(MemoryStore::new());
+    let busy = Arc::new(Notify::new());
+    let view = View {
+        busy: Some(Arc::clone(&busy)),
+        ..View::default()
+    };
     let app = App::builder(
         Arc::new(faulty.clone()),
         viewed(&view),
@@ -462,10 +465,12 @@ async fn handlers_that_met_a_full_disk_go_on_after_it_with_no_call() {
     .start()
     .await
     .expect("it starts");
+    let first = app.handle(send("table", 1, "test.table.v1.Seat"));
+    first.await.expect("recorded");
+    begun(&view, 1).await;
     let full = StoreError::unwritable(Cause::new("x-disk-full", []));
     faulty.refuse_writes(Some(full));
-    let writer = running(&store, registry(), current()).await;
-    seat(&writer, 1).await;
+    busy.notify_one();
     let conditions = app.runtime_conditions();
     let met = async {
         while !conditions.holds(RuntimeCondition::Unwritable) {
@@ -476,10 +481,10 @@ async fn handlers_that_met_a_full_disk_go_on_after_it_with_no_call() {
     met.expect("a step met the full disk");
 
     faulty.refuse_writes(None);
+    busy.notify_one();
     app.quiet().await;
     assert!(app.runtime_readiness().conditions.is_empty());
     app.shutdown(Duration::ZERO).await;
-    writer.shutdown(Duration::ZERO).await;
 }
 
 /// Why: a failed event is held for a while before it is tried again, and the
