@@ -17,7 +17,8 @@ use tokio::sync::{mpsc, watch};
 
 use crate::alone::elsewhere;
 use crate::callers::given;
-use crate::program::{Lines, Program, free, health, until};
+use crate::ports::free;
+use crate::program::{Lines, Program, health, until};
 use crate::world::{Broker, World};
 
 const PROJECTOR: &str = "projector-stock-reservations";

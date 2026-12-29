@@ -3,7 +3,8 @@
 use std::process::Command;
 use std::time::Duration;
 
-use crate::program::{COORDINATOR, Lines, Program, free, until};
+use crate::ports::free;
+use crate::program::{COORDINATOR, Lines, Program, until};
 use crate::world::{Broker, World, database};
 
 const PLACED: &str = "shop.v1.OrderPlaced";

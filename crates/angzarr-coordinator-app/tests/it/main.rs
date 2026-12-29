@@ -12,6 +12,7 @@ mod callers;
 mod cluster;
 #[cfg(feature = "server")]
 mod held;
+mod ports;
 mod program;
 #[cfg(feature = "server")]
 #[path = "../../../angzarr-otel/tests/it/receiver.rs"]

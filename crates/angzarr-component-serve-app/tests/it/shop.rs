@@ -4,7 +4,6 @@
 //! over TCP. That side is one App here, in place of a coordinator for each.
 
 use std::io::{BufRead as _, BufReader, Read as _};
-use std::net::TcpListener;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
@@ -18,6 +17,8 @@ use angzarr_embedded::{Registry, type_name};
 use angzarr_embedded_host::{App, Host, Place, TokioSpawn, TokioTime};
 use test_dir::TestDir;
 use tonic::transport::Endpoint;
+
+use crate::ports::free;
 
 /// Longer than anything here takes: how a broken build fails, never how a test
 /// passes.
@@ -58,12 +59,6 @@ impl Drop for Program {
         let _ = self.child.kill();
         let _ = self.child.wait();
     }
-}
-
-/// An address that nothing listens on.
-fn free() -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bound");
-    listener.local_addr().expect("an address").to_string()
 }
 
 /// Each component attached to: its name, and where its program serves.
@@ -117,7 +112,7 @@ async fn the_shop_runs_as_four_programs() {
     let dir = TestDir::new("component-serve-shop");
     let sockets = ["order", "policy"].map(|name| dir.path().join(name).join("c.sock"));
     let [order_at, policy_at] = sockets.each_ref().map(|path| path.to_str().expect("text"));
-    let (stock_at, lines_at) = (free(), free());
+    let (stock_at, lines_at) = (free().to_string(), free().to_string());
     let order = Program::told(env!("CARGO_BIN_EXE_agg-order"), order_at);
     let policy = Program::told(env!("CARGO_BIN_EXE_policy-order-stock"), policy_at);
     let stock = Program::told(env!("CARGO_BIN_EXE_agg-stock"), &stock_at);

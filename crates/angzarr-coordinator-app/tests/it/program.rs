@@ -1,9 +1,8 @@
 //! Programs started, asked for their health, and stopped as Kubernetes does.
 
 use std::io::{BufRead as _, BufReader, Read};
-use std::net::{SocketAddr, TcpListener};
+use std::net::SocketAddr;
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -100,21 +99,6 @@ pub async fn until<T>(what: &str, mut seen: impl AsyncFnMut() -> Option<T>) -> T
     };
     let seen = tokio::time::timeout(SAFETY_NET, looked).await;
     seen.unwrap_or_else(|_| panic!("not in time: {what}"))
-}
-
-/// An address that nothing listens on: below the ports that the system hands out by
-/// itself, one of which another test's connection could have before the program that is
-/// to listen there does, and of each test's process its own.
-pub fn free() -> SocketAddr {
-    static TAKEN: AtomicU32 = AtomicU32::new(0);
-    let is_free = |port: &u16| TcpListener::bind(("127.0.0.1", *port)).is_ok();
-    let mut ports = std::iter::repeat_with(|| {
-        let next = TAKEN.fetch_add(1, Ordering::Relaxed);
-        let own = std::process::id().wrapping_mul(64).wrapping_add(next);
-        10_000 + u16::try_from(own % 10_000).expect("a port")
-    });
-    let port = ports.find(is_free).expect("without an end");
-    SocketAddr::from(([127, 0, 0, 1], port))
 }
 
 /// A channel to `at`, which connects whenever it is used and can.

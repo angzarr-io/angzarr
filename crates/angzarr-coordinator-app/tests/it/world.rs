@@ -13,7 +13,8 @@ use angzarr_store_postgres::sqlx::{self, Connection as _, PgConnection};
 use test_dir::TestDir;
 
 use crate::callers::{Callers, fed, given};
-use crate::program::{COORDINATOR, Lines, Program, free, health, until};
+use crate::ports::free;
+use crate::program::{COORDINATOR, Lines, Program, health, until};
 
 /// The shop's components: each its name, and its program's.
 const COMPONENTS: [(&str, &str); 4] = [

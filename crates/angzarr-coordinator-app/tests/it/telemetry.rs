@@ -143,7 +143,8 @@ const OTHERS: [&str; 10] = [
 #[cfg(feature = "server")]
 mod shop {
     use super::*;
-    use crate::program::{free, health};
+    use crate::ports::free;
+    use crate::program::health;
     use crate::receiver::{Collector, Does, Got, Step};
     use crate::world::{Broker, World};
 
