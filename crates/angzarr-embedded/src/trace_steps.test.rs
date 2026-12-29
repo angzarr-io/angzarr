@@ -826,16 +826,27 @@ async fn an_event_is_never_handled_before_its_recording() {
 }
 
 /// The ways that business logic gives no answer, or a bad one, each as the runtime is told
-/// of it, and the code that a measure has for it.
-fn failures() -> [(CodedError, &'static str); 4] {
+/// of it, and the code that a measure has for it: [`TEXT`] in the place of a code is none.
+fn failures() -> [(CodedError, &'static str); 7] {
     use angzarr_proto::unreachable;
+    const UNHANDLED: &str = "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR";
     [
         (CodedError::panicked(), "ANGZARR_REASON_HANDLER_PANICKED"),
         (crate::watched::late("a", &account()), unreachable::TIMEOUT),
         (gave_no_answer(unreachable::BROKEN_OFF), "broken-off"),
         (bug(), "toy-bug"),
+        (keyed_with_text(), UNHANDLED),
+        (CodedError::bug(TEXT, []), UNHANDLED),
+        (gave_no_answer(TEXT), "ANGZARR_REASON_HANDLER_UNAVAILABLE"),
     ]
 }
+
+fn keyed_with_text() -> CodedError {
+    CodedError::new(crate::angzarr_router::error::Code::Internal, TEXT, [])
+}
+
+/// What a handler in any language can put where a code belongs.
+const TEXT: &str = "order 4711 of alice@example.org is wrong";
 
 fn gave_no_answer(cause: &str) -> CodedError {
     let cause = [("cause".to_string(), cause.to_string())];
@@ -853,8 +864,9 @@ async fn each_failed_try_of_an_event_says_why_and_one_that_is_away_says_what() {
     let view = Scripted::failing(script.chain([gave_no_answer(not_running)]));
     let listened = Listened::new(&view, &Scripted::default(), |set| set);
     let handlers = listened.world.running().await;
-    for n in 1..=5 {
-        listened.world.commit(n).await;
+    let all = failures().len() + 1;
+    for n in 1..=all {
+        listened.world.commit(n as u128).await;
         handlers.quiet().await;
     }
     let mut expected: Vec<_> = (failures().iter())
@@ -863,7 +875,29 @@ async fn each_failed_try_of_an_event_says_why_and_one_that_is_away_says_what() {
     expected.push(("away".to_string(), Some(not_running.to_string())));
     assert_eq!(listened.failed(PROJECTOR), expected);
     assert_eq!(listened.failed(POLICY), []);
-    assert_eq!(listened.measured.lags(PROJECTOR).len(), 5);
+    assert_eq!(listened.measured.lags(PROJECTOR).len(), all);
+    for step in listened.traced.steps() {
+        assert!(!format!("{step:?}").contains("alice"), "{step:?}");
+    }
+}
+
+/// Why (C-2494): a reactor's verdict and its act are steps of their own, whose failure is
+/// the reactor's word as an event's is.
+// @spec MANAGE-MEASURE-006
+#[tokio::test(start_paused = true)]
+async fn a_reactors_step_has_no_text_for_a_code_either() {
+    let traced = Traced::new();
+    let _installed = tracing::dispatcher::set_default(&traced.dispatch());
+    let of = ("reactor", None);
+    let failed = || async { Err::<Option<()>, _>(keyed_with_text()) };
+    let verdict = super::judged(of, failed()).await;
+    let act = super::acted(of, failed()).await;
+    assert!(verdict.is_err() && act.is_err());
+    for name in ["verdict", "act"] {
+        let steps = traced.named(name);
+        let why: Vec<_> = steps.iter().map(|step| step.field(ERROR_TYPE)).collect();
+        assert_eq!(why, ["ANGZARR_REASON_UNHANDLED_HANDLER_ERROR"], "{name}");
+    }
 }
 
 /// The ledger's logic, failing as its script says, then not.
@@ -913,8 +947,9 @@ async fn each_failed_command_says_why() {
             cents,
         })
     };
-    let amounts = [1, 1, 1, 1, 1, CENTS.parse().expect("a number")];
-    for (n, cents) in amounts.into_iter().enumerate() {
+    let amounts = failures().map(|_| 1).into_iter();
+    let amounts = amounts.chain([1, CENTS.parse().expect("a number")]);
+    for (n, cents) in amounts.enumerate() {
         let command = crate::toys::command(cover("ledger", 1), too_much(cents));
         let _answered = kernel
             .handle_any(store, command.id(n as u128 + 1), at(1))

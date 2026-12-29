@@ -49,7 +49,7 @@ use tracing::{info_span, Instrument as _, Span};
 
 use super::check::{Arm, Identified};
 use super::coordinator::{Contextual, Deduplicated};
-use super::error::{told_as, Failure, KernelError};
+use super::error::{coded_told_as, told_as, Failure, KernelError};
 use super::handle::Kernel;
 use super::payload::type_name;
 use super::route::Rejected;
@@ -577,7 +577,7 @@ pub(crate) async fn judged<T>(
     match &judged {
         Ok(None) => ended(&step, "deliver", None),
         Ok(Some(_)) => ended(&step, "skip", None),
-        Err(error) => ended(&step, FAILED, Some(&error.key)),
+        Err(error) => ended(&step, FAILED, Some(coded_told_as(error))),
     }
     judged
 }
@@ -591,7 +591,7 @@ pub(crate) async fn acted<T>(
     let acted = act.instrument(step.clone()).await;
     match &acted {
         Ok(_) => ended(&step, "done", None),
-        Err(error) => ended(&step, FAILED, Some(&error.key)),
+        Err(error) => ended(&step, FAILED, Some(coded_told_as(error))),
     }
     acted
 }
