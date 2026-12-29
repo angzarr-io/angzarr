@@ -1,5 +1,6 @@
 //! Stored values read back: what a store's rows decode to, a value that is none
-//! that a store writes being the store's own error ([`Dialect`]).
+//! that a store writes being the same error over every store
+//! ([`RowError`](crate::RowError)).
 
 use angzarr_ports::angzarr_proto::v1::{ComponentKind, Cover, Diagnostic, EventPage, Snapshot};
 use angzarr_ports::angzarr_proto::wire::{self, WireError, WireVersion};
@@ -10,34 +11,30 @@ use angzarr_ports::{
 };
 use prost::Message;
 
-use crate::Dialect;
+use crate::error::{bad_column, undecodable, RowError};
 
 /// A page's stored bytes, decoded as the wire version that wrote them and
 /// mapped to the current page; `sequence` names it if they do not decode.
-pub fn page<D: Dialect>(
+pub fn page(
     cover: &Cover,
     sequence: i64,
     wire: i64,
     bytes: &[u8],
 ) -> Result<EventPage, StoreError> {
     wire::decode_page(wire_of(wire), bytes)
-        .map_err(|e| wire_error::<D>(e, cover, sequence.unsigned_abs()))
+        .map_err(|e| wire_error(e, cover, sequence.unsigned_abs()))
 }
 
 /// A snapshot's stored bytes, decoded as the wire version that wrote them
 /// and mapped to the current snapshot.
-pub fn snapshot<D: Dialect>(
-    cover: &Cover,
-    wire: i64,
-    bytes: &[u8],
-) -> Result<Snapshot, StoreError> {
-    wire::decode_snapshot(wire_of(wire), bytes).map_err(|e| wire_error::<D>(e, cover, 0))
+pub fn snapshot(cover: &Cover, wire: i64, bytes: &[u8]) -> Result<Snapshot, StoreError> {
+    wire::decode_snapshot(wire_of(wire), bytes).map_err(|e| wire_error(e, cover, 0))
 }
 
 /// A page's bytes as the current version writes them: as stored if they
 /// are, else decoded as their version and encoded again (an export is
 /// always current).
-pub fn current_page<D: Dialect>(
+pub fn current_page(
     cover: &Cover,
     sequence: i64,
     wire: i64,
@@ -46,19 +43,15 @@ pub fn current_page<D: Dialect>(
     if wire_of(wire) == WireVersion::CURRENT.0 {
         return Ok(bytes);
     }
-    Ok(page::<D>(cover, sequence, wire, &bytes)?.encode_to_vec())
+    Ok(page(cover, sequence, wire, &bytes)?.encode_to_vec())
 }
 
 /// A snapshot's bytes as the current version writes them.
-pub fn current_snapshot<D: Dialect>(
-    cover: &Cover,
-    wire: i64,
-    bytes: Vec<u8>,
-) -> Result<Vec<u8>, StoreError> {
+pub fn current_snapshot(cover: &Cover, wire: i64, bytes: Vec<u8>) -> Result<Vec<u8>, StoreError> {
     if wire_of(wire) == WireVersion::CURRENT.0 {
         return Ok(bytes);
     }
-    Ok(snapshot::<D>(cover, wire, &bytes)?.encode_to_vec())
+    Ok(snapshot(cover, wire, &bytes)?.encode_to_vec())
 }
 
 /// A stored `wire` column as a version byte (one out of range is none).
@@ -66,33 +59,31 @@ fn wire_of(wire: i64) -> u8 {
     u8::try_from(wire).unwrap_or(WireVersion::UNSTAMPED)
 }
 
-fn wire_error<D: Dialect>(error: WireError, cover: &Cover, sequence: u64) -> StoreError {
+fn wire_error(error: WireError, cover: &Cover, sequence: u64) -> StoreError {
     match error {
         WireError::Unknown(wire) => StoreError::WireUnknownVersion { wire },
         WireError::Undecodable(e) => StoreError::Unreadable {
             stream: Box::new(cover.clone()),
             sequence,
-            reason: D::undecodable(e),
+            reason: undecodable(e),
         },
     }
 }
 
 /// A stream of `aggregate` from its stored edition and root.
-pub fn cover<D: Dialect>(
-    aggregate: &str,
-    edition: String,
-    root: &[u8],
-) -> Result<Cover, StoreError> {
+pub fn cover(aggregate: &str, edition: String, root: &[u8]) -> Result<Cover, StoreError> {
     Ok(Cover {
         aggregate: aggregate.to_string(),
-        root: Some(stream_root::<D>(root)?.into()),
+        root: Some(stream_root(root)?.into()),
         edition: Some(edition).filter(|edition| !edition.is_empty()),
     })
 }
 
 /// A stored root, as the ports key a stream by it.
-pub fn stream_root<D: Dialect>(root: &[u8]) -> Result<angzarr_ports::Uuid, StoreError> {
-    let root: [u8; 16] = root.try_into().map_err(|_| D::bad_root(root.len()))?;
+pub fn stream_root(root: &[u8]) -> Result<angzarr_ports::Uuid, StoreError> {
+    let root: [u8; 16] = root
+        .try_into()
+        .map_err(|_| RowError::BadRoot { length: root.len() }.damage())?;
     Ok(angzarr_ports::Uuid::from_bytes(root))
 }
 
@@ -112,12 +103,12 @@ pub struct LetterRow {
 
 impl LetterRow {
     /// The dead letter on `cover` it holds, decoded, and its event's own bytes.
-    pub fn letter<D: Dialect>(self, cover: Cover) -> Result<(Letter, Vec<u8>), StoreError> {
+    pub fn letter(self, cover: Cover) -> Result<(Letter, Vec<u8>), StoreError> {
         match self.decoded(&cover) {
             Ok(letter) => Ok((letter, self.event)),
             Err(column) => Err(StoreError::dead_letter_unreadable(
                 cover,
-                D::bad_column(column),
+                bad_column(column),
             )),
         }
     }
@@ -166,8 +157,8 @@ pub fn recorded(nanos: i64) -> Timestamp {
 }
 
 /// When a dead letter's event failed first, of its column's bytes.
-pub fn first_failed<D: Dialect>(at: &[u8]) -> Result<Timestamp, Cause> {
-    instant_of(at).map_err(|_| D::bad_column("first_at"))
+pub fn first_failed(at: &[u8]) -> Result<Timestamp, Cause> {
+    instant_of(at).map_err(|_| bad_column("first_at"))
 }
 
 /// The instant that `at`, Protobuf's bytes, holds: one that does not exist is
@@ -195,8 +186,8 @@ fn failure(
 /// A suspension's stored row: its aggregate, its stream's edition (`''` for
 /// main) and root (sixteen bytes), or neither for the whole aggregate, nor an
 /// aggregate for the whole handler, and its component. A root of another
-/// length, or none in an edition, is [`bad_root`].
-pub fn suspension<D: Dialect>(
+/// length, or none in an edition, is [`RowError::BadRoot`].
+pub fn suspension(
     aggregate: String,
     edition: String,
     root: &[u8],
@@ -205,7 +196,7 @@ pub fn suspension<D: Dialect>(
     let stream = match (edition.as_str(), root) {
         ("", []) => None,
         _ => Some(SuspendedStream {
-            root: stream_root::<D>(root)?,
+            root: stream_root(root)?,
             edition: Some(edition).filter(|e| !e.is_empty()),
         }),
     };
@@ -217,8 +208,8 @@ pub fn suspension<D: Dialect>(
 }
 
 /// Since when a suspension is in place, as its column holds it.
-pub fn since<D: Dialect>(at: &[u8]) -> Result<Timestamp, StoreError> {
+pub fn since(at: &[u8]) -> Result<Timestamp, StoreError> {
     instant_of(at).map_err(|error| StoreError::Damaged {
-        cause: D::undecodable(error.to_string()),
+        cause: undecodable(error.to_string()),
     })
 }

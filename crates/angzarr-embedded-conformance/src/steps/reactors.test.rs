@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use angzarr_embedded::angzarr_router::cpb;
 use angzarr_embedded::angzarr_router::cpb::ReactorService;
-use angzarr_embedded::angzarr_router::error::{Code, CodedError};
+use angzarr_embedded::angzarr_router::error::{AngzarrReason, Code, CodedError};
 use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::angzarr_router::Deadline;
 use angzarr_embedded::ids::{callback_key, reaction_id, trigger_key};
@@ -28,17 +28,27 @@ use angzarr_embedded::{Any, Registry, StreamRef};
 use angzarr_proto_transport_distributed::v1::replay_dead_letters_request::Which;
 
 use crate::tests::apps::records_each;
+use crate::tests::away_targets::SOON;
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::business::{rejection, Business};
 use crate::tests::dead_letter_queue::puts_back;
 use crate::tests::failed_messages::away;
+use crate::tests::hosted::{until, until_passing};
 use crate::tests::policies::quoted;
 use crate::tests::policy::{bare, locked, payload, Arm};
 use crate::tests::processed::Midway;
+use crate::tests::told_broker::Said;
 use crate::tests::world::{package, placed, root, Coordinator};
 
 /// The order of a scenario that names none.
 const ORDER: &str = "order-1";
+
+/// The order's event after the one that its reactor acts for.
+const LATER: &str = "OrderShipped";
+
+/// How long a start of an effect holds, by the limits that these Apps have: twice the
+/// call's, and ten seconds.
+const HOLDS: Duration = Duration::from_secs(70);
 
 /// What kept an effect's messages from all being handled, in C-1709's rows, and
 /// the one of them that no crash is.
@@ -77,6 +87,61 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             let both = [0, 0].map(|at| (at, Answered::Deliver));
             assert_eq!(asked, both, "before the crash, and again");
             assert_eq!(w.hosted().clock.elapsed(), Duration::ZERO, "nothing waited");
+            done()
+        },
+    ),
+    // C-2438
+    given(
+        r#"^"(\w+)", fed over <event bus>, a broker, got no answer from its last try to book for the order's "(\w+)", and the event left a dead letter at once$"#,
+        |w, c| Box::pin(async move { unanswered(w, c.text(0), c.text(1)).await }),
+    ),
+    when(
+        r"^<something new> while that booking may still be going on$",
+        |w, _| Box::pin(async move { is_new(w).await }),
+    ),
+    then(
+        r#"^"\w+" is asked nothing, no try is counted, and the dead letter stays as it was$"#,
+        |w, _| {
+            brought_again_after(w, HOLDS / 2);
+            let world = &w.apart().world;
+            let letters = world.letters();
+            let [letter] = &letters[..] else {
+                panic!("one dead letter: {letters:?}");
+            };
+            // Which counts the tries, too.
+            assert_eq!(*letter, world.dlq.before[0]);
+            assert_eq!(letter.failures, 1);
+            assert_eq!(locked(&the_one(w).outside).asked.len(), 1);
+            done()
+        },
+    ),
+    when(r"^the booking can no longer be going on$", |w, _| {
+        w.hosted().clock.advance(HOLDS);
+        done()
+    }),
+    then(
+        r#"^"(\w+)" is asked for its verdict on "OrderPlaced", with nothing more for the operator to do$"#,
+        |w, c| {
+            let outside = Arc::clone(&reactor(w, c.text(0)).outside);
+            let clock = Arc::clone(&w.hosted().clock);
+            until_passing(&clock, "it is asked", || locked(&outside).asked.len() > 1);
+            let asked = locked(&outside).asked[1].clone();
+            assert_eq!(asked, (0, key(w, c.text(0)), Answered::Deliver));
+            done()
+        },
+    ),
+    then(
+        r"^once the event is handled, its dead letter is gone$",
+        |w, _| {
+            let clock = Arc::clone(&w.hosted().clock);
+            let (order, name) = (w.cover("order", ORDER), the_one(w).name.clone());
+            let head = w.pages(&order).len() as u64;
+            until_passing(&clock, "the order's events are handled", || {
+                w.apart().world.position(&name, &order) == head
+            });
+            assert_eq!(w.apart().world.letters(), []);
+            let seen = locked(&the_one(w).outside);
+            assert_eq!(seen.records.len(), 1, "booked once");
             done()
         },
     ),
@@ -421,7 +486,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
 
 /// The scenario's reactors, its trigger, and the cursor its delivery
 /// reads from.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Reactors {
     reactors: Vec<Def>,
     /// The trigger: its stream and sequence.
@@ -432,6 +497,18 @@ impl Reactors {
     /// Whether the scenario declared a reactor.
     pub(crate) fn declared(&self) -> bool {
         !self.reactors.is_empty()
+    }
+
+    /// Each of them, with the aggregates that it follows.
+    pub(crate) fn followed(&self) -> impl Iterator<Item = (String, Vec<String>)> + '_ {
+        let followed = |def: &Def| (def.name.clone(), vec![def.source.clone()]);
+        self.reactors.iter().map(followed)
+    }
+
+    /// The facts that they send, by full name.
+    pub(crate) fn sends(&self) -> impl Iterator<Item = String> + '_ {
+        let sent = |def: &Def| full_name(&def.effect.output_aggregate, &def.effect.output);
+        self.reactors.iter().map(sent)
     }
 
     /// The reactor `name` taken back: a step declares it anew, as its scenario
@@ -519,6 +596,8 @@ struct Seen {
     carrier: String,
     /// Where the next effect stays before it has done anything, if it does.
     stays: Option<Arc<Midway>>,
+    /// Whether the next effect breaks off, its caller told nothing of what it did.
+    breaks_off: bool,
     /// The carrier each SKIP's output named.
     carried: Vec<String>,
     /// How many records existed when the scenario's when began.
@@ -536,6 +615,7 @@ struct Seen {
 }
 
 /// A reactor as declared, and its outside world.
+#[derive(Clone)]
 struct Def {
     name: String,
     source: String,
@@ -700,6 +780,11 @@ impl ReactorService for Instance {
             if let Some(midway) = stays {
                 midway.reached.notify_one();
                 midway.goes_on.notified().await;
+            }
+            if std::mem::take(&mut self.seen().breaks_off) {
+                let away = [("aggregate", "order"), ("cause", "broken-off")];
+                let away = away.map(|(name, value)| (name.to_string(), value.to_string()));
+                return Err(CodedError::spec(AngzarrReason::HandlerUnavailable, away));
             }
             let outputs = self.outputs(&book);
             let mut seen = self.seen();
@@ -1128,6 +1213,77 @@ async fn crashed_at_work(w: &mut Coordinator, name: &str, event: &str) {
     w.hosted().crash();
     let seen = locked(&reactor(w, name).outside);
     assert_eq!((seen.asked.len(), seen.records.len()), (1, 0));
+}
+
+/// The reactor `name`, in a process of its own that the row's broker feeds, begins its
+/// effect for the `event` that the order recorded, and its call breaks off: the one try
+/// that it has.
+async fn unanswered(w: &mut Coordinator, name: &str, event: &str) {
+    locked(&reactor(w, name).outside).breaks_off = true;
+    w.retry.max_retries = 0;
+    let commands = [event, LATER].map(|event| format!("Record{event}"));
+    let order = w.business("order");
+    commands.iter().for_each(|command| order.sent(command));
+    let bus = w.row["event bus"].clone();
+    w.configured_as("in another process", &bus);
+    let apart = w.apart();
+    apart.watches_its_broker();
+    // The broker's time is its own, and no step moves it.
+    apart.world.hosted().retry_on = Some(SOON);
+    w.hosted().settles = false;
+    records_each(w, &[(ORDER, &commands[0])]).await;
+    let clock = Arc::clone(&w.hosted().clock);
+    until("the event is on the DLQ", || {
+        // The effect's start holds by this clock.
+        clock.advance(Duration::from_millis(5));
+        w.apart().world.letters().len() == 1
+    });
+    let world = &mut w.apart().world;
+    world.dlq.before = world.letters();
+    let stream = w.cover("order", ORDER);
+    w.reactors.trigger = Some((stream, 0));
+}
+
+/// What the row says is new to the event on the DLQ, and the broker's answer to it.
+async fn is_new(w: &mut Coordinator) {
+    let clock = Arc::clone(&w.hosted().clock);
+    if w.row["something new"] == "the order records its next event" {
+        records_each(w, &[(ORDER, &format!("Record{LATER}"))]).await;
+        let again = Said::Again(w.cover("order", ORDER), 1);
+        let noted = Arc::clone(&w.apart().noted);
+        return until("the broker is to bring it again", || {
+            clock.advance(Duration::from_millis(5));
+            locked(&noted).contains(&again)
+        });
+    }
+    assert_eq!(
+        w.row["something new"],
+        "an operator puts the dead letter back"
+    );
+    let which = Which::Handler(the_one(w).name.clone());
+    let running = w.apart().world.hosted().running();
+    let app = Arc::clone(&running.app);
+    let told = running.block_on("the operator is answered", async move {
+        let mut asked = app.put_back(&(), Some(which)).await.expect("begun");
+        asked.next().await.expect("one").expect_err("not now")
+    });
+    assert_eq!(told.key, "angzarr-embedded-another-copy-at-work");
+}
+
+/// `span` passes, and then the broker brings what waits once more, which it is asked to
+/// bring again.
+fn brought_again_after(w: &mut Coordinator, span: Duration) {
+    w.hosted().clock.advance(span);
+    let noted = Arc::clone(&w.apart().noted);
+    let again = || {
+        let noted = locked(&noted);
+        noted
+            .iter()
+            .filter(|said| matches!(said, Said::Again(..)))
+            .count()
+    };
+    let before = again();
+    until("the broker brings it again", || again() > before);
 }
 
 async fn delivered(w: &mut Coordinator, name: String) {

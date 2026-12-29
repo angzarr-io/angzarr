@@ -39,16 +39,6 @@ pub enum PgError {
     /// Every connection of the pool stayed in use for as long as one is waited for:
     /// `detail` is the pool's text, verbatim.
     PoolTimedOut { detail: String },
-    /// A stored value's bytes do not decode as what was written: `detail`
-    /// is the decoder's text, verbatim.
-    Undecodable { detail: String },
-    /// A stored root of `length` bytes, not a UUID's 16.
-    BadRoot { length: usize },
-    /// The store's stored identity of `length` bytes, not a UUID's 16: 0 where
-    /// its row is gone.
-    BadIdentity { length: usize },
-    /// The stored value in `column` is none that a store writes there.
-    BadColumn { column: String },
 }
 
 impl PgError {
@@ -61,10 +51,6 @@ impl PgError {
             PgError::Unanswered { .. } => code!("unanswered"),
             PgError::ConnectRefused { .. } => code!("connect-refused"),
             PgError::PoolTimedOut { .. } => code!("pool-timed-out"),
-            PgError::Undecodable { .. } => code!("undecodable"),
-            PgError::BadRoot { .. } => code!("bad-root"),
-            PgError::BadIdentity { .. } => code!("bad-identity"),
-            PgError::BadColumn { .. } => code!("bad-column"),
         }
     }
 
@@ -79,12 +65,7 @@ impl PgError {
                 .collect(),
             PgError::Unanswered { detail }
             | PgError::ConnectRefused { detail }
-            | PgError::PoolTimedOut { detail }
-            | PgError::Undecodable { detail } => vec![text(detail)],
-            PgError::BadRoot { length } | PgError::BadIdentity { length } => {
-                vec![("length", Arg::Uint(*length as u64))]
-            }
-            PgError::BadColumn { column } => vec![("column", Arg::Str(column.clone()))],
+            | PgError::PoolTimedOut { detail } => vec![text(detail)],
         }
     }
 
@@ -136,10 +117,6 @@ pub fn errors() -> Vec<PgError> {
         PgError::Unanswered { detail: detail() },
         PgError::ConnectRefused { detail: detail() },
         PgError::PoolTimedOut { detail: detail() },
-        PgError::Undecodable { detail: detail() },
-        PgError::BadRoot { length: 3 },
-        PgError::BadIdentity { length: 2 },
-        PgError::BadColumn { column: detail() },
     ])
 }
 
@@ -372,34 +349,6 @@ fn failed(class: Class, error: &PgError) -> StoreError {
         Class::FormatChanged => StoreError::FormatChanged,
         Class::Lost => StoreError::Lost { cause },
     }
-}
-
-/// A stored root of `length` bytes, not 16: the content is not what was
-/// written, damage.
-pub(crate) fn bad_root(length: usize) -> StoreError {
-    StoreError::Damaged {
-        cause: PgError::BadRoot { length }.cause(),
-    }
-}
-
-/// The store's identity of `length` bytes, not 16; none, its row gone.
-pub(crate) fn bad_identity(length: Option<usize>) -> StoreError {
-    let length = length.unwrap_or(0);
-    StoreError::Damaged {
-        cause: PgError::BadIdentity { length }.cause(),
-    }
-}
-
-/// A stored value in `column` that is none that a store writes there.
-pub(crate) fn bad_column(column: &str) -> Cause {
-    let column = column.to_string();
-    PgError::BadColumn { column }.cause()
-}
-
-/// A stored value that does not decode (`Recovery::Bug`, as `Unreadable`),
-/// with the decoder's text.
-pub(crate) fn undecodable(detail: String) -> Cause {
-    PgError::Undecodable { detail }.cause()
 }
 
 #[cfg(test)]

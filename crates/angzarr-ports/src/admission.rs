@@ -1,6 +1,7 @@
 //! Whether a store admits a [`Write`]: the one rule every store judges by,
 //! so a write wrong in two ways is refused alike by each. In this order:
 //!
+//! 0. every stream it names has a name that every store can hold ([`named`]);
 //! 1. its events run on from their stream's head;
 //! 2. each mark replaces the position it expects;
 //! 3. the event it failed on is where its owner stands, its marks made, and
@@ -17,7 +18,7 @@
 //! which costs less than a fact fetched for nothing.
 //!
 //! Two stages, because a store lands the first's rows before the second
-//! moves a position: [`lands`] (1), then [`Landing::moves`] (2 and 3),
+//! moves a position: [`lands`] (0 and 1), then [`Landing::moves`] (2 and 3),
 //! which only an admitted [`Landing`] has. A store may fetch a fact by
 //! doing what it asks about (moving the position), as
 //! long as a refusal undoes it.
@@ -76,8 +77,20 @@ pub struct Landing<'a> {
     write: Write<'a>,
 }
 
+/// Whether every stream that `write` names, by its events, a mark or its failure,
+/// has a name that every store can hold. A store whose database is given a name
+/// before the write is judged, to lock it, asks this first.
+pub fn named(write: &Write<'_>) -> Result<(), StoreError> {
+    let written = write.events.map(|events| events.stream);
+    let failed = write.failure.map(|failed| failed.stream);
+    let marked = write.marks.iter().map(|mark| mark.stream);
+    let mut streams = written.into_iter().chain(marked).chain(failed);
+    streams.try_for_each(|stream| stream.nameable().map(drop))
+}
+
 /// Judge `write`'s events.
 pub fn lands<'a>(write: &Write<'a>, facts: &Facts) -> Result<Landing<'a>, Halt<'a>> {
+    named(write)?;
     if let Some(events) = write.events {
         appends(events, facts)?;
     }

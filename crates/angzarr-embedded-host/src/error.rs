@@ -133,9 +133,10 @@ pub enum HostError {
         aggregate: String,
         cause: angzarr_embedded::Misconfigured,
     },
-    /// A policy or a projector that is back follows or sends otherwise than it
-    /// was registered to: an ordinary release, which the host takes only when it
-    /// starts, since the kernel routes by it for good. It is given no work until
+    /// A policy, a projector or a reactor that is back follows or sends otherwise
+    /// than it was registered to, or a reactor says otherwise whether it is
+    /// idempotent: an ordinary release, which the host takes only when it starts,
+    /// since the kernel runs it by that for good. It is given no work until
     /// then. `kind` is its `ComponentKind` name.
     Rerouted { component: String, kind: String },
     /// A restarted child described another component than its first
@@ -189,7 +190,7 @@ pub enum HostError {
     ConfigInvalid { path: String, cause: Report },
     /// An in-process component its `component` entry lists (`kind` its
     /// `component_kind`) that the application's `register` did not
-    /// register: no aggregate, policy or projector of that name.
+    /// register: no aggregate, policy, projector or reactor of that name.
     /// `ANGZARR_REASON_CONFIGURED_NOT_REGISTERED`.
     NotRegistered { aggregate: String, kind: String },
     /// An in-process upcaster, `component`, whose `upcasts` names
@@ -228,6 +229,7 @@ pub(crate) fn component_kind(kind: crate::config::ComponentKindConfig) -> &'stat
         Config::Aggregate => ComponentKind::Aggregate,
         Config::Policy => ComponentKind::Policy,
         Config::Projector => ComponentKind::Projector,
+        Config::Reactor => ComponentKind::Reactor,
         Config::Upcaster => ComponentKind::Upcaster,
     }
     .as_str_name()

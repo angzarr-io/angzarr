@@ -9,8 +9,9 @@
 //! description of the same component, of a new release too, is registered in
 //! place of the one held. Refused, with an alert, are one that the
 //! coordinator's validation refuses (C-0564, C-0687), another name than the
-//! platform gave, or than the first one if it gave none, another kind than before, and other routing of a policy or a
-//! projector, which an application registers as it is built: the
+//! platform gave, or than the first one if it gave none, another kind than before,
+//! and a policy, projector or reactor declared otherwise (a reactor's word that it
+//! is idempotent too), which an application registers as it is built: the
 //! [`Observer`] is told, so that the program can end and begin anew with it
 //! (C-1127). A process refused is asked again once its connection has ended.
 //!
@@ -407,7 +408,7 @@ impl Keeper {
 }
 
 /// The kind of `descriptor`, of those that can be attached to: an aggregate, a
-/// policy or a projector.
+/// policy, a projector or a reactor.
 fn attachable(
     component: &str,
     descriptor: &pb::ComponentDescriptor,
@@ -416,6 +417,7 @@ fn attachable(
         Some(Kind::Aggregate(_)) => Ok(ComponentKindConfig::Aggregate),
         Some(Kind::Policy(_)) => Ok(ComponentKindConfig::Policy),
         Some(Kind::Projector(_)) => Ok(ComponentKindConfig::Projector),
+        Some(Kind::Reactor(_)) => Ok(ComponentKindConfig::Reactor),
         _ => Err(HostError::Descriptor {
             aggregate: component.to_string(),
             cause: Misconfigured::DescriptorNoKind {

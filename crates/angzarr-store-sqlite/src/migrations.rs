@@ -27,6 +27,7 @@ use angzarr_ports::{
     AppliedMigration, Backup, Migration, Migrations, SignedDuration, StoreError,
     StoredInstant as _, Timestamp, WireTime as _,
 };
+use angzarr_store_sql::format;
 use file_system::{Fs, Open};
 use os::Mode;
 use sea_query::Iden;
@@ -36,10 +37,7 @@ use sqlx::{Connection, Transaction};
 
 use crate::connect::{Backer, BackupTarget, Journal, Migrate as Migrating, Settings};
 use crate::connections::{Backups, SqliteConnections};
-use crate::error::{
-    backup_uncreatable, migrations_pending, unasked, unavailable, Driven as _, SqlError,
-    SQLITE_ERROR,
-};
+use crate::error::{backup_uncreatable, unasked, unavailable, Driven as _, SqlError, SQLITE_ERROR};
 use crate::returns::Returns;
 use crate::schema::SqlxMigrations;
 use crate::sqlite::{empty, into_wal, opening, SqliteStore, MIGRATOR};
@@ -48,16 +46,7 @@ use crate::statements;
 /// `migrator`'s set, as the port has it: its up migrations, each
 /// reversible when the migrator has its down.
 pub(crate) fn build(migrator: &Migrator) -> Vec<Migration> {
-    migrator
-        .iter()
-        .filter(|m| m.migration_type.is_up_migration())
-        .map(|m| Migration {
-            version: m.version as u64,
-            description: m.description.to_string(),
-            checksum: m.checksum.to_vec(),
-            reversible: down(migrator, m.version as u64).is_some(),
-        })
-        .collect()
+    format::build(migrator)
 }
 
 /// `migrator`'s up migration of `version`.
@@ -516,14 +505,11 @@ fn pending(
     ledger: &[AppliedMigration],
     settings: &Settings,
 ) -> Result<bool, StoreError> {
-    let build = build(migrator);
-    let latest = latest(&build);
-    let pending = !plan_run(&build, ledger, latest)?.is_empty();
-    if pending && settings.migrate == Migrating::Refuse {
-        let applied = ledger.iter().map(|r| r.version).max().unwrap_or(0);
-        return Err(migrations_pending(applied, latest));
+    let pending = format::pending(&build(migrator), ledger)?;
+    if settings.migrate == Migrating::Refuse {
+        format::all_applied(pending)?;
     }
-    Ok(pending)
+    Ok(pending > 0)
 }
 
 /// The database at `path`, made if `create` and absent, in WAL, and

@@ -11,7 +11,3 @@ driver-failed = the database driver failed: { $ext_err_txt }
 unanswered = the database server did not answer in time: { $ext_err_txt }
 connect-refused = no connection to the database server could be made: { $ext_err_txt }
 pool-timed-out = every connection of the pool stayed in use: { $ext_err_txt }
-undecodable = a stored value does not decode: { $ext_err_txt }
-bad-root = a stored root of { $length } bytes, not a UUID's 16
-bad-identity = the store's stored identity of { $length } bytes, not a UUID's 16
-bad-column = the stored value in the column { $column } is damaged

@@ -808,6 +808,27 @@ async fn a_copy_takes_over_from_one_that_died_once_its_start_is_over() {
     }
 }
 
+/// Why (ruling 641): a reactor in another process has its calls given up by whoever
+/// makes them, after a limit of their own. A copy that took over by the default one
+/// would act while a call of 90 seconds still goes on.
+#[tokio::test(start_paused = true)]
+async fn a_start_holds_for_the_limit_that_its_handler_gives_its_calls_up_after() {
+    let world = World::with(1).await;
+    let (_never, waits) = gate(Act::Waits);
+    world.outside.next_acts([waits]);
+    let elsewhere = |set: Settings| {
+        set.component_without_limit(BOOKER)
+            .reactor_gives_up_after(BOOKER, secs(90))
+    };
+    let (one, two) = (world.copy(1, elsewhere), world.copy(2, elsewhere));
+    one.brought(0).await;
+    one.dies();
+    two.brought_for(0, secs(2 * 90 + 10 - 2)).await;
+    assert_eq!(world.outside.asked(), [1]);
+    two.brought_for(0, secs(10)).await;
+    assert_eq!(world.outside.asked(), [1, 2]);
+}
+
 /// Why: a program can end before it has asked anything, right after it wrote that it
 /// begins; and before that, which leaves nothing to wait for.
 #[tokio::test(start_paused = true)]

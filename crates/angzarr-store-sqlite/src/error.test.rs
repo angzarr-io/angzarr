@@ -3,8 +3,7 @@ use angzarr_ports::{Arg, StoreError};
 use sqlx::Connection;
 
 use super::{
-    bad_root, causes, damage_sample, damaged, no_data_version, unavailable, Damage, Driven,
-    SqlError,
+    causes, damage_sample, damaged, no_data_version, unavailable, Damage, Driven, SqlError,
 };
 use angzarr_ports::coded_diagnostic::code;
 
@@ -39,37 +38,6 @@ fn an_error_displays_its_code_and_args_never_english() {
     assert!(
         !unavailable.contains("the database failed"),
         "{unavailable}"
-    );
-    assert_eq!(
-        SqlError::Undecodable {
-            detail: "bad \"utf8\" at C:\\db".to_string()
-        }
-        .to_string(),
-        concat!(
-            code!("undecodable"),
-            " ext_err_txt=\"bad \\\"utf8\\\" at C:\\\\db\""
-        )
-    );
-    assert_eq!(
-        SqlError::Undecodable {
-            detail: String::new()
-        }
-        .to_string(),
-        concat!(code!("undecodable"), " ext_err_txt=\"\"")
-    );
-    assert_eq!(
-        SqlError::Undecodable {
-            detail: "k=v".to_string()
-        }
-        .to_string(),
-        concat!(code!("undecodable"), " ext_err_txt=\"k=v\"")
-    );
-    assert_eq!(
-        SqlError::Undecodable {
-            detail: "plain".to_string()
-        }
-        .to_string(),
-        concat!(code!("undecodable"), " ext_err_txt=plain")
     );
 }
 
@@ -176,22 +144,13 @@ fn every_cause_has_this_crates_code_once() {
             code!("unavailable"),
             code!("full"),
             code!("driver-failed"),
-            code!("undecodable"),
             code!("backup-uncreatable"),
             code!("damaged-file"),
             code!("no-data-version"),
             code!("connection-lost"),
             code!("another-store"),
-            code!("bad-root"),
-            code!("bad-identity"),
             code!("bad-installed-on"),
-            code!("bad-column"),
         ]
-    );
-    assert_eq!(
-        SqlError::BadRoot { length: 3 }.cause().args,
-        [("length", Arg::Uint(3))],
-        "a cause carries its args (decision 14.37)"
     );
 }
 
@@ -247,17 +206,6 @@ async fn sqlites_error_carries_its_extended_code_and_its_text() {
 #[test]
 fn the_sample_damage_reports_two_problems_in_order() {
     assert_eq!(damage_sample().problems(), ["x", "y"]);
-}
-
-/// A stored root of the wrong length is the store's failure, with the length
-/// found, under its own code.
-#[test]
-fn a_root_of_the_wrong_length_is_a_failure_naming_its_length() {
-    let StoreError::Damaged { cause } = bad_root(3) else {
-        panic!("damaged");
-    };
-    assert_eq!(cause.code, code!("bad-root"));
-    assert_eq!(cause.args, [("length", Arg::Uint(3))]);
 }
 
 /// SQLite answering no row to `PRAGMA data_version` is the store's failure
@@ -410,18 +358,6 @@ fn a_full_disk_has_a_code_of_its_own() {
         };
         assert_eq!(cause.code, expected);
     }
-}
-
-/// A store opened with migrations pending and told not to run them is
-/// refused at open with the ports' own variant (decision 14.164's refused
-/// at open), naming how many are pending, never a failure to answer: no
-/// retry mends it.
-#[test]
-fn migrations_pending_is_refused_at_open_naming_how_many() {
-    assert_eq!(
-        super::migrations_pending(2, 9),
-        StoreError::MigrationsPending { pending: 7 }
-    );
 }
 
 /// A backup the open must take that cannot be created is refused at open

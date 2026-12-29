@@ -17,6 +17,9 @@ components:
     resources:
       limits:
         memory: 1Gi
+  reactor-order-receipt:
+    image: registry.example/order-receipt:3
+    handleFrom: "2027-01-01T00:00:00Z"
 eventBusSecret: broker
 migrate: true
 stopSeconds: 45
@@ -26,6 +29,7 @@ resources:
   requests:
     cpu: "1"
 coordinator:
+  purge: true
   image: registry.example/coordinator
   tag: test
   env:

@@ -6,13 +6,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use angzarr_component_serve_app::domain::{
-    AggregateRoot as _, OrderClient, OrderRoot, StockClient,
+    AggregateRoot as _, OrderClient, OrderRoot, ReceiveStock, StockClient,
 };
 use angzarr_embedded::angzarr_ports::EventRead as _;
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::GetComponentReadinessRequest;
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_client::CommandHandlerCoordinatorServiceClient;
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::readiness_admin_service_client::ReadinessAdminServiceClient;
 use angzarr_embedded::angzarr_router::page_event;
+use angzarr_embedded::markup::Rooted as _;
 use angzarr_embedded::v1::{Cover, ReadinessCondition, Uuid};
 use angzarr_embedded::{Any, StreamRef, type_name};
 use angzarr_embedded_host::{RemoteCoordinator, TokioTime};
@@ -23,11 +24,11 @@ use crate::program::{channel, until};
 
 #[cfg(feature = "cluster")]
 use {
-    angzarr_component_serve_app::domain::{ReceiveStock, StockReserved},
+    angzarr_component_serve_app::domain::StockReserved,
     angzarr_embedded::angzarr_proto_transport_distributed::v1::{
         ListDeadLettersRequest, dead_letter_queue_service_client::DeadLetterQueueServiceClient,
     },
-    angzarr_embedded::markup::{Rooted as _, decode_message},
+    angzarr_embedded::markup::decode_message,
 };
 
 /// How long one try of a call is waited for.
@@ -53,6 +54,34 @@ fn id(n: u32) -> Uuid {
     let mut bytes = [n.to_be_bytes()[3]; 16];
     bytes[..4].copy_from_slice(&n.to_be_bytes());
     Uuid::from_bytes(bytes)
+}
+
+/// Order `n`'s stream.
+pub fn order(n: u32) -> Cover {
+    Cover {
+        aggregate: "order".to_string(),
+        root: Some(id(n)),
+        edition: None,
+    }
+}
+
+/// The stream of the stock of `item`.
+pub fn stock(item: &str) -> Cover {
+    let received = ReceiveStock {
+        item: item.to_string(),
+        quantity: 0,
+    };
+    Cover {
+        aggregate: "stock".to_string(),
+        root: Some(received.root().expect("an item's root")),
+        edition: None,
+    }
+}
+
+/// The names of `events`.
+fn names(events: &[Any]) -> Vec<String> {
+    let names = (events.iter()).map(|event| type_name(&event.type_url).to_string());
+    names.collect()
 }
 
 fn sent_over(aggregate: &str, channel: &Channel) -> RemoteCoordinator<Channel> {
@@ -92,21 +121,30 @@ impl Callers {
 
     /// The names of order `n`'s events; none while its coordinator is away.
     pub async fn events(&self, n: u32) -> Option<Vec<String>> {
-        let events = read(&self.order, "order", id(n)).await?;
-        let names = (events.iter()).map(|event| type_name(&event.type_url).to_string());
-        Some(names.collect())
+        Some(names(&read(&self.order, &order(n)).await?))
+    }
+
+    /// Order `n` recalls `item`, whose stock is to be deleted for it.
+    pub async fn recalls(&self, n: u32, item: &str) {
+        let accepted = until("a recall is accepted", async || {
+            let orders = OrderClient::new(sent_over("order", &self.order));
+            let call = orders.recall_item(OrderRoot::of(id(n))).item(item);
+            // Another id than that of the order's own command.
+            call.send(id(n + 1_000_000), ANSWERED).await.ok()
+        });
+        accepted.await;
+    }
+
+    /// The names of the events of `item`'s stock; none while its coordinator is away.
+    pub async fn all_of(&self, item: &str) -> Option<Vec<String>> {
+        Some(names(&read(&self.stock, &stock(item)).await?))
     }
 
     /// What of `item` was reserved, in the order of its stream; none while the stock's
     /// coordinator is away.
     #[cfg(feature = "cluster")]
     pub async fn reservations(&self, item: &str) -> Option<Vec<u32>> {
-        let stock = ReceiveStock {
-            item: item.to_string(),
-            quantity: 0,
-        };
-        let root = stock.root().expect("an item's root");
-        let events = read(&self.stock, "stock", root).await?;
+        let events = read(&self.stock, &stock(item)).await?;
         let reserved = events.iter().filter_map(|event| {
             let reserved = decode_message::<StockReserved>(event);
             reserved.expect("read").map(|reserved| reserved.quantity)
@@ -115,14 +153,9 @@ impl Callers {
     }
 }
 
-/// The events of the stream of `aggregate` at `root`, from its coordinator.
-async fn read(from: &Channel, aggregate: &str, root: Uuid) -> Option<Vec<Any>> {
-    let cover = Cover {
-        aggregate: aggregate.to_string(),
-        root: Some(root),
-        edition: None,
-    };
-    let stream = StreamRef::try_from(&cover).expect("a stream");
+/// The events of the stream of `cover`, from its coordinator.
+async fn read(from: &Channel, cover: &Cover) -> Option<Vec<Any>> {
+    let stream = StreamRef::try_from(cover).expect("a stream");
     let read = RemoteStore::new(from.clone()).read(stream, 0, None).await;
     let pages = read.ok()?.pages;
     Some(pages.iter().filter_map(page_event).cloned().collect())

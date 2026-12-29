@@ -59,6 +59,8 @@ enum Bug {
     IgnoresTo,
     /// A missing stream reads at 1.
     AbsentAtOne,
+    /// It lands an event on a stream whatever its name holds.
+    TakesAnyName,
     /// A read past the end gives where it began as the end.
     ForgetsTheEnd,
     /// Its head's instant is the stream's first event's.
@@ -919,6 +921,16 @@ impl Broken {
 
 impl EventStore for Broken {
     async fn write(&self, write: Write<'_>) -> Result<Written, StoreError> {
+        let nul = write.events.is_some_and(|events| {
+            let names = [Some(events.stream.aggregate), events.stream.edition];
+            names.into_iter().flatten().any(|name| name.contains('\0'))
+        });
+        if nul && self.is(Bug::TakesAnyName) {
+            return Ok(Written {
+                next_sequence: Some(1),
+                ..Written::default()
+            });
+        }
         self.judged_early(&write).await?;
         let (stream, pages) = match write.events {
             Some(append) => match self.bent_events(append).await? {
@@ -2039,8 +2051,20 @@ macro_rules! passes {
 }
 
 mod outbox;
+mod rows;
 
 // ------------------------------------------------- base: each check catches
+
+/// Why: a store that takes what another refuses is one that an application cannot
+/// leave.
+#[test]
+fn the_name_check_catches_a_store_that_takes_a_nul() {
+    catches!(
+        a_stream_with_a_nul_in_its_name_is_refused,
+        broken,
+        TakesAnyName
+    );
+}
 
 /// Why: the order of judging is proven only if a store with any one part
 /// judged ahead of its place is caught, by the section that holds that part.
@@ -3795,7 +3819,12 @@ const SUITE_HELPERS: &[&str] = &[
 #[test]
 fn every_store_check_has_a_broken_store_that_fails_it() {
     let suite = include_str!("../../src/contract.rs");
-    let here = [include_str!("meta.rs"), include_str!("meta/outbox.rs")].concat();
+    let here = [
+        include_str!("meta.rs"),
+        include_str!("meta/outbox.rs"),
+        include_str!("meta/rows.rs"),
+    ]
+    .concat();
     let here: String = here.split_whitespace().collect();
     let checks = section_checks(suite, "store_contract");
     assert!(

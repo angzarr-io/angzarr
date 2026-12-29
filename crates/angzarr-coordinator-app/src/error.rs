@@ -21,6 +21,8 @@ pub enum Asked {
     Address,
     Listener,
     Time,
+    /// A date and a time.
+    Instant,
     Count,
     LogLevel,
     Name,
@@ -64,6 +66,7 @@ impl Diagnostic for Wrong {
             Asked::Address => code!("setting-address"),
             Asked::Listener => code!("setting-listener"),
             Asked::Time => code!("setting-time"),
+            Asked::Instant => code!("setting-instant"),
             Asked::Count => code!("setting-count"),
             Asked::LogLevel => code!("setting-log-level"),
             Asked::Name => code!("setting-name"),
@@ -94,12 +97,18 @@ impl Diagnostic for Wrong {
 pub enum AppError {
     /// The program was asked for what it cannot do.
     Usage { argument: String },
+    /// An operator's call on the port of the calls.
+    OperatorsCall { call: &'static str },
     /// The database lacks migrations that this build has.
     MigrationsPending { pending: u64 },
     /// No connection to the broker has been made since the start.
     BusNotConnected,
     /// What the broker's client is told, or a call of the system's, was refused.
     Refused { what: What, ext_err_txt: String },
+    /// A start time for a projector, which shows the whole history.
+    ProjectorHandlesAll { component: String },
+    /// A start time for an aggregate, which handles no events of others.
+    AggregateHandlesNone { component: String },
     /// `migrate` was told to stop before it was done.
     MigrationStopped,
     /// The program that is to drain cannot be told.
@@ -158,12 +167,15 @@ impl Diagnostic for AppError {
     fn code(&self) -> &str {
         match self {
             AppError::Usage { .. } => code!("usage"),
+            AppError::OperatorsCall { .. } => code!("operators-call"),
             AppError::MigrationsPending { .. } => code!("migrations-pending"),
             AppError::BusNotConnected => code!("bus-not-connected"),
             AppError::Refused { what, .. } => match what {
                 What::Bus => code!("bus-refused"),
                 What::System => code!("system-refused"),
             },
+            AppError::ProjectorHandlesAll { .. } => code!("handle-from-projector"),
+            AppError::AggregateHandlesNone { .. } => code!("handle-from-aggregate"),
             AppError::MigrationStopped => code!("migration-stopped"),
             AppError::NotTold { .. } => code!("not-told"),
         }
@@ -172,7 +184,12 @@ impl Diagnostic for AppError {
     fn args(&self) -> Vec<(&str, Arg)> {
         match self {
             AppError::Usage { argument } => vec![("argument", argument.as_str().into())],
+            AppError::OperatorsCall { call } => vec![("call", (*call).into())],
             AppError::MigrationsPending { pending } => vec![("pending", (*pending).into())],
+            AppError::ProjectorHandlesAll { component }
+            | AppError::AggregateHandlesNone { component } => {
+                vec![("component", component.as_str().into())]
+            }
             AppError::BusNotConnected | AppError::MigrationStopped => Vec::new(),
             AppError::Refused { ext_err_txt, .. } => {
                 vec![("ext_err_txt", ext_err_txt.as_str().into())]
@@ -201,6 +218,7 @@ impl fmt::Display for Told<'_> {
             angzarr_component_serve::EN_US,
             angzarr_coordinator_grpc::EN_US,
             angzarr_store_postgres::EN_US,
+            angzarr_store_postgres::angzarr_store_sql::EN_US,
             angzarr_bus_nats::EN_US,
             angzarr_bus_rabbitmq::EN_US,
             angzarr_proto::REASONS_EN_US,

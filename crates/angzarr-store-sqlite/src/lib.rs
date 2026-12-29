@@ -113,6 +113,12 @@ pub use sqlite::{SqliteRead, SqliteStore, BUSY_TIMEOUT};
 pub use sqlx;
 pub use tables::SqliteTables;
 
+/// What the SQL stores share: its [`RowError`](angzarr_store_sql::RowError), the
+/// cause of a damaged row, has its message in its own
+/// [`EN_US`](angzarr_store_sql::EN_US), which a host that renders this crate's
+/// errors embeds beside this one's.
+pub use angzarr_store_sql;
+
 /// This crate's en-US Fluent catalog, its name first: what a dependent
 /// embeds to render this crate's errors. The text of
 /// `locales/en-US/messages.ftl`, its ids under the crate's package name

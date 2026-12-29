@@ -16,7 +16,6 @@ use angzarr_ports::angzarr_proto::v1::{Cover, EventPage};
 use angzarr_ports::contract::{
     append, at, command, correlated, edition_stream, main_stream, page, put_snapshot, snapshot,
 };
-use angzarr_ports::DeadLetterStore;
 use angzarr_ports::Purge;
 use angzarr_ports::{
     Arg, Cause, CommitNotify, CommitWait, EventStore, Export, ExportRow, Mark, Migrations,
@@ -710,7 +709,7 @@ async fn an_identity_row_not_sixteen_bytes_is_damage_not_no_identity() {
     let Err(StoreError::Damaged { cause }) = read else {
         panic!("damage, not {read:?}");
     };
-    assert_eq!(cause.code, code!("bad-identity"));
+    assert_eq!(cause.code, "angzarr-store-sql-bad-identity");
 }
 
 #[tokio::test]
@@ -1247,24 +1246,6 @@ async fn inserting(path: &Path, page: &EventPage) -> SqliteConnection {
     .execute(&mut conn)
     .await
     .unwrap();
-    conn
-}
-
-#[cfg(feature = "purge")]
-/// A raw connection to `path` in the middle of a purge of `tasks` stream
-/// 1: it holds the write lock and has deleted the stream's events,
-/// uncommitted. [`end`] finishes it.
-async fn deleting(path: &Path) -> SqliteConnection {
-    let mut conn = raw(path).await;
-    sqlx::query("BEGIN IMMEDIATE")
-        .execute(&mut conn)
-        .await
-        .unwrap();
-    sqlx::query("DELETE FROM events WHERE domain = 'tasks' AND root = ?")
-        .bind(vec![1u8; 16])
-        .execute(&mut conn)
-        .await
-        .unwrap();
     conn
 }
 
@@ -2354,61 +2335,6 @@ async fn a_purge_where_it_is_not_enabled_sends_no_statement() {
     assert_eq!(pages(&store, s).await, [page(0, 1), page(1, 2)]);
 }
 
-#[cfg(feature = "purge")]
-/// A store on `path` holding `s` with two events and a snapshot, and a
-/// trigger refusing to delete any snapshot: a purge's second statement
-/// fails after its first has deleted the events.
-async fn refusing_to_delete_snapshots(path: &Path, s: StreamRef<'_>) -> SqliteStore {
-    let store = open(path).await.unwrap();
-    append(&store, s, 0, &[page(0, 1), page(1, 2)])
-        .await
-        .unwrap();
-    put_snapshot(&store, s, &snapshot(1, "v1")).await.unwrap();
-    let mut conn = raw(path).await;
-    sqlx::query(
-        "CREATE TRIGGER keep_snapshots BEFORE DELETE ON snapshots \
-         BEGIN SELECT RAISE(ABORT, 'snapshots are kept'); END",
-    )
-    .execute(&mut conn)
-    .await
-    .unwrap();
-    conn.close().await.unwrap();
-    store
-}
-
-#[cfg(feature = "purge")]
-/// `s` as `refusing_to_delete_snapshots` left it: nothing deleted.
-async fn assert_whole(store: &SqliteStore, s: StreamRef<'_>, what: &str) {
-    assert_eq!(pages(store, s).await, [page(0, 1), page(1, 2)], "{what}");
-    assert_eq!(
-        store.find_command(s, command(2)).await,
-        Ok(vec![page(1, 2)]),
-        "{what}: its command ids"
-    );
-    assert_eq!(
-        store.read_snapshot(s).await,
-        Ok(Some(snapshot(1, "v1"))),
-        "{what}"
-    );
-    assert_eq!(store.covers("tasks").await, Ok(covers(&[s])), "{what}");
-}
-
-#[cfg(feature = "purge")]
-#[tokio::test]
-async fn a_purge_that_fails_part_way_deletes_nothing() {
-    let path = database();
-    let s = stream(1);
-    let store = refusing_to_delete_snapshots(&path, s).await;
-    let purged = store.purge(s, 2, &Default::default(), &[]).await;
-    assert_eq!(
-        purged.as_ref().map_err(code),
-        Err(Some(code!("unavailable"))),
-        "{purged:?}"
-    );
-    assert_whole(&store, s, "after the failed purge").await;
-    drop(store);
-}
-
 /// A second store on `path` whose connection waits on no lock: whatever it
 /// tries while another holds the write lock fails at once, rather than
 /// waiting its turn.
@@ -2426,95 +2352,6 @@ async fn impatient(path: &Path) -> SqliteStore {
         .unwrap(),
         &MIGRATOR,
     )
-}
-
-#[cfg(feature = "purge")]
-#[tokio::test]
-async fn a_purge_racing_an_append_waits_for_it_then_is_refused() {
-    // 14.43. A write in flight holds the write lock: a purge cannot land
-    // inside it. Issued while it is in flight, at the head its caller read
-    // before the write, the purge waits, then finds the stream grown and
-    // is refused, deleting nothing: the head is checked inside the purge's
-    // transaction, not before it.
-    let path = database();
-    let s = stream(1);
-    let writer = open(&path).await.unwrap();
-    append(&writer, s, 0, &[page(0, 1)]).await.unwrap();
-    let purger = open(&path).await.unwrap();
-    let read = purger.head(s).await.unwrap().next_sequence;
-    let writing = inserting(&path, &page(1, 2)).await;
-
-    let hasty = impatient(&path).await;
-    let refused = hasty.purge(s, read, &Default::default(), &[]).await;
-    assert_eq!(
-        refused.as_ref().map_err(code),
-        Err(Some(code!("unavailable"))),
-        "{refused:?}"
-    );
-
-    let meta = Default::default();
-    let (purged, ()) = tokio::join!(purger.purge(s, read, &meta, &[]), async {
-        pause(Duration::from_millis(20)).await;
-        end(writing, true).await
-    });
-    assert_eq!(
-        purged,
-        Err(StoreError::conflict(s, 1, 2)),
-        "appended, so the purge's read is stale"
-    );
-    assert_eq!(pages(&writer, s).await, [page(0, 1), page(1, 2)]);
-    assert_eq!(writer.covers("tasks").await, Ok(covers(&[s])));
-    assert_eq!(
-        purger.purge(s, 2, &Default::default(), &[]).await,
-        Ok(2),
-        "re-read, purged"
-    );
-    assert_eq!(
-        writer.covers("tasks").await,
-        Ok(covers(&[s])),
-        "kept, with its tombstone"
-    );
-    drop((writer, purger, hasty));
-}
-
-#[cfg(feature = "purge")]
-#[tokio::test]
-async fn an_append_racing_a_purge_lands_after_it_on_a_new_stream() {
-    // A purge in flight holds the write lock: a write cannot land inside
-    // it, and a reader still sees the stream whole. Issued while it is in
-    // flight, the write waits, then finds no stream, and starts one at
-    // sequence 0.
-    let path = database();
-    let s = stream(1);
-    let store = open(&path).await.unwrap();
-    append(&store, s, 0, &[page(0, 1), page(1, 1)])
-        .await
-        .unwrap();
-    let writer = open(&path).await.unwrap();
-    let purging = deleting(&path).await;
-
-    let hasty = impatient(&path).await;
-    let refused = append(&hasty, s, 2, &[page(2, 2)]).await;
-    assert_eq!(
-        refused.as_ref().map_err(code),
-        Err(Some(code!("unavailable"))),
-        "{refused:?}"
-    );
-    assert_eq!(
-        hasty.read(s, 0, None).await.unwrap().next_sequence,
-        2,
-        "the purge not yet committed"
-    );
-
-    let fresh = [page(0, 2)];
-    let (appended, ()) = tokio::join!(append(&writer, s, 0, &fresh), async {
-        pause(Duration::from_millis(20)).await;
-        end(purging, true).await
-    });
-    assert_eq!(appended, Ok(1), "purged, then appended at 0");
-    assert_eq!(pages(&writer, s).await, [page(0, 2)]);
-    assert_eq!(writer.covers("tasks").await, Ok(covers(&[s])));
-    drop((store, writer, hasty));
 }
 
 // ------------------------------------------------------- reading at once
@@ -2954,33 +2791,6 @@ async fn a_store_that_a_newer_release_updated_is_not_written() {
     }
 }
 
-/// Why (C-1220): the listing reads no event, so an event that is damaged keeps
-/// no reader from seeing which streams there are, its own among them; and one
-/// whose only event it is is told from a deleted one all the same.
-#[cfg(feature = "purge")]
-#[tokio::test]
-async fn a_damaged_event_keeps_no_stream_out_of_the_listing() {
-    use angzarr_ports::{ListStreams as _, Purge as _};
-    let path = database();
-    let store = open(&path).await.unwrap();
-    for (root, events) in [(1, 1), (2, 1), (3, 2), (4, 2)] {
-        let pages: Vec<_> = (0..events).map(|at| page(at, 1)).collect();
-        append(&store, stream(root), 0, &pages).await.unwrap();
-    }
-    store
-        .purge(stream(4), 2, &Default::default(), &[])
-        .await
-        .unwrap();
-    tamper(&path, "UPDATE events SET page = x'ff'").await;
-    let read = store.read(stream(1), 0, None).await;
-    assert!(
-        matches!(read, Err(StoreError::Unreadable { .. })),
-        "{read:?}"
-    );
-    let listed = [(1, 1), (2, 1), (3, 2)].map(|(root, head)| (stream(root).to_cover(), head));
-    assert_eq!(store.list_streams(None).await, Ok(listed.to_vec()));
-}
-
 /// Every statement a handle sends is counted, `BEGIN` and `COMMIT`
 /// included: a write of one event to a stream is four (`BEGIN`, its head,
 /// the insert, `COMMIT`); a read of it from 0 is one. There is no
@@ -3120,87 +2930,13 @@ async fn a_failure_dropped_inside_its_write_leaves_neither_letter_nor_count() {
     assert_eq!(every_letter(&store).await, kept, "still not handled");
 }
 
-/// What a store with one dead letter, on stream 1, answers for it once its row
-/// is `damaged`.
-async fn read_damaged(damaged: &str) -> StoreError {
-    use angzarr_ports::contract::{fails, put_failure};
-    let path = database();
-    {
-        let store = open(&path).await.unwrap();
-        let failure = fails(stream(1), 0, 1, 1);
-        put_failure(&store, "wallet", &failure).await.unwrap();
-    }
-    let mut conn = raw(&path).await;
-    let damage = format!("UPDATE dead_letters SET {damaged}");
-    sqlx::query(sqlx::AssertSqlSafe(damage))
-        .execute(&mut conn)
-        .await
-        .unwrap();
-    conn.close().await.unwrap();
-    let store = open(&path).await.unwrap();
-    let listed = store.letters(None, None, None, 9).await;
-    listed.expect_err(damaged)
-}
-
 /// The column that `cause` says is damaged.
 #[track_caller]
 fn damaged_column(cause: &Cause) -> &str {
-    assert_eq!(cause.code, "angzarr-store-sqlite-bad-column", "{cause:?}");
+    assert_eq!(cause.code, "angzarr-store-sql-bad-column", "{cause:?}");
     match &cause.args[..] {
         [("column", Arg::Str(column))] => column.as_str(),
         args => panic!("the column alone: {args:?}"),
-    }
-}
-
-/// A stored letter that does not decode is the port's
-/// `DeadLetterUnreadable`, naming its stream and the column: never an empty
-/// answer, nor one with a value made up for the damaged one, which an operator
-/// would act on, nor a store that is away, which he would wait for.
-#[tokio::test]
-async fn an_undecodable_dead_letter_is_unreadable() {
-    for (damaged, column) in [
-        ("event = x'ff'", "event"),
-        // An event without a sequence.
-        ("event = x''", "event"),
-        ("event = 7", "event"),
-        ("first_at = x'ff'", "first_at"),
-        ("latest_at = 'now'", "latest_at"),
-        ("latest_why = x'ff'", "latest_why"),
-        ("handler = x'ff'", "handler"),
-        ("handler_kind = 0", "handler_kind"),
-        ("handler_kind = 99", "handler_kind"),
-        ("handler_kind = 1099511627776", "handler_kind"),
-        ("handler_kind = 'policy'", "handler_kind"),
-        ("first_why_kind = 'refusal'", "first_why_kind"),
-        ("latest_why_kind = 'refusal'", "latest_why_kind"),
-        ("latest_why_kind = x'ff'", "latest_why_kind"),
-        ("failures = 4294967296", "failures"),
-        ("failures = 2.5", "failures"),
-        ("id = -1", "id"),
-    ] {
-        let refused = read_damaged(damaged).await;
-        assert_eq!(refused.stream(), Some(&stream(1).to_cover()), "{damaged}");
-        let StoreError::DeadLetterUnreadable { reason, .. } = &refused else {
-            panic!("{damaged}: {refused:?}");
-        };
-        assert_eq!(damaged_column(reason), column, "{damaged}");
-    }
-}
-
-/// Why: where the damage is in what names its stream, there is no stream to
-/// name; it is damage all the same, not a store that is away.
-#[tokio::test]
-async fn a_dead_letter_whose_streams_name_is_damaged_is_damage() {
-    for (damaged, column) in [
-        ("domain = x'ff'", "domain"),
-        ("edition = x'ff'", "edition"),
-        ("root = 7", "root"),
-    ] {
-        let refused = read_damaged(damaged).await;
-        let StoreError::Damaged { cause } = &refused else {
-            panic!("{damaged}: {refused:?}");
-        };
-        assert_eq!(damaged_column(cause), column, "{damaged}");
     }
 }
 

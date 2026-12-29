@@ -346,6 +346,7 @@ dependencies = [
  "angzarr-component-serve",
  "angzarr-embedded",
  "angzarr-embedded-host",
+ "angzarr-proto",
  "libc",
  "prost",
  "test-dir",
@@ -380,6 +381,7 @@ dependencies = [
  "angzarr-embedded-serve",
  "angzarr-otel",
  "angzarr-proto",
+ "angzarr-proto-status",
  "angzarr-store-postgres",
  "angzarr-store-remote",
  "async-nats",
@@ -542,6 +544,7 @@ dependencies = [
  "angzarr-proto-transport-distributed",
  "angzarr-proto-transport-embedded",
  "angzarr-router",
+ "angzarr-store-remote",
  "angzarr-store-sqlite",
  "coded-diagnostic",
  "criterion",
@@ -634,7 +637,7 @@ dependencies = [
 [[package]]
 name = "angzarr-project"
 version = "0.1.0"
-source = "git+https://github.com/angzarr-io/angzarr-project?rev=95ad86498e1d4c01c5e6db2d35547a0f76bba454#95ad86498e1d4c01c5e6db2d35547a0f76bba454"
+source = "git+https://github.com/angzarr-io/angzarr-project?rev=d2fd96d90f638f57a759291e63c6d4b78f0ac096#d2fd96d90f638f57a759291e63c6d4b78f0ac096"
 
 [[package]]
 name = "angzarr-proto"
@@ -850,6 +853,7 @@ name = "angzarr-store-sql"
 version = "0.1.0"
 dependencies = [
  "angzarr-ports",
+ "coded-diagnostic",
  "prost",
  "prost-types",
  "sea-query",

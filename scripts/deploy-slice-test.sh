@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # `just deploy::slice-test`: the example shop as an application runs, from the chart, in
 # the test cluster, over NATS and then over RabbitMQ: orders placed, a pod killed, the
-# broker stopped, a release under load, a pod away (angzarr-coordinator-app's
+# broker stopped, a release under load, a pod away, a stock deleted (angzarr-coordinator-app's
 # tests/it/cluster.rs, which prints a line for each step).
 #
 #   scripts/deploy-slice-test.sh <engine> <tag> [nats|rabbitmq]...   both unless said
@@ -16,9 +16,11 @@ cluster() { scripts/deploy-cluster.sh "$engine" "$@"; }
 gates/jobserver.sh cargo nextest run --cargo-quiet --no-run --package angzarr-coordinator-app --features cluster
 ANGZARR_TEST_ORDER_CALLS=$(cluster at 30051)
 ANGZARR_TEST_STOCK_CALLS=$(cluster at 30052)
+ANGZARR_TEST_STOCK_MANAGEMENT=$(cluster at 30062)
 ANGZARR_TEST_POLICY_MANAGEMENT=$(cluster at 30063)
 ANGZARR_TEST_PROJECTOR_MANAGEMENT=$(cluster at 30064)
-export ANGZARR_TEST_ORDER_CALLS ANGZARR_TEST_STOCK_CALLS ANGZARR_TEST_POLICY_MANAGEMENT ANGZARR_TEST_PROJECTOR_MANAGEMENT
+ANGZARR_TEST_REACTOR_MANAGEMENT=$(cluster at 30065)
+export ANGZARR_TEST_ORDER_CALLS ANGZARR_TEST_STOCK_CALLS ANGZARR_TEST_STOCK_MANAGEMENT ANGZARR_TEST_POLICY_MANAGEMENT ANGZARR_TEST_PROJECTOR_MANAGEMENT ANGZARR_TEST_REACTOR_MANAGEMENT
 
 rc=0
 for bus; do

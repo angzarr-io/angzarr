@@ -218,6 +218,41 @@ mod purge_not_enabled {
     angzarr_ports::store_contract!(purge_not_enabled, #[tokio::test], MemoryStore::new());
 }
 
+/// A purge and a write, one after the other: nothing in memory is under way while
+/// another is.
+#[cfg(feature = "purge")]
+mod races_purge {
+    use super::*;
+    use angzarr_ports::MaybeSend;
+    use std::future::Future;
+
+    struct InTurn(MemoryStore);
+
+    impl angzarr_ports::contract::RaceFixture for InTurn {
+        type Store = MemoryStore;
+
+        async fn store(&self) -> MemoryStore {
+            self.0.clone()
+        }
+
+        async fn race<A, B, FA, FB>(
+            &self,
+            first: impl FnOnce(MemoryStore) -> FA,
+            second: impl FnOnce(MemoryStore) -> FB,
+        ) -> (A, B)
+        where
+            A: MaybeSend + 'static,
+            B: MaybeSend + 'static,
+            FA: Future<Output = A> + MaybeSend + 'static,
+            FB: Future<Output = B> + MaybeSend + 'static,
+        {
+            (first(self.0.clone()).await, second(self.0.clone()).await)
+        }
+    }
+
+    angzarr_ports::store_contract!(races_purge, #[tokio::test], InTurn(MemoryStore::new()));
+}
+
 mod watch {
     use super::*;
     angzarr_ports::store_contract!(watch, #[tokio::test], MemoryStore::new());

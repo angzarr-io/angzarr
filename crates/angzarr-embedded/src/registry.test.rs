@@ -621,8 +621,34 @@ fn policy_named(name: &str) -> angzarr_router::policy::PolicyDispatch {
     )
 }
 
+/// The descriptor of a reactor named `name`, of the account, which sends nothing.
+fn reactor_named(name: &str) -> crate::v1::ComponentDescriptor {
+    use crate::v1::component_descriptor::Kind;
+    crate::v1::ComponentDescriptor {
+        name: name.to_string(),
+        rules_version: crate::toys::TOY_RULES.to_string(),
+        kind: Some(Kind::Reactor(crate::v1::ReactorDescriptor {
+            input_aggregates: vec!["account".to_string()],
+            ..Default::default()
+        })),
+    }
+}
+
+/// A reactor that nobody asks here.
+struct Acts;
+
+impl crate::angzarr_router::cpb::ReactorService for Acts {
+    fn react<'a>(
+        &'a self,
+        _: &'a crate::angzarr_router::cpb::ReactorTrigger,
+        _: Deadline,
+    ) -> BoxFuture<'a, Result<crate::angzarr_router::cpb::ReactorResponse, CodedError>> {
+        unreachable!("nobody asks it")
+    }
+}
+
 /// The kinds of component, each known by its name.
-const KINDS: [&str; 3] = ["aggregate", "policy", "projector"];
+const KINDS: [&str; 4] = ["aggregate", "policy", "projector", "reactor"];
 
 /// A component of `kind` named `reader` registered on `registry`.
 fn register_named(registry: &mut Registry, kind: &str) -> Result<(), Misconfigured> {
@@ -635,6 +661,7 @@ fn register_named(registry: &mut Registry, kind: &str) -> Result<(), Misconfigur
             )
             .map(drop),
         "policy" => registry.dispatch_policy(policy_named("reader")).map(drop),
+        "reactor" => registry.reactor(reactor_named("reader"), Acts).map(drop),
         _ => registry
             .handler_projector(&["account"], Named("reader"))
             .map(drop),
@@ -666,7 +693,7 @@ fn a_component_of_a_name_another_kind_of_component_holds_is_refused() {
     };
     for first in KINDS {
         let others = others_after(first);
-        assert_eq!(others, [refused(), refused()], "after {first}");
+        assert_eq!(others, [refused(), refused(), refused()], "after {first}");
     }
 }
 
@@ -678,6 +705,7 @@ fn alone(registry: &Registry) -> (Vec<&str>, Option<&'static str>) {
         Logic::Aggregate(_) => "aggregate",
         Logic::Policy(_) => "policy",
         Logic::Projector(_) => "projector",
+        Logic::Reactor(_) => "reactor",
     });
     (names.collect(), kind)
 }

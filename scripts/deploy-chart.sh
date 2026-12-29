@@ -49,6 +49,7 @@ refused "a component's misspelt value" 'components: {agg-order: {image: a, repli
 refused "a component without an image" 'components: {agg-order: {replicas: 2}}'
 refused "a name that no Service can have" 'components: {agg_order: {image: a}}'
 refused "a time that is none" 'stopSeconds: 0'
+refused "a start time that is a date alone" 'components: {reactor-a: {image: a, handleFrom: "2027-01-01"}}'
 refused "a login's Secret by its bare name" 'imagePullSecrets: [registry-login]'
 
 # An upgrade updates no database unless it is told to, and an installation does.

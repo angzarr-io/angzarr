@@ -36,7 +36,7 @@ FROM builder AS dependencies
 COPY --from=manifests /src/ ./
 RUN cargo fetch --locked
 
-# ---- The example shop (crates/angzarr-component-serve-app): four programs.
+# ---- The example shop (crates/angzarr-component-serve-app): its programs.
 FROM dependencies AS shop-deps
 RUN cargo build --release --locked --package angzarr-component-serve-app --bins
 
@@ -48,13 +48,17 @@ RUN find crates -name '*.rs' -exec touch {} + \
     && cargo build --release --locked --offline --package angzarr-component-serve-app --bins
 
 # ---- The coordinator (crates/angzarr-coordinator-app), one program for every kind.
+# With COORDINATOR_FEATURES=purge it deletes streams for good, on request: that image has
+# a name of its own, angzarr-coordinator-purge.
 FROM dependencies AS coordinator-deps
-RUN cargo build --release --locked --package angzarr-coordinator-app --bins
+ARG COORDINATOR_FEATURES=
+ENV COORDINATOR_FEATURES=$COORDINATOR_FEATURES
+RUN cargo build --release --locked --package angzarr-coordinator-app --bins --features "$COORDINATOR_FEATURES"
 
 FROM coordinator-deps AS coordinator-build
 COPY . .
 RUN find crates -name '*.rs' -exec touch {} + \
-    && cargo build --release --locked --offline --package angzarr-coordinator-app --bins
+    && cargo build --release --locked --offline --package angzarr-coordinator-app --bins --features "$COORDINATOR_FEATURES"
 
 # ---- What a program runs on: glibc, libgcc and the certificates, and no shell.
 # The user is a number, by which Kubernetes sees that it is not root.
@@ -80,3 +84,9 @@ ENTRYPOINT ["/usr/local/bin/policy-order-stock"]
 FROM runtime AS shop-projector-stock-reservations
 COPY --from=shop-build /src/target/release/projector-stock-reservations /usr/local/bin/
 ENTRYPOINT ["/usr/local/bin/projector-stock-reservations"]
+
+# With the printer that it has print, no part of the application: another command of
+# the same image runs it in the test cluster.
+FROM runtime AS shop-reactor-order-receipt
+COPY --from=shop-build /src/target/release/reactor-order-receipt /src/target/release/printer /usr/local/bin/
+ENTRYPOINT ["/usr/local/bin/reactor-order-receipt"]

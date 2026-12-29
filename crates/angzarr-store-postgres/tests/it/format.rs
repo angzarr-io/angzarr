@@ -4,7 +4,7 @@
 use angzarr_ports::contract::{
     append, fails, main_stream, page, put_failure, put_snapshot, snapshot,
 };
-use angzarr_ports::{DeadLetterStore, EventStore, StoreError};
+use angzarr_ports::StoreError;
 use angzarr_store_postgres::{PostgresStore, Settings};
 
 use crate::server::Database;
@@ -106,64 +106,4 @@ async fn a_row_of_another_serialization_is_refused() {
     assert_eq!(refused(&database).await, newer);
     let late = append(&store, s, 1, &[page(1, 1)]).await;
     assert_eq!(late, Err(StoreError::FormatChanged));
-}
-
-/// Whoever inserts, a stream has no hole: a replay would miss an event that
-/// nobody could tell was there.
-#[tokio::test]
-async fn a_row_that_does_not_continue_its_stream_is_refused() {
-    let database = Database::new().await;
-    let store = database.open().await;
-    append(&store, main_stream("task", 1), 0, &[page(0, 1)])
-        .await
-        .expect("lands");
-    let past = angzarr_store_postgres::sqlx::raw_sql(
-        "INSERT INTO events (domain, edition, root, sequence, page, wire, payload_format) \
-         SELECT domain, edition, root, 2, page, wire, payload_format FROM events",
-    )
-    .execute(&mut database.connect().await)
-    .await;
-    let past = past.expect_err("no hole is made");
-    assert!(
-        past.to_string().contains("sequence-not-contiguous"),
-        "{past}"
-    );
-}
-
-/// A row whose bytes were damaged is told as damage that names it, by a read of it
-/// and no other: the streams beside it still run.
-#[tokio::test]
-async fn a_damaged_row_is_unreadable_and_named() {
-    let database = Database::new().await;
-    let store = database.open().await;
-    let (s, t) = (main_stream("task", 1), main_stream("task", 2));
-    append(&store, s, 0, &[page(0, 1)]).await.expect("lands");
-    put_failure(&store, "h", &fails(s, 0, 1, 1))
-        .await
-        .expect("kept");
-    database
-        .run("UPDATE events SET page = '\\xff'; UPDATE dead_letters SET event = '\\xff'")
-        .await;
-    append(&store, t, 0, &[page(0, 1)]).await.expect("lands");
-    let read = store.read(s, 0, None).await;
-    let named = matches!(&read, Err(StoreError::Unreadable { stream, sequence: 0, reason })
-        if **stream == s.to_cover() && reason.code == "angzarr-store-postgres-undecodable");
-    assert!(named, "{read:?}");
-    let listed = store.letters(Some("h"), None, None, 9).await;
-    let named = matches!(&listed, Err(StoreError::DeadLetterUnreadable { stream, .. })
-        if **stream == s.to_cover());
-    assert!(named, "{listed:?}");
-    assert_eq!(store.read(t, 0, None).await.expect("reads").pages.len(), 1);
-}
-
-/// Postgres keeps no NUL in a text: a name with one is refused for good, never as
-/// something to try again.
-#[tokio::test]
-async fn a_name_with_a_nul_is_refused_for_good() {
-    let store = Database::new().await.open().await;
-    let refused = append(&store, main_stream("a\0b", 1), 0, &[page(0, 1)]).await;
-    assert!(
-        matches!(refused, Err(StoreError::TooLarge { .. })),
-        "{refused:?}"
-    );
 }

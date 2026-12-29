@@ -42,7 +42,7 @@ use std::future::Future;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
-use angzarr_ports::{Backoff, EventStore, MaybeSend, Spawn, Time, Touched};
+use angzarr_ports::{Backoff, EventStore, MaybeSend, MaybeSync, Spawn, Time, Touched};
 use angzarr_proto::CodedError;
 use coded_diagnostic::Diagnostic;
 use futures_channel::oneshot;
@@ -57,11 +57,24 @@ use sweep::Sweeper;
 /// Told once for each sweep that left something, for the host: the stream, the first event
 /// that the broker did not take (none, where the store failed), why, and how many
 /// sweeps of the stream failed in a row, this one included.
-pub type Held = Arc<dyn Fn(&StreamKey, Option<u64>, &CodedError, u32) + Send + Sync>;
+pub type Held = Arc<dyn HearsHeld>;
+
+/// What [`Held`] calls: `Send` and `Sync` where there are threads.
+pub trait HearsHeld: Fn(&StreamKey, Option<u64>, &CodedError, u32) + MaybeSend + MaybeSync {}
+
+impl<F> HearsHeld for F where
+    F: Fn(&StreamKey, Option<u64>, &CodedError, u32) + MaybeSend + MaybeSync
+{
+}
 
 /// Told once as a stream that a sweep had left something on ([`Held`]) has nothing left: the
 /// stream, and the sequence after the last event that waited, as far as is known.
-pub type Over = Arc<dyn Fn(&StreamKey, u64) + Send + Sync>;
+pub type Over = Arc<dyn HearsOver>;
+
+/// What [`Over`] calls: `Send` and `Sync` where there are threads.
+pub trait HearsOver: Fn(&StreamKey, u64) + MaybeSend + MaybeSync {}
+
+impl<F: Fn(&StreamKey, u64) + MaybeSend + MaybeSync> HearsOver for F {}
 
 /// What a publisher is made of.
 pub struct Publishing<B, S> {

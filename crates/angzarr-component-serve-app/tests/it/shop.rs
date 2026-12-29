@@ -1,6 +1,6 @@
 //! The shop as it is distributed: each component a program that this test starts as
 //! Kubernetes would, its input empty from the start and SIGTERM its end, and a
-//! coordinator's side that attaches to all four, two over a Unix socket and two
+//! coordinator's side that attaches to the four that trade, two over a Unix socket and two
 //! over TCP. That side is one App here, in place of a coordinator for each.
 
 use std::io::{BufRead as _, BufReader, Read as _};
@@ -62,7 +62,7 @@ impl Drop for Program {
 }
 
 /// Each component attached to: its name, and where its program serves.
-async fn attached(components: [(&str, Place); 4]) -> Vec<Host> {
+async fn attached<const MANY: usize>(components: [(&str, Place); MANY]) -> Vec<Host> {
     let mut hosts = Vec::new();
     for (name, place) in components {
         let attach = Host::attach(name, place, TokioTime::new());
@@ -155,6 +155,67 @@ async fn the_shop_runs_as_four_programs() {
     }
     let written: Vec<_> = BufReader::new(output).lines().map(Result::unwrap).collect();
     assert_eq!(written, ["reserved 3 of lamp"], "the refused one is none");
+}
+
+/// The reactor, a program too, has a receipt printed for an order by the printer, which
+/// is no part of the application, and asks it first whether it has.
+///
+/// Why: what a business does outside is the author's own code in his own program; were
+/// its verdict not asked, a crash would have the customer billed twice.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_receipt_is_printed_by_a_program_outside() {
+    let printer_at = free().to_string();
+    let printer = Command::new(env!("CARGO_BIN_EXE_printer"))
+        .env("PRINTER_LISTEN", &printer_at)
+        .stdout(Stdio::piped())
+        .spawn();
+    let mut printer = Program {
+        child: printer.expect("started"),
+    };
+    let (order_at, reactor_at) = (free().to_string(), free().to_string());
+    let _order = Program::told(env!("CARGO_BIN_EXE_agg-order"), &order_at);
+    let reactor = Command::new(env!("CARGO_BIN_EXE_reactor-order-receipt"))
+        .env("ANGZARR_SOCKET", &reactor_at)
+        .env("PRINTER", &printer_at)
+        .stdin(Stdio::null())
+        .spawn();
+    let reactor = Program {
+        child: reactor.expect("started"),
+    };
+    let address = |at: &str| {
+        let endpoint = Endpoint::from_shared(format!("http://{at}"));
+        Place::address(endpoint.expect("an address"))
+    };
+    let hosts = attached([
+        ("order", address(&order_at)),
+        ("reactor-order-receipt", address(&reactor_at)),
+    ]);
+    let hosts = hosts.await;
+    let mut registry = Registry::new();
+    for host in &hosts {
+        host.register(&mut registry).expect("registered");
+    }
+    let app = App::builder(Arc::new(MemoryStore::new()), registry, TokioTime::new());
+    let app = app.spawn_on(Arc::new(TokioSpawn::current())).start().await;
+    let app: Shop = Arc::new(app.expect("the App starts"));
+    let (events, _) = ordered(&app, 1, 3).await;
+    assert_eq!(events, ["shop.v1.OrderPlaced"]);
+    app.shutdown(SAFETY_NET).await;
+    assert!(reactor.terminated().success(), "ended in order");
+
+    printer.child.kill().expect("it runs");
+    let output = printer.child.stdout.take().expect("piped");
+    let written: Vec<_> = BufReader::new(output).lines().map(Result::unwrap).collect();
+    let words: Vec<Vec<&str>> = (written.iter())
+        .map(|line| line.splitn(3, ' ').collect())
+        .collect();
+    let [asked, begins, printed] = &words[..] else {
+        panic!("{written:?}");
+    };
+    let receipt = asked[1];
+    assert_eq!(*asked, ["asked", receipt, "no"]);
+    assert_eq!(*begins, ["begins", receipt, "3 of lamp"]);
+    assert_eq!(*printed, ["printed", receipt, "3 of lamp"]);
 }
 
 /// A program that is told no place it can serve at fails, and says in words what is

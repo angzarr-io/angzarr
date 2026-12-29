@@ -19,8 +19,9 @@ use std::collections::BTreeSet;
 
 use angzarr_ports::migrate::{latest, plan_run, plan_undo, validate};
 use angzarr_ports::{
-    AppliedMigration, Migration, Migrations, SignedDuration, StoreError, Timestamp, WireVersion,
+    AppliedMigration, Migration, Migrations, SignedDuration, StoreError, Timestamp,
 };
+use angzarr_store_sql::format;
 use sea_query::Iden;
 use sqlx::migrate::{Migrate, Migrator};
 use sqlx::postgres::PgConnection;
@@ -36,16 +37,7 @@ pub(crate) static MIGRATOR: Migrator = sqlx::migrate!("./migrations/postgres");
 /// The build's set, as the port has it: its up migrations, none
 /// reversible.
 pub(crate) fn build() -> Vec<Migration> {
-    MIGRATOR
-        .iter()
-        .filter(|m| m.migration_type.is_up_migration())
-        .map(|m| Migration {
-            version: m.version.unsigned_abs(),
-            description: m.description.to_string(),
-            checksum: m.checksum.to_vec(),
-            reversible: false,
-        })
-        .collect()
+    format::build(&MIGRATOR)
 }
 
 /// One row of sqlx's ledger as stored: version, description, installed
@@ -129,22 +121,18 @@ async fn run_locked(
 pub(crate) async fn current(
     connections: &PostgresConnections,
     settings: &Settings,
-) -> Result<i64, StoreError> {
+) -> Result<u64, StoreError> {
     let mut lent = connections.acquire(settings).await?;
     let (conn, patience) = lent.asks();
     let checked = patience.until(async { Ok(checked(conn).await) }).await;
     checked.map_err(unavailable)?
 }
 
-async fn checked(conn: &mut PgConnection) -> Result<i64, StoreError> {
+async fn checked(conn: &mut PgConnection) -> Result<u64, StoreError> {
     let found = ledger(conn).await?;
     let build = build();
     validate(&build, &found)?;
-    let latest = latest(&build);
-    let pending = plan_run(&build, &found, latest)?.len() as u64;
-    if pending > 0 {
-        return Err(StoreError::MigrationsPending { pending });
-    }
+    format::all_applied(format::pending(&build, &found)?)?;
     let made: Vec<String> = sqlx::query_scalar(statements::MADE_IN)
         .fetch_all(&mut *conn)
         .await
@@ -154,7 +142,7 @@ async fn checked(conn: &mut PgConnection) -> Result<i64, StoreError> {
         return Err(StoreError::WireUnrecognised);
     }
     stamped(conn).await?;
-    Ok(i64::try_from(latest).unwrap_or(i64::MAX))
+    Ok(latest(&build))
 }
 
 /// Refuse a store that a newer wire package wrote, before a row is read, and one
@@ -165,15 +153,7 @@ async fn stamped(conn: &mut PgConnection) -> Result<(), StoreError> {
         .fetch_one(conn)
         .await
         .map_err(unavailable)?;
-    let build = WireVersion::CURRENT.0;
-    match newest {
-        None => Err(StoreError::WireUnrecognised),
-        Some(newest) if newest > i64::from(build) => Err(StoreError::WireNewerThanBuild {
-            stamped: u8::try_from(newest).unwrap_or(u8::MAX),
-            build,
-        }),
-        Some(_) => Ok(()),
-    }
+    format::stamped(newest)
 }
 
 /// The build's schema, applied on the host's or a deploy step's say: a

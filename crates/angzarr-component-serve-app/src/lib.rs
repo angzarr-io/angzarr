@@ -1,11 +1,15 @@
 //! A shop whose components are a program each (`src/bin`): the order, the stock,
-//! the policy that reserves stock for an order, and the projector that writes a
-//! line for each reservation. Their layers are generated from one proto, their
+//! the policy that reserves stock for an order, the projector that writes a
+//! line for each reservation, and the reactor that has a receipt printed for each
+//! order. Their layers are generated from one proto, their
 //! logic written here; no program knows a store, a bus or another program.
+//! The printer is a program too, and no part of the application: the world outside.
 
 angzarr_embedded::include_generated!();
 
 pub mod default_order;
+pub mod default_receipts;
 pub mod default_reservation;
 pub mod default_reservations;
 pub mod default_stock;
+pub mod printer;

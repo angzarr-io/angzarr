@@ -7,5 +7,7 @@ nodes:
     extraPortMappings:
       - { containerPort: 30051, listenAddress: 127.0.0.1 }
       - { containerPort: 30052, listenAddress: 127.0.0.1 }
+      - { containerPort: 30062, listenAddress: 127.0.0.1 }
       - { containerPort: 30063, listenAddress: 127.0.0.1 }
       - { containerPort: 30064, listenAddress: 127.0.0.1 }
+      - { containerPort: 30065, listenAddress: 127.0.0.1 }

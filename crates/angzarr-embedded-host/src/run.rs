@@ -251,13 +251,14 @@ async fn open_store(
     angzarr_store_sqlite::connect::to_write(&real, &store_settings(path, fs, time)).await
 }
 
-/// What a registry holds by name: its aggregates' components, policies and
-/// projectors.
+/// What a registry holds by name: its aggregates' components, policies,
+/// projectors and reactors.
 #[derive(Default)]
 struct Registered {
     aggregates: BTreeSet<String>,
     policies: BTreeSet<String>,
     projectors: BTreeSet<String>,
+    reactors: BTreeSet<String>,
 }
 
 impl Registered {
@@ -271,6 +272,7 @@ impl Registered {
                 .collect(),
             policies: names(&mut catalog.policy_names()),
             projectors: names(&mut catalog.projector_names()),
+            reactors: names(&mut catalog.reactor_names()),
         }
     }
 
@@ -285,20 +287,21 @@ impl Registered {
             aggregates: new(self.aggregates, &before.aggregates),
             policies: new(self.policies, &before.policies),
             projectors: new(self.projectors, &before.projectors),
+            reactors: new(self.reactors, &before.reactors),
         }
     }
 }
 
 /// The config's in-process components held to what `register`
-/// registered in process, `local` (the registry's aggregates, policies and
-/// projectors the host did not register), each by its component's name
+/// registered in process, `local` (the registry's aggregates, policies,
+/// projectors and reactors the host did not register), each by its component's name
 /// (decision 14.87) and kind: a listed
 /// one registered of no such kind and name is [`HostError::NotRegistered`]
 /// (an upcaster's `upcasts` no aggregate registered at all,
 /// [`HostError::UpcastsUnregistered`]), in the config's order; then one
 /// registered that no in-process `component` entry of its kind lists is
 /// [`HostError::NotListed`], aggregates first, then policies, then
-/// projectors.
+/// projectors: a reactor may go unlisted.
 fn listed(
     config: &HostConfig,
     languages: &Languages,
@@ -320,6 +323,7 @@ fn listed(
             Kind::Aggregate => local.aggregates.contains(&component.name),
             Kind::Policy => local.policies.contains(&component.name),
             Kind::Projector => local.projectors.contains(&component.name),
+            Kind::Reactor => local.reactors.contains(&component.name),
             Kind::Upcaster => upcasts_registered(component, catalog)?,
         };
         if !registered {

@@ -1,14 +1,13 @@
 //! The SQLite store's runtime state (migrations 0013, 0020 and
 //! 0024, table `runtime_state`) held to angzarr-ports' runtime store suite, in memory
 //! and on a file, two handles on one file included; then what is
-//! particular to a store on a file: a suspension kept across a reopen, the
-//! rows as stored, and a stored root of the wrong length, or an edition of
-//! no root, refused.
+//! particular to a store on a file: a suspension kept across a reopen, and the
+//! rows as stored. Damaged rows are `rows.test.rs`'s.
 
 use std::path::Path;
 
 use angzarr_ports::contract::{at, main_stream};
-use angzarr_ports::{EventStore, RuntimeStore, StoreError, StreamRef, Suspended, Suspension, Uuid};
+use angzarr_ports::{EventStore, RuntimeStore, StreamRef, Suspended, Suspension, Uuid};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use sqlx::{ConnectOptions, Connection};
 
@@ -182,56 +181,4 @@ async fn a_suspension_is_a_runtime_state_row_and_no_event() {
     assert_eq!(events, 0, "never an event");
     conn.close().await.unwrap();
     assert!(store.covers("order").await.unwrap().is_empty());
-}
-
-/// Why: a root that is neither none nor sixteen bytes is damage, and so is
-/// an edition of the whole aggregate, which no suspension holds: neither is
-/// a suspension of some other scope, so each is refused as the store's
-/// other stored roots are, never read as the whole aggregate.
-#[tokio::test]
-async fn a_stored_scope_that_is_no_suspensions_is_refused() {
-    for (edition, root) in [("", vec![1, 2]), ("what-if", Vec::new())] {
-        let path = database();
-        let store = open(&path).await.unwrap();
-        let mut conn = raw(&path).await;
-        sqlx::query(
-            "INSERT INTO runtime_state (kind, domain, edition, root, component) \
-             VALUES ('suspension', 'order', ?, ?, 'summary')",
-        )
-        .bind(edition)
-        .bind(root)
-        .execute(&mut conn)
-        .await
-        .unwrap();
-        conn.close().await.unwrap();
-        let read = store.suspensions("summary").await;
-        assert!(
-            matches!(
-                read,
-                Err(StoreError::Damaged { ref cause }) if cause.code.ends_with("bad-root")
-            ),
-            "{read:?}"
-        );
-    }
-}
-
-/// Why: when a suspension began is told to an operator; one that does not
-/// decode is damage, never told as the epoch.
-#[tokio::test]
-async fn a_stored_instant_that_does_not_decode_is_refused() {
-    let path = database();
-    let store = open(&path).await.unwrap();
-    let whole = Suspension::of_handler("summary");
-    store.suspend(&since(whole)).await.unwrap();
-    let mut conn = raw(&path).await;
-    sqlx::query("UPDATE runtime_state SET since = x'ff'")
-        .execute(&mut conn)
-        .await
-        .unwrap();
-    conn.close().await.unwrap();
-    let read = store.suspensions("summary").await;
-    assert!(
-        matches!(read, Err(StoreError::Damaged { ref cause }) if cause.code.ends_with("undecodable")),
-        "{read:?}"
-    );
 }

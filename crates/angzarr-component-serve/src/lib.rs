@@ -45,9 +45,10 @@ use angzarr_proto_component::v1::command_handler_service_server::CommandHandlerS
 use angzarr_proto_component::v1::component_service_server::ComponentServiceServer;
 use angzarr_proto_component::v1::policy_service_server::PolicyServiceServer;
 use angzarr_proto_component::v1::projector_service_server::ProjectorServiceServer;
+use angzarr_proto_component::v1::reactor_service_server::ReactorServiceServer;
 use angzarr_proto_component::v1::{
     command_handler_service_grpc, component_service_grpc, policy_service_grpc,
-    projector_service_grpc,
+    projector_service_grpc, reactor_service_grpc,
 };
 use coded_diagnostic::Diagnostic;
 
@@ -73,7 +74,7 @@ impl Component {
     /// # Errors
     ///
     /// What the registry refuses it for ([`ServeError::Refused`]); none, several,
-    /// a reactor, an ingester, or an aggregate with an upcaster
+    /// an ingester, or an aggregate with an upcaster
     /// ([`ServeError::NotOneComponent`]).
     pub fn registered(
         register: impl FnOnce(&mut Registry) -> Result<(), Misconfigured>,
@@ -132,6 +133,9 @@ impl Component {
             )),
             Logic::Projector(service) => server.add_service(ProjectorServiceServer::new(
                 projector_service_grpc::Server(service),
+            )),
+            Logic::Reactor(service) => server.add_service(ReactorServiceServer::new(
+                reactor_service_grpc::Server(service),
             )),
         };
         let running = server.listen(listener).bind().await;

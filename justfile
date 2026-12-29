@@ -146,7 +146,7 @@ _lint:
     cargo clippy "${terse[@]}" -p angzarr-bus-rabbitmq --all-targets --features server -- -D warnings
     cargo clippy "${terse[@]}" -p angzarr-embedded-conformance --all-targets --features rabbitmq -- -D warnings
     # angzarr-coordinator-app's (`just test-coordinator`, `just deploy::slice-test`).
-    cargo clippy "${terse[@]}" -p angzarr-coordinator-app --all-targets --features server,cluster -- -D warnings
+    cargo clippy "${terse[@]}" -p angzarr-coordinator-app --all-targets --features "server,cluster${GATE_FEATURES:+,purge}" -- -D warnings
     if [ -z "${GATE_FEATURES:-}" ]; then
         scripts/plain-lint.sh
     fi
@@ -299,7 +299,7 @@ test-rabbitmq: (_require-nextest "test-rabbitmq")
     @just _run test-rabbitmq angzarr-bus-rabbitmq tests scripts/test-rabbitmq.sh
 
 # The coordinator program as it is deployed (angzarr-coordinator-app's tests/it): the
-# example shop's four programs, a coordinator beside each, over nats-server and over
+# example shop's programs, a coordinator beside each, over nats-server and over
 # RabbitMQ; its programs and brokers killed, and stopped under load. Postgres and
 # RabbitMQ are in containers. CONTAINER_ENGINE picks podman (the default) or docker.
 # Its `server` feature gates them, so that `test` needs no container engine.

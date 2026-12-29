@@ -1,10 +1,10 @@
-use angzarr_embedded_host::TokioTime;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use tonic_health::pb::HealthCheckRequest;
 
 use super::*;
+use crate::TokioTime;
 
 /// Why: a machine that is gone does not refuse a connection, it says nothing, and the
 /// system waits for it for two minutes and more: a handler would hang as long on one
@@ -33,11 +33,10 @@ async fn a_machine_that_vanishes_during_a_call_is_noticed_in_a_minute() {
         std::future::pending::<()>().await;
         drop(connection);
     });
-    let told = BTreeMap::from([(
-        crate::settings::name::COORDINATOR_ADDRESS.to_string(),
-        format!("http://{at}/{{aggregate}}"),
-    )]);
-    let (addresses, _) = Addresses::told(&told);
+    let addresses = move |aggregate: &str| {
+        let address = format!("http://{at}/{aggregate}");
+        Endpoint::from_shared(address).ok()
+    };
     let elsewhere = Elsewhere::at(addresses, Arc::new(TokioTime::new()));
     let channel = elsewhere.channel("stock").expect("an address");
     let mut client = tonic_health::pb::health_client::HealthClient::new(channel);
@@ -48,4 +47,31 @@ async fn a_machine_that_vanishes_during_a_call_is_noticed_in_a_minute() {
     let cut_off = tokio::time::timeout(Duration::from_secs(61), call).await;
     let cut_off = cut_off.expect("noticed").expect("ran");
     cut_off.expect_err("nothing answered");
+}
+
+/// Why: a stream of an aggregate that no address can be made of is nobody's to end or
+/// delete. Whoever asked is told which aggregate it is, and is not left to try again.
+#[tokio::test]
+async fn a_stream_of_an_aggregate_without_an_address_is_not_ended_or_deleted() {
+    let elsewhere = Elsewhere::at(|_: &str| None, Arc::new(TokioTime::new()));
+    let stream = Some(Cover {
+        aggregate: "sto ck".to_string(),
+        ..Default::default()
+    });
+    let within = Deadline::within(Duration::from_secs(5));
+    let delete = DeleteStreamRequest {
+        stream: stream.clone(),
+        ..Default::default()
+    };
+    let end = EndStreamRequest {
+        stream,
+        ..Default::default()
+    };
+    let deleted = elsewhere.delete_stream(&delete, within).await;
+    let ended = elsewhere.end_stream(&end, within).await;
+    let unknown = coded(&KernelError::Malformed(Malformed::UnknownAggregate {
+        aggregate: "sto ck".to_string(),
+    }));
+    assert_eq!(deleted.expect_err("nobody's"), unknown);
+    assert_eq!(ended.expect_err("nobody's"), unknown);
 }

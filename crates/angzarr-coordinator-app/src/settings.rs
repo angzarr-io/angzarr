@@ -16,6 +16,7 @@
 //! | `ANGZARR_STORE_CONNECTIONS` | The most connections to the database | 10 |
 //! | `ANGZARR_LOGIC_WITHIN` | How long a call of the business process may take | `30s` |
 //! | `ANGZARR_STOP_WITHIN` | How long a stop waits for what is under way | `20s` |
+//! | `ANGZARR_HANDLE_FROM` | From when on a policy or a reactor handles what is recorded: a fixed date and time, as `2027-01-01T00:00:00Z`, the same at every start. A projector and an aggregate take none | the whole history, with a reactor's acts |
 //! | `ANGZARR_LOG` | The least that is logged: `error`, `warn`, `info`, `debug` or `trace` | `info` |
 //!
 //! **OpenTelemetry is built in, and on by default:** give the address of a collector in
@@ -23,6 +24,11 @@
 //! are sent there under the component's name, by the standard's own variables, which
 //! angzarr-otel lists. Without the address nothing is sent; `OTEL_SDK_DISABLED=true` turns
 //! it off. One line at the start says where to.
+//!
+//! **`ANGZARR_HANDLE_FROM` is for a policy or a reactor that is added to an application
+//! with a history.** Without it the new one handles each stream from its first event on: a
+//! reactor that mails receipts mails every old one. Set it before it first runs
+//! (`AppBuilder::component_handles_from` says what a later date does).
 //!
 //! A variable that is set to nothing counts as not set. In an address, whatever has a
 //! meaning there is written by its code, such as `%2F` for a `/` in a password. No
@@ -34,7 +40,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use angzarr_embedded_host::Place;
-use angzarr_proto::time::{SignedDuration, TimeLimit};
+use angzarr_proto::time::{SignedDuration, TimeLimit, Timestamp};
 use angzarr_store_postgres::sqlx::postgres::PgConnectOptions;
 use lapin::uri::AMQPUri;
 use tonic::transport::Endpoint;
@@ -56,6 +62,7 @@ pub mod name {
     pub const STORE_CONNECTIONS: &str = "ANGZARR_STORE_CONNECTIONS";
     pub const LOGIC_WITHIN: &str = "ANGZARR_LOGIC_WITHIN";
     pub const STOP_WITHIN: &str = "ANGZARR_STOP_WITHIN";
+    pub const HANDLE_FROM: &str = "ANGZARR_HANDLE_FROM";
     pub const LOG: &str = "ANGZARR_LOG";
 }
 
@@ -71,6 +78,9 @@ pub struct Settings {
     pub drained: SocketAddr,
     pub logic_within: Duration,
     pub stop_within: Duration,
+    /// From when on a policy or a reactor handles what is recorded, if not from the
+    /// first event on.
+    pub handle_from: Option<Timestamp>,
 }
 
 /// The database, and how many connections to it.
@@ -123,6 +133,16 @@ impl Reading<'_> {
         }
         found
     }
+
+    /// `variable`, which may be left unset, as `read` has it.
+    fn if_set<T>(
+        &mut self,
+        asked: (&'static str, Asked),
+        read: impl FnOnce(&str) -> Option<T>,
+    ) -> Option<T> {
+        self.set(asked.0)?;
+        self.one(asked, None, read)
+    }
 }
 
 impl Settings {
@@ -151,6 +171,8 @@ impl Settings {
         let mut time = |variable, default| from.one((variable, Asked::Time), Some(default), time);
         let logic_within = time(name::LOGIC_WITHIN, "30s");
         let stop_within = time(name::STOP_WITHIN, "20s");
+        let instant = (name::HANDLE_FROM, Asked::Instant);
+        let handle_from = from.if_set(instant, |value| value.parse().ok());
         // The log is there before the settings are ([`log_level`]).
         from.one((name::LOG, Asked::LogLevel), Some("info"), level);
         let all = (|| {
@@ -164,6 +186,7 @@ impl Settings {
                 drained: drained?,
                 logic_within: logic_within?,
                 stop_within: stop_within?,
+                handle_from,
             })
         })();
         match all {

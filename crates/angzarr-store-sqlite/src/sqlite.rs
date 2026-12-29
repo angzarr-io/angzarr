@@ -29,7 +29,7 @@ use angzarr_ports::angzarr_proto::v1::{Cover, EventMeta, EventPage, Snapshot};
 use angzarr_ports::angzarr_proto::wire::WireVersion;
 use angzarr_ports::migrate::latest;
 use angzarr_ports::{
-    Begun, Cause, ChangeToken, CommitNotify, CommitSignal, CommitWait, DeadLetterStore, EventStore,
+    Begun, ChangeToken, CommitNotify, CommitSignal, CommitWait, DeadLetterStore, EventStore,
     Export, ExportRow, Follower, Head, Import, ImportRow, Imported, Letter, LetterId, ListStreams,
     PositionKey, PositionStore, Processed, ReadStore, ReadUnit, ReadUntilTime, RuntimeStore,
     SignedDuration, Slice, SnapshotStore, Start, StoreError, StreamRef, Suspended, Suspension,
@@ -45,8 +45,7 @@ use sqlx_core::transaction::TransactionManager;
 
 use crate::connections::{Held, SqliteConnections};
 use crate::error::{
-    another_store, bad_column, bad_identity, bad_root, damaged, no_data_version, unasked,
-    unavailable, undecodable, Damage, Driven, SqlError,
+    another_store, damaged, no_data_version, unasked, unavailable, Damage, Driven, SqlError,
 };
 use crate::returns::{HandOver, Taken};
 use crate::schema::Events;
@@ -81,22 +80,6 @@ impl Dialect for SqliteDialect {
 
     fn unbuildable(error: sea_query::error::Error) -> StoreError {
         unavailable(error)
-    }
-
-    fn bad_root(length: usize) -> StoreError {
-        bad_root(length)
-    }
-
-    fn bad_identity(length: Option<usize>) -> StoreError {
-        length.map_or_else(no_data_version, bad_identity)
-    }
-
-    fn undecodable(detail: String) -> Cause {
-        undecodable(detail)
-    }
-
-    fn bad_column(column: &str) -> Cause {
-        bad_column(column)
     }
 }
 
@@ -346,12 +329,7 @@ impl Conn {
         let row = rows.first().ok_or_else(no_data_version)?;
         let applied: Option<i64> = row.try_get(0).map_err(unavailable)?;
         let wire: Option<i64> = row.try_get(1).map_err(unavailable)?;
-        let newer =
-            |found: Option<i64>, known: u64| found.is_some_and(|n| n.unsigned_abs() > known);
-        match newer(applied, self.latest) || newer(wire, u64::from(WireVersion::CURRENT.0)) {
-            true => Err(StoreError::FormatChanged),
-            false => Ok(()),
-        }
+        angzarr_store_sql::format::unchanged(applied, wire, self.latest)
     }
 
     /// The identity of the file the store's own connections reach, read on
@@ -1311,8 +1289,8 @@ mod tests;
 mod reads_engine_tests;
 
 #[cfg(test)]
-#[path = "contiguity.test.rs"]
-mod contiguity_tests;
+#[path = "rows.test.rs"]
+mod rows_tests;
 
 #[cfg(test)]
 #[path = "concurrency.test.rs"]
