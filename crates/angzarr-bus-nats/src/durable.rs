@@ -170,11 +170,23 @@ impl Feed for DurableFeed {
         let kind = match answer {
             Answer::Done => AckKind::Ack,
             Answer::Again(after) => AckKind::Nak(Some(TimeLimit::from(after).into())),
+            Answer::Left => AckKind::Nak(None),
         };
         let acker = Arc::clone(&ticket.acker);
         // Said to be worked on after this, it would come again too late.
         drop(ticket);
         self.say(&acker, kind).await
+    }
+
+    /// What the server sent and the hub has not taken would wait for the consumer's
+    /// [`AckWait`](crate::Settings::ack_wait) with nobody. The server is done with what it
+    /// was asked for within a second.
+    async fn leave(&self) -> Result<(), NatsError> {
+        for message in self.pulls.lock().await.rest().await {
+            let (_, acker) = message.split();
+            self.say(&acker, AckKind::Nak(None)).await?;
+        }
+        Ok(())
     }
 
     /// JetStream gives a message that has no answer within its consumer's

@@ -335,6 +335,41 @@ pub async fn only_a_message_that_is_done_is_forgotten(broker: impl Broker) {
     assert_eq!(again, [1, 2]);
 }
 
+/// Why: a release replaces every copy while events come. What the one that leaves has not
+/// begun failed nowhere, and is another copy's once that one is gone, with no delay as of
+/// an event that did. What it had begun is done, and does not come again.
+pub async fn what_a_copy_leaves_is_anothers_with_no_delay(broker: impl Broker) {
+    let broker = made(broker, LONG).await;
+    const EACH: u64 = 5;
+    let copy = copy(&broker, Prefetch::default()).await;
+    let mut taken = Vec::new();
+    for sequence in 0..EACH {
+        broker.publish(&ledger(1), &event(sequence)).await;
+        taken.push(soon(&broker, "each event", told(&copy)).await);
+    }
+    // These it has asked for, and does not take.
+    for sequence in EACH..2 * EACH {
+        broker.publish(&ledger(1), &event(sequence)).await;
+    }
+    copy.feed.leave().await.expect("the feed is sound");
+    let (_, _, begun) = taken.remove(0);
+    for (_, _, ticket) in taken {
+        copy.answer(ticket, Answer::Left).await;
+    }
+    copy.answer(begun, Answer::Done).await;
+    drop(copy);
+
+    let next = self::copy(&broker, Prefetch::default()).await;
+    let mut left = Vec::new();
+    for _ in 1..2 * EACH {
+        let (_, page, ticket) = soon(&broker, "what the other left", told(&next)).await;
+        left.push(page.plain_sequence());
+        next.answer(ticket, Answer::Done).await;
+    }
+    left.sort_unstable();
+    assert_eq!(left, (1..2 * EACH).collect::<Vec<_>>());
+}
+
 /// Why (ruling 607): the copies of a handler compete for its events. Were each
 /// brought all of them, every event would be handled as often as there are copies,
 /// and more of them would be no faster.
@@ -535,6 +570,7 @@ macro_rules! bus_contract {
             a_message_asked_for_again_comes_with_its_event_and_no_sooner,
             a_message_brings_the_trace_it_was_sent_with_each_time,
             only_a_message_that_is_done_is_forgotten,
+            what_a_copy_leaves_is_anothers_with_no_delay,
             two_copies_share_the_messages,
             what_a_copy_holds_is_given_to_no_other,
             a_copy_that_comes_later_is_given_the_backlog_past_the_firsts_prefetch,

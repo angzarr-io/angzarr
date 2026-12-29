@@ -29,9 +29,10 @@
 //! turn ended says which are done; a turn that handled nothing sends all of them
 //! back ([`Roots::end`]). After such a turn it remembers when the next try is due: a
 //! message that comes sooner is given back at once, and keeps no place among those that
-//! its feed may hold ([`Roots::pause`]).
+//! its feed may hold ([`Roots::pause`]). Once this copy leaves its broker, the messages of
+//! no stream are kept but of one that an instance has ([`Roots::leave`]).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -135,6 +136,9 @@ pub(super) struct Roots<T> {
     pauses: HashMap<StreamKey, Pause>,
     /// A broker brings the events ([`Roots::is_a_brokers`]).
     brokered: bool,
+    /// None is taken of the broker any more ([`Roots::leave`]): the streams whose
+    /// messages went back to it.
+    left: Option<HashSet<StreamKey>>,
 }
 
 impl<T> Roots<T> {
@@ -146,6 +150,7 @@ impl<T> Roots<T> {
             unseen: HashMap::new(),
             pauses: HashMap::new(),
             brokered: false,
+            left: None,
         }
     }
 
@@ -351,6 +356,45 @@ impl<T> Roots<T> {
             .entry(head)
             .or_default()
             .push(ticket);
+    }
+
+    /// This copy takes no message any more, and begins with none that waits: the
+    /// tickets of those, for another copy.
+    pub(super) fn leave(&mut self) -> Vec<T> {
+        self.left.get_or_insert_default();
+        let streams: Vec<StreamKey> = self.roots.keys().cloned().collect();
+        streams
+            .iter()
+            .flat_map(|stream| self.unbegun(stream))
+            .collect()
+    }
+
+    /// Whether this copy leaves its broker ([`Roots::leave`]).
+    pub(super) fn leaves(&self) -> bool {
+        self.left.is_some()
+    }
+
+    /// Whether what `stream` is owed went back to the broker, which brings all of it to
+    /// another copy.
+    pub(super) fn has_left(&self, stream: &StreamKey) -> bool {
+        (self.left.as_ref()).is_some_and(|left| left.contains(stream))
+    }
+
+    /// If this copy leaves and no instance has `stream`: the tickets that wait there, and
+    /// the stream is left with them.
+    pub(super) fn unbegun(&mut self, stream: &StreamKey) -> Vec<T> {
+        let waits = |root: &Root<T>| !root.running && !root.tickets.is_empty();
+        let waits = self.roots.get(stream).is_some_and(waits);
+        let Some(left) = self.left.as_mut().filter(|_| waits) else {
+            return Vec::new();
+        };
+        left.insert(stream.clone());
+        self.passed(stream, u64::MAX);
+        let root = self.root(stream);
+        root.causes = Causes::default();
+        let tickets = std::mem::take(&mut root.tickets);
+        self.settle(stream);
+        tickets.into_values().flatten().collect()
     }
 
     /// Whether a broker's message of `stream`, which has events up to `head`, is given

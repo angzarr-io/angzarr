@@ -16,6 +16,7 @@ use angzarr_proto::v1::Cover;
 use super::fixture::{key, ledger, Broker, Disk, Does, World, LATER, UNREAD};
 use super::{Answer, Brought, Feed, Notice};
 use crate::component::local_pool::locked;
+use crate::component::Deadline;
 
 const SECOND: Duration = Duration::from_secs(1);
 
@@ -236,6 +237,79 @@ fn a_message_that_comes_while_an_event_is_given_up_is_asked_for_again() {
     world.run();
     assert_eq!(broker.answers(), [(0, LATER), (2, LATER), (1, LATER)]);
     assert_eq!(world.ledger.books_of(1), [[0]], "one round of tries");
+}
+
+/// Why: a broker that always has more would never let a copy that is to stop be done. It
+/// takes no more, gives back what waits for another copy to have at once, and is not held
+/// up by it; what its handler is at is finished, and the rest of that stream goes back only
+/// then, or another copy would find the first event missing and begin it as well.
+#[test]
+fn a_copy_that_leaves_finishes_what_it_is_at_and_gives_the_rest_back() {
+    let mut world = World::one_a_call();
+    let broker = Broker::new(&world.disk);
+    let hub = world.start_fed(1);
+    let attached = world.attach(&hub, &broker);
+    let gate = world.ledger.waits_on(1);
+    published(&world, &broker, 1, 2);
+    world.run();
+    published(&world, &broker, 2, 2);
+    world.run();
+    assert_eq!(world.ledger.books(), [(ledger(1), vec![0])], "at the first");
+
+    hub.leave();
+    published(&world, &broker, 3, 1);
+    world.run();
+    assert_eq!(broker.answers(), [(2, Answer::Left), (3, Answer::Left)]);
+    assert_eq!(broker.untaken(), 1);
+    drop(gate);
+    world.run();
+    let answers = broker.answers();
+    assert_eq!(answers[2..], [(0, Answer::Done), (1, Answer::Left)]);
+    assert_eq!(
+        world.ledger.books(),
+        [(ledger(1), vec![0])],
+        "and nothing else"
+    );
+    assert!(attached.take().is_some(), "its connection is let go");
+}
+
+/// Why: a stop goes on with what no broker has: nobody else would hand it. So an event
+/// that a commit tells of is handled, and what its caller waits for.
+#[test]
+fn a_copy_that_leaves_its_broker_goes_on_with_what_the_store_tells_of() {
+    let mut world = World::new();
+    let broker = Broker::new(&world.disk);
+    let hub = world.start_fed(1);
+    let _attached = world.attach(&hub, &broker);
+    hub.leave();
+    world.disk.commit(1, 1);
+    let called = world
+        .pool
+        .spawn_watched(hub.call(&key(1), 1, Deadline::NONE));
+    world.run();
+    drop(called);
+    assert_eq!(world.disk.position(1), 1);
+}
+
+/// Why: a step that a stop cuts off has saved nothing, and its event waits at the broker
+/// for an answer. Another copy is there, and it need not wait until the broker asks itself
+/// what became of the first.
+#[test]
+fn an_event_that_a_stop_cuts_off_goes_back_at_once() {
+    let mut world = World::new();
+    let broker = Broker::new(&world.disk);
+    let hub = world.start_fed(1);
+    let _attached = world.attach(&hub, &broker);
+    let _gate = world.ledger.waits_on(1);
+    published(&world, &broker, 1, 1);
+    world.run();
+    hub.leave();
+    world.run();
+    assert_eq!(broker.answers(), [], "it is at it");
+    hub.cut().fire();
+    let _stopped = world.pool.spawn_watched(hub.stop());
+    world.run();
+    assert_eq!(broker.answers(), [(0, Answer::Left)]);
 }
 
 /// Why: the review's third finding. A message comes as a step ends: after the

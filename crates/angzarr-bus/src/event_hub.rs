@@ -142,8 +142,9 @@
 //! # A stop
 //!
 //! [`Hub::stop`] ends the handler: the steps that run finish, and no other
-//! begins. Nothing is written for what is left. Its messages go unanswered, so
-//! their feed brings them again, to another copy if there is one.
+//! begins. Nothing is written for what is left. A broker's messages go back to it first
+//! ([`Hub::leave`]), those that no step has begun: they are another copy's at once, if
+//! there is one, and a host that gives the handler time to finish is not brought more.
 //!
 //! [competing consumers]: https://github.com/angzarr-io/angzarr/blob/main/docs/prior-art.md#competing-consumers
 //! [`component`]: crate::component
@@ -494,6 +495,7 @@ where
     };
     let step = Arc::new(reader);
     let (stop, stopped) = crate::stop();
+    let (leave, left) = crate::stop();
     Hub {
         running: component::start(name, step, parts.commits, limits, spawn, Arc::clone(&time)),
         handler: parts.handler,
@@ -503,6 +505,8 @@ where
         time,
         feeds: LetGo(stop),
         stopped,
+        brokers: LetGo(leave),
+        left,
     }
 }
 
@@ -518,6 +522,9 @@ pub struct Hub<H: Handler> {
     feeds: LetGo,
     /// What each attachment takes messages until.
     stopped: crate::Stop,
+    /// The same of a broker's attachments, which end sooner ([`Hub::leave`]).
+    brokers: LetGo,
+    left: crate::Stop,
 }
 
 /// Fires its stop when it is dropped.
@@ -670,9 +677,13 @@ impl<H: Handler> Hub<H> {
         &self,
         feed: F,
     ) -> impl Future<Output = Result<(), F::Error>> + MaybeSend + 'static {
-        if feed.is_a_brokers() {
-            self.is_a_brokers();
-        }
+        let stop = match feed.is_a_brokers() {
+            true => {
+                self.is_a_brokers();
+                self.left.clone()
+            }
+            false => self.stopped.clone(),
+        };
         let taker = Taker {
             handler: Arc::clone(&self.handler),
             positions: Arc::clone(&self.positions),
@@ -681,7 +692,21 @@ impl<H: Handler> Hub<H> {
             retry: self.retry,
             time: Arc::clone(&self.time),
         };
-        attached(feed, taker, self.stopped.clone())
+        attached(feed, taker, stop)
+    }
+
+    /// Take nothing of a broker any more, the feeds attached later included, and leave to
+    /// the handler's other copies what no step has begun: its messages go back at once
+    /// ([`Answer::Left`]), and it is not handed here. What a step has begun is answered as
+    /// ever, and each attachment ends once all of it is. The hub goes on with everything
+    /// else: what the store's commits and callers bring, and a stream that is held.
+    ///
+    /// For a host that is to stop, before it waits for what is under way: a broker that
+    /// always has more would never let it be done.
+    pub fn leave(&self) {
+        self.brokers.0.fire();
+        let left = locked(&self.mail).leave();
+        (left.into_iter()).for_each(|ticket| ticket.give(Answer::Left));
     }
 
     /// What cuts off the steps that run, for a host whose time for the stop is
@@ -693,6 +718,7 @@ impl<H: Handler> Hub<H> {
     /// Stop the handler: from this call on no message is taken; a step that
     /// runs finishes, and no other begins. The future ends with the tasks.
     pub fn stop(self) -> impl Future<Output = ()> + MaybeSend + 'static {
+        self.leave();
         let Hub { running, feeds, .. } = self;
         drop(feeds);
         let stopped = running.stop();

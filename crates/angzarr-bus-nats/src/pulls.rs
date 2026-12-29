@@ -20,8 +20,9 @@ use futures_util::StreamExt as _;
 use crate::durable::Held;
 
 /// How long the server keeps a request that it has too little for. One is always there,
-/// so that the server sees that the consumer is in use.
-const STANDS: Duration = Duration::from_secs(5);
+/// so that the server sees that the consumer is in use. A feed that is let go waits for the
+/// end of the last one ([`Pulls::rest`]).
+const STANDS: Duration = Duration::from_secs(1);
 
 /// How often a feed that is brought nothing looks whether its connection is a new one:
 /// the server of the new one knows nothing of what was asked over the old.
@@ -77,34 +78,61 @@ impl Pulls {
     /// error is why there will be no more: the client's own words.
     pub(crate) async fn next(&mut self, held: &Held) -> Result<jetstream::Message, String> {
         loop {
-            match &mut self.asked {
-                Asked::Nothing => {
-                    let room = held.room(self.prefetch).await;
-                    self.connects = self.connects();
-                    self.asked = Asked::Asking(Box::pin(ask(self.consumer.clone(), room)));
-                }
-                Asked::Asking(asking) => {
-                    let asked = asking.await;
-                    self.asked = Asked::Nothing;
-                    let batch = asked.map_err(|error| error.to_string())?;
-                    self.asked = Asked::Open(Box::new(batch));
-                }
-                Asked::Open(batch) => {
-                    let brought = match select(batch.next(), self.time.sleep(LOOKS)).await {
-                        Either::Left((brought, _)) => Some(brought),
-                        Either::Right(_) => None,
-                    };
-                    match brought {
-                        Some(Some(Ok(message))) => return Ok(message),
-                        Some(ended) => {
-                            self.asked = Asked::Nothing;
-                            ended.map_or(Ok(()), |last| goes_on(last.map(drop)))?;
-                        }
-                        None => self.look(),
+            if let Asked::Nothing = self.asked {
+                let room = held.room(self.prefetch).await;
+                self.connects = self.connects();
+                self.asked = Asked::Asking(Box::pin(ask(self.consumer.clone(), room)));
+            }
+            if let Some(message) = self.asked().await? {
+                return Ok(message);
+            }
+        }
+    }
+
+    /// The messages of the last request that nobody has taken, once the server is done
+    /// with it; and no other is made. Let go of before, it could be sent one more, which
+    /// would wait for its answer with nobody. A server that does not say so by then is out
+    /// of reach.
+    pub(crate) async fn rest(&mut self) -> Vec<jetstream::Message> {
+        let mut rest = Vec::new();
+        let time = Arc::clone(&self.time);
+        let mut waited = time.sleep(STANDS * 2);
+        while !matches!(self.asked, Asked::Nothing) {
+            match select(Box::pin(self.asked()), &mut waited).await {
+                Either::Left((Ok(brought), _)) => rest.extend(brought),
+                Either::Left((Err(_), _)) | Either::Right(_) => break,
+            }
+        }
+        self.asked = Asked::Nothing;
+        rest
+    }
+
+    /// What the one request brings next; none, where that is no message.
+    async fn asked(&mut self) -> Result<Option<jetstream::Message>, String> {
+        match &mut self.asked {
+            Asked::Nothing => {}
+            Asked::Asking(asking) => {
+                let asked = asking.await;
+                self.asked = Asked::Nothing;
+                let batch = asked.map_err(|error| error.to_string())?;
+                self.asked = Asked::Open(Box::new(batch));
+            }
+            Asked::Open(batch) => {
+                let brought = match select(batch.next(), self.time.sleep(LOOKS)).await {
+                    Either::Left((brought, _)) => Some(brought),
+                    Either::Right(_) => None,
+                };
+                match brought {
+                    Some(Some(Ok(message))) => return Ok(Some(message)),
+                    Some(ended) => {
+                        self.asked = Asked::Nothing;
+                        ended.map_or(Ok(()), |last| goes_on(last.map(drop)))?;
                     }
+                    None => self.look(),
                 }
             }
         }
+        Ok(None)
     }
 }
 

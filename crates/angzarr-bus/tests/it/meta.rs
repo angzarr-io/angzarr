@@ -65,6 +65,10 @@ caught! {
         DoneIsKept: "in the order of its stream",
         HollowAgain: "a message carries its event",
     }
+    what_a_copy_leaves_is_anothers_with_no_delay {
+        LeftWaits: "never came: what the other left",
+        SentIsDone: "never came: what the other left",
+    }
     two_copies_share_the_messages {
         Broadcast: "each once",
         OneHasAll: "one copy has all",

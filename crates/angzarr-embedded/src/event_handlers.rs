@@ -21,9 +21,10 @@
 //! make: angzarr-embedded-host's `put_back_after` puts dead letters back by their
 //! age.
 //!
-//! **At a stop** what is pending is handed out for as long as the host allows
-//! ([`EventHandlers::shutdown`]). What is left keeps its position, and is
-//! handed when its stream is next heard of. Who waits for a handler then is
+//! **At a stop** nothing more is taken of a broker, and what it brought that no step has
+//! begun goes back, for another copy of the handler. What is pending otherwise is handed
+//! out for as long as the host allows ([`EventHandlers::shutdown`]). What is left keeps
+//! its position, and is handed when its stream is next heard of. Who waits for a handler then is
 //! answered that it is stopped, as its steps are cut off.
 
 use std::convert::Infallible;
@@ -87,6 +88,9 @@ pub(crate) trait Runs: MaybeSend + MaybeSync {
 
     /// [`Hub::attach`]; at its end at once, where it is stopped.
     fn attach(&self, feed: AnyFeed) -> BoxFuture<'static, Result<(), Cause>>;
+
+    /// [`Hub::leave`]. Again, it does nothing.
+    fn leave(&self);
 
     /// [`Hub::cut`], fired. Again, it does nothing.
     fn cut(&self);
@@ -209,6 +213,10 @@ impl<H: Runnable> Runs for Running<H> {
             Box::pin(on.hub.attach(feed))
         };
         self.hub(on, now(Ok(())))
+    }
+
+    fn leave(&self) {
+        self.hub(|on| on.hub.leave(), ());
     }
 
     fn cut(&self) {
@@ -434,7 +442,8 @@ impl EventHandlers {
         }
     }
 
-    /// Stop. What is pending is handed out, and what that leads to, for no
+    /// Stop. What a broker brought and no step has begun goes back to it first
+    /// ([`Hub::leave`]). What is pending is handed out, and what that leads to, for no
     /// longer than `within`; then the steps still running are cut off, which a
     /// step handed again makes good, its messages under the same ids. Nothing
     /// more is begun where `within` is zero. A step whose logic blocks its thread
@@ -444,12 +453,13 @@ impl EventHandlers {
     /// together.
     pub async fn shutdown(&self, within: impl Into<TimeLimit>) {
         let within = Duration::from(within.into());
+        self.disconnect.fire();
+        self.running.iter().for_each(|(_, runs)| runs.leave());
         if !within.is_zero() {
             first(Box::pin(self.quiet()), self.time.sleep(within)).await;
         }
         // Whatever ended the wait, what runs now had its time.
         self.running.iter().for_each(|(_, runs)| runs.cut());
-        self.disconnect.fire();
         for (_, runs) in &self.running {
             runs.stop().await;
         }

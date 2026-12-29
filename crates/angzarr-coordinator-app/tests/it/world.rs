@@ -260,6 +260,12 @@ impl World {
         Program::started(drain.args(["drain", &coordinator]), &Lines::default())
     }
 
+    /// How `component`'s coordinator ends that is told to stop, with nothing before it.
+    pub async fn terminate(&mut self, component: &str) -> std::process::ExitStatus {
+        let pair = self.pairs.remove(component).expect("it runs");
+        pair.coordinator.terminated().await
+    }
+
     /// `component`'s business process gone, and in its place, at its socket, what
     /// `register` registers, in this process.
     pub fn stand_in(

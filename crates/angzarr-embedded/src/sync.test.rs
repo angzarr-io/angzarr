@@ -807,6 +807,8 @@ impl Runs for Past {
         unreachable!("nothing feeds it")
     }
 
+    fn leave(&self) {}
+
     fn cut(&self) {}
 
     fn stop(&self) -> BoxFuture<'static, ()> {
@@ -982,6 +984,8 @@ impl Runs for AtWork {
         unreachable!("nothing feeds it")
     }
 
+    fn leave(&self) {}
+
     fn cut(&self) {}
 
     fn stop(&self) -> BoxFuture<'static, ()> {
@@ -1092,6 +1096,8 @@ impl Runs for GoesOn {
     fn attach(&self, _: AnyFeed) -> BoxFuture<'static, Result<(), coded_diagnostic::Report>> {
         unreachable!("nothing feeds it")
     }
+
+    fn leave(&self) {}
 
     fn cut(&self) {}
 

@@ -98,7 +98,7 @@ pub async fn run(settings: Settings) -> Result<(), Report> {
     };
     let ports = ports(&settings, &on, &attach).await?;
     let mut coordinator = None;
-    let ending = tokio::select! {
+    let mut ending = tokio::select! {
         biased;
         () = &mut terminated => Ending::Terminated,
         _ = drained.recv() => Ending::Drained,
@@ -111,7 +111,7 @@ pub async fn run(settings: Settings) -> Result<(), Report> {
     };
     let is_called = coordinator.as_ref().is_some_and(|on| on.is_called);
     if is_called && matches!(ending, Ending::Drained) {
-        still_called(&*on.time, &mut terminated).await;
+        ending = still_called(&*on.time, &mut terminated).await;
     }
     let within = settings.stop_within;
     stopped(
@@ -133,11 +133,12 @@ pub async fn run(settings: Settings) -> Result<(), Report> {
     }
 }
 
-/// The time in which calls may still come, or less if the program is told to stop.
-async fn still_called(time: &dyn Time, terminated: impl Future<Output = ()>) {
+/// How the program ends that is drained, after the time in which calls may still come:
+/// or before that, being told to stop, which is heard once.
+async fn still_called(time: &dyn Time, terminated: impl Future<Output = ()>) -> Ending {
     tokio::select! {
-        () = terminated => {}
-        () = time.sleep(STILL_CALLED) => {}
+        () = terminated => Ending::Terminated,
+        () = time.sleep(STILL_CALLED) => Ending::Drained,
     }
 }
 

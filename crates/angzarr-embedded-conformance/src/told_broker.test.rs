@@ -106,9 +106,13 @@ impl Feed for OneFeed {
     async fn answer(&self, (own, stream, at): Ticket, answer: Answer) -> Result<(), Report> {
         self.notes(match answer {
             Answer::Done => Said::Done(stream, at),
-            Answer::Again(_) => Said::Again(stream, at),
+            Answer::Again(_) | Answer::Left => Said::Again(stream, at),
         });
         self.feed.answer(own, answer).await
+    }
+
+    async fn leave(&self) -> Result<(), Report> {
+        self.feed.leave().await
     }
 
     async fn keep(&self) -> Result<Infallible, Report> {

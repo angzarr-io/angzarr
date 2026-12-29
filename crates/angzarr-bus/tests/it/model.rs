@@ -35,6 +35,8 @@ pub enum Flaw {
     /// What is asked for again comes at once, or never.
     TooSoon,
     NeverAgain,
+    /// What a copy leaves waits as if it had failed.
+    LeftWaits,
     /// What a copy had is forgotten once it was sent to it.
     SentIsDone,
     /// What is done comes again, or counts as with its copy.
@@ -356,6 +358,7 @@ impl Feed for Copy {
         let forgotten = match answer {
             Answer::Done => !has(Flaw::DoneIsKept) && !has(Flaw::DoneIsHeld),
             Answer::Again(_) => has(Flaw::NeverAgain),
+            Answer::Left => false,
         };
         if forgotten {
             state.messages.remove(&ticket);
@@ -365,6 +368,7 @@ impl Feed for Copy {
         }
         let after = match answer {
             Answer::Again(after) if !has(Flaw::TooSoon) => TimeLimit::from(after).into(),
+            Answer::Left if has(Flaw::LeftWaits) => Duration::from_secs(3600),
             _ => Duration::ZERO,
         };
         if let Some(message) = state.messages.get_mut(&ticket) {

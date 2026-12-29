@@ -81,6 +81,11 @@ pub enum Answer {
     /// that, where a broker's delay is not each message's own: RabbitMQ's is one for a
     /// whole queue, where a message is given back over AMQP 0.9.1.
     Again(SignedDuration),
+    /// This copy leaves and has not handled the event: it is another's as soon as the
+    /// broker can bring it there, with no delay as of one that failed. A driver may leave
+    /// the message unanswered, if that is what has it brought soonest once the feed is
+    /// dropped.
+    Left,
 }
 
 /// How many of a broker's messages one copy of a handler holds unanswered at most:
@@ -145,6 +150,15 @@ pub trait Feed: MaybeSend + MaybeSync {
         ticket: Self::Ticket,
         answer: Answer,
     ) -> impl Future<Output = Result<(), Self::Error>> + MaybeSend;
+
+    /// No more is taken ([`Feed::next`]), and none is to be brought: what is here already,
+    /// or on its way, goes back as [`Answer::Left`]. Run once, after the last `next` and
+    /// before the answers that follow it: a message given back earlier could be brought here
+    /// again. For a feed that asks its broker ahead of `next`; dropped, it asks for
+    /// nothing.
+    fn leave(&self) -> impl Future<Output = Result<(), Self::Error>> + MaybeSend {
+        std::future::ready(Ok(()))
+    }
 
     /// Keep the broker from giving another copy what this one has not answered: it
     /// works on it, or it waits for its turn. Run beside the other two for as long
@@ -232,6 +246,11 @@ impl<H: Handler> Taker<H> {
         }
         if let Some(due) = due {
             let mut mail = locked(&self.mail);
+            if mail.leaves() {
+                drop(mail);
+                due.give(Answer::Left);
+                return;
+            }
             match mail.pause(&stream, head, self.time.steady()) {
                 Some(Early { left, held }) => {
                     drop(mail);
@@ -284,14 +303,15 @@ where
     .await
 }
 
-/// `feed`'s messages given to `taker` until `stop`, and answered until the last
-/// turn has ended.
+/// `feed`'s messages given to `taker` until `stop`, and answered until the hub has none
+/// of them any more.
 async fn served<F: Feed, H: Handler>(feed: &F, taker: Taker<H>, stop: Stop) -> Result<(), F::Error>
 where
     F::Ticket: 'static,
 {
     let (answers, mut due) = mpsc::unbounded();
     taking(feed, taker, answers, &mut due, stop).await?;
+    feed.leave().await?;
     // It ends once the hub keeps no message any more, answered or not. What
     // was not the feed brings to the next start.
     while let Ok((ticket, answer)) = due.recv().await {

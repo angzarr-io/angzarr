@@ -61,6 +61,7 @@ trait DynFeed: MaybeSend + MaybeSync {
     fn is_a_brokers(&self) -> bool;
     fn next(&self) -> BoxFuture<'_, Result<Brought<AnyTicket>, Cause>>;
     fn answer(&self, ticket: AnyTicket, answer: Answer) -> BoxFuture<'_, Result<(), Cause>>;
+    fn leave(&self) -> BoxFuture<'_, Result<(), Cause>>;
     fn keep(&self) -> BoxFuture<'_, Result<Infallible, Cause>>;
 }
 
@@ -84,6 +85,10 @@ impl<F: Feed> DynFeed for F {
             let answered = Feed::answer(self, *own, answer).await;
             answered.map_err(|error| Cause::of(&error))
         })
+    }
+
+    fn leave(&self) -> BoxFuture<'_, Result<(), Cause>> {
+        Box::pin(async move { Feed::leave(self).await.map_err(|error| Cause::of(&error)) })
     }
 
     fn keep(&self) -> BoxFuture<'_, Result<Infallible, Cause>> {
@@ -122,6 +127,10 @@ impl Feed for AnyFeed {
 
     async fn answer(&self, ticket: AnyTicket, answer: Answer) -> Result<(), Cause> {
         self.0.answer(ticket, answer).await
+    }
+
+    async fn leave(&self) -> Result<(), Cause> {
+        self.0.leave().await
     }
 
     async fn keep(&self) -> Result<Infallible, Cause> {

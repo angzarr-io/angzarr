@@ -3,7 +3,7 @@
 //! this process, which handles nothing until it is let go.
 
 use std::process::Command;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use angzarr_component_serve_app::domain::{Bug, ProjectionContext, Reservations, StockReserved};
 use angzarr_component_serve_app::{
@@ -41,10 +41,18 @@ impl Reservations for Held {
     }
 }
 
-/// The shop called `name`, over NATS, with a [`Held`] for its projector: what that
-/// begins, and what lets it go.
+/// The shop called `name`, over NATS, as of [`held_over`].
 async fn held(name: &str) -> (World, mpsc::UnboundedReceiver<u32>, watch::Sender<bool>) {
-    let mut world = World::open(name, Broker::nats()).await;
+    held_over(name, Broker::nats()).await
+}
+
+/// The shop called `name`, over `broker`, with a [`Held`] for its projector: what that
+/// begins, and what lets it go.
+async fn held_over(
+    name: &str,
+    broker: Broker,
+) -> (World, mpsc::UnboundedReceiver<u32>, watch::Sender<bool>) {
+    let mut world = World::open(name, broker).await;
     let (begun, begins) = mpsc::unbounded_channel();
     let (go, free) = watch::channel(false);
     world.stand_in(PROJECTOR, |registry| {
@@ -73,6 +81,65 @@ async fn a_drain_lasts_until_what_is_under_way_is_done() {
     assert!(drain.ended().await.success());
     assert_eq!(health(at, "angzarr-liveness").await, None);
     begins.try_recv().expect_err("it was done once");
+}
+
+/// Why: under load there is always one more event. A pod that is to end, and takes it, ends
+/// only when its time is up, in the midst of one; and what it had in hand must not wait at
+/// the broker for over a minute with the next pod idle. It finishes the one that it is
+/// at, and the next pod has all the others at once.
+async fn a_drain_leaves_the_rest_to_the_next_pod(name: &str, broker: Broker) {
+    const ORDERS: u32 = 40;
+    let (mut world, mut begins, go) = held_over(name, broker).await;
+    for n in 1..=ORDERS / 2 {
+        world.callers.orders(n, "lamp", n).await;
+    }
+    let first = begins.recv().await.expect("it is at one");
+    let mut drain = world.drain(PROJECTOR);
+    for n in ORDERS / 2 + 1..=ORDERS {
+        world.callers.orders(n, "lamp", n).await;
+    }
+    assert!(drain.runs(), "it is at one still");
+    go.send(true).expect("held");
+    let asked = Instant::now();
+    assert!(drain.ended().await.success());
+    assert!(asked.elapsed() < Duration::from_secs(5), "it took more");
+    begins.try_recv().expect_err("it took more");
+
+    let ended = Instant::now();
+    world
+        .restart_coordinator(PROJECTOR, &Lines::default())
+        .await;
+    let mut all = vec![first];
+    while all.len() < ORDERS as usize {
+        let next = tokio::time::timeout(Duration::from_secs(20), begins.recv()).await;
+        all.push(next.expect("it waits at the broker").expect("it runs"));
+    }
+    println!("the next pod had them all after {:?}", ended.elapsed());
+    all.sort_unstable();
+    assert_eq!(all, (1..=ORDERS).collect::<Vec<_>>(), "each once");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn over_nats_a_drain_leaves_the_rest_to_the_next_pod() {
+    a_drain_leaves_the_rest_to_the_next_pod("leaves_nats", Broker::nats()).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn over_rabbitmq_a_drain_leaves_the_rest_to_the_next_pod() {
+    a_drain_leaves_the_rest_to_the_next_pod("leaves_rabbitmq", Broker::RabbitMq).await;
+}
+
+/// Why: whoever ends a pod may not wait for its hook. An aggregate that is told to stop
+/// while it is still called after a drain has ended well, and is not to be reported as a
+/// crash.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_aggregate_told_to_stop_in_the_midst_of_its_drain_ends_well() {
+    let mut world = World::open("midst", Broker::nats()).await;
+    let mut drain = world.drain("order");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert!(drain.runs(), "it is still called");
+    assert!(world.terminate("order").await.success());
+    assert!(drain.ended().await.success(), "nor does its hook wait on");
 }
 
 /// Why: a business process that hangs on one event would hang its coordinator's work on

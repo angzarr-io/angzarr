@@ -205,9 +205,13 @@ impl Feed for Connection {
         }
         let of = (self.consumer.clone(), ticket);
         let out = held.out.iter().position(|one| one == &of);
-        let Answer::Again(after) = answer else {
-            held.out.remove(out.expect("brought"));
-            return Ok(());
+        let after = match answer {
+            Answer::Again(after) => after,
+            Answer::Left => angzarr_ports::SignedDuration::ZERO,
+            Answer::Done => {
+                held.out.remove(out.expect("brought"));
+                return Ok(());
+            }
         };
         drop(held);
         let (broker, nth) = (self.broker.clone(), self.nth);
@@ -802,6 +806,43 @@ async fn a_stop_ends_the_connection_whether_it_stands_or_not() {
         tokio::time::sleep(HOUR).await;
         assert_eq!(broker.held().opened, usize::from(refuses == 0));
     }
+}
+
+/// Why: under load a broker always has more. A copy that took it all the same while it
+/// stops would work until its time is up, and then be cut off in the midst of an event.
+/// It finishes what it has begun, and all the rest is handled by the next copy, each
+/// event once.
+#[tokio::test(start_paused = true)]
+async fn a_stop_finishes_what_it_has_begun_and_leaves_the_rest_to_the_next_copy() {
+    const WITHIN: Duration = Duration::from_secs(20);
+    let broker = Broker::default();
+    let there = there(&broker);
+    let gate = Arc::new(Notify::new());
+    let leaves = here(&there, &broker, noting().working_until(&gate));
+    let next = here(&there, &broker, noting());
+    let (banks, live) = (there.started().await, leaves.started().await);
+    let records = async |values: std::ops::Range<u64>| {
+        for value in values {
+            there.records("bank", 3, value).await;
+        }
+        banks.quiet().await;
+        tokio::time::sleep(Duration::from_millis(1)).await;
+    };
+    records(0..50).await;
+    assert_eq!(leaves.asked(POLICY), [0], "at it, with the others in hand");
+    let asked = tokio::time::Instant::now();
+    let done = async {
+        records(50..100).await;
+        gate.notify_one();
+    };
+    tokio::join!(live.stops_within(WITHIN), done);
+    assert!(asked.elapsed() < WITHIN / 2, "it waits for no more");
+    assert_eq!(leaves.asked(POLICY), [0]);
+
+    let second = next.started_over(&leaves.store).await;
+    all_handled(&banks, &broker, &second).await;
+    assert_eq!(leaves.recorded("stock", 7), (0..100).collect::<Vec<_>>());
+    assert_eq!(next.asked(POLICY).len(), 99, "each of them once");
 }
 
 /// Why (ruling 684, [`Misconfigured::InputAggregateAbsent`]): a handler of an aggregate

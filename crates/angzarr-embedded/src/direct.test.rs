@@ -632,6 +632,11 @@ impl Live {
         self.handlers.shutdown(Duration::ZERO).await;
     }
 
+    /// Its host stops it, and gives what is under way `within` to be done.
+    pub(super) async fn stops_within(&self, within: Duration) {
+        self.handlers.shutdown(within).await;
+    }
+
     /// Everything the events led to is done, or is held for good: a wait that
     /// nothing ends fails the test.
     pub(super) async fn quiet(&self) {

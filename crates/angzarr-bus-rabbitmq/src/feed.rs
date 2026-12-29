@@ -107,8 +107,13 @@ impl Feed for RabbitFeed {
     /// ([`Settings::again_after`](crate::Settings::again_after)). An answer that the server
     /// does not hear has the message brought again, so it is no failure of the feed's; the
     /// loss of the connection is [`Feed::next`]'s to say.
+    ///
+    /// A message that a copy leaves ([`Answer::Left`]) has no answer either. Given back it
+    /// would wait for that delay, or come here again; unanswered, it is another copy's as
+    /// the feed is dropped, once what this one had begun is done.
     async fn answer(&self, Ticket(acker): Ticket, answer: Answer) -> Result<(), RabbitError> {
         drop(match answer {
+            Answer::Left => return Ok(()),
             Answer::Done => acker.ack(Default::default()).await,
             Answer::Again(_) => {
                 let requeue = BasicNackOptions {

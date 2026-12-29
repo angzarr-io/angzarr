@@ -211,6 +211,10 @@ impl<F: Feed> Feed for Counted<F> {
         self.feed.answer(ticket, answer).await
     }
 
+    async fn leave(&self) -> Result<(), F::Error> {
+        self.feed.leave().await
+    }
+
     async fn keep(&self) -> Result<Infallible, F::Error> {
         self.feed.keep().await
     }

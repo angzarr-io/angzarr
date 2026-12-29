@@ -99,18 +99,25 @@ struct Turn<'a> {
 
 impl Drop for Turn<'_> {
     fn drop(&mut self) {
-        let (answered, answer) = {
+        let (answered, left) = {
             let mut mail = locked(self.mail);
-            let Some(ended) = &self.ended else {
-                mail.dropped(self.stream);
-                return;
+            let answered = match &self.ended {
+                Some(ended) => {
+                    let later = TimeLimit::from(self.later).into();
+                    let answered = mail.end(self.stream, ended, self.time.steady(), later);
+                    Some((answered, ended.answer(self.later)))
+                }
+                None => {
+                    mail.dropped(self.stream);
+                    None
+                }
             };
-            let later = TimeLimit::from(self.later).into();
-            let answered = mail.end(self.stream, ended, self.time.steady(), later);
-            (answered, ended.answer(self.later))
+            (answered, mail.unbegun(self.stream))
         };
         // Outside the lock: a task is woken by each.
-        (answered.into_iter()).for_each(|ticket| ticket.give(answer));
+        for (tickets, answer) in answered.into_iter().chain([(left, Answer::Left)]) {
+            tickets.into_iter().for_each(|ticket| ticket.give(answer));
+        }
     }
 }
 
@@ -422,6 +429,15 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
         }
     }
 
+    /// [`begin`](Self::begin) for what `stream` is owed; none, where that is another
+    /// copy's by now.
+    fn begin_owed<'a>(&'a self, stream: &'a StreamKey) -> Option<Turn<'a>> {
+        let turn = self.begin(stream);
+        // Asked once it is begun: from then on it is not left.
+        let is_left = locked(&self.mail).has_left(stream);
+        (!is_left).then_some(turn)
+    }
+
     /// Turns of `stream` until what its `task` asks is handled, or one ends
     /// otherwise; an operator's is one turn.
     async fn through(&self, stream: &StreamKey, task: &Task) -> Stepped<H::Answer> {
@@ -468,7 +484,9 @@ impl<H: Handler, S: EventRead + 'static> Step for Reader<H, S> {
             let Ok(stream) = StreamKey::try_from(&behind.stream) else {
                 return Outcome::Parked;
             };
-            let mut turn = self.begin(&stream);
+            let Some(mut turn) = self.begin_owed(&stream) else {
+                return Outcome::Parked;
+            };
             let task = Task {
                 asked: None,
                 told: behind.head,

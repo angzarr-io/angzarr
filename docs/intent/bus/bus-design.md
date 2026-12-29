@@ -299,7 +299,8 @@ Between processes it is the same, and no broker is part of it.
 
 ## Stops and crashes
 
-**An orderly stop.** The bus works on for the time the platform allows, and then cuts off what still runs.
+**An orderly stop.** The bus takes nothing more of a broker, and gives back what no handler has begun, for the next copy to have at once; RabbitMQ
+passes it on when what this copy is at is done `[proposed]`. On everything else the bus works on for the time the platform allows, and then cuts off what still runs.
 
 **No list of what waits is saved, and nothing looks for it** at a start, a connection or a resume. What a stop or a crash cuts off is still in
 the store. It is given at its stream's next event, or when an operator has the handler brought up to date. The same holds for:
