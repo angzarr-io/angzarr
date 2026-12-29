@@ -37,8 +37,8 @@ use angzarr_bus::{Stop, StopHandle};
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::trace::{self, Traces};
 use angzarr_ports::{
-    Backoff, BoxFuture, DeadLetterStore, MaybeSend, MaybeSync, Purge, Spawn, Store, Time,
-    TimeLimit, Touched,
+    Backoff, BoxFuture, DeadLetterStore, EventRead, MaybeSend, MaybeSync, Purge, Spawn, Store,
+    Time, TimeLimit, Touched,
 };
 use angzarr_proto::v1::{reason_args, AngzarrReason};
 use angzarr_router::error::CodedError;
@@ -278,18 +278,25 @@ pub struct OnTasks<'a> {
 }
 
 /// What the hearers of one store are started with.
-struct Starting<'a, S> {
+struct Starting<'a> {
     kernel: &'a Kernel,
     on: &'a OnTasks<'a>,
     time: Arc<dyn Time>,
-    events: Arc<Events<Sources<Arc<S>>>>,
     hears: &'a Hears,
 }
 
-impl<S: Store + Purge + DeadLetterStore + 'static> Starting<'_, S> {
-    /// `handler` begun on a hub of its own. If a broker brings its events, it knows so
-    /// whether or not that can be reached yet.
-    fn handler(&self, handler: EventHandler<S>) -> (String, Arc<dyn Runs>) {
+impl Starting<'_> {
+    /// `handler` begun on a hub of its own, which reads in `events` what no message brings. If a
+    /// broker brings its events, it knows so whether or not that can be reached yet.
+    fn handler<S, R>(
+        &self,
+        handler: EventHandler<S>,
+        events: &Arc<Events<R>>,
+    ) -> (String, Arc<dyn Runs>)
+    where
+        S: Store + Purge + DeadLetterStore + 'static,
+        R: EventRead + 'static,
+    {
         let name = handler.name().to_string();
         let handler = (handler.paused_by(self.on.conditions.clone()))
             .telling(Arc::clone(&self.on.told))
@@ -298,7 +305,7 @@ impl<S: Store + Purge + DeadLetterStore + 'static> Starting<'_, S> {
         let parts = Parts {
             positions: (self.hears.positions)(handler.positions()),
             handler: Arc::clone(&handler),
-            events: Arc::clone(&self.events),
+            events: Arc::clone(events),
             instances: INSTANCES,
             retry: self.on.retry,
         };
@@ -432,16 +439,16 @@ impl EventHandlers {
     where
         S: Store + Purge + DeadLetterStore + 'static,
     {
-        let sources = Sources::new(Arc::clone(store), kernel);
+        let events = Sources::new(Arc::clone(store), kernel);
+        let events = Arc::new(Events::new(Arc::new(events)));
         let starting = Starting {
             kernel,
             on,
             time,
-            events: Arc::new(Events::new(Arc::new(sources))),
             hears,
         };
         let handlers = EventHandler::all(kernel, store).into_iter();
-        let handlers = handlers.map(|handler| starting.handler(handler));
+        let handlers = handlers.map(|handler| starting.handler(handler, &events));
         let mut running: Vec<_> = handlers.collect();
         let (disconnect, stop) = angzarr_bus::stop();
         let keeping = Keeping {
