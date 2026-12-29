@@ -43,6 +43,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use angzarr_embedded::angzarr_proto;
+use angzarr_store_sqlite::angzarr_store_sql;
 use coded_diagnostic::build::SOURCE;
 use coded_diagnostic::catalog::{self, Catalog};
 use coded_diagnostic::{Arg, Diagnostic};
@@ -66,6 +67,7 @@ fn checked() -> Vec<(Exported, Vec<Box<dyn Diagnostic>>)> {
             angzarr_embedded_host::diagnostic_samples(),
         ),
         (angzarr_store_sqlite::EN_US, sqlite_samples()),
+        (angzarr_store_sql::EN_US, row_samples()),
     ]
 }
 
@@ -74,6 +76,13 @@ fn samples() -> Vec<(&'static str, Vec<Box<dyn Diagnostic>>)> {
     checked()
         .into_iter()
         .map(|((name, _), samples)| (name, samples))
+        .collect()
+}
+
+/// angzarr-store-sql's errors: each cause that a SQL store gives of a damaged row.
+fn row_samples() -> Vec<Box<dyn Diagnostic>> {
+    (angzarr_store_sql::errors().into_iter())
+        .map(|error| -> Box<dyn Diagnostic> { Box::new(error) })
         .collect()
 }
 
@@ -140,7 +149,7 @@ fn members() -> BTreeMap<String, PathBuf> {
         };
         let name = package_name(&manifest)
             .unwrap_or_else(|| panic!("{}: no [package] name", dir.display()));
-        if name.starts_with("angzarr-embedded") || name == "angzarr-store-sqlite" {
+        if name.starts_with("angzarr-embedded") || name.starts_with("angzarr-store-sql") {
             out.insert(name, dir);
         }
     }

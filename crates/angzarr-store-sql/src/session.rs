@@ -18,6 +18,7 @@ use angzarr_ports::{
 use sea_query::QueryStatementWriter;
 use sqlx::{ColumnIndex, Decode, Row, Type};
 
+use crate::error::{bad_column, RowError};
 use crate::statements::{Built, StoredKey};
 use crate::{rows, statements, Dialect};
 
@@ -63,12 +64,12 @@ where
 
 /// The value that `read` finds in `row`'s column `at`; one of a type that the
 /// store does not write there is damage, naming the column.
-fn sound<D: Dialect, R: Stored, T>(
+fn sound<R: Stored, T>(
     row: &R,
     read: fn(&R, usize) -> Result<T, sqlx::Error>,
     at: usize,
 ) -> Result<T, Cause> {
-    read(row, at).map_err(|_| D::bad_column(row.column(at)))
+    read(row, at).map_err(|_| bad_column(row.column(at)))
 }
 
 /// A stream as a store holds it ([`Session::streams`]).
@@ -92,7 +93,7 @@ impl Listed {
         let head = row.number(3).map_err(D::unavailable)?;
         let before_last = row.number(4).map_err(D::unavailable)?;
         let listed = Listed {
-            cover: rows::cover::<D>(&domain, edition.clone(), &root)?,
+            cover: rows::cover(&domain, edition.clone(), &root)?,
             head: head.unsigned_abs(),
             deleted: before_last == 0 && head > 1,
         };
@@ -174,9 +175,14 @@ pub trait Session: Send {
         async move {
             let rows = self.rows(statements::store_identity()).await?;
             let row = rows.first();
-            let row = row.ok_or_else(|| Self::Dialect::bad_identity(None))?;
+            let row = row.ok_or_else(|| RowError::BadIdentity { length: 0 }.damage())?;
             let bytes = row.bytes(0).map_err(Self::Dialect::unavailable)?;
-            Uuid::from_slice(&bytes).map_err(|_| Self::Dialect::bad_identity(Some(bytes.len())))
+            Uuid::from_slice(&bytes).map_err(|_| {
+                RowError::BadIdentity {
+                    length: bytes.len(),
+                }
+                .damage()
+            })
         }
     }
 
@@ -207,7 +213,7 @@ pub trait Session: Send {
                 let sequence = row.number(0).map_err(Self::Dialect::unavailable)?;
                 let bytes = row.bytes(1).map_err(Self::Dialect::unavailable)?;
                 let wire = row.number(2).map_err(Self::Dialect::unavailable)?;
-                pages.push(rows::page::<Self::Dialect>(&cover, sequence, wire, &bytes)?);
+                pages.push(rows::page(&cover, sequence, wire, &bytes)?);
             }
             Ok(pages)
         }
@@ -346,9 +352,7 @@ pub trait Session: Send {
     ) -> impl Future<Output = Result<Option<Snapshot>, StoreError>> + Send {
         async move {
             let rows = self.rows(statements::snapshot_of(stream)).await?;
-            let kept = rows
-                .first()
-                .map(|row| stored_snapshot::<Self::Dialect>(stream, row));
+            let kept = rows.first().map(|row| stored_snapshot(stream, row));
             kept.transpose()
         }
     }
@@ -418,7 +422,7 @@ pub trait Session: Send {
                 let edition = row.text(1).map_err(Self::Dialect::unavailable)?;
                 let root = row.bytes(2).map_err(Self::Dialect::unavailable)?;
                 let next = stored_position::<Self::Dialect>(row, 3)?;
-                let cover = rows::cover::<Self::Dialect>(&aggregate, edition, &root)?;
+                let cover = rows::cover(&aggregate, edition, &root)?;
                 positions.push((cover, next));
             }
             Ok(positions)
@@ -438,8 +442,8 @@ pub trait Session: Send {
             let rows = self.rows(letters).await?;
             (rows.iter())
                 .map(|row| {
-                    let (_, stream) = stored_stream::<Self::Dialect>(row)?;
-                    Ok(stored_letter::<Self::Dialect>(stream, row)?.0)
+                    let (_, stream) = stored_stream(row)?;
+                    Ok(stored_letter(stream, row)?.0)
                 })
                 .collect()
         }
@@ -628,7 +632,7 @@ pub trait Session: Send {
             let rows = self.rows(statements::open_streams(hearer, after, limit));
             let rows = rows.await?;
             let open = |row: &Self::Row| {
-                let (_, stream) = stored_stream::<Self::Dialect>(row)?;
+                let (_, stream) = stored_stream(row)?;
                 Ok((stream, stored_position::<Self::Dialect>(row, 3)?))
             };
             rows.iter().map(open).collect()
@@ -647,7 +651,7 @@ pub trait Session: Send {
             };
             let mut found: BTreeMap<String, Backlog> = BTreeMap::new();
             for row in &rows {
-                let part = stored_backlog::<Self::Dialect, _>(row);
+                let part = stored_backlog(row);
                 let part = part.map_err(|cause| StoreError::Damaged { cause })?;
                 let one = found.entry(part.hearer.clone()).or_default();
                 *one = Backlog {
@@ -882,25 +886,25 @@ pub trait Session: Send {
         async move {
             let mut gathered = Gathered::default();
             let pages = self.rows(statements::export_pages()).await?;
-            gathered.add::<Self::Dialect, _>(pages, |stream, row| {
+            gathered.add(pages, |stream, row| {
                 let sequence = row.number(3).map_err(Self::Dialect::unavailable)?;
                 let wire = row.number(5).map_err(Self::Dialect::unavailable)?;
                 let stored = row.bytes(4).map_err(Self::Dialect::unavailable)?;
                 Ok(ExportRow::Page {
-                    stored: rows::current_page::<Self::Dialect>(&stream, sequence, wire, stored)?,
+                    stored: rows::current_page(&stream, sequence, wire, stored)?,
                     stream,
                     sequence: sequence.unsigned_abs(),
                 })
             })?;
             let snapshots = self.rows(statements::export_snapshots()).await?;
-            gathered.add::<Self::Dialect, _>(snapshots, |stream, row| {
+            gathered.add(snapshots, |stream, row| {
                 let stored = row.bytes(3).map_err(Self::Dialect::unavailable)?;
                 let wire = row.number(4).map_err(Self::Dialect::unavailable)?;
-                let stored = rows::current_snapshot::<Self::Dialect>(&stream, wire, stored)?;
+                let stored = rows::current_snapshot(&stream, wire, stored)?;
                 Ok(ExportRow::Snapshot { stream, stored })
             })?;
             let positions = self.rows(statements::export_positions()).await?;
-            gathered.add::<Self::Dialect, _>(positions, |stream, row| {
+            gathered.add(positions, |stream, row| {
                 Ok(ExportRow::Position {
                     stream,
                     handler: row.text(3).map_err(Self::Dialect::unavailable)?,
@@ -908,13 +912,13 @@ pub trait Session: Send {
                 })
             })?;
             let letters = self.rows(statements::export_dead_letters()).await?;
-            gathered.add::<Self::Dialect, _>(letters, |stream, row| {
-                let (letter, stored) = stored_letter::<Self::Dialect>(stream, row)?;
+            gathered.add(letters, |stream, row| {
+                let (letter, stored) = stored_letter(stream, row)?;
                 let letter = Box::new(letter);
                 Ok(ExportRow::DeadLetter { letter, stored })
             })?;
             let entries = self.rows(statements::export_outbox()).await?;
-            gathered.add::<Self::Dialect, _>(entries, |stream, row| {
+            gathered.add(entries, |stream, row| {
                 Ok(ExportRow::Outbox {
                     stream,
                     hearer: row.text(3).map_err(Self::Dialect::unavailable)?,
@@ -1001,16 +1005,16 @@ pub trait Session: Send {
 }
 
 /// A row's stream: its key, from its first three columns, and its cover.
-fn stored_stream<D: Dialect>(row: &impl Stored) -> Result<(StoredKey, Cover), StoreError> {
+fn stored_stream(row: &impl Stored) -> Result<(StoredKey, Cover), StoreError> {
     let key = || -> Result<StoredKey, Cause> {
         Ok((
-            sound::<D, _, _>(row, Stored::text, 0)?,
-            sound::<D, _, _>(row, Stored::text, 1)?,
-            sound::<D, _, _>(row, Stored::bytes, 2)?,
+            sound(row, Stored::text, 0)?,
+            sound(row, Stored::text, 1)?,
+            sound(row, Stored::bytes, 2)?,
         ))
     };
     let key = key().map_err(|cause| StoreError::Damaged { cause })?;
-    let cover = rows::cover::<D>(&key.0, key.1.clone(), &key.2)?;
+    let cover = rows::cover(&key.0, key.1.clone(), &key.2)?;
     Ok((key, cover))
 }
 
@@ -1024,56 +1028,49 @@ fn stored_position<D: Dialect>(row: &impl Stored, at: usize) -> Result<u64, Stor
 fn stored_suspension<D: Dialect>(row: &impl Stored) -> Result<Suspended, StoreError> {
     let root = row.bytes(2).map_err(D::unavailable)?;
     let since = row.bytes(4).map_err(D::unavailable)?;
-    let suspension = rows::suspension::<D>(
+    let suspension = rows::suspension(
         row.text(0).map_err(D::unavailable)?,
         row.text(1).map_err(D::unavailable)?,
         &root,
         row.text(3).map_err(D::unavailable)?,
     )?;
-    let since = rows::since::<D>(&since)?;
+    let since = rows::since(&since)?;
     Ok(Suspended { suspension, since })
 }
 
 /// The dead letter on `stream` in a row of its columns
 /// (`statements::letters`), and its event's own bytes.
-fn stored_letter<D: Dialect>(
-    stream: Cover,
-    row: &impl Stored,
-) -> Result<(Letter, Vec<u8>), StoreError> {
-    match letter_row::<D, _>(row) {
-        Ok(letter) => letter.letter::<D>(stream),
+fn stored_letter(stream: Cover, row: &impl Stored) -> Result<(Letter, Vec<u8>), StoreError> {
+    match letter_row(row) {
+        Ok(letter) => letter.letter(stream),
         Err(cause) => Err(StoreError::dead_letter_unreadable(stream, cause)),
     }
 }
 
 /// The half of a hearer's backlog that a row of [`statements::backlog`] says.
-fn stored_backlog<D: Dialect, R: Stored>(row: &R) -> Result<Backlog, Cause> {
-    let hearer = sound::<D, _, _>(row, R::text, 0)?;
+fn stored_backlog<R: Stored>(row: &R) -> Result<Backlog, Cause> {
+    let hearer = sound(row, R::text, 0)?;
     let count = |count: i64| u64::try_from(count).unwrap_or_default();
-    Ok(match sound::<D, _, _>(row, R::number_or_none, 1)? {
+    Ok(match sound(row, R::number_or_none, 1)? {
         Some(entries) => Backlog {
             hearer,
             entries: count(entries),
-            oldest: sound::<D, _, _>(row, R::number_or_none, 2)?.map(rows::recorded),
+            oldest: sound(row, R::number_or_none, 2)?.map(rows::recorded),
             ..Backlog::default()
         },
         None => Backlog {
             hearer,
-            dead_letters: count(sound::<D, _, _>(row, R::number, 3)?),
-            oldest_dead_letter: Some(rows::first_failed::<D>(&sound::<D, _, _>(
-                row,
-                R::bytes,
-                4,
-            )?)?),
+            dead_letters: count(sound(row, R::number, 3)?),
+            oldest_dead_letter: Some(rows::first_failed(&sound(row, R::bytes, 4)?)?),
             ..Backlog::default()
         },
     })
 }
 
-fn letter_row<D: Dialect, R: Stored>(row: &R) -> Result<rows::LetterRow, Cause> {
-    let text = |at| sound::<D, _, _>(row, R::text, at);
-    let bytes = |at| sound::<D, _, _>(row, R::bytes, at);
-    let number = |at| sound::<D, _, _>(row, R::number, at);
+fn letter_row<R: Stored>(row: &R) -> Result<rows::LetterRow, Cause> {
+    let text = |at| sound(row, R::text, at);
+    let bytes = |at| sound(row, R::bytes, at);
+    let number = |at| sound(row, R::number, at);
     Ok(rows::LetterRow {
         id: number(3)?,
         handler: text(4)?,
@@ -1083,23 +1080,20 @@ fn letter_row<D: Dialect, R: Stored>(row: &R) -> Result<rows::LetterRow, Cause> 
         first: (bytes(8)?, text(9)?, bytes(10)?),
         latest: (bytes(11)?, text(12)?, bytes(13)?),
         counts: number(14)? != 0,
-        passing_at: sound::<D, _, _>(row, R::number_or_none, 15)?,
+        passing_at: sound(row, R::number_or_none, 15)?,
     })
 }
 
 /// The snapshot in a `(snapshot, wire)` row on `stream`, decoded as the
 /// wire version that wrote it; unreadable, naming the column, where one holds
 /// no value that the store writes.
-fn stored_snapshot<D: Dialect>(
-    stream: StreamRef<'_>,
-    row: &impl Stored,
-) -> Result<Snapshot, StoreError> {
+fn stored_snapshot(stream: StreamRef<'_>, row: &impl Stored) -> Result<Snapshot, StoreError> {
     let read = || -> Result<(Vec<u8>, i64), Cause> {
-        let bytes = sound::<D, _, _>(row, Stored::bytes, 0)?;
-        Ok((bytes, sound::<D, _, _>(row, Stored::number, 1)?))
+        let bytes = sound(row, Stored::bytes, 0)?;
+        Ok((bytes, sound(row, Stored::number, 1)?))
     };
     let (bytes, wire) = read().map_err(|cause| StoreError::unreadable(stream, 0, cause))?;
-    rows::snapshot::<D>(&stream.to_cover(), wire, &bytes)
+    rows::snapshot(&stream.to_cover(), wire, &bytes)
 }
 
 /// Each stream's export rows, gathered table by table: a stream's pages
@@ -1111,13 +1105,13 @@ struct Gathered(BTreeMap<StoredKey, Vec<ExportRow>>);
 impl Gathered {
     /// Add one row of each of `rows`, its stream from its first columns
     /// and the rest made by `make`.
-    fn add<D: Dialect, R: Stored>(
+    fn add<R: Stored>(
         &mut self,
         rows: Vec<R>,
         mut make: impl FnMut(Cover, &R) -> Result<ExportRow, StoreError>,
     ) -> Result<(), StoreError> {
         for row in rows {
-            let (key, cover) = stored_stream::<D>(&row)?;
+            let (key, cover) = stored_stream(&row)?;
             let exported = make(cover, &row)?;
             self.0.entry(key).or_default().push(exported);
         }

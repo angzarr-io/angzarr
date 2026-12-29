@@ -1,8 +1,9 @@
 //! What the SQL stores share: the tables and columns as sea-query
 //! identifiers ([`schema`]), the statements every one runs, built with
 //! sea-query from them ([`statements`]), the decoding of the rows they answer
-//! ([`rows`]), and what a store does with them on one connection, a port's call
-//! at a time ([`Session`]). A store (angzarr-store-sqlite,
+//! ([`rows`]), what is wrong with one that no store wrote ([`RowError`]), what a store
+//! does with them on one connection, a port's call at a time ([`Session`]), and which
+//! formats of a store a build refuses ([`format`](mod@format)). A store (angzarr-store-sqlite,
 //! angzarr-store-postgres) renders and runs each statement on its own driver,
 //! keeps its own migrations, which create the tables named here, and says when a
 //! transaction begins and ends, and who waits for whom.
@@ -27,18 +28,21 @@
 // what is here is returned through those methods.
 #![allow(clippy::result_large_err)]
 
+mod error;
+pub mod format;
 pub mod rows;
 pub mod schema;
 mod session;
 pub mod statements;
 
-use angzarr_ports::{Cause, StoreError, Timestamp};
+use angzarr_ports::{StoreError, Timestamp};
 use sea_query::{Condition, SimpleExpr};
 
+pub use error::{errors, RowError};
 pub use session::{Listed, Session, SqlStatement, Stored};
 
 /// What differs between SQL databases in a statement that both run, and the
-/// errors that the store names for what its database answers.
+/// errors that the store names for a database that did not answer.
 pub trait Dialect {
     /// Sixteen random bytes, as the database makes them.
     const RANDOM_IDENTITY: &'static str;
@@ -65,20 +69,16 @@ pub trait Dialect {
 
     /// A statement sea-query could not build.
     fn unbuildable(error: sea_query::error::Error) -> StoreError;
-
-    /// A stored root of `length` bytes, not a UUID's 16: damage.
-    fn bad_root(length: usize) -> StoreError;
-
-    /// The store's identity of `length` bytes, not a UUID's 16: damage; none,
-    /// where its row is gone.
-    fn bad_identity(length: Option<usize>) -> StoreError;
-
-    /// A stored value that does not decode, the decoder's text `detail`.
-    fn undecodable(detail: String) -> Cause;
-
-    /// A stored value in `column` that is none that a store writes there.
-    fn bad_column(column: &str) -> Cause;
 }
+
+/// This crate's en-US Fluent catalog, its name first: what a dependent
+/// embeds to render this crate's errors. The text of
+/// `locales/en-US/messages.ftl`, its ids under the crate's package name
+/// (`coded_diagnostic::build`).
+pub const EN_US: (&str, &str) = (
+    env!("CARGO_PKG_NAME"),
+    include_str!(concat!(env!("OUT_DIR"), "/en-US.ftl")),
+);
 
 #[cfg(test)]
 #[path = "lib.test.rs"]

@@ -144,6 +144,32 @@ fn each_rule_refuses_under_its_key() {
     }
 }
 
+/// Why: a name is a key in the store, and Postgres takes no NUL in a text. An
+/// application that started over SQLite would stop at its first write over Postgres,
+/// so it starts over neither.
+#[test]
+fn a_name_with_a_nul_is_refused_in_a_component_and_in_an_aggregate() {
+    let nul = || "a\0b".to_string();
+    let misnamed = ComponentDescriptor {
+        name: nul(),
+        ..named(Kind::Policy(policy()))
+    };
+    let own = AggregateDescriptor {
+        aggregate: nul(),
+        ..aggregate()
+    };
+    let followed = ProjectorDescriptor {
+        input_aggregates: vec!["cart".to_string(), nul()],
+    };
+    for descriptor in [
+        misnamed,
+        named(Kind::Aggregate(own)),
+        named(Kind::Projector(followed)),
+    ] {
+        assert_eq!(refused(descriptor), "angzarr-embedded-name-with-nul");
+    }
+}
+
 #[test]
 fn a_refusal_names_the_component_and_its_kind() {
     let refusal = validate_descriptor(&named(Kind::Projector(ProjectorDescriptor {

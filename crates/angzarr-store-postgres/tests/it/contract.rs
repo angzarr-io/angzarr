@@ -4,7 +4,8 @@
 //! `migrate_on_open_backup` (the store has neither port), `migrate_on_open` (an
 //! open never migrates: `migrations.rs` holds its refusal) and `migrate_to` (no
 //! migration of the set has a down), and `callers_time` (the server has a clock: `races.rs`
-//! holds the store to it).
+//! holds the store to it). The sections of rows that others reach are in `underfoot.rs`,
+//! `races_purge` in `races.rs`.
 
 use crate::server::{pair, sharing, store};
 

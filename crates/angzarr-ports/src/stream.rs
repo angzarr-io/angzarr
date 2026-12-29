@@ -50,12 +50,24 @@ impl<'a> StreamRef<'a> {
             edition: self.edition.map(str::to_string),
         }
     }
+
+    /// Itself, its names being ones that every store can hold: refused
+    /// ([`StoreError::MalformedStream`]) with a NUL character, which a database may
+    /// take for a text's end or not take at all.
+    pub(crate) fn nameable(self) -> Result<Self, StoreError> {
+        let holds = |name: &str| name.contains('\0');
+        match holds(self.aggregate) || self.edition.is_some_and(holds) {
+            true => Err(StoreError::malformed_stream(self)),
+            false => Ok(self),
+        }
+    }
 }
 
 /// A wire `Cover` as a stream key. Refused
 /// ([`StoreError::MalformedStream`]): no root, a root that is not 16 bytes,
 /// an edition set to the empty string (types.proto: "a set empty string is
-/// malformed and refused INVALID_ARGUMENT wherever a Cover is accepted").
+/// malformed and refused INVALID_ARGUMENT wherever a Cover is accepted"), a NUL
+/// character in a name.
 impl<'a> TryFrom<&'a Cover> for StreamRef<'a> {
     type Error = StoreError;
 
@@ -67,11 +79,12 @@ impl<'a> TryFrom<&'a Cover> for StreamRef<'a> {
             Some("") => return Err(malformed()),
             edition => edition,
         };
-        Ok(StreamRef {
+        let stream = StreamRef {
             aggregate: &cover.aggregate,
             edition,
             root,
-        })
+        };
+        stream.nameable()
     }
 }
 

@@ -5,10 +5,7 @@ use angzarr_ports::coded_diagnostic::{code, Diagnostic};
 use angzarr_ports::{Arg, StoreError, Unavailability};
 use coded_diagnostic::catalog;
 
-use super::{
-    bad_column, bad_identity, bad_root, causes, class, errors, unavailable, unconnected, Class,
-    Driven, PgError,
-};
+use super::{causes, class, errors, unavailable, unconnected, Class, Driven, PgError};
 
 /// An error's `Display` is its code, then its args, never English
 /// (decision 14.37); the server's text travels verbatim as `ext_err_txt`.
@@ -48,10 +45,6 @@ fn every_cause_has_this_crates_code_once() {
             code!("unanswered"),
             code!("connect-refused"),
             code!("pool-timed-out"),
-            code!("undecodable"),
-            code!("bad-root"),
-            code!("bad-identity"),
-            code!("bad-column"),
         ]
     );
 }
@@ -158,31 +151,6 @@ fn a_failure_reaches_the_ports_in_its_class_with_the_sqlstate_and_text() {
     };
     assert_eq!(class, Unavailability::Transient, "no SQLSTATE: transient");
     assert_eq!(cause.code, code!("pool-timed-out"));
-}
-
-/// A stored root of the wrong length is damage naming its length.
-#[test]
-fn a_root_of_the_wrong_length_is_damage_naming_its_length() {
-    let StoreError::Damaged { cause } = bad_root(3) else {
-        panic!("damage");
-    };
-    assert_eq!(cause.code, code!("bad-root"));
-    assert_eq!(cause.args, [("length", Arg::Uint(3))]);
-}
-
-/// An identity of the wrong length, or gone, is damage too, and a value of the
-/// wrong type names its column, for an operator to repair.
-#[test]
-fn a_bad_identity_and_a_bad_column_name_what_is_wrong() {
-    for (found, length) in [(Some(2), 2), (None, 0)] {
-        let StoreError::Damaged { cause } = bad_identity(found) else {
-            panic!("damage");
-        };
-        assert_eq!(cause.code, code!("bad-identity"));
-        assert_eq!(cause.args, [("length", Arg::Uint(length))]);
-    }
-    let cause = bad_column("event");
-    assert_eq!(cause.args, [("column", Arg::Str("event".to_string()))]);
 }
 
 /// Why (C-2495): a silent server, one that is not there and a pool too small are three

@@ -7,7 +7,7 @@
 #     image: registry.example/shop-agg-order:1.4.0
 #   projector-order-list:
 #     image: registry.example/shop-projector-order-list:1.4.0
-#     replicas: 2                    # 1 unless said
+#     replicas: 2                    # 1 unless said; see below for an aggregate
 #     storeSecret: order-list        # <component>-store unless said
 #     env:                           # of your program, as Kubernetes writes it
 #       - name: LIST_URL
@@ -35,6 +35,13 @@
 # the date and time, with its zone, of its first installation, and never another after
 # that. A new application needs none. A projector shows the whole history and takes
 # none, nor does an aggregate: its coordinator says so and does not run.
+#
+# With more than one of `replicas`, whoever subscribes to an aggregate hears only what
+# the copy that it reached has recorded, and nothing says that something is missing.
+# Keep one copy of an aggregate that has subscribers, or have them read as well.
+# Policies, projectors and reactors miss nothing: they hear by the broker.
+#
+# Not served yet: an ingester, an aggregate with an upcaster, and the scheduler.
 components: {}
 
 # Addresses that hold passwords are in Secrets that you make, under the key `url`.
@@ -102,6 +109,11 @@ coordinator:
   #         ports: [{port: 50052}]
   #
   # Kubernetes' own probes, from the pod's node, are let through all the same.
+  #
+  # What was deleted no reader finds, but its bytes stay on Postgres' disk. To be rid of
+  # them run `VACUUM FULL events, snapshots, dead_letters;` on the component's database,
+  # which holds the component up meanwhile, and wait until the write-ahead log, its
+  # archive and the older backups have been replaced. A plain VACUUM may leave some.
   purge: false
   # Its further settings, as Kubernetes writes them: ANGZARR_LOG, for one.
   env: []
