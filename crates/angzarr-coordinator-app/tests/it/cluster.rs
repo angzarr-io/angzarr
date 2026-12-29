@@ -592,7 +592,7 @@ fn alerts() -> usize {
     let container = ["--container", "coordinator"];
     let log = ["logs", "deployment/policy-order-stock"];
     let log = kubectl("shop", &[&log[..], &container[..]].concat());
-    let is_alert = |line: &&str| line.starts_with("ERROR") && line.contains("outcome=held");
+    let is_alert = |line: &&str| line.starts_with("ERROR") && line.contains("outcome=\"held\"");
     log.lines().filter(is_alert).count()
 }
 
