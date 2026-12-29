@@ -584,7 +584,8 @@ impl<H: Handler> Hub<H> {
     /// then, and he asks again until that is far enough. So an operator who
     /// leaves ends his backfill with the event in hand, which is finished, and
     /// one whose handler needs what is away hears so and asks again. Whatever
-    /// else told of the stream has it handled to its end all the same.
+    /// else told of the stream has it handled to its end all the same: at once
+    /// where the stream was held, whose hold ends with the event handled.
     ///
     /// # Errors
     ///

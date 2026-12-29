@@ -347,7 +347,8 @@ impl<R: Stores> App<R> {
 
     /// CatchUp, in process (decision 14.167): event handler `component`
     /// handed `scope`'s streams in the store of `key` from its positions, each
-    /// told of as it ends ([`Kernel::catch_up`], [`CatchUp::next`]). Only when
+    /// told of as it ends ([`Kernel::catch_up`], [`CatchUp::next`]). This call
+    /// hands nothing: a stream is caught up while `next` is awaited. Only when
     /// asked. What it answers borrows nothing of the App, and ends with
     /// [`App::shutdown`].
     ///
