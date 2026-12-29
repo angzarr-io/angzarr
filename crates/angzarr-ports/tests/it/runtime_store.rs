@@ -331,6 +331,10 @@ impl DeadLetterStore for Kept {
     ) -> Result<Option<(Timestamp, LetterId)>, StoreError> {
         self.events.next_passing(after).await
     }
+
+    async fn discard(&self, id: LetterId) -> Result<bool, StoreError> {
+        self.events.discard(id).await
+    }
 }
 
 impl Purge for Kept {

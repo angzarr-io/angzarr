@@ -131,6 +131,12 @@ hearer has the event or the event is deleted. The migration adds the table empty
 store that is brought up to it knows of nothing that waited before, which a backfill of
 each handler finds.
 
+Migration 0028 gives `dead_letters` the column `behind` (angzarr-ports' `Letter`): a
+dead letter whose handler has gone on past the event holds nothing up, so a stream may
+have several, and the write that moves the position leaves them. It makes the table anew,
+each dead letter as it was, and keeps the last id given. Why each failed becomes a list
+(`DiagnosticList`) of the one reason that it held (`Diagnostic`).
+
 Migration 0011 lets an import (angzarr-ports' `Import`) land a stream as
 purges left it, which 0010's trigger refuses: one starting at its tombstone.
 It adds the one-row table `bulk_load` and re-creates

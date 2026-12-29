@@ -149,7 +149,7 @@
 //!   ([`OUTCOME`]: `handled` or `failed_again`). One passed over, its handler
 //!   suspended or not running, is not told: it comes due again and again.
 //!
-//! - an operator's act, a catch-up, dead letters put back or a
+//! - an operator's act, a catch-up, dead letters put back, one thrown out or a
 //!   stream's delete, once it has ended
 //!   (MANAGE-ANSWER-001),
 //!   done or not: one line, at info under [`ACTS`], naming the act ([`ACT`]),
@@ -235,7 +235,7 @@ pub const SUBSCRIPTION: &str = "subscription";
 /// The field naming the store a handler is suspended in, as the host names it.
 pub const STORE_NAME: &str = "store";
 
-/// The field naming an operator's act: [`CATCH_UP`], [`PUT_BACK`],
+/// The field naming an operator's act: [`CATCH_UP`], [`PUT_BACK`], [`THROW_OUT`],
 /// [`DELETE_STREAM`], [`END_STREAM`], [`RESUME`].
 pub const ACT: &str = "act";
 /// The field naming what an act was asked for.
@@ -244,6 +244,9 @@ pub const ASKED: &str = "asked";
 pub const CATCH_UP: &str = "catch_up";
 /// Dead letters put back ([`Kernel::put_back`](crate::Kernel::put_back)).
 pub const PUT_BACK: &str = "put_back";
+/// A dead letter thrown out
+/// ([`Kernel::discard_dead_letter`](crate::Kernel::discard_dead_letter)).
+pub const THROW_OUT: &str = "throw_out";
 /// A stream deleted ([`Kernel::delete_stream`](crate::Kernel::delete_stream)).
 pub const DELETE_STREAM: &str = "delete_stream";
 /// A stream ended ([`Kernel::end_stream`](crate::Kernel::end_stream)).

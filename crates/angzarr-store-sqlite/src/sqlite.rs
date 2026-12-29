@@ -1069,6 +1069,11 @@ impl DeadLetterStore for SqliteStore {
     ) -> Result<Option<(Timestamp, LetterId)>, StoreError> {
         self.conn.exec().await?.next_passing(after).await
     }
+
+    /// One delete, by the key.
+    async fn discard(&self, id: LetterId) -> Result<bool, StoreError> {
+        self.conn.written(async |ex| ex.discard(id).await).await
+    }
 }
 
 /// The runtime's operational state in table `runtime_state` (migrations 0013,

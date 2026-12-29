@@ -36,7 +36,7 @@ use std::sync::Arc;
 
 use angzarr_bus::{Failed, Lost as _, Outcome, Report};
 use angzarr_ports::trace::{brought, Traces};
-use angzarr_ports::{LetterFailure, MaybeSend, Why};
+use angzarr_ports::{LetterFailure, MaybeSend};
 use angzarr_proto::v1::{AngzarrReason, Cover, Diagnostic, Uuid};
 use angzarr_router::error::CodedError;
 use tracing::Instrument as _;
@@ -310,7 +310,7 @@ impl Tries<'_> {
     fn tried(&self, error: KernelError, before: Option<Before>) -> Tried {
         let latest = LetterFailure {
             at: self.of.kernel.time().now(),
-            why: Why::Reason(reason(&error)),
+            why: reason(&error).into(),
         };
         let (tries, first) = match before {
             None => (NonZeroU32::MIN, latest.clone()),

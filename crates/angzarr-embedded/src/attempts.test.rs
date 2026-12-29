@@ -191,7 +191,7 @@ fn a_targets_upcaster_is_away_if_it_was_not_given_the_event() {
                 assert_eq!(super::away_at_target(error), want, "{error:?}");
                 let latest = LetterFailure {
                     at: crate::toys::instant(1),
-                    why: Why::Reason(super::reason(error)),
+                    why: super::reason(error).into(),
                 };
                 assert_eq!(crate::error::ended_at(&latest), ends, "{error:?}");
             }

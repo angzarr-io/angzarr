@@ -597,6 +597,7 @@ impl<S: Store + Purge + DeadLetterStore + 'static> EventHandler<S> {
             latest: &tried.latest,
             counts: counts.then(|| self.kernel.settings().suspended_after()),
             passes: tried.passes,
+            behind: false,
         };
         let write = Write {
             failure: Some(failure),

@@ -279,7 +279,7 @@ pub use client::{Accepted, SendOptions};
 /// (`Diagnostic`, `Arg`, `Report`, `display`, and its `catalog` parity
 /// check), re-exported so a dependent names the one this crate is built on.
 pub use coded_diagnostic;
-pub use dead_letters::{list_dead_letters, put_back_unopened, PutBack};
+pub use dead_letters::{discard_unopened, list_dead_letters, put_back_unopened, PutBack};
 pub use digest::Folded;
 pub use error::{
     class, Class, Failure, KernelError, PayloadError, Recovery, ReplayError, UpcastError,

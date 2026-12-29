@@ -497,6 +497,10 @@ impl DeadLetterStore for Leaky {
     ) -> Result<Option<(Timestamp, LetterId)>, StoreError> {
         self.inner.next_passing(after).await
     }
+
+    async fn discard(&self, id: LetterId) -> Result<bool, StoreError> {
+        self.inner.discard(id).await
+    }
 }
 
 #[cfg(feature = "purge")]

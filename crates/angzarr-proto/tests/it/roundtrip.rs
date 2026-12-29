@@ -12,10 +12,10 @@ use angzarr_proto::v1::{
     fact_cause, fact_page, meta_event, AggregateDescriptor, AngzarrDeadLetter, ClientCause,
     ClientProvenance, CommandBook, CommandCause, CommandDescriptor, CommandOptions, CommandPage,
     ComponentDescriptor, ComponentKind, ConflictMode, Cover, DeadLetterFailure, DeliveryOutcome,
-    Diagnostic, EventDescriptor, EventMeta, EventPage, EventRef, FactCause, FactDescriptor,
-    FactOptions, FactOrigin, FactPage, Handling, MetaEvent, PolicyDescriptor, Produced,
-    ProjectorDescriptor, ReferenceBook, Sequence, Snapshot, StateDescriptor, StreamDeleted,
-    StreamEnded, Uuid,
+    Diagnostic, DiagnosticList, EventDescriptor, EventMeta, EventPage, EventRef, FactCause,
+    FactDescriptor, FactOptions, FactOrigin, FactPage, Handling, MetaEvent, PolicyDescriptor,
+    Produced, ProjectorDescriptor, ReferenceBook, Sequence, Snapshot, StateDescriptor,
+    StreamDeleted, StreamEnded, Uuid,
 };
 use prost::{Message, Name};
 
@@ -497,7 +497,9 @@ fn a_dead_letter_holds_its_event_its_handler_and_its_first_and_latest_failure() 
         at: Some(prost_types::Timestamp::default()),
         why: Some(why),
     };
-    let first = failure(dead_letter_failure::Why::Reason(reason));
+    let first = failure(dead_letter_failure::Why::Reasons(DiagnosticList {
+        items: vec![reason],
+    }));
     let latest = failure(dead_letter_failure::Why::Transport(any("/t.v1.Lost", &[])));
     // DeadLetterFailure: at 1, reason 2, transport 3.
     assert_eq!(tags(&first), [ld(1), ld(2)]);

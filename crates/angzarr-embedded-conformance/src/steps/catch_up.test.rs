@@ -402,6 +402,15 @@ pub(crate) struct Yielding {
 }
 
 impl Yielding {
+    /// The store that keeps the dead letters can be reached.
+    fn is_reached(&self) -> Result<(), StoreError> {
+        let cause = angzarr_embedded::angzarr_ports::Cause::new("store-away", []);
+        match self.away {
+            true => Err(StoreError::transient(cause)),
+            false => Ok(()),
+        }
+    }
+
     /// `result`, `stream` kept as written where it is a success.
     fn keep<T>(
         &self,
@@ -446,10 +455,7 @@ impl DeadLetterStore for Yielding {
         limit: usize,
     ) -> Result<Vec<Letter>, StoreError> {
         tokio::task::yield_now().await;
-        if self.away {
-            let cause = angzarr_embedded::angzarr_ports::Cause::new("store-away", []);
-            return Err(StoreError::transient(cause));
-        }
+        self.is_reached()?;
         self.store.letters(handler, stream, after, limit).await
     }
 
@@ -458,6 +464,11 @@ impl DeadLetterStore for Yielding {
         after: Option<(Timestamp, LetterId)>,
     ) -> Result<Option<(Timestamp, LetterId)>, StoreError> {
         self.store.next_passing(after).await
+    }
+
+    async fn discard(&self, id: LetterId) -> Result<bool, StoreError> {
+        self.is_reached()?;
+        self.store.discard(id).await
     }
 }
 

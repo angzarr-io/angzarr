@@ -14,7 +14,7 @@ fn a_dead_letter_of_a_delete_takes_the_entry_of_the_delete() {
     let stream = StreamRef::main("account", Uuid::from_bytes([1; 16]));
     let why = crate::LetterFailure {
         at: Timestamp::UNIX_EPOCH,
-        why: crate::Why::Reason(Default::default()),
+        why: crate::Why::Reasons(Default::default()),
     };
     let tombstone = crate::tombstone::page(8, Default::default());
     let failure = crate::FailedEvent {
@@ -27,6 +27,7 @@ fn a_dead_letter_of_a_delete_takes_the_entry_of_the_delete() {
         latest: &why,
         counts: None,
         passes: false,
+        behind: false,
     };
     let write = Write {
         failure: Some(failure),

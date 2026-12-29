@@ -1,7 +1,7 @@
 //! Stored values read back: what a store's rows decode to, a value that is none
 //! that a store writes being the store's own error ([`Dialect`]).
 
-use angzarr_ports::angzarr_proto::v1::{ComponentKind, Cover, Diagnostic, EventPage, Snapshot};
+use angzarr_ports::angzarr_proto::v1::{ComponentKind, Cover, DiagnosticList, EventPage, Snapshot};
 use angzarr_ports::angzarr_proto::wire::{self, WireError, WireVersion};
 use angzarr_ports::angzarr_proto::Any;
 use angzarr_ports::{
@@ -96,6 +96,10 @@ pub fn stream_root<D: Dialect>(root: &[u8]) -> Result<angzarr_ports::Uuid, Store
     Ok(angzarr_ports::Uuid::from_bytes(root))
 }
 
+/// `dead_letters.behind` of one that holds its handler at the event: the event's own
+/// sequence is in it once the handler has gone on.
+pub const HELD: i64 = -1;
+
 /// A dead letter's row on its stream, as its columns hold it.
 pub struct LetterRow {
     pub id: i64,
@@ -108,6 +112,7 @@ pub struct LetterRow {
     pub latest: (Vec<u8>, String, Vec<u8>),
     pub counts: bool,
     pub passing_at: Option<i64>,
+    pub behind: i64,
 }
 
 impl LetterRow {
@@ -137,6 +142,7 @@ impl LetterRow {
             failures: self.failures.try_into().map_err(|_| "failures")?,
             first: failure(&self.first, ["first_at", "first_why_kind", "first_why"])?,
             latest: failure(&self.latest, ["latest_at", "latest_why_kind", "latest_why"])?,
+            behind: self.behind != HELD,
             counts: self.counts,
             passes: self.passing_at.is_some(),
         })
@@ -183,7 +189,7 @@ fn failure(
 ) -> Result<LetterFailure, &'static str> {
     let why = match kind.as_str() {
         "transport" => Any::decode(why.as_slice()).map(Why::Transport),
-        "reason" => Diagnostic::decode(why.as_slice()).map(Why::Reason),
+        "reasons" => DiagnosticList::decode(why.as_slice()).map(Why::Reasons),
         _ => return Err(kind_column),
     };
     Ok(LetterFailure {

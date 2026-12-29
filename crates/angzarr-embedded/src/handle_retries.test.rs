@@ -746,9 +746,7 @@ fn a_destinations_own_aborted_is_its_bug_dead_lettered_at_once() {
         let [letter] = &letters[..] else {
             panic!("one letter: {letters:?}");
         };
-        let crate::Why::Reason(reason) = &letter.latest.why else {
-            panic!("a reason: {letter:?}");
-        };
+        let reason = crate::toys::last_reason(letter);
         assert_eq!(reason.code, "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR");
         let args = reason.flat_args();
         assert!(

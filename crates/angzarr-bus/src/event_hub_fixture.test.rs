@@ -719,7 +719,7 @@ impl Ledger {
         let stored = page.clone();
         let failed = LetterFailure {
             at: Default::default(),
-            why: Why::Reason(Diagnostic {
+            why: Why::from(Diagnostic {
                 code: code.to_string(),
                 ..Diagnostic::default()
             }),
@@ -734,6 +734,7 @@ impl Ledger {
             latest: &failed,
             counts: None,
             passes: false,
+            behind: false,
         };
         // Below it a purge may have left a gap.
         let Some(mark) = book.mark(position) else {

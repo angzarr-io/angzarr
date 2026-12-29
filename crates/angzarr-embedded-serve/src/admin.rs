@@ -2,7 +2,8 @@
 //! `DeadLetterQueueService`, `StreamAdminService` and `SuspensionAdminService`,
 //! over an embedded application. `GetComponentReadiness` is
 //! `App::component_readiness`, `CatchUp` `App::catch_up`, `ListDeadLetters`
-//! `App::dead_letters`, `ReplayDeadLetters` `App::put_back`, `ResumeSuspension`
+//! `App::dead_letters`, `ReplayDeadLetters` `App::put_back`,
+//! `DiscardDeadLetter` `App::discard_dead_letter`, `ResumeSuspension`
 //! `App::resume_suspension`, `EndStream` `App::end_stream` and `DeleteStream`
 //! `App::delete_stream`, which a handler of another process calls too;
 //! `ListComponentReadiness`, `SuspendStream` and `SuspendAggregate` are not
@@ -33,11 +34,11 @@ use angzarr_embedded::angzarr_proto_transport_distributed::v1::suspension_admin_
     SuspensionAdminService, SuspensionAdminServiceServer,
 };
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::{
-    CatchUpRequest, DeleteStreamResponse, EndStreamRequest, EndStreamResponse,
-    GetComponentReadinessRequest, GetRuntimeReadinessRequest, ListComponentReadinessRequest,
-    ListComponentReadinessResponse, ListDeadLettersRequest, ListDeadLettersResponse,
-    ReplayDeadLettersRequest, ReplayedDeadLetter, ResumeSuspensionRequest, StreamCatchUp,
-    SuspendAggregateRequest, SuspendStreamRequest,
+    CatchUpRequest, DeleteStreamResponse, DiscardDeadLetterRequest, DiscardDeadLetterResponse,
+    EndStreamRequest, EndStreamResponse, GetComponentReadinessRequest, GetRuntimeReadinessRequest,
+    ListComponentReadinessRequest, ListComponentReadinessResponse, ListDeadLettersRequest,
+    ListDeadLettersResponse, ReplayDeadLettersRequest, ReplayedDeadLetter, ResumeSuspensionRequest,
+    StreamCatchUp, SuspendAggregateRequest, SuspendStreamRequest,
 };
 use angzarr_embedded::{v1, CatchUpError, CodedError, DeadLetterStore};
 use angzarr_embedded_host::{App, Stores};
@@ -159,6 +160,16 @@ where
             Some((answer.map_err(|error| to_status(&error)), letters))
         });
         Ok(Response::new(Box::pin(answers)))
+    }
+
+    async fn discard_dead_letter(
+        &self,
+        request: Request<DiscardDeadLetterRequest>,
+    ) -> Result<Response<DiscardDeadLetterResponse>, Status> {
+        let id = request.get_ref().id;
+        let discarded = self.0.discard_dead_letter(&(), id).await;
+        let answer = discarded.map(|()| DiscardDeadLetterResponse {});
+        (answer.map(Response::new)).map_err(|error| to_status(&error))
     }
 }
 

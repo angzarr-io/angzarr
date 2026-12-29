@@ -1144,9 +1144,7 @@ fn unroutable_policy_command() -> MemoryStore {
         (&*letter.handler, letter.event.plain_sequence()),
         ("bookkeeping", 0)
     );
-    let crate::Why::Reason(reason) = &letter.latest.why else {
-        panic!("a reason: {letter:?}");
-    };
+    let reason = crate::toys::last_reason(&letter);
     assert_eq!(
         reason.code,
         "ANGZARR_REASON_POLICY_COMMAND_UNKNOWN_AGGREGATE"
@@ -2433,9 +2431,7 @@ fn unchecked_refusal(answer: fn(&crate::v1::EventBook) -> Vec<cpb::Output>) -> R
     assert_eq!(streams(&store), [cover("account", 1)], "nothing delivered");
     let failed = crate::toys::one_failure(&reports, "unchecked");
     let letter = one_letter(&store);
-    let crate::Why::Reason(reason) = &letter.latest.why else {
-        panic!("a reason: {letter:?}");
-    };
+    let reason = crate::toys::last_reason(&letter);
     assert!(
         failed.cause.to_string().starts_with(&reason.code),
         "reported as kept: {failed:?}"
@@ -3158,10 +3154,7 @@ fn why_compensated(translated: Translated) -> crate::v1::Diagnostic {
         1,
         "the opening alone"
     );
-    match letter.latest.why {
-        crate::Why::Reason(reason) => reason,
-        other => panic!("a reason: {other:?}"),
-    }
+    crate::toys::last_reason(&letter).clone()
 }
 
 /// A refusal's compensation is held to the policy's sends as React's outputs

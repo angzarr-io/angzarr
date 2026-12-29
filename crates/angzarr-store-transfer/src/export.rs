@@ -2,7 +2,7 @@
 
 use std::io::Write;
 
-use angzarr_ports::angzarr_proto::v1::{Cover, Diagnostic, EventPage, Snapshot, Uuid};
+use angzarr_ports::angzarr_proto::v1::{Cover, DiagnosticList, EventPage, Snapshot, Uuid};
 use angzarr_ports::{
     AppliedMigration, Export, ExportRow, LetterFailure, Migration, Migrations, StreamRef,
     Suspended, Why, WireTime,
@@ -191,7 +191,7 @@ struct Writer<'p> {
     cover: MessageDescriptor,
     page: MessageDescriptor,
     snapshot: MessageDescriptor,
-    reason: MessageDescriptor,
+    reasons: MessageDescriptor,
     timestamp: MessageDescriptor,
     uuid: MessageDescriptor,
     any: MessageDescriptor,
@@ -208,7 +208,7 @@ impl<'p> Writer<'p> {
             cover: get(Cover::full_name())?,
             page: get(EventPage::full_name())?,
             snapshot: get(Snapshot::full_name())?,
-            reason: get(Diagnostic::full_name())?,
+            reasons: get(DiagnosticList::full_name())?,
             timestamp: get(TIMESTAMP.to_string())?,
             uuid: get(Uuid::full_name())?,
             any: get(ANY.to_string())?,
@@ -247,6 +247,7 @@ impl<'p> Writer<'p> {
                 latest: self.failure(&letter.latest, &at)?,
                 counts: letter.counts,
                 passes: letter.passes,
+                behind: letter.behind,
             }),
             ExportRow::Outbox {
                 stream,
@@ -292,8 +293,8 @@ impl<'p> Writer<'p> {
                 at,
             )?,
             why: match &failure.why {
-                Why::Reason(why) => {
-                    WhyRecord::Reason(self.json(&self.reason, &why.encode_to_vec(), at)?)
+                Why::Reasons(why) => {
+                    WhyRecord::Reasons(self.json(&self.reasons, &why.encode_to_vec(), at)?)
                 }
                 Why::Transport(why) => {
                     WhyRecord::Transport(self.json(&self.any, &why.encode_to_vec(), at)?)

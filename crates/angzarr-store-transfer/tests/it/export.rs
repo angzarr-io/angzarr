@@ -151,10 +151,10 @@ fn the_letter_is_written_whole(records: &[Value]) {
             "failures": 3,
             "first": {
                 "at": "1970-01-01T00:00:07Z",
-                "why": {"reason": {
+                "why": {"reasons": {"items": [{
                     "code": "shop-refused",
                     "typedArgs": [{"name": "n", "text": "7"}],
-                }},
+                }]}},
             },
             "latest": {
                 "at": "1970-01-01T00:00:07Z",
@@ -166,6 +166,7 @@ fn the_letter_is_written_whole(records: &[Value]) {
             },
             "counts": true,
             "passes": true,
+            "behind": false,
         })
     );
 }
@@ -192,8 +193,8 @@ async fn export_writes_header_records_then_end() {
     assert_eq!(header["format"], "angzarr-store-jsonl");
     assert_eq!(header["schema_version"], SCHEMA_VERSION);
     assert_eq!(
-        SCHEMA_VERSION, 13,
-        "this build's protos (the draft whose covers name their aggregate), suspensions by edition and since when, and the events handlers failed on with whether each counts and whether each can pass, and who has yet to have which event"
+        SCHEMA_VERSION, 14,
+        "this build's protos (the draft whose covers name their aggregate), suspensions by edition and since when, and the events handlers failed on with whether each counts and whether each can pass and whether it is behind, and who has yet to have which event"
     );
     let keys: Vec<&String> = header.as_object().unwrap().keys().collect();
     assert_eq!(

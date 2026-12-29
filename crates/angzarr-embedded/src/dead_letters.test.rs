@@ -58,11 +58,14 @@ fn failed_again(told: &[ReplayedDeadLetter]) -> &angzarr_proto::v1::Diagnostic {
         panic!("one: {told:?}");
     };
     let Some(Outcome::FailedAgain(DeadLetterFailure {
-        why: Some(Why::Reason(why)),
+        why: Some(Why::Reasons(reasons)),
         ..
     })) = &one.outcome
     else {
         panic!("failed again: {one:?}");
+    };
+    let [why] = &reasons.items[..] else {
+        panic!("one reason: {reasons:?}");
     };
     why
 }
@@ -89,8 +92,13 @@ async fn failed_once(then: impl IntoIterator<Item = CodedError>) -> (Scripted, W
 /// The one line of the log for each act of `logged`: what was asked for, and
 /// what it came to.
 fn acts(logged: &Logged) -> Vec<(String, String)> {
+    acts_named(logged, crate::log::PUT_BACK)
+}
+
+/// [`acts`], each of them `act`.
+fn acts_named(logged: &Logged, act: &str) -> Vec<(String, String)> {
     let lines = logged.of(crate::log::ACTS).into_iter().map(|line| {
-        assert_eq!(line.field(crate::log::ACT), Some(crate::log::PUT_BACK));
+        assert_eq!(line.field(crate::log::ACT), Some(act));
         let field = |name| line.field(name).unwrap_or_default().to_string();
         (field(crate::log::ASKED), field(crate::log::OUTCOME))
     });
@@ -751,6 +759,11 @@ impl DeadLetterStore for Unread {
         let cause = angzarr_ports::Cause::new("toy-away", []);
         Err(crate::StoreError::transient(cause))
     }
+
+    async fn discard(&self, _: crate::LetterId) -> Result<bool, crate::StoreError> {
+        let cause = angzarr_ports::Cause::new("toy-away", []);
+        Err(crate::StoreError::transient(cause))
+    }
 }
 
 /// Why (C-1031): letters that cannot be read must not look like none.
@@ -764,6 +777,33 @@ async fn while_the_store_is_away_letters_are_neither_shown_nor_put_back() {
         let refused = super::all_named(&Unread, Some(&which)).await.err();
         assert_eq!(refused.expect(key).key, key);
     }
+}
+
+/// Why (C-1903, C-1031, C-1029): an operator's act is told in one line, what it came to
+/// among it: that the dead letter is gone, that there was none, or why nobody can say.
+#[tokio::test(start_paused = true)]
+async fn throwing_a_dead_letter_out_is_told_in_one_line() {
+    let (_, world, letter) = failed_once([]).await;
+    let store = FaultyStore::new(Arc::clone(&world.store));
+    let id = id_of(&letter);
+    let logged = Logged::new();
+    let throw_out = async || {
+        logged
+            .during(world.kernel.discard_dead_letter(&store, id))
+            .await
+    };
+    let gone = angzarr_ports::Cause::new("toy-disk-gone", []);
+    store.refuse_writes(Some(crate::StoreError::Lost { cause: gone }));
+    let lost = throw_out().await.expect_err("away").key;
+    assert_eq!(world.letters(), [letter], "as it was");
+    store.refuse_writes(None);
+    throw_out().await.expect("thrown out");
+    assert_eq!(world.letters(), []);
+    let none = throw_out().await.expect_err("none").key;
+    let told: Vec<_> = acts_named(&logged, crate::log::THROW_OUT);
+    let asked = format!("dead letter {id}");
+    let told_of = [&lost, "gone: 1", &none].map(|outcome| (asked.clone(), outcome.to_string()));
+    assert_eq!(told, told_of);
 }
 
 /// Why (dead-letters.md, section 7): with the store gone in the middle, what

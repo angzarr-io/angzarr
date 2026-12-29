@@ -28,7 +28,7 @@ pub(crate) const MADE: [&str; 22] = [
     "bulk_load(id)",
     "dead_letters(id handler handler_kind domain edition root event failures first_at \
      first_why_kind first_why latest_at latest_why_kind latest_why counts passing_at \
-     payload_format)",
+     payload_format behind)",
     "events(domain edition root sequence command_id page correlation_id recorded_at wire \
      payload_format)",
     "outbox(hearer domain edition root sequence recorded_at)",
@@ -38,7 +38,7 @@ pub(crate) const MADE: [&str; 22] = [
     "store_identity(id identity)",
     "wire_stamp(id newest)",
     "dead_letters_by_handler",
-    "dead_letters_domain_edition_root_handler_key",
+    "dead_letters_of_an_event",
     "dead_letters_that_can_pass",
     "dead_letters_that_count",
     "events_by_command",

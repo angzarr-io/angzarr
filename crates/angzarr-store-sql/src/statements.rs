@@ -270,7 +270,7 @@ pub fn export_positions() -> SelectStatement {
 }
 
 /// A dead letter's columns, its stream's first.
-const LETTER: [DeadLetters; 16] = [
+const LETTER: [DeadLetters; 17] = [
     DeadLetters::Domain,
     DeadLetters::Edition,
     DeadLetters::Root,
@@ -287,15 +287,17 @@ const LETTER: [DeadLetters; 16] = [
     DeadLetters::LatestWhy,
     DeadLetters::Counts,
     DeadLetters::PassingAt,
+    DeadLetters::Behind,
 ];
 
-/// Rows of [`LETTER`]: every dead letter, by stream and handler.
+/// Rows of [`LETTER`]: every dead letter, by stream, handler and id.
 pub fn export_dead_letters() -> SelectStatement {
     Query::select()
         .columns(LETTER)
         .from(DeadLetters::Table)
         .order_by_columns(ascending(DeadLetters::KEY))
         .order_by(DeadLetters::Handler, Order::Asc)
+        .order_by(DeadLetters::Id, Order::Asc)
         .to_owned()
 }
 
@@ -414,7 +416,7 @@ fn letters_on(stream: StreamRef<'_>) -> Condition {
 /// `failure`'s when, why's kind and why, as their columns hold them.
 fn failure_columns(LetterFailure { at, why }: &LetterFailure) -> [SimpleExpr; 3] {
     let packed = match why {
-        Why::Reason(reason) => reason.encode_to_vec(),
+        Why::Reasons(reasons) => reasons.encode_to_vec(),
         Why::Transport(why) => why.encode_to_vec(),
     };
     [
@@ -449,10 +451,18 @@ pub fn put_letter<D: Dialect>(
     values.push(i32::from(failed.counts.is_some()).into());
     let passing = (failed.passes).then(|| rows::nanos(failed.latest.at));
     values.push(passing.into());
+    values.push(behind(failed).into());
     values.extend(D::PAYLOAD_FORMAT.map(SimpleExpr::from));
     let format = D::PAYLOAD_FORMAT.map(|_| DeadLetters::PayloadFormat);
     let [domain, edition, root] = DeadLetters::KEY;
-    let mut again = OnConflict::columns([domain, edition, root, DeadLetters::Handler]);
+    let one = [
+        domain,
+        edition,
+        root,
+        DeadLetters::Handler,
+        DeadLetters::Behind,
+    ];
+    let mut again = OnConflict::columns(one);
     let counted = Expr::col((DeadLetters::Table, DeadLetters::Failures));
     again.update_columns([
         DeadLetters::LatestAt,
@@ -473,6 +483,37 @@ pub fn put_letter<D: Dialect>(
         .values(values)?
         .on_conflict(again)
         .to_owned())
+}
+
+/// What `dead_letters.behind` holds of `failed`.
+fn behind(failed: &FailedEvent<'_>) -> i64 {
+    match failed.behind {
+        true => sequence_column(failed.position),
+        false => rows::HELD,
+    }
+}
+
+/// The dead letter that holds `owner` at the event of `failed`, which it now goes on
+/// from, holds it there no more and counts no more: one about another event is left.
+pub fn leave_behind(owner: &str, failed: &FailedEvent<'_>) -> UpdateStatement {
+    let held = letters_on(failed.stream)
+        .add(Expr::col(DeadLetters::Handler).eq(owner))
+        .add(Expr::col(DeadLetters::Behind).eq(rows::HELD))
+        .add(Expr::col(DeadLetters::Event).eq(failed.event.encode_to_vec()));
+    Query::update()
+        .table(DeadLetters::Table)
+        .value(DeadLetters::Behind, behind(failed))
+        .value(DeadLetters::Counts, 0)
+        .cond_where(held)
+        .to_owned()
+}
+
+/// Delete the dead letter `id`.
+pub fn delete_letter(id: LetterId) -> DeleteStatement {
+    Query::delete()
+        .from_table(DeadLetters::Table)
+        .cond_where(Cond::all().add(Expr::col(DeadLetters::Id).eq(stored_id(id))))
+        .to_owned()
 }
 
 /// Whether a `dead_letters` row is a dead letter of `handler`'s that counts, the

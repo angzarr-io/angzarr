@@ -107,10 +107,10 @@ use angzarr_embedded::v1::{
     CommandBook, ComponentReadiness, Cover, DeleteStreamRequest, EventPage, ReferenceBook, Uuid,
 };
 use angzarr_embedded::{
-    catch_up_unopened, delete_unopened, end_unopened, known_edition, list_dead_letters,
-    put_back_unopened, resume_unopened, CatchUp, CatchUpError, DeadLetterStore, EventStore,
-    Failure, Handled, Kernel, KernelError, Observed, PutBack, Registry, Settings, StateCache,
-    StoreError, StreamRef, Suspension, Time, TimeLimit,
+    catch_up_unopened, delete_unopened, discard_unopened, end_unopened, known_edition,
+    list_dead_letters, put_back_unopened, resume_unopened, CatchUp, CatchUpError, DeadLetterStore,
+    EventStore, Failure, Handled, Kernel, KernelError, Observed, PutBack, Registry, Settings,
+    StateCache, StoreError, StreamRef, Suspension, Time, TimeLimit,
 };
 use angzarr_embedded::{Answer, HandledSync, Timestamp};
 use angzarr_proto::v1::{reason_args, AngzarrReason, RuntimeCondition, RuntimeReadiness};
@@ -400,6 +400,17 @@ impl<R: Stores> App<R> {
         let open = open.map_err(|cause| put_back_unopened(which.as_ref(), cause))?;
         let store = Arc::clone(&open.store);
         open.kernel.put_back(store, which).await
+    }
+
+    /// The dead letter `id` in the store of `key` thrown out, and nothing with it
+    /// ([`Kernel::discard_dead_letter`]).
+    pub async fn discard_dead_letter(&self, key: &R::Key, id: i64) -> Result<(), CodedError>
+    where
+        R::Store: DeadLetterStore,
+    {
+        let open = self.open_in(key).await;
+        let open = open.map_err(|cause| discard_unopened(id, cause))?;
+        open.kernel.discard_dead_letter(&*open.store, id).await
     }
 
     /// The one stream that `request` names deleted, in the store of `key`

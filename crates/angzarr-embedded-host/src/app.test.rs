@@ -1746,6 +1746,10 @@ mod wedge {
         {
             self.store.next_passing(after).await
         }
+
+        async fn discard(&self, id: angzarr_ports::LetterId) -> Result<bool, StoreError> {
+            self.store.discard(id).await
+        }
     }
 
     impl angzarr_ports::Purge for Locked {

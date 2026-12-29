@@ -646,8 +646,11 @@ fn lettered(store: &MemoryStore, key: &str, failures: u32) {
     let [letter] = &letters(store)[..] else {
         panic!("one letter: {:?}", letters(store));
     };
-    let angzarr_embedded::Why::Reason(reason) = &letter.latest.why else {
+    let angzarr_embedded::Why::Reasons(reasons) = &letter.latest.why else {
         panic!("a reason: {letter:?}");
+    };
+    let [reason] = &reasons.items[..] else {
+        panic!("one reason: {reasons:?}");
     };
     assert_eq!(
         (letter.handler.as_str(), letter.handler_kind),

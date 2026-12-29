@@ -23,6 +23,10 @@
 //! hand is finished, and what waits behind it follows. It is an operator's act: one line of the log says what it came
 //! to ([`crate::log::ACTS`]).
 //!
+//! [`Kernel::discard_dead_letter`] throws one out, whatever it says and holds up:
+//! nothing else changes and nothing is handed on, so a stream that waited at its event
+//! waits there still, and the next turn there starts with that event.
+//!
 //! [`Kernel::put_back_by_age`] is a host's timer doing the same with one dead letter,
 //! and no operator's act.
 //!
@@ -35,7 +39,7 @@ use angzarr_bus::event_hub::{StreamKey, Turned};
 use angzarr_coordinator_base::Refusal;
 use angzarr_proto::v1::{
     dead_letter_failure::Why, reason_args as args, AngzarrReason, ComponentKind, Cover,
-    DeadLetterFailure,
+    DeadLetterFailure, DiagnosticList,
 };
 use angzarr_proto_transport_distributed::v1::replay_dead_letters_request::Which;
 use angzarr_proto_transport_distributed::v1::replayed_dead_letter::Outcome;
@@ -169,13 +173,21 @@ fn not_found(id: impl ToString) -> CodedError {
 
 /// The dead letter `id`.
 async fn one_named(store: &impl DeadLetterStore, id: i64) -> Result<Named, CodedError> {
-    let missing = || not_found(id);
-    let before = u64::try_from(id).ok().and_then(|id| id.checked_sub(1));
-    let before = LetterId(before.ok_or_else(missing)?);
-    let found = store.letters(None, None, Some(before), 1).await;
-    let found = found.map_err(unavailable)?.into_iter().map(Named::from);
-    let mut found = found.filter(|letter| i64::try_from(letter.id.0) == Ok(id));
-    found.next().ok_or_else(missing)
+    let found = match u64::try_from(id) {
+        Ok(at) => kept(store, LetterId(at)).await?,
+        Err(_) => None,
+    };
+    found.map(Named::from).ok_or_else(|| not_found(id))
+}
+
+/// The dead letter `id`, if `store` has it.
+async fn kept(store: &impl DeadLetterStore, id: LetterId) -> Result<Option<Letter>, CodedError> {
+    let Some(before) = id.0.checked_sub(1) else {
+        return Ok(None);
+    };
+    let found = store.letters(None, None, Some(LetterId(before)), 1).await;
+    let found = found.map_err(unavailable)?.pop();
+    Ok(found.filter(|letter| letter.id == id))
 }
 
 /// What the log says a call to put back `which` was asked for.
@@ -230,6 +242,33 @@ impl Kernel {
         }
     }
 
+    /// The dead letter `id` of `store` thrown out (see the module). An operator's act.
+    ///
+    /// # Errors
+    ///
+    /// `ANGZARR_REASON_DEAD_LETTER_NOT_FOUND` where there is none, else the store's.
+    pub async fn discard_dead_letter<S>(&self, store: &S, id: i64) -> Result<(), CodedError>
+    where
+        S: Store + DeadLetterStore,
+    {
+        let asked = asked_for(Some(&Which::Id(id)));
+        let mut act = log::Act::asked(&**self.settings().traced_by(), log::THROW_OUT, asked);
+        let thrown_out = match u64::try_from(id) {
+            Ok(at) => store.discard(LetterId(at)).await.map_err(unavailable),
+            Err(_) => Ok(false),
+        };
+        let refused = match thrown_out {
+            Ok(true) => {
+                act.one("gone");
+                return Ok(());
+            }
+            Ok(false) => not_found(id),
+            Err(refused) => refused,
+        };
+        act.failed(&refused.key);
+        Err(refused)
+    }
+
     /// The dead letter `id` of `store` put back because it is old enough, and what
     /// became of it: for a host's timer, where [`Kernel::put_back`] is an operator's
     /// act. The log says so in one line ([`crate::log::BUS`]), and nothing of one
@@ -272,11 +311,12 @@ fn handed_out(outcome: &Outcome) -> Option<&'static str> {
                 AngzarrReason::DeadLetterReceiverUnknown,
                 AngzarrReason::DeadLetterNotFound,
             ];
-            let is_nobodys = |why: &Why| match why {
-                Why::Reason(why) => nobody.iter().any(|none| none.as_str_name() == why.code),
-                _ => false,
+            let reasons = match &failure.why {
+                Some(Why::Reasons(reasons)) => &reasons.items[..],
+                _ => &[],
             };
-            let handed = !failure.why.as_ref().is_some_and(is_nobodys);
+            let is_nobodys = |one: &str| nobody.iter().any(|none| none.as_str_name() == one);
+            let handed = !reasons.iter().any(|reason| is_nobodys(&reason.code));
             handed.then_some("failed_again")
         }
     }
@@ -287,6 +327,14 @@ fn handed_out(outcome: &Outcome) -> Option<&'static str> {
 pub fn put_back_unopened(which: Option<&Which>, cause: StoreError) -> CodedError {
     let refused = unavailable(cause);
     log::Act::asked(&Untraced, log::PUT_BACK, asked_for(which)).failed(&refused.key);
+    refused
+}
+
+/// [`put_back_unopened`], of a call to throw out dead letter `id`.
+pub fn discard_unopened(id: i64, cause: StoreError) -> CodedError {
+    let refused = unavailable(cause);
+    let asked = asked_for(Some(&Which::Id(id)));
+    log::Act::asked(&Untraced, log::THROW_OUT, asked).failed(&refused.key);
     refused
 }
 
@@ -376,22 +424,13 @@ where
         };
         // A dead letter that is gone by the write that moved the position finds it
         // moved.
-        let kept = self.kept(letter, &stream).await?;
+        let kept = kept(&*self.store, letter.id).await?;
         let mut port = self.kernel.port(&*self.store);
         let position = port.position(name, &letter.stream).await;
         match position.map_err(unavailable)? {
             position if position < past => Ok(self.stood(letter, &turned, kept)),
             position => self.passed(letter, &stream, position).await,
         }
-    }
-
-    /// `letter`, if the store has it still.
-    async fn kept(&self, letter: &Named, stream: &StreamKey) -> Result<Option<Letter>, CodedError> {
-        let name = Some(&*letter.handler);
-        let kept = (self.store).letters(name, Some(stream.at()), None, 1).await;
-        let kept = kept.map_err(unavailable)?.pop();
-        // The handler may have failed on another event since.
-        Ok(kept.filter(|kept| kept.id == letter.id))
     }
 
     /// What became of `letter`, `kept` or not, its handler not past its event
@@ -450,7 +489,9 @@ where
     fn failed(&self, error: &CodedError) -> Outcome {
         Outcome::FailedAgain(DeadLetterFailure {
             at: Some(WireTime::of(self.kernel.time().now())),
-            why: Some(Why::Reason(error.diagnostic())),
+            why: Some(Why::Reasons(DiagnosticList {
+                items: vec![error.diagnostic()],
+            })),
         })
     }
 }
