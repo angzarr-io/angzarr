@@ -19,7 +19,7 @@ use angzarr_embedded::Spawn;
 use angzarr_proto::v1::{component_descriptor::Kind, ComponentDescriptor};
 use tokio::sync::oneshot;
 
-use super::{Attach, Keeper, Named, Place};
+use super::{Attach, Holds, Keeper, Named, Place, Pulse};
 use crate::config::ComponentKindConfig;
 use crate::error::HostError;
 use crate::host::{hosted, ChildExit, End, Supervised, SupervisorEvent};
@@ -48,7 +48,12 @@ impl Attach {
             place: place.to_string(),
             name: OnceLock::new(),
         });
-        let keeper = self.keeper((Arc::clone(&component), place), spawn, Arc::clone(&link));
+        let keeper = self.keeper(
+            (Arc::clone(&component), place),
+            spawn,
+            Arc::clone(&link),
+            Pulse::of(self, true),
+        );
         let (stop, stopped) = oneshot::channel();
         let (end, ended) = oneshot::channel();
         spawn.spawn(Box::pin(async move {
@@ -115,25 +120,24 @@ impl Keeper {
                 return failing;
             }
         };
-        self.link.publish(channel);
-        let taken = self.link.describe_upcaster(descriptor);
-        match &taken {
-            Ok(()) => self.told(SupervisorEvent::Applied(true)).await,
-            Err(cause) => {
-                let refused = HostError::Descriptor {
-                    aggregate: self.component.get().to_string(),
-                    cause: cause.clone(),
-                };
-                self.told(SupervisorEvent::Misconfigured(&refused)).await;
-            }
-        }
-        // Its end says that the process may be another.
-        let _ = ended.await;
-        self.link.withdraw_upcaster(causes::NOT_RUNNING);
-        if taken.is_err() {
+        let holds = Holds::Upcaster(descriptor);
+        if let Err(cause) = self.given(channel.clone(), &holds) {
+            let refused = HostError::Descriptor {
+                aggregate: self.component.get().to_string(),
+                cause,
+            };
+            self.told(SupervisorEvent::Misconfigured(&refused)).await;
+            // Its end says that the process may be another.
+            let _ = ended.await;
+            self.link.withdraw_upcaster(causes::NOT_RUNNING);
             return failing;
         }
-        self.told(SupervisorEvent::Applied(false)).await;
+        self.told(SupervisorEvent::Applied(true)).await;
+        let given = self.held(&channel, ended, &holds).await;
+        self.link.withdraw_upcaster(causes::NOT_RUNNING);
+        if given {
+            self.told(SupervisorEvent::Applied(false)).await;
+        }
         0
     }
 
@@ -149,12 +153,19 @@ impl Keeper {
         };
         angzarr_embedded::log::not_described((self.component.get(), &place), failed, level, error);
         if alert {
-            if let Some(upcaster) = &self.link.registered().upcaster {
-                upcaster.stays_away(error);
-            }
+            self.upcaster_stays_away(error);
         }
         self.told(SupervisorEvent::NotDescribed { error, alert })
             .await;
+    }
+}
+
+impl Keeper {
+    /// The upcaster alerted as away for `error`, once for one outage.
+    pub(super) fn upcaster_stays_away(&self, error: &HostError) {
+        if let Some(upcaster) = &self.link.registered().upcaster {
+            upcaster.stays_away(error);
+        }
     }
 }
 

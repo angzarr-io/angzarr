@@ -363,6 +363,11 @@ impl World {
         self.pairs.insert(component, pair);
     }
 
+    /// `component`'s own program, which runs.
+    pub fn process(&self, component: &str) -> &Program {
+        self.pairs[component].process.as_ref().expect("it runs")
+    }
+
     /// `program` of the shop started, serving at `socket`.
     pub fn program(&self, program: &str, socket: &Path) -> Program {
         let mut command = Command::new(PathBuf::from(given("PROGRAMS")).join(program));

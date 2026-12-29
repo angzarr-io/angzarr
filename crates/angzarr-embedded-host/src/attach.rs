@@ -27,6 +27,8 @@
 //! info, for a sidecar starts first; once the pauses have stopped growing,
 //! the quick tries are spent, and each one that fails is an alert (C-0566).
 //!
+//! A process that hangs is given no work, and whoever runs it is told ([`Attach::hangs`]).
+//!
 //! The component's upcaster is another process, at a place of its own, which nothing
 //! waits for ([`Attach::upcaster`]).
 //!
@@ -51,7 +53,7 @@ use angzarr_proto::v1::{self as pb, component_descriptor::Kind, RuntimeCondition
 use tokio::sync::oneshot;
 use tonic::transport::{Channel, Endpoint};
 
-use crate::config::ComponentKindConfig;
+use crate::config::{ComponentKindConfig, Supervision};
 use crate::error::HostError;
 use crate::host::{
     describe, described_not, described_well, hosted, registered_by, unobserved, ChildExit, End,
@@ -111,7 +113,11 @@ impl fmt::Display for Place {
     }
 }
 
+mod hangs;
 mod upcaster;
+
+pub use hangs::Hangs;
+use hangs::{Holds, Pulse};
 
 /// A business process about to be attached to
 /// ([`Host::attach`](crate::Host::attach), or
@@ -127,8 +133,10 @@ pub struct Attach {
     call_within: Duration,
     retry: Backoff,
     keepalive: Keepalive,
+    supervision: Supervision,
     observer: Observer,
     conditions: RuntimeConditions,
+    hangs: Hangs,
 }
 
 impl Attach {
@@ -144,8 +152,10 @@ impl Attach {
             call_within: CALL_WITHIN,
             retry: RETRY,
             keepalive: Keepalive::default(),
+            supervision: Supervision::default(),
             observer: unobserved(),
             conditions,
+            hangs: Hangs::default(),
         }
     }
 
@@ -181,10 +191,20 @@ impl Attach {
         self
     }
 
+    /// How the process and its upcaster are asked whether they are alive, and how many
+    /// failures in a row are a hang: `supervision`'s check interval, deadline and failure
+    /// threshold, a child's until given. Its other times are those of a restart, which is
+    /// not the host's here.
+    pub fn supervised_by(mut self, supervision: Supervision) -> Attach {
+        self.supervision = supervision;
+        self
+    }
+
     /// The host's observer: told as the process's connection is published or
-    /// withdrawn ([`SupervisorEvent::Applied`]), of a try that failed
-    /// ([`SupervisorEvent::NotDescribed`]) and of a description refused
-    /// ([`SupervisorEvent::Misconfigured`]). Each is logged whether or not it
+    /// withdrawn ([`SupervisorEvent::Applied`]), of what each health check came to
+    /// ([`SupervisorEvent::Judged`], up or down), of a try that failed
+    /// ([`SupervisorEvent::NotDescribed`]) and of a description refused,
+    /// or a health check not known ([`SupervisorEvent::Misconfigured`]). Each is logged whether or not it
     /// is observed. Until given, none.
     pub fn observed_by(mut self, observer: Observer) -> Attach {
         self.observer = observer;
@@ -219,7 +239,7 @@ impl Attach {
             name: (self.component.clone()).map_or_else(OnceLock::new, OnceLock::from),
         });
         let process = (Arc::clone(&component), self.place.clone());
-        let keeper = self.keeper(process, &spawn, Arc::clone(&link));
+        let keeper = self.keeper(process, &spawn, Arc::clone(&link), Pulse::of(&self, false));
         let (stop, stopped) = oneshot::channel();
         let (up, came_up) = oneshot::channel();
         let (end, ended) = oneshot::channel();
@@ -248,6 +268,7 @@ impl Attach {
         (component, place): (Arc<Named>, Place),
         spawn: &Arc<dyn Spawn>,
         link: Arc<Link>,
+        pulse: Pulse,
     ) -> Keeper {
         let place = match place.0 {
             At::Address(endpoint) => Place::address(self.keepalive.on(*endpoint)),
@@ -264,6 +285,7 @@ impl Attach {
             observer: Arc::clone(&self.observer),
             conditions: self.conditions.clone(),
             link,
+            pulse,
         }
     }
 }
@@ -293,6 +315,7 @@ struct Keeper {
     observer: Observer,
     conditions: RuntimeConditions,
     link: Arc<Link>,
+    pulse: Pulse,
 }
 
 /// The first description taken, and its kind.
@@ -357,16 +380,17 @@ impl Keeper {
         };
         // Published before the start hears of it, so that the handler it hands
         // back reaches the process at once.
-        self.link.publish(channel);
-        (self.conditions).clear(RuntimeCondition::Unregistered, "");
+        let _ = self.given(channel.clone(), &Holds::Logic);
         if let Some(up) = up.take() {
             let _ = up.send((kind, descriptor));
         }
         self.told(SupervisorEvent::Applied(true)).await;
-        let _ = ended.await;
+        let given = self.held(&channel, ended, &Holds::Logic).await;
         self.link.withdraw(causes::NOT_RUNNING);
         self.unregistered(None);
-        self.told(SupervisorEvent::Applied(false)).await;
+        if given {
+            self.told(SupervisorEvent::Applied(false)).await;
+        }
         0
     }
 
@@ -382,11 +406,20 @@ impl Keeper {
             connected = connect_once(&self.place, Arc::clone(&self.spawn)) => connected,
             () = self.clock.sleep(self.call_within) => Err("timed out".to_string()),
         };
-        let (channel, ended) = connected.map_err(unreached)?;
-        let descriptor = describe(&channel, self.call_within, &*self.time).await;
-        let descriptor =
-            descriptor.map_err(|status| described_not(self.component.get(), &status))?;
-        Ok((channel, ended, descriptor))
+        let (channel, ended) = connected.map_err(|why| {
+            self.pulse.anew();
+            unreached(why)
+        })?;
+        match describe(&channel, self.call_within, &*self.time).await {
+            Ok(descriptor) => {
+                self.pulse.anew();
+                Ok((channel, ended, descriptor))
+            }
+            Err(status) => {
+                self.still_alive(&channel).await;
+                Err(described_not(self.component.get(), &status))
+            }
+        }
     }
 
     /// `descriptor` registered in place of the one held, unless it is the

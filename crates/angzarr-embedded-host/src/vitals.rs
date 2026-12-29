@@ -25,12 +25,14 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use angzarr_embedded::angzarr_ports::runtime_readiness::LIVENESS_SERVICE;
 use tonic::transport::Channel;
 use tonic_health::pb::health_check_response::ServingStatus;
 use tonic_health::pb::health_client::HealthClient;
 use tonic_health::pb::HealthCheckRequest;
 
 use crate::config::{signed, Supervision};
+use crate::error::HostError;
 use angzarr_embedded::angzarr_ports::BoxFuture;
 use angzarr_embedded::{Backoff, Time};
 
@@ -137,7 +139,7 @@ impl Vitals {
 }
 
 /// `supervision`'s restart backoff as the curve every backoff waits on,
-/// after gRPC's connection backoff (decision 14.164; `health.md` §8):
+/// after gRPC's connection backoff (decision 14.164; `health.md` §7):
 /// from its `initial_backoff_ms`, times its `restart_backoff_multiplier`
 /// each restart, at most its `max_backoff_ms`, jittered by its
 /// `restart_backoff_jitter`.
@@ -218,6 +220,45 @@ pub(crate) async fn asked(
             Err(refused) => unserved(refused.code()).map_or(Answer::Unanswered, Answer::Unserved),
         },
         _ = clock.sleep(deadline) => Answer::Unanswered,
+    }
+}
+
+/// The liveness of the process on `channel`, by a `Check` given `supervision`'s deadline:
+/// SERVING or not (a check unanswered included), or, refused, the name of the code that
+/// says that its health does not serve the name. What a child and a process that is
+/// attached to are both asked.
+pub(crate) async fn alive(
+    supervision: &Supervision,
+    channel: &Channel,
+    clock: &Clock,
+) -> Result<bool, &'static str> {
+    let deadline = Duration::from_millis(supervision.health_check_deadline_ms.get());
+    match asked(channel, LIVENESS_SERVICE, deadline, clock).await {
+        Answer::Status(status) => Ok(status == ServingStatus::Serving),
+        Answer::Unserved(code) => Err(code),
+        Answer::Unanswered => Ok(false),
+    }
+}
+
+/// [`alive`], once `supervision`'s check interval has passed on `clock`.
+pub(crate) async fn checked(
+    supervision: &Supervision,
+    channel: &Channel,
+    clock: &Clock,
+) -> Result<bool, &'static str> {
+    let interval = Duration::from_millis(supervision.health_check_interval_ms.get());
+    clock.sleep(interval).await;
+    alive(supervision, channel, clock).await
+}
+
+/// What `component`'s process is reported with that is asked every check interval and is
+/// not alive.
+pub(crate) fn not_alive(component: &str, supervision: &Supervision) -> HostError {
+    HostError::NotServing {
+        component: component.to_string(),
+        status: "NOT_SERVING".to_string(),
+        timeout_ms: supervision.health_check_interval_ms.get(),
+        exited: None,
     }
 }
 

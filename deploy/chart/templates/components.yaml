@@ -118,6 +118,9 @@ spec:
           env:
             - name: ANGZARR_SOCKET
               value: /run/angzarr/upcaster/upcaster.sock
+          {{- with include "angzarr.hangs" (dict "is" $is "service" "angzarr-upcaster-liveness") }}
+          {{- . | nindent 10 }}
+          {{- end }}
           securityContext:
             {{- include "angzarr.containerSecurity" $ | nindent 12 }}
           resources:
@@ -138,6 +141,9 @@ spec:
             {{- with $is.env }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
+          {{- with include "angzarr.hangs" (dict "is" $is "service" "angzarr-component-liveness") }}
+          {{- . | nindent 10 }}
+          {{- end }}
           lifecycle:
             preStop:
               # Answered by the coordinator once it is drained, which began at the

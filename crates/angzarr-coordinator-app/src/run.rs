@@ -24,6 +24,7 @@ use crate::bus::{self, Joined};
 use crate::deletes::Deletes;
 use crate::drained;
 use crate::error::AppError;
+use crate::hangs;
 use crate::not_yet::NotYet;
 use crate::settings::Settings;
 use crate::store;
@@ -129,6 +130,7 @@ pub async fn run(settings: Settings, telemetry: Option<Telemetry>) -> Result<(),
     };
     let unnamed = opened.sends_named(telemetry);
     let ports = ports(&settings, &on, &attach).await?;
+    hangs::told(&ports.management, &attach.hangs(), &on.spawn).await;
     let mut coordinator = None;
     let mut ending = tokio::select! {
         biased;

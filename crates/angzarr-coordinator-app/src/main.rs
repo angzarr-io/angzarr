@@ -14,6 +14,9 @@
 //! **Health** is `grpc.health.v1`, on both ports: `angzarr-liveness` once the ports are
 //! open, `angzarr-readiness` while the business process is attached and the program does
 //! not stop. A broker that is away changes neither: commands are accepted without it.
+//! On the management port alone, `angzarr-component-liveness` and `angzarr-upcaster-liveness`
+//! are down while the business process, or its upcaster, hangs: for the liveness probe of
+//! that one's own container.
 //!
 //! **Alerts** are the log's ERROR lines, each with its target. That the broker stays away
 //! is `angzarr_bus_nats::connection` for NATS and `angzarr_coordinator::connection` for
@@ -42,6 +45,7 @@ mod deletes;
 mod drain;
 mod drained;
 mod error;
+mod hangs;
 mod log;
 mod not_yet;
 mod run;

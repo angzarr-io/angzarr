@@ -190,7 +190,7 @@ const PARKED: Tag = Tag {
 /// the upcaster beside it.
 const UNBOUND_COORDINATOR_PROGRAM: Tag = Tag {
     name: "unbound_coordinator_program",
-    why: "it is of the coordinator's own program, which these scenarios do not start: angzarr-coordinator-app's tests/it hold it to them: telemetry.rs, with a collector and both brokers, and upcaster.rs, with the example shop's upcasters",
+    why: "it is of the coordinator's own program, which these scenarios do not start: angzarr-coordinator-app's tests/it hold it to them: telemetry.rs, with a collector and both brokers, upcaster.rs, with the example shop's upcasters, and hung.rs, with a program that hangs; angzarr-component-serve's serve.rs holds a long command (C-2562)",
 };
 
 /// An upcaster of a policy's, a projector's or a reactor's own.
@@ -580,6 +580,10 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1186", PARKED),
     ("C-1195", PARKED),
     ("C-1197", UNBUILT_RUNTIME_HEALTH),
+    ("C-2560", UNBOUND_COORDINATOR_PROGRAM),
+    ("C-2561", UNBOUND_COORDINATOR_PROGRAM),
+    ("C-2562", UNBOUND_COORDINATOR_PROGRAM),
+    ("C-2563", UNBOUND_COORDINATOR_PROGRAM),
     ("C-1541#5", RUN_OVER_RABBITMQ),
     ("C-2469", PARKED),
     // scheduler.feature

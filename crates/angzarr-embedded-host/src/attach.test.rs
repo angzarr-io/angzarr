@@ -9,6 +9,7 @@ use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use angzarr_embedded::angzarr_ports::runtime_readiness::LIVENESS_SERVICE;
 use angzarr_embedded::testing::{Logged, MemoryStore};
 use angzarr_embedded::Registry;
 use angzarr_proto_component::v1::component_service_server::{
@@ -23,6 +24,8 @@ use test_dir::TestFile;
 use tokio::sync::{mpsc, Semaphore};
 use tokio_stream::wrappers::{TcpListenerStream, UnixListenerStream};
 use tonic::{Request, Response, Status};
+use tonic_health::server::HealthReporter;
+use tonic_health::ServingStatus;
 
 use super::*;
 use crate::clock::ManualClock;
@@ -124,6 +127,7 @@ impl Drop for Started {
 /// connection of it breaks, as a killed process's do.
 pub(super) struct Process {
     runtime: Option<tokio::runtime::Runtime>,
+    health: HealthReporter,
     at: Option<SocketAddr>,
     asked: Arc<AtomicUsize>,
 }
@@ -170,7 +174,10 @@ impl Process {
             may,
             asked: Arc::clone(&asked),
         });
+        let (health, answers) = tonic_health::server::health_reporter();
+        said(&runtime, &health, Some(true));
         let server = tonic::transport::Server::builder().add_service(describes);
+        let server = server.add_service(answers);
         let _within = runtime.enter();
         let mut at = None;
         match socket {
@@ -190,14 +197,54 @@ impl Process {
         drop(_within);
         Process {
             runtime: Some(runtime),
+            health,
             at,
             asked,
         }
     }
 
+    /// Its one thread held, as by a deadlock, until what is handed back is dropped: its
+    /// connection stays open, new ones are taken by the system, and nothing is answered.
+    pub(super) fn hung(&self) -> std::sync::mpsc::Sender<()> {
+        let (goes_on, held) = std::sync::mpsc::channel::<()>();
+        let (hangs, is_held) = std::sync::mpsc::channel();
+        let runtime = self.runtime.as_ref().expect("runs");
+        runtime.spawn(async move {
+            let _ = hangs.send(());
+            let _ = held.recv();
+        });
+        is_held.recv().expect("its thread is held");
+        goes_on
+    }
+
+    /// What it answers when it is asked whether it is alive; `None`: that it does not
+    /// know the question.
+    pub(super) fn says(&self, alive: Option<bool>) {
+        said(self.runtime.as_ref().expect("runs"), &self.health, alive);
+    }
+
     pub(super) fn asked(&self) -> usize {
         self.asked.load(Ordering::SeqCst)
     }
+}
+
+/// `health` set on `runtime` to answer `alive` ([`Process::says`]), once this returns.
+fn said(runtime: &tokio::runtime::Runtime, health: &HealthReporter, alive: Option<bool>) {
+    let mut health = health.clone();
+    let (sets, is_set) = std::sync::mpsc::channel();
+    runtime.spawn(async move {
+        let status = match alive {
+            Some(true) => ServingStatus::Serving,
+            Some(false) => ServingStatus::NotServing,
+            None => ServingStatus::Unknown,
+        };
+        health.set_service_status(LIVENESS_SERVICE, status).await;
+        if alive.is_none() {
+            health.clear_service_status(LIVENESS_SERVICE).await;
+        }
+        let _ = sets.send(());
+    });
+    is_set.recv().expect("set");
 }
 
 impl Drop for Process {
@@ -243,7 +290,7 @@ fn acting(inputs: &[&str], idempotent: bool) -> Option<Kind> {
 }
 
 /// A command given to the aggregate behind `host`.
-async fn commanded(host: &Host) -> Result<cpb::HandleResponse, CodedError> {
+pub(super) async fn commanded(host: &Host) -> Result<cpb::HandleResponse, CodedError> {
     let handler = host.handler("order").expect("the aggregate");
     let command = cpb::HandleCall {
         command: pb::CommandBook {

@@ -4,6 +4,7 @@
 
 use std::ffi::OsString;
 use std::future::pending;
+use std::num::{NonZeroU32, NonZeroU64};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::Arc;
@@ -19,7 +20,7 @@ use angzarr_embedded::v1::{
     ProjectorDescriptor, ReactorDescriptor,
 };
 use angzarr_embedded::{BoxFuture, Misconfigured, Registry, Upcaster};
-use angzarr_embedded_host::{Host, Place, SupervisorEvent, TokioTime};
+use angzarr_embedded_host::{Host, Place, Supervision, SupervisorEvent, TokioTime, Verdict};
 use coded_diagnostic::Diagnostic;
 use test_dir::TestDir;
 use tokio::sync::{Semaphore, mpsc, oneshot};
@@ -492,4 +493,97 @@ async fn a_place_that_is_taken_is_refused() {
     assert_eq!(error.code(), "angzarr-coordinator-grpc-listen-io");
     let said = format!("{error:?}");
     assert!(!said.contains("listen-io"), "in words: {said}");
+}
+
+/// Business logic that holds its thread until it is told to go on, as a long computation
+/// or a slow file does.
+struct Blocks {
+    asked: Arc<Semaphore>,
+    may: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl cpb::CommandHandlerService for Blocks {
+    fn handle<'a>(
+        &'a self,
+        _: &'a cpb::HandleCall,
+        _: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::HandleResponse, CodedError>> {
+        Box::pin(async {
+            self.asked.add_permits(1);
+            let _ = self.may.lock().expect("one call").recv();
+            Ok(cpb::HandleResponse::default())
+        })
+    }
+
+    fn record<'a>(
+        &'a self,
+        _: &'a cpb::RecordCall,
+        _: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::RecordResponse, CodedError>> {
+        Box::pin(async { Ok(cpb::RecordResponse::default()) })
+    }
+}
+
+/// C-2562: a program on one processor that is held by one command answers each health
+/// check meanwhile, so its coordinator does not take it for one that hangs.
+///
+/// Why: business logic may compute for minutes, or wait for a file, and a container often
+/// has one processor. A restart would lose the work, and the next try would end so too.
+// @spec C-2562
+#[tokio::test(flavor = "multi_thread")]
+async fn a_long_command_is_no_hang() {
+    let dir = TestDir::new("component-serve-long");
+    let socket = dir.path().join("own").join("c.sock");
+    let (go_on, may) = std::sync::mpsc::channel();
+    let asked = Arc::new(Semaphore::new(0));
+    let blocks = Blocks {
+        asked: Arc::clone(&asked),
+        may: std::sync::Mutex::new(may),
+    };
+    let component = Component::registered(|registry: &mut Registry| {
+        registry.command_handler("order", blocks, aggregate("order"))?;
+        Ok(())
+    });
+    let at = Some(socket.as_os_str().to_owned());
+    let program = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .expect("a runtime");
+    program.spawn(component.expect("one component").serve(at, pending()));
+
+    let (tell, mut told) = mpsc::unbounded_channel();
+    let often = Supervision {
+        health_check_interval_ms: NonZeroU64::new(10).expect("not 0"),
+        health_check_deadline_ms: NonZeroU64::new(1000).expect("not 0"),
+        liveness_failure_threshold: NonZeroU32::MIN,
+        ..Supervision::default()
+    };
+    let attach = Host::attach("order", Place::socket(&*socket), TokioTime::new());
+    let attach = attach.supervised_by(often);
+    let attach = attach.observed_by(Arc::new(move |_, event| {
+        if let SupervisorEvent::Judged(verdict) = event {
+            let _ = tell.send(*verdict);
+        }
+        Box::pin(std::future::ready(()))
+    }));
+    let hangs = attach.hangs().logic();
+    let attached = tokio::time::timeout(SAFETY_NET, attach.start()).await;
+    let host = attached.expect("in time").expect("attached");
+    let called = tokio::spawn(async move {
+        let handler = host.handler("order").expect("an aggregate");
+        let call = cpb::HandleCall::default();
+        cpb::CommandHandlerService::handle(&handler, &call, Deadline::NONE).await
+    });
+    let begun = tokio::time::timeout(SAFETY_NET, asked.acquire()).await;
+    drop(begun.expect("in time").expect("asked"));
+    while told.try_recv().is_ok() {}
+    for _ in 1..=5 {
+        let next = tokio::time::timeout(SAFETY_NET, told.recv()).await;
+        assert_eq!(next.expect("in time"), Some(Verdict::Up));
+    }
+    assert!(!*hangs.borrow());
+    go_on.send(()).expect("still held");
+    answer(called).await.expect("handled");
+    program.shutdown_background();
 }

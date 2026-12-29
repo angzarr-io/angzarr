@@ -133,7 +133,7 @@ use crate::remote::{
 use crate::rpc::connect_unix;
 use crate::spawn::TokioSpawn;
 pub use crate::vitals::Verdict;
-use crate::vitals::{asked, restart_delay, Answer, Clock, Vitals};
+use crate::vitals::{asked, checked, not_alive, restart_delay, Answer, Clock, Vitals};
 #[cfg(not(unix))]
 use crate::without_unix::{connect_unix, spawn, terminate};
 use angzarr_proto_component::v1::component_service_calls;
@@ -1604,12 +1604,7 @@ impl Supervisor {
             return;
         };
         if !child.serving() {
-            upcaster.stays_away(&HostError::NotServing {
-                component: self.aggregate.clone(),
-                status: "NOT_SERVING".to_string(),
-                timeout_ms: self.supervision.health_check_interval_ms.get(),
-                exited: None,
-            });
+            upcaster.stays_away(&not_alive(&self.aggregate, &self.supervision));
         } else if undescribed {
             upcaster.stays_away(&angzarr_embedded::UpcasterUndescribed {
                 component: self.aggregate.clone(),
@@ -1634,18 +1629,10 @@ impl Supervisor {
         Ended::Refused
     }
 
-    /// The child's liveness, by a `Check` once the check interval has
-    /// passed on `clock`, given its deadline: SERVING or not (a check
-    /// unanswered included), or its name not served.
+    /// The child's liveness at its next check ([`checked`]).
     async fn checked(&self, channel: tonic::transport::Channel, clock: Clock) -> Seen {
-        let interval = Duration::from_millis(self.supervision.health_check_interval_ms.get());
-        let deadline = Duration::from_millis(self.supervision.health_check_deadline_ms.get());
-        clock.sleep(interval).await;
-        match asked(&channel, LIVENESS_SERVICE, deadline, &clock).await {
-            Answer::Status(status) => Seen::Liveness(status == ServingStatus::Serving),
-            Answer::Unserved(code) => Seen::Unserved(code),
-            Answer::Unanswered => Seen::Liveness(false),
-        }
+        let live = checked(&self.supervision, &channel, &clock).await;
+        live.map_or_else(Seen::Unserved, Seen::Liveness)
     }
 
     /// The child withdrawn and stopped ([`Supervisor::stop_child`]): how
