@@ -26,6 +26,20 @@ use tonic::{Code, Request, Response, Status};
 /// Longer than anything here takes: how a broken build fails, never how a test passes.
 const SAFETY_NET: Duration = Duration::from_secs(100);
 
+/// What `seen` sees, once it does; `what` it is.
+pub async fn until<T>(what: &str, seen: impl Fn() -> Option<T>) -> T {
+    let looked = async {
+        loop {
+            if let Some(seen) = seen() {
+                return seen;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    let seen = tokio::time::timeout(SAFETY_NET, looked).await;
+    seen.unwrap_or_else(|_| panic!("not in time: {what}"))
+}
+
 /// One message that was sent.
 #[derive(Clone, Debug)]
 pub struct Got {
@@ -103,16 +117,7 @@ impl Collector {
 
     /// What `seen` sees in what it was sent, once it does.
     pub async fn sees<T>(&self, what: &str, seen: impl Fn(&[Got]) -> Option<T>) -> T {
-        let looked = async {
-            loop {
-                if let Some(seen) = seen(&self.got()) {
-                    return seen;
-                }
-                tokio::time::sleep(Duration::from_millis(20)).await;
-            }
-        };
-        let seen = tokio::time::timeout(SAFETY_NET, looked).await;
-        seen.unwrap_or_else(|_| panic!("not received in time: {what}"))
+        until(what, || seen(&self.got())).await
     }
 
     /// `got` kept, and what is done with it.

@@ -8,7 +8,7 @@ use tracing::{debug_span, info, info_span};
 use tracing_subscriber::layer::SubscriberExt as _;
 
 use crate::listener::{ORDER, heard, lines, telemetry, telemetry_on};
-use crate::receiver::{Collector, Does, Got};
+use crate::receiver::{Collector, Does, Got, until};
 
 const LONG: Duration = Duration::from_secs(20);
 const ADDRESS: &str = "OTEL_EXPORTER_OTLP_ENDPOINT";
@@ -262,9 +262,10 @@ async fn a_collector_that_comes_later_is_found() {
     let sending = telemetry(&[(ADDRESS, &address), OFTEN]).begin(ORDER);
     sending.metrics().refused("PlaceOrder", "OutOfStock");
     let away = format!("to=\"{address}\"");
-    while lines(&away).is_empty() {
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
+    until("it is told that nobody is there", || {
+        (!lines(&away).is_empty()).then_some(())
+    })
+    .await;
     let listener = TcpListener::bind(at).await.expect("free still");
     let collector = Collector::grpc_on(listener, |usual| usual);
     let refused = |got: &[Got]| {
@@ -287,18 +288,21 @@ async fn a_collector_that_hangs_holds_up_no_stop() {
     ] {
         collector.does(Does::Hang);
         let address = format!("http://{}", collector.at);
-        let told = [(ADDRESS, address.as_str()), PROTOCOL];
-        let telemetry = telemetry(&told[..if collector.is_grpc { 1 } else { 2 }]);
+        let told = [(ADDRESS, address.as_str()), OFTEN, PROTOCOL];
+        let telemetry = telemetry(&told[..if collector.is_grpc { 2 } else { 3 }]);
         let layer = telemetry.layer();
         let sending = telemetry.begin(ORDER);
         let listener = tracing_subscriber::registry().with(layer);
         tracing::subscriber::with_default(listener, step);
         sending.metrics().refused("PlaceOrder", "OutOfStock");
+        let asked = |got: &[Got]| (!got.is_empty()).then_some(());
+        collector
+            .sees("the first, which it keeps waiting", asked)
+            .await;
         let stops = Instant::now();
         sending.stop(Duration::from_millis(500)).await;
         let took = stops.elapsed();
         assert!(took < Duration::from_secs(3), "{took:?}");
-        assert_eq!(collector.got().len(), 2, "both were on their way");
     }
 }
 

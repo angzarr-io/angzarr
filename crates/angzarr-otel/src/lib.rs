@@ -103,9 +103,7 @@ impl Telemetry {
     /// as the listener is not there before the layer.
     // @spec MANAGE-MEASURE-007
     pub fn told(told: &BTreeMap<String, String>, fs: &dyn Fs, host: Host) -> Telemetry {
-        // Nothing is read of it yet.
-        let _ = told;
-        let mut settings = Settings::told(&BTreeMap::new(), fs);
+        let mut settings = Settings::told(told, fs);
         let (over, is_over) = watch::channel(false);
         let on = (&host.runtime, &is_over);
         let measures = settings.measures.take().and_then(|(to, interval)| {
