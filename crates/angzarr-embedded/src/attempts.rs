@@ -115,6 +115,15 @@ pub(crate) struct Tried {
 }
 
 impl Tried {
+    /// Whether what is away is what this event alone needs: the target of its message,
+    /// or the upcaster of an event in an old form. The handler's other streams can go
+    /// on; without the store or the handler's own logic none can.
+    // @spec MANAGE-BACKFILL-001
+    pub(crate) fn is_its_own_need(&self) -> bool {
+        let upcasters = matches!(self.error, KernelError::Upcast { .. });
+        (self.at_target || upcasters) && !self.is_stores()
+    }
+
     /// Whether it is the store of this process that failed.
     fn is_stores(&self) -> bool {
         matches!(self.error, KernelError::Store(_))

@@ -870,7 +870,7 @@ async fn an_earlier_events_messages_are_answered_before_a_later_event_is_handed(
     let live = world.started().await;
     world.records("order", 1, 10).await;
     world.records("order", 1, 11).await;
-    (world.catches_up(1).await).expect_err("its target is away");
+    assert_eq!(world.caught_up(1).await, CatchUpOutcome::Away);
     assert!(!world.asked(POLICY).contains(&11), "the later one waits");
     assert_eq!(world.stands_at(1), 0);
 
@@ -904,7 +904,7 @@ async fn a_refusal_is_answered_before_its_event_counts_as_handled() {
     let away = std::iter::repeat_n(Does::Away, 9);
     (world.desk).answers(&order, std::iter::once(Does::Takes).chain(away));
     world.records("order", 1, 10).await;
-    (world.catches_up(1).await).expect_err("its target is away");
+    assert_eq!(world.caught_up(1).await, CatchUpOutcome::Away);
     assert_eq!(world.stands_at(1), 0, "not past the order's event");
 
     world.desk.answers(&order, []);

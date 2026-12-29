@@ -763,7 +763,7 @@ pub(crate) async fn catches_up_behind(w: &mut Coordinator, name: &str) {
     assert!(caught.is_ok(), "{caught:?}");
 }
 
-async fn asks_behind_all(w: &mut Coordinator, name: String) {
+pub(crate) async fn asks_behind_all(w: &mut Coordinator, name: String) {
     asks_catch_up(w, &name, CatchUp::Behind(CatchUpBehind { aggregate: None })).await;
 }
 
@@ -811,7 +811,7 @@ pub(crate) fn the_caught(w: &Coordinator) -> &[StreamCatchUp] {
     caught.as_ref().expect("the catch-up is answered")
 }
 
-fn caught_of<'w>(w: &'w Coordinator, order: &str) -> &'w StreamCatchUp {
+pub(crate) fn caught_of<'w>(w: &'w Coordinator, order: &str) -> &'w StreamCatchUp {
     let cover = stream(w, "order", order);
     (the_caught(w).iter())
         .find(|c| c.cover.as_ref() == Some(&cover))

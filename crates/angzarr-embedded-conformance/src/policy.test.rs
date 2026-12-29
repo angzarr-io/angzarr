@@ -70,6 +70,8 @@ pub(crate) struct Reaction {
     /// The bytes its payload holds: what a scenario tells two of a type
     /// apart by.
     pub(crate) holding: Vec<u8>,
+    /// The streams whose events it is for; none, every one's.
+    pub(crate) only: Vec<Cover>,
     /// A delete, its request this one, in place of a `command`.
     pub(crate) deleting: Option<DeleteStreamRequest>,
 }
@@ -253,6 +255,8 @@ impl Script {
         let name = angzarr_embedded::angzarr_router::page_event(page).map(bare);
         let reactions = self.reactions.iter();
         let on_it = reactions.filter(|r| name.as_ref() == Some(&r.on));
+        let of = source.cover.as_ref();
+        let on_it = on_it.filter(|r| r.only.is_empty() || r.only.iter().any(|o| Some(o) == of));
         let outputs = on_it.map(|r| r.output(source, page));
         let caused = outputs.map(|output| match self.cause {
             Some(cause) => cpb::Output { cause, ..output },

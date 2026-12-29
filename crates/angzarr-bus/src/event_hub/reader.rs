@@ -174,6 +174,9 @@ pub(super) enum Ended {
     Away {
         at: Option<u64>,
         after: SignedDuration,
+        /// Whether it is what an event of this stream alone needs
+        /// ([`Handled::NeedAway`]).
+        alone: bool,
         error: CodedError,
     },
 }
@@ -196,6 +199,12 @@ impl Ended {
             Ended::At { next, .. } => return Turned::To { next },
             Ended::Stopped { let_go, error } => (Some(let_go.start), Turned::Stopped(error)),
             Ended::Paused { at } => (Some(at), Turned::Paused),
+            Ended::Away {
+                at,
+                alone: true,
+                error,
+                ..
+            } => (at, Turned::NeedAway(error)),
             Ended::Away { at, error, .. } => (at, Turned::Away(error)),
         };
         match at {
@@ -372,7 +381,11 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
             }
             Handled::Away(error, tries) => {
                 let at = (Some(position), Some(first));
-                Ok((self.held(stream, at, task, (error, tries)), None))
+                Ok((self.held(stream, at, task, (error, tries, false)), None))
+            }
+            Handled::NeedAway(error, tries) => {
+                let at = (Some(position), Some(first));
+                Ok((self.held(stream, at, task, (error, tries, true)), None))
             }
             Handled::Stopped(error) => {
                 let let_go = position..seen.max(locked(&self.mail).let_go(stream));
@@ -389,24 +402,29 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
         stream: &StreamKey,
         position: Option<u64>,
         task: &Task,
-        met: (CodedError, u32),
+        (error, tries): (CodedError, u32),
     ) -> Ended {
-        self.held(stream, (position, position), task, met)
+        self.held(stream, (position, position), task, (error, tries, false))
     }
 
     /// [`Reader::away`], the handler's position `at`, met at the event `next`: past it
-    /// where a delete took those between.
+    /// where a delete took those between. `alone`, it is what that event alone needs.
     fn held(
         &self,
         stream: &StreamKey,
         (at, next): (Option<u64>, Option<u64>),
         task: &Task,
-        (error, tries): (CodedError, u32),
+        (error, tries, alone): (CodedError, u32, bool),
     ) -> Ended {
         let failed = task.failures.saturating_add(tries);
         self.handler.held(stream, next, &error, failed);
         let after = self.retry.after(task.failures, self.time.draw());
-        Ended::Away { at, after, error }
+        Ended::Away {
+            at,
+            after,
+            alone,
+            error,
+        }
     }
 
     /// `stream`'s turn, begun: what ends it.

@@ -50,12 +50,6 @@ const PENDING_OUTBOX_MEASURES: Tag = Tag {
     why: "what waits for each handler is not counted, nor its age told, on the meter that the host hands in",
 };
 
-/// An operator's call past a stream that waits for something away (C-2482).
-const PENDING_CATCH_UP_PAST_AWAY: Tag = Tag {
-    name: "pending_catch_up_past_away",
-    why: "a catch-up ends at the first stream whose target is away",
-};
-
 /// What an operator measures of the events that came twice (MANAGE-MEASURE-004).
 const PENDING_DUPLICATES: Tag = Tag {
     name: "pending_duplicates",
@@ -425,7 +419,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1479#5", PARKED),
     ("C-1518", PENDING_REMOTE_FEED),
     ("C-1532", PENDING_BROKER_FEED),
-    ("C-2482", PENDING_CATCH_UP_PAST_AWAY),
     ("C-2431", PARKED),
     ("C-2432", PARKED),
     ("C-2433", PARKED),

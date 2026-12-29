@@ -61,8 +61,8 @@
 //!
 //! # What waits
 //!
-//! - **What a handler needs is away** ([`Handled::Away`], and the hub's own
-//!   reads): its stream is held, the others going on, and is tried again on
+//! - **What a handler needs is away** ([`Handled::Away`], [`Handled::NeedAway`], and
+//!   the hub's own reads): its stream is held, the others going on, and is tried again on
 //!   the host's curve with no further call. Nothing is written.
 //! - **An event its handler gave up** ([`Handled::Stopped`]) has its dead letter in
 //!   the handler's own write. The stream is let go, with what waited behind the
@@ -288,6 +288,10 @@ pub enum Handled<A = ()> {
     /// the stream and tries again by itself. With it, how many tries of the
     /// handler's own failed in the step, at least one.
     Away(CodedError, u32),
+    /// [`Handled::Away`], but only what this one event needs, such as the target of a
+    /// message it leads to: the handler can go on with other streams. Whoever asked is
+    /// told so ([`Turned::NeedAway`]); the hub makes no other difference.
+    NeedAway(CodedError, u32),
     /// The event at the handler's position is given up for now, for this: its
     /// dead letter has landed, and the position stays. It is handed again once the
     /// stream is told of again.
@@ -304,6 +308,9 @@ pub enum Turned {
     /// What the handler needs is away, for this. The stream is held, and tried
     /// again whoever asks.
     Away(CodedError),
+    /// [`Turned::Away`], but only what an event of this stream needs
+    /// ([`Handled::NeedAway`]): the handler can go on with others.
+    NeedAway(CodedError),
     /// The handler gave the event at its position up, for this, and its dead letter
     /// is kept.
     Stopped(CodedError),

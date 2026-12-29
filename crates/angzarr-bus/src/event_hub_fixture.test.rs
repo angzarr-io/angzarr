@@ -440,6 +440,8 @@ pub(crate) fn unreadable() -> StoreError {
 pub(crate) enum Does {
     /// What it needs is away, under this code.
     Away(&'static str),
+    /// What this event alone needs is away, under this code.
+    NeedAway(&'static str),
     /// [`Does::Away`], after so many tries of its own.
     AwayAfter(u32, &'static str),
     /// It gives the event up: its letter lands, under this code.
@@ -651,6 +653,7 @@ impl Ledger {
             Some(Does::StopsAt(next)) => self.handled(book, next).await,
             Some(Does::Claims(next)) => Handled::To { next, answer: next },
             Some(Does::Away(code)) => Handled::Away(failure(code), 1),
+            Some(Does::NeedAway(code)) => Handled::NeedAway(failure(code), 1),
             Some(Does::AwayAfter(tries, code)) => Handled::Away(failure(code), tries),
             Some(Does::GivesUp(code)) => self.given_up(book, code, None).await,
             Some(Does::GivesUpInTheWrite(gate, code)) => {
@@ -793,7 +796,7 @@ impl Handler for Ledger {
             let seen = match &how {
                 Handled::To { next, .. } => Seen::Handled(*next),
                 Handled::Moved => Seen::Refused,
-                Handled::Away(..) => Seen::Away,
+                Handled::Away(..) | Handled::NeedAway(..) => Seen::Away,
                 Handled::Stopped(_) => Seen::GaveUp,
             };
             self.sees(&stream, seen);

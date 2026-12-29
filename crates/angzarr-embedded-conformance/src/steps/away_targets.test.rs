@@ -1,14 +1,17 @@
 //! A message whose target is away: its event waits, and nothing has failed
-//! (handler_failure.feature, C-2456 to C-2458), until it goes through (C-2480, C-2481). The target is another process, whose
+//! (handler_failure.feature, C-2456 to C-2458), until it goes through (C-2480, C-2481);
+//! a catch-up goes on past it (catch_up.feature, C-2482). The target is another process, whose
 //! coordinator answers for it.
 //!
 //! Each time that a held stream is given again is one step here, so that six hours
 //! are a few of them; the pauses between are the bus's own tests'.
 
 use angzarr_embedded::angzarr_router::error::{AngzarrReason, CodedError};
-use angzarr_embedded::v1::Uuid;
+use angzarr_embedded::v1::{Sequence, Uuid};
+use angzarr_proto_transport_distributed::v1::CatchUpOutcome;
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
+use crate::tests::catch_up::{asks_behind_all, caught_of, the_caught};
 use crate::tests::deletes::deletes;
 use crate::tests::failed_messages::{from_orders, stock, waits, PLACED, STOCK};
 use crate::tests::handler_failure::handed_to;
@@ -167,6 +170,67 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
+    // C-2482
+    given(
+        r#"^a policy "(\w+)" of aggregate "order", which has processed nothing of orders "([\w-]+)", "([\w-]+)" and "([\w-]+)", each of which holds one OrderPlaced$"#,
+        |w, c| {
+            w.policy(c.text(0), "order", "inventory");
+            for order in 1..=3 {
+                let order = w.cover("order", c.text(order));
+                w.write(&order, &[PLACED]);
+            }
+            done()
+        },
+    ),
+    given(
+        r#"^it answers OrderPlaced of order "([\w-]+)" and of order "([\w-]+)" with a command for "inventory", which is stopping, and that of order "([\w-]+)" with one for "shipping"$"#,
+        |w, c| {
+            let header = from_orders(last_policy(w).name.clone());
+            let [first, other, ships_it] = [0, 1, 2].map(|n| w.cover("order", c.text(n)));
+            let to_stock = Reaction {
+                only: vec![first, other],
+                ..stock("ReserveStock", STOCK)
+            };
+            reacts(w, &header, to_stock);
+            let to_shipping = Reaction {
+                only: vec![ships_it],
+                ..ships(PLACED, "BookShipment")
+            };
+            reacts(w, &header, to_shipping);
+            w.business("shipping").sent("BookShipment");
+            turns_away(w, "inventory", STOCK, AngzarrReason::ComponentStopped);
+            done()
+        },
+    ),
+    then(
+        r#"^the answer reports order "([\w-]+)" caught up, and orders "([\w-]+)" and "([\w-]+)" as waiting for something that is away, each before its event$"#,
+        |w, c| {
+            ends(w, c.text(0), CatchUpOutcome::CaughtUp, 1);
+            ends(w, c.text(1), CatchUpOutcome::Away, 0);
+            ends(w, c.text(2), CatchUpOutcome::Away, 0);
+            done()
+        },
+    ),
+    when(
+        r#"^"inventory" is started again, and the operator asks for the same again$"#,
+        |w, _| {
+            Box::pin(async move {
+                let back = w.remotes.remove("inventory").expect("away").away(None);
+                w.remotes.insert("inventory".to_string(), back);
+                let name = last_policy(w).name.clone();
+                asks_behind_all(w, name).await;
+            })
+        },
+    ),
+    then(
+        r#"^the answer reports orders "([\w-]+)" and "([\w-]+)" caught up, and nothing of order "[\w-]+"$"#,
+        |w, c| {
+            assert_eq!(the_caught(w).len(), 2, "{:?}", the_caught(w));
+            ends(w, c.text(0), CatchUpOutcome::CaughtUp, 1);
+            ends(w, c.text(1), CatchUpOutcome::CaughtUp, 1);
+            done()
+        },
+    ),
     // C-2480, C-2481
     given(
         r#"^a policy "(\w+)" of aggregate "order", which answers OrderPlaced with a command for "inventory", which is stopping$"#,
@@ -251,6 +315,13 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
 ];
+
+/// The catch-up says of `order` that it came to `outcome`, its handler at `position`.
+fn ends(w: &Coordinator, order: &str, outcome: CatchUpOutcome, position: u64) {
+    let caught = caught_of(w, order);
+    let ended = (caught.outcome(), caught.position);
+    assert_eq!(ended, (outcome, Some(Sequence::at(position))), "{caught:?}");
+}
 
 /// What `happens` to the event of the order that waits for "inventory" (C-2480).
 pub(crate) async fn to_a_waiting_event(w: &mut Coordinator, happens: &str) {

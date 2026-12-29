@@ -361,7 +361,11 @@ impl<S: Store + Purge + DeadLetterStore + 'static> EventHandler<S> {
                 if tried.at_target {
                     step.outlived();
                 }
-                Handled::Away(coded(&tried.error), tried.tries.get())
+                let (error, tries) = (coded(&tried.error), tried.tries.get());
+                match tried.is_its_own_need() {
+                    true => Handled::NeedAway(error, tries),
+                    false => Handled::Away(error, tries),
+                }
             }
             Ended::Failed(tried) => self.given_up(book, page, (&attempts, *tried)).await,
         }
@@ -413,14 +417,20 @@ impl<S: Store + Purge + DeadLetterStore + 'static> EventHandler<S> {
             }
             step.begins_again();
             let (error, tries) = match self.stepped((book, page), (step, &at)).await {
-                Handled::Away(error, tries) if self.refused(&error) => {
+                Handled::Away(error, tries) | Handled::NeedAway(error, tries)
+                    if self.refused(&error) =>
+                {
                     match self.once_writable(book, page, (error, tries)).await {
                         // Elsewhere it would not be alone.
                         Handled::Moved if step.is_suspect() => continue,
                         handled => return handled,
                     }
                 }
-                Handled::Away(error, tries) if step.is_suspect() => (error, tries),
+                Handled::Away(error, tries) | Handled::NeedAway(error, tries)
+                    if step.is_suspect() =>
+                {
+                    (error, tries)
+                }
                 handled => return handled,
             };
             if step.was_beside() {
@@ -695,7 +705,7 @@ impl<S: Store + Purge + DeadLetterStore + 'static> Handler for EventHandler<S> {
                 return self.after_the_suspects(&book, &step).await;
             }
             let handled = self.given_alone((&book, page), (&step, missed)).await;
-            if !matches!(handled, Handled::Away(..)) {
+            if !matches!(handled, Handled::Away(..) | Handled::NeedAway(..)) {
                 (self.kernel.memory()).forget_tried(self.name(), book.stream.cover());
             }
             handled

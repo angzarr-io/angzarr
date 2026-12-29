@@ -435,10 +435,12 @@ impl Events<'_> {
                 Err(error) => self.unread(name, error),
             },
             (Turned::To { .. }, Some(Answered::Nothing) | None) => handled,
-            (Turned::Away(error) | Turned::Stopped(error), _) => match gone.await {
-                Ok(true) => self.deleted(),
-                _ => failed(name, self.stream, error),
-            },
+            (Turned::Away(error) | Turned::NeedAway(error) | Turned::Stopped(error), _) => {
+                match gone.await {
+                    Ok(true) => self.deleted(),
+                    _ => failed(name, self.stream, error),
+                }
+            }
             (Turned::Paused | Turned::Unread, _) => handed_nothing(name, self.stream),
         })
     }
