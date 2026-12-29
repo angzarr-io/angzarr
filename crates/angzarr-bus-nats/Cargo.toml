@@ -15,6 +15,7 @@ publish = false
 # Each dependency's reason is in the crate's docs (src/lib.rs, "Dependencies").
 [dependencies]
 angzarr-bus = { path = "../angzarr-bus" }
+angzarr-ports = { path = "../angzarr-ports" }
 angzarr-coordinator-base = { path = "../angzarr-coordinator-base" }
 angzarr-proto = { path = "../angzarr-proto" }
 angzarr-proto-status = { path = "../angzarr-proto-status" }

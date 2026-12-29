@@ -44,6 +44,7 @@ use coded_diagnostic::{Arg, Diagnostic};
 use super::*;
 use crate::error::cover_text;
 use crate::event_handlers::Runs;
+use angzarr_ports::trace::Untraced;
 
 /// Why a catch-up was refused, under the spec's keys
 /// (readiness-admin.md §1).
@@ -250,7 +251,12 @@ impl Kernel {
         P::Target: Store + Processed + Sized,
     {
         let scope = scope.into();
-        let mut act = log::Act::asked(log::CATCH_UP, asked_for(component, scope.as_ref()));
+        let mut act = log::Act::asked(
+            &**self.settings().traced_by(),
+            log::CATCH_UP,
+            asked_for(component, scope.as_ref()),
+        );
+        let whole = matches!(scope, Some(Scope::Behind(_)));
         match self.streams_of(&*store, component, scope).await {
             Ok(streams) => {
                 act.of(streams.len());
@@ -260,6 +266,7 @@ impl Kernel {
                     component: component.to_string(),
                     total: streams.len() as u64,
                     streams: streams.into(),
+                    apart: whole,
                     act,
                 })
             }
@@ -355,6 +362,9 @@ pub struct CatchUp<P> {
     /// What is left, the first the one in hand.
     streams: VecDeque<Cover>,
     total: u64,
+    /// Each stream in a trace of its own: of everything that the handler is behind on,
+    /// one trace would be larger than a tracing system takes.
+    apart: bool,
     act: log::Act,
 }
 
@@ -370,7 +380,8 @@ where
             self.act.end();
             return None;
         };
-        let answer = self.caught_up_on(cover).await;
+        let step = self.step(&cover);
+        let answer = self.caught_up_on(cover).instrument(step).await;
         self.streams.pop_front();
         match &answer {
             Ok(one) => self.act.one(word(one.outcome())),
@@ -380,6 +391,19 @@ where
             }
         }
         Some(answer)
+    }
+
+    /// The step that `cover`'s events are handled under: the request's; or, where the
+    /// streams are apart, one of the stream's own, linked to the request's.
+    fn step(&self, cover: &Cover) -> Span {
+        let request = self.act.step();
+        if !self.apart {
+            return request;
+        }
+        let traces = &**self.kernel.settings().traced_by();
+        let asked = request.in_scope(|| traces.present());
+        let of = (&*self.component, cover);
+        trace_steps::apart(traces, log::CATCH_UP, of, asked.as_ref())
     }
 
     /// The handler caught up on `cover`'s stream, to the head it has now: how
@@ -474,7 +498,8 @@ pub fn catch_up_unopened(
     cause: StoreError,
 ) -> CatchUpError {
     let refused = unavailable(cause);
-    log::Act::asked(log::CATCH_UP, asked_for(component, scope)).failed(refused.code().as_ref());
+    log::Act::asked(&Untraced, log::CATCH_UP, asked_for(component, scope))
+        .failed(refused.code().as_ref());
     refused
 }
 

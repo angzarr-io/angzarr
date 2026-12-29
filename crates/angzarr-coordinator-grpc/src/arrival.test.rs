@@ -1,4 +1,7 @@
+use std::convert::Infallible;
+use std::future::Future;
 use std::net::SocketAddr;
+use std::sync::Arc;
 
 use super::*;
 
@@ -29,4 +32,43 @@ fn a_request_without_a_declared_arrival_reads_as_ip() {
     assert_eq!(arrival_of(&request), Arrival::Ip);
     request.extensions_mut().insert(Arrival::Loopback);
     assert_eq!(arrival_of(&request), Arrival::Loopback);
+}
+
+/// Answers the trace that it is called in, once it is polled.
+#[derive(Clone)]
+struct Tells;
+
+impl Service<http::Request<()>> for Tells {
+    type Response = Option<Arc<trace::TraceContext>>;
+    type Error = Infallible;
+    type Future = Pin<Box<dyn Future<Output = Result<Self::Response, Infallible>> + Send>>;
+
+    fn poll_ready(&mut self, _: &mut Context<'_>) -> Poll<Result<(), Infallible>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, _: http::Request<()>) -> Self::Future {
+        Box::pin(async { Ok(trace::taken()) })
+    }
+}
+
+/// Why (MANAGE-TRACE-001, C-2403): a request is handled in the trace that its caller
+/// names, or a trace ends where a program does; and one that names none is handled as
+/// any other.
+#[tokio::test]
+async fn a_request_is_handled_in_the_trace_that_its_headers_name() {
+    let asked = |request: http::Request<()>| async move {
+        let mut service = DeclareArrival::new(Tells, Arrival::Ip);
+        service.call(request).await.unwrap()
+    };
+    let request = || http::Request::builder();
+    let headers = [("traceparent", "00-aa-bb-01"), ("tracestate", "a=b")];
+    let traced = headers
+        .into_iter()
+        .fold(request(), |request, (name, value)| {
+            request.header(name, value)
+        });
+    let place = asked(traced.body(()).unwrap()).await.expect("its trace");
+    assert_eq!(place.headers().collect::<Vec<_>>(), headers);
+    assert_eq!(asked(request().body(()).unwrap()).await, None);
 }

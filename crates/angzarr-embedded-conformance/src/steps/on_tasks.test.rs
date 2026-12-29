@@ -591,7 +591,7 @@ fn starts_as_it_is(w: &mut Coordinator, told: Told) {
     let mut store = Yielding::over(&w.store);
     store.told.clone_from(&told);
     let store = Arc::new(store);
-    let runtime = runtime(4, Some(&w.logged));
+    let runtime = runtime(4, Some(&w.listener()));
     // Its time stands, or a step moves it: no limit passes, and a try waits for
     // nothing.
     let retry = OnRetryable {

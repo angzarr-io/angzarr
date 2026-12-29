@@ -5,15 +5,18 @@ use std::pin::pin;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use angzarr_ports::trace::OpenTelemetry;
 use angzarr_ports::{BoxFuture, Spawn};
 use angzarr_proto::CodedError;
 use angzarr_router::cpb::{self, CommandHandlerService};
 use angzarr_router::Deadline;
+use tracing::Instrument as _;
 
 use super::{watched, PAST_LIMIT, STILL_RUNNING};
 use crate::by_hand::{now, Hold, Host};
 use crate::toys::prelude::*;
 use crate::toys::{accepted, at, cover, nth, registry, Account, AccountCmd};
+use crate::traced::Traced;
 use crate::v1::Cover;
 use crate::{Failure, Kernel, KernelError, Payload as _, Registry, Settings};
 
@@ -398,4 +401,55 @@ async fn a_command_whose_logic_hangs_is_answered_at_the_limit_and_recorded_once_
     assert_eq!(crate::toys::pages(&store, &stream), [], "nobody waited");
     let again = kernel.handle::<Account, _>(&store, nth(1), at(3)).await;
     accepted(again.expect("handled"));
+}
+
+// ------------------------------------------------------------------ in a trace
+
+/// Why (C-2400): with a limit the logic runs on a task of its own, as it does by
+/// default. A step that an author opens in it is of the request that it is asked for.
+#[tokio::test]
+async fn a_step_of_the_logics_own_stands_where_the_logic_is_asked() {
+    let traced = Traced::new();
+    let _installed = tracing::dispatcher::set_default(&traced.dispatch());
+    let host = Host::default();
+    let settings = host.within(LIMIT, Settings::new(registry()));
+    let kernel = Kernel::new(settings.spawn_on(Arc::new(crate::event_handler::tests::Tasks)));
+    let call = || async {
+        drop(tracing::info_span!("its own"));
+        Ok(())
+    };
+    let stream = cover("account", 1);
+    let asked = watched(kernel.watch("account"), &stream, call);
+    let asked = asked.instrument(tracing::info_span!("asks")).await;
+    assert_eq!(asked, Ok(()));
+    let its_own = traced.named("its own").remove(0);
+    assert_eq!(its_own.under, Some(traced.named("asks")[0].id));
+}
+
+/// Why (C-2407): a command is answered at its limit though the logic hangs, and whoever
+/// looks why it took so long needs its step then. One that comes out when the logic
+/// ends never does, for logic that hangs for good.
+#[tokio::test]
+async fn the_step_of_a_command_ends_with_its_answer_though_the_logic_hangs() {
+    let traced = Traced::new();
+    let _installed = tracing::dispatcher::set_default(&traced.dispatch());
+    let (host, hold) = (Host::default(), Arc::new(Hold::default()));
+    let settings = Settings::new(holding(&hold)).traces(Arc::new(OpenTelemetry));
+    let kernel = Kernel::new(host.within(LIMIT, settings));
+    let store = MemoryStore::new();
+    hold.hang([&cover("account", 1)]);
+    let mut asked = pin!(kernel.handle::<Account, _>(&store, nth(1), at(1)));
+    assert!(now(asked.as_mut()).await.is_none());
+    hold.asked(1).await;
+    host.time.pass(LIMIT);
+    assert!(asked.await.is_err());
+    assert_eq!(hold.inside(), 1, "it hangs still");
+    let command = traced.named("command");
+    assert_eq!(command.len(), 1, "{:?}", traced.steps());
+
+    hold.let_go();
+    host.threads.ended();
+    let decide = traced.named("decide").remove(0);
+    assert_eq!(decide.under, Some(command[0].id));
+    assert_eq!(decide.trace, command[0].trace);
 }

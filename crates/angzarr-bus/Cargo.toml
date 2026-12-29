@@ -29,6 +29,9 @@ angzarr-proto = { path = "../angzarr-proto" }
 # gone. They name no executor and build for wasm32, where tokio's would bring
 # tokio into the crate.
 futures-channel = "0.3.32"
+# The step of an event that was missed, begun by its handler and held while the event
+# is read (`event_hub::Missed`): a span, as angzarr-ports' tracing port has it.
+tracing = { version = "0.1", default-features = false, features = ["std"] }
 
 # The build writes the catalog's source under the crate's name
 # (coded_diagnostic::build): no catalog spells its crate's name.

@@ -464,7 +464,7 @@ impl<Req, Resp> Notices<Req, Resp> {
     /// # Errors
     ///
     /// `touched` itself, once the component stops: it is still the teller's.
-    pub fn tell(&self, touched: Touched) -> Result<(), Touched> {
+    pub fn tell(&self, touched: Touched) -> Result<(), Box<Touched>> {
         self.reach.tell(touched)
     }
 }

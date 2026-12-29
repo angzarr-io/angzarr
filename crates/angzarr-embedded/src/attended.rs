@@ -12,6 +12,7 @@ use std::time::Duration;
 use angzarr_bus::event_hub::{Positions, StreamKey};
 use angzarr_bus::{Outcome, Report};
 use angzarr_ports::runtime_readiness::RuntimeConditions;
+use angzarr_ports::trace::{self, TraceContext};
 use angzarr_ports::{
     Backoff, BoxFuture, CommitNotify, CommitSignal, DeadLetterStore, Follower, ListStreams, Mark,
     Processed, Purge, SignedDuration, Spawn, Time, Touched,
@@ -126,7 +127,7 @@ impl Attended {
             let mut commits = store.follow();
             for stream in streams {
                 let head = store.head(StreamRef::try_from(stream)?).await?;
-                handlers.told(stream, head.next_sequence).await;
+                handlers.told(stream, head.next_sequence, None).await;
             }
             handlers.settled(&mut commits).await;
             Ok(())
@@ -436,8 +437,15 @@ impl Handlers {
             let Some(touched) = at_once(commits.next()) else {
                 return;
             };
-            for Touched { stream, head, .. } in touched {
-                self.told(&stream, head).await;
+            for Touched {
+                stream,
+                head,
+                causes,
+                ..
+            } in touched
+            {
+                let trace = causes.of(head.saturating_sub(1)).cloned();
+                self.told(&stream, head, trace).await;
             }
         }
     }
@@ -452,9 +460,9 @@ impl Handlers {
         }
     }
 
-    /// Every handler told that `stream` has events up to `head`, one after
-    /// another, and waited for.
-    async fn told(&self, stream: &Cover, head: u64) {
+    /// Every handler told that `stream` has events up to `head`, which `trace` brought,
+    /// one after another, and waited for.
+    async fn told(&self, stream: &Cover, head: u64, trace: Option<Arc<TraceContext>>) {
         let Ok(key) = StreamKey::try_from(stream) else {
             return;
         };
@@ -462,7 +470,8 @@ impl Handlers {
             if self.holds.has(name, stream) {
                 continue;
             }
-            let Some(turned) = runs.call(&key, head, Deadline::NONE) else {
+            let call = || runs.call(&key, head, Deadline::NONE);
+            let Some(turned) = trace::within(trace.clone(), call) else {
                 continue;
             };
             let held = self.holds.once(|holds| holds.has(name, stream));

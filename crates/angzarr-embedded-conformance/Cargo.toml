@@ -14,7 +14,7 @@ rust-version = "1.96"
 # App over a SQLite file.
 [dev-dependencies]
 angzarr-project.workspace = true
-angzarr-embedded = { path = "../angzarr-embedded", features = ["purge", "test-support"] }
+angzarr-embedded = { path = "../angzarr-embedded", features = ["purge", "test-support", "opentelemetry-trace"] }
 cucumber = "0.21"
 # The coordinator-contract tier's tags and their checks (src/tags.test.rs
 # holds the tier's tags; the rules are shared with angzarr-codegen's).
@@ -71,6 +71,12 @@ tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-threa
 tonic = { version = "0.14", default-features = false, features = ["codegen", "transport"] }
 # The log of a scenario's App, on each thread of the runtime that serves it.
 tracing.workspace = true
+# What an application installs to have its traces (tracing.feature): its steps are read
+# back as a tracing system is sent them.
+opentelemetry = { workspace = true, features = ["trace"] }
+opentelemetry_sdk = { workspace = true }
+tracing-opentelemetry = { workspace = true }
+tracing-subscriber = { workspace = true }
 # A health check, asked as a platform's probe asks it (C-1185).
 tonic-health = "0.14"
 # The channel of a scenario's App over a connection that was opened to it

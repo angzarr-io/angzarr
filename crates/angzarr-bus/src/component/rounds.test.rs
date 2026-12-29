@@ -17,6 +17,7 @@ fn streams(roots: impl IntoIterator<Item = u8>) -> Vec<Touched> {
         from: 4,
         head: 5,
         pages: Vec::new(),
+        causes: Default::default(),
     };
     roots.into_iter().map(told).collect()
 }
@@ -67,6 +68,28 @@ fn a_round_ends_once_each_stream_had_one_turn_however_it_ended() {
     rig.time.pass(Duration::from_secs(1));
     rig.run();
     assert_eq!(heads(&rig).last(), Some(&(ledger(2), 5)), "the held one");
+    opening.end();
+}
+
+/// Why: an event recorded while the program starts may have met a target that is away, and
+/// its stream is held for minutes by then. A round that waited for that hold would keep
+/// all the streams behind it for as long; one that tried the stream itself would be a
+/// second owner of the pause, and try it twice in it.
+#[test]
+fn a_round_waits_for_no_stream_that_is_held_already_nor_tries_it() {
+    let (running, mut rig) = Rig::new(0, 1);
+    let opening = running.opening();
+    rig.gated.book(Book::Comes(held(Duration::from_secs(60))));
+    rig.wrote(1, 5);
+    rig.run();
+    let over = begun(&rig, &opening, [1, 2]);
+    rig.run();
+    assert_eq!(over.take(), Some(Some(vec![])));
+    assert_eq!(heads(&rig), [(ledger(1), 5), (ledger(2), 5)]);
+    rig.time.pass(Duration::from_secs(60));
+    rig.run();
+    assert_eq!(heads(&rig).last(), Some(&(ledger(1), 5)), "by its hold");
+    assert_eq!(heads(&rig).len(), 3);
     opening.end();
 }
 

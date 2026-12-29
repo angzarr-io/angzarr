@@ -260,11 +260,13 @@ impl<S: Step> Dispatcher<S> {
         wants
     }
 
-    /// Take in the `streams` of a round, those that the component wants.
+    /// Take in the `streams` of a round, those that the component wants. One that is held
+    /// has had its turn, and its hold tries it again: the round does not wait for that.
     fn round(&mut self, streams: Vec<Touched>, done: oneshot::Sender<More>) {
         let of_it = streams.into_iter().filter_map(|touched| {
             let stream = touched.stream.clone();
-            self.notice(touched).then_some(stream)
+            let waits = self.notice(touched) && !self.lanes.is_held(&stream);
+            waits.then_some(stream)
         });
         let of_it = of_it.collect();
         self.rounds.begin(of_it, done);

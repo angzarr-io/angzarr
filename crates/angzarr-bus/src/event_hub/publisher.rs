@@ -1,7 +1,9 @@
 //! [`Publisher`]: the handler that puts a store's events on a broker.
 
+use std::pin::pin;
 use std::sync::Arc;
 
+use angzarr_ports::trace::brought;
 use angzarr_ports::{BoxFuture, StoreError};
 use angzarr_proto::v1::Cover;
 use angzarr_proto::CodedError;
@@ -24,6 +26,8 @@ use crate::Publish;
 /// - **An event can be sent twice**: a crash, or a store that takes no write,
 ///   between the broker's answer and the position. Its receivers drop it by
 ///   their positions.
+/// - **With its trace.** The [`Publish`] finds the trace that the event was recorded in
+///   beside its call ([`taken`](angzarr_ports::trace::taken)), to go beside the message.
 pub struct Publisher<B> {
     to: B,
     positions: Arc<dyn Positions>,
@@ -74,8 +78,9 @@ where
             let stream = book.stream.cover();
             let mut next = book.next();
             for (sent, page) in book.pages.iter().enumerate() {
-                let published = self.to.publish(stream, std::slice::from_ref(page)).await;
-                match published {
+                let trace = book.trace(page.plain_sequence()).cloned().map(Arc::new);
+                let published = pin!(self.to.publish(stream, std::slice::from_ref(page)));
+                match brought(trace, published).await {
                     Ok(()) => {}
                     Err(error) if sent == 0 => return Handled::Away((self.coded)(&error), 1),
                     // The next turn begins with this one, and says why.

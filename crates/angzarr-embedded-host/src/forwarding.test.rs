@@ -51,6 +51,7 @@ async fn runner(channel: Channel) -> App<Arc<MemoryStore>> {
         crate::TokioTime::new(),
     )
     .spawn_on(crate::counted::current())
+    .traces(Arc::new(angzarr_ports::trace::OpenTelemetry))
     .on_retryable(OnRetryable {
         max_retries: 1,
         backoff: angzarr_embedded::Backoff {
@@ -320,5 +321,34 @@ fn cause(failed: Failure<std::convert::Infallible>) -> String {
     match failed {
         Failure::Kernel(KernelError::Router(error)) => error.args["cause"].clone(),
         other => panic!("the call's: {other:?}"),
+    }
+}
+
+/// WHY (C-2402, ruling 576): a request that crosses from one program to another is one
+/// request to whoever looks for why it was slow. Its trace goes over the wire, so the
+/// other's steps stand under the one that sent it there.
+#[tokio::test]
+async fn a_request_that_another_application_handles_is_one_trace_over_both() {
+    let traced = crate::traced::Traced::new();
+    let _installed = tracing::dispatcher::set_default(&traced.dispatch());
+    let served = serve().await;
+    let runner = runner(served.channel().await).await;
+    accepted(runner.handle(seat(1)).await.expect("applied"));
+    let fact = runner.record(arrive(2, "arrival-1")).await;
+    fact.expect("recorded");
+
+    let sent = traced.named("send");
+    assert_eq!(sent.len(), 2, "{:?}", traced.steps());
+    for (name, sent) in ["command", "fact"].into_iter().zip(sent) {
+        let handled = traced.named(name);
+        let [handled] = &handled[..] else {
+            panic!("one {name}: {handled:?}");
+        };
+        assert_eq!((handled.trace, handled.under), (sent.trace, Some(sent.id)));
+        assert!(handled.from_text, "over the wire");
+        for field in ["angzarr.aggregate", "angzarr.root", "messaging.message.id"] {
+            assert!(!handled.field(field).is_empty(), "{field}");
+            assert_eq!(handled.field(field), sent.field(field), "{field}");
+        }
     }
 }

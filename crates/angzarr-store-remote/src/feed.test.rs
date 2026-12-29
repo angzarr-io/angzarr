@@ -4,6 +4,7 @@ use std::convert::Infallible;
 
 use angzarr_bus::event_hub::{Brought, Feed, Notice, StreamKey};
 use angzarr_ports::contract::page;
+use angzarr_ports::trace::TraceContext;
 use angzarr_proto::v1::{Cover, EventBook, Sequence, Uuid};
 use angzarr_proto_transport_distributed::v1::AggregateFrom;
 
@@ -148,4 +149,21 @@ async fn a_book_of_no_stream_is_a_failure() {
     let feed = fed(vec![book(nameless, 0..1)], Then::Hold).await;
     let refused = soon(feed.next()).await.expect_err("no stream");
     assert_eq!(refused.code(), "angzarr-ports-store-malformed-stream");
+}
+
+/// Why (the owner's ruling 631): the events of one commit stand at their handler in the
+/// trace of the command that recorded them, which the writer sends beside them.
+#[tokio::test]
+async fn a_book_is_told_of_with_the_trace_beside_it() {
+    let writer = Writer::default();
+    let trace = TraceContext {
+        traceparent: "00-aa-bb-01".to_string(),
+        tracestate: "a=b".to_string(),
+    };
+    writer.traces(&trace);
+    writer.answers(vec![book(session(1), 0..1)], Then::Hold);
+    let store = writer.serve().await;
+    let feed = SubscribeFeed::open(&store, "session").await;
+    let notice = noticed(&feed.expect("subscribed")).await;
+    assert_eq!(notice.trace.as_deref(), Some(&trace));
 }

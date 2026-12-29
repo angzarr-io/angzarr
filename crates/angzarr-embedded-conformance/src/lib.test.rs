@@ -35,6 +35,9 @@ mod library;
 // The clock a test moves itself, angzarr-embedded-host's own.
 #[path = "../../angzarr-embedded-host/src/clock.test.rs"]
 mod clock;
+// What an application installs to have its traces, angzarr-ports' own.
+#[path = "../../angzarr-ports/src/traced.test.rs"]
+pub(crate) mod traced;
 // The tests' nats-server, and the address it keeps, angzarr-bus-nats's own.
 #[path = "../../angzarr-bus-nats/tests/it/door.rs"]
 mod door;
@@ -189,6 +192,8 @@ pub(crate) mod suspension;
 pub(crate) mod sync_modes;
 #[path = "steps/told.test.rs"]
 mod told;
+#[path = "steps/traces.test.rs"]
+pub(crate) mod traces;
 #[path = "steps/upcasting.test.rs"]
 mod upcasting;
 #[path = "steps/versions.test.rs"]
@@ -291,6 +296,7 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
         upcasting::STEPS,
         store_transfer::STEPS,
         told::STEPS,
+        traces::STEPS,
         moved_store::STEPS,
         kept_store::STEPS,
         on_tasks::STEPS,

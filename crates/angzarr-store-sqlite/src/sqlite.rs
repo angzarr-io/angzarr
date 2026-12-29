@@ -834,6 +834,7 @@ impl SqliteStore {
         self.conn
             .written_hooked(hook, async |ex| {
                 let written = ex.write(&write).await?;
+                Touched::within(&mut ex.touched, write.trace);
                 self.midway(Point::Write).await;
                 Ok(written)
             })
@@ -1015,9 +1016,11 @@ impl angzarr_ports::Purge for SqliteStore {
         meta: &EventMeta,
         hearers: &[angzarr_ports::Hearer<'_>],
     ) -> Result<u64, StoreError> {
+        let trace = angzarr_ports::trace::taken();
         self.conn
             .erased(async |ex| {
                 let deleted = ex.purge(stream, expected, meta, hearers).await?;
+                Touched::within(&mut ex.touched, trace.as_ref());
                 self.midway(Point::Purge).await;
                 Ok(deleted)
             })

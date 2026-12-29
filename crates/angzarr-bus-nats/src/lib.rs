@@ -131,6 +131,10 @@
 //! **On the server** a message is the event page's protobuf, its event under
 //! its type URL.
 //!
+//! **The trace** that a message belongs to, a question of the command bus as well as an
+//! event, is in the headers of W3C Trace Context, `traceparent` and `tracestate`, where
+//! whoever sends it stands in one ([`angzarr_ports::trace`]).
+//!
 //! **What it cannot read** is a copy that says nothing of its event, which may be
 //! whole in the store: it is no failure of the event's. Such a message is asked for
 //! again, as often as it comes, and logged at warn under [`UNREADABLE`], naming its
@@ -185,6 +189,7 @@
 //! - `futures-util`: `StreamExt::next` over the messages that async-nats
 //!   yields as a `futures` stream, and the calls that a receiver has under way.
 //! - `prost`: the protobuf bytes of what a message carries.
+//! - `angzarr-ports`: the trace beside a message ([`angzarr_ports::trace`]).
 //! - `tracing` (the workspace's): a message on the feed's subjects that it
 //!   cannot read is nobody's failure and has no caller, so it
 //!   is a `tracing` event under [`UNREADABLE`], for whatever
@@ -201,11 +206,13 @@ mod pulls;
 mod receiver;
 mod sender;
 mod subject;
+mod trace;
 
 use std::sync::Arc;
 
 use angzarr_bus::event_hub::Prefetch;
 use angzarr_bus::{Publish, Scope, Time};
+use angzarr_ports::trace::taken;
 use angzarr_proto::time::{SignedDuration, TimeLimit};
 use angzarr_proto::v1::{Cover, EventPage};
 use async_nats::connection::State;
@@ -548,6 +555,7 @@ impl Publish for NatsTransport {
             sequence,
             ext_err_txt: error.to_string(),
         };
+        let place = taken();
         for page in pages {
             let sequence = page.plain_sequence();
             let connection = self.context.client().connection_state();
@@ -555,6 +563,7 @@ impl Publish for NatsTransport {
                 return Err(failed(sequence, &connection));
             }
             let outgoing = PublishMessage::build()
+                .headers(trace::headers(place.as_deref()))
                 .payload(page.encode_to_vec().into())
                 .message_id(subject::message_id(&subject, sequence));
             let sent = self.context.send_publish(subject.clone(), outgoing).await;

@@ -604,7 +604,11 @@ impl EventStore for PostgresStore {
     /// Nothing is held open after it returns; a failure lands nothing.
     async fn write(&self, write: Write<'_>) -> Result<Written, StoreError> {
         self.conn
-            .written(Locks::of(&write), async |ex| ex.write(&write).await)
+            .written(Locks::of(&write), async |ex| {
+                let written = ex.write(&write).await?;
+                Touched::within(&mut ex.touched, write.trace);
+                Ok(written)
+            })
             .await
     }
 
@@ -704,10 +708,15 @@ impl angzarr_ports::Purge for PostgresStore {
         meta: &EventMeta,
         hearers: &[angzarr_ports::Hearer<'_>],
     ) -> Result<u64, StoreError> {
+        let trace = angzarr_ports::trace::taken();
         self.conn
             .written(
                 Locks::shared().and(&stream_name(stream), true),
-                async |ex| ex.purge(stream, expected, meta, hearers).await,
+                async |ex| {
+                    let deleted = ex.purge(stream, expected, meta, hearers).await?;
+                    Touched::within(&mut ex.touched, trace.as_ref());
+                    Ok(deleted)
+                },
             )
             .await
     }

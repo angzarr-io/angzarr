@@ -18,12 +18,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use angzarr_coordinator::{Gate, ReadOp, Session, Unauthenticated};
+use angzarr_ports::trace::TraceContext;
 use angzarr_ports::{
     BoxFuture, CommitNotify, Follower, MaybeSend, MaybeSync, SignedDuration, Time, TimeLimit,
     Touched,
 };
 use angzarr_proto::uuid::Uuid;
 use angzarr_proto::v1::{reason_args, AngzarrReason, Cover, EventBook, EventPage, Sequence};
+use angzarr_proto_transport_distributed::v1 as wire;
 use angzarr_proto_transport_distributed::v1::event_stream_service_server::EventStreamService;
 use angzarr_proto_transport_distributed::v1::{
     subscribe_request, subscribe_response, AggregateFrom, Connected, DistributedReason,
@@ -125,10 +127,13 @@ impl Default for Follow {
 
 type Answers = Pin<Box<dyn tokio_stream::Stream<Item = Result<SubscribeResponse, Status>> + Send>>;
 
-type Sender = mpsc::Sender<Result<EventBook, Status>>;
+/// A book, and the trace that its events were recorded in.
+type Sent = (EventBook, Option<Arc<TraceContext>>);
+
+type Sender = mpsc::Sender<Result<Sent, Status>>;
 
 /// Room for one book in a subscriber's buffer.
-type Room<'a> = mpsc::Permit<'a, Result<EventBook, Status>>;
+type Room<'a> = mpsc::Permit<'a, Result<Sent, Status>>;
 
 /// A `StreamFrom`'s cover, validated as the reads engine validates a
 /// stream's (before any store call): an aggregate, a root of 16 bytes, no
@@ -229,6 +234,18 @@ fn unreadable(stream: &Cover, head: u64) -> EventBook {
     }
 }
 
+/// `book` as the subscriber is sent it.
+fn sent((book, trace): Sent) -> SubscribeResponse {
+    let trace = trace.map(|trace| wire::TraceContext {
+        traceparent: trace.traceparent.clone(),
+        tracestate: trace.tracestate.clone(),
+    });
+    SubscribeResponse {
+        what: Some(subscribe_response::What::Events(book)),
+        trace,
+    }
+}
+
 /// How a subscription ends: its subscriber left, or it is told why.
 #[derive(Debug)]
 enum Ending {
@@ -273,7 +290,7 @@ async fn stopped(stop: Option<watch::Receiver<bool>>, aggregate: &str) -> Ending
 /// failed read, the drop), so that item never waits on the subscriber.
 pub(crate) struct Subscriber {
     tx: Sender,
-    last: mpsc::OwnedPermit<Result<EventBook, Status>>,
+    last: mpsc::OwnedPermit<Result<Sent, Status>>,
     patience: Duration,
     /// The host's time, the patience's timer.
     time: Arc<dyn Time>,
@@ -285,7 +302,7 @@ impl Subscriber {
     pub(crate) fn channel(
         follow: Follow,
         time: Arc<dyn Time>,
-    ) -> (Subscriber, mpsc::Receiver<Result<EventBook, Status>>) {
+    ) -> (Subscriber, mpsc::Receiver<Result<Sent, Status>>) {
         let (tx, rx) = mpsc::channel(follow.buffer.get().saturating_add(1));
         let last = tx
             .clone()
@@ -353,12 +370,13 @@ impl<C: Sync, R: Follows, G: Gate> Serving<'_, C, R, G> {
         while from < told.head && self.may_have(target, stream)? {
             let (to, books) = match self.next(&told, from).await {
                 Err(ReadError::Upcast(_)) => {
-                    let untold = unreadable(stream, told.head);
+                    let untold = (unreadable(stream, told.head), told.causes.of(from).cloned());
                     return self.send(target, stream, untold).await.map(drop);
                 }
                 read => read.map_err(|failure| Ending::told(&failure))?,
             };
             for book in books.into_iter().filter(|book| !book.pages.is_empty()) {
+                let book = (book, told.causes.of(from).cloned());
                 if !self.send(target, stream, book).await? {
                     return Ok(());
                 }
@@ -369,10 +387,11 @@ impl<C: Sync, R: Follows, G: Gate> Serving<'_, C, R, G> {
     }
 
     /// The books of the events `told` of that come next, from `from` on, at most
-    /// a [`WINDOW`], and where they end: those it carries, or the ones missing
+    /// a [`WINDOW`] and of one trace, and where they end: those it carries, or the ones missing
     /// before the next that it carries, read.
     async fn next(&self, told: &Touched, from: u64) -> Result<(u64, Vec<EventBook>), ReadError> {
         let (stream, limit) = (&told.stream, from.saturating_add(WINDOW).min(told.head));
+        let limit = told.causes.end_of(from).map_or(limit, |end| end.min(limit));
         let pages = carried(told, from, limit);
         if !pages.is_empty() {
             let to = from + pages.len() as u64;
@@ -387,7 +406,7 @@ impl<C: Sync, R: Follows, G: Gate> Serving<'_, C, R, G> {
     }
 
     /// `book`, of `stream`, sent if the caller may have it now; whether it may.
-    async fn send(&self, target: &Target, stream: &Cover, book: EventBook) -> Result<bool, Ending> {
+    async fn send(&self, target: &Target, stream: &Cover, book: Sent) -> Result<bool, Ending> {
         let room = self.subscriber.room().await?;
         self.still_valid().await?;
         let may = self.may_have(target, stream)?;
@@ -547,13 +566,14 @@ where
             (target, commits),
             subscriber,
         );
-        let connected = subscribe_response::What::Connected(Connected {});
+        let connected = SubscribeResponse {
+            what: Some(subscribe_response::What::Connected(Connected {})),
+            trace: None,
+        };
         let books = tokio_stream::wrappers::ReceiverStream::new(rx);
-        let books = books.map(|book| book.map(subscribe_response::What::Events));
+        let books = books.map(|book| book.map(sent));
         let answers = tokio_stream::once(Ok(connected)).chain(books);
-        Ok(Response::new(Box::pin(answers.map(|answer| {
-            answer.map(|what| SubscribeResponse { what: Some(what) })
-        }))))
+        Ok(Response::new(Box::pin(answers)))
     }
 }
 

@@ -17,8 +17,11 @@
 //! from it when a later event of their stream arrives, or at a catch-up an
 //! operator triggers.
 
+use std::sync::Arc;
+
 use angzarr_bus::Publish;
 use angzarr_ports::metrics::Metrics;
+use angzarr_ports::trace::{brought, TraceContext};
 use angzarr_ports::{BoxFuture, MaybeSend, MaybeSync, Time};
 use coded_diagnostic::Diagnostic;
 
@@ -85,18 +88,20 @@ impl<'k> Publishing<'k> {
     /// `pages`, committed on `stream`, published; a publish that fails
     /// tried again up to `retry`'s `max_retries` times, retry `n` (from 0)
     /// after its backoff's delay `n` waited out on `time`
-    /// ([`Time::backoff`]). Given up ([`GivenUp`]) when its last attempt fails too.
+    /// ([`Time::backoff`]), `trace` beside each. Given up ([`GivenUp`]) when its last attempt fails too.
     pub(crate) async fn committed<'a>(
         self,
         stream: &'a Cover,
         pages: &'a [EventPage],
+        trace: Option<&Arc<TraceContext>>,
     ) -> Result<(), GivenUp<'a>>
     where
         'k: 'a,
     {
         let mut retries = 0;
         loop {
-            match self.to.publish_committed(stream, pages).await {
+            let published = self.to.publish_committed(stream, pages);
+            match brought(trace.cloned(), published).await {
                 Ok(()) => return Ok(()),
                 Err(failure) if retries >= self.retry.max_retries => {
                     let attempts = retries.saturating_add(1);

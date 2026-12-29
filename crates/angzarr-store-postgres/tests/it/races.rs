@@ -15,7 +15,6 @@ use angzarr_ports::{
 };
 use angzarr_store_postgres::sqlx::{self, PgConnection};
 use angzarr_store_postgres::{PostgresStore, Settings};
-use std::task::Poll;
 use tokio::task::JoinHandle;
 
 use crate::server::{Database, HANGS};
@@ -584,43 +583,66 @@ async fn a_write_dropped_after_any_poll_leaves_the_connection_clean() {
     }
 }
 
+fn is_transient(ended: &Result<angzarr_ports::Written, StoreError>) -> bool {
+    let class = match ended {
+        Err(StoreError::Unavailable { class, .. }) => Some(class),
+        _ => None,
+    };
+    matches!(class, Some(Unavailability::Transient))
+}
+
 /// A process is paused, or its host is gone, in the middle of a write: the server
 /// ends the write and lets its locks go, or no other process could write to that
-/// stream again. Paused here: the write is polled until it has its locks, then no
-/// more until another has landed.
+/// stream again. Paused here: the write has its locks and waits for a table that the
+/// test holds, which is work and not idleness, so the test may take its time to see it.
+/// Let through, it is polled no more until another has landed. A write that was idle
+/// for too long before it came there, on a loaded machine, is ended as rightly, and the
+/// next one is tried.
 #[tokio::test]
 async fn a_writer_that_stops_holds_no_other_up() {
     let database = Database::new().await;
     let settings = Settings {
         idle_timeout: SignedDuration::from_millis(200),
-        ..Settings::default()
+        lock_timeout: SignedDuration::from_secs(60),
     };
     let paused = database.open_with(1, settings).await;
+    let mut holder = database.connect().await;
+    sqlx::raw_sql("BEGIN; LOCK TABLE events IN SHARE MODE")
+        .execute(&mut holder)
+        .await
+        .expect("held");
     let s = stream(1);
     let pages = [page(0, 1)];
-    let mut write = Box::pin(paused.write(Write::append("task", s, 0, &pages)));
+    let begins = || Box::pin(paused.write(Write::append("task", s, 0, &pages)));
+    let mut write = begins();
     let has_its_locks = "SELECT count(DISTINCT pid) FROM pg_stat_activity \
          JOIN pg_locks USING (pid) \
-         WHERE datname = current_database() AND state = 'idle in transaction' \
+         WHERE datname = current_database() AND wait_event_type = 'Lock' \
          AND locktype = 'advisory' AND granted";
     let locked = async {
-        while database.number(has_its_locks).await == 0 {
-            let polled = std::future::poll_fn(|cx| Poll::Ready(write.as_mut().poll(cx))).await;
-            assert!(polled.is_pending(), "paused before it ends");
+        loop {
+            tokio::select! {
+                ended = &mut write => {
+                    assert!(is_transient(&ended), "{ended:?}");
+                    write = begins();
+                }
+                waiting = database.number(has_its_locks) => {
+                    if waiting > 0 {
+                        break;
+                    }
+                }
+            }
         }
     };
     tokio::time::timeout(HANGS, locked).await.expect("locked");
+    sqlx::raw_sql("COMMIT")
+        .execute(&mut holder)
+        .await
+        .expect("let through");
     let other = append(&database.open().await, s, 0, &[page(0, 2)]).await;
     assert_eq!(other, Ok(1));
     let cut_off = write.await;
-    let contention = matches!(
-        &cut_off,
-        Err(StoreError::Unavailable {
-            class: Unavailability::Transient,
-            ..
-        })
-    );
-    assert!(contention, "{cut_off:?}");
+    assert!(is_transient(&cut_off), "{cut_off:?}");
     let read = paused.read(s, 0, None).await.expect("it serves on");
     assert_eq!(read.pages, [page(0, 2)]);
 }

@@ -376,6 +376,56 @@ mod deleted {
         );
     }
 
+    /// Why (MANAGE-TRACE-001): a delete goes to the store and to a broker's readers as
+    /// any event does. Without its trace the store's own steps, and what the delete
+    /// sets off at every handler elsewhere, would be found nowhere.
+    #[test]
+    fn a_delete_is_stored_and_published_in_the_trace_of_who_asked() {
+        use angzarr_ports::trace::{taken, OpenTelemetry, TraceContext};
+        use std::sync::{Arc, Mutex};
+        type Places = Arc<Mutex<Vec<Option<Arc<TraceContext>>>>>;
+        struct Told(Places);
+        impl angzarr_bus::Publish for Told {
+            type Error = crate::toys::BrokerDown;
+
+            fn publish<'a>(
+                &'a self,
+                _: &'a crate::v1::Cover,
+                _: &'a [crate::v1::EventPage],
+            ) -> impl std::future::Future<Output = Result<(), Self::Error>> + angzarr_ports::MaybeSend + 'a
+            {
+                std::future::poll_fn(|_| {
+                    self.0.lock().unwrap().push(taken());
+                    std::task::Poll::Ready(Ok(()))
+                })
+            }
+        }
+        let traced = crate::traced::Traced::new();
+        let _installed = tracing::dispatcher::set_default(&traced.dispatch());
+        let places = Places::default();
+        let (store, kernel) = kept(|settings| {
+            let settings = settings.traces(Arc::new(OpenTelemetry));
+            settings.publish_to(Arc::new(Told(places.clone())))
+        });
+        places.lock().unwrap().clear();
+        let store = angzarr_ports::faulty::FaultyStore::new(store);
+        let stored = places.clone();
+        store.before(angzarr_ports::faulty::At::Purge, move |_| {
+            stored.lock().unwrap().push(taken());
+        });
+        let asks_so = asks(7);
+        let deleted = tracing::info_span!("caller")
+            .in_scope(|| kernel.delete_stream(&store, &asks_so).ready());
+        deleted.expect("deleted");
+        let caller = traced.named("caller").remove(0).trace.to_string();
+        let places = places.lock().unwrap().clone();
+        assert_eq!(places.len(), 2, "the store, and the broker");
+        for place in places {
+            let place = place.expect("a place").traceparent.clone();
+            assert_eq!(place[3..35], caller);
+        }
+    }
+
     /// A broker that keeps what it is given.
     #[derive(Default)]
     struct Published(std::sync::Mutex<Vec<(crate::v1::Cover, Vec<crate::v1::EventPage>)>>);

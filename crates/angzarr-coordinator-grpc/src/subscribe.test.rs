@@ -103,7 +103,7 @@ fn tokio_time() -> crate::on_tokio::OnTokio {
 /// `books` sent, each once there is room, until one finds none in time.
 async fn send(subscriber: &Subscriber, books: Vec<EventBook>) -> Result<(), Ending> {
     for book in books {
-        subscriber.room().await?.send(Ok(book));
+        subscriber.room().await?.send(Ok((book, None)));
     }
     Ok(())
 }
@@ -178,6 +178,7 @@ fn wrote(stream: Cover, written: std::ops::Range<u64>) -> Touched {
         from: written.start,
         head: written.end,
         pages: Vec::new(),
+        causes: Default::default(),
     }
 }
 
@@ -204,8 +205,8 @@ async fn a_subscriber_whose_buffer_stays_full_is_dropped_too_slow_after_what_it_
     let sent = send(&subscriber, vec![book(&[0]), book(&[1]), book(&[2])]).await;
     assert!(too_slow(&sent), "{sent:?}");
     subscriber.end(status_of(&TooSlow));
-    let first = rx.recv().await.expect("held").expect("a book");
-    let second = rx.recv().await.expect("held").expect("a book");
+    let (first, _) = rx.recv().await.expect("held").expect("a book");
+    let (second, _) = rx.recv().await.expect("held").expect("a book");
     assert_eq!((sequences(&first), sequences(&second)), (vec![0], vec![1]));
     let last = rx
         .recv()
@@ -228,7 +229,7 @@ async fn a_subscriber_that_takes_within_its_patience_is_sent_everything() {
         Subscriber::channel(held(1, Duration::from_secs(3600)), Arc::new(tokio_time()));
     let reader = tokio::spawn(async move {
         let mut got = Vec::new();
-        while let Some(Ok(book)) = rx.recv().await {
+        while let Some(Ok((book, _))) = rx.recv().await {
             got.extend(sequences(&book));
         }
         got
@@ -400,10 +401,16 @@ fn run_until_it_waits(task: &mut BoxFuture<'static, ()>) {
 /// The next book the subscriber's stream holds, if it holds one now, past
 /// the answer that it is connected.
 fn taken(stream: &mut super::Answers) -> Option<EventBook> {
+    taken_with_trace(stream).map(|(book, _)| book)
+}
+
+/// The same, and the trace beside it.
+fn taken_with_trace(stream: &mut super::Answers) -> Option<(EventBook, Option<String>)> {
     let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
     while let std::task::Poll::Ready(Some(answer)) = stream.as_mut().poll_next(&mut cx) {
-        if let Some(subscribe_response::What::Events(book)) = answer.expect("an answer").what {
-            return Some(book);
+        let SubscribeResponse { what, trace } = answer.expect("an answer");
+        if let Some(subscribe_response::What::Events(book)) = what {
+            return Some((book, trace.map(|trace| trace.traceparent)));
         }
     }
     None
@@ -764,4 +771,40 @@ async fn a_book_that_waited_for_room_is_judged_when_there_is_some() {
     run_until_it_waits(&mut subscriber.task);
     let next = taken(&mut subscriber.stream).expect("given back");
     assert_eq!(sequences(&next), [last]);
+}
+
+/// Why (the owner's ruling 631): one subscription carries the events of many requests,
+/// so no header can name their traces: each book has that of the command which recorded
+/// it, and two commands' events are never in one book. Nobody traces, nobody reads more.
+#[tokio::test]
+async fn each_commits_events_are_sent_with_its_own_trace() {
+    let reads = Paged::new(vec![(order(1), 9)]);
+    let mut subscriber = subscribed(reads, angzarr_coordinator::Trusted, every_order()).await;
+    for (sequences, trace) in [
+        (&[3, 4][..], Some("first")),
+        (&[5], Some("second")),
+        (&[6], None),
+    ] {
+        let mut told = [Touched::wrote(order(1), &book(sequences).pages)];
+        let trace = trace.map(|traceparent| {
+            Arc::new(TraceContext {
+                traceparent: traceparent.to_string(),
+                tracestate: String::new(),
+            })
+        });
+        Touched::within(&mut told, trace.as_ref());
+        subscriber.commits.wrote(&told);
+    }
+    let mut sent = Vec::new();
+    loop {
+        run_until_it_waits(&mut subscriber.task);
+        match taken_with_trace(&mut subscriber.stream) {
+            Some((book, trace)) => sent.push((sequences(&book), trace)),
+            None => break,
+        }
+    }
+    let first = (vec![3, 4], Some("first".to_string()));
+    let second = (vec![5], Some("second".to_string()));
+    assert_eq!(sent, [first, second, (vec![6], None)]);
+    assert_eq!(subscriber.books(), 0, "with no read");
 }

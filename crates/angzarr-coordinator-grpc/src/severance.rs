@@ -179,7 +179,7 @@ impl<IO: Connected> Connected for Severable<IO> {
 /// A request's future, leased: once it answers, the lease moves to the
 /// response's body, so it is held until the body is gone too.
 pub(crate) struct Leased<F> {
-    future: Pin<Box<F>>,
+    future: F,
     // Last, so it is dropped after the future.
     lease: Option<Lease>,
 }
@@ -187,7 +187,7 @@ pub(crate) struct Leased<F> {
 impl<F> Leased<F> {
     pub(crate) fn new(future: F, lease: Lease) -> Leased<F> {
         Leased {
-            future: Box::pin(future),
+            future,
             lease: Some(lease),
         }
     }
@@ -195,12 +195,12 @@ impl<F> Leased<F> {
 
 impl<F, E> Future for Leased<F>
 where
-    F: Future<Output = Result<http::Response<tonic::body::Body>, E>>,
+    F: Future<Output = Result<http::Response<tonic::body::Body>, E>> + Unpin,
 {
     type Output = F::Output;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let response = match self.future.as_mut().poll(cx) {
+        let response = match Pin::new(&mut self.future).poll(cx) {
             Poll::Pending => return Poll::Pending,
             Poll::Ready(response) => response,
         };

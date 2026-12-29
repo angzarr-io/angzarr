@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::task::Poll;
 use std::time::Duration;
 
+use angzarr_ports::trace::brought;
 use angzarr_proto::google::rpc::Code;
 use angzarr_proto::v1::{reason_args, AngzarrReason, CommandBook, Cover, ReferenceBook};
 use angzarr_proto::{CodedError, Deadline};
@@ -26,7 +27,7 @@ use tonic::Status;
 
 use crate::commands::{size, Question, Reply, PREFIX, STATUS, TIMEOUT};
 use crate::error::CallError;
-use crate::{subject, NatsError};
+use crate::{subject, trace, NatsError};
 
 /// The queue group of every receiver: the server gives each message to one of
 /// those that listen for its stream.
@@ -174,7 +175,8 @@ impl CommandReceiver {
         // of this call, not of the receiver.
         let answered = call::answered(async {
             let question = self.question::<Q>(message)?;
-            let answer = question.put(&*self.coordinator, left(message)).await?;
+            let answer = question.put(&*self.coordinator, left(message));
+            let answer = brought(trace::of(message).map(Arc::new), answer).await?;
             let whole = answer.encode_to_vec();
             Ok((answer, whole))
         });

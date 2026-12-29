@@ -438,3 +438,29 @@ fn a_restarted_child_is_registered_at_its_new_version_before_it_gets_work() {
     );
     host.shutdown_blocking();
 }
+
+/// WHY (ruling 576): business logic in another language is where most of a request's
+/// time goes. Its child is told the place in the trace that it is called from, in the
+/// headers that every language's OpenTelemetry reads, so its own steps stand there.
+#[test]
+fn a_child_is_called_with_the_place_in_the_trace_that_it_is_called_from() {
+    let traced = crate::traced::Traced::new();
+    let _installed = tracing::dispatcher::set_default(&traced.dispatch());
+    let host = host();
+    let mut registry = Registry::new();
+    host.register(&mut registry).unwrap();
+    let store = MemoryStore::new();
+    let settings = Settings::new(Arc::new(registry));
+    let settings = settings.traces(Arc::new(angzarr_ports::trace::OpenTelemetry));
+    let kernel = Kernel::new(settings);
+    let book = send("player", 1, any("/test.player.v1.Trace"));
+    let handled = block_on(kernel.handle_any(&store, book, sampled(1)));
+    assert!(matches!(handled, Ok(Answer::Accepted(_))));
+
+    let decide = traced.named("decide").remove(0);
+    let from = format!("00-{}-{}-01", decide.trace, decide.id);
+    let written = pages(&store, &cover("player"));
+    let told = events(&written)[0].clone().expect("an event").value;
+    assert_eq!(String::from_utf8_lossy(&told), from);
+    host.shutdown_blocking();
+}

@@ -387,7 +387,14 @@ fn the_kernel_measures_each_inputs_depth_and_each_refusal() {
         metrics.refusals("toy.ledger.cmd.v1.Record", "toy.v1.ToyRefusal"),
         1
     );
-    assert_eq!(metrics.measures().len(), 3, "{:?}", metrics.measures());
+    use angzarr_ports::metrics::Measure;
+    let counted = metrics.measures().into_iter().filter(|measure| {
+        matches!(
+            measure,
+            Measure::CausationDepth { .. } | Measure::Refused { .. }
+        )
+    });
+    assert_eq!(counted.count(), 3, "{:?}", metrics.measures());
     kernel
         .measured_by()
         .relaunch_failed("projector-account", "x-down");

@@ -5,9 +5,12 @@
 //! rule the gate applies. [`arrival_for_bind`] is the listener's default.
 
 use std::net::SocketAddr;
+use std::pin::Pin;
 use std::task::{Context, Poll};
 
 pub use angzarr_coordinator::{Arrival, Reach};
+use angzarr_ports::trace::{self, Brought};
+use angzarr_proto_status::call::trace_of;
 use tonic::codegen::{http, Service};
 use tonic::server::NamedService;
 use tonic::Request;
@@ -34,7 +37,8 @@ pub fn arrival_of<T>(request: &Request<T>) -> Arrival {
 }
 
 /// `inner`, every request it is handed carrying `arrival` as the arrival
-/// its listener declared ([`arrival_of`]): what every listener of a
+/// its listener declared ([`arrival_of`]), and handled in the trace that its headers
+/// name ([`trace`]): what every listener of a
 /// [`Server`](crate::Server) wraps its services in, and what a host that
 /// serves angzarr's services from a tonic server of its own wraps them in
 /// (`tonic::transport::Server::builder().add_service(DeclareArrival::new(edge,
@@ -63,7 +67,7 @@ where
 {
     type Response = S::Response;
     type Error = S::Error;
-    type Future = S::Future;
+    type Future = Brought<Pin<Box<S::Future>>>;
 
     fn poll_ready(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
         self.inner.poll_ready(cx)
@@ -71,7 +75,8 @@ where
 
     fn call(&mut self, mut request: http::Request<B>) -> Self::Future {
         request.extensions_mut().insert(self.arrival);
-        self.inner.call(request)
+        let trace = trace_of(request.headers());
+        trace::brought(trace, Box::pin(self.inner.call(request)))
     }
 }
 

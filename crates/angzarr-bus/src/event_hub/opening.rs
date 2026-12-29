@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::task::Poll;
 use std::time::Duration;
 
+use angzarr_ports::trace::Causes;
 use angzarr_ports::{MaybeSend, Time, TimeLimit, Touched};
 use angzarr_proto::v1::Cover;
 use futures_channel::oneshot;
@@ -87,6 +88,8 @@ impl<H: Handler> Opener<H> {
             from: head.saturating_sub(1),
             head,
             pages: Vec::new(),
+            // No trace is saved, and nothing with one had these read.
+            causes: Causes::default(),
         });
         self.opening.round(streams.collect()).await
     }

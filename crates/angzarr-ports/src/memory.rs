@@ -696,6 +696,7 @@ impl EventStore for MemoryStore {
         }
         let suspended = data.land_step(&write);
         let waiting = data.keep_outbox(&write);
+        Touched::within(&mut state.touched, write.trace);
         self.committed(state);
         Ok(Written {
             next_sequence,
@@ -836,6 +837,7 @@ impl crate::Purge for MemoryStore {
             return Err(StoreError::conflict(stream, expected, head));
         }
         let deleted = state.purge(stream, meta, hearers);
+        Touched::within(&mut state.touched, crate::trace::taken().as_ref());
         self.committed(state);
         Ok(deleted)
     }

@@ -10,6 +10,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use angzarr_embedded::angzarr_router::cpb::{
     self, HandleRefusalResponse, ReactRequest, ReactResponse,
@@ -25,7 +26,7 @@ use angzarr_embedded::{type_name, Any};
 
 use crate::tests::business::deleted_meanwhile;
 use crate::tests::hold::Hold;
-use crate::tests::world::{package, root as root_of};
+use crate::tests::world::{package, root as root_of, Waits};
 
 /// The full name of a delete, as a sender lists it.
 pub(crate) const DELETE: &str = "io.angzarr.v1.DeleteStreamRequest";
@@ -134,6 +135,8 @@ pub(crate) struct Script {
     /// stream): past it business code answers nothing, so the call
     /// returns. No limit of the kernel's; the scenario's own horizon.
     pub(crate) horizon: Option<u32>,
+    /// How long business code is at work on an event, on the clock it passes on.
+    pub(crate) works: Option<(Arc<Waits>, Duration)>,
 }
 
 /// The failure `script` answers `source` with of its own: its bug on an
@@ -192,6 +195,9 @@ impl Script {
     /// `source` handed to it, and what it answers.
     fn answers(&mut self, source: &EventBook) -> Result<Vec<cpb::Output>, CodedError> {
         self.sources.push(source.clone());
+        if let Some((clock, span)) = &self.works {
+            clock.passes(*span);
+        }
         if let Some(fails) = &self.fails {
             return Err(fails.clone());
         }

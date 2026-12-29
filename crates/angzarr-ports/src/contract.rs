@@ -126,6 +126,7 @@ use crate::store::{
 use crate::stream::{PositionKey, StreamRef};
 #[cfg(feature = "purge")]
 use crate::tombstone;
+use crate::trace::{brought, TraceContext};
 
 #[path = "outbox_contract.rs"]
 mod outbox;
@@ -2257,6 +2258,33 @@ where
     assert_handed_as_stored(&mut follower, (&store, s), "a commit").await;
 }
 
+/// Why (MANAGE-TRACE-002): an event stands at each of its handlers in the trace of the
+/// command that recorded it, and that trace is nowhere but beside it: an event read
+/// back from the store says nothing of one.
+pub async fn a_commits_trace_comes_beside_its_events_and_is_not_stored<S>(store: S)
+where
+    S: Store + CommitNotify,
+{
+    let s = main_stream("account", 1);
+    let trace = a_trace();
+    let mut follower = store.follow();
+    let pages = [page(0, 1), page(1, 2)];
+    let write = Write {
+        trace: Some(&trace),
+        ..Write::append("billing", s, 0, &pages)
+    };
+    store.write(write).await.unwrap();
+    append(&store, s, 2, &[page(2, 3)]).await.unwrap();
+    let told = handed(&mut follower, "two commits, the first in a trace");
+    let of = |sequence| told[0].causes.of(sequence);
+    assert_eq!([of(0), of(1)], [Some(&trace); 2]);
+    assert_eq!(of(2), None, "recorded in no trace");
+    let stored = pages_read(&store, s).await;
+    let bytes: Vec<Vec<u8>> = stored.iter().map(Message::encode_to_vec).collect();
+    let says = |bytes: &Vec<u8>| bytes.windows(16).any(|at| at == b"0af7651916cd43dd");
+    assert!(!bytes.iter().any(says), "a trace is in a stored event");
+}
+
 /// Why: a follower attaches, reads what is stored, then waits. A commit
 /// between the attaching and its first wait must be there when it waits, or
 /// that event is handled only when its stream is next written. What was
@@ -2364,6 +2392,29 @@ where
     let mut follower = store.follow();
     store.purge(s, 1, &deleting(), &[]).await.unwrap();
     assert_handed_as_stored(&mut follower, (&store, s), "a purge").await;
+}
+
+/// Why (MANAGE-TRACE-001): a delete is an event of its stream as any other, and what
+/// every handler makes of it follows from the request that asked for it.
+pub async fn a_purges_trace_comes_beside_its_tombstone<S>(store: S)
+where
+    S: Store + CommitNotify + Purge,
+{
+    let s = main_stream("account", 1);
+    append(&store, s, 0, &[page(0, 1)]).await.unwrap();
+    let mut follower = store.follow();
+    let deleting = deleting();
+    let purge = std::pin::pin!(store.purge(s, 1, &deleting, &[]));
+    brought(Some(a_trace()), purge).await.unwrap();
+    let told = handed(&mut follower, "a purge in a trace");
+    assert_eq!(told[0].causes.of(1), Some(&a_trace()));
+}
+
+fn a_trace() -> Arc<TraceContext> {
+    Arc::new(TraceContext {
+        traceparent: "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01".to_string(),
+        tracestate: String::new(),
+    })
 }
 
 /// Why (ruling 423, C-1477): nothing tries a failed event by itself. Were its
@@ -4437,6 +4488,7 @@ macro_rules! store_contract {
         $crate::store_contract!(@each [$(#[$t])+], $f;
             a_follower_misses_no_commit_after_it_attached,
             what_a_follower_is_handed_is_what_is_stored,
+            a_commits_trace_comes_beside_its_events_and_is_not_stored,
             a_slow_follower_costs_one_entry_for_each_stream_behind,
             a_refused_write_is_handed_to_nobody,
             a_position_saved_is_handed_to_nobody,
@@ -4446,6 +4498,7 @@ macro_rules! store_contract {
         $crate::store_contract!(@each [$(#[$t])+], $f;
             a_purge_is_handed_over,
             a_purges_tombstone_is_handed_as_it_is_stored,
+            a_purges_trace_comes_beside_its_tombstone,
         );
     };
     (follow_letters, $(#[$t:meta])+, $f:expr) => {

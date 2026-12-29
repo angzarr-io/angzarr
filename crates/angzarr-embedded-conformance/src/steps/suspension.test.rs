@@ -666,7 +666,7 @@ async fn asks_to_resume(w: &mut Coordinator, name: &str) {
     let registry = Arc::new(w.registry());
     let (kernel, store) = (w.kernel(&registry), w.store.clone());
     let call = kernel.kernel().resume_suspension(&store, &request);
-    w.resumed = Some(w.logged.during(kernel.during(&store, call)).await);
+    w.resumed = Some(w.heard(kernel.during(&store, call)).await);
 }
 
 /// The handler `name` resumed.

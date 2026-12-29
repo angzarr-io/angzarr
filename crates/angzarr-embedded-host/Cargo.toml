@@ -81,7 +81,7 @@ tower = { version = "0.5", default-features = false, features = ["util"] }
 # workspace's reading of the wire.
 tonic-types = "0.14"
 # `purge` on for the tests, so the application's purge is tested and mutated.
-angzarr-embedded-host = { path = ".", features = ["purge"] }
+angzarr-embedded-host = { path = ".", features = ["purge", "opentelemetry-trace"] }
 # Its `test-support` feature: `testing::Attended`, with which the component and
 # kernel tests run a registry's event handlers beside each call, and its
 # in-memory stores.
@@ -102,6 +102,13 @@ test-dir.workspace = true
 # Its `test-support`: `Recording`, with which a test sees every change the
 # host makes through the filesystem it is given.
 file-system = { workspace = true, features = ["test-support"] }
+# What an application installs to have its traces: a request's steps in two
+# applications, and in a child, are read back as a tracing system is sent them.
+opentelemetry = { workspace = true, features = ["trace"] }
+opentelemetry_sdk = { workspace = true }
+tracing = { workspace = true }
+tracing-opentelemetry = { workspace = true }
+tracing-subscriber = { workspace = true }
 # The coordinator `RemoteCoordinator` is tested against: an `App` served
 # by angzarr-embedded-serve (src/served.test.rs), behind core's gRPC server
 # and a gate. Dev-dependencies only: nothing of them is linked into the
@@ -127,6 +134,10 @@ default = ["opentelemetry"]
 # an application's metrics reach the provider it installs; a host that hands
 # its own measures turns default features off.
 opentelemetry = ["angzarr-embedded/opentelemetry"]
+# angzarr-ports' `trace::OpenTelemetry`, for an application that installs the layer of
+# `tracing-opentelemetry` and hands it to `AppBuilder::traces`. OFF by default: whoever
+# has no traces links none of it.
+opentelemetry-trace = ["angzarr-embedded/opentelemetry-trace"]
 # The application's purge enabled: `App::purge_in` over the kernel's
 # announced purge (angzarr-embedded's `Kernel::purge`). OFF by default, as the
 # ports' is: `App::purge` and `App::purge_in` are in every build and, without

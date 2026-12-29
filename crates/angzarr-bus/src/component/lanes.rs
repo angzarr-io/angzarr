@@ -247,6 +247,15 @@ impl<C> Lanes<C> {
         lane.is_some_and(|lane| lane.running.is_some())
     }
 
+    /// Whether the book owed on `stream` waits for a hold to end.
+    pub(super) fn is_held(&self, stream: &Cover) -> bool {
+        let Some(lane) = self.lanes.get(stream) else {
+            return false;
+        };
+        let given = lane.running.as_ref().and_then(Option::as_ref);
+        given.or(lane.owed.as_ref()).is_some_and(|owed| owed.held)
+    }
+
     /// How many calls will start, one more made to `stream` among them, on the
     /// instances that had the streams which have `ended`: one each, of those whose
     /// stream nothing else runs on.

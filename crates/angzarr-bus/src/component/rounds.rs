@@ -104,7 +104,8 @@ impl<Req: MaybeSend + 'static, Resp: MaybeSend + 'static> Opening<Req, Resp> {
     }
 
     /// `streams` told of, as [`Notices::tell`](super::Notices::tell) does, and each given
-    /// a turn behind those that wait already. The future ends once each had one, however
+    /// a turn behind those that wait already, but one that is held, which its hold tries
+    /// again. The future ends once each had one, however
     /// that came out, a stream that is held or let go among them, with those that have
     /// more to do: they are owed nothing here until they are told of again. None, once the
     /// component stops. One round at a time.

@@ -48,6 +48,7 @@
 //!    it is ABORTED as the mismatch.
 
 use crate::{Timestamp, WireTime};
+use std::pin::pin;
 use std::sync::Arc;
 
 use angzarr_proto::v1::{
@@ -59,6 +60,7 @@ use angzarr_router::error::{AngzarrReason, CodedError};
 use angzarr_router::Deadline;
 
 use angzarr_coordinator_base::Written;
+use angzarr_ports::trace::{brought, Traces};
 use angzarr_ports::{tombstone, BoxFuture, StoreError};
 use angzarr_proto::v1::reason_args as args;
 use angzarr_proto::{payload, Any};
@@ -78,10 +80,11 @@ use super::registry::Registry;
 use super::route::{self, Rejected};
 use super::store::{Store, StorePort};
 use super::stream::{Read, Stream};
+use super::trace_steps;
 use super::watched::{watched, within, Watch};
 
 /// What step 3 found.
-pub(crate) enum Deduplicated {
+pub(crate) enum Deduplicated<N = Novel> {
     /// The stream holds this command's events already: they are the
     /// answer (angzarr's DUPLICATE), in sequence order, in an `EventBook`
     /// for the addressed stream.
@@ -89,7 +92,7 @@ pub(crate) enum Deduplicated {
     /// Nothing found: the command goes on to [`load`]. A command whose
     /// earlier decision emitted nothing lands here again (an accepted cost:
     /// it is decided again, against the stream as it is now).
-    Novel(Box<Novel>),
+    Novel(Box<N>),
 }
 
 /// An [`Identified`] command that deduplication did not find, with the
@@ -579,7 +582,7 @@ pub(crate) async fn decide(
     command: &Contextual,
     now: Timestamp,
     registry: &Registry,
-    watch: Option<Watch<'_>>,
+    (watch, traces): (Option<Watch<'_>>, &dyn Traces),
 ) -> Result<Decided, Failure<Rejected>> {
     let identified = &command.command;
     let aggregate = identified.aggregate();
@@ -591,7 +594,11 @@ pub(crate) async fn decide(
     let request = Arc::new(handle_request(command, &history, now));
     let answered = {
         let (request, handler) = (Arc::clone(&request), Arc::clone(handler));
-        let call = || async move { request.dispatch(&*handler).await };
+        let place = trace_steps::present(traces);
+        let call = move || async move {
+            let answer = pin!(request.dispatch(&*handler));
+            brought(place, answer).await
+        };
         watched(watch, identified.cover(), call).await
     };
     let answered = answered
@@ -974,6 +981,7 @@ pub(crate) async fn forward(
     elsewhere: &dyn CommandHandlerCoordinatorService,
     command: &Identified,
     limit: Option<BoxFuture<'_, ()>>,
+    traces: &dyn Traces,
 ) -> Result<Forwarded, Failure<Rejected>> {
     let sending = || async {
         match command.to_remote_input() {
@@ -987,7 +995,8 @@ pub(crate) async fn forward(
             }
         }
     };
-    let answered = within(limit, command.cover(), route::guarded(sending)).await;
+    let sent = trace_steps::sent(traces, route::guarded(sending));
+    let answered = within(limit, command.cover(), sent).await;
     match answered.map(|result| (result.answer, result.serialization)) {
         Ok((Some(command_result::Answer::Refused(payload)), serialization)) => {
             Err(Failure::Rejected(Rejected::of(Written {

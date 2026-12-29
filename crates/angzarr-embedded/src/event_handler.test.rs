@@ -494,6 +494,7 @@ async fn a_commit_that_failed_after_its_caller_left_is_no_damage() {
         from: 0,
         head: 1,
         pages: Vec::new(),
+        causes: Default::default(),
     }]);
     tokio::time::sleep(5 * minute).await;
     let asked = hub.call(&key(), 1, Deadline::NONE).await;

@@ -27,6 +27,7 @@ use angzarr_ports::angzarr_proto::v1::fact_cause;
 use angzarr_ports::angzarr_proto::v1::{Cover, EventMeta, EventPage, Sequence, Snapshot};
 use angzarr_ports::contract;
 use angzarr_ports::memory::{MemoryRead, MemoryStore};
+use angzarr_ports::trace::TraceContext;
 use angzarr_ports::Purge;
 use angzarr_ports::{
     Append, ChangeToken, CommitNotify, CommitSignal, CommitWait, DeadLetterStore, EventStore,
@@ -178,6 +179,8 @@ enum Bug {
     HandsOverNoEvents,
     /// It hands over the events a commit wrote without their metadata.
     HandsOverBareEvents,
+    /// It hands over the events a commit wrote without the trace beside them.
+    HandsOverNoTrace,
     /// It hands a stream over at the head it had before the commit.
     HandsOverStaleHead,
     /// It hands a refused write over too.
@@ -531,6 +534,7 @@ struct Bent<'a> {
     positions: Vec<Mark<'a>>,
     failure: Option<FailedEvent<'a>>,
     snapshot: Option<&'a Snapshot>,
+    trace: Option<&'a Arc<TraceContext>>,
 }
 
 impl Bent<'_> {
@@ -548,6 +552,7 @@ impl Bent<'_> {
             marks: &self.positions,
             failure: self.failure,
             taken: self.taken,
+            trace: self.trace,
         }
     }
 }
@@ -905,6 +910,7 @@ impl EventStore for Broken {
             positions,
             failure: self.bent_failure(&write).await?,
             snapshot: self.bent_snapshot(&write).await?,
+            trace: write.trace.filter(|_| !self.is(Bug::HandsOverNoTrace)),
         };
         #[cfg(feature = "purge")]
         if let (Bug::PurgedFailureLands, Some(failed)) = (self.bug, &mut bent.failure) {
@@ -1166,6 +1172,9 @@ impl Purge for Broken {
     ) -> Result<u64, StoreError> {
         if self.is(Bug::PurgeIsANoOp) {
             return Ok(self.inner.head(stream).await?.next_sequence);
+        }
+        if self.is(Bug::HandsOverNoTrace) {
+            drop(angzarr_ports::trace::taken());
         }
         let expected = self.purge_guard(stream, expected).await?;
         let nothing = EventMeta::default();
@@ -2386,10 +2395,21 @@ fn the_follow_checks_catch_a_hand_over_missing_stale_partial_or_of_no_event() {
         broken,
         HandsOverNothing
     );
+    #[cfg(feature = "purge")]
+    catches!(
+        a_purges_trace_comes_beside_its_tombstone,
+        broken,
+        HandsOverNoTrace
+    );
     catches!(
         what_a_follower_is_handed_is_what_is_stored,
         broken,
         HandsOverBareEvents
+    );
+    catches!(
+        a_commits_trace_comes_beside_its_events_and_is_not_stored,
+        broken,
+        HandsOverNoTrace
     );
     catches!(a_failure_is_handed_to_nobody, broken, HandsOverFailures);
     catches!(
