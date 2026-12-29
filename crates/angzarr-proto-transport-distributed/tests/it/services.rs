@@ -49,6 +49,9 @@ fn every_distributed_service_has_a_generated_client_and_server() {
         StreamAdminService, stream_admin_service_server::StreamAdminServiceServer, stream_admin_service_client::StreamAdminServiceClient {
             end_stream => "EndStream", delete_stream => "DeleteStream",
         }
+        IngestService, ingest_service_server::IngestServiceServer, ingest_service_client::IngestServiceClient {
+            position => "Position", ingest => "Ingest",
+        }
         DeadLetterQueueService, dead_letter_queue_service_server::DeadLetterQueueServiceServer, dead_letter_queue_service_client::DeadLetterQueueServiceClient {
             list_dead_letters => "ListDeadLetters", replay_dead_letters => "ReplayDeadLetters",
         }

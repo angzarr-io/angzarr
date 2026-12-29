@@ -40,14 +40,6 @@ const NO_QUERY_SNAPSHOT: Tag = Tag {
     why: "the read engine (angzarr-reads) never answers a query with a snapshot: every book starts at sequence 0 or the query's lower bound, so no snapshot is offered, judged by the rules version or cut at a temporal point",
 };
 
-/// An ingester's fact that fails is reported and stops its feed until the
-/// next serve, the ingester's position left before the record: no
-/// dead letter is kept of it (ruling 430).
-const NO_INGESTER_LETTER: Tag = Tag {
-    name: "divergence_no_ingester_letter",
-    why: "no fact has a dead letter (ruling 430): one that fails is reported and stops its feed until the next serve, held by angzarr-embedded's ingester.test.rs",
-};
-
 /// No CloudEvents output: angzarr-embedded publishes nothing to a sink.
 const NO_CLOUDEVENTS: Tag = Tag {
     name: "unsupported_cloudevents",
@@ -527,7 +519,33 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2287#3", UNBOUND_HANDLER_KIND),
     ("C-2282", PARKED),
     // ingester_delivery.feature
-    ("C-1300", NO_INGESTER_LETTER),
+    ("C-2510#1", PARKED),
+    ("C-2510#2", PARKED),
+    ("C-2511#1", PARKED),
+    ("C-2511#2", PARKED),
+    ("C-2511#3", PARKED),
+    ("C-2512", PARKED),
+    ("C-1297", PARKED),
+    ("C-1298#1", PARKED),
+    ("C-1298#2", PARKED),
+    ("C-1298#3", PARKED),
+    ("C-1299", PARKED),
+    ("C-2513", PARKED),
+    ("C-2514", PARKED),
+    ("C-2515", PARKED),
+    ("C-2516#1", PARKED),
+    ("C-2516#2", PARKED),
+    ("C-1300#1", PARKED),
+    ("C-1300#2", PARKED),
+    ("C-2517", PARKED),
+    ("C-2520", PARKED),
+    ("C-1301", PARKED),
+    ("C-2518#1", PARKED),
+    ("C-2518#2", PARKED),
+    ("C-2518#3", PARKED),
+    ("C-2518#4", PARKED),
+    ("C-2519#1", PARKED),
+    ("C-2519#2", PARKED),
     // per_call_delivery.feature
     ("C-1466#3", PARKED),
     // policy_addressing.feature

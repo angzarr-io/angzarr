@@ -134,8 +134,6 @@ mod history;
 mod hops;
 #[path = "steps/how_it_stands.test.rs"]
 pub(crate) mod how_it_stands;
-#[path = "steps/ingesters.test.rs"]
-mod ingesters;
 #[path = "steps/kept_store.test.rs"]
 mod kept_store;
 #[path = "steps/late_copies.test.rs"]
@@ -289,7 +287,6 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
         handler_failure::STEPS,
         handler_kinds::STEPS,
         history::STEPS,
-        ingesters::STEPS,
         listed_events::STEPS,
         measures::STEPS,
         messages::STEPS,

@@ -252,9 +252,6 @@ pub(crate) struct Coordinator {
     /// world through frames of the test thread's stack, which a larger
     /// world overflows.
     pub(crate) reactors: Box<crate::tests::reactors::Reactors>,
-    /// ingester_delivery.feature's ingester, and what its serves and its
-    /// registration came to (decision 14.173).
-    pub(crate) ingesters: Box<crate::tests::ingesters::Ingesters>,
     /// The message a scenario speaks of (concurrency.feature,
     /// fact_flow.feature).
     pub(crate) said: Box<crate::tests::messages::Said>,
@@ -666,7 +663,6 @@ impl Coordinator {
             caught: Default::default(),
             configured: Default::default(),
             reactors: Default::default(),
-            ingesters: Default::default(),
             said: Default::default(),
             written: Vec::new(),
             deleted: None,
