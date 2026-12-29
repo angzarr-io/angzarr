@@ -83,8 +83,8 @@
 //!   once, naming the stream, the first and last sequence not published
 //!   ([`FIRST`], [`LAST`]), the attempts, the first included
 //!   ([`ATTEMPTS`]), and the broker's error: its code ([`REASON`]) and its
-//!   code and args ([`ERROR`]). The kernel's metrics count it too
-//!   (`angzarr_ports::metrics::Metrics::publish_failed`).
+//!   code and args ([`ERROR`]). It is no measure: a broker that is away has one of
+//!   its own.
 //!
 //! - damage found in the store while running (decision 14.164): the alert,
 //!   at error under [`STORE`], naming the store's failure: its code

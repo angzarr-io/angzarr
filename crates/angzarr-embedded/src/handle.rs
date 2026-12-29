@@ -240,7 +240,6 @@ impl Kernel {
             to,
             retry: self.retryable(),
             time: self.time(),
-            metrics: self.measured_by(),
         })
     }
 

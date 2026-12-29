@@ -200,8 +200,7 @@ impl<'s, S> StorePort<'s, S> {
     /// publishes ([`Publishing::committed`]: a failed publish retried as
     /// the kernel retries). The commit stands whatever the publish
     /// answers, so here is where a publish given up is decided, and
-    /// reported, once: logged ([`log::publish_given_up`]) and counted
-    /// (`Metrics::publish_failed`). Its events still reach a handler
+    /// reported, once: logged ([`log::publish_given_up`]). Its events still reach a handler
     /// from the store (`crate::publish`).
     async fn published(
         &mut self,
@@ -218,7 +217,6 @@ impl<'s, S> StorePort<'s, S> {
             let sequences = (first.plain_sequence(), last.plain_sequence());
             let failure = &*given_up.failure;
             log::publish_given_up(stream, sequences, given_up.attempts, failure);
-            (publishing.metrics).publish_failed(&stream.aggregate, failure.code());
         };
     }
 }

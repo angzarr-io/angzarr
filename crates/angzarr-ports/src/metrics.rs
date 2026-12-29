@@ -5,7 +5,6 @@
 //! |---|---|---|---|
 //! | [`Metrics::refused`] | counter [`REFUSALS`] | [`COMMAND_TYPE`], [`REFUSAL_TYPE`] | a refusal is an OK answer (rule A13, decision 14.124), so status metrics no longer show it |
 //! | [`Metrics::causation_depth`] | histogram [`CAUSATION_DEPTH`] | [`AGGREGATE`] | a chain of reactions is stopped at a limit (HANDLER-SEND-003): how near one comes to it shows here first, alertable |
-//! | [`Metrics::publish_failed`] | counter [`PUBLISH_FAILED`] | [`AGGREGATE`], [`REASON`] | a publish of committed events given up is never dead-lettered and loses nothing from the store, but what it carried reaches a subscriber late (with its stream's next event), so only this count shows a broker refusing (the owner's ruling) |
 //! | [`Metrics::relaunch_failed`] | counter [`RELAUNCH_FAILED`] | [`COMPONENT`], [`ERROR_TYPE`] | a child launched again that fails to come up is stopped and launched again after the restart backoff, and no status shows it (angzarr-project's `health.md` §8), so only this count and its log show a child that keeps failing to come back (the owner's ruling) |
 //! | [`Metrics::component_lost`] | counter [`COMPONENT_LOST`] | [`COMPONENT`], [`REASON`]: [`EXITED`], [`UNHEALTHY`], [`REFUSED`] or [`GIVEN_UP`] | business logic in another process that ended or went away, also between two collections (MANAGE-MEASURE-005). A stop that was asked for is no loss |
 //! | [`Metrics::message_took`] | histogram [`MESSAGE_DURATION`], seconds | [`AGGREGATE`], [`MESSAGE_TYPE`], [`OUTCOME`], [`ERROR_TYPE`] | how long commands and facts take: a trace shows one request, this whether all of them grew slow (MANAGE-MEASURE-002), and why those failed that did (MANAGE-MEASURE-006) |
@@ -58,13 +57,8 @@ pub const CAUSATION_DEPTH: &str = "angzarr.causation_depth";
 pub const COMMAND_TYPE: &str = "command_type";
 /// The refusal's type, a [`REFUSALS`] attribute.
 pub const REFUSAL_TYPE: &str = "refusal_type";
-/// The aggregate: that took the input, a [`CAUSATION_DEPTH`] attribute;
-/// whose stream's events were not published, a [`PUBLISH_FAILED`]
-/// attribute.
+/// The aggregate that took the input, a [`CAUSATION_DEPTH`] attribute.
 pub const AGGREGATE: &str = "aggregate";
-/// The counter of publishes given up: one per publish of a step's
-/// committed events that still failed at its last attempt.
-pub const PUBLISH_FAILED: &str = "angzarr.publish_failed";
 /// The counter of a host's child launches that failed: one per child
 /// launched again (once its component's first came up) that did not come
 /// up, or was refused, and was stopped.
@@ -74,8 +68,7 @@ pub const RELAUNCH_FAILED: &str = "angzarr.relaunch_failed";
 pub const COMPONENT: &str = "component";
 /// The counter of a component's business logic in another process that ended or went away.
 pub const COMPONENT_LOST: &str = "angzarr.component.lost";
-/// How it was lost, a [`COMPONENT_LOST`] attribute; why a publish failed, a
-/// [`PUBLISH_FAILED`] attribute.
+/// How it was lost, a [`COMPONENT_LOST`] attribute.
 pub const REASON: &str = "reason";
 /// The process ended by itself, a crash included.
 pub const EXITED: &str = "exited";
@@ -160,10 +153,6 @@ pub trait Metrics: MaybeSend + MaybeSync {
     /// names causation depth `depth`: 0 for a client's or an external
     /// one, one more than its trigger's for a produced one.
     fn causation_depth(&self, aggregate: &str, depth: u32);
-
-    /// A publish of committed events of a stream of `aggregate` was given
-    /// up, failing with `reason` (the broker's code) at its last attempt.
-    fn publish_failed(&self, aggregate: &str, reason: &str);
 
     /// A child of `component` launched again did not come up, failing
     /// with `why` (its code), and was stopped; another is launched after
@@ -267,10 +256,6 @@ pub enum Measure {
         aggregate: String,
         depth: u32,
     },
-    PublishFailed {
-        aggregate: String,
-        reason: String,
-    },
     RelaunchFailed {
         component: String,
         why: String,
@@ -363,17 +348,6 @@ impl Recorder {
         depths.collect()
     }
 
-    /// How many publishes of `aggregate`'s events were given up failing
-    /// with `reason`.
-    pub fn publish_failures(&self, aggregate: &str, reason: &str) -> u64 {
-        let held = self.held();
-        let counted = held.iter().filter(|measure| {
-            matches!(measure, Measure::PublishFailed { aggregate: a, reason: r }
-                if a == aggregate && r == reason)
-        });
-        counted.count() as u64
-    }
-
     /// How many children of `component` launched again failed with
     /// the code `why`.
     pub fn relaunch_failures(&self, component: &str, why: &str) -> u64 {
@@ -461,13 +435,6 @@ impl Metrics for Recorder {
         self.keep(Measure::CausationDepth {
             aggregate: aggregate.to_string(),
             depth,
-        });
-    }
-
-    fn publish_failed(&self, aggregate: &str, reason: &str) {
-        self.keep(Measure::PublishFailed {
-            aggregate: aggregate.to_string(),
-            reason: reason.to_string(),
         });
     }
 
@@ -576,8 +543,6 @@ impl Metrics for Unmeasured {
 
     fn causation_depth(&self, _aggregate: &str, _depth: u32) {}
 
-    fn publish_failed(&self, _aggregate: &str, _reason: &str) {}
-
     fn relaunch_failed(&self, _component: &str, _why: &str) {}
 
     fn component_lost(&self, _component: &str, _reason: &str) {}
@@ -636,8 +601,8 @@ mod otel {
         Metrics, OutboxWaits, Outcome, RuntimeConditions, AGGREGATE, BUS_CONNECTED,
         BUS_DISCONNECTS, CAUSATION_DEPTH, COMMAND_TYPE, COMPONENT, COMPONENT_LOST, ERROR_TYPE,
         EVENT_DUPLICATES, EVENT_DURATION, EVENT_LAG, HANDLER, MESSAGE_DURATION, MESSAGE_TYPE,
-        MESSAGING_SYSTEM, OPERATION, OUTCOME, PUBLISH_FAILED, REASON, REFUSALS, REFUSAL_TYPE,
-        RELAUNCH_FAILED, STORE_DURATION, SUSPENDED,
+        MESSAGING_SYSTEM, OPERATION, OUTCOME, REASON, REFUSALS, REFUSAL_TYPE, RELAUNCH_FAILED,
+        STORE_DURATION, SUSPENDED,
     };
 
     /// The name of the meter [`GlobalOpenTelemetry`] takes from the
@@ -671,7 +636,6 @@ mod otel {
     pub struct OpenTelemetry {
         refusals: Counter<u64>,
         depth: Histogram<u64>,
-        unpublished: Counter<u64>,
         unrelaunched: Counter<u64>,
         lost: Counter<u64>,
         messages: Histogram<f64>,
@@ -717,12 +681,6 @@ mod otel {
                 depth: meter
                     .u64_histogram(CAUSATION_DEPTH)
                     .with_description("the causation depth of each input taken, per aggregate")
-                    .build(),
-                unpublished: meter
-                    .u64_counter(PUBLISH_FAILED)
-                    .with_description(
-                        "publishes of committed events given up, per aggregate and failure code",
-                    )
                     .build(),
                 unrelaunched: meter
                     .u64_counter(RELAUNCH_FAILED)
@@ -797,14 +755,6 @@ mod otel {
         fn causation_depth(&self, aggregate: &str, depth: u32) {
             let attributes = [KeyValue::new(AGGREGATE, aggregate.to_string())];
             self.depth.record(u64::from(depth), &attributes);
-        }
-
-        fn publish_failed(&self, aggregate: &str, reason: &str) {
-            let attributes = [
-                KeyValue::new(AGGREGATE, aggregate.to_string()),
-                KeyValue::new(REASON, reason.to_string()),
-            ];
-            self.unpublished.add(1, &attributes);
         }
 
         fn relaunch_failed(&self, component: &str, why: &str) {
@@ -940,10 +890,6 @@ mod otel {
 
         fn causation_depth(&self, aggregate: &str, depth: u32) {
             GlobalOpenTelemetry::measure(|on| on.causation_depth(aggregate, depth));
-        }
-
-        fn publish_failed(&self, aggregate: &str, reason: &str) {
-            GlobalOpenTelemetry::measure(|on| on.publish_failed(aggregate, reason));
         }
 
         fn relaunch_failed(&self, component: &str, why: &str) {
