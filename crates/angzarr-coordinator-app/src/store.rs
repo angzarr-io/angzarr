@@ -65,11 +65,22 @@ pub async fn opened(pool: &PgPool, time: Arc<dyn Time>) -> Result<Arc<PostgresSt
     asked(&*time, open).await.map(Arc::new)
 }
 
+/// `pool` closed, or left as it is `within` that time: a connection whose database does
+/// not answer is not given back.
+pub async fn closed(pool: &PgPool, within: Duration, time: &dyn Time) {
+    tokio::select! {
+        () = pool.close() => {}
+        () = time.sleep(within) => {
+            tracing::warn!("the database did not answer, and is not waited for");
+        }
+    }
+}
+
 /// The database of `store` brought to this program's migrations; how many it lacked.
 pub async fn migrate(store: &Store, time: Arc<dyn Time>) -> Result<usize, Report> {
     let pool = pool(store);
     let schema = PostgresSchema::new(PostgresConnections::new(pool.clone(), Arc::clone(&time)));
     let applied = asked(&*time, async || schema.run().await).await;
-    pool.close().await;
+    closed(&pool, CONNECTED_WITHIN, &*time).await;
     applied.map(|applied| applied.len())
 }

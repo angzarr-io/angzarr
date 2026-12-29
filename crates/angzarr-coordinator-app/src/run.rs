@@ -26,8 +26,8 @@ use crate::not_yet::NotYet;
 use crate::settings::Settings;
 use crate::store;
 
-/// How long the ports may take to close when the time for a stop is over: what is still
-/// open then is told of its end.
+/// How long each may take that is let go of when the time for a stop is over: the ports,
+/// of which what is still open then is told of its end, the broker and the database.
 const LAST: Duration = Duration::from_secs(1);
 
 /// How long an aggregate that is drained still takes its callers' commands. Kubernetes
@@ -265,7 +265,9 @@ fn served(ports: &Ports, app: &Coordinator, on: &On) -> Result<(), Report> {
 }
 
 /// All of it ended in order, `within` its time: out of service, what is under way
-/// finished, the callers let go, the broker, and the database last.
+/// finished, the callers let go, the broker, and the database last. Whatever does not
+/// answer is waited for no longer than what is left of the time ([`LAST`] at least): the
+/// platform has one time for this stop and the business process's.
 async fn stopped(
     app: Option<&Coordinator>,
     ports: Ports,
@@ -276,13 +278,16 @@ async fn stopped(
     if let Some(app) = app {
         app.shutdown(within).await;
     }
-    let left = within.saturating_sub(time.steady().saturating_sub(began));
-    let closing = ports.ordinary.shutdown_within(left.max(LAST)).await;
+    let left = || {
+        let passed = time.steady().saturating_sub(began);
+        within.saturating_sub(passed).max(LAST)
+    };
+    let closing = ports.ordinary.shutdown_within(left()).await;
     // Whoever watches the health stays connected to the end.
     let closing = closing.and(ports.management.shutdown_within(LAST).await);
     if let Err(error) = closing {
         tracing::warn!(why = %error, "a port did not close well");
     }
-    opened.joined.left().await;
-    opened.pool.close().await;
+    opened.joined.left(left()).await;
+    store::closed(&opened.pool, left(), time).await;
 }

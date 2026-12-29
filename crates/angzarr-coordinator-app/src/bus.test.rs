@@ -27,7 +27,7 @@ fn sent_at_the_end(at: std::net::SocketAddr) {
         };
         let sent = client.publish("done", "last".into()).await;
         sent.expect("handed over");
-        joined.left().await;
+        joined.left(WITHIN).await;
     });
 }
 

@@ -24,8 +24,7 @@ use crate::secret::{Login, Nats, Secret};
 use crate::settings::{Broker, Bus, name::EVENT_BUS_URL};
 use crate::store::RETRY;
 
-/// How long the broker may take to be connected to, or to take what is still to be
-/// sent at the end.
+/// How long the broker may take to be connected to.
 const WITHIN: Duration = Duration::from_secs(10);
 
 /// How often a connection to RabbitMQ is looked at.
@@ -67,8 +66,9 @@ impl Joined {
         self.watch = Some(tokio::spawn(looking));
     }
 
-    /// What was answered last is sent, and the connection is let go.
-    pub async fn left(self) {
+    /// What was answered last is sent, if that takes no longer than `within`, and the
+    /// connection is let go.
+    pub async fn left(self, within: Duration) {
         self.keeper.abort();
         if let Some(watch) = &self.watch {
             watch.abort();
@@ -79,7 +79,7 @@ impl Joined {
         }
         tokio::select! {
             flushed = client.flush() => drop(flushed),
-            () = self.time.sleep(WITHIN) => {}
+            () = self.time.sleep(within) => {}
         }
     }
 }

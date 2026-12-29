@@ -3,7 +3,7 @@
 use std::net::SocketAddr;
 use std::process::Command;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use angzarr_component_serve_app::domain::{AggregateRoot as _, OrderClient, OrderRoot};
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_client::CommandHandlerCoordinatorServiceClient;
@@ -11,7 +11,8 @@ use angzarr_embedded::v1::Uuid;
 use angzarr_embedded_host::{RemoteCoordinator, TokioTime};
 use test_dir::TestDir;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
-use tokio::net::TcpStream;
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::mpsc;
 
 use crate::program::{COORDINATOR, Lines, Program, channel, free, health, until};
 
@@ -233,6 +234,55 @@ async fn a_coordinator_without_anything_is_alive_and_not_ready() {
     assert!(!said.contains("secret"), "{said}");
     let stopped = tokio::time::timeout(Duration::from_secs(5), program.terminated());
     assert!(stopped.await.expect("at once").success());
+}
+
+/// A server that lets everybody in as Postgres does, and answers nothing that it is then
+/// asked: where it is, and told once it was asked something.
+async fn silent_database() -> (SocketAddr, mpsc::UnboundedReceiver<()>) {
+    let listens = TcpListener::bind("127.0.0.1:0").await.expect("bound");
+    let at = listens.local_addr().expect("an address");
+    let (asked, is_asked) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Ok((mut caller, _)) = listens.accept().await {
+            let asked = asked.clone();
+            tokio::spawn(async move {
+                let mut said = [0; 4096];
+                // Who he is; and he is in.
+                let who = caller.read(&mut said).await;
+                assert!(who.is_ok_and(|read| read > 0), "he says who he is");
+                let is_in = b"R\0\0\0\x08\0\0\0\0Z\0\0\0\x05I";
+                caller.write_all(is_in).await.expect("answered");
+                while caller.read(&mut said).await.is_ok_and(|read| read > 0) {
+                    let _ = asked.send(());
+                }
+            });
+        }
+    });
+    (at, is_asked)
+}
+
+/// Why: the pod has a fixed time for its whole stop, in which the business process ends
+/// too. A stop that waited for a database that does not answer would use that up, and the
+/// process would be killed in its work.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_database_that_does_not_answer_holds_up_no_stop() {
+    let (at, mut asked) = silent_database().await;
+    let store = format!("postgres://me:secret@{at}/shop?sslmode=disable");
+    let told = [
+        ("ANGZARR_STORE_URL", store.as_str()),
+        ("ANGZARR_STOP_WITHIN", "100ms"),
+    ];
+    let lines = Lines::default();
+    let program = Program::started(&mut elsewhere(&told), &lines);
+    asked.recv().await.expect("it asks its database");
+    let stops = Instant::now();
+    assert!(program.terminated().await.success());
+    // A second for each of what it lets go of, as the time for the work is over.
+    let took = stops.elapsed();
+    assert!(took < Duration::from_secs(4), "{took:?}");
+    let left = async || (lines.all().into_iter()).find(|line| line.contains("is not waited for"));
+    let said = until("it says that it did not wait", left).await;
+    assert!(said.starts_with("WARN"), "{said}");
 }
 
 /// Why: a `preStop` hook hands off the coordinator's work while the business process
