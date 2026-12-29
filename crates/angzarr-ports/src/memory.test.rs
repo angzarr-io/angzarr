@@ -424,7 +424,7 @@ fn what_is_read_back_is_bytes_alone_and_a_follower_is_told_of_the_object() {
     assert_eq!(put(&store, s, 0, std::slice::from_ref(&written)), 1);
     let why = crate::LetterFailure {
         at: Timestamp::default(),
-        why: crate::Why::Reason(Diagnostic::default()),
+        why: Diagnostic::default().into(),
     };
     let write = Write {
         failure: Some(FailedEvent {
@@ -437,6 +437,7 @@ fn what_is_read_back_is_bytes_alone_and_a_follower_is_told_of_the_object() {
             latest: &why,
             counts: None,
             passes: false,
+            behind: false,
         }),
         ..Write::by("view")
     };

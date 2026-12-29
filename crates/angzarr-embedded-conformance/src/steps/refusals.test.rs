@@ -252,12 +252,6 @@ fn the_translation(w: &Coordinator, name: &str) -> RefusedCommand {
     script.refusals[0].clone()
 }
 
-/// The fact `name` that `aggregate`'s deleted stream was to record for a
-/// refusal is told as not recorded, in the log and as an alert.
-pub(crate) fn compensation_unrecorded(w: &mut Coordinator, aggregate: &str, name: &str) {
-    unrecorded(w, (aggregate, name), AngzarrReason::StreamPurged);
-}
-
 /// The fact `name` that `aggregate`'s stream was to record for a refusal is told
 /// as not recorded, for `why`, in the log and as an alert.
 pub(crate) fn unrecorded(w: &mut Coordinator, (aggregate, name): (&str, &str), why: AngzarrReason) {

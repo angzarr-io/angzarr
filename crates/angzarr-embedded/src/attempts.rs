@@ -59,6 +59,9 @@ pub(crate) enum Ended {
     Away(Box<Tried>),
     /// The event failed.
     Failed(Box<Tried>),
+    /// Of its messages, those to streams that are over failed, and no other: nothing of
+    /// it is left to be done in order, so its handler goes on (BUS-STUCK-008).
+    Over(Box<Tried>),
 }
 
 impl Ended {
@@ -73,8 +76,11 @@ impl Ended {
     /// This and `other`, of two messages the one event led to: a failure, which no
     /// wait mends any more, is told over a target that is away, and failures are added
     /// up. The store being away is told over all, a dead letter being kept there too.
+    /// That a stream is over is told last: whatever else failed holds the event, and
+    /// says that it was over too.
     pub(crate) fn and(self, other: Ended) -> Ended {
         match (self, other) {
+            (Ended::Over(one), Ended::Over(other)) => Ended::Over(one.beside(&other)),
             (Ended::Failed(one), Ended::Failed(other)) => Ended::Failed(Box::new(Tried {
                 tries: one.tries.saturating_add(other.tries.get()),
                 first: one.first,
@@ -83,7 +89,18 @@ impl Ended {
                 ..*other
             })),
             (Ended::Away(one), _) | (_, Ended::Away(one)) if one.is_stores() => Ended::Away(one),
+            (Ended::Failed(failed), Ended::Over(over))
+            | (Ended::Over(over), Ended::Failed(failed)) => Ended::Failed(failed.beside(&over)),
+            (Ended::Over(_), away) | (away, Ended::Over(_)) => away,
             (failed @ Ended::Failed(_), _) | (_, failed) => failed,
+        }
+    }
+
+    /// `failed`, unless it says no more than that streams were over: that, if so.
+    pub(crate) fn but_over(failed: Option<Ended>) -> Result<Option<Ended>, Ended> {
+        match failed {
+            None | Some(Ended::Over(_)) => Ok(failed),
+            Some(ended) => Err(ended),
         }
     }
 }
@@ -114,6 +131,23 @@ pub(crate) struct Tried {
 }
 
 impl Tried {
+    /// This, whose dead letter gives the reasons of `over` too: each stream that was
+    /// over once, however many messages it had.
+    fn beside(mut self: Box<Self>, over: &Tried) -> Box<Tried> {
+        for failure in [&mut self.first, &mut self.latest] {
+            let (Why::Reasons(all), Why::Reasons(more)) = (&mut failure.why, &over.latest.why)
+            else {
+                continue;
+            };
+            for reason in &more.items {
+                if !all.items.contains(reason) {
+                    all.items.push(reason.clone());
+                }
+            }
+        }
+        self
+    }
+
     /// Whether what is away is what this event alone needs: the target of its message,
     /// or the upcaster of an event in an old form. The handler's other streams can go
     /// on; without the store or the handler's own logic none can.
@@ -161,6 +195,16 @@ impl Attempts<'_> {
             status: why.status,
             outcome,
         }));
+    }
+
+    /// A message of the event was sent to a stream that is over, which says `error`: no
+    /// try of it is another, and it says nothing of its handler.
+    pub(crate) fn over(&self, error: KernelError) -> Ended {
+        self.tell(&error, Outcome::Tried);
+        Ended::Over(Box::new(Tried {
+            counts: false,
+            ..self.sending(None).tried(error, None)
+        }))
     }
 
     /// What the handler's logic answers `call`, held to its limit, once it is the
@@ -310,7 +354,7 @@ impl Tries<'_> {
     fn tried(&self, error: KernelError, before: Option<Before>) -> Tried {
         let latest = LetterFailure {
             at: self.of.kernel.time().now(),
-            why: Why::Reason(reason(&error)),
+            why: reason(&error).into(),
         };
         let (tries, first) = match before {
             None => (NonZeroU32::MIN, latest.clone()),

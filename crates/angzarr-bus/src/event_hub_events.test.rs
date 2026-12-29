@@ -442,6 +442,33 @@ fn a_deleted_streams_waiting_events_are_let_go_for_its_tombstone() {
     }
 }
 
+/// Why (682): what a handler has of a stream may be in a store that the delete's write does
+/// not reach. A handler that is suspended is not given the delete, for as long as that
+/// lasts, and is told of it all the same; again, where it could remove nothing.
+#[test]
+fn a_suspended_handler_is_told_that_its_stream_is_deleted() {
+    let mut world = World::one_a_call();
+    let _hub = standing(&world, 5);
+    world.ledger.pause(1, true);
+    world.disk.commit(1, 1);
+    world.run();
+    let told = |world: &World| world.ledger.deleted.lock().unwrap().clone();
+    assert_eq!(told(&world), [0; 0], "an event");
+
+    let removes_nothing = |world: &World, is| {
+        (world.ledger.removes_nothing).store(is, std::sync::atomic::Ordering::Relaxed);
+    };
+    removes_nothing(&world, true);
+    world.disk.delete(1);
+    world.run();
+    assert_eq!(told(&world), [7]);
+    removes_nothing(&world, false);
+    world.pass(SECOND);
+    assert_eq!(told(&world), [7, 7]);
+    assert_eq!(world.ledger.books_of(1), [[0; 0]; 0]);
+    assert_eq!(world.disk.position(1), 5);
+}
+
 /// Why: a stream deleted between the message and its event's turn, before the
 /// hub heard of the delete. The handler may be given the event once more, and is
 /// then given the delete; no letter is kept of an event that is gone, and the

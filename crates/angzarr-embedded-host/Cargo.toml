@@ -138,10 +138,10 @@ opentelemetry = ["angzarr-embedded/opentelemetry"]
 # `tracing-opentelemetry` and hands it to `AppBuilder::traces`. OFF by default: whoever
 # has no traces links none of it.
 opentelemetry-trace = ["angzarr-embedded/opentelemetry-trace"]
-# The application's purge enabled: `App::purge_in` over the kernel's
-# announced purge (angzarr-embedded's `Kernel::purge`). OFF by default, as the
-# ports' is: `App::purge` and `App::purge_in` are in every build and, without
-# it, refuse (`PurgeNotEnabled`) with no store opened.
+# The application's delete enabled: `App::delete_stream` over angzarr-embedded's
+# `Kernel::delete_stream`. OFF by default, as the ports' is: the call is in every
+# build and, without it, refuses (`PurgeNotEnabled`). It reaches the SQLite store
+# alone: a host on Postgres turns on angzarr-store-postgres' `purge` too.
 purge = ["angzarr-embedded/purge", "angzarr-store-sqlite/purge"]
 
 [build-dependencies]

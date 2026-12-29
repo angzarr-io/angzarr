@@ -668,10 +668,10 @@ pub trait Session: Send {
     }
 
     /// The write's positions moved and the event its owner failed on, all
-    /// admitted ([`Landing::moves`]): a position moved has taken the owner's dead
-    /// letter there with it (a trigger's), and the failure the
-    /// write carries lands after. Whether the failure suspended
-    /// the owner.
+    /// admitted ([`Landing::moves`]): a position moved has taken the dead letter that
+    /// held the owner there with it (a trigger's), so one that it goes on from is made
+    /// such a one first, and the failure the write carries lands after. Whether the
+    /// failure suspended the owner.
     fn put_marks(
         &mut self,
         write: &Write<'_>,
@@ -679,6 +679,10 @@ pub trait Session: Send {
         facts: &mut Facts,
     ) -> impl Future<Output = Result<bool, StoreError>> + Send {
         async move {
+            if let Some(failed) = write.failure.filter(|failed| moves_past(write, failed)) {
+                self.execute(statements::leave_behind(write.owner, &failed))
+                    .await?;
+            }
             loop {
                 match landing.moves(facts) {
                     Ok(()) => break,
@@ -686,24 +690,48 @@ pub trait Session: Send {
                     Err(Halt::Refused(refused)) => return Err(refused),
                 }
             }
-            match &write.failure {
-                Some(failed) => self.put_failure(write.owner, failed).await,
-                None => Ok(false),
+            let Some(failed) = &write.failure else {
+                return Ok(false);
+            };
+            self.alone_with_dead_letters().await?;
+            match failed.behind && !moves_past(write, failed) {
+                true => self.count_again(write.owner, failed, facts).await?,
+                false => {
+                    let put = statements::put_letter::<Self::Dialect>(write.owner, failed, None);
+                    self.insert(put).await?;
+                }
             }
+            self.suspend_at(write.owner, failed).await
         }
     }
 
-    /// `owner`'s dead letter of `failed` kept, and the whole handler suspended if
-    /// that is one too many ([`FailedEvent::counts`]); whether it was.
-    fn put_failure(
+    /// `failed` counted on the dead letter that `owner`, past its event as `facts` say,
+    /// has of it: refused where that is there no more ([`FailedEvent`]).
+    fn count_again(
+        &mut self,
+        owner: &str,
+        failed: &FailedEvent<'_>,
+        facts: &Facts,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        async move {
+            let counted = self.execute(statements::count_again(owner, failed)).await?;
+            if counted > 0 {
+                return Ok(());
+            }
+            let stands = facts.standing.unwrap_or_default();
+            let (stream, position) = (failed.stream, failed.position);
+            Err(StoreError::position_moved(owner, stream, position, stands))
+        }
+    }
+
+    /// `owner` suspended whole if its dead letter of `failed`, kept now, is one too many
+    /// ([`FailedEvent::counts`]); whether it was.
+    fn suspend_at(
         &mut self,
         owner: &str,
         failed: &FailedEvent<'_>,
     ) -> impl Future<Output = Result<bool, StoreError>> + Send {
         async move {
-            self.alone_with_dead_letters().await?;
-            self.insert(statements::put_letter::<Self::Dialect>(owner, failed, None))
-                .await?;
             let Some(limit) = failed.counts else {
                 return Ok(false);
             };
@@ -715,6 +743,11 @@ pub trait Session: Send {
             let put = statements::put_suspension(&whole, failed.latest.at);
             Ok(self.insert(put).await? == 1)
         }
+    }
+
+    /// The dead letter `id` removed, if it is there.
+    fn discard(&mut self, id: LetterId) -> impl Future<Output = Result<bool, StoreError>> + Send {
+        async move { Ok(self.execute(statements::delete_letter(id)).await? > 0) }
     }
 
     /// `suspended` put in place, unless it is already.
@@ -787,12 +820,23 @@ pub trait Session: Send {
         hearers: &[angzarr_ports::Hearer<'_>],
     ) -> impl Future<Output = Result<u64, StoreError>> + Send {
         async move {
-            let last = self.last(stream).await?;
-            let actual = head_after(last.as_ref()).next_sequence;
+            // Of what goes no byte is decoded that its going depends on: damage to it
+            // must keep nobody's data here.
+            let last = self.rows(statements::last(stream)).await?;
+            let actual = match last.first() {
+                None => 0,
+                Some(last) => {
+                    let sequence = last.number(0).map_err(Self::Dialect::unavailable)?;
+                    sequence.unsigned_abs() + 1
+                }
+            };
             if actual != expected {
                 return Err(StoreError::conflict(stream, expected, actual));
             }
-            let from = (self.last_tombstone(stream).await?).map_or(0, |last| last + 1);
+            let from = match self.last_tombstone(stream).await {
+                Err(StoreError::Unreadable { .. }) => 0,
+                read => read?.map_or(0, |last| last + 1),
+            };
             if from > 0 && actual <= from {
                 // Deleted already: what is kept on it is of the delete.
                 return Ok(0);
@@ -943,6 +987,7 @@ pub trait Session: Send {
             let failed = FailedEvent {
                 stream: StreamRef::try_from(&letter.stream)?,
                 position: letter.event.plain_sequence(),
+                behind: letter.behind,
                 handler_kind: letter.handler_kind,
                 event: &letter.event,
                 tries: NonZeroU32::new(letter.failures).unwrap_or(NonZeroU32::MIN),
@@ -956,6 +1001,11 @@ pub trait Session: Send {
             self.insert(put).await.map(drop)
         }
     }
+}
+
+/// Whether `write` takes its owner past the event of `failed`, which it goes on from.
+fn moves_past(write: &Write<'_>, failed: &FailedEvent<'_>) -> bool {
+    failed.behind && (write.marks.iter()).any(|mark| mark.stream == failed.stream && mark.moves())
 }
 
 /// A row's stream: its key, from its first three columns, and its cover.
@@ -1042,6 +1092,7 @@ fn letter_row<D: Dialect, R: Stored>(row: &R) -> Result<rows::LetterRow, Cause> 
         latest: (bytes(11)?, text(12)?, bytes(13)?),
         counts: number(14)? != 0,
         passing_at: sound::<D, _, _>(row, R::number_or_none, 15)?,
+        behind: number(16)?,
     })
 }
 

@@ -150,6 +150,8 @@ pub(crate) struct Coordinator {
     /// When a snapshot is due: at each write, so that one that must not be
     /// made would show, unless the scenario's platform says otherwise.
     pub(crate) snapshots: Option<SnapshotPolicy>,
+    /// Where the application keeps its streams' states in memory, if it does.
+    pub(crate) states: Option<angzarr_embedded::StateCache>,
     pub(crate) aggregates: BTreeMap<String, Aggregate>,
     /// The order aggregate as one whose state the coordinator itself builds,
     /// where a scenario speaks of what its snapshot holds.
@@ -605,6 +607,7 @@ impl Coordinator {
             snapshot_refused: None,
             faults: Vec::new(),
             snapshots: Some(SnapshotPolicy::every(NonZeroU64::MIN)),
+            states: None,
             aggregates: BTreeMap::new(),
             built_here: None,
             retry: OnRetryable::default(),
@@ -1339,6 +1342,10 @@ impl Coordinator {
             Some(policy) => settings.snapshot_policy(policy.clone()),
             None => settings,
         };
+        let settings = match &self.states {
+            Some(states) => settings.state_cache(states.clone()),
+            None => settings,
+        };
         let settings = match &self.traced {
             Some(_) => settings.traces(Arc::new(OpenTelemetry)),
             None => settings,
@@ -1500,7 +1507,7 @@ impl Coordinator {
         let alerts = |outcome| {
             matches!(
                 outcome,
-                Outcome::DeadLettered | Outcome::Held { alert: true }
+                Outcome::DeadLettered { .. } | Outcome::Held { alert: true }
             )
         };
         let reported = failed.iter().filter(|failed| alerts(failed.outcome));

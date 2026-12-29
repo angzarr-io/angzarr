@@ -17,8 +17,9 @@ pub enum Outcome {
     /// its dead letter.
     Tried,
     /// Dead-lettered: its tries are over and its dead letter is kept. The handler
-    /// stays at it, and is handed it again with its stream's next event.
-    DeadLettered,
+    /// stays at it, and is handed it again with its stream's next event; `behind`, the
+    /// handler goes on with the stream, and is handed it again by an operator alone.
+    DeadLettered { behind: bool },
 }
 
 /// Why a handler's step failed, as it answered: its cause (its own reason

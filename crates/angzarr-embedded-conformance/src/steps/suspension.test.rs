@@ -18,7 +18,7 @@ use angzarr_proto_transport_distributed::v1::{CatchUpOutcome, ResumeSuspensionRe
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::catch_up::{asks_catch_up, the_caught};
-use crate::tests::dead_letter_queue::{letter, lists_of, puts_back};
+use crate::tests::dead_letter_queue::{id_of, letter, lists_of, puts_back};
 use crate::tests::deletes::deletes;
 use crate::tests::handler_failure::handed_to;
 use crate::tests::policies::{reaction, reacts, Header};
@@ -449,11 +449,16 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r"^the operator is told (that the event was handled|that it has none|that it goes on|that it is not suspended)$",
+        r"^the operator is told (that the event was handled|that it is gone|that it has none|that it goes on|that it is not suspended)$",
         |w, c| {
             match c.text(0) {
                 "that the event was handled" => {
                     assert!(matches!(told(w)[..], [Outcome::Handled(_)]));
+                }
+                "that it is gone" => {
+                    assert_eq!(w.dlq.thrown_out, Some(Ok(())));
+                    let id = w.dlq.id(8);
+                    assert!(w.letters().iter().all(|one| id_of(one) != id));
                 }
                 "that it has none" => assert_eq!(told(w), []),
                 "that it goes on" => assert_eq!(w.resumed, Some(Ok(()))),
@@ -483,6 +488,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                     "ANGZARR_REASON_SUSPENSION_NOT_FOUND",
                 ),
                 "puts back dead letter 8" => ("put_back", &*id, "handled: 1"),
+                "throws out dead letter 8" => ("throw_out", &*id, "gone: 1"),
                 _ => ("put_back", "every one of OrderTotals", "none"),
             };
             assert_eq!(said, expected);

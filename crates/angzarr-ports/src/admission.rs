@@ -3,8 +3,8 @@
 //!
 //! 1. its events run on from their stream's head;
 //! 2. each mark replaces the position it expects;
-//! 3. the event it failed on is where its owner stands, its marks made, and
-//!    no purge has deleted it.
+//! 3. the event it failed on is where its owner stands, its marks made, or
+//!    before that where the owner goes on from it, and no purge has deleted it.
 //!
 //! These are the owner's records and only refer to a stream, which another
 //! store may hold: none is judged against the events here, but for the
@@ -109,15 +109,22 @@ impl<'a> Landing<'a> {
     }
 }
 
-/// `owner` is at the event of `failure`, and the event is there. A tombstone
-/// is deleted by no purge, so one it failed on is.
+/// `owner` is at the event of `failure`, or past it where the failure is behind it,
+/// and the event is there. A tombstone is deleted by no purge, so one it failed on is.
 fn stands<'a>(owner: &str, failure: FailedEvent<'a>, facts: &Facts) -> Result<(), Halt<'a>> {
     let FailedEvent {
-        stream, position, ..
+        stream,
+        position,
+        behind,
+        ..
     } = failure;
     let moved = |actual| StoreError::position_moved(owner, stream, position, actual);
     let standing = known(facts.standing, Need::Standing(failure))?;
-    if standing != position {
+    let there = match behind {
+        true => standing > position,
+        false => standing == position,
+    };
+    if !there {
         return Err(moved(standing).into());
     }
     let purged = match tombstone::is(failure.event) {

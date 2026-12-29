@@ -77,8 +77,8 @@ impl ImportPlan {
 ///   refers to a stream, which another store may hold: it is held to none
 ///   of the pages;
 /// - every cover is a stream ([`StoreError::MalformedStream`]);
-/// - a stream has one snapshot, a handler one position and one dead letter on it, an id one dead
-///   letter, a hearer one entry for an event, a suspension one
+/// - a stream has one snapshot, a handler one position on it, one dead letter that holds
+///   it there and one of each event behind it, an id one dead letter, a hearer one entry for an event, a suspension one
 ///   row: a second is a bad file
 ///   ([`StoreError::ImportDuplicateRow`]); and a snapshot is below its
 ///   stream's head as imported ([`StoreError::ImportSnapshotPastHead`]);
@@ -108,7 +108,7 @@ pub fn plan(rows: &[ImportRow]) -> Result<ImportPlan, StoreError> {
     let mut streams: BTreeSet<&Key> = pages.keys().collect();
     streams.extend(snapshots.keys());
     streams.extend(positions.keys().map(|(k, _)| k));
-    streams.extend(letters.keys().map(|(k, _)| k));
+    streams.extend(letters.keys().map(|(k, ..)| k));
     let imported = Imported {
         streams: streams.len() as u64,
         pages: pages.values().map(|run| run.len() as u64).sum(),
@@ -148,7 +148,7 @@ struct Gathered {
     pages: BTreeMap<Key, Vec<EventPage>>,
     snapshots: BTreeMap<Key, Snapshot>,
     positions: BTreeMap<(Key, String), u64>,
-    letters: BTreeMap<(Key, String), Letter>,
+    letters: BTreeMap<(Key, String, Option<u64>), Letter>,
     outbox: BTreeSet<Entry>,
     suspensions: BTreeMap<Suspension, Timestamp>,
     ids: BTreeSet<LetterId>,
@@ -214,7 +214,8 @@ impl Gathered {
                     stream,
                     ..
                 } = &**letter;
-                let place = (key(StreamRef::try_from(stream)?), handler.clone());
+                let behind = letter.behind.then(|| letter.event.plain_sequence());
+                let place = (key(StreamRef::try_from(stream)?), handler.clone(), behind);
                 if !self.ids.insert(*id) {
                     return twice(stream, "dead-letter-id", &id.0.to_string());
                 }

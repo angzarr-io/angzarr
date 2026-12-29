@@ -199,6 +199,7 @@ fn letter(id: u64) -> ImportRow {
         latest: why,
         counts: false,
         passes: false,
+        behind: false,
     }))
 }
 

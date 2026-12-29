@@ -451,6 +451,10 @@ impl<S: DeadLetterStore> DeadLetterStore for Observed<S> {
     ) -> Result<Option<(Timestamp, LetterId)>, StoreError> {
         self.asked(OTHER, self.store.next_passing(after)).await
     }
+
+    async fn discard(&self, id: LetterId) -> Result<bool, StoreError> {
+        self.asked(OTHER, self.store.discard(id)).await
+    }
 }
 
 impl<S: ReadStore> ReadStore for Observed<S> {

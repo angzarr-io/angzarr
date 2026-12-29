@@ -706,9 +706,14 @@ pub(crate) fn ended_by(letter: &angzarr_ports::Letter) -> bool {
 
 /// [`ended_by`], of one failure.
 pub(crate) fn ended_at(failure: &angzarr_ports::LetterFailure) -> bool {
-    let angzarr_ports::Why::Reason(reason) = &failure.why else {
-        return false;
-    };
+    match &failure.why {
+        angzarr_ports::Why::Reasons(reasons) => reasons.items.iter().any(says_ended),
+        angzarr_ports::Why::Transport(_) => false,
+    }
+}
+
+/// Whether `reason` says that a program ended with its call open.
+fn says_ended(reason: &angzarr_proto::v1::Diagnostic) -> bool {
     let error = CodedError::from_diagnostic(angzarr_router::error::Code::Unavailable, reason);
     let upcaster = error.key == AngzarrReason::UpcasterUnavailable.as_str_name()
         && why_of_upcaster(&error) == Some(unreachable::BROKEN_OFF);

@@ -218,7 +218,7 @@ fn a_projector_failing_retryably_to_its_cap_leaves_one_letter() {
             .iter()
             .all(|failed| failed.subscription == "flaky-view"
                 && failed.status == Some(angzarr_proto::google::rpc::Code::Unavailable)
-                && failed.outcome == angzarr_bus::Outcome::DeadLettered),
+                && failed.outcome == angzarr_bus::Outcome::DeadLettered { behind: false }),
         "{reported:?}"
     );
     assert_eq!(calls, 3);
@@ -240,7 +240,10 @@ fn a_projector_failing_retryably_with_retrying_off_is_run_once() {
         panic!("the projector's failure reported once: {reported:?}");
     };
     assert_eq!(failed.subscription, "flaky-view");
-    assert_eq!(failed.outcome, angzarr_bus::Outcome::DeadLettered);
+    assert_eq!(
+        failed.outcome,
+        angzarr_bus::Outcome::DeadLettered { behind: false }
+    );
     assert_eq!(calls, 1, "never run again");
     let failures: Vec<u32> = letters.iter().map(|letter| letter.failures).collect();
     assert_eq!(failures, [1]);
@@ -391,7 +394,7 @@ fn a_policy_failing_retryably_with_retrying_off_is_called_once() {
     let outcomes: Vec<_> = reported.iter().map(|f| f.outcome).collect();
     assert_eq!(
         outcomes,
-        [angzarr_bus::Outcome::DeadLettered],
+        [angzarr_bus::Outcome::DeadLettered { behind: false }],
         "{reported:?}"
     );
     assert_eq!(calls, 1);
@@ -532,7 +535,7 @@ fn a_policys_fact_its_destination_crashes_on_leaves_its_event_unhandled() {
         .ready();
     assert!(handled.is_ok(), "the call answers its commit: {handled:?}");
     let failed = reports.of("negative-payment");
-    let given_up = angzarr_bus::Outcome::DeadLettered;
+    let given_up = angzarr_bus::Outcome::DeadLettered { behind: false };
     assert_eq!(failed[0].outcome, given_up, "{failed:?}");
     let letter = crate::toys::one_letter(&store);
     assert_eq!(
@@ -721,7 +724,10 @@ fn a_destinations_retryable_failure_with_retrying_off_fails_the_event() {
 fn a_destinations_retryable_failure_run_to_its_cap_fails_the_event() {
     let (reported, _, letters, position) = against_ledger_answering(down(), two_retries());
     assert_eq!(reported.len(), 1, "{reported:?}");
-    assert_eq!(reported[0].outcome, angzarr_bus::Outcome::DeadLettered);
+    assert_eq!(
+        reported[0].outcome,
+        angzarr_bus::Outcome::DeadLettered { behind: false }
+    );
     assert_eq!(letters[0].failures, 3, "{letters:?}");
     assert_eq!(position, 2, "not past the deposit");
 }
@@ -746,9 +752,7 @@ fn a_destinations_own_aborted_is_its_bug_dead_lettered_at_once() {
         let [letter] = &letters[..] else {
             panic!("one letter: {letters:?}");
         };
-        let crate::Why::Reason(reason) = &letter.latest.why else {
-            panic!("a reason: {letter:?}");
-        };
+        let reason = crate::toys::last_reason(letter);
         assert_eq!(reason.code, "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR");
         let args = reason.flat_args();
         assert!(

@@ -121,7 +121,7 @@ use crate::store::Purge;
 use crate::store::{
     Append, DeadLetterStore, EventStore, Export, ExportRow, FailedEvent, Import, ImportRow,
     Imported, Letter, LetterFailure, LetterId, ListStreams, Mark, PositionStore, Processed,
-    ReadStore, ReadUnit, ReadUntilTime, Store, Watch, Why, Write, Written,
+    ReadStore, ReadUnit, ReadUntilTime, Store, Watch, Write, Written,
 };
 use crate::stream::{PositionKey, StreamRef};
 #[cfg(feature = "purge")]
@@ -349,7 +349,7 @@ pub fn cause(n: u8) -> LetterFailure {
     let args = [("n".to_string(), n.to_string())];
     LetterFailure {
         at: at(u64::from(n)),
-        why: Why::Reason(Diagnostic::with_text_args("shop-refused", args)),
+        why: Diagnostic::with_text_args("shop-refused", args).into(),
     }
 }
 
@@ -367,6 +367,8 @@ pub struct Fails {
     pub counts: Option<NonZeroU32>,
     /// [`FailedEvent::passes`].
     pub passes: bool,
+    /// [`FailedEvent::behind`].
+    pub behind: bool,
 }
 
 /// A failure on the event at `position` of `stream`, tried `tries` times: for
@@ -381,6 +383,7 @@ pub fn fails(stream: StreamRef<'static>, position: u64, tries: u32, n: u8) -> Fa
         latest: cause(n + 1),
         counts: None,
         passes: false,
+        behind: false,
     }
 }
 
@@ -401,11 +404,20 @@ impl Fails {
         }
     }
 
+    /// It, of a handler that goes on past the event.
+    pub fn behind(self) -> Fails {
+        Fails {
+            behind: true,
+            ..self
+        }
+    }
+
     /// It, as a write says it.
     pub fn failed(&self) -> FailedEvent<'_> {
         FailedEvent {
             stream: self.stream,
             position: self.position,
+            behind: self.behind,
             handler_kind: ComponentKind::Projector,
             event: &self.event,
             tries: NonZeroU32::new(self.tries).expect("tried"),
@@ -424,6 +436,7 @@ impl Fails {
             handler_kind: ComponentKind::Projector,
             stream: self.stream.to_cover(),
             event: self.event.clone(),
+            behind: self.behind,
             failures: self.tries,
             first: self.first.clone(),
             latest: self.latest.clone(),
@@ -2887,6 +2900,180 @@ where
     assert_eq!(letters, [failure.letter(k.handler, letters[0].id.0)]);
 }
 
+/// `key`'s handler at the event of `fails` on its stream goes on to `next`, and leaves
+/// the event as a dead letter behind it.
+async fn goes_on<S: Store>(store: &S, key: PositionKey<'_>, fails: Fails, next: u64) {
+    let marks = [mark(key, next_of(store, key).await.unwrap(), next)];
+    let fails = fails.behind();
+    let write = Write {
+        failure: Some(fails.failed()),
+        ..Write::marks(key.handler, &marks)
+    };
+    store.write(write).await.expect("it goes on");
+}
+
+/// What a dead letter is told by here: its id, its event's sequence, how often it
+/// failed, whether it is behind its handler and whether it counts.
+type Told = (u64, u64, u32, bool, bool);
+
+/// Every dead letter the store keeps.
+async fn told<S: DeadLetterStore>(store: &S) -> Vec<Told> {
+    let told = |one: &Letter| {
+        let at = one.event.plain_sequence();
+        (one.id.0, at, one.failures, one.behind, one.counts)
+    };
+    every_letter(store).await.iter().map(told).collect()
+}
+
+/// Why (BUS-STUCK-008, C-2505): what an event had for a stream that is over is told by
+/// its dead letter alone, since its handler goes on. So the dead letter stays wherever
+/// the position moves, one for each event, beside the one that holds the handler up,
+/// which goes as ever.
+pub async fn letters_behind_a_handler_stay_wherever_it_moves<S>(store: S)
+where
+    S: Store + DeadLetterStore,
+{
+    let k = key("summary", main_stream("order", 1));
+    goes_on(&store, k, fails(k.stream, 0, 1, 1), 1).await;
+    assert_eq!(store.position(k).await, Ok(1));
+    let first = fails(k.stream, 0, 1, 1).behind().letter(k.handler, 1);
+    assert_eq!(every_letter(&store).await, [first]);
+    goes_on(&store, k, fails(k.stream, 1, 1, 3), 2).await;
+    put(&store, k, 3).await.unwrap();
+    let held = fails(k.stream, 3, 2, 1).counting(9);
+    put_failure(&store, k.handler, &held).await.unwrap();
+    let behind = [(1, 0, 1, true, false), (2, 1, 1, true, false)];
+    let [first, second] = behind;
+    assert_eq!(told(&store).await, [first, second, (3, 3, 2, false, true)]);
+    for next in [4, 0, 1] {
+        put(&store, k, next).await.unwrap();
+        assert_eq!(told(&store).await, behind, "at {next}");
+    }
+}
+
+/// Why (C-2504): an operator holds a dead letter by its id. An event that held its
+/// handler up and now meets a stream that is over is that same dead letter, tried once
+/// more; it counts towards no suspension, since it holds nothing up. A dead letter about
+/// another event is no such one: it goes with the position.
+pub async fn a_letter_that_held_its_handler_is_the_one_behind_it<S>(store: S)
+where
+    S: Store + DeadLetterStore,
+{
+    let k = key("summary", main_stream("order", 1));
+    let held = fails(k.stream, 0, 3, 1).counting(9);
+    put_failure(&store, k.handler, &held).await.unwrap();
+    goes_on(&store, k, fails(k.stream, 0, 1, 5), 1).await;
+    let now = Letter {
+        latest: cause(6),
+        ..Fails { tries: 4, ..held }.behind().letter(k.handler, 1)
+    };
+    let now = Letter {
+        counts: false,
+        ..now
+    };
+    assert_eq!(every_letter(&store).await, [now]);
+
+    let about_another = fails(k.stream, 1, 1, 1);
+    put_failure(&store, k.handler, &about_another)
+        .await
+        .unwrap();
+    goes_on(&store, k, fails(k.stream, 2, 1, 1), 3).await;
+    let left = told(&store).await;
+    let new = left.last().expect("the new one").0;
+    assert!(new > 2, "an id of its own: {left:?}");
+    assert_eq!(left, [(1, 0, 4, true, false), (new, 2, 1, true, false)]);
+}
+
+/// Why (C-2504): an operator has such an event given again while its handler stands
+/// elsewhere, at a dead letter of its own perhaps. That it fails again is counted on its
+/// own dead letter, and moves neither the position nor the other one.
+pub async fn a_failure_behind_counts_on_its_own_letter<S>(store: S)
+where
+    S: Store + DeadLetterStore,
+{
+    let k = key("summary", main_stream("order", 1));
+    goes_on(&store, k, fails(k.stream, 0, 1, 1), 2).await;
+    put_failure(&store, k.handler, &fails(k.stream, 2, 1, 1))
+        .await
+        .unwrap();
+    let again = fails(k.stream, 0, 1, 5).behind();
+    put_failure(&store, k.handler, &again).await.unwrap();
+    let both = [(1, 0, 2, true, false), (2, 2, 1, false, false)];
+    assert_eq!(told(&store).await, both);
+    assert_eq!(every_letter(&store).await[0].latest, cause(6));
+    assert_eq!(store.position(k).await, Ok(2));
+}
+
+/// Why (C-2504, C-1029): somebody throws the dead letter out, or another copy handles its
+/// event, while the event is given again and fails. That is no dead letter of the event:
+/// what an operator threw out, or was told is handled, would be there again under
+/// another id.
+pub async fn a_failure_behind_brings_no_letter_back<S>(store: S)
+where
+    S: Store + DeadLetterStore,
+{
+    let k = key("summary", main_stream("order", 1));
+    goes_on(&store, k, fails(k.stream, 0, 1, 1), 1).await;
+    goes_on(&store, k, fails(k.stream, 1, 1, 1), 2).await;
+    assert_eq!(store.discard(LetterId(1)).await, Ok(true));
+    let again = fails(k.stream, 0, 1, 5).behind();
+    let refused = StoreError::position_moved(k.handler, k.stream, 0, 2);
+    let answer = put_failure(&store, k.handler, &again).await;
+    assert_eq!(answer, Err(refused));
+    assert_eq!(told(&store).await, [(2, 1, 1, true, false)]);
+}
+
+/// Why: a dead letter behind its handler says that the handler has gone on. One of an
+/// event that the handler is yet to handle would say so of an event that comes again.
+pub async fn a_failure_behind_that_its_handler_has_not_passed_is_refused<S>(store: S)
+where
+    S: Store + DeadLetterStore,
+{
+    let k = key("summary", main_stream("order", 1));
+    put(&store, k, 1).await.unwrap();
+    for position in [1, 2] {
+        let fails = fails(k.stream, position, 1, 1).behind();
+        let refused = StoreError::position_moved(k.handler, k.stream, position, 1);
+        let answer = put_failure(&store, k.handler, &fails).await;
+        assert_eq!(answer, Err(refused));
+    }
+    assert_eq!(told(&store).await, []);
+}
+
+/// Why (MANAGE-DISCARD-001): an operator throws out one dead letter, by its id: no other
+/// goes with it, the handler stays where it is, whichever kind it was, and whoever names
+/// it again hears that there is none. Its id is no later one's.
+pub async fn a_letter_is_thrown_out_by_its_id_and_nothing_with_it<S>(store: S)
+where
+    S: Store + DeadLetterStore,
+{
+    let (k, other) = (
+        key("summary", main_stream("order", 1)),
+        key("wallet", main_stream("order", 1)),
+    );
+    goes_on(&store, k, fails(k.stream, 0, 1, 1), 1).await;
+    for handler in [k.handler, other.handler] {
+        let position = next_of(&store, key(handler, k.stream)).await.unwrap();
+        put_failure(&store, handler, &fails(k.stream, position, 1, 1))
+            .await
+            .unwrap();
+    }
+    let ids = || async { Vec::from_iter(told(&store).await.iter().map(|one| one.0)) };
+    assert_eq!(ids().await, [1, 2, 3]);
+    for (id, left) in [(2, vec![1, 3]), (1, vec![3])] {
+        assert_eq!(store.discard(LetterId(id)).await, Ok(true));
+        assert_eq!(ids().await, left);
+        assert_eq!(store.discard(LetterId(id)).await, Ok(false), "gone already");
+        assert_eq!(ids().await, left);
+    }
+    assert_eq!(store.position(k).await, Ok(1));
+    assert_eq!(store.discard(LetterId(3)).await, Ok(true));
+    put_failure(&store, k.handler, &fails(k.stream, 1, 1, 1))
+        .await
+        .unwrap();
+    assert_eq!(ids().await, [4]);
+}
+
 /// Why: a person looks through the dead letters of the whole store, of one handler
 /// or of one stream, a page at a time, and names one by its id. An id given
 /// once is never another dead letter's, or a person's word on one would fall on
@@ -2972,6 +3159,33 @@ where
     let left = every_letter(&store).await;
     let on: Vec<_> = left.iter().map(|letter| &letter.stream).collect();
     assert_eq!(on, [&kept.to_cover()]);
+}
+
+#[cfg(feature = "purge")]
+/// Why (C-1811): the event of a dead letter behind its handler is the stream's as any
+/// other is: a purge takes both kinds, and a try of it that fails after the purge brings
+/// no byte of it back.
+pub async fn a_purge_takes_the_letters_behind_a_handler_too<S>(store: S)
+where
+    S: Store + Purge + DeadLetterStore,
+{
+    let k = key("summary", main_stream("order", 1));
+    let pages = [page(0, 1), page(1, 1), page(2, 1)];
+    append(&store, k.stream, 0, &pages).await.unwrap();
+    for at in [0, 1] {
+        goes_on(&store, k, fails(k.stream, at, 1, 1), at + 1).await;
+    }
+    put_failure(&store, k.handler, &fails(k.stream, 2, 1, 1))
+        .await
+        .unwrap();
+    assert_eq!(told(&store).await.len(), 3);
+    store.purge(k.stream, 3, &deleting(), &[]).await.unwrap();
+    assert_eq!(told(&store).await, []);
+    let again = fails(k.stream, 0, 1, 1).behind();
+    let refused = put_failure(&store, k.handler, &again).await;
+    let moved = StoreError::position_moved(k.handler, k.stream, 0, 3);
+    assert_eq!(refused, Err(moved));
+    assert_eq!(told(&store).await, []);
 }
 
 #[cfg(feature = "purge")]
@@ -3063,6 +3277,13 @@ where
     }
     put(&store, k, 1).await.unwrap();
     seen.push(steady(&store, "its event handled").await);
+    put_failure(&store, k.handler, &fails(k.stream, 1, 1, 1))
+        .await
+        .unwrap();
+    seen.push(steady(&store, "another").await);
+    let id = every_letter(&store).await[0].id;
+    assert_eq!(store.discard(id).await, Ok(true));
+    seen.push(steady(&store, "thrown out").await);
     for (i, token) in seen.iter().enumerate() {
         assert!(
             !seen[..i].contains(token),
@@ -4240,6 +4461,43 @@ where
     assert!(letters[2].id > LetterId(9), "above every imported id");
 }
 
+/// Why: a store moved goes on where it was: a dead letter behind its handler still holds
+/// nothing up there, and is found by its event when that fails again. A handler has one of
+/// an event at most, and one that holds it up; a file that has two is no store's.
+pub async fn imported_letters_behind_a_handler_are_behind_it<S>(store: S)
+where
+    S: Store + Import + Export + DeadLetterStore,
+{
+    let s = main_stream("order", 1);
+    let behind = |at, id| fails(s, at, 1, 1).behind().letter("summary", id);
+    let held = |id| fails(s, 2, 1, 1).letter("summary", id);
+    let row = |letter: &Letter| ImportRow::DeadLetter(Box::new(letter.clone()));
+    for twice in [held(8), behind(1, 8)] {
+        let rows = [behind(1, 3), held(4), twice].map(|one| row(&one));
+        let refused = store.import(&rows).await;
+        let refused_as = matches!(refused, Err(StoreError::ImportDuplicateRow { .. }));
+        assert!(refused_as, "{refused:?}");
+    }
+    let letters = [held(4), behind(1, 5), behind(0, 7)];
+    let mut rows = letters.each_ref().map(row).to_vec();
+    rows.push(ImportRow::Position {
+        stream: s.to_cover(),
+        handler: "summary".to_string(),
+        next: 2,
+    });
+    imported(&store, &rows, "three letters").await;
+    assert_eq!(every_letter(&store).await, letters);
+    let exported = export_of(&store, "three letters").await;
+    let exported = (exported.into_iter()).filter(|row| matches!(row, Exported::DeadLetter(_)));
+    let as_kept = letters.map(|letter| Exported::DeadLetter(Box::new(letter)));
+    assert_eq!(Vec::from_iter(exported), as_kept);
+    let again = fails(s, 0, 1, 1).behind();
+    put_failure(&store, "summary", &again).await.unwrap();
+    put(&store, key("summary", s), 3).await.unwrap();
+    let left = [(5, 1, 1, true, false), (7, 0, 2, true, false)];
+    assert_eq!(told(&store).await, left);
+}
+
 /// Why (BUS-STUCK-005): a store moved goes on where it was: a dead letter whose
 /// failure can pass is still found by when it failed, so it is put back by its
 /// age there too, and a permanent one is not.
@@ -4551,6 +4809,12 @@ macro_rules! store_contract {
             a_write_refused_leaves_none_of_its_failure,
             a_failure_is_judged_where_its_writes_own_mark_leaves_its_handler,
             letters_are_listed_by_id_of_a_handler_and_of_a_stream,
+            letters_behind_a_handler_stay_wherever_it_moves,
+            a_letter_that_held_its_handler_is_the_one_behind_it,
+            a_failure_behind_counts_on_its_own_letter,
+            a_failure_behind_brings_no_letter_back,
+            a_failure_behind_that_its_handler_has_not_passed_is_refused,
+            a_letter_is_thrown_out_by_its_id_and_nothing_with_it,
             the_letters_that_can_pass_are_given_from_the_longest_failed,
             a_write_wrong_in_its_failure_and_another_way_is_refused_alike_by_every_store,
             a_dead_letter_takes_its_own_entry_and_none_behind_it,
@@ -4567,6 +4831,7 @@ macro_rules! store_contract {
     (dead_letters_purge, $(#[$t:meta])+, $f:expr) => {
         $crate::store_contract!(@each [$(#[$t])+], $f;
             a_purge_takes_the_letters_on_its_stream,
+            a_purge_takes_the_letters_behind_a_handler_too,
             a_purge_of_a_deleted_stream_keeps_the_letter_about_the_delete,
             a_failure_on_an_event_purged_meanwhile_is_refused,
         );
@@ -4629,6 +4894,7 @@ macro_rules! store_contract {
             records_of_an_edition_not_held_cross_an_export_and_an_import,
             an_import_keeps_each_letters_id_and_new_ids_are_above_them,
             an_imported_letter_can_pass_as_it_did,
+            imported_letters_behind_a_handler_are_behind_it,
             an_import_lands_the_entries_it_is_given_and_makes_none,
             an_import_refuses_an_entry_twice_or_without_its_event,
         );

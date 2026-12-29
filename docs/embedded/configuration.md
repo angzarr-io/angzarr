@@ -49,7 +49,7 @@ It is `ANGZARR_`, and the key in upper case with `_` between its parts.
   write is the value, with every space and `#` in it.
 - **A list** (`launch`, `entry`): as in the file, in one line: `[-m, player.serve]`
   `[proposed]`.
-- **Nothing**: an empty variable is not set `[proposed]`. To give a setting its default
+- **Nothing**: an empty variable is not set. To give a setting its default
   although the file says something else, write the default.
 - **A relative path** counts from the folder of `angzarr.yaml`, as in the file, and also
   where there is no such file `[proposed]`. With `on_file("angzarr.yaml")` that is the

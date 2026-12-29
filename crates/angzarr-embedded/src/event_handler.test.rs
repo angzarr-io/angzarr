@@ -609,7 +609,7 @@ async fn each_failed_try_and_each_letter_is_told_of_once() {
             *told.lock().unwrap(),
             [
                 (account(), Outcome::Tried),
-                (account(), Outcome::DeadLettered)
+                (account(), Outcome::DeadLettered { behind: false })
             ],
             "{name}"
         );

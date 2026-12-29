@@ -18,11 +18,12 @@ use angzarr_ports::{
     Purge, SignedDuration, Spawn, Time, Touched,
 };
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
-use angzarr_proto_transport_distributed::v1::StreamCatchUp;
+use angzarr_proto_transport_distributed::v1::{DeleteStreamResponse, StreamCatchUp};
 
+use crate::angzarr_router::error::CodedError;
 use crate::angzarr_router::Deadline;
 use crate::event_handlers::Hears;
-use crate::v1::{CommandBook, Cover, ReferenceBook, Uuid};
+use crate::v1::{CommandBook, Cover, DeleteStreamRequest, ReferenceBook};
 use crate::{
     Aggregate, Answer, CatchUpError, EventHandlers, Failure, Handled, HandledSync, Kernel, OnTasks,
     Store, StoreError, StreamRef, Telling, Timestamp,
@@ -279,19 +280,16 @@ impl Attended {
         self.during(store, call).await
     }
 
-    /// [`Kernel::purge`], and what it leads to.
-    pub async fn purge<S>(
+    /// [`Kernel::delete_stream`], and what it leads to.
+    pub async fn delete_stream<S>(
         &self,
         store: &S,
-        stream: StreamRef<'_>,
-        expected: u64,
-        request: &Uuid,
-        now: Timestamp,
-    ) -> Result<u64, Failure<Infallible>>
+        request: &DeleteStreamRequest,
+    ) -> Result<DeleteStreamResponse, CodedError>
     where
         S: Store + Purge + DeadLetterStore + CommitNotify + Clone + 'static,
     {
-        let call = self.kernel.purge(store, stream, expected, request, now);
+        let call = self.kernel.delete_stream(store, request);
         self.during(store, call).await
     }
 
@@ -368,14 +366,22 @@ struct Holding {
     waiting: Option<Waker>,
 }
 
+/// Whether a handler stays at an event that it failed on so.
+fn stays(outcome: Outcome) -> bool {
+    match outcome {
+        Outcome::Held { .. } | Outcome::DeadLettered { behind: false } => true,
+        Outcome::Tried | Outcome::DeadLettered { behind: true } => false,
+    }
+}
+
 impl Holds {
     /// `told`, `holds` hearing of every hold and every dead letter first.
     fn heard(holds: &Arc<Holds>, told: Telling) -> Telling {
         let holds = Arc::clone(holds);
         Arc::new(move |report| {
             match report {
-                Report::Failed(failed) if failed.outcome != Outcome::Tried => {
-                    let given_up = failed.outcome == Outcome::DeadLettered;
+                Report::Failed(failed) if stays(failed.outcome) => {
+                    let given_up = matches!(failed.outcome, Outcome::DeadLettered { .. });
                     holds.add(&failed.subscription, &failed.stream, given_up);
                 }
                 Report::Failed(_) | Report::Suspended { .. } | Report::Released { .. } => {}

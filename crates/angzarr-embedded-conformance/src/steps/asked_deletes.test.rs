@@ -17,12 +17,12 @@ use angzarr_embedded::{Answer, Input};
 
 use crate::tests::answer::Answered;
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
-use crate::tests::deletes::{deletes, is_gone};
+use crate::tests::deletes::{deletes, goes, is_gone};
 use crate::tests::ended_streams::{self, ends};
 use crate::tests::policies::reaction;
 use crate::tests::policy::{bare, depth, locked, Arm, Reaction, Root};
 use crate::tests::processed::Midway;
-use crate::tests::world::{cause_of, root, sref, Coordinator};
+use crate::tests::world::{cause_of, root, Coordinator};
 
 /// The fact that `OrderClosure` answers a delete with, and its stream.
 const CLOSED: &str = "RecordOrderClosed";
@@ -326,17 +326,16 @@ async fn deleted_while_awaited(w: &mut Coordinator, projector: String) {
         pauses.lock().unwrap().clone().expect("it waits")
     };
     let registry = Arc::new(w.registry());
-    let [(sent_at, _), (deleted_at, request)] = [w.next_sample(), w.next_sample()];
+    let (sent_at, _) = w.next_sample();
+    let request = goes(w, &order);
     let (kernel, store) = (w.kernel(&registry), w.store.clone());
     let call = async {
         let asked = [projector];
         let waits = (kernel.kernel()).handle_sync(&store, sent.clone(), &asked, sent_at);
         let deleted = async {
             midway.reached.notified().await;
-            let purge = kernel
-                .kernel()
-                .purge(&store, sref(&order), 2, &request, deleted_at);
-            purge.await.expect("deleted");
+            let deleted = kernel.kernel().delete_stream(&store, &request).await;
+            deleted.expect("deleted");
             midway.goes_on.notify_one();
         };
         tokio::join!(waits, deleted).0
@@ -354,10 +353,9 @@ async fn deleted_while_awaited(w: &mut Coordinator, projector: String) {
 /// The stream `order` deleted by the application's own call, which is not there
 /// to tell any handler of it.
 pub(crate) async fn deleted_untold(w: &mut Coordinator, order: &Cover) {
-    let head = w.pages(order).len() as u64;
     let registry = Arc::new(w.registry());
-    let (now, request) = w.next_sample();
+    let request = goes(w, order);
     let (kernel, store) = (w.kernel(&registry), w.store.clone());
-    let purged = (kernel.kernel()).purge(&store, sref(order), head, &request, now);
-    purged.await.expect("the stream is deleted");
+    let deleted = kernel.kernel().delete_stream(&store, &request).await;
+    deleted.expect("the stream is deleted");
 }

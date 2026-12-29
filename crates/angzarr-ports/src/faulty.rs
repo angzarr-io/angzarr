@@ -73,7 +73,7 @@ pub enum Fault {
 /// test's failure, never rendered, so it has no message in any catalog.
 pub const INJECTED: &str = code!("faulty-injected");
 
-/// Where an interleaving runs: just before the next call of a kind.
+/// Where an interleaving runs: just before the next call of a kind, or its answer.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum At {
     /// A [`EventStore::write`].
@@ -90,11 +90,18 @@ pub enum At {
     Position,
     /// A read of the dead letters ([`DeadLetterStore::letters`]).
     Letters,
+    /// A [`DeadLetterStore::discard`].
+    Discard,
     /// A read of the outbox ([`EventStore::open_streams`], [`EventStore::waiting`],
     /// [`EventStore::backlog`]).
     Outbox,
     /// A look for a command's events ([`EventStore::find_command`]).
     Lookup,
+    /// The answer of a snapshot read ([`SnapshotStore::read_snapshot`]), the caller not
+    /// there yet.
+    SnapshotRead,
+    /// The answer of a write that landed, the caller not there yet.
+    Landed,
     /// Whichever comes first of a write, a purge and a stream read.
     Any,
 }
@@ -102,13 +109,11 @@ pub enum At {
 impl At {
     /// Whether a call made `at` is one this names. `Any` names every kind of
     /// call but a read unit's read, a position read, a read of the dead
-    /// letters or of the outbox, and a lookup; `at` is a call, so never `Any`.
+    /// letters or of the outbox, one of them thrown out, a lookup, and an answer; `at` is
+    /// a call, so never `Any`.
     fn names(self, at: At) -> bool {
-        let unnamed = matches!(
-            at,
-            At::UnitRead | At::Position | At::Letters | At::Outbox | At::Lookup
-        );
-        self == at || (self == At::Any && !unnamed)
+        let named = matches!(at, At::Write | At::Purge | At::Read);
+        self == at || (self == At::Any && named)
     }
 }
 
@@ -549,6 +554,7 @@ impl<S: EventStore> FaultyStore<S> {
             None => self.inner.write(write).await?,
         };
         self.script().writes[index].landed = true;
+        self.interleave(At::Landed);
         match lost {
             true => Err(unavailable()),
             false => Ok(written),
@@ -678,7 +684,9 @@ impl<S: EventStore> EventStore for FaultyStore<S> {
 
 impl<S: SnapshotStore> SnapshotStore for FaultyStore<S> {
     async fn read_snapshot(&self, stream: StreamRef<'_>) -> Result<Option<Snapshot>, StoreError> {
-        self.inner.read_snapshot(stream).await
+        let read = self.inner.read_snapshot(stream).await;
+        self.interleave(At::SnapshotRead);
+        read
     }
 }
 
@@ -762,6 +770,12 @@ impl<S: DeadLetterStore> DeadLetterStore for FaultyStore<S> {
             return Err(unavailable());
         }
         self.inner.next_passing(after).await
+    }
+
+    async fn discard(&self, id: LetterId) -> Result<bool, StoreError> {
+        self.interleave(At::Discard);
+        self.medium_takes_writes()?;
+        self.inner.discard(id).await
     }
 }
 

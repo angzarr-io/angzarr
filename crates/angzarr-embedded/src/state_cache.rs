@@ -20,6 +20,8 @@
 //!   Past the budget, the entries least recently used go first; an entry
 //!   larger than the whole budget is not kept. A budget of 0 keeps
 //!   nothing.
+//! - **Deletes.** A deleted stream's state goes from it, and a call that began before the
+//!   delete puts none back ([`StateCache::deleted`]): it may hold what the delete took.
 //! - **Per store.** A stream's key is its cover within one store: an
 //!   application over several stores gives each its own view of one
 //!   budget ([`StateCache::for_store`]), so two stores' streams of the
@@ -77,6 +79,8 @@ struct Lru {
     used: usize,
     /// The use counter: each get and put takes the next.
     clock: u64,
+    /// How many deletes it was told of.
+    deletes: u64,
     entries: HashMap<Key, Entry>,
     /// The entries by their last use, oldest first.
     order: BTreeMap<u64, Key>,
@@ -89,6 +93,7 @@ impl StateCache {
             budget,
             used: 0,
             clock: 0,
+            deletes: 0,
             entries: HashMap::new(),
             order: BTreeMap::new(),
         };
@@ -136,16 +141,22 @@ impl StateCache {
         Some(held)
     }
 
+    /// What a call that begins to read a stream now gives [`StateCache::put`].
+    pub(crate) fn began(&self) -> u64 {
+        self.locked().deletes
+    }
+
     /// `snapshot` held as `stream`'s state, its stored one at `stored`, over
     /// any it held, unless one it holds is later; the least recently used
-    /// dropped until it fits.
-    pub(crate) fn put(&self, stream: &Cover, snapshot: &Snapshot, stored: Option<u64>) {
+    /// dropped until it fits. Not where any stream was deleted since the call `began`:
+    /// which one it was is not kept, and a state that is not here is read again.
+    pub(crate) fn put(&self, stream: &Cover, snapshot: &Snapshot, stored: Option<u64>, began: u64) {
         let key = self.key(stream);
         let bytes = snapshot.encoded_len() + key_bytes(&key);
         let mut lru = self.locked();
         let later = (lru.entries.get(&key))
             .is_some_and(|held| held.snapshot.plain_sequence() > snapshot.plain_sequence());
-        if later {
+        if later || lru.deletes != began {
             return;
         }
         lru.remove(&key);
@@ -175,6 +186,15 @@ impl StateCache {
     pub(crate) fn forget(&self, stream: &Cover) {
         let key = self.key(stream);
         self.locked().remove(&key);
+    }
+
+    /// `stream` is deleted: its state is dropped, and none that a call under way has
+    /// read is kept.
+    pub(crate) fn deleted(&self, stream: &Cover) {
+        let key = self.key(stream);
+        let mut lru = self.locked();
+        lru.remove(&key);
+        lru.deletes += 1;
     }
 
     fn key(&self, stream: &Cover) -> Key {

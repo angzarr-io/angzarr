@@ -168,7 +168,7 @@ async fn logic_that_hangs_is_not_asked_again_until_its_call_has_ended() {
         assert_eq!(letters.len(), 1, "{name}");
         let why = crate::toys::last_code(&letters[0]);
         assert_eq!(why, "ANGZARR_REASON_HANDLER_UNAVAILABLE");
-        let said = [Outcome::Tried, Outcome::DeadLettered];
+        let said = [Outcome::Tried, Outcome::DeadLettered { behind: false }];
         assert_eq!(*told.lock().unwrap(), said.map(|how| (account(), how)));
 
         world.holds(&account(), 2).await;

@@ -88,7 +88,7 @@ fn an_event_can_pass_only_if_each_of_its_messages_can() {
 /// `error`, which says that something is away.
 fn away(error: KernelError) -> Ended {
     match failed(1, "x", "x") {
-        Ended::Failed(tried) | Ended::Away(tried) => {
+        Ended::Failed(tried) | Ended::Away(tried) | Ended::Over(tried) => {
             Ended::Away(Box::new(Tried { error, ..*tried }))
         }
     }
@@ -111,6 +111,45 @@ fn a_failure_is_told_over_a_target_that_is_away() {
     }
     let both = target_away().and(target_away());
     assert!(matches!(both, Ended::Away(_)), "{both:?}");
+}
+
+/// Why (C-2506): a message to a stream that is over is settled as soon as it is sent,
+/// and the other one of the event is not. Told first, it would have the handler go on
+/// past a message that nobody took.
+#[test]
+fn a_stream_that_is_over_is_told_last() {
+    let over = || match failed(1, "over", "over") {
+        Ended::Failed(tried) | Ended::Away(tried) | Ended::Over(tried) => Ended::Over(tried),
+    };
+    for both in [target_away().and(over()), over().and(target_away())] {
+        assert!(matches!(both, Ended::Away(_)), "{both:?}");
+    }
+    for both in [
+        failed(2, "a", "b").and(over()),
+        over().and(failed(2, "a", "b")),
+    ] {
+        let Ended::Failed(both) = both else {
+            panic!("failed: {both:?}");
+        };
+        assert_eq!(both.tries.get(), 2);
+        let Why::Reasons(reasons) = both.latest.why else {
+            panic!("reasons");
+        };
+        let codes: Vec<_> = reasons.items.iter().map(|one| &*one.code).collect();
+        assert_eq!(codes, ["b", "over"], "both are named");
+    }
+    let Ended::Over(both) = over().and(over()) else {
+        panic!("over");
+    };
+    let one = Why::from(crate::v1::Diagnostic {
+        code: "over".to_string(),
+        ..Default::default()
+    });
+    assert_eq!(
+        (both.tries.get(), both.latest.why),
+        (1, one),
+        "one stream, named once"
+    );
 }
 
 /// Why (C-2288): an event is not failed while the store is away, whatever else went
@@ -191,7 +230,7 @@ fn a_targets_upcaster_is_away_if_it_was_not_given_the_event() {
                 assert_eq!(super::away_at_target(error), want, "{error:?}");
                 let latest = LetterFailure {
                     at: crate::toys::instant(1),
-                    why: Why::Reason(super::reason(error)),
+                    why: super::reason(error).into(),
                 };
                 assert_eq!(crate::error::ended_at(&latest), ends, "{error:?}");
             }

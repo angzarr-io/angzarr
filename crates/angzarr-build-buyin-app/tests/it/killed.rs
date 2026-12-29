@@ -24,8 +24,8 @@ use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::{Deadline, page_event};
 use angzarr_embedded::markup::DomainMessage;
 use angzarr_embedded::v1::{
-    CommandBook, ComponentDescriptor, Cover, EventBook, EventPage, ProjectorDescriptor,
-    ReactorDescriptor, Uuid, component_descriptor::Kind,
+    CommandBook, ComponentDescriptor, Cover, DeleteStreamRequest, EventBook, EventPage,
+    ProjectorDescriptor, ReactorDescriptor, Uuid, component_descriptor::Kind,
 };
 use angzarr_embedded::{
     CommandBookExt as _, DeadLetterStore as _, EventStore as _, PositionKey, PositionStore as _,
@@ -265,10 +265,13 @@ impl Started {
     }
 
     async fn deletes(&self) {
-        let (wallet, request) = (numbered("wallet", 1), Uuid::from_bytes([9; 16]));
-        let head = self.app.events(&wallet).await.expect("read").len() as u64;
-        let deleted = self.app.purge(&wallet, head, &request).await;
-        assert_eq!(deleted.expect("deleted"), head);
+        let request = DeleteStreamRequest {
+            stream: Some(numbered("wallet", 1)),
+            request_id: Some(Uuid::from_bytes([9; 16])),
+            ..DeleteStreamRequest::default()
+        };
+        let deleted = self.app.delete_stream(&request).await;
+        deleted.expect("deleted");
     }
 
     async fn ends(&self) {

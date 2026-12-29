@@ -229,6 +229,18 @@ enum Bug {
     MoveTakesEveryHandlersLetter,
     /// A mark that moves leaves its handler's letter.
     MoveLeavesTheLetter,
+    /// A mark that moves takes the letters behind its handler too.
+    MoveTakesLettersBehind,
+    /// The letter that held a handler goes as it leaves its event behind.
+    HeldLetterIsAnother,
+    /// A failure behind its handler's position is one at it.
+    BehindIsHeld,
+    /// A letter thrown out stays.
+    DiscardIsANoOp,
+    /// A letter thrown out takes every other on its stream.
+    DiscardTakesTheStreams,
+    /// An imported letter holds its handler up, whatever it did.
+    ImportForgetsBehind,
     /// The listing gives every handler's letters, whichever is named.
     ListingIgnoresHandler,
     /// The listing gives every stream's letters, whichever is named.
@@ -437,6 +449,7 @@ impl Broken {
                 };
                 failed.position = self.inner.position(key).await?;
             }
+            Bug::BehindIsHeld => failed.behind = false,
             _ => {}
         }
         Ok(Some(failed))
@@ -502,6 +515,21 @@ impl Broken {
         }
     }
 
+    /// The letters that the bug has a landing write of `bent` take first.
+    async fn letters_gone(&self, bent: &Bent<'_>) -> Result<(), StoreError> {
+        for letter in self.inner.letters(None, None, None, usize::MAX).await? {
+            let gone = match self.bug {
+                Bug::MoveTakesLettersBehind => letter.behind && !bent.positions.is_empty(),
+                Bug::HeldLetterIsAnother => !letter.behind && bent.failure.is_some(),
+                _ => false,
+            };
+            if gone {
+                self.inner.discard(letter.id).await?;
+            }
+        }
+        Ok(())
+    }
+
     /// A failure landed, remembered as a letter of its own.
     fn failure_landed(&self, bent: &Bent<'_>) {
         let Some(failed) = bent.failure else { return };
@@ -518,6 +546,7 @@ impl Broken {
             latest: failed.latest.clone(),
             counts: failed.counts.is_some(),
             passes: failed.passes,
+            behind: failed.behind,
         });
     }
 }
@@ -917,6 +946,7 @@ impl EventStore for Broken {
             failed.event = &tombstone;
         }
         let letters = self.listed().await?;
+        self.letters_gone(&bent).await?;
         let written = match self.inner.write(bent.write()).await {
             Ok(written) => written,
             Err(refused) if self.is(Bug::PushesRefusals) => {
@@ -1475,6 +1505,21 @@ impl DeadLetterStore for Broken {
             false => passing.filter(past).min(),
         })
     }
+
+    async fn discard(&self, id: LetterId) -> Result<bool, StoreError> {
+        let kept = self.inner.letters(None, None, None, usize::MAX).await?;
+        match (self.bug, kept.iter().find(|letter| letter.id == id)) {
+            (Bug::DiscardIsANoOp, found) => return Ok(found.is_some()),
+            (Bug::DiscardTakesTheStreams, Some(found)) => {
+                for other in kept.iter().filter(|one| one.stream == found.stream) {
+                    self.inner.discard(other.id).await?;
+                }
+                return Ok(true);
+            }
+            _ => {}
+        }
+        self.inner.discard(id).await
+    }
 }
 
 /// The id a store with [`Bug::FactKeyDerived`] keys `page` by: a fact's
@@ -1786,6 +1831,13 @@ impl Broken {
                 for row in &mut rows {
                     if let ImportRow::DeadLetter(letter) = row {
                         letter.passes = false;
+                    }
+                }
+            }
+            Bug::ImportForgetsBehind => {
+                for row in &mut rows {
+                    if let ImportRow::DeadLetter(letter) = row {
+                        letter.behind = false;
                     }
                 }
             }
@@ -3435,6 +3487,58 @@ fn the_dead_letter_checks_catch_a_letter_lost_kept_too_long_or_miscounted() {
     );
 }
 
+/// Why (BUS-STUCK-008): a dead letter behind its handler is all that tells of what its
+/// event had no taker for, and holds nothing up: a store that takes it with the position,
+/// or has it hold the handler, hides that or stops a stream for nothing.
+#[test]
+fn the_checks_of_letters_behind_catch_one_lost_or_holding_its_handler() {
+    catches!(
+        letters_behind_a_handler_stay_wherever_it_moves,
+        broken,
+        MoveTakesLettersBehind,
+        MoveLeavesTheLetter,
+        BehindIsHeld,
+    );
+    catches!(
+        a_letter_that_held_its_handler_is_the_one_behind_it,
+        broken,
+        HeldLetterIsAnother,
+    );
+    catches!(
+        a_failure_behind_counts_on_its_own_letter,
+        broken,
+        HeldLetterIsAnother,
+        BehindIsHeld,
+        FailureDropped,
+    );
+    catches!(
+        a_failure_behind_brings_no_letter_back,
+        broken,
+        DiscardIsANoOp,
+        FailureDropped,
+    );
+    catches!(
+        a_failure_behind_that_its_handler_has_not_passed_is_refused,
+        broken,
+        BehindIsHeld,
+        FailureDropped,
+    );
+    catches!(
+        a_letter_is_thrown_out_by_its_id_and_nothing_with_it,
+        broken,
+        DiscardIsANoOp,
+        DiscardTakesTheStreams,
+        IdsArePositions,
+    );
+    catches!(
+        imported_letters_behind_a_handler_are_behind_it,
+        broken,
+        ImportForgetsBehind,
+        ImportDropsLetters,
+        MoveTakesLettersBehind,
+    );
+}
+
 /// Why (C-1811): bytes a purge deleted live on in a letter it left, or in one
 /// written after it.
 #[test]
@@ -3445,6 +3549,12 @@ fn the_purged_letter_checks_catch_deleted_bytes_kept_or_brought_back() {
         broken,
         PurgeKeepsLetters,
         RefusedPurgeTakesLetters,
+    );
+    catches!(
+        a_purge_takes_the_letters_behind_a_handler_too,
+        broken,
+        PurgeKeepsLetters,
+        PurgedFailureLands,
     );
     catches!(
         a_failure_on_an_event_purged_meanwhile_is_refused,

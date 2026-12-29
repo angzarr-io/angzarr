@@ -25,7 +25,7 @@ use std::sync::Arc;
 use angzarr_proto::uuid::Uuid;
 use angzarr_proto::v1::{
     dead_letter_failure, AngzarrDeadLetter, ComponentKind, Cover, DeadLetterFailure, Diagnostic,
-    EventBook, EventMeta, EventPage, Sequence, Snapshot,
+    DiagnosticList, EventBook, EventMeta, EventPage, Sequence, Snapshot,
 };
 use angzarr_proto::Any;
 
@@ -90,11 +90,21 @@ pub struct Write<'a> {
 /// event is there: a purge that deleted it leaves the position, so a failure
 /// that comes after it is refused the same way, at the tombstone's sequence,
 /// and brings no byte of the event back.
+///
+/// One that its owner goes on from ([`FailedEvent::behind`]) lands only while the
+/// owner stands past the event, the write's own marks made. A dead letter that held
+/// the owner at that event becomes this one, under its id. One whose write moves the
+/// owner past nothing is of an event that it went on from before, given again: it counts
+/// on the dead letter that is there, and is refused the same way where none is, for
+/// somebody threw it out or handled its event.
 #[derive(Clone, Copy, Debug)]
 pub struct FailedEvent<'a> {
     pub stream: StreamRef<'a>,
-    /// The owner's position: the sequence of the event it failed on.
+    /// The owner's position: the sequence of the event it failed on; of one
+    /// [`behind`](FailedEvent::behind), that event's own.
     pub position: u64,
+    /// The owner does not wait at the event ([`Letter::behind`]).
+    pub behind: bool,
     /// What kind of component the owner is.
     pub handler_kind: ComponentKind,
     /// The event as the store has it, whichever page the cause is about.
@@ -515,26 +525,22 @@ impl<T: Store + ?Sized> Store for Arc<T> {
 /// purge; what follows is a purge where it is enabled.
 ///
 /// Delete a stream's events, its snapshot, its command ids and the dead
-/// letters about it ([`DeadLetterStore`]), and keep the stream: ONE
-/// tombstone ([`crate::tombstone`]) is appended at its next sequence, so
-/// sequence numbers never restart; a coordinator refuses every later
-/// command and fact to the stream, while a store takes a write after it. A
-/// stream is dense from 0, or from its latest tombstone; a purged stream
-/// stays listed, and one whose last event is a tombstone is destroyed.
-/// Readers fold the tombstone as an ordinary event: an aggregate's state is
-/// the default again and has no prior events (writes resume from the
-/// tombstone's sequence), and a projection the framework holds
-/// (`angzarr_router`'s `ProjectorDispatch`) is put back to its default
-/// before what follows folds, so a read model forgets what was purged
-/// without code of its own; one that keeps state outside the projection is
-/// handed the tombstone to clear it. A repeat purge removes the events
-/// written after the last tombstone and appends a new tombstone only if it
-/// removed any (nothing after the tombstone is a no-op answering 0); the
-/// old tombstones are kept. Its own call. The positions on the stream stay
-/// ([`Processed`]): sequences do not restart, so they stay true, and the
-/// tombstone is the next event of a handler at its position. This
-/// supersedes decision 14.68, by which a purge deleted the stream whole
-/// and a driver found it gone by its listing.
+/// letters about it ([`DeadLetterStore`]). ONE tombstone
+/// ([`crate::tombstone`]) stays, at the stream's next sequence: sequence
+/// numbers never restart, the stream stays listed, and nothing says any more
+/// what it held. The stream is over: a coordinator refuses every later command
+/// and fact to it. The store itself does not: it takes a write at the head as on
+/// any stream, whoever makes one.
+///
+/// The tombstone is an event as any other to who reads the stream or follows
+/// it. The positions on the stream stay ([`Processed`]): they are true still,
+/// and the tombstone is the next event of a handler at its position. What a
+/// handler made of the events is its own to remove, when it is handed the
+/// tombstone.
+///
+/// A purge of a stream with nothing after its tombstone changes nothing and
+/// answers 0. Where a write came after the tombstone, a purge removes that too:
+/// a new tombstone is appended, and the one before it is kept.
 ///
 /// **Guarded by the head the caller read** (14.43). A purge is a
 /// decision made on a read: the stream is deleted only if it is still at
@@ -546,9 +552,8 @@ impl<T: Store + ?Sized> Store for Arc<T> {
 /// - An absent stream is at 0: a purge at 0 removes whatever it still
 ///   holds (a snapshot, dead letters) and answers 0; a purge at more is a
 ///   conflict (a racing purge got there first).
-/// - A head is a length and sequences never restart, so a stream purged
-///   and written again can never pass the guard or a position for the
-///   stream it was.
+/// - A head is a length and sequences never restart, so no head read before a
+///   purge passes the guard after it.
 ///
 /// Answers how many events it removed (a tombstone is no event: a purge of
 /// a stream with nothing after its last tombstone answers 0 and changes
@@ -712,8 +717,9 @@ pub struct LetterFailure {
 /// two.
 #[derive(Clone, PartialEq, Debug)]
 pub enum Why {
-    /// A key and its args.
-    Reason(Diagnostic),
+    /// Each a key and its args, one at least, and each by itself: no place in the list
+    /// says anything.
+    Reasons(DiagnosticList),
     /// A transport's own why, packed, its key implied by its type.
     Transport(Any),
 }
@@ -722,9 +728,18 @@ impl Why {
     /// How a store spells which of the two it is.
     pub fn kind(&self) -> &'static str {
         match self {
-            Why::Reason(_) => "reason",
+            Why::Reasons(_) => "reasons",
             Why::Transport(_) => "transport",
         }
+    }
+}
+
+/// The one reason.
+impl From<Diagnostic> for Why {
+    fn from(reason: Diagnostic) -> Why {
+        Why::Reasons(DiagnosticList {
+            items: vec![reason],
+        })
     }
 }
 
@@ -732,6 +747,10 @@ impl Why {
 /// for a handler and a stream at most, for the handler goes no further there:
 /// what fails again is the same event. It goes with the event handled
 /// ([`Mark`]), or purged ([`Purge`]).
+///
+/// One [`behind`](Letter::behind) its handler holds nothing up: there is one for an
+/// event and a handler at most, and it goes only by its id
+/// ([`DeadLetterStore::discard`]) or with a purge.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Letter {
     pub id: LetterId,
@@ -739,8 +758,11 @@ pub struct Letter {
     pub handler: String,
     pub handler_kind: ComponentKind,
     pub stream: Cover,
-    /// The event as it was written; its sequence is the handler's position.
+    /// The event as it was written; its sequence is the handler's position, but
+    /// of one [`behind`](Letter::behind).
     pub event: EventPage,
+    /// The handler has gone on past the event.
+    pub behind: bool,
     /// How many tries failed, over every step that did.
     pub failures: u32,
     pub first: LetterFailure,
@@ -758,7 +780,7 @@ pub struct Letter {
 impl From<LetterFailure> for DeadLetterFailure {
     fn from(LetterFailure { at, why }: LetterFailure) -> Self {
         let why = match why {
-            Why::Reason(reason) => dead_letter_failure::Why::Reason(reason),
+            Why::Reasons(reasons) => dead_letter_failure::Why::Reasons(reasons),
             Why::Transport(transport) => dead_letter_failure::Why::Transport(transport),
         };
         DeadLetterFailure {
@@ -792,7 +814,7 @@ impl From<Letter> for AngzarrDeadLetter {
 
 /// Opt-in: dead letters kept, durably where the store is. They are written
 /// only by a step that failed ([`Write::failure`]), and removed only by what
-/// ends them ([`Letter`]).
+/// ends them ([`Letter`]) or by their id.
 pub trait DeadLetterStore: MaybeSend + MaybeSync {
     /// The dead letters of `handler` (of every one, with none) on `stream` (on
     /// every one, with none), by id, ascending: those after `after` (from the
@@ -812,6 +834,10 @@ pub trait DeadLetterStore: MaybeSend + MaybeSync {
         &self,
         after: Option<(Timestamp, LetterId)>,
     ) -> impl Future<Output = Result<Option<(Timestamp, LetterId)>, StoreError>> + MaybeSend;
+
+    /// Remove the dead letter `id`, whatever it holds up, and nothing else: whether
+    /// it was there.
+    fn discard(&self, id: LetterId) -> impl Future<Output = Result<bool, StoreError>> + MaybeSend;
 }
 
 // ================================================================= export
@@ -1120,6 +1146,10 @@ impl<T: DeadLetterStore + ?Sized> DeadLetterStore for Arc<T> {
         after: Option<(Timestamp, LetterId)>,
     ) -> impl Future<Output = Result<Option<(Timestamp, LetterId)>, StoreError>> + MaybeSend {
         (**self).next_passing(after)
+    }
+
+    fn discard(&self, id: LetterId) -> impl Future<Output = Result<bool, StoreError>> + MaybeSend {
+        (**self).discard(id)
     }
 }
 

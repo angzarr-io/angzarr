@@ -359,6 +359,10 @@ impl angzarr_ports::DeadLetterStore for Faulted {
     ) -> Result<Option<(crate::Timestamp, crate::LetterId)>, StoreError> {
         self.inner.next_passing(after).await
     }
+
+    async fn discard(&self, id: crate::LetterId) -> Result<bool, StoreError> {
+        self.inner.discard(id).await
+    }
 }
 
 impl SnapshotStore for Faulted {

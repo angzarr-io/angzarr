@@ -197,13 +197,18 @@ enum BugRepr {
 
 impl Bug {
     /// An unclassified bug: `text` is for the handler's own log and is
-    /// never sent ([`HandlerError::Other`]'s rule).
+    /// never sent ([`HandlerError::Other`]'s rule). The log keeps it when the
+    /// stream is deleted: no person's data in it.
     pub fn new(text: impl std::fmt::Display) -> Self {
         Bug(BugRepr::Text(text.to_string()))
     }
 
     /// A bug under the handler's own `code` and `args` ([`CodedError::bug`]):
     /// INTERNAL, the code and args as the cause.
+    ///
+    /// **An arg outlives the stream**: its value goes to the log and into dead
+    /// letters, other streams' too, and stays there when the stream is deleted. Give
+    /// ids, and never a person's data.
     pub fn coded(code: &str, args: impl IntoIterator<Item = (String, String)>) -> Self {
         Bug(BugRepr::Coded(CodedError::bug(code, args)))
     }

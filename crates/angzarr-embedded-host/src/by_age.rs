@@ -131,8 +131,8 @@ impl News {
     pub(crate) fn hearing(self: &Arc<Self>, told: Telling) -> Telling {
         let news = Arc::clone(self);
         Arc::new(move |report: &Report<'_>| {
-            if matches!(report, Report::Failed(failed) if failed.outcome == angzarr_bus::Outcome::DeadLettered)
-            {
+            let held = angzarr_bus::Outcome::DeadLettered { behind: false };
+            if matches!(report, Report::Failed(failed) if failed.outcome == held) {
                 news.kept.notify_one();
             }
             told(report);

@@ -88,7 +88,7 @@ impl Told {
         let position = book.pages[0].plain_sequence();
         let failed = LetterFailure {
             at: Default::default(),
-            why: Why::Reason(Diagnostic {
+            why: Why::from(Diagnostic {
                 code: FAILURE.to_string(),
                 ..Diagnostic::default()
             }),
@@ -103,6 +103,7 @@ impl Told {
             latest: &failed,
             counts: None,
             passes: false,
+            behind: false,
         };
         let marks = [book.mark(position).expect("nothing is deleted")];
         let write = Write {

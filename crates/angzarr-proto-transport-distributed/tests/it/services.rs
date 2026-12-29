@@ -51,6 +51,7 @@ fn every_distributed_service_has_a_generated_client_and_server() {
         }
         DeadLetterQueueService, dead_letter_queue_service_server::DeadLetterQueueServiceServer, dead_letter_queue_service_client::DeadLetterQueueServiceClient {
             list_dead_letters => "ListDeadLetters", replay_dead_letters => "ReplayDeadLetters",
+            discard_dead_letter => "DiscardDeadLetter",
         }
         ReadinessAdminService, readiness_admin_service_server::ReadinessAdminServiceServer, readiness_admin_service_client::ReadinessAdminServiceClient {
             list_component_readiness => "ListComponentReadiness", get_component_readiness => "GetComponentReadiness",

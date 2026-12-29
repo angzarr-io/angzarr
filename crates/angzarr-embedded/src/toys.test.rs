@@ -1982,6 +1982,25 @@ pub fn payloads<E: Payload>(books: &[crate::v1::EventBook]) -> Vec<E> {
         .collect()
 }
 
+/// `stream`, at `head`, deleted as a person asks `kernel` for it, the request's id 40.
+pub async fn deletes<S: Store + angzarr_ports::Purge>(
+    kernel: &crate::Kernel,
+    store: &S,
+    stream: &Cover,
+    head: u64,
+) {
+    use angzarr_proto_transport_distributed::v1::delete_stream_response::Outcome;
+    let request = crate::v1::DeleteStreamRequest {
+        stream: Some(stream.clone()),
+        request_id: Some(command_id(40)),
+        expected_sequence: Some(crate::v1::Sequence::at(head)),
+        ..Default::default()
+    };
+    let answer = kernel.delete_stream(store, &request).await;
+    let outcome = answer.expect("deleted").outcome;
+    assert!(matches!(outcome, Some(Outcome::Deleted(_))), "{outcome:?}");
+}
+
 /// An open account `n` holding `cents`, through the kernel: commands 1 and
 /// 2 (open, then deposit) at seconds 10 and 11.
 pub fn opened(store: &impl Fed, registry: &Arc<Registry>, n: u128, cents: i64) {
@@ -2040,7 +2059,7 @@ pub fn wire(code: &str, args: &[(&str, &str)]) -> crate::v1::Diagnostic {
 
 /// A letter's why: the reason `code` with `args` (decision 14.101).
 pub fn reason(code: &str, args: &[(&str, &str)]) -> crate::Why {
-    crate::Why::Reason(wire(code, args))
+    wire(code, args).into()
 }
 
 /// Account deposits → the ledger, but a deposit of 13 cents cannot happen:
@@ -2206,13 +2225,22 @@ pub fn why_failed(result: &crate::v1::HandlerResult) -> std::collections::BTreeM
     args
 }
 
-/// The key of the reason `letter`'s event last failed for.
+/// The one reason that `letter`'s event last failed for.
+#[track_caller]
+pub fn last_reason(letter: &crate::Letter) -> &crate::v1::Diagnostic {
+    let crate::Why::Reasons(reasons) = &letter.latest.why else {
+        panic!("a reason: {letter:?}");
+    };
+    let [reason] = &reasons.items[..] else {
+        panic!("one reason: {reasons:?}");
+    };
+    reason
+}
+
+/// The key of the one reason that `letter`'s event last failed for.
 #[track_caller]
 pub fn last_code(letter: &crate::Letter) -> &str {
-    match &letter.latest.why {
-        crate::Why::Reason(reason) => &reason.code,
-        other => panic!("a reason: {other:?}"),
-    }
+    &last_reason(letter).code
 }
 
 /// `letter` is `handler`'s of the event `sequence` of `stream`, for `why`, the
