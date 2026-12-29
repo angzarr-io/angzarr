@@ -3004,6 +3004,25 @@ where
     assert_eq!(store.position(k).await, Ok(2));
 }
 
+/// Why (C-2504, C-1029): somebody throws the dead letter out, or another copy handles its
+/// event, while the event is given again and fails. That is no dead letter of the event:
+/// what an operator threw out, or was told is handled, would be there again under
+/// another id.
+pub async fn a_failure_behind_brings_no_letter_back<S>(store: S)
+where
+    S: Store + DeadLetterStore,
+{
+    let k = key("summary", main_stream("order", 1));
+    goes_on(&store, k, fails(k.stream, 0, 1, 1), 1).await;
+    goes_on(&store, k, fails(k.stream, 1, 1, 1), 2).await;
+    assert_eq!(store.discard(LetterId(1)).await, Ok(true));
+    let again = fails(k.stream, 0, 1, 5).behind();
+    let refused = StoreError::position_moved(k.handler, k.stream, 0, 2);
+    let answer = put_failure(&store, k.handler, &again).await;
+    assert_eq!(answer, Err(refused));
+    assert_eq!(told(&store).await, [(2, 1, 1, true, false)]);
+}
+
 /// Why: a dead letter behind its handler says that the handler has gone on. One of an
 /// event that the handler is yet to handle would say so of an event that comes again.
 pub async fn a_failure_behind_that_its_handler_has_not_passed_is_refused<S>(store: S)
@@ -4793,6 +4812,7 @@ macro_rules! store_contract {
             letters_behind_a_handler_stay_wherever_it_moves,
             a_letter_that_held_its_handler_is_the_one_behind_it,
             a_failure_behind_counts_on_its_own_letter,
+            a_failure_behind_brings_no_letter_back,
             a_failure_behind_that_its_handler_has_not_passed_is_refused,
             a_letter_is_thrown_out_by_its_id_and_nothing_with_it,
             the_letters_that_can_pass_are_given_from_the_longest_failed,

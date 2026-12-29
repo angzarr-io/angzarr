@@ -15,6 +15,7 @@ use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::business::{all_have_a_turn, Delivered};
 use crate::tests::catch_up::started;
 use crate::tests::handler_deletes::delete_on;
+use crate::tests::objects::Order;
 use crate::tests::policies::{last_policy, of_its_rows_kind, reaction};
 use crate::tests::policy::{bare, locked, Root, Script};
 use crate::tests::processed::Projected;
@@ -129,6 +130,11 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                         w.record(&order, "OrderNoteAdded", None).await;
                         let answer = w.answer();
                         assert_eq!(answer.reason(), Some("ANGZARR_REASON_STREAM_PURGED"));
+                    }
+                    "the next read of the order" => {
+                        let kernel = w.kernel(&Arc::new(w.registry()));
+                        let read = kernel.load::<Order, _>(&w.store, &order).await;
+                        read.expect("the mark alone");
                     }
                     "a handler told of the delete" => {
                         follows(w, "projector", "OrderSummary");

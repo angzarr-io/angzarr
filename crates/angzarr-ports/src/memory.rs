@@ -393,6 +393,23 @@ impl Data {
         }
     }
 
+    /// Refuse the failure of an event that `write`'s owner went on from before, where
+    /// its dead letter is there no more ([`FailedEvent`]).
+    fn again(&self, write: &Write<'_>) -> Result<(), StoreError> {
+        let Some(failed) = write.failure.filter(|failed| failed.behind) else {
+            return Ok(());
+        };
+        let on = |mark: &crate::Mark<'_>| mark.stream == failed.stream && mark.moves();
+        let at = (key(failed.stream), write.owner.to_string());
+        let own = (at.0, at.1, Some(failed.position));
+        if write.marks.iter().any(on) || self.dead_letters.contains_key(&own) {
+            return Ok(());
+        }
+        let stands = self.standing(write, write.marks.len(), failed.stream);
+        let moved = StoreError::position_moved;
+        Err(moved(write.owner, failed.stream, failed.position, stands))
+    }
+
     /// Every row, as [`Export`] orders it: each stream holding any row,
     /// in key order, then each suspension in its order.
     fn export(&self) -> Vec<ExportRow> {
@@ -725,6 +742,7 @@ impl EventStore for MemoryStore {
         let mut state = self.lock();
         // Judge it all first: a refusal lands nothing.
         let next_sequence = state.data.admitted(&write)?.next_sequence();
+        state.data.again(&write)?;
         let landing = write.events.filter(|events| !events.pages.is_empty());
         let snapshot = (write.events).and_then(|e| Some((key(e.stream), e.snapshot?.clone())));
         if landing.is_none()

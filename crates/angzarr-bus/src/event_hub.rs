@@ -217,6 +217,18 @@ pub trait Handler: MaybeSend + MaybeSync + 'static {
     /// for it.
     fn paused<'a>(&'a self, stream: &'a StreamKey) -> BoxFuture<'a, Result<bool, StoreError>>;
 
+    /// The hub was told that the events of `stream` below `next` are deleted, the delete
+    /// the last of them, while the handler is paused there ([`Handler::paused`]) and is
+    /// not given it. What is kept of them for the handler goes now: a pause may last.
+    fn deleted<'a>(
+        &'a self,
+        stream: &'a StreamKey,
+        next: u64,
+    ) -> BoxFuture<'a, Result<(), StoreError>> {
+        let _ = (stream, next);
+        Box::pin(std::future::ready(Ok(())))
+    }
+
     /// The handler's whole step for `book`: its business code, with its short
     /// tries, its outputs, and its one write, which holds
     /// [`Book::mark`], or the dead letter of the event it gave up. It never awaits a call that can come back to this

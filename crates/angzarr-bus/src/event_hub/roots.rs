@@ -392,6 +392,12 @@ impl<T> Roots<T> {
         (root.before, root.writing.clone(), Arc::clone(&root.deleted))
     }
 
+    /// How far `stream` is deleted, as far as was told: 0, it is not.
+    pub(super) fn deleted(&self, stream: &StreamKey) -> u64 {
+        let deleted = |root: &Root<T>| root.deleted.load(Ordering::Relaxed);
+        self.roots.get(stream).map_or(0, deleted)
+    }
+
     /// The turn on `stream` ended so at `now`, and if it stopped, its next try is
     /// `later`. What of its messages is settled. What no later turn is to give is dropped:
     /// a stream at rest may never have another.

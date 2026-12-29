@@ -343,6 +343,62 @@ async fn an_event_on_the_dlq_for_ending_the_process_comes_back_alone() {
     assert_eq!(failed(&told), [1; 6]);
 }
 
+/// Why (BUS-STUCK-007, BUS-STUCK-008): a handler can have two dead letters on a stream,
+/// one that it went on past and one that it stands at. Only what the second says is of
+/// the event that is given now: a sound one would be given alone for what the other did,
+/// and every stream of the handler wait for it.
+#[tokio::test(start_paused = true)]
+async fn what_an_event_left_behind_did_is_not_held_against_the_one_after_it() {
+    // Nothing is handled before two are open at once.
+    let process = Process::new(&[], 2);
+    let world = world(&process, 5);
+    commits(&world, [1, 1]).await;
+    let stream = cover("account", 1);
+    let pages = crate::toys::pages(&*world.store, &stream);
+    let mark = angzarr_ports::Mark {
+        stream: crate::toys::sref(&stream),
+        expected: 0,
+        next: 1,
+    };
+    let internal = crate::angzarr_router::error::Code::Internal;
+    let bug = CodedError::new(internal, "toy-view-bug", []);
+    let failures = [(&pages[0], unanswered(BROKEN_OFF)), (&pages[1], bug)];
+    for (event, why) in failures {
+        let behind = event.plain_sequence() == 0;
+        let why = crate::v1::DiagnosticList {
+            items: vec![why.diagnostic()],
+        };
+        let failed = angzarr_ports::LetterFailure {
+            at: at(1),
+            why: angzarr_ports::Why::Reasons(why),
+        };
+        let write = angzarr_ports::Write {
+            marks: if behind { &[mark] } else { &[] },
+            failure: Some(angzarr_ports::FailedEvent {
+                stream: mark.stream,
+                position: event.plain_sequence(),
+                behind,
+                handler_kind: crate::v1::ComponentKind::Projector,
+                event,
+                tries: NonZeroU32::MIN,
+                first: &failed,
+                latest: &failed,
+                counts: None,
+                passes: false,
+            }),
+            ..angzarr_ports::Write::by(PROJECTOR)
+        };
+        world.store.write(write).await.expect("a dead letter");
+    }
+
+    let (_told, hub) = started(&world);
+    commits(&world, [1, 2]).await;
+    let quiet = tokio::time::timeout(Duration::from_secs(9), hub.quiet());
+    quiet.await.expect("both are given at once");
+    assert_eq!(positions(&world, [1, 2]), [3, 1]);
+    assert_eq!(given_up(&world), [(1, 1)], "the one left behind");
+}
+
 /// Why (C-2444): five streams stopped at one crash would suspend a handler that can
 /// handle four of them. Where all five do end it, it is suspended at the third, and
 /// the two that are left are not given to it any more.

@@ -821,9 +821,9 @@ pub(crate) fn is_mismatch(failure: &Failure<Rejected>) -> bool {
 
 /// Whether `failure` says that its target's stream ended or was deleted:
 /// nothing is recorded there any more. An accepted cost: a command that the
-/// stream took before an event's own answer deleted it, sent again when that
-/// event is handed again, is told as one that was not taken, and leaves its dead
-/// letter.
+/// stream took before anybody deleted it, sent again when its event is handed again, is
+/// told as one that was not taken, and leaves its dead letter. One that has ended
+/// answers the repeat first.
 fn is_over(failure: &Failure<Rejected>) -> bool {
     use angzarr_proto::v1::AngzarrReason::{StreamEnded, StreamPurged};
     let over = [StreamEnded, StreamPurged].map(|reason| reason.as_str_name());

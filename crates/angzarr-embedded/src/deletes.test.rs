@@ -404,11 +404,11 @@ mod deleted {
     }
 
     /// Why: another program over the same store tells nobody here of its delete. The
-    /// first that this one hears of it is the mark: a command here reads it, or a
-    /// handler here is handed it.
+    /// first that this one hears of it is the mark: a command or a read here reads it, or
+    /// a handler here is handed it.
     #[tokio::test(start_paused = true)]
     async fn the_mark_of_another_programs_delete_takes_the_state_out_of_memory() {
-        for by_a_handler in [false, true] {
+        for by in ["a command", "a read", "a handler"] {
             let (kernel, cache, elsewhere) = keeping();
             let store = MemoryStore::new();
             let here = crate::testing::Attended::new(Kernel::clone(&kernel));
@@ -416,14 +416,35 @@ mod deleted {
             assert!(holds(&cache));
             gone(&elsewhere, &store);
             assert!(holds(&cache), "nobody told it");
-            if by_a_handler {
-                let account = [cover("account", 1)];
-                here.told_of(&store, &account).await.expect("told");
-            } else {
-                deposit(&kernel, &store).expect_err("the root is spent");
+            let account = [cover("account", 1)];
+            match by {
+                "a command" => drop(deposit(&kernel, &store).expect_err("the root is spent")),
+                "a read" => assert_eq!(read(&kernel, &store), 0),
+                _ => here.told_of(&store, &account).await.expect("told"),
             }
-            assert!(!holds(&cache), "by a handler: {by_a_handler}");
+            assert!(!holds(&cache), "{by}");
         }
+    }
+
+    /// The cents that the account 1 has as `kernel` reads it.
+    fn read<S: crate::Store>(kernel: &Kernel, store: &S) -> i64 {
+        let account = cover("account", 1);
+        let read = kernel.load::<crate::toys::Account, _>(store, &account);
+        read.ready().expect("read").0.state().cents
+    }
+
+    /// Why: the same of a read that has the state in hand as another program deletes the
+    /// stream: it meets the mark, what it had put into memory goes again, and its reader is
+    /// told nothing of it.
+    #[test]
+    fn a_read_beside_another_programs_delete_leaves_no_state_in_memory() {
+        let (kernel, cache, elsewhere) = keeping();
+        let store = FaultyStore::new(MemoryStore::new());
+        let opens = crate::testing::Attended::new(Kernel::clone(&elsewhere));
+        crate::toys::opened_by(&opens, &store, 1, 5);
+        // It has the snapshot, and reads what follows it.
+        store.before(At::Read, move |store| gone(&elsewhere, store));
+        assert_eq!((read(&kernel, &store), holds(&cache)), (0, false));
     }
 
     /// Why: a person's data is in the events before the last. Damage to that one, of which

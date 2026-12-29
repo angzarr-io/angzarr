@@ -3512,6 +3512,12 @@ fn the_checks_of_letters_behind_catch_one_lost_or_holding_its_handler() {
         FailureDropped,
     );
     catches!(
+        a_failure_behind_brings_no_letter_back,
+        broken,
+        DiscardIsANoOp,
+        FailureDropped,
+    );
+    catches!(
         a_failure_behind_that_its_handler_has_not_passed_is_refused,
         broken,
         BehindIsHeld,

@@ -510,6 +510,10 @@ pub(crate) struct Ledger {
     behind: Mutex<BTreeSet<(Vec<u8>, u64)>>,
     /// Whether it is paused cannot be read.
     pub(crate) pauses_hidden: AtomicBool,
+    /// What it was told is deleted while it was paused, as [`Handler::deleted`] says.
+    pub(crate) deleted: Mutex<Vec<u64>>,
+    /// What it keeps of a deleted stream cannot be removed.
+    pub(crate) removes_nothing: AtomicBool,
     /// One event a call.
     pub(crate) one_a_call: bool,
     /// Nobody has the traces that messages bring.
@@ -550,6 +554,8 @@ impl Ledger {
             paused: Mutex::default(),
             behind: Mutex::default(),
             pauses_hidden: AtomicBool::new(false),
+            deleted: Mutex::default(),
+            removes_nothing: AtomicBool::new(false),
             one_a_call: false,
             untraced: false,
         }
@@ -813,6 +819,16 @@ impl Handler for Ledger {
             }
             let suspended = locked(&self.paused).contains(&root_of(stream.cover()));
             Ok(suspended)
+        })
+    }
+
+    fn deleted<'a>(&'a self, _: &'a StreamKey, next: u64) -> BoxFuture<'a, Result<(), StoreError>> {
+        Box::pin(async move {
+            locked(&self.deleted).push(next);
+            match self.removes_nothing.load(Ordering::Relaxed) {
+                true => Err(unreadable()),
+                false => Ok(()),
+            }
         })
     }
 

@@ -259,6 +259,27 @@ async fn a_crash_leaves_one_dead_letter_which_no_start_gives_again() {
     assert_eq!((the_letter(&world), world.alerts()), (behind(ENDED, 1), 1));
 }
 
+/// Why (BUS-STUCK-008): a call that runs its handlers itself is answered once they have
+/// done all that it leads to, but for a stream that is held. A handler that went on past
+/// its dead letter holds nothing: what the call then leads to on that stream is handled.
+#[test]
+fn a_call_that_runs_its_handlers_waits_for_what_follows_such_a_dead_letter() {
+    use crate::toys::prelude::*;
+    let world = World::of([
+        Rule::new((POLICY, "order"), |value, _| match value {
+            10 => vec![does("stock", OF_ENDED, 1), does("stock", TAKES, 1)],
+            _ => Vec::new(),
+        }),
+        Rule::new(("StockToOrder", "stock"), |_, _| vec![does("order", 1, 11)]),
+    ]);
+    is_over(&world);
+    let attended = crate::testing::Attended::new(world.kernel.clone());
+    let recorded = world.records("order", 1, 10);
+    attended.during(world.store.inner(), recorded).ready();
+    assert_eq!(the_letter(&world), behind(ENDED, 1));
+    assert_eq!((world.asked(POLICY), world.stands_at(1)), (vec![10, 11], 2));
+}
+
 /// Why (750, HANDLER-DELETE-001): the order is deleted just before the write that says how its event
 /// ended. The dead letter would keep what was deleted, for ever, for no position takes it.
 /// The delete comes next.
@@ -300,6 +321,62 @@ fn purge(
     store
         .purge(crate::toys::sref(stream), at, &meta, &[])
         .ready()
+}
+
+/// Why (682, STORE-DELETE-001): where the events are in another store, the delete's write
+/// reaches no dead letter of a handler's, which holds an event's contents. So the delete
+/// takes them as it reaches the handler, one that is suspended too, for that may last,
+/// and it is handed the delete only later. Another stream's stays.
+#[tokio::test(start_paused = true)]
+async fn a_delete_that_comes_as_an_event_alone_takes_the_dead_letters_with_it() {
+    for is_suspended in [false, true] {
+        let world = World::of([Rule::new((POLICY, "order"), |value, _| match value {
+            10 => vec![does("stock", OF_ENDED, 1)],
+            11 => vec![does("stock", 6, 1)],
+            _ => Vec::new(),
+        })]);
+        is_over(&world);
+        let broken = Does::Fails(Code::Internal, "test-broken");
+        world.desk.answers(&cover("stock", 6), [broken; 9]);
+        let live = world.started().await;
+        for (order, value) in [(1, 10), (1, 11), (2, 10)] {
+            world.records("order", order, value).await;
+        }
+        live.quiet().await;
+        assert_eq!(world.letters().len(), 3);
+        if is_suspended {
+            suspended(&world).await;
+        }
+
+        let order = cover("order", 1);
+        let tombstone = [angzarr_ports::tombstone::page(
+            2,
+            crate::v1::EventMeta::default(),
+        )];
+        let delete =
+            angzarr_ports::Write::append("order", crate::toys::sref(&order), 2, &tombstone);
+        use angzarr_ports::EventStore as _;
+        world.store.write(delete).await.expect("a mark alone");
+        let runs = world.kernel.memory().on_tasks(POLICY).expect("it runs");
+        runs.told(angzarr_ports::Touched::wrote(order, &tombstone));
+        live.quiet().await;
+        let left: Vec<_> = (world.letters().into_iter())
+            .map(|one| one.stream)
+            .collect();
+        assert_eq!(left, [cover("order", 2)], "suspended: {is_suspended}");
+        assert_eq!(world.stands_at(1), if is_suspended { 1 } else { 3 });
+    }
+}
+
+/// The policy is suspended whole.
+async fn suspended(world: &World) {
+    use angzarr_ports::RuntimeStore as _;
+    let suspended = angzarr_ports::Suspended {
+        suspension: angzarr_ports::Suspension::of_handler(POLICY),
+        since: crate::toys::at(1),
+    };
+    let put = world.store.inner().suspend(&suspended).await;
+    assert_eq!(put, Ok(()));
 }
 
 /// Why (C-1347, 750): a delete is held up by no dead letter, one that holds the stream
@@ -448,6 +525,31 @@ async fn one_that_goes_while_it_is_put_back_stays_gone() {
         let told = put_back(&world).await;
         assert_eq!(failed_again(told), "ANGZARR_REASON_DEAD_LETTER_NOT_FOUND");
         assert_eq!(world.letters(), []);
+    }
+}
+
+/// Why (C-1029, C-2508): the event fails again, and until that is written an operator
+/// throws the dead letter out, or another copy handles the event, which takes it. He is
+/// told that it is there no more, and it does not come back under a new number.
+#[tokio::test(start_paused = true)]
+async fn one_that_goes_while_its_event_fails_again_stays_gone() {
+    // The third time it is read, the event's answer has failed.
+    for (at, nth) in [(At::Letters, 3), (At::Write, 1)] {
+        let (world, live, _to) = left_behind().await;
+        let went = Arc::new(AtomicU64::new(0));
+        let goes = Arc::clone(&went);
+        world.store.before_nth(at, nth, move |store| {
+            use crate::toys::prelude::*;
+            let id = crate::toys::one_letter(store).id;
+            goes.store(id.0, SeqCst);
+            assert_eq!(store.discard(id).ready(), Ok(true));
+        });
+        let told = put_back(&world).await;
+        live.quiet().await;
+        let told = (went.load(SeqCst), failed_again(told), world.letters());
+        let gone = "ANGZARR_REASON_DEAD_LETTER_NOT_FOUND".to_string();
+        assert_eq!(told, (1, gone, vec![]), "at {at:?}");
+        assert_eq!((world.asked(POLICY).len(), world.stands_at(1)), (4, 3));
     }
 }
 

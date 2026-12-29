@@ -348,9 +348,9 @@ impl<S: Store + Purge + DeadLetterStore + 'static> EventHandler<S> {
         (step, at): (&Step, &AtHandler<'_>),
     ) -> Handled<Answered> {
         if tombstone::is(page) {
-            // Another program may have deleted it.
-            let port = self.kernel.port(&*self.store);
-            port.state_deleted(book.stream.cover());
+            if let Err(error) = self.erased(&book.stream, page.plain_sequence()).await {
+                return Handled::Away(self.coded(&error), 1);
+            }
         }
         let attempts = Attempts {
             kernel: &self.kernel,
@@ -581,6 +581,20 @@ impl<S: Store + Purge + DeadLetterStore + 'static> EventHandler<S> {
         }
     }
 
+    /// `stream` was deleted at `sequence`, by another program perhaps, and its events may
+    /// be in another store: its state goes from memory, and every dead letter that the
+    /// handler has of an event before that.
+    // @spec STORE-DELETE-001
+    async fn erased(&self, stream: &StreamKey, sequence: u64) -> Result<(), StoreError> {
+        (self.kernel.port(&*self.store)).state_deleted(stream.cover());
+        let on = (self.name(), stream.at());
+        let is_before = |one: &Letter| one.event.plain_sequence() < sequence;
+        while let Some(letter) = dead_letters::on(&*self.store, on, is_before).await? {
+            self.store.discard(letter.id).await?;
+        }
+        Ok(())
+    }
+
     /// The dead letter of the event of `stream` at `sequence`, which this went on past.
     async fn letter_behind(
         &self,
@@ -791,6 +805,14 @@ impl<S: Store + Purge + DeadLetterStore + 'static> Handler for EventHandler<S> {
             }
             Ok(held)
         })
+    }
+
+    fn deleted<'a>(
+        &'a self,
+        stream: &'a StreamKey,
+        next: u64,
+    ) -> BoxFuture<'a, Result<(), StoreError>> {
+        Box::pin(self.erased(stream, next.saturating_sub(1)))
     }
 
     fn left_behind<'a>(

@@ -197,7 +197,6 @@ async fn kept(store: &impl DeadLetterStore, id: LetterId) -> Result<Option<Lette
     Ok(found.filter(|letter| letter.id == id))
 }
 
-/// What the log says a call to put back `which` was asked for.
 /// The first dead letter of `handler` on `stream` that `is_it`, if `store` has one.
 pub(crate) async fn on(
     store: &impl DeadLetterStore,
@@ -216,6 +215,7 @@ pub(crate) async fn on(
     }
 }
 
+/// What the log says a call to put back `which` was asked for.
 fn asked_for(which: Option<&Which>) -> String {
     match which {
         None => "nothing".to_string(),

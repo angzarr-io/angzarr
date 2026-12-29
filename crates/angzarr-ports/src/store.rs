@@ -93,7 +93,10 @@ pub struct Write<'a> {
 ///
 /// One that its owner goes on from ([`FailedEvent::behind`]) lands only while the
 /// owner stands past the event, the write's own marks made. A dead letter that held
-/// the owner at that event becomes this one, under its id.
+/// the owner at that event becomes this one, under its id. One whose write moves the
+/// owner past nothing is of an event that it went on from before, given again: it counts
+/// on the dead letter that is there, and is refused the same way where none is, for
+/// somebody threw it out or handled its event.
 #[derive(Clone, Copy, Debug)]
 pub struct FailedEvent<'a> {
     pub stream: StreamRef<'a>,

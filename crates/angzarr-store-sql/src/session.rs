@@ -690,24 +690,48 @@ pub trait Session: Send {
                     Err(Halt::Refused(refused)) => return Err(refused),
                 }
             }
-            match &write.failure {
-                Some(failed) => self.put_failure(write.owner, failed).await,
-                None => Ok(false),
+            let Some(failed) = &write.failure else {
+                return Ok(false);
+            };
+            self.alone_with_dead_letters().await?;
+            match failed.behind && !moves_past(write, failed) {
+                true => self.count_again(write.owner, failed, facts).await?,
+                false => {
+                    let put = statements::put_letter::<Self::Dialect>(write.owner, failed, None);
+                    self.insert(put).await?;
+                }
             }
+            self.suspend_at(write.owner, failed).await
         }
     }
 
-    /// `owner`'s dead letter of `failed` kept, and the whole handler suspended if
-    /// that is one too many ([`FailedEvent::counts`]); whether it was.
-    fn put_failure(
+    /// `failed` counted on the dead letter that `owner`, past its event as `facts` say,
+    /// has of it: refused where that is there no more ([`FailedEvent`]).
+    fn count_again(
+        &mut self,
+        owner: &str,
+        failed: &FailedEvent<'_>,
+        facts: &Facts,
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        async move {
+            let counted = self.execute(statements::count_again(owner, failed)).await?;
+            if counted > 0 {
+                return Ok(());
+            }
+            let stands = facts.standing.unwrap_or_default();
+            let (stream, position) = (failed.stream, failed.position);
+            Err(StoreError::position_moved(owner, stream, position, stands))
+        }
+    }
+
+    /// `owner` suspended whole if its dead letter of `failed`, kept now, is one too many
+    /// ([`FailedEvent::counts`]); whether it was.
+    fn suspend_at(
         &mut self,
         owner: &str,
         failed: &FailedEvent<'_>,
     ) -> impl Future<Output = Result<bool, StoreError>> + Send {
         async move {
-            self.alone_with_dead_letters().await?;
-            self.insert(statements::put_letter::<Self::Dialect>(owner, failed, None))
-                .await?;
             let Some(limit) = failed.counts else {
                 return Ok(false);
             };
@@ -981,7 +1005,7 @@ pub trait Session: Send {
 
 /// Whether `write` takes its owner past the event of `failed`, which it goes on from.
 fn moves_past(write: &Write<'_>, failed: &FailedEvent<'_>) -> bool {
-    failed.behind && (write.marks.iter()).any(|mark| mark.stream == failed.stream)
+    failed.behind && (write.marks.iter()).any(|mark| mark.stream == failed.stream && mark.moves())
 }
 
 /// A row's stream: its key, from its first three columns, and its cover.

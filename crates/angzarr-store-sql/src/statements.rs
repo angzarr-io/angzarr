@@ -449,8 +449,7 @@ pub fn put_letter<D: Dialect>(
     values.extend(failure_columns(failed.first));
     values.extend(failure_columns(failed.latest));
     values.push(i32::from(failed.counts.is_some()).into());
-    let passing = (failed.passes).then(|| rows::nanos(failed.latest.at));
-    values.push(passing.into());
+    values.push(passing(failed).into());
     values.push(behind(failed).into());
     values.extend(D::PAYLOAD_FORMAT.map(SimpleExpr::from));
     let format = D::PAYLOAD_FORMAT.map(|_| DeadLetters::PayloadFormat);
@@ -483,6 +482,35 @@ pub fn put_letter<D: Dialect>(
         .values(values)?
         .on_conflict(again)
         .to_owned())
+}
+
+/// The dead letter behind `owner` of the event of `failed`, if it is there, counts these
+/// tries, and says why the latest failed and whether that can pass, and counts from now on
+/// if this failure does.
+pub fn count_again(owner: &str, failed: &FailedEvent<'_>) -> UpdateStatement {
+    let own = letters_on(failed.stream)
+        .add(Expr::col(DeadLetters::Handler).eq(owner))
+        .add(Expr::col(DeadLetters::Behind).eq(behind(failed)));
+    let latest = [
+        DeadLetters::LatestAt,
+        DeadLetters::LatestWhyKind,
+        DeadLetters::LatestWhy,
+    ];
+    let counted = Expr::col(DeadLetters::Failures).add(i64::from(failed.tries.get()));
+    let counts = (failed.counts).map(|_| (DeadLetters::Counts, 1.into()));
+    Query::update()
+        .table(DeadLetters::Table)
+        .values(latest.into_iter().zip(failure_columns(failed.latest)))
+        .values(counts)
+        .value(DeadLetters::PassingAt, passing(failed))
+        .value(DeadLetters::Failures, counted)
+        .cond_where(own)
+        .to_owned()
+}
+
+/// What `dead_letters.passing_at` holds of `failed`.
+fn passing(failed: &FailedEvent<'_>) -> Option<i64> {
+    (failed.passes).then(|| rows::nanos(failed.latest.at))
 }
 
 /// What `dead_letters.behind` holds of `failed`.
