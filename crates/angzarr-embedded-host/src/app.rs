@@ -746,16 +746,16 @@ impl<R: Stores> App<R> {
     /// Stops the application in order, within `within`. No call is taken from
     /// here on (`ANGZARR_REASON_COMPONENT_STOPPED`), and what is under way goes
     /// on: the calls, then the event handlers, handed what is pending and what it
-    /// leads to. Once `within` is over (zero: at once) the rest is cut off. A
+    /// leads to. Once `within` is over (zero: at once) the rest is cut off, a write
+    /// that the store has not answered among it, and leaves what a crash leaves. A
     /// caller whose call is cut off is told so and may send the same again. One
     /// whose command is recorded is told that, and what is known of the handlers
     /// it waited for. What the handlers still owe on a stream they are handed with
     /// its next event, or by a catch-up. A store that is being opened is let go.
     ///
-    /// Two things are waited for past `within`: a write that has begun, and a
-    /// handler whose logic blocks its thread, up to its limit
-    /// ([`AppBuilder::logic_within`]); one with no limit holds the stop for as long
-    /// as it blocks.
+    /// One thing is waited for past `within`, since nothing can end it: a handler
+    /// whose logic blocks its thread, up to its limit ([`AppBuilder::logic_within`]);
+    /// one with no limit holds the stop for as long as it blocks.
     ///
     /// Then the remote components' children ([`Host::shutdown`], each awaited),
     /// then the stores its [`Stores`] opened itself, closed and awaited
@@ -787,7 +787,6 @@ impl<R: Stores> App<R> {
             .iter()
             .map(|open| -> BoxFuture<'_, _> { Box::pin(open.stopped(left)) });
         all(stopping.collect()).await;
-        self.door.written().await;
         let children = self.host.shutdown().await;
         let mut closed = self.closed.lock().await;
         let stores = self.stores.close_opened().await;

@@ -12,9 +12,9 @@ use angzarr_ports::{
 };
 use angzarr_store_postgres::sqlx::postgres::PgPoolOptions;
 use angzarr_store_postgres::sqlx::{self, PgPool};
-use angzarr_store_postgres::{PostgresConnections, PostgresSchema, PostgresStore, Settings};
+use angzarr_store_postgres::{PostgresSchema, PostgresStore, Settings};
 
-use crate::server::{options, Database};
+use crate::server::{self, options, Database};
 
 /// How many server backends are connected to `database`, as the server
 /// counts them (from a connection to another database).
@@ -28,7 +28,7 @@ async fn backends(database: &Database) -> i64 {
 
 /// A store over `pool`, opened.
 async fn over(pool: &PgPool) -> PostgresStore {
-    PostgresStore::open(PostgresConnections::new(pool.clone()), Settings::default())
+    PostgresStore::open(server::over(pool.clone()), Settings::default())
         .await
         .expect("opens")
 }
@@ -168,7 +168,7 @@ async fn a_server_away_is_unwritable_and_a_busy_pool_is_contention() {
             .acquire_timeout(wait)
     };
     let away = short().connect_lazy_with(options(&database.0).port(1));
-    let away = PostgresStore::open(PostgresConnections::new(away), Settings::default()).await;
+    let away = PostgresStore::open(server::over(away), Settings::default()).await;
     assert_eq!(class(away), Unavailability::Unwritable);
     let busy = short().connect_lazy_with(options(&database.0));
     let store = over(&busy).await;
@@ -246,7 +246,7 @@ async fn stores_in_two_schemas_of_one_database_are_apart() {
     };
     let (one, other) = (within("\"MyApp\""), within("myapp"));
     for pool in [&one, &other] {
-        let schema = PostgresSchema::new(PostgresConnections::new(pool.clone()));
+        let schema = PostgresSchema::new(server::over(pool.clone()));
         schema.run().await.expect("migrated");
     }
     let store = over(&one).await;

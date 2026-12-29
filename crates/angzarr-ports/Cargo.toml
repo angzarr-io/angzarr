@@ -57,12 +57,13 @@ tracing-opentelemetry = { workspace = true, optional = true }
 # alone builds them.
 [dev-dependencies]
 angzarr-ports = { path = ".", features = ["contract", "memory", "faulty", "opentelemetry", "opentelemetry-trace"] }
-# What an application installs, for the tests of `trace::OpenTelemetry`: a subscriber,
-# and OpenTelemetry's SDK with its exporter in memory.
-opentelemetry_sdk = { workspace = true }
-tracing-subscriber = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+# What an application installs, for the tests of `trace::OpenTelemetry`: a subscriber,
+# and OpenTelemetry's SDK with its exporter in memory. Not for the browser: the SDK's
+# random numbers (`getrandom`) build there only with a flag for the compiler.
+opentelemetry_sdk = { workspace = true }
+tracing-subscriber = { workspace = true }
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time"] }
 
 # The browser build of the suite (tests/it/wasm.rs): a store that is not Send.
