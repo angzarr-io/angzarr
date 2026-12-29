@@ -239,3 +239,8 @@ fn decoded<From: Message + Default>(any: &Any) -> Result<From, UpcastError> {
 #[cfg(test)]
 #[path = "upcast.test.rs"]
 mod tests;
+
+// What each path by which an event leaves the kernel sends to an upcaster.
+#[cfg(test)]
+#[path = "upcast_paths.test.rs"]
+mod paths_tests;
