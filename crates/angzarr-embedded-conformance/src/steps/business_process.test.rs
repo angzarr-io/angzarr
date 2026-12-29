@@ -24,7 +24,9 @@ use angzarr_embedded::angzarr_router::error::{Code, CodedError};
 use angzarr_embedded::angzarr_router::Deadline;
 use angzarr_embedded::log::HANDLER;
 use angzarr_embedded::testing::{Logged, LoggedEvent};
-use angzarr_embedded::v1::{CommandBook, Cover, EventBook, FactOrigin, ReferenceBook, Uuid};
+use angzarr_embedded::v1::{
+    CommandBook, Cover, EventBook, FactOrigin, ReferenceBook, RuntimeCondition, Uuid,
+};
 use angzarr_embedded::{
     Any, Backoff, CommandBookExt as _, DeadLetterStore as _, Letter, OnRetryable, PositionKey,
     PositionStore as _, ReferenceBookExt as _, Registry, SignedDuration, Why,
@@ -227,6 +229,13 @@ impl Children {
 
     fn block_on<T>(&self, work: impl Future<Output = T>) -> T {
         self.runtime.block_on(work)
+    }
+
+    /// What a platform is told of it.
+    pub(crate) fn health(&self) -> crate::tests::stops::Health {
+        self.block_on(crate::tests::stops::health_of(
+            self.app.runtime_conditions(),
+        ))
     }
 
     /// The last failure that the client was answered.
@@ -440,6 +449,38 @@ fn breaks_off(w: &mut Coordinator, name: &str, (child, moment): (&str, When)) {
     children.child(child).breaks(&Breaks::once(moment));
     children.answered = Some(children.sends(&message));
     children.sent = Some(message);
+}
+
+/// The order's upcaster runs in a child, `others` beside it, and was asked once.
+fn has_an_upcaster(w: &mut Coordinator, others: &[(ComponentKindConfig, &str)]) {
+    let upcaster = [(ComponentKindConfig::Upcaster, UPCASTER)];
+    let beside = [others, &upcaster].concat();
+    w.children = Some(Box::new(Children::run(&beside, 1)));
+    holds(w, "order-of-before", 1, ("PlaceOrderOfOld", 0));
+}
+
+/// The upcaster's process ended, none comes up in its place, and its coordinator knows.
+fn loses_its_upcaster(children: &mut Children) {
+    children.ends().stays_away();
+    children.ends().is_stopped();
+    let unavailable = RuntimeCondition::UpcasterUnavailable;
+    until("it is known to be away", || {
+        children.app.runtime_conditions().holds(unavailable)
+    });
+    children.begins();
+}
+
+/// One alert says that the upcaster is away, however often it was found so.
+fn one_alert_of_its_upcaster(children: &Children) {
+    let alerts = || {
+        let lines = children.logged.of(angzarr_embedded::log::UPCASTER);
+        (lines
+            .iter()
+            .filter(|line| line.level.to_string() == "ERROR"))
+        .count()
+    };
+    until("an alert", || alerts() > 0);
+    assert_eq!(alerts(), 1);
 }
 
 /// The client's command was accepted, and its event recorded.
@@ -664,6 +705,142 @@ fn handler(w: &mut Coordinator, kind: &str, name: &str) {
 }
 
 pub(crate) const STEPS: &[Binding<Coordinator>] = &[
+    // C-0681
+    given(
+        r#"^the "order" upcaster cannot be reached, and order "order-2" holds only events of current types$"#,
+        |w, _| {
+            has_an_upcaster(w, &[]);
+            holds(w, "order-1", 0, ("PlaceOrderOfOld", 0));
+            holds(w, "order-2", 0, ("PlaceOrder", 0));
+            loses_its_upcaster(children(w));
+            done()
+        },
+    ),
+    when(
+        r#"^a client sends an AddItem command to order "order-1", and another to order "order-2"$"#,
+        |w, _| {
+            let streams = ["order-1", "order-2"].map(|order| w.cover("order", order));
+            let children = children(w);
+            let messages = streams.map(|stream| children.message(&stream, "AddItem"));
+            children.answers = messages.iter().map(|sent| children.sends(sent)).collect();
+            let [first, _] = messages;
+            children.sent = Some(first);
+            done()
+        },
+    ),
+    then(
+        r"^the first is answered UNAVAILABLE with reason (\w+), and the second is accepted$",
+        |w, c| {
+            let [Err(first), Ok(second)] = &children(w).answers[..] else {
+                panic!("{:?}", children(w).answers);
+            };
+            assert_eq!((first.code, &*first.key), (Code::Unavailable, c.text(0)));
+            assert_eq!(second.pages.len(), 1);
+            done()
+        },
+    ),
+    then(
+        r#"^the "order" coordinator is ready, and an alert is raised$"#,
+        |w, _| {
+            let children = children(w);
+            assert!(children.app.runtime_conditions().statuses().readiness);
+            one_alert_of_its_upcaster(children);
+            done()
+        },
+    ),
+    then(
+        r"^once the upcaster can be reached, the first command is accepted when it is sent again$",
+        |w, _| {
+            children(w).ends().can_be_reached();
+            children(w).sends_again();
+            is_accepted(w);
+            done()
+        },
+    ),
+    // C-1198
+    given(
+        r"^a coordinator whose configured upcaster sidecar cannot be reached$",
+        |w, _| {
+            has_an_upcaster(w, &[]);
+            loses_its_upcaster(children(w));
+            done()
+        },
+    ),
+    // C-2305
+    given(
+        r#"^a projector "(\w+)" of aggregate "order", whose upcaster runs <upcaster runs> and cannot be reached$"#,
+        |w, c| {
+            has_an_upcaster(w, &[(ComponentKindConfig::Projector, c.text(0))]);
+            done()
+        },
+    ),
+    given(
+        r#"^"(\w+)" has yet to handle an event of order "order-1" in an old form, and after it one in the current form$"#,
+        |w, c| {
+            let before = w.cover("order", "order-of-before");
+            {
+                // Both are recorded while the upcaster is there: the second needs the
+                // first in its new form.
+                let children = children(w);
+                until("it is up", || children.position(c.text(0), &before) == 2);
+                children.child(c.text(0)).stays_away();
+                children.child(c.text(0)).is_stopped();
+            }
+            holds(w, "order-1", 0, ("PlaceOrderOfOld", 0));
+            holds(w, "order-1", 0, ("PlaceOrder", 0));
+            let children = children(w);
+            loses_its_upcaster(children);
+            children.child(c.text(0)).can_be_reached();
+            done()
+        },
+    ),
+    when(
+        r#"^order "order-2", all of whose events are in the current form, records an event$"#,
+        |w, _| {
+            holds(w, "order-2", 0, ("PlaceOrder", 0));
+            done()
+        },
+    ),
+    then(
+        r#"^"(\w+)" projects the event of order "order-2", and is handed nothing of order "order-1"$"#,
+        |w, c| {
+            let [first, second] = ["order-1", "order-2"].map(|order| w.cover("order", order));
+            let children = children(w);
+            until("it is projected", || {
+                children.position(c.text(0), &second) == 1
+            });
+            assert_eq!(children.position(c.text(0), &first), 0);
+            let of = child::hex(first.root.as_ref());
+            assert!(children.given(c.text(0)).iter().all(|one| one.of != of));
+            done()
+        },
+    ),
+    then(
+        r"^an alert is raised, and no dead letter is written$",
+        |w, _| {
+            let children = children(w);
+            one_alert_of_its_upcaster(children);
+            assert_eq!(children.letters(), []);
+            done()
+        },
+    ),
+    then(
+        r#"^once the upcaster is back, "(\w+)" projects both events of order "order-1", in that order, with no later event needed$"#,
+        |w, c| {
+            let first = order_1(w);
+            let children = children(w);
+            children.ends().can_be_reached();
+            until("both are projected", || {
+                children.position(c.text(0), &first) == 2
+            });
+            let of = child::hex(first.root.as_ref());
+            let mut given = children.given(c.text(0));
+            given.retain(|one| one.of == of);
+            assert_eq!(sequences(&given), [0, 1]);
+            assert!(given.iter().all(|one| one.name == child::NEW), "{given:?}");
+            done()
+        },
+    ),
     // C-2360
     given(
         r#"^the aggregate "order", running <logic runs>$"#,

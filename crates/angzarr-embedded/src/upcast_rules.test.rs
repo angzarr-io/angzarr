@@ -421,6 +421,144 @@ fn a_sidecar_is_unreachable_until_described_and_again_once_withdrawn() {
     );
 }
 
+/// Why (C-0681, C-2305): an upcaster's outage would else stop an aggregate that has
+/// hardly an old event. What is of its current types goes on, and one old event keeps
+/// back all that it is read with, so that nobody is given a stream with a gap.
+#[test]
+fn while_the_sidecar_is_away_only_what_is_old_waits() {
+    let (registry, _, upcaster) = registered(Recording::default());
+    let catalog = registry.catalog();
+    let (old, new) = ("orders.v0.OrderPlaced", "orders.v1.OrderPlaced");
+    let input = |name: &str| angzarr_coordinator_base::Written {
+        payload: crate::Any {
+            type_url: format!("/{name}"),
+            value: vec![1].into(),
+        },
+        serialization: None,
+    };
+    let refused = || upcaster.replace(described(vec![rule(old, "orders.v9.Lost")]));
+    let known = || upcaster.replace(described(vec![rule(old, new)]));
+    let away: [(&str, &dyn Fn()); 3] = [
+        ("never described", &|| {}),
+        ("refused", &|| {
+            refused().map_or_else(drop, |()| panic!("refused"))
+        }),
+        ("withdrawn", &|| {
+            known().expect("sound");
+            upcaster.withdraw();
+        }),
+    ];
+    for (how, happens) in away {
+        happens();
+        let current = vec![page(0, new), page(1, "orders.v1.OrderNoted")];
+        let read = ready(catalog.upcast_pages("order", current.clone()));
+        assert_eq!(read, Ok(current), "{how}");
+        let mixed = ready(catalog.upcast_pages("order", vec![page(0, new), page(1, old)]));
+        assert!(
+            matches!(mixed, Err(UpcastError::Unavailable { .. })),
+            "{how}"
+        );
+        let sent = ready(catalog.upcast_input("order", input(new)));
+        assert_eq!(sent, Ok(input(new)), "{how}");
+        let sent = ready(catalog.upcast_input("order", input(old)));
+        assert!(
+            matches!(sent, Err(UpcastError::Unavailable { .. })),
+            "{how}"
+        );
+    }
+}
+
+/// Why (C-1198): an operator reads there that an upcaster is away, and which one's
+/// trouble it is; a runtime taken out of service for it would answer nobody, though it
+/// can answer most.
+#[test]
+fn an_upcaster_that_is_away_is_reported_and_makes_nothing_unready() {
+    use crate::v1::RuntimeCondition::UpcasterUnavailable;
+    let (registry, business, upcaster) = registered(Recording::default());
+    let conditions = angzarr_ports::runtime_readiness::RuntimeConditions::new();
+    registry.catalog().report_upcasters(&conditions);
+    let why = || {
+        let readiness = conditions.readiness();
+        assert!(conditions.statuses().overall, "it stays in service");
+        (readiness.failures.first()).map(|one| one.cause.clone().expect("why").code)
+    };
+    assert_eq!(
+        why().as_deref(),
+        Some("angzarr-embedded-upcaster-undescribed")
+    );
+    let sound = || described(vec![rule("orders.v0.OrderPlaced", "orders.v1.OrderPlaced")]);
+    upcaster.replace(sound()).expect("sound");
+    assert!(!conditions.holds(UpcasterUnavailable));
+    let chain = "ANGZARR_REASON_UPCAST_CHAIN_NOT_CURRENT";
+    business.replace(order(&["orders.v1.OrderNoted"])).unwrap();
+    assert_eq!(why().as_deref(), Some(chain));
+    business.replace(order(&["orders.v1.OrderPlaced"])).unwrap();
+    assert!(!conditions.holds(UpcasterUnavailable));
+    upcaster.withdraw();
+    assert!(conditions.holds(UpcasterUnavailable));
+}
+
+/// Why: each upcaster of an application has troubles of its own. The first to be back
+/// would else hide that another is still away.
+#[test]
+fn an_upcaster_that_is_back_hides_no_other_that_is_away() {
+    use crate::v1::RuntimeCondition::UpcasterUnavailable;
+    let (mut registry, _, order_upcaster) = registered(Recording::default());
+    let mut invoice = order(&["orders.v1.OrderPlaced"]);
+    invoice.name = "invoice".to_string();
+    if let Some(crate::v1::component_descriptor::Kind::Aggregate(aggregate)) = invoice.kind.as_mut()
+    {
+        aggregate.aggregate = "invoice".to_string();
+    }
+    registry
+        .described_handler("invoice", Business, invoice)
+        .unwrap();
+    let invoice = registry
+        .upcast_sidecar("invoice", "i", Recording::default())
+        .unwrap();
+    let conditions = angzarr_ports::runtime_readiness::RuntimeConditions::new();
+    registry.catalog().report_upcasters(&conditions);
+    order_upcaster.replace(described(vec![])).expect("sound");
+    assert!(conditions.holds(UpcasterUnavailable));
+    let mut its = described(vec![]);
+    its.name = "invoice".to_string();
+    if let Some(crate::v1::component_descriptor::Kind::Upcaster(upcaster)) = its.kind.as_mut() {
+        upcaster.component = "invoice".to_string();
+    }
+    invoice.replace(its).expect("sound");
+    assert!(!conditions.holds(UpcasterUnavailable));
+}
+
+/// Why: an operator is woken once for one outage. A second alert for the same one
+/// teaches him to pass over them, and none for the next one leaves him asleep.
+#[test]
+fn an_outage_is_alerted_once_and_the_next_one_again() {
+    let (_registry, _, upcaster) = registered(Recording::default());
+    let logged = crate::testing::Logged::new();
+    let _here = tracing::dispatcher::set_default(&logged.dispatch());
+    let why = crate::UpcasterUndescribed {
+        aggregate: "order".to_string(),
+    };
+    let alerts = || logged.of(crate::log::UPCASTER).len();
+    upcaster.stays_away(&why);
+    upcaster.stays_away(&why);
+    assert_eq!(alerts(), 1);
+    upcaster.replace(described(vec![])).expect("sound");
+    upcaster.stays_away(&why);
+    assert_eq!(alerts(), 1, "it is there");
+    upcaster.withdraw();
+    assert_eq!(alerts(), 1, "it may be back at once");
+    upcaster.stays_away(&why);
+    assert_eq!(alerts(), 2);
+    upcaster.replace(described(vec![])).expect("sound");
+    let faulty = vec![rule("orders.v0.OrderPlaced", "orders.v9.Lost")];
+    upcaster.replace(described(faulty)).expect_err("refused");
+    assert_eq!(alerts(), 3, "a refusal is told as it is met");
+    upcaster.withdraw();
+    upcaster.stays_away(&why);
+    assert_eq!(alerts(), 3);
+}
+
 /// C-1114: a refused description leaves the sidecar unreachable, its
 /// readiness the refusal, and a later sound description makes it ready.
 #[test]
@@ -434,7 +572,7 @@ fn a_refused_description_leaves_the_sidecar_unreachable() {
         ready(
             registry
                 .catalog()
-                .upcast_pages("order", vec![page(0, "orders.v1.OrderNoted")])
+                .upcast_pages("order", vec![page(0, "orders.v0.OrderPlaced")])
         ),
         Err(UpcastError::Unavailable { .. })
     ));

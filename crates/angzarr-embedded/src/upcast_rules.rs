@@ -14,20 +14,25 @@
 //! - A sidecar is described by its coordinator, which hands the kernel its
 //!   answer to `ComponentService.Describe` at start-up and on every
 //!   reconnect ([`UpcasterDescription::replace`]). Until it holds a checked
-//!   description the sidecar counts as unreachable: nothing that may need
-//!   upcasting is delivered, and a waiting caller is answered UNAVAILABLE
-//!   `ANGZARR_REASON_UPCASTER_UNAVAILABLE` ([`UpcastError::Unavailable`]).
+//!   description the sidecar counts as unreachable: a payload of none of the
+//!   component's current types waits, and a waiting caller is answered UNAVAILABLE
+//!   `ANGZARR_REASON_UPCASTER_UNAVAILABLE` ([`UpcastError::Unavailable`]); those
+//!   of its current types go on. The runtime reports
+//!   `RUNTIME_CONDITION_UPCASTER_UNAVAILABLE` meanwhile, and stays ready.
 //!   Its description is checked again whenever the component is described
 //!   again ([`Description::replace`](super::Description::replace)).
 //!
 //! The current types are an aggregate's events, commands and facts, as its
 //! registered descriptor lists them.
 
-use std::collections::BTreeSet;
-use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
-use angzarr_coordinator_base::Routes;
-use angzarr_proto::v1::{component_descriptor, ComponentDescriptor, UpcastRule};
+use angzarr_coordinator_base::{DiagnosticToWire as _, Routes};
+use angzarr_ports::runtime_readiness::RuntimeConditions;
+use angzarr_proto::v1::{
+    component_descriptor, ComponentDescriptor, Diagnostic, RuntimeCondition, UpcastRule,
+};
 use coded_diagnostic::Report;
 
 use super::error::{UpcastError, UpcasterUndescribed};
@@ -128,6 +133,54 @@ pub(crate) struct Sidecar {
     pub(crate) routes: Option<Arc<Routes>>,
     /// Why that answer was refused.
     pub(crate) refusal: Option<Misconfigured>,
+    /// What reports it while it cannot be asked: none, until a runtime does.
+    pub(crate) reports: Option<Arc<Reports>>,
+    /// Whether an alert has told of the outage that it is in.
+    pub(crate) alerted: bool,
+}
+
+/// The upcasters of one runtime that cannot be asked, reported among its conditions as
+/// the one `RUNTIME_CONDITION_UPCASTER_UNAVAILABLE`, which takes no status down.
+#[derive(Debug)]
+pub(crate) struct Reports {
+    conditions: RuntimeConditions,
+    away: Mutex<BTreeMap<String, Diagnostic>>,
+}
+
+impl Reports {
+    pub(crate) fn on(conditions: RuntimeConditions) -> Arc<Reports> {
+        Arc::new(Reports {
+            conditions,
+            away: Mutex::default(),
+        })
+    }
+
+    /// `aggregate`'s upcaster cannot be asked, for `why`; or it can.
+    fn report(&self, aggregate: &str, why: Option<Diagnostic>) {
+        let mut away = (self.away.lock()).unwrap_or_else(std::sync::PoisonError::into_inner);
+        match why {
+            Some(why) => away.insert(aggregate.to_string(), why),
+            None => away.remove(aggregate),
+        };
+        match away.values().next() {
+            Some(why) => (self.conditions).set(UPCASTER_UNAVAILABLE, "", Some(why.clone())),
+            None => self.conditions.clear(UPCASTER_UNAVAILABLE, ""),
+        }
+    }
+}
+
+const UPCASTER_UNAVAILABLE: RuntimeCondition = RuntimeCondition::UpcasterUnavailable;
+
+impl Sidecar {
+    /// Why it cannot be asked: its description refused, or none held.
+    fn cause(&self, aggregate: &str) -> Report {
+        match &self.refusal {
+            Some(refusal) => Report::of(refusal),
+            None => Report::of(&UpcasterUndescribed {
+                aggregate: aggregate.to_string(),
+            }),
+        }
+    }
 }
 
 /// Whether an aggregate's upcaster sidecar can be asked to upcast (decision
@@ -158,14 +211,24 @@ impl Held {
                 routes: Some(routes),
                 ..
             } => Ok(Arc::clone(routes)),
-            Sidecar { refusal, .. } => Err(UpcastError::Unavailable {
-                cause: match refusal {
-                    Some(refusal) => Report::of(refusal),
-                    None => Report::of(&UpcasterUndescribed {
-                        aggregate: aggregate.to_string(),
-                    }),
-                },
+            sidecar => Err(UpcastError::Unavailable {
+                cause: sidecar.cause(aggregate),
             }),
+        }
+    }
+
+    /// The sidecar reported as it is now: to be called after each change.
+    pub(crate) fn report(&mut self, aggregate: &str) {
+        let Held::Sidecar(sidecar) = self else {
+            return;
+        };
+        let ready = sidecar.routes.is_some();
+        if ready {
+            sidecar.alerted = false;
+        }
+        if let Some(reports) = &sidecar.reports {
+            let why = (!ready).then(|| sidecar.cause(aggregate).to_wire());
+            reports.report(aggregate, why);
         }
     }
 
@@ -201,6 +264,7 @@ impl Held {
                 super::log::upcaster_refused(&sidecar.name, aggregate, &refusal);
                 sidecar.routes = None;
                 sidecar.refusal = Some(refusal);
+                sidecar.alerted = true;
             }
         }
     }
@@ -297,7 +361,13 @@ impl UpcasterDescription {
     /// The sidecar's connection went down: nothing goes to it until it is
     /// described again ([`UpcasterDescription::replace`]).
     pub fn withdraw(&self) {
-        self.listed.withdraw_sidecar();
+        self.listed.withdraw_sidecar(&self.aggregate);
+    }
+
+    /// Told by its coordinator that it stays away, for `why`: an alert, once for one
+    /// outage, which is over as a description passes. Of one that can be asked, nothing.
+    pub fn stays_away(&self, why: &dyn coded_diagnostic::Diagnostic) {
+        self.listed.sidecar_stays_away(&self.aggregate, why);
     }
 
     /// Whether it can be asked to upcast now.

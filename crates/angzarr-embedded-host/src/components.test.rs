@@ -1049,6 +1049,68 @@ fn a_sidecar_is_up_only_while_its_health_reports_serving() {
     );
 }
 
+/// Why (C-0681, BUS-AWAY-001): an operator is told that old events wait, once for each
+/// outage, and not of a sidecar that is only starting or gone for a moment.
+#[test]
+fn a_sidecar_that_stays_away_is_alerted_once_for_one_outage() {
+    let socket = TestFile::new("angzarr-ctl", "a.sock");
+    let control = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let sidecar = with_env(
+        upcaster_aggregate(),
+        &[
+            (HEALTH_ENV, health::NOT_SERVING),
+            (CONTROL_ENV, socket.to_str().unwrap()),
+        ],
+    );
+    let (applied, acted) = std::sync::mpsc::channel();
+    let clock = crate::clock::ManualClock::drawing(0.5);
+    let logged = angzarr_embedded::testing::Logged::new();
+    let hooks = Hooks {
+        applied: Some(applied),
+        clock: Some(clock.clone()),
+        logged: Some(logged.clone()),
+        ..Hooks::default()
+    };
+    let mut config = config(vec![sidecar]);
+    // It is not launched again for its health.
+    config.supervision.unhealthy_grace_ms = 3_600_000;
+    config.supervision.health_check_interval_ms = 1_000u64.try_into().unwrap();
+    let interval = Duration::from_secs(1);
+    let host = Host::start_with(config, Path::new(SOCKETS), hooks).expect("the host starts");
+    let mut registry = Registry::new();
+    registry
+        .command_handler("table", Table, descriptor("Table", "test.table.v1.State"))
+        .unwrap();
+    host.register(&mut registry).unwrap();
+    let (mut fake, _) = control.accept().unwrap();
+    let _ = crate::disk::remove_file(&socket);
+    let safely = Duration::from_secs(20);
+    let alerts = || logged.of(angzarr_embedded::log::UPCASTER).len();
+    // Each goes on once something waits on the clock again.
+    let checks = |until: &dyn Fn(usize) -> bool| {
+        let done = (0..100).any(|passed| {
+            clock.advance_ending(interval);
+            until(passed)
+        });
+        assert!(done, "after {} alerts", alerts());
+    };
+    let mut turned = |status: &[u8]| {
+        use std::io::Write;
+        fake.write_all(status).unwrap();
+        acted.recv_timeout(safely)
+    };
+
+    assert_eq!(acted.recv_timeout(safely), Ok(false), "came up NOT_SERVING");
+    assert_eq!(alerts(), 0, "it is starting");
+    checks(&|_| alerts() == 1);
+    checks(&|passed| passed == 5);
+    assert_eq!(alerts(), 1);
+    assert_eq!(turned(b"1"), Ok(true));
+    assert_eq!(turned(b"0"), Ok(false));
+    assert_eq!(alerts(), 1, "it may be back at once");
+    checks(&|_| alerts() == 2);
+}
+
 /// A sidecar's description is held to its aggregate's (decision 14.155,
 /// C-1114): a table that no longer has the `Seat` the sidecar's rules end
 /// in refuses it, the sidecar unreachable and the old `Sit` not

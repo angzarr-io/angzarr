@@ -64,6 +64,10 @@
 //!   sidecar, its aggregate and the reason; the sidecar counts as
 //!   unreachable until a description passes.
 //!
+//! - an upcaster sidecar that stays away once the few quick tries are spent: at
+//!   error under [`UPCASTER`], once for one outage, naming the sidecar, its
+//!   aggregate and why ([`REASON`], [`ERROR`]).
+//!
 //! - a store write refused for contention: another write moved the
 //!   stream's length ([`StoreError::Conflict`]) or the reader's position
 //!   ([`StoreError::PositionMoved`]) between the step's read and its
@@ -803,6 +807,20 @@ pub(crate) fn upcaster_refused(sidecar: &str, aggregate: &str, refusal: &dyn Dia
         aggregate = %aggregate,
         reason = %refusal.code(),
         "an upcaster sidecar's description refused",
+    );
+}
+
+/// `sidecar`, the upcaster of `aggregate`, away for `why` longer than the few quick
+/// tries: an alert, once for one outage.
+pub(crate) fn upcaster_away(sidecar: &str, aggregate: &str, why: &dyn Diagnostic) {
+    tracing::error!(
+        target: UPCASTER,
+        parent: None,
+        sidecar = %sidecar,
+        aggregate = %aggregate,
+        reason = %why.code(),
+        error = %why,
+        "an upcaster is away: what is of an old type waits for it, and all else goes on",
     );
 }
 

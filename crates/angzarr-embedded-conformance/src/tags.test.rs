@@ -90,12 +90,12 @@ const PENDING_FULL_AT_START: Tag = Tag {
 /// What decision 14.164 asks of a runtime beyond reporting its conditions,
 /// not shown by this runner: the distributed coordinator's own conditions. A
 /// process that describes itself late is one that angzarr-embedded-host attaches
-/// to, whose attach.test.rs holds C-1197, and this runner attaches to none; neither a
-/// sidecar's reach (C-1198) nor a child's (C-2493) is a runtime condition. That a child's
+/// to, whose attach.test.rs holds C-1197, and this runner attaches to none; a child's
+/// reach (C-2493) is no runtime condition, its upcaster's aside. That a child's
 /// end is counted is held by angzarr-embedded-host's host.test.rs.
 const UNBUILT_RUNTIME_HEALTH: Tag = Tag {
     name: "unbound_runtime_health_unbuilt",
-    why: "this runner attaches to no process (C-1197 is held by angzarr-embedded-host's attach.test.rs), and no sidecar's reach is a runtime condition yet",
+    why: "this runner attaches to no process (C-1197 is held by angzarr-embedded-host's attach.test.rs), and the reach of a child's business logic is no runtime condition yet",
 };
 
 /// The readiness admin service, ReadinessAdminService (decision 14.162,
@@ -279,13 +279,6 @@ const PENDING_OLDER_SNAPSHOT: Tag = Tag {
 const PENDING_STORE_REASONS: Tag = Tag {
     name: "pending_store_reasons",
     why: "not built: no store says what of an older one has no place in this release, not every store an App is given is judged before one is updated, and one that was away is not judged when it is back",
-};
-
-/// While no description of an upcaster sidecar is held, only an old payload is
-/// to wait.
-const PENDING_CURRENT_TYPES_GO_ON: Tag = Tag {
-    name: "pending_current_types_go_on",
-    why: "while no checked description of an aggregate's upcaster sidecar is held, every payload waits, those of its current types too",
 };
 
 /// A row for another kind of handler than its scenario's steps script: a policy
@@ -514,7 +507,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1540", PENDING_HOLDS),
     ("C-1549", PENDING_HOLDS),
     ("C-1506#2", RUN_OVER_RABBITMQ),
-    ("C-2305", PENDING_CURRENT_TYPES_GO_ON),
+    ("C-2305#2", PARKED),
     // handler_sources.feature
     // handler_suspension.feature
     ("C-1176", PARKED),
@@ -576,7 +569,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1186", PARKED),
     ("C-1195", PARKED),
     ("C-1197", UNBUILT_RUNTIME_HEALTH),
-    ("C-1198", UNBUILT_RUNTIME_HEALTH),
     ("C-1541#5", RUN_OVER_RABBITMQ),
     ("C-2469", PARKED),
     // scheduler.feature
@@ -641,8 +633,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0586#4", PARKED),
     ("C-0586#5", PARKED),
     ("C-0586#6", PARKED),
-    ("C-0681", PARKED),
-    ("C-1114", PENDING_CURRENT_TYPES_GO_ON),
     // wire_versioning.feature
     ("C-1807#3", PARKED),
     ("C-1194", PENDING_STORE_REASONS),

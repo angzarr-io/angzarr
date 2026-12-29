@@ -68,12 +68,14 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     when(r"^its health is asked$", |w, _| {
-        w.apps.health = Some(match w.hosted().is_running() {
-            true => {
+        let of_children = w.children.as_ref().map(|children| children.health());
+        w.apps.health = Some(match of_children {
+            Some(health) => health,
+            None if w.hosted().is_running() => {
                 let running = w.hosted().running();
                 running.block_on("its health", health_of(running.conditions()))
             }
-            false => w.unstarted(health_of),
+            None => w.unstarted(health_of),
         });
         done()
     }),
@@ -85,6 +87,21 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         r"^its readiness and its overall status are not serving$",
         |w, _| {
             assert_eq!(health(w).statuses[1..], [ServingStatus::NotServing; 2]);
+            done()
+        },
+    ),
+    then(
+        r"^its liveness, its readiness and its overall status are serving$",
+        |w, _| {
+            assert_eq!(health(w).statuses, [ServingStatus::Serving; 3]);
+            done()
+        },
+    ),
+    then(
+        r"^its runtime readiness reports the upcaster unavailable$",
+        |w, _| {
+            let unavailable = RuntimeCondition::UpcasterUnavailable;
+            assert_eq!(health(w).conditions, [unavailable]);
             done()
         },
     ),

@@ -41,7 +41,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     when(
-        r#"^a client sends (an? \w+ (?:command|fact)) to order "([\w-]+)", (.+)$"#,
+        r#"^a client sends (an? \w+ (?:command|fact)) to order "([\w-]+)", ((?:stating|whose|which|and (?:it|another write|business logic)) .+)$"#,
         |w, c| {
             Box::pin(async move {
                 let cover = w.cover("order", c.text(1));

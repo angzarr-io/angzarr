@@ -1603,16 +1603,19 @@ mod upcasting {
 
     /// A sidecar that cannot be reached delivers nothing that needs it, and
     /// its caller is answered to retry (C-0681); so does one not described
-    /// yet, which counts as unreachable whatever it is sent (decision
-    /// 14.155).
+    /// yet, which counts as unreachable (decision 14.155), while a command of a
+    /// current type is taken.
     #[test]
     fn a_sidecar_that_is_down_is_retried_and_writes_nothing() {
         let (mut registry, seen) = seen_account(Upcaster::new("account-upcaster", "account"));
         let description = registry.upcast_sidecar("account", "down", Down).unwrap();
         let registry = Arc::new(registry);
         let store = MemoryStore::new();
-        let open = command(cover("account", 1), AccountCmd::Open.into_any()).id(1);
-        let undescribed = any(&store, &registry, open, 10).err().unwrap();
+        let old = || {
+            let credit = pack(&account::cmd::v0::Credit { euros: 2 });
+            command(cover("account", 1), credit).id(2)
+        };
+        let undescribed = any(&store, &registry, old(), 10).err().unwrap();
         assert!(
             matches!(
                 &undescribed,
@@ -1638,12 +1641,7 @@ mod upcasting {
             )),
         };
         description.replace(descriptor).unwrap();
-        let old = command(
-            cover("account", 1),
-            pack(&account::cmd::v0::Credit { euros: 2 }),
-        )
-        .id(2);
-        let failure = any(&store, &registry, old, 11).err().unwrap();
+        let failure = any(&store, &registry, old(), 11).err().unwrap();
         assert!(
             matches!(
                 &failure,
@@ -1657,6 +1655,9 @@ mod upcasting {
         assert_eq!(failure.recovery(), crate::Recovery::Retry);
         assert!(seen.lock().unwrap().is_empty(), "nothing delivered");
         assert!(pages(&store, &cover("account", 1)).is_empty());
+        description.withdraw();
+        let open = command(cover("account", 1), AccountCmd::Open.into_any()).id(1);
+        any(&store, &registry, open, 12).expect("of a current type");
     }
 
     /// A descriptor listing a type its handler does not route (here

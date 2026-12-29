@@ -22,8 +22,11 @@ use std::fmt;
 use std::sync::{Arc, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use angzarr_coordinator_base::{Routes, Written};
+use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_proto::v1::EventPage;
 use angzarr_router::cpb::UpcasterService;
+use angzarr_router::page_event;
+use coded_diagnostic::Diagnostic;
 
 use angzarr_proto::v1::{
     component_descriptor, CommandDescriptor, ComponentDescriptor, ComponentKind, ConflictMode,
@@ -35,7 +38,9 @@ use super::misconfigured::{validate_descriptor, Misconfigured};
 use super::open_calls::{OpenCalls, Program, Step};
 use super::payload::type_name;
 use super::upcast::Upcaster;
-use super::upcast_rules::{self, Checked as _, Held, UpcasterDescription, UpcasterReadiness};
+use super::upcast_rules::{
+    self, Checked as _, Held, Reports, UpcasterDescription, UpcasterReadiness,
+};
 
 /// What an aggregate's descriptor tells the kernel: replaced whole, under
 /// its lock, when the aggregate is described again ([`Description::replace`]).
@@ -113,6 +118,7 @@ impl ListedShared {
         sidecar.descriptor = Some(descriptor);
         let held = held.as_mut().map(|held| {
             held.recheck(aggregate, &described.component());
+            held.report(aggregate);
             held.readiness()
         });
         match held {
@@ -123,11 +129,24 @@ impl ListedShared {
 
     /// Forget the sidecar's description: it is described again before it
     /// is asked to upcast anything.
-    pub(crate) fn withdraw_sidecar(&self) {
-        if let Some(Held::Sidecar(sidecar)) = upcast_rules::write(&self.held).as_mut() {
+    pub(crate) fn withdraw_sidecar(&self, aggregate: &str) {
+        let mut held = upcast_rules::write(&self.held);
+        if let Some(Held::Sidecar(sidecar)) = held.as_mut() {
             sidecar.descriptor = None;
             sidecar.routes = None;
             sidecar.refusal = None;
+        }
+        if let Some(held) = held.as_mut() {
+            held.report(aggregate);
+        }
+    }
+
+    /// The sidecar told of as away for `why`, once until it can be asked again.
+    pub(crate) fn sidecar_stays_away(&self, aggregate: &str, why: &dyn Diagnostic) {
+        if let Some(Held::Sidecar(sidecar)) = upcast_rules::write(&self.held).as_mut() {
+            if sidecar.routes.is_none() && !std::mem::replace(&mut sidecar.alerted, true) {
+                super::log::upcaster_away(&sidecar.name, aggregate, why);
+            }
         }
     }
 
@@ -212,6 +231,7 @@ impl Description {
         *listed = described;
         if let Some(held) = held.as_mut() {
             held.recheck(&self.aggregate, &listed.component());
+            held.report(&self.aggregate);
         }
         Ok(())
     }
@@ -674,8 +694,9 @@ impl Catalog {
     /// embedder's own read of a stream) calls this rather than decode what
     /// the store holds. Only the pages whose type a rule takes are sent to
     /// it (decision 14.155); an aggregate with no upcaster, or a read none
-    /// of whose pages a rule takes, answers `pages` as they are. A sidecar
-    /// not described yet is [`UpcastError::Unavailable`], to retry.
+    /// of whose pages a rule takes, answers `pages` as they are. While its sidecar is
+    /// not described, so do pages that are all of its current types; any other is
+    /// [`UpcastError::Unavailable`], to retry.
     pub async fn upcast_pages(
         &self,
         aggregate: &str,
@@ -715,7 +736,12 @@ impl Catalog {
         (aggregate, step): (&str, Option<&Step>),
         pages: Cow<'p, [EventPage]>,
     ) -> Result<Cow<'p, [EventPage]>, UpcastError> {
-        match self.routed(aggregate)? {
+        let types = || {
+            (pages.iter())
+                .filter_map(page_event)
+                .map(|event| &*event.type_url)
+        };
+        match self.routed_for(aggregate, types)? {
             Some((port, routes)) if routes.takes_any(&pages) => {
                 let call = angzarr_coordinator_base::upcast_pages(port, &routes, pages);
                 let program = Program::Upcaster(aggregate.to_string());
@@ -739,7 +765,8 @@ impl Catalog {
         aggregate: &str,
         input: Written,
     ) -> Result<Written, UpcastError> {
-        match self.routed(aggregate)? {
+        let types = || std::iter::once(&*input.payload.type_url);
+        match self.routed_for(aggregate, types)? {
             Some((port, routes)) if routes.takes(type_name(&input.payload.type_url)) => {
                 let call = angzarr_coordinator_base::upcast_input(port, &routes, input);
                 let program = Program::Upcaster(aggregate.to_string());
@@ -747,6 +774,23 @@ impl Catalog {
                 Ok(calls.called(program, None, (call, upcaster_ended)).await?)
             }
             _ => Ok(input),
+        }
+    }
+
+    /// [`Catalog::routed`] for payloads of `types`: `None` too while its upcaster cannot
+    /// be asked and each of them is a current type of the aggregate's, which goes on.
+    fn routed_for<'t, T: Iterator<Item = &'t str>>(
+        &self,
+        aggregate: &str,
+        types: impl Fn() -> T,
+    ) -> Result<Option<Routed<'_>>, UpcastError> {
+        let current = |listed: &Listed| {
+            let described = listed.described();
+            types().all(|one| described.current.contains(type_name(one)))
+        };
+        match self.routed(aggregate) {
+            Err(_) if self.aggregates.get(aggregate).is_some_and(current) => Ok(None),
+            routed => routed,
         }
     }
 
@@ -769,6 +813,21 @@ impl Catalog {
         let listed = self.aggregates.get(aggregate)?;
         listed.upcast.as_ref()?;
         Some(listed.shared.upcaster_readiness())
+    }
+
+    /// Has `conditions` say from here on whether an upcaster of the aggregates handled
+    /// here cannot be asked (`RUNTIME_CONDITION_UPCASTER_UNAVAILABLE`), and why.
+    pub fn report_upcasters(&self, conditions: &RuntimeConditions) {
+        let reports = Reports::on(conditions.clone());
+        for (aggregate, listed) in &self.aggregates {
+            let mut held = upcast_rules::write(&listed.shared.held);
+            if let Some(Held::Sidecar(sidecar)) = held.as_mut() {
+                sidecar.reports = Some(Arc::clone(&reports));
+            }
+            if let Some(held) = held.as_mut() {
+                held.report(aggregate);
+            }
+        }
     }
 
     /// The aggregates handled here whose payloads something upcasts, in name

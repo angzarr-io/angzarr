@@ -1410,14 +1410,23 @@ impl Supervisor {
     }
 
     /// One more child launched again that did not come up, after those that `failed`,
-    /// with `error`: logged, and counted on the host's metrics. The first of them that came
-    /// up as something else than before is a loss of its component's logic too: the next
-    /// are the same wrong release.
+    /// with `error`: logged, an upcaster's once for one outage, and counted on the host's
+    /// metrics. The first of them that came up as something else than before is a loss of
+    /// its component's logic too: the next are the same wrong release.
     // @spec MANAGE-MEASURE-005
     fn relaunch_failed(&self, failed: &mut Relaunches, error: &HostError) {
         use coded_diagnostic::Diagnostic;
         failed.in_a_row = failed.in_a_row.saturating_add(1);
-        angzarr_embedded::log::child_relaunch_failed(&self.aggregate, failed.in_a_row, error);
+        match &self.link.registered().upcaster {
+            Some(upcaster) => upcaster.stays_away(error),
+            None => {
+                angzarr_embedded::log::child_relaunch_failed(
+                    &self.aggregate,
+                    failed.in_a_row,
+                    error,
+                );
+            }
+        }
         let metrics = self.measured_by();
         metrics.relaunch_failed(&self.aggregate, error.code());
         let another = matches!(
@@ -1508,6 +1517,7 @@ impl Supervisor {
                 live = next_health(&mut child.liveness) => Seen::Liveness(live),
                 ready = next_health(&mut child.readiness) => Seen::Readiness(ready),
                 seen = &mut checking => {
+                    self.still_away(child);
                     checking = Box::pin(self.checked(child.channel.clone(), clock.clone()));
                     seen
                 }
@@ -1556,6 +1566,28 @@ impl Supervisor {
             self.describe_sidecar(&child.channel).await;
         }
         serving
+    }
+
+    /// An upcaster sidecar's `child` that still cannot be asked as its next check comes:
+    /// an alert, once for one outage. Of any other child, nothing.
+    fn still_away(&self, child: &Up) {
+        let undescribed = self.undescribed();
+        let registered = self.link.registered();
+        let Some(upcaster) = &registered.upcaster else {
+            return;
+        };
+        if !child.serving() {
+            upcaster.stays_away(&HostError::NotServing {
+                component: self.aggregate.clone(),
+                status: "NOT_SERVING".to_string(),
+                timeout_ms: self.supervision.health_check_interval_ms.get(),
+                exited: None,
+            });
+        } else if undescribed {
+            upcaster.stays_away(&angzarr_embedded::UpcasterUndescribed {
+                aggregate: self.aggregate.clone(),
+            });
+        }
     }
 
     /// `child`, whose health answered a name `code` (NOT_FOUND or
