@@ -26,6 +26,9 @@
 //! info, for a sidecar starts first; once the pauses have stopped growing,
 //! the quick tries are spent, and each one that fails is an alert (C-0566).
 //!
+//! The component's upcaster is another process, at a place of its own, which nothing
+//! waits for ([`Attach::upcaster`]).
+//!
 //! **One channel is one connection.** A tonic channel dials again by itself,
 //! unseen, and would hand work to a process come back before it is described.
 //! So each connection is dialled here and given to a channel that has no other:
@@ -107,6 +110,8 @@ impl fmt::Display for Place {
     }
 }
 
+mod upcaster;
+
 /// A business process about to be attached to
 /// ([`Host::attach`](crate::Host::attach), or
 /// [`Host::attach_any`](crate::Host::attach_any)): the component it is to be, if the
@@ -115,6 +120,7 @@ impl fmt::Display for Place {
 pub struct Attach {
     component: Option<String>,
     place: Place,
+    upcaster: Option<Place>,
     time: Arc<dyn Time>,
     spawn: Option<Arc<dyn Spawn>>,
     call_within: Duration,
@@ -131,6 +137,7 @@ impl Attach {
         Attach {
             component,
             place,
+            upcaster: None,
             time,
             spawn: None,
             call_within: CALL_WITHIN,
@@ -196,34 +203,22 @@ impl Attach {
     /// to stop meanwhile drops this. Refused only when no task can run
     /// ([`HostError::NoRuntime`], [`HostError::RuntimeGone`]).
     pub async fn start(self) -> Result<Host, HostError> {
-        let spawn: Arc<dyn Spawn> = match self.spawn {
-            Some(spawn) => spawn,
+        let spawn: Arc<dyn Spawn> = match &self.spawn {
+            Some(spawn) => Arc::clone(spawn),
             None => {
                 let runtime = tokio::runtime::Handle::try_current();
                 Arc::new(TokioSpawn::new(runtime.map_err(|_| HostError::NoRuntime)?))
             }
         };
-        let place = match self.place.0 {
-            At::Address(endpoint) => Place::address(self.keepalive.on(*endpoint)),
-            socket => Place(socket),
-        };
+        let beside = self.upcaster.clone();
+        let beside = beside.map(|place| self.beside(place, &spawn));
         let link = Arc::new(Link::default());
         let component = Arc::new(Named {
-            place: place.to_string(),
-            name: self.component.map_or_else(OnceLock::new, OnceLock::from),
+            place: self.place.to_string(),
+            name: (self.component.clone()).map_or_else(OnceLock::new, OnceLock::from),
         });
-        let keeper = Keeper {
-            component: Arc::clone(&component),
-            place,
-            clock: Clock::of(Arc::clone(&self.time)),
-            time: Arc::clone(&self.time),
-            spawn: Arc::clone(&spawn),
-            call_within: self.call_within,
-            retry: self.retry,
-            observer: self.observer,
-            conditions: self.conditions.clone(),
-            link: Arc::clone(&link),
-        };
+        let process = (Arc::clone(&component), self.place.clone());
+        let keeper = self.keeper(process, &spawn, Arc::clone(&link));
         let (stop, stopped) = oneshot::channel();
         let (up, came_up) = oneshot::channel();
         let (end, ended) = oneshot::channel();
@@ -233,6 +228,7 @@ impl Attach {
         }));
         let (kind, descriptor) = came_up.await.map_err(|_| HostError::RuntimeGone)?;
         let timed = (self.call_within, self.time);
+        let beside = beside.map(|beside| beside.of(&descriptor, timed.clone()));
         let name = component.get().to_string();
         let parts = (name.clone(), descriptor, link, timed);
         let supervised = Supervised {
@@ -241,7 +237,33 @@ impl Attach {
             stop: Mutex::new(Some(stop)),
             ended: tokio::sync::Mutex::new(End::Awaited(ended)),
         };
-        Ok(Host::attached(supervised, self.conditions))
+        let components = [supervised].into_iter().chain(beside).collect();
+        Ok(Host::attached(components, self.conditions))
+    }
+
+    /// What keeps the connection to `component`'s process at `place`, on `link`.
+    fn keeper(
+        &self,
+        (component, place): (Arc<Named>, Place),
+        spawn: &Arc<dyn Spawn>,
+        link: Arc<Link>,
+    ) -> Keeper {
+        let place = match place.0 {
+            At::Address(endpoint) => Place::address(self.keepalive.on(*endpoint)),
+            socket => Place(socket),
+        };
+        Keeper {
+            component,
+            place,
+            clock: Clock::of(Arc::clone(&self.time)),
+            time: Arc::clone(&self.time),
+            spawn: Arc::clone(spawn),
+            call_within: self.call_within,
+            retry: self.retry,
+            observer: Arc::clone(&self.observer),
+            conditions: self.conditions.clone(),
+            link,
+        }
     }
 }
 
@@ -295,9 +317,20 @@ impl Keeper {
         let mut failed: u32 = 0;
         loop {
             failed = self.turn(failed, &mut up).await;
-            let pause = self.retry.delay(failed.saturating_sub(1), self.time.draw());
-            self.clock.sleep(TimeLimit::from(pause).into()).await;
+            self.pause(failed).await;
         }
+    }
+
+    /// The backoff's pause after `failed` turns in a row that brought nothing.
+    async fn pause(&self, failed: u32) {
+        let pause = self.retry.delay(failed.saturating_sub(1), self.time.draw());
+        self.clock.sleep(TimeLimit::from(pause).into()).await;
+    }
+
+    /// Whether the `failed`th try in a row, which failed, came after the quick ones: the
+    /// pause before it was one of the longest.
+    fn quick_tries_spent(&self, failed: u32) -> bool {
+        failed >= 2 && self.retry.base(failed - 2) >= self.retry.max
     }
 
     /// The process dialled, asked, and registered, until its connection ends;
@@ -371,10 +404,10 @@ impl Keeper {
     }
 
     /// The `failed`th try in a row, which failed: an alert once the quick tries
-    /// are spent, when the pause before it was one of the longest. A process that is
-    /// not there before it has ever been, `first`, is one still to come.
+    /// are spent. A process that is not there before it has ever been, `first`, is one
+    /// still to come.
     async fn not_described(&self, failed: u32, first: bool, error: &HostError) {
-        let alert = failed >= 2 && self.retry.base(failed - 2) >= self.retry.max;
+        let alert = self.quick_tries_spent(failed);
         let place = self.place.to_string();
         let level = match error {
             _ if alert => NotDescribed::Alert,

@@ -36,7 +36,7 @@ FROM builder AS dependencies
 COPY --from=manifests /src/ ./
 RUN cargo fetch --locked
 
-# ---- The example shop (crates/angzarr-component-serve-app): four programs.
+# ---- The example shop (crates/angzarr-component-serve-app): four components, and the order's upcaster.
 FROM dependencies AS shop-deps
 RUN cargo build --release --locked --package angzarr-component-serve-app --bins
 
@@ -68,6 +68,10 @@ ENTRYPOINT ["/usr/local/bin/angzarr-coordinator"]
 FROM runtime AS shop-agg-order
 COPY --from=shop-build /src/target/release/agg-order /usr/local/bin/
 ENTRYPOINT ["/usr/local/bin/agg-order"]
+
+FROM runtime AS shop-agg-order-upcaster
+COPY --from=shop-build /src/target/release/agg-order-upcaster /usr/local/bin/
+ENTRYPOINT ["/usr/local/bin/agg-order-upcaster"]
 
 FROM runtime AS shop-agg-stock
 COPY --from=shop-build /src/target/release/agg-stock /usr/local/bin/

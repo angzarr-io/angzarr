@@ -7,9 +7,10 @@ set shell := ["bash", "-euo", "pipefail", "-c"]
 TOP := justfile_directory()
 engine := env("CONTAINER_ENGINE", "podman")
 
-# The example shop's components, each a target `shop-<component>` of
-# deploy/Containerfile; its other target is `coordinator`.
-shop := "agg-order agg-stock policy-order-stock projector-stock-reservations"
+# The example shop's programs, each a target `shop-<program>` of
+# deploy/Containerfile; its other target is `coordinator`. An upcaster's is named
+# after its component's.
+shop := "agg-order agg-order-upcaster agg-stock policy-order-stock projector-stock-reservations"
 
 default:
     @just --list deploy

@@ -47,6 +47,10 @@ spec:
           env:
             - name: ANGZARR_SOCKET
               value: /run/angzarr/component/component.sock
+            {{- if $is.upcaster }}
+            - name: ANGZARR_UPCASTER_SOCKET
+              value: /run/angzarr/upcaster/upcaster.sock
+            {{- end }}
             {{- include "angzarr.storeUrl" $at | nindent 12 }}
             - name: ANGZARR_EVENT_BUS_URL
               valueFrom:
@@ -98,6 +102,26 @@ spec:
           volumeMounts:
             - name: angzarr
               mountPath: /run/angzarr
+        {{- with $is.upcaster }}
+        # A second sidecar, after the coordinator, which does not wait for it. A coordinator
+        # stays ready while it is away; Kubernetes takes a pod for ready only while all of
+        # its containers run, so while this one is started anew the pod is not. Its stop
+        # comes after the program's, by which time the coordinator is drained.
+        - name: upcaster
+          image: {{ .image }}
+          imagePullPolicy: IfNotPresent
+          restartPolicy: Always
+          env:
+            - name: ANGZARR_SOCKET
+              value: /run/angzarr/upcaster/upcaster.sock
+          securityContext:
+            {{- include "angzarr.containerSecurity" $ | nindent 12 }}
+          resources:
+            {{- toYaml $.Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: angzarr
+              mountPath: /run/angzarr
+        {{- end }}
       containers:
         - name: component
           image: {{ $is.image }}

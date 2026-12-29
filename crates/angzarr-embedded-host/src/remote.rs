@@ -33,7 +33,7 @@ use angzarr_router::send::BoxFuture;
 use angzarr_router::Deadline;
 use tonic::transport::Channel;
 
-use angzarr_embedded::{Description, UpcasterDescription};
+use angzarr_embedded::{Description, Misconfigured, UpcasterDescription};
 use angzarr_proto::v1::reason_args as args;
 use angzarr_proto_component::v1::command_handler_service_client::CommandHandlerServiceClient;
 use angzarr_proto_component::v1::policy_service_client::PolicyServiceClient;
@@ -120,6 +120,28 @@ impl Link {
         self.registered
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// An upcaster's answer to `Describe`: held, and its registration, if it is
+    /// registered by now, checked by it. A refusal leaves it unreachable, and is logged.
+    pub(crate) fn describe_upcaster(
+        &self,
+        descriptor: pb::ComponentDescriptor,
+    ) -> Result<(), Misconfigured> {
+        let mut registered = self.registered();
+        registered.descriptor = descriptor.clone();
+        let upcaster = registered.upcaster.as_ref();
+        upcaster.map_or(Ok(()), |upcaster| upcaster.replace(descriptor))
+    }
+
+    /// An upcaster's connection withdrawn, for `cause`, and its description with it.
+    pub(crate) fn withdraw_upcaster(&self, cause: &'static str) {
+        self.withdraw(cause);
+        let mut registered = self.registered();
+        registered.descriptor = pb::ComponentDescriptor::default();
+        if let Some(upcaster) = &registered.upcaster {
+            upcaster.withdraw();
+        }
     }
 
     /// `channel` published: the component's calls go to it from here on.

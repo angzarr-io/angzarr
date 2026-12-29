@@ -1,7 +1,8 @@
 //! The program itself, run as an operator runs it: `alone`, with nothing around it, and
 //! `shop`, the example shop with a coordinator beside each of its four programs, over
 //! real brokers and a real database (`just test-coordinator`, feature `server`);
-//! `held`, the shop with a test for its projector; `telemetry`, what it sends to a
+//! `held`, the shop with a test for its projector; `upcaster`, the order with a second
+//! program beside it, which knows its old events; `telemetry`, what it sends to a
 //! collector; and `cluster`, that shop's pods in
 //! Kubernetes (`just deploy::slice-test`, feature `cluster`).
 
@@ -20,5 +21,7 @@ mod receiver;
 #[cfg(feature = "server")]
 mod shop;
 mod telemetry;
+#[cfg(feature = "server")]
+mod upcaster;
 #[cfg(feature = "server")]
 mod world;

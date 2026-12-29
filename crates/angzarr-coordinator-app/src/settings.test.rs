@@ -27,6 +27,7 @@ fn told(more: &[(&str, &str)]) -> Result<Settings, Vec<Wrong>> {
 fn what_is_not_set_has_the_common_value() {
     let settings = told(&[]).expect("enough");
     assert_eq!(settings.place.to_string(), "/run/angzarr/component.sock");
+    assert!(settings.upcaster.is_none());
     assert_eq!(settings.listen, "0.0.0.0:50051".parse().unwrap());
     assert_eq!(settings.management, "0.0.0.0:50052".parse().unwrap());
     assert_eq!(settings.drained, "0.0.0.0:50053".parse().unwrap());
@@ -43,6 +44,7 @@ fn what_is_not_set_has_the_common_value() {
 fn everything_can_be_set() {
     let settings = told(&[
         (name::SOCKET, "component:50050"),
+        (name::UPCASTER_SOCKET, "/run/angzarr/upcaster.sock"),
         (name::EVENT_BUS_URL, "amqp://me:secret@bus"),
         (name::EVENT_BUS_NAME, "shop-2"),
         (name::STORE_CONNECTIONS, "3"),
@@ -55,6 +57,8 @@ fn everything_can_be_set() {
     ]);
     let settings = settings.expect("taken");
     assert_eq!(settings.place.to_string(), "http://component:50050/");
+    let upcaster = settings.upcaster.expect("one");
+    assert_eq!(upcaster.to_string(), "/run/angzarr/upcaster.sock");
     assert!(matches!(settings.bus.at, Broker::RabbitMq(_)));
     assert_eq!(settings.bus.name, "shop-2");
     assert_eq!(settings.store.connections, 3);
@@ -89,6 +93,7 @@ fn all_that_is_missing_or_wrong_is_told_at_once() {
     let own = "ANGZARR_COORDINATOR_ADDRESS_STOCK";
     let wrong = told(&[
         (name::SOCKET, "component.sock"),
+        (name::UPCASTER_SOCKET, "upcaster.sock"),
         (name::STORE_URL, "mysql://db/order"),
         (name::STORE_CONNECTIONS, "0"),
         (name::EVENT_BUS_URL, "kafka://bus"),
@@ -103,6 +108,7 @@ fn all_that_is_missing_or_wrong_is_told_at_once() {
     ]);
     let wanted = [
         name::SOCKET,
+        name::UPCASTER_SOCKET,
         name::STORE_URL,
         name::STORE_CONNECTIONS,
         name::EVENT_BUS_URL,

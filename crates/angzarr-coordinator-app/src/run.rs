@@ -118,7 +118,7 @@ pub async fn run(settings: Settings, telemetry: Option<Telemetry>) -> Result<(),
         time: Arc::new(TokioTime::new()),
     };
     let (rerouted, mut refused) = mpsc::unbounded_channel();
-    let attach = attaching(&settings, &on, rerouted);
+    let attach = with_upcaster(&settings, attaching(&settings, &on, rerouted));
     let is_drained = drained_port(&settings).await?;
     // The two ports last: nothing after them ends the program but by a stop.
     let mut opened = Opened {
@@ -196,6 +196,14 @@ fn attaching(settings: &Settings, on: &On, rerouted: mpsc::UnboundedSender<Repor
             }
             Box::pin(async {})
         }))
+}
+
+/// `attach`, and the component's upcaster, where the settings name one.
+fn with_upcaster(settings: &Settings, attach: Attach) -> Attach {
+    match &settings.upcaster {
+        Some(place) => attach.upcaster(place.clone()),
+        None => attach,
+    }
 }
 
 /// The two ports bound: alive from here on, and not ready.

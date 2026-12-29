@@ -32,7 +32,7 @@ use crate::{App, TokioTime};
 
 /// Longer than anything here takes: how a broken build fails instead of
 /// hanging, never how a test passes.
-const SAFETY_NET: Duration = Duration::from_secs(30);
+pub(super) const SAFETY_NET: Duration = Duration::from_secs(30);
 
 /// What a program is told of the process it is attached to, in order.
 struct Told(mpsc::UnboundedReceiver<String>);
@@ -122,7 +122,7 @@ impl Drop for Started {
 
 /// A business process of this program, on a runtime of its own: dropped, every
 /// connection of it breaks, as a killed process's do.
-struct Process {
+pub(super) struct Process {
     runtime: Option<tokio::runtime::Runtime>,
     at: Option<SocketAddr>,
     asked: Arc<AtomicUsize>,
@@ -154,7 +154,7 @@ impl ComponentService for Describes {
 impl Process {
     /// Describing itself as `descriptor`, on `socket`, or on a port of this
     /// machine when it is none.
-    fn describing(
+    pub(super) fn describing(
         descriptor: pb::ComponentDescriptor,
         socket: Option<&Path>,
         may: Option<Arc<Semaphore>>,
@@ -195,7 +195,7 @@ impl Process {
         }
     }
 
-    fn asked(&self) -> usize {
+    pub(super) fn asked(&self) -> usize {
         self.asked.load(Ordering::SeqCst)
     }
 }
@@ -209,7 +209,7 @@ impl Drop for Process {
 }
 
 /// `orders` at `version`, of `kind`.
-fn orders(version: &str, kind: Option<Kind>) -> pb::ComponentDescriptor {
+pub(super) fn orders(version: &str, kind: Option<Kind>) -> pb::ComponentDescriptor {
     pb::ComponentDescriptor {
         name: "orders".to_string(),
         rules_version: version.to_string(),
@@ -218,7 +218,7 @@ fn orders(version: &str, kind: Option<Kind>) -> pb::ComponentDescriptor {
 }
 
 /// An aggregate's kind.
-fn owning(aggregate: &str) -> Option<Kind> {
+pub(super) fn owning(aggregate: &str) -> Option<Kind> {
     Some(Kind::Aggregate(pb::AggregateDescriptor {
         aggregate: aggregate.to_string(),
         ..Default::default()
@@ -226,7 +226,7 @@ fn owning(aggregate: &str) -> Option<Kind> {
 }
 
 /// A policy's kind.
-fn following(inputs: &[&str]) -> Option<Kind> {
+pub(super) fn following(inputs: &[&str]) -> Option<Kind> {
     Some(Kind::Policy(pb::PolicyDescriptor {
         input_aggregates: inputs.iter().map(|input| input.to_string()).collect(),
         ..Default::default()
@@ -775,7 +775,7 @@ fn an_attachment_runs_on_the_hosts_spawner() {
 }
 
 /// A socket's path and the path of the file that renames the fake there.
-fn files() -> (TestFile, TestFile) {
+pub(super) fn files() -> (TestFile, TestFile) {
     let socket = TestFile::new("angzarr-attach", "c.sock");
     (socket, TestFile::new("angzarr-attach", "renamed"))
 }

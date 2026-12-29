@@ -476,11 +476,11 @@ impl Host {
         crate::Attach::new(None, place, Arc::new(time))
     }
 
-    /// The host of one component whose process was attached to, among
-    /// `conditions`.
-    pub(crate) fn attached(component: Supervised, conditions: RuntimeConditions) -> Host {
+    /// The host of one component whose process was attached to, and its upcaster's if it
+    /// has one, among `conditions`.
+    pub(crate) fn attached(components: Vec<Supervised>, conditions: RuntimeConditions) -> Host {
         Host {
-            aggregates: vec![component],
+            aggregates: components,
             conditions: Some(conditions),
         }
     }
@@ -713,7 +713,7 @@ fn register_sidecar(
     let mut registered = upcaster.link().registered();
     let description =
         registry.upcast_sidecar(upcaster.upcasts(), upcaster.configured(), upcaster.clone())?;
-    if registered.descriptor.kind.is_some() {
+    if registered.descriptor != pb::ComponentDescriptor::default() {
         // A refusal leaves the sidecar unreachable, and is logged.
         let _ = description.replace(registered.descriptor.clone());
     }
@@ -1662,13 +1662,9 @@ impl Supervisor {
     /// description goes with it, to be described again before it is asked
     /// anything (decision 14.155, C-1113).
     fn withdraw(&self, cause: &'static str) {
-        self.link.withdraw(cause);
-        if self.kind == ComponentKindConfig::Upcaster {
-            let mut registered = self.link.registered();
-            registered.descriptor = pb::ComponentDescriptor::default();
-            if let Some(upcaster) = &registered.upcaster {
-                upcaster.withdraw();
-            }
+        match self.kind {
+            ComponentKindConfig::Upcaster => self.link.withdraw_upcaster(cause),
+            _ => self.link.withdraw(cause),
         }
     }
 
@@ -1693,11 +1689,7 @@ impl Supervisor {
         let Ok(descriptor) = describe(channel, call_timeout, &*self.time).await else {
             return;
         };
-        let mut registered = self.link.registered();
-        registered.descriptor = descriptor.clone();
-        if let Some(upcaster) = &registered.upcaster {
-            let _ = upcaster.replace(descriptor);
-        }
+        let _ = self.link.describe_upcaster(descriptor);
     }
 
     /// Ends the host's watches of the child's health (calls in flight the

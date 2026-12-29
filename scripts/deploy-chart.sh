@@ -47,6 +47,8 @@ refused() {
 refused "a misspelt value" 'migrat: true'
 refused "a component's misspelt value" 'components: {agg-order: {image: a, replica: 2}}'
 refused "a component without an image" 'components: {agg-order: {replicas: 2}}'
+refused "an upcaster without an image" 'components: {agg-order: {image: a, upcaster: {}}}'
+refused "an upcaster's misspelt value" 'components: {agg-order: {image: a, upcaster: {image: a, replicas: 2}}}'
 refused "a name that no Service can have" 'components: {agg_order: {image: a}}'
 refused "a time that is none" 'stopSeconds: 0'
 refused "a login's Secret by its bare name" 'imagePullSecrets: [registry-login]'

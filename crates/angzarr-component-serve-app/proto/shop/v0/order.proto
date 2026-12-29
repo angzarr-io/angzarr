@@ -1,0 +1,10 @@
+syntax = "proto3";
+
+// What the order recorded before the shop took more than one of an item at a time.
+// Its events are still in its streams, and its upcaster (src/bin/agg-order-upcaster.rs)
+// brings them to shop.v1.
+package shop.v0;
+
+message OrderPlaced {
+  string item = 1;
+}

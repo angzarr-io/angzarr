@@ -1,11 +1,12 @@
 # The example of a distributed application: a shop whose four components are four
-# programs, each served to a coordinator of its own by angzarr-component-serve.
+# programs, each served to a coordinator of its own by angzarr-component-serve, and a
+# fifth beside the order's, its upcaster.
 # Its tests (tests/it) start the programs as Kubernetes would, attach to them, and
 # run the shop.
 [package]
 name = "angzarr-component-serve-app"
 version = "0.0.0"
-description = "Test-only: the example shop, whose order, stock, policy between them and projector of reservations are a program each."
+description = "Test-only: the example shop, whose order, stock, policy between them, projector of reservations and upcaster of old orders are a program each."
 edition = "2024"
 authors = ["Benjamin Abbitt"]
 license = "Apache-2.0 OR BSD-3-Clause"

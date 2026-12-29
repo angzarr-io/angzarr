@@ -101,6 +101,8 @@ spec:
           env:
             - name: ANGZARR_SOCKET
               value: /run/angzarr/component/component.sock
+            - name: ANGZARR_UPCASTER_SOCKET
+              value: /run/angzarr/upcaster/upcaster.sock
             - name: ANGZARR_STORE_URL
               valueFrom:
                 secretKeyRef:
@@ -159,6 +161,29 @@ spec:
             requests:
               cpu: 50m
               memory: 64Mi
+          volumeMounts:
+            - name: angzarr
+              mountPath: /run/angzarr
+        # A second sidecar, after the coordinator, which does not wait for it. A coordinator
+        # stays ready while it is away; Kubernetes takes a pod for ready only while all of
+        # its containers run, so while this one is started anew the pod is not. Its stop
+        # comes after the program's, by which time the coordinator is drained.
+        - name: upcaster
+          image: registry.example/orders-upcaster:1
+          imagePullPolicy: IfNotPresent
+          restartPolicy: Always
+          env:
+            - name: ANGZARR_SOCKET
+              value: /run/angzarr/upcaster/upcaster.sock
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: "1"
+              memory: 32Mi
           volumeMounts:
             - name: angzarr
               mountPath: /run/angzarr

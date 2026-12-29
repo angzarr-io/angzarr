@@ -13,6 +13,13 @@
 #       - name: LIST_URL
 #         valueFrom: {secretKeyRef: {name: order-list, key: list}}
 #     resources: {}                  # of your program; as `resources` below unless said
+#   agg-stock:
+#     image: registry.example/shop-agg-stock:2.0.0
+#     # An aggregate's program that brings its old events to their present form, beside
+#     # it. Kubernetes takes a pod for ready only while all of its containers run: while
+#     # this one is started anew, the pod gets no calls, though its coordinator could
+#     # answer those that meet no old event. With two replicas the other one does.
+#     upcaster: {image: registry.example/shop-agg-stock-upcaster:2.0.0}
 components: {}
 
 # Addresses that hold passwords are in Secrets that you make, under the key `url`.

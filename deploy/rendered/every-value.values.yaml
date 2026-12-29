@@ -3,6 +3,8 @@
 components:
   agg-order:
     image: registry.example/orders:1
+    upcaster:
+      image: registry.example/orders-upcaster:1
     replicas: 0
   projector-order-list:
     image: registry.example/order-list:2

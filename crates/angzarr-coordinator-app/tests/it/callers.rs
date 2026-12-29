@@ -5,29 +5,37 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use angzarr_component_serve_app::domain::{
-    AggregateRoot as _, OrderClient, OrderRoot, StockClient,
+use angzarr_component_serve_app::domain::shop::v1::{
+    AggregateRoot as _, OrderClient, OrderPlaced, OrderRoot, StockClient,
 };
+use angzarr_component_serve_app::wire::shop::v0::OrderPlaced as OldOrderPlaced;
 use angzarr_embedded::angzarr_ports::EventRead as _;
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::GetComponentReadinessRequest;
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_client::CommandHandlerCoordinatorServiceClient;
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::readiness_admin_service_client::ReadinessAdminServiceClient;
 use angzarr_embedded::angzarr_router::page_event;
-use angzarr_embedded::v1::{Cover, ReadinessCondition, Uuid};
-use angzarr_embedded::{Any, StreamRef, type_name};
+use angzarr_embedded::markup::decode_message;
+use angzarr_embedded::v1::{Cover, EventPage, ReadinessCondition, Uuid, event_page};
+use angzarr_embedded::{Any, StreamRef, pack, type_name};
 use angzarr_embedded_host::{RemoteCoordinator, TokioTime};
 use angzarr_store_remote::RemoteStore;
+use prost::Message as _;
 use tonic::transport::Channel;
 
 use crate::program::{channel, until};
 
+#[cfg(feature = "server")]
+use angzarr_embedded::{
+    angzarr_proto_transport_distributed::v1::GetRuntimeReadinessRequest, v1::RuntimeCondition,
+};
+
 #[cfg(feature = "cluster")]
 use {
-    angzarr_component_serve_app::domain::{ReceiveStock, StockReserved},
+    angzarr_component_serve_app::domain::shop::v1::{ReceiveStock, StockReserved},
     angzarr_embedded::angzarr_proto_transport_distributed::v1::{
         ListDeadLettersRequest, dead_letter_queue_service_client::DeadLetterQueueServiceClient,
     },
-    angzarr_embedded::markup::{Rooted as _, decode_message},
+    angzarr_embedded::markup::Rooted as _,
 };
 
 /// How long one try of a call is waited for.
@@ -49,10 +57,23 @@ pub struct Callers {
 }
 
 /// Order `n`'s root, and its command's id.
-fn id(n: u32) -> Uuid {
+pub fn id(n: u32) -> Uuid {
     let mut bytes = [n.to_be_bytes()[3]; 16];
     bytes[..4].copy_from_slice(&n.to_be_bytes());
     Uuid::from_bytes(bytes)
+}
+
+/// `page`, an order's first as it is stored, as it would be from the time when the shop
+/// took one of an item.
+pub fn of_long_ago(page: &[u8]) -> Vec<u8> {
+    let mut page = EventPage::decode(page).expect("a page");
+    let placed = page_event(&page).expect("an event");
+    let placed = decode_message::<OrderPlaced>(placed).expect("decoded");
+    let old = OldOrderPlaced {
+        item: placed.expect("an OrderPlaced").item.clone(),
+    };
+    page.body = Some(event_page::Body::Event(pack(&old)));
+    page.encode_to_vec()
 }
 
 fn sent_over(aggregate: &str, channel: &Channel) -> RemoteCoordinator<Channel> {
@@ -88,6 +109,16 @@ impl Callers {
             sent.await.ok()
         });
         accepted.await;
+    }
+
+    /// One more of `item` ordered on order `n`, asked once under the id `command`: whether
+    /// it was accepted.
+    #[cfg(feature = "server")]
+    pub async fn adds(&self, n: u32, item: &str, command: u32) -> bool {
+        let orders = OrderClient::new(sent_over("order", &self.order));
+        let call = orders.place_order(OrderRoot::of(id(n)));
+        let sent = call.item(item).quantity(1).send(id(command), ANSWERED);
+        sent.await.is_ok()
     }
 
     /// The names of order `n`'s events; none while its coordinator is away.
@@ -140,6 +171,16 @@ pub async fn dead_letters(at: SocketAddr, component: &str) -> usize {
         queue.list_dead_letters(request.clone()).await.ok()
     });
     listed.await.into_inner().dead_letters.len()
+}
+
+/// Whether the runtime of the coordinator whose management port is `at` says `condition` of
+/// itself; none while it does not answer.
+#[cfg(feature = "server")]
+pub async fn says(at: SocketAddr, condition: RuntimeCondition) -> Option<bool> {
+    let mut admin = ReadinessAdminServiceClient::new(channel(at));
+    let runtime = admin.get_runtime_readiness(GetRuntimeReadinessRequest {});
+    let runtime = runtime.await.ok()?.into_inner();
+    Some(runtime.conditions.contains(&i32::from(condition)))
 }
 
 /// Whether the coordinator whose management port is `at` has its broker's feed for

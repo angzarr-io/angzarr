@@ -36,6 +36,7 @@ case "$1" in
             secret "$component-store" "postgres://postgres:postgres@postgres.default:5432/$component" # gitleaks:allow
             images+=(--set "components.$component.image=ghcr.io/angzarr-io/angzarr-shop-$component:$tag")
         done
+        images+=(--set "components.agg-order.upcaster.image=ghcr.io/angzarr-io/angzarr-shop-agg-order-upcaster:$tag")
         "$helm" install shop deploy/chart --namespace shop --values deploy/rendered/shop.values.yaml \
             "${images[@]}" --wait --timeout 180s || { scripts/deploy-shop.sh logs; exit 1; }
         kubectl --namespace shop apply --filename deploy/cluster/outside.yaml

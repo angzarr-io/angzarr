@@ -5,7 +5,7 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use angzarr_component_serve_app::domain::{AggregateRoot as _, OrderClient, OrderRoot};
+use angzarr_component_serve_app::domain::shop::v1::{AggregateRoot as _, OrderClient, OrderRoot};
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_client::CommandHandlerCoordinatorServiceClient;
 use angzarr_embedded::v1::Uuid;
 use angzarr_embedded_host::{RemoteCoordinator, TokioTime};

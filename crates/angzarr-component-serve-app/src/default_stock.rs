@@ -1,7 +1,7 @@
 //! DefaultStock: an item's stock is what was received less what was reserved, and
 //! no more than that is.
 
-use crate::domain::*;
+use crate::domain::shop::v1::*;
 
 #[derive(Clone, Debug, Default)]
 pub struct DefaultStock {

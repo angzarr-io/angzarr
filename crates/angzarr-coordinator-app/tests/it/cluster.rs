@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use crate::callers::{Callers, dead_letters, fed, given};
+use crate::callers::{Callers, dead_letters, fed, given, id, of_long_ago};
 use crate::program::{Lines, Program, until};
 
 const PLACED: &str = "shop.v1.OrderPlaced";
@@ -50,17 +50,23 @@ fn pods(namespace: &str, app: &str) -> BTreeSet<String> {
     running.collect()
 }
 
-/// Both programs of `app`'s pod ended by SIGKILL, on its node: they are told nothing, and
+/// Every program of `app`'s pod ended by SIGKILL, on its node: they are told nothing, and
 /// their containers are started anew.
 fn killed(app: &str) {
+    kill(&[app]);
+}
+
+/// As [`killed`], the pod or the one container of it that `what` names.
+fn kill(what: &[&str]) {
     let script = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../scripts/deploy-cluster.sh"
     );
     let killed = Command::new(script)
-        .args([&given("ENGINE"), "kill", app])
+        .args([&given("ENGINE"), "kill"])
+        .args(what)
         .status();
-    assert!(killed.expect("the script runs").success(), "{app}");
+    assert!(killed.expect("the script runs").success(), "{what:?}");
 }
 
 /// How often the containers of `app` were started again.
@@ -285,6 +291,7 @@ async fn the_shop_runs_in_kubernetes() {
     a_release_under_load_loses_nothing(&mut cluster).await;
     an_order_waits_for_the_stock(&mut cluster).await;
     an_aggregate_killed_among_orders_loses_none(&mut cluster).await;
+    a_pod_whose_upcaster_was_killed_is_ready_once_it_is_back(&mut cluster).await;
 }
 
 async fn an_order_is_reserved(cluster: &mut Cluster) {
@@ -346,8 +353,8 @@ async fn an_aggregate_killed_among_orders_loses_none(cluster: &mut Cluster) {
     }
     cluster.reserved("desk", &wanted).await;
     assert!(
-        restarts("agg-order") >= 2,
-        "both of its programs were killed"
+        restarts("agg-order") >= 3,
+        "all three of its programs were killed"
     );
     cluster.no_dead_letter().await;
     cluster.shown(
@@ -485,6 +492,96 @@ async fn an_order_waits_for_the_stock(cluster: &mut Cluster) {
                 true => ", and whose policy's pod was killed meanwhile",
                 false => "",
             }
+        ),
+    );
+}
+
+/// `statement` asked of the order's database: its one answer.
+fn order_database(statement: &str) -> String {
+    let psql = ["exec", "postgres-0", "--", "psql", "--username", "postgres"];
+    let asked = [&psql[..], &["--dbname", "agg-order", "--tuples-only"]].concat();
+    let asked = [
+        &asked[..],
+        &["--no-align", "--quiet", "--command", statement],
+    ]
+    .concat();
+    kubectl("default", &asked).trim().to_string()
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// The first event of order `n` as it would have been stored in the old form.
+fn stored_long_ago(n: u32) {
+    let at = format!("root = '\\x{}'", hex(&id(n).value));
+    let page = order_database(&format!(
+        "SELECT encode(page, 'hex') FROM events WHERE {at} AND sequence = 0"
+    ));
+    let bytes = (0..page.len()).step_by(2);
+    let page: Vec<u8> = bytes
+        .map(|at| u8::from_str_radix(&page[at..at + 2], 16).expect("hex"))
+        .collect();
+    let old = hex(&of_long_ago(&page));
+    order_database(&format!(
+        "UPDATE events SET page = '\\x{old}' WHERE {at} AND sequence = 0"
+    ));
+    order_database(&format!("DELETE FROM snapshots WHERE {at}"));
+}
+
+/// Whether the order's pod is ready, and whether its coordinator's container is.
+fn readiness() -> (bool, bool) {
+    let of = "app.kubernetes.io/name=agg-order";
+    let what = "jsonpath={.items[*].status.conditions[?(@.type==\"Ready\")].status} \
+                {.items[*].status.initContainerStatuses[?(@.name==\"coordinator\")].ready}";
+    let read = kubectl("shop", &["get", "pods", "--selector", of, "-o", what]);
+    let (pod, coordinator) = read.trim().split_once(' ').expect("one pod");
+    (pod == "True", coordinator == "true")
+}
+
+/// Why: an upcaster is a program like any other, and ends. The coordinator could go on
+/// without it; Kubernetes takes no pod for ready of which a container does not run, and
+/// sends it no orders. Whoever runs one copy must know that, and that it passes by itself
+/// with no order lost.
+async fn a_pod_whose_upcaster_was_killed_is_ready_once_it_is_back(cluster: &mut Cluster) {
+    cluster.callers.receives("vase", 1000).await;
+    cluster.callers.orders(60, "vase", 1).await;
+    stored_long_ago(60);
+    // Its programs know the order as it was.
+    killed("agg-order");
+    let read = async || cluster.callers.events(60).await;
+    assert_eq!(until("the old order is read", read).await, [PLACED]);
+    // Kubernetes starts a program at once the first time, which may be too quick to be
+    // seen, and later the next one: again, then.
+    let mut kills = 0;
+    let unready = loop {
+        assert!(kills < 5, "the pod was ready all the time");
+        kill(&["agg-order", "upcaster"]);
+        kills += 1;
+        let began = Instant::now();
+        let seen = async || {
+            let (pod, coordinator) = readiness();
+            (!pod && coordinator).then_some(true)
+        };
+        let seen = tokio::time::timeout(Duration::from_secs(4), until("unready", seen)).await;
+        if seen.is_ok() {
+            break began;
+        }
+        until("the pod is ready", async || readiness().0.then_some(())).await;
+    };
+    cluster.callers.orders(61, "vase", 2).await;
+    until("the pod is ready", async || readiness().0.then_some(())).await;
+    let unready = unready.elapsed().as_secs();
+    let read = async || cluster.callers.events(60).await;
+    assert_eq!(until("the old order is read", read).await, [PLACED]);
+    cluster.reserved("vase", &[1, 2]).await;
+    cluster.no_dead_letter().await;
+    cluster.shown(
+        8,
+        &format!(
+            "the orders' upcaster killed, the {kills}. time: the pod was not ready for {unready}s \
+             though its coordinator was, then ready by itself; an order given meanwhile was \
+             accepted, and one of an old form read"
         ),
     );
 }

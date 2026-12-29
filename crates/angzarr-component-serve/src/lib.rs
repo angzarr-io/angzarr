@@ -15,7 +15,9 @@
 //! ```
 //!
 //! `register` is the crate's generated one, or for one of several components its
-//! own `register_<component>`. Served are `ComponentService`, which answers
+//! own `register_<component>`. A component's upcaster, which brings what is stored in an
+//! old form to its present one, is a program of its own beside it, served in the same
+//! way by a `main` that begins with [`Component::upcaster`]. Served are `ComponentService`, which answers
 //! `Describe` with the generated descriptor unchanged (C-0565), the service of its
 //! kind, and gRPC health. The program knows no store, no bus and no other
 //! component, and keeps nothing between two calls.
@@ -39,19 +41,21 @@ use angzarr_coordinator_grpc::{Listener, Server};
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::{Deadline, cpb};
 use angzarr_embedded::v1::ComponentDescriptor;
-use angzarr_embedded::{BoxFuture, Logic, Misconfigured, Registry, TimeLimit};
+use angzarr_embedded::{BoxFuture, Logic, Misconfigured, Registry, TimeLimit, Upcaster};
 use angzarr_embedded_host::{TokioSpawn, TokioTime};
 use angzarr_proto_component::v1::command_handler_service_server::CommandHandlerServiceServer;
 use angzarr_proto_component::v1::component_service_server::ComponentServiceServer;
 use angzarr_proto_component::v1::policy_service_server::PolicyServiceServer;
 use angzarr_proto_component::v1::projector_service_server::ProjectorServiceServer;
+use angzarr_proto_component::v1::upcaster_service_server::UpcasterServiceServer;
 use angzarr_proto_component::v1::{
     command_handler_service_grpc, component_service_grpc, policy_service_grpc,
-    projector_service_grpc,
+    projector_service_grpc, upcaster_service_grpc,
 };
 use coded_diagnostic::Diagnostic;
 
 mod error;
+mod upcaster;
 
 pub use error::ServeError;
 
@@ -59,10 +63,16 @@ pub use error::ServeError;
 /// until it says otherwise: within the 30 seconds that Kubernetes gives.
 const STOP_WITHIN: Duration = Duration::from_secs(20);
 
-/// The one component of a program, to be served.
+/// What a program does: a component's own work, or the upcasting for one.
+enum Does {
+    Logic(Logic),
+    Upcasts(Arc<Upcaster>),
+}
+
+/// The one component of a program, or its upcaster, to be served.
 pub struct Component {
     descriptor: ComponentDescriptor,
-    logic: Logic,
+    does: Does,
     stop_within: TimeLimit,
 }
 
@@ -83,7 +93,7 @@ impl Component {
         match (registry.descriptors(), registry.logic()) {
             ([descriptor], Some(logic)) => Ok(Component {
                 descriptor: descriptor.clone(),
-                logic,
+                does: Does::Logic(logic),
                 stop_within: STOP_WITHIN.into(),
             }),
             (several, _) => Err(ServeError::not_one(several)),
@@ -123,16 +133,19 @@ impl Component {
         let describes = component_service_grpc::Server(Arc::new(Describes(self.descriptor)));
         let server =
             Server::builder(spawn, time).add_service(ComponentServiceServer::new(describes));
-        let server = match self.logic {
-            Logic::Aggregate(service) => server.add_service(CommandHandlerServiceServer::new(
-                command_handler_service_grpc::Server(service),
+        let server = match self.does {
+            Does::Upcasts(upcaster) => server.add_service(UpcasterServiceServer::new(
+                upcaster_service_grpc::Server(upcaster),
             )),
-            Logic::Policy(service) => server.add_service(PolicyServiceServer::new(
+            Does::Logic(Logic::Aggregate(service)) => server.add_service(
+                CommandHandlerServiceServer::new(command_handler_service_grpc::Server(service)),
+            ),
+            Does::Logic(Logic::Policy(service)) => server.add_service(PolicyServiceServer::new(
                 policy_service_grpc::Server(service),
             )),
-            Logic::Projector(service) => server.add_service(ProjectorServiceServer::new(
-                projector_service_grpc::Server(service),
-            )),
+            Does::Logic(Logic::Projector(service)) => server.add_service(
+                ProjectorServiceServer::new(projector_service_grpc::Server(service)),
+            ),
         };
         let running = server.listen(listener).bind().await;
         let running = running.map_err(ServeError::Listen)?;

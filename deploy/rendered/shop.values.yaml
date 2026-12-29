@@ -3,6 +3,8 @@
 components:
   agg-order:
     image: ghcr.io/angzarr-io/angzarr-shop-agg-order:v0.5.1
+    upcaster:
+      image: ghcr.io/angzarr-io/angzarr-shop-agg-order-upcaster:v0.5.1
   agg-stock:
     image: ghcr.io/angzarr-io/angzarr-shop-agg-stock:v0.5.1
   policy-order-stock:

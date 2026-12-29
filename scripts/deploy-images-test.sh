@@ -83,8 +83,9 @@ for component; do
     health=$(ask grpc.health.v1.Health/Check) || { "$engine" logs "$run" >&2; fail "$image does not answer"; }
     [ "$health" = 00000000020801 ] || fail "$image is not serving: '$health'"
     described=$(ask io.angzarr.component.v1.ComponentService/Describe)
-    # ComponentDescriptor's first field is the name: an aggregate's is its domain.
-    name=${component#agg-}
+    # ComponentDescriptor's first field is the name: an aggregate's is its domain, an
+    # upcaster's its component's.
+    name=${component#agg-} name=${name%-upcaster}
     expected=$(printf '\n%b%s' "\\x$(printf %x ${#name})" "$name" | od -An -v -tx1 | tr -d ' \n')
     [[ ${described:10} == "$expected"* ]] || fail "$image does not describe itself as $name: '$described'"
 

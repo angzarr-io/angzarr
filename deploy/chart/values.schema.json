@@ -16,7 +16,13 @@
           "replicas": { "type": "integer", "minimum": 0 },
           "storeSecret": { "type": "string", "minLength": 1 },
           "env": { "type": "array", "items": { "type": "object", "required": ["name"] } },
-          "resources": { "type": "object" }
+          "resources": { "type": "object" },
+          "upcaster": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["image"],
+            "properties": { "image": { "type": "string", "minLength": 1 } }
+          }
         }
       }
     },

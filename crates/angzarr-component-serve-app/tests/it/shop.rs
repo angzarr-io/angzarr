@@ -8,12 +8,16 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 
-use angzarr_component_serve_app::domain::{OrderClient, OrderRoot, OrderShort, StockClient};
+use angzarr_component_serve_app::domain::shop::v1::{
+    OrderClient, OrderPlaced, OrderRoot, OrderShort, StockClient,
+};
+use angzarr_component_serve_app::wire::shop::v0::OrderPlaced as OldOrderPlaced;
+use angzarr_embedded::angzarr_ports::EventStore as _;
 use angzarr_embedded::angzarr_router::page_event;
 use angzarr_embedded::markup::{AggregateRoot as _, decode_message};
 use angzarr_embedded::testing::MemoryStore;
-use angzarr_embedded::v1::{Cover, Uuid};
-use angzarr_embedded::{Registry, type_name};
+use angzarr_embedded::v1::{Cover, EventPage, Sequence, Uuid, event_page};
+use angzarr_embedded::{Registry, StreamRef, Write, pack, type_name};
 use angzarr_embedded_host::{App, Host, Place, TokioSpawn, TokioTime};
 use test_dir::TestDir;
 use tonic::transport::Endpoint;
@@ -155,6 +159,66 @@ async fn the_shop_runs_as_four_programs() {
     }
     let written: Vec<_> = BufReader::new(output).lines().map(Result::unwrap).collect();
     assert_eq!(written, ["reserved 3 of lamp"], "the refused one is none");
+}
+
+/// An order placed when the shop took one of an item at a time is read, and ordered to,
+/// as one of today: the order's upcaster, a program of its own, says what it is now.
+///
+/// Why: what is stored stays as it was written, and the order's program knows today's
+/// form alone. Without the other it could not go on.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_order_of_an_old_form_goes_on_through_its_upcaster() {
+    let dir = TestDir::new("component-serve-upcast");
+    let sockets = ["order", "upcaster"].map(|name| dir.path().join(name).join("c.sock"));
+    let [order_at, upcaster_at] = sockets.each_ref().map(|path| path.to_str().expect("text"));
+    let _order = Program::told(env!("CARGO_BIN_EXE_agg-order"), order_at);
+    let upcaster = Program::told(env!("CARGO_BIN_EXE_agg-order-upcaster"), upcaster_at);
+    let attach = Host::attach("order", Place::socket(order_at), TokioTime::new());
+    let attach = attach.upcaster(Place::socket(upcaster_at)).start();
+    let host = tokio::time::timeout(SAFETY_NET, attach).await;
+    let host = host.expect("in time").expect("attached");
+    let mut registry = Registry::new();
+    host.register(&mut registry).expect("registered");
+
+    let store = Arc::new(MemoryStore::new());
+    let stream = Cover {
+        aggregate: "order".to_string(),
+        root: Some(id(1)),
+        edition: None,
+    };
+    let old = OldOrderPlaced {
+        item: "lamp".to_string(),
+    };
+    let page = EventPage {
+        body: Some(event_page::Body::Event(pack(&old))),
+        sequence: Some(Sequence::at(0)),
+        ..Default::default()
+    };
+    let at = StreamRef::try_from(&stream).expect("a stream");
+    let write = store.write(Write::append("order", at, 0, &[page])).await;
+    write.expect("written");
+
+    let app = App::builder(store, registry, TokioTime::new());
+    let app = app.host(host).spawn_on(Arc::new(TokioSpawn::current()));
+    let app: Shop = Arc::new(app.start().await.expect("the App starts"));
+    let read = tokio::time::timeout(SAFETY_NET, async {
+        loop {
+            // Until the upcaster is there, an old event is not read.
+            if let Ok(pages) = app.events(&stream).await {
+                return pages;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    });
+    let pages = read.await.expect("in time");
+    let event = page_event(&pages[0]).expect("an event");
+    let placed = decode_message::<OrderPlaced>(event).expect("decoded");
+    let placed = placed.expect("an OrderPlaced of today");
+    assert_eq!((&*placed.item, placed.quantity), ("lamp", 1));
+    let (events, _) = ordered(&app, 1, 3).await;
+    assert_eq!(events, ["shop.v1.OrderPlaced"; 2]);
+    app.shutdown(SAFETY_NET).await;
+    assert!(upcaster.terminated().success(), "ended in order");
 }
 
 /// A program that is told no place it can serve at fails, and says in words what is

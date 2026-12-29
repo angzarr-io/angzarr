@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
 
@@ -290,8 +290,14 @@ impl World {
     }
 
     /// `component`'s coordinator alone started anew, on the settings of now, what it
-    /// says going to `lines`.
+    /// says going to `lines`, and ready again.
     pub async fn restart_coordinator(&mut self, component: &str, lines: &Lines) {
+        self.replace_coordinator(component, lines).await;
+        self.works(component).await;
+    }
+
+    /// As [`World::restart_coordinator`], and not waited for.
+    pub async fn replace_coordinator(&mut self, component: &str, lines: &Lines) {
         let mut pair = self.pairs.remove(component).expect("it runs");
         if pair.coordinator.runs() {
             assert!(pair.coordinator.terminated().await.success(), "{component}");
@@ -302,7 +308,23 @@ impl World {
             .find(|(name, _)| *name == component)
             .expect("one");
         self.pairs.insert(component, pair);
-        self.works(component).await;
+    }
+
+    /// `program` of the shop started, serving at `socket`.
+    pub fn program(&self, program: &str, socket: &Path) -> Program {
+        let mut command = Command::new(PathBuf::from(given("PROGRAMS")).join(program));
+        command.env("ANGZARR_SOCKET", socket);
+        Program::started(&mut command, &Lines::default())
+    }
+
+    /// A socket of the test's own, `name`d.
+    pub fn socket_of(&self, name: &str) -> PathBuf {
+        self.dir.path().join(name).join("c.sock")
+    }
+
+    /// The address of `component`'s database.
+    pub fn database(&self, component: &str) -> &str {
+        &self.places[component].database
     }
 
     /// Where `component`'s coordinator answers for its health.

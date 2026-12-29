@@ -194,10 +194,11 @@ const PARKED: Tag = Tag {
     why: "the spec parks it (@parked): nothing is built for it until its revival condition holds",
 };
 
-/// What the coordinator's own program sends to a collector, and says of its broker.
+/// What the coordinator's own program sends to a collector, and says of its broker and of
+/// the upcaster beside it.
 const UNBOUND_COORDINATOR_PROGRAM: Tag = Tag {
     name: "unbound_coordinator_program",
-    why: "it is of the coordinator's own program, which these scenarios do not start: angzarr-coordinator-app's tests/it/telemetry.rs holds it to them, with a collector and both brokers",
+    why: "it is of the coordinator's own program, which these scenarios do not start: angzarr-coordinator-app's tests/it hold it to them: telemetry.rs, with a collector and both brokers, and upcaster.rs, with the example shop's upcaster",
 };
 
 /// A reactor whose business logic runs in a child process.
@@ -633,6 +634,8 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0586#4", PARKED),
     ("C-0586#5", PARKED),
     ("C-0586#6", PARKED),
+    ("C-2510", UNBOUND_COORDINATOR_PROGRAM),
+    ("C-2511", UNBOUND_COORDINATOR_PROGRAM),
     // wire_versioning.feature
     ("C-1807#3", PARKED),
     ("C-1194", PENDING_STORE_REASONS),

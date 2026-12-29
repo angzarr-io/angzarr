@@ -5,6 +5,7 @@
 //! | Variable | What | Unless it is set |
 //! |---|---|---|
 //! | `ANGZARR_SOCKET` | Where the business process serves: the absolute path of its socket, as the process itself is told, or its host and port | has to be set |
+//! | `ANGZARR_UPCASTER_SOCKET` | Where the component's upcaster serves, written as `ANGZARR_SOCKET` is: a second process, which nothing waits for but what is stored in an old form | there is no upcaster |
 //! | `ANGZARR_STORE_URL` | The Postgres database of this component alone, `postgres://user:password@host:5432/database`. The connection is not encrypted | has to be set |
 //! | `ANGZARR_EVENT_BUS_URL` | The broker of the application: `nats://user:password@host:4222`, or without the login, several, each in full, with commas between them and one login for all; or `amqp://user:password@host:5672` for RabbitMQ | has to be set |
 //! | `ANGZARR_COORDINATOR_ADDRESS` | Where the coordinator of any other aggregate answers, `{aggregate}` in place of its name | `http://agg-{aggregate}:50051` |
@@ -46,6 +47,7 @@ use crate::secret::{self, Nats, Secret};
 /// The variables, each by its name.
 pub mod name {
     pub const SOCKET: &str = "ANGZARR_SOCKET";
+    pub const UPCASTER_SOCKET: &str = "ANGZARR_UPCASTER_SOCKET";
     pub const STORE_URL: &str = "ANGZARR_STORE_URL";
     pub const EVENT_BUS_URL: &str = "ANGZARR_EVENT_BUS_URL";
     pub const COORDINATOR_ADDRESS: &str = "ANGZARR_COORDINATOR_ADDRESS";
@@ -63,6 +65,8 @@ pub mod name {
 #[derive(Debug)]
 pub struct Settings {
     pub place: Place,
+    /// None: it has no upcaster.
+    pub upcaster: Option<Place>,
     pub store: Store,
     pub bus: Bus,
     pub addresses: Addresses,
@@ -136,7 +140,8 @@ impl Settings {
             told,
             wrong: Vec::new(),
         };
-        let place = from.one((name::SOCKET, Asked::Place), None, place);
+        let own = from.one((name::SOCKET, Asked::Place), None, place);
+        let upcaster = upcaster(&mut from);
         let store = store(&mut from);
         let bus = bus(&mut from);
         let (addresses, wrong) = Addresses::told(told);
@@ -155,7 +160,8 @@ impl Settings {
         from.one((name::LOG, Asked::LogLevel), Some("info"), level);
         let all = (|| {
             Some(Settings {
-                place: place?,
+                place: own?,
+                upcaster,
                 store: store?,
                 bus: bus?,
                 addresses,
@@ -211,6 +217,12 @@ pub fn log_level(told: &BTreeMap<String, String>) -> tracing::Level {
 
 fn level(value: &str) -> Option<tracing::Level> {
     value.parse().ok()
+}
+
+/// Where the upcaster serves, if there is one.
+fn upcaster(from: &mut Reading<'_>) -> Option<Place> {
+    from.set(name::UPCASTER_SOCKET)?;
+    from.one((name::UPCASTER_SOCKET, Asked::Place), None, place)
 }
 
 fn store(from: &mut Reading<'_>) -> Option<Store> {

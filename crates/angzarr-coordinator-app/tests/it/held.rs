@@ -5,7 +5,9 @@
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use angzarr_component_serve_app::domain::{Bug, ProjectionContext, Reservations, StockReserved};
+use angzarr_component_serve_app::domain::shop::v1::{
+    Bug, ProjectionContext, Reservations, StockReserved,
+};
 use angzarr_component_serve_app::{
     default_reservations::DefaultReservations, register_reservations,
 };

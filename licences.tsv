@@ -8,8 +8,8 @@ angzarr-store-sql	the SQL stores' schema identifiers, statements and row decodin
 angzarr-store-postgres	Postgres adapter of the storage ports, the distributed runtime's event store
 sqlite-store-opener	places and opens a project's SQLite event store under a caller-chosen file name
 angzarr-embedded	the in-process runtime (kernel)
-angzarr-component-serve	serves one component from a business program of its own, to the coordinator beside it
-angzarr-component-serve-app	test-only: the example shop, whose four components are a program each
+angzarr-component-serve	serves one component, or its upcaster, from a business program of its own, to the coordinator beside it
+angzarr-component-serve-app	test-only: the example shop, whose four components, and an upcaster, are a program each
 angzarr-coordinator-app	the `angzarr-coordinator` program: the coordinator that runs beside one business process of a distributed application
 angzarr-embedded-serve	serves an embedded kernel over the coordinator edges
 angzarr-embedded-host	hosts remote components as child processes

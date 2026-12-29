@@ -1,7 +1,7 @@
 //! DefaultReservation: an order placed asks the item's stock for its quantity, and
 //! a refusal is recorded on the order.
 
-use crate::domain::*;
+use crate::domain::shop::v1::*;
 
 #[derive(Clone, Debug, Default)]
 pub struct DefaultReservation;

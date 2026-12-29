@@ -1,7 +1,7 @@
 //! DefaultOrder: an order is placed as it was asked for, and records that the
 //! stock had too little for it.
 
-use crate::domain::*;
+use crate::domain::shop::v1::*;
 
 #[derive(Clone, Debug, Default)]
 pub struct DefaultOrder;

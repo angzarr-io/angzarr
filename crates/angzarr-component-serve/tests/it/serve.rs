@@ -15,7 +15,8 @@ use angzarr_embedded::angzarr_router::policy::PolicyDispatch;
 use angzarr_embedded::angzarr_router::{Deadline, cpb};
 use angzarr_embedded::v1::component_descriptor::Kind;
 use angzarr_embedded::v1::{
-    AggregateDescriptor, ComponentDescriptor, PolicyDescriptor, ProjectorDescriptor,
+    AggregateDescriptor, ComponentDescriptor, EventDescriptor, PolicyDescriptor,
+    ProjectorDescriptor,
 };
 use angzarr_embedded::{BoxFuture, Misconfigured, Registry, Upcaster};
 use angzarr_embedded_host::{Host, Place, SupervisorEvent, TokioTime};
@@ -180,6 +181,48 @@ async fn each_kind_is_described_unchanged() {
     cpb::ProjectorService::project(&handler, &asked, Deadline::NONE)
         .await
         .expect("projected");
+}
+
+/// An upcaster served beside its component is taken by the component's coordinator, with
+/// rules and with none yet.
+///
+/// Why: its author names the component and writes rules; were anything else asked of him,
+/// or did its description lack something, every old event would wait.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_upcaster_is_described_as_its_coordinator_takes_it() {
+    let none = || Upcaster::new("order-upcaster", "order");
+    let casts = |upcaster: Upcaster, from: &str| {
+        upcaster.on_event(from, "shop.v1.OrderPlaced", |event| Ok(event.clone()))
+    };
+    let two = casts(casts(none(), "shop.v0.OrderPlaced"), "shop.v0.Ordered");
+    for upcaster in [none(), two] {
+        let dir = TestDir::new("component-serve-upcaster");
+        let [own, beside] = ["own", "beside"].map(|name| dir.path().join(name).join("c.sock"));
+        let mut order = aggregate("order");
+        if let Some(Kind::Aggregate(kind)) = &mut order.kind {
+            kind.events = vec![EventDescriptor {
+                type_name: "shop.v1.OrderPlaced".to_string(),
+                ..Default::default()
+            }];
+        }
+        let component = Component::registered(|registry| {
+            registry.command_handler("order", Held::letting(1), order)?;
+            Ok(())
+        });
+        let _own = serving(component.expect("one component"), &own);
+        let _beside = serving(Component::upcaster(upcaster), &beside);
+        let attach = Host::attach("order", Place::socket(&*own), TokioTime::new());
+        let attached = attach.upcaster(Place::socket(&*beside)).start().await;
+        let host = attached.expect("attached");
+        let mut registry = Registry::new();
+        host.register(&mut registry).expect("registered");
+        let taken = tokio::time::timeout(SAFETY_NET, async {
+            while !registry.check().expect("sound").unchecked.is_empty() {
+                tokio::task::yield_now().await;
+            }
+        });
+        taken.await.expect("described");
+    }
 }
 
 /// A call of `handle` under way in `Held`, and what holds it.

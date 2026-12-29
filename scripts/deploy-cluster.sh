@@ -8,7 +8,7 @@
 #   scripts/deploy-cluster.sh <engine> down               all that `up` made
 #   scripts/deploy-cluster.sh <engine> run <command>...   with KUBECONFIG set
 #   scripts/deploy-cluster.sh <engine> at <node port>     its address on this machine
-#   scripts/deploy-cluster.sh <engine> kill <component>   the shop's: SIGKILL to its pod
+#   scripts/deploy-cluster.sh <engine> kill <component> [container]   the shop's: SIGKILL to its pod, or that part of it
 set -euo pipefail
 cd "$(dirname "$0")/.."
 engine=$1 command=$2
@@ -79,11 +79,11 @@ case "$command" in
         # From the node: Kubernetes itself has a program told first, by SIGTERM.
         "$engine" exec "$name-control-plane" sh -euc '
             for pod in $(crictl pods --quiet --state ready --namespace shop --label "app.kubernetes.io/name=$1"); do
-                for container in $(crictl ps --quiet --pod "$pod"); do
+                for container in $(crictl ps --quiet --pod "$pod" ${2:+--name "^$2\$"}); do
                     pids="${pids:-} $(crictl inspect --output go-template --template "{{.info.pid}}" "$container")"
                 done
             done
-            kill -KILL $pids' kill "$1"
+            kill -KILL $pids' kill "$@"
         ;;
     *)
         echo "$command is none of up, load, down, run, at and kill" >&2

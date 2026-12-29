@@ -1146,7 +1146,7 @@ pub fn not_described(
     failure: &dyn Diagnostic,
 ) {
     let reason = failure.code();
-    let said = "a business process did not describe itself: it is given no work, and asked again";
+    let said = "a process did not describe itself: it is given no work, and asked again";
     macro_rules! say {
         ($at:ident) => {
             tracing::$at!(
