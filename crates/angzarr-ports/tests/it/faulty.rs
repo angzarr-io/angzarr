@@ -624,6 +624,10 @@ impl EventStore for Locking {
     ) -> Result<Vec<u64>, StoreError> {
         self.0.waiting(stream, hearer, from, limit).await
     }
+
+    async fn backlog(&self, hearers: &[&str]) -> Result<Vec<angzarr_ports::Backlog>, StoreError> {
+        self.0.backlog(hearers).await
+    }
 }
 
 /// What a write lock hook was told: each lock taken and let go.

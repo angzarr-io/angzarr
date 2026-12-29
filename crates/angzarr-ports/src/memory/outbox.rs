@@ -79,6 +79,12 @@ impl Outbox {
             .flat_map(move |of_it| of_it.range(from..).copied())
     }
 
+    /// Every entry of `hearer`'s: its stream, and its event.
+    pub(super) fn for_one(&self, hearer: &str) -> impl Iterator<Item = (&Key, u64)> + '_ {
+        let streams = self.waiting.get(hearer).into_iter().flatten();
+        streams.flat_map(|(k, of_it)| of_it.iter().map(move |sequence| (k, *sequence)))
+    }
+
     /// Every entry of `k`, by hearer.
     pub(super) fn on<'a>(&'a self, k: &'a Key) -> impl Iterator<Item = (&'a String, u64)> + 'a {
         let hearers = self.waiting.iter();

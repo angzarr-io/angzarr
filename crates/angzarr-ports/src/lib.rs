@@ -127,7 +127,7 @@ pub use migrate::{
     AppliedMigration, Backup, Migration, MigrationInfo, MigrationStatus, Migrations,
 };
 pub use notify::{CommitNotify, CommitSignal, CommitWait, Follower, Touched, WeakCommitSignal};
-pub use outbox::{Hearer, Waiting, WAITING_PAGE};
+pub use outbox::{Backlog, Hearer, Waiting, WAITING_PAGE};
 pub use runtime_store::{RuntimeStore, Suspended, SuspendedStream, Suspension};
 pub use send::{MaybeSend, MaybeSync, Spawn};
 pub use store::Purge;

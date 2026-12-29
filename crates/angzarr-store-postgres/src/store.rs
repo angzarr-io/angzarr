@@ -688,6 +688,11 @@ impl EventStore for PostgresStore {
         let mut ex = self.conn.exec().await?;
         ex.waiting(stream, hearer, from, limit).await
     }
+
+    async fn backlog(&self, hearers: &[&str]) -> Result<Vec<angzarr_ports::Backlog>, StoreError> {
+        let mut ex = self.conn.exec().await?;
+        ex.backlog(hearers).await
+    }
 }
 
 impl SnapshotStore for PostgresStore {

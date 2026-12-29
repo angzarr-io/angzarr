@@ -410,6 +410,10 @@ impl EventStore for Disk {
     ) -> Result<Vec<u64>, StoreError> {
         self.faulty.waiting(stream, hearer, from, limit).await
     }
+
+    async fn backlog(&self, hearers: &[&str]) -> Result<Vec<angzarr_ports::Backlog>, StoreError> {
+        self.faulty.backlog(hearers).await
+    }
 }
 
 impl PositionStore for Disk {
@@ -447,6 +451,8 @@ pub(crate) fn unreadable() -> StoreError {
 pub(crate) enum Does {
     /// What it needs is away, under this code.
     Away(&'static str),
+    /// What this event alone needs is away, under this code.
+    NeedAway(&'static str),
     /// [`Does::Away`], after so many tries of its own.
     AwayAfter(u32, &'static str),
     /// Another copy is at work, for so many milliseconds yet.
@@ -504,6 +510,8 @@ pub(crate) struct Ledger {
     /// Beside each book, whether its stream had waited.
     waited: Mutex<Vec<(Cover, bool)>>,
     held: Mutex<Vec<(Option<u64>, String, u32)>>,
+    skipped: Mutex<Vec<(Cover, u64)>>,
+    stands: Mutex<Vec<(Cover, u64, bool)>>,
     seen: Mutex<Vec<(Vec<u8>, Seen)>>,
     script: Mutex<BTreeMap<Vec<u8>, VecDeque<Does>>>,
     paused: Mutex<BTreeSet<Vec<u8>>>,
@@ -542,6 +550,8 @@ impl Ledger {
             traces: Mutex::default(),
             waited: Mutex::default(),
             held: Mutex::default(),
+            skipped: Mutex::default(),
+            stands: Mutex::default(),
             seen: Mutex::default(),
             script: Mutex::default(),
             paused: Mutex::default(),
@@ -620,6 +630,21 @@ impl Ledger {
         locked(&self.held).clone()
     }
 
+    /// The events of the ledger of `root` that it was told of as brought for nothing.
+    pub(crate) fn skipped(&self, root: u8) -> Vec<u64> {
+        let skipped = locked(&self.skipped);
+        let of = skipped.iter().filter(|(stream, _)| *stream == ledger(root));
+        of.map(|(_, sequence)| *sequence).collect()
+    }
+
+    /// The last that it was told of where it stands on the ledger of `root`, and whether
+    /// an event waits there.
+    pub(crate) fn stands(&self, root: u8) -> Option<(u64, bool)> {
+        let stands = locked(&self.stands);
+        let mut of = stands.iter().filter(|(of, ..)| *of == ledger(root));
+        of.next_back().map(|(_, next, waits)| (*next, *waits))
+    }
+
     /// This happened to `stream` now.
     pub(crate) fn sees(&self, stream: &Cover, seen: Seen) {
         locked(&self.seen).push((root_of(stream), seen));
@@ -660,6 +685,7 @@ impl Ledger {
             Some(Does::StopsAt(next)) => self.handled(book, next).await,
             Some(Does::Claims(next)) => Handled::To { next, answer: next },
             Some(Does::Away(code)) => Handled::Away(failure(code), 1),
+            Some(Does::NeedAway(code)) => Handled::NeedAway(failure(code), 1),
             Some(Does::AwayAfter(tries, code)) => Handled::Away(failure(code), tries),
             Some(Does::Elsewhere(left)) => {
                 let left = SignedDuration::from_millis(left);
@@ -806,7 +832,7 @@ impl Handler for Ledger {
             let seen = match &how {
                 Handled::To { next, .. } => Seen::Handled(*next),
                 Handled::Moved => Seen::Refused,
-                Handled::Away(..) | Handled::Elsewhere(..) => Seen::Away,
+                Handled::Away(..) | Handled::NeedAway(..) | Handled::Elsewhere(..) => Seen::Away,
                 Handled::Stopped(_) => Seen::GaveUp,
             };
             self.sees(&stream, seen);
@@ -816,6 +842,15 @@ impl Handler for Ledger {
 
     fn held(&self, _: &StreamKey, next: Option<u64>, error: &CodedError, failures: u32) {
         locked(&self.held).push((next, error.key.clone(), failures));
+    }
+
+    fn stands(&self, stream: &StreamKey, next: u64, waits: bool) {
+        locked(&self.stands).push((stream.cover().clone(), next, waits));
+    }
+
+    fn skipped(&self, stream: &StreamKey, sequences: &[u64]) {
+        let of = |sequence: &u64| (stream.cover().clone(), *sequence);
+        locked(&self.skipped).extend(sequences.iter().map(of));
     }
 
     fn coded(&self, error: &StoreError) -> CodedError {

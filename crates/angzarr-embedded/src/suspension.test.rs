@@ -170,6 +170,7 @@ impl Alerts {
                     alerts.1 += usize::from(failed.outcome == Outcome::DeadLettered);
                 }
                 Report::Disconnected { .. } => panic!("it has no connection"),
+                Report::Released { .. } => {}
             }
         })
     }

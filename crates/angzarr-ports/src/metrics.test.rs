@@ -124,17 +124,90 @@ fn a_recorder_keeps_durations_and_suspensions() {
     assert_eq!(recorder.measures(), expected);
 }
 
+/// Why (MANAGE-MEASURE-004): a test tells what cost nothing from work thrown away.
+#[test]
+fn a_recorder_adds_up_the_events_that_came_twice_by_what_became_of_them() {
+    let recorder = Recorder::new();
+    recorder.duplicates("a", SKIPPED, 2);
+    recorder.duplicates("a", DISCARDED, 1);
+    recorder.duplicates("b", SKIPPED, 4);
+    recorder.duplicates("a", SKIPPED, 1);
+    assert_eq!(recorder.came_twice("a", "skipped"), 3);
+    assert_eq!(recorder.came_twice("a", "discarded"), 1);
+    assert_eq!(recorder.came_twice("b", "discarded"), 0);
+}
+
+/// A runtime's handlers, saying what a test has them say; counts how often it is asked.
+#[derive(Default)]
+struct Says {
+    waits: Mutex<Vec<OutboxWait>>,
+    asked: std::sync::atomic::AtomicU32,
+}
+
+impl Says {
+    fn of(waits: Vec<OutboxWait>) -> Arc<Says> {
+        Arc::new(Says {
+            waits: Mutex::new(waits),
+            ..Says::default()
+        })
+    }
+
+    /// How often it was asked since this was last read.
+    fn asked(&self) -> u32 {
+        self.asked.swap(0, std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+impl OutboxWaits for Says {
+    fn now(&self) -> Vec<OutboxWait> {
+        (self.asked).fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.waits.lock().unwrap().clone()
+    }
+}
+
+/// `entries` that wait for `handler`, `minutes` old, and `dead` dead letters, an hour older.
+fn owes(handler: &str, (entries, minutes): (u64, u64), dead: u64) -> OutboxWait {
+    OutboxWait {
+        handler: handler.to_string(),
+        entries,
+        oldest_age: Duration::from_secs(minutes * 60),
+        dead_letters: dead,
+        oldest_dead_letter_age: Duration::from_secs((minutes + 60) * 60),
+    }
+}
+
+/// Why (MANAGE-MEASURE-003, C-2486): a test collects as a platform does, by asking; and a
+/// runtime that is gone is asked no more, for the measures hold on to none.
+#[test]
+fn a_recorder_collects_what_waits_of_every_runtime_that_is_there() {
+    let recorder = Recorder::new();
+    let one = Says::of(vec![owes("a", (3, 2), 0)]);
+    let two = Says::of(vec![owes("b", (0, 0), 1)]);
+    for says in [&one, &two] {
+        let says: Arc<dyn OutboxWaits> = says.clone();
+        recorder.outbox(&says);
+        Unmeasured.outbox(&says);
+    }
+    assert_eq!((one.asked(), two.asked()), (0, 0), "not by itself");
+    let both = [owes("a", (3, 2), 0), owes("b", (0, 0), 1)];
+    assert_eq!(recorder.waits(), both);
+    drop(one);
+    assert_eq!(recorder.waits(), both[1..]);
+}
+
 #[cfg(feature = "opentelemetry")]
 mod opentelemetry_api {
     use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
     use opentelemetry::metrics::{
-        Counter, Gauge, Histogram, HistogramBuilder, InstrumentBuilder, InstrumentProvider, Meter,
-        MeterProvider, SyncInstrument,
+        AsyncInstrument, AsyncInstrumentBuilder, Callback, Counter, Gauge, Histogram,
+        HistogramBuilder, InstrumentBuilder, InstrumentProvider, Meter, MeterProvider,
+        ObservableGauge, SyncInstrument,
     };
     use opentelemetry::{InstrumentationScope, KeyValue};
 
     use super::super::*;
+    use super::{owes, Says};
 
     /// One measurement an instrument took: its instrument's name, the
     /// value and the attributes, as text.
@@ -146,6 +219,18 @@ mod opentelemetry_api {
     struct Taking {
         taken: Arc<Mutex<Vec<Taken>>>,
         scopes: Arc<Mutex<Vec<String>>>,
+        /// What a collection calls: each gauge's name and unit, and its callbacks.
+        counts: Arc<Mutex<Vec<Observed<u64>>>>,
+        ages: Arc<Mutex<Vec<Observed<f64>>>>,
+    }
+
+    /// An observable gauge: its name, its unit and what it calls.
+    type Observed<T> = (String, String, Vec<Callback<T>>);
+
+    /// `builder`'s gauge, as a collection calls it.
+    fn observed<I, T>(builder: AsyncInstrumentBuilder<'_, I, T>) -> Observed<T> {
+        let unit = builder.unit.expect("it has a unit").into_owned();
+        (builder.name.into_owned(), unit, builder.callbacks)
     }
 
     struct Instrument {
@@ -171,7 +256,35 @@ mod opentelemetry_api {
         }
     }
 
+    /// What a gauge says as it is called back, kept as what is measured is.
+    impl AsyncInstrument<u64> for Instrument {
+        fn observe(&self, measurement: u64, attributes: &[KeyValue]) {
+            SyncInstrument::<u64>::measure(self, measurement, attributes);
+        }
+    }
+
+    impl AsyncInstrument<f64> for Instrument {
+        fn observe(&self, seconds: f64, attributes: &[KeyValue]) {
+            SyncInstrument::<f64>::measure(self, seconds, attributes);
+        }
+    }
+
     impl Taking {
+        /// One collection, as an SDK makes it: each gauge's callbacks, one after the
+        /// other; what they said, and nothing of what came before.
+        fn collected(&self) -> Vec<Taken> {
+            self.taken.lock().unwrap().clear();
+            for (name, _, callbacks) in &*self.counts.lock().unwrap() {
+                let instrument = self.instrument(name);
+                callbacks.iter().for_each(|call| call(&*instrument));
+            }
+            for (name, _, callbacks) in &*self.ages.lock().unwrap() {
+                let instrument = self.instrument(name);
+                callbacks.iter().for_each(|call| call(&*instrument));
+            }
+            self.taken()
+        }
+
         fn instrument(&self, name: &str) -> Arc<Instrument> {
             Arc::new(Instrument {
                 name: name.to_string(),
@@ -202,6 +315,22 @@ mod opentelemetry_api {
 
         fn u64_gauge(&self, builder: InstrumentBuilder<'_, Gauge<u64>>) -> Gauge<u64> {
             Gauge::new(self.instrument(&builder.name))
+        }
+
+        fn u64_observable_gauge(
+            &self,
+            builder: AsyncInstrumentBuilder<'_, ObservableGauge<u64>, u64>,
+        ) -> ObservableGauge<u64> {
+            self.counts.lock().unwrap().push(observed(builder));
+            ObservableGauge::new()
+        }
+
+        fn f64_observable_gauge(
+            &self,
+            builder: AsyncInstrumentBuilder<'_, ObservableGauge<f64>, f64>,
+        ) -> ObservableGauge<f64> {
+            self.ages.lock().unwrap().push(observed(builder));
+            ObservableGauge::new()
         }
     }
 
@@ -387,7 +516,7 @@ mod opentelemetry_api {
         assert_eq!(names, ["angzarr.refusals"]);
     }
 
-    /// Why (MANAGE-MEASURE-001 and -002, ruling 625): an operator's alert on what grew
+    /// Why (MANAGE-MEASURE-001, -002 and -004, ruling 625): an operator's alert on what grew
     /// slow, or on a handler that nobody has resumed, names the measure and its
     /// attributes. No root or id is among them: each would be a series of its own.
     #[test]
@@ -398,6 +527,7 @@ mod opentelemetry_api {
             metrics.event_took("stock-levels", "handled", took);
             metrics.suspended("stock-levels", true);
             metrics.suspended("stock-levels", false);
+            metrics.duplicates("stock-levels", SKIPPED, 2);
         };
         let named = |name: &str, value, with: &[(&str, &str)]| {
             let with = with.iter().map(|(key, value)| pair(key, value));
@@ -421,6 +551,11 @@ mod opentelemetry_api {
             ),
             named("angzarr.handler.suspended", 1, &[handler]),
             named("angzarr.handler.suspended", 0, &[handler]),
+            named(
+                "angzarr.event.duplicates",
+                2,
+                &[handler, ("outcome", "skipped")],
+            ),
         ];
         let taking = Taking::default();
         measured(&OpenTelemetry::of(&taking));
@@ -432,5 +567,101 @@ mod opentelemetry_api {
         measured(&GlobalOpenTelemetry);
         assert_eq!(global.taken(), expected);
         measured(&Unmeasured);
+    }
+
+    /// What a collection says of `waits`.
+    fn reported(waits: &[OutboxWait]) -> Vec<Taken> {
+        type Value = fn(&OutboxWait) -> u64;
+        let gauges: [(&str, Value); 4] = [
+            ("angzarr.outbox.entries", |one| one.entries),
+            ("angzarr.dead_letters.entries", |one| one.dead_letters),
+            ("angzarr.outbox.oldest_age", |one| {
+                one.oldest_age.as_millis() as u64
+            }),
+            ("angzarr.dead_letters.oldest_age", |one| {
+                one.oldest_dead_letter_age.as_millis() as u64
+            }),
+        ];
+        let named = |(name, of): (&str, Value)| {
+            let named = |one| {
+                (
+                    name.to_string(),
+                    of(one),
+                    vec![pair("handler", &one.handler)],
+                )
+            };
+            waits.iter().map(named).collect::<Vec<_>>()
+        };
+        gauges.into_iter().flat_map(named).collect()
+    }
+
+    /// Why (MANAGE-MEASURE-003, C-2483): an operator's alarm names the measure, its unit
+    /// and the handler. A count and an age of two reads would contradict each other, and
+    /// four reads cost four; numbers kept from one collection to the next would stand still.
+    #[test]
+    fn a_collection_asks_once_and_reports_under_the_documented_names() {
+        let taking = Taking::default();
+        let metrics = OpenTelemetry::of(&taking);
+        assert_eq!(taking.collected(), [], "of nobody");
+        let says = Says::of(vec![owes("a", (3, 2), 1), owes("b", (0, 0), 0)]);
+        let waits: Arc<dyn OutboxWaits> = says.clone();
+        metrics.outbox(&waits);
+        assert_eq!(says.asked(), 0, "nobody collects");
+        let first = [owes("a", (3, 2), 1), owes("b", (0, 0), 0)];
+        assert_eq!(taking.collected(), reported(&first));
+        assert_eq!(says.asked(), 1, "once for the four of them");
+        let next = vec![owes("a", (2, 1), 2)];
+        *says.waits.lock().unwrap() = next.clone();
+        assert_eq!(taking.collected(), reported(&next));
+        assert_eq!(says.asked(), 1);
+        let units = |(name, unit): (&String, &String)| (name.clone(), unit.clone());
+        let counts = taking.counts.lock().unwrap();
+        let ages = taking.ages.lock().unwrap();
+        let counts = counts.iter().map(|(name, unit, _)| units((name, unit)));
+        let ages = ages.iter().map(|(name, unit, _)| units((name, unit)));
+        let expected = [
+            pair("angzarr.outbox.entries", "{entry}"),
+            pair("angzarr.dead_letters.entries", "{entry}"),
+            pair("angzarr.outbox.oldest_age", "s"),
+            pair("angzarr.dead_letters.oldest_age", "s"),
+        ];
+        assert_eq!(counts.chain(ages).collect::<Vec<_>>(), expected);
+    }
+
+    /// Why (MANAGE-MEASURE-003): an application with a store for each project runs a
+    /// handler over each. OpenTelemetry keeps one value for one handler, so without the
+    /// sum the last store asked would hide the others; and one that is closed is not in it.
+    #[test]
+    fn a_handler_over_several_stores_is_added_up_and_is_as_late_as_its_latest() {
+        let taking = Taking::default();
+        let metrics = OpenTelemetry::of(&taking);
+        let one = Says::of(vec![owes("a", (3, 2), 1), owes("b", (1, 1), 0)]);
+        let two = Says::of(vec![owes("a", (4, 9), 2)]);
+        for says in [&one, &two] {
+            let says: Arc<dyn OutboxWaits> = says.clone();
+            metrics.outbox(&says);
+        }
+        let both = [owes("a", (7, 9), 3), owes("b", (1, 1), 0)];
+        assert_eq!(taking.collected(), reported(&both));
+        drop(one);
+        assert_eq!(taking.collected(), reported(&[owes("a", (4, 9), 2)]));
+    }
+
+    /// Why (MANAGE-MEASURE-003): an application may set its telemetry up after angzarr has
+    /// started. The runtime hands itself over once, so what it handed over is kept for the
+    /// provider that comes later, and is reported through it from its first measure on.
+    #[test]
+    fn what_waits_is_reported_through_a_provider_installed_after_the_start() {
+        let first = Taking::default();
+        let _held = global_provider();
+        opentelemetry::global::set_meter_provider(first.clone());
+        let says = Says::of(vec![owes("a", (3, 2), 1)]);
+        let waits: Arc<dyn OutboxWaits> = says.clone();
+        GlobalOpenTelemetry.outbox(&waits);
+        assert_eq!(first.collected(), reported(&[owes("a", (3, 2), 1)]));
+        let later = Taking::default();
+        opentelemetry::global::set_meter_provider(later.clone());
+        GlobalOpenTelemetry.causation_depth("a", 1);
+        assert_eq!(later.collected(), reported(&[owes("a", (3, 2), 1)]));
     }
 }

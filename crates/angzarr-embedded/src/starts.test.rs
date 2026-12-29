@@ -781,7 +781,7 @@ async fn a_dead_letter_of_an_act_without_an_answer_is_tried_once_it_is_over() {
 /// `()` where `turned` says that another copy is at work.
 fn told_at_work(turned: &Turned) -> Option<()> {
     match turned {
-        Turned::Away(error) if error.key == AnotherAtWork.code() => Some(()),
+        Turned::NeedAway(error) if error.key == AnotherAtWork.code() => Some(()),
         _ => None,
     }
 }

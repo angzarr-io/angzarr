@@ -61,8 +61,8 @@
 //!
 //! # What waits
 //!
-//! - **What a handler needs is away** ([`Handled::Away`], and the hub's own
-//!   reads): its stream is held, the others going on, and is tried again on
+//! - **What a handler needs is away** ([`Handled::Away`], [`Handled::NeedAway`], and
+//!   the hub's own reads): its stream is held, the others going on, and is tried again on
 //!   the host's curve with no further call. Nothing is written.
 //! - **An event its handler gave up** ([`Handled::Stopped`]) has its dead letter in
 //!   the handler's own write. The stream is let go, with what waited behind the
@@ -252,13 +252,31 @@ pub trait Handler: MaybeSend + MaybeSync + 'static {
 
     /// `stream` is held for `error`: what the handler needs is away
     /// ([`Handled::Away`]), a read of the hub's own failed, or an event is
-    /// missing. `next` is where the handler stands on it, none where that is
+    /// missing. `next` is the event it is held at, none where the handler's position is
     /// what could not be read; `failures` how many attempts failed in a row
     /// before this one, and the tries of this one. Told once an attempt, an operator's
     /// ([`Hub::backfill`]) among them, for the handler's host; nothing is done
     /// here.
     fn held(&self, stream: &StreamKey, next: Option<u64>, error: &CodedError, failures: u32) {
         let _ = (stream, next, error, failures);
+    }
+
+    /// The handler's position on `stream` is `next`, as a turn read it or its step
+    /// saved it; unless `waits`, no event is there to be handled. So whoever told that
+    /// the stream is held ([`Handler::held`]) knows when it no longer waits. For the
+    /// handler's host; nothing is done here.
+    fn stands(&self, stream: &StreamKey, next: u64, waits: bool) {
+        let _ = (stream, next, waits);
+    }
+
+    /// A message of a broker's came for each of the events at `sequences` of `stream`
+    /// that needed none: the event was handled before, by this copy, another one or a
+    /// read of the store, or another message of it waited already. Nothing was done for
+    /// it. Not told of a message that the hub had asked for again, nor of one whose event
+    /// this copy was at when it came to be handled elsewhere ([`Handled::Moved`]). For the
+    /// handler's host; nothing is done here.
+    fn skipped(&self, stream: &StreamKey, sequences: &[u64]) {
+        let _ = (stream, sequences);
     }
 
     /// What waits for it since before the hub started cannot be read
@@ -298,8 +316,12 @@ pub enum Handled<A = ()> {
     /// Another copy of the handler is at work on the event, for no longer than this,
     /// if that is known (more than none). Nothing landed, and nothing failed: only
     /// whoever asked is told, with this error. The hub holds the stream as for
-    /// [`Handled::Away`], and tries again when that time is up at the latest.
+    /// [`Handled::NeedAway`], and tries again when that time is up at the latest.
     Elsewhere(CodedError, SignedDuration),
+    /// [`Handled::Away`], but only what this one event needs, such as the target of a
+    /// message it leads to: the handler can go on with other streams. Whoever asked is
+    /// told so ([`Turned::NeedAway`]); the hub makes no other difference.
+    NeedAway(CodedError, u32),
     /// The event at the handler's position is given up for now, for this: its
     /// dead letter has landed, and the position stays. It is handed again once the
     /// stream is told of again.
@@ -316,6 +338,10 @@ pub enum Turned {
     /// What the handler needs is away, for this. The stream is held, and tried
     /// again whoever asks.
     Away(CodedError),
+    /// [`Turned::Away`], but only what an event of this stream needs
+    /// ([`Handled::NeedAway`]), or another copy of the handler is at work on that
+    /// ([`Handled::Elsewhere`]): the handler can go on with others.
+    NeedAway(CodedError),
     /// The handler gave the event at its position up, for this, and its dead letter
     /// is kept.
     Stopped(CodedError),
@@ -789,6 +815,10 @@ mod events_tests;
 #[cfg(test)]
 #[path = "event_hub_feed.test.rs"]
 mod feed_tests;
+
+#[cfg(test)]
+#[path = "event_hub_twice.test.rs"]
+mod twice_tests;
 
 #[cfg(test)]
 #[path = "event_hub_copies.test.rs"]

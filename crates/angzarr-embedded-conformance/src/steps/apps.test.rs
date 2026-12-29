@@ -506,6 +506,7 @@ pub(crate) fn sends(
         root: Root::Named(root.to_string()),
         covering: None,
         holding: Vec::new(),
+        only: Vec::new(),
         deleting: None,
     }
 }

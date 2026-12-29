@@ -33,6 +33,7 @@ fn away(after: Duration) -> Ended {
     Ended::Away {
         at: Some(0),
         after: TimeLimit::from(after).into(),
+        alone: false,
         error,
     }
 }
@@ -53,9 +54,9 @@ fn a_position_answers_the_messages_it_passed() {
     came(&mut roots, 1, 'a');
     came(&mut roots, 3, 'b');
     roots.begin(&key(1));
-    assert_eq!(roots.end(&key(1), &at(1), NOW, LATER), ['a']);
+    assert_eq!(roots.end(&key(1), &at(1), NOW, LATER).answered, ['a']);
     roots.begin(&key(1));
-    assert_eq!(roots.end(&key(1), &at(3), NOW, LATER), ['b']);
+    assert_eq!(roots.end(&key(1), &at(3), NOW, LATER).answered, ['b']);
 }
 
 /// Why: a turn that handled nothing sends every message back, those that came
@@ -68,7 +69,7 @@ fn a_turn_that_handled_nothing_keeps_no_message() {
         came(&mut roots, 9, 'a');
         roots.begin(&key(1));
         came(&mut roots, 11, 'b');
-        assert_eq!(roots.end(&key(1), &ended, NOW, LATER), ['a', 'b']);
+        assert_eq!(roots.end(&key(1), &ended, NOW, LATER).answered, ['a', 'b']);
         assert!(roots.roots.is_empty());
     }
 }
@@ -83,9 +84,9 @@ fn a_position_answers_what_came_during_its_turn_too() {
     roots.begin(&key(1));
     came(&mut roots, 1, 'b');
     came(&mut roots, 2, 'c');
-    assert_eq!(roots.end(&key(1), &at(1), NOW, LATER), ['a', 'b']);
+    assert_eq!(roots.end(&key(1), &at(1), NOW, LATER).answered, ['a', 'b']);
     roots.begin(&key(1));
-    assert_eq!(roots.end(&key(1), &at(2), NOW, LATER), ['c']);
+    assert_eq!(roots.end(&key(1), &at(2), NOW, LATER).answered, ['c']);
 }
 
 /// Why: an event can be on the broker twice, and each of the two messages holds a place
@@ -99,7 +100,10 @@ fn each_message_that_came_for_an_event_is_answered() {
     came(&mut roots, 1, 'b');
     came(&mut roots, 1, 'c');
     let stopped = stopped();
-    assert_eq!(roots.end(&key(1), &stopped, NOW, LATER), ['a', 'b', 'c']);
+    assert_eq!(
+        roots.end(&key(1), &stopped, NOW, LATER).answered,
+        ['a', 'b', 'c']
+    );
     assert!(roots.roots.is_empty());
 }
 
@@ -115,7 +119,10 @@ fn a_turn_that_did_not_end_leaves_its_messages() {
     roots.dropped(&key(1));
     roots.begin(&key(1));
     let stopped = stopped();
-    assert_eq!(roots.end(&key(1), &stopped, NOW, LATER), ['a', 'b']);
+    assert_eq!(
+        roots.end(&key(1), &stopped, NOW, LATER).answered,
+        ['a', 'b']
+    );
     roots.begin(&key(1));
     roots.dropped(&key(1));
     assert!(roots.roots.is_empty(), "nothing is kept of it");
@@ -169,7 +176,7 @@ fn events_wait_in_order_in_one_entry_and_leave_nothing() {
     assert_eq!(roots.waiting(&key(1), 10), None);
     assert_eq!(roots.kept, 0);
     roots.begin(&key(1));
-    assert!(roots.end(&key(1), &at(10), NOW, LATER).is_empty());
+    assert!(roots.end(&key(1), &at(10), NOW, LATER).answered.is_empty());
     assert!(roots.roots.is_empty());
 }
 
@@ -246,7 +253,7 @@ fn events_past_the_byte_limit_are_not_kept() {
     roots.came(&key(2), 1, 'a');
     assert_eq!(roots.waiting(&key(1), 0), Some(0), "told of twice, once");
     assert_eq!(roots.waiting(&key(2), 0), None, "no room beside it");
-    assert_eq!(roots.end(&key(2), &at(1), NOW, LATER), ['a']);
+    assert_eq!(roots.end(&key(2), &at(1), NOW, LATER).answered, ['a']);
     roots.waiting(&key(1), 1);
     roots.told(&key(3), &large(3));
     assert_eq!(roots.waiting(&key(3), 0), Some(0));
@@ -389,6 +396,6 @@ fn a_pause_that_nobody_asks_for_is_forgotten() {
 fn what_a_broker_brought_is_not_remembered_as_handed() {
     let mut roots = Roots::new();
     came(&mut roots, 1, 'a');
-    assert!(roots.handing(&key(1), 0..1));
+    assert!(roots.handing(&key(1), 0, 0..1));
     assert!(roots.handed.is_empty());
 }

@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use angzarr_bus::{Outcome, Report};
 use angzarr_ports::faulty::FaultyStore;
-use angzarr_ports::metrics::Recorder;
+use angzarr_ports::metrics::{OutboxWait, Recorder};
 use angzarr_ports::{BoxFuture, EventStore as _};
 use coded_diagnostic::Diagnostic;
 
@@ -198,6 +198,31 @@ async fn an_outage_is_waited_out_told_and_leaves_no_dead_letter() {
         measured.publish_failures("account", BrokerDown::CODE),
         3 * 5
     );
+}
+
+/// Why: other programs miss what waits for the broker, and nothing in this one shows it. The
+/// outbox's measures tell of it as of one more handler, so an operator sees an outage there
+/// without a further measure to look at.
+// @spec MANAGE-MEASURE-003
+#[tokio::test(start_paused = true)]
+async fn what_waits_for_the_broker_is_measured_under_the_publishers_name() {
+    let (broker, measured) = (Broker::refusing(usize::MAX), Arc::new(Recorder::new()));
+    let world = publishing(&broker, |settings| settings.metrics(measured.clone()));
+    let handlers = world.running().await;
+    let waiting = async || {
+        measured.waits();
+        tokio::time::sleep(Duration::from_nanos(1)).await;
+        let waits = measured.waits().into_iter();
+        let count = |one: OutboxWait| (one.handler, one.entries, one.dead_letters);
+        waits.map(count).collect::<Vec<_>>()
+    };
+    world.commit(1).await;
+    world.commit(2).await;
+    assert_eq!(waiting().await, [(PUBLISHER.to_string(), 2, 0)]);
+
+    broker.0.lock().unwrap().refuses = 0;
+    handlers.quiet().await;
+    assert_eq!(waiting().await, [(PUBLISHER.to_string(), 0, 0)]);
 }
 
 /// Why (C-2479): what is wrong with one event for the broker is not wrong with the next,

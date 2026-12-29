@@ -32,7 +32,6 @@ use std::time::Duration;
 
 use angzarr_ports::trace::Causes;
 use angzarr_ports::{tombstone, Touched};
-use angzarr_proto::time::TimeLimit;
 use angzarr_proto::v1::EventPage;
 
 use super::reader::Ended;
@@ -81,11 +80,39 @@ impl Pause {
     }
 }
 
+/// The messages of one event that wait for their answer: more than one of an event that is
+/// on the broker twice, or whose message was brought again.
+struct Messages<T> {
+    tickets: Vec<T>,
+    /// They are none too many, whatever becomes of the event: the handler was handed that
+    /// while they waited, or this copy had asked for one again.
+    needed: bool,
+}
+
+impl<T> Default for Messages<T> {
+    fn default() -> Self {
+        Messages {
+            tickets: Vec::new(),
+            needed: false,
+        }
+    }
+}
+
+/// What a turn's end says of the messages that it settles.
+#[derive(Debug, PartialEq)]
+pub(super) struct Settled<T> {
+    /// The tickets to answer now.
+    pub(super) answered: Vec<T>,
+    /// The events, by sequence, of those that were not needed ([`Handler::skipped`]).
+    ///
+    /// [`Handler::skipped`]: super::Handler::skipped
+    pub(super) skipped: Vec<u64>,
+}
+
 /// One stream.
 struct Root<T> {
-    /// The tickets of the messages not answered, by the head they told of: more than one
-    /// of an event that is on the broker twice, or whose message was brought again.
-    tickets: BTreeMap<u64, Vec<T>>,
+    /// The messages not answered, by the head they told of.
+    tickets: BTreeMap<u64, Messages<T>>,
     /// The events that came and that the position, as it was last read, is not
     /// past, by sequence.
     pages: BTreeMap<u64, Arc<EventPage>>,
@@ -122,6 +149,11 @@ pub(super) struct Roots<T> {
     handed: HashMap<StreamKey, u64>,
     /// Each stream that waits for its next try, or was let go further than it has come.
     pauses: HashMap<StreamKey, Pause>,
+    /// The heads of the messages that were given back, each with how many there were and
+    /// until when they are remembered: a broker brings them about when it was asked to, and
+    /// what came of their events meanwhile makes them no messages too many. One that comes
+    /// later is taken for one.
+    given_back: HashMap<StreamKey, BTreeMap<u64, (usize, Duration)>>,
     /// A broker brings the events ([`Roots::is_a_brokers`]).
     brokered: bool,
     /// None is taken of the broker any more ([`Roots::leave`]): the streams whose
@@ -136,6 +168,7 @@ impl<T> Roots<T> {
             kept: 0,
             handed: HashMap::new(),
             pauses: HashMap::new(),
+            given_back: HashMap::new(),
             brokered: false,
             left: None,
         }
@@ -235,8 +268,19 @@ impl<T> Roots<T> {
     /// is remembered for as long as it is not past them, though nothing else is kept of
     /// the stream: they may come again from anywhere. So it is one number for each
     /// stream that holds it up, a dead letter's among them.
-    pub(super) fn handing(&mut self, stream: &StreamKey, events: Range<u64>) -> bool {
+    ///
+    /// What messages wait for these, or for an event since `position` that a purge deleted
+    /// before them, are needed ones.
+    pub(super) fn handing(
+        &mut self,
+        stream: &StreamKey,
+        position: u64,
+        events: Range<u64>,
+    ) -> bool {
         if self.brokered {
+            let heads = position.saturating_add(1)..=events.end;
+            let tickets = self.root(stream).tickets.range_mut(heads);
+            tickets.for_each(|(_, waits)| waits.needed = true);
             return true;
         }
         let handed = self.handed.entry(stream.clone()).or_default();
@@ -289,14 +333,48 @@ impl<T> Roots<T> {
     }
 
     /// A broker's message came: `stream` has events up to `head`. Its `ticket` is
-    /// kept beside any that came before it for the same event.
-    pub(super) fn came(&mut self, stream: &StreamKey, head: u64, ticket: T) {
+    /// kept beside any that came before it for the same event: whether that is one message
+    /// too many, for it was not asked for again.
+    pub(super) fn came(&mut self, stream: &StreamKey, head: u64, ticket: T) -> bool {
         self.is_a_brokers();
-        self.root(stream)
-            .tickets
-            .entry(head)
-            .or_default()
-            .push(ticket);
+        let asked_for = self.is_back(stream, head);
+        let waits = self.root(stream).tickets.entry(head).or_default();
+        let is_another = !waits.tickets.is_empty();
+        waits.tickets.push(ticket);
+        waits.needed |= asked_for;
+        is_another && !asked_for
+    }
+
+    /// One message of `stream` that told of `head` is given back, and remembered `until`
+    /// then.
+    pub(super) fn gives_back(&mut self, stream: &StreamKey, head: u64, until: Duration) {
+        let given_back = self.given_back.entry(stream.clone()).or_default();
+        let (messages, last) = given_back.entry(head).or_default();
+        (*messages, *last) = (*messages + 1, until);
+    }
+
+    /// Whether a message of `stream` that told of `head` was given back, which it is no
+    /// more.
+    pub(super) fn is_back(&mut self, stream: &StreamKey, head: u64) -> bool {
+        let Some(heads) = self.given_back.get_mut(stream) else {
+            return false;
+        };
+        let Some((messages, _)) = heads.get_mut(&head) else {
+            return false;
+        };
+        *messages -= 1;
+        if *messages == 0 {
+            heads.remove(&head);
+        }
+        true
+    }
+
+    /// Forgets what was given back and has not come by `now`.
+    fn forgets(&mut self, now: Duration) {
+        self.given_back.retain(|_, heads| {
+            heads.retain(|_, (_, until)| *until > now);
+            !heads.is_empty()
+        });
     }
 
     /// This copy takes no message any more, and begins with none that waits: the
@@ -335,7 +413,7 @@ impl<T> Roots<T> {
         root.causes = Causes::default();
         let tickets = std::mem::take(&mut root.tickets);
         self.settle(stream);
-        tickets.into_values().flatten().collect()
+        tickets.into_values().flat_map(|one| one.tickets).collect()
     }
 
     /// Whether a broker's message of `stream`, which has events up to `head`, is given
@@ -368,10 +446,7 @@ impl<T> Roots<T> {
                 let head = head.max(let_go.end);
                 Some(waits(head, Some(let_go.start), later, false))
             }
-            Ended::Away { at, after, .. } => {
-                let after = TimeLimit::from(*after).into();
-                Some(waits(head, *at, after, true))
-            }
+            Ended::Away { at, .. } => Some(waits(head, *at, how.again_after(later), true)),
             Ended::Paused { .. } => before,
             Ended::At { next, .. } => before.and_then(|pause| pause.gone_on(*next, now)),
         };
@@ -397,16 +472,17 @@ impl<T> Roots<T> {
     }
 
     /// The turn on `stream` ended so at `now`, and if it stopped, its next try is
-    /// `later`. The tickets to answer now. What no later turn is to give is dropped: a
-    /// stream at rest may never have another.
+    /// `later`. What of its messages is settled. What no later turn is to give is dropped:
+    /// a stream at rest may never have another.
     pub(super) fn end(
         &mut self,
         stream: &StreamKey,
         how: &Ended,
         now: Duration,
         later: Duration,
-    ) -> Vec<T> {
+    ) -> Settled<T> {
         if self.brokered {
+            self.forgets(now);
             self.rests(stream, how, now, later);
         }
         if let Ended::At { next, .. } = how {
@@ -422,9 +498,25 @@ impl<T> Roots<T> {
             Ended::At { next, .. } => root.tickets.split_off(&(next + 1)),
             Ended::Stopped { .. } | Ended::Paused { .. } | Ended::Away { .. } => BTreeMap::new(),
         };
-        let answered = std::mem::replace(&mut root.tickets, waiting);
+        let settled = std::mem::replace(&mut root.tickets, waiting);
         self.dropped(stream);
-        answered.into_values().flatten().collect()
+        let skipped = match how {
+            Ended::At { .. } => (settled.iter())
+                .filter(|(_, message)| !message.needed)
+                .map(|(head, _)| head.saturating_sub(1))
+                .collect(),
+            _ => {
+                let until = now
+                    .saturating_add(how.again_after(later))
+                    .saturating_add(later);
+                let each = (settled.iter())
+                    .flat_map(|(head, one)| std::iter::repeat_n(*head, one.tickets.len()));
+                each.for_each(|head| self.gives_back(stream, head, until));
+                Vec::new()
+            }
+        };
+        let answered = settled.into_values().flat_map(|one| one.tickets).collect();
+        Settled { answered, skipped }
     }
 
     /// The turn on `stream` did not end: nobody knows what it did, and every

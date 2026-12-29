@@ -295,6 +295,28 @@ fn a_stream_held_by_a_call_is_owed_all_it_asked_for() {
     assert_eq!(world.disk.position(1), 3);
 }
 
+/// Why (C-2482): who asks for many streams goes on past one that waits for what it
+/// alone needs, and stops where nothing can be handled. The hub holds the one as the
+/// other, and says which it was.
+// @spec BUS-AWAY-001
+#[test]
+fn a_call_is_told_whether_only_its_own_stream_waits() {
+    let mut world = World::new();
+    world.disk.commit(1, 1);
+    let hub = world.start(1);
+    world.ledger.next_on(1, Does::NeedAway("target-away"));
+    let failed = call(&world, &hub, 1, 1);
+    world.run();
+    let turned = answer(&failed).turned;
+    assert_eq!(turned, Turned::NeedAway(failure("target-away")));
+    let held = (Some(0), "target-away".to_string(), 1);
+    assert_eq!(world.ledger.held(), [held]);
+
+    world.pass(Duration::from_secs(1));
+
+    assert_eq!(world.disk.position(1), 1, "with no further call");
+}
+
 /// Why: the same, where it is the handler's position that cannot be read.
 #[test]
 fn a_stream_whose_position_a_call_cannot_read_is_owed_all_it_asked_for() {

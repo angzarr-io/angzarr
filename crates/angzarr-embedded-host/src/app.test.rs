@@ -1832,6 +1832,13 @@ mod wedge {
         ) -> Result<Vec<u64>, StoreError> {
             self.store.waiting(stream, hearer, from, limit).await
         }
+
+        async fn backlog(
+            &self,
+            hearers: &[&str],
+        ) -> Result<Vec<angzarr_embedded::angzarr_ports::Backlog>, StoreError> {
+            self.store.backlog(hearers).await
+        }
     }
 
     impl SnapshotStore for Locked {

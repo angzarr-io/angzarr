@@ -200,6 +200,13 @@ async fn an_event_read_head_is_the_stores_own_head() {
         ) -> Result<Vec<u64>, StoreError> {
             self.0.waiting(stream, hearer, from, limit).await
         }
+
+        async fn backlog(
+            &self,
+            hearers: &[&str],
+        ) -> Result<Vec<angzarr_ports::Backlog>, StoreError> {
+            self.0.backlog(hearers).await
+        }
     }
     let marked = Marked(MemoryStore::new());
     let head = EventRead::head(&marked, main_stream("account", 1))

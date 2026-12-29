@@ -408,9 +408,9 @@ async fn a_command_that_ends_its_target_each_time_is_given_up_after_three_tries(
 }
 
 /// Why: an operator who puts an event back, or brings a stream up to date, while the
-/// target of its message is away is told what is away, as where the handler's own logic
-/// is, and not that the event failed again. The dead letter stands as it was, for the
-/// next call.
+/// target of its message is away is told so, and not that the event failed again: of
+/// the stream, as its outcome. Where the handler's own logic is away no stream could go
+/// on, and the call fails. The dead letter stands as it was, for the next call.
 // @spec BUS-AWAY-001
 #[tokio::test(start_paused = true)]
 async fn a_put_back_and_a_backfill_say_that_the_target_is_away() {
@@ -440,8 +440,11 @@ async fn a_put_back_and_a_backfill_say_that_the_target_is_away() {
         };
         let told = back().await.expect_err("not handled");
         assert_eq!(told.key, UNAVAILABLE, "of a target: {targets}");
-        let ended = world.catches_up(1).await.expect_err("not handled");
-        assert!(ended.to_string().contains(UNAVAILABLE), "{ended}");
+        match (targets, world.catches_up(1).await) {
+            (true, Ok(ended)) => assert_eq!(ended, CatchUpOutcome::Away),
+            (false, Err(ended)) => assert!(ended.to_string().contains(UNAVAILABLE), "{ended}"),
+            (_, ended) => panic!("of a target: {targets}, {ended:?}"),
+        }
         assert_eq!(world.letter(), letter, "of a target: {targets}");
         assert_eq!(world.stands_at(1), 0, "of a target: {targets}");
 
@@ -501,7 +504,7 @@ async fn a_catch_up_tries_a_held_stream_at_once_and_ends_its_hold() {
 
 /// Why: one call for a target that many streams wait for sends each of their
 /// messages once and ends, and an event of another stream is handed meanwhile. While
-/// the target is still away the call ends with the first try, and says so.
+/// the target is still away each is told so, and tried no second time.
 // @spec BUS-AWAY-001
 #[tokio::test(start_paused = true)]
 async fn a_catch_up_of_many_held_streams_tries_each_once_and_holds_up_no_other() {
@@ -516,9 +519,14 @@ async fn a_catch_up_of_many_held_streams_tries_each_once_and_holds_up_no_other()
     let before = reached(&world);
     (1..=WAITING).for_each(|n| (world.desk).answers(&cover("stock", n.into()), [Does::Away]));
     let caught = world.kernel.catch_up(&*world.store, POLICY, behind());
-    let away = crate::testing::to_end(caught).await.expect_err("away");
-    assert!(away.to_string().contains("ANGZARR_REASON"), "{away}");
-    assert_eq!(reached(&world), before + 1, "one try, and no more");
+    let away = crate::testing::to_end(caught)
+        .await
+        .expect("each is told of");
+    assert_eq!(away.len(), WAITING as usize);
+    let is_away = |one: &distributed::StreamCatchUp| one.outcome() == CatchUpOutcome::Away;
+    assert!(away.iter().all(is_away), "{away:?}");
+    let once = before + WAITING as usize;
+    assert_eq!(reached(&world), once, "one try each, and no more");
 
     (1..=WAITING).for_each(|n| world.desk.answers(&cover("stock", n.into()), []));
     let caught = world.kernel.catch_up(&*world.store, POLICY, behind());
@@ -536,8 +544,64 @@ async fn a_catch_up_of_many_held_streams_tries_each_once_and_holds_up_no_other()
     assert_eq!(ended, WAITING);
     assert!(since.elapsed() < 3 * MOMENT, "{:?}", since.elapsed());
     tokio::time::sleep(HOUR).await;
-    assert_eq!(reached(&world), before + 1 + WAITING as usize, "each once");
+    assert_eq!(reached(&world), once + WAITING as usize, "each once");
     assert_eq!(world.recorded("stock", 1), [10]);
+    live.crash().await;
+}
+
+/// Why (C-2482): one target that is down would hide from the operator, for as long as it
+/// is, that the streams behind the first one that needs it could go on. Each says how it
+/// ended, the one that waits before its event, and is tried again whenever asked.
+// @spec MANAGE-BACKFILL-001
+#[tokio::test(start_paused = true)]
+async fn a_catch_up_goes_on_past_a_stream_whose_target_is_away() {
+    let to = |value, _: &crate::v1::Cover| match value {
+        20 => vec![does("stock", 2, value)],
+        value => vec![does("stock", 1, value)],
+    };
+    let world = World::usual([Rule::new((POLICY, "order"), to)]);
+    world.desk.answers(&cover("stock", 1), [Does::Away; 10_000]);
+    // Held as the others when the call comes, and its target back by then.
+    (world.desk).answers(&cover("stock", 2), [Does::Away; 10_000]);
+    for (n, value) in [(1, 10), (2, 20), (3, 30)] {
+        world.records("order", n, value).await;
+    }
+    let live = world.started().await;
+    tokio::time::sleep(HOUR).await;
+    world.desk.answers(&cover("stock", 2), []);
+    let behind = async || {
+        let scope = crate::toys::Scope::Behind(distributed::CatchUpBehind { aggregate: None });
+        let caught = world.kernel.catch_up(&*world.store, POLICY, scope);
+        let caught = crate::testing::to_end(caught).await.expect("each ended");
+        let ends = caught.into_iter().map(|one| {
+            assert_eq!(one.dead_lettered, 0, "{one:?}");
+            // What is away: its operator would else have to look for the alert.
+            let away = one.outcome() == CatchUpOutcome::Away;
+            assert_eq!(one.reason.is_some(), away, "{one:?}");
+            let position = one.position.expect("where it stands");
+            let ended = (one.outcome(), position, (one.done, one.total));
+            (one.cover.expect("its stream"), ended)
+        });
+        ends.collect::<Vec<_>>()
+    };
+    let order = |n| cover("order", n);
+    let before = (CatchUpOutcome::Away, crate::v1::Sequence::at(0));
+    let past = (CatchUpOutcome::CaughtUp, crate::v1::Sequence::at(1));
+    let ended = |(outcome, position), of| (outcome, position, of);
+    let all = [
+        (order(1), ended(before, (1, 3))),
+        (order(2), ended(past, (2, 3))),
+        (order(3), ended(before, (3, 3))),
+    ];
+    assert_eq!(behind().await, all);
+    assert_eq!(world.letters(), []);
+
+    world.desk.answers(&cover("stock", 1), []);
+    let left = [
+        (order(1), ended(past, (1, 2))),
+        (order(3), ended(past, (2, 2))),
+    ];
+    assert_eq!(behind().await, left);
     live.crash().await;
 }
 

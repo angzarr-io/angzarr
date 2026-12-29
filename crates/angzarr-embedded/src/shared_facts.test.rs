@@ -376,9 +376,10 @@ async fn a_shared_fact_waits_for_the_upcaster_of_its_aggregate() {
 /// The first order's event is held for the shelf's upcaster: the stock has its
 /// fact, and nobody is told that the shelf's is lost.
 async fn waits(world: &World, logged: &crate::testing::Logged) {
-    let away = world.catches_up(1).await.expect_err("the upcaster is away");
+    assert_eq!(world.caught_up(1).await, CatchUpOutcome::Away);
+    let away = world.reports.failed().pop().expect("the host is told");
     let reason = AngzarrReason::UpcasterUnavailable.as_str_name();
-    assert_eq!(coded_diagnostic::Diagnostic::code(&away), reason);
+    assert_eq!(coded_diagnostic::Diagnostic::code(&away.cause), reason);
     assert_eq!(world.recorded("shelf", 5), [0; 0]);
     assert_eq!(world.recorded("stock", 7), [2]);
     assert_eq!(told(logged, tracing::Level::ERROR), 0);
@@ -399,7 +400,8 @@ async fn a_shared_fact_that_its_aggregate_has_already_is_not_judged_again() {
         world.desk.answers(&cover("stock", 7), [Does::Away; 99]);
         let live = world.started().await;
         world.records("order", 1, 10).await;
-        (world.catches_up(1).await).expect_err("the stock is away");
+        let caught = world.caught_up(1).await;
+        assert_eq!(caught, CatchUpOutcome::Away, "the stock is away");
         assert_eq!(world.recorded("shelf", 5), [1], "the shelf has its fact");
         live.crash().await;
 

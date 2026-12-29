@@ -51,6 +51,7 @@ use super::event_handler::{Answered, EventHandler, Telling};
 use super::feeds::Keeping;
 use super::handle::Kernel;
 use super::misconfigured::Misconfigured;
+use super::outbox_measures::Measured;
 use super::publish::{Publishing, PUBLISHER};
 use super::settings::Settings;
 use super::sources::Sources;
@@ -356,6 +357,8 @@ pub struct EventHandlers {
     disconnect: StopHandle,
     /// Once every one of those has ended.
     disconnected: Shared<BoxFuture<'static, ()>>,
+    /// What they have yet to do, for a collection of measures.
+    measured: Option<Measured>,
     time: Arc<dyn Time>,
 }
 
@@ -459,8 +462,12 @@ impl EventHandlers {
                 Arc::new(publishing.runs(spawn, time, hears.woken))
             }));
         }
+        let names = running.iter().map(|(name, _)| name.clone()).collect();
+        let settings = kernel.settings();
+        let measures = (&**settings.measured_by(), Arc::clone(settings.time()));
         let time = starting.time;
         EventHandlers {
+            measured: Measured::start(Arc::clone(store), names, measures, on.spawn),
             running,
             disconnect,
             disconnected,
@@ -507,6 +514,9 @@ impl EventHandlers {
             runs.stop().await;
         }
         self.disconnected.clone().await;
+        if let Some(measured) = &self.measured {
+            measured.ended().await;
+        }
     }
 }
 

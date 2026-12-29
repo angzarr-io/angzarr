@@ -127,6 +127,15 @@ pub(crate) struct Tried {
 }
 
 impl Tried {
+    /// Whether what is away is what this event alone needs: the target of its message,
+    /// or the upcaster of an event in an old form. The handler's other streams can go
+    /// on; without the store or the handler's own logic none can.
+    // @spec MANAGE-BACKFILL-001
+    pub(crate) fn is_its_own_need(&self) -> bool {
+        let upcasters = matches!(self.error, KernelError::Upcast { .. });
+        (self.at_target || upcasters) && !matches!(self.error, KernelError::Store(_))
+    }
+
     /// Whether it is told over a failure: the store of this process failed, or another
     /// copy is at work on the event.
     fn is_told_first(&self) -> bool {

@@ -239,3 +239,38 @@ fn a_targets_upcaster_is_away_if_it_was_not_given_the_event() {
         }
     }
 }
+
+/// Why (C-2482): a catch-up goes on past an event whose own need is away. Without the
+/// handler's store or logic it would be told the same of every stream, one after the
+/// other, however many there are; the store is the same one where a message was to be
+/// written to it.
+// @spec MANAGE-BACKFILL-001
+#[test]
+fn only_a_target_or_an_upcaster_is_what_one_event_alone_needs() {
+    let own = || KernelError::Store(StoreError::transient(Cause::new("gone", [])));
+    let of = |reason| KernelError::Router(CodedError::spec(reason, []));
+    let upcaster = || KernelError::Upcast {
+        stream: Box::new(crate::toys::cover("stock", 1)),
+        error: crate::UpcastError::Unavailable {
+            cause: coded_diagnostic::Report::new("test-away"),
+        },
+    };
+    for (error, at_target, want) in [
+        (own(), false, false),
+        (own(), true, false),
+        (of(AngzarrReason::HandlerUnavailable), false, false),
+        (of(AngzarrReason::HandlerUnavailable), true, true),
+        (of(AngzarrReason::StoreUnavailable), true, true),
+        (upcaster(), false, true),
+    ] {
+        let Ended::Failed(tried) = failed(1, "a", "a") else {
+            panic!("failed");
+        };
+        let tried = Tried {
+            error,
+            at_target,
+            ..*tried
+        };
+        assert_eq!(tried.is_its_own_need(), want, "{tried:?}");
+    }
+}

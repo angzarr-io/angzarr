@@ -1,7 +1,7 @@
 //! What the runtime remembers of its components in memory, never in the
 //! store (decision 14.165).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use angzarr_proto::v1::{Cover, EventPage, Uuid};
@@ -14,7 +14,7 @@ use crate::sync::Listening;
 /// store (decision 14.165), so a restart starts with an empty one: which event
 /// handlers run on tasks of their own, which calls of business logic were given
 /// up and still run, how often an event failed whose handler then lost what it
-/// needs, and which synchronous calls listen for their answers.
+/// needs, which waiting events have raised an alert, and which synchronous calls listen for their answers.
 ///
 /// One per store, shared by every kernel the application builds over that
 /// store ([`Kernel::remember_in`](crate::Kernel::remember_in)).
@@ -33,8 +33,24 @@ pub struct RuntimeMemory {
     /// The connections that are down of the handlers here, each by its handler and
     /// which of the handler's it is (`crate::feeds`).
     down: Mutex<BTreeSet<(String, usize)>>,
+    /// The streams on which an event of a handler waits and has raised an alert, by
+    /// handler.
+    alerted: Mutex<HashMap<String, Alerted>>,
     /// The synchronous calls under way.
     listening: Mutex<Vec<Weak<Listening>>>,
+}
+
+/// Each stream, and the last alert of it.
+type Alerted = HashMap<Cover, Alert>;
+
+/// What an alert was raised for.
+#[derive(Clone, Copy)]
+struct Alert {
+    /// The event that waits; none where the handler's position could not be read, so that
+    /// nobody knows which it is.
+    sequence: Option<u64>,
+    /// The alert named it.
+    named: bool,
 }
 
 /// The tries counted of `stream`'s event at `sequence` at `handler`, or of a
@@ -202,6 +218,53 @@ impl RuntimeMemory {
     pub(crate) fn forget_tried(&self, handler: &str, stream: &Cover) {
         let mut tried = self.tried.lock().unwrap_or_else(PoisonError::into_inner);
         tried.retain(|kept| (&*kept.handler, &kept.stream) != (handler, stream));
+    }
+
+    /// An alert was raised of `stream`'s event at `sequence`, which waits for `handler`.
+    pub(crate) fn alerted(&self, handler: &str, stream: &Cover, sequence: Option<u64>) {
+        let mut alerted = self.alerted.lock().unwrap_or_else(PoisonError::into_inner);
+        let of_it = alerted.entry(handler.to_string()).or_default();
+        let named = sequence.is_some();
+        of_it.insert(stream.clone(), Alert { sequence, named });
+    }
+
+    /// The event of `stream` that raised an alert and waits no more, now that `handler`
+    /// stands at `next`, where an event `waits` or none does: answered once.
+    pub(crate) fn released(
+        &self,
+        handler: &str,
+        stream: &Cover,
+        (next, waits): (u64, bool),
+    ) -> Option<u64> {
+        let mut alerted = self.alerted.lock().unwrap_or_else(PoisonError::into_inner);
+        let of_it = alerted.get_mut(handler)?;
+        let at = of_it.get_mut(stream)?;
+        let sequence = match *at {
+            Alert {
+                sequence: Some(at), ..
+            } if next > at => at,
+            _ if waits => {
+                at.sequence.get_or_insert(next);
+                return None;
+            }
+            // The event that it named was never saved.
+            Alert {
+                sequence: Some(at),
+                named: true,
+            } => at,
+            // Which one it was nobody knows: the last that the handler has handled.
+            _ => next.saturating_sub(1),
+        };
+        of_it.remove(stream);
+        Some(sequence)
+    }
+
+    /// What waited on `stream` for `handler` is told of otherwise: a dead letter.
+    pub(crate) fn forget_alerted(&self, handler: &str, stream: &Cover) {
+        let mut alerted = self.alerted.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(of_it) = alerted.get_mut(handler) {
+            of_it.remove(stream);
+        }
     }
 
     /// `component`'s call about `stream` was given up, `running` for as long as

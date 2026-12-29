@@ -9,10 +9,10 @@ use angzarr_ports::contract;
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::outbox::{self as rules, Entries, Step};
 use angzarr_ports::{
-    angzarr_proto::v1::Cover, Append, Begun, DeadLetterStore, EventStore, Export, ExportRow,
-    Hearer, Import, ImportRow, Imported, Letter, LetterId, Mark, PositionKey, PositionStore, Slice,
-    SnapshotStore, Start, Store, StoreError, StreamRef, Timestamp, Uuid, Waiting, Write, Written,
-    WAITING_PAGE,
+    angzarr_proto::v1::Cover, Append, Backlog, Begun, DeadLetterStore, EventStore, Export,
+    ExportRow, Hearer, Import, ImportRow, Imported, Letter, LetterId, Mark, PositionKey,
+    PositionStore, Slice, SnapshotStore, Start, Store, StoreError, StoredInstant as _, StreamRef,
+    Timestamp, Uuid, Waiting, Write, Written, WAITING_PAGE,
 };
 #[cfg(feature = "purge")]
 use angzarr_ports::{angzarr_proto::v1::EventMeta, Purge};
@@ -86,6 +86,26 @@ enum Bug {
     OpenIgnoresAfter,
     /// A stream is open at its lowest event, not after its last.
     OpenAtItsLowest,
+    /// The backlog counts the streams on which something waits.
+    BacklogCountsStreams,
+    /// The backlog says nothing of a hearer for whom nothing waits.
+    BacklogOmitsTheIdle,
+    /// The backlog's oldest is the lowest by stream, not by time.
+    BacklogIsAsOldAsItsFirst,
+    /// The backlog's oldest is the youngest.
+    BacklogIsAsOldAsItsYoungest,
+    /// The backlog has no age while an event without a time waits.
+    BacklogHasNoAgeByOne,
+    /// The backlog leaves an event without a time out.
+    BacklogOmitsTheUntimed,
+    /// The backlog counts a dead letter's event among those that wait too.
+    BacklogCountsTheDeadTwice,
+    /// The backlog's dead letter is as old as its latest failure.
+    BacklogOfTheLatestFailure,
+    /// The backlog's oldest dead letter is the one that failed the longest ago.
+    BacklogOfTheEarliestFailure,
+    /// The backlog's dead letters are everybody's.
+    BacklogOfEveryonesLetters,
     // ---- import
     /// An import drops the entries.
     ImportDropsEntries,
@@ -360,6 +380,78 @@ impl EventStore for Leaky {
         }
         open.truncate(limit);
         Ok(open)
+    }
+
+    async fn backlog(&self, hearers: &[&str]) -> Result<Vec<Backlog>, StoreError> {
+        let mut backlogs = Vec::new();
+        for hearer in hearers {
+            let one = Backlog {
+                hearer: hearer.to_string(),
+                ..self.waits(hearer).await?
+            };
+            backlogs.push(self.with_dead_letters(one).await?);
+        }
+        if self.is(Bug::BacklogOmitsTheIdle) {
+            backlogs.retain(|one| one.entries > 0);
+        }
+        Ok(backlogs)
+    }
+}
+
+impl Leaky {
+    /// How many entries `hearer` has, and the oldest, as the bug sees them.
+    async fn waits(&self, hearer: &str) -> Result<Backlog, StoreError> {
+        let kept = self.kept.lock().unwrap().clone();
+        let mut times = Vec::new();
+        let mut streams = BTreeSet::new();
+        for one in kept.iter().filter(|one| one.0 == hearer) {
+            let of = stream_of(one);
+            let read = self.inner.read(of.get(), one.2, Some(one.2 + 1)).await?;
+            let meta = read.pages.first().and_then(|page| page.meta.clone());
+            times.push(
+                meta.and_then(|meta| meta.recorded_at)
+                    .map(|at| at.nearest()),
+            );
+            streams.insert(one.1.clone());
+        }
+        let timed = || times.iter().flatten().copied();
+        let oldest = match self.bug {
+            Bug::BacklogIsAsOldAsItsFirst => timed().next(),
+            Bug::BacklogIsAsOldAsItsYoungest => timed().max(),
+            Bug::BacklogHasNoAgeByOne if times.contains(&None) => None,
+            _ => timed().min(),
+        };
+        let entries = match self.bug {
+            Bug::BacklogCountsStreams => streams.len(),
+            Bug::BacklogOmitsTheUntimed => timed().count(),
+            _ => times.len(),
+        };
+        Ok(Backlog {
+            entries: entries as u64,
+            oldest,
+            ..Backlog::default()
+        })
+    }
+
+    /// `backlog`, and its hearer's dead letters, as the bug sees them.
+    async fn with_dead_letters(&self, backlog: Backlog) -> Result<Backlog, StoreError> {
+        let of = Some(&*backlog.hearer).filter(|_| !self.is(Bug::BacklogOfEveryonesLetters));
+        let letters = self.inner.letters(of, None, None, usize::MAX).await?;
+        let twice = match self.is(Bug::BacklogCountsTheDeadTwice) {
+            true => letters.len() as u64,
+            false => 0,
+        };
+        let oldest_dead_letter = match self.bug {
+            Bug::BacklogOfTheLatestFailure => letters.first().map(|one| one.latest.at),
+            Bug::BacklogOfTheEarliestFailure => letters.iter().map(|one| one.first.at).min(),
+            _ => letters.first().map(|one| one.first.at),
+        };
+        Ok(Backlog {
+            entries: backlog.entries + twice,
+            dead_letters: letters.len() as u64,
+            oldest_dead_letter,
+            ..backlog
+        })
     }
 }
 
@@ -636,6 +728,28 @@ fn the_checks_of_what_is_read_catch_an_answer_of_something_else() {
         leaky,
         OpenIgnoresAfter,
         OpenAtItsLowest
+    );
+    catches!(
+        the_backlog_counts_each_hearers_entries_and_says_the_oldest,
+        leaky,
+        BacklogCountsStreams,
+        BacklogOmitsTheIdle,
+        BacklogIsAsOldAsItsFirst,
+        BacklogIsAsOldAsItsYoungest
+    );
+    catches!(
+        an_event_without_a_time_counts_and_has_no_age,
+        leaky,
+        BacklogHasNoAgeByOne,
+        BacklogOmitsTheUntimed
+    );
+    catches!(
+        the_backlog_has_an_event_waiting_or_dead_and_never_both,
+        leaky,
+        BacklogCountsTheDeadTwice,
+        BacklogOfTheLatestFailure,
+        BacklogOfTheEarliestFailure,
+        BacklogOfEveryonesLetters
     );
 }
 

@@ -210,6 +210,7 @@ selftest:
     @{{justfile_directory()}}/gates/selftest/nats-server-fetch.selftest.sh
     @{{justfile_directory()}}/gates/selftest/nats-server-gate.selftest.sh
     @{{justfile_directory()}}/gates/selftest/jobserver.selftest.sh
+    @{{justfile_directory()}}/gates/selftest/claude-format.selftest.sh
     @{{justfile_directory()}}/gates/selftest/dev-image.selftest.sh
     @{{justfile_directory()}}/gates/selftest/deploy-check.selftest.sh
 

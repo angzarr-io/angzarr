@@ -183,6 +183,8 @@ struct Tasks {
     logged: Dispatch,
     halted: Arc<AtomicBool>,
     living: Arc<AtomicUsize>,
+    /// How many of them a thread is at, this moment.
+    at_work: Arc<AtomicUsize>,
 }
 
 /// The scenario's time, handed to the App, and what it is asked to wait.
@@ -229,11 +231,18 @@ impl Spawn for Tasks {
         });
         self.living.fetch_add(1, Ordering::SeqCst);
         let living = Living(Arc::clone(&self.living));
-        drop(self.runtime.spawn(async move {
+        let mut whole = Box::pin(async move {
             // Dropped after the task, and what that held.
             let _living = living;
             running.with_subscriber(logged).await;
-        }));
+        });
+        let at_work = Arc::clone(&self.at_work);
+        drop(self.runtime.spawn(std::future::poll_fn(move |cx| {
+            at_work.fetch_add(1, Ordering::SeqCst);
+            let polled = whole.as_mut().poll(cx);
+            at_work.fetch_sub(1, Ordering::SeqCst);
+            polled
+        })));
     }
 }
 
@@ -845,7 +854,7 @@ impl Coordinator {
         &mut self,
         runtime: &Runtime,
         halted: &Arc<AtomicBool>,
-        living: &Arc<AtomicUsize>,
+        (living, at_work): (&Arc<AtomicUsize>, &Arc<AtomicUsize>),
     ) -> Result<Built, StoreError> {
         let mut registry = self.registry();
         let served = (self.aggregates.keys()).map(|name| (name.clone(), Reach::Loopback));
@@ -883,6 +892,7 @@ impl Coordinator {
                 logged,
                 halted: Arc::clone(halted),
                 living: Arc::clone(living),
+                at_work: Arc::clone(at_work),
             }))
             .on_serve_report(move |report: &Report<'_>| {
                 let Report::Served { report, .. } = report;
@@ -952,7 +962,11 @@ impl Coordinator {
         F: Future<Output = T>,
     {
         let runtime = runtime(1, None);
-        let built = self.built(&runtime, &Arc::default(), &Arc::default());
+        let built = self.built(
+            &runtime,
+            &Arc::default(),
+            (&Arc::default(), &Arc::default()),
+        );
         let built = built.expect("the store opens");
         runtime.block_on(asked(built.builder.runtime_conditions()))
     }
@@ -994,7 +1008,8 @@ impl Coordinator {
         let runtime = runtime(2, Some(&self.listener()));
         let halted = Arc::<AtomicBool>::default();
         let living = Arc::<AtomicUsize>::default();
-        let built = self.built(&runtime, &halted, &living)?;
+        let at_work = Arc::<AtomicUsize>::default();
+        let built = self.built(&runtime, &halted, (&living, &at_work))?;
         let started = runtime.block_on(built.builder.start());
         let app = Arc::new(started.expect("the App starts"));
         let hosted = self.hosted();
@@ -1004,6 +1019,10 @@ impl Coordinator {
         let kept = hosted.outside(|store| store.export());
         if kept.is_ok_and(|rows| !rows.iter().any(waits)) {
             runtime.block_on(app.quiet());
+            // They say that they are done while a thread is still at them.
+            until("those that looked have ended", || {
+                at_work.load(Ordering::SeqCst) == 0
+            });
         }
         let lasting = living.load(Ordering::SeqCst);
         let ticking = built.alarms.map(|alarms| {
@@ -1024,7 +1043,11 @@ impl Coordinator {
     /// Why the App, its start asked for, does not start.
     pub(crate) fn refused_start(&mut self) -> HostError {
         let runtime = runtime(2, None);
-        let built = self.built(&runtime, &Arc::default(), &Arc::default());
+        let built = self.built(
+            &runtime,
+            &Arc::default(),
+            (&Arc::default(), &Arc::default()),
+        );
         let built = built.expect("the store opens");
         let started = runtime.block_on(built.builder.start());
         started.err().expect("the start fails")

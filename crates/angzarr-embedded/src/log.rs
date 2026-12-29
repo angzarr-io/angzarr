@@ -89,6 +89,11 @@
 //!   ([`REASON`]) and its code and args ([`ERROR`]). It says who holds a store
 //!   whose write hangs, and whether a restart is needed.
 //!
+//! - what waits for the handlers of a store, which their measures tell, could not be read
+//!   (MANAGE-MEASURE-003): at warn under [`STORE`], once until a read has succeeded, naming
+//!   the store, by the host's name for it ([`STORE_NAME`]), and its failure: its code
+//!   ([`REASON`]) and its code and args ([`ERROR`]).
+//!
 //! - a snapshot too large for the store, left out of the write of its events
 //!   (ruling 271): at warn under [`STORE`], naming the stream ([`STREAM`]) and
 //!   the store's refusal: its code ([`REASON`]) and its code and args
@@ -125,6 +130,12 @@
 //!   (`angzarr_bus::Report::Disconnected`): under [`BUS`], naming the handler
 //!   ([`SUBSCRIPTION`]), the store ([`STORE_NAME`]) and why ([`REASON`], [`ERROR`]);
 //!   at warn for the few quick tries to make it again, and at error from then on.
+//!
+//! - an event that raised an alert since what it needs was away, and waits no more
+//!   (`angzarr_bus::Report::Released`; BUS-AWAY-002), whatever the host's report
+//!   callback does with it: at info under [`BUS`], naming the handler
+//!   ([`SUBSCRIPTION`]), the stream ([`STREAM`]), the sequence ([`SEQUENCE`]) and what
+//!   became of it ([`OUTCOME`]: `released`).
 //!
 //! - a dead letter that the host's timer put back by its age
 //!   ([`Kernel::put_back_by_age`](crate::Kernel::put_back_by_age)), once its event
@@ -199,8 +210,8 @@ pub const CONTENTION: &str = "angzarr_embedded::contention";
 /// The target of damage found in the store while running, and of a snapshot
 /// that it does not take.
 pub const STORE: &str = "angzarr_embedded::store";
-/// The target of what an event handler tells: of an event that failed, that it is
-/// suspended, and of a dead letter put back by its age.
+/// The target of what an event handler tells: of an event that failed or no longer
+/// waits, that it is suspended, and of a dead letter put back by its age.
 pub const BUS: &str = "angzarr_embedded::bus";
 /// The target of an operator's act.
 pub const ACTS: &str = "angzarr_embedded::acts";
@@ -265,7 +276,7 @@ pub const AGGREGATE: &str = "aggregate";
 pub const ACTUAL: &str = "actual";
 /// The field naming what became of a step whose write was refused
 /// (`covered`, `rerun` or `given_up`), of an event
-/// its handler failed on (`tried`, `dead_lettered` or `held`), or of a command
+/// its handler failed on (`tried`, `dead_lettered`, `held` or `released`), or of a command
 /// or fact that arrived (`accepted`, `repeated`, `refused`, `sequence_error`,
 /// `failed` or `unanswered`).
 pub const OUTCOME: &str = "outcome";
@@ -999,6 +1010,19 @@ pub(crate) fn store_in_trouble(
     );
 }
 
+/// The store that the host names `store` cannot be read, for `failure`, for what the
+/// measures tell of its handlers, at warn under [`STORE`]: told once until it can.
+pub(crate) fn measures_unread(store: &str, failure: &StoreError) {
+    tracing::warn!(
+        target: STORE,
+        parent: None,
+        store = %store,
+        reason = %failure.code(),
+        error = %failure,
+        "the measures of what waits for the handlers cannot be read: the last ones are told for an hour",
+    );
+}
+
 /// The store that the host names `store` cannot be asked, for `failure`, what waits for
 /// `handler` since before the start, at error under [`STORE`]: it is asked again until
 /// it answers, and the handler has what is new meanwhile.
@@ -1186,6 +1210,20 @@ pub fn handler_disconnected((store, name): (&str, &str), cause: &Report, alert: 
         reason = %cause.code(),
         error = %cause,
         "a handler's events do not come: its connection is made again",
+    );
+}
+
+/// The event of `stream` at `sequence`, whose waiting at `handler` raised an alert,
+/// waits no more, at info under [`BUS`].
+pub fn event_released(handler: &str, stream: &Cover, sequence: u64) {
+    tracing::info!(
+        target: BUS,
+        parent: None,
+        subscription = %handler,
+        stream = %cover_text(stream),
+        sequence = %sequence,
+        outcome = "released",
+        "an event that waited for something that was away waits no more",
     );
 }
 

@@ -94,4 +94,17 @@ pub enum Report<'a> {
         /// from here on.
         alert: bool,
     },
+    /// An event whose waiting raised an alert ([`Outcome::Held`]) waits no more: the
+    /// handler's position is past it, since it was handled, or since its stream was
+    /// deleted and the handler has handled that. Told once. One that is dead-lettered
+    /// has that report alone. Whoever shows what waits keeps one line for each
+    /// handler and stream; a start knows of no alert before it.
+    Released {
+        /// The handler's name.
+        subscription: &'a str,
+        /// The stream.
+        stream: &'a Cover,
+        /// The event that raised the last alert.
+        sequence: u64,
+    },
 }

@@ -32,8 +32,18 @@ pub(crate) struct StartTime {
     handler: String,
     /// The handler's positions, as they are kept.
     kept: Arc<dyn Positions>,
-    /// Of each stream with no position kept, and events passed over: the next one.
-    begins: Mutex<HashMap<StreamKey, u64>>,
+    /// Of each stream with events passed over: where the handler begins it.
+    begins: Mutex<HashMap<StreamKey, Begins>>,
+}
+
+/// Where a handler begins a stream.
+#[derive(Clone, Copy)]
+struct Begins {
+    /// The first event that is not passed over.
+    at: u64,
+    /// A position is kept, which says where the handler stands from then on. What it never
+    /// had is still told by `at` ([`StartTime::begins`]).
+    kept: bool,
 }
 
 impl StartTime {
@@ -63,11 +73,15 @@ impl StartTime {
             return Ok(false);
         }
         let mut next = page.plain_sequence() + 1;
-        if !self.locked().contains_key(stream) {
+        if self.remembered(stream).is_none() {
             next = self.begin(events, stream, next).await?;
         }
         self.forgets(store, stream, next).await?;
-        self.locked().insert(stream.clone(), next);
+        let begins = Begins {
+            at: next,
+            kept: false,
+        };
+        self.locked().insert(stream.clone(), begins);
         Ok(true)
     }
 
@@ -93,10 +107,28 @@ impl StartTime {
     /// The position that the store is to have for a write that says `mark`: what is
     /// remembered here it was never told.
     pub(crate) fn expected(&self, mark: &Mark<'_>) -> u64 {
-        let begins = stream_of(mark).and_then(|stream| self.locked().get(&stream).copied());
+        let begins = stream_of(mark).and_then(|stream| self.remembered(&stream));
         match begins {
             Some(at) if at == mark.expected => 0,
             _ => mark.expected,
+        }
+    }
+
+    /// Where the handler begins `stream`: it was never to have what is before that.
+    pub(crate) fn begins(&self, stream: &StreamKey) -> u64 {
+        self.locked().get(stream).map_or(0, |begins| begins.at)
+    }
+
+    /// Where the handler stands on `stream`, of which no position is kept.
+    fn remembered(&self, stream: &StreamKey) -> Option<u64> {
+        let begins = self.locked().get(stream).copied();
+        begins.filter(|begins| !begins.kept).map(|begins| begins.at)
+    }
+
+    /// A position is kept of `stream`.
+    fn is_kept(&self, stream: &StreamKey) {
+        if let Some(begins) = self.locked().get_mut(stream) {
+            begins.kept = true;
         }
     }
 
@@ -134,7 +166,7 @@ impl StartTime {
         }
     }
 
-    fn locked(&self) -> MutexGuard<'_, HashMap<StreamKey, u64>> {
+    fn locked(&self) -> MutexGuard<'_, HashMap<StreamKey, Begins>> {
         self.begins.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -148,12 +180,11 @@ impl Positions for StartTime {
     fn position<'a>(&'a self, stream: &'a StreamKey) -> BoxFuture<'a, Result<u64, StoreError>> {
         Box::pin(async move {
             let kept = self.kept.position(stream).await?;
-            let mut begins = self.locked();
             if kept > 0 {
-                begins.remove(stream);
+                self.is_kept(stream);
                 return Ok(kept);
             }
-            Ok(begins.get(stream).copied().unwrap_or_default())
+            Ok(self.remembered(stream).unwrap_or_default())
         })
     }
 
@@ -175,7 +206,7 @@ impl Positions for StartTime {
                 .collect();
             self.kept.save(&marks).await?;
             for stream in marks.iter().filter_map(stream_of) {
-                self.locked().remove(&stream);
+                self.is_kept(&stream);
             }
             Ok(())
         })

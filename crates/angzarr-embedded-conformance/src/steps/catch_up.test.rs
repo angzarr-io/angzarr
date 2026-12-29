@@ -10,7 +10,7 @@
 
 use angzarr_embedded::SignedDuration;
 use std::future::Future as _;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
@@ -396,6 +396,9 @@ pub(crate) struct Yielding {
     pub(crate) read: Arc<Mutex<Vec<(Cover, u64)>>>,
     /// How often its streams were listed.
     pub(crate) listed: Arc<AtomicUsize>,
+    /// How often it was asked what waits for each handler, and whether it answers.
+    pub(crate) counted: Arc<AtomicUsize>,
+    pub(crate) silent: Arc<AtomicBool>,
 }
 
 impl Yielding {
@@ -428,6 +431,8 @@ impl Yielding {
             ends_after: None,
             read: Arc::default(),
             listed: Arc::default(),
+            counted: Arc::default(),
+            silent: Arc::default(),
         }
     }
 }
@@ -549,6 +554,17 @@ impl EventStore for Yielding {
         limit: usize,
     ) -> Result<Vec<u64>, StoreError> {
         self.store.waiting(stream, hearer, from, limit).await
+    }
+
+    async fn backlog(
+        &self,
+        hearers: &[&str],
+    ) -> Result<Vec<angzarr_embedded::angzarr_ports::Backlog>, StoreError> {
+        self.counted.fetch_add(1, Ordering::SeqCst);
+        if self.silent.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
+        self.store.backlog(hearers).await
     }
 }
 
@@ -768,7 +784,7 @@ pub(crate) async fn catches_up_behind(w: &mut Coordinator, name: &str) {
     assert!(caught.is_ok(), "{caught:?}");
 }
 
-async fn asks_behind_all(w: &mut Coordinator, name: String) {
+pub(crate) async fn asks_behind_all(w: &mut Coordinator, name: String) {
     asks_catch_up(w, &name, CatchUp::Behind(CatchUpBehind { aggregate: None })).await;
 }
 
@@ -816,7 +832,7 @@ pub(crate) fn the_caught(w: &Coordinator) -> &[StreamCatchUp] {
     caught.as_ref().expect("the catch-up is answered")
 }
 
-fn caught_of<'w>(w: &'w Coordinator, order: &str) -> &'w StreamCatchUp {
+pub(crate) fn caught_of<'w>(w: &'w Coordinator, order: &str) -> &'w StreamCatchUp {
     let cover = stream(w, "order", order);
     (the_caught(w).iter())
         .find(|c| c.cover.as_ref() == Some(&cover))

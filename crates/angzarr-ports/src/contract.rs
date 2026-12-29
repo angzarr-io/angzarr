@@ -4613,6 +4613,8 @@ macro_rules! store_contract {
             a_write_answers_a_page_for_each_hearer,
             what_waits_is_read_page_by_page,
             open_streams_come_page_by_page_each_once,
+            the_backlog_counts_each_hearers_entries_and_says_the_oldest,
+            an_event_without_a_time_counts_and_has_no_age,
         );
     };
     (callers_time, $(#[$t:meta])+, $f:expr) => {
@@ -4759,6 +4761,7 @@ macro_rules! store_contract {
             the_letters_that_can_pass_are_given_from_the_longest_failed,
             a_write_wrong_in_its_failure_and_another_way_is_refused_alike_by_every_store,
             a_dead_letter_takes_its_own_entry_and_none_behind_it,
+            the_backlog_has_an_event_waiting_or_dead_and_never_both,
             a_mended_event_and_the_next_that_fails_leave_the_entries_behind_them,
             a_write_answers_of_its_own_stream_alone_and_no_dead_letter,
         );

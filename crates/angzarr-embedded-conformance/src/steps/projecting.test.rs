@@ -101,6 +101,8 @@ impl Drop for InHand {
 #[derive(Clone)]
 pub(crate) enum Broken {
     Fails(CodedError),
+    /// It fails so once, and handles the event when it is given it again.
+    FailsOnce(CodedError),
     Crashes,
 }
 
@@ -127,6 +129,10 @@ impl Projecting {
         let stuck = self.stuck.lock().unwrap().clone();
         match stuck.into_iter().find(|(at, _)| *at == stream) {
             Some((_, Broken::Fails(why))) => return Some(why),
+            Some((_, Broken::FailsOnce(why))) => {
+                self.sticks_on(&stream, None);
+                return Some(why);
+            }
             Some((_, Broken::Crashes)) => panic!("{} crashes", self.name),
             None => {}
         }
@@ -135,7 +141,7 @@ impl Projecting {
         }
         let broken = self.broken.lock().unwrap().clone();
         match broken.filter(|(event, _)| event_names(book).contains(event)) {
-            Some((_, Broken::Fails(why))) => return Some(why),
+            Some((_, Broken::Fails(why) | Broken::FailsOnce(why))) => return Some(why),
             Some((event, Broken::Crashes)) => panic!("{} crashes on {event}", self.name),
             None => {}
         }
@@ -195,6 +201,13 @@ impl Projecting {
         let mut stuck = self.stuck.lock().unwrap();
         stuck.retain(|(at, _)| at != stream);
         stuck.extend(why.map(|why| (stream.clone(), Broken::Fails(why))));
+    }
+
+    /// It fails with `why` on the next event of `stream` that it is given, that once.
+    pub(crate) fn fails_once_on(&self, stream: &Cover, why: CodedError) {
+        self.sticks_on(stream, None);
+        let fails = (stream.clone(), Broken::FailsOnce(why));
+        self.stuck.lock().unwrap().push(fails);
     }
 
     /// It crashes on every event of `stream`, until it is made to stop

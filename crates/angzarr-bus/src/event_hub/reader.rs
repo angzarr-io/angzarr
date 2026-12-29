@@ -9,6 +9,7 @@
 
 use std::ops::Range;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use angzarr_ports::trace::Causes;
 use angzarr_ports::{BoxFuture, EventRead, MaybeSend, SignedDuration, StoreError, Time, Touched};
@@ -86,7 +87,8 @@ impl Through {
 /// An instance has the stream until this is ended. Dropped before, by a caller
 /// that left or an executor that drops the task, the messages wait for the
 /// stream's next turn.
-struct Turn<'a> {
+struct Turn<'a, H: Handler> {
+    handler: &'a H,
     mail: &'a Mail,
     time: &'a dyn Time,
     stream: &'a StreamKey,
@@ -97,27 +99,32 @@ struct Turn<'a> {
     ended: Option<Ended>,
 }
 
-impl Drop for Turn<'_> {
+impl<H: Handler> Drop for Turn<'_, H> {
     fn drop(&mut self) {
-        let (answered, left) = {
+        let (settled, left) = {
             let mut mail = locked(self.mail);
-            let answered = match &self.ended {
+            let settled = match &self.ended {
                 Some(ended) => {
                     let later = TimeLimit::from(self.later).into();
-                    let answered = mail.end(self.stream, ended, self.time.steady(), later);
-                    Some((answered, ended.answer(self.later)))
+                    let settled = mail.end(self.stream, ended, self.time.steady(), later);
+                    Some((settled, ended.answer(self.later)))
                 }
                 None => {
                     mail.dropped(self.stream);
                     None
                 }
             };
-            (answered, mail.unbegun(self.stream))
+            (settled, mail.unbegun(self.stream))
         };
         // Outside the lock: a task is woken by each.
-        for (tickets, answer) in answered.into_iter().chain([(left, Answer::Left)]) {
-            tickets.into_iter().for_each(|ticket| ticket.give(answer));
+        if let Some((settled, answer)) = settled {
+            (settled.answered.into_iter()).for_each(|ticket| ticket.give(answer));
+            if !settled.skipped.is_empty() {
+                self.handler.skipped(self.stream, &settled.skipped);
+            }
         }
+        left.into_iter()
+            .for_each(|ticket| ticket.give(Answer::Left));
     }
 }
 
@@ -181,6 +188,9 @@ pub(super) enum Ended {
     Away {
         at: Option<u64>,
         after: SignedDuration,
+        /// Whether it is what an event of this stream alone needs
+        /// ([`Handled::NeedAway`]).
+        alone: bool,
         error: CodedError,
     },
 }
@@ -203,11 +213,26 @@ impl Ended {
             Ended::At { next, .. } => return Turned::To { next },
             Ended::Stopped { let_go, error } => (Some(let_go.start), Turned::Stopped(error)),
             Ended::Paused { at } => (Some(at), Turned::Paused),
+            Ended::Away {
+                at,
+                alone: true,
+                error,
+                ..
+            } => (at, Turned::NeedAway(error)),
             Ended::Away { at, error, .. } => (at, Turned::Away(error)),
         };
         match at {
             Some(next) if head <= next => Turned::To { next },
             _ => met,
+        }
+    }
+
+    /// How long the messages that it settles are given back for, where they are: `later`,
+    /// unless it knows better.
+    pub(super) fn again_after(&self, later: Duration) -> Duration {
+        match self {
+            Ended::Away { after, .. } => TimeLimit::from(*after).into(),
+            Ended::At { .. } | Ended::Stopped { .. } | Ended::Paused { .. } => later,
         }
     }
 
@@ -236,6 +261,7 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
                 return (self.away(stream, None, task, (error, 1)), None);
             }
         };
+        self.handler.stands(stream, position, true);
         let step = Box::pin(self.step(stream, position, task));
         let stepped = unless_panicked(step).await;
         match stepped.unwrap_or_else(|| Err(CodedError::panicked())) {
@@ -267,7 +293,10 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
             return Ok((Ended::At { next, end }, None));
         }
         match self.next(stream, position, task).await.map_err(coded)? {
-            Read::End => Ok((Ended::At { next, end }, None)),
+            Read::End => {
+                self.handler.stands(stream, position, false);
+                Ok((Ended::At { next, end }, None))
+            }
             Read::Book(book, seen) => self.hand(stream, position, task, (book, seen)).await,
         }
     }
@@ -334,7 +363,7 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
             missed,
         } = book;
         let first = pages.first().map_or(position, EventPage::plain_sequence);
-        let handed = locked(&self.mail).handing(stream, first..whole);
+        let handed = locked(&self.mail).handing(stream, position, first..whole);
         let brokered = locked(&self.mail).is_brokered();
         let (came, writing, deleted) = locked(&self.mail).steps(stream);
         let seen = seen.max(came);
@@ -355,6 +384,7 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
         };
         match self.handler.handle(book).await {
             Handled::To { next, answer } if next > position && next <= whole => {
+                self.handler.stands(stream, next, true);
                 Ok((Ended::At { next, end }, Some(answer)))
             }
             // It names no event of its book, or one past it.
@@ -367,8 +397,12 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
                 Ok((Ended::At { next, end }, None))
             }
             Handled::Away(error, tries) => {
-                let ended = self.away(stream, Some(position), task, (error, tries));
-                Ok((ended, None))
+                let at = (Some(position), Some(first));
+                Ok((self.held(stream, at, task, (error, tries, false)), None))
+            }
+            Handled::NeedAway(error, tries) => {
+                let at = (Some(position), Some(first));
+                Ok((self.held(stream, at, task, (error, tries, true)), None))
             }
             Handled::Elsewhere(error, left) => {
                 let usual = self.retry.after(task.failures, self.time.draw());
@@ -377,7 +411,15 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
                     false => usual,
                 };
                 let at = Some(position);
-                Ok((Ended::Away { at, after, error }, None))
+                // The other copy is at this stream alone.
+                let alone = true;
+                let away = Ended::Away {
+                    at,
+                    after,
+                    alone,
+                    error,
+                };
+                Ok((away, None))
             }
             Handled::Stopped(error) => {
                 let let_go = position..seen.max(locked(&self.mail).let_go(stream));
@@ -396,20 +438,34 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
         task: &Task,
         (error, tries): (CodedError, u32),
     ) -> Ended {
+        self.held(stream, (position, position), task, (error, tries, false))
+    }
+
+    /// [`Reader::away`], the handler's position `at`, met at the event `next`: past it
+    /// where a delete took those between. `alone`, it is what that event alone needs.
+    fn held(
+        &self,
+        stream: &StreamKey,
+        (at, next): (Option<u64>, Option<u64>),
+        task: &Task,
+        (error, tries, alone): (CodedError, u32, bool),
+    ) -> Ended {
         let failed = task.failures.saturating_add(tries);
-        self.handler.held(stream, position, &error, failed);
+        self.handler.held(stream, next, &error, failed);
         let after = self.retry.after(task.failures, self.time.draw());
         Ended::Away {
-            at: position,
+            at,
             after,
+            alone,
             error,
         }
     }
 
     /// `stream`'s turn, begun: what ends it.
-    fn begin<'a>(&'a self, stream: &'a StreamKey) -> Turn<'a> {
+    fn begin<'a>(&'a self, stream: &'a StreamKey) -> Turn<'a, H> {
         locked(&self.mail).begin(stream);
         Turn {
+            handler: &*self.handler,
             mail: &self.mail,
             time: &*self.time,
             stream,
@@ -420,7 +476,7 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
 
     /// [`begin`](Self::begin) for what `stream` is owed; none, where that is another
     /// copy's by now.
-    fn begin_owed<'a>(&'a self, stream: &'a StreamKey) -> Option<Turn<'a>> {
+    fn begin_owed<'a>(&'a self, stream: &'a StreamKey) -> Option<Turn<'a, H>> {
         let turn = self.begin(stream);
         // Asked once it is begun: from then on it is not left.
         let is_left = locked(&self.mail).has_left(stream);

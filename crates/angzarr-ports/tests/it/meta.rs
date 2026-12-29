@@ -1083,6 +1083,10 @@ impl EventStore for Broken {
     ) -> Result<Vec<u64>, StoreError> {
         self.inner.waiting(stream, hearer, from, limit).await
     }
+
+    async fn backlog(&self, hearers: &[&str]) -> Result<Vec<angzarr_ports::Backlog>, StoreError> {
+        self.inner.backlog(hearers).await
+    }
 }
 
 impl SnapshotStore for Broken {
@@ -3114,6 +3118,13 @@ mod migrations {
             limit: usize,
         ) -> Result<Vec<u64>, StoreError> {
             self.data.waiting(stream, hearer, from, limit).await
+        }
+
+        async fn backlog(
+            &self,
+            hearers: &[&str],
+        ) -> Result<Vec<angzarr_ports::Backlog>, StoreError> {
+            self.data.backlog(hearers).await
         }
     }
 

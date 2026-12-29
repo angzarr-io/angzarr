@@ -40,12 +40,6 @@ const NO_QUERY_SNAPSHOT: Tag = Tag {
     why: "the read engine (angzarr-reads) never answers a query with a snapshot: every book starts at sequence 0 or the query's lower bound, so no snapshot is offered, judged by the rules version or cut at a temporal point",
 };
 
-/// What an operator measures of the dead letters (MANAGE-MEASURE-001).
-const PENDING_DLQ_MEASURES: Tag = Tag {
-    name: "pending_dlq_measures",
-    why: "no handler's dead letters are counted, nor their age told, on the meter that the host hands in",
-};
-
 /// An ingester's fact that fails is reported and stops its feed until the
 /// next serve, the ingester's position left before the record: no
 /// dead letter is kept of it (ruling 430).
@@ -429,7 +423,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0802#4", UNBOUND_HANDLER_KIND),
     ("C-1155#2", UNBOUND_HANDLER_KIND),
     ("C-1155#3", UNBOUND_HANDLER_KIND),
-    ("C-2250", PENDING_DLQ_MEASURES),
     // delivery_configurations.feature
     ("C-2370", PARKED),
     ("C-2371", PARKED),
@@ -561,6 +554,8 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2429", UNBOUND_COPIES_OF_A_REACTOR),
     // readiness.feature
     ("C-1184", PARKED),
+    ("C-2487", PARKED),
+    ("C-2488", PARKED),
     ("C-1523", PENDING_HOLDS),
     // readiness_admin.feature
     ("C-1149", UNBOUND_READINESS_ADMIN),

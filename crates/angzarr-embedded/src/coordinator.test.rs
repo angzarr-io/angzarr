@@ -312,6 +312,13 @@ mod dedup {
         ) -> Result<Vec<u64>, crate::StoreError> {
             self.store.waiting(stream, hearer, from, limit).await
         }
+
+        async fn backlog(
+            &self,
+            hearers: &[&str],
+        ) -> Result<Vec<angzarr_ports::Backlog>, crate::StoreError> {
+            self.store.backlog(hearers).await
+        }
     }
 
     impl crate::SnapshotStore for CommitLandsAfterFirstRead {
@@ -2286,6 +2293,13 @@ mod rules_version {
             limit: usize,
         ) -> Result<Vec<u64>, crate::StoreError> {
             self.store.waiting(stream, hearer, from, limit).await
+        }
+
+        async fn backlog(
+            &self,
+            hearers: &[&str],
+        ) -> Result<Vec<angzarr_ports::Backlog>, crate::StoreError> {
+            self.store.backlog(hearers).await
         }
     }
 

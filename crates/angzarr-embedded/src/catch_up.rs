@@ -20,10 +20,13 @@
 //! each stream's end as it comes ([`CatchUp::next`]): [`CatchUpOutcome::CaughtUp`]
 //! at the head read as the stream began (or past it), [`CatchUpOutcome::Level`]
 //! when nothing was owed, [`CatchUpOutcome::Failed`] at an event that failed,
-//! [`CatchUpOutcome::Suspended`] where the handler is; and the next stream goes
-//! on. Where what the handler needs is away, the call fails
-//! ([`CatchUpError::Away`]), and what is done stays done. A stream that waits for
-//! something away is tried at once, once, and goes on if that is back.
+//! [`CatchUpOutcome::Suspended`] where the handler is, [`CatchUpOutcome::Away`]
+//! before an event whose own need is away, such as the target of its message, with why
+//! ([`StreamCatchUp::reason`]); and the
+//! next stream goes on. Where what every event of the handler needs is away, its
+//! store or its logic, the call fails ([`CatchUpError::Away`]), and what is done
+//! stays done. A stream that waits for something away is tried at once, once, and
+//! goes on if that is back.
 //!
 //! [`Kernel::catch_up`] itself hands nothing: a stream is caught up while
 //! [`CatchUp::next`] is awaited.
@@ -75,7 +78,7 @@ pub enum CatchUpError {
     /// `ANGZARR_REASON_STORE_DAMAGED`, any other UNAVAILABLE
     /// `ANGZARR_REASON_STORE_UNAVAILABLE`.
     StoreUnavailable { cause: StoreError },
-    /// What the handler needs is away, for this, or its process stops
+    /// What every event of the handler needs is away, for this, or its process stops
     /// (`ANGZARR_REASON_COMPONENT_STOPPED`): that error's own key, args and
     /// status.
     Away(CodedError),
@@ -349,14 +352,14 @@ impl Kernel {
     }
 }
 
-/// How a turn of a handler ended, for an operator's call.
+/// How a turn of a handler ended, for an operator's call of one event.
 ///
 /// # Errors
 ///
 /// What the handler needs is away: no event's failure.
 pub(crate) fn ended(turned: Turned) -> Result<Turned, CodedError> {
     match turned {
-        Turned::Away(error) => Err(error),
+        Turned::Away(error) | Turned::NeedAway(error) => Err(error),
         turned => Ok(turned),
     }
 }
@@ -439,7 +442,12 @@ where
             Some(Turned::To { .. }) if position == from => CatchUpOutcome::Level,
             Some(_) if position >= head => CatchUpOutcome::CaughtUp,
             Some(Turned::Paused) => CatchUpOutcome::Suspended,
+            Some(Turned::NeedAway(_)) => CatchUpOutcome::Away,
             Some(_) => CatchUpOutcome::Failed,
+        };
+        let reason = match (outcome, &turned) {
+            (CatchUpOutcome::Away, Some(Turned::NeedAway(why))) => Some(why.diagnostic()),
+            _ => None,
         };
         Ok(StreamCatchUp {
             cover: Some(cover),
@@ -449,6 +457,7 @@ where
             dead_lettered: matches!(turned, Some(Turned::Stopped(_))).into(),
             done: self.total + 1 - self.streams.len() as u64,
             total: self.total,
+            reason,
         })
     }
 
@@ -467,12 +476,13 @@ where
             let Some(asked) = runs.backfill(stream, at) else {
                 return Err(CatchUpError::Away(stopped(&self.component)));
             };
-            let turned = asked.await.and_then(|called| ended(called.turned));
-            let turned = turned.map_err(CatchUpError::Away)?;
-            let Turned::To { next } = turned else {
-                return Ok(Some(turned));
+            let turned = asked.await.map_err(CatchUpError::Away)?.turned;
+            let next = match turned {
+                Turned::To { next } => next,
+                Turned::Away(error) => return Err(CatchUpError::Away(error)),
+                turned => return Ok(Some(turned)),
             };
-            (at, last) = (next, Some(turned));
+            (at, last) = (next, Some(Turned::To { next }));
         }
         Ok(last)
     }
@@ -486,6 +496,7 @@ fn word(outcome: CatchUpOutcome) -> &'static str {
         CatchUpOutcome::Level => "level",
         CatchUpOutcome::Failed => "failed",
         CatchUpOutcome::Suspended => "suspended",
+        CatchUpOutcome::Away => "away",
     }
 }
 

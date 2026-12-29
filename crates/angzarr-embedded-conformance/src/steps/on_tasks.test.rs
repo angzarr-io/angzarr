@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
-use angzarr_embedded::angzarr_ports::Backoff;
+use angzarr_embedded::angzarr_ports::{Backoff, Timestamp};
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::v1::{CommandBook, Cover, EventPage};
 use angzarr_embedded::{Input, OnRetryable};
@@ -42,6 +42,10 @@ pub(crate) struct OnTasks {
     /// The events that the handler had been given of it before the step that
     /// tells of more.
     before: usize,
+    /// What the App's clock reads as it starts, since the epoch.
+    reads: Duration,
+    /// The handler that its host gives a start time, and that.
+    pub(crate) start_time: Option<(String, Timestamp)>,
     /// The first event of it that the handler had not handled.
     from: u64,
 }
@@ -589,6 +593,25 @@ pub(crate) fn clock(w: &Coordinator) -> Arc<ManualClock> {
     Arc::clone(&w.apps.on_tasks.running().clock)
 }
 
+/// The clock of the App reads `at`, since the epoch: now, or once it starts. No wait of
+/// the App's is over by it.
+pub(crate) fn says(w: &mut Coordinator, at: Duration) {
+    w.apps.on_tasks.reads = at;
+    if w.apps.on_tasks.running.is_some() {
+        let clock = clock(w);
+        clock.set_ahead(at - clock.elapsed());
+    }
+}
+
+/// The App that runs, and its store.
+pub(crate) fn app(w: &Coordinator) -> Arc<App<Arc<Yielding>>> {
+    Arc::clone(&w.apps.on_tasks.running().app)
+}
+
+pub(crate) fn store(w: &Coordinator) -> &Yielding {
+    &w.apps.on_tasks.running().store
+}
+
 /// The same, one sleep of which never ends: so a step that moves it for a sleep that
 /// ends at that moment waits for no other.
 pub(crate) fn clock_never_at_rest(w: &Coordinator) -> Arc<ManualClock> {
@@ -614,15 +637,21 @@ fn starts_as_it_is(w: &mut Coordinator) {
         ..w.retry
     };
     let clock = ManualClock::new();
+    clock.set_ahead(w.apps.on_tasks.reads);
     let reported = Arc::clone(&w.told);
     let builder = App::builder(Arc::clone(&store), w.registry(), Arc::clone(&clock))
         .on_retryable(retry)
         .logic_within(NEVER)
+        .metrics(w.metrics.clone())
         .on_serve_report(move |report: &Report<'_>| {
             let Report::Served { report, .. } = report;
             reported(report);
         })
         .spawn_on(Arc::new(TokioSpawn::new(runtime.handle().clone())));
+    let builder = match w.apps.on_tasks.start_time.clone() {
+        Some((name, start)) => builder.component_handles_from(name, start),
+        None => builder,
+    };
     let app = runtime.block_on(builder.start());
     let app = Arc::new(app.expect("the App starts"));
     w.apps.on_tasks.running = Some(Running {
@@ -640,7 +669,11 @@ pub(crate) fn crash(w: &mut Coordinator) {
 }
 
 /// `work` on the App's runtime, ended.
-fn block_on<T>(w: &Coordinator, what: &str, work: impl std::future::Future<Output = T>) -> T {
+pub(crate) fn block_on<T>(
+    w: &Coordinator,
+    what: &str,
+    work: impl std::future::Future<Output = T>,
+) -> T {
     let runtime = &w.apps.on_tasks.running().runtime;
     let net = async { tokio::time::timeout(SAFETY_NET, work).await };
     (runtime.block_on(net)).unwrap_or_else(|_| panic!("never ended: {what}"))
