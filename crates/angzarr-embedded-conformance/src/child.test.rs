@@ -13,7 +13,8 @@
 //!
 //! An aggregate answers each command and fact with the one event of its type
 //! ([`TAKES`]), the message's bytes its own; a projector and a policy make
-//! nothing of an event; an upcaster brings an old form to its new one
+//! nothing of an event; a reactor writes down each act that it did ([`ACTS`]), and
+//! says by that whether it did an event's; an upcaster brings an old form to its new one
 //! ([`RULES`]), its bytes kept.
 //!
 //! [`App`]: angzarr_embedded_host::App
@@ -37,6 +38,7 @@ use angzarr_proto_component::v1::command_handler_service_server as commands;
 use angzarr_proto_component::v1::component_service_server as component;
 use angzarr_proto_component::v1::policy_service_server as policy;
 use angzarr_proto_component::v1::projector_service_server as projector;
+use angzarr_proto_component::v1::reactor_service_server as reactor;
 use angzarr_proto_component::v1::upcaster_service_server as upcaster;
 use angzarr_proto_component::v1::DescribeRequest;
 use tokio::net::{UnixListener, UnixStream};
@@ -62,6 +64,10 @@ pub(crate) const ORDER: &str = "Order";
 
 /// Its file of what it was given, a line for each part.
 const LOG: &str = "given";
+/// A reactor's files of what it was asked its verdict on, and of its acts: a line
+/// for each, the stream's root and the event's sequence.
+const ASKED: &str = "asked";
+const ACTS: &str = "acts";
 /// Its file of how its calls break off.
 const BREAKS: &str = "breaks";
 /// Its file that is there while the logic is to stay away.
@@ -282,6 +288,18 @@ impl Child {
     /// Everything that it was given, as it came.
     pub(crate) fn given(&self) -> Vec<Given> {
         lines(&self.file(LOG)).iter().map(read).collect()
+    }
+}
+
+impl Child {
+    /// What it was asked its verdict on.
+    pub(crate) fn asked(&self) -> Vec<String> {
+        lines(&self.file(ASKED))
+    }
+
+    /// What it acted on.
+    pub(crate) fn acts(&self) -> Vec<String> {
+        lines(&self.file(ACTS))
     }
 }
 
@@ -515,6 +533,9 @@ async fn serves() {
         ComponentKindConfig::Projector => {
             server.add_service(projector::ProjectorServiceServer::new(Logic))
         }
+        ComponentKindConfig::Reactor => {
+            server.add_service(reactor::ReactorServiceServer::new(Logic))
+        }
         ComponentKindConfig::Upcaster => {
             server.add_service(upcaster::UpcasterServiceServer::new(Logic))
         }
@@ -524,9 +545,9 @@ async fn serves() {
 }
 
 fn kind() -> ComponentKindConfig {
-    use ComponentKindConfig::{Aggregate, Policy, Projector, Upcaster};
+    use ComponentKindConfig::{Aggregate, Policy, Projector, Reactor, Upcaster};
     let kind = std::env::var(KIND).expect("a kind");
-    let kinds = [Aggregate, Policy, Projector, Upcaster];
+    let kinds = [Aggregate, Policy, Projector, Reactor, Upcaster];
     let kind = kinds.into_iter().find(|one| one.as_str() == kind);
     kind.expect("one of them")
 }
@@ -743,6 +764,59 @@ impl policy::PolicyService for Logic {
     }
 }
 
+/// What the event of `trigger` is known by in [`ASKED`] and [`ACTS`].
+fn act_of(trigger: Option<&pb::EventBook>) -> String {
+    let (sequence, root, _) = one_event(trigger.cloned());
+    format!("{root} {}", sequence.expect("a sequence"))
+}
+
+#[tonic::async_trait]
+impl reactor::ReactorService for Logic {
+    async fn verdict(
+        &self,
+        request: Request<Streaming<cpb::VerdictRequest>>,
+    ) -> Result<Response<cpb::VerdictResponse>, Status> {
+        use cpb::verdict_request::Cause;
+        let request = request.into_inner().message().await?.expect("a request");
+        let Some(Cause::Trigger(asked)) = request.cause else {
+            return Err(Status::internal("it sends nothing that could be refused"));
+        };
+        let act = act_of(asked.trigger.as_ref());
+        appends(ASKED, &act);
+        let verdict = match lines(&shared(ACTS)).contains(&act) {
+            true => cpb::ReactorVerdict::Skip,
+            false => cpb::ReactorVerdict::Deliver,
+        };
+        Ok(Response::new(cpb::VerdictResponse {
+            verdict: verdict.into(),
+            ..Default::default()
+        }))
+    }
+
+    async fn react(
+        &self,
+        request: Request<Streaming<cpb::ReactorTrigger>>,
+    ) -> Result<Response<cpb::ReactorResponse>, Status> {
+        let mut act = String::new();
+        let event = |request: cpb::ReactorTrigger| {
+            act = act_of(request.trigger.as_ref());
+            one_event(request.trigger)
+        };
+        let (call, _) = everything(request.into_inner(), event).await?;
+        // A process that ends here has not acted.
+        let answer = call.answers(vec![cpb::ReactorResponse::default()]);
+        appends(ACTS, &act);
+        Ok(only(answer))
+    }
+
+    async fn handle_refusal(
+        &self,
+        _: Request<Streaming<cpb::ReactorRefusal>>,
+    ) -> Result<Response<cpb::HandleRefusalResponse>, Status> {
+        Err(Status::internal("it sends nothing that could be refused"))
+    }
+}
+
 type Upcast = tokio_stream::Iter<std::vec::IntoIter<Result<cpb::UpcastResponse, Status>>>;
 
 #[tonic::async_trait]
@@ -795,6 +869,10 @@ impl component::ComponentService for Logic {
                 input_aggregates,
                 sends: Vec::new(),
                 shared_facts: Vec::new(),
+            }),
+            ComponentKindConfig::Reactor => Kind::Reactor(pb::ReactorDescriptor {
+                input_aggregates,
+                ..Default::default()
             }),
             ComponentKindConfig::Upcaster => Kind::Upcaster(pb::UpcasterDescriptor {
                 component: name.clone(),

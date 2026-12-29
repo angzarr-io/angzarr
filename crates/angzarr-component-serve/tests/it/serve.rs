@@ -16,6 +16,7 @@ use angzarr_embedded::angzarr_router::{Deadline, cpb};
 use angzarr_embedded::v1::component_descriptor::Kind;
 use angzarr_embedded::v1::{
     AggregateDescriptor, ComponentDescriptor, PolicyDescriptor, ProjectorDescriptor,
+    ReactorDescriptor,
 };
 use angzarr_embedded::{BoxFuture, Misconfigured, Registry, Upcaster};
 use angzarr_embedded_host::{Host, Place, SupervisorEvent, TokioTime};
@@ -74,6 +75,32 @@ impl cpb::ProjectorService for Held {
         _: Deadline,
     ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
         Box::pin(async { Ok(cpb::ProjectResponse::default()) })
+    }
+}
+
+/// A reactor that has always acted before.
+struct Acted;
+
+impl cpb::ReactorService for Acted {
+    fn verdict<'a>(
+        &'a self,
+        _: &'a cpb::VerdictRequest,
+        _: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::VerdictResponse, CodedError>> {
+        Box::pin(async {
+            Ok(cpb::VerdictResponse {
+                verdict: cpb::ReactorVerdict::Skip.into(),
+                ..Default::default()
+            })
+        })
+    }
+
+    fn react<'a>(
+        &'a self,
+        _: &'a cpb::ReactorTrigger,
+        _: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ReactorResponse, CodedError>> {
+        Box::pin(async { Ok(cpb::ReactorResponse::default()) })
     }
 }
 
@@ -180,6 +207,46 @@ async fn each_kind_is_described_unchanged() {
     cpb::ProjectorService::project(&handler, &asked, Deadline::NONE)
         .await
         .expect("projected");
+}
+
+/// A reactor is described with whether it is idempotent, and asked for its own verdict.
+///
+/// Why: that word decides whether its coordinator asks for a verdict before each act;
+/// and a verdict that is not the author's own would have the act done twice, or never.
+// @spec C-0565
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reactor_says_whether_it_is_idempotent_and_gives_its_own_verdict() {
+    let dir = TestDir::new("component-serve-reactor");
+    const NAME: &str = "reactor-order-receipts";
+    for idempotent in [false, true] {
+        let reactor = described(
+            NAME,
+            Kind::Reactor(ReactorDescriptor {
+                input_aggregates: vec!["order".to_string()],
+                idempotent,
+                ..Default::default()
+            }),
+        );
+        let component = Component::registered(|registry| {
+            match idempotent {
+                true => registry.idempotent_reactor(reactor.clone(), Acted)?,
+                false => registry.reactor(reactor.clone(), Acted)?,
+            };
+            Ok(())
+        });
+        let socket = dir.path().join(idempotent.to_string()).join("c.sock");
+        let (_served, _stop) = serving(component.expect("one component"), &socket);
+        let host = attached(NAME, &socket).await;
+        let handler = host.reactor(NAME).expect("a reactor");
+        assert_eq!(handler.descriptor(), reactor);
+        let asked = cpb::VerdictRequest::default();
+        let verdict = cpb::ReactorService::verdict(&handler, &asked, Deadline::NONE).await;
+        let verdict = verdict.expect("answered").verdict();
+        assert_eq!(verdict, cpb::ReactorVerdict::Skip);
+        let asked = cpb::ReactorTrigger::default();
+        let acted = cpb::ReactorService::react(&handler, &asked, Deadline::NONE).await;
+        acted.expect("acted");
+    }
 }
 
 /// A call of `handle` under way in `Held`, and what holds it.

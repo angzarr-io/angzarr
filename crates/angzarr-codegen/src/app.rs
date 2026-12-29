@@ -462,19 +462,19 @@ fn kind_name(kind: Kind) -> &'static str {
         Kind::Aggregate => Proto::Aggregate,
         Kind::Policy => Proto::Policy,
         Kind::Projector => Proto::Projector,
+        Kind::Reactor => Proto::Reactor,
         Kind::Upcaster => Proto::Upcaster,
     }
     .as_str_name()
 }
 
-/// The kind a component of the protos is listed as in a host config: none for
-/// a reactor, which a host config has no kind for.
-fn config_kind(kind: ComponentKind) -> Option<Kind> {
+/// The kind a component of the protos is listed as in a host config.
+fn config_kind(kind: ComponentKind) -> Kind {
     match kind {
-        ComponentKind::Aggregate => Some(Kind::Aggregate),
-        ComponentKind::Policy => Some(Kind::Policy),
-        ComponentKind::Projector => Some(Kind::Projector),
-        ComponentKind::Reactor => None,
+        ComponentKind::Aggregate => Kind::Aggregate,
+        ComponentKind::Policy => Kind::Policy,
+        ComponentKind::Projector => Kind::Projector,
+        ComponentKind::Reactor => Kind::Reactor,
     }
 }
 
@@ -483,7 +483,7 @@ fn config_kind(kind: ComponentKind) -> Option<Kind> {
 fn listed<'a>(components: &'a [Component], kind: Kind, name: &str) -> Option<&'a Component> {
     components
         .iter()
-        .find(|c| config_kind(c.kind) == Some(kind) && c.component_name == name)
+        .find(|c| config_kind(c.kind) == kind && c.component_name == name)
 }
 
 fn lint(config: &HostConfig, components: &[Component]) -> Vec<AppLint> {
@@ -529,9 +529,9 @@ fn lint(config: &HostConfig, components: &[Component]) -> Vec<AppLint> {
                     }
                 }
             },
-            // A projector or an upcaster may be written by hand: its name
-            // is its own.
-            Kind::Projector | Kind::Upcaster => {}
+            // A projector, a reactor or an upcaster may be written by hand:
+            // its name is its own.
+            Kind::Projector | Kind::Reactor | Kind::Upcaster => {}
         }
         if listed.kind != Kind::Aggregate && listed.expose != Expose::None {
             lints.push(AppLint::NotExposable {
@@ -712,7 +712,7 @@ fn seeded_entries(components: &[Component], seed: &AppSeed) -> Vec<Entry> {
         .flat_map(|kind| {
             components
                 .iter()
-                .filter(move |c| config_kind(c.kind) == Some(kind))
+                .filter(move |c| config_kind(c.kind) == kind)
                 .map(move |c| (c, kind))
         })
         .filter(|(c, _)| runs(c))

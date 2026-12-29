@@ -203,6 +203,7 @@ pub enum Logic {
     Aggregate(Arc<dyn CommandHandlerService>),
     Policy(Arc<dyn PolicyService>),
     Projector(Arc<dyn ProjectorService>),
+    Reactor(Arc<dyn ReactorService>),
 }
 
 /// Every component an application runs: the [`Catalog`] of what each is,
@@ -244,8 +245,8 @@ impl Registry {
     }
 
     /// The service of the one component registered, where it is an aggregate, a
-    /// policy or a projector: what a program that serves it alone hands to its
-    /// coordinator. `None` for any other registry, and for an aggregate whose
+    /// policy, a projector or a reactor, its own verdict among its calls: what a
+    /// program that serves it alone hands to its coordinator. `None` for any other registry, and for an aggregate whose
     /// payloads something upcasts, which its service does not do.
     pub fn logic(&self) -> Option<Logic> {
         let upcast = self.catalog.upcast_aggregates().next().is_some();
@@ -259,7 +260,10 @@ impl Registry {
             return Some(Logic::Projector(Arc::clone(projector.handler.service())));
         }
         let policy = self.policies.first()?;
-        (policy.reactor.is_none()).then(|| Logic::Policy(Arc::clone(&policy.service)))
+        Some(match &policy.reactor {
+            Some(reactor) => Logic::Reactor(Arc::clone(reactor.service())),
+            None => Logic::Policy(Arc::clone(&policy.service)),
+        })
     }
 
     /// The kind of the component registered as `name`: a projector, a policy or

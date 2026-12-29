@@ -419,6 +419,9 @@ impl<R: Stores> AppBuilder<R> {
         }));
         for launched in self.host.names() {
             settings = settings.component_without_limit(launched);
+            if let Some(reactor) = self.host.reactor(launched) {
+                settings = settings.reactor_gives_up_after(launched, reactor.call_timeout());
+            }
         }
         for (component, limit) in self.components_within {
             settings = match limit {

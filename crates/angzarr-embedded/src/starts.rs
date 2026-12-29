@@ -63,7 +63,7 @@ impl<'a, S: PositionStore> Starts<'a, S> {
         stream: StreamRef<'a>,
         position: u64,
     ) -> Result<Result<Held<'a, S>, SignedDuration>, StoreError> {
-        let limit = self.settings.limit_of(self.handler);
+        let limit = self.settings.reactor_limit(self.handler);
         let works = limit.map_or(UNLIMITED, |limit| limit.saturating_mul(2));
         let time = Arc::clone(self.settings.time());
         // Counted from before the write, however long that takes.

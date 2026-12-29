@@ -642,7 +642,7 @@ mod exposure {
 /// listed nowhere; the children started are stopped.
 mod listing {
     use crate::described::Described as _;
-    use angzarr_embedded::angzarr_router::cpb::ProjectorService;
+    use angzarr_embedded::angzarr_router::cpb::{self, ProjectorService};
     use angzarr_embedded::angzarr_router::cpb::{ProjectRequest, ProjectResponse};
     use angzarr_embedded::angzarr_router::error::CodedError;
     use angzarr_embedded::angzarr_router::policy::PolicyDispatch;
@@ -799,6 +799,10 @@ mod listing {
                 listed("left-view", ComponentKindConfig::Projector),
                 "COMPONENT_KIND_PROJECTOR",
             ),
+            (
+                listed("left-mail", ComponentKindConfig::Reactor),
+                "COMPONENT_KIND_REACTOR",
+            ),
         ] {
             let name = component.name.clone();
             assert_eq!(
@@ -810,6 +814,47 @@ mod listing {
                 "{kind}"
             );
         }
+    }
+
+    /// A reactor registered in process is what an entry of its name and kind lists.
+    ///
+    /// Why: a host that knew no such name would refuse the application that lists it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_reactor_registered_in_process_is_listed_by_its_kind() {
+        struct Mails;
+        impl cpb::ReactorService for Mails {
+            fn react<'a>(
+                &'a self,
+                _: &'a cpb::ReactorTrigger,
+                _: Deadline,
+            ) -> BoxFuture<'a, Result<cpb::ReactorResponse, CodedError>> {
+                unreachable!("nothing happens")
+            }
+        }
+        let mut config = HostConfig {
+            components: vec![
+                listed("left", ComponentKindConfig::Aggregate),
+                listed("left-mail", ComponentKindConfig::Reactor),
+            ],
+            ..HostConfig::default()
+        };
+        config.store.in_memory = true;
+        let register = |registry: &mut Registry| {
+            let meeting = Meeting(std::sync::Arc::new(Rendezvous::of(1)));
+            registry.command_handler("left", meeting, descriptor("left"))?;
+            let reactor = angzarr_embedded::v1::ComponentDescriptor {
+                name: "left-mail".to_string(),
+                rules_version: "1.0.0".to_string(),
+                kind: Some(angzarr_embedded::v1::component_descriptor::Kind::Reactor(
+                    angzarr_embedded::v1::ReactorDescriptor {
+                        input_aggregates: vec!["left".to_string()],
+                        ..Default::default()
+                    },
+                )),
+            };
+            registry.reactor(reactor, Mails).map(drop)
+        };
+        assert_eq!(run_config(&config, register).await.map(drop), Ok(()));
     }
 
     /// An in-process upcaster's aggregate is one registered here; one naming

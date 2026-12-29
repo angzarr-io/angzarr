@@ -200,12 +200,6 @@ const UNBOUND_COORDINATOR_PROGRAM: Tag = Tag {
     why: "it is of the coordinator's own program, which these scenarios do not start: angzarr-coordinator-app's tests/it/telemetry.rs holds it to them, with a collector and both brokers",
 };
 
-/// A reactor whose business logic runs in a child process.
-const UNSUPPORTED_CHILD_REACTOR: Tag = Tag {
-    name: "unsupported_child_reactor",
-    why: "the component host starts no reactor: a component's kind is aggregate, policy, projector or upcaster (angzarr-embedded-host-config's ComponentKindConfig), so a reactor's logic runs in process alone",
-};
-
 /// Two copies of a handler, each with business logic of its own.
 const UNBOUND_COPIES_OF_LOGIC: Tag = Tag {
     name: "unbound_copies_of_logic",
@@ -366,18 +360,14 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2360#4", PARKED),
     ("C-2361#5", PARKED),
     ("C-2361#6", PARKED),
-    ("C-2362#3", UNSUPPORTED_CHILD_REACTOR),
     ("C-2362#4", PARKED),
     ("C-2362#5", PARKED),
     ("C-2362#6", PARKED),
-    ("C-2378#3", UNSUPPORTED_CHILD_REACTOR),
     ("C-2378#4", PARKED),
     ("C-2363#2", PARKED),
     ("C-2382#2", PARKED),
     ("C-2364", PARKED),
-    ("C-2439#3", UNSUPPORTED_CHILD_REACTOR),
     ("C-2439#4", PARKED),
-    ("C-2440#3", UNSUPPORTED_CHILD_REACTOR),
     ("C-2440#4", PARKED),
     ("C-2441#3", PARKED),
     ("C-2441#4", PARKED),

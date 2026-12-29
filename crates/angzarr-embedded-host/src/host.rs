@@ -3,7 +3,7 @@
 //! hands back a handler of its
 //! kind (a [`RemoteCommandHandler`] per aggregate, a
 //! [`RemotePolicyHandler`] per policy, a [`RemoteProjectorHandler`] per
-//! projector) to register with
+//! projector, a [`RemoteReactorHandler`] per reactor) to register with
 //! the application's registry beside its in-process ones. Then it
 //! supervises: a child that
 //! exits is restarted at once, then after a backoff that grows while
@@ -17,8 +17,8 @@
 //! ([`crate::is_retryable`]). A restarted child is described again, and its
 //! component registered by its new descriptor before it is published
 //! (C-0563): a registered aggregate's whole descriptor is replaced, and a
-//! child describing another component (another name or kind, or a policy
-//! or projector of other inputs or outputs) is not published.
+//! child describing another component (another name or kind, or a policy,
+//! projector or reactor declared otherwise) is not published.
 //!
 //! Every child's gRPC health (`grpc.health.v1`) serves two named statuses,
 //! which the child protocol has every child serve (decisions 14.63 and
@@ -127,7 +127,7 @@ use crate::error::HostError;
 use crate::output::{copied, stdio, ChildOutput, Stream, ToStderr};
 use crate::remote::{
     causes, Link, RemoteCommandHandler, RemotePolicyHandler, RemoteProjectorHandler,
-    RemoteUpcaster, Timed,
+    RemoteReactorHandler, RemoteUpcaster, Timed,
 };
 #[cfg(unix)]
 use crate::rpc::connect_unix;
@@ -346,6 +346,7 @@ pub(crate) enum Hosted {
     Aggregate(RemoteCommandHandler),
     Policy(RemotePolicyHandler),
     Projector(RemoteProjectorHandler),
+    Reactor(RemoteReactorHandler),
     Upcaster(RemoteUpcaster),
 }
 
@@ -385,7 +386,7 @@ impl Host {
     /// no health or exiting first included), and described, its descriptor of the kind
     /// its `kind` says ([`HostError::KindMismatch`]; one of another component
     /// than its entry names, [`HostError::Descriptor`]; one that fails
-    /// validation, a policy or projector naming no input aggregate among
+    /// validation, a policy, projector or reactor naming no input aggregate among
     /// them, [`HostError::Descriptor`]; one that does not answer within
     /// the call timeout, [`HostError::Describe`]). An upcaster sidecar may
     /// come up not SERVING: it is handed back down, its upcasts retryable,
@@ -608,6 +609,15 @@ impl Host {
         })
     }
 
+    /// The handler of the remote reactor configured as `name` (a
+    /// `component` entry of `kind: reactor`).
+    pub fn reactor(&self, name: &str) -> Option<RemoteReactorHandler> {
+        self.hosted(name).and_then(|hosted| match hosted {
+            Hosted::Reactor(handler) => Some(handler.clone()),
+            _ => None,
+        })
+    }
+
     /// The remote upcaster sidecar configured as `name` (a `component` entry
     /// of `kind = "upcaster"`).
     pub fn upcaster(&self, name: &str) -> Option<RemoteUpcaster> {
@@ -627,15 +637,15 @@ impl Host {
     /// Registers every remote component into `registry`: an aggregate's
     /// handler as the aggregate that its component owns (the kernel then
     /// dispatches that aggregate's commands, and its policies' steps into it,
-    /// through the child: `Kernel::handle_any`); a policy beside every
-    /// other policy of its source; a projector of its sources; and, last, an
+    /// through the child: `Kernel::handle_any`); a policy or a reactor beside every
+    /// other of its source; a projector of its sources; and, last, an
     /// upcaster sidecar as the port its aggregate's inputs are upcast through
     /// (decision 14.39), which aggregate the caller registers first if it is
     /// in-process, by its last description if it has one (a refused one
     /// leaves it unreachable, the refusal logged; decision 14.155). In-process components are registered by the caller as
     /// ever. Refused as the registry refuses a component: an aggregate
     /// registered already, a descriptor with no state or rules version, a
-    /// policy or projector of a name registered already, an upcaster of an
+    /// policy, projector or reactor of a name registered already, an upcaster of an
     /// aggregate not registered.
     pub fn register(&self, registry: &mut Registry) -> Result<(), Misconfigured> {
         for component in &self.aggregates {
@@ -658,6 +668,7 @@ impl Host {
                 Hosted::Projector(handler) => {
                     registry.described_projector(handler.descriptor(), handler.clone())?;
                 }
+                Hosted::Reactor(handler) => register_reactor(registry, handler)?,
                 Hosted::Upcaster(_) => {}
             }
         }
@@ -703,6 +714,19 @@ impl Host {
     }
 }
 
+/// `reactor` registered as it declares itself: idempotent or not.
+fn register_reactor(
+    registry: &mut Registry,
+    reactor: &RemoteReactorHandler,
+) -> Result<(), Misconfigured> {
+    let descriptor = reactor.descriptor();
+    match reactor.is_idempotent() {
+        true => registry.idempotent_reactor(descriptor, reactor.clone())?,
+        false => registry.reactor(descriptor, reactor.clone())?,
+    };
+    Ok(())
+}
+
 /// `upcaster` registered as its aggregate's sidecar, under the lock its
 /// supervisor describes it under: by its child's description, if it has
 /// one by now; later ones replace it.
@@ -737,6 +761,9 @@ pub(crate) fn hosted(
         ComponentKindConfig::Projector => {
             Hosted::Projector(RemoteProjectorHandler::new(name, descriptor, link, timed))
         }
+        ComponentKindConfig::Reactor => {
+            Hosted::Reactor(RemoteReactorHandler::new(name, descriptor, link, timed))
+        }
         ComponentKindConfig::Upcaster => {
             Hosted::Upcaster(RemoteUpcaster::new(name, upcasts, link, timed))
         }
@@ -756,8 +783,8 @@ impl Drop for Host {
 }
 
 /// Refuses a child whose descriptor is of another kind than its `kind` says
-/// ([`HostError::KindMismatch`]). A policy or projector naming no input
-/// aggregate is the kernel's validation's ([`HostError::Descriptor`]).
+/// ([`HostError::KindMismatch`]). A policy, projector or reactor naming no
+/// input aggregate is the kernel's validation's ([`HostError::Descriptor`]).
 pub(crate) fn check_kind(
     aggregate: &str,
     kind: ComponentKindConfig,
@@ -768,6 +795,7 @@ pub(crate) fn check_kind(
         ComponentKindConfig::Aggregate => described == pb::ComponentKind::Aggregate,
         ComponentKindConfig::Policy => described == pb::ComponentKind::Policy,
         ComponentKindConfig::Projector => described == pb::ComponentKind::Projector,
+        ComponentKindConfig::Reactor => described == pb::ComponentKind::Reactor,
         ComponentKindConfig::Upcaster => described == pb::ComponentKind::Upcaster,
     };
     match agrees {
@@ -820,9 +848,9 @@ pub(crate) fn described_well(
 /// the lock that [`Host::register`] registers under. Refused, the old
 /// registration kept, when the registry refuses it ([`HostError::Register`]) or
 /// it describes another component than the first did
-/// ([`HostError::DescriptorChanged`]: another name or kind), or a policy or
-/// projector declared otherwise ([`HostError::Rerouted`]), which the kernel routes
-/// by for good.
+/// ([`HostError::DescriptorChanged`]: another name or kind), or a policy,
+/// projector or reactor declared otherwise ([`HostError::Rerouted`]), which the
+/// kernel runs it by for good.
 pub(crate) fn registered_by(
     (component, kind): (&str, ComponentKindConfig),
     link: &Link,
@@ -845,8 +873,9 @@ pub(crate) fn registered_by(
 
 /// Refuses `described`, a restarted process's descriptor, unless it is of the same
 /// component as `registered`, the one that `component` was registered by: the same
-/// name and kind, and for a policy or a projector, whose whole declaration (its
-/// inputs, its outputs) is its routing, the same declaration.
+/// name and kind, and for a policy, a projector or a reactor, whose whole declaration
+/// (its inputs, its outputs, whether it is idempotent) is what it is run by, the same
+/// declaration.
 fn same_component(
     (component, kind): (&str, ComponentKindConfig),
     registered: &pb::ComponentDescriptor,
@@ -860,10 +889,8 @@ fn same_component(
             described: named(described),
         });
     }
-    let reader = matches!(
-        kind,
-        ComponentKindConfig::Policy | ComponentKindConfig::Projector
-    );
+    use ComponentKindConfig::{Policy, Projector, Reactor};
+    let reader = matches!(kind, Policy | Projector | Reactor);
     match reader && registered.kind != described.kind {
         true => Err(HostError::Rerouted {
             component: component.to_string(),
