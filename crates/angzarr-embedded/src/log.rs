@@ -164,6 +164,12 @@
 //!   ([`COMPONENT`]) and the failure: its code ([`REASON`]) and its code
 //!   and args ([`ERROR`]). The host stops it and launches none.
 //!
+//! - a host's child launched, at info under [`CHILD`]; one that ended, at info too, with
+//!   how ([`REASON`], a reason of `angzarr.component.lost`, or `stopped` where the host
+//!   asked for it); and one that was unhealthy again after each restart its platform
+//!   allows, once, at error, for none is launched again: each naming the component
+//!   ([`COMPONENT`]).
+//!
 //! - a copy of a host's child's output into the host's writer that
 //!   failed (decision 14.164's child supervision): the copy ends, closing
 //!   the child's pipe, so its next write may end it. At error under
@@ -1082,6 +1088,39 @@ pub fn child_not_serving(component: &str, failure: &dyn Diagnostic) {
         reason = %failure.code(),
         error = %failure,
         "a child's health does not serve its named statuses: it is stopped, and none launched",
+    );
+}
+
+/// A process of `component`'s child was launched, under [`CHILD`].
+pub fn child_launched(component: &str) {
+    tracing::info!(
+        target: CHILD,
+        parent: None,
+        component = %component,
+        "a child process was launched",
+    );
+}
+
+/// A running child of `component` ended, for `reason`, under [`CHILD`].
+pub fn child_ended(component: &str, reason: &str) {
+    tracing::info!(
+        target: CHILD,
+        parent: None,
+        component = %component,
+        reason = %reason,
+        "a child process ended",
+    );
+}
+
+/// `component`'s child ended for `reason` as often as its restart limit allows, at error
+/// under [`CHILD`]: none is launched again, and only a person can mend it.
+pub fn child_given_up(component: &str, reason: &str) {
+    tracing::error!(
+        target: CHILD,
+        parent: None,
+        component = %component,
+        reason = %reason,
+        "a child was unhealthy again after each restart allowed: none is launched again",
     );
 }
 

@@ -1319,13 +1319,20 @@ impl Supervisor {
         }
     }
 
-    /// The component's logic lost as its child `ended`, measured, and beside it that no
-    /// other child is launched.
+    /// The component's logic lost as its child `ended`, logged and measured, and beside it
+    /// that no other child is launched, which a person is told once. Of one that broke the
+    /// protocol he was ([`Supervisor::misconfigured`]).
     // @spec MANAGE-MEASURE-005
+    // @spec BUS-AWAY-001
     fn lost(&self, ended: &Ended) {
-        let Some(reason) = ended.lost() else {
+        let lost = ended.lost();
+        angzarr_embedded::log::child_ended(&self.aggregate, lost.unwrap_or("stopped"));
+        let Some(reason) = lost else {
             return;
         };
+        if matches!(ended, Ended::GivenUp) {
+            angzarr_embedded::log::child_given_up(&self.aggregate, reason);
+        }
         let metrics = self.measured_by();
         metrics.component_lost(&self.aggregate, reason);
         if matches!(ended, Ended::GivenUp | Ended::Refused) {
@@ -1662,6 +1669,7 @@ impl Supervisor {
             command.current_dir(dir);
         }
         let mut child = spawn(&mut command).map_err(unstarted)?;
+        angzarr_embedded::log::child_launched(&self.aggregate);
         self.told(SupervisorEvent::Launched).await;
         let stdin = child.stdin.take();
         let stdout_of = (self.aggregate.as_str(), Stream::Stdout);
