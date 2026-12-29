@@ -23,7 +23,11 @@
 //! when nothing was owed, [`CatchUpOutcome::Failed`] at an event that failed,
 //! [`CatchUpOutcome::Suspended`] where the handler is; and the next stream goes
 //! on. Where what the handler needs is away, the call fails
-//! ([`CatchUpError::Away`]), and what is done stays done.
+//! ([`CatchUpError::Away`]), and what is done stays done. A stream that waits for
+//! something away is tried at once, once, and goes on if that is back.
+//!
+//! [`Kernel::catch_up`] itself hands nothing: a stream is caught up while
+//! [`CatchUp::next`] is awaited.
 //!
 //! It asks for one event at a time, so a caller that leaves, dropping the
 //! [`CatchUp`], ends the call after the event in hand. It is an operator's act:

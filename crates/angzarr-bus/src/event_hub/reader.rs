@@ -489,6 +489,7 @@ impl<H: Handler, S: EventRead + 'static> Step for Reader<H, S> {
                 }
             };
             let mut turn = self.begin(&stream);
+            let held = hold.is_some();
             if request.only {
                 // An operator who leaves has the event in hand finished.
                 cancellation.close();
@@ -509,9 +510,12 @@ impl<H: Handler, S: EventRead + 'static> Step for Reader<H, S> {
             let turned = ended.turned(request.head);
             // One that found its events handled learned nothing of the rest,
             // nor of what holds it; and for an operator's nothing is owed, but
-            // behind an event that he put back.
+            // behind an event that he put back. But a held stream is owed already, and
+            // nothing holds it once an event of it is handled.
             let as_it_was = match ended {
-                Ended::At { next, .. } => answer.is_none() || request.owes_nothing(*next),
+                Ended::At { next, .. } => {
+                    answer.is_none() || (!held && request.owes_nothing(*next))
+                }
                 _ => false,
             };
             let outcome = (!as_it_was).then(|| ended.outcome());
