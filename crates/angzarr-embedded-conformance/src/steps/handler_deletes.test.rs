@@ -66,6 +66,19 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     given(
+        r#"^the policy "(\w+)", which declares that it sends deletes, answers a customer's "ContractExpired" with a delete of that same customer and a delete of order "([\w-]+)"$"#,
+        |w, c| {
+            let header = customers(c.arg(0), "order");
+            // Its own named first: what goes last is no matter of order.
+            for stream in [customer(w), w.cover("order", c.text(1))] {
+                w.write(&stream, &["Noted"]);
+                reacts(w, &header, delete_on(EXPIRED, &stream));
+            }
+            script(w).sends_deletes = true;
+            done()
+        },
+    ),
+    given(
         r"^its refusal callback compensates with a (\w+) fact$",
         |w, c| {
             let name = last_policy(w).name;
@@ -87,12 +100,20 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^"billing" handles CloseAccount, and then customer "cust-1" is deleted, its delete naming that "ContractExpired" as its cause, and "(\w+)" is handed that delete$"#,
+        r#"^(?:"billing" handles CloseAccount|order "([\w-]+)" is deleted), and then customer "cust-1" is deleted, its delete naming that "ContractExpired" as its cause, and "(\w+)" is handed that delete$"#,
         |w, c| {
             let customer = customer(w);
-            closed_then_deleted(w, &customer);
+            match c.text(0) {
+                "" => closed_then_deleted(w, &customer),
+                order => {
+                    let order = w.cover("order", order);
+                    assert!(is_gone(w, &order) && is_gone(w, &customer));
+                    goes_before(w, &order, &customer);
+                    assert_eq!(w.letters(), []);
+                }
+            }
             names_its_event(w, &customer);
-            assert_eq!(w.position(c.text(0), &customer), 3, "past its delete");
+            assert_eq!(w.position(c.text(1), &customer), 3, "past its delete");
             let handed = script(w).sources.pop().expect("handed");
             assert!(tombstone::is(&handed.pages[0]), "{handed:?}");
             done()

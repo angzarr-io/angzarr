@@ -10,6 +10,7 @@ use angzarr_embedded::testing::FaultyStore;
 use angzarr_embedded::v1::{CommandBook, Cover, DeleteStreamRequest, EventBook};
 use angzarr_embedded::{CommandBookExt as _, Input};
 
+use crate::tests::asked_deletes::deleted_untold;
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::business::{all_have_a_turn, Delivered};
 use crate::tests::catch_up::started;
@@ -87,6 +88,57 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                 let order = w.order();
                 w.hears_of(&[order]).await;
                 assert_eq!(handed(w), before);
+            })
+        },
+    ),
+    // C-2531
+    given(
+        r#"^an application that keeps the state of its streams in memory, that of order "([\w-]+)" too$"#,
+        |w, c| {
+            Box::pin(async move {
+                w.states = Some(angzarr_embedded::StateCache::new(64 * 1024));
+                let order = w.cover("order", c.text(0));
+                w.speak_of(c.text(0));
+                w.record(&order, "OrderNoteAdded", None).await;
+                assert_eq!(remembered(w), 1);
+            })
+        },
+    ),
+    when(
+        r#"^(the application|another copy of the program on the store) deletes order "([\w-]+)"$"#,
+        |w, c| {
+            Box::pin(async move {
+                let order = w.cover("order", c.text(1));
+                if c.text(0) == "the application" {
+                    return deletes(w, &order).await;
+                }
+                let states = w.states.take();
+                deleted_untold(w, &order).await;
+                w.states = states;
+                assert_eq!(remembered(w), 1, "nobody told it");
+            })
+        },
+    ),
+    then(
+        r#"^<what is met> finds that it was deleted, and nothing of order "[\w-]+" is left in memory$"#,
+        |w, _| {
+            Box::pin(async move {
+                let order = w.order();
+                match &*w.row["what is met"].clone() {
+                    "the next command to the order" => {
+                        w.record(&order, "OrderNoteAdded", None).await;
+                        let answer = w.answer();
+                        assert_eq!(answer.reason(), Some("ANGZARR_REASON_STREAM_PURGED"));
+                    }
+                    "a handler told of the delete" => {
+                        follows(w, "projector", "OrderSummary");
+                        w.hears_of(std::slice::from_ref(&order)).await;
+                        let last = handed(w).pop().expect("the delete");
+                        assert_eq!(last.0, "StreamDeleted");
+                    }
+                    _ => assert!(is_gone(w, &order)),
+                }
+                assert_eq!(remembered(w), 0);
             })
         },
     ),
@@ -200,6 +252,11 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         done()
     }),
 ];
+
+/// Of how many streams the application has the state in memory.
+fn remembered(w: &Coordinator) -> usize {
+    w.states.as_ref().expect("it keeps them").held()
+}
 
 /// Whether only the mark that it was deleted is left of `stream`.
 pub(crate) fn is_gone(w: &Coordinator, stream: &Cover) -> bool {
