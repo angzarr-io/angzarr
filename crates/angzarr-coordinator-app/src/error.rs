@@ -21,6 +21,8 @@ pub enum Asked {
     Address,
     Listener,
     Time,
+    /// A date and a time.
+    Instant,
     Count,
     LogLevel,
     Name,
@@ -64,6 +66,7 @@ impl Diagnostic for Wrong {
             Asked::Address => code!("setting-address"),
             Asked::Listener => code!("setting-listener"),
             Asked::Time => code!("setting-time"),
+            Asked::Instant => code!("setting-instant"),
             Asked::Count => code!("setting-count"),
             Asked::LogLevel => code!("setting-log-level"),
             Asked::Name => code!("setting-name"),
@@ -100,6 +103,10 @@ pub enum AppError {
     BusNotConnected,
     /// What the broker's client is told, or a call of the system's, was refused.
     Refused { what: What, ext_err_txt: String },
+    /// A start time for a projector, which shows the whole history.
+    ProjectorHandlesAll { component: String },
+    /// A start time for an aggregate, which handles no events of others.
+    AggregateHandlesNone { component: String },
     /// `migrate` was told to stop before it was done.
     MigrationStopped,
     /// The program that is to drain cannot be told.
@@ -164,6 +171,8 @@ impl Diagnostic for AppError {
                 What::Bus => code!("bus-refused"),
                 What::System => code!("system-refused"),
             },
+            AppError::ProjectorHandlesAll { .. } => code!("handle-from-projector"),
+            AppError::AggregateHandlesNone { .. } => code!("handle-from-aggregate"),
             AppError::MigrationStopped => code!("migration-stopped"),
             AppError::NotTold { .. } => code!("not-told"),
         }
@@ -173,6 +182,10 @@ impl Diagnostic for AppError {
         match self {
             AppError::Usage { argument } => vec![("argument", argument.as_str().into())],
             AppError::MigrationsPending { pending } => vec![("pending", (*pending).into())],
+            AppError::ProjectorHandlesAll { component }
+            | AppError::AggregateHandlesNone { component } => {
+                vec![("component", component.as_str().into())]
+            }
             AppError::BusNotConnected | AppError::MigrationStopped => Vec::new(),
             AppError::Refused { ext_err_txt, .. } => {
                 vec![("ext_err_txt", ext_err_txt.as_str().into())]

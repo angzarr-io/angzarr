@@ -9,7 +9,7 @@ use angzarr_coordinator_grpc::{Edge, Listener, Running, Server};
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_server::CommandHandlerCoordinatorServiceServer;
 use angzarr_embedded::v1::{ComponentDescriptor, component_descriptor::Kind};
 use angzarr_embedded::{Registry, Remote, Spawn, Time};
-use angzarr_embedded_host::{App, Attach, Host, HostError, SupervisorEvent, TokioSpawn, TokioTime};
+use angzarr_embedded_host::{App, AppBuilder, Attach, Host, HostError, SupervisorEvent, TokioSpawn, TokioTime};
 use angzarr_embedded_serve::{ServedApp, edge, reads, serve, serve_admin};
 use angzarr_otel::{Sending, Service, Telemetry};
 use angzarr_store_postgres::PostgresStore;
@@ -182,8 +182,8 @@ async fn drained_port(settings: &Settings) -> Result<watch::Sender<bool>, Report
     Ok(is_drained)
 }
 
-/// The business process about to be attached to. One that comes back with other inputs
-/// or outputs is a release that only a new start takes, which is told to `rerouted`.
+/// The business process about to be attached to. One that comes back declared
+/// otherwise (another input or output, or a reactor that is idempotent no more) is a release that only a new start takes, which is told to `rerouted`.
 fn attaching(settings: &Settings, on: &On, rerouted: mpsc::UnboundedSender<Report>) -> Attach {
     let attach = Host::attach_any(settings.place.clone(), on.time.clone());
     attach
@@ -224,12 +224,37 @@ async fn ports(settings: &Settings, on: &On, attach: &Attach) -> Result<Ports, R
     }
 }
 
+/// `builder` with the start time that `settings` give the component of `descriptor`, if
+/// any: a policy's or a reactor's.
+///
+/// # Errors
+///
+/// It is given to another.
+fn handling_from(
+    builder: AppBuilder<Arc<PostgresStore>>,
+    settings: &Settings,
+    descriptor: &ComponentDescriptor,
+) -> Result<AppBuilder<Arc<PostgresStore>>, Report> {
+    let Some(from) = settings.handle_from else {
+        return Ok(builder);
+    };
+    let component = descriptor.name.clone();
+    match &descriptor.kind {
+        Some(Kind::Policy(_) | Kind::Reactor(_)) => {
+            Ok(builder.component_handles_from(component, from))
+        }
+        Some(Kind::Projector(_)) => Err(report(AppError::ProjectorHandlesAll { component })),
+        _ => Err(report(AppError::AggregateHandlesNone { component })),
+    }
+}
+
 /// The aggregates whose events the component handles; none for an aggregate, which
 /// handles its own commands alone.
 fn inputs(descriptor: &ComponentDescriptor) -> Option<&[String]> {
     match descriptor.kind.as_ref()? {
         Kind::Policy(policy) => Some(&policy.input_aggregates),
         Kind::Projector(projector) => Some(&projector.input_aggregates),
+        Kind::Reactor(reactor) => Some(&reactor.input_aggregates),
         _ => None,
     }
 }
@@ -268,6 +293,7 @@ async fn started(
         .host(host)
         .spawn_on(Arc::clone(&on.spawn))
         .logic_within(settings.logic_within);
+    let builder = handling_from(builder, settings, &descriptor)?;
     let builder = match &opened.sending {
         Some(sending) => builder.metrics(sending.metrics()).traces(sending.traces()),
         None => builder,

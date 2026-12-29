@@ -1,7 +1,7 @@
 //! `angzarr-coordinator`: the coordinator beside one business process. It asks the
-//! process what it is, an aggregate, a policy or a projector, and coordinates that: it
-//! stores an aggregate's events in Postgres and publishes them, or brings a handler the
-//! events it handles and sends what it answers. One program for every kind, told where
+//! process what it is, an aggregate, a policy, a projector or a reactor, and
+//! coordinates that: it stores an aggregate's events in Postgres and publishes them, or
+//! brings a handler the events it handles and sends what it answers. One program for every kind, told where
 //! things are by its environment ([`settings`]).
 //!
 //! ```text
