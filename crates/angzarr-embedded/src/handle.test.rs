@@ -3,8 +3,8 @@
 //! policy step after it is one atomic write to one stream, committed with
 //! the policy's position on its source; a step that fails keeps every commit before it, and a step left
 //! undone (a crash, a failed store) is run by position when its stream's
-//! next event arrives or at a triggered catch-up, deduplicated by its
-//! derived command id. The call waits for the chain to settle.
+//! next event arrives, at the next start or at a triggered catch-up,
+//! deduplicated by its derived command id. The call waits for the chain to settle.
 
 use crate::angzarr_router::send::BoxFuture;
 use crate::angzarr_router::Deadline;

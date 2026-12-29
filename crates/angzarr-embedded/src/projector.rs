@@ -11,7 +11,8 @@
 //!   [`Registry::described_projector`](super::Registry::described_projector)):
 //!   it is handed its sources' events, an event at a time, from the
 //!   position it records per stream in the store, as a policy is;
-//!   a stream no event arrives on is caught up only when an operator
+//!   a start hands it what was saved for it and it has not had, and any
+//!   other stream no event arrives on is caught up only when an operator
 //!   triggers it ([`Kernel::catch_up`](super::Kernel::catch_up), decision
 //!   14.166);
 //! - **named by a SIMPLE call**

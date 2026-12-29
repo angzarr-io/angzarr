@@ -8,6 +8,7 @@ angzarr-store-sql	the SQL stores' schema identifiers, statements and row decodin
 angzarr-store-postgres	Postgres adapter of the storage ports, the distributed runtime's event store
 sqlite-store-opener	places and opens a project's SQLite event store under a caller-chosen file name
 angzarr-embedded	the in-process runtime (kernel)
+angzarr-app	starts an application written in Rust, with the usual choices made
 angzarr-embedded-serve	serves an embedded kernel over the coordinator edges
 angzarr-embedded-host	hosts remote components as child processes
 angzarr-embedded-host-config	the schema and loader of angzarr.yaml

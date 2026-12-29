@@ -7,6 +7,23 @@ use coded_diagnostic::{Arg, Diagnostic, Report};
 
 use super::HostError;
 
+/// Why: a `main` that returns the error prints it with `Debug`, and it is the first thing
+/// that an author reads of an application that does not start: a sentence, for every
+/// error, and never its key.
+#[test]
+fn a_main_that_returns_the_error_prints_its_english() {
+    for error in super::diagnostic_samples() {
+        let told = format!("{error:?}");
+        assert!(!told.contains(error.code()), "{told}");
+    }
+    let store = HostError::Store {
+        store: "shop.db".to_string(),
+        cause: Report::new("why"),
+    };
+    let told = format!("{store:?}");
+    assert_eq!(told, "the store shop.db could not be opened: why");
+}
+
 /// `error`'s args, each value as text, a wrapped cause by its code.
 fn texts(error: &HostError) -> Vec<(&str, String)> {
     (error.args().into_iter())
@@ -263,9 +280,10 @@ fn the_machine_around_the_host_keeps_its_own_codes() {
         ),
         (
             HostError::Store {
+                store: s("shop.db"),
                 cause: Report::new("angzarr-ports-unavailable"),
             },
-            vec![("cause", "angzarr-ports-unavailable")],
+            vec![("store", "shop.db"), ("cause", "angzarr-ports-unavailable")],
         ),
         (HostError::RuntimeGone, vec![]),
     ];

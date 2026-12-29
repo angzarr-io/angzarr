@@ -1,5 +1,5 @@
 //! The blackjack example on angzarr-embedded: its wire types, domain layer,
-//! adapters and register() generated from the example's protos, and its
+//! adapters and `Components` generated from the example's protos, and its
 //! components' implementations the scaffold of the day, `todo!()` bodies
 //! and all: written into this directory by tests/local.rs before it builds,
 //! never committed. The point is that what is generated and what is

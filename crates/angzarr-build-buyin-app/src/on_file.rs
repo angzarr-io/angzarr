@@ -1,0 +1,39 @@
+//! The buy-in on angzarr-embedded, one program in Rust, started as `angzarr scaffold
+//! app` starts one: from here on this file is what it writes, to the letter but for the
+//! call of its driver (angzarr-codegen's tests hold it to that), so the generated main
+//! is compiled and run in this workspace.
+
+use angzarr_build_buyin_app::{
+    Components, default_buy_in, default_buy_in_wallet_policy, default_table,
+    default_table_buy_in_policy, default_wallet, default_wallet_buy_in_policy,
+    default_wallet_table_policy,
+};
+
+pub mod driver;
+
+/// Starts the application, its events in buyin.db, does its [`work`], and stops it,
+/// however that ended. What else can be said of a start is in angzarr_app's documentation.
+#[tokio::main]
+async fn main() -> Result<(), angzarr_app::AppError> {
+    let app = angzarr_app::on_file("buyin.db")
+        .with(Components {
+            wallet: default_wallet::DefaultWallet::default(),
+            buy_in: default_buy_in::DefaultBuyIn::default(),
+            table: default_table::DefaultTable::default(),
+            table_buy_in_policy: default_table_buy_in_policy::DefaultTableBuyInPolicy,
+            wallet_buy_in_policy: default_wallet_buy_in_policy::DefaultWalletBuyInPolicy,
+            buy_in_wallet_policy: default_buy_in_wallet_policy::DefaultBuyInWalletPolicy,
+            wallet_table_policy: default_wallet_table_policy::DefaultWalletTablePolicy,
+        })
+        .start()
+        .await?;
+    let done = work(&app).await;
+    app.stop().await?;
+    done
+}
+
+/// What the application does. Its commands: `WalletClient::new(app)`.
+async fn work(app: &angzarr_app::App) -> Result<(), angzarr_app::AppError> {
+    driver::drive(app).await?;
+    Ok(())
+}

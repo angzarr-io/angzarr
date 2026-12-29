@@ -48,8 +48,10 @@ is an alert, no dead letter, and the event counts as handled. One such target mu
 The description of a handler names those facts among the messages that it sends, so its coordinator can tell such a fact from a message
 with a wrong target. The generator sees which they are; the author states nothing.
 
-**A refusal comes back, and is compensated.** The handler that sent the command is called once, with the event, the command and
-the refusal. Its answer is a **[compensation](../../prior-art.md#compensating-transaction)**: one fact or none, for the stream whose event led to the command. The author names
+**A refusal comes back, and is compensated.** The handler that sent the command is called once, with the whole event, the command and
+the refusal; a reactor's verdict is asked for with the same. If the stream of the event was deleted meanwhile, the handler gets the command, the refusal
+and that the event was deleted, nothing that it held: its coordinator looks for that before it tells him. A delete in the same moment, or
+one that another process has not heard of, can slip through. Its answer is a **[compensation](../../prior-art.md#compensating-transaction)**: one fact or none, for the stream whose event led to the command. The author names
 no target. A policy [translates](../../prior-art.md#message-translator) here too; its aggregate decides what follows. Who else must know hears it from that aggregate's
 event, by another policy. One message only, or a crash could fall between two; and a fact, since a command could be refused in turn,
 without end. The same call is made for a command that its target cannot record because the subject of a value was shredded (Sealing).

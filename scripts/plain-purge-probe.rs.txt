@@ -138,7 +138,7 @@ async fn surfaces(
     // A kernel of its own, as a host builds one: the App hands none out.
     let kernel = Kernel::new(Settings::new(Arc::new(registry().expect("a registry"))));
     let kernel = refused(kernel.delete_stream(store, &request(2)).await);
-    let requested = refused(app.delete_stream(&(), &request(3)).await);
+    let requested = refused(app.delete_stream(&request(3)).await);
     vec![
         ("the store's Purge::purge", stream(1), direct),
         ("Kernel::delete_stream", stream(2), kernel),
@@ -331,7 +331,7 @@ async fn gone_already(app: &App<Arc<SqliteStore>>) -> Result<Option<String>, Str
     let marked = Write::append(AGGREGATE, stream(GONE), 0, &mark);
     store.write(marked).await.map_err(text)?;
     let was = held(store, stream(GONE)).await.map_err(text)?;
-    let answered = app.delete_stream(&(), &request(GONE)).await.map_err(text)?;
+    let answered = app.delete_stream(&request(GONE)).await.map_err(text)?;
     let now = held(store, stream(GONE)).await.map_err(text)?;
     let done = matches!(answered.outcome, Some(Outcome::Deleted(_))) && now == was;
     Ok((!done).then(|| format!("plain purge check: a deleted stream was answered {answered:?}")))
@@ -346,7 +346,7 @@ async fn ended(app: &App<Arc<SqliteStore>>) -> Result<Option<String>, String> {
         request_id: Some(angzarr_embedded::v1::Uuid::from_bytes([0x11; 16])),
         ..EndStreamRequest::default()
     };
-    app.end_stream(&(), &request).await.map_err(text)?;
+    app.end_stream(&request).await.map_err(text)?;
     let happen = Any {
         type_url: "/probe.v1.Happen".to_string(),
         value: Default::default(),

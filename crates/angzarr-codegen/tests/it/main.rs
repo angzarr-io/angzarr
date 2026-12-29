@@ -36,5 +36,6 @@ mod spec;
 mod stand_ins;
 mod state_apart;
 mod table_generation;
+mod unwritten;
 mod warnings;
 mod wire_settings;

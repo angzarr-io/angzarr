@@ -213,7 +213,7 @@ fn crashes_deleting(w: &mut Coordinator) {
     w.hosted().fails_midway("AFTER DELETE ON dead_letters");
     let request = goes(w, &order);
     let running = w.started();
-    let deleted = running.app.delete_stream(&(), &request);
+    let deleted = running.app.delete_stream(&request);
     let deleted = running.block_on("the delete", deleted);
     assert!(deleted.is_err(), "it was cut off");
     w.hosted().settles = false;

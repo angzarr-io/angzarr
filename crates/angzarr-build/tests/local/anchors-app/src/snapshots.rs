@@ -26,10 +26,14 @@ mod tests {
         })
     }
 
-    /// The registry `register()` fills.
+    /// The registry with every component.
     fn registered() -> Registry {
         let mut registry = Registry::new();
-        crate::register(&mut registry).expect("it registers");
+        let components = crate::Components {
+            catalog: crate::default_catalog::DefaultCatalog,
+            order: DefaultOrder::default(),
+        };
+        registry.with(components).expect("it registers");
         registry
     }
 
@@ -78,7 +82,7 @@ mod tests {
         );
     }
 
-    /// Registered by register(), the orders' snapshot is usable at their
+    /// Registered by its generated code, the orders' snapshot is usable at their
     /// rules version, and one of another state type is not.
     #[test]
     fn a_registered_aggregates_snapshot_of_its_anchor_is_usable() {

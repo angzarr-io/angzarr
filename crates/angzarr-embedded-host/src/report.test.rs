@@ -1,6 +1,5 @@
 //! What the App tells its host of its event handlers.
 
-use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -69,7 +68,7 @@ async fn a_suspended_handler_is_told_and_logged_once_and_resumed_through_the_app
         crate::TokioTime::new(),
     )
     .spawn_on(Arc::new(Logging(logged.clone())))
-    .suspend_after(NonZeroU32::MIN)
+    .suspend_after(1)
     .on_serve_report(move |report| {
         let Report::Served { report, .. } = report;
         if let angzarr_bus::Report::Suspended { subscription } = report {
@@ -93,8 +92,8 @@ async fn a_suspended_handler_is_told_and_logged_once_and_resumed_through_the_app
     assert_eq!(alerts, [("ERROR".to_string(), Some(BROKEN))], "{lines:?}");
 
     let whole = Suspension::of_handler(BROKEN);
-    assert_eq!(app.resume(&(), &whole).await, Ok(()));
-    let again: Result<(), StoreError> = app.resume(&(), &whole).await;
+    assert_eq!(app.resume(&whole).await, Ok(()));
+    let again: Result<(), StoreError> = app.resume(&whole).await;
     assert_eq!(again, Err(whole.not_found()));
     app.shutdown(Duration::ZERO).await;
 }
@@ -113,7 +112,7 @@ async fn the_alert_of_a_suspended_handler_names_the_store_it_is_suspended_in() {
         crate::TokioTime::new(),
     )
     .spawn_on(Arc::new(Logging(logged.clone())))
-    .suspend_after(NonZeroU32::MIN)
+    .suspend_after(1)
     .on_serve_report(move |report| {
         let Report::Served { store, report } = report;
         if let angzarr_bus::Report::Suspended { subscription } = report {
@@ -127,12 +126,12 @@ async fn the_alert_of_a_suspended_handler_names_the_store_it_is_suspended_in() {
     let of = |tenant: &str| (format!("tenant {tenant}"), BROKEN.to_string());
     for tenant in ["a", "b"] {
         let key = tenant.to_string();
-        let before = app.component_readiness(&key, BROKEN).await;
+        let before = app.component_readiness_in(&key, BROKEN).await;
         assert_eq!(before.expect("read").suspensions, [], "nor by the other's");
         let call = app.handle_in(&key, send("table", 1, "test.table.v1.Seat"));
         call.await.expect("the call's own decision stands");
         app.quiet().await;
-        let after = app.component_readiness(&key, BROKEN).await;
+        let after = app.component_readiness_in(&key, BROKEN).await;
         assert_eq!(after.expect("read").suspensions.len(), 1);
     }
     assert_eq!(*told.lock().unwrap(), [of("a"), of("b")]);

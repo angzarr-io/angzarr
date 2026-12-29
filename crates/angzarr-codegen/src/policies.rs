@@ -24,9 +24,8 @@ pub struct PolicyLayer {
     /// another is named, its ends named by their domain layers'
     /// `<Aggregate>Event`.
     pub adapters: String,
-    /// Each policy's `register_<policy>(registry, implementation)` and
-    /// `register(registry)`, over every policy's first implementation, with
-    /// their generated descriptors.
+    /// `Components`, a value for each policy, and each one's registration with its
+    /// generated descriptor.
     pub register: String,
 }
 

@@ -211,13 +211,6 @@ const UNBOUND_COPIES_OF_LOGIC: Tag = Tag {
     why: "no App is fed by a broker, so no step gives two copies a child process each; held by angzarr-embedded's given_alone.test.rs, which feeds a handler as a broker does and hears what each message is answered",
 };
 
-/// What a handler is told of a refusal once its event's stream is deleted, or where the
-/// stream's end led to the command.
-const PENDING_REFUSAL_OF_DELETED: Tag = Tag {
-    name: "pending_refusal_of_deleted",
-    why: "not built: a refusal comes with its event as it was given, whether or not its stream was deleted meanwhile",
-};
-
 /// A subscription held open while the store commits.
 const UNBOUND_SUBSCRIPTION: Tag = Tag {
     name: "unbound_subscription",
@@ -546,10 +539,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1349", NOT_A_DELETE_BUILD_HERE),
     // policy_facts.feature
     // policy_refusal.feature
-    ("C-2298", PENDING_REFUSAL_OF_DELETED),
-    ("C-2448", PENDING_REFUSAL_OF_DELETED),
     ("C-2449", PARKED),
-    ("C-2450", PENDING_REFUSAL_OF_DELETED),
     ("C-2381", PARKED),
     // processed_state.feature
     ("C-2436", PARKED),

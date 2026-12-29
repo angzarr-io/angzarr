@@ -100,7 +100,7 @@ fn the_refused_callback_compensates_with_the_sources_own_fact() {
     assert_eq!(answer(&refused), Ok(lost(20)));
 
     let mut registry = Registry::new();
-    crate::register(&mut registry).unwrap();
+    registry.with(crate::components()).unwrap();
     let registry = Arc::new(registry);
     let store = Mem::new();
     accept::<adapters::Wallet>(&store, &registry, 1, any(Open { bonus: 10 }), root()).unwrap();
@@ -130,9 +130,27 @@ fn the_refused_callback_compensates_with_the_sources_own_fact() {
 fn a_callback_answers_or_fails() {
     let funds = hold_refused(30, any(InsufficientFunds { short: 20 }));
     assert_eq!(answer(&funds), Ok(lost(20)));
-    let closed = hold_refused(30, any(WalletClosed {}));
-    let error = answer(&closed).expect_err("a refusal it has no fact for");
-    assert_eq!(error.code(), "surface-untranslated");
+    // The event that it asks for is none of its: its fault, and so its letter.
+    let closed = hold_refused(30, any(WalletClosed {})).because_of(HoldLost { short: 1 });
+    let error = answer(&closed).expect_err("another event than it asks for");
+    assert_eq!(error.code(), "event-unreadable");
+    let cause = &error.args[0].1;
+    assert!(cause.contains("payload-unknown-type"), "{cause}");
+}
+
+/// Why (rulings 678 and 680, C-2298): the refusal comes with the whole event, so
+/// nothing is copied into a command for its sake; and an author must be able to
+/// tell an event that was deleted meanwhile from one of another type.
+#[test]
+fn a_refusal_comes_with_the_whole_event_that_led_to_it() {
+    let closed = || hold_refused(30, any(WalletClosed {}));
+    let started = BuyInStarted {
+        cents: 45,
+        wallet: root().value.to_vec(),
+    };
+    assert_eq!(answer(&closed().because_of(started)), Ok(lost(45)));
+    let deleted = closed().because_deleted();
+    assert_eq!(answer(&deleted), Ok(None));
 }
 
 /// The callback's `Bug` is its answer: its code and args, the refused
@@ -193,9 +211,19 @@ impl BuyInWalletPolicy for HalfHold {
 #[test]
 fn a_second_implementation_sends_what_the_proto_declares() {
     let mut registry = Registry::new();
-    crate::register_wallet(&mut registry, crate::default_wallet::DefaultWallet::default).unwrap();
-    crate::register_buy_in(&mut registry, crate::default_buy_in::DefaultBuyIn::default).unwrap();
-    crate::register_buy_in_wallet_policy(&mut registry, HalfHold).unwrap();
+    registry
+        .with(crate::adapters::Wallet(
+            crate::default_wallet::DefaultWallet::default(),
+        ))
+        .unwrap();
+    registry
+        .with(crate::adapters::BuyIn(
+            crate::default_buy_in::DefaultBuyIn::default(),
+        ))
+        .unwrap();
+    registry
+        .with(crate::adapters::BuyInWalletPolicy(HalfHold))
+        .unwrap();
     let registry = Arc::new(registry);
     let store = Mem::new();
     accept::<adapters::Wallet>(&store, &registry, 1, any(Open { bonus: 10 }), root()).unwrap();
@@ -243,9 +271,19 @@ impl BuyInWalletPolicy for Shrugs {
 #[test]
 fn a_refusal_answered_with_nothing_sends_nothing() {
     let mut registry = Registry::new();
-    crate::register_wallet(&mut registry, crate::default_wallet::DefaultWallet::default).unwrap();
-    crate::register_buy_in(&mut registry, crate::default_buy_in::DefaultBuyIn::default).unwrap();
-    crate::register_buy_in_wallet_policy(&mut registry, Shrugs).unwrap();
+    registry
+        .with(crate::adapters::Wallet(
+            crate::default_wallet::DefaultWallet::default(),
+        ))
+        .unwrap();
+    registry
+        .with(crate::adapters::BuyIn(
+            crate::default_buy_in::DefaultBuyIn::default(),
+        ))
+        .unwrap();
+    registry
+        .with(crate::adapters::BuyInWalletPolicy(Shrugs))
+        .unwrap();
     let registry = Arc::new(registry);
     let store = Mem::new();
     accept::<adapters::Wallet>(&store, &registry, 1, any(Open { bonus: 10 }), root()).unwrap();
@@ -355,10 +393,20 @@ fn start() -> CommandBook {
 /// The wallet and the buy-in, and `policy` inline when given.
 fn wallet_and_buy_in(policy: Option<Flaky>) -> Registry {
     let mut registry = Registry::new();
-    crate::register_wallet(&mut registry, crate::default_wallet::DefaultWallet::default).unwrap();
-    crate::register_buy_in(&mut registry, crate::default_buy_in::DefaultBuyIn::default).unwrap();
+    registry
+        .with(crate::adapters::Wallet(
+            crate::default_wallet::DefaultWallet::default(),
+        ))
+        .unwrap();
+    registry
+        .with(crate::adapters::BuyIn(
+            crate::default_buy_in::DefaultBuyIn::default(),
+        ))
+        .unwrap();
     if let Some(policy) = policy {
-        crate::register_buy_in_wallet_policy(&mut registry, policy).unwrap();
+        registry
+            .with(crate::adapters::BuyInWalletPolicy(policy))
+            .unwrap();
     }
     registry
 }

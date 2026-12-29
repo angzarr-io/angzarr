@@ -5,6 +5,7 @@
 # there is no pin, no [patch], no lockstep check.
 [workspace]
 members = [
+    "crates/angzarr-app",
     "crates/angzarr-build",
     "crates/angzarr-build-buyin-app",
     "crates/angzarr-build-kinds-app",

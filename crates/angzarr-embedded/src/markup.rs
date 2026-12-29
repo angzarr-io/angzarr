@@ -79,7 +79,9 @@ use std::sync::Arc;
 
 use angzarr_proto::v1::event_meta::Causation;
 use angzarr_proto::v1::{reason_args as args, AngzarrReason};
-use angzarr_proto::v1::{Cover, EventBook, EventMeta, EventRef, FactOrigin, StreamEnded, Uuid};
+use angzarr_proto::v1::{
+    Cover, EventBook, EventMeta, EventRef, FactOrigin, Sequence, StreamEnded, Uuid,
+};
 use angzarr_proto::{ids, payload, Any};
 use angzarr_router::cpb;
 use angzarr_router::error::{HandlerError, PayloadKind};
@@ -195,7 +197,7 @@ impl Context {
 /// domain layer emits the impl beside each domain type; a prost message
 /// does not implement it, so a handler or applier taking a wire type does
 /// not compile.
-pub trait DomainMessage: Clone + Send + Sync + Sized + 'static {
+pub trait DomainMessage: Clone + std::fmt::Debug + Send + Sync + Sized + 'static {
     /// The prost message: its [`prost::Name`] is the type URL the router
     /// routes by.
     type Wire: prost::Message + prost::Name + Default;
@@ -672,6 +674,37 @@ impl<X> Failed<X> {
     }
 }
 
+/// What a command handler that its author has not written fails with: a bug that says
+/// where it is.
+impl<X> crate::Unwritten for Failed<X> {
+    fn unwritten(at: &'static str) -> Self {
+        Failed::bug(&AnswerUnwritten { at })
+    }
+}
+
+/// The failure of a command handler that has the marker `unwritten!`, `at` its file and
+/// line.
+#[derive(Debug)]
+pub(crate) struct AnswerUnwritten {
+    pub(crate) at: &'static str,
+}
+
+impl fmt::Display for AnswerUnwritten {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        coded_diagnostic::display(self, f)
+    }
+}
+
+impl coded_diagnostic::Diagnostic for AnswerUnwritten {
+    fn code(&self) -> &str {
+        coded_diagnostic::code!("answer-unwritten")
+    }
+
+    fn args(&self) -> Vec<(&str, coded_diagnostic::Arg)> {
+        vec![("at", self.at.into())]
+    }
+}
+
 /// A refusal: a handler's `Err` (or `?`) of what it refuses with.
 impl<X> From<X> for Failed<X> {
     fn from(rejection: X) -> Self {
@@ -732,6 +765,8 @@ pub use super::outputs::{
     natural_root, uuid_root, AggregateRoot, Continuation, Outputs, RootError, Rooted, Sendable,
     Sends, SharedFact, Unrooted, Unsendable,
 };
+/// What an aggregate's generated `fold` calls.
+pub use super::stream::fold;
 
 /// What a policy's reaction to an event returns as its `Ok` (its `Err`
 /// is a [`Bug`]: tried again first when it is retryable): what it
@@ -845,6 +880,16 @@ impl PolicyContext {
             ..EventMeta::default()
         };
         PolicyContext::of(trigger, meta)
+    }
+
+    /// A context for a policy's own unit tests: of the first event of the stream
+    /// that `root` names, its instant the Unix epoch.
+    pub fn about<R: AggregateRoot>(root: &R) -> Self {
+        let trigger = EventRef {
+            stream: Some(root.stream()),
+            sequence: Some(Sequence::at(0)),
+        };
+        PolicyContext::new(trigger, root.uuid().clone(), Timestamp::UNIX_EPOCH)
     }
 
     /// The context of the event `trigger` names, delivered with `meta`:
@@ -1129,6 +1174,12 @@ impl ProjectionContext {
         ProjectionContext::of(stream, sequence, meta)
     }
 
+    /// A context for a projector's own unit tests: of the first event of the stream
+    /// that `root` names, its instant the Unix epoch.
+    pub fn about<R: AggregateRoot>(root: &R) -> Self {
+        ProjectionContext::new(root.stream(), 0, Timestamp::UNIX_EPOCH)
+    }
+
     /// The context of event `sequence` of `stream`, delivered with `meta`:
     /// how the kernel builds it from the committed event.
     pub fn of(stream: Cover, sequence: u64, meta: EventMeta) -> Self {
@@ -1348,6 +1399,23 @@ pub fn decode_message<T: DomainMessage>(any: &Any) -> Result<Option<Arc<T>>, Pay
         })
     };
     payload::read(any, decode).map(Some)
+}
+
+/// The event that led to what a handler is told of, as the `T` that its author asks
+/// for: none where its stream was deleted meanwhile. One of another type, or one that
+/// does not decode, is a fault, and no delete.
+pub(crate) fn event_of<T: DomainMessage>(
+    event: Option<&Any>,
+) -> Result<Option<Arc<T>>, PayloadError> {
+    let Some(event) = event else {
+        return Ok(None);
+    };
+    match decode_message(event)? {
+        Some(event) => Ok(Some(event)),
+        None => Err(PayloadError::UnknownType {
+            type_url: event.type_url.clone(),
+        }),
+    }
 }
 
 /// A generated aggregate's handlers, as angzarr-router dispatches them: what

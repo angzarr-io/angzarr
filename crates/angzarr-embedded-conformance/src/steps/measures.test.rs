@@ -326,7 +326,7 @@ fn caught_up_beside_new_events(w: &mut Coordinator) {
     let (app, scope) = (app(w), Scope::Stream(order.clone()));
     let last = w.command(&order, &format!("Record{CONFIRMED}"));
     block_on(w, "the catch-up", async {
-        let mut caught = app.catch_up(&(), &name, scope).await.expect("answered");
+        let mut caught = app.catch_up(&name, scope).await.expect("answered");
         app.handle(last).await.expect("recorded");
         pace.open();
         while let Some(one) = caught.next().await {
@@ -358,7 +358,7 @@ fn what(w: &mut Coordinator, happens: &str) {
             let order = w.order();
             let request = goes(w, &order);
             let app = app(w);
-            let deleted = app.delete_stream(&(), &request);
+            let deleted = app.delete_stream(&request);
             block_on(w, "the delete", deleted).expect("deleted");
         }
         "the older of them is put back and handled" => puts_back_the_first(w),
@@ -466,7 +466,7 @@ fn puts_back_the_first(w: &mut Coordinator) {
     (w.projecting.iter()).for_each(|one| one.sticks_on(&order, None));
     let app = app(w);
     let asked = async {
-        let asked = app.put_back(&(), Some(Which::Stream(order))).await;
+        let asked = app.put_back(Some(Which::Stream(order))).await;
         let mut asked = asked.expect("answered");
         while let Some(one) = asked.next().await {
             one.expect("put back");

@@ -24,8 +24,8 @@ use angzarr_scheduler_shop_app::default_order::DefaultOrder;
 use angzarr_scheduler_shop_app::default_payment::DefaultPayment;
 use angzarr_scheduler_shop_app::default_returns::DefaultReturns;
 use angzarr_scheduler_shop_app::domain::{
-    self as shop, Bug, Context, ExpirePayment, ExpirePaymentEmits, Failed, Payment, PaymentExpired,
-    PaymentRecordAlarmEmits, PlaceOrder, RecordAlarm, Unrefusable,
+    self as shop, Bug, Context, Payment, PaymentExpired, PaymentRecordAlarmEmits, PlaceOrder,
+    RecordAlarm,
 };
 use angzarr_store_sqlite::sqlx::SqlitePool;
 use angzarr_store_sqlite::sqlx::sqlite::SqliteConnectOptions;
@@ -50,14 +50,6 @@ enum Has {
 struct Away;
 
 impl Payment for Away {
-    fn expire_payment(
-        &self,
-        _: &ExpirePayment,
-        _: &Context,
-    ) -> Result<ExpirePaymentEmits<Self>, Failed<Unrefusable>> {
-        Err(away().into())
-    }
-
     fn record_alarm(&self, _: &RecordAlarm, _: &Context) -> Result<PaymentRecordAlarmEmits, Bug> {
         Err(away())
     }
@@ -105,17 +97,27 @@ async fn registry(dir: &TestDir, has: Has) -> Registry {
     let pool = SqlitePool::connect_with(options.create_if_missing(true)).await;
     let mut registry = Registry::new();
     let r = &mut registry;
-    angzarr_scheduler_shop_app::register_order(r, DefaultOrder::default).expect("registered");
+    r.with(angzarr_scheduler_shop_app::adapters::Order(
+        DefaultOrder::default(),
+    ))
+    .expect("registered");
     match has {
-        Has::PaymentsAway => angzarr_scheduler_shop_app::register_payment(r, Away::default),
-        _ => angzarr_scheduler_shop_app::register_payment(r, DefaultPayment::default),
+        Has::PaymentsAway => r.with(angzarr_scheduler_shop_app::adapters::Payment(Away)),
+        _ => r.with(angzarr_scheduler_shop_app::adapters::Payment(
+            DefaultPayment,
+        )),
     }
     .expect("registered");
     if has != Has::NoReturns {
-        angzarr_scheduler_shop_app::register_returns(r, DefaultReturns::default)
-            .expect("registered");
+        r.with(angzarr_scheduler_shop_app::adapters::Returns(
+            DefaultReturns,
+        ))
+        .expect("registered");
     }
-    crate::register(r).expect("registered");
+    r.with(crate::Components {
+        payment_deadline: crate::default_payment_deadline::DefaultPaymentDeadline,
+    })
+    .expect("registered");
     let added = angzarr_scheduler::register(r, pool.expect("the file opens")).await;
     added.expect("the scheduler is added");
     registry

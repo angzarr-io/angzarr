@@ -540,6 +540,9 @@ pub use ::angzarr_embedded::markup::PageContext;
 /// `command_id`); `ResourceExhausted` means wait longer before
 /// resending (a quota or a capacity limit was hit).
 pub use ::angzarr_embedded::markup::{Failed, RetryableStatus, Unrefusable};
+/// The marker of a function that its author has not written: it warns when it is
+/// built, and fails when it is run.
+pub use ::angzarr_embedded::unwritten;
 /// Why an aggregate's `restore` refuses a snapshot: a diagnostic key
 /// and its args, never text.
 pub use ::angzarr_embedded::markup::Report;
@@ -620,6 +623,19 @@ impl ::angzarr_embedded::coded_diagnostic::Diagnostic for Bug {
     }
     fn args(&self) -> Vec<(&str, ::angzarr_embedded::coded_diagnostic::Arg)> {
         self.args.iter().map(|(name, value)| (*name, value.as_str().into())).collect()
+    }
+}
+/// What a function that has the marker `unwritten!` fails with.
+impl ::angzarr_embedded::Unwritten for Bug {
+    fn unwritten(at: &'static str) -> Bug {
+        let bug = Bug::new("answer-unwritten").arg("at", at);
+        Bug { unwritten: true, ..bug }
+    }
+}
+/// What a handler asked for and cannot be read (`ctx.event::<T>()?`).
+impl ::core::convert::From<::angzarr_embedded::PayloadError> for Bug {
+    fn from(cause: ::angzarr_embedded::PayloadError) -> Bug {
+        Bug::new("event-unreadable").arg("cause", cause)
     }
 }
 /// A command handler's bug, as it fails: `Failed::Bug`, or
@@ -703,6 +719,7 @@ impl ::angzarr_embedded::Payload for WalletCommand {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WalletRoot(::angzarr_embedded::v1::Uuid);
 impl ::angzarr_embedded::markup::AggregateRoot for WalletRoot {
+    type Event = WalletEvent;
     const AGGREGATE: &'static str = "wallet";
     fn of(uuid: ::angzarr_embedded::v1::Uuid) -> Self {
         WalletRoot(uuid)
@@ -1131,6 +1148,7 @@ impl ::angzarr_embedded::Payload for BuyInCommand {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BuyInRoot(::angzarr_embedded::v1::Uuid);
 impl ::angzarr_embedded::markup::AggregateRoot for BuyInRoot {
+    type Event = BuyInEvent;
     const AGGREGATE: &'static str = "buyin";
     fn of(uuid: ::angzarr_embedded::v1::Uuid) -> Self {
         BuyInRoot(uuid)
@@ -1516,6 +1534,7 @@ impl ::angzarr_embedded::Payload for TableCommand {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TableRoot(::angzarr_embedded::v1::Uuid);
 impl ::angzarr_embedded::markup::AggregateRoot for TableRoot {
+    type Event = TableEvent;
     const AGGREGATE: &'static str = "table";
     fn of(uuid: ::angzarr_embedded::v1::Uuid) -> Self {
         TableRoot(uuid)
@@ -1844,10 +1863,8 @@ pub struct WalletClient(::angzarr_embedded::markup::Client);
 )]
 impl WalletClient {
     /// The client over `calls`: tonic's client, or the application itself.
-    pub fn new(
-        calls: impl ::angzarr_embedded::CommandHandlerCoordinatorService + 'static,
-    ) -> Self {
-        WalletClient(::angzarr_embedded::markup::Client::new(calls))
+    pub fn new(calls: impl Into<::angzarr_embedded::markup::Client>) -> Self {
+        WalletClient(calls.into())
     }
     /// The command `Deposit`.
     pub fn deposit(&self, root: WalletRoot) -> DepositCall {
@@ -1903,14 +1920,14 @@ impl DepositCall {
     }
     /// Sends it, decided once under `id`.
     /// A field that it must have and that nobody gave is an error naming it, and
-    /// nothing is sent. An answer that has not come within `limit`, jiff's duration
-    /// or Rust's own, is a failure that says so: sending again under the same id is safe.
+    /// nothing is sent. An answer that has not come within the client's limit, 30
+    /// seconds unless it says otherwise, is a failure that says so: sending again
+    /// under the same id is safe.
     pub async fn send(
         self,
         id: impl Into<::angzarr_embedded::v1::Uuid>,
-        limit: impl Into<::angzarr_embedded::TimeLimit>,
     ) -> Result<DepositAnswer, ::angzarr_embedded::KernelError> {
-        self.send_with(::angzarr_embedded::SendOptions::new(id, limit)).await
+        self.send_with(::angzarr_embedded::SendOptions::new(id)).await
     }
     /// As `send`, with what else `options` says about the sending.
     pub async fn send_with(
@@ -1955,14 +1972,14 @@ impl HoldCall {
     }
     /// Sends it, decided once under `id`.
     /// A field that it must have and that nobody gave is an error naming it, and
-    /// nothing is sent. An answer that has not come within `limit`, jiff's duration
-    /// or Rust's own, is a failure that says so: sending again under the same id is safe.
+    /// nothing is sent. An answer that has not come within the client's limit, 30
+    /// seconds unless it says otherwise, is a failure that says so: sending again
+    /// under the same id is safe.
     pub async fn send(
         self,
         id: impl Into<::angzarr_embedded::v1::Uuid>,
-        limit: impl Into<::angzarr_embedded::TimeLimit>,
     ) -> Result<HoldAnswer, ::angzarr_embedded::KernelError> {
-        self.send_with(::angzarr_embedded::SendOptions::new(id, limit)).await
+        self.send_with(::angzarr_embedded::SendOptions::new(id)).await
     }
     /// As `send`, with what else `options` says about the sending.
     pub async fn send_with(
@@ -2007,17 +2024,17 @@ impl CaptureHeldCall {
     }
     /// Records it, once under `id`, its sender's name for it.
     /// A field that it must have and that nobody gave is an error naming it, and
-    /// nothing is sent. An answer that has not come within `limit`, jiff's duration
-    /// or Rust's own, is a failure that says so: sending again under the same id is safe.
+    /// nothing is sent. An answer that has not come within the client's limit, 30
+    /// seconds unless it says otherwise, is a failure that says so: sending again
+    /// under the same id is safe.
     pub async fn send(
         self,
         id: &str,
-        limit: impl Into<::angzarr_embedded::TimeLimit>,
     ) -> Result<
         ::angzarr_embedded::Accepted<WalletEvent>,
         ::angzarr_embedded::KernelError,
     > {
-        self.send_with(::angzarr_embedded::SendOptions::new(id, limit)).await
+        self.send_with(::angzarr_embedded::SendOptions::new(id)).await
     }
     /// As `send`, with what else `options` says about the sending.
     pub async fn send_with(
@@ -2060,17 +2077,17 @@ impl RefundCapturedCall {
     }
     /// Records it, once under `id`, its sender's name for it.
     /// A field that it must have and that nobody gave is an error naming it, and
-    /// nothing is sent. An answer that has not come within `limit`, jiff's duration
-    /// or Rust's own, is a failure that says so: sending again under the same id is safe.
+    /// nothing is sent. An answer that has not come within the client's limit, 30
+    /// seconds unless it says otherwise, is a failure that says so: sending again
+    /// under the same id is safe.
     pub async fn send(
         self,
         id: &str,
-        limit: impl Into<::angzarr_embedded::TimeLimit>,
     ) -> Result<
         ::angzarr_embedded::Accepted<WalletEvent>,
         ::angzarr_embedded::KernelError,
     > {
-        self.send_with(::angzarr_embedded::SendOptions::new(id, limit)).await
+        self.send_with(::angzarr_embedded::SendOptions::new(id)).await
     }
     /// As `send`, with what else `options` says about the sending.
     pub async fn send_with(
@@ -2100,10 +2117,8 @@ pub struct BuyInClient(::angzarr_embedded::markup::Client);
 )]
 impl BuyInClient {
     /// The client over `calls`: tonic's client, or the application itself.
-    pub fn new(
-        calls: impl ::angzarr_embedded::CommandHandlerCoordinatorService + 'static,
-    ) -> Self {
-        BuyInClient(::angzarr_embedded::markup::Client::new(calls))
+    pub fn new(calls: impl Into<::angzarr_embedded::markup::Client>) -> Self {
+        BuyInClient(calls.into())
     }
     /// The fact `RecordSeatRequested`.
     pub fn record_seat_requested(&self, root: BuyInRoot) -> RecordSeatRequestedCall {
@@ -2157,17 +2172,17 @@ impl RecordSeatRequestedCall {
     }
     /// Records it, once under `id`, its sender's name for it.
     /// A field that it must have and that nobody gave is an error naming it, and
-    /// nothing is sent. An answer that has not come within `limit`, jiff's duration
-    /// or Rust's own, is a failure that says so: sending again under the same id is safe.
+    /// nothing is sent. An answer that has not come within the client's limit, 30
+    /// seconds unless it says otherwise, is a failure that says so: sending again
+    /// under the same id is safe.
     pub async fn send(
         self,
         id: &str,
-        limit: impl Into<::angzarr_embedded::TimeLimit>,
     ) -> Result<
         ::angzarr_embedded::Accepted<BuyInEvent>,
         ::angzarr_embedded::KernelError,
     > {
-        self.send_with(::angzarr_embedded::SendOptions::new(id, limit)).await
+        self.send_with(::angzarr_embedded::SendOptions::new(id)).await
     }
     /// As `send`, with what else `options` says about the sending.
     pub async fn send_with(
@@ -2215,17 +2230,17 @@ impl RecordHeldCall {
     }
     /// Records it, once under `id`, its sender's name for it.
     /// A field that it must have and that nobody gave is an error naming it, and
-    /// nothing is sent. An answer that has not come within `limit`, jiff's duration
-    /// or Rust's own, is a failure that says so: sending again under the same id is safe.
+    /// nothing is sent. An answer that has not come within the client's limit, 30
+    /// seconds unless it says otherwise, is a failure that says so: sending again
+    /// under the same id is safe.
     pub async fn send(
         self,
         id: &str,
-        limit: impl Into<::angzarr_embedded::TimeLimit>,
     ) -> Result<
         ::angzarr_embedded::Accepted<BuyInEvent>,
         ::angzarr_embedded::KernelError,
     > {
-        self.send_with(::angzarr_embedded::SendOptions::new(id, limit)).await
+        self.send_with(::angzarr_embedded::SendOptions::new(id)).await
     }
     /// As `send`, with what else `options` says about the sending.
     pub async fn send_with(
@@ -2263,17 +2278,17 @@ impl RecordHoldRefusedCall {
     }
     /// Records it, once under `id`, its sender's name for it.
     /// A field that it must have and that nobody gave is an error naming it, and
-    /// nothing is sent. An answer that has not come within `limit`, jiff's duration
-    /// or Rust's own, is a failure that says so: sending again under the same id is safe.
+    /// nothing is sent. An answer that has not come within the client's limit, 30
+    /// seconds unless it says otherwise, is a failure that says so: sending again
+    /// under the same id is safe.
     pub async fn send(
         self,
         id: &str,
-        limit: impl Into<::angzarr_embedded::TimeLimit>,
     ) -> Result<
         ::angzarr_embedded::Accepted<BuyInEvent>,
         ::angzarr_embedded::KernelError,
     > {
-        self.send_with(::angzarr_embedded::SendOptions::new(id, limit)).await
+        self.send_with(::angzarr_embedded::SendOptions::new(id)).await
     }
     /// As `send`, with what else `options` says about the sending.
     pub async fn send_with(
@@ -2303,10 +2318,8 @@ pub struct TableClient(::angzarr_embedded::markup::Client);
 )]
 impl TableClient {
     /// The client over `calls`: tonic's client, or the application itself.
-    pub fn new(
-        calls: impl ::angzarr_embedded::CommandHandlerCoordinatorService + 'static,
-    ) -> Self {
-        TableClient(::angzarr_embedded::markup::Client::new(calls))
+    pub fn new(calls: impl Into<::angzarr_embedded::markup::Client>) -> Self {
+        TableClient(calls.into())
     }
     /// The command `JoinTable`.
     pub fn join_table(&self, root: TableRoot) -> JoinTableCall {
@@ -2358,14 +2371,14 @@ impl JoinTableCall {
     }
     /// Sends it, decided once under `id`.
     /// A field that it must have and that nobody gave is an error naming it, and
-    /// nothing is sent. An answer that has not come within `limit`, jiff's duration
-    /// or Rust's own, is a failure that says so: sending again under the same id is safe.
+    /// nothing is sent. An answer that has not come within the client's limit, 30
+    /// seconds unless it says otherwise, is a failure that says so: sending again
+    /// under the same id is safe.
     pub async fn send(
         self,
         id: impl Into<::angzarr_embedded::v1::Uuid>,
-        limit: impl Into<::angzarr_embedded::TimeLimit>,
     ) -> Result<JoinTableAnswer, ::angzarr_embedded::KernelError> {
-        self.send_with(::angzarr_embedded::SendOptions::new(id, limit)).await
+        self.send_with(::angzarr_embedded::SendOptions::new(id)).await
     }
     /// As `send`, with what else `options` says about the sending.
     pub async fn send_with(
@@ -2415,14 +2428,14 @@ impl SeatPlayerCall {
     }
     /// Sends it, decided once under `id`.
     /// A field that it must have and that nobody gave is an error naming it, and
-    /// nothing is sent. An answer that has not come within `limit`, jiff's duration
-    /// or Rust's own, is a failure that says so: sending again under the same id is safe.
+    /// nothing is sent. An answer that has not come within the client's limit, 30
+    /// seconds unless it says otherwise, is a failure that says so: sending again
+    /// under the same id is safe.
     pub async fn send(
         self,
         id: impl Into<::angzarr_embedded::v1::Uuid>,
-        limit: impl Into<::angzarr_embedded::TimeLimit>,
     ) -> Result<SeatPlayerAnswer, ::angzarr_embedded::KernelError> {
-        self.send_with(::angzarr_embedded::SendOptions::new(id, limit)).await
+        self.send_with(::angzarr_embedded::SendOptions::new(id)).await
     }
     /// As `send`, with what else `options` says about the sending.
     pub async fn send_with(
@@ -2763,7 +2776,9 @@ impl ::angzarr_embedded::markup::DomainMessage for Seated {
 /// input's emits enum, exactly the events its `emits` lists (`Each` for
 /// several, `then` a step deciding more once they are applied). Each `apply_`
 /// folds an event into the state, and only assigns it; its `PageContext` says
-/// where and when the event was recorded (its sequence and `EventMeta`).
+/// where and when the event was recorded (its sequence and `EventMeta`). `fold`
+/// folds a list of its events, those that `App::read_stream` answers, from a
+/// fresh state.
 ///
 /// `snapshot` and `restore` are its snapshots, its state as its declared
 /// state's domain type, which angzarr-embedded stores as that type's wire type
@@ -2794,6 +2809,14 @@ pub trait Wallet: Sized + ::core::default::Default + ::core::clone::Clone + ::co
 
     fn apply_refunded(state: &mut Self, event: &Refunded, page: &PageContext<'_>);
 
+    fn apply(state: &mut Self, event: &WalletEvent, page: &PageContext<'_>) {
+        match event { WalletEvent::Deposited(event) => Self::apply_deposited(state, event, page),WalletEvent::Held(event) => Self::apply_held(state, event, page),WalletEvent::Captured(event) => Self::apply_captured(state, event, page),WalletEvent::Refunded(event) => Self::apply_refunded(state, event, page), }
+    }
+
+    fn fold(events: &[:: angzarr_embedded::Envelope<WalletEvent>]) -> Self {
+        :: angzarr_embedded::markup::fold(events, Self::apply)
+    }
+
     fn snapshot(&self) -> Option<WalletState>;
 
     fn restore(&mut self, state: WalletState) -> Result<(), Report>;
@@ -2810,7 +2833,9 @@ pub trait Wallet: Sized + ::core::default::Default + ::core::clone::Clone + ::co
 /// input's emits enum, exactly the events its `emits` lists (`Each` for
 /// several, `then` a step deciding more once they are applied). Each `apply_`
 /// folds an event into the state, and only assigns it; its `PageContext` says
-/// where and when the event was recorded (its sequence and `EventMeta`).
+/// where and when the event was recorded (its sequence and `EventMeta`). `fold`
+/// folds a list of its events, those that `App::read_stream` answers, from a
+/// fresh state.
 ///
 /// `snapshot` and `restore` are its snapshots, its state as its declared
 /// state's domain type, which angzarr-embedded stores as that type's wire type
@@ -2837,6 +2862,14 @@ pub trait BuyIn: Sized + ::core::default::Default + ::core::clone::Clone + ::cor
 
     fn apply_buy_in_failed(state: &mut Self, event: &BuyInFailed, page: &PageContext<'_>);
 
+    fn apply(state: &mut Self, event: &BuyInEvent, page: &PageContext<'_>) {
+        match event { BuyInEvent::BuyInStarted(event) => Self::apply_buy_in_started(state, event, page),BuyInEvent::BuyInHeld(event) => Self::apply_buy_in_held(state, event, page),BuyInEvent::BuyInFailed(event) => Self::apply_buy_in_failed(state, event, page), }
+    }
+
+    fn fold(events: &[:: angzarr_embedded::Envelope<BuyInEvent>]) -> Self {
+        :: angzarr_embedded::markup::fold(events, Self::apply)
+    }
+
     fn snapshot(&self) -> Option<BuyInState>;
 
     fn restore(&mut self, state: BuyInState) -> Result<(), Report>;
@@ -2853,7 +2886,9 @@ pub trait BuyIn: Sized + ::core::default::Default + ::core::clone::Clone + ::cor
 /// input's emits enum, exactly the events its `emits` lists (`Each` for
 /// several, `then` a step deciding more once they are applied). Each `apply_`
 /// folds an event into the state, and only assigns it; its `PageContext` says
-/// where and when the event was recorded (its sequence and `EventMeta`).
+/// where and when the event was recorded (its sequence and `EventMeta`). `fold`
+/// folds a list of its events, those that `App::read_stream` answers, from a
+/// fresh state.
 ///
 /// `snapshot` and `restore` are its snapshots, its state as its declared
 /// state's domain type, which angzarr-embedded stores as that type's wire type
@@ -2875,6 +2910,14 @@ pub trait Table: Sized + ::core::default::Default + ::core::clone::Clone + ::cor
     fn apply_seat_requested(state: &mut Self, event: &SeatRequested, page: &PageContext<'_>);
 
     fn apply_seated(state: &mut Self, event: &Seated, page: &PageContext<'_>);
+
+    fn apply(state: &mut Self, event: &TableEvent, page: &PageContext<'_>) {
+        match event { TableEvent::SeatRequested(event) => Self::apply_seat_requested(state, event, page),TableEvent::Seated(event) => Self::apply_seated(state, event, page), }
+    }
+
+    fn fold(events: &[:: angzarr_embedded::Envelope<TableEvent>]) -> Self {
+        :: angzarr_embedded::markup::fold(events, Self::apply)
+    }
 
     fn snapshot(&self) -> Option<TableState>;
 
@@ -2914,7 +2957,8 @@ for TableBuyInPolicySends {}
 ///
 /// `stream_deleted` and `stream_ended` answer the delete and the end of a
 /// stream it follows. Until it is written, each fails as unimplemented, and
-/// leaves a dead letter: with nothing to do, say so in one line.
+/// leaves a dead letter: `angzarr scaffold rust --missing` adds both, each with
+/// the one line to delete where nothing is to be done.
 #[allow(clippy::result_large_err)]
 pub trait TableBuyInPolicy: Sized + ::core::marker::Send + ::core::marker::Sync + 'static {
     fn seat_requested(
@@ -2967,7 +3011,8 @@ for WalletBuyInPolicySends {}
 ///
 /// `stream_deleted` and `stream_ended` answer the delete and the end of a
 /// stream it follows. Until it is written, each fails as unimplemented, and
-/// leaves a dead letter: with nothing to do, say so in one line.
+/// leaves a dead letter: `angzarr scaffold rust --missing` adds both, each with
+/// the one line to delete where nothing is to be done.
 #[allow(clippy::result_large_err)]
 pub trait WalletBuyInPolicy: Sized + ::core::marker::Send + ::core::marker::Sync + 'static {
     fn held(
@@ -3087,7 +3132,8 @@ impl BuyInWalletPolicyRefusal {
 ///
 /// `stream_deleted` and `stream_ended` answer the delete and the end of a
 /// stream it follows. Until it is written, each fails as unimplemented, and
-/// leaves a dead letter: with nothing to do, say so in one line.
+/// leaves a dead letter: `angzarr scaffold rust --missing` adds both, each with
+/// the one line to delete where nothing is to be done.
 #[allow(clippy::result_large_err)]
 pub trait BuyInWalletPolicy: Sized + ::core::marker::Send + ::core::marker::Sync + 'static {
     fn buy_in_started(
@@ -3223,7 +3269,8 @@ impl WalletTablePolicyRefusal {
 ///
 /// `stream_deleted` and `stream_ended` answer the delete and the end of a
 /// stream it follows. Until it is written, each fails as unimplemented, and
-/// leaves a dead letter: with nothing to do, say so in one line.
+/// leaves a dead letter: `angzarr scaffold rust --missing` adds both, each with
+/// the one line to delete where nothing is to be done.
 #[allow(clippy::result_large_err)]
 pub trait WalletTablePolicy: Sized + ::core::marker::Send + ::core::marker::Sync + 'static {
     fn captured(

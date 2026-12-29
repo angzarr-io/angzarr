@@ -49,20 +49,9 @@ const UNBOUND_FILES: Tag = Tag {
     why: "angzarr-codegen writes no file: angzarr-build does, and its tests hold that a refused generation writes none",
 };
 
-/// The events that an aggregate declares itself for a fact that any aggregate may
-/// take.
-const UNBOUND_FACT_EVENTS: Tag = Tag {
-    name: "unbound_fact_events",
-    why: "not built: the generator reads no message nested in an aggregate's marker for such a fact, and lets it answer with every event of its own",
-};
-
 /// Every tagged scenario, by ID or outline row, in the tier's file order.
 const TAGGED: &[(&str, Tag)] = &[
     // component_options.feature
-    ("C-2286#7", UNBOUND_FACT_EVENTS),
-    ("C-2286#8", UNBOUND_FACT_EVENTS),
-    ("C-2452", UNBOUND_FACT_EVENTS),
-    ("C-2453", UNBOUND_FACT_EVENTS),
     ("C-2140", UNBOUND_FILES),
     ("C-0877", UNBOUND_HANDWRITTEN),
     ("C-2143", UNBOUND_BUILT),
@@ -94,7 +83,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2146", UNBOUND_BUILT),
     ("C-2147", UNBOUND_BUILT),
     // descriptor.feature
-    ("C-2454", UNBOUND_FACT_EVENTS),
     ("C-0565", UNBOUND_BUILT),
 ];
 

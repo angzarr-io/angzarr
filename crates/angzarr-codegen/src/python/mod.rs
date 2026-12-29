@@ -11,7 +11,7 @@
 //!   builds the logic, its dependencies its constructor's arguments, and
 //!   runs it with `_gen.main.run`), `tests/__init__.py`, and the logic's
 //!   first implementation (`default_<component>.py`, subclassing the generated interface,
-//!   every method `raise NotImplementedError  # TODO`);
+//!   a stub of every method);
 //! - rewritten on every run, the CLI's ([`Owner::Generated`]), each opening
 //!   with the generated marker and all of it under the package's `_gen`
 //!   (the one path every gate excludes): `domain.py` (the messages as

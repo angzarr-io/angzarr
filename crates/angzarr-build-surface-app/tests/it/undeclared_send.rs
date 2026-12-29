@@ -220,6 +220,18 @@ fn a_reactors_scaffold_compiles() {
     }
 }
 
+/// Why: the same, of an aggregate, whose commands that can be refused, and whose facts,
+/// fail each in their own type.
+#[test]
+fn an_aggregates_scaffold_compiles() {
+    let protos = Path::new(env!("CARGO_MANIFEST_DIR")).join("proto");
+    let domain = &[("surface.v1", "crate::domain::surface::v1")];
+    let files = scaffolded(&protos, &["surface/v1/wallet.proto"], domain);
+    let (_, source) = (files.iter().find(|(name, _)| name == "default_wallet.rs")).unwrap();
+    let source = source.replace("crate::domain", "angzarr_build_surface_app::domain");
+    assert_eq!(compile(&source), None);
+}
+
 /// Why: the same, of a wiring crate (decision 14.153). There the interfaces, the
 /// outputs and the choices of refusals are the wiring crate's, whatever aggregates
 /// its policies and reactors send to, and every message is another crate's.

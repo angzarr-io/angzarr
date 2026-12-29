@@ -1,5 +1,5 @@
 //! The reactors app: `angzarr_embedded_host::run` reads its angzarr.yaml and
-//! the host composes three crates' generated `register`s, each aggregate's and
+//! the host composes three crates' generated `Components`, each aggregate's and
 //! the projector's (angzarr is a library: nothing generated calls another
 //! crate's). The projector prints each event it projects; then each stream's
 //! events are printed, by type, one line per stream the test checks.
@@ -8,7 +8,9 @@ use angzarr_build_reactors_orders_app::domain::{PlaceOrder, RecordPaid};
 use angzarr_build_reactors_payments_app::domain::TakePayment;
 use angzarr_embedded::markup::DomainMessage;
 use angzarr_embedded::v1::{CommandBook, Cover, FactOrigin, ReferenceBook, Uuid, event_page};
-use angzarr_embedded::{CommandBookExt, ReferenceBookExt, pack, type_name};
+use angzarr_embedded::{
+    CommandBookExt, Misconfigured, ReferenceBookExt, Registry, pack, type_name,
+};
 use angzarr_embedded_host::App;
 
 fn cover(aggregate: &str, root: Uuid) -> Cover {
@@ -60,6 +62,24 @@ fn files() -> std::sync::Arc<dyn angzarr_embedded_host::file_system::Fs> {
     std::sync::Arc::new(Os::new(os::host(), &cwd).expect("an absolute working directory"))
 }
 
+/// The three crates' components, each crate's its own.
+fn composed(registry: &mut Registry) -> Result<(), Misconfigured> {
+    use angzarr_build_reactors_app::default_ledger_view::DefaultLedgerView;
+    use angzarr_build_reactors_orders_app::default_orders::DefaultOrders;
+    use angzarr_build_reactors_payments_app::default_payments::DefaultPayments;
+    registry
+        .with(angzarr_build_reactors_orders_app::Components {
+            orders: DefaultOrders::default(),
+        })?
+        .with(angzarr_build_reactors_payments_app::Components {
+            payments: DefaultPayments::default(),
+        })?
+        .with(angzarr_build_reactors_app::Components {
+            ledger_view: DefaultLedgerView::default(),
+        })?;
+    Ok(())
+}
+
 #[tokio::main]
 async fn main() {
     let config = concat!(env!("CARGO_MANIFEST_DIR"), "/angzarr.yaml");
@@ -69,11 +89,7 @@ async fn main() {
         files(),
         std::sync::Arc::new(angzarr_embedded_host::TokioSpawn::current()),
         angzarr_embedded_host::TokioTime::new(),
-        |registry| {
-            angzarr_build_reactors_orders_app::register(registry)?;
-            angzarr_build_reactors_payments_app::register(registry)?;
-            angzarr_build_reactors_app::register(registry)
-        },
+        composed,
     )
     .await
     .expect("the app runs");

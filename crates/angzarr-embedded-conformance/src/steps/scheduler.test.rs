@@ -30,7 +30,7 @@ use tonic::Status;
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::failed_messages::away;
-use crate::tests::hosted::{until, Running, SAFETY_NET};
+use crate::tests::hosted::{until, Running};
 use crate::tests::messages::sends;
 use crate::tests::policies::reaction;
 use crate::tests::policy::{bare, locked, Reaction, Root};
@@ -900,7 +900,7 @@ fn sets_at(w: &mut Coordinator, target: &Cover, alarm: &str, at: Timestamp) {
             .target(target.clone())
             .alarm_id(alarm)
             .at(at);
-        arm.send(id, SAFETY_NET)
+        arm.send(id)
     });
     if set > 0 {
         ticking(w).looked_since(looks);
@@ -915,7 +915,7 @@ fn cancels(w: &mut Coordinator, alarm: &str) {
         let cancel = (scheduler.cancel_alarm(scheduler_of(&target)))
             .target(target.clone())
             .alarm_id(alarm);
-        cancel.send(id, SAFETY_NET)
+        cancel.send(id)
     });
 }
 

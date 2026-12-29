@@ -211,7 +211,7 @@ pub(crate) async fn deletes(w: &mut Coordinator, stream: &Cover) {
     let request = goes(w, stream);
     if w.hosted.is_some() {
         let running = w.started();
-        let deleted = running.app.delete_stream(&(), &request);
+        let deleted = running.app.delete_stream(&request);
         let deleted = running.block_on("the delete", deleted);
         deleted.expect("the stream is deleted");
         return w.settled();

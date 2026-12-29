@@ -372,7 +372,7 @@ pub(crate) async fn asks(w: &mut Coordinator, request: &EndStreamRequest) {
     w.begin();
     if w.hosted.is_some() {
         let running = w.started();
-        let ended = running.app.end_stream(&(), request);
+        let ended = running.app.end_stream(request);
         let ended = running.block_on("the end", ended);
         w.apps.ended = Some(ended);
         return w.settled();

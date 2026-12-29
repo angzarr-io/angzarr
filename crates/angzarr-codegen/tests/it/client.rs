@@ -60,6 +60,11 @@ message Shelf {{
     alarms.v1.Ring ring = 2;
     {also} also = 3;
   }}
+  message Ring {{
+    message Emits {{
+      Stocked stocked = 1;
+    }}
+  }}
 }}
 
 message Clerk {{
@@ -174,7 +179,7 @@ fn test_a_fact_of_another_package_is_each_aggregates_own_call() {
     for wanted in [
         "pub fn ring(&self, root: ShelfRoot) -> ShelfRingCall",
         "pub fn how(mut self, value: crate::alarms::RingHow) -> Self",
-        "id: &str, limit: impl Into<::angzarr_embedded::TimeLimit>)",
+        "pub async fn send(self, id: &str)",
         "options: ::angzarr_embedded::SendOptions<&str>)",
         "Result<::angzarr_embedded::Accepted<ShelfEvent>, ::angzarr_embedded::KernelError>",
     ] {

@@ -8,8 +8,8 @@ edition = "2024"
 publish = false
 
 [dependencies]
-angzarr-embedded = { git = "https://github.com/angzarr-io/angzarr", rev = "b85f1bd729409aa742ed901522b602b61126c0e5" }
 angzarr-embedded-host = { git = "https://github.com/angzarr-io/angzarr", rev = "b85f1bd729409aa742ed901522b602b61126c0e5" }
+angzarr-embedded = { git = "https://github.com/angzarr-io/angzarr", rev = "b85f1bd729409aa742ed901522b602b61126c0e5" }
 # The wire types name io.angzarr.v1's messages as this crate's.
 angzarr-proto = { git = "https://github.com/angzarr-io/angzarr", rev = "b85f1bd729409aa742ed901522b602b61126c0e5" }
 prost = "0.14"

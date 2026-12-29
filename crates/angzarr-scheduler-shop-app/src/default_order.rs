@@ -27,14 +27,6 @@ impl Order for DefaultOrder {
         Ok(OrderPaid {}.into())
     }
 
-    fn cancel_order(
-        &self,
-        _cmd: &CancelOrder,
-        _ctx: &Context,
-    ) -> Result<CancelOrderEmits<Self>, Failed<Unrefusable>> {
-        Ok(OrderCancelled {}.into())
-    }
-
     fn record_alarm(
         &self,
         fact: &RecordAlarm,

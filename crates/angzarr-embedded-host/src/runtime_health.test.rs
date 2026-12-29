@@ -312,6 +312,7 @@ async fn a_store_that_refuses_its_open_fails_the_start() {
         let conditions = builder.runtime_conditions();
         let refused = builder.start().await.err();
         let store_error = crate::HostError::Store {
+            store: "refusing".to_string(),
             cause: coded_diagnostic::Report::of(&refusal),
         };
         assert_eq!(

@@ -2,7 +2,7 @@
 # anchors: the shapes fixtures' two packages with components
 # (shapes.catalog.v1 and shapes.order.v1, each anchored on its state) and
 # one of types alone, each package's domain layer at its own path. The
-# generated adapters, register() and the scaffold of the day (written there
+# generated adapters, `Components` and the scaffold of the day (written there
 # by the test, never committed) type-check; the orders, which declare their
 # state, snapshot as its wire type and resume from it, and the catalog,
 # declaring none, takes none. A workspace of its own,

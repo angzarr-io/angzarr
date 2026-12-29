@@ -205,10 +205,50 @@ impl Registry {
         Self::default()
     }
 
+    /// Registers `components`: a crate's generated `Components`, one component
+    /// alone (`adapters::Wallet(value)`), or a function that registers what is
+    /// written by hand. Refused at the first that cannot be registered.
+    pub fn with(&mut self, components: impl Register) -> Result<&mut Self, Misconfigured> {
+        components.register(self)?;
+        Ok(self)
+    }
+
+    /// Registers `component` under `name` in place of the one it declares, so one
+    /// policy, reactor or projector may stand here several times, each with a value of
+    /// its own. The name is what its positions and dead letters are kept under, so
+    /// a later one finds none of them. An aggregate has no second name: its name
+    /// is where its streams are.
+    ///
+    /// **Warning:** a reactor under a new name acts again on everything old: for it no
+    /// event was handled yet. Each stream's whole history is handed to it with the
+    /// stream's next event, or by a catch-up. Where that must not be, say from which
+    /// instant on it handles events
+    /// ([`Settings::component_handles_from`](super::Settings::component_handles_from)),
+    /// before it first runs. In an application with an angzarr.yaml the name needs an
+    /// entry there too.
+    pub fn with_name(
+        &mut self,
+        name: &str,
+        component: impl RegisterAs,
+    ) -> Result<&mut Self, Misconfigured> {
+        if name.is_empty() {
+            return Err(Misconfigured::Unnamed);
+        }
+        component.register_as(name, self)?;
+        Ok(self)
+    }
+
     /// What is registered, read-only: every component's descriptor and
     /// configuration.
     pub fn catalog(&self) -> &Catalog {
         &self.catalog
+    }
+
+    /// The name of every event handler: the projectors', then the policies' and the
+    /// reactors', each in the order of their registration.
+    pub fn event_handlers(&self) -> impl Iterator<Item = &str> {
+        let projectors = self.projectors.iter().map(|entry| entry.name.as_str());
+        projectors.chain(self.policies.iter().map(PolicyEntry::name))
     }
 
     /// The kind of the component registered as `name`: a projector, a policy or
@@ -754,6 +794,27 @@ impl Registry {
     pub(crate) fn elsewhere(&self, aggregate: &str) -> Option<&Remote> {
         self.remotes.get(aggregate)
     }
+}
+
+/// What an application is made of, one component or several ([`Registry::with`]).
+/// The generated code implements it for a crate's `Components` and for each
+/// adapter; a function that takes the registry is one too.
+pub trait Register {
+    /// Registers this with `registry`.
+    fn register(self, registry: &mut Registry) -> Result<(), Misconfigured>;
+}
+
+impl<F: FnOnce(&mut Registry) -> Result<(), Misconfigured>> Register for F {
+    fn register(self, registry: &mut Registry) -> Result<(), Misconfigured> {
+        self(registry)
+    }
+}
+
+/// A component that may be registered several times, each under a name of its own
+/// ([`Registry::with_name`]): a policy, a reactor or a projector.
+pub trait RegisterAs {
+    /// Registers this with `registry` as `name`.
+    fn register_as(self, name: &str, registry: &mut Registry) -> Result<(), Misconfigured>;
 }
 
 /// What [`Registry::check`] did not check.

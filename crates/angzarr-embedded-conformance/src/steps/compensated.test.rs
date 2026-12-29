@@ -157,12 +157,12 @@ fn ends(w: &Coordinator, declines: usize, policy: &str) {
 }
 
 /// The scenario's buy-in.
-fn buy_in(w: &Coordinator) -> Cover {
+pub(crate) fn buy_in(w: &Coordinator) -> Cover {
     w.cover("buy-in", "the-buy-in")
 }
 
 /// The policy's callback answers so from now on; what it answered before.
-fn answers(w: &Coordinator, translation: Translation) -> Translation {
+pub(crate) fn answers(w: &Coordinator, translation: Translation) -> Translation {
     let script = &w.policies.last().expect("a policy").script;
     let before = locked(script).translation.replace(translation);
     before.expect("the background's")
@@ -170,7 +170,7 @@ fn answers(w: &Coordinator, translation: Translation) -> Translation {
 
 /// The buy-in starts, and the process ends at the first write after `written`
 /// streams were written, or once `asked` is told.
-async fn crashes_after(w: &mut Coordinator, written: usize, asked: Option<Arc<Notify>>) {
+pub(crate) async fn crashes_after(w: &mut Coordinator, written: usize, asked: Option<Arc<Notify>>) {
     w.begin();
     let start = w.command(&buy_in(w), &format!("Record{STARTED}"));
     let ends = asked.unwrap_or_default();
@@ -200,7 +200,7 @@ fn held(w: &Coordinator) -> Vec<String> {
 }
 
 /// Every HoldFunds that a wallet's logic was handed.
-fn holds(w: &mut Coordinator) -> Vec<Delivered> {
+pub(crate) fn holds(w: &mut Coordinator) -> Vec<Delivered> {
     let mut delivered = w.business("wallet").delivered();
     delivered.retain(|one| one.payload().is_some_and(|any| bare(&any) == HOLD));
     delivered

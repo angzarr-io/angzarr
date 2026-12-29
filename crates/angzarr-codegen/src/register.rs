@@ -1,18 +1,15 @@
-//! The generated registration (ruling R9; IoC audit F23): per component of
-//! the application, `register_<component>(registry, implementation)`,
-//! which registers its adapter over the implementation the host hands it,
-//! built with whatever that implementation depends on (a client, a
-//! configuration); and `register(registry)`, which registers every one of
-//! them over its first implementation, `Default<Component>`, built by its
-//! `Default`. A host that needs one component built otherwise calls that
-//! component's function, and the others', itself; nothing generated builds
-//! a dependency for it.
+//! What a host gives an application its components by: the generated
+//! `Components`, a plain struct with a field for each, which holds the
+//! implementation that the host built, with whatever it depends on. Nothing
+//! generated builds one for it.
 //!
-//! An aggregate's implementation is handed over as a factory (`impl Fn() ->
-//! I`), since the kernel builds a fresh state per stream; a policy's and a
-//! projector's as the value itself, since one instance serves them all. Each is
-//! registered with its generated descriptor (the proto is the only
-//! declaration), from a table private to the file, so the file needs nothing
+//! Each is registered through its adapter, with its generated descriptor (the
+//! proto is the only declaration), so an adapter may be given alone as well: over
+//! another implementation, or, for a policy, a reactor or a projector, once more
+//! under a name of its own (`Registry::with_name`). An aggregate's streams each
+//! start from a copy of its value; any other component is the one value for all.
+//!
+//! The descriptors are in a table private to the file, so the file needs nothing
 //! else included.
 
 use proc_macro2::TokenStream;
@@ -21,7 +18,7 @@ use quote::{format_ident, quote};
 use crate::common::snake;
 use crate::error::CodegenError;
 use crate::model::{Component, ComponentKind};
-use crate::rust::{RUNTIME, ident, root};
+use crate::rust::{ident, root};
 use crate::scaffold::{Generation, application, file, home};
 
 /// The generated registration of every component of the application
@@ -105,8 +102,7 @@ struct Kept<'a> {
 /// The name of the private table of the kept components' descriptors.
 const TABLE: &str = "REGISTER_DESCRIPTORS";
 
-/// The registration of each kept component, and `register`, all of them
-/// over their first implementations.
+/// The registration of each kept component, and `Components`, all of them.
 fn registration(
     descriptor_set: &[u8],
     files: &[&str],
@@ -139,16 +135,16 @@ fn registration(
             const #table: &[(&str, &[u8])] = &[#(#entries),*];
         }
     });
-    let first = everything(&kept, rules_version);
+    let all = everything(&kept);
     let registers = kept
         .iter()
         .map(|c| {
             let layer = home(c, &components, *generation).path(domain);
-            one(c, layer, rules_version)
+            one(c, layer)
         })
         .collect::<Vec<_>>();
     let source = file(quote! {
-        #first
+        #all
         #(#registers)*
         #table
     });
@@ -161,116 +157,84 @@ fn registration(
     ))
 }
 
-/// `register`, every kept component over its first implementation.
-fn everything(kept: &[&Component], rules_version: &str) -> TokenStream {
+/// `Components`: a field for each of `kept`, named after it.
+fn everything(kept: &[&Component]) -> TokenStream {
     let root = root();
-    let calls = kept.iter().map(|component| {
-        let function = function(component);
-        let module = format_ident!("{}", component.default_module());
-        let default = format_ident!("{}", component.default_impl());
-        let first = quote!(crate::#module::#default);
-        match component.kind {
-            ComponentKind::Aggregate => {
-                quote!(#function(registry, <#first>::default)?;)
-            }
-            ComponentKind::Policy | ComponentKind::Projector | ComponentKind::Reactor => {
-                quote!(#function::<#first>(registry, ::core::default::Default::default())?;)
-            }
-        }
-    });
-    // Every aggregate remote leaves the body empty: the registry is still
-    // taken, for one signature, and bound so the build warns of nothing.
+    let (fields, given): (Vec<TokenStream>, Vec<TokenStream>) = kept
+        .iter()
+        .map(|component| {
+            let name = ident(&component.name);
+            let field = ident(&snake(&component.name));
+            let module = format_ident!("{}", component.default_module());
+            let default = format_ident!("{}", component.default_impl());
+            let doc = format!(" `{}`.", component.component_name);
+            (
+                quote!(#[doc = #doc] pub #field: crate::#module::#default),
+                quote!(registry.with(crate::adapters::#name(self.#field))?;),
+            )
+        })
+        .unzip();
+    // Where every aggregate is remote nothing is registered.
     let unused = (kept.is_empty()).then(|| quote!(let _ = registry;));
-    let doc = [
-        format!(" Registers every component of the project with {RUNTIME}, which dispatches"),
-        " each through angzarr-router, over its first implementation".to_string(),
-        " (`Default<Component>`), built by its `Default`: an application calls this".to_string(),
-        " once, at startup. One whose implementation depends on something the host".to_string(),
-        " builds is registered by its own `register_<component>` instead. Each is".to_string(),
-        " registered with its generated descriptor, built from its protos at this".to_string(),
-        format!(" build's version, {rules_version:?}: the proto is its only declaration."),
-        " Refused as the registry refuses a component: one registered twice, say.".to_string(),
-    ];
     quote! {
-        #(#[doc = #doc])*
-        pub fn register(registry: &mut #root::Registry) -> ::core::result::Result<(), #root::Misconfigured> {
-            #unused
-            #(#calls)*
-            ::core::result::Result::Ok(())
+        /// The components of this crate, each the value that the host built: what
+        /// its application is given (`Registry::with`). One given alone, over another
+        /// implementation or under a name of its own, is its adapter
+        /// (`adapters::<Component>(value)`).
+        pub struct Components {
+            #(#fields,)*
+        }
+
+        impl #root::Register for Components {
+            fn register(self, registry: &mut #root::Registry) -> ::core::result::Result<(), #root::Misconfigured> {
+                #unused
+                #(#given)*
+                ::core::result::Result::Ok(())
+            }
         }
     }
 }
 
-/// `register_<component>`, its name the component's in snake case.
-fn function(component: &Component) -> syn::Ident {
-    format_ident!("register_{}", snake(&component.name))
-}
-
-/// `register_<component>(registry, implementation)`: the component's
-/// adapter over `implementation`, registered with its descriptor, bound by
-/// its interface in the layer at the Rust path `layer` (its [`home`]'s).
-fn one(component: &Component, layer: &str, rules_version: &str) -> TokenStream {
+/// The registration of `component`'s adapter with its descriptor, its interface in
+/// the layer at the Rust path `layer` (its [`home`]'s).
+fn one(component: &Component, layer: &str) -> TokenStream {
     let root = root();
-    let function = function(component);
     let name = ident(&component.name);
     let layer: syn::Path = syn::parse_str(layer).expect("a path that parses");
     let table = format_ident!("{TABLE}");
-    let component_name = &component.component_name;
-    let descriptor = quote!(#root::GeneratedDescriptors::descriptor(#table, #component_name)?);
-    let marker = component.marker.full_name();
-    let adapter = quote!(crate::adapters::#name);
-    let interface = quote!(#layer::#name).to_string().replace(' ', "");
-    let (parameter, registration, built) = match component.kind {
-        ComponentKind::Aggregate => (
-            quote!(implementation: impl Fn() -> I + ::core::marker::Send + ::core::marker::Sync + 'static),
-            quote!(
-                    registry.aggregate::<#adapter<I>>(#descriptor, move || #adapter(implementation()))?;
-            ),
-            [
-                format!(" adapter over an implementation of `{interface}`, which"),
-                " `implementation` builds for each stream, with whatever it depends on."
-                    .to_string(),
-            ],
-        ),
-        kind => (
-            quote!(implementation: I),
-            match kind {
-                ComponentKind::Policy => {
-                    quote!(registry.policy(#descriptor, #adapter(implementation))?;)
+    let declared = &component.component_name;
+    let descriptor = quote!(#root::GeneratedDescriptors::descriptor(#table, #declared)?);
+    let call = match component.kind {
+        ComponentKind::Aggregate => {
+            return quote! {
+                impl<I: #layer::#name> #root::Register for crate::adapters::#name<I> {
+                    fn register(self, registry: &mut #root::Registry) -> ::core::result::Result<(), #root::Misconfigured> {
+                        registry.aggregate(#descriptor, move || self.clone())?;
+                        ::core::result::Result::Ok(())
+                    }
                 }
-                ComponentKind::Projector => {
-                    quote!(registry.projector(#descriptor, #adapter(implementation))?;)
-                }
-                ComponentKind::Reactor if component.idempotent => {
-                    quote!(registry.idempotent_reactor(#descriptor, #adapter(implementation))?;)
-                }
-                ComponentKind::Reactor => {
-                    quote!(registry.reactor(#descriptor, #adapter(implementation))?;)
-                }
-                ComponentKind::Aggregate => unreachable!("an aggregate's is above"),
-            },
-            [
-                format!(" adapter over `implementation`, an implementation of `{interface}`,"),
-                " built with whatever it depends on.".to_string(),
-            ],
-        ),
+            };
+        }
+        ComponentKind::Policy => quote!(policy),
+        ComponentKind::Projector => quote!(projector),
+        ComponentKind::Reactor if component.idempotent => quote!(idempotent_reactor),
+        ComponentKind::Reactor => quote!(reactor),
     };
-    let [over, built] = built;
-    let doc = [
-        format!(" Registers `{component_name}` (`{marker}`) with {RUNTIME}: its"),
-        over,
-        built,
-        format!(" Its descriptor is the generated one, at {rules_version:?}. Refused as the"),
-        " registry refuses a component: one registered twice, say.".to_string(),
-    ];
     quote! {
-        #(#[doc = #doc])*
-        pub fn #function<I: #layer::#name>(
-            registry: &mut #root::Registry,
-            #parameter,
-        ) -> ::core::result::Result<(), #root::Misconfigured> {
-            #registration
-            ::core::result::Result::Ok(())
+        impl<I: #layer::#name> #root::Register for crate::adapters::#name<I> {
+            fn register(self, registry: &mut #root::Registry) -> ::core::result::Result<(), #root::Misconfigured> {
+                #root::RegisterAs::register_as(self, #declared, registry)
+            }
+        }
+        impl<I: #layer::#name> #root::RegisterAs for crate::adapters::#name<I> {
+            fn register_as(self, name: &str, registry: &mut #root::Registry) -> ::core::result::Result<(), #root::Misconfigured> {
+                let descriptor = #root::v1::ComponentDescriptor {
+                    name: name.to_string(),
+                    ..#descriptor
+                };
+                registry.#call(descriptor, self)?;
+                ::core::result::Result::Ok(())
+            }
         }
     }
 }

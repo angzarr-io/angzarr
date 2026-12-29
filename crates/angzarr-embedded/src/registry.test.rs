@@ -900,3 +900,26 @@ fn refuses(
     };
     crate::toys::ready(policy.handle_refusal(refused, &tries)).expect_err("refused")
 }
+
+/// Why: what an application is made of is given whole, or piece by piece; a
+/// component that only a test or a host with a wiring of its own has is a function.
+/// The first that is refused is told, and nothing after it is asked.
+#[test]
+fn components_are_registered_in_the_order_they_are_given() {
+    let mut registry = Registry::new();
+    let mut asked = 0;
+    let mut one = |fails: bool| {
+        asked += 1;
+        match fails {
+            true => Err(Misconfigured::DuplicateComponent {
+                component: "one".to_string(),
+            }),
+            false => Ok(()),
+        }
+    };
+    let mut registered = |fails| registry.with(|_: &mut Registry| one(fails)).err();
+    assert_eq!(registered(false), None);
+    let refused = registered(true).expect("the registry's own refusal");
+    assert_eq!(asked, 2);
+    assert!(matches!(refused, Misconfigured::DuplicateComponent { .. }));
+}

@@ -346,3 +346,18 @@ fn input_aggregates_are(w: &mut Generator, first: String, second: String) {
     };
     assert_eq!(aggregates, wanted);
 }
+
+#[then(regex = r#"^its aggregate arm lists fact "([^"]+)" with emits "([^"]+)" alone$"#)]
+fn fact_with_emits(w: &mut Generator, fact: String, event: String) {
+    let aggregate = aggregate_arm_of(w);
+    let found = (aggregate.facts.iter()).find(|f| f.type_name == full(&fact));
+    let found = found.unwrap_or_else(|| panic!("no fact {fact} in {aggregate:?}"));
+    assert_eq!(found.emits, [full(&event)]);
+}
+
+#[then(regex = r#"^events "([^"]+)" and "([^"]+)", each once$"#)]
+fn events_each_once(w: &mut Generator, first: String, second: String) {
+    let events = aggregate_arm_of(w).events;
+    let named: Vec<&str> = events.iter().map(|e| e.type_name.as_str()).collect();
+    assert_eq!(named, [full(&first), full(&second)]);
+}

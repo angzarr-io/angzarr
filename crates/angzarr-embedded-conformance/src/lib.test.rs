@@ -172,6 +172,8 @@ pub(crate) mod reactors;
 pub(crate) mod reads;
 #[path = "steps/refusals.test.rs"]
 pub(crate) mod refusals;
+#[path = "steps/refusals_after.test.rs"]
+pub(crate) mod refusals_after;
 #[path = "steps/scheduler.test.rs"]
 pub(crate) mod scheduler;
 #[path = "steps/script.test.rs"]
@@ -294,6 +296,7 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
         reactors::STEPS,
         reads::STEPS,
         refusals::STEPS,
+        refusals_after::STEPS,
         scheduler::STEPS,
         script::STEPS,
         streams::STEPS,

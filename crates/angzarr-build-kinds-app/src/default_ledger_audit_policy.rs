@@ -1,6 +1,7 @@
 //! DefaultLedgerAuditPolicy: the first implementation of `LedgerAuditPolicy`, the generated domain layer's
 //! interface, written once by `angzarr scaffold rust` and yours from then on:
-//! `--missing` adds the required methods it lacks, each `todo!()`.
+//! `--missing` adds the functions it lacks. One that is not written yet warns when
+//! it is built, and fails when it is run.
 
 use crate::domain::*;
 
@@ -28,5 +29,14 @@ impl LedgerAuditPolicy for DefaultLedgerAuditPolicy {
     ) -> Result<Option<Arrived>, Bug> {
         println!("audit refused: {refusal:?}");
         Ok(Some(Arrived {}))
+    }
+
+    fn stream_deleted(&self, _ctx: &PolicyContext) -> Result<Outputs<LedgerAuditPolicySends>, Bug> {
+        // Copies of a deleted stream are yours to erase.
+        Ok(Outputs::new())
+    }
+
+    fn stream_ended(&self, _ctx: &PolicyContext) -> Result<Outputs<LedgerAuditPolicySends>, Bug> {
+        Ok(Outputs::new())
     }
 }

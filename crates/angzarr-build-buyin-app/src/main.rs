@@ -2,10 +2,14 @@
 //! application: from here on this file is what it writes, to the letter
 //! (angzarr-codegen's tests hold it to that), so the generated main is
 //! compiled and run in this workspace. It reads the app's angzarr.yaml and
-//! calls the generated `register`, which wires the wallet, the table, the
-//! buy-in that joins them and their policies into angzarr-embedded.
+//! gives angzarr-embedded the generated `Components`: the wallet, the table, the
+//! buy-in that joins them and their policies.
 
-use angzarr_build_buyin_app::register;
+use angzarr_build_buyin_app::{
+    Components, default_buy_in, default_buy_in_wallet_policy, default_table,
+    default_table_buy_in_policy, default_wallet, default_wallet_buy_in_policy,
+    default_wallet_table_policy,
+};
 
 pub mod driver;
 
@@ -34,10 +38,11 @@ const STOP_WITHIN: std::time::Duration = std::time::Duration::from_secs(10);
 /// async, on the caller's). That runtime is the host's executor: angzarr
 /// hands the tasks it starts to its spawner and starts no runtime of its
 /// own. The files, the spawner and the time are the host's too, each given
-/// here. Once the driver returns, however it ends, the application is shut
-/// down and awaited: its bus drained, its children stopped, its store
-/// closed (its write-ahead log checkpointed). The driver's failure comes
-/// first, then the store's.
+/// here, and so is each component, built with what it depends on.
+/// Once the driver returns, however it ends, the application is shut down
+/// and awaited: its bus drained, its children stopped, its store closed
+/// (its write-ahead log checkpointed). The driver's failure comes first,
+/// then the store's.
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let app = angzarr_embedded_host::run(
@@ -46,7 +51,15 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         files(),
         std::sync::Arc::new(angzarr_embedded_host::TokioSpawn::current()),
         angzarr_embedded_host::TokioTime::new(),
-        register,
+        Components {
+            buy_in: default_buy_in::DefaultBuyIn::default(),
+            buy_in_wallet_policy: default_buy_in_wallet_policy::DefaultBuyInWalletPolicy,
+            table: default_table::DefaultTable::default(),
+            table_buy_in_policy: default_table_buy_in_policy::DefaultTableBuyInPolicy,
+            wallet: default_wallet::DefaultWallet::default(),
+            wallet_buy_in_policy: default_wallet_buy_in_policy::DefaultWalletBuyInPolicy,
+            wallet_table_policy: default_wallet_table_policy::DefaultWalletTablePolicy,
+        },
     )
     .await?;
     let driven = driver::drive(&app).await;

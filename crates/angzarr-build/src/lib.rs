@@ -153,7 +153,7 @@ fn tell(told: &mut Told, lines: Told) {
 ///
 /// The crate then has the modules `wire` (the Protobuf types, prost's), `domain` (the
 /// messages, their clients and the interfaces that the business logic is written with)
-/// and, where its protos declare components, `adapters`, `descriptors` and `register()`,
+/// and, where its protos declare components, `adapters`, `descriptors` and `Components`,
 /// which hands the runtime each `crate::default_<component>::Default<Component>`. With
 /// one package, `domain` is that package's; with several, each is below it as its name
 /// is (`domain::shop::v1`), and so in `wire`.
@@ -208,22 +208,39 @@ fn manifest_dir() -> PathBuf {
         .unwrap_or_default()
 }
 
+/// What to do about `refused`, where the spec's message for it says no more than
+/// what is wrong, or says it without the lines to write.
+fn what_to_do(refused: &angzarr_codegen::CodegenError) -> Option<coded_diagnostic::Report> {
+    use angzarr_codegen::{CodegenError, MarkupError};
+    if let CodegenError::Markup(MarkupError::FactEventsUndeclared { type_name, .. }) = refused {
+        return Some(fact_events(type_name));
+    }
+    let unmapped = AngzarrReason::WellKnownTypeUnmapped.as_str_name();
+    (refused.code() == unmapped).then(wire_only)
+}
+
+/// The lines that say which events an aggregate records for `fact`.
+fn fact_events(fact: &str) -> coded_diagnostic::Report {
+    let name = fact.rsplit('.').next().unwrap_or(fact);
+    let lines = format!(
+        "\n  message {name} {{\n    message Emits {{\n      \
+         // Each event that it records, such as\n      \
+         // OrderCancelled order_cancelled = 1;\n    }}\n  }}"
+    );
+    coded_diagnostic::Report::new(code!("fact-events")).arg("lines", lines)
+}
+
 /// What to do with a message that holds what has no domain type.
 fn wire_only() -> coded_diagnostic::Report {
     coded_diagnostic::Report::new(code!("no-domain-type"))
 }
 
-/// What a build says of `reactor`, which an application of a host config leaves
-/// out.
-fn reactor_left_out(reactor: &str) -> coded_diagnostic::Report {
-    coded_diagnostic::Report::new(code!("reactor-left-out")).arg("reactor", reactor)
-}
-
 /// The startup of an angzarr-embedded application (see
-/// `angzarr_codegen::app`) under `root`, the crate root: `angzarr.yaml`,
-/// `Cargo.toml`, `src/main.rs` and `src/driver.rs` written once from `seed`
-/// and the user's from then on; `build.rs` the CLI's, rewritten from the
-/// protos and the `angzarr.yaml` and `Cargo.toml` on disk on every run. With
+/// `angzarr_codegen::app`) under `root`, the crate root: `Cargo.toml` and
+/// `src/main.rs`, and `angzarr.yaml` and `src/driver.rs` where it needs a host config,
+/// written once from `seed` and the user's from then on; `build.rs` the CLI's,
+/// rewritten from the protos and the `angzarr.yaml` and `Cargo.toml` on disk on every
+/// run. With
 /// a new `src/main.rs` comes the first implementation of each component it
 /// declares a module for, as [`scaffold_into`] writes it, so the project
 /// builds; an application that has its main is not given them again, since
@@ -272,8 +289,8 @@ pub fn app_scaffold_into(
 /// An application's main, from its root.
 const MAIN: &str = "src/main.rs";
 
-/// The first implementation of each component that the host config among
-/// `startup`, an application's startup files, runs in process: under `src`,
+/// The first implementation of each component that the application of `startup`, its
+/// startup files, a host config among them or not, runs in process: under `src`,
 /// where the startup's main.rs declares its module.
 fn implementations(
     descriptor_set: &[u8],
@@ -281,11 +298,10 @@ fn implementations(
     startup: &[angzarr_codegen::ScaffoldFile],
 ) -> Result<Vec<angzarr_codegen::ScaffoldFile>, BuildError> {
     let codegen = BuildError::Codegen;
-    let mut in_process = Vec::new();
-    for config in (startup.iter()).filter(|f| f.path == angzarr_codegen::HOST_CONFIG) {
-        let listed = angzarr_codegen::in_process_components(&config.source);
-        in_process.extend(listed.map_err(codegen)?);
-    }
+    let config = (startup.iter()).find(|f| f.path == angzarr_codegen::HOST_CONFIG);
+    let config = config.map(|file| file.source.as_str());
+    let in_process = angzarr_codegen::in_process_components(config, descriptor_set, protos);
+    let in_process = in_process.map_err(codegen)?;
     let names = angzarr_codegen::component_names(descriptor_set, protos).map_err(codegen)?;
     let listed = |component: &str| {
         (names.iter()).any(|n| n.component == component && in_process.contains(&n.name))
@@ -1082,10 +1098,10 @@ impl fmt::Debug for BuildError {
         match self {
             BuildError::Codegen(error) => {
                 fmt::Display::fmt(&English(catalog_of(error), error), f)?;
-                if error.code() == AngzarrReason::WellKnownTypeUnmapped.as_str_name() {
-                    write!(f, ". {}", English(EN_US.1, &wire_only()))?;
+                match what_to_do(error) {
+                    Some(advice) => write!(f, ". {}", English(EN_US.1, &advice)),
+                    None => Ok(()),
                 }
-                Ok(())
             }
             _ => fmt::Display::fmt(&English(EN_US.1, self), f),
         }
@@ -1189,8 +1205,8 @@ pub fn diagnostic_samples() -> Vec<Box<dyn Diagnostic>> {
     samples.push(Box::new(coded_diagnostic::Report::new(code!(
         "generated-unmarked-fix"
     ))));
-    samples.push(Box::new(reactor_left_out("x")));
     samples.push(Box::new(wire_only()));
+    samples.push(Box::new(fact_events("x")));
     samples
 }
 

@@ -52,8 +52,8 @@ fn markup() -> TokenStream {
 }
 
 /// What an aggregate's adapter (`head`) implements of the kernel, each handler
-/// its inherent method of the input's snake name, each fold `interface`'s
-/// `apply_*` on the implementation it wraps, handed its page.
+/// its inherent method of the input's snake name, its fold `interface`'s `apply` on
+/// the implementation it wraps, handed its page.
 pub(crate) fn aggregate(
     component: &Component,
     head: &Head,
@@ -70,12 +70,6 @@ pub(crate) fn aggregate(
         None => quote!(::std::convert::Infallible),
     };
     let aggregate = &component.aggregate;
-    let arms = component.events.iter().map(|e| {
-        let v = ident(&crate::common::message_name(e));
-        let apply = format_ident!("apply_{}", crate::common::snake(e.name()));
-        quote!(#event::#v(event) => #interface::#apply(&mut state.0, event, page),)
-    });
-    let apply = fold(component, arms);
     let routes = component
         .inputs
         .iter()
@@ -104,7 +98,7 @@ pub(crate) fn aggregate(
             const NAME: &'static str = #aggregate;
 
             fn apply(state: &mut Self, event: &#event, page: &#m::PageContext<'_>) {
-                #apply
+                #interface::apply(&mut state.0, event, page)
             }
         },
     );
@@ -150,19 +144,6 @@ fn state(component: &Component) -> TokenStream {
         fn restore(&mut self, anchor: Self::Anchor) -> ::core::result::Result<(), #m::Report> {
             #m::restore_wire(self, anchor)
         }
-    }
-}
-
-/// The body of an adapter's `apply`: each own event handed, with its page,
-/// to its `apply_*` (`arms`); a component of no events has none to match,
-/// and no page to read.
-fn fold(component: &Component, arms: impl Iterator<Item = TokenStream>) -> TokenStream {
-    match component.events.is_empty() {
-        true => quote! {
-            let _ = (state, page);
-            match *event {}
-        },
-        false => quote!(match event { #(#arms)* }),
     }
 }
 

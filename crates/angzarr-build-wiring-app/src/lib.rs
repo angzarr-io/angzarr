@@ -1,7 +1,7 @@
 //! The wiring fixture's policies and reactor on angzarr-embedded: the wiring
-//! layer, adapters and register() of the policies each way between approvals and
+//! layer, adapters and `Components` of the policies each way between approvals and
 //! the scheduler, and of the reactor between them, generated alone (decision
-//! 14.153), their implementations written here. Its `register` registers these
+//! 14.153), their implementations written here. Its `Components` holds these
 //! only: the host composes it with each aggregate crate's own.
 
 angzarr_embedded::include_generated!();

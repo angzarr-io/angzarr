@@ -3,7 +3,7 @@
 use angzarr_ports::faulty::Fault;
 
 use crate::testing::{block_on_ready, Harness, Ready, Samples};
-use crate::toys::{cover, registry, Account, AccountCmd, AccountEvent};
+use crate::toys::{cover, registry, Account, AccountCmd, AccountEvent, AccountFact};
 use crate::v1::event_meta::Causation;
 use crate::v1::CommandBook;
 use crate::{Answer, CommandBookExt, Failure, Handled, KernelError, Payload, Timestamp, WireTime};
@@ -157,4 +157,19 @@ fn the_harness_starts_its_clock_where_it_is_told() {
         .aggregates()
         .any(|d| d == "account"));
     assert_eq!(harness.cover(), &cover("account", 1));
+}
+
+/// Why: two facts told with one id are one fact told twice, and the second leaves
+/// nothing. A test that tells two means two, so each has an id of its own.
+#[test]
+fn each_fact_a_test_tells_is_recorded() {
+    let mut harness = account();
+    harness.given([AccountEvent::Opened]);
+    let mut paid = || {
+        let told = harness.when_fact(AccountFact::PaymentReceived(30));
+        matches!(told.events().as_slice(), [AccountEvent::Received(it)] if it.cents == 30)
+    };
+    assert!(paid());
+    assert!(paid());
+    assert_eq!(harness.state().cents, 60);
 }

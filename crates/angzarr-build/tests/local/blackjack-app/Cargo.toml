@@ -1,5 +1,5 @@
 # The compile fixture of angzarr-build's tests/local.rs: the blackjack
-# example's wire types, domain layer, adapters and register() generated from
+# example's wire types, domain layer, adapters and `Components` generated from
 # the spec's protos, its components the scaffold of the day (`todo!()`
 # bodies), type-checked against angzarr-embedded and angzarr-router. Never
 # run; a workspace of its own, outside angzarr-build's. Its Cargo.lock is a

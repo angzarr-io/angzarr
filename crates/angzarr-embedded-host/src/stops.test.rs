@@ -3,7 +3,6 @@
 //! being opened, an earlier stop that was given up half way.
 
 use std::future::Future;
-use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -354,9 +353,7 @@ async fn what_a_caller_that_left_recorded_is_published_and_takes_nobodys_place()
     });
     let registry = gated(&[("order", &open())]);
     let app = over(Arc::new(MemoryStore::new()), registry, &clock);
-    let app = app
-        .publish_to(broker.clone())
-        .calls_at_once(NonZeroUsize::MIN);
+    let app = app.publish_to(broker.clone()).calls_at_once(1);
     let app = Arc::new(app.start().await.expect("the app starts"));
     let mut left = Box::pin(app.handle(order(1)));
     while events(&app, &cover("order", 1)).await == 0 {
@@ -388,7 +385,7 @@ async fn a_caller_that_left_keeps_no_place_while_only_the_waiting_is_left() {
         viewed(&[("view", &gate)]),
         &clock,
     );
-    let app = app.calls_at_once(NonZeroUsize::MIN).start().await;
+    let app = app.calls_at_once(1).start().await;
     let app = Arc::new(app.expect("the app starts"));
     let call = waits(&app, 1, &["view"]);
     gate.came(1);

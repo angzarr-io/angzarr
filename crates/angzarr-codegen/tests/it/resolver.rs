@@ -412,8 +412,8 @@ fn an_ingester_in_a_file_not_generated_is_passed_over() {
 
 /// A fact that its own package's aggregate takes is that aggregate's, not one
 /// that any may take (component-options.md section 7): another aggregate that
-/// takes it too records none of its own events by it, and its layer gives a
-/// sender no second way to address it.
+/// takes it too says which events it records for it, as for any fact of another
+/// package, and its layer gives a sender no second way to address it.
 #[test]
 fn a_fact_taken_at_home_is_not_shared_by_another_taker() {
     let mut p = orders();
@@ -426,6 +426,13 @@ fn a_fact_taken_at_home_is_not_shared_by_another_taker() {
         let taker = p.message(taker).component.as_mut().unwrap();
         taker.takes.push("order.Note".to_string());
     }
+    let undeclared = MarkupError::FactEventsUndeclared {
+        message: "wallet.Aggregate".to_string(),
+        type_name: "order.Note".to_string(),
+    };
+    assert_eq!(describe(&p), Err(CodegenError::Markup(undeclared)));
+    let wallet = p.message("wallet.Aggregate").component.as_mut().unwrap();
+    wallet.fact_events = vec![("Note".to_string(), Vec::new())];
     let (set, names) = set(&p);
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
     let described = descriptors(&set, &names, VERSION).unwrap();

@@ -46,8 +46,8 @@ use std::sync::{Arc, LazyLock};
 use angzarr_ports::BoxFuture;
 use angzarr_proto::ids;
 use angzarr_proto::v1::{
-    component_descriptor, ComponentDescriptor, ComponentKind, EventBook, EventMeta, EventRef,
-    ReactorDescriptor, RefusedCommand, Uuid,
+    component_descriptor, CommandBook, ComponentDescriptor, ComponentKind, EventBook, EventMeta,
+    EventRef, ReactorDescriptor, RefusedCommand, Uuid,
 };
 use angzarr_proto::Any;
 use angzarr_router::cpb;
@@ -57,9 +57,9 @@ use angzarr_router::error::CodedError;
 use angzarr_router::Deadline;
 
 use super::hatch::of_kind;
-use super::markup::{PolicyContext, Received};
+use super::markup::{AggregateRoot, DomainMessage, PolicyContext, Received};
 use super::misconfigured::Misconfigured;
-use super::policy::{or_no_callback, Refused};
+use super::policy::{or_no_callback, Cause as Because, Refused};
 use super::trace_steps;
 use angzarr_ports::trace::{Traces, Untraced};
 
@@ -70,12 +70,54 @@ use angzarr_ports::trace::{Traces, Untraced};
 pub struct ReactorContext {
     of: PolicyContext,
     key: Uuid,
+    event: Option<Any>,
 }
 
 impl ReactorContext {
-    /// `of` under `key`: how an author's own test makes one.
+    /// `of` under `key`: how an author's own test makes one, the event itself
+    /// beside it ([`ReactorContext::because_of`]).
     pub fn new(of: PolicyContext, key: Uuid) -> ReactorContext {
-        ReactorContext { of, key }
+        let event = Some(Any::default());
+        ReactorContext { of, key, event }
+    }
+
+    /// A context for a reactor's own unit tests: of the first event of the stream
+    /// that `root` names ([`PolicyContext::about`]).
+    pub fn about<R: AggregateRoot>(root: &R) -> ReactorContext {
+        ReactorContext::new(PolicyContext::about(root), root.uuid().clone())
+    }
+
+    /// The same, of `event`.
+    pub fn because_of<T: DomainMessage>(self, event: T) -> ReactorContext {
+        let event = Some(super::markup::pack_message(event));
+        ReactorContext { event, ..self }
+    }
+
+    /// The same, the event's stream deleted before the reactor is told of the
+    /// refusal.
+    pub fn because_deleted(self) -> ReactorContext {
+        ReactorContext {
+            event: None,
+            ..self
+        }
+    }
+
+    /// The event, whole, as the `T` that it is: for a refusal, the one that led to the
+    /// refused command, and none where its stream was deleted meanwhile
+    /// ([`event_deleted`](ReactorContext::event_deleted)), for a deleted stream's
+    /// contents are given to nobody.
+    ///
+    /// # Errors
+    ///
+    /// The event is of another type, or cannot be read: a fault of the program.
+    pub fn event<T: DomainMessage>(&self) -> Result<Option<Arc<T>>, super::PayloadError> {
+        super::markup::event_of(self.event.as_ref())
+    }
+
+    /// Whether the stream of the event was deleted before the reactor was told of
+    /// the refusal.
+    pub fn event_deleted(&self) -> bool {
+        self.event.is_none()
     }
 
     /// The key to act outside with: the same each time this event, or this
@@ -102,35 +144,51 @@ pub enum Verdict<T> {
     Skip(T),
 }
 
-/// The event `book` hands, its first page's, and its metadata.
-fn event_of(book: Option<&EventBook>) -> (EventRef, EventMeta) {
+/// The event `book` hands, its first page's, its payload, and its metadata.
+fn event_of(book: Option<&EventBook>) -> (EventRef, Option<&Any>, EventMeta) {
     let page = book.and_then(|book| book.pages.first());
     let event = EventRef {
         stream: book.and_then(|book| book.cover.clone()),
         sequence: page.and_then(|page| page.sequence),
     };
+    let held = page.and_then(angzarr_router::page_event);
     let meta = page.and_then(|page| page.meta.clone());
-    (event, meta.unwrap_or_default())
+    (event, held, meta.unwrap_or_default())
 }
 
-/// The context of the event `book` hands, under `key`.
-fn context_of(book: Option<&EventBook>, key: Option<&Uuid>) -> ReactorContext {
-    let (event, meta) = event_of(book);
-    let of = PolicyContext::of(event, meta);
-    ReactorContext::new(of, key.cloned().unwrap_or_default())
+/// What led to `refused`'s command, as its reactor is told of it, and its
+/// metadata.
+fn because(refused: &RefusedCommand) -> (Because, EventMeta) {
+    static NONE: LazyLock<CommandBook> = LazyLock::new(CommandBook::default);
+    let (at, held, meta) = event_of(refused.trigger.as_ref());
+    let command = refused.command.as_ref().unwrap_or(&NONE);
+    (Because::of_refused(at, held, command), meta)
+}
+
+impl ReactorContext {
+    /// The context of `cause`, recorded with `meta`, under `key`.
+    fn of(cause: Because, meta: EventMeta, key: Option<&Uuid>) -> ReactorContext {
+        ReactorContext {
+            of: PolicyContext::of(cause.at, meta),
+            key: key.cloned().unwrap_or_default(),
+            event: cause.event,
+        }
+    }
 }
 
 impl From<&cpb::ReactorTrigger> for ReactorContext {
     fn from(trigger: &cpb::ReactorTrigger) -> ReactorContext {
-        context_of(trigger.trigger.as_ref(), trigger.key.as_ref())
+        let (at, held, meta) = event_of(trigger.trigger.as_ref());
+        let event = Some(held.cloned().unwrap_or_default());
+        ReactorContext::of(Because { at, event }, meta, trigger.key.as_ref())
     }
 }
 
 impl From<&cpb::ReactorRefusal> for ReactorContext {
     fn from(refusal: &cpb::ReactorRefusal) -> ReactorContext {
-        let refused = refusal.refusal.as_ref();
-        let trigger = refused.and_then(|refused| refused.trigger.as_ref());
-        context_of(trigger, refusal.key.as_ref())
+        let none = RefusedCommand::default();
+        let (cause, meta) = because(refusal.refusal.as_ref().unwrap_or(&none));
+        ReactorContext::of(cause, meta, refusal.key.as_ref())
     }
 }
 
@@ -147,9 +205,9 @@ impl<'a> From<&'a cpb::ReactorTrigger> for Received<'a> {
 impl From<&cpb::ReactorRefusal> for Refused {
     fn from(refusal: &cpb::ReactorRefusal) -> Refused {
         let refused = refusal.refusal.clone().unwrap_or_default();
-        let (trigger, meta) = event_of(refused.trigger.as_ref());
+        let because = because(&refused);
         let command = refused.command.unwrap_or_default();
-        Refused::new(command, refused.refusal.unwrap_or_default(), trigger, meta)
+        Refused::caused(command, refused.refusal.unwrap_or_default(), because)
     }
 }
 

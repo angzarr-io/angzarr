@@ -118,7 +118,7 @@ impl Lamp for Flickering {
 #[test]
 fn another_implementation_registers_through_the_generic_adapter() {
     let mut flickering = angzarr_embedded::Registry::new();
-    crate::register_lamp(&mut flickering, || Flickering).unwrap();
+    flickering.with(crate::adapters::Lamp(Flickering)).unwrap();
     let flickering = Arc::new(flickering);
     let mut other = stream::<adapters::Lamp<Flickering>>();
     let mut first = stream::<adapters::Lamp>();

@@ -95,6 +95,7 @@ impl ProjectorService for RcProjector {
     ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
         Box::pin(async move {
             Ok(cpb::ProjectResponse {
+                serialization: None,
                 publish: vec![angzarr_proto::Any {
                     type_url: across_an_await(Rc::clone(&self.0)).await,
                     value: Default::default(),

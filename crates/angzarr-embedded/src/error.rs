@@ -465,6 +465,8 @@ impl<R: Diagnostic> fmt::Display for Failure<R> {
     }
 }
 
+impl<R: Diagnostic> std::error::Error for Failure<R> {}
+
 impl<R: Diagnostic> Diagnostic for Failure<R> {
     fn code(&self) -> &str {
         match self {
@@ -503,6 +505,8 @@ impl fmt::Display for KernelError {
         coded_diagnostic::display(self, f)
     }
 }
+
+impl std::error::Error for KernelError {}
 
 /// A variant the spec keys is coded under its key, verbatim, with exactly
 /// the args its `(io.angzarr.v1.reason)` option declares (decision 14.60);

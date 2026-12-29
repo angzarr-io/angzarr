@@ -179,8 +179,11 @@ fn policy_trait<'a>(source: &'a str, name: &str) -> &'a str {
     &rest[..rest.find("\n}\n").map_or(rest.len(), |end| end + 3)]
 }
 
+/// Why (ruling 628): a function that nobody wrote says so when it is built, and
+/// fails when it is run; it never panics, which would be tried again and again, and
+/// ends the program in a release. A fold cannot fail: it stays `todo!()`.
 #[test]
-fn test_every_implementation_body_is_todo_and_every_parameter_unused() {
+fn test_every_implementation_body_is_marked_unwritten_and_every_parameter_unused() {
     for f in buyin().iter().filter(|f| f.path.starts_with("default_")) {
         let file = syn::parse_file(&f.source).unwrap();
         let imp = file
@@ -192,9 +195,16 @@ fn test_every_implementation_body_is_todo_and_every_parameter_unused() {
             })
             .expect("the trait impl");
         // The snapshots are written over the state the scaffold holds.
-        let written = |f: &&syn::ImplItemFn| f.sig.ident != "snapshot" && f.sig.ident != "restore";
+        let written = |f: &&syn::ImplItemFn| {
+            let name = f.sig.ident.to_string();
+            !["snapshot", "restore", "stream_deleted", "stream_ended"].contains(&&*name)
+        };
         for f in methods(imp).into_iter().filter(written) {
-            assert_eq!(text(&f.block), "{todo!()}");
+            let body = text(&f.block);
+            match f.sig.ident.to_string().starts_with("apply_") {
+                true => assert_eq!(body, "{todo!()}"),
+                false => assert!(body.starts_with("{unwritten!(\"Write"), "{body}"),
+            }
             for input in &f.sig.inputs {
                 if let syn::FnArg::Typed(t) = input {
                     assert!(text(&t.pat).starts_with('_'), "{}", text(&f.sig));
@@ -296,8 +306,8 @@ fn test_the_refusal_choice_has_one_arm_per_refusal_message_of_the_sent_commands(
     assert!(!source.contains("refusal-without-object"), "{source}");
 }
 
-/// The implementation is created with its one refusal callback, a
-/// `todo!()`: it is required, never optional (decisions 14.89, 14.99).
+/// The implementation is created with its one refusal callback, marked
+/// unwritten: it is required, never optional (decisions 14.89, 14.99).
 #[test]
 fn test_scaffold_writes_the_one_refused_method_of_the_policy() {
     let files = buyin();
@@ -305,7 +315,7 @@ fn test_scaffold_writes_the_one_refused_method_of_the_policy() {
     let source = &implementation.source;
     assert!(
         flat(source).contains(&flat(
-            "fn refused(&self, _command: WalletTablePolicyCommand, _refusal: WalletTablePolicyRefusal, _ctx: &Refused) -> Result<Option<RefundCaptured>, Bug> { todo!() }"
+            "fn refused(&self, _command: WalletTablePolicyCommand, _refusal: WalletTablePolicyRefusal, _ctx: &Refused) -> Result<Option<RefundCaptured>, Bug> { unwritten!(\"Write what the refusal leads to, then delete this line.\"); Ok(None) }"
         )),
         "{source}"
     );
@@ -593,6 +603,7 @@ fn test_adapters_wire_the_one_translating_refusal_callback() {
 }
 
 const KINDS: &[&str] = &["kinds/v1/kinds.proto"];
+const BOOKING: &[&str] = &["booking/v1/booking.proto"];
 
 /// The one command the ledger's policy sends the audit aggregate, RunAudit,
 /// refuses two types (PostRefused and Unreasoned): the policy's refusal is
@@ -726,7 +737,7 @@ fn test_each_adapter_is_generic_over_its_implementation_its_first_by_default() {
         squash(&angzarr_codegen::register(&descriptors(BUYIN), BUYIN, &[], "1.0.0").unwrap());
     assert!(
         register.contains(&squash(
-            "registry.aggregate::<crate::adapters::Wallet<I>>(::angzarr_embedded::GeneratedDescriptors::descriptor(REGISTER_DESCRIPTORS, \"wallet\")?, move || crate::adapters::Wallet(implementation()))?;"
+            "registry.aggregate(::angzarr_embedded::GeneratedDescriptors::descriptor(REGISTER_DESCRIPTORS, \"wallet\")?, move || self.clone())?;"
         )),
         "{register}"
     );
@@ -907,7 +918,96 @@ fn test_adapters_import_a_remote_aggregates_markup_by_its_inputs() {
     assert!(imports.iter().any(|m| m == "Ingests"), "{imports:?}");
 }
 
+/// Why (rulings 628 and 635): every handler is handed a delete and an end, so its
+/// file asks about both, and says what to do where nothing is to be done: delete one
+/// line. What is below it does nothing. A verdict on them has its default, to act.
+#[test]
+fn test_a_handlers_file_asks_about_a_delete_and_an_end() {
+    let deleted = "// Copies of a deleted stream are yours to erase.\n\
+                   unwritten!(\"Nothing to do when a stream is deleted? Delete this line.\");";
+    let ended = "unwritten!(\"Nothing to do when a stream ends? Delete this line.\");";
+    let booking = scaffold(&descriptors(BOOKING), BOOKING).unwrap();
+    let kinds = scaffold(&descriptors(KINDS), KINDS).unwrap();
+    for (files, file, context, output, nothing) in [
+        (
+            &buyin(),
+            "default_wallet_table_policy.rs",
+            "fn {}(&self, _ctx: &PolicyContext)",
+            "Outputs<WalletTablePolicySends>",
+            "Ok(Outputs::new())",
+        ),
+        (
+            &booking,
+            "default_shipment_booker.rs",
+            "async fn {}(&self, _ctx: &ReactorContext)",
+            "Outputs<ShipmentBookerSends>",
+            "Ok(Outputs::new())",
+        ),
+        (
+            &kinds,
+            "default_ledger_view.rs",
+            "async fn {}(&mut self, _ctx: &ProjectionContext)",
+            "()",
+            "Ok(())",
+        ),
+    ] {
+        let source = &file_at(files, file).source;
+        for (name, marker) in [("stream_deleted", deleted), ("stream_ended", ended)] {
+            let asked = format!(
+                "{} -> Result<{output}, Bug> {{ {marker} {nothing} }}",
+                context.replace("{}", name)
+            );
+            assert!(flat(source).contains(&flat(&asked)), "{asked}:\n{source}");
+        }
+        assert!(!source.contains("stream_deleted_verdict"), "{source}");
+        // Only a reactor is asked for a verdict, which one line of its proto spares it.
+        let spared = source.contains("Set `idempotent: true` in the proto");
+        assert_eq!(spared, file == "default_shipment_booker.rs", "{source}");
+        syn::parse_file(source).expect("it parses");
+        assert!(source.lines().all(|line| line.len() <= 120), "{source}");
+    }
+    let files = buyin();
+    let wallet = &file_at(&files, "default_wallet.rs").source;
+    assert!(
+        !wallet.contains("stream_"),
+        "an aggregate is told of neither"
+    );
+}
+
 // ------------------------------------------------------------- --missing
+
+/// Why (ruling 628): a handler written before its file asked about a delete and an end
+/// is told by the build's own words how to get both, each once, and a file that has
+/// them, or a verdict of its own on them, is left as it is. A reactor's verdict is
+/// missed beside the act that it is of.
+#[test]
+fn test_complete_adds_the_delete_the_end_and_a_verdict_that_a_handler_lacks() {
+    let booking = scaffold(&descriptors(BOOKING), BOOKING).unwrap();
+    let fresh = file_at(&booking, "default_shipment_booker.rs");
+    let gone = ["order_placed_verdict", "stream_deleted", "stream_ended"];
+    let mine = gone.iter().fold(fresh.source.clone(), |source, name| {
+        let start = source.find(&format!("    async fn {name}(")).unwrap();
+        let end = start + source[start..].find("\n    }\n").unwrap() + "\n    }\n".len();
+        format!("{}{}", &source[..start], &source[end..])
+    });
+    let kept = complete(fresh, &mine, Existing::Keep).unwrap();
+    assert_eq!(kept.notes.lacks, gone);
+    let completed = complete(fresh, &mine, Existing::Complete).unwrap();
+    let completed = completed.completed.expect("the three are added");
+    for name in gone {
+        let written = completed.matches(&format!("async fn {name}(")).count();
+        assert_eq!(written, 1, "{name}: {completed}");
+    }
+    let own = completed.replace(
+        "    async fn stream_ended(",
+        "    async fn stream_ended_verdict(&self, ctx: &ReactorContext) -> \
+         Result<Verdict<Outputs<ShipmentBookerSends>>, Bug> {\n        todo!()\n    }\n\n    \
+         async fn stream_ended(",
+    );
+    assert_ne!(own, completed);
+    let settled = complete(fresh, &own, Existing::Complete).unwrap();
+    assert_eq!((settled.completed, settled.notes), (None, Notes::default()));
+}
 
 /// The wallet's implementation as a user has it: Hold and Held absent (the
 /// proto gained them later), a method and a doc comment of the user's own,
@@ -969,7 +1069,7 @@ fn test_complete_adds_only_the_absent_required_methods_to_the_implementation() {
     let expected = USER_WALLET_IMPL.replace(
         "        self.state.balance += event.cents;\n    }\n}",
         "        self.state.balance += event.cents;\n    }\n\n    \
-         fn hold(\n        &self,\n        _cmd: &Hold,\n        _ctx: &Context,\n    ) -> Result<HoldEmits<Self>, Failed<InsufficientFunds>> {\n        todo!()\n    }\n\n    \
+         fn hold(\n        &self,\n        _cmd: &Hold,\n        _ctx: &Context,\n    ) -> Result<HoldEmits<Self>, Failed<InsufficientFunds>> {\n        unwritten!(\"Write the decision, then delete this line.\");\n        todo!()\n    }\n\n    \
          fn apply_held(_state: &mut Self, _event: &Held, _page: &PageContext<'_>) {\n        todo!()\n    }\n}",
     );
     assert_eq!(completion.completed, Some(expected));
@@ -1078,7 +1178,7 @@ fn test_complete_inserts_before_a_closing_brace_that_ends_a_line() {
     .expect("hold and apply_held are absent");
     assert!(
         completed.ends_with(
-            "    } \n\n    fn hold(\n        &self,\n        _cmd: &Hold,\n        _ctx: &Context,\n    ) -> Result<HoldEmits<Self>, Failed<InsufficientFunds>> {\n        todo!()\n    }\n\n    \
+            "    } \n\n    fn hold(\n        &self,\n        _cmd: &Hold,\n        _ctx: &Context,\n    ) -> Result<HoldEmits<Self>, Failed<InsufficientFunds>> {\n        unwritten!(\"Write the decision, then delete this line.\");\n        todo!()\n    }\n\n    \
              fn apply_held(_state: &mut Self, _event: &Held, _page: &PageContext<'_>) {\n        todo!()\n    }\n}\n"
         ),
         "{completed}"

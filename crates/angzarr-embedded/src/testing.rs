@@ -6,13 +6,14 @@
 //!   are, with no runtime.
 //! - [`Samples`]: a deterministic source of instants, a second apart, each
 //!   under its own command id.
-//! - [`Harness`]: given/when/then on one stream of an aggregate, through the
-//!   kernel ([`Kernel::handle`]) over angzarr-ports' in-memory store
+//! - [`Harness`]: given/when/then on one stream of an aggregate, its commands
+//!   and its facts, through the kernel ([`Kernel::handle`]) over angzarr-ports' in-memory store
 //!   wrapped in its [`FaultyStore`], so a test can also fail the store or
 //!   change it between calls.
 //! - angzarr-ports' [`MemoryStore`] and [`FaultyStore`] (its `memory` and
 //!   `faulty` features), re-exported: the store-agnostic half lives with
 //!   the ports, and this module adds what needs the kernel.
+//! - angzarr-ports' [`ManualTime`]: a clock that a test moves.
 //! - [`Logged`]: the kernel's log seam ([`crate::log`]) captured, its
 //!   events by target and their fields as text.
 
@@ -23,6 +24,7 @@ use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
 pub use angzarr_ports::faulty::{At, Fault, FaultyStore, Meanwhile, WriteRecord, INJECTED};
+pub use angzarr_ports::manual_time::ManualTime;
 pub use angzarr_ports::memory::MemoryStore;
 
 #[path = "logged.rs"]
@@ -35,14 +37,16 @@ pub use attended::{Attended, Managed};
 
 use std::convert::Infallible;
 
+use crate::markup::AggregateRoot;
 use crate::v1::event_meta::Causation;
 use crate::v1::{
     command_cause, event_page, ClientCause, CommandBook, CommandCause, Cover, EventMeta, EventPage,
-    Sequence, Uuid,
+    FactOrigin, ReferenceBook, Sequence, Uuid,
 };
 use crate::{
     Aggregate, Answer, CommandBookExt, EventStore, Failure, Handled, Kernel, OnRetryable, Payload,
-    Registry, Rejected, Settings, Stream, StreamRef, Timestamp, WireTime, Write,
+    ReferenceBookExt, Register, Registry, Rejected, Settings, Stream, StreamRef, Timestamp,
+    WireTime, Write,
 };
 
 /// An AGGREGATE_HANDLES handler's window of `events`, oldest first, as the
@@ -171,6 +175,30 @@ impl<D: Aggregate> Harness<D> {
         }
     }
 
+    /// `aggregate` alone (`adapters::Wallet(value)`), on an empty stream
+    /// ([`Harness::new`]).
+    pub fn of(aggregate: D) -> Harness<D>
+    where
+        D: Register,
+    {
+        let mut registry = Registry::new();
+        let registered = registry.with(aggregate);
+        registered.expect("the aggregate is registered");
+        let cover = Cover {
+            aggregate: D::NAME.to_string(),
+            root: Some(Uuid::from_bytes([0x5a; 16])),
+            edition: None,
+        };
+        Harness::new(registry, cover)
+    }
+
+    /// The same harness, on the stream that `root` names: where a command or a fact
+    /// says itself, in its root field, for which stream it is.
+    pub fn on<R: AggregateRoot>(self, root: &R) -> Harness<D> {
+        let cover = root.stream();
+        Harness { cover, ..self }
+    }
+
     /// The same harness, sampled from `samples` on.
     pub fn with_samples(self, samples: Samples) -> Harness<D> {
         Harness { samples, ..self }
@@ -230,15 +258,39 @@ impl<D: Aggregate> Harness<D> {
         self.sent(book, now)
     }
 
-    fn sent(&self, book: CommandBook, now: Timestamp) -> Then<D> {
-        let kernel = Attended::new(Kernel::new(
+    /// **When**: `fact` told to the stream by an outside source, at the next
+    /// sample, under an id of its own.
+    pub fn when_fact(&mut self, fact: impl Into<D::Fact>) -> Then<D> {
+        let (now, id) = self.samples.next_sample();
+        let origin = FactOrigin {
+            description: "test".to_string(),
+            external_id: id.to_string(),
+        };
+        let book = ReferenceBook::fact_of(self.cover.clone(), fact.into(), origin);
+        let kernel = self.kernel();
+        let recorded = kernel.record::<D, _>(&self.store, book, now);
+        self.then(recorded.ready().map(Answer::Accepted))
+    }
+
+    /// The kernel, as one call is made to it.
+    fn kernel(&self) -> Attended {
+        Attended::new(Kernel::new(
             Settings::new(Arc::clone(&self.registry)).on_retryable(OnRetryable {
                 max_retries: 0,
                 ..OnRetryable::default()
             }),
-        ));
+        ))
+    }
+
+    fn sent(&self, book: CommandBook, now: Timestamp) -> Then<D> {
+        let kernel = self.kernel();
+        let handled = kernel.handle::<D, _>(&self.store, book, now);
+        self.then(handled.ready())
+    }
+
+    fn then(&self, handled: Result<Answer, Failure<Infallible>>) -> Then<D> {
         Then {
-            handled: kernel.handle::<D, _>(&self.store, book, now).ready(),
+            handled,
             cover: self.cover.clone(),
             aggregate: PhantomData,
         }

@@ -8,6 +8,7 @@ use crate::common::snake;
 use crate::error::CodegenError;
 use crate::model::ComponentKind;
 
+use super::dispatch::named;
 use super::layout::{head, wrap};
 use super::logic::logic_name;
 use super::{
@@ -77,6 +78,15 @@ fn logics(units: &[Unit]) -> Vec<String> {
     logics
 }
 
+/// `_named`, which a child that may be served under another name has.
+const NAMED: &str = "\n\n\
+def _named(name: str):\n    \
+    \"\"\"The component's description, under ``name``.\"\"\"\n    \
+    descriptor = type(DESCRIPTOR)()\n    \
+    descriptor.CopyFrom(DESCRIPTOR)\n    \
+    descriptor.name = name\n    \
+    return descriptor\n";
+
 /// `_gen/main.py`: the child's host, each unit's generated dispatch
 /// registered over the logic it is handed, and `run`, which serves it. It
 /// imports nothing of the user's: the user's `__main__.py` builds the logic
@@ -84,7 +94,7 @@ fn logics(units: &[Unit]) -> Vec<String> {
 pub(super) fn main_py(app: &PythonApp, served: &str, units: &[Unit]) -> String {
     let script = app.script();
     let mut imports = Vec::new();
-    let mut chain = String::from("host");
+    let mut chain = String::from("ComponentHost(rules_version=__version__)");
     for unit in units {
         let component = &unit.component;
         let stem = snake(&component.name);
@@ -93,8 +103,12 @@ pub(super) fn main_py(app: &PythonApp, served: &str, units: &[Unit]) -> String {
         imports.push(format!(
             "from .{dir}.{stem}_angzarr import (\n    new_{stem}_dispatch,\n)\n"
         ));
+        let given = match named(component.kind) {
+            true => format!("{logic}, name), _named(name)"),
+            false => format!("{logic}), DESCRIPTOR"),
+        };
         chain = format!(
-            "{chain}.{}(\n        new_{stem}_dispatch({logic}), DESCRIPTOR\n    )",
+            "{chain}.{}(\n        new_{stem}_dispatch({given}\n    )",
             add(component.kind)
         );
     }
@@ -103,10 +117,18 @@ pub(super) fn main_py(app: &PythonApp, served: &str, units: &[Unit]) -> String {
     imports.push("from ._version import __version__\n".to_string());
     imports.push(format!("from .logic import {}\n", logics.join(", ")));
     imports.sort();
-    let params: Vec<String> = logics.iter().map(|l| logic_param(l)).collect();
-    let args: Vec<String> = logics.iter().map(|l| snake(l)).collect();
+    let mut params: Vec<String> = vec!["*".to_string()];
+    params.extend(logics.iter().map(|l| logic_param(l)));
+    let mut args: Vec<String> = logics.iter().map(|l| snake(l)).collect();
+    let naming = units.iter().any(|unit| named(unit.component.kind));
+    if naming {
+        params.push("name: str = DESCRIPTOR.name".to_string());
+        args.push("name".to_string());
+    }
+    let args: Vec<String> = args.iter().map(|arg| format!("{arg}={arg}")).collect();
+    let naming = if naming { NAMED } else { "" };
     let names: Vec<&str> = units.iter().map(|u| u.component.name.as_str()).collect();
-    let (params, args) = (params.join(", "), args.join(", "));
+    let args = args.join(", ");
     format!(
         "{GENERATED}\"\"\"{script}: {served} as an angzarr-embedded child process.\n\n\
          angzarr-embedded launches it (``uv run --locked {script}``) on the Unix\n\
@@ -116,29 +138,15 @@ pub(super) fn main_py(app: &PythonApp, served: &str, units: &[Unit]) -> String {
          from __future__ import annotations\n\n\
          from angzarr_client import ComponentHost, configure_logging\n\
          from angzarr_client.child import run_child\n\n\
-         {}\n\n\
-         {}\n    \"\"\"The {} on ``host``, over the logic given.\"\"\"\n    return {chain}\n\n\n\
-         {}\n    \"\"\"The child's host, reporting ``_version`` as its rules_version.\"\"\"\n    \
-         return register(ComponentHost(rules_version=__version__), {args})\n\n\n\
+         {}{naming}\n\n\
+         {}\n    \"\"\"The {} over the logic given, on a host that\n    \
+         reports ``_version`` as its rules_version.\"\"\"\n    return {chain}\n\n\n\
          {}\n    \"\"\"Serves the logic as the child: what ``__main__.py`` calls.\"\"\"\n    \
          configure_logging()\n    run_child(host({args}))\n",
         imports.concat(),
-        head(
-            0,
-            "def register",
-            &[format!("host: ComponentHost, {params}")],
-            "ComponentHost",
-            ""
-        ),
+        head(0, "def host", &params, "ComponentHost", ""),
         names.join(", "),
-        head(
-            0,
-            "def host",
-            std::slice::from_ref(&params),
-            "ComponentHost",
-            ""
-        ),
-        head(0, "def run", std::slice::from_ref(&params), "None", ""),
+        head(0, "def run", &params, "None", ""),
     )
 }
 
@@ -147,7 +155,10 @@ pub(super) fn main_py(app: &PythonApp, served: &str, units: &[Unit]) -> String {
 /// project's script and `python -m` both start here.
 pub(super) fn dunder_main(app: &PythonApp, served: &str, units: &[Unit]) -> String {
     let logics = logics(units);
-    let impls: Vec<String> = logics.iter().map(|l| format!("Default{l}()")).collect();
+    let impls: Vec<String> = logics
+        .iter()
+        .map(|l| format!("{}=Default{l}()", snake(l)))
+        .collect();
     let imports: String = logics
         .iter()
         .map(|l| format!("from .default_{} import Default{l}\n", snake(l)))
