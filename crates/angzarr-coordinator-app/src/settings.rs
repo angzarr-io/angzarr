@@ -5,7 +5,7 @@
 //! | Variable | What | Unless it is set |
 //! |---|---|---|
 //! | `ANGZARR_SOCKET` | Where the business process serves: the absolute path of its socket, as the process itself is told, or its host and port | has to be set |
-//! | `ANGZARR_STORE_URL` | The Postgres database of this component alone, `postgres://user:password@host:5432/database` | has to be set |
+//! | `ANGZARR_STORE_URL` | The Postgres database of this component alone, `postgres://user:password@host:5432/database`. The connection is not encrypted | has to be set |
 //! | `ANGZARR_EVENT_BUS_URL` | The broker of the application: `nats://user:password@host:4222`, or without the login, several, each in full, with commas between them and one login for all; or `amqp://user:password@host:5672` for RabbitMQ | has to be set |
 //! | `ANGZARR_COORDINATOR_ADDRESS` | Where the coordinator of any other aggregate answers, `{aggregate}` in place of its name | `http://agg-{aggregate}:50051` |
 //! | `ANGZARR_COORDINATOR_ADDRESS_<AGGREGATE>` | The same of one aggregate, its name in capitals with `_` for `-` | as the one above says |
@@ -208,10 +208,10 @@ fn level(value: &str) -> Option<tracing::Level> {
 }
 
 fn store(from: &mut Reading<'_>) -> Option<Store> {
-    let strange = (from.set(name::STORE_URL)).is_some_and(secret::has_unknown_parameter);
-    let asked = match strange {
-        true => Asked::PostgresParameter,
-        false => Asked::Postgres,
+    let asked = match from.set(name::STORE_URL) {
+        Some(at) if secret::has_unknown_parameter(at) => Asked::PostgresParameter,
+        Some(at) if secret::asks_for_encryption(at) => Asked::PostgresPlain,
+        _ => Asked::Postgres,
     };
     let at = from.one((name::STORE_URL, asked), None, secret::postgres);
     let asked = (name::STORE_CONNECTIONS, Asked::Count);

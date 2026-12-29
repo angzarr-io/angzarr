@@ -30,16 +30,9 @@ pub fn tellable(text: &str) -> &str {
 
 /// The parameters of a Postgres address that the driver knows, beside `options[...]`.
 /// Of any other it writes the value to the log, and goes on.
-const PARAMETERS: [&str; 18] = [
+const PARAMETERS: [&str; 11] = [
     "sslmode",
     "ssl-mode",
-    "sslrootcert",
-    "ssl-root-cert",
-    "ssl-ca",
-    "sslcert",
-    "ssl-cert",
-    "sslkey",
-    "ssl-key",
     "statement-cache-capacity",
     "host",
     "hostaddr",
@@ -51,20 +44,50 @@ const PARAMETERS: [&str; 18] = [
     "options",
 ];
 
+/// Those that it knows too and that name a certificate, for a connection that is encrypted.
+const CERTIFICATES: [&str; 7] = [
+    "sslrootcert",
+    "ssl-root-cert",
+    "ssl-ca",
+    "sslcert",
+    "ssl-cert",
+    "sslkey",
+    "ssl-key",
+];
+
+/// The parameters of `address`, each with its value as it stands there; no name, for one that
+/// is no text.
+fn parameters(address: &str) -> impl Iterator<Item = (Option<String>, &str)> {
+    let address = address.split('#').next().unwrap_or_default();
+    let query = address.split_once('?').map_or("", |(_, query)| query);
+    let pairs = query
+        .split('&')
+        .map(|pair| pair.split_once('=').unwrap_or((pair, "")));
+    pairs
+        .filter(|(key, _)| !key.is_empty())
+        .map(|(key, value)| (decoded(key), value))
+}
+
 /// Whether `address` has a parameter that the driver does not know.
 pub fn has_unknown_parameter(address: &str) -> bool {
-    let address = address.split('#').next().unwrap_or_default();
-    let Some((_, query)) = address.split_once('?') else {
-        return false;
-    };
-    let mut keys = (query.split('&'))
-        .filter_map(|pair| pair.split('=').next())
-        .filter(|key| !key.is_empty());
-    keys.any(|key| {
-        !decoded(key).is_some_and(|key| {
+    parameters(address).any(|(key, _)| {
+        !key.is_some_and(|key| {
             PARAMETERS.contains(&key.as_str())
+                || CERTIFICATES.contains(&key.as_str())
                 || (key.starts_with("options[") && key.ends_with(']'))
         })
+    })
+}
+
+/// Whether `address` asks for an encrypted connection, which this program cannot make: the
+/// driver is built without TLS, and says so only when it connects, or not at all.
+pub fn asks_for_encryption(address: &str) -> bool {
+    let strict = ["require", "verify-ca", "verify-full"];
+    parameters(address).any(|(key, value)| {
+        let key = key.unwrap_or_default();
+        let is_mode = ["sslmode", "ssl-mode"].contains(&key.as_str());
+        let mode = decoded(value).unwrap_or_default().to_lowercase();
+        CERTIFICATES.contains(&key.as_str()) || (is_mode && strict.contains(&mode.as_str()))
     })
 }
 
@@ -73,7 +96,7 @@ pub fn has_unknown_parameter(address: &str) -> bool {
 pub fn postgres(address: &str) -> Option<Secret<PgConnectOptions>> {
     let of_postgres = ["postgres://", "postgresql://"];
     let rest = (of_postgres.iter()).find_map(|scheme| address.strip_prefix(scheme))?;
-    if !has_a_host(rest) || has_unknown_parameter(address) {
+    if !has_a_host(rest) || has_unknown_parameter(address) || asks_for_encryption(address) {
         return None;
     }
     let read = || PgConnectOptions::from_str(address).ok();

@@ -6,6 +6,7 @@ fn samples() -> Vec<Box<dyn Diagnostic>> {
         Asked::Place,
         Asked::Postgres,
         Asked::PostgresParameter,
+        Asked::PostgresPlain,
         Asked::Broker,
         Asked::Pattern,
         Asked::Address,

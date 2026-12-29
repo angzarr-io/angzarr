@@ -95,6 +95,7 @@ async fn a_wrong_setting_never_shows_a_password() {
         ("STORE_URL", "mysql://me:marker@db/order"),
         ("STORE_URL", "postgres://me@db/order?pasword=marker"),
         ("STORE_URL", "postgres://me@db/order?sslmode=marker"),
+        ("STORE_URL", "postgres://me:marker@db/order?sslmode=require"),
         ("STORE_URL", "postgres://me:marker@db:port/order"),
         ("STORE_URL", "postgres://me:12/marker@db/order"),
         ("STORE_URL", "postgres://me:12#marker@db/order"),

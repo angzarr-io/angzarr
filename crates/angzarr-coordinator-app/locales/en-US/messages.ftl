@@ -5,7 +5,8 @@
 
 setting-place = { $variable } is "{ $value }": it takes the absolute path of the socket that the business process serves, as /run/angzarr/component.sock, or its host and port, as 127.0.0.1:50050
 setting-postgres = { $variable } is missing, or no address of a Postgres database: it takes one of this component's own, as postgres://user:password@host:5432/database, in which a character of a password that means something in an address is written by its code, as %2F for a slash
-setting-postgres-parameter = { $variable } has a parameter that is not known: after its question mark it takes sslmode, sslrootcert, sslcert, sslkey, statement-cache-capacity, host, hostaddr, port, dbname, user, password, application_name and options
+setting-postgres-parameter = { $variable } has a parameter that is not known: after its question mark it takes statement-cache-capacity, host, hostaddr, port, dbname, user, password, application_name and options
+setting-postgres-plain = { $variable } asks for an encrypted connection, by sslmode or a certificate, and this program cannot encrypt what it sends to Postgres: take that out of the address, and let the database be reached over a closed network only
 setting-broker = { $variable } is missing, or no address of a broker: it takes that of NATS, as nats://user:password@host:4222 or without the login, or of RabbitMQ, as amqp://user:password@host:5672, in which a character of a password that means something in an address is written by its code, as %2F for a slash
 setting-pattern = { $variable } is "{ $value }": it takes an http address that holds { $placeholder } where an aggregate's name goes, as { $example }
 setting-address = { $variable } is "{ $value }": it takes the http address of that aggregate's coordinator, as http://agg-order:50051

@@ -30,7 +30,7 @@ fn only_a_parameter_that_the_driver_does_not_know_is_unknown() {
     let known = [
         "",
         "?",
-        "?sslmode=require&sslrootcert=/ca.pem",
+        "?sslmode=disable&port=1",
         "?options[search%5Fpath]=a&options%5Bx%5D=b",
         "?host=/run/postgresql&password=a%26b",
     ];
@@ -39,9 +39,32 @@ fn only_a_parameter_that_the_driver_does_not_know_is_unknown() {
         assert!(!has_unknown_parameter(&address), "{query}");
         assert!(postgres(&address).is_some(), "{query}");
     }
-    for query in ["?pasword=x", "?sslmode=require&Password=x", "?%ff=x", "?x"] {
+    for query in ["?pasword=x", "?sslmode=disable&Password=x", "?%ff=x", "?x"] {
         let address = format!("postgres://me@db/order{query}");
         assert!(has_unknown_parameter(&address), "{query}");
+    }
+}
+
+/// Why: this program has no encryption for Postgres. An address that asks for it would be tried
+/// without end, or, where it only names a certificate, be used in the clear with nobody told.
+#[test]
+fn an_address_that_asks_for_encryption_is_refused() {
+    let asks = [
+        "?sslmode=require",
+        "?port=1&ssl%2Dmode=verify-ca",
+        "?sslmode=VERIFY-FULL",
+        "?sslrootcert=/ca.pem",
+        "?ssl-key=/key.pem",
+    ];
+    for query in asks {
+        let address = format!("postgres://me@db/order{query}");
+        assert!(asks_for_encryption(&address), "{query}");
+        assert!(!has_unknown_parameter(&address), "{query}");
+        assert!(postgres(&address).is_none(), "{query}");
+    }
+    for query in ["", "?sslmode=disable", "?sslmode=prefer", "?user=sslmode"] {
+        let address = format!("postgres://me@db/order{query}");
+        assert!(!asks_for_encryption(&address), "{query}");
     }
 }
 

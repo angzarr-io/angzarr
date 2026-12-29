@@ -14,6 +14,8 @@ pub enum Asked {
     Place,
     Postgres,
     PostgresParameter,
+    /// An address that asks for no encryption.
+    PostgresPlain,
     Broker,
     Pattern,
     Address,
@@ -56,6 +58,7 @@ impl Diagnostic for Wrong {
             Asked::Place => code!("setting-place"),
             Asked::Postgres => code!("setting-postgres"),
             Asked::PostgresParameter => code!("setting-postgres-parameter"),
+            Asked::PostgresPlain => code!("setting-postgres-plain"),
             Asked::Broker => code!("setting-broker"),
             Asked::Pattern => code!("setting-pattern"),
             Asked::Address => code!("setting-address"),
@@ -71,7 +74,9 @@ impl Diagnostic for Wrong {
         let variable = ("variable", Arg::from(self.variable.as_str()));
         match self.asked {
             // Its value may hold a password.
-            Asked::Postgres | Asked::PostgresParameter | Asked::Broker => vec![variable],
+            Asked::Postgres | Asked::PostgresParameter | Asked::PostgresPlain | Asked::Broker => {
+                vec![variable]
+            }
             Asked::Pattern => vec![
                 variable,
                 ("value", self.value.as_str().into()),
