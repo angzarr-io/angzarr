@@ -5,6 +5,7 @@ mod commands;
 mod contract;
 mod door;
 mod durable;
+mod given_back;
 mod leaving;
 mod page;
 mod publisher;
