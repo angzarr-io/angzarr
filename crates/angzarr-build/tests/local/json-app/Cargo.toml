@@ -15,7 +15,7 @@ publish = false
 # angzarr core at the family's pin: its angzarr-proto is the wire types'
 # UUID.
 [dependencies]
-angzarr-proto = { git = "https://github.com/angzarr-io/angzarr", rev = "b85f1bd729409aa742ed901522b602b61126c0e5" }
+angzarr-proto = { git = "https://github.com/angzarr-io/angzarr", rev = "ff0db8f49eefe1b35c05ca07f7c07211919f364e" }
 prost = "0.14"
 prost-types = "0.14"
 # The generated JSON's Serialize and Deserialize.
