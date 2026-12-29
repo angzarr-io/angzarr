@@ -552,11 +552,9 @@ async fn a_release_under_load_loses_nothing(cluster: &mut Cluster) {
     for (item, wanted) in &ordered {
         cluster.reserved(item, wanted).await;
         for n in wanted {
-            assert_eq!(
-                cluster.callers.events(*n).await.expect("read"),
-                [PLACED],
-                "{n}"
-            );
+            // An old pod may still be ending, and tells whoever reaches it to ask again.
+            let read = async || cluster.callers.events(*n).await;
+            assert_eq!(until("the order is read", read).await, [PLACED], "{n}");
         }
     }
     for (before, after) in before.iter().zip(running()) {
