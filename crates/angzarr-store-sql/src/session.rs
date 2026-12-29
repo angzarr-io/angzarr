@@ -19,6 +19,7 @@ use sea_query::QueryStatementWriter;
 use sqlx::{ColumnIndex, Decode, Row, Type};
 
 use crate::error::{bad_column, RowError};
+use crate::schema::Outbox;
 use crate::statements::{Built, StoredKey};
 use crate::{rows, statements, Dialect};
 
@@ -546,7 +547,8 @@ pub trait Session: Send {
         async move {
             let step = outbox::step(write);
             for gone in &step.gone {
-                self.execute(statements::remove_entries(gone)).await?;
+                self.execute(statements::remove_entries::<Outbox>(gone))
+                    .await?;
             }
             let Some(events) = write.events else {
                 return Ok(Vec::new());
@@ -616,7 +618,7 @@ pub trait Session: Send {
         limit: usize,
     ) -> impl Future<Output = Result<Vec<u64>, StoreError>> + Send {
         async move {
-            let waiting = self.entries(statements::waiting(stream, hearer, from, limit));
+            let waiting = self.entries(statements::waiting::<Outbox>(stream, hearer, from, limit));
             Ok((waiting.await?.into_iter()).map(|(_, at)| at).collect())
         }
     }
@@ -629,7 +631,7 @@ pub trait Session: Send {
         limit: usize,
     ) -> impl Future<Output = Result<Vec<(Cover, u64)>, StoreError>> + Send {
         async move {
-            let rows = self.rows(statements::open_streams(hearer, after, limit));
+            let rows = self.rows(statements::open_streams::<Outbox>(hearer, after, limit));
             let rows = rows.await?;
             let open = |row: &Self::Row| {
                 let (_, stream) = stored_stream(row)?;
@@ -647,7 +649,7 @@ pub trait Session: Send {
         async move {
             let rows = match hearers {
                 [] => Vec::new(),
-                hearers => self.rows(statements::backlog(hearers)).await?,
+                hearers => self.rows(statements::backlog::<Outbox>(hearers)).await?,
             };
             let mut found: BTreeMap<String, Backlog> = BTreeMap::new();
             for row in &rows {

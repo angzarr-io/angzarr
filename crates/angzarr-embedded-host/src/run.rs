@@ -9,8 +9,8 @@ use std::sync::Arc;
 
 use angzarr_coordinator::Exposure;
 use angzarr_embedded::{
-    Catalog, KernelError, Misconfigured, OnRetryable, Registry, SnapshotPolicy, Spawn, StoreError,
-    Time, TimeLimit,
+    Catalog, KernelError, Misconfigured, OnRetryable, Register, Registry, SnapshotPolicy, Spawn,
+    StoreError, Time, TimeLimit,
 };
 use angzarr_store_sqlite::{SqliteConnections, SqliteStore};
 use coded_diagnostic::Report;
@@ -30,8 +30,8 @@ use crate::stores::Stores;
 /// touches on `fs`, the host's filesystem, which it has no default for either:
 /// the config, the store's backup before a migration, its children's socket
 /// files; and SQLite opens the store, and a child serves, where `fs` places
-/// them ([`Fs::real_path`]). It registers them by kind and calls `register` to
-/// register the in-process ones (a registration it refuses is
+/// them ([`Fs::real_path`]). It registers them by kind, then `components`, the
+/// in-process ones, (a registration it refuses is
 /// [`HostError::Register`]), holding what it registers to the in-process
 /// `component` entries, by name and kind (one listed and not registered,
 /// [`HostError::NotRegistered`]; one registered and not listed,
@@ -59,7 +59,7 @@ pub async fn run(
     fs: Arc<dyn Fs>,
     spawn: Arc<dyn Spawn>,
     time: impl Time + 'static,
-    register: impl FnOnce(&mut Registry) -> Result<(), Misconfigured>,
+    components: impl Register,
 ) -> Result<RunApp, HostError> {
     run_with_languages(
         config,
@@ -68,7 +68,7 @@ pub async fn run(
         fs,
         spawn,
         time,
-        register,
+        components,
     )
     .await
 }
@@ -86,12 +86,12 @@ pub async fn run_with_languages(
     fs: Arc<dyn Fs>,
     spawn: Arc<dyn Spawn>,
     time: impl Time + 'static,
-    register: impl FnOnce(&mut Registry) -> Result<(), Misconfigured>,
+    components: impl Register,
 ) -> Result<RunApp, HostError> {
     let path = config.as_ref().to_path_buf();
     let reading = Arc::clone(&fs);
     let config = blocking(&*spawn, move || crate::config::read(&*reading, &path)).await??;
-    run_with(config, socket_dir, languages, fs, spawn, time, register).await
+    run_with(config, socket_dir, languages, fs, spawn, time, components).await
 }
 
 /// [`run_with_languages`] on `config`, a config already in hand rather
@@ -114,7 +114,7 @@ pub async fn run_with(
     fs: Arc<dyn Fs>,
     spawn: Arc<dyn Spawn>,
     time: impl Time + 'static,
-    register: impl FnOnce(&mut Registry) -> Result<(), Misconfigured>,
+    components: impl Register,
 ) -> Result<RunApp, HostError> {
     let time: Arc<dyn Time> = Arc::new(time);
     let host = Host::launcher(
@@ -127,7 +127,7 @@ pub async fn run_with(
     .spawn_on(spawn.clone())
     .start()
     .await?;
-    let configured = App::from_config(&config, &languages, host, register).await?;
+    let configured = App::from_config(&config, &languages, host, components).await?;
     let opened = match config.store.in_memory {
         true => angzarr_store_sqlite::connect::in_memory(&Default::default()).await,
         false => open_store(&config.store.path, fs, Arc::clone(&time)).await,
@@ -136,7 +136,12 @@ pub async fn run_with(
     let store = match opened {
         Ok(store) => store,
         Err(e) => {
+            let name = match config.store.in_memory {
+                true => "memory".to_string(),
+                false => config.store.path.display().to_string(),
+            };
             let error = HostError::Store {
+                store: name,
                 cause: Report::of(&KernelError::Store(e)),
             };
             configured.shutdown().await;
@@ -208,7 +213,7 @@ impl Configured {
             .host(self.host)
             .exposed(self.exposure)
             .on_retryable(self.retry)
-            .suspend_after(self.suspend_after)
+            .suspend_after(self.suspend_after.get())
             .snapshot_policy(self.snapshots)
             .wedged_write_factor(self.wedged_write_factor)
     }
@@ -292,7 +297,7 @@ impl Registered {
     }
 }
 
-/// The config's in-process components held to what `register`
+/// The config's in-process components held to what was
 /// registered in process, `local` (the registry's aggregates, policies,
 /// projectors and reactors the host did not register), each by its component's name
 /// (decision 14.87) and kind: a listed
@@ -396,7 +401,7 @@ async fn stopped(host: Host, error: HostError) -> HostError {
 impl App {
     /// The parts of the application `config` describes, held to it, from
     /// `host`, started of `config` in `languages` ([`Host::launcher`]),
-    /// and `register`, which registers the in-process components (a
+    /// and `components`, the in-process ones (a
     /// registration it refuses is [`HostError::Register`]): the host's
     /// remote components registered by kind, then the in-process ones,
     /// held to the in-process `component` entries by name and kind (one
@@ -408,9 +413,9 @@ impl App {
         config: &HostConfig,
         languages: &Languages,
         host: Host,
-        register: impl FnOnce(&mut Registry) -> Result<(), Misconfigured>,
+        components: impl Register,
     ) -> Result<Configured, HostError> {
-        match registered(config, languages, &host, register) {
+        match registered(config, languages, &host, components) {
             Ok(registry) => Ok(Configured {
                 host,
                 exposure: exposure(config, registry.catalog()),
@@ -426,12 +431,12 @@ impl App {
 }
 
 /// The registry of `config`'s application: `host`'s remote components and
-/// those `register` registers, held to the config.
+/// `components`, held to the config.
 fn registered(
     config: &HostConfig,
     languages: &Languages,
     host: &Host,
-    register: impl FnOnce(&mut Registry) -> Result<(), Misconfigured>,
+    components: impl Register,
 ) -> Result<Registry, HostError> {
     let mut registry = Registry::new();
     let refused = |e: Misconfigured| HostError::Register {
@@ -439,7 +444,7 @@ fn registered(
     };
     host.register(&mut registry).map_err(refused)?;
     let hosted = Registered::of(registry.catalog());
-    register(&mut registry).map_err(refused)?;
+    registry.with(components).map_err(refused)?;
     let local = Registered::of(registry.catalog()).since(&hosted);
     listed(config, languages, &local, registry.catalog())?;
     Ok(registry)

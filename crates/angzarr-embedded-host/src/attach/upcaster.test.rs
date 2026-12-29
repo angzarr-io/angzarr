@@ -105,13 +105,13 @@ fn both(own: &Path, beside: &Path) -> Attach {
     attach.upcaster(Place::socket(beside))
 }
 
-/// C-2510: the start waits for the aggregate alone. Without the upcaster it is ready
+/// C-2525: the start waits for the aggregate alone. Without the upcaster it is ready
 /// and says that it is away; the upcaster is taken once it is there, and again once it
 /// has come back.
 ///
 /// Why: in a pod the upcaster starts by itself, and may be the last. An aggregate whose
 /// events are all of today needs none, and must not wait for it.
-// @spec C-2510
+// @spec C-2525
 #[tokio::test(flavor = "multi_thread")]
 async fn an_upcaster_that_comes_later_holds_nothing_up() {
     let (own, beside) = files();
@@ -132,12 +132,12 @@ async fn an_upcaster_that_comes_later_holds_nothing_up() {
     assert!(!away(&conditions));
 }
 
-/// C-2511: whatever is at the upcaster's place and is none is refused, with one alert,
+/// C-2526: whatever is at the upcaster's place and is none is refused, with one alert,
 /// and the coordinator is ready; once an upcaster is there, it is taken.
 ///
 /// Why: a deployment can give the two places the wrong way round, and nothing else would
 /// say so: the coordinator is ready.
-// @spec C-2511
+// @spec C-2526
 #[tokio::test(flavor = "multi_thread")]
 async fn another_process_in_the_upcasters_place_is_refused() {
     for (wrong, reason) in [
@@ -193,8 +193,8 @@ async fn a_wrong_one_that_was_first_is_refused_too() {
     assert_eq!(codes, ["ANGZARR_REASON_DESCRIPTOR_NO_KIND"]);
 }
 
-/// C-2511: an upcaster in the aggregate's place is refused, and the start waits on.
-// @spec C-2511
+/// C-2526: an upcaster in the aggregate's place is refused, and the start waits on.
+// @spec C-2526
 #[tokio::test(flavor = "multi_thread")]
 async fn an_upcaster_in_the_aggregates_place_is_refused() {
     let (own, beside) = files();

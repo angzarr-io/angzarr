@@ -64,7 +64,7 @@ fn aggregate_with(w: &mut Generator, name: &str, with: &str) {
         return;
     }
     let fact = with.starts_with("with fact") || with.starts_with("with the fact");
-    let (inputs, emits) = match with.find("emits") {
+    let (inputs, emits) = match with.find("emit") {
         Some(at) => (quoted(&with[..at]), quoted(&with[at..])),
         None => (quoted(with), Vec::new()),
     };
@@ -381,6 +381,87 @@ fn keeping_two(w: &mut Generator, marker: String, first: String, second: String)
     let component = w.declare(&marker, &marker, "AGGREGATE");
     component.aggregate = Some(package_of(&marker).to_string());
     component.keeps = vec![first, second];
+}
+
+/// The aggregate `marker`, saying that it records `events` for the fact named
+/// `fact`.
+fn declaring(w: &mut Generator, marker: &str, fact: &str, events: Vec<String>) {
+    let component = w.declare(marker, marker, "AGGREGATE");
+    (component.aggregate).get_or_insert_with(|| package_of(marker).to_string());
+    component.fact_events.push((fact.to_string(), events));
+}
+
+/// `fact`, taken by the component `name`, and by any that says so.
+fn takes_shared(w: &mut Generator, name: &str, fact: &str) {
+    w.input(fact, name).fact = true;
+}
+
+#[given(
+    regex = r#"^an aggregate "([^"]+)" that declares events for a fact "(\w+)", and takes none of that name$"#
+)]
+fn declaring_untaken(w: &mut Generator, marker: String, fact: String) {
+    let event = format!("{}.OrderCancelled", package_of(&marker));
+    declaring(w, &marker, &fact, vec![event]);
+}
+
+#[given(
+    regex = r#"^an aggregate "([^"]+)" that declares events for "([^"]+)", a fact of its own package$"#
+)]
+fn declaring_own(w: &mut Generator, marker: String, fact: String) {
+    let event = format!("{}.PaymentRecorded", package_of(&marker));
+    let name = fact.rsplit_once('.').expect("a full name").1;
+    declaring(w, &marker, name, vec![event.clone()]);
+    let input = w.input(&fact, &marker);
+    input.fact = true;
+    input.emits = vec![event];
+}
+
+#[given(
+    regex = r#"^an aggregate "([^"]+)" that takes "([^"]+)", a fact that any aggregate may take, and (says nothing of its events|says that it records no event for it)$"#
+)]
+fn taking_shared(w: &mut Generator, marker: String, fact: String, says: String) {
+    w.declare(&marker, &marker, "AGGREGATE").aggregate = Some(package_of(&marker).to_string());
+    takes_shared(w, &marker, &fact);
+    if says.contains("records no event") {
+        let name = fact.rsplit_once('.').expect("a full name").1;
+        declaring(w, &marker, name, Vec::new());
+    }
+}
+
+/// C-2453: `order`, with a command of its own that emits OrderPlaced, and
+/// `payment`.
+#[given(
+    regex = r#"^aggregates "(\w+)" and "(\w+)", which each take "([^"]+)", a fact that any aggregate may take$"#
+)]
+fn both_taking(w: &mut Generator, first: String, second: String, fact: String) {
+    for aggregate in [first, second] {
+        w.aggregate(&aggregate, &aggregate);
+        takes_shared(w, &aggregate, &fact);
+    }
+    w.input("order.PlaceOrder", "order").emits = vec!["order.OrderPlaced".to_string()];
+}
+
+#[given(
+    regex = r#"^"(\w+)" declares "([^"]+)" for it, which no command or fact of its own emits, and "(\w+)" declares "([^"]+)"$"#
+)]
+fn both_declaring(w: &mut Generator, first: String, one: String, second: String, other: String) {
+    for (aggregate, event) in [(first, one), (second, other)] {
+        let component = w.component_named(&aggregate);
+        let taken = component.takes[0].clone();
+        let fact = taken.rsplit_once('.').expect("a full name").1.to_string();
+        component.fact_events.push((fact, vec![event]));
+    }
+}
+
+#[given(
+    regex = r#"^it takes "([^"]+)", a fact that any aggregate may take, and declares "([^"]+)" for it$"#
+)]
+fn it_takes_shared(w: &mut Generator, fact: String, event: String) {
+    let component = w.last();
+    takes_shared(w, &component, &fact);
+    let name = fact.rsplit_once('.').expect("a full name").1.to_string();
+    let declared = &mut w.component_named(&component).fact_events;
+    declared.push((name, vec![event]));
 }
 
 #[given(regex = r#"^the business binary is built as version "([^"]+)"$"#)]

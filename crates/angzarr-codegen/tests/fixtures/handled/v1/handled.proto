@@ -41,7 +41,15 @@ message Journal {
     OpenJournal open_journal = 1;
     handled.notes.v1.RecordNote record_note = 2;
   }
+  // A note is recorded in a journal that is open, and in no other.
+  message RecordNote {
+    message Emits {
+      NoteRecorded note_recorded = 1;
+    }
+  }
 }
+
+message NoteRecorded {}
 
 message OpenJournal {
   option (io.angzarr.v1.command) = {};

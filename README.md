@@ -62,6 +62,7 @@ fields, the `LICENSE-*` files and this table to it.
 | `angzarr-component-serve` | serves one component, or its upcaster, from a business program of its own, to the coordinator beside it |
 | `angzarr-component-serve-app` | test-only: the example shop, whose five components, and two upcasters, are a program each |
 | `angzarr-coordinator-app` | the `angzarr-coordinator` program: the coordinator that runs beside one business process of a distributed application |
+| `angzarr-app` | starts an application written in Rust, with the usual choices made |
 | `angzarr-embedded-serve` | serves an embedded kernel over the coordinator edges |
 | `angzarr-embedded-host` | hosts remote components as child processes |
 | `angzarr-embedded-host-config` | the schema and loader of angzarr.yaml |
@@ -204,19 +205,19 @@ cargo install --locked --git https://github.com/angzarr-io/angzarr --rev <commit
 ```
 
 ```bash
-# An application that builds: manifest, host config (angzarr.yaml), main and components.
+# An application that builds: manifest, build script, main and components.
 angzarr scaffold app -I protos --dir shop shop/v1/cart.proto shop/v1/stock.proto
-# A component that the protos gained later: its file, which you then declare in main.rs
-# and list in angzarr.yaml. --missing adds the functions that a file lacks.
+# A component that the protos gained later: its file, which you then declare in main.rs,
+# and list in angzarr.yaml if there is one. --missing adds the functions that a file lacks.
 angzarr scaffold rust -I protos --src shop/src shop/v1/cart.proto shop/v1/stock.proto
 # A handler in a crate of its own, of another crate's events: say which crate has them.
 angzarr scaffold rust -I tell/proto -I shop/proto --package shop.v1=::shop --src tell/src tell/v1/board.proto
-# The host config against the protos: exit 49 when they disagree.
-angzarr lint app -I protos --config shop/angzarr.yaml shop/v1/cart.proto shop/v1/stock.proto
 
-# With a component in Python: a child process, in a project of its own beside the
-# config, which buf and uv are run for.
+# With a component in Python: a child process, in a project of its own beside the host
+# config (angzarr.yaml), which buf and uv are run for.
 angzarr scaffold app -I protos --dir till --language cart=python shop/v1/cart.proto
+# The host config against the protos: exit 49 when they disagree.
+angzarr lint app -I protos --config till/angzarr.yaml shop/v1/cart.proto
 angzarr scaffold python -I protos --dir till/cart --component cart shop/v1/cart.proto
 # That child, launched as the application launches it and taken through the child
 # protocol. For a Python child this ends in a failed `serving` step, exit code 32: the
@@ -224,6 +225,14 @@ angzarr scaffold python -I protos --dir till/cart --component cart shop/v1/cart.
 # `angzarr-readiness`, which the protocol asks for.
 angzarr probe cart --config till/angzarr.yaml --command /shop.v1.AddLine
 ```
+
+An application in Rust alone has no `angzarr.yaml`: its `main` starts it with
+[`angzarr-app`](crates/angzarr-app), which keeps the events in one file and makes the
+usual choices, each replaced by one call. A component in another language, one that is
+reached from outside the program (`--expose`) and a retry setting are said in an
+`angzarr.yaml`, and `scaffold app` then writes one, and a `main` that starts the
+application from it. A database's relative path that is given in `main` counts from the
+working directory.
 
 A relative path in `angzarr.yaml` counts from the file's own folder, whatever
 directory the application is started from: the database (`store.path`, by default

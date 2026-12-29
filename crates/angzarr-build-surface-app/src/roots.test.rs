@@ -32,7 +32,7 @@ fn wallet(wallet: Uuid) -> Cover {
 #[test]
 fn the_policy_s_hold_lands_on_the_wallet_its_field_names() {
     let mut registry = angzarr_embedded::Registry::new();
-    crate::register(&mut registry).unwrap();
+    registry.with(crate::components()).unwrap();
     let registry = Arc::new(registry);
     let store = Mem::new();
     accept::<adapters::Wallet>(&store, &registry, 1, any(Open { bonus: 10 }), other()).unwrap();

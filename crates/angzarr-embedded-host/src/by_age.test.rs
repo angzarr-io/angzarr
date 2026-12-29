@@ -4,7 +4,6 @@
 use angzarr_proto::time::{SignedDuration, TimeLimit};
 use std::collections::BTreeMap;
 use std::future::Future;
-use std::num::NonZeroU32;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -328,7 +327,7 @@ async fn a_new_failure_starts_the_whole_age_again() {
 async fn a_suspended_handlers_dead_letters_wait_for_its_resume_without_being_tried_all_the_time() {
     let (store, view, clock) = (Stored::default(), View::default(), ManualClock::new());
     let built = built(&store, &view, &clock).put_back_after(HOUR);
-    let app = (built.suspend_after(NonZeroU32::MIN).start().await).expect("starts");
+    let app = (built.suspend_after(1).start().await).expect("starts");
     view.fails([1, 2], Failing::Passing);
     seated(&app, [1, 2]).await;
     view.fails([3], Failing::Permanent);
@@ -345,7 +344,7 @@ async fn a_suspended_handlers_dead_letters_wait_for_its_resume_without_being_tri
     assert_eq!(next_wake(&clock), Some(2 * HOUR), "a whole age later");
 
     let whole = Suspension::of_handler(VIEW);
-    app.resume(&(), &whole).await.expect("resumed");
+    app.resume(&whole).await.expect("resumed");
     settled().await;
     assert_eq!(
         (view.handed(), letters(&store).await),
@@ -575,7 +574,7 @@ async fn one_that_cannot_be_put_back_is_passed_over_also_while_its_stamp_is_ahea
     let (store, view, clock) = (Stored::default(), View::default(), ManualClock::new());
     clock.set_ahead(DAYS);
     let built = built(&store, &view, &clock).put_back_after(HOUR);
-    let app = (built.suspend_after(NonZeroU32::MIN).start().await).expect("starts");
+    let app = (built.suspend_after(1).start().await).expect("starts");
     view.fails([1, 2], Failing::Passing);
     view.fails([3], Failing::Permanent);
     seated(&app, [1, 3]).await;
@@ -662,7 +661,7 @@ async fn the_log_says_that_the_age_put_a_dead_letter_back_and_no_operator() {
 #[tokio::test]
 async fn one_that_is_passed_over_writes_no_line_at_any_age() {
     let (store, view, clock) = (Stored::default(), View::default(), ManualClock::new());
-    let suspends = built(&store, &view, &clock).suspend_after(NonZeroU32::MIN);
+    let suspends = built(&store, &view, &clock).suspend_after(1);
     let app = suspends.start().await.expect("starts");
     view.fails([1, 2], Failing::Passing);
     view.fails([3], Failing::Permanent);

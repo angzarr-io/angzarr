@@ -19,6 +19,7 @@ use angzarr_proto::v1::{Cover, EventPage};
 use angzarr_proto::CodedError;
 
 use super::mail::{Failing, Left, Mail, Page, Sent};
+use super::second_look::Looked;
 use super::Publishing;
 use crate::component::{Answered, Asked, Behind, Outcome, Step};
 use crate::event_hub::events::lost;
@@ -73,7 +74,7 @@ impl<B, S> Sweeper<B, S> {
     }
 
     /// What it knows. Nothing panics under the lock with it half-changed.
-    pub(super) fn mail(&self) -> MutexGuard<'_, Mail> {
+    fn mail(&self) -> MutexGuard<'_, Mail> {
         self.mail.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -112,7 +113,7 @@ where
     }
 
     /// As of [`EventStore::waiting`], for the broker.
-    pub(super) async fn waiting(
+    async fn waiting(
         &self,
         stream: &StreamKey,
         from: u64,
@@ -308,5 +309,26 @@ where
                 false => Poll::Pending,
             }
         }))
+    }
+}
+
+impl<B, S> Looked for Sweeper<B, S>
+where
+    B: Publish + 'static,
+    S: EventStore + 'static,
+{
+    fn is_away(&self) -> bool {
+        self.mail().is_away()
+    }
+
+    fn has(&self, stream: &StreamKey) -> bool {
+        self.mail().has(stream)
+    }
+
+    fn lowest<'a>(
+        &'a self,
+        stream: &'a StreamKey,
+    ) -> BoxFuture<'a, Result<Option<u64>, StoreError>> {
+        Box::pin(async move { Ok(self.waiting(stream, 0, 1).await?.first().copied()) })
     }
 }

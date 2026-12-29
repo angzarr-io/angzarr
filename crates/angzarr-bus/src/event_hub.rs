@@ -216,7 +216,8 @@ pub trait Handler: MaybeSend + MaybeSync + 'static {
 
     /// Whether something keeps it from `stream` now: a suspension. Read where
     /// that is kept, at every turn. Nothing tells of its end: the stream is
-    /// read again with its next event, or when somebody asks for it.
+    /// read again with its next event, at the next start, or when somebody asks
+    /// for it.
     fn paused<'a>(&'a self, stream: &'a StreamKey) -> BoxFuture<'a, Result<bool, StoreError>>;
 
     /// The hub was told that `stream` is deleted, by its event at `at`, and the handler,

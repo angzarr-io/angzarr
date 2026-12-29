@@ -127,7 +127,7 @@ pub use config::{
 };
 pub use coordinator::{RemoteCoordinator, RemoteStreams};
 pub use elsewhere::Elsewhere;
-pub use error::{Embedded, HostError};
+pub use error::{AppError, Embedded, HostError, NotCaughtUp};
 pub use host::{runtime_socket_dir, ChildExit, Host, Launcher, Observer, SupervisorEvent, Verdict};
 pub use output::{ChildOutput, Route, Stream, ToStderr};
 pub use probe::{probe, Input, Outcome, Probed, Step, PROBE_ROOT};

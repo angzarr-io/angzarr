@@ -1259,7 +1259,10 @@ impl<'k> Run<'k> {
             Sent::Refused(refusal) => refusal,
             Sent::Over(_) | Sent::Untaken | Sent::Taken => return Ok(()),
         };
-        let Some(fact) = self.handle_refusal(turn, &refusal, &delivered).await? else {
+        let Some(fact) = self
+            .handle_refusal(port, turn, &refusal, &delivered)
+            .await?
+        else {
             return Ok(());
         };
         let turn = Turn {
@@ -1487,33 +1490,52 @@ impl<'k> Run<'k> {
     /// addressed and stamped ([`compensation`]). Its failure is the event's, as
     /// React's is, and so is an answer its checks refuse: the dead letter holds the
     /// trigger, never the refusal (C-1521).
-    async fn handle_refusal(
+    async fn handle_refusal<S: Store>(
         &self,
+        port: &mut StorePort<'_, S>,
         turn: Turn<'_>,
         refusal: &Written,
         delivered: &Identified,
     ) -> Result<Option<Checked>, Ended> {
+        let mut tries = turn.tries.asks();
+        loop {
+            let told = self.told_of(port, turn, refusal, delivered);
+            match told.instrument(turn.tries.at.step()).await {
+                Ok(compensation) => return Ok(compensation),
+                Err(error) => tries.again(error).await?,
+            }
+        }
+    }
+
+    /// One try of [`Run::handle_refusal`]. The callback is told of the event as it
+    /// is now: of one whose stream was deleted meanwhile, that it was, and nothing
+    /// that it held ([`deletes::unless_deleted`]).
+    async fn told_of<S: Store>(
+        &self,
+        port: &mut StorePort<'_, S>,
+        turn: Turn<'_>,
+        refusal: &Written,
+        delivered: &Identified,
+    ) -> Result<Option<Checked>, KernelError> {
         let Turn { policy, event, .. } = turn;
-        let request = &Arc::new(refusal_request(refusal, event, delivered.to_command()));
-        let on = turn.tries;
-        let refused = || async move {
-            let answer = policy.handle_refusal(request, on).await;
-            let answer = answer.map_err(handlers_own)?;
-            let Some(payload) = answer.compensation else {
-                return Ok(None);
-            };
-            let fact = Written {
-                payload,
-                serialization: answer.serialization,
-            };
-            let (trigger, meta) = &trigger_of(event);
-            let catalog = self.kernel.registry().catalog();
-            let refused = delivered.command_id();
-            let order = compensation(policy.declared(), catalog, refused, (trigger, meta), fact);
-            let order = order.map_err(KernelError::Router)?;
-            order.map(|order| self.checked(order)).transpose()
+        let now = deletes::unless_deleted(port, event).await;
+        let now = now.map_err(KernelError::Store)?;
+        let request = &Arc::new(refusal_request(refusal, now, delivered.to_command()));
+        let answer = policy.handle_refusal(request, turn.tries).await;
+        let answer = answer.map_err(handlers_own)?;
+        let Some(payload) = answer.compensation else {
+            return Ok(None);
         };
-        turn.tries.asking(refused).await
+        let fact = Written {
+            payload,
+            serialization: answer.serialization,
+        };
+        let (trigger, meta) = &trigger_of(event);
+        let catalog = self.kernel.registry().catalog();
+        let refused = delivered.command_id();
+        let order = compensation(policy.declared(), catalog, refused, (trigger, meta), fact);
+        let order = order.map_err(KernelError::Router)?;
+        order.map(|order| self.checked(order)).transpose()
     }
 
     /// `orders`, an answer's, checked as the kernel checks any input: the first

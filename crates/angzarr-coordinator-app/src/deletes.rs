@@ -43,7 +43,7 @@ impl StreamAdminService for Deletes {
             return Err(operators("DeleteStream"));
         }
         let answered = match &self.0 {
-            Some(app) => app.delete_stream(&(), request).await,
+            Some(app) => app.delete_stream(request).await,
             None => {
                 let stream = request.stream.clone().unwrap_or_default();
                 Err(not_yet::registered(&stream.aggregate))

@@ -175,13 +175,13 @@ async fn each_kind_is_described_unchanged() {
     );
     let socket = |name: &str| dir.path().join(name).join("c.sock");
     let components = [
-        Component::registered(|registry| answering(registry, "order")),
-        Component::registered(|registry| {
+        Component::registered(|registry: &mut Registry| answering(registry, "order")),
+        Component::registered(|registry: &mut Registry| {
             let dispatch = PolicyDispatch::new("policy-order-stock");
             registry.described_policy(policy.clone(), dispatch)?;
             Ok(())
         }),
-        Component::registered(|registry| {
+        Component::registered(|registry: &mut Registry| {
             let held = Held::letting(1);
             registry.described_projector(projector.clone(), held)?;
             Ok(())
@@ -231,7 +231,7 @@ async fn an_upcaster_is_described_as_its_coordinator_takes_it() {
                 ..Default::default()
             }];
         }
-        let component = Component::registered(|registry| {
+        let component = Component::registered(|registry: &mut Registry| {
             registry.command_handler("order", Held::letting(1), order)?;
             Ok(())
         });
@@ -269,7 +269,7 @@ async fn a_reactor_says_whether_it_is_idempotent_and_gives_its_own_verdict() {
                 ..Default::default()
             }),
         );
-        let component = Component::registered(|registry| {
+        let component = Component::registered(|registry: &mut Registry| {
             match idempotent {
                 true => registry.idempotent_reactor(reactor.clone(), Acted)?,
                 false => registry.reactor(reactor.clone(), Acted)?,
@@ -303,7 +303,7 @@ struct UnderWay {
 async fn under_way(socket: &Path, set: impl FnOnce(Component) -> Component) -> UnderWay {
     let held = Held::letting(0);
     let (asked, may) = (Arc::clone(&held.asked), Arc::clone(&held.may));
-    let component = Component::registered(|registry| {
+    let component = Component::registered(|registry: &mut Registry| {
         registry.command_handler("order", held, aggregate("order"))?;
         Ok(())
     });
@@ -375,7 +375,7 @@ async fn a_call_that_never_ends_does_not_hold_the_program() {
 async fn a_connection_is_not_ended_for_its_age() {
     let dir = TestDir::new("component-serve-age");
     let socket = dir.path().join("private").join("c.sock");
-    let component = Component::registered(|registry| answering(registry, "order"));
+    let component = Component::registered(|registry: &mut Registry| answering(registry, "order"));
     let (_served, _stop) = serving(component.expect("one component"), &socket);
     let (tell, mut told) = mpsc::unbounded_channel();
     let attach = Host::attach("order", Place::socket(&*socket), TokioTime::new());
@@ -468,7 +468,8 @@ async fn a_place_that_is_none_is_refused() {
         Some("127.0.0.1"),
         Some("orders:50051"),
     ] {
-        let component = Component::registered(|registry| answering(registry, "order"));
+        let component =
+            Component::registered(|registry: &mut Registry| answering(registry, "order"));
         let component = component.expect("one component");
         let served = component.serve(place.map(OsString::from), pending()).await;
         let place = place.unwrap_or_default().to_string();
@@ -483,7 +484,7 @@ async fn a_place_that_is_none_is_refused() {
 async fn a_place_that_is_taken_is_refused() {
     let taken = std::net::TcpListener::bind("127.0.0.1:0").expect("bound");
     let place = taken.local_addr().expect("an address").to_string();
-    let component = Component::registered(|registry| answering(registry, "order"));
+    let component = Component::registered(|registry: &mut Registry| answering(registry, "order"));
     let component = component.expect("one component");
     let served = component.serve(Some(place.into()), pending()).await;
     let error = served.expect_err("refused");

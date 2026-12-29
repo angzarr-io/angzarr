@@ -23,7 +23,8 @@ use sea_query::{
 
 use crate::rows;
 use crate::schema::{
-    BulkLoad, DeadLetters, Events, Keyed, Outbox, Positions, RuntimeState, Snapshots, StoreIdentity,
+    BulkLoad, DeadLetters, EntryTable, Events, Keyed, Outbox, Positions, RuntimeState, Snapshots,
+    StoreIdentity,
 };
 use crate::Dialect;
 
@@ -586,18 +587,18 @@ pub fn delete_letters_on(stream: StreamRef<'_>) -> DeleteStatement {
         .to_owned()
 }
 
-/// Whether an `outbox` row is one of `entries`.
-fn entries_of(
+/// Whether a row of `T` is one of `entries`.
+fn entries_of<T: EntryTable>(
     Entries {
         stream,
         hearer,
         events,
     }: &Entries<'_>,
 ) -> Condition {
-    keyed::<Outbox>(stream_key(*stream))
-        .add(Expr::col(Outbox::Hearer).eq(*hearer))
-        .add(Expr::col(Outbox::Sequence).gte(sequence_column(events.start)))
-        .add(Expr::col(Outbox::Sequence).lt(sequence_column(events.end)))
+    keyed::<T>(stream_key(*stream))
+        .add(Expr::col(T::HEARER).eq(*hearer))
+        .add(Expr::col(T::SEQUENCE).gte(sequence_column(events.start)))
+        .add(Expr::col(T::SEQUENCE).lt(sequence_column(events.end)))
 }
 
 /// Every one of `selects`, in one statement; none, of none.
@@ -645,11 +646,11 @@ pub fn add_entries(made: &[Entries<'_>]) -> Option<Built> {
     Some(Ok(insert))
 }
 
-/// Delete `entries`, those that are there.
-pub fn remove_entries(entries: &Entries<'_>) -> DeleteStatement {
+/// Delete `entries`, those that are in `T`.
+pub fn remove_entries<T: EntryTable>(entries: &Entries<'_>) -> DeleteStatement {
     Query::delete()
-        .from_table(Outbox::Table)
-        .cond_where(entries_of(entries))
+        .from_table(T::TABLE)
+        .cond_where(entries_of::<T>(entries))
         .to_owned()
 }
 
@@ -664,28 +665,33 @@ pub fn remove_everybodys(stream: StreamRef<'_>, events: &Range<u64>) -> DeleteSt
         .to_owned()
 }
 
-/// Rows `(hearer, sequence)`: the lowest `count` that wait for `hearer` on `stream` from
-/// `from` on, in order.
-pub fn waiting(stream: StreamRef<'_>, hearer: &str, from: u64, count: usize) -> SelectStatement {
+/// Rows `(hearer, sequence)`: the lowest `count` in `T` that wait for `hearer` on
+/// `stream` from `from` on, in order.
+pub fn waiting<T: EntryTable>(
+    stream: StreamRef<'_>,
+    hearer: &str,
+    from: u64,
+    count: usize,
+) -> SelectStatement {
     let events = from..u64::MAX;
     Query::select()
-        .columns([Outbox::Hearer, Outbox::Sequence])
-        .from(Outbox::Table)
-        .cond_where(entries_of(&Entries {
+        .columns([T::HEARER, T::SEQUENCE])
+        .from(T::TABLE)
+        .cond_where(entries_of::<T>(&Entries {
             stream,
             hearer,
             events,
         }))
-        .order_by(Outbox::Sequence, Order::Asc)
+        .order_by(T::SEQUENCE, Order::Asc)
         .limit(limit(count))
         .to_owned()
 }
 
-/// Rows `(hearer, sequence)`: [`waiting`]'s, the lowest [`WAITING_PAGE`] for each of
-/// `hearers`; none, for none.
+/// Rows `(hearer, sequence)`: [`waiting`]'s of the outbox, the lowest [`WAITING_PAGE`] for
+/// each of `hearers`; none, for none.
 pub fn waiting_for_each(stream: StreamRef<'_>, hearers: &[&str]) -> Option<SelectStatement> {
     all_of(hearers.iter().map(|hearer| {
-        let of_it = waiting(stream, hearer, 0, WAITING_PAGE);
+        let of_it = waiting::<Outbox>(stream, hearer, 0, WAITING_PAGE);
         Query::select()
             .columns([Outbox::Hearer, Outbox::Sequence])
             .from_subquery(of_it, Alias::new("lowest"))
@@ -693,32 +699,36 @@ pub fn waiting_for_each(stream: StreamRef<'_>, hearers: &[&str]) -> Option<Selec
     }))
 }
 
-/// Rows `(domain, edition, root, next)`: the streams on which something waits for
+/// Rows `(domain, edition, root, next)`: the streams on which something in `T` waits for
 /// `hearer`, each with the sequence after its last, after `after`, at most `count`, in the
 /// key's order.
-pub fn open_streams(hearer: &str, after: Option<StreamRef<'_>>, count: usize) -> SelectStatement {
-    let mut of = Cond::all().add(Expr::col(Outbox::Hearer).eq(hearer));
+pub fn open_streams<T: EntryTable>(
+    hearer: &str,
+    after: Option<StreamRef<'_>>,
+    count: usize,
+) -> SelectStatement {
+    let mut of = Cond::all().add(Expr::col(T::HEARER).eq(hearer));
     if let Some(after) = after {
         let (aggregate, edition, root) = stream_key(after);
         let after: [SimpleExpr; 3] = [aggregate.into(), edition.into(), root.into()];
-        let key = Expr::tuple(Outbox::KEY.map(Expr::col));
+        let key = Expr::tuple(T::KEY.map(Expr::col));
         of = of.add(key.gt(Expr::tuple(after)));
     }
     Query::select()
-        .columns(Outbox::KEY)
-        .expr(Func::max(Expr::col(Outbox::Sequence)).add(1))
-        .from(Outbox::Table)
+        .columns(T::KEY)
+        .expr(Func::max(Expr::col(T::SEQUENCE)).add(1))
+        .from(T::TABLE)
         .cond_where(of)
-        .group_by_columns(Outbox::KEY)
-        .order_by_columns(ascending(Outbox::KEY))
+        .group_by_columns(T::KEY)
+        .order_by_columns(ascending(T::KEY))
         .limit(limit(count))
         .to_owned()
 }
 
 /// Rows `(hearer, entries, oldest, dead letters, first_at of the oldest dead letter)`: what
 /// each of `hearers` has yet to do, in one statement, so as of one moment. One row of its
-/// entries and one of its dead letters, what the other says being NULL; none of nothing.
-pub fn backlog(hearers: &[&str]) -> SelectStatement {
+/// entries in `T` and one of its dead letters, what the other says being NULL; none of nothing.
+pub fn backlog<T: EntryTable>(hearers: &[&str]) -> SelectStatement {
     let hearers = || hearers.iter().copied();
     let null = || SimpleExpr::Keyword(Keyword::Null);
     let [counted, dead_letters, first] = ["counted", "dead_letters_kept", "first"].map(Alias::new);
@@ -743,13 +753,13 @@ pub fn backlog(hearers: &[&str]) -> SelectStatement {
         .inner_join(DeadLetters::Table, oldest.equals((counted, first)))
         .to_owned();
     Query::select()
-        .column(Outbox::Hearer)
-        .expr(Func::count(Expr::col(Outbox::Sequence)))
-        .expr(Func::min(Expr::col(Outbox::RecordedAt)))
+        .column(T::HEARER)
+        .expr(Func::count(Expr::col(T::SEQUENCE)))
+        .expr(Func::min(Expr::col(T::RECORDED_AT)))
         .exprs([null(), null()])
-        .from(Outbox::Table)
-        .and_where(Expr::col(Outbox::Hearer).is_in(hearers()))
-        .group_by_col(Outbox::Hearer)
+        .from(T::TABLE)
+        .and_where(Expr::col(T::HEARER).is_in(hearers()))
+        .group_by_col(T::HEARER)
         .union(UnionType::All, letters)
         .to_owned()
 }

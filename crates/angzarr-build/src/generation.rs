@@ -15,8 +15,8 @@ use os::Mode;
 
 use crate::{
     BuildError, English, Includes, OPTIONS_PROTO, Out, Told, first_holding, io, is_file, protoc,
-    reactor_left_out, read_text, rerun_directives, rerun_if_changed, tell, with_angzarr,
-    with_siblings, write, write_creating,
+    read_text, rerun_directives, rerun_if_changed, tell, with_angzarr, with_siblings, write,
+    write_creating,
 };
 
 /// The file written: what `angzarr_embedded::include_generated!()` includes.
@@ -471,34 +471,36 @@ struct App {
     told: Told,
 }
 
-/// The components that a host config lists, by name.
+/// A host config, and the components that it gives to child processes, by name.
 struct Config {
-    in_process: Vec<String>,
+    text: String,
     aggregates_elsewhere: Vec<String>,
     others_elsewhere: Vec<String>,
 }
 
 impl App {
     fn of(fs: &dyn Fs, dir: &Path) -> Result<App, BuildError> {
-        let config = dir.join(angzarr_codegen::HOST_CONFIG);
-        if !crate::exists(fs, &config)? {
-            return Ok(App::default());
-        }
-        let manifest = dir.join("Cargo.toml");
-        let told = [&config, &manifest].map(|path| rerun_if_changed(fs, path));
-        let text = read_text(fs, &config)?;
+        let (config, manifest) = (
+            dir.join(angzarr_codegen::HOST_CONFIG),
+            dir.join("Cargo.toml"),
+        );
         let codegen = BuildError::Codegen;
-        let domain = read_text(fs, &manifest)?;
-        let domain = angzarr_codegen::manifest_domain_crate(&domain).map_err(codegen)?;
-        Ok(App {
-            config: Some(Config {
-                in_process: angzarr_codegen::in_process_components(&text).map_err(codegen)?,
+        let mut app = App::default();
+        if crate::exists(fs, &manifest)? {
+            let text = read_text(fs, &manifest)?;
+            app.domain = angzarr_codegen::manifest_domain_crate(&text).map_err(codegen)?;
+            app.told.push(rerun_if_changed(fs, &manifest)?);
+        }
+        if crate::exists(fs, &config)? {
+            let text = read_text(fs, &config)?;
+            app.config = Some(Config {
                 aggregates_elsewhere: angzarr_codegen::remote_aggregates(&text).map_err(codegen)?,
                 others_elsewhere: angzarr_codegen::child_components(&text).map_err(codegen)?,
-            }),
-            domain,
-            told: told.into_iter().collect::<Result<_, _>>()?,
-        })
+                text,
+            });
+            app.told.push(rerun_if_changed(fs, &config)?);
+        }
+        Ok(app)
     }
 
     /// Which of `components` this process has no adapter of, as the generator names
@@ -562,7 +564,9 @@ impl Layout {
                 return Err(BuildError::NotDeclared { name: name.clone() });
             }
         }
-        let wired = |c: &ComponentName| [NameKind::Policy, NameKind::Reactor].contains(&c.kind);
+        let wired = |c: &ComponentName| {
+            [NameKind::Policy, NameKind::Reactor, NameKind::Ingester].contains(&c.kind)
+        };
         let wiring = !components.is_empty() && components.iter().all(wired);
         let mut layers = Vec::new();
         if app.domain.is_none() && !generation.wire_only {
@@ -644,27 +648,16 @@ impl Layout {
             whole.root.extend([layer.adapters, layer.register]);
             return Ok(whole);
         }
-        let mut registered: Vec<&str> = match &app.config {
-            Some(config) => strs(&config.in_process),
-            None => self.components.iter().map(|c| c.name.as_str()).collect(),
-        };
+        let config = app.config.as_ref().map(|config| config.text.as_str());
+        let here = angzarr_codegen::in_process_components(config, bytes, &protos);
+        let here = here.map_err(codegen)?;
+        let mut registered = strs(&here);
         registered.retain(|name| !by_hand.contains(name));
         if registered.is_empty() && app.config.is_none() {
             return Ok(whole);
         }
         let mut left_out = elsewhere;
         left_out.extend(by_hand.iter().map(|name| stream_of(name, &self.components)));
-        // A host config lists no reactor, so its adapter would name a first
-        // implementation that the application has no module for.
-        let reactors = self
-            .components
-            .iter()
-            .filter(|c| c.kind == NameKind::Reactor);
-        for reactor in reactors.filter(|_| app.config.is_some()) {
-            left_out.push(reactor.name.clone());
-            let named = reactor_left_out(&reactor.component);
-            told.push(format!("cargo:warning={}", English(crate::EN_US.1, &named)));
-        }
         // A policy or a reactor an end of which no component here owns is left out
         // (component-options.md section 8): Cargo warns of each, never silently.
         for skipped in angzarr_codegen::skipped(bytes, &protos).map_err(codegen)? {

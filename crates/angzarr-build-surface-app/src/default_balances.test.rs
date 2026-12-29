@@ -228,3 +228,52 @@ fn a_plain_bug_is_dead_lettered_at_once_with_retrying_on() {
     assert_eq!(letters.len(), 1, "{letters:?}");
     assert_eq!(letters[0].failures, 1);
 }
+
+/// Why (ruling 676): two seats, two regions or two prices are one component with
+/// two values, not two declarations of the same. Each stands under a name of its
+/// own, which its positions and its dead letters are kept under; the declared name
+/// is the one it has unless another is given. One name for two is refused.
+#[test]
+fn one_projector_stands_twice_each_with_its_own_name_and_value() {
+    let (near, far) = (BalancePort::default(), BalancePort::default());
+    let mut registry = Registry::new();
+    let twice = |registry: &mut Registry| -> Result<(), angzarr_embedded::Misconfigured> {
+        let far = adapters::Balances(DefaultBalances::writing_to(&far));
+        registry
+            .with(adapters::Wallet(
+                crate::default_wallet::DefaultWallet::default(),
+            ))?
+            .with(adapters::Balances(DefaultBalances::writing_to(&near)))?
+            .with_name("projector-balances-far", far)?;
+        Ok(())
+    };
+    registry.with(twice).unwrap();
+    for name in ["projector-balances", "projector-balances-far"] {
+        assert_eq!(
+            registry.kind_of(name),
+            Some(angzarr_embedded::v1::ComponentKind::Projector)
+        );
+    }
+    let again = adapters::Balances(DefaultBalances::default());
+    let refused = registry.with_name("projector-balances-far", again).err();
+    assert!(
+        matches!(&refused, Some(angzarr_embedded::Misconfigured::DuplicateComponent { component })
+            if component == "projector-balances-far"),
+        "{refused:?}"
+    );
+    // With no name it would keep its positions where nobody looks for them.
+    let nameless = adapters::Balances(DefaultBalances::default());
+    let refused = registry.with_name("", nameless).err();
+    let unnamed = angzarr_embedded::Misconfigured::Unnamed;
+    assert_eq!(refused, Some(unnamed));
+    far.fail.store(true, Ordering::SeqCst);
+
+    let registry = Arc::new(registry);
+    let store = Mem::new();
+    accept::<adapters::Wallet>(&store, &registry, 1, any(Open { bonus: 5 }), root()).unwrap();
+    assert_eq!(*near.lines.lock().unwrap(), [(1, 5)]);
+    assert_eq!(*far.lines.lock().unwrap(), []);
+    let letters = letters(&store);
+    let failed: Vec<_> = letters.iter().map(|letter| &letter.handler).collect();
+    assert_eq!(failed, ["projector-balances-far"]);
+}

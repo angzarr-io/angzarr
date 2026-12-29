@@ -134,7 +134,7 @@ impl Publisher {
         let (opens, opened) = opener.run(stopped.clone());
         spawn.spawn(Box::pin(opens));
         let second_look = SecondLook {
-            sweeper,
+            looked: sweeper,
             time,
             notices: running.notices(),
         };

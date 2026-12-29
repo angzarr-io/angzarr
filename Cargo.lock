@@ -92,6 +92,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4b46cbb362ab8752921c97e041f5e366ee6297bd428a31275b9fcf1e380f7299"
 
 [[package]]
+name = "angzarr-app"
+version = "0.1.0"
+dependencies = [
+ "angzarr-build-buyin-app",
+ "angzarr-embedded",
+ "angzarr-embedded-host",
+ "angzarr-store-sqlite",
+ "test-dir",
+ "tokio",
+]
+
+[[package]]
 name = "angzarr-build"
 version = "0.1.0"
 dependencies = [
@@ -111,6 +123,7 @@ dependencies = [
 name = "angzarr-build-buyin-app"
 version = "0.0.0"
 dependencies = [
+ "angzarr-app",
  "angzarr-build",
  "angzarr-embedded",
  "angzarr-embedded-host",
@@ -637,7 +650,7 @@ dependencies = [
 [[package]]
 name = "angzarr-project"
 version = "0.1.0"
-source = "git+https://github.com/angzarr-io/angzarr-project?rev=d2cfd3bf667975d3f09192c9ff80ca61335686f0#d2cfd3bf667975d3f09192c9ff80ca61335686f0"
+source = "git+https://github.com/angzarr-io/angzarr-project?rev=f1714df7e0ac86d103b5dfce18eb5a4503de49f1#f1714df7e0ac86d103b5dfce18eb5a4503de49f1"
 
 [[package]]
 name = "angzarr-proto"

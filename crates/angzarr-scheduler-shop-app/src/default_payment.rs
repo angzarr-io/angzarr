@@ -7,14 +7,6 @@ use crate::domain::*;
 pub struct DefaultPayment;
 
 impl Payment for DefaultPayment {
-    fn expire_payment(
-        &self,
-        _cmd: &ExpirePayment,
-        _ctx: &Context,
-    ) -> Result<ExpirePaymentEmits<Self>, Failed<Unrefusable>> {
-        Ok(PaymentExpired {}.into())
-    }
-
     fn record_alarm(
         &self,
         _fact: &RecordAlarm,

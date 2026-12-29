@@ -1,5 +1,5 @@
 //! DefaultOrder: an order, placed as often as its customer places one, on
-//! which what was booked, was short and was labelled for it is recorded.
+//! which what was booked, was short, was labelled and was paid for it is recorded.
 
 use crate::domain::surface::v1::*;
 
@@ -38,6 +38,11 @@ impl Order for DefaultOrder {
         Ok(LabelRecorded {}.into())
     }
 
+    fn record_paid(&self, fact: &RecordPaid, _ctx: &Context) -> Result<RecordPaidEmits, Bug> {
+        let cents = fact.cents;
+        Ok(PaidRecorded { cents }.into())
+    }
+
     fn apply_order_placed(_state: &mut Self, _event: &OrderPlaced, _page: &PageContext<'_>) {}
 
     fn apply_booking_recorded(
@@ -50,4 +55,6 @@ impl Order for DefaultOrder {
     fn apply_stock_short(_state: &mut Self, _event: &StockShort, _page: &PageContext<'_>) {}
 
     fn apply_label_recorded(_state: &mut Self, _event: &LabelRecorded, _page: &PageContext<'_>) {}
+
+    fn apply_paid_recorded(_state: &mut Self, _event: &PaidRecorded, _page: &PageContext<'_>) {}
 }

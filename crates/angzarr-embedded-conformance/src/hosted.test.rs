@@ -817,7 +817,7 @@ pub(crate) async fn caught_up(app: Arc<App<Arc<Store>>>, name: String) -> Vec<St
 
 /// [`Running::caught_up_on`], by `app`.
 async fn caught_up_on(app: Arc<App<Arc<Store>>>, name: String, scope: Scope) -> Vec<StreamCatchUp> {
-    let asked = app.catch_up(&(), &name, scope).await;
+    let asked = app.catch_up(&name, scope).await;
     let mut streams = asked.unwrap_or_else(|e| panic!("{name} is caught up: {e}"));
     let mut caught = Vec::new();
     while let Some(one) = streams.next().await {
@@ -915,15 +915,15 @@ impl Coordinator {
             None => builder,
         };
         let builder = match hosted.room {
-            Some(room) => builder.calls_at_once(room),
+            Some(room) => builder.calls_at_once(room.get()),
             None => builder,
         };
         let builder = match suspend_after {
-            Some(streams) => builder.suspend_after(streams),
+            Some(streams) => builder.suspend_after(streams.get()),
             None => builder,
         };
         let builder = match max_hops {
-            Some(hops) => builder.max_hops(hops),
+            Some(hops) => builder.max_hops(hops.get()),
             None => builder,
         };
         let builder = match hosted.logic_within {

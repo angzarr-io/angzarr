@@ -15,8 +15,12 @@ message Order {
   message Takes {
     PlaceOrder place_order = 1;
     PayOrder pay_order = 2;
-    CancelOrder cancel_order = 3;
-    io.angzarr.scheduler.v1.RecordAlarm record_alarm = 4;
+    io.angzarr.scheduler.v1.RecordAlarm record_alarm = 3;
+  }
+  message RecordAlarm {
+    message Emits {
+      OrderCancelled order_cancelled = 1;
+    }
   }
 }
 
@@ -35,13 +39,6 @@ message PayOrder {
   }
 }
 
-message CancelOrder {
-  option (io.angzarr.v1.command) = {};
-  message Emits {
-    OrderCancelled order_cancelled = 1;
-  }
-}
-
 message OrderPlaced {
   google.protobuf.Timestamp pay_by = 1;
 }
@@ -57,15 +54,12 @@ message Payment {
     aggregate: {aggregate: "payment"}
   };
   message Takes {
-    ExpirePayment expire_payment = 1;
-    io.angzarr.scheduler.v1.RecordAlarm record_alarm = 2;
+    io.angzarr.scheduler.v1.RecordAlarm record_alarm = 1;
   }
-}
-
-message ExpirePayment {
-  option (io.angzarr.v1.command) = {};
-  message Emits {
-    PaymentExpired payment_expired = 1;
+  message RecordAlarm {
+    message Emits {
+      PaymentExpired payment_expired = 1;
+    }
   }
 }
 

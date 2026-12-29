@@ -1264,7 +1264,7 @@ async fn is_new(w: &mut Coordinator) {
     let running = w.apart().world.hosted().running();
     let app = Arc::clone(&running.app);
     let told = running.block_on("the operator is answered", async move {
-        let mut asked = app.put_back(&(), Some(which)).await.expect("begun");
+        let mut asked = app.put_back(Some(which)).await.expect("begun");
         asked.next().await.expect("one").expect_err("not now")
     });
     assert_eq!(told.key, "angzarr-embedded-another-copy-at-work");

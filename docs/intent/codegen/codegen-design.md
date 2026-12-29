@@ -27,6 +27,7 @@ as `@GEN-...`. What `[proposed]`, `[open]`, `[inferred]` and *(planned)* mean st
 | **A component** | its name and its kind; for an aggregate also the message that holds its state, if angzarr is to keep a snapshot of it | the name keeps its position in each stream |
 | **An aggregate** | its commands and facts; which events each may record; which refusals a command may give; what an outdated command meets | its coordinator checks every answer against this |
 | **An event** | only which events it does not conflict with, if any ([conflict detection](../../prior-art.md#conflict-detection)) | its coordinator can then stack commands |
+| **An ingester** | the facts it may hand in; no command, no delete and no event | its coordinator refuses to take in others |
 | **A handler** | the events it follows, and the messages it sends, a delete included, but never a shred; for a reactor, whether it is idempotent | the generated code passes over all other events, and its coordinator refuses to send other messages |
 | **A field** | that it names the message's stream; that it holds a sensitive value *(planned)*; in a fact, that it is part of the id | generated code can then address, and seal, the message |
 
@@ -54,8 +55,24 @@ A command, a fact and a refusal stand in the package of their aggregate: togethe
 stand elsewhere, so that it can change without a new version of the commands. So may an event, and any type that a
 message holds: a package may hold types alone. A fact that any aggregate may take, such
 as the scheduler's, names no aggregate. It stands in its sender's package, and each aggregate that takes it lists it
-among its facts. It says nothing of what an aggregate records, so it is answered only with events that a command or fact of
-that aggregate's own emits.
+among its facts. The fact says nothing of what an aggregate records, so the aggregate does, in a message that it nests under
+the fact's name:
+
+```proto
+message Order {
+  option (io.angzarr.v1.component) = { component_name: "order" aggregate: {aggregate: "order"} };
+  message Takes {
+    PlaceOrder place_order = 1;
+    io.angzarr.scheduler.v1.RecordAlarm record_alarm = 2;
+  }
+  message RecordAlarm {
+    message Emits { OrderCancelled order_cancelled = 1; }
+  }
+}
+```
+
+These are the only events that the fact is answered with. One for which nothing is recorded has an empty `Emits`; one of which
+nothing is said is refused, and the build shows the line to add. So are two facts of one name in one aggregate.
 
 An aggregate's name holds only ASCII letters, digits, `-` and `_`, and starts with a letter.
 
@@ -63,7 +80,7 @@ A message nested more than about 100 deep, which only one of a type that contain
 read back. Such an event is stored, and its stream then takes no command; angzarr does not check it. So write a tree flat, as
 a list whose entries name their parent.
 
-A projector may answer messages to publish, and nobody has to declare what it publishes. An ingester is not designed yet.
+A projector may answer messages to publish, and nobody has to declare what it publishes.
 
 An [upcaster](../../prior-art.md#upcasting) is not declared: only its code knows which old types it takes, and it says so itself when asked. Its author
 registers a function for each old type with the client library, and that function's shape gives exactly one message,
@@ -84,6 +101,15 @@ follows, and for a refusal: its **verdict**, whether the act was already done (H
 An aggregate has one more for each event it records, which brings the state up to date (a [decider](../../prior-art.md#decider)). It may
 be left empty, but not left out, so an event added later cannot be forgotten.
 
+An ingester has one function, `drain`, which its author fills in: it opens the source, reads it, and hands in each record as
+a fact. It is given its **feeds**, which take only the facts that the declaration names; anything else does not compile. For a
+source that is read by position, a feed says where it stands, and each fact is handed in with the position after it. A source
+that keeps its own, as a webhook's sender does, names no feed. Whatever goes wrong is returned, and `drain` is begun again.
+What takes the facts in is *(planned)*; until then an ingester runs only against `testing::Intake`, the coordinator that an
+author's own tests put in its place. `Components` has no field for an ingester.
+In Rust the interface also has `fold`, which nobody writes: a list of the aggregate's events, as `App::read_stream` answers
+them, folded by those same functions from a fresh state. So who shows or checks a stream folds it as the aggregate does.
+
 What a function may answer is a closed choice: the events or refusals declared for that command, or the messages
 declared for that handler. Several events are answered as the list that they stand in; a list of any of the aggregate's
 events is no answer. Two commands, or two facts, of one aggregate that record the same events have one type of answer, if
@@ -98,7 +124,10 @@ declares it. The generated Python has no function for it *(planned)*.
 **A shred, a delete and an end** reach every handler of the stream. Its generated interface has a function for a delete and one
 for an end, and, where an event that it follows holds a marked field, one for the shred *(planned)*. Each fails with
 "unimplemented" until the author writes it. So the project builds, and the first one leaves a dead letter and an alert. This
-default is generated code, not a starter file, so it is there too when a marked field comes later. A reactor's verdict on a delete or an end
+default is generated code, not a starter file, so it is there too when a marked field comes later. The starter file has both
+functions too, and `--missing` adds them to a file that lacks one: each is **one line to delete**, whose text says so, over code that does
+nothing. Until it is deleted that line fails when it is run; in Rust it also shows as a warning at each build
+(`unwritten!`). Every other function that the author has not written, and that can fail, has the same line in Rust. A reactor's verdict on a delete or an end
 may be left unwritten without that, and is then *deliver*; what it costs, Handlers says. A shred where no followed
 event holds a marked field is passed over `[proposed]`.
 
@@ -110,8 +139,12 @@ each generated function says it.
 **The wiring** is one generated adapter for each component, between its gRPC service and these functions. It picks the
 function by the message's type, and folds the events into the state. For an event that a handler does not follow it answers that
 there is nothing to do. Between two Rust components in one program it
-passes the message as the object it is; for that, an application's message types are generated once and shared. The list of a project's components is generated too, and asks for the logic of each. So one that was added
+passes the message as the object it is; for that, an application's message types are generated once and shared. The list of a project's components is generated too, and asks for the logic of each, by its name (`Components { .. }` in
+Rust, keyword arguments in Python): a value that the author's own `main` built, with whatever it needs. So one that was added
 and not connected does not build, or does not start.
+
+A policy, a reactor or a projector may be connected several times, each time with a name and a value of its own; the declared name is
+the default. The positions and dead letters of each are kept under its name. An aggregate may not: its name is where its streams are.
 
 **One call makes all of it** (`angzarr_build::generate()` in Rust), at every build, from every message definition in the
 project's `proto/`; so a file that is added is in no list. What it makes is one file, and one line
@@ -213,6 +246,7 @@ It is small: only what is the same in every generated file, or what a caller of 
 - **It reads a failed call** *(planned)*: what went wrong, by its stable name, whether sending the same message again may help, and
   whether it may have been recorded.
 - **It holds the type `Sealed`.** *(planned)*
+- **In Rust, it gives up a call after 30 seconds**, unless the client, or the one call, says otherwise.
 
 **What the caller hands it** *(planned)* is a connection, set up as the caller likes. The library
 makes none, reads no settings, and never sends again by itself; gRPC can do that, if the caller sets it up.

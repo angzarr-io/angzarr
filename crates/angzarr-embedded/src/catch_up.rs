@@ -8,8 +8,10 @@
 //!
 //! It never runs on its own. An event handler catches a stream up when an
 //! event of it arrives: the stream is read from the handler's position
-//! before the new event is handed. This one is for a stream no new event
-//! arrives on: work a crash left owed, or a handler added over existing history.
+//! before the new event is handed. A start hands it what was saved for it
+//! and it has not had, such as what a crash left. This one is for a stream
+//! that neither reaches: a handler added over existing history, an import, a
+//! suspension lifted with no start since.
 //!
 //! [`Kernel::catch_up`] hands one named stream, or every stream the handler
 //! is behind on as the call starts, from the handler's position, through the

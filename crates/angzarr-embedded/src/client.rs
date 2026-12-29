@@ -11,6 +11,7 @@
 use angzarr_ports::TimeLimit;
 use std::marker::PhantomData;
 use std::sync::Arc;
+use std::time::Duration;
 
 use angzarr_proto::google::rpc::Code;
 use angzarr_proto::v1::{
@@ -33,10 +34,21 @@ use super::payload::Payload;
 use super::wire::WireError;
 use super::DiagnosticToWire as _;
 
-/// Whom a generated client calls.
+/// How long a call may take that nobody said otherwise of.
+const WITHIN: Duration = Duration::from_secs(30);
+
+/// Whom a generated client calls, and how long each call may take.
 #[derive(Clone)]
 pub struct Client {
     calls: Arc<dyn CommandHandlerCoordinatorService>,
+    limit: TimeLimit,
+}
+
+/// The client of whatever takes the calls: tonic's client, or an application.
+impl<C: CommandHandlerCoordinatorService + 'static> From<C> for Client {
+    fn from(calls: C) -> Client {
+        Client::new(calls)
+    }
 }
 
 impl Client {
@@ -44,7 +56,15 @@ impl Client {
     pub fn new(calls: impl CommandHandlerCoordinatorService + 'static) -> Client {
         Client {
             calls: Arc::new(calls),
+            limit: WITHIN.into(),
         }
+    }
+
+    /// The same client, each of its calls given up after `limit` where the call says
+    /// nothing else ([`SendOptions::within`]): 30 seconds until given.
+    pub fn within(self, limit: impl Into<TimeLimit>) -> Client {
+        let limit = limit.into();
+        Client { limit, ..self }
     }
 
     /// A call of it, to no stream yet.
@@ -52,36 +72,45 @@ impl Client {
         Call {
             calls: Arc::clone(&self.calls),
             stream: Cover::default(),
+            limit: self.limit,
         }
     }
 }
 
 /// What a caller says about the sending of one message, beside what the message
-/// says: the id that it is sent under and how long its answer may take, and, each
-/// only if it is wanted, what it belongs to, the handlers to wait for and the
-/// sequence that a command expects. A command's id is a [`Uuid`]; a fact's is its
+/// says: the id that it is sent under, and, each only if it is wanted, how long its
+/// answer may take, what it belongs to, the handlers to wait for and the sequence that a
+/// command expects. A command's id is a [`Uuid`]; a fact's is its
 /// sender's name for it, or `None` for one that is known by the parts its type
 /// marks.
 #[derive(Clone, Debug)]
 #[must_use = "options do nothing until something is sent with them"]
 pub struct SendOptions<I> {
     id: I,
-    limit: TimeLimit,
+    limit: Option<TimeLimit>,
     expected_sequence: Option<u64>,
     correlation_id: Option<Uuid>,
     handlers: Vec<String>,
 }
 
 impl<I> SendOptions<I> {
-    /// Sent under `id`, and answered within `limit`.
-    pub fn new(id: I, limit: impl Into<TimeLimit>) -> SendOptions<I> {
+    /// Sent under `id`.
+    pub fn new(id: I) -> SendOptions<I> {
         SendOptions {
             id,
-            limit: limit.into(),
+            limit: None,
             expected_sequence: None,
             correlation_id: None,
             handlers: Vec::new(),
         }
+    }
+
+    /// It is given up, a failure that says so, if its answer has not come within
+    /// `limit`, jiff's duration or Rust's own: the client's until given
+    /// ([`Client::within`]). Sending again under the same id is safe.
+    pub fn within(self, limit: impl Into<TimeLimit>) -> SendOptions<I> {
+        let limit = Some(limit.into());
+        SendOptions { limit, ..self }
     }
 
     /// The message belongs to what `id` names.
@@ -124,6 +153,7 @@ impl<I: Into<Uuid>> SendOptions<I> {
 pub struct Call {
     calls: Arc<dyn CommandHandlerCoordinatorService>,
     stream: Cover,
+    limit: TimeLimit,
 }
 
 impl Call {
@@ -168,7 +198,7 @@ impl Call {
         if let Some(page) = &mut book.page {
             page.correlation_id = options.correlation_id;
         }
-        let deadline = Deadline::within(options.limit);
+        let deadline = Deadline::within(options.limit.unwrap_or(self.limit));
         let answer = if options.handlers.is_empty() {
             let answered = self.calls.handle(&book, deadline).await;
             answered.map_err(KernelError::Router)?.answer.map(waited)
@@ -241,7 +271,7 @@ impl Call {
             page.fact_id = marked;
             page.correlation_id = options.correlation_id;
         }
-        let deadline = Deadline::within(options.limit);
+        let deadline = Deadline::within(options.limit.unwrap_or(self.limit));
         let accepted = if options.handlers.is_empty() {
             self.calls.record(&book, deadline).await.map(unwaited)
         } else {
@@ -300,7 +330,7 @@ pub fn required<T>(
 
 /// `why` a call was not sent, its caller's mistake, as the coordinator says what
 /// it refuses.
-fn unsent(why: &angzarr_proto::v1::Diagnostic) -> KernelError {
+pub(crate) fn unsent(why: &angzarr_proto::v1::Diagnostic) -> KernelError {
     KernelError::Router(CodedError::from_diagnostic(Code::InvalidArgument, why))
 }
 

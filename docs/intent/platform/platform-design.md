@@ -7,7 +7,7 @@ prefix: PLATFORM
 ## Purpose
 How an application is put together, started and stopped; how business logic is reached; what carries messages; how recorded events are read; and what a process tells its supervisor.
 
-It does **not** decide order, retry or what follows a failure (the bus). An ingester *(planned)*, which turns an outside feed into facts, is not designed yet. The words stand in the [high-level design](../../high-level-design.md). The rules are in the feature files, as `@PLATFORM-...`, those of health as `@PLATFORM-HEALTH-...`. What `[proposed]`, `[open]`, `[inferred]` and *(planned)* mean stands there too.
+It does **not** decide order, retry or what follows a failure (the bus). An ingester's coordinator, which takes in what an outside feed brings, is *(planned)*. The words stand in the [high-level design](../../high-level-design.md). The rules are in the feature files, as `@PLATFORM-...`, those of health as `@PLATFORM-HEALTH-...`. What `[proposed]`, `[open]`, `[inferred]` and *(planned)* mean stands there too.
 
 ## More words
 | Word | Meaning here |
@@ -35,6 +35,7 @@ It does **not** decide order, retry or what follows a failure (the bus). An inge
 | The time: what time it is, how long something took, and a wait | Reads no other clock and starts no other timer. Without it an App does not start |
 | How long business logic may take: 30 seconds unless the platform says otherwise, for everything or for one component; it can be switched off, and zero is refused | Gives up a call that takes longer |
 | How long a coordinator elsewhere may take to answer a command or a fact: 30 seconds unless the platform says otherwise, for each one; zero is refused | Gives up the call, as a transient |
+| How long a call of a generated client in Rust may take: 30 seconds unless the platform says otherwise, for one client or for one call; zero is refused | Gives up the call: whether it was recorded is not known, and the same id sent again tells |
 | How many calls from outside an aggregate has under way at once: 256 unless the platform says otherwise `[proposed]` | Answers a further one "busy", at once. An event whose message is answered so waits (Bus) |
 | A server to answer on, or two, so that management is apart; and a check of who may see which stream *(planned)* | Adds its services, and asks the check about each stream that a client is about to be shown |
 | Whether business messages are written as protobuf, as JSON or by a serializer of the platform's own; protobuf if it says nothing *(planned)* | Turns them into bytes and back that way, and keeps the format's name beside them |

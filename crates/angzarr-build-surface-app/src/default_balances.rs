@@ -1,8 +1,8 @@
 //! DefaultBalances: a projector of the wallet's deposits alone, writing each
 //! to its port, numbered by how many this instance has written. The port
-//! is its dependency: the host builds it and hands the projector to the
-//! generated `register_balances` (IoC audit F23); built by `Default`, as
-//! the generated `register()` builds it, it writes to a port of its own.
+//! is its dependency: the host builds it and gives the projector to
+//! the registry (IoC audit F23); built by `Default` it writes to a port of its
+//! own.
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};

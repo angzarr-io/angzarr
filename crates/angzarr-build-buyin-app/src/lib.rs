@@ -1,5 +1,5 @@
 //! The buy-in on angzarr-embedded: its wire types, domain layer, adapters,
-//! descriptors and register() generated from the buy-in fixture protos, and
+//! descriptors and `Components` generated from the buy-in fixture protos, and
 //! its components' interfaces the domain layer's and their implementations
 //! the scaffold's, bodies
 //! written.

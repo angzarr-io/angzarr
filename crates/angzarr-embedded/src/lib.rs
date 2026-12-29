@@ -97,8 +97,9 @@
 //! the policy's position moved past the event once every one is
 //! answered; a step that fails keeps
 //! every write before it and is reported, never the caller's, and what is
-//! owed is run by position when its stream's next event arrives, or by a
-//! catch-up an operator triggers ([`Kernel::catch_up`], decision 14.166).
+//! owed is run by position when its stream's next event arrives, at the
+//! program's next start, or by a catch-up an operator triggers
+//! ([`Kernel::catch_up`], decision 14.166).
 //! Projectors run on written events only: the registry's
 //! ([`Registry::described_projector`]), handed a stream's events in order. A reaction's trigger edge, which
 //! no event records, is the reaction's own causation, for tracing.
@@ -128,6 +129,7 @@ mod fixture;
 mod handle;
 mod hatch;
 mod hearers;
+mod ingest;
 mod ingester;
 pub mod local;
 pub mod log;
@@ -160,6 +162,7 @@ mod sync;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 pub mod trace_steps;
+mod unwritten;
 mod upcast;
 mod upcast_rules;
 mod watched;
@@ -222,6 +225,8 @@ pub use aggregate::{Aggregate, NotSnapshotted, State};
 /// angzarr-bus, the components on tasks and the hub of event handlers this
 /// crate runs on, re-exported so a dependent names the one it is built on.
 pub use angzarr_bus;
+/// What a catch-up and a put-back are asked for, and what ends a handler's wait.
+pub use angzarr_bus::Stop;
 pub use angzarr_bus::{PublishFailure, PublishFault};
 pub use angzarr_coordinator_base::{DiagnosticToWire, WireDiagnosticExt};
 /// angzarr-ports, angzarr's shared storage contract, which the kernel runs
@@ -255,6 +260,9 @@ pub use angzarr_proto_transport_distributed;
 /// An aggregate's coordinator's service, generated from the spec: what
 /// [`Registry::remote`] is given, and what [`local::Local`] calls.
 pub use angzarr_proto_transport_distributed::v1::CommandHandlerCoordinatorService;
+pub use angzarr_proto_transport_distributed::v1::{
+    catch_up_request::Scope, replay_dead_letters_request::Which, CatchUpBehind,
+};
 /// angzarr's shared client router, which the kernel dispatches through.
 pub use angzarr_router;
 /// A component's service, by its kind, generated from the spec: what one
@@ -307,7 +315,7 @@ pub use observed::{Observed, ObservedReads};
 pub use payload::{decode_as, pack, type_name, Decoder, Payload};
 pub use policy::{no_refusal_handler, CommandTarget, EventSource, Order, Policy, Refused};
 pub use publish::{Publishes, PUBLISHER};
-pub use registry::{Logic, Registry, UpcastersChecked};
+pub use registry::{Logic, Register, RegisterAs, Registry, UpcastersChecked};
 pub use remote::Remote;
 pub use route::{rejection, spec_coded, Rejected, SpecKey};
 pub use settings::{Settings, DEFAULT_SUSPEND_AFTER};
@@ -321,9 +329,10 @@ pub use store::{
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use stream::execute::Executed;
-pub use stream::{Envelope, Stream};
+pub use stream::{decode_events, Envelope, Stream};
 pub use suspension::resume_unopened;
 pub use sync::{HandledSync, DEFAULT_SYNC_DEADLINE};
+pub use unwritten::Unwritten;
 pub use upcast::{UpcastFn, Upcaster};
 pub use upcast_rules::{UpcasterDescription, UpcasterReadiness};
 pub use wedge::{
@@ -382,6 +391,12 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
         input_type: "toy.wallet.v1.Hold".to_string(),
         ext_err_txt: "an aggregate never contains ':'".to_string(),
     }));
+    samples.push(Box::new(markup::AnswerUnwritten {
+        at: "src/default_wallet.rs:12",
+    }));
+    samples.push(Box::new(ingest::UnreadablePosition {
+        feed: "account-1".to_string(),
+    }));
     samples.push(Box::new(NotSnapshotted {
         anchor: "toy.wallet.v1.WalletState".to_string(),
     }));
@@ -420,6 +435,7 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
     samples.push(Box::new(Misconfigured::NameWithNul {
         component: "ledger".to_string(),
     }));
+    samples.push(Box::new(Misconfigured::Unnamed));
     samples.push(Box::new(Misconfigured::ZeroLimit {
         limit: "component_within(bookkeeping)".to_string(),
     }));

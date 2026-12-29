@@ -86,10 +86,7 @@ type Shop = Arc<App<Arc<MemoryStore>>>;
 /// done: the names of its events, and the last one's event.
 async fn ordered(app: &Shop, n: u8, quantity: u32) -> (Vec<String>, angzarr_embedded::Any) {
     let order = OrderClient::new(app.clone()).place_order(OrderRoot::of(id(n)));
-    let sent = order
-        .item("lamp")
-        .quantity(quantity)
-        .send(id(n), SAFETY_NET);
+    let sent = order.item("lamp").quantity(quantity).send(id(n));
     sent.await.expect("placed");
     app.quiet().await;
     let stream = Cover {
@@ -143,7 +140,7 @@ async fn the_shop_runs_as_four_programs() {
     let app: Shop = Arc::new(app.expect("the App starts"));
 
     let received = StockClient::new(app.clone()).receive_stock();
-    let received = received.item("lamp").quantity(5).send(id(9), SAFETY_NET);
+    let received = received.item("lamp").quantity(5).send(id(9));
     received.await.expect("received");
     let (events, _) = ordered(&app, 1, 3).await;
     assert_eq!(events, ["shop.v1.OrderPlaced"]);

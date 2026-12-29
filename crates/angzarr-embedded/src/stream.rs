@@ -183,6 +183,42 @@ impl<E> Envelope<E> {
     }
 }
 
+/// The events of `pages`, of `stream`, in their order, each decoded as it is
+/// ([`Envelope::decode`]): what angzarr itself put there is no event.
+///
+/// # Errors
+///
+/// [`KernelError`], for one that cannot be read: it is never left out.
+pub fn decode_events<E: Payload>(
+    stream: &Cover,
+    pages: &[EventPage],
+) -> Result<Vec<Envelope<E>>, KernelError> {
+    (pages.iter())
+        .filter(|page| angzarr_router::stream_event(page).is_some() && !tombstone::is(page))
+        .map(|page| Envelope::decode(stream, page))
+        .collect()
+}
+
+/// `events` folded by `apply`, in their order, from a fresh state: what an
+/// aggregate's generated `fold` is. The page that `apply` is handed names no
+/// stream, for the events do not say of which they are.
+pub fn fold<T: Default, E>(
+    events: &[Envelope<E>],
+    apply: impl Fn(&mut T, &E, &PageContext<'_>),
+) -> T {
+    let mut state = T::default();
+    for event in events {
+        let meta = event.meta();
+        let page = PageContext {
+            cover: None,
+            sequence: event.at,
+            meta: Some(&meta),
+        };
+        apply(&mut state, &event.event, &page);
+    }
+    state
+}
+
 /// What a history's pages are: as the store holds them, or as the
 /// aggregate's upcast port answered them (decision 14.39: a sidecar the
 /// kernel awaits, or the in-process upcaster under the same contract).
@@ -406,13 +442,7 @@ impl<D: Aggregate> Stream<D> {
         let cover = book.cover.clone().unwrap_or_default();
         Self::check_aggregate(&cover)?;
         Self::registered(registry)?;
-        let mut envelopes = Vec::with_capacity(book.pages.len());
-        for page in &book.pages {
-            if angzarr_router::stream_event(page).is_some() && !tombstone::is(page) {
-                envelopes.push(Envelope::decode(&cover, page)?);
-            }
-        }
-        Ok(envelopes)
+        decode_events(&cover, &book.pages)
     }
 
     /// Rebuild a stream from a snapshot and the pages after it, upcast and

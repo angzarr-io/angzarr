@@ -251,15 +251,16 @@ impl Attempts<'_> {
     where
         Call: Future<Output = Result<T, KernelError>>,
     {
+        self.tried(self.asks(), call).await
+    }
+
+    /// The tries of [`Attempts::asking`], for a call that is made again by hand.
+    pub(crate) fn asks(&self) -> Tries<'_> {
         let acting = self.acting.map(|acting| &**acting);
-        self.tried(
-            Tries {
-                acting,
-                ..self.tries()
-            },
-            call,
-        )
-        .await
+        Tries {
+            acting,
+            ..self.tries()
+        }
     }
 
     async fn tried<T, Call>(

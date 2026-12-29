@@ -2,10 +2,10 @@
 
 use std::net::SocketAddr;
 
+use angzarr_component_serve_app::adapters;
 use angzarr_component_serve_app::domain::shop::v1::{
     Bug, OrderPlaced, Outputs, ReactorContext, Receipts, ReceiptsSends, Verdict,
 };
-use angzarr_component_serve_app::register_receipts;
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::delete_stream_response::Outcome;
 use angzarr_store_postgres::sqlx::{self, Connection as _, PgConnection};
 use tokio::io::copy;
@@ -84,9 +84,7 @@ async fn an_operator_removes_a_stream_and_each_handler_is_told() {
     let mut world = World::open("purged", Broker::nats()).await;
     world.adds(RECEIPTS, RECEIPTS, Vec::new()).await;
     let (reactor, mut reactors) = mpsc::unbounded_channel();
-    world.stand_in(RECEIPTS, |registry| {
-        register_receipts(registry, Told(reactor))
-    });
+    world.stand_in(RECEIPTS, adapters::Receipts(Told(reactor)));
     world.callers.orders(1, "samovar", 3).await;
     world.callers.receives("lamp", 5).await;
     let database = world.database("order");

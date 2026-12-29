@@ -16,7 +16,7 @@
 //!   cross-checked with prost-reflect's canonical mapping.
 //! - `anchors-app`: the shapes fixtures' aggregates, in a crate whose
 //!   components are in two packages, each package's layer at its own
-//!   path: the generated adapters, register() and the scaffold of the day
+//!   path: the generated adapters, `Components` and the scaffold of the day
 //!   type-checked; the orders, declaring their state, snapshot as its wire
 //!   type and resume from it, and the catalog, declaring none, takes none.
 //! - `blackjack-app`: the blackjack example's protos (the spec's): the
@@ -229,7 +229,7 @@ fn test_the_json_apps_json_is_golden_round_trips_and_agrees_with_prost_reflect()
 /// `app`'s components, the scaffold of today's protos written fresh into
 /// its `src` (never committed: its `.gitignore`), type-check against
 /// angzarr-embedded and angzarr-router with the layer its `build.rs`
-/// generates. The scaffold's bodies are `todo!()`s, so nothing runs.
+/// generates. The scaffold's bodies are not written, so nothing runs.
 fn assert_scaffold_type_checks(
     app: &Path,
     protos: &[&str],
@@ -295,7 +295,7 @@ fn assert_type_checks(app: &Path) {
 }
 
 /// The blackjack example's protos, the spec's own: the generated layer
-/// (wire types, domain layer, adapters, `register()`) and the scaffold of
+/// (wire types, domain layer, adapters, `Components`) and the scaffold of
 /// the day.
 #[test]
 #[ignore = "builds angzarr-embedded and its dependencies: slow; `just test-ignored`"]
@@ -309,10 +309,11 @@ fn test_the_blackjack_examples_generated_layer_and_scaffold_type_check() {
 }
 
 /// The blackjack example as `angzarr scaffold app` writes it for an
-/// application of its own in `root`: its protos vendored in `proto`, then its manifest, host config, build.rs,
-/// main.rs and driver, every component served in process from the store in
+/// application of its own in `root`: its protos vendored in `proto`, then its manifest,
+/// build.rs and main.rs, with a host config and a driver where `retry` has it need one,
+/// every component served in process from the store in
 /// memory, and its components, in the one call the command makes.
-fn write_generated_app(root: &Path, protos: &[&str]) {
+fn write_generated_app(root: &Path, protos: &[&str], retry: RetrySeed) {
     let spec = spec();
     for proto in protos {
         let vendored = root.join("proto").join(proto);
@@ -324,7 +325,7 @@ fn write_generated_app(root: &Path, protos: &[&str]) {
         includes: vec!["proto".to_string()],
         languages: Vec::new(),
         expose: Vec::new(),
-        retry: RetrySeed::default(),
+        retry,
         in_memory: true,
         angzarr_build: None,
         domain: None,
@@ -344,15 +345,22 @@ fn write_generated_app(root: &Path, protos: &[&str]) {
 
 /// A generated application builds at the pins the generator writes into its
 /// manifest, main.rs included: what is generated once and the user's
-/// (main.rs calls `angzarr_embedded_host` at `ANGZARR_EMBEDDED_REV`) and
+/// (main.rs calls `angzarr_app`, or with a host config `angzarr_embedded_host`, at
+/// `ANGZARR_EMBEDDED_REV`) and
 /// what its build.rs generates every build (angzarr-build at
 /// `ANGZARR_BUILD_REV`) agree with the runtime they pin. The goldens hold
-/// main.rs's text; only this compiles it.
+/// main.rs's text; only this compiles it. Both forms are built, with a host config and
+/// without one.
 #[test]
 #[ignore = "builds angzarr-embedded-host and angzarr-build at the pins: slow; `just test-ignored`"]
 fn test_the_blackjack_example_generated_as_an_app_builds_its_main_at_the_pins() {
+    builds_at_the_pins(configured());
+    builds_at_the_pins(RetrySeed::default());
+}
+
+fn builds_at_the_pins(retry: RetrySeed) {
     let root = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-local-generated-app"));
-    write_generated_app(&root, BLACKJACK);
+    write_generated_app(&root, BLACKJACK, retry);
     let manifest = crate::disk::read_to_string(root.join("Cargo.toml")).unwrap();
     for rev in [ANGZARR_EMBEDDED_REV, ANGZARR_BUILD_REV] {
         assert!(manifest.contains(&format!("rev = \"{rev}\"")), "{manifest}");
@@ -367,16 +375,22 @@ fn test_the_blackjack_example_generated_as_an_app_builds_its_main_at_the_pins() 
 
 /// The same with every crate of this repository taken from this tree: what the
 /// generator writes today and what the runtime is today agree, whatever the pins
-/// name. A generator's change that the pins do not hold yet is seen here first.
+/// name. A generator's change that the pins do not hold yet is seen here first. Both
+/// forms are built, with a host config and without one.
 #[test]
 #[ignore = "builds angzarr-embedded-host and angzarr-build: slow; `just test-ignored`"]
 fn test_the_blackjack_example_generated_as_an_app_builds_its_main_on_this_tree() {
+    builds_on_this_tree(configured());
+    builds_on_this_tree(RetrySeed::default());
+}
+
+fn builds_on_this_tree(retry: RetrySeed) {
     let root = TestDir::new(concat!(env!("CARGO_PKG_NAME"), "-local-generated-app"));
-    write_generated_app(&root, BLACKJACK);
+    write_generated_app(&root, BLACKJACK, retry);
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let patches: Vec<String> = ["angzarr-build", "angzarr-embedded", "angzarr-embedded-host"]
         .into_iter()
-        .chain(["angzarr-proto", "angzarr-router"])
+        .chain(["angzarr-proto", "angzarr-router", "angzarr-app"])
         .map(|name| {
             let path = crates.join(name).display().to_string();
             format!("patch.\"https://github.com/angzarr-io/angzarr\".{name}.path={path:?}")
@@ -392,6 +406,14 @@ fn test_the_blackjack_example_generated_as_an_app_builds_its_main_on_this_tree()
         "the generated blackjack app builds:\n{}",
         String::from_utf8_lossy(&out.stderr)
     );
+}
+
+/// A retry setting, which an application needs a host config to say.
+fn configured() -> RetrySeed {
+    RetrySeed {
+        max_retries: Some(3),
+        max_race_runs: None,
+    }
 }
 
 /// An aggregate with no events: its decisions return nothing (or a refusal),
@@ -417,10 +439,10 @@ const SHAPES: &[&str] = &[
 
 /// `tests/local/anchors-app`: aggregates in a crate whose components are
 /// in two packages, each package's domain layer at its own path. The
-/// generated adapters and register() over the scaffold of the day
+/// generated adapters and `Components` over the scaffold of the day
 /// type-check; then the orders' aggregate snapshots as its declared
 /// state's wire type and resumes from it, the catalog's, declaring none,
-/// takes none, and register() lists each with the state it declares (the
+/// takes none, and `Components` lists each with the state it declares (the
 /// app's tests).
 #[test]
 #[ignore = "builds angzarr-embedded and its dependencies: slow; `just test-ignored`"]

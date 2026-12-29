@@ -21,15 +21,15 @@ use angzarr_proto::CodedError;
 use super::markup::{pack_message, Bug, Context, DomainMessage, Failed, IntoBug};
 use super::DiagnosticToWire as _;
 
-/// What a policy declares it sends: its generated marker `M` implements
-/// `Sends<C>` for each command or fact its `sends` lists, so a reaction
+/// What a policy, a reactor or an ingester declares it sends: its generated marker `M`
+/// implements `Sends<C>` for each command or fact its `sends` lists, so one
 /// sending anything else does not compile. The marker also sends
 /// [`Unsendable`], so even a policy of one output is held by this bound,
 /// not by type inference.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` does not list `{C}` in its `sends`",
-    label = "not declared in the policy's `sends`",
-    note = "add `{C}` to the policy's `sends` in its .proto"
+    label = "not declared in its `sends`",
+    note = "add `{C}` to its `sends` in its .proto"
 )]
 pub trait Sends<C> {}
 
@@ -72,6 +72,9 @@ pub trait SharedFact: DomainMessage {}
 /// key under that aggregate: generated, one type per aggregate, so another
 /// aggregate's root does not compile where this one's is taken.
 pub trait AggregateRoot: Sized {
+    /// The aggregate's events: what a stream of it is read as.
+    type Event: crate::Payload;
+
     /// The aggregate whose streams it roots.
     const AGGREGATE: &'static str;
 
@@ -80,6 +83,15 @@ pub trait AggregateRoot: Sized {
 
     /// The root as a UUID.
     fn uuid(&self) -> &Uuid;
+
+    /// The stream that it names.
+    fn stream(&self) -> Cover {
+        Cover {
+            aggregate: Self::AGGREGATE.to_string(),
+            root: Some(self.uuid().clone()),
+            edition: None,
+        }
+    }
 
     /// The stream a natural `key` names: `compute_root(AGGREGATE, key)`.
     fn natural(key: &str) -> Result<Self, UuidError> {
@@ -223,11 +235,37 @@ pub struct Outputs<M> {
 }
 
 /// One output, packed.
+#[derive(Clone)]
 struct Sent {
     aggregate: &'static str,
     root: Uuid,
     payload: angzarr_proto::Any,
     fact: bool,
+    /// The message in words, for who compares two answers.
+    told: fn(&angzarr_proto::Any) -> String,
+}
+
+/// The message of `payload`, a `C`, as `C` prints itself.
+fn told<C: DomainMessage>(payload: &angzarr_proto::Any) -> String {
+    match super::markup::decode_message::<C>(payload) {
+        Ok(Some(message)) => format!("{message:?}"),
+        _ => format!("{payload:?}"),
+    }
+}
+
+impl PartialEq for Sent {
+    fn eq(&self, other: &Self) -> bool {
+        // Whether it is a fact goes with its type.
+        let stream = (self.aggregate, &self.root) == (other.aggregate, &other.root);
+        stream && self.payload == other.payload
+    }
+}
+
+impl std::fmt::Debug for Sent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let message = (self.told)(&self.payload);
+        write!(f, "{message} to {}/{}", self.aggregate, self.root)
+    }
 }
 
 /// `payload` for `aggregate`'s stream at `root`, as a fact or a command.
@@ -254,6 +292,23 @@ impl<M> Default for Outputs<M> {
             sent: Vec::new(),
             failed: None,
             declared: PhantomData,
+        }
+    }
+}
+
+/// The same messages to the same streams, in the same order: what a test of a
+/// policy or a reactor compares its answer with.
+impl<M> PartialEq for Outputs<M> {
+    fn eq(&self, other: &Self) -> bool {
+        (&self.sent, &self.failed) == (&other.sent, &other.failed)
+    }
+}
+
+impl<M> std::fmt::Debug for Outputs<M> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.failed {
+            None => f.debug_list().entries(&self.sent).finish(),
+            Some(failed) => f.debug_tuple("Outputs").field(failed).finish(),
         }
     }
 }
@@ -297,6 +352,7 @@ impl<M> Outputs<M> {
             root: root.uuid().clone(),
             payload: pack_message(fact),
             fact: true,
+            told: told::<C>,
         });
         self
     }
@@ -320,6 +376,7 @@ impl<M> Outputs<M> {
             root: root.uuid().clone(),
             payload: super::pack(&request),
             fact: false,
+            told: |_| "a delete".to_string(),
         });
         self
     }
@@ -357,6 +414,7 @@ impl<M> Outputs<M> {
             root,
             payload: pack_message(input),
             fact: C::FACT,
+            told: told::<C>,
         });
         self
     }

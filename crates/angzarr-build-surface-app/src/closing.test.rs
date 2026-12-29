@@ -54,6 +54,11 @@ impl Order for Closing {
         Ok(ended.and(StockShort { booking }))
     }
 
+    fn record_paid(&self, fact: &RecordPaid, _ctx: &Context) -> Result<RecordPaidEmits, Bug> {
+        let cents = fact.cents;
+        Ok(PaidRecorded { cents }.into())
+    }
+
     fn record_label(&self, _fact: &RecordLabel, _ctx: &Context) -> Result<RecordLabelEmits, Bug> {
         Ok(RecordLabelEmits::from(LabelRecorded {}).and_end().into())
     }
@@ -65,6 +70,8 @@ impl Order for Closing {
     fn apply_booking_recorded(_: &mut Self, _: &BookingRecorded, _page: &PageContext<'_>) {}
 
     fn apply_stock_short(_: &mut Self, _: &StockShort, _page: &PageContext<'_>) {}
+
+    fn apply_paid_recorded(_state: &mut Self, _event: &PaidRecorded, _page: &PageContext<'_>) {}
 
     fn apply_label_recorded(_: &mut Self, _: &LabelRecorded, _page: &PageContext<'_>) {}
 }
@@ -78,7 +85,9 @@ struct Orders {
 impl Orders {
     fn new() -> Orders {
         let mut registry = Registry::new();
-        crate::register_order(&mut registry, Closing::default).unwrap();
+        registry
+            .with(crate::adapters::Order(Closing::default()))
+            .unwrap();
         Orders {
             store: Mem::new(),
             kernel: Kernel::new(Settings::new(Arc::new(registry))),

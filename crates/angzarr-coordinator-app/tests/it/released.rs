@@ -4,11 +4,11 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
+use angzarr_component_serve_app::adapters;
 use angzarr_component_serve_app::domain::shop::v1::{
     Bug, Context, Failed, ItemRecalled, Order, OrderPlaced, OrderShort, PageContext, PlaceOrder,
     PlaceOrderEmits, RecallItem, RecallItemEmits, RecordShortage, RecordShortageEmits, Unrefusable,
 };
-use angzarr_component_serve_app::register_order;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
 
@@ -138,7 +138,7 @@ async fn all_through(
 async fn a_release_shuts_no_caller_out() {
     let mut world = World::open("released", Broker::nats()).await;
     world.adds(NEXT, "order", Vec::new()).await;
-    world.stand_in("order", |registry| register_order(registry, Slow::default));
+    world.stand_in("order", adapters::Order(Slow));
     let service = Service::of(world.calls("order")).await;
     let callers = Callers::at(service.at, world.calls("stock"));
     callers.receives("lamp", 1_000_000).await;

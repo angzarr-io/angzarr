@@ -43,16 +43,26 @@ pub fn any<M: DomainMessage>(message: M) -> Any {
     markup::pack_message(message)
 }
 
-/// The generated aggregates, each registered by its generated function,
-/// the wallet's handed a factory of its implementation built with
+/// The generated aggregates, each registered through its adapter,
+/// the wallet's over its implementation built with
 /// `config` (the dependency the host builds, IoC audit F23), and the
 /// tally, written by hand, by its proto name.
 pub fn configured(config: WalletConfig) -> Registry {
     use angzarr_embedded::GeneratedDescriptors as _;
     let mut registry = Registry::new();
-    crate::register_wallet(&mut registry, move || DefaultWallet::with(config.clone())).unwrap();
-    crate::register_lamp(&mut registry, crate::default_lamp::DefaultLamp::default).unwrap();
-    crate::register_pot(&mut registry, crate::default_pot::DefaultPot::default).unwrap();
+    registry
+        .with(crate::adapters::Wallet(DefaultWallet::with(config.clone())))
+        .unwrap();
+    registry
+        .with(crate::adapters::Lamp(
+            crate::default_lamp::DefaultLamp::default(),
+        ))
+        .unwrap();
+    registry
+        .with(crate::adapters::Pot(
+            crate::default_pot::DefaultPot::default(),
+        ))
+        .unwrap();
     registry
         .register::<crate::tally::Tally>(
             crate::descriptors::DESCRIPTORS.descriptor("tally").unwrap(),
@@ -70,24 +80,45 @@ pub struct Projectors {
     pub lights: crate::default_lights::DefaultLights,
 }
 
-/// Every generated component, each registered by its generated function
+/// Every generated component, each registered through its adapter
 /// (IoC audit F23): the projectors the ones `projectors` holds, built by
 /// the test with the ports it reads, every other its first implementation.
 pub fn generated_with(projectors: Projectors) -> Registry {
     let mut registry = Registry::new();
-    crate::register_wallet(&mut registry, DefaultWallet::default).unwrap();
-    crate::register_lamp(&mut registry, crate::default_lamp::DefaultLamp::default).unwrap();
-    crate::register_pot(&mut registry, crate::default_pot::DefaultPot::default).unwrap();
-    crate::register_buy_in(&mut registry, crate::default_buy_in::DefaultBuyIn::default).unwrap();
-    crate::register_buy_in_wallet_policy(
-        &mut registry,
-        crate::default_buy_in_wallet_policy::DefaultBuyInWalletPolicy,
-    )
-    .unwrap();
-    crate::register_lamp_policy(&mut registry, crate::default_lamp_policy::DefaultLampPolicy)
+    registry
+        .with(crate::adapters::Wallet(DefaultWallet::default()))
         .unwrap();
-    crate::register_balances(&mut registry, projectors.balances).unwrap();
-    crate::register_lights(&mut registry, projectors.lights).unwrap();
+    registry
+        .with(crate::adapters::Lamp(
+            crate::default_lamp::DefaultLamp::default(),
+        ))
+        .unwrap();
+    registry
+        .with(crate::adapters::Pot(
+            crate::default_pot::DefaultPot::default(),
+        ))
+        .unwrap();
+    registry
+        .with(crate::adapters::BuyIn(
+            crate::default_buy_in::DefaultBuyIn::default(),
+        ))
+        .unwrap();
+    registry
+        .with(crate::adapters::BuyInWalletPolicy(
+            crate::default_buy_in_wallet_policy::DefaultBuyInWalletPolicy,
+        ))
+        .unwrap();
+    registry
+        .with(crate::adapters::LampPolicy(
+            crate::default_lamp_policy::DefaultLampPolicy,
+        ))
+        .unwrap();
+    registry
+        .with(crate::adapters::Balances(projectors.balances))
+        .unwrap();
+    registry
+        .with(crate::adapters::Lights(projectors.lights))
+        .unwrap();
     registry
 }
 

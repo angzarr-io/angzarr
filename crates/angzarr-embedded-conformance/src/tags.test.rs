@@ -40,14 +40,6 @@ const NO_QUERY_SNAPSHOT: Tag = Tag {
     why: "the read engine (angzarr-reads) never answers a query with a snapshot: every book starts at sequence 0 or the query's lower bound, so no snapshot is offered, judged by the rules version or cut at a temporal point",
 };
 
-/// An ingester's fact that fails is reported and stops its feed until the
-/// next serve, the ingester's position left before the record: no
-/// dead letter is kept of it (ruling 430).
-const NO_INGESTER_LETTER: Tag = Tag {
-    name: "divergence_no_ingester_letter",
-    why: "no fact has a dead letter (ruling 430): one that fails is reported and stops its feed until the next serve, held by angzarr-embedded's ingester.test.rs",
-};
-
 /// No CloudEvents output: angzarr-embedded publishes nothing to a sink.
 const NO_CLOUDEVENTS: Tag = Tag {
     name: "unsupported_cloudevents",
@@ -217,13 +209,6 @@ const UNBOUND_COPIES_OF_LOGIC: Tag = Tag {
 const UNBOUND_COPIES_OF_A_REACTOR: Tag = Tag {
     name: "unbound_copies_of_a_reactor",
     why: "a broker brings an event to a copy of its own choice, and no step can have it bring one to both, or to the copy that a scenario names; held by angzarr-embedded's starts.test.rs, which feeds copies on one store as a broker does, and whose tests name these scenarios, and over both brokers by angzarr-coordinator-app's receipts.rs, whose copies are programs on one database",
-};
-
-/// What a handler is told of a refusal once its event's stream is deleted, or where the
-/// stream's end led to the command.
-const PENDING_REFUSAL_OF_DELETED: Tag = Tag {
-    name: "pending_refusal_of_deleted",
-    why: "not built: a refusal comes with its event as it was given, whether or not its stream was deleted meanwhile",
 };
 
 /// A subscription held open while the store commits.
@@ -525,7 +510,33 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2287#3", UNBOUND_HANDLER_KIND),
     ("C-2282", PARKED),
     // ingester_delivery.feature
-    ("C-1300", NO_INGESTER_LETTER),
+    ("C-2510#1", PARKED),
+    ("C-2510#2", PARKED),
+    ("C-2511#1", PARKED),
+    ("C-2511#2", PARKED),
+    ("C-2511#3", PARKED),
+    ("C-2512", PARKED),
+    ("C-1297", PARKED),
+    ("C-1298#1", PARKED),
+    ("C-1298#2", PARKED),
+    ("C-1298#3", PARKED),
+    ("C-1299", PARKED),
+    ("C-2513", PARKED),
+    ("C-2514", PARKED),
+    ("C-2515", PARKED),
+    ("C-2516#1", PARKED),
+    ("C-2516#2", PARKED),
+    ("C-1300#1", PARKED),
+    ("C-1300#2", PARKED),
+    ("C-2517", PARKED),
+    ("C-2520", PARKED),
+    ("C-1301", PARKED),
+    ("C-2518#1", PARKED),
+    ("C-2518#2", PARKED),
+    ("C-2518#3", PARKED),
+    ("C-2518#4", PARKED),
+    ("C-2519#1", PARKED),
+    ("C-2519#2", PARKED),
     // per_call_delivery.feature
     ("C-1466#3", PARKED),
     // policy_addressing.feature
@@ -533,11 +544,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1349", NOT_A_DELETE_BUILD_HERE),
     // policy_facts.feature
     // policy_refusal.feature
-    ("C-2298", PENDING_REFUSAL_OF_DELETED),
-    ("C-2448", PENDING_REFUSAL_OF_DELETED),
     ("C-2449", PARKED),
-    ("C-2450", PENDING_REFUSAL_OF_DELETED),
-    ("C-2451", PENDING_REFUSAL_OF_DELETED),
     ("C-2381", PARKED),
     // processed_state.feature
     ("C-2436", PARKED),
@@ -637,8 +644,8 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0586#4", PARKED),
     ("C-0586#5", PARKED),
     ("C-0586#6", PARKED),
-    ("C-2510", UNBOUND_COORDINATOR_PROGRAM),
-    ("C-2511", UNBOUND_COORDINATOR_PROGRAM),
+    ("C-2525", UNBOUND_COORDINATOR_PROGRAM),
+    ("C-2526", UNBOUND_COORDINATOR_PROGRAM),
     ("C-2522", UNBOUND_COORDINATOR_PROGRAM),
     ("C-2523", UNBOUND_HANDLERS_UPCASTER),
     ("C-2524", UNBOUND_HANDLERS_UPCASTER),

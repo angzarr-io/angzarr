@@ -102,7 +102,7 @@ where
         request: Request<GetComponentReadinessRequest>,
     ) -> Result<Response<v1::ComponentReadiness>, Status> {
         let component = &request.get_ref().component;
-        let stands = self.app.component_readiness(&(), component).await;
+        let stands = self.app.component_readiness(component).await;
         stands.map(Response::new).map_err(|error| to_status(&error))
     }
 
@@ -120,7 +120,7 @@ where
         request: Request<CatchUpRequest>,
     ) -> Result<Response<Answers<StreamCatchUp>>, Status> {
         let CatchUpRequest { component, scope } = request.into_inner();
-        let caught = self.app.catch_up(&(), &component, scope).await;
+        let caught = self.app.catch_up(&component, scope).await;
         let answers = stream::unfold(caught.map_err(refused)?, |mut caught| async {
             let answer = caught.next().await?;
             Some((answer.map_err(refused), caught))
@@ -142,7 +142,7 @@ where
         &self,
         request: Request<ListDeadLettersRequest>,
     ) -> Result<Response<ListDeadLettersResponse>, Status> {
-        let listed = self.0.dead_letters(&(), request.get_ref()).await;
+        let listed = self.0.dead_letters(request.get_ref()).await;
         listed.map(Response::new).map_err(|error| to_status(&error))
     }
 
@@ -152,7 +152,7 @@ where
         &self,
         request: Request<ReplayDeadLettersRequest>,
     ) -> Result<Response<Answers<ReplayedDeadLetter>>, Status> {
-        let letters = self.0.put_back(&(), request.into_inner().which).await;
+        let letters = self.0.put_back(request.into_inner().which).await;
         let letters = letters.map_err(|error| to_status(&error))?;
         let answers = stream::unfold(letters, |mut letters| async {
             let answer = letters.next().await?;
@@ -171,7 +171,7 @@ impl<R: Stores<Key = ()> + 'static> StreamAdminService for Streams<R> {
         &self,
         request: Request<EndStreamRequest>,
     ) -> Result<Response<EndStreamResponse>, Status> {
-        let answered = self.0.end_stream(&(), request.get_ref()).await;
+        let answered = self.0.end_stream(request.get_ref()).await;
         (answered.map(Response::new)).map_err(|error| to_status(&error))
     }
 
@@ -179,7 +179,7 @@ impl<R: Stores<Key = ()> + 'static> StreamAdminService for Streams<R> {
         &self,
         request: Request<v1::DeleteStreamRequest>,
     ) -> Result<Response<DeleteStreamResponse>, Status> {
-        let answered = self.0.delete_stream(&(), request.get_ref()).await;
+        let answered = self.0.delete_stream(request.get_ref()).await;
         (answered.map(Response::new)).map_err(|error| to_status(&error))
     }
 }
@@ -207,7 +207,7 @@ impl<R: Stores<Key = ()> + 'static> SuspensionAdminService for Suspensions<R> {
         &self,
         request: Request<ResumeSuspensionRequest>,
     ) -> Result<Response<()>, Status> {
-        let answered = self.0.resume_suspension(&(), request.get_ref()).await;
+        let answered = self.0.resume_suspension(request.get_ref()).await;
         (answered.map(Response::new)).map_err(|error| to_status(&error))
     }
 }

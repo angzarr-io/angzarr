@@ -491,6 +491,9 @@ pub use ::angzarr_embedded::markup::PageContext;
 /// `command_id`); `ResourceExhausted` means wait longer before
 /// resending (a quota or a capacity limit was hit).
 pub use ::angzarr_embedded::markup::{Failed, RetryableStatus, Unrefusable};
+/// The marker of a function that its author has not written: it warns when it is
+/// built, and fails when it is run.
+pub use ::angzarr_embedded::unwritten;
 /// Why an aggregate's `restore` refuses a snapshot: a diagnostic key
 /// and its args, never text.
 pub use ::angzarr_embedded::markup::Report;
@@ -573,6 +576,19 @@ impl ::angzarr_embedded::coded_diagnostic::Diagnostic for Bug {
         self.args.iter().map(|(name, value)| (*name, value.as_str().into())).collect()
     }
 }
+/// What a function that has the marker `unwritten!` fails with.
+impl ::angzarr_embedded::Unwritten for Bug {
+    fn unwritten(at: &'static str) -> Bug {
+        let bug = Bug::new("answer-unwritten").arg("at", at);
+        Bug { unwritten: true, ..bug }
+    }
+}
+/// What a handler asked for and cannot be read (`ctx.event::<T>()?`).
+impl ::core::convert::From<::angzarr_embedded::PayloadError> for Bug {
+    fn from(cause: ::angzarr_embedded::PayloadError) -> Bug {
+        Bug::new("event-unreadable").arg("cause", cause)
+    }
+}
 /// A command handler's bug, as it fails: `Failed::Bug`, or
 /// `Failed::RetryableBug` under its status when it is retryable.
 impl ::core::convert::From<Bug> for Failed<Unrefusable> {
@@ -642,6 +658,7 @@ impl ::angzarr_embedded::Payload for OrderCommand {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OrderRoot(::angzarr_embedded::v1::Uuid);
 impl ::angzarr_embedded::markup::AggregateRoot for OrderRoot {
+    type Event = OrderEvent;
     const AGGREGATE: &'static str = "orders";
     fn of(uuid: ::angzarr_embedded::v1::Uuid) -> Self {
         OrderRoot(uuid)
@@ -812,10 +829,8 @@ pub struct OrderClient(::angzarr_embedded::markup::Client);
 )]
 impl OrderClient {
     /// The client over `calls`: tonic's client, or the application itself.
-    pub fn new(
-        calls: impl ::angzarr_embedded::CommandHandlerCoordinatorService + 'static,
-    ) -> Self {
-        OrderClient(::angzarr_embedded::markup::Client::new(calls))
+    pub fn new(calls: impl Into<::angzarr_embedded::markup::Client>) -> Self {
+        OrderClient(calls.into())
     }
     /// The command `PlaceOrder`.
     pub fn place_order(&self, root: OrderRoot) -> PlaceOrderCall {
@@ -893,14 +908,14 @@ impl PlaceOrderCall {
     }
     /// Sends it, decided once under `id`.
     /// A field that it must have and that nobody gave is an error naming it, and
-    /// nothing is sent. An answer that has not come within `limit`, jiff's duration
-    /// or Rust's own, is a failure that says so: sending again under the same id is safe.
+    /// nothing is sent. An answer that has not come within the client's limit, 30
+    /// seconds unless it says otherwise, is a failure that says so: sending again
+    /// under the same id is safe.
     pub async fn send(
         self,
         id: impl Into<::angzarr_embedded::v1::Uuid>,
-        limit: impl Into<::angzarr_embedded::TimeLimit>,
     ) -> Result<PlaceOrderAnswer, ::angzarr_embedded::KernelError> {
-        self.send_with(::angzarr_embedded::SendOptions::new(id, limit)).await
+        self.send_with(::angzarr_embedded::SendOptions::new(id)).await
     }
     /// As `send`, with what else `options` says about the sending.
     pub async fn send_with(
@@ -1007,7 +1022,9 @@ impl ::angzarr_embedded::markup::DomainMessage for OrderPlaced {
 /// input's emits enum, exactly the events its `emits` lists (`Each` for
 /// several, `then` a step deciding more once they are applied). Each `apply_`
 /// folds an event into the state, and only assigns it; its `PageContext` says
-/// where and when the event was recorded (its sequence and `EventMeta`).
+/// where and when the event was recorded (its sequence and `EventMeta`). `fold`
+/// folds a list of its events, those that `App::read_stream` answers, from a
+/// fresh state.
 ///
 /// `snapshot` and `restore` are its snapshots, its state as its declared
 /// state's domain type, which angzarr-embedded stores as that type's wire type
@@ -1021,6 +1038,14 @@ pub trait Order: Sized + ::core::default::Default + ::core::clone::Clone + ::cor
     ) -> Result<PlaceOrderEmits<Self>, Failed<OrderRefused>>;
 
     fn apply_order_placed(state: &mut Self, event: &OrderPlaced, page: &PageContext<'_>);
+
+    fn apply(state: &mut Self, event: &OrderEvent, page: &PageContext<'_>) {
+        match event { OrderEvent::OrderPlaced(event) => Self::apply_order_placed(state, event, page), }
+    }
+
+    fn fold(events: &[:: angzarr_embedded::Envelope<OrderEvent>]) -> Self {
+        :: angzarr_embedded::markup::fold(events, Self::apply)
+    }
 
     fn snapshot(&self) -> Option<OrderState>;
 

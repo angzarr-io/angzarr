@@ -22,7 +22,9 @@ fn dispatch_type(kind: ComponentKind) -> &'static str {
         ComponentKind::Aggregate => "AggregateDispatch",
         ComponentKind::Projector => "ProjectorDispatch",
         ComponentKind::Policy => "PolicyDispatch",
-        ComponentKind::Reactor => unreachable!("no code is generated for a reactor"),
+        ComponentKind::Reactor | ComponentKind::Ingester => {
+            unreachable!("no code is generated for a reactor or an ingester")
+        }
     }
 }
 
@@ -42,7 +44,9 @@ fn dispatch_doc(unit: &Unit, package: &str, logic: &str) -> String {
              ``Refused``, a fact's list of events into the events it records, a fold's \
              next state into the state."
             .to_string(),
-        ComponentKind::Reactor => unreachable!("no code is generated for a reactor"),
+        ComponentKind::Reactor | ComponentKind::Ingester => {
+            unreachable!("no code is generated for a reactor or an ingester")
+        }
         ComponentKind::Policy => format!(
             "and converts what it returns back: each output, with its destination \
              root, into a command or a fact, in the arm its destination declares (a \
@@ -150,10 +154,14 @@ pub(super) fn dispatch(app: &PythonApp, unit: &Unit) -> String {
         out.push_str(&converter_pair(m));
     }
     let returns = format!("_az.{}", dispatch_type(unit.kind()));
+    let mut params = vec![format!("logic: {logic}")];
+    if named(unit.kind()) {
+        params.push(format!("name: str = \"{}\"", unit.name));
+    }
     let new = head(
         0,
         &format!("def new_{stem}_dispatch"),
-        &[format!("logic: {logic}")],
+        &params,
         &returns,
         "",
     );
@@ -161,10 +169,18 @@ pub(super) fn dispatch(app: &PythonApp, unit: &Unit) -> String {
         ComponentKind::Aggregate => aggregate_dispatch(unit, &new),
         ComponentKind::Projector => projector_dispatch(unit, &new),
         ComponentKind::Policy => policy_dispatch(unit, &new),
-        ComponentKind::Reactor => unreachable!("no code is generated for a reactor"),
+        ComponentKind::Reactor | ComponentKind::Ingester => {
+            unreachable!("no code is generated for a reactor or an ingester")
+        }
     });
     out.push_str("    return dispatch\n");
     out
+}
+
+/// Whether a component of `kind` may be served under another name than it declares,
+/// so several times. An aggregate may not: its name is where its streams are.
+pub(super) fn named(kind: ComponentKind) -> bool {
+    kind != ComponentKind::Aggregate
 }
 
 /// The registration of the handler `_<method>` with `registrar`, for
@@ -393,7 +409,7 @@ fn policy_dispatch(unit: &Unit, new: &str) -> String {
     out.push_str(&call(
         4,
         "dispatch = _az.PolicyDispatch",
-        &format!("\"{}\", \"{}\"", unit.name, unit.first_target),
+        &format!("name, \"{}\"", unit.first_target),
     ));
     let sends: Vec<String> = component.sends.iter().map(|s| format!("{s:?}")).collect();
     out.push_str(&call(4, "dispatch.sending", &sends.join(", ")));
@@ -448,7 +464,7 @@ fn projector_dispatch(unit: &Unit, new: &str) -> String {
     out.push_str(&call(
         4,
         "dispatch = _az.ProjectorDispatch",
-        &format!("\"{}\", {class}", unit.name),
+        &format!("name, {class}"),
     ));
     let sources: Vec<String> = unit.sources.iter().map(|s| format!("{s:?}")).collect();
     out.push_str(&call(4, "dispatch.for_aggregates", &sources.join(", ")));

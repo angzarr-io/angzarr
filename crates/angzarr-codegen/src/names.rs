@@ -17,6 +17,7 @@ pub enum NameKind {
     Policy,
     Projector,
     Reactor,
+    Ingester,
 }
 
 /// Lower-case ASCII letters, digits and `-`, starting with a letter.

@@ -580,7 +580,9 @@ fn test_an_aggregates_adapter_and_scaffold_name_its_interface() {
 
 /// The interface of an aggregate declaring its state ends with its snapshots
 /// over that state's domain type, `snapshot` and `restore`, both required
-/// (decision 14.170).
+/// (decision 14.170). Before them stands what no author writes: `apply`, any of its
+/// events folded, and `fold`, a list of them, so that a stream that was read is
+/// folded by the aggregate's own folds, and nobody writes them a second time.
 #[test]
 fn test_an_interface_requires_snapshots_of_its_declared_state() {
     let order = layer("shapes.order.v1");
@@ -596,6 +598,18 @@ fn test_an_interface_requires_snapshots_of_its_declared_state() {
                 "fnapply_order_placed(state:&mutSelf,event:&OrderPlaced,page:&PageContext<'_>)"
                     .to_string(),
                 None
+            ),
+            (
+                "fnapply(state:&mutSelf,event:&OrderEvent,page:&PageContext<'_>)".to_string(),
+                Some(
+                    "{matchevent{OrderEvent::OrderPlaced(event)=>\
+                     Self::apply_order_placed(state,event,page),}}"
+                        .to_string()
+                )
+            ),
+            (
+                "fnfold(events:&[::angzarr_embedded::Envelope<OrderEvent>])->Self".to_string(),
+                Some("{::angzarr_embedded::markup::fold(events,Self::apply)}".to_string())
             ),
             ("fnsnapshot(&self)->Option<OrderState>".to_string(), None),
             (
@@ -754,14 +768,6 @@ fn test_the_scaffold_takes_snapshots_of_a_declared_state() {
         "{}",
         order.source
     );
-    assert!(
-        order.source.contains(
-            "//! `--missing` adds the required methods it lacks, each `todo!()` but\n\
-             //! `snapshot` and `restore`, which take snapshots of `state`.\n"
-        ),
-        "{}",
-        order.source
-    );
     let catalog = files
         .iter()
         .find(|f| f.path == "default_catalog.rs")
@@ -774,14 +780,11 @@ fn test_the_scaffold_takes_snapshots_of_a_declared_state() {
     assert!(!catalog.source.contains("fn restore"), "{}", catalog.source);
 }
 
-/// `source` without its snapshot methods and their note: what an
+/// `source` without its snapshot methods: what an
 /// implementation written before they were required is.
 fn without_snapshots(source: &str) -> String {
     let start = source.find("\n    fn snapshot(").expect("a snapshot");
-    format!("{}}}\n", &source[..start]).replace(
-        " each `todo!()` but\n//! `snapshot` and `restore`, which take snapshots of `state`.",
-        " each `todo!()`.",
-    )
+    format!("{}}}\n", &source[..start])
 }
 
 /// A declared state whose domain type has no `Default` is held as its wire
@@ -814,13 +817,6 @@ fn test_a_wire_held_state_is_scaffolded_with_todo_snapshots() {
         "{}",
         gauge.source
     );
-    assert!(
-        gauge
-            .source
-            .contains("//! `--missing` adds the required methods it lacks, each `todo!()`.\n"),
-        "{}",
-        gauge.source
-    );
     let reading = files
         .iter()
         .find(|f| f.path == "default_reading.rs")
@@ -847,13 +843,7 @@ fn test_complete_adds_the_required_snapshot_methods() {
     let fresh = default_order(&files);
     let mine = without_snapshots(&fresh.source);
     let completed = complete(fresh, &mine, Existing::Complete).unwrap();
-    assert_eq!(
-        completed.completed.as_deref().map(|c| c.replace(
-            " each `todo!()`.",
-            " each `todo!()` but\n//! `snapshot` and `restore`, which take snapshots of `state`."
-        )),
-        Some(fresh.source.clone()),
-    );
+    assert_eq!(completed.completed, Some(fresh.source.clone()),);
     assert_eq!(completed.notes, Notes::default());
     let kept = complete(fresh, &mine, Existing::Keep).unwrap();
     assert_eq!(kept.completed, None);
@@ -902,7 +892,7 @@ fn test_each_packages_layer_is_its_golden_file() {
 
 /// Components in two packages, each package's layer at its own path: each
 /// package's adapters are a module of their own reading that package's
-/// layer, re-exported as `adapters::<Component>` (what `register()`
+/// layer, re-exported as `adapters::<Component>` (what `Components`
 /// names). Whether it compiles is angzarr-build's `tests/local`
 /// anchors-app.
 #[test]

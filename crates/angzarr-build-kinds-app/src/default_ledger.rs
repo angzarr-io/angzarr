@@ -1,6 +1,7 @@
 //! DefaultLedger: the first implementation of `Ledger`, the generated domain layer's
 //! interface, written once by `angzarr scaffold rust` and yours from then on:
-//! `--missing` adds the required methods it lacks, each `todo!()`.
+//! `--missing` adds the functions it lacks. One that is not written yet warns when
+//! it is built, and fails when it is run.
 
 use crate::domain::*;
 

@@ -329,7 +329,8 @@ async fn an_answer_to_an_event_deleted_meanwhile_is_sent_and_nothing_of_it_saved
 }
 
 /// Why (C-2298, rulings 465 and 515): only the handler knows what a refusal
-/// means, a reactor's act outside among it. Its fact for the deleted stream
+/// means, a reactor's act outside among it. It learns that the event was deleted,
+/// and nothing that it held. Its fact for the deleted stream
 /// records nothing and is no failure: a letter could never be handled. But what
 /// it was to undo stands, so an operator is alerted.
 #[tokio::test(start_paused = true)]
@@ -340,7 +341,9 @@ async fn a_refusal_is_told_though_the_events_stream_was_deleted_meanwhile() {
         let told = Arc::new(Mutex::new(0));
         let count = Arc::clone(&told);
         let made = move |rule: Rule| {
-            rule.refused(move |_| {
+            rule.refused(move |refused| {
+                let trigger = refused.trigger.as_ref().expect("its event");
+                assert!(tombstone::is(&trigger.pages[0]), "{trigger:?}");
                 *count.lock().unwrap() += 1;
                 noted(98)
             })

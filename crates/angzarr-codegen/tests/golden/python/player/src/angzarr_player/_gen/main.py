@@ -21,19 +21,15 @@ from .io.angzarr.examples.v1.player_aggregate_angzarr import (
 from .logic import PlayerAggregate
 
 
-def register(host: ComponentHost, player_aggregate: PlayerAggregate) -> ComponentHost:
-    """The PlayerAggregate on ``host``, over the logic given."""
-    return host.add_aggregate(
+def host(*, player_aggregate: PlayerAggregate) -> ComponentHost:
+    """The PlayerAggregate over the logic given, on a host that
+    reports ``_version`` as its rules_version."""
+    return ComponentHost(rules_version=__version__).add_aggregate(
         new_player_aggregate_dispatch(player_aggregate), DESCRIPTOR
     )
 
 
-def host(player_aggregate: PlayerAggregate) -> ComponentHost:
-    """The child's host, reporting ``_version`` as its rules_version."""
-    return register(ComponentHost(rules_version=__version__), player_aggregate)
-
-
-def run(player_aggregate: PlayerAggregate) -> None:
+def run(*, player_aggregate: PlayerAggregate) -> None:
     """Serves the logic as the child: what ``__main__.py`` calls."""
     configure_logging()
-    run_child(host(player_aggregate))
+    run_child(host(player_aggregate=player_aggregate))

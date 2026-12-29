@@ -394,17 +394,13 @@ fn a_second_field_in_keeps_is_refused_whatever_its_type() {
     }
 }
 
-/// An ingester is a kind of the spec's that this generator writes nothing
-/// for: one in a file that is only imported is another generation's affair,
-/// and must not stop this one.
+/// Why: a crate that imports a file with an ingester's marker would generate the
+/// ingester a second time.
 #[test]
-fn an_ingester_in_a_file_not_generated_is_passed_over() {
+fn an_ingester_of_a_file_that_is_only_imported_is_another_generations() {
     let mut p = orders();
     p.message("feed.Rates").component = Some(component("INGESTER", "rates"));
-    assert!(matches!(
-        describe(&p),
-        Err(CodegenError::Markup(MarkupError::UnsupportedKind { component, .. })) if component == "feed.Rates"
-    ));
+    assert_eq!(describe(&p), Ok(2));
     p.elsewhere.insert("feed.markers".to_string());
     assert_eq!(describe(&p), Ok(1));
     assert_eq!(lint(&p), Ok(vec![]));
@@ -412,8 +408,8 @@ fn an_ingester_in_a_file_not_generated_is_passed_over() {
 
 /// A fact that its own package's aggregate takes is that aggregate's, not one
 /// that any may take (component-options.md section 7): another aggregate that
-/// takes it too records none of its own events by it, and its layer gives a
-/// sender no second way to address it.
+/// takes it too says which events it records for it, as for any fact of another
+/// package, and its layer gives a sender no second way to address it.
 #[test]
 fn a_fact_taken_at_home_is_not_shared_by_another_taker() {
     let mut p = orders();
@@ -426,6 +422,13 @@ fn a_fact_taken_at_home_is_not_shared_by_another_taker() {
         let taker = p.message(taker).component.as_mut().unwrap();
         taker.takes.push("order.Note".to_string());
     }
+    let undeclared = MarkupError::FactEventsUndeclared {
+        message: "wallet.Aggregate".to_string(),
+        type_name: "order.Note".to_string(),
+    };
+    assert_eq!(describe(&p), Err(CodegenError::Markup(undeclared)));
+    let wallet = p.message("wallet.Aggregate").component.as_mut().unwrap();
+    wallet.fact_events = vec![("Note".to_string(), Vec::new())];
     let (set, names) = set(&p);
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
     let described = descriptors(&set, &names, VERSION).unwrap();

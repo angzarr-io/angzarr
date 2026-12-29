@@ -20,6 +20,17 @@ pub enum MarkupError {
     /// neither a command nor a fact, or a command that another aggregate
     /// takes; in Keeps, a second field.
     Misplaced { message: String, type_name: String },
+    /// An aggregate (`message`, its declaration) that takes two facts of other
+    /// packages, `first` and `second`, whose name is the same: it says by that name
+    /// alone which events it records for a fact.
+    FactsOfOneName {
+        message: String,
+        first: String,
+        second: String,
+    },
+    /// An aggregate (`message`, its declaration) that takes a fact of another
+    /// package (`type_name`) and does not say which events it records for it.
+    FactEventsUndeclared { message: String, type_name: String },
     /// A `(root)` field no root can be derived from: neither a `string`
     /// nor an `io.angzarr.v1.UUID`, or repeated, a map or a oneof member
     /// (decision 14.150).
@@ -77,7 +88,8 @@ pub enum MarkupError {
     /// A message carrying both `(command)` and `(fact)` (C-0865).
     CommandAndFact { message: String },
     /// An entry of a policy's or a reactor's Sends that is no command or fact
-    /// of an aggregate, no fact that any may take and no delete (C-1043).
+    /// of an aggregate, no fact that any may take and no delete (C-1043); or of an
+    /// ingester's, that is no fact (C-1301).
     SendsNotInput { component: String, sends: String },
     /// An event's CommutesWith naming no event of the same aggregate
     /// (C-1049).
@@ -113,6 +125,7 @@ impl MarkupError {
         use MarkupError as E;
         Some(match self {
             E::Misplaced { .. } => K::TypeReferenceUnresolved,
+            E::FactEventsUndeclared { .. } => K::FactEventsUndeclared,
             E::RootFieldType { .. } | E::RootOnNonInput { .. } | E::TwoRootFields { .. } => {
                 K::RootFieldUnusable
             }
@@ -127,7 +140,10 @@ impl MarkupError {
             E::SendsNotInput { .. } => K::SendsNotInput,
             E::DuplicateName { .. } => K::DuplicateComponent,
             E::CommutingNotOwn { .. } => K::CommutingNotOwnEvent,
-            E::AggregateName { .. } | E::IdPartOnNonFact { .. } | E::IdPartFieldType { .. } => {
+            E::AggregateName { .. }
+            | E::FactsOfOneName { .. }
+            | E::IdPartOnNonFact { .. }
+            | E::IdPartFieldType { .. } => {
                 return None;
             }
         })
@@ -138,6 +154,7 @@ impl Diagnostic for MarkupError {
     fn code(&self) -> &'static str {
         match self {
             MarkupError::AggregateName { .. } => code!("aggregate-name"),
+            MarkupError::FactsOfOneName { .. } => code!("facts-of-one-name"),
             MarkupError::IdPartOnNonFact { .. } => code!("id-part-on-non-fact"),
             MarkupError::IdPartFieldType { .. } => code!("id-part-field-type"),
             _ => self.key().map_or("", |key| key.as_str_name()),
@@ -151,6 +168,11 @@ impl Diagnostic for MarkupError {
                 component,
                 aggregate,
             } => texts![component, aggregate],
+            MarkupError::FactsOfOneName {
+                message,
+                first,
+                second,
+            } => texts![message, first, second],
             MarkupError::IdPartOnNonFact { message, field }
             | MarkupError::IdPartFieldType { message, field } => texts![message, field],
             _ => (self.key().map_or(&[][..], |key| key.args()).iter())
@@ -166,7 +188,13 @@ impl MarkupError {
     fn values(&self) -> Vec<&String> {
         use MarkupError as E;
         match self {
-            E::Misplaced { message, type_name } => vec![message, type_name],
+            E::FactsOfOneName {
+                message,
+                first,
+                second,
+            } => vec![message, first, second],
+            E::Misplaced { message, type_name }
+            | E::FactEventsUndeclared { message, type_name } => vec![message, type_name],
             E::RootFieldType { message, field }
             | E::RootOnNonInput { message, field }
             | E::IdPartOnNonFact { message, field }
@@ -264,6 +292,15 @@ fn message_samples() -> Vec<MarkupError> {
     use MarkupError as E;
     vec![
         E::Misplaced {
+            message: text("message"),
+            type_name: text("type_name"),
+        },
+        E::FactsOfOneName {
+            message: text("message"),
+            first: text("first"),
+            second: text("second"),
+        },
+        E::FactEventsUndeclared {
             message: text("message"),
             type_name: text("type_name"),
         },

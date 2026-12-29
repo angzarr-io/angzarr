@@ -16,7 +16,7 @@ use std::sync::Arc;
 
 use crate::toys::{
     account, at, command, command_id, cover, instant, registry, registry_with_upcasters, root,
-    Account, AccountCmd, Edit, Ledger, Shelf,
+    Account, AccountCmd, AccountEvent, Edit, Ledger, Shelf,
 };
 use crate::Payload;
 
@@ -78,6 +78,27 @@ fn replay_folds_each_event_and_keeps_the_version_that_decided_it() {
     assert!(stream.find_command(&command_id(9)).is_empty());
     let (c, events, state) = stream.into_parts();
     assert_eq!((c, events.len(), state.cents), (cover("account", 1), 3, 89));
+}
+
+/// Why: an author who shows a history folds it as the kernel does. Folded backwards, or
+/// with nothing told of when an event was recorded, a state would differ from the one
+/// that decided.
+#[test]
+fn a_fold_hands_each_event_in_order_with_its_place_and_its_metadata() {
+    let stream = replay(&log()).unwrap();
+    let folded = crate::markup::fold(
+        stream.events(),
+        |seen: &mut Vec<_>, event: &AccountEvent, page| {
+            seen.push((event.clone(), page.sequence.sequence, page.meta.cloned()));
+        },
+    );
+    let given = |event, at: u64, rules| (event, at, Some(meta(at, rules)));
+    let expected = [
+        given(AccountEvent::Opened, 0, "v2"),
+        given(AccountEvent::Deposited(100), 1, "v2"),
+        given(AccountEvent::Withdrew(10), 2, "v1"),
+    ];
+    assert_eq!(folded, expected);
 }
 
 /// A tombstone (a purge's) puts the state back to the default before the

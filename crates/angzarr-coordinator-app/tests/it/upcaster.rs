@@ -7,13 +7,13 @@ use std::time::Duration;
 
 use angzarr_component_serve_app::domain::shop::v1::OrderPlaced;
 use angzarr_component_serve_app::wire::shop::v0::OrderPlaced as OldOrderPlaced;
-use angzarr_component_serve_app::{default_order::DefaultOrder, register_order};
+use angzarr_component_serve_app::{adapters, default_order::DefaultOrder};
 use angzarr_embedded::angzarr_router::Deadline;
 use angzarr_embedded::angzarr_router::cpb::{self, CommandHandlerService, handle_response::Answer};
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::markup::decode_message;
 use angzarr_embedded::v1::{RuntimeCondition, component_descriptor::Kind};
-use angzarr_embedded::{BoxFuture, Logic, Misconfigured, Registry, pack};
+use angzarr_embedded::{BoxFuture, Logic, Misconfigured, Register as _, Registry, pack};
 use angzarr_store_postgres::sqlx::{self, Connection as _, PgConnection};
 
 use crate::callers::{id, of_long_ago, says};
@@ -45,14 +45,14 @@ fn alerts(lines: &Lines, reason: &str) -> usize {
     lines.all().iter().filter(is_one).count()
 }
 
-/// C-2510, and what an outage of the upcaster is: the order's coordinator is ready without
+/// C-2525, and what an outage of the upcaster is: the order's coordinator is ready without
 /// it, and says that it is away. An order of today goes on; the old one waits, and goes on
 /// once the upcaster is there, with no restart. So again when it was killed.
 ///
 /// Why: Kubernetes starts the two in no promised moment and restarts each by itself. Were
 /// all orders refused meanwhile, a fault in a program that few of them need would close
 /// the shop.
-// @spec C-2510
+// @spec C-2525
 #[tokio::test(flavor = "multi_thread")]
 async fn only_an_old_order_waits_for_the_upcaster() {
     let mut world = World::open("upcaster", Broker::nats()).await;
@@ -95,14 +95,14 @@ async fn only_an_old_order_waits_for_the_upcaster() {
     world.close().await;
 }
 
-/// C-2511: whatever is at the address of the other is refused with one alert that says
+/// C-2526: whatever is at the address of the other is refused with one alert that says
 /// why. An upcaster in the place of the order's own program: the coordinator is not ready.
 /// That program in the place of the upcaster: it is.
 ///
 /// Why: both are addresses in one pod, and a deployment can mix them up. The coordinator
 /// would else send orders to a program that decides nothing, or old events to one that
 /// does not know them.
-// @spec C-2511
+// @spec C-2526
 #[tokio::test(flavor = "multi_thread")]
 async fn a_program_in_the_others_place_is_refused() {
     let mut world = World::open("misplaced", Broker::nats()).await;
@@ -167,7 +167,7 @@ impl CommandHandlerService for OfThen {
 fn of_then(registry: &mut Registry) -> Result<(), Misconfigured> {
     const OLD: &str = "shop.v0.OrderPlaced";
     let mut usual = Registry::new();
-    register_order(&mut usual, DefaultOrder::default)?;
+    adapters::Order(DefaultOrder).register(&mut usual)?;
     let mut descriptor = usual.descriptors()[0].clone();
     let Some(Kind::Aggregate(order)) = &mut descriptor.kind else {
         panic!("an aggregate");

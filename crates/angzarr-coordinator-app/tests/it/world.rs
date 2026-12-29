@@ -8,7 +8,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use angzarr_component_serve::Component;
-use angzarr_embedded::{Misconfigured, Registry};
+use angzarr_embedded::Register;
 use angzarr_store_postgres::sqlx::{self, Connection as _, PgConnection};
 use test_dir::TestDir;
 
@@ -327,11 +327,7 @@ impl World {
 
     /// `component`'s business process gone, and in its place, at its socket, what
     /// `register` registers, in this process.
-    pub fn stand_in(
-        &mut self,
-        component: &str,
-        register: impl FnOnce(&mut Registry) -> Result<(), Misconfigured>,
-    ) {
+    pub fn stand_in(&mut self, component: &str, register: impl Register) {
         self.pairs.get_mut(component).expect("it runs").process = None;
         let served = Component::registered(register).expect("one component");
         let served = served.serve(Some(self.socket(component).into()), std::future::pending());

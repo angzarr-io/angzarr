@@ -12,7 +12,7 @@ from .default_player_aggregate import DefaultPlayerAggregate
 
 
 def main() -> None:
-    run(DefaultPlayerAggregate())
+    run(player_aggregate=DefaultPlayerAggregate())
 
 
 if __name__ == "__main__":

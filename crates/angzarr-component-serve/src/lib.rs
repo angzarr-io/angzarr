@@ -5,19 +5,22 @@
 //!
 //! ```no_run
 //! use angzarr_component_serve::{Component, ServeError, terminated};
-//! # fn register(_: &mut angzarr_embedded::Registry) -> Result<(), angzarr_embedded::Misconfigured> { Ok(()) }
+//! # mod adapters { pub fn Order(_: super::DefaultOrder) -> fn(&mut angzarr_embedded::Registry) -> Result<(), angzarr_embedded::Misconfigured> { |_| Ok(()) } }
+//! # struct DefaultOrder;
 //!
 //! #[tokio::main]
 //! async fn main() -> Result<(), ServeError> {
 //!     let at = std::env::var_os("ANGZARR_SOCKET");
-//!     Component::registered(register)?.serve(at, terminated()?).await
+//!     let order = Component::registered(adapters::Order(DefaultOrder))?;
+//!     order.serve(at, terminated()?).await
 //! }
 //! ```
 //!
-//! `register` is the crate's generated one, or for one of several components its
-//! own `register_<component>`. A component's upcaster, which brings what is stored in an
-//! old form to its present one, is a program of its own beside it, served in the same
-//! way by a `main` that begins with [`Component::upcaster`]. Served are `ComponentService`, which answers
+//! `adapters::Order` is the generated adapter of the component, over what its author
+//! wrote. Of a crate with one component, its `Components` serve as well. A component's
+//! upcaster, which brings what is stored in an old form to its present one, is a program
+//! of its own beside it, served in the same way by a `main` that begins with
+//! [`Component::upcaster`]. Served are `ComponentService`, which answers
 //! `Describe` with the generated descriptor unchanged (C-0565), the service of its
 //! kind, and gRPC health. The program knows no store, no bus and no other
 //! component, and keeps nothing between two calls.
@@ -41,7 +44,7 @@ use angzarr_coordinator_grpc::{Listener, Server};
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::angzarr_router::{Deadline, cpb};
 use angzarr_embedded::v1::ComponentDescriptor;
-use angzarr_embedded::{BoxFuture, Logic, Misconfigured, Registry, TimeLimit, Upcaster};
+use angzarr_embedded::{BoxFuture, Logic, Register, Registry, TimeLimit, Upcaster};
 use angzarr_embedded_host::{TokioSpawn, TokioTime};
 use angzarr_proto_component::v1::command_handler_service_server::CommandHandlerServiceServer;
 use angzarr_proto_component::v1::component_service_server::ComponentServiceServer;
@@ -78,19 +81,17 @@ pub struct Component {
 }
 
 impl Component {
-    /// The component that `register` registers: the crate's generated
-    /// `register`, or one component's own.
+    /// The one component that `component` is: its generated adapter over what its
+    /// author wrote, or the `Components` of a crate that has one.
     ///
     /// # Errors
     ///
     /// What the registry refuses it for ([`ServeError::Refused`]); none, several,
     /// an ingester, or an aggregate with an upcaster
     /// ([`ServeError::NotOneComponent`]).
-    pub fn registered(
-        register: impl FnOnce(&mut Registry) -> Result<(), Misconfigured>,
-    ) -> Result<Component, ServeError> {
+    pub fn registered(component: impl Register) -> Result<Component, ServeError> {
         let mut registry = Registry::new();
-        register(&mut registry).map_err(ServeError::Refused)?;
+        (component.register(&mut registry)).map_err(ServeError::Refused)?;
         match (registry.descriptors(), registry.logic()) {
             ([descriptor], Some(logic)) => Ok(Component {
                 descriptor: descriptor.clone(),

@@ -104,7 +104,8 @@ fn test_a_policys_interface_adapter_and_registration_agree_on_its_layer() {
     );
     let register = squash(&register_with(&set, SPLIT, &[], "1.0.0", SPLIT_DOMAIN).unwrap());
     assert!(
-        register.contains("pubfnregister_route_policy<I:crate::domain::depot::RoutePolicy>"),
+        register
+            .contains("impl<I:crate::domain::depot::RoutePolicy>::angzarr_embedded::Registerfor"),
         "{register}"
     );
     let scaffold =
@@ -223,6 +224,102 @@ fn test_a_command_or_fact_outside_its_aggregates_package_is_refused() {
             })
         );
     }
+}
+
+/// Facts of two packages that no aggregate of theirs takes, each package `Ring` of
+/// its own.
+fn ringing(package: &str) -> String {
+    format!(
+        r#"syntax = "proto3"; package {package}.v1;
+import "io/angzarr/v1/options.proto";
+message Ring {{ option (io.angzarr.v1.fact) = {{}}; }}
+"#
+    )
+}
+
+/// What the generator makes of a bell that takes the `Ring` of `packages` and has
+/// `declared` in its declaration.
+fn bell(packages: &[&str], declared: &str) -> Result<(), CodegenError> {
+    let takes: String = (packages.iter().enumerate())
+        .map(|(at, package)| format!("{package}.v1.Ring f{0} = {0}; ", at + 1))
+        .collect();
+    let bell = format!(
+        r#"syntax = "proto3"; package bell.v1;
+import "io/angzarr/v1/options.proto"; import "bells/v1/a.proto"; import "chimes/v1/a.proto";
+message Bell {{
+  option (io.angzarr.v1.component) = {{component_name: "bell" aggregate: {{aggregate: "bell"}}}};
+  message Takes {{ {takes} }}
+  {declared}
+}}
+message Rung {{}}
+message Toll {{ option (io.angzarr.v1.command) = {{}}; message Emits {{ Rung rung = 1; }} }}
+message Tolled {{ option (io.angzarr.v1.fact) = {{}}; message Emits {{ Rung rung = 1; }} }}
+"#
+    );
+    let files = ["bell/v1/bell.proto"];
+    let (bells, chimes) = (ringing("bells"), ringing("chimes"));
+    let sources = [
+        ("bells/v1/a.proto", bells.as_str()),
+        ("chimes/v1/a.proto", &chimes),
+        (files[0], &bell),
+    ];
+    let set = common::descriptors_of(&sources, &files);
+    angzarr_codegen::warnings(&set, &files).map(drop)
+}
+
+/// The refusal of the bell that names `type_name`.
+fn misplaced(message: &str, type_name: &str) -> CodegenError {
+    CodegenError::Markup(MarkupError::Misplaced {
+        message: message.to_string(),
+        type_name: type_name.to_string(),
+    })
+}
+
+/// Why: the nested message names a fact by its name alone, so of two facts of one
+/// name nobody could tell which is meant, and one would have the other's events.
+#[test]
+fn test_two_facts_of_one_name_in_one_aggregate_are_refused() {
+    let declared = "message Ring { message Emits { Rung rung = 1; } }";
+    bell(&["bells"], declared).expect("one of them alone");
+    let refused = MarkupError::FactsOfOneName {
+        message: "bell.v1.Bell".to_string(),
+        first: "bells.v1.Ring".to_string(),
+        second: "chimes.v1.Ring".to_string(),
+    };
+    let refused = CodegenError::Markup(refused);
+    assert_eq!(bell(&["bells", "chimes"], declared).unwrap_err(), refused);
+}
+
+/// Why: a command listed where an event belongs is the mistake of who lists it. The
+/// refusal names the declaration that holds it, and not the command, which is right.
+#[test]
+fn test_a_command_among_the_events_of_a_fact_is_the_facts_mistake() {
+    let toll = "message Ring { message Emits { Toll toll = 1; } }";
+    assert_eq!(
+        bell(&["bells"], toll).unwrap_err(),
+        misplaced("bell.v1.Bell.Ring", "bell.v1.Toll")
+    );
+    let tolled = "message Ring { message Emits { Tolled tolled = 1; } }";
+    assert_eq!(
+        bell(&["bells"], tolled).unwrap_err(),
+        misplaced("bell.v1.Bell.Ring", "bell.v1.Tolled")
+    );
+}
+
+/// Why: a misspelled `Emits` would read as nothing said, or be passed over beside a
+/// right one; and a message with no Emits at all says nothing of the events.
+#[test]
+fn test_the_events_of_a_shared_fact_are_said_by_emits_alone() {
+    let stray = "message Ring { message Emit { Rung rung = 1; } }";
+    assert_eq!(
+        bell(&["bells"], stray).unwrap_err(),
+        misplaced("bell.v1.Bell.Ring", "bell.v1.Bell.Ring.Emit")
+    );
+    let undeclared = CodegenError::Markup(MarkupError::FactEventsUndeclared {
+        message: "bell.v1.Bell".to_string(),
+        type_name: "bells.v1.Ring".to_string(),
+    });
+    assert_eq!(bell(&["bells"], "message Ring {}").unwrap_err(), undeclared);
 }
 
 /// The words of a package of types alone, which a seat's commands, refusals

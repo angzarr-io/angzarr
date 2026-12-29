@@ -4,11 +4,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::SocketAddr;
 
+use angzarr_component_serve_app::adapters;
 use angzarr_component_serve_app::default_receipts::DefaultReceipts;
 use angzarr_component_serve_app::printer::Printer;
-use angzarr_component_serve_app::register_receipts;
 use angzarr_embedded::v1::component_descriptor::Kind;
-use angzarr_embedded::{Logic, Misconfigured, Registry, Time as _};
+use angzarr_embedded::{Logic, Misconfigured, Register as _, Registry, Time as _};
 use angzarr_embedded_host::TokioTime;
 
 use crate::ports::free;
@@ -144,7 +144,7 @@ async fn a_receipt_is_printed_once_over_rabbitmq() {
 fn idempotent(registry: &mut Registry, printer: &Print) -> Result<(), Misconfigured> {
     let mut usual = Registry::new();
     let printer = Printer::at(printer.at.to_string());
-    register_receipts(&mut usual, DefaultReceipts { printer })?;
+    adapters::Receipts(DefaultReceipts { printer }).register(&mut usual)?;
     let mut descriptor = usual.descriptors()[0].clone();
     let Some(Kind::Reactor(reactor)) = &mut descriptor.kind else {
         panic!("a reactor");
@@ -173,7 +173,9 @@ async fn a_reactor_that_is_idempotent_from_now_on_has_its_coordinator_start_anew
 
     let lines = Lines::default();
     world.restart_coordinator(RECEIPTS, &lines).await;
-    world.stand_in(RECEIPTS, |registry| idempotent(registry, &printer));
+    world.stand_in(RECEIPTS, |registry: &mut Registry| {
+        idempotent(registry, &printer)
+    });
     assert_eq!(world.ended(RECEIPTS).await.code(), Some(1));
     let said = async || (lines.all().into_iter()).find(|said| said.starts_with("angzarr-c"));
     let said = until("it says why", said).await;

@@ -77,15 +77,7 @@ pub mod adapters {
                 event: &CatalogEvent,
                 page: &::angzarr_embedded::markup::PageContext<'_>,
             ) {
-                match event {
-                    CatalogEvent::ItemListed(event) => {
-                        crate::domain::catalog::Catalog::apply_item_listed(
-                            &mut state.0,
-                            event,
-                            page,
-                        )
-                    }
-                }
+                crate::domain::catalog::Catalog::apply(&mut state.0, event, page)
             }
         }
         impl<I: crate::domain::catalog::Catalog> ::angzarr_embedded::markup::Routed
@@ -184,15 +176,7 @@ pub mod adapters {
                 event: &OrderEvent,
                 page: &::angzarr_embedded::markup::PageContext<'_>,
             ) {
-                match event {
-                    OrderEvent::OrderPlaced(event) => {
-                        crate::domain::order::Order::apply_order_placed(
-                            &mut state.0,
-                            event,
-                            page,
-                        )
-                    }
-                }
+                crate::domain::order::Order::apply(&mut state.0, event, page)
             }
         }
         impl<I: crate::domain::order::Order> ::angzarr_embedded::markup::Routed

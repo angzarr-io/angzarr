@@ -28,7 +28,7 @@ use crate::common::{
     screaming, wire_name,
 };
 use crate::error::ProtoError;
-use crate::model::{COVER, Component, DURATION, Package, SEQUENCE, TIMESTAMP, UUID};
+use crate::model::{COVER, Component, ComponentKind, DURATION, Package, SEQUENCE, TIMESTAMP, UUID};
 use crate::scaffold::Home;
 
 mod client;
@@ -125,7 +125,7 @@ pub(crate) fn markup_package(package: &Package, name: &str, paths: &Paths) -> St
         items.extend(handler_context());
     }
     items.extend(window_reexports(package));
-    items.extend(reactor_reexports(package.components.iter()));
+    items.extend(reexports_of(package.components.iter()));
     for fact in &package.shared_facts {
         items.extend(crate::decided::shared_fact(fact));
     }
@@ -148,7 +148,7 @@ pub(crate) fn markup_package(package: &Package, name: &str, paths: &Paths) -> St
     for component in package
         .components
         .iter()
-        .filter(|c| c.kind == crate::model::ComponentKind::Aggregate && c.events.is_empty())
+        .filter(|c| c.kind == ComponentKind::Aggregate && c.events.is_empty())
     {
         items.extend(no_events_message(component, wire));
     }
@@ -164,7 +164,7 @@ pub(crate) fn markup_package(package: &Package, name: &str, paths: &Paths) -> St
 /// What the layer declares of `component`, an aggregate, for its handlers and its
 /// adapter; nothing of any other, which decides nothing.
 fn payloads(component: &crate::model::Component) -> TokenStream {
-    if component.kind != crate::model::ComponentKind::Aggregate {
+    if component.kind != ComponentKind::Aggregate {
         return quote!();
     }
     let commands: Vec<MessageDescriptor> = component
@@ -335,19 +335,18 @@ pub(crate) fn one_item_of_each_name(package: &Package) -> Result<(), ProtoError>
         let source = syn::parse_str(source).expect("the emitter writes valid Rust");
         items.extend(declared(source).map(|name| (component.clone(), name)));
     }
-    let read: Vec<String> = declared_in(reactor_reexports(package.components.iter())).collect();
+    let read: Vec<(&Component, String)> = (NAMING_MORE.into_iter())
+        .filter_map(|kind| package.components.iter().find(|c| c.kind == kind))
+        .flat_map(|c| declared_in(kind_reexports(c.kind)).map(move |name| (c, name)))
+        .collect();
+    let is_read = |name: &String| read.iter().any(|(_, other)| other == name);
     let runtime = [handler_context(), window_reexports(package)];
     let runtime: Vec<String> = runtime.into_iter().flat_map(declared_in).collect();
     let mut named = (messages.iter().filter(|(_, name)| runtime.contains(name)))
-        .chain((items.iter()).filter(|(_, name)| runtime.contains(name) || read.contains(name)));
+        .chain((items.iter()).filter(|(_, name)| runtime.contains(name) || is_read(name)));
     if let Some((message, name)) = named.next().cloned() {
         return Err(ProtoError::ReservedName { message, name });
     }
-    let reactor = crate::model::ComponentKind::Reactor;
-    let reactor = package.components.iter().find(|c| c.kind == reactor);
-    let read = reactor
-        .into_iter()
-        .flat_map(|c| read.iter().map(move |name| (c, name.clone())));
     let payloads = (package.components.iter()).flat_map(|c| {
         let of = declared_in(payloads(c)).chain(declared_in(choices_of_refusals(c)));
         of.chain(client::names(c)).map(move |name| (c, name))
@@ -399,9 +398,9 @@ fn imported(tree: syn::UseTree) -> Vec<syn::Ident> {
 /// `Bug`, then `items`, each policy's choices and interface, as source.
 pub(crate) fn wiring_layer(policies: &[&Component], items: &[String]) -> String {
     let context = handler_context();
-    let reactor = reactor_reexports(policies.iter().copied());
+    let more = reexports_of(policies.iter().copied());
     let file: syn::File =
-        syn::parse2(quote!(#context #reactor)).expect("the emitter writes valid Rust");
+        syn::parse2(quote!(#context #more)).expect("the emitter writes valid Rust");
     let mut out = prettyplease::unparse(&file);
     for item in items.iter().filter(|i| !i.is_empty()) {
         out.push('\n');
@@ -699,6 +698,10 @@ fn handler_reexports() -> TokenStream {
         /// resending (a quota or a capacity limit was hit).
         pub use #root::markup::{Failed, RetryableStatus, Unrefusable};
 
+        /// The marker of a function that its author has not written: it warns when it is
+        /// built, and fails when it is run.
+        pub use #root::unwritten;
+
         /// Why an aggregate's `restore` refuses a snapshot: a diagnostic key
         /// and its args, never text.
         pub use #root::markup::Report;
@@ -734,14 +737,21 @@ fn window_reexports(package: &Package) -> TokenStream {
     }
 }
 
-/// What a reactor's functions read, and its verdict, re-exported where one of a
-/// layer's `components` is a reactor; nothing otherwise.
-fn reactor_reexports<'a>(mut components: impl Iterator<Item = &'a Component>) -> TokenStream {
-    let reactor = crate::model::ComponentKind::Reactor;
-    if components.all(|c| c.kind != reactor) {
-        return quote!();
-    }
+/// The kinds whose functions name something of the runtime that no other's do.
+const NAMING_MORE: [ComponentKind; 2] = [ComponentKind::Reactor, ComponentKind::Ingester];
+
+/// What the functions of a component of `kind` name besides what every layer
+/// re-exports: a reactor's context and its verdict, and an ingester's feeds and facts.
+fn kind_reexports(kind: ComponentKind) -> TokenStream {
     let root = root();
+    if kind == ComponentKind::Ingester {
+        return quote! {
+            /// What an ingester's `drain` is handed (`Feeds`), what it hands in: a message
+            /// made a `Fact` of its stream and its record's id by `IntoFact`'s `to` and
+            /// `id`, or several, `Facts`; and what it fails with, any error by `?`.
+            pub use #root::markup::{Fact, Facts, Feeds, IngestError, IntoFact};
+        };
+    }
     quote! {
         /// What a reactor's function reads besides the event or the refusal: what
         /// a policy's reads, its key, the same each time it is handed the
@@ -749,6 +759,14 @@ fn reactor_reexports<'a>(mut components: impl Iterator<Item = &'a Component>) ->
         /// act, `Verdict::Skip` with what an act done already would have sent.
         pub use #root::markup::{ReactorContext, Verdict};
     }
+}
+
+/// [`kind_reexports`] of each kind that is among `components`.
+fn reexports_of<'a>(components: impl Iterator<Item = &'a Component> + Clone) -> TokenStream {
+    let there = |kind: &ComponentKind| components.clone().any(|c| c.kind == *kind);
+    (NAMING_MORE.into_iter().filter(there))
+        .map(kind_reexports)
+        .collect()
 }
 
 /// What the user's handlers read and fail with, under the domain layer's
@@ -834,6 +852,21 @@ fn handler_context() -> TokenStream {
                     .iter()
                     .map(|(name, value)| (*name, value.as_str().into()))
                     .collect()
+            }
+        }
+
+        /// What a function that has the marker `unwritten!` fails with.
+        impl #root::Unwritten for Bug {
+            fn unwritten(at: &'static str) -> Bug {
+                let bug = Bug::new("answer-unwritten").arg("at", at);
+                Bug { unwritten: true, ..bug }
+            }
+        }
+
+        /// What a handler asked for and cannot be read (`ctx.event::<T>()?`).
+        impl ::core::convert::From<#root::PayloadError> for Bug {
+            fn from(cause: #root::PayloadError) -> Bug {
+                Bug::new("event-unreadable").arg("cause", cause)
             }
         }
 
@@ -1186,8 +1219,12 @@ pub(crate) fn sender_choices(
     pool: &[crate::model::Component],
     paths: &crate::Paths,
 ) -> Result<String, crate::CodegenError> {
+    let by = match sender.kind {
+        ComponentKind::Ingester => "Feeds",
+        _ => "Outputs",
+    };
     let doc = format!(
-        " What {} sends, as its `sends` in the proto declares: the marker its `Outputs` carry.",
+        " What {} sends, as its `sends` in the proto declares: the marker its `{by}` carry.",
         sender.name
     );
     let marker = format_ident!("{}", sends_marker_name(sender));

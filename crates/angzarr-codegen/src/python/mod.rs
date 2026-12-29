@@ -11,7 +11,7 @@
 //!   builds the logic, its dependencies its constructor's arguments, and
 //!   runs it with `_gen.main.run`), `tests/__init__.py`, and the logic's
 //!   first implementation (`default_<component>.py`, subclassing the generated interface,
-//!   every method `raise NotImplementedError  # TODO`);
+//!   a stub of every method);
 //! - rewritten on every run, the CLI's ([`Owner::Generated`]), each opening
 //!   with the generated marker and all of it under the package's `_gen`
 //!   (the one path every gate excludes): `domain.py` (the messages as
@@ -235,7 +235,7 @@ fn served_units(
     let pool = model::pool_components(descriptor_set)?;
     let components: Vec<Component> = model::components(descriptor_set, files)?
         .into_iter()
-        .filter(|c| c.kind != ComponentKind::Reactor)
+        .filter(|c| ![ComponentKind::Reactor, ComponentKind::Ingester].contains(&c.kind))
         .filter(|c| c.aggregate == app.aggregate || c.component_name == app.aggregate)
         .collect();
     if components.is_empty() {
@@ -522,7 +522,9 @@ fn served(app: &PythonApp, unit: &Unit) -> String {
         ComponentKind::Aggregate => format!("the {} aggregate", app.aggregate),
         ComponentKind::Projector => format!("the {} projector", unit.name),
         ComponentKind::Policy => format!("the {} policy", unit.name),
-        ComponentKind::Reactor => unreachable!("no code is generated for a reactor"),
+        ComponentKind::Reactor | ComponentKind::Ingester => {
+            unreachable!("no code is generated for a reactor or an ingester")
+        }
     }
 }
 

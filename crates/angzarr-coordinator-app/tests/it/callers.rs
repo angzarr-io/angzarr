@@ -16,7 +16,7 @@ use angzarr_embedded::angzarr_proto_transport_distributed::v1::readiness_admin_s
 use angzarr_embedded::angzarr_router::page_event;
 use angzarr_embedded::markup::{Rooted as _, decode_message};
 use angzarr_embedded::v1::{Cover, EventPage, ReadinessCondition, Uuid, event_page};
-use angzarr_embedded::{Any, StoreError, StreamRef, pack, type_name};
+use angzarr_embedded::{Any, SendOptions, StoreError, StreamRef, pack, type_name};
 use angzarr_embedded_host::{RemoteCoordinator, TokioTime};
 use angzarr_store_remote::RemoteStore;
 use prost::Message as _;
@@ -122,7 +122,9 @@ impl Callers {
         let received = until("stock is received", async || {
             let stock = StockClient::new(sent_over("stock", &self.stock));
             let call = stock.receive_stock().item(item).quantity(quantity);
-            call.send(id(u32::MAX), ANSWERED).await.ok()
+            call.send_with(SendOptions::new(id(u32::MAX)).within(ANSWERED))
+                .await
+                .ok()
         });
         received.await;
     }
@@ -132,7 +134,10 @@ impl Callers {
         let accepted = until("an order is accepted", async || {
             let orders = OrderClient::new(sent_over("order", &self.order));
             let call = orders.place_order(OrderRoot::of(id(n)));
-            let sent = call.item(item).quantity(quantity).send(id(n), ANSWERED);
+            let sent = call
+                .item(item)
+                .quantity(quantity)
+                .send_with(SendOptions::new(id(n)).within(ANSWERED));
             sent.await.ok()
         });
         accepted.await;
@@ -147,7 +152,10 @@ impl Callers {
     pub async fn adds(&self, n: u32, item: &str, command: u32) -> Result<(), String> {
         let orders = OrderClient::new(sent_over("order", &self.order));
         let call = orders.place_order(OrderRoot::of(id(n)));
-        let sent = call.item(item).quantity(1).send(id(command), ANSWERED);
+        let sent = call
+            .item(item)
+            .quantity(1)
+            .send_with(SendOptions::new(id(command)).within(ANSWERED));
         let sent = sent.await.map_err(|error| format!("{error:?}"));
         sent.map(drop)
     }
@@ -174,7 +182,8 @@ impl Callers {
             let orders = OrderClient::new(sent_over("order", &self.order));
             let call = orders.recall_item(OrderRoot::of(id(n))).item(item);
             // Another id than that of the order's own command.
-            call.send(id(n + 1_000_000), ANSWERED).await.ok()
+            let options = SendOptions::new(id(n + 1_000_000)).within(ANSWERED);
+            call.send_with(options).await.ok()
         });
         accepted.await;
     }
