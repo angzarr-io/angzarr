@@ -29,6 +29,7 @@ use crate::tests::clock::ManualClock;
 use crate::tests::hold::Hold;
 use crate::tests::library;
 use crate::tests::policy::{bare, locked};
+use crate::tests::world::Waits;
 
 /// Another write that lands while a delivery is decided: after the
 /// stream was loaded, before the command is written.
@@ -45,14 +46,19 @@ pub(crate) enum Race {
     Deletes(Cover),
 }
 
-/// `stream` of `store` deleted by somebody else, and heard of by whoever follows
-/// the store, for each has a turn meanwhile.
+/// `stream` of `store` deleted by somebody else, each other task having a turn
+/// meanwhile.
 pub(crate) async fn deleted_meanwhile(store: &MemoryStore, stream: &Cover) {
     let at = StreamRef::try_from(stream).expect("a stream");
     let read = store.read(at, 0, None).await.expect("read");
     let meta = EventMeta::default();
-    let purged = store.purge(at, read.next_sequence, &meta);
+    let purged = store.purge(at, read.next_sequence, &meta, &[]);
     purged.await.expect("deleted");
+    all_have_a_turn().await;
+}
+
+/// Each task that has something to do has had a turn.
+pub(crate) async fn all_have_a_turn() {
     for _ in 0..10 {
         let mut yielded = false;
         std::future::poll_fn(|cx| match std::mem::replace(&mut yielded, true) {
@@ -192,6 +198,10 @@ pub(crate) struct Answer {
     pub(crate) stall: bool,
     /// Never answered: business code crashes, its process living on.
     pub(crate) crashes: bool,
+    /// A step that business code traces itself.
+    pub(crate) traces: bool,
+    /// How long business code is at work, on the clock it passes on.
+    pub(crate) works: Option<(Arc<Waits>, Duration)>,
 }
 
 /// The router's refusal of a command of a type no handler takes:
@@ -761,6 +771,12 @@ impl Process {
         }
         let answer = business.answer(n);
         assert!(!answer.crashes, "business code crashes here");
+        if answer.traces {
+            tracing::info_span!("price the basket").in_scope(|| ());
+        }
+        if let Some((clock, span)) = &answer.works {
+            clock.passes(*span);
+        }
         if answer.stall {
             std::future::pending::<()>().await;
         }

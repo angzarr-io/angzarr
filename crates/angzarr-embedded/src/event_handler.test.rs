@@ -11,13 +11,11 @@ use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use angzarr_bus::event_hub::{start, Events, Hub, Parts, StreamKey, Turned};
+use angzarr_bus::event_hub::{start, Events, Handler, Hub, Parts, StreamKey, Turned};
 use angzarr_bus::Outcome;
 use angzarr_ports::faulty::FaultyStore;
 use angzarr_ports::runtime_readiness::RuntimeConditions;
-use angzarr_ports::{
-    Backoff, BoxFuture, Cause, CommitNotify, CommitSignal, Follower, StoreError, Touched,
-};
+use angzarr_ports::{Backoff, BoxFuture, Cause, CommitNotify, CommitSignal, Follower, StoreError};
 
 use super::EventHandler;
 use crate::angzarr_router::cpb;
@@ -189,6 +187,22 @@ impl crate::Time for Clock {
     }
 }
 
+/// `hub`, told of each of `commits` as it lands, as by whoever saved it.
+pub(crate) fn told_by<H: Handler>(hub: Hub<H>, mut commits: Follower) -> Arc<Hub<H>> {
+    let hub = Arc::new(hub);
+    let told = Arc::downgrade(&hub);
+    tokio::spawn(async move {
+        loop {
+            let saved = commits.next().await;
+            let Some(hub) = told.upgrade() else {
+                return;
+            };
+            saved.into_iter().for_each(|one| hub.told(one));
+        }
+    });
+    hub
+}
+
 /// A second, then doubling to a minute.
 pub(crate) const RETRY: Backoff = Backoff {
     initial: SignedDuration::from_secs(1),
@@ -241,13 +255,31 @@ impl World {
         World::new(registry, set)
     }
 
-    /// `name` started on its hub.
-    pub(crate) fn hub(&self, name: &str) -> Hub<EventHandler<MemoryStore>> {
+    /// Nothing that is recorded by now was saved for `handler`: it was not there yet. So a
+    /// start brings none of it.
+    pub(crate) async fn was_without(&self, handler: &str) {
+        let open = self.store.open_streams(handler, None, usize::MAX);
+        for (stream, head) in open.await.expect("read") {
+            let stream = crate::StreamRef::try_from(&stream).expect("a stream");
+            let write = crate::Write {
+                taken: &[(stream, 0..head)],
+                ..crate::Write::by(handler)
+            };
+            self.store.write(write).await.expect("saved");
+        }
+    }
+
+    /// `name` started on its hub, told of whatever is committed.
+    pub(crate) fn hub(&self, name: &str) -> Arc<Hub<EventHandler<MemoryStore>>> {
         self.telling_hub(name, &Heard::default())
     }
 
     /// [`World::hub`], what it tells of each failure kept in `told`.
-    pub(crate) fn telling_hub(&self, name: &str, told: &Heard) -> Hub<EventHandler<MemoryStore>> {
+    pub(crate) fn telling_hub(
+        &self,
+        name: &str,
+        told: &Heard,
+    ) -> Arc<Hub<EventHandler<MemoryStore>>> {
         let handlers = EventHandler::all(&self.kernel, &self.store);
         let mut handlers = handlers.into_iter();
         let handler = handlers.find(|one| one.name() == name).expect("registered");
@@ -264,11 +296,13 @@ impl World {
             positions: handler.positions(),
             handler: Arc::new(handler),
             events: Arc::new(Events::new(Arc::clone(&self.store))),
-            commits: self.store.follow(),
             instances: NonZeroUsize::MIN,
             retry: RETRY,
         };
-        start(name, parts, &Tasks, Arc::new(Clock))
+        told_by(
+            start(name, parts, &Tasks, Arc::new(Clock)),
+            self.store.follow(),
+        )
     }
 
     /// The account's `n`th command, accepted: its event `n - 1`.
@@ -389,7 +423,7 @@ fn observed(
     world: &World,
     pause: Duration,
     commits: Follower,
-) -> (Arc<Seen>, Hub<EventHandler<Seen>>) {
+) -> (Arc<Seen>, Arc<Hub<EventHandler<Seen>>>) {
     let faulty = Arc::new(FaultyStore::new(Arc::clone(&world.store)));
     let store = Arc::new(Observed::new(faulty, world.unwritable.clone()));
     let handler = EventHandler::all(&world.kernel, &store).remove(0);
@@ -398,7 +432,6 @@ fn observed(
         positions: handler.positions(),
         handler: Arc::new(handler),
         events: Arc::new(Events::new(Arc::clone(&store))),
-        commits,
         instances: NonZeroUsize::MIN,
         retry: Backoff {
             initial: TimeLimit::from(pause).into(),
@@ -407,7 +440,7 @@ fn observed(
         },
     };
     let hub = start(PROJECTOR, parts, &Tasks, Arc::new(Clock));
-    (store, hub)
+    (store, told_by(hub, commits))
 }
 
 /// Why (C-1192, STORE-FAIL-002): a store that has lost an event answers every read
@@ -461,27 +494,18 @@ async fn an_event_that_the_store_lost_is_reported_as_damage_once_an_attempt() {
     assert_eq!(asked().await.0, Turned::To { next: 1 }, "it is repaired");
 }
 
-/// Why (C-1192): a full disk fails the `COMMIT` of a caller that left, and the store
-/// tells of its head all the same, for nobody knows how it ended. An operator called
-/// to repair that store would find it whole, and the condition would last until a
-/// restart. Nothing is reported: a caller who waits is told to try again later, and
+/// Why (C-1192): somebody asks for an event that never landed, or that a copy does not
+/// have yet. An operator called to repair that store would find it whole, and the
+/// condition would last until a restart. Nothing is reported: a caller who waits is told to try again later, and
 /// the stream goes on once the command is sent again.
 #[tokio::test(start_paused = true)]
-async fn a_commit_that_failed_after_its_caller_left_is_no_damage() {
+async fn an_event_asked_for_that_is_not_there_is_no_damage() {
     let logged = crate::testing::Logged::new();
     let _here = tracing::dispatcher::set_default(&logged.dispatch());
     let view = Scripted::default();
     let world = World::projecting(&view);
     let minute = Duration::from_secs(60);
-    let commits = CommitSignal::new();
-    let (_store, hub) = observed(&world, minute, commits.follow());
-    commits.wrote(&[Touched {
-        stream: account(),
-        from: 0,
-        head: 1,
-        pages: Vec::new(),
-    }]);
-    tokio::time::sleep(5 * minute).await;
+    let (_store, hub) = observed(&world, minute, CommitSignal::new().follow());
     let asked = hub.call(&key(), 1, Deadline::NONE).await;
     let Turned::Away(why) = asked.expect("by the handler").turned else {
         panic!("it is not there to be handled");

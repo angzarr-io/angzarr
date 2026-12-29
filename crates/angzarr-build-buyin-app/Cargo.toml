@@ -29,7 +29,12 @@ prost.workspace = true
 # (angzarr-embedded-host), already in the graph through it.
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
+# The App over a SQLite file (tests/it/killed.rs), its store held where a test says
+# and its streams deleted, in a process that a test kills and starts again.
 [dev-dependencies]
+angzarr-embedded = { path = "../angzarr-embedded", features = ["purge", "test-support"] }
+angzarr-embedded-host = { path = "../angzarr-embedded-host", features = ["purge"] }
+angzarr-store-sqlite = { path = "../angzarr-store-sqlite", features = ["purge"] }
 test-dir.workspace = true
 
 [build-dependencies]

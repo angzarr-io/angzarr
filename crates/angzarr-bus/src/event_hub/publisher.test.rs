@@ -10,13 +10,14 @@ use std::time::Duration;
 
 use angzarr_ports::faulty::{Fault, FaultyStore};
 use angzarr_ports::memory::MemoryStore;
-use angzarr_ports::CommitNotify;
+use angzarr_ports::trace::{self, TraceContext};
+use angzarr_ports::{CommitNotify, EventStore, StreamRef, Write};
 use angzarr_proto::google::rpc::Code;
 use angzarr_proto::v1::{Cover, EventPage};
 use angzarr_proto::CodedError;
 use coded_diagnostic::{Arg, Diagnostic};
 
-use super::super::fixture::{append_to, ledger, position_in, put_in, RETRY};
+use super::super::fixture::{append_to, event, ledger, now, position_in, put_in, told_by, RETRY};
 use super::super::{positions_of, start, Events, Hub, Parts};
 use super::Publisher;
 use crate::component::fixture::{some, ManualTime, COMPONENT};
@@ -53,6 +54,8 @@ struct Broker(Arc<Mutex<Sent>>);
 struct Sent {
     /// Each page it took: its stream's root and its sequence.
     taken: Vec<(Cover, u64)>,
+    /// The trace that each came beside.
+    traces: Vec<Option<String>>,
     /// For each attempt to come, whether it is refused; none, taken.
     refuses: VecDeque<bool>,
     attempts: usize,
@@ -89,6 +92,8 @@ impl Publish for Broker {
         let pages = pages.iter().map(|page| page.plain_sequence());
         let taken: Vec<_> = pages.map(|sequence| (stream.clone(), sequence)).collect();
         sent.taken.extend(taken);
+        sent.traces
+            .push(trace::taken().map(|trace| trace.traceparent.clone()));
         Ok(())
     }
 }
@@ -119,11 +124,13 @@ impl World {
             handler: Arc::new(publisher),
             positions,
             events: Arc::new(Events::new(Arc::clone(&self.store))),
-            commits: self.store.inner().follow(),
             instances: some(1),
             retry: RETRY,
         };
-        start(COMPONENT, parts, &*self.pool.spawner(), self.time.clone())
+        let hub = start(COMPONENT, parts, &*self.pool.spawner(), self.time.clone());
+        let commits = self.store.inner().follow();
+        self.pool.spawner().spawn(told_by(&hub, commits));
+        hub
     }
 
     fn commit(&self, root: u8, count: u64) {
@@ -261,4 +268,32 @@ fn a_position_moved_meanwhile_is_gone_on_from() {
     world.run();
     assert_eq!(world.position(1), 1);
     assert_eq!(world.broker.attempts(), 1);
+}
+
+/// Why (MANAGE-TRACE-001): a handler in another process stands in the trace of the
+/// command, so its event goes to the broker with that, each with its own, the ones sent
+/// after an outage too.
+#[test]
+fn an_event_is_published_with_the_trace_it_was_recorded_in() {
+    let mut world = World::new();
+    let _hub = world.start();
+    world.broker.refuses([true]);
+    let (stream, first) = (ledger(1), "first".to_string());
+    let trace = Arc::new(TraceContext {
+        traceparent: first.clone(),
+        ..TraceContext::default()
+    });
+    let at = StreamRef::try_from(&stream).expect("a stream");
+    let pages = [event(0), event(1)];
+    let write = Write {
+        trace: Some(&trace),
+        ..Write::append(at.aggregate, at, 0, &pages)
+    };
+    now(world.store.inner().write(write)).expect("committed");
+    world.commit(1, 1);
+    world.run();
+    world.pass(TimeLimit::from(RETRY.max).into());
+    assert_eq!(world.broker.taken_of(1), [0, 1, 2]);
+    let traces = locked(&world.broker.0).traces.clone();
+    assert_eq!(traces, [Some(first.clone()), Some(first), None]);
 }

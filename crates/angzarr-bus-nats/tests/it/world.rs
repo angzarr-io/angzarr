@@ -17,6 +17,7 @@ use angzarr_proto::time::TimeLimit;
 use std::collections::{HashMap, VecDeque};
 use std::convert::Infallible;
 use std::future::Future;
+use std::hash::{BuildHasher as _, Hasher as _, RandomState};
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -31,8 +32,8 @@ use angzarr_bus_nats::{NatsError, NatsTransport, Settings};
 use angzarr_ports::faulty::FaultyStore;
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{
-    BoxFuture, CommitSignal, DeadLetterStore as _, EventStore, FailedEvent, Follower, Letter,
-    LetterFailure, PositionKey, PositionStore, Spawn, StoreError, Timestamp, Why, Write,
+    BoxFuture, DeadLetterStore as _, EventStore, FailedEvent, Follower, Letter, LetterFailure,
+    PositionKey, PositionStore, Spawn, StoreError, Timestamp, Why, Write,
 };
 use angzarr_proto::google::rpc::Code;
 use angzarr_proto::v1::{event_page, ComponentKind, Cover, Diagnostic, EventPage, Sequence, Uuid};
@@ -334,23 +335,15 @@ impl World {
             script: Arc::clone(&self.script),
         };
         // Fed by the server alone.
-        self.run(HANDLER, handler, CommitSignal::new().follow(), retry)
-            .await
+        self.run(HANDLER, handler, retry).await
     }
 
-    /// The same for any handler, told by `commits`.
-    pub async fn run<H: Handler>(
-        &self,
-        name: &str,
-        handler: H,
-        commits: Follower,
-        retry: Duration,
-    ) -> Process<H> {
+    /// The same for any handler.
+    pub async fn run<H: Handler>(&self, name: &str, handler: H, retry: Duration) -> Process<H> {
         let parts = Parts {
             handler: Arc::new(handler),
             positions: positions_of(Arc::clone(&self.store), name),
             events: Arc::new(Events::new(Arc::clone(&self.store))),
-            commits,
             instances: NonZeroUsize::new(4).expect("four"),
             retry: Backoff {
                 initial: TimeLimit::from(retry).into(),
@@ -361,6 +354,7 @@ impl World {
         };
         let tasks = Arc::new(Tasks::default());
         let hub = start(name, parts, &*tasks, Arc::new(Clock));
+        let hub = Arc::new(hub);
         Process { hub, tasks }
     }
 
@@ -421,11 +415,25 @@ pub async fn ended(attached: Attached) -> Result<(), NatsError> {
 
 /// One run of a hub. See the module.
 pub struct Process<H: Handler> {
-    pub hub: Hub<H>,
+    pub hub: Arc<Hub<H>>,
     tasks: Arc<Tasks>,
 }
 
 impl<H: Handler> Process<H> {
+    /// The hub told of each of `commits` as it lands, as by whoever saved it.
+    pub fn told_by(&self, mut commits: Follower) {
+        let hub = Arc::downgrade(&self.hub);
+        self.tasks.spawn(Box::pin(async move {
+            loop {
+                let saved = commits.next().await;
+                let Some(hub) = hub.upgrade() else {
+                    return;
+                };
+                saved.into_iter().for_each(|one| hub.told(one));
+            }
+        }));
+    }
+
     /// `feed` attached to the hub.
     pub fn attach<F>(&self, feed: F) -> Attached
     where
@@ -485,8 +493,10 @@ impl Time for Clock {
         STARTED.elapsed()
     }
 
+    /// By chance, as a host's: what the copies of a handler do in step they do for ever.
     fn draw(&self) -> f64 {
-        0.5
+        let drawn = RandomState::new().build_hasher().finish();
+        (drawn >> 11) as f64 / (1_u64 << 53) as f64
     }
 }
 
@@ -660,6 +670,7 @@ impl<F: Feed> Feed for Watched<F> {
             stream: notice.stream,
             head: notice.head,
             pages: notice.pages,
+            trace: notice.trace,
             ticket: Some(held),
         }))
     }

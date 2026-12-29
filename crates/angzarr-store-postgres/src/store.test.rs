@@ -26,15 +26,18 @@ fn locks_are_waited_for_in_one_order_whatever_the_write() {
     let failure = fails(s, 0, 1, 1);
     let pages = [page(0, 1)];
     let write = Write {
+        taken: &[],
         events: Some(Append {
             stream: s,
             expected: 0,
             pages: &pages,
             snapshot: None,
+            hearers: &[],
         }),
         marks: &marks,
         failure: Some(failure.failed()),
         owner: "h",
+        trace: None,
     };
     let position = |stream| named("angzarr position", "h", stream);
     assert_eq!(

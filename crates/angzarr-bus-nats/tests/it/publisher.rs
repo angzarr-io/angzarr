@@ -41,7 +41,7 @@ impl Publish for Counted {
     }
 }
 
-/// The publisher started on the store's own commits; and its failures.
+/// The publisher started, told of what is committed to the store; and its failures.
 async fn publishing(world: &World) -> (Process<Publisher<Counted>>, watch::Receiver<Failures>) {
     let failures = Arc::new(watch::channel(Failures::new()).0);
     let failed = failures.subscribe();
@@ -52,9 +52,9 @@ async fn publishing(world: &World) -> (Process<Publisher<Counted>>, watch::Recei
     let positions = positions_of(Arc::clone(&world.store), PUBLISHER);
     let coded = |error: &dyn Diagnostic| failure(error.code());
     let publisher = Publisher::new(to, positions, coded);
-    let commits = world.store.inner().follow();
     let retry = Duration::from_millis(10);
-    let process = world.run(PUBLISHER, publisher, commits, retry).await;
+    let process = world.run(PUBLISHER, publisher, retry).await;
+    process.told_by(world.store.inner().follow());
     (process, failed)
 }
 

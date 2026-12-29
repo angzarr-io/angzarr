@@ -23,6 +23,9 @@ faulty = []
 # in. READING a tombstone (`tombstone`) is in every build.
 purge = []
 opentelemetry = ["dep:opentelemetry"]
+# `trace::OpenTelemetry`: a trace read from a message and written to one, for an
+# application that has its traces made by `tracing-opentelemetry`.
+opentelemetry-trace = ["dep:opentelemetry", "opentelemetry/trace", "dep:tracing-opentelemetry"]
 
 [dependencies]
 # Every error is an coded_diagnostic::Diagnostic (zero dependencies;
@@ -39,6 +42,12 @@ prost = "0.14"
 # the OpenTelemetry metrics API, the owner's choice, with no
 # SDK and no exporter; the application installs its provider.
 opentelemetry = { workspace = true, optional = true }
+# The tracing port (`trace`): a step is a `tracing` span, which the application's
+# subscriber hears of. Without its macros' attributes: no proc macro.
+tracing = { version = "0.1", default-features = false, features = ["std"] }
+# `trace::OpenTelemetry` (feature `opentelemetry-trace`): the bridge from `tracing` to
+# OpenTelemetry's trace API, the owner's choice. No SDK and no exporter.
+tracing-opentelemetry = { workspace = true, optional = true }
 # Nothing else: no async runtime, no proc macro. The traits use native
 # return-position `impl Future`; the dyn adapter boxes with std alone.
 
@@ -47,9 +56,14 @@ opentelemetry = { workspace = true, optional = true }
 # dev-depends on itself with their features, so `test-pkg angzarr-ports`
 # alone builds them.
 [dev-dependencies]
-angzarr-ports = { path = ".", features = ["contract", "memory", "faulty", "opentelemetry"] }
+angzarr-ports = { path = ".", features = ["contract", "memory", "faulty", "opentelemetry", "opentelemetry-trace"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+# What an application installs, for the tests of `trace::OpenTelemetry`: a subscriber,
+# and OpenTelemetry's SDK with its exporter in memory. Not for the browser: the SDK's
+# random numbers (`getrandom`) build there only with a flag for the compiler.
+opentelemetry_sdk = { workspace = true }
+tracing-subscriber = { workspace = true }
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time"] }
 
 # The browser build of the suite (tests/it/wasm.rs): a store that is not Send.

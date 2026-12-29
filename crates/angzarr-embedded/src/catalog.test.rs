@@ -263,3 +263,18 @@ fn a_policy_naming_no_event_has_no_input_aggregate_and_is_refused() {
     );
     assert_eq!(registry.catalog().policy_names().count(), 0);
 }
+
+/// Why (C-2407): a sender of an older version still sends the types it knows, which an
+/// upcaster takes. They are the application's, and slow ones have to be found by name.
+#[test]
+fn a_type_that_an_upcaster_takes_is_known_as_one_declared_is() {
+    let registry = crate::toys::registry_with_upcasters();
+    let catalog = registry.catalog();
+    for rule in crate::toys::account_upcaster().rules() {
+        assert!(catalog.knows("account", &rule.from_type), "{rule:?}");
+        assert!(!catalog.knows("ledger", &rule.from_type), "{rule:?}");
+    }
+    assert!(catalog.knows("account", "toy.account.cmd.v1.Open"));
+    assert!(!catalog.knows("account", crate::toys::RECORD));
+    assert!(!catalog.knows("nowhere", crate::toys::RECORD));
+}

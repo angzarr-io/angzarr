@@ -137,7 +137,8 @@ pub(crate) fn fold_cause(
             ..Default::default()
         });
     }
-    tracing::debug!(error = %err, "an applier's unclassified failure");
+    // Outside every step, as of `map_handler_error`.
+    tracing::debug!(parent: None, error = %err, "an applier's unclassified failure");
     None
 }
 

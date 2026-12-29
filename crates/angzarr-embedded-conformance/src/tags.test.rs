@@ -38,12 +38,6 @@ const NO_QUERY_SNAPSHOT: Tag = Tag {
     why: "the read engine (angzarr-reads) never answers a query with a snapshot: every book starts at sequence 0 or the query's lower bound, so no snapshot is offered, judged by the rules version or cut at a temporal point",
 };
 
-/// What an operator measures of the dead letters (MANAGE-MEASURE-001).
-const PENDING_DLQ_MEASURES: Tag = Tag {
-    name: "pending_dlq_measures",
-    why: "no handler's dead letters are counted, nor their age told, on the meter that the host hands in",
-};
-
 /// An ingester's fact that fails is reported and stops its feed until the
 /// next serve, the ingester's position left before the record: no
 /// dead letter is kept of it (ruling 430).
@@ -92,8 +86,9 @@ const PENDING_FULL_AT_START: Tag = Tag {
 
 /// What decision 14.164 asks of a runtime beyond reporting its conditions,
 /// not built in angzarr-embedded yet: the distributed coordinator's own
-/// conditions (C-1197, C-1198: no embedded component answers Describe
-/// late, and no sidecar's reach is a runtime condition there).
+/// conditions (C-1197, C-1198, C-2493: no embedded component answers Describe
+/// late, and neither a sidecar's reach nor a child's is a runtime condition there;
+/// that a child's end is counted is held by angzarr-embedded-host's host.test.rs).
 const UNBUILT_RUNTIME_HEALTH: Tag = Tag {
     name: "unbound_runtime_health_unbuilt",
     why: "decision 14.164's coordinator conditions are not built in angzarr-embedded yet",
@@ -287,6 +282,42 @@ const UNBOUND_HANDLER_KIND: Tag = Tag {
     why: "no step scripts this row's kind of handler for this scenario yet; its row of the kind that one does script is bound",
 };
 
+/// A trace that goes from one program to another.
+const UNBOUND_TRACE_OF_TWO: Tag = Tag {
+    name: "unbound_trace_of_two_programs",
+    why: "no scenario here shows the traces of two programs; held by angzarr-embedded-host's forwarding.test.rs (gRPC, two Apps), angzarr-coordinator-grpc's arrival and subscribe tests and angzarr-bus-nats's tests/it/commands.rs",
+};
+
+/// What business logic traces itself, in a process of its own.
+const UNBOUND_TRACE_OF_A_CHILD: Tag = Tag {
+    name: "unbound_trace_of_a_child",
+    why: "the steps of a child are its own library's to send; that it is told its place, in the headers, is held by angzarr-embedded-host's kernel.test.rs",
+};
+
+/// How long a step took, in a trace.
+const UNBOUND_TRACE_TIMES: Tag = Tag {
+    name: "unbound_trace_times",
+    why: "a tracing system times a step by the machine's own clock, which no scenario makes pass; the step is there, as angzarr-embedded's trace_steps.test.rs holds, and what it takes is measured on the host's (C-2410)",
+};
+
+/// A wait and a handing over that this runtime has none of.
+const NO_SUCH_STEP: Tag = Tag {
+    name: "unsupported_step",
+    why: "embedded has no such step: commands to one stream do not wait for each other but run again when overtaken, and the history goes to a child in the call of its business logic",
+};
+
+/// What a message says, looked for in a trace.
+const UNBOUND_TRACED_CONTENTS: Tag = Tag {
+    name: "unbound_traced_contents",
+    why: "the messages of this runner's scripts say nothing; held by angzarr-embedded's trace_steps.test.rs, whose messages, refusal and failure each quote a number that no step and no measure shows",
+};
+
+/// An application under each platform that there is.
+const UNBOUND_TRACE_PLATFORMS: Tag = Tag {
+    name: "unbound_trace_platforms",
+    why: "its other program is one that no scenario here shows the traces of; held by angzarr-embedded's trace_steps.test.rs (nothing, a listener alone) and angzarr-embedded-host's forwarding.test.rs (OpenTelemetry)",
+};
+
 /// Every tagged scenario, by ID or outline row, in the tier's file order.
 const TAGGED: &[(&str, Tag)] = &[
     // admin.feature
@@ -359,6 +390,9 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1511", PENDING_BROKER_FEED),
     ("C-1218#4", PARKED),
     ("C-1218#5", PARKED),
+    ("C-1479#3", PARKED),
+    ("C-1479#4", PARKED),
+    ("C-1479#5", PARKED),
     ("C-1518", PENDING_REMOTE_FEED),
     ("C-1532", PENDING_BROKER_FEED),
     ("C-2431", PARKED),
@@ -383,7 +417,6 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0802#4", UNBOUND_HANDLER_KIND),
     ("C-1155#2", UNBOUND_HANDLER_KIND),
     ("C-1155#3", UNBOUND_HANDLER_KIND),
-    ("C-2250", PENDING_DLQ_MEASURES),
     // delivery_configurations.feature
     ("C-2370", PARKED),
     ("C-2371", PARKED),
@@ -401,6 +434,9 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2387", PARKED),
     ("C-2388", PARKED),
     ("C-2389", PARKED),
+    ("C-2473", PARKED),
+    ("C-2478", PARKED),
+    ("C-2479", PARKED),
     ("C-1265#2", PENDING_BROKER_FEED),
     ("C-1265#3", PENDING_REMOTE_FEED),
     ("C-1265#4", PARKED),
@@ -430,6 +466,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0786#9", PARKED),
     ("C-1600#9", PARKED),
     // handler_failure.feature
+    ("C-2500", PARKED),
     ("C-2123#6", PARKED),
     ("C-2123#7", PARKED),
     ("C-2123#8", PARKED),
@@ -471,6 +508,8 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2457#9", PARKED),
     ("C-2459#1", PARKED),
     ("C-2459#2", PARKED),
+    ("C-2466", PARKED),
+    ("C-2474", PARKED),
     ("C-1165#4", UNBOUND_HANDLER_KIND),
     ("C-2288", UNBOUND_STORE_AWAY),
     ("C-1540", PENDING_HOLDS),
@@ -494,7 +533,7 @@ const TAGGED: &[(&str, Tag)] = &[
     // ingester_delivery.feature
     ("C-1300", NO_INGESTER_LETTER),
     // per_call_delivery.feature
-    ("C-1466#2", PARKED),
+    ("C-1466#3", PARKED),
     // policy_addressing.feature
     ("C-0656#3", UNBOUND_ROOT_FIELD),
     ("C-1349", NOT_A_DELETE_BUILD_HERE),
@@ -524,6 +563,8 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2429", PARKED),
     // readiness.feature
     ("C-1184", PARKED),
+    ("C-2487", PARKED),
+    ("C-2488", PARKED),
     ("C-1523", PENDING_HOLDS),
     // readiness_admin.feature
     ("C-1149", UNBOUND_READINESS_ADMIN),
@@ -535,9 +576,12 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1195", PARKED),
     ("C-1197", UNBUILT_RUNTIME_HEALTH),
     ("C-1198", UNBUILT_RUNTIME_HEALTH),
-    ("C-1541#2", PARKED),
-    ("C-1541#3", PARKED),
     ("C-1541#4", PARKED),
+    ("C-1541#5", PARKED),
+    ("C-2469", PARKED),
+    // scheduler.feature
+    ("C-2467#4", PARKED),
+    ("C-2467#5", PARKED),
     // store_failure.feature
     ("C-1187#2", PARKED),
     // store_keeping.feature
@@ -569,6 +613,34 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0402", NO_QUERY_SNAPSHOT),
     ("C-0404", NO_QUERY_SNAPSHOT),
     ("C-0405", NO_QUERY_SNAPSHOT),
+    // tracing.feature
+    ("C-2400#2", UNBOUND_TRACE_OF_TWO),
+    ("C-2400#3", UNBOUND_TRACE_OF_TWO),
+    ("C-2401#4", PENDING_REMOTE_FEED),
+    ("C-2401#5", PENDING_BROKER_FEED),
+    ("C-2402#2", UNBOUND_TRACE_OF_A_CHILD),
+    ("C-2402#3", UNBOUND_TRACE_OF_A_CHILD),
+    ("C-2403#2", UNBOUND_TRACE_OF_TWO),
+    ("C-2403#3", UNBOUND_TRACE_OF_TWO),
+    ("C-2403#4", UNBOUND_TRACE_OF_TWO),
+    ("C-2406", PENDING_BROKER_FEED),
+    ("C-2407#1", UNBOUND_TRACE_TIMES),
+    ("C-2407#4", NO_SUCH_STEP),
+    ("C-2407#5", UNBOUND_TRACE_TIMES),
+    ("C-2407#6", NO_SUCH_STEP),
+    ("C-2407#7", UNBOUND_TRACE_TIMES),
+    ("C-2407#8", UNBOUND_TRACE_TIMES),
+    ("C-2408", UNBOUND_TRACED_CONTENTS),
+    ("C-2409", UNBOUND_TRACE_PLATFORMS),
+    ("C-2493#2", UNBUILT_RUNTIME_HEALTH),
+    ("C-2493#3", PARKED),
+    ("C-2493#4", PARKED),
+    ("C-2495#3", PARKED),
+    ("C-2495#4", PARKED),
+    ("C-2495#5", PARKED),
+    ("C-2496", PARKED),
+    ("C-2497", PARKED),
+    ("C-2502", PARKED),
     // upcasting.feature
     ("C-0586#4", PARKED),
     ("C-0586#5", PARKED),

@@ -82,5 +82,6 @@ handler-stopped = { $handler } is handed nothing of { $stream }: it is stopped t
 writer-wedged = a write to the store { $store } has held its write lock past the wedge bound
 
 stopped-unwritable = the runtime stopped while its store took no writes
+measures-overdue = the store did not say in time what waits for the handlers
 others-given-alone = other events of the handler, which were open together when their program ended, are given one by one first
 unnamed = a component was given an empty name: its positions and its dead letters are kept under its name

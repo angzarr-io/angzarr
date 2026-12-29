@@ -21,6 +21,12 @@
 //!   exporter the application installs; no SDK and no exporter is linked,
 //!   and it builds for `wasm32-unknown-unknown`. Without it the kernel
 //!   measures through what the host hands it, else nothing.
+//! - `opentelemetry` and `tracing-opentelemetry`, with the `opentelemetry-trace`
+//!   feature (off by default; through angzarr-ports' feature of that name): the
+//!   ready-made [`Settings::traces`], which reads a step's place in its trace and goes
+//!   on from a message's. The steps themselves are `tracing`'s spans ([`trace_steps`]),
+//!   which cost nothing while nobody listens; the subscriber and the exporter are the
+//!   application's.
 //!
 //! Its tests also take rust-support's `test-dir` (a dev-dependency): a
 //! kernel-on-SQLite test's database file lives in a `TestDir` of its own,
@@ -120,6 +126,7 @@ mod failures;
 mod fixture;
 mod handle;
 mod hatch;
+mod hearers;
 mod ingester;
 pub mod local;
 pub mod log;
@@ -128,6 +135,7 @@ mod medium;
 mod misconfigured;
 mod observed;
 mod open_calls;
+mod outbox_measures;
 mod outputs;
 mod payload;
 mod policy;
@@ -148,6 +156,7 @@ mod suspension;
 mod sync;
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
+pub mod trace_steps;
 mod unwritten;
 mod upcast;
 mod upcast_rules;
@@ -164,6 +173,11 @@ pub(crate) mod toys;
 #[cfg(test)]
 #[path = "by_hand.test.rs"]
 pub(crate) mod by_hand;
+
+/// An application's own tracing, read back.
+#[cfg(test)]
+#[path = "../../angzarr-ports/src/traced.test.rs"]
+pub(crate) mod traced;
 
 // An aggregate and a policy written by hand, through
 // markup's public functions alone, on angzarr-embedded as a dependent sees it.
@@ -418,6 +432,7 @@ pub fn diagnostic_samples() -> Vec<Box<dyn coded_diagnostic::Diagnostic>> {
     }));
     samples.extend(boxed(wire_samples()));
     samples.push(Box::new(event_handler::StoppedUnwritable));
+    samples.push(Box::new(outbox_measures::MeasuresOverdue));
     samples.push(Box::new(event_handler::GivenAlone));
     samples
 }

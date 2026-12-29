@@ -9,7 +9,6 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use angzarr_ports::memory::MemoryStore;
-use angzarr_ports::metrics::Recorder;
 
 use super::*;
 use crate::publish::Publishing;
@@ -138,19 +137,16 @@ fn two_retries() -> crate::OnRetryable {
     }
 }
 
-/// Publishing to `broker`, retried as `retry` says on `wait`, counted by
-/// `metrics`.
+/// Publishing to `broker`, retried as `retry` says on `wait`.
 fn publishing<'a>(
     broker: &'a Broker,
     retry: crate::OnRetryable,
     wait: &'a Released,
-    metrics: &'a Recorder,
 ) -> Publishing<'a> {
     Publishing {
         to: broker,
         retry,
         time: wait,
-        metrics,
     }
 }
 
@@ -189,8 +185,8 @@ fn released<F: Future>(mut future: Pin<&mut F>, wait: &Released) -> (F::Output, 
 #[test]
 fn a_publish_that_fails_once_is_tried_again_after_its_backoff_and_reports_nothing() {
     let (store, account, pages) = committing();
-    let (broker, wait, metrics) = (Broker::failing(1), Released::drawing(0.5), Recorder::new());
-    let publish = publishing(&broker, two_retries(), &wait, &metrics);
+    let (broker, wait) = (Broker::failing(1), Released::drawing(0.5));
+    let publish = publishing(&broker, two_retries(), &wait);
     let mut port = StorePort::new(&store, Some(publish));
     let logged = crate::testing::Logged::new();
     let mut write = std::pin::pin!(logged.during(port.write(&account, 0, (&pages, no_state()))));
@@ -210,7 +206,6 @@ fn a_publish_that_fails_once_is_tried_again_after_its_backoff_and_reports_nothin
     assert_eq!(broker.tried(), 2, "the retry succeeded");
     assert_eq!(wait.asked().len(), 1, "one wait");
     assert_eq!(logged.of(crate::log::PUBLISH), [], "nothing reported");
-    assert_eq!(metrics.measures(), [], "nothing counted");
 }
 
 /// The owner's ruling: a broker that keeps failing is tried
@@ -218,17 +213,13 @@ fn a_publish_that_fails_once_is_tried_again_after_its_backoff_and_reports_nothin
 /// given up and reported once, never at an attempt before the last:
 /// logged at error under [`crate::log::PUBLISH`], naming the stream, the
 /// first and last sequence not published, the attempts and the broker's
-/// error (its code, and its code and args), and counted once by aggregate
-/// and code. The commit stands: the step answers its new length.
+/// error (its code, and its code and args). The commit stands: the step
+/// answers its new length.
 #[test]
 fn a_publish_that_keeps_failing_is_given_up_at_the_cap_and_reported_once() {
     let (store, account, pages) = committing();
-    let (broker, wait, metrics) = (
-        Broker::failing(usize::MAX),
-        Released::drawing(0.5),
-        Recorder::new(),
-    );
-    let publish = publishing(&broker, two_retries(), &wait, &metrics);
+    let (broker, wait) = (Broker::failing(usize::MAX), Released::drawing(0.5));
+    let publish = publishing(&broker, two_retries(), &wait);
     let mut port = StorePort::new(&store, Some(publish));
     let logged = crate::testing::Logged::new();
     let mut write = std::pin::pin!(logged.during(port.write(&account, 0, (&pages, no_state()))));
@@ -239,7 +230,6 @@ fn a_publish_that_keeps_failing_is_given_up_at_the_cap_and_reported_once() {
         );
         assert_eq!(broker.tried(), attempt);
         assert_eq!(logged.of(crate::log::PUBLISH), [], "not yet given up");
-        assert_eq!(metrics.measures(), [], "not yet counted");
         wait.release();
     }
     let Poll::Ready(answered) = poll_once(write.as_mut()) else {
@@ -262,8 +252,6 @@ fn a_publish_that_keeps_failing_is_given_up_at_the_cap_and_reported_once() {
     assert_eq!(field(crate::log::ATTEMPTS), "3");
     assert_eq!(field(crate::log::REASON), BrokerDown::CODE);
     assert_eq!(field(crate::log::ERROR), "toy-broker-down sequence=0");
-    assert_eq!(metrics.publish_failures("account", BrokerDown::CODE), 1);
-    assert_eq!(metrics.measures().len(), 1, "counted once");
 }
 
 /// A retry of a publish waits what the kernel's retry settings say
@@ -277,11 +265,7 @@ fn a_publish_that_keeps_failing_is_given_up_at_the_cap_and_reported_once() {
 #[test]
 fn each_retry_of_a_publish_waits_the_kernels_backoff_on_its_timer() {
     let (store, account, pages) = committing();
-    let (broker, wait, metrics) = (
-        Broker::failing(usize::MAX),
-        Released::drawing(0.25),
-        Recorder::new(),
-    );
+    let (broker, wait) = (Broker::failing(usize::MAX), Released::drawing(0.25));
     let retry = crate::OnRetryable {
         max_retries: 3,
         backoff: crate::Backoff {
@@ -290,7 +274,7 @@ fn each_retry_of_a_publish_waits_the_kernels_backoff_on_its_timer() {
         },
         ..two_retries()
     };
-    let mut port = StorePort::new(&store, Some(publishing(&broker, retry, &wait, &metrics)));
+    let mut port = StorePort::new(&store, Some(publishing(&broker, retry, &wait)));
     let write = std::pin::pin!(port.write(&account, 0, (&pages, no_state())));
     let (answered, pending) = released(write, &wait);
     assert!(answered.is_ok(), "{answered:?}");
@@ -314,8 +298,8 @@ fn each_retry_of_a_publish_waits_the_kernels_backoff_on_its_timer() {
 #[test]
 fn a_publish_the_broker_takes_reports_nothing_and_waits_for_nothing() {
     let (store, account, pages) = committing();
-    let (broker, wait, metrics) = (Broker::failing(0), Released::drawing(0.5), Recorder::new());
-    let publish = publishing(&broker, two_retries(), &wait, &metrics);
+    let (broker, wait) = (Broker::failing(0), Released::drawing(0.5));
+    let publish = publishing(&broker, two_retries(), &wait);
     let mut port = StorePort::new(&store, Some(publish));
     let logged = crate::testing::Logged::new();
     let mut write = std::pin::pin!(logged.during(port.write(&account, 0, (&pages, no_state()))));
@@ -326,5 +310,4 @@ fn a_publish_the_broker_takes_reports_nothing_and_waits_for_nothing() {
     assert_eq!(broker.tried(), 1);
     assert_eq!(wait.asked(), [], "no wait");
     assert_eq!(logged.of(crate::log::PUBLISH), [], "nothing reported");
-    assert_eq!(metrics.measures(), [], "nothing counted");
 }

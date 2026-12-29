@@ -185,7 +185,7 @@ async fn a_run_below_the_stamps_migration_stamps_nothing() {
 /// applied it records this checksum and refuses a build whose file differs
 /// ([`StoreError::MigrationChanged`]). A change to the schema is a
 /// new migration after the last one, pinned here as it is added.
-const PINNED: [(&str, &str); 26] = [
+const PINNED: [(&str, &str); 27] = [
     (
         "0001_initial_schema.sql",
         "33a399da7876fc3cc923efd4afaf686628fa44897cbd8ddffb1412a8687a1fbaf14a1e3abbd2d39e6c2b25b78e6f9ee7",
@@ -289,6 +289,10 @@ const PINNED: [(&str, &str); 26] = [
         "0026_no_reactor_states.sql",
         "cec71939ab53ab3f1a46821ca029f0e5c937b03c34673406c420e4a5825b1e02436a5f4b8a6a80af4433c28c4f2ea5a8",
     ),
+    (
+        "0027_event_outbox.sql",
+        "32daca80866e1e82ecfb0fec6bfa28c3c5d4c2456601b58406d84656e03862c74c3bbcfbdd3109d601ae9898720c9781",
+    ),
 ];
 
 /// The file `migration` was read from: sqlx turns the `_`s of its name
@@ -362,7 +366,8 @@ const BEFORE_NO_OUTBOX: u64 = 21;
 /// migrations that came after its own, keeping the events it holds. A
 /// shipped migration rewritten in place fails it: the open is refused
 /// ([`StoreError::MigrationChanged`]). An outbox entry pending in it
-/// goes with the table, its index and its counter, and refuses no open.
+/// goes with the table, its index and its counter, and refuses no open; what the table
+/// of that name says now is not what it said then.
 #[tokio::test]
 async fn a_database_the_shipped_migrations_made_opens_without_its_outbox() {
     use angzarr_ports::contract::{main_stream, page};
@@ -398,13 +403,14 @@ async fn a_database_the_shipped_migrations_made_opens_without_its_outbox() {
     let mut conn = sqlx::SqliteConnection::connect(path.to_str().unwrap())
         .await
         .unwrap();
-    let named: Vec<String> =
-        sqlx::query_scalar("SELECT name FROM sqlite_master WHERE name LIKE '%outbox%'")
-            .fetch_all(&mut conn)
-            .await
-            .unwrap();
+    let sql = "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE '%outbox%'";
+    let named: Vec<String> = sqlx::query_scalar(sql).fetch_all(&mut conn).await.unwrap();
+    let kept: i64 = sqlx::query_scalar("SELECT count(sequence) FROM outbox WHERE hearer <> ''")
+        .fetch_one(&mut conn)
+        .await
+        .unwrap();
     conn.close().await.unwrap();
-    assert_eq!(named, Vec::<String>::new());
+    assert_eq!((named, kept), (vec!["outbox".to_string()], 0));
 }
 
 /// A connection to a new database at `path` the shipped migrations to
@@ -442,6 +448,44 @@ async fn shipped_to(path: &std::path::Path, level: u64) -> sqlx::SqliteConnectio
 /// The levels of the stores that consumers' builds, and the branches they
 /// may pin, may have made.
 const SHIPPED_LEVELS: std::ops::RangeInclusive<u64> = 12..=22;
+
+/// The last migration before events had an outbox (migration 0027).
+const BEFORE_EVENT_OUTBOX: u64 = 26;
+
+/// Why (BUS-RUN-005): a store of a release that kept no entries has none for its history,
+/// whatever its handlers have still to hear of: made up here they would hand a handler
+/// that is new every event there is, and a backfill is what gives them. From then on
+/// each event has its own.
+#[tokio::test]
+async fn an_upgrade_adds_an_empty_outbox_and_leaves_the_events() {
+    use angzarr_ports::contract::{heard, main_stream, page};
+    use angzarr_ports::{EventStore, Hearer, Write};
+    use prost::Message;
+    use sqlx::Connection;
+    let path = database();
+    let mut conn = shipped_to(&path, BEFORE_EVENT_OUTBOX).await;
+    let (s, kept) = (main_stream("tasks", 1), page(0, 1));
+    let sql = "INSERT INTO events (domain, edition, root, sequence, page, wire) \
+               VALUES (?, ?, ?, ?, ?, 1)";
+    put_row(&mut conn, sql, s, 0, kept.encode_to_vec()).await;
+    conn.close().await.unwrap();
+    let store = crate::test_database::open(&path).await.unwrap();
+    assert_eq!(store.read(s, 0, None).await.unwrap().pages, [kept]);
+    let hearers = [Hearer {
+        name: "task-list",
+        aggregate: "tasks",
+    }];
+    let open = async || {
+        let open = store.open_streams("task-list", None, 10);
+        open.await.unwrap()
+    };
+    assert_eq!(open().await, []);
+    let pages = [page(1, 1)];
+    let write = Write::append("tasks", s, 1, &pages);
+    store.write(heard(write, &hearers)).await.unwrap();
+    assert_eq!(open().await, [(s.to_cover(), 2)]);
+    store.close().await.unwrap();
+}
 
 /// The handler the stores [`seeded`] makes keep letters of, and one with
 /// none.
@@ -557,7 +601,7 @@ async fn a_populated_store_of_every_consumers_level_keeps_its_history_and_no_let
         let store = crate::test_database::open(&path).await.unwrap();
         let ledger = angzarr_ports::Migrations::applied(&store).await.unwrap();
         let levels: Vec<u64> = ledger.iter().map(|r| r.version).collect();
-        assert_eq!(levels, (1..=26).collect::<Vec<_>>(), "from {level}");
+        assert_eq!(levels, (1..=27).collect::<Vec<_>>(), "from {level}");
         let stream = root("order", 1);
         let events = store.read(stream, 0, None).await.unwrap();
         assert_eq!(events.pages, [page(0, 1), page(1, 1)], "from {level}");

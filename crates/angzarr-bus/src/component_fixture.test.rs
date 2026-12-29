@@ -18,14 +18,15 @@ use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 pub(crate) use angzarr_ports::manual_time::ManualTime;
-use angzarr_ports::{BoxFuture, CommitSignal, Touched};
+use angzarr_ports::{BoxFuture, Touched};
 use angzarr_proto::google::rpc::Code;
 use angzarr_proto::v1::{Cover, Uuid};
 use angzarr_proto::CodedError;
 
 use super::local_pool::{locked, LocalPool, Watched};
 use super::{
-    start, Answered, Asked, Behind, Deadline, Hold, Limits, LocalClient, Outcome, Running, Step,
+    start, Answered, Asked, Behind, Deadline, Hold, Limits, LocalClient, Notices, Outcome, Running,
+    Step,
 };
 
 /// The component's registered name, as a refusal names it.
@@ -296,7 +297,7 @@ pub(crate) struct Rig {
     pub(crate) pool: LocalPool,
     pub(crate) gated: Arc<Gated>,
     pub(crate) time: Arc<ManualTime>,
-    pub(crate) commits: CommitSignal,
+    pub(crate) notices: Notices<u32, u32>,
     pub(crate) client: LocalClient<u32, u32>,
 }
 
@@ -312,20 +313,18 @@ impl Rig {
         let pool = LocalPool::new();
         let gated = Arc::new(Gated::default());
         let time = Arc::new(ManualTime::default());
-        let commits = CommitSignal::new();
         let limits = Limits {
             instances: some(instances),
             waiting,
         };
         let spawn = pool.spawner();
-        let (step, events) = (gated.clone(), commits.follow());
-        let running = start(COMPONENT, step, events, limits, &*spawn, time.clone());
-        let client = running.client();
+        let running = start(COMPONENT, gated.clone(), limits, &*spawn, time.clone());
+        let (client, notices) = (running.client(), running.notices());
         let rig = Rig {
             pool,
             gated,
             time,
-            commits,
+            notices,
             client,
         };
         (running, rig)
@@ -338,10 +337,10 @@ impl Rig {
         self.pool.spawn_watched(call)
     }
 
-    /// A commit that left the ledger of `root` at `head`.
+    /// It is told of a save that left the ledger of `root` at `head`.
     pub(crate) fn wrote(&self, root: u8, head: u64) {
         let stream = ledger(root);
-        self.commits.wrote(&[Touched::at(stream, head)]);
+        let _ = self.notices.tell(Touched::at(stream, head));
     }
 
     pub(crate) fn run(&mut self) {

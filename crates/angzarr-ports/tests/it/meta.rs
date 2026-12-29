@@ -16,7 +16,7 @@ compile_error!("the meta-tests need the `contract` and `memory` features: run `j
 
 use angzarr_proto::time::{SignedDuration, Timestamp, WireTime};
 use std::future::Future;
-use std::ops::ControlFlow;
+use std::ops::{ControlFlow, Range};
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -27,12 +27,14 @@ use angzarr_ports::angzarr_proto::v1::fact_cause;
 use angzarr_ports::angzarr_proto::v1::{Cover, EventMeta, EventPage, Sequence, Snapshot};
 use angzarr_ports::contract;
 use angzarr_ports::memory::{MemoryRead, MemoryStore};
+use angzarr_ports::trace::TraceContext;
 use angzarr_ports::Purge;
 use angzarr_ports::{
     Append, ChangeToken, CommitNotify, CommitSignal, CommitWait, DeadLetterStore, EventStore,
-    Export, ExportRow, FailedEvent, Follower, Head, Import, ImportRow, Imported, Letter, LetterId,
-    ListStreams, Mark, PositionKey, PositionStore, Processed, ReadStore, ReadUnit, ReadUntilTime,
-    Slice, SnapshotStore, StoreError, StreamRef, Touched, Uuid, Watch, Write, Written,
+    Export, ExportRow, FailedEvent, Follower, Head, Hearer, Import, ImportRow, Imported, Letter,
+    LetterId, ListStreams, Mark, PositionKey, PositionStore, Processed, ReadStore, ReadUnit,
+    ReadUntilTime, Slice, SnapshotStore, StoreError, StreamRef, Touched, Uuid, Watch, Write,
+    Written,
 };
 
 /// What a [`Broken`] store gets wrong: one bug each.
@@ -177,6 +179,8 @@ enum Bug {
     HandsOverNoEvents,
     /// It hands over the events a commit wrote without their metadata.
     HandsOverBareEvents,
+    /// It hands over the events a commit wrote without the trace beside them.
+    HandsOverNoTrace,
     /// It hands a stream over at the head it had before the commit.
     HandsOverStaleHead,
     /// It hands a refused write over too.
@@ -522,12 +526,15 @@ impl Broken {
 struct Bent<'a> {
     /// Whose write it is.
     owner: &'a str,
+    hearers: &'a [Hearer<'a>],
+    taken: &'a [(StreamRef<'a>, Range<u64>)],
     /// The stream and the length expected of it, if the write names one.
     stream: Option<(StreamRef<'a>, u64)>,
     pages: Vec<EventPage>,
     positions: Vec<Mark<'a>>,
     failure: Option<FailedEvent<'a>>,
     snapshot: Option<&'a Snapshot>,
+    trace: Option<&'a Arc<TraceContext>>,
 }
 
 impl Bent<'_> {
@@ -540,9 +547,12 @@ impl Bent<'_> {
                 expected,
                 pages: &self.pages,
                 snapshot: self.snapshot,
+                hearers: self.hearers,
             }),
             marks: &self.positions,
             failure: self.failure,
+            taken: self.taken,
+            trace: self.trace,
         }
     }
 }
@@ -567,7 +577,7 @@ impl Broken {
                 Bug::EmptyAppendUnchecked => {
                     return Ok(ControlFlow::Break(Written {
                         next_sequence: Some(append.expected),
-                        suspended: false,
+                        ..Written::default()
                     }))
                 }
                 Bug::EmptyAppendCreates => {
@@ -893,11 +903,14 @@ impl EventStore for Broken {
         let tombstone = angzarr_ports::tombstone::page(0, Default::default());
         let mut bent = Bent {
             owner,
+            hearers: write.events.map_or(&[], |events| events.hearers),
+            taken: write.taken,
             stream,
             pages,
             positions,
             failure: self.bent_failure(&write).await?,
             snapshot: self.bent_snapshot(&write).await?,
+            trace: write.trace.filter(|_| !self.is(Bug::HandsOverNoTrace)),
         };
         #[cfg(feature = "purge")]
         if let (Bug::PurgedFailureLands, Some(failed)) = (self.bug, &mut bent.failure) {
@@ -1015,6 +1028,29 @@ impl EventStore for Broken {
         }
         Ok(covers)
     }
+
+    async fn open_streams(
+        &self,
+        hearer: &str,
+        after: Option<StreamRef<'_>>,
+        limit: usize,
+    ) -> Result<Vec<(Cover, u64)>, StoreError> {
+        self.inner.open_streams(hearer, after, limit).await
+    }
+
+    async fn waiting(
+        &self,
+        stream: StreamRef<'_>,
+        hearer: &str,
+        from: u64,
+        limit: usize,
+    ) -> Result<Vec<u64>, StoreError> {
+        self.inner.waiting(stream, hearer, from, limit).await
+    }
+
+    async fn backlog(&self, hearers: &[&str]) -> Result<Vec<angzarr_ports::Backlog>, StoreError> {
+        self.inner.backlog(hearers).await
+    }
 }
 
 impl SnapshotStore for Broken {
@@ -1115,7 +1151,7 @@ impl Broken {
                 let pages = self.inner.read(stream, 0, None).await?.pages;
                 let kept = self.positions_on(stream).await?;
                 self.inner
-                    .purge(stream, actual, &EventMeta::default())
+                    .purge(stream, actual, &EventMeta::default(), &[])
                     .await?;
                 (self
                     .inner
@@ -1136,9 +1172,13 @@ impl Purge for Broken {
         stream: StreamRef<'_>,
         expected: u64,
         meta: &EventMeta,
+        hearers: &[angzarr_ports::Hearer<'_>],
     ) -> Result<u64, StoreError> {
         if self.is(Bug::PurgeIsANoOp) {
             return Ok(self.inner.head(stream).await?.next_sequence);
+        }
+        if self.is(Bug::HandsOverNoTrace) {
+            drop(angzarr_ports::trace::taken());
         }
         let expected = self.purge_guard(stream, expected).await?;
         let nothing = EventMeta::default();
@@ -1152,7 +1192,7 @@ impl Purge for Broken {
             Bug::PurgeTakesPositions => self.positions_on(stream).await?,
             _ => Vec::new(),
         };
-        let deleted = match self.inner.purge(stream, expected, meta).await {
+        let deleted = match self.inner.purge(stream, expected, meta, hearers).await {
             Err(refused @ StoreError::Conflict { actual, .. }) => {
                 self.taken_despite_refusal(stream, actual).await?;
                 return Err(refused);
@@ -1189,6 +1229,7 @@ impl Purge for Broken {
         stream: StreamRef<'_>,
         expected: u64,
         meta: &EventMeta,
+        hearers: &[angzarr_ports::Hearer<'_>],
     ) -> Result<u64, StoreError> {
         match self.bug {
             Bug::UnenabledPurgeAnswers => return Ok(0),
@@ -1203,7 +1244,7 @@ impl Purge for Broken {
             }
             _ => {}
         }
-        self.inner.purge(stream, expected, meta).await
+        self.inner.purge(stream, expected, meta, hearers).await
     }
 }
 
@@ -1482,7 +1523,8 @@ fn row_stream(row: &ExportRow) -> Option<&Cover> {
     match row {
         ExportRow::Page { stream, .. }
         | ExportRow::Snapshot { stream, .. }
-        | ExportRow::Position { stream, .. } => Some(stream),
+        | ExportRow::Position { stream, .. }
+        | ExportRow::Outbox { stream, .. } => Some(stream),
         ExportRow::DeadLetter { letter, .. } => Some(&letter.stream),
         ExportRow::Suspension(_) => None,
     }
@@ -1819,6 +1861,11 @@ fn last_of_each_key(rows: Vec<ImportRow>) -> Vec<ImportRow> {
             stream, handler, ..
         } => Some(format!("p{stream:?}{handler}")),
         ImportRow::DeadLetter(l) => Some(format!("d{:?}{}", l.stream, l.handler)),
+        ImportRow::Outbox {
+            stream,
+            hearer,
+            sequence,
+        } => Some(format!("o{stream:?}{hearer} {sequence}")),
         ImportRow::Suspension(s) => Some(format!("u{s:?}")),
         ImportRow::Page { .. } => None,
     };
@@ -1894,7 +1941,7 @@ fn honest_passed(check: &str, outcome: Result<(), String>) {
 }
 
 /// Panic unless `outcome`, a run of `check` on a store with `bug`, caught it.
-fn bug_caught(check: &str, bug: Bug, outcome: Result<(), String>) {
+fn bug_caught(check: &str, bug: impl std::fmt::Debug, outcome: Result<(), String>) {
     if let Err(why) = outcome {
         panic!("{check} on a store that {bug:?}: {why}");
     }
@@ -1922,6 +1969,8 @@ macro_rules! passes {
         )+
     };
 }
+
+mod outbox;
 
 // ------------------------------------------------- base: each check catches
 
@@ -2350,10 +2399,21 @@ fn the_follow_checks_catch_a_hand_over_missing_stale_partial_or_of_no_event() {
         broken,
         HandsOverNothing
     );
+    #[cfg(feature = "purge")]
+    catches!(
+        a_purges_trace_comes_beside_its_tombstone,
+        broken,
+        HandsOverNoTrace
+    );
     catches!(
         what_a_follower_is_handed_is_what_is_stored,
         broken,
         HandsOverBareEvents
+    );
+    catches!(
+        a_commits_trace_comes_beside_its_events_and_is_not_stored,
+        broken,
+        HandsOverNoTrace
     );
     catches!(a_failure_is_handed_to_nobody, broken, HandsOverFailures);
     catches!(
@@ -2923,6 +2983,32 @@ mod migrations {
 
         async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
             self.data.covers(aggregate).await
+        }
+
+        async fn open_streams(
+            &self,
+            hearer: &str,
+            after: Option<StreamRef<'_>>,
+            limit: usize,
+        ) -> Result<Vec<(Cover, u64)>, StoreError> {
+            self.data.open_streams(hearer, after, limit).await
+        }
+
+        async fn waiting(
+            &self,
+            stream: StreamRef<'_>,
+            hearer: &str,
+            from: u64,
+            limit: usize,
+        ) -> Result<Vec<u64>, StoreError> {
+            self.data.waiting(stream, hearer, from, limit).await
+        }
+
+        async fn backlog(
+            &self,
+            hearers: &[&str],
+        ) -> Result<Vec<angzarr_ports::Backlog>, StoreError> {
+            self.data.backlog(hearers).await
         }
     }
 
@@ -3586,7 +3672,8 @@ const SUITE_HELPERS: &[&str] = &[
 #[test]
 fn every_store_check_has_a_broken_store_that_fails_it() {
     let suite = include_str!("../../src/contract.rs");
-    let here: String = include_str!("meta.rs").split_whitespace().collect();
+    let here = [include_str!("meta.rs"), include_str!("meta/outbox.rs")].concat();
+    let here: String = here.split_whitespace().collect();
     let checks = section_checks(suite, "store_contract");
     assert!(
         checks.len() > 100,

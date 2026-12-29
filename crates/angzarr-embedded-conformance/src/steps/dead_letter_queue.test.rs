@@ -165,7 +165,7 @@ pub(crate) async fn puts_back(w: &mut Coordinator, which: Option<Which>) {
         }
         Ok(told)
     };
-    let told = w.logged.during(kernel.during(&store, call)).await;
+    let told = w.heard(kernel.during(&store, call)).await;
     w.dlq.told = Some(told);
     w.dlq.after = w.letters();
 }

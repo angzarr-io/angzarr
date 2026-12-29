@@ -35,12 +35,23 @@
 //! **Editions**: a stream's key has a place for an edition's name, and no
 //! input or read that names one reaches a store ([`check`](super::check)).
 
-use angzarr_proto::v1::{Cover, EventMeta, EventPage, Snapshot, Uuid};
+#[cfg(feature = "purge")]
+use std::pin::pin;
+use std::sync::Arc;
 
+#[cfg(feature = "purge")]
+use angzarr_ports::trace::brought;
+use angzarr_ports::trace::{TraceContext, Traces, Untraced};
+use angzarr_proto::v1::{Cover, EventMeta, EventPage, Snapshot, Uuid};
+use tracing::Instrument as _;
+
+use super::failures::RuntimeMemory;
+use super::hearers::OutboxHearers;
 use super::log;
 use super::publish::Publishing;
 use super::snapshot_policy::StepState;
 use super::state_cache::StateCache;
+use super::trace_steps;
 
 pub use angzarr_ports::{
     Append, ChangeToken, CommitNotify, CommitWait, DeadLetterStore, EventStore, FailedEvent, Head,
@@ -48,6 +59,8 @@ pub use angzarr_ports::{
     ReadStore, ReadUnit, ReadUntilTime, Slice, SnapshotStore, Store, StoreError, StreamRef,
     Suspension, Watch, Why, Write, Written,
 };
+
+use angzarr_ports::{Hearer, Touched, Waiting};
 
 /// The purge port, in every build; without the `purge` feature every
 /// store angzarr ships refuses it (`StoreError::PurgeNotEnabled`).
@@ -65,6 +78,12 @@ pub(crate) struct StorePort<'s, S> {
     publish: Option<Publishing<'s>>,
     /// The streams' latest states, when the kernel keeps them.
     cache: Option<&'s StateCache>,
+    /// Who has to hear of what is saved; none, nobody.
+    hearers: Option<OutboxHearers<'s>>,
+    /// Those of them that run here.
+    running: Option<&'s RuntimeMemory>,
+    /// What says where the present step stands ([`StorePort::traced`]).
+    traces: &'s dyn Traces,
 }
 
 impl<'s, S> StorePort<'s, S> {
@@ -73,13 +92,81 @@ impl<'s, S> StorePort<'s, S> {
             store,
             publish,
             cache: None,
+            hearers: None,
+            running: None,
+            traces: &Untraced,
         }
+    }
+
+    /// This port, what is written through it told of with the place of the step that
+    /// writes it, by `traces`.
+    pub(crate) fn traced(mut self, traces: &'s dyn Traces) -> StorePort<'s, S> {
+        self.traces = traces;
+        self
     }
 
     /// This port, keeping the streams' latest states in `cache`.
     pub(crate) fn cached(mut self, cache: Option<&'s StateCache>) -> StorePort<'s, S> {
         self.cache = cache;
         self
+    }
+
+    /// This port, saving each event for those of `hearers` that follow its aggregate,
+    /// and waking those that are `running`.
+    pub(crate) fn heard_by(
+        mut self,
+        hearers: OutboxHearers<'s>,
+        running: &'s RuntimeMemory,
+    ) -> StorePort<'s, S> {
+        self.hearers = Some(hearers);
+        self.running = Some(running);
+        self
+    }
+
+    /// Those that follow `aggregate`.
+    fn following<'a>(&'a self, aggregate: &'a str) -> Vec<Hearer<'a>> {
+        let hearers = self.hearers.as_ref();
+        hearers.map_or_else(Vec::new, |hearers| hearers.following(aggregate))
+    }
+
+    /// Each handler woken for what is `waiting` for it since `pages` were saved on
+    /// `stream`, in `trace`.
+    fn woken(
+        &self,
+        stream: &Cover,
+        pages: &[EventPage],
+        (waiting, trace): (&[Waiting], Option<&Arc<TraceContext>>),
+    ) {
+        let Some(running) = self.running.filter(|_| !waiting.is_empty()) else {
+            return;
+        };
+        let mut saved = [Touched::wrote(stream.clone(), pages)];
+        Touched::within(&mut saved, trace);
+        for one in waiting {
+            if let Some(runs) = running.on_tasks(&one.hearer) {
+                runs.told(one.told(&saved[0]));
+            }
+        }
+    }
+
+    /// `outcome`, of a write to `stream` that is to be heard by `hearers`. If nobody can
+    /// say whether it landed, each that runs here looks for what follows its position on
+    /// that stream, as soon as the store answers.
+    fn known<T>(
+        &self,
+        stream: &Cover,
+        hearers: &[Hearer<'_>],
+        outcome: Result<T, StoreError>,
+    ) -> Result<T, StoreError> {
+        let unknown = |error: &StoreError| matches!(error.first(), StoreError::Unavailable { .. });
+        if outcome.as_ref().is_err_and(unknown) {
+            let running = self.running.into_iter();
+            let running = running.flat_map(|all| hearers.iter().map(|one| all.on_tasks(one.name)));
+            for runs in running.flatten() {
+                runs.told(Touched::at(stream.clone(), 0));
+            }
+        }
+        outcome
     }
 
     /// `stream`'s state as the cache holds it, if it keeps one, and the
@@ -113,20 +200,23 @@ impl<'s, S> StorePort<'s, S> {
     /// publishes ([`Publishing::committed`]: a failed publish retried as
     /// the kernel retries). The commit stands whatever the publish
     /// answers, so here is where a publish given up is decided, and
-    /// reported, once: logged ([`log::publish_given_up`]) and counted
-    /// (`Metrics::publish_failed`). Its events still reach a handler
+    /// reported, once: logged ([`log::publish_given_up`]). Its events still reach a handler
     /// from the store (`crate::publish`).
-    async fn published(&mut self, stream: &Cover, pages: &[EventPage]) {
+    async fn published(
+        &mut self,
+        stream: &Cover,
+        pages: &[EventPage],
+        trace: Option<&Arc<TraceContext>>,
+    ) {
         let (Some(publishing), Some(first), Some(last)) =
             (self.publish, pages.first(), pages.last())
         else {
             return;
         };
-        if let Err(given_up) = publishing.committed(stream, pages).await {
+        if let Err(given_up) = publishing.committed(stream, pages, trace).await {
             let sequences = (first.plain_sequence(), last.plain_sequence());
             let failure = &*given_up.failure;
             log::publish_given_up(stream, sequences, given_up.attempts, failure);
-            (publishing.metrics).publish_failed(&stream.aggregate, failure.code());
         };
     }
 }
@@ -148,31 +238,43 @@ impl<S: Store> StorePort<'_, S> {
         (pages, state): (&[EventPage], StepState<'_>),
     ) -> Result<u64, StoreError> {
         let at = StreamRef::try_from(stream)?;
+        let hearers = self.following(at.aggregate);
+        // The step that writes, and not the write's own: what its events lead to follows
+        // from it.
+        let trace = trace_steps::present(self.traces);
+        let step = trace_steps::writing(stream, pages);
         let write = |snapshot| Write {
             events: Some(Append {
                 stream: at,
                 expected,
                 pages,
                 snapshot,
+                hearers: &hearers,
             }),
+            trace: trace.as_ref(),
             ..Write::by(&stream.aggregate)
         };
         let mut due = state.stored();
-        let written = match self.store.write(write(due)).await {
+        let written = self.store.write(write(due)).instrument(step.clone());
+        let written = match written.await {
             Err(refused)
                 if due.is_some() && matches!(refused.first(), StoreError::TooLarge { .. }) =>
             {
-                let written = self.store.write(write(None)).await?;
+                let written = self.store.write(write(None)).instrument(step.clone());
+                let written = trace_steps::written(&step, written.await);
+                let written = self.known(stream, &hearers, written)?;
                 log::snapshot_left_out(stream, &refused);
                 due = None;
                 written
             }
-            answered => answered?,
+            answered => self.known(stream, &hearers, trace_steps::written(&step, answered))?,
         };
+        drop(step);
         let stored = due.map(Snapshot::plain_sequence).or(state.since);
         self.keep_state(stream, state.snapshot, stored);
+        self.woken(stream, pages, (&written.waiting, trace.as_ref()));
         // Committed: the write stands whatever the publish answers.
-        self.published(stream, pages).await;
+        self.published(stream, pages, trace.as_ref()).await;
         Ok(written.next_sequence.unwrap_or(expected))
     }
 
@@ -201,11 +303,27 @@ impl<S: Store> StorePort<'_, S> {
         S: Purge,
     {
         let at = StreamRef::try_from(stream)?;
-        let removed = self.store.purge(at, expected, meta).await?;
+        let trace = trace_steps::present(self.traces);
+        let hearers = self.following(at.aggregate);
+        let removed = {
+            let removed = pin!(self.store.purge(at, expected, meta, &hearers));
+            self.known(stream, &hearers, brought(trace.clone(), removed).await)?
+        };
         self.forget_state(stream);
         if removed > 0 {
             let mark = angzarr_ports::tombstone::page(expected, meta.clone());
-            self.published(stream, &[mark]).await;
+            // It took every other event, and what waited of them.
+            let waits = |hearer: &Hearer<'_>| Waiting {
+                hearer: hearer.name.to_string(),
+                events: vec![expected],
+            };
+            let waiting: Vec<_> = hearers.iter().map(waits).collect();
+            self.woken(
+                stream,
+                std::slice::from_ref(&mark),
+                (&waiting, trace.as_ref()),
+            );
+            self.published(stream, &[mark], trace.as_ref()).await;
         }
         Ok(removed)
     }

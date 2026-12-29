@@ -782,6 +782,8 @@ impl Past {
 }
 
 impl Runs for Past {
+    fn told(&self, _: angzarr_ports::Touched) {}
+
     fn call(&self, _: &StreamKey, _: u64, deadline: Deadline) -> Asked {
         self.waits.lock().unwrap().push(deadline);
         let turned = Turned::To { next: self.next };
@@ -958,6 +960,8 @@ fn a_clock_set_forward_takes_no_time_from_the_next_named_projector() {
 struct AtWork;
 
 impl Runs for AtWork {
+    fn told(&self, _: angzarr_ports::Touched) {}
+
     fn call(&self, _: &StreamKey, _: u64, _: Deadline) -> Asked {
         Some(Box::pin(std::future::pending()))
     }
@@ -1045,6 +1049,8 @@ struct GoesOn {
 }
 
 impl Runs for GoesOn {
+    fn told(&self, _: angzarr_ports::Touched) {}
+
     fn call(&self, _: &StreamKey, head: u64, _: Deadline) -> Asked {
         let (listening, own) = (Arc::clone(&self.listening), self.own);
         let mut looks = 0;

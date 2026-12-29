@@ -5,8 +5,8 @@ use angzarr_ports::angzarr_proto::v1::{ComponentKind, Cover, Diagnostic, EventPa
 use angzarr_ports::angzarr_proto::wire::{self, WireError, WireVersion};
 use angzarr_ports::angzarr_proto::Any;
 use angzarr_ports::{
-    Letter, LetterFailure, LetterId, StoreError, StoredInstant as _, SuspendedStream, Suspension,
-    Timestamp, Why,
+    Cause, Letter, LetterFailure, LetterId, StoreError, StoredInstant as _, SuspendedStream,
+    Suspension, Timestamp, Why,
 };
 use prost::Message;
 
@@ -152,6 +152,22 @@ pub fn nanos(at: Timestamp) -> i64 {
 /// The instant that [`nanos`] stored.
 pub fn instant(nanos: i64) -> Timestamp {
     Timestamp::from_nanosecond(nanos.max(0).into()).unwrap_or(Timestamp::MAX)
+}
+
+/// The instant that a `recorded_at` column holds
+/// ([`instant_column`](crate::statements::instant_column)).
+pub fn recorded(nanos: i64) -> Timestamp {
+    let range = if nanos < 0 {
+        Timestamp::MIN
+    } else {
+        Timestamp::MAX
+    };
+    Timestamp::from_nanosecond(nanos.into()).unwrap_or(range)
+}
+
+/// When a dead letter's event failed first, of its column's bytes.
+pub fn first_failed<D: Dialect>(at: &[u8]) -> Result<Timestamp, Cause> {
+    instant_of(at).map_err(|_| D::bad_column("first_at"))
 }
 
 /// The instant that `at`, Protobuf's bytes, holds: one that does not exist is

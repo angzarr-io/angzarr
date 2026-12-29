@@ -109,6 +109,7 @@ async fn written(store: &SqliteStore, stream: StreamRef<'_>) -> Result<Held, Sto
         expected: 0,
         pages: &pages,
         snapshot: Some(&snapshot),
+        hearers: &[],
     };
     store
         .write(Write {
@@ -131,7 +132,7 @@ async fn surfaces(
     let id = angzarr_embedded::v1::Uuid::from_bytes([0x0e; 16]);
     let cover = |n: u8| -> Cover { stream(n).to_cover() };
     let store = app.store();
-    let direct = match Purge::purge(store, stream(1), HEAD, &Default::default()).await {
+    let direct = match Purge::purge(store, stream(1), HEAD, &Default::default(), &[]).await {
         Err(StoreError::PurgeNotEnabled) => None,
         other => Some(format!("{other:?}")),
     };

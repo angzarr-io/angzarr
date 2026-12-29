@@ -10,7 +10,9 @@ use angzarr_embedded::StoreError;
 
 use crate::tests::answer::{status, Answered};
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
+use crate::tests::handler_failure::handed_to;
 use crate::tests::hosted::{until, until_passing};
+use crate::tests::on_tasks::starts_again;
 use crate::tests::policies::of_its_rows_kind;
 use crate::tests::policy::{locked, Arm, Reaction, Root};
 use crate::tests::projecting::{inline_named, run_inline, Pace};
@@ -77,10 +79,14 @@ pub(crate) struct Apps {
     pub(crate) trouble: crate::tests::health::Trouble,
     /// What an operator is alerted of it.
     pub(crate) alerted: crate::tests::store_alerts::Alerted,
+    /// Of the scenarios of what is away, and of why something failed.
+    pub(crate) away: crate::tests::whats_away::Away,
     /// The application that has a store for each aggregate.
     pub(crate) store_each: Option<crate::tests::store_each::StoreEach>,
     /// Handlers that go on running between the steps.
     pub(crate) on_tasks: crate::tests::on_tasks::OnTasks,
+    /// What a start is to bring by itself.
+    pub(crate) after_a_crash: crate::tests::after_a_crash::AfterACrash,
     /// The handler that is to be told of a message, by name.
     pub(crate) told: Option<String>,
 }
@@ -144,20 +150,35 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         r#"^the runtime crashed at the very moment that order "([\w-]+)" had recorded (\w+), before it did anything more$"#,
         |w, c| Box::pin(async move { crashed_once_recorded(w, c.text(0), c.text(1)).await }),
     ),
-    when(
-        r#"^the runtime starts again, and order "([\w-]+)" records (\w+)$"#,
+    given(
+        r#"^a runtime whose event bus is <event bus>, and a (policy|reactor) "(\w+)" of aggregate "([\w-]+)", beside the store(?:, which has not booked)?$"#,
         |w, c| {
-            Box::pin(async move {
-                let command = format!("Record{}", c.text(1));
-                records_each(w, &[(c.text(0), &command)]).await;
-            })
+            w.holds_for("event bus", "the in-process bus");
+            w.policy(c.text(1), c.text(2), "inventory");
+            let handler = w.policies.last_mut().expect("just added");
+            handler.reactor = c.text(0) == "reactor";
+            done()
+        },
+    ),
+    when(
+        r#"^the runtime starts again, and order "[\w-]+" records nothing more$"#,
+        |w, _| {
+            starts_again(w);
+            done()
         },
     ),
     then(
-        r#"^"(\w+)" is handed (\w+) and then (\w+), each once$"#,
+        r#"^"(\w+)" is (handed|asked for its verdict, and then handed) (\w+), once$"#,
         |w, c| {
-            let events = handed(w, c.text(0), "order-1");
-            assert_eq!(events, [c.text(1), c.text(2)]);
+            let event = (w.cover("order", "order-1"), c.arg(2));
+            assert_eq!(handed_to(w, c.text(0)), [event]);
+            if c.text(1) != "handed" {
+                let def = w.policies.last().expect("the reactor");
+                let asked: Vec<_> = (locked(&def.script).asked.iter())
+                    .map(|(_, handed_by_then)| *handed_by_then)
+                    .collect();
+                assert_eq!(asked, [0], "once, and before it was handed the event");
+            }
             done()
         },
     ),
@@ -478,6 +499,7 @@ pub(crate) fn sends(
         root: Root::Named(root.to_string()),
         covering: None,
         holding: Vec::new(),
+        only: Vec::new(),
         deleting: None,
     }
 }
@@ -492,6 +514,8 @@ async fn crashed_once_recorded(w: &mut Coordinator, order: &str, event: &str) {
     let answer = w.answer();
     assert!(matches!(answer, Answered::Ok(_)), "{answer:?}");
     w.hosted().crash();
-    let handed = w.projecting.iter().map(|p| locked(&p.handed).len());
-    assert_eq!(handed.sum::<usize>(), 0, "nothing was done after it");
+    let handled = w.projecting.iter().map(|p| locked(&p.handed).len());
+    let answered = (w.policies.iter()).map(|def| locked(&def.script).sources.len());
+    let done = handled.chain(answered).sum::<usize>();
+    assert_eq!(done, 0, "nothing was done after it");
 }

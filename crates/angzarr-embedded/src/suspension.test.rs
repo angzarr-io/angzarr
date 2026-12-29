@@ -169,6 +169,7 @@ impl Alerts {
                 Report::Failed(failed) => {
                     alerts.1 += usize::from(failed.outcome == Outcome::DeadLettered);
                 }
+                Report::Released { .. } => {}
             }
         })
     }
@@ -888,7 +889,9 @@ async fn two_copies_at_the_last_stream_suspend_the_handler_once() {
     let copy = started(&shop.world, &shop.alerts);
     let gate = summary.gated(3);
     summary.handed();
+    // The copy that saved it is woken; the other finds it, as at its start.
     shop.world.open(3).await;
+    shop.handlers.told(&cover("account", 3), 1);
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert_eq!(
         summary.handed(),

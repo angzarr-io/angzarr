@@ -31,11 +31,15 @@
 
 use std::future::Future;
 use std::num::NonZeroU32;
+use std::pin::pin;
+use std::sync::Arc;
 
 use angzarr_bus::{Failed, Lost as _, Outcome, Report};
+use angzarr_ports::trace::{brought, Traces};
 use angzarr_ports::{LetterFailure, MaybeSend, Why};
 use angzarr_proto::v1::{AngzarrReason, Cover, Diagnostic, Uuid};
 use angzarr_router::error::CodedError;
+use tracing::Instrument as _;
 
 use super::error::{
     broke_off, crashed, ended, fault_of_kernel, logic_away, upcaster_away, KernelError, Recovery,
@@ -44,6 +48,7 @@ use super::event_handler::Telling;
 use super::handle::Kernel;
 use super::open_calls::Step;
 use super::store::StoreError;
+use super::trace_steps::{self, AtHandler};
 use super::watched::watched;
 use crate::DiagnosticToWire as _;
 
@@ -109,6 +114,15 @@ pub(crate) struct Tried {
 }
 
 impl Tried {
+    /// Whether what is away is what this event alone needs: the target of its message,
+    /// or the upcaster of an event in an old form. The handler's other streams can go
+    /// on; without the store or the handler's own logic none can.
+    // @spec MANAGE-BACKFILL-001
+    pub(crate) fn is_its_own_need(&self) -> bool {
+        let upcasters = matches!(self.error, KernelError::Upcast { .. });
+        (self.at_target || upcasters) && !self.is_stores()
+    }
+
     /// Whether it is the store of this process that failed.
     fn is_stores(&self) -> bool {
         matches!(self.error, KernelError::Store(_))
@@ -125,6 +139,8 @@ pub(crate) struct Attempts<'a> {
     pub(crate) told: Option<&'a Telling>,
     /// The step they are of, as the calls that are open know it.
     pub(crate) step: &'a Step,
+    /// Its steps in a trace, one for each try.
+    pub(crate) at: &'a AtHandler<'a>,
     /// Whether the event waited before for something that was away.
     pub(crate) has_waited: bool,
 }
@@ -157,6 +173,9 @@ impl Attempts<'_> {
         T: MaybeSend + 'static,
         F: Future<Output = Result<T, CodedError>> + MaybeSend + 'static,
     {
+        self.at.asks();
+        let place = trace_steps::present(&*self.traces());
+        let call = move || async move { brought(place, pin!(call())).await };
         let call = async { watched(self.kernel.watch(self.handler), self.stream, call).await };
         let (step, calls) = (self.step, self.step.calls());
         calls
@@ -164,21 +183,32 @@ impl Attempts<'_> {
             .await
     }
 
+    /// What says where the present step stands.
+    pub(crate) fn traces(&self) -> Arc<dyn Traces> {
+        Arc::clone(self.kernel.settings().traced_by())
+    }
+
     /// The tries of one call, none made yet.
     pub(crate) fn tries(&self) -> Tries<'_> {
-        self.tries_of(None, away)
+        self.tries_of(None, away, false)
     }
 
     /// [`Attempts::tries`], of `message` to its target; of none, of what is asked of
     /// the store before a message goes.
     pub(crate) fn sending(&self, message: Option<&Uuid>) -> Tries<'_> {
-        self.tries_of(message.cloned(), away_at_target)
+        self.tries_of(message.cloned(), away_at_target, true)
     }
 
-    fn tries_of(&self, message: Option<Uuid>, away: fn(&KernelError) -> bool) -> Tries<'_> {
+    fn tries_of(
+        &self,
+        message: Option<Uuid>,
+        away: fn(&KernelError) -> bool,
+        of_a_message: bool,
+    ) -> Tries<'_> {
         let at = (self.handler, self.stream, self.sequence);
         Tries {
             of: self,
+            of_a_message,
             away,
             waited: 0,
             failed: self.kernel.memory().tried(at, message.as_ref()),
@@ -193,7 +223,7 @@ impl Attempts<'_> {
     {
         let mut tries = self.tries();
         loop {
-            match call().await {
+            match call().instrument(self.at.step()).await {
                 Ok(answer) => return Ok(answer),
                 Err(error) => tries.again(error).await?,
             }
@@ -204,6 +234,8 @@ impl Attempts<'_> {
 /// The tries of one call.
 pub(crate) struct Tries<'a> {
     of: &'a Attempts<'a>,
+    /// They are not tries of the event itself.
+    of_a_message: bool,
     /// Whether an error says that what is needed is away.
     away: fn(&KernelError) -> bool,
     /// How often in a row it was.
@@ -224,13 +256,16 @@ impl Tries<'_> {
     /// for it before.
     pub(crate) async fn again(&mut self, error: KernelError) -> Result<(), Ended> {
         let kernel = self.of.kernel;
+        let away = (self.away)(&error);
+        if !self.of_a_message {
+            self.of.at.failed(&error, away);
+        }
         if self.of.step.was_beside() && broke_off(&error) {
             // No try of its event, which is given again alone.
             let tried = self.tried(error, None);
             return Err(self.ended(true, tried));
         }
         self.of.tell(&error, Outcome::Tried);
-        let away = (self.away)(&error);
         let before = match away {
             true => None,
             false => self.failed.take(),

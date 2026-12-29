@@ -13,7 +13,7 @@ use std::num::NonZeroUsize;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use angzarr_ports::{BoxFuture, CommitSignal, Spawn, Time, Touched};
+use angzarr_ports::{BoxFuture, Spawn, Time, Touched};
 use angzarr_proto::v1::Cover;
 
 use super::{start, Answered, Asked, Behind, Deadline, Limits, Outcome, Step};
@@ -63,8 +63,7 @@ const _: fn(&dyn Spawn, Arc<dyn Time>) = |spawn, time| {
         instances: NonZeroUsize::MIN,
         waiting: 1,
     };
-    let events = CommitSignal::new().follow();
-    let running = start("page", Arc::new(page), events, limits, spawn, time);
+    let running = start("page", Arc::new(page), limits, spawn, time);
     let client = running.client();
     let notices = running.notices();
     spawn.spawn(Box::pin(async move {

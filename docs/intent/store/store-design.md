@@ -23,6 +23,7 @@ rules are in the feature files, as `@STORE-...`. What `[proposed]`, `[open]`, `[
 | **Events** | each stream | the stream is deleted, and with it what *Deleting a stream* names |
 | **Newest [snapshot](../../prior-art.md#snapshot)** | each stream whose aggregate declares a state | a newer one, or a shred of a subject with a value in it |
 | **Position** | each handler and stream | replaced; it outlasts its stream |
+| **[Outbox](../../prior-art.md#transactional-outbox)** | each event and each that has to hear of it, a handler or the broker *(planned)*: only which event, who, and when the event was recorded | that handler has handled it or has it as a dead letter, or the broker has it ([Bus](../bus/bus-design.md#the-outbox)); or the stream is deleted |
 | **Dead letters**, the bus's DLQ | each event that a handler failed on | it is handled, or its stream is deleted |
 | **Sensitive values**, encrypted, and an index of where each subject's are *(planned)* | whatever holds one | what holds them goes; an event's also by a shred, while its index entry stays |
 | **Suspensions** | what an operator set, and the bus's own | an operator changes it |
@@ -30,7 +31,7 @@ rules are in the feature files, as `@STORE-...`. What `[proposed]`, `[open]`, `[
 **One snapshot.** An older one never replaces a newer. A question about the past may begin with the
 snapshot if that is old enough, and else reads from the first event.
 
-**Where a handler's records are.** They are in the store of its own coordinator, which need not be the one with the events. So they are kept as given,
+**Where a handler's records are.** They are in the store of its own coordinator. In one program that is always the store with the events. A handler that is fed by another program *(planned)* has its records apart, and no entry in the outbox. So they are kept as given,
 and never compared with the events: a position may name a stream that this store has never seen. The cost: an older copy that is put back without them
 goes unnoticed.
 
@@ -46,10 +47,14 @@ Only a snapshot may be missing, since it merely saves reading: the rest is then 
 
 | Step | In its one write |
 |---|---|
-| An aggregate decides | Its events, their sensitive values and index entries, and a snapshot if one is due |
-| A policy, projector or reactor has handled an event | Its position. The event's dead letter goes, if there was one |
-| A handler has failed on an event for good | The dead letter, with the event in it. The position stays before the event |
+| An aggregate decides | Its events, an entry in the outbox for each event and each that has to hear of it, their sensitive values and index entries *(planned)*, and a snapshot if one is due |
+| A policy, projector or reactor has handled an event | Its position. The event's dead letter goes, if there was one, and its own entries in the outbox up to that position |
+| A handler has failed on an event for good | The dead letter, with the event in it. The position stays before the event, and its own entry in the outbox for that event goes |
+| The broker has taken an event *(planned)* | That event's entry for the broker goes |
 | A handler is about to send a message with a sensitive value *(planned)* | The value. It goes in the write that moves the position past the event that caused the message |
+
+An entry in the outbox is keyed to its event, in a table of its own, and the database refuses an entry without its event. A delete takes the entries first,
+so none is left for an event that is gone. A platform's own SQLite connection may not check this; there the store's own deletes keep it alone. Who gets an entry and which ones go is decided once, for every kind of store.
 
 A shred is one such write for each stream: the shred event, the snapshot dropped, and the values deleted *(planned)*.
 
@@ -69,8 +74,8 @@ A deleted stream reads as its mark, so nobody takes the gap for lost events. An 
 whoever reads from a snapshot on meets it.
 
 ## Choosing and moving the store
-The platform opens the connections and hands them in. The store is an interface ([ports and adapters](../../prior-art.md#ports-and-adapters)), and others are added as they are needed: [SQLite](../../prior-art.md#sqlite) is the first, and
-Postgres is next *(planned)*. SQLite is one file, for one process or a few on one machine. Postgres is a server. Every store passes one shared set of tests, and
+The platform opens the connections and hands them in. The store is an interface ([ports and adapters](../../prior-art.md#ports-and-adapters)), and others are added as they are needed: [SQLite](../../prior-art.md#sqlite) and
+Postgres are built. SQLite is one file, for one copy of one program at a time `[proposed]`. Postgres is a server, for one program and its copies; running several copies is planned. Two different programs on one store are not supported ([Bus](../bus/bus-design.md#the-outbox)) `[proposed]`. Every store passes one shared set of tests, and
 business logic is the same on all of them. A store in memory is for tests alone. An application may have several stores; no write spans two.
 
 **A driver may keep a cache of its own.** How is up to the driver, and angzarr neither knows nor asks. What the store promises holds with the cache
@@ -78,8 +83,10 @@ too: a write that was answered as saved survives a crash, a reader sees every wr
 what was deleted cannot be read again. The shared tests check a driver as a whole, with its cache.
 
 **Moving to another.** An export is one whole store as it stood at one moment, as text. A business message kept as JSON goes out as it is, and one in a format of the platform's own as its raw bytes `[proposed]`. An import puts it into an empty store, all or nothing, and
-gives the same store again: everything in *What is kept*, dead letters with their ids, deleted marks, and each event in the format it was written in.
+gives the same store again: everything in *What is kept*, dead letters with their ids, deleted marks, and each event in the format it was written in. The outbox's entries go along, each with the name of who it is for, and an import makes none of its own `[proposed]`,
+so what had still to be handled is handled at the first start on the new store, and old history is not given again.
 - An import into a store that holds anything is refused, since two histories cannot be merged.
+- So is a file with the same outbox entry twice, or with one for an event that the file does not hold `[proposed]`.
 - Keys are never in an export, so a value whose key was destroyed stays unreadable. *(planned)*
 - A store moves whole, and cannot be split among components on the way.
 
@@ -93,6 +100,7 @@ code reads what such a build wrote.
 Opening brings an older store up to date in one write: all of it, or the store is as before. Recorded events are not rewritten. Each says in which
 format it was written and is read in the present one, at the cost of code for each old format. The platform may supply the means for a backup; without
 them the update goes ahead. If a backup that it wants fails, the application does not start, and the store is left as it was. An update drops no event, and carries dead letters over.
+The one that brings the outbox makes no entries for older events. So after it every handler is backfilled once, for what was cut off before.
 
 **Who starts the update.** An earlier release may still have the store open. So **every write checks** that the format is the one its program
 found at opening. If it is not, nothing is written, and the program stops and says that it must be restarted. Reads are not checked.
@@ -156,14 +164,14 @@ Only a **delete build** holds the code that removes events. Any other build says
 is already deleted is answered as deleted, in every build. A shred removes no event, only sensitive values, and does so in every build. The stream of shreds cannot be deleted.
 
 **What goes, in one write**, whether the stream has ended or not:
-- its events and its snapshot;
+- its events, with all their entries in the outbox, and its snapshot;
 - the dead letters about its events, which hold those events;
 - the sensitive values of all these, with their index entries, and those of messages that its events caused and that were sent directly *(planned)*.
 
 Where there is no stream, nothing is deleted, no mark is left, and the answer says so: a
 mistyped root must stay usable.
 
-**What stays** is a deleted mark, each handler's position, and suspensions. A handler whose position is before the mark has still
+**What stays** is a deleted mark, with an entry in the outbox for each that has yet to be told, each handler's position, and suspensions. A handler whose position is before the mark has still
 to be told; if it then fails on the delete, that leaves a dead letter as any event does. The write waits for nobody, since one handler that is away would hold it up for ever. Whoever asks may wait for handlers to say that they have
 heard. Deleting again changes nothing.
 
@@ -192,7 +200,7 @@ broker still keeps, in its DLQ too, and dead letters that a monitoring tool took
 
 ## Relies on
 - **Aggregates**: *Repeats and conflicts* (AGG-SEQ-002), *State, snapshots and old events* (AGG-STATE-002), *Ended and deleted streams* (AGG-DELETE-001).
-- **The bus**: *The DLQ* (BUS-STUCK-002, -003) for dead letters, *Stops and crashes* (BUS-RUN-005), *A handler asked again* (BUS-ORDER-003), *When something is away* (BUS-AWAY-001).
+- **The bus**: *The DLQ* (BUS-STUCK-002, -003) for dead letters, *Stops and crashes* and *The outbox* (BUS-RUN-005), *A handler asked again* (BUS-ORDER-003), *When something is away* (BUS-AWAY-001).
 - **Handlers**: *Deletes, ends and shreds* (HANDLER-DELETE-001), which clears records in another store.
 - **Management**: *Looking*, for the look before a delete.
 - **Sealing**: *Where a value is* (SEAL-VALUE-003), *The shred* (SEAL-REMAINS-001).

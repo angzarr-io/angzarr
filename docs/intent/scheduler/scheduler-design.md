@@ -91,6 +91,9 @@ the clock for instance, it is recorded once. Without an answer the clock alerts,
 other rows, and tries that one again after the pause. `RecordAlarm` has the id of any handler's message, so the target
 records it once. The correlation goes with the row, through to the target.
 
+**After a crash** the alarm goes on by itself at the next start. Each step on its way, from the event that sets it to the one that says that it fired, is an
+event with entries in the outbox like any other (Bus, *The outbox*). Nothing here is the scheduler's own.
+
 **A row leaves the list** by the scheduler's own events: `AlarmFired`, a cancel, or the end or delete of its stream. The clock only
 reads. The cost: while the list is behind, the clock reports a finished alarm again at each look, and nothing is recorded.
 
@@ -119,12 +122,8 @@ use.
 deadline fires at once, often before the cancel that follows it. The comparison makes that harmless. A platform that does not want it
 can give that policy a start time (Bus), before the day the policy is added by more than the longest deadline.
 
-**After a crash.** An order that nobody pays has no next event of its own: the alarm was to cause it. So where a stop or a crash cut
-off an alarm on its way, from the policy that sets it to Delivery, only an operator brings it for certain, or the application at its start, for the streams whose own events show that something is due; whoever does it has
-these handlers and the list brought up to date (Bus, *Stops and crashes*).
-
-**Dead letters of transients** wait for an operator in the same way, if the scheduler or a target failed on a message at each
-of the few tries. So whoever uses alarms has the platform put them back by age, where the setting policies run and where
+**Dead letters of transients** wait for an operator, if the scheduler or a target failed on a message at each
+of the few tries: an order that nobody pays has no next event of its own, since the alarm was to cause it. So whoever uses alarms has the platform put them back by age, where the setting policies run and where
 Delivery runs. While the scheduler or a target is only away, the event waits and goes on by itself.
 
 **The list's storage.** The list has tables of its own, in the event store's file or database or in another (Store). Its
@@ -161,7 +160,7 @@ An alarm does not start a program that is closed.
 | A firing is known by the event that set the alarm | By name and instant | The state would keep every instant ever reached. The cost: a policy that goes through old events fires old alarms again |
 
 ## Relies on
-- **Bus**: *A failure*, *Put back by age*, *Stops and crashes*, *What the handler is given*; BUS-STUCK-002, BUS-RUN-005,
+- **Bus**: *A failure*, *Put back by age*, *Stops and crashes*, *The outbox*, *What the handler is given*; BUS-STUCK-002, BUS-RUN-005,
   BUS-ORDER-003.
 - **Aggregates**: a repeat is known by its id, AGG-REPEAT-001; *Ended and deleted streams*, AGG-OVER-001.
 - **Handlers**: *Reading a projector*, for storage of its own; *A new name*.

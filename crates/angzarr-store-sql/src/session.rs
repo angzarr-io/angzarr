@@ -8,10 +8,11 @@ use std::num::NonZeroU32;
 use angzarr_ports::admission::{self, Facts, Halt, Landing, Need};
 use angzarr_ports::angzarr_proto::v1::{Cover, EventPage, Snapshot};
 use angzarr_ports::import::ImportPlan;
+use angzarr_ports::outbox::{self, Backlog, Entries};
 use angzarr_ports::tombstone;
 use angzarr_ports::{
     Append, Cause, ExportRow, FailedEvent, Head, Letter, LetterId, PositionKey, Slice, StoreError,
-    StoredInstant as _, StreamRef, Suspended, Suspension, Timestamp, Uuid, Write, Written,
+    StoredInstant as _, StreamRef, Suspended, Suspension, Timestamp, Uuid, Waiting, Write, Written,
 };
 use sea_query::QueryStatementWriter;
 use sqlx::{ColumnIndex, Decode, Row, Type};
@@ -117,6 +118,9 @@ fn at<'k>(handler: &'k str, stream: StreamRef<'k>) -> PositionKey<'k> {
 /// How many pages one insert statement takes: each binds up to ten
 /// values, well under either database's limit on a statement's variables.
 const INSERT_CHUNK: usize = 256;
+
+/// How many selects one statement joins: SQLite takes no more than 500.
+const UNION: usize = 256;
 
 /// One connection of a store, in a transaction or out of one. A method that
 /// writes decides on what it reads there, so the store sees to it that no other
@@ -481,7 +485,138 @@ pub trait Session: Send {
             Ok(Written {
                 next_sequence: landing.next_sequence(),
                 suspended,
+                waiting: self.keep_outbox(write).await?,
             })
+        }
+    }
+
+    /// What `write` does to the outbox ([`outbox::step`]), and what then waits on the
+    /// stream it wrote. What goes is of its owner alone, by key: no other hearer's write
+    /// waits for it.
+    fn keep_outbox(
+        &mut self,
+        write: &Write<'_>,
+    ) -> impl Future<Output = Result<Vec<Waiting>, StoreError>> + Send {
+        async move {
+            let step = outbox::step(write);
+            for gone in &step.gone {
+                self.execute(statements::remove_entries(gone)).await?;
+            }
+            let Some(events) = write.events else {
+                return Ok(Vec::new());
+            };
+            let rows = self.made_and_waiting(events.stream, &step);
+            let mut waiting = rows.await?;
+            waiting.sort_unstable();
+            Ok(outbox::pages(waiting))
+        }
+    }
+
+    /// What `step` makes added, and what waits on `stream` for each whom it asks for, in
+    /// no order: a page for each at least. A database that answers what it adds does both in
+    /// one statement.
+    fn made_and_waiting(
+        &mut self,
+        stream: StreamRef<'_>,
+        step: &outbox::Step<'_>,
+    ) -> impl Future<Output = Result<Vec<(String, u64)>, StoreError>> + Send {
+        async move {
+            self.add_entries(&step.made).await?;
+            let mut waiting = Vec::new();
+            for hearers in step.asked.chunks(UNION) {
+                if let Some(rows) = statements::waiting_for_each(stream, hearers) {
+                    waiting.extend(self.entries(rows).await?);
+                }
+            }
+            Ok(waiting)
+        }
+    }
+
+    fn add_entries(
+        &mut self,
+        made: &[Entries<'_>],
+    ) -> impl Future<Output = Result<(), StoreError>> + Send {
+        async move {
+            for made in made.chunks(UNION) {
+                if let Some(insert) = statements::add_entries(made) {
+                    self.insert(insert).await?;
+                }
+            }
+            Ok(())
+        }
+    }
+
+    /// `(hearer, sequence)` rows.
+    fn entries(
+        &mut self,
+        statement: impl SqlStatement,
+    ) -> impl Future<Output = Result<Vec<(String, u64)>, StoreError>> + Send {
+        async move {
+            let rows = self.rows(statement).await?;
+            let entry = |row: &Self::Row| {
+                let hearer = row.text(0).map_err(Self::Dialect::unavailable)?;
+                Ok((hearer, stored_position::<Self::Dialect>(row, 1)?))
+            };
+            rows.iter().map(entry).collect()
+        }
+    }
+
+    /// What waits on `stream` for `hearer` from `from` on, lowest first: one statement.
+    fn waiting(
+        &mut self,
+        stream: StreamRef<'_>,
+        hearer: &str,
+        from: u64,
+        limit: usize,
+    ) -> impl Future<Output = Result<Vec<u64>, StoreError>> + Send {
+        async move {
+            let waiting = self.entries(statements::waiting(stream, hearer, from, limit));
+            Ok((waiting.await?.into_iter()).map(|(_, at)| at).collect())
+        }
+    }
+
+    /// The streams on which something waits for `hearer`: one statement.
+    fn open_streams(
+        &mut self,
+        hearer: &str,
+        after: Option<StreamRef<'_>>,
+        limit: usize,
+    ) -> impl Future<Output = Result<Vec<(Cover, u64)>, StoreError>> + Send {
+        async move {
+            let rows = self.rows(statements::open_streams(hearer, after, limit));
+            let rows = rows.await?;
+            let open = |row: &Self::Row| {
+                let (_, stream) = stored_stream::<Self::Dialect>(row)?;
+                Ok((stream, stored_position::<Self::Dialect>(row, 3)?))
+            };
+            rows.iter().map(open).collect()
+        }
+    }
+
+    /// What each of `hearers` has yet to do: one statement.
+    fn backlog(
+        &mut self,
+        hearers: &[&str],
+    ) -> impl Future<Output = Result<Vec<Backlog>, StoreError>> + Send {
+        async move {
+            let rows = match hearers {
+                [] => Vec::new(),
+                hearers => self.rows(statements::backlog(hearers)).await?,
+            };
+            let mut found: BTreeMap<String, Backlog> = BTreeMap::new();
+            for row in &rows {
+                let part = stored_backlog::<Self::Dialect, _>(row);
+                let part = part.map_err(|cause| StoreError::Damaged { cause })?;
+                let one = found.entry(part.hearer.clone()).or_default();
+                *one = Backlog {
+                    entries: one.entries + part.entries,
+                    oldest: one.oldest.or(part.oldest),
+                    dead_letters: one.dead_letters + part.dead_letters,
+                    oldest_dead_letter: one.oldest_dead_letter.or(part.oldest_dead_letter),
+                    hearer: part.hearer,
+                };
+            }
+            Ok(outbox::backlogs(hearers, found.into_values()))
         }
     }
 
@@ -641,14 +776,15 @@ pub trait Session: Send {
         }
     }
 
-    /// `stream` purged, `meta` on the tombstone it leaves, if it is at
-    /// `expected`: how many events went.
+    /// `stream` purged, `meta` on the tombstone it leaves, of which `hearers` have to hear,
+    /// if it is at `expected`: how many events went.
     #[cfg(feature = "purge")]
     fn purge(
         &mut self,
         stream: StreamRef<'_>,
         expected: u64,
         meta: &angzarr_ports::angzarr_proto::v1::EventMeta,
+        hearers: &[angzarr_ports::Hearer<'_>],
     ) -> impl Future<Output = Result<u64, StoreError>> + Send {
         async move {
             let last = self.last(stream).await?;
@@ -669,10 +805,20 @@ pub trait Session: Send {
             // from its latest tombstone, so it holds events after `from` exactly
             // when its head is past `from`.
             let closed = [tombstone::page(actual, meta.clone())];
+            // The dead letters on it go: each holds one of its events whole. They go
+            // before the entries in the outbox, as in a handler's own write, or the two
+            // could each wait for the other.
+            self.execute(statements::delete_letters_on(stream)).await?;
             let deleted = if actual == 0 {
                 0
             } else {
                 self.insert(statements::insert_pages::<Self::Dialect>(stream, &closed))
+                    .await?;
+                // Before their events, and by hand: a host's connection to SQLite may
+                // keep no foreign key.
+                self.execute(statements::remove_everybodys(stream, &(from..actual)))
+                    .await?;
+                self.add_entries(&outbox::of_tombstone(stream, &closed[0], hearers))
                     .await?;
                 self.execute(statements::delete_events_between(stream, from, actual))
                     .await?
@@ -680,8 +826,6 @@ pub trait Session: Send {
             self.execute(statements::delete_snapshot_of(stream)).await?;
             // The positions on it stay: they are its drivers' record of what
             // their handlers processed, which a purge never touches (14.68).
-            // The dead letters on it go: each holds one of its events whole.
-            self.execute(statements::delete_letters_on(stream)).await?;
             if deleted > 0 {
                 self.touch(stream, &closed);
             }
@@ -727,6 +871,14 @@ pub trait Session: Send {
                 let letter = Box::new(letter);
                 Ok(ExportRow::DeadLetter { letter, stored })
             })?;
+            let entries = self.rows(statements::export_outbox()).await?;
+            gathered.add::<Self::Dialect, _>(entries, |stream, row| {
+                Ok(ExportRow::Outbox {
+                    stream,
+                    hearer: row.text(3).map_err(Self::Dialect::unavailable)?,
+                    sequence: stored_position::<Self::Dialect>(row, 4)?,
+                })
+            })?;
             let held = self.suspensions(statements::export_suspensions()).await?;
             let mut rows: Vec<ExportRow> = gathered.0.into_values().flatten().collect();
             rows.extend(held.into_iter().map(ExportRow::Suspension));
@@ -738,7 +890,7 @@ pub trait Session: Send {
     /// [`StoreError::ImportTargetNotEmpty`] if the store holds a row; its
     /// streams' pages under the bulk-load mark, each stream
     /// touched once; then its snapshots, positions, dead
-    /// letters and suspensions.
+    /// letters, entries in the outbox and suspensions.
     fn land_import(
         &mut self,
         plan: &ImportPlan,
@@ -770,6 +922,10 @@ pub trait Session: Send {
             }
             for letter in &plan.dead_letters {
                 self.import_letter(letter).await?;
+            }
+            for entries in plan.outbox.chunks(UNION) {
+                let entries: Result<Vec<_>, _> = entries.iter().map(|one| one.of()).collect();
+                self.add_entries(&entries?).await?;
             }
             for suspended in &plan.suspensions {
                 self.suspend(suspended).await?;
@@ -816,7 +972,7 @@ fn stored_stream<D: Dialect>(row: &impl Stored) -> Result<(StoredKey, Cover), St
     Ok((key, cover))
 }
 
-/// The position in `row`'s column `at`.
+/// The position, or the sequence, in `row`'s column `at`.
 fn stored_position<D: Dialect>(row: &impl Stored, at: usize) -> Result<u64, StoreError> {
     let next = row.number(at).map_err(D::unavailable)?;
     Ok(next.unsigned_abs())
@@ -846,6 +1002,30 @@ fn stored_letter<D: Dialect>(
         Ok(letter) => letter.letter::<D>(stream),
         Err(cause) => Err(StoreError::dead_letter_unreadable(stream, cause)),
     }
+}
+
+/// The half of a hearer's backlog that a row of [`statements::backlog`] says.
+fn stored_backlog<D: Dialect, R: Stored>(row: &R) -> Result<Backlog, Cause> {
+    let hearer = sound::<D, _, _>(row, R::text, 0)?;
+    let count = |count: i64| u64::try_from(count).unwrap_or_default();
+    Ok(match sound::<D, _, _>(row, R::number_or_none, 1)? {
+        Some(entries) => Backlog {
+            hearer,
+            entries: count(entries),
+            oldest: sound::<D, _, _>(row, R::number_or_none, 2)?.map(rows::recorded),
+            ..Backlog::default()
+        },
+        None => Backlog {
+            hearer,
+            dead_letters: count(sound::<D, _, _>(row, R::number, 3)?),
+            oldest_dead_letter: Some(rows::first_failed::<D>(&sound::<D, _, _>(
+                row,
+                R::bytes,
+                4,
+            )?)?),
+            ..Backlog::default()
+        },
+    })
 }
 
 fn letter_row<D: Dialect, R: Stored>(row: &R) -> Result<rows::LetterRow, Cause> {
@@ -881,8 +1061,8 @@ fn stored_snapshot<D: Dialect>(
 }
 
 /// Each stream's export rows, gathered table by table: a stream's pages
-/// first, then its snapshot, its positions and its
-/// dead letters, as the tables are read in that order.
+/// first, then its snapshot, its positions, its
+/// dead letters and its entries in the outbox, as the tables are read in that order.
 #[derive(Default)]
 struct Gathered(BTreeMap<StoredKey, Vec<ExportRow>>);
 

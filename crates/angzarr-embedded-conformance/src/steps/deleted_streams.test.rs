@@ -11,11 +11,12 @@ use angzarr_embedded::v1::{command_page, Cover, DeleteStreamRequest, EventRef, S
 use crate::tests::asked_deletes::{asks, deleted_untold, REQUEST};
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::business::{recorded, rejection};
-use crate::tests::catch_up::{asks_stream, catches_up_behind};
+use crate::tests::catch_up::catches_up_behind;
 use crate::tests::deletes::is_gone;
 use crate::tests::ended_streams::ended_untold;
 use crate::tests::failed_messages::from_orders;
 use crate::tests::handler_failure::handed_to;
+use crate::tests::on_tasks::starts_again;
 use crate::tests::policies::{also_sends, last_policy, of_its_rows_kind, reaction, reacts, Header};
 use crate::tests::policy::{bare, internal, locked, Arm, Reaction, Root, Translation};
 use crate::tests::processed::{handed, Projected};
@@ -178,14 +179,14 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^"(\w+)" is handed the delete only once it is resumed and an operator asks for it to be caught up$"#,
+        r#"^"(\w+)" is handed the delete only once it is resumed and <what follows>$"#,
         |w, c| {
             Box::pin(async move {
                 w.projectors.get_mut(c.text(0)).expect("it runs").fails_at = None;
                 w.hears_of(&[w.order()]).await;
                 assert_eq!(events(w, c.text(0)), [], "suspended");
                 resumes(w, c.text(0)).await;
-                catches_up_behind(w, c.text(0)).await;
+                follows_then(w, c.text(0)).await;
                 let told = [("StreamDeleted".to_string(), 1)];
                 assert_eq!(events(w, c.text(0)), told);
             })
@@ -193,13 +194,13 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     ),
     // C-0772
     given(
-        r#"^a projector "(\w+)" of aggregate "order", its position kept in the order's store, that has processed order "([\w-]+)" to sequence (\d+) and is (not running|suspended by angzarr|cut off from it, its business process away)$"#,
+        r#"^a projector "(\w+)" of aggregate "order", its position kept in the order's store, that has processed order "([\w-]+)" to sequence (\d+) and is (left out of the program|suspended by angzarr|cut off from it, its business process away)$"#,
         |w, c| {
             let order = w.cover("order", c.text(1));
             w.speak_of(c.text(1));
             projects(w, c.text(0), &order, c.arg::<u64>(2) + 1);
             match c.text(3) {
-                "not running" => w.caught.inline = false,
+                "left out of the program" => w.caught.inline = false,
                 "suspended by angzarr" => suspended(w, c.text(0)),
                 _ => *w.projectors[c.text(0)].down.lock().unwrap() = Some(away()),
             }
@@ -214,7 +215,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^when <it runs again> and an operator asks for it to be caught up, "(\w+)" is handed the delete of order "[\w-]+" at sequence (\d+), and none of the events at sequences 3 and 4$"#,
+        r#"^once <what follows>, "(\w+)" is handed the delete of order "[\w-]+" at sequence (\d+), and none of the events at sequences 3 and 4$"#,
         |w, c| {
             Box::pin(async move {
                 let projected = &w.projectors[c.text(0)];
@@ -224,7 +225,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                     assert_eq!(books, [], "handed nothing until then");
                     resumes(w, c.text(0)).await;
                 }
-                catches_up_behind(w, c.text(0)).await;
+                follows_then(w, c.text(0)).await;
                 let told = [("StreamDeleted".to_string(), c.arg(1))];
                 assert_eq!(events(w, c.text(0)), told);
             })
@@ -261,16 +262,12 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             })
         },
     ),
-    when(r"^the runtime starts again$", |w, _| {
-        Box::pin(async move { w.hears_of(&[]).await })
-    }),
     when(
-        r#"^an operator asks for "(\w+)" to be caught up on order "([\w-]+)"$"#,
-        |w, c| Box::pin(async move { asks_stream(w, c.arg(0), c.arg(1)).await }),
-    ),
-    when(
-        r#"^an operator asks for "(\w+)" to be caught up on every stream$"#,
-        |w, c| Box::pin(async move { catches_up_behind(w, c.text(0)).await }),
+        r"^the runtime starts again, and no operator asks for anything$",
+        |w, _| {
+            starts_again(w);
+            done()
+        },
     ),
     then(
         r#"^"(\w+)" is told, once, that order "[\w-]+" was (ended|deleted)$"#,
@@ -430,6 +427,26 @@ fn projects(w: &mut Coordinator, name: &str, order: &Cover, next: u64) {
     w.projectors.insert(name.to_string(), projected);
     w.caught.inline = true;
     block_on_ready(mark(&w.store, name, sref(order), next)).expect("marked");
+}
+
+/// What follows for the handler `name`, as the scenario's row says.
+async fn follows_then(w: &mut Coordinator, name: &str) {
+    match &*w.row["what follows"].clone() {
+        "an operator asks for it to be caught up"
+        | "it is in the program again, and an operator asks for it to be caught up"
+        | "an operator has resumed it, and asks for it to be caught up" => {
+            catches_up_behind(w, name).await;
+        }
+        "the program is started again"
+        | "an operator has resumed it, and the program is started again, with nobody asking for a catch-up" => {
+            starts_again(w);
+        }
+        // What was held up goes on, as the bus has it by itself.
+        "its business process is back, with nobody asking for a catch-up" => {
+            w.hears_of(&[w.order()]).await;
+        }
+        other => panic!("nothing follows so: {other}"),
+    }
 }
 
 /// The key a business process that is away fails with.

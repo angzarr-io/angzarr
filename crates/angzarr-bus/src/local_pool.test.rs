@@ -38,7 +38,7 @@ impl Spawn for Spawned {
 }
 
 /// One task of the pool, and whether it was woken since it was last polled.
-struct Task {
+pub(crate) struct Task {
     future: BoxFuture<'static, ()>,
     woken: Arc<Woken>,
 }
@@ -92,6 +92,17 @@ impl LocalPool {
     pub(crate) fn abort(&mut self, number: usize) {
         self.adopt();
         self.tasks[number] = None;
+    }
+
+    /// Take task `number` out, which runs no further until it is [put
+    /// back](Self::put_back): one that a busy executor has not come to yet.
+    pub(crate) fn take_out(&mut self, number: usize) -> Option<Task> {
+        self.adopt();
+        self.tasks[number].take()
+    }
+
+    pub(crate) fn put_back(&mut self, number: usize, task: Option<Task>) {
+        self.tasks[number] = task;
     }
 
     /// Take the tasks spawned since the last call, each woken; whether there

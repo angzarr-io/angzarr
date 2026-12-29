@@ -23,6 +23,7 @@
 //!   when.
 
 use crate::WireTime;
+use angzarr_ports::trace::Untraced;
 use angzarr_ports::{RuntimeStore as _, Store, StoreError, StreamRef, Suspended, Suspension};
 
 use angzarr_coordinator_base::{DiagnosticToWire as _, Refusal as _};
@@ -63,9 +64,12 @@ impl Kernel {
     ) -> Result<(), StoreError> {
         let lifted = store.runtime_store().resume_suspension(suspension).await;
         let asked = asked_for(&suspension.component, &suspension.scope());
-        let mut act = log::Act::asked(log::RESUME, asked);
+        let mut act = log::Act::asked(&**self.settings().traced_by(), log::RESUME, asked);
         match &lifted {
-            Ok(()) => act.one("resumed"),
+            Ok(()) => {
+                self.measured_by().suspended(&suspension.component, false);
+                act.one("resumed");
+            }
             Err(error) => act.failed(&error.coded().key),
         }
         lifted
@@ -183,7 +187,7 @@ fn not_asked(request: &ResumeSuspensionRequest, refused: CodedError) -> CodedErr
     };
     let scope = request.stream.as_ref().unwrap_or(&whole);
     let asked = asked_for(&request.component, scope);
-    log::Act::asked(log::RESUME, asked).failed(&refused.key);
+    log::Act::asked(&Untraced, log::RESUME, asked).failed(&refused.key);
     refused
 }
 

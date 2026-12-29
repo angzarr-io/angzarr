@@ -294,7 +294,10 @@ pub fn map_handler_error(err: HandlerError) -> CodedError {
         HandlerError::Refused(refusal) => refusal.as_bug(),
         HandlerError::Coded(coded) => own_status(of_the_authors(coded)),
         HandlerError::Other(escaped) => {
+            // Outside every step: the text can quote the message, and no trace may
+            // hold that (MANAGE-TRACE-003).
             tracing::error!(
+                parent: None,
                 code = AngzarrReason::UnhandledHandlerError.as_str_name(),
                 escaped = %escaped,
                 "a handler's unclassified error"

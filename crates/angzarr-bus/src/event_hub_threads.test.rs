@@ -9,13 +9,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
-use angzarr_ports::{Backoff, BoxFuture, CommitNotify, CommitSignal, StoreError, Touched};
+use angzarr_ports::{Backoff, BoxFuture, CommitNotify, StoreError, Touched};
 use angzarr_proto::v1::Cover;
 use angzarr_proto::CodedError;
 use futures_channel::oneshot;
 use tokio::task::JoinHandle;
 
-use super::fixture::{event, failure, key, tell, Broker, Disk, Does, Ledger, World};
+use super::fixture::{event, failure, key, tell, told_by, Broker, Disk, Does, Ledger, World};
 use super::{positions_of, start, Book, Events, Handled, Handler, Hub, Parts, StreamKey, Turned};
 use crate::component::fixture::{some, COMPONENT};
 use crate::component::local_pool::locked;
@@ -52,15 +52,10 @@ struct Run {
 impl Run {
     async fn start(&self) -> (Hub<Ledger>, Attached) {
         let disk = &self.disk;
-        let commits = match self.own_commits {
-            true => disk.plain().follow(),
-            false => CommitSignal::new().follow(),
-        };
         let parts = Parts {
             handler: Arc::clone(&self.ledger),
             positions: positions_of(Arc::clone(disk), COMPONENT),
             events: Arc::new(Events::new(Arc::clone(disk))),
-            commits,
             instances: some(4),
             retry: Backoff {
                 initial: SignedDuration::from_micros(300),
@@ -70,6 +65,9 @@ impl Run {
             },
         };
         let hub = start(COMPONENT, parts, &Tokio, Arc::new(Tokio));
+        if self.own_commits {
+            tokio::spawn(told_by(&hub, disk.plain().follow()));
+        }
         let attached = tokio::spawn(hub.attach(self.broker.connect()));
         (hub, attached)
     }
@@ -234,12 +232,10 @@ fn an_event_told_of_as_the_failed_turn_ends_is_let_go_too() {
             there,
             on: Mutex::new(on),
         });
-        let told = CommitSignal::new();
         let parts = Parts {
             handler: Arc::clone(&slow),
             positions: positions_of(Arc::clone(&world.disk), COMPONENT),
             events: Arc::new(Events::new(Arc::clone(&world.disk))),
-            commits: told.follow(),
             instances: some(1),
             retry: super::fixture::RETRY,
         };
@@ -250,7 +246,7 @@ fn an_event_told_of_as_the_failed_turn_ends_is_let_go_too() {
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
         slow.armed.store(true, Ordering::SeqCst);
-        told.wrote(&[Touched::wrote(key(1).cover().clone(), &[event(7)])]);
+        hub.told(Touched::wrote(key(1).cover().clone(), &[event(7)]));
         is_there.recv_timeout(HANGS).expect("it takes 7 in");
         open.send(()).expect("5 is tried");
         let ended = ended.await.expect("it runs").expect("by the handler");

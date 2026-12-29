@@ -21,9 +21,16 @@
 //! each stream's end as it comes ([`CatchUp::next`]): [`CatchUpOutcome::CaughtUp`]
 //! at the head read as the stream began (or past it), [`CatchUpOutcome::Level`]
 //! when nothing was owed, [`CatchUpOutcome::Failed`] at an event that failed,
-//! [`CatchUpOutcome::Suspended`] where the handler is; and the next stream goes
-//! on. Where what the handler needs is away, the call fails
-//! ([`CatchUpError::Away`]), and what is done stays done.
+//! [`CatchUpOutcome::Suspended`] where the handler is, [`CatchUpOutcome::Away`]
+//! before an event whose own need is away, such as the target of its message, with why
+//! ([`StreamCatchUp::reason`]); and the
+//! next stream goes on. Where what every event of the handler needs is away, its
+//! store or its logic, the call fails ([`CatchUpError::Away`]), and what is done
+//! stays done. A stream that waits for something away is tried at once, once, and
+//! goes on if that is back.
+//!
+//! [`Kernel::catch_up`] itself hands nothing: a stream is caught up while
+//! [`CatchUp::next`] is awaited.
 //!
 //! It asks for one event at a time, so a caller that leaves, dropping the
 //! [`CatchUp`], ends the call after the event in hand. It is an operator's act:
@@ -44,6 +51,7 @@ use coded_diagnostic::{Arg, Diagnostic};
 use super::*;
 use crate::error::cover_text;
 use crate::event_handlers::Runs;
+use angzarr_ports::trace::Untraced;
 
 /// Why a catch-up was refused, under the spec's keys
 /// (readiness-admin.md §1).
@@ -70,7 +78,7 @@ pub enum CatchUpError {
     /// `ANGZARR_REASON_STORE_DAMAGED`, any other UNAVAILABLE
     /// `ANGZARR_REASON_STORE_UNAVAILABLE`.
     StoreUnavailable { cause: StoreError },
-    /// What the handler needs is away, for this, or its process stops
+    /// What every event of the handler needs is away, for this, or its process stops
     /// (`ANGZARR_REASON_COMPONENT_STOPPED`): that error's own key, args and
     /// status.
     Away(CodedError),
@@ -250,7 +258,12 @@ impl Kernel {
         P::Target: Store + Processed + Sized,
     {
         let scope = scope.into();
-        let mut act = log::Act::asked(log::CATCH_UP, asked_for(component, scope.as_ref()));
+        let mut act = log::Act::asked(
+            &**self.settings().traced_by(),
+            log::CATCH_UP,
+            asked_for(component, scope.as_ref()),
+        );
+        let whole = matches!(scope, Some(Scope::Behind(_)));
         match self.streams_of(&*store, component, scope).await {
             Ok(streams) => {
                 act.of(streams.len());
@@ -260,6 +273,7 @@ impl Kernel {
                     component: component.to_string(),
                     total: streams.len() as u64,
                     streams: streams.into(),
+                    apart: whole,
                     act,
                 })
             }
@@ -332,14 +346,14 @@ impl Kernel {
     }
 }
 
-/// How a turn of a handler ended, for an operator's call.
+/// How a turn of a handler ended, for an operator's call of one event.
 ///
 /// # Errors
 ///
 /// What the handler needs is away: no event's failure.
 pub(crate) fn ended(turned: Turned) -> Result<Turned, CodedError> {
     match turned {
-        Turned::Away(error) => Err(error),
+        Turned::Away(error) | Turned::NeedAway(error) => Err(error),
         turned => Ok(turned),
     }
 }
@@ -355,6 +369,9 @@ pub struct CatchUp<P> {
     /// What is left, the first the one in hand.
     streams: VecDeque<Cover>,
     total: u64,
+    /// Each stream in a trace of its own: of everything that the handler is behind on,
+    /// one trace would be larger than a tracing system takes.
+    apart: bool,
     act: log::Act,
 }
 
@@ -370,7 +387,8 @@ where
             self.act.end();
             return None;
         };
-        let answer = self.caught_up_on(cover).await;
+        let step = self.step(&cover);
+        let answer = self.caught_up_on(cover).instrument(step).await;
         self.streams.pop_front();
         match &answer {
             Ok(one) => self.act.one(word(one.outcome())),
@@ -380,6 +398,19 @@ where
             }
         }
         Some(answer)
+    }
+
+    /// The step that `cover`'s events are handled under: the request's; or, where the
+    /// streams are apart, one of the stream's own, linked to the request's.
+    fn step(&self, cover: &Cover) -> Span {
+        let request = self.act.step();
+        if !self.apart {
+            return request;
+        }
+        let traces = &**self.kernel.settings().traced_by();
+        let asked = request.in_scope(|| traces.present());
+        let of = (&*self.component, cover);
+        trace_steps::apart(traces, log::CATCH_UP, of, asked.as_ref())
     }
 
     /// The handler caught up on `cover`'s stream, to the head it has now: how
@@ -402,7 +433,12 @@ where
             Some(Turned::To { .. }) if position == from => CatchUpOutcome::Level,
             Some(_) if position >= head => CatchUpOutcome::CaughtUp,
             Some(Turned::Paused) => CatchUpOutcome::Suspended,
+            Some(Turned::NeedAway(_)) => CatchUpOutcome::Away,
             Some(_) => CatchUpOutcome::Failed,
+        };
+        let reason = match (outcome, &turned) {
+            (CatchUpOutcome::Away, Some(Turned::NeedAway(why))) => Some(why.diagnostic()),
+            _ => None,
         };
         Ok(StreamCatchUp {
             cover: Some(cover),
@@ -412,6 +448,7 @@ where
             dead_lettered: matches!(turned, Some(Turned::Stopped(_))).into(),
             done: self.total + 1 - self.streams.len() as u64,
             total: self.total,
+            reason,
         })
     }
 
@@ -430,12 +467,13 @@ where
             let Some(asked) = runs.backfill(stream, at) else {
                 return Err(CatchUpError::Away(stopped(&self.component)));
             };
-            let turned = asked.await.and_then(|called| ended(called.turned));
-            let turned = turned.map_err(CatchUpError::Away)?;
-            let Turned::To { next } = turned else {
-                return Ok(Some(turned));
+            let turned = asked.await.map_err(CatchUpError::Away)?.turned;
+            let next = match turned {
+                Turned::To { next } => next,
+                Turned::Away(error) => return Err(CatchUpError::Away(error)),
+                turned => return Ok(Some(turned)),
             };
-            (at, last) = (next, Some(turned));
+            (at, last) = (next, Some(Turned::To { next }));
         }
         Ok(last)
     }
@@ -449,6 +487,7 @@ fn word(outcome: CatchUpOutcome) -> &'static str {
         CatchUpOutcome::Level => "level",
         CatchUpOutcome::Failed => "failed",
         CatchUpOutcome::Suspended => "suspended",
+        CatchUpOutcome::Away => "away",
     }
 }
 
@@ -474,7 +513,8 @@ pub fn catch_up_unopened(
     cause: StoreError,
 ) -> CatchUpError {
     let refused = unavailable(cause);
-    log::Act::asked(log::CATCH_UP, asked_for(component, scope)).failed(refused.code().as_ref());
+    log::Act::asked(&Untraced, log::CATCH_UP, asked_for(component, scope))
+        .failed(refused.code().as_ref());
     refused
 }
 

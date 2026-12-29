@@ -15,3 +15,11 @@ mod alarms;
 #[cfg(test)]
 #[path = "hosted.test.rs"]
 mod hosted;
+
+// The same, its process killed and started again: the test's program, and what kills it.
+#[cfg(test)]
+#[path = "killed.test.rs"]
+mod killed;
+#[cfg(test)]
+#[path = "../../angzarr-build-buyin-app/tests/it/killing.test.rs"]
+mod killing;

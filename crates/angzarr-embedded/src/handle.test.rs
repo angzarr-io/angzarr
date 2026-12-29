@@ -387,7 +387,14 @@ fn the_kernel_measures_each_inputs_depth_and_each_refusal() {
         metrics.refusals("toy.ledger.cmd.v1.Record", "toy.v1.ToyRefusal"),
         1
     );
-    assert_eq!(metrics.measures().len(), 3, "{:?}", metrics.measures());
+    use angzarr_ports::metrics::Measure;
+    let counted = metrics.measures().into_iter().filter(|measure| {
+        matches!(
+            measure,
+            Measure::CausationDepth { .. } | Measure::Refused { .. }
+        )
+    });
+    assert_eq!(counted.count(), 3, "{:?}", metrics.measures());
     kernel
         .measured_by()
         .relaunch_failed("projector-account", "x-down");
@@ -1847,10 +1854,10 @@ fn a_policys_refusal_answer_error_dead_letters_its_event() {
 
 /// A crash between a command's commit and its policy steps (here the
 /// store failing the policy's write) leaves them owed. A client's retry of
-/// the command is answered as a duplicate, which commits nothing, so it
-/// hands nothing: the owed step runs at the stream's next event.
+/// the command is answered as a duplicate, which commits nothing, so it hands
+/// nothing: the owed step is handed at the next start (BUS-RUN-005), and runs once.
 #[test]
-fn a_retry_after_a_crash_leaves_what_its_stream_owes_to_its_next_event() {
+fn a_retry_after_a_crash_is_a_duplicate_and_the_start_hands_what_was_owed() {
     let plain = Arc::new(registry());
     let mut registry = registry();
     registry.declared_policy(Bookkeeping).unwrap();
@@ -1871,6 +1878,8 @@ fn a_retry_after_a_crash_leaves_what_its_stream_owes_to_its_next_event() {
     let retried = handled(3, 25, 31);
     assert!(matches!(retried, crate::Handled::Duplicate(..)));
     assert_eq!(pages(store.inner(), &ledger_cover()), [], "still owed");
+    kernel.started(&store).ready();
+    assert_eq!(pages(store.inner(), &ledger_cover()).len(), 1, "it ran");
     handled(4, 5, 32);
     assert_eq!(pages(store.inner(), &ledger_cover()).len(), 2, "both ran");
     assert_eq!(

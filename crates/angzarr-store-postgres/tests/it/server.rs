@@ -3,15 +3,76 @@
 //! options named whole, and the schema migrated by an explicit call before any
 //! store opens.
 
+use std::sync::Arc;
 use std::time::Duration;
 
-use angzarr_ports::Migrations;
+use angzarr_ports::{BoxFuture, Migrations, Time, Timestamp};
 use angzarr_store_postgres::sqlx::postgres::{PgConnectOptions, PgPool, PgPoolOptions, PgSslMode};
 use angzarr_store_postgres::sqlx::{self, AssertSqlSafe, Connection, PgConnection};
 use angzarr_store_postgres::{PostgresConnections, PostgresSchema, PostgresStore, Settings};
+use tokio::sync::watch;
 
 /// How long a test waits for something certain: only a hang reaches it.
 pub const HANGS: Duration = Duration::from_secs(20);
+
+/// The host's time, which passes when a test says so: no wait for the server ends by
+/// it elsewhere.
+#[derive(Clone)]
+pub struct ByHand {
+    passed: watch::Sender<Duration>,
+    slept: watch::Sender<u64>,
+}
+
+impl Default for ByHand {
+    fn default() -> ByHand {
+        ByHand {
+            passed: watch::Sender::new(Duration::ZERO),
+            slept: watch::Sender::new(0),
+        }
+    }
+}
+
+impl ByHand {
+    pub fn pass(&self, span: Duration) {
+        self.passed.send_modify(|passed| *passed += span);
+    }
+
+    /// How many sleeps have begun.
+    pub fn slept(&self) -> u64 {
+        *self.slept.borrow()
+    }
+
+    /// Return once one has begun after the first `sleeps`.
+    pub async fn sleeps_after(&self, sleeps: u64) {
+        let mut slept = self.slept.subscribe();
+        let more = slept.wait_for(|slept| *slept > sleeps);
+        let more = tokio::time::timeout(HANGS, more).await;
+        more.expect("a wait begins").expect("held here");
+    }
+}
+
+impl Time for ByHand {
+    fn sleep(&self, after: Duration) -> BoxFuture<'_, ()> {
+        let ends = self.steady().saturating_add(after);
+        let mut passed = self.passed.subscribe();
+        self.slept.send_modify(|slept| *slept += 1);
+        Box::pin(async move {
+            let _ = passed.wait_for(|passed| *passed >= ends).await;
+        })
+    }
+
+    fn now(&self) -> Timestamp {
+        Timestamp::UNIX_EPOCH
+    }
+
+    fn steady(&self) -> Duration {
+        *self.passed.borrow()
+    }
+
+    fn draw(&self) -> f64 {
+        0.5
+    }
+}
 
 /// The options of a connection to `database`, every one named: the environment's
 /// `PG*` variables are never what a test connects with.
@@ -26,6 +87,11 @@ pub fn options(database: &str) -> PgConnectOptions {
         .database(database)
         .ssl_mode(PgSslMode::Disable)
         .application_name("angzarr-store-postgres-it")
+}
+
+/// The connections of `pool`, on a time that stands still.
+pub fn over(pool: PgPool) -> PostgresConnections {
+    PostgresConnections::new(pool, Arc::new(ByHand::default()))
 }
 
 /// A database of a test's own.
@@ -93,7 +159,7 @@ impl Database {
     }
 
     pub async fn connections(&self, size: u32) -> PostgresConnections {
-        PostgresConnections::new(self.pool(size).await)
+        over(self.pool(size).await)
     }
 
     /// A store over connections of its own, as another process's is.

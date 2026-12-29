@@ -5,14 +5,18 @@
 //! inputs, keeping each answer and what the bus reported;
 //! thens read the answers, the deliveries and the store.
 
+use angzarr_embedded::angzarr_ports::trace::OpenTelemetry;
 use angzarr_embedded::Settings;
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::fmt;
 use std::num::{NonZeroU32, NonZeroU64};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
+use tracing::instrument::WithSubscriber as _;
 
+use angzarr_embedded::angzarr_ports::Hearer;
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::{
     command_result, delete_stream_response, Accepted, AcceptedSync,
     CommandHandlerCoordinatorService, CommandResult, CommandSyncResult, DeleteStreamResponse,
@@ -41,6 +45,7 @@ use angzarr_embedded::{
 use crate::tests::answer::Answered;
 use crate::tests::built_here::BuiltHere;
 use crate::tests::business::{Business, Process};
+use crate::tests::policy::locked;
 use crate::tests::policy::{Policy, Script, DELETE};
 use crate::tests::upcasting::Sidecar;
 
@@ -70,13 +75,23 @@ pub(crate) struct Aggregate {
 
 /// The waits the kernel backs off with, kept, each over at once; every
 /// jitter draw 0.5, so each wait is its backoff, moved neither way.
-pub(crate) struct Waits(Mutex<Vec<Duration>>, angzarr_embedded::Timestamp);
+#[derive(Debug)]
+pub(crate) struct Waits(
+    Mutex<Vec<Duration>>,
+    angzarr_embedded::Timestamp,
+    Mutex<Duration>,
+);
 
 impl Waits {
     /// Waits whose clock stands at `now`; at the epoch, where a scenario says
     /// nothing of the time.
     pub(crate) fn at(now: angzarr_embedded::Timestamp) -> Waits {
-        Waits(Mutex::default(), now)
+        Waits(Mutex::default(), now, Mutex::default())
+    }
+
+    /// `span` passes, at work, on the clock that durations are taken by.
+    pub(crate) fn passes(&self, span: Duration) {
+        *locked(&self.2) += span;
     }
 
     pub(crate) fn waited(&self) -> Vec<Duration> {
@@ -108,7 +123,7 @@ impl Time for Waits {
     }
 
     fn steady(&self) -> Duration {
-        Duration::ZERO
+        *locked(&self.2)
     }
 }
 
@@ -164,6 +179,8 @@ pub(crate) struct Coordinator {
     /// no caller's answer (decision 14.171), so a step reads it here, as
     /// a host's observer sees it.
     failed: std::sync::Arc<Mutex<Vec<angzarr_embedded::angzarr_bus::Failed>>>,
+    /// Each event whose waiting is over, as the host was told.
+    released: Arc<Mutex<Vec<(String, Cover, u64)>>>,
     /// The observer telling [`Coordinator::failed`].
     pub(crate) told: angzarr_embedded::Telling,
     pub(crate) policies: Vec<PolicyDef>,
@@ -251,6 +268,8 @@ pub(crate) struct Coordinator {
     pub(crate) stands: Vec<Result<ComponentReadiness, CodedError>>,
     /// The handlers whose suspension was reported to the host, in order.
     pub(crate) suspended: Arc<Mutex<Vec<String>>>,
+    /// The traces that the scenario's platform has shown to an operator, if it does.
+    pub(crate) traced: Option<Box<crate::tests::traces::Shown>>,
 }
 
 /// A coordinator elsewhere owning an aggregate: it keeps every input handed
@@ -264,6 +283,8 @@ pub(crate) struct Remote {
     takes_none: bool,
     /// The root whose messages it rejects, and what it answers each.
     rejects: Option<(Uuid, CodedError)>,
+    /// How many more it rejects so.
+    times: Arc<AtomicUsize>,
     /// Every delete asked of it, in order.
     deletes: Arc<Mutex<Vec<DeleteStreamRequest>>>,
     /// The streams it has, where a scenario says what becomes of them.
@@ -298,6 +319,7 @@ impl Remote {
             taken: Arc::default(),
             takes_none: !takes,
             rejects: None,
+            times: Arc::new(AtomicUsize::new(usize::MAX)),
             deletes: Arc::default(),
             holds: None,
         }
@@ -345,6 +367,19 @@ impl Remote {
         }
     }
 
+    /// It, taking what it is sent once it has rejected that many.
+    pub(crate) fn for_so_many(self, times: usize) -> Remote {
+        self.times.store(times, Ordering::Relaxed);
+        self
+    }
+
+    /// Whether it rejects one more.
+    fn once_more(&self) -> bool {
+        let less = |left: usize| left.checked_sub(1);
+        let (set, read) = (Ordering::Relaxed, Ordering::Relaxed);
+        self.times.fetch_update(set, read, less).is_ok()
+    }
+
     /// Every input handed to it, in order.
     pub(crate) fn delivered(&self) -> Vec<Input> {
         self.handed
@@ -370,7 +405,9 @@ impl Remote {
         let root = input.cover().and_then(|cover| cover.root.clone());
         crate::tests::policy::locked(&self.handed).push(input.clone());
         match &self.rejects {
-            Some((rejects, error)) if root.as_ref() == Some(rejects) => return Err(error.clone()),
+            Some((rejects, error)) if root.as_ref() == Some(rejects) && self.once_more() => {
+                return Err(error.clone())
+            }
             _ if self.takes_none => return Err(crate::tests::business::unknown_command_type(&of)),
             _ => {}
         }
@@ -557,6 +594,8 @@ impl Coordinator {
         let told = failed.clone();
         let suspended = Arc::<Mutex<Vec<String>>>::default();
         let alerted = suspended.clone();
+        let released = Arc::<Mutex<Vec<(String, Cover, u64)>>>::default();
+        let ending = released.clone();
         Coordinator {
             store: MemoryStore::new(),
             hosted: None,
@@ -580,6 +619,7 @@ impl Coordinator {
             inputs: 0,
             row: BTreeMap::new(),
             failed: failed.clone(),
+            released,
             told: Arc::new(move |report| {
                 use crate::tests::policy::locked;
                 use angzarr_embedded::angzarr_bus::{Failed, Report};
@@ -587,6 +627,14 @@ impl Coordinator {
                     Report::Failed(one) => locked(&told).push(Failed::clone(one)),
                     Report::Suspended { subscription } => {
                         locked(&alerted).push(subscription.to_string());
+                    }
+                    Report::Released {
+                        subscription,
+                        stream,
+                        sequence,
+                    } => {
+                        let of = (subscription.to_string(), (*stream).clone(), *sequence);
+                        locked(&ending).push(of);
                     }
                 }
             }),
@@ -623,6 +671,7 @@ impl Coordinator {
             resumed: None,
             stands: Vec::new(),
             suspended: suspended.clone(),
+            traced: None,
         }
     }
 
@@ -755,7 +804,29 @@ impl Coordinator {
     /// command of the past recorded them.
     pub(crate) fn write(&mut self, cover: &Cover, names: &[&str]) {
         let head = self.head(cover);
-        let pages: Vec<EventPage> = (head..)
+        let pages = self.happened(cover, names);
+        self.append(cover, head, &pages);
+    }
+
+    /// [`Coordinator::write`], by a program that ended before its `handlers` were
+    /// told.
+    pub(crate) fn write_untold(&mut self, cover: &Cover, names: &[&str], handlers: &[&str]) {
+        let head = self.head(cover);
+        let pages = self.happened(cover, names);
+        let hearers = handlers.iter().map(|handler| Hearer {
+            name: handler,
+            aggregate: &cover.aggregate,
+        });
+        let hearers: Vec<_> = hearers.collect();
+        let mut write = Write::append(sref(cover).aggregate, sref(cover), head, &pages);
+        write.events.as_mut().expect("it appends").hearers = &hearers;
+        stored!(self, store => store.write(write));
+    }
+
+    /// The next events of `cover`, one of each of the types `names`.
+    fn happened(&mut self, cover: &Cover, names: &[&str]) -> Vec<EventPage> {
+        let head = self.head(cover);
+        (head..)
             .zip(names)
             .map(|(sequence, name)| EventPage {
                 sequence: Some(Sequence::at(sequence)),
@@ -771,8 +842,7 @@ impl Coordinator {
                 }),
                 serialization: None,
             })
-            .collect();
-        self.append(cover, head, &pages);
+            .collect()
     }
 
     /// One event of the type `name` written to `cover` at its head, as a
@@ -1171,8 +1241,18 @@ impl Coordinator {
                 }
             }
         };
-        let result = self.logged.during(call).await;
+        let result = self.heard(call).await;
         self.handled.push((input, result));
+    }
+
+    /// `book`, handled by a program that ends as soon as what it records is saved.
+    pub(crate) async fn handle_and_end(&mut self, book: CommandBook) {
+        let registry = Arc::new(self.registry());
+        let (now, _) = self.next_sample();
+        let kernel = self.kernel(&registry);
+        let call = kernel.kernel().handle_any(&self.store, book.clone(), now);
+        let result = self.heard(call).await;
+        self.handled.push((book.into(), result));
     }
 
     /// `input` sent through HandleSync or RecordSync naming `projectors`,
@@ -1207,7 +1287,7 @@ impl Coordinator {
                     .map(|synced| (Answer::Accepted(synced.handled), synced.results)),
             }
         };
-        let result = self.logged.during(call).await;
+        let result = self.heard(call).await;
         let (result, results) = match result {
             Ok((answer, results)) => (Ok(answer), results),
             Err(failure) => (Err(failure), Vec::new()),
@@ -1259,8 +1339,26 @@ impl Coordinator {
             Some(policy) => settings.snapshot_policy(policy.clone()),
             None => settings,
         };
+        let settings = match &self.traced {
+            Some(_) => settings.traces(Arc::new(OpenTelemetry)),
+            None => settings,
+        };
         let kernel = Kernel::new(settings).remember_in(Arc::clone(&self.memory));
         angzarr_embedded::testing::Attended::new(kernel).told(Arc::clone(&self.told))
+    }
+
+    /// The subscriber of the scenario's platform: the one of its traces where it has
+    /// them shown, else its log's.
+    pub(crate) fn listener(&self) -> tracing::Dispatch {
+        match &self.traced {
+            Some(shown) => shown.traced.dispatch(),
+            None => self.logged.dispatch(),
+        }
+    }
+
+    /// `call`, heard by [`Coordinator::listener`].
+    pub(crate) async fn heard<T>(&self, call: impl std::future::Future<Output = T>) -> T {
+        call.with_subscriber(self.listener()).await
     }
 
     /// The event handlers told of `streams`, as their commits tell a running
@@ -1270,8 +1368,16 @@ impl Coordinator {
         let registry = Arc::new(self.registry());
         let store = self.store.clone();
         let kernel = self.kernel(&registry);
-        let told = self.logged.during(kernel.told_of(&store, streams)).await;
+        let told = self.heard(kernel.told_of(&store, streams)).await;
         told.expect("the streams' heads are read");
+    }
+
+    /// The application started again: its event handlers have what waits for them.
+    pub(crate) async fn restarted(&mut self) {
+        let registry = Arc::new(self.registry());
+        let store = self.store.clone();
+        let kernel = self.kernel(&registry);
+        self.heard(kernel.started(&store)).await;
     }
 
     /// [`Coordinator::hears_of`] over the store in a build that cannot delete:
@@ -1323,7 +1429,7 @@ impl Coordinator {
             let behind = angzarr_proto_transport_distributed::v1::catch_up_request::Scope::Behind(
                 angzarr_proto_transport_distributed::v1::CatchUpBehind { aggregate: None },
             );
-            let answered = self.logged.during(kernel.catch_up(&store, &name, behind));
+            let answered = self.heard(kernel.catch_up(&store, &name, behind));
             caught.extend(answered.await.unwrap_or_default());
         }
         caught
@@ -1376,6 +1482,12 @@ impl Coordinator {
         let failed = self.failed.lock().unwrap_or_else(PoisonError::into_inner);
         let held = |outcome| matches!(outcome, Outcome::Held { .. });
         (failed.iter()).any(|failed| failed.stream == *stream && held(failed.outcome))
+    }
+
+    /// Each event of which the host was told that it waits no more: its handler,
+    /// stream and sequence.
+    pub(crate) fn released(&self) -> Vec<(String, Cover, u64)> {
+        crate::tests::policy::locked(&self.released).clone()
     }
 
     /// The reasons alerted on: an event given up or held for a while, as the

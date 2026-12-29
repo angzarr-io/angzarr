@@ -19,7 +19,7 @@ use tonic::{ConnectError, Response, Status};
 
 use crate::commands::{size, Question, PREFIX, STATUS, TIMEOUT};
 use crate::error::CallError;
-use crate::{subject, NatsError};
+use crate::{subject, trace, NatsError};
 
 /// The coordinators of other processes, reached over the [command
 /// bus](crate#the-command-bus): what an application registers for an aggregate
@@ -88,8 +88,9 @@ impl CommandSender {
             path: Q::CALL,
         };
         call::ask(&*self.time, to, deadline, question, move |request| {
-            let mut headers = HeaderMap::new();
-            // As gRPC's client writes it.
+            // As gRPC's client writes them.
+            let place = call::trace_of(request.metadata().as_ref());
+            let mut headers = trace::headers(place.as_deref());
             let left = request.metadata().get(TIMEOUT);
             if let Some(left) = left.and_then(|left| left.to_str().ok()) {
                 headers.insert(TIMEOUT, left);

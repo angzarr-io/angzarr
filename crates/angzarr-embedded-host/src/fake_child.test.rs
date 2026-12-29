@@ -21,6 +21,8 @@
 //! - `...Count`: decodes the snapshot it is handed, as an aggregate that
 //!   keeps its own state does, and answers one that it cannot decode as the
 //!   router does; else one event, [`counted`], of what it was handed;
+//! - `...Trace`: one event whose value is the trace that the call came in, as its
+//!   header says it;
 //! - anything else: one event, [`noted`], on the command's cover, rules
 //!   version `pid-<its pid>`.
 //!
@@ -232,6 +234,7 @@ const ANSWERED: &[&str] = &[
     "test.player.v1.SitDown",
     "test.player.v1.Bet",
     "test.player.v1.Count",
+    "test.player.v1.Trace",
     "test.player.v1.Break",
     "test.player.v1.Die",
     "examples.blackjack.SitDown",
@@ -910,6 +913,8 @@ impl CommandHandlerService for Fake {
         &self,
         request: Request<Streaming<cpb::HandleRequest>>,
     ) -> Result<Response<cpb::HandleResponse>, Status> {
+        let trace = request.metadata().get(angzarr_ports::trace::TRACEPARENT);
+        let trace = trace.map(|trace| trace.as_bytes().to_vec());
         let call: cpb::HandleCall = whole(request.into_inner(), cpb::Parts::gathered).await?;
         let next = call.history.head();
         let type_url = (call.command.page.as_ref())
@@ -937,9 +942,13 @@ impl CommandHandlerService for Fake {
         if type_url.ends_with("Die") {
             std::process::exit(7);
         }
-        let event = match type_url.ends_with("Count") {
-            true => count(&call.history)?,
-            false => noted(next),
+        let event = match type_url.rsplit('.').next() {
+            Some("Count") => count(&call.history)?,
+            Some("Trace") => Any {
+                value: trace.unwrap_or_default().into(),
+                ..noted(next)
+            },
+            _ => noted(next),
         };
         Ok(Response::new(cpb::HandleResponse {
             answer: Some(cpb::handle_response::Answer::Accepted(cpb::Accepted {

@@ -14,10 +14,10 @@ use tokio::sync::Notify;
 use crate::tests::asked_deletes::deleted_untold;
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::business::{Race, Refusal};
-use crate::tests::catch_up::catches_up_behind;
 use crate::tests::compensated::{answers, buy_in, crashes_after, holds};
 use crate::tests::deletes::{handed, is_gone};
 use crate::tests::ended_streams::ends;
+use crate::tests::on_tasks::starts_again;
 use crate::tests::policies::{last_policy, reaction};
 use crate::tests::policy::{bare, locked, Root, Translation};
 use crate::tests::refusals::{insufficient_funds, unrecorded};
@@ -111,10 +111,10 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             })
         },
     ),
-    when(
-        r#"^the coordinator runs again, and an operator asks for the (?:policy|reactor) "(\w+)" to be caught up$"#,
-        |w, c| Box::pin(async move { catches_up_behind(w, c.text(0)).await }),
-    ),
+    when(r"^the coordinator runs again$", |w, _| {
+        starts_again(w);
+        done()
+    }),
     then(
         r#"^the (?:policy|reactor) "\w+" is handed the delete of the buy-in, and neither the BuyInStarted event nor the refusal$"#,
         |w, _| {

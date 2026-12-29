@@ -7,6 +7,8 @@ use angzarr_ports::{
     Write,
 };
 
+use angzarr_proto::v1::Cover;
+
 use super::StreamKey;
 
 /// Where one handler stands on each stream: the one thing asked, whoever asks
@@ -17,6 +19,15 @@ pub trait Positions: MaybeSend + MaybeSync {
     /// The handler's position on `stream`: the sequence of the next event it
     /// has to handle there, 0 where nothing was ever written.
     fn position<'a>(&'a self, stream: &'a StreamKey) -> BoxFuture<'a, Result<u64, StoreError>>;
+
+    /// The streams on which an event waits for the handler that it was saved with
+    /// ([`EventStore::open_streams`]), at most `limit`, after `after` in the store's
+    /// order: each with how far that goes. None where nothing keeps that.
+    fn open<'a>(
+        &'a self,
+        after: Option<&'a StreamKey>,
+        limit: usize,
+    ) -> BoxFuture<'a, Result<Vec<(Cover, u64)>, StoreError>>;
 
     /// Save `marks` in one write, all of them or none: each lands only where
     /// the position is still the one it expects
@@ -48,6 +59,15 @@ impl<S: EventStore + PositionStore> Positions for InStore<S> {
             handler: &self.handler,
             stream: stream.at(),
         }))
+    }
+
+    fn open<'a>(
+        &'a self,
+        after: Option<&'a StreamKey>,
+        limit: usize,
+    ) -> BoxFuture<'a, Result<Vec<(Cover, u64)>, StoreError>> {
+        let after = after.map(StreamKey::at);
+        Box::pin(self.store.open_streams(&self.handler, after, limit))
     }
 
     fn save<'a>(&'a self, marks: &'a [Mark<'a>]) -> BoxFuture<'a, Result<(), StoreError>> {

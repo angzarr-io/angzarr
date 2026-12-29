@@ -210,7 +210,7 @@ fn a_deleted_stream_is_among_those_a_handler_is_behind_on() {
     let (registry, store) = behind_on_two();
     let deleted = cover("account", 1);
     store
-        .purge(crate::toys::sref(&deleted), 2, &Default::default())
+        .purge(crate::toys::sref(&deleted), 2, &Default::default(), &[])
         .ready()
         .unwrap();
     let kernel = Kernel::new(Settings::new(registry.clone()));
@@ -234,7 +234,7 @@ fn a_delete_nothing_is_written_for_fails_its_policys_catch_up() {
         .ready()
         .unwrap();
     store
-        .purge(crate::toys::sref(&account), 2, &Default::default())
+        .purge(crate::toys::sref(&account), 2, &Default::default(), &[])
         .ready()
         .unwrap();
     let kernel = Attended::new(Kernel::new(Settings::new(registry.clone())));

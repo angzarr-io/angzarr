@@ -10,6 +10,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use angzarr_embedded::angzarr_router::cpb::{
     self, HandleRefusalResponse, ReactRequest, ReactResponse,
@@ -19,13 +20,11 @@ use angzarr_embedded::angzarr_router::error::{AngzarrReason, Code, CodedError};
 use angzarr_embedded::angzarr_router::pb::RefusedCommand;
 use angzarr_embedded::angzarr_router::send::BoxFuture;
 use angzarr_embedded::angzarr_router::Deadline;
-use angzarr_embedded::testing::MemoryStore;
 use angzarr_embedded::v1::{Cover, DeleteStreamRequest, EventBook};
 use angzarr_embedded::{type_name, Any};
 
-use crate::tests::business::deleted_meanwhile;
 use crate::tests::hold::Hold;
-use crate::tests::world::{package, root as root_of};
+use crate::tests::world::{package, root as root_of, Waits};
 
 /// The full name of a delete, as a sender lists it.
 pub(crate) const DELETE: &str = "io.angzarr.v1.DeleteStreamRequest";
@@ -69,6 +68,8 @@ pub(crate) struct Reaction {
     /// The bytes its payload holds: what a scenario tells two of a type
     /// apart by.
     pub(crate) holding: Vec<u8>,
+    /// The streams whose events it is for; none, every one's.
+    pub(crate) only: Vec<Cover>,
     /// A delete, its request this one, in place of a `command`.
     pub(crate) deleting: Option<DeleteStreamRequest>,
 }
@@ -118,8 +119,8 @@ pub(crate) struct Script {
     pub(crate) asked: Vec<(EventBook, usize)>,
     /// Every refusal it was asked for its verdict on.
     pub(crate) asked_of_refusals: Vec<RefusedCommand>,
-    /// A stream that is deleted before its next answer, in this store.
-    pub(crate) meanwhile: Option<(MemoryStore, Cover)>,
+    /// What happens before its next answer.
+    pub(crate) meanwhile: Option<BoxFuture<'static, ()>>,
     /// Where it hangs before each answer.
     pub(crate) hangs: Option<Arc<Hold>>,
     /// How many events it answers before it does.
@@ -136,6 +137,8 @@ pub(crate) struct Script {
     /// stream): past it business code answers nothing, so the call
     /// returns. No limit of the kernel's; the scenario's own horizon.
     pub(crate) horizon: Option<u32>,
+    /// How long business code is at work on an event, on the clock it passes on.
+    pub(crate) works: Option<(Arc<Waits>, Duration)>,
 }
 
 /// The failure `script` answers `source` with of its own: its bug on an
@@ -194,6 +197,9 @@ impl Script {
     /// `source` handed to it, and what it answers.
     fn answers(&mut self, source: &EventBook) -> Result<Vec<cpb::Output>, CodedError> {
         self.sources.push(source.clone());
+        if let Some((clock, span)) = &self.works {
+            clock.passes(*span);
+        }
         if let Some(fails) = &self.fails {
             return Err(fails.clone());
         }
@@ -249,6 +255,8 @@ impl Script {
         let name = angzarr_embedded::angzarr_router::page_event(page).map(bare);
         let reactions = self.reactions.iter();
         let on_it = reactions.filter(|r| name.as_ref() == Some(&r.on));
+        let of = source.cover.as_ref();
+        let on_it = on_it.filter(|r| r.only.is_empty() || r.only.iter().any(|o| Some(o) == of));
         let outputs = on_it.map(|r| r.output(source, page));
         let caused = outputs.map(|output| match self.cause {
             Some(cause) => cpb::Output { cause, ..output },
@@ -344,8 +352,8 @@ impl Policy {
         }
         let outputs = outputs?;
         let meanwhile = locked(&self.script).meanwhile.take();
-        if let Some((store, stream)) = meanwhile {
-            deleted_meanwhile(&store, &stream).await;
+        if let Some(meanwhile) = meanwhile {
+            meanwhile.await;
         }
         Ok(outputs)
     }

@@ -14,11 +14,13 @@
 //! |---|---|
 //! | `feed` | the driver alone: what it brings, to whom, and when again |
 //! | `hub` | hubs over it, each a process of its own, on one position store |
+//! | `saves` | no driver: a store, and a hub told of what its saves answer. For the tests of each store |
 //!
 //! Two of the section `hub` hold the hub, and not the driver, whose every flaw that
 //! they meet another check catches first: that a copy given a later event handles the
 //! one another is at, and that an event it failed on leaves no dead letter. The hub's own
-//! tests hold it to both.
+//! tests hold it to both. The section `saves` holds the hub too, over a store whose answers
+//! `angzarr-ports`' suite holds.
 //!
 //! **Nothing is waited out to show that something does not happen.** That a message
 //! does not come is shown by another that comes, sent or given up after it.
@@ -33,6 +35,7 @@ use std::sync::Arc;
 use std::task::Poll;
 use std::time::Duration;
 
+use angzarr_ports::trace::{brought, TraceContext};
 use angzarr_ports::{MaybeSend, SignedDuration, Time};
 use angzarr_proto::v1::{event_page, Cover, EventPage, Sequence, Uuid};
 use angzarr_proto::Any;
@@ -41,8 +44,10 @@ use crate::event_hub::{Answer, Brought, Feed, Notice, Prefetch, StreamKey, Unrea
 use crate::Scope;
 
 mod hub;
+mod saves;
 
 pub use hub::*;
+pub use saves::*;
 
 /// A broker, and the driver under test over it.
 pub trait Broker {
@@ -60,7 +65,8 @@ pub trait Broker {
     ) -> impl Future<Output = Self::Feed> + MaybeSend;
 
     /// Put `event` of `stream` on the broker, as its publisher does, and return once
-    /// the broker has it.
+    /// the broker has it, the trace beside it in which it is called
+    /// ([`taken`](angzarr_ports::trace::taken)).
     fn publish(&self, stream: &Cover, event: &EventPage) -> impl Future<Output = ()> + MaybeSend;
 
     /// The same, as a copy of the event at `sequence` of which the bytes are damaged,
@@ -199,6 +205,7 @@ async fn told<F: Feed>(feed: &Kept<F>) -> (u8, EventPage, F::Ticket) {
         stream,
         head,
         mut pages,
+        trace: _,
         ticket,
     } = brought;
     let page = pages.pop().expect("a message carries its event");
@@ -260,6 +267,32 @@ pub async fn a_message_asked_for_again_comes_with_its_event_and_no_sooner(broker
         asked = Some((now, delay));
         let after = SignedDuration::try_from(delay).expect("a short time");
         copy.answer(ticket, Answer::Again(after)).await;
+    }
+}
+
+/// Why (MANAGE-TRACE-001, C-2406): a handler in another process stands in the trace of
+/// the command that recorded its event, and one that the broker brings again, a restart
+/// between or not, stays there. An event that came in none is in none, and not in the
+/// one before it.
+pub async fn a_message_brings_the_trace_it_was_sent_with_each_time(broker: impl Broker) {
+    let copy = copy(&broker, Prefetch::default()).await;
+    let trace = TraceContext {
+        traceparent: "00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01".to_string(),
+        tracestate: "congo=t61rcWkgMzE".to_string(),
+    };
+    for (sequence, trace) in [(0, Some(Arc::new(trace))), (1, None)] {
+        let (stream, event) = (ledger(1), event(sequence));
+        let published = pin!(broker.publish(&stream, &event));
+        brought(trace.clone(), published).await;
+        for answer in [Answer::Again(SignedDuration::ZERO), Answer::Done] {
+            let notice = match soon(&broker, "the event", taken(&copy)).await {
+                Brought::Notice(notice) => notice,
+                Brought::Unreadable(unreadable) => panic!("it is whole: {:?}", unreadable.event),
+            };
+            assert_eq!(notice.trace, trace, "the trace it was sent with");
+            let ticket = notice.ticket.expect("a broker expects an answer");
+            copy.answer(ticket, answer).await;
+        }
     }
 }
 
@@ -477,7 +510,7 @@ pub async fn a_stream_with_many_waiting_events_stops_no_other(broker: impl Broke
 /// each on a fresh [`Broker`](crate::contract::Broker) from the last argument: an
 /// expression evaluated once per test, inside its `async fn`, so it may `.await`.
 /// `bus_contract!(feed, #[tokio::test], $fresh)` runs a section: `feed` or `hub`,
-/// and a driver runs both. Tests are named after their checks, so each section is run
+/// and a driver runs both; a store runs `saves`, `$fresh` being an empty one. Tests are named after their checks, so each section is run
 /// in a module of its own.
 #[macro_export]
 macro_rules! bus_contract {
@@ -485,6 +518,7 @@ macro_rules! bus_contract {
         $crate::bus_contract!(@each [$(#[$t])+], $f;
             a_message_brings_its_stream_its_event_and_a_ticket,
             a_message_asked_for_again_comes_with_its_event_and_no_sooner,
+            a_message_brings_the_trace_it_was_sent_with_each_time,
             only_a_message_that_is_done_is_forgotten,
             two_copies_share_the_messages,
             what_a_copy_holds_is_given_to_no_other,
@@ -505,6 +539,12 @@ macro_rules! bus_contract {
             an_event_that_failed_in_one_copy_and_was_handled_by_another_leaves_no_letter,
             what_a_copy_had_not_finished_when_it_ended_is_handled_by_another,
             what_an_older_copy_does_not_read_is_handled_by_a_newer_one,
+        );
+    };
+    (saves, $(#[$t:meta])+, $f:expr) => {
+        $crate::bus_contract!(@each [$(#[$t])+], $f;
+            what_waits_behind_a_full_page_comes_before_the_event_just_saved,
+            saves_heard_of_in_the_wrong_order_are_handed_once_and_in_order,
         );
     };
     (@each $attributes:tt, $f:expr; $($check:ident,)+) => {

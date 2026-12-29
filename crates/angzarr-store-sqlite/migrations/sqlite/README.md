@@ -125,6 +125,12 @@ one stream names (`''` for main; decision 14.180), a whole aggregate's being
 it becomes one row for main and one for each edition the store knows the root
 in, by its events or a position: an upgrade hands nothing suspended on.
 
+Migration 0027 adds `outbox` (angzarr-ports' `EventStore`): who has yet to have which
+event. A row comes in the event's own transaction, and goes in the one in which its
+hearer has the event or the event is deleted. The migration adds the table empty: a
+store that is brought up to it knows of nothing that waited before, which a backfill of
+each handler finds.
+
 Migration 0011 lets an import (angzarr-ports' `Import`) land a stream as
 purges left it, which 0010's trigger refuses: one starting at its tombstone.
 It adds the one-row table `bulk_load` and re-creates

@@ -37,6 +37,7 @@ use angzarr_proto::v1::{Cover, EventPage};
 
 use crate::send::{MaybeSend, MaybeSync};
 use crate::tombstone;
+use crate::trace::{Causes, TraceContext};
 
 /// The bytes of events ([`EventPage::size`]) kept for one follower between two of
 /// its takes, of all streams together. An event past it is dropped.
@@ -60,6 +61,8 @@ pub struct Touched {
     pub from: u64,
     pub head: u64,
     pub pages: Vec<Arc<EventPage>>,
+    /// The traces that these events were recorded in, as far as anybody traces.
+    pub causes: Causes,
 }
 
 impl Touched {
@@ -72,6 +75,7 @@ impl Touched {
             from,
             head,
             pages,
+            causes: Causes::default(),
         }
     }
 
@@ -88,6 +92,18 @@ impl Touched {
             from,
             head,
             pages: pages.collect(),
+            causes: Causes::default(),
+        }
+    }
+
+    /// Each of `touched`, written by one commit in `trace`: what a store says of the
+    /// write that it committed ([`Write::trace`](crate::Write::trace)).
+    pub fn within(touched: &mut [Touched], trace: Option<&Arc<TraceContext>>) {
+        let Some(trace) = trace else {
+            return;
+        };
+        for one in touched {
+            one.causes.told(one.head, Arc::clone(trace));
         }
     }
 }
@@ -130,6 +146,7 @@ struct Behind {
     written: Range<u64>,
     /// Those of the events that are kept, by sequence.
     pages: BTreeMap<u64, Arc<EventPage>>,
+    causes: Causes,
 }
 
 impl Following {
@@ -143,16 +160,22 @@ impl Following {
             from,
             head,
             pages,
+            causes,
         } in touched
         {
             if self.only.as_ref().is_some_and(|wanted| !wanted(stream)) {
                 continue;
             }
+            let before = self.behind.get(stream).map(|behind| &behind.written);
+            let before = before.filter(|written| !written.is_empty());
+            let before = before.map_or(0, |written| written.end);
             let behind = (self.behind.entry(stream.clone())).or_insert_with(|| Behind {
                 written: *from..*head,
                 pages: BTreeMap::new(),
+                causes: Causes::default(),
             });
             let written = behind.written.clone();
+            behind.causes.add_after(before, causes);
             behind.written = written.start.min(*from)..written.end.max(*head);
             for page in pages {
                 if tombstone::is(page) {
@@ -343,11 +366,12 @@ impl Follower {
         }
         let behind = std::mem::take(&mut following.behind);
         following.kept = 0;
-        let touched = |(stream, Behind { written, pages }): (Cover, Behind)| Touched {
+        let touched = |(stream, behind): (Cover, Behind)| Touched {
             stream,
-            from: written.start,
-            head: written.end,
-            pages: pages.into_values().collect(),
+            from: behind.written.start,
+            head: behind.written.end,
+            pages: behind.pages.into_values().collect(),
+            causes: behind.causes,
         };
         Poll::Ready(behind.into_iter().map(touched).collect())
     }

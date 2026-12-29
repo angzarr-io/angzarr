@@ -53,6 +53,8 @@ pub(crate) struct Hooks {
     pub(crate) restart_delayed: Option<Sender<Duration>>,
     /// What the host measures through, for the test to read back.
     pub(crate) metrics: Option<Arc<Recorder>>,
+    /// What the host's tasks log, for the test to read back.
+    pub(crate) logged: Option<angzarr_embedded::testing::Logged>,
 }
 
 impl Hooks {
@@ -68,6 +70,10 @@ impl Hooks {
     pub(crate) fn on(self, launcher: Launcher) -> Launcher {
         let launcher = match &self.metrics {
             Some(metrics) => launcher.metrics(metrics.clone()),
+            None => launcher,
+        };
+        let launcher = match &self.logged {
+            Some(logged) => launcher.spawn_on(Arc::new(crate::counted::Logging(logged.clone()))),
             None => launcher,
         };
         launcher.observed_by(self.observer())

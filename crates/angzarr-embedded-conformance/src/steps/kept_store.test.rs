@@ -41,7 +41,7 @@ pub(crate) struct Kept {
     deciding: Option<(UnderWay, Arc<Hold>)>,
     /// Where the projector hangs on an event.
     handling: Option<Arc<Hold>>,
-    /// The dead letters before a delete that a crash cut off.
+    /// The dead letters before a delete that a crash cut off, or that a crash left.
     letters: Vec<Letter>,
     /// The client's read, begun, and who reads.
     reading: Option<(Reader, Reading)>,
@@ -79,6 +79,7 @@ async fn cut_off(w: &mut Coordinator, step: &str) {
     sends(w);
     let order = w.order();
     w.write(&order, &["OrderPlaced", "ItemAdded", "ItemAdded"]);
+    run_inline(w, SUMMARY, "order");
     if step.starts_with("business logic accepted") {
         let two = vec!["ItemAdded".to_string(), "ItemAdded".to_string()];
         w.business("order")
@@ -95,7 +96,6 @@ async fn cut_off(w: &mut Coordinator, step: &str) {
         w.hosted().fails_at_sequence(4);
         return;
     }
-    run_inline(w, SUMMARY, "order");
     w.started().caught_up(SUMMARY);
     assert_eq!(w.position(SUMMARY, &order), 3);
     let projector = inline_named(w, SUMMARY).expect("the projector");
@@ -126,6 +126,9 @@ async fn crashes_saving(w: &mut Coordinator) {
     }
     w.hosted().crash();
     w.hosted().fails_no_more();
+    // Read here: the next process hands the event out at its start, and where that
+    // fails again, its dead letter is a new one.
+    w.apps.kept.letters = w.letters();
     for projector in &w.projecting {
         locked(&projector.handed).clear();
     }
@@ -390,10 +393,12 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         |w, _| Box::pin(async move { crashes_saving(w).await }),
     ),
     then(
-        r#"^order "([\w-]+)" holds neither event, and its snapshot is the one from before$"#,
+        r#"^order "([\w-]+)" holds neither event, no handler is handed one of them at the start, and its snapshot is the one from before$"#,
         |w, c| {
             let order = w.cover("order", c.text(0));
             assert_eq!(sequences(&w.pages(&order)), [0, 1, 2]);
+            w.settled();
+            assert_eq!(handed_to(w, SUMMARY), []);
             let snapshot = w.stored_snapshot(&order).expect("the one from before");
             assert_eq!(snapshot.plain_sequence(), 1);
             done()
@@ -413,25 +418,24 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(r#"^no dead letter of "(\w+)" is listed$"#, |w, _| {
-        assert_eq!(w.letters(), []);
+        assert_eq!(w.apps.kept.letters, []);
         done()
     }),
     then(
-        r#"^when the order records its next event, "(\w+)" is handed the event at sequence (\d+) again, and when it fails again there is one dead letter, and its position is still before that event$"#,
+        r#"^with no further event of the order, "(\w+)" is handed the event at sequence (\d+) again, and when it fails again there is one dead letter, and its position is still before that event$"#,
         |w, c| {
-            Box::pin(async move {
-                let order = w.order();
-                w.record(&order, "ItemAdded", None).await;
-                let handed = handed_to(w, c.text(0));
-                assert!(!handed.is_empty());
-                let again = |(of, event): &(_, String)| *of == order && event == "OrderNoted";
-                assert!(handed.iter().all(again), "{handed:?}");
-                let [letter] = &w.letters()[..] else {
-                    panic!("one: {:?}", w.letters());
-                };
-                assert_eq!(letter.event.plain_sequence(), c.arg::<u64>(1));
-                assert_eq!(w.position(c.text(0), &order), c.arg::<u64>(1));
-            })
+            w.settled();
+            let order = w.order();
+            assert_eq!(
+                handed_to(w, c.text(0)),
+                [(order.clone(), "OrderNoted".to_string())]
+            );
+            let [letter] = &w.letters()[..] else {
+                panic!("one: {:?}", w.letters());
+            };
+            assert_eq!(letter.event.plain_sequence(), c.arg::<u64>(1));
+            assert_eq!(w.position(c.text(0), &order), c.arg::<u64>(1));
+            done()
         },
     ),
     // C-1803

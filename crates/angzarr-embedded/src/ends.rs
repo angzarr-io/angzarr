@@ -24,6 +24,7 @@ use crate::DiagnosticToWire as _;
 use crate::WireTime;
 use angzarr_coordinator_base::Refusal as _;
 use angzarr_ports::tombstone;
+use angzarr_ports::trace::Untraced;
 use angzarr_proto_transport_distributed::v1::NoSuchStream;
 use angzarr_router::error::{Code, CodedError};
 use coded_diagnostic::{code, Diagnostic};
@@ -49,8 +50,13 @@ impl Kernel {
         store: &S,
         request: &EndStreamRequest,
     ) -> Result<EndStreamResponse, CodedError> {
-        let mut act = log::Act::asked(log::END_STREAM, asked_for(request));
-        let answered = self.end_requested(store, request).await;
+        let mut act = log::Act::asked(
+            &**self.settings().traced_by(),
+            log::END_STREAM,
+            asked_for(request),
+        );
+        let answered = self.end_requested(store, request).instrument(act.step());
+        let answered = answered.await;
         match &answered {
             Ok(outcome) => act.one(match outcome {
                 Outcome::Ended(_) => "ended",
@@ -174,7 +180,7 @@ impl Kernel {
 /// the store's that could not be opened: logged as every act is.
 pub fn end_unopened(request: &EndStreamRequest, cause: StoreError) -> CodedError {
     let refused = cause.coded();
-    log::Act::asked(log::END_STREAM, asked_for(request)).failed(&refused.key);
+    log::Act::asked(&Untraced, log::END_STREAM, asked_for(request)).failed(&refused.key);
     refused
 }
 

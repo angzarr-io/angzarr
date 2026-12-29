@@ -14,6 +14,7 @@ use crate::tests::catch_up::Yielding;
 use crate::tests::dead_letter_queue::puts_back;
 use crate::tests::deletes::{deletes, is_gone};
 use crate::tests::failed_messages::{away, goes_on, waits};
+use crate::tests::on_tasks::starts_again;
 use crate::tests::policies::{also_sends, last_policy, reaction, reacts, Header};
 use crate::tests::policy::{bare, locked, Reaction, Root, Script, Translation};
 use crate::tests::policy_facts::{reached, the_events_letter};
@@ -112,12 +113,12 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^"billing" handles CloseAccount, and the application crashes before the delete is sent; once it is started again and the customer records another event, order "([\w-]+)" is deleted, and "billing" has handled CloseAccount once$"#,
+        r#"^"billing" handles CloseAccount, and the application crashes before the delete is sent; once it is started again, order "([\w-]+)" is deleted, and "billing" has handled CloseAccount once$"#,
         |w, c| {
             Box::pin(async move {
                 let order = w.cover("order", c.text(0));
                 assert_eq!((closed(w), is_gone(w, &order)), (1, false));
-                expires(w, "ContractNoted").await;
+                starts_again(w);
                 assert_eq!(w.letters(), []);
                 assert_eq!((closed(w), is_gone(w, &order)), (1, true));
             })

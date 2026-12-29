@@ -3,13 +3,14 @@
 
 use angzarr_proto::time::TimeLimit;
 use std::ops::Range;
+use std::sync::Arc;
 use std::time::Duration;
 
 use angzarr_ports::Touched;
 use angzarr_proto::v1::EventPage;
 use angzarr_proto::CodedError;
 
-use super::super::fixture::{event, key, ledger};
+use super::super::fixture::{event, key, ledger, trace};
 use super::super::reader::Ended;
 use super::{Early, Roots, KEPT};
 
@@ -32,6 +33,7 @@ fn away(after: Duration) -> Ended {
     Ended::Away {
         at: Some(0),
         after: TimeLimit::from(after).into(),
+        alone: false,
         error,
     }
 }
@@ -52,9 +54,9 @@ fn a_position_answers_the_messages_it_passed() {
     came(&mut roots, 1, 'a');
     came(&mut roots, 3, 'b');
     roots.begin(&key(1));
-    assert_eq!(roots.end(&key(1), &at(1), NOW, LATER), ['a']);
+    assert_eq!(roots.end(&key(1), &at(1), NOW, LATER).answered, ['a']);
     roots.begin(&key(1));
-    assert_eq!(roots.end(&key(1), &at(3), NOW, LATER), ['b']);
+    assert_eq!(roots.end(&key(1), &at(3), NOW, LATER).answered, ['b']);
 }
 
 /// Why: a turn that handled nothing sends every message back, those that came
@@ -67,7 +69,7 @@ fn a_turn_that_handled_nothing_keeps_no_message() {
         came(&mut roots, 9, 'a');
         roots.begin(&key(1));
         came(&mut roots, 11, 'b');
-        assert_eq!(roots.end(&key(1), &ended, NOW, LATER), ['a', 'b']);
+        assert_eq!(roots.end(&key(1), &ended, NOW, LATER).answered, ['a', 'b']);
         assert!(roots.roots.is_empty());
     }
 }
@@ -82,9 +84,9 @@ fn a_position_answers_what_came_during_its_turn_too() {
     roots.begin(&key(1));
     came(&mut roots, 1, 'b');
     came(&mut roots, 2, 'c');
-    assert_eq!(roots.end(&key(1), &at(1), NOW, LATER), ['b']);
+    assert_eq!(roots.end(&key(1), &at(1), NOW, LATER).answered, ['b']);
     roots.begin(&key(1));
-    assert_eq!(roots.end(&key(1), &at(2), NOW, LATER), ['c']);
+    assert_eq!(roots.end(&key(1), &at(2), NOW, LATER).answered, ['c']);
 }
 
 /// Why: a handler that takes longer than the broker's ack wait has its message
@@ -100,7 +102,7 @@ fn a_message_sent_again_during_its_turn_takes_the_place_of_the_last() {
     let root = &roots.roots[&key(1)];
     assert_eq!(root.tickets.len(), 1);
     let stopped = stopped();
-    assert_eq!(roots.end(&key(1), &stopped, NOW, LATER), ['c']);
+    assert_eq!(roots.end(&key(1), &stopped, NOW, LATER).answered, ['c']);
     assert!(roots.roots.is_empty());
 }
 
@@ -116,7 +118,10 @@ fn a_turn_that_did_not_end_leaves_its_messages() {
     roots.dropped(&key(1));
     roots.begin(&key(1));
     let stopped = stopped();
-    assert_eq!(roots.end(&key(1), &stopped, NOW, LATER), ['a', 'b']);
+    assert_eq!(
+        roots.end(&key(1), &stopped, NOW, LATER).answered,
+        ['a', 'b']
+    );
     roots.begin(&key(1));
     roots.dropped(&key(1));
     assert!(roots.roots.is_empty(), "nothing is kept of it");
@@ -135,10 +140,13 @@ impl<T> Roots<T> {
 }
 
 /// The events at `sequences` of the ledger of `root`, as a commit tells of
-/// them.
+/// them: in a trace, which is to go wherever they do.
 fn wrote(root: u8, sequences: std::ops::Range<u64>) -> Touched {
     let pages: Vec<_> = sequences.map(event).collect();
-    Touched::wrote(ledger(root), &pages)
+    let mut touched = [Touched::wrote(ledger(root), &pages)];
+    Touched::within(&mut touched, Some(&Arc::new(trace("a commit's"))));
+    let [touched] = touched;
+    touched
 }
 
 /// The sequences of the events of root 1 that wait from `next` on.
@@ -167,7 +175,7 @@ fn events_wait_in_order_in_one_entry_and_leave_nothing() {
     assert_eq!(roots.waiting(&key(1), 10), None);
     assert_eq!(roots.kept, 0);
     roots.begin(&key(1));
-    assert!(roots.end(&key(1), &at(10), NOW, LATER).is_empty());
+    assert!(roots.end(&key(1), &at(10), NOW, LATER).answered.is_empty());
     assert!(roots.roots.is_empty());
 }
 
@@ -189,6 +197,25 @@ fn what_is_let_go_leaves_no_event_and_says_how_far_it_went() {
     assert_eq!(roots.let_go(&key(1)), 3, "not the head of one who guessed");
     assert_eq!((run(&mut roots, 0), roots.kept), (vec![], 0));
     roots.end(&key(1), &stopped(), NOW, LATER);
+    let causes = roots.causes(&key(1));
+    let known = [0, 2, 3].map(|sequence| causes.end_of(sequence));
+    assert_eq!(known, [Some(4); 3], "the trace of the next one alone");
+    roots.begin(&key(1));
+    roots.end(&key(1), &at(4), NOW, LATER);
+    assert!(roots.roots.is_empty());
+}
+
+/// Why: a suspension can last for months, and each stream told of meanwhile by a notice
+/// that brings no event but a trace would keep an entry until it ends.
+#[test]
+fn a_stream_of_a_suspended_handler_leaves_nothing() {
+    let mut roots: Roots<char> = Roots::new();
+    let mut touched = [Touched::at(ledger(1), 3)];
+    Touched::within(&mut touched, Some(&Arc::new(trace("a commit's"))));
+    roots.told(&key(1), &touched[0]);
+    roots.begin(&key(1));
+    roots.let_go(&key(1));
+    roots.end(&key(1), &Ended::Paused { at: 0 }, NOW, LATER);
     assert!(roots.roots.is_empty());
 }
 
@@ -225,7 +252,7 @@ fn events_past_the_byte_limit_are_not_kept() {
     roots.came(&key(2), 1, 'a');
     assert_eq!(roots.waiting(&key(1), 0), Some(0), "told of twice, once");
     assert_eq!(roots.waiting(&key(2), 0), None, "no room beside it");
-    assert_eq!(roots.end(&key(2), &at(1), NOW, LATER), ['a']);
+    assert_eq!(roots.end(&key(2), &at(1), NOW, LATER).answered, ['a']);
     roots.waiting(&key(1), 1);
     roots.told(&key(3), &large(3));
     assert_eq!(roots.waiting(&key(3), 0), Some(0));
@@ -282,36 +309,6 @@ fn an_event_told_of_after_its_delete_is_not_kept() {
     let given = roots.run(&key(1), 6, 9);
     let given: Vec<u64> = given.iter().map(EventPage::plain_sequence).collect();
     assert_eq!(given, [8]);
-}
-
-/// Why (ruling 592): a save that nobody has the events of is remembered beside its
-/// stream. Forgotten as a turn ends, one told of meanwhile would be forgotten with it,
-/// and the stream tried for good; never forgotten, it would fill the memory.
-#[test]
-fn a_save_whose_events_did_not_come_is_remembered_until_the_handler_is_past_it() {
-    let claim = |from, head| Touched {
-        from,
-        ..Touched::at(ledger(1), head)
-    };
-    let stop = Ended::Stopped {
-        let_go: 0..3,
-        error: CodedError::panicked(),
-    };
-    let mut roots = Roots::<char>::new();
-    roots.told(&key(1), &claim(2, 3));
-    assert!(roots.unseen.is_empty(), "no store ends within one event");
-    roots.told(&key(1), &claim(0, 3));
-    let paused = Ended::Paused { at: 0 };
-    for ended in [at(1), stop, paused, away(Duration::ZERO), at(2)] {
-        roots.begin(&key(1));
-        assert_eq!(roots.goes_to(&key(1), 3, 0), 3, "it may be there yet");
-        assert_eq!(roots.goes_to(&key(1), 3, 1), 1, "another has its place");
-        assert_eq!(roots.goes_to(&key(1), 4, 1), 4, "more was told of");
-        roots.end(&key(1), &ended, NOW, LATER);
-    }
-    roots.begin(&key(1));
-    roots.end(&key(1), &at(3), NOW, LATER);
-    assert!(roots.unseen.is_empty());
 }
 
 /// A turn of the stream of `root` that ended so at `now`, a broker having told of it.
@@ -398,6 +395,6 @@ fn a_pause_that_nobody_asks_for_is_forgotten() {
 fn what_a_broker_brought_is_not_remembered_as_handed() {
     let mut roots = Roots::new();
     came(&mut roots, 1, 'a');
-    assert!(roots.handing(&key(1), 0..1));
+    assert!(roots.handing(&key(1), 0, 0..1));
     assert!(roots.handed.is_empty());
 }

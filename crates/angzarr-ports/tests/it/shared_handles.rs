@@ -181,6 +181,32 @@ async fn an_event_read_head_is_the_stores_own_head() {
         ) -> Result<Vec<angzarr_ports::angzarr_proto::v1::Cover>, StoreError> {
             EventStore::covers(&self.0, aggregate).await
         }
+
+        async fn open_streams(
+            &self,
+            hearer: &str,
+            after: Option<StreamRef<'_>>,
+            limit: usize,
+        ) -> Result<Vec<(angzarr_ports::angzarr_proto::v1::Cover, u64)>, StoreError> {
+            self.0.open_streams(hearer, after, limit).await
+        }
+
+        async fn waiting(
+            &self,
+            stream: StreamRef<'_>,
+            hearer: &str,
+            from: u64,
+            limit: usize,
+        ) -> Result<Vec<u64>, StoreError> {
+            self.0.waiting(stream, hearer, from, limit).await
+        }
+
+        async fn backlog(
+            &self,
+            hearers: &[&str],
+        ) -> Result<Vec<angzarr_ports::Backlog>, StoreError> {
+            self.0.backlog(hearers).await
+        }
     }
     let marked = Marked(MemoryStore::new());
     let head = EventRead::head(&marked, main_stream("account", 1))

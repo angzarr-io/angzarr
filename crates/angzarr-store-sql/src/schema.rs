@@ -66,6 +66,18 @@ pub enum DeadLetters {
     PayloadFormat,
 }
 
+/// Who has yet to have which event.
+#[derive(Iden, Clone, Copy)]
+pub enum Outbox {
+    Table,
+    Hearer,
+    Domain,
+    Edition,
+    Root,
+    Sequence,
+    RecordedAt,
+}
+
 /// The runtime's operational state: a row
 /// per record, its kind first. A suspension's row: edition `''` for main, root
 /// `x''` and edition `''` for the whole aggregate, and domain `''` too for the
@@ -133,6 +145,10 @@ impl Keyed for Snapshots {
 
 impl Keyed for Positions {
     const KEY: [Self; 3] = [Positions::Domain, Positions::Edition, Positions::Root];
+}
+
+impl Keyed for Outbox {
+    const KEY: [Self; 3] = [Outbox::Domain, Outbox::Edition, Outbox::Root];
 }
 
 impl Keyed for DeadLetters {

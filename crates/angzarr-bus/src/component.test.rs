@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use angzarr_ports::{BoxFuture, CommitSignal, Spawn, Touched};
+use angzarr_ports::{BoxFuture, Spawn, Touched};
 use angzarr_proto::google::rpc::Code;
 use angzarr_proto::v1::AngzarrReason;
 use angzarr_proto::CodedError;
@@ -57,9 +57,8 @@ fn a_components_tasks_are_spawned_only_through_the_hosts_spawner() {
         instances: some(3),
         waiting: 4,
     };
-    let events = CommitSignal::new().follow();
     let time = Arc::new(ManualTime::default());
-    let running = start(COMPONENT, gated.clone(), events, limits, &counting, time);
+    let running = start(COMPONENT, gated.clone(), limits, &counting, time);
     assert_eq!(
         counting.spawned.load(Ordering::SeqCst),
         4,
@@ -593,8 +592,6 @@ fn a_stop_names_the_streams_it_leaves_and_why() {
     let stopped = rig.pool.spawn_watched(running.stop());
     rig.run();
     assert!(stopped.take().is_none(), "stream 2's book is being handed");
-    rig.wrote(4, 2);
-    rig.run();
     rig.gated.open(9);
     rig.run();
 
@@ -604,13 +601,13 @@ fn a_stop_names_the_streams_it_leaves_and_why() {
     let heads: Vec<_> = left.iter().map(|b| (&b.stream, b.head)).collect();
     assert_eq!(
         heads,
-        [(&ledger(4), 2), (&ledger(1), 3), (&ledger(3), 8)],
-        "one told of during the stop included, one finished not"
+        [(&ledger(1), 3), (&ledger(3), 8)],
+        "one finished not"
     );
     let errors: Vec<_> = (left.iter())
         .map(|b| b.hold.as_ref().map(|hold| &hold.error))
         .collect();
-    assert_eq!(errors, [None, Some(&unreachable_target()), None]);
+    assert_eq!(errors, [Some(&unreachable_target()), None]);
     assert_eq!(rig.gated.handed().len(), 2, "none was started");
     assert_eq!(rig.pool.live(), 0);
 }
@@ -620,7 +617,7 @@ fn a_stop_names_the_streams_it_leaves_and_why() {
 /// caller hears that the component stopped, and its stream is still owed.
 #[test]
 fn a_stop_whose_time_is_up_drops_the_steps_that_run_and_owes_their_streams() {
-    let (running, mut rig) = Rig::new(2, 1);
+    let (running, mut rig) = Rig::new(2, 2);
     rig.gated.book(Book::Waits(9));
     rig.wrote(1, 3);
     let mut calls = [2, 3].map(|n| {

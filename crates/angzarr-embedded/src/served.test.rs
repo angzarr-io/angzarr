@@ -134,7 +134,14 @@ async fn stepped<S: crate::Store + angzarr_ports::DeadLetterStore + angzarr_port
     let (account, policy) = (cover("account", 1), entry_of(served));
     let calls = crate::open_calls::OpenCalls::default();
     let step = calls.step((policy.name(), &account), false);
+    let event = crate::trace_steps::Given {
+        stream: &account,
+        page,
+        trace: None,
+    };
+    let handler = (policy.name(), crate::v1::ComponentKind::Policy);
     let tries = Attempts {
+        at: &crate::trace_steps::AtHandler::new(kernel, handler, event, tracing::Span::none()),
         kernel,
         handler: policy.name(),
         stream: &account,
@@ -180,7 +187,7 @@ async fn a_projector_new_to_a_purged_stream_is_handed_its_tombstone() {
     opened(&store, &registry, 1, 5);
     let stream = cover("account", 1);
     store
-        .purge(sref(&stream), 2, &Default::default())
+        .purge(sref(&stream), 2, &Default::default(), &[])
         .ready()
         .unwrap();
     let (seen, viewing) = Seen::registered();

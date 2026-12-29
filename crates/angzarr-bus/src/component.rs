@@ -10,9 +10,8 @@
 //! Two things reach a component:
 //!
 //! - **A notice**: a stream is to be looked at ([`Touched`]), because it was
-//!   written, from the [`Follower`] the component is started with, or for a
-//!   reason of its own (a broker's message, a person's request), through
-//!   [`Notices`]. If the component wants the stream ([`Step::wants`]), it waits
+//!   written or for a reason of its own (a broker's message, a person's request),
+//!   through [`Notices`]. If the component wants the stream ([`Step::wants`]), it waits
 //!   for nothing and is never refused: the component is told of the notice, with
 //!   the events it brought ([`Step::told`]), the notices of one stream merge
 //!   into one entry at the highest head, and the component's own [`Step::hand`]
@@ -90,6 +89,7 @@ mod holds;
 mod instance;
 mod lanes;
 mod local;
+mod rounds;
 
 use std::future::Future;
 use std::num::NonZeroUsize;
@@ -98,15 +98,14 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use angzarr_ports::{
-    BoxFuture, Follower, MaybeSend, MaybeSync, SignedDuration, Spawn, Time, Touched,
-};
+use angzarr_ports::{BoxFuture, MaybeSend, MaybeSync, SignedDuration, Spawn, Time, Touched};
 use angzarr_proto::v1::Cover;
 use angzarr_proto::CodedError;
 use futures_channel::{mpsc, oneshot};
 
 pub use angzarr_proto::Deadline;
 pub use local::LocalClient;
+pub use rounds::{More, Opening};
 
 use crate::StopHandle;
 use dispatcher::{Dispatcher, Parts};
@@ -309,8 +308,7 @@ pub struct Limits {
 }
 
 /// Start the component `name` (its registered name, what a refusal names):
-/// its dispatcher and its instances handed to `spawn`, told of the streams
-/// `events` is told of, its holds and its calls' deadlines timed on `time`.
+/// its dispatcher and its instances handed to `spawn`, its holds and its calls' deadlines timed on `time`.
 ///
 /// `time` has to pass: on one whose sleeps end at once
 /// ([`Inert`](angzarr_ports::time::Inert)) every deadline has passed and
@@ -318,7 +316,6 @@ pub struct Limits {
 pub fn start<S: Step>(
     name: &str,
     step: Arc<S>,
-    events: Follower,
     limits: Limits,
     spawn: &dyn Spawn,
     time: Arc<dyn Time>,
@@ -340,7 +337,6 @@ pub fn start<S: Step>(
         component: name.to_string(),
         step,
         waiting: limits.waiting,
-        events,
         time: Arc::clone(&time),
         lost: Arc::clone(&lost),
     };
@@ -378,13 +374,20 @@ impl<Req: MaybeSend + 'static, Resp: MaybeSend + 'static> Running<Req, Resp> {
         }
     }
 
+    /// What tells this component of many streams, no more of them at once than it
+    /// is to have waiting.
+    pub fn opening(&self) -> Opening<Req, Resp> {
+        Opening::new(Arc::clone(&self.reach), Arc::clone(&self.lost))
+    }
+
     /// How many of its tasks the host's executor has dropped before their
     /// end: each is an instance fewer, and none is started in its place.
     pub fn lost(&self) -> usize {
         self.lost.load(Ordering::Acquire)
     }
 
-    /// Wait until it owes nothing: nothing waits, runs or is held. It answers
+    /// Wait until it owes nothing: nothing waits, runs or is held, and no
+    /// [`Opening`] has more to tell. It answers
     /// a number that grows with whatever the component does or is told of, so
     /// one that is the same at a second asking says that nothing happened
     /// between. At once, with 0, for a component that stops.
@@ -455,7 +458,7 @@ impl<Req, Resp> Notices<Req, Resp> {
     /// # Errors
     ///
     /// `touched` itself, once the component stops: it is still the teller's.
-    pub fn tell(&self, touched: Touched) -> Result<(), Touched> {
+    pub fn tell(&self, touched: Touched) -> Result<(), Box<Touched>> {
         self.reach.tell(touched)
     }
 }

@@ -95,10 +95,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     when(
-        r"^the coordinator starts again, and the buy-in records another event$",
-        |w, _| Box::pin(async move { w.record(&buy_in(w), "BuyInNoted", None).await }),
-    ),
-    when(
         r"^that message can be delivered, and the dead letter is put back$",
         |w, _| {
             Box::pin(async move {

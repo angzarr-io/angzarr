@@ -12,9 +12,9 @@ use angzarr_ports::{
 };
 use angzarr_store_postgres::sqlx::postgres::PgPoolOptions;
 use angzarr_store_postgres::sqlx::{self, PgPool};
-use angzarr_store_postgres::{PostgresConnections, PostgresSchema, PostgresStore, Settings};
+use angzarr_store_postgres::{PostgresSchema, PostgresStore, Settings};
 
-use crate::server::{options, Database};
+use crate::server::{self, options, Database};
 
 /// How many server backends are connected to `database`, as the server
 /// counts them (from a connection to another database).
@@ -28,7 +28,7 @@ async fn backends(database: &Database) -> i64 {
 
 /// A store over `pool`, opened.
 async fn over(pool: &PgPool) -> PostgresStore {
-    PostgresStore::open(PostgresConnections::new(pool.clone()), Settings::default())
+    PostgresStore::open(server::over(pool.clone()), Settings::default())
         .await
         .expect("opens")
 }
@@ -146,10 +146,11 @@ async fn a_store_serves_its_calls_over_a_pool_of_one() {
     assert_eq!(backends(&database).await, 1);
 }
 
-/// The class that a store tells the runtime of a failure it answers.
-fn class<T>(answered: Result<T, StoreError>) -> Unavailability {
+/// The class that a store tells the runtime of a failure it answers, and the code that
+/// its operator reads.
+fn told<T>(answered: Result<T, StoreError>) -> (Unavailability, String) {
     match answered {
-        Err(StoreError::Unavailable { class, .. }) => class,
+        Err(StoreError::Unavailable { class, cause }) => (class, cause.code.to_string()),
         Err(other) => panic!("unavailable, not {other:?}"),
         Ok(_) => panic!("unavailable"),
     }
@@ -157,23 +158,29 @@ fn class<T>(answered: Result<T, StoreError>) -> Unavailability {
 
 /// A server that is away takes no write: the runtime must hear that, stop
 /// taking commands and test the store until it is back. A pool whose
-/// connections are all busy is contention, which passes by itself.
+/// connections are all busy is contention, which passes by itself. And each says which
+/// it is, for one wants the server mended and the other a larger pool.
+// @spec MANAGE-MEASURE-006
 #[tokio::test]
 async fn a_server_away_is_unwritable_and_a_busy_pool_is_contention() {
     let database = Database::new().await;
     let short = || {
         let wait = Duration::from_millis(200);
         PgPoolOptions::new()
-            .max_connections(1)
+            .max_connections(2)
             .acquire_timeout(wait)
     };
     let away = short().connect_lazy_with(options(&database.0).port(1));
-    let away = PostgresStore::open(PostgresConnections::new(away), Settings::default()).await;
-    assert_eq!(class(away), Unavailability::Unwritable);
+    let away = PostgresStore::open(server::over(away), Settings::default()).await;
+    let refused = "angzarr-store-postgres-connect-refused".to_string();
+    assert_eq!(told(away), (Unavailability::Unwritable, refused));
     let busy = short().connect_lazy_with(options(&database.0));
     let store = over(&busy).await;
-    let _held = busy.acquire().await.expect("the one connection");
-    assert_eq!(class(store.probe().await), Unavailability::Transient);
+    let _first = busy.acquire().await.expect("the first connection");
+    let _second = busy.acquire().await.expect("the second");
+    let timed_out = "angzarr-store-postgres-pool-timed-out".to_string();
+    let probed = told(store.probe().await);
+    assert_eq!(probed, (Unavailability::Transient, timed_out));
 }
 
 /// An operator finds the database by the store's name, which is shown to whoever
@@ -224,11 +231,11 @@ async fn a_role_that_may_not_write_is_unwritable() {
         .expect("a role");
     let as_reader = options(&database.0).username(&role).password("reader");
     let store = over(&PgPoolOptions::new().connect_lazy_with(as_reader)).await;
-    assert_eq!(class(store.probe().await), Unavailability::Unwritable);
+    assert_eq!(told(store.probe().await).0, Unavailability::Unwritable);
     let write = store
         .write(Write::append("t", main_stream("t", 1), 0, &[page(0, 1)]))
         .await;
-    assert_eq!(class(write), Unavailability::Unwritable);
+    assert_eq!(told(write).0, Unavailability::Unwritable);
 }
 
 /// A host puts each store in a schema of its own, named as it likes: a store is
@@ -246,7 +253,7 @@ async fn stores_in_two_schemas_of_one_database_are_apart() {
     };
     let (one, other) = (within("\"MyApp\""), within("myapp"));
     for pool in [&one, &other] {
-        let schema = PostgresSchema::new(PostgresConnections::new(pool.clone()));
+        let schema = PostgresSchema::new(server::over(pool.clone()));
         schema.run().await.expect("migrated");
     }
     let store = over(&one).await;
@@ -277,6 +284,6 @@ async fn a_statement_prepared_before_a_change_of_the_schema_passes() {
     database
         .run("ALTER TABLE events ALTER COLUMN edition TYPE VARCHAR COLLATE \"C\"")
         .await;
-    assert_eq!(class(covers().await), Unavailability::Transient);
+    assert_eq!(told(covers().await).0, Unavailability::Transient);
     covers().await.expect("prepared anew");
 }

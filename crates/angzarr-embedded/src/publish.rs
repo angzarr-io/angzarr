@@ -10,15 +10,17 @@
 //! kernel's [`Time`](angzarr_ports::Time)), the step's answer waiting for it. One that still
 //! fails at its last attempt is given up, and reported once by the step's
 //! write, which decides that the commit stands: logged at error under
-//! [`crate::log::PUBLISH`] and counted by the kernel's metrics
-//! ([`Metrics::publish_failed`]); it is never dead-lettered. Given up, or
+//! [`crate::log::PUBLISH`], for a person to hear of; it is never dead-lettered, and no
+//! measure: a broker that is away has one of its own. Given up, or
 //! never made (a crash between the commit and it), a publish loses
 //! nothing: the events are in the store, and a handler reaches them
 //! from it when a later event of their stream arrives, or at a catch-up an
 //! operator triggers.
 
+use std::sync::Arc;
+
 use angzarr_bus::Publish;
-use angzarr_ports::metrics::Metrics;
+use angzarr_ports::trace::{brought, TraceContext};
 use angzarr_ports::{BoxFuture, MaybeSend, MaybeSync, Time};
 use coded_diagnostic::Diagnostic;
 
@@ -65,13 +67,12 @@ where
 
 /// Where the kernel publishes a step's committed events, and how it tries
 /// a failed publish again: its [`Publishes`], its retry settings and its
-/// timer; and what counts a publish given up, its metrics.
+/// timer.
 #[derive(Clone, Copy)]
 pub(crate) struct Publishing<'k> {
     pub(crate) to: &'k dyn Publishes,
     pub(crate) retry: OnRetryable,
     pub(crate) time: &'k dyn Time,
-    pub(crate) metrics: &'k dyn Metrics,
 }
 
 /// A publish given up: how many times it was tried, the first included,
@@ -85,18 +86,20 @@ impl<'k> Publishing<'k> {
     /// `pages`, committed on `stream`, published; a publish that fails
     /// tried again up to `retry`'s `max_retries` times, retry `n` (from 0)
     /// after its backoff's delay `n` waited out on `time`
-    /// ([`Time::backoff`]). Given up ([`GivenUp`]) when its last attempt fails too.
+    /// ([`Time::backoff`]), `trace` beside each. Given up ([`GivenUp`]) when its last attempt fails too.
     pub(crate) async fn committed<'a>(
         self,
         stream: &'a Cover,
         pages: &'a [EventPage],
+        trace: Option<&Arc<TraceContext>>,
     ) -> Result<(), GivenUp<'a>>
     where
         'k: 'a,
     {
         let mut retries = 0;
         loop {
-            match self.to.publish_committed(stream, pages).await {
+            let published = self.to.publish_committed(stream, pages);
+            match brought(trace.cloned(), published).await {
                 Ok(()) => return Ok(()),
                 Err(failure) if retries >= self.retry.max_retries => {
                     let attempts = retries.saturating_add(1);

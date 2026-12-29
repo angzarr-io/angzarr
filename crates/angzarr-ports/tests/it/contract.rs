@@ -301,6 +301,12 @@ mod shared_handles_export {
     angzarr_ports::store_contract!(shared_handles_export, #[tokio::test], pair());
 }
 
+#[cfg(feature = "purge")]
+mod export_purge {
+    use super::*;
+    angzarr_ports::store_contract!(export_purge, #[tokio::test], MemoryStore::new());
+}
+
 mod export_dead_letters {
     use super::*;
     angzarr_ports::store_contract!(export_dead_letters, #[tokio::test], MemoryStore::new());

@@ -24,6 +24,7 @@ use crate::tests::handler_failure::handed_to;
 use crate::tests::policies::{reaction, reacts, Header};
 use crate::tests::policy::{internal, locked, Root};
 use crate::tests::projecting::{inline_named, run_inline, run_inline_of, Broken};
+use crate::tests::whats_away::given_up;
 use crate::tests::world::Coordinator;
 
 /// The event that a handler of these scenarios stops at.
@@ -306,6 +307,9 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     when(r"^<what happens>$", |w, _| {
         Box::pin(async move {
             let happens = w.row["what happens"].clone();
+            if happens.starts_with("its child process") {
+                return given_up(w, &happens);
+            }
             to_a_suspended_handler(w, &happens).await;
         })
     }),
@@ -591,7 +595,7 @@ async fn a_third_order(w: &mut Coordinator, happens: &str) {
 }
 
 /// What `happens` while the projector is suspended, three orders having
-/// stopped it.
+/// stopped it, or else to an event that waits.
 async fn to_a_suspended_handler(w: &mut Coordinator, happens: &str) {
     let first = w.cover("order", "order-1");
     match happens {
@@ -609,7 +613,7 @@ async fn to_a_suspended_handler(w: &mut Coordinator, happens: &str) {
             assert_eq!(w.letters().len(), 2);
         }
         "the application is started again" => restarts(w).await,
-        other => panic!("nothing happens so: {other}"),
+        other => crate::tests::away_targets::to_a_waiting_event(w, other).await,
     }
 }
 
@@ -637,7 +641,7 @@ async fn goes_on(w: &mut Coordinator, name: &str, happens: &str) {
 /// The application started again: nothing of what it remembered is left.
 async fn restarts(w: &mut Coordinator) {
     w.memory = Arc::default();
-    w.hears_of(&[]).await;
+    w.restarted().await;
 }
 
 /// Whether `name` is suspended whole, on every aggregate it follows.
@@ -666,7 +670,7 @@ async fn asks_to_resume(w: &mut Coordinator, name: &str) {
     let registry = Arc::new(w.registry());
     let (kernel, store) = (w.kernel(&registry), w.store.clone());
     let call = kernel.kernel().resume_suspension(&store, &request);
-    w.resumed = Some(w.logged.during(kernel.during(&store, call)).await);
+    w.resumed = Some(w.heard(kernel.during(&store, call)).await);
 }
 
 /// The handler `name` resumed.

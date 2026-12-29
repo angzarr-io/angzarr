@@ -214,6 +214,7 @@ pub async fn serve() -> Coordinated {
         crate::TokioTime::new(),
     )
     .spawn_on(crate::counted::current())
+    .traces(Arc::new(angzarr_ports::trace::OpenTelemetry))
     .exposed(Exposure::new([(AGGREGATE, Reach::Loopback)]))
     .start()
     .await

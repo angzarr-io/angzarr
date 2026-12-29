@@ -41,7 +41,7 @@ pub(crate) enum SqliteMaster {
 }
 
 /// Each table of the store's, at the build's last migration, with its columns.
-pub(crate) const TABLES: [(&str, &[&str]); 9] = [
+pub(crate) const TABLES: [(&str, &[&str]); 10] = [
     ("backfills", &["name", "done"]),
     ("bulk_load", &["id"]),
     (
@@ -81,6 +81,17 @@ pub(crate) const TABLES: [(&str, &[&str]); 9] = [
         ],
     ),
     (
+        "outbox",
+        &[
+            "hearer",
+            "domain",
+            "edition",
+            "root",
+            "sequence",
+            "recorded_at",
+        ],
+    ),
+    (
         "positions",
         &["domain", "edition", "root", "handler", "next"],
     ),
@@ -97,7 +108,7 @@ pub(crate) const TABLES: [(&str, &[&str]); 9] = [
 ];
 
 /// The indexes and triggers of those tables.
-pub(crate) const RULES: [&str; 13] = [
+pub(crate) const RULES: [&str; 14] = [
     "a_first_event_handled_takes_its_letter",
     "a_moved_position_takes_its_letter",
     "dead_letters_by_handler",
@@ -109,6 +120,7 @@ pub(crate) const RULES: [&str; 13] = [
     "events_of_editions",
     "events_run_on",
     "events_wire_newest",
+    "outbox_by_event",
     "snapshots_wire_newest_insert",
     "snapshots_wire_newest_update",
 ];

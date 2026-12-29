@@ -66,6 +66,9 @@ fn every_error_has_its_message() {
         },
         NatsError::Misaddressed { subject: text() },
         NatsError::Stranger { subject: text() },
+        NatsError::Disconnected {
+            ext_err_txt: text(),
+        },
     ];
     let told = [
         CallError::AnswerTooLarge {

@@ -18,6 +18,7 @@ use angzarr_bus_nats::{
     command_subject, CommandReceiver, CommandSender, NatsError, NatsTransport, Settings,
 };
 use angzarr_ports::time::Inert;
+use angzarr_ports::trace::{brought, taken, TraceContext};
 use angzarr_ports::BoxFuture;
 use angzarr_proto::google::rpc::Code;
 use angzarr_proto::v1::{
@@ -65,6 +66,8 @@ struct Desk {
     given: watch::Sender<Vec<u8>>,
     /// The time that each command came with.
     left: Mutex<Vec<Option<Duration>>>,
+    /// The trace that each command came in.
+    traces: Mutex<Vec<Option<TraceContext>>>,
     does: Mutex<HashMap<u8, Does>>,
 }
 
@@ -105,6 +108,7 @@ impl Desk {
         Arc::new(Desk {
             given: watch::channel(Vec::new()).0,
             left: Mutex::default(),
+            traces: Mutex::default(),
             does: Mutex::default(),
         })
     }
@@ -201,6 +205,8 @@ impl CommandHandlerCoordinatorService for Desk {
         let mut left = self.left.lock().unwrap_or_else(PoisonError::into_inner);
         left.push(deadline.span().map(|span| TimeLimit::from(span).into()));
         Box::pin(async move {
+            let trace = taken().map(|trace| (*trace).clone());
+            (self.traces.lock().expect("the desk")).push(trace);
             let answer = Some(self.decides(book.cover.as_ref()).await?);
             Ok(CommandResult {
                 answer,
@@ -723,6 +729,29 @@ async fn the_time_that_a_caller_has_left_comes_with_its_question() {
     let _given_up = soon(sender.handle(&command(2), Deadline::within(left))).await;
     service.is_given(2).await;
     assert_eq!(*service.left.lock().expect("the desk"), [None, Some(left)]);
+}
+
+/// Why (MANAGE-TRACE-001, C-2403): a command that crosses NATS stands in its sender's
+/// trace, as over gRPC; one that brings none, or what nobody can read, is handled as any
+/// other.
+#[tokio::test]
+async fn the_trace_that_a_caller_stands_in_comes_with_its_question() {
+    let server = NatsServer::start();
+    let client = client(&server).await;
+    let service = Desk::new();
+    let _serving = served(&client, &service).await;
+    let sender = sender(&client);
+    let trace = |traceparent: &str| TraceContext {
+        traceparent: traceparent.to_string(),
+        tracestate: "a=b".to_string(),
+    };
+    let whole = trace("00-0af7651916cd43dd8448eb211c80319c-b7ad6b7169203331-01");
+    let broken = trace("two\r\nlines: of a header");
+    for trace in [Some(whole.clone()), Some(broken), None] {
+        brought(trace.map(Arc::new), Box::pin(accepted(&sender, 1))).await;
+    }
+    let traces = service.traces.lock().expect("the desk").clone();
+    assert_eq!(traces, [Some(whole), None, None]);
 }
 
 /// Why: a receiver may publish where its senders may not. A message whose reply

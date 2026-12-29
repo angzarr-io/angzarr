@@ -19,7 +19,7 @@ use prost::Message as _;
 use tokio::sync::Notify;
 
 use crate::pulls::Pulls;
-use crate::{subject, NatsError};
+use crate::{subject, trace, NatsError};
 
 /// The messages of a durable consumer: what tells a hub of another process's
 /// events ([`Hub::attach`](angzarr_bus::event_hub::Hub::attach)). Opened by
@@ -147,6 +147,7 @@ impl Feed for DurableFeed {
                 stream,
                 head: page.plain_sequence().saturating_add(1),
                 pages: vec![page],
+                trace: trace::of(&message).map(Arc::new),
                 ticket: Some(ticket),
             }),
             Err(event) => {

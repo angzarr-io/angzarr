@@ -93,6 +93,11 @@ mod answered_deletes_tests;
 #[path = "tries.test.rs"]
 mod tries_tests;
 
+// An event that waited, and waits no more.
+#[cfg(test)]
+#[path = "released.test.rs"]
+mod released_tests;
+
 // The one log line of each command and fact that arrives.
 #[cfg(test)]
 #[path = "arrivals.test.rs"]

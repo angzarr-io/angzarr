@@ -20,6 +20,8 @@ pub enum Record {
     Position(PositionRecord),
     /// A dead letter on a stream.
     DeadLetter(DeadLetterRecord),
+    /// Somebody has yet to have an event.
+    Outbox(OutboxRecord),
     /// A suspension in place: the runtime's operational state.
     Suspension(SuspensionRecord),
     /// The last line: the counts, as the store reported them while
@@ -87,6 +89,15 @@ pub struct DeadLetterRecord {
     pub latest: FailureRecord,
     pub counts: bool,
     pub passes: bool,
+}
+
+/// An entry in the outbox: `hearer` has yet to have the stream's event at `sequence`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OutboxRecord {
+    pub cover: Value,
+    pub hearer: String,
+    pub sequence: Count,
 }
 
 /// When a try failed (`Timestamp`) and why.

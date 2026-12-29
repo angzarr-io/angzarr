@@ -19,6 +19,7 @@ use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::health::{trouble, waits_for_the_disk, NAME};
 use crate::tests::hold::Hold;
 use crate::tests::hosted::{until, until_passing, Store, UnderWay};
+use crate::tests::on_tasks::starts_again;
 use crate::tests::policy::locked;
 use crate::tests::projecting::{inline_named, run_inline, Pace};
 use crate::tests::world::Coordinator;
@@ -152,7 +153,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         r#"^a projector "OrderSummary" of aggregate "order", and a store, SQLite$"#,
         |w, _| {
             w.business("order").sent("RecordOrderPlaced");
-            w.business("order").sent("RecordLater");
             run_inline(w, NAME, "order");
             done()
         },
@@ -170,15 +170,15 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^once the application has restarted and that stream records its next event, "OrderSummary" is handed the event again, and then the new one$"#,
+        r#"^once the application has restarted, "OrderSummary" is handed the event again, with no further event of that stream$"#,
         |w, _| {
             Box::pin(async move {
                 w.hosted().crash();
                 let projector = inline_named(w, NAME).expect("a projector");
                 locked(&projector.paces).clear();
-                records_each(w, &[("order-1", "RecordLater")]).await;
+                starts_again(w);
                 let handed = handed(w, NAME, "order-1");
-                assert_eq!(handed, ["OrderPlaced", "OrderPlaced", "Later"]);
+                assert_eq!(handed, ["OrderPlaced", "OrderPlaced"]);
             })
         },
     ),

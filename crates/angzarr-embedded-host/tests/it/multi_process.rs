@@ -669,44 +669,48 @@ const ENDED: i32 = 86;
 /// Set, in the process [`the_process_a_projector_ends`] runs itself in, to the
 /// directory of the shared file.
 const ENDS_IN: &str = "ANGZARR_TEST_ENDS_IN";
-/// Set, there, to the number of the command it handles.
-const ENDS_AT: &str = "ANGZARR_TEST_ENDS_AT";
+/// Set, there, if it handles a command: else it is only started.
+const DEALS: &str = "ANGZARR_TEST_DEALS";
 
 /// The body of the process
 /// [`an_event_that_ends_the_process_is_handed_first_until_a_corrected_release`]
 /// starts, and only
-/// there: a projector that ends it runs beside command `n`.
-async fn the_process_a_projector_ends(dir: &Path, n: u8) {
+/// there: a projector that ends it, at its command's event or at one that waited.
+async fn the_process_a_projector_ends(dir: &Path, deals: bool) {
     let seen = Seen {
         ends: true,
         ..Seen::default()
     };
     let app = process(dir, seen.registered()).await;
-    seat(&app, n).await;
+    if deals {
+        seat(&app, 1).await;
+    }
     app.quiet().await;
     panic!("the projector ended the process");
 }
 
 /// C-1715: nothing can count a failure that ends the process counting it, so
 /// no letter is written of it, and the event is neither passed over nor lost:
-/// each process is handed it first, and a corrected one handles it, and what
-/// came after it, once each, in order.
+/// each process is handed it as it starts, with no further event, and a corrected one
+/// handles it once, and then what comes after it.
 #[tokio::test]
 async fn an_event_that_ends_the_process_is_handed_first_until_a_corrected_release() {
     const NAME: &str =
         "multi_process::an_event_that_ends_the_process_is_handed_first_until_a_corrected_release";
     if let Some(dir) = std::env::var_os(ENDS_IN) {
-        let n = std::env::var(ENDS_AT).expect("its command").parse();
-        return the_process_a_projector_ends(Path::new(&dir), n.expect("a number")).await;
+        let deals = std::env::var_os(DEALS).is_some();
+        return the_process_a_projector_ends(Path::new(&dir), deals).await;
     }
     let dir = shared_file();
     for n in [1, 2] {
-        let ran = std::process::Command::new(std::env::current_exe().expect("this binary"))
+        let mut process = std::process::Command::new(std::env::current_exe().expect("it"));
+        process
             .args([NAME, "--exact", "--nocapture"])
-            .env(ENDS_IN, dir.join(""))
-            .env(ENDS_AT, n.to_string())
-            .output()
-            .expect("it runs");
+            .env(ENDS_IN, dir.join(""));
+        if n == 1 {
+            process.env(DEALS, "");
+        }
+        let ran = process.output().expect("it runs");
         let out = String::from_utf8_lossy(&ran.stdout);
         assert_eq!(ran.status.code(), Some(ENDED), "{ran:?}");
         assert!(out.contains("ended at [0]"), "process {n}: {out}");
@@ -716,7 +720,9 @@ async fn an_event_that_ends_the_process_is_handed_first_until_a_corrected_releas
     let corrected = process(&dir, seen.registered()).await;
     let letters = corrected.store().letters(None, None, None, 10).await;
     assert_eq!(letters, Ok(vec![]));
-    seat(&corrected, 3).await;
     corrected.quiet().await;
-    assert_eq!(seen.handed(), [0, 1, 2]);
+    assert_eq!(seen.handed(), [0]);
+    seat(&corrected, 2).await;
+    corrected.quiet().await;
+    assert_eq!(seen.handed(), [0, 1]);
 }

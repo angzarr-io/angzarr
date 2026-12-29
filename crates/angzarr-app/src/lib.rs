@@ -53,13 +53,15 @@
 //! | how long a stop waits for work in hand | 10 seconds | [`Starting::stop_within`] |
 //! | everything else | what `App::builder` says | [`Starting::settings`] |
 //!
-//! It starts no runtime, handles no signal and answers on no port; and no handler is
-//! handed what it missed until that is asked for (`App::catch_up_all`).
+//! It starts no runtime, handles no signal and answers on no port. At the start each
+//! handler is handed what still waited for it when the last program ended; what was
+//! recorded before a handler was there it is handed when that is asked for
+//! (`App::catch_up_all`).
 //!
 //! **One program for each file.** Nothing prevents a second one from being started on
-//! the same file. No event is lost or written twice then, but each program's handlers
-//! hear only of what that program records, and the events of the other wait for a
-//! catch-up.
+//! the same file. No event is lost or written twice then, but the second takes up what
+//! the first is at work on, so a reactor may act twice; and after that each program's
+//! handlers hear only of what that program records.
 
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
@@ -169,7 +171,7 @@ impl Starting {
 
     /// How long [`App::stop`] waits for work in hand.
     ///
-    /// **Warning:** what is cut short is handled again after a catch-up: a reactor may
+    /// **Warning:** what is cut short is handled again at the next start: a reactor may
     /// act twice.
     pub fn stop_within(mut self, limit: impl Into<TimeLimit>) -> Starting {
         self.stop_within = limit.into();
@@ -257,7 +259,7 @@ impl App {
     ///
     /// **Warning:** a program that ends without it, by a `?` in `main` before the stop,
     /// loses nothing that it recorded, but leaves its handlers where they were: what they
-    /// had not handled waits for a catch-up, and a reactor that was cut short acts again.
+    /// had not handled waits for the next start, and a reactor that was cut short acts again.
     pub async fn stop(&self) -> Result<(), StoreError> {
         let stopped = self.app.shutdown(self.stop_within).await;
         let closed = self.app.store().close().await;

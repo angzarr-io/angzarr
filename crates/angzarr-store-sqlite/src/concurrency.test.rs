@@ -236,7 +236,7 @@ async fn a_purge_dropped_inside_its_transaction_deletes_nothing() {
     let held = stall.arm(Point::Purge, Then::Continue);
     {
         let meta = Default::default();
-        let purge = store.purge(s, 2, &meta);
+        let purge = store.purge(s, 2, &meta, &[]);
         tokio::pin!(purge);
         tokio::select! {
             done = &mut purge => panic!("the purge ran past its hold: {done:?}"),

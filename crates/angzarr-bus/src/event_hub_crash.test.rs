@@ -106,36 +106,61 @@ fn a_message_is_answered_done_only_after_its_event_is_handled() {
     });
 }
 
-/// Why (C-1477): the same in process, where a commit's teller keeps nothing.
-/// Whenever the process dies, the start hands nothing, and each stream's next
-/// event has all that was owed handed, in order: an event waits, and none is
-/// passed over.
-#[test]
-fn in_process_a_crash_leaves_what_is_owed_to_the_streams_next_event() {
-    let story = |world: &mut World| {
+/// The same in process, where nobody but the store keeps an event: a story of a hub that
+/// is told by the commits, each made by `commit`.
+fn told_by_commits(commit: impl Fn(&World, u8, u64)) -> impl Fn(&mut World) {
+    move |world| {
         let hub = world.start(1);
         world.ledger.next_on(1, Does::Away("target-away"));
         world.ledger.next_on(2, Does::StopsAt(3));
         world.ledger.next_on(4, Does::GivesUp("bad-event"));
         for (root, count) in [(1, 150), (2, 5), (3, 2), (4, 1)] {
-            world.disk.commit(root, count);
+            commit(world, root, count);
         }
         world.run();
         for root in ROOTS {
-            world.disk.commit(root, 1);
+            commit(world, root, 1);
             world.run();
         }
         world.pass(Duration::from_secs(1));
         for root in ROOTS {
-            world.disk.commit(root, 70);
+            commit(world, root, 70);
         }
         world.run();
         let _stopping = world.pool.spawn_watched(hub.stop());
         world.run();
         for root in ROOTS {
-            world.disk.commit(root, 1);
+            commit(world, root, 1);
         }
-    };
+    }
+}
+
+/// Why (BUS-RUN-005): the events were saved for the handler. Whenever the process dies,
+/// the start hands all that was owed, in order, with no further event: a client was
+/// answered, and may never send another command.
+#[test]
+fn in_process_a_start_hands_what_a_crash_left() {
+    let story = told_by_commits(|world, root, count| world.disk.commit_waiting(root, count));
+    at_every_point(story, |world, (), point| {
+        let positions: Vec<u64> = ROOTS.map(|root| world.disk.position(root)).collect();
+        let _hub = world.start(1);
+        world.run();
+        assert_all_handled(world, point);
+        assert_in_order(world, |root| positions[usize::from(root) - 1]);
+
+        world.crash();
+        let _hub = world.start(1);
+        world.run();
+        assert!(world.ledger.books().is_empty(), "and nothing twice");
+    });
+}
+
+/// Why: events that were saved for nobody, before the handler was there. Whenever the
+/// process dies, the start hands nothing, and each stream's next event has all that was
+/// owed handed, in order: an event waits, and none is passed over.
+#[test]
+fn in_process_what_was_saved_for_nobody_waits_for_the_streams_next_event() {
+    let story = told_by_commits(|world, root, count| world.disk.commit(root, count));
     at_every_point(story, |world, (), point| {
         let positions: Vec<u64> = ROOTS.map(|root| world.disk.position(root)).collect();
         let _hub = world.start(1);

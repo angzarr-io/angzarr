@@ -16,7 +16,7 @@
 //! - **Interleavings** ([`FaultyStore::before`]): what another process
 //!   does to the store, run just before the call the [`At`] names (the
 //!   next write, purge, stream read, read unit's read, position read, read
-//!   of the dead letters, lookup of a command, or whichever of the first three
+//!   of the dead letters, read of the outbox, lookup of a command, or whichever of the first three
 //!   comes first).
 //! - **What happened**: every write as it was made ([`WriteRecord`]), the
 //!   attempts, the read units begun and the pages they read.
@@ -35,6 +35,7 @@
 //! [`Backup`](crate::Backup).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::future::Future;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use angzarr_proto::v1::{Cover, EventMeta, EventPage, Snapshot};
@@ -46,7 +47,7 @@ use crate::store::{
     Processed, ReadStore, ReadUnit, SnapshotStore, Watch, Write, Written,
 };
 use crate::stream::{PositionKey, Slice, StreamRef};
-use crate::{Cause, StoreError, Timestamp, Uuid};
+use crate::{BoxFuture, Cause, StoreError, Timestamp, Uuid};
 
 /// How one write (or purge) goes wrong.
 #[derive(Clone, PartialEq, Debug)]
@@ -89,6 +90,9 @@ pub enum At {
     Position,
     /// A read of the dead letters ([`DeadLetterStore::letters`]).
     Letters,
+    /// A read of the outbox ([`EventStore::open_streams`], [`EventStore::waiting`],
+    /// [`EventStore::backlog`]).
+    Outbox,
     /// A look for a command's events ([`EventStore::find_command`]).
     Lookup,
     /// Whichever comes first of a write, a purge and a stream read.
@@ -98,9 +102,12 @@ pub enum At {
 impl At {
     /// Whether a call made `at` is one this names. `Any` names every kind of
     /// call but a read unit's read, a position read, a read of the dead
-    /// letters and a lookup; `at` is a call, so never `Any`.
+    /// letters or of the outbox, and a lookup; `at` is a call, so never `Any`.
     fn names(self, at: At) -> bool {
-        let unnamed = matches!(at, At::UnitRead | At::Position | At::Letters | At::Lookup);
+        let unnamed = matches!(
+            at,
+            At::UnitRead | At::Position | At::Letters | At::Outbox | At::Lookup
+        );
         self == at || (self == At::Any && !unnamed)
     }
 }
@@ -179,6 +186,14 @@ struct Script<S> {
     /// fail.
     passing_reads: u32,
     failing_passing: u32,
+    /// How many more reads of the outbox fail.
+    failing_outbox: u32,
+    /// Listings of streams made ([`ListStreams`], [`Processed`], `covers`).
+    listings: u32,
+    /// Reads of what waits for each handler made.
+    backlogs: u32,
+    /// What the next reads of the outbox wait for, each.
+    held_outbox: VecDeque<BoxFuture<'static, ()>>,
 }
 
 impl<S> Default for Script<S> {
@@ -201,6 +216,10 @@ impl<S> Default for Script<S> {
             unit_pages: 0,
             passing_reads: 0,
             failing_passing: 0,
+            failing_outbox: 0,
+            listings: 0,
+            backlogs: 0,
+            held_outbox: VecDeque::new(),
         }
     }
 }
@@ -363,6 +382,29 @@ impl<S> FaultyStore<S> {
         self.script().failing_passing = times;
     }
 
+    /// The next `times` reads of a handler's open streams ([`EventStore::open_streams`])
+    /// or of what waits for each ([`EventStore::backlog`]) fail: the store could not say.
+    pub fn fail_outbox_reads(&self, times: u32) {
+        self.script().failing_outbox = times;
+    }
+
+    /// The next read of a handler's open streams, or of what waits for each, begins once
+    /// `until` has ended.
+    pub fn hold_outbox_read(&self, until: impl Future<Output = ()> + Send + 'static) {
+        self.script().held_outbox.push_back(Box::pin(until));
+    }
+
+    /// How often it was asked what waits for each handler ([`EventStore::backlog`]).
+    pub fn backlogs(&self) -> u32 {
+        self.script().backlogs
+    }
+
+    /// How often its streams were listed: [`ListStreams`], [`Processed`] and
+    /// [`EventStore::covers`].
+    pub fn listings(&self) -> u32 {
+        self.script().listings
+    }
+
     fn script(&self) -> MutexGuard<'_, Script<S>> {
         locked(&self.script)
     }
@@ -460,6 +502,22 @@ fn judged(fault: Fault, stream: Cover, expected: u64) -> Result<bool, StoreError
 }
 
 impl<S: EventStore> FaultyStore<S> {
+    /// A read of the outbox: held and failed as the script says, one of each at a time.
+    async fn outbox_read(&self) -> Result<(), StoreError> {
+        let held = self.script().held_outbox.pop_front();
+        if let Some(until) = held {
+            until.await;
+        }
+        self.interleave(At::Outbox);
+        let mut script = self.script();
+        let fails = script.failing_outbox > 0;
+        script.failing_outbox = script.failing_outbox.saturating_sub(1);
+        match fails {
+            true => Err(unavailable()),
+            false => Ok(()),
+        }
+    }
+
     /// One write, as the script says: refused before the store underneath
     /// sees it, or made there, `hook` told as the store underneath tells
     /// it ([`EventStore::write_hooked`]), and its answer kept or lost.
@@ -559,6 +617,7 @@ impl<S: EventStore> EventStore for FaultyStore<S> {
     }
 
     async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
+        self.script().listings += 1;
         self.inner.covers(aggregate).await
     }
 
@@ -587,6 +646,34 @@ impl<S: EventStore> EventStore for FaultyStore<S> {
             read.await
         }
     }
+
+    async fn open_streams(
+        &self,
+        hearer: &str,
+        after: Option<StreamRef<'_>>,
+        limit: usize,
+    ) -> Result<Vec<(Cover, u64)>, StoreError> {
+        self.outbox_read().await?;
+        let open = self.inner.open_streams(hearer, after, limit);
+        open.await
+    }
+
+    async fn waiting(
+        &self,
+        stream: StreamRef<'_>,
+        hearer: &str,
+        from: u64,
+        limit: usize,
+    ) -> Result<Vec<u64>, StoreError> {
+        self.interleave(At::Outbox);
+        self.inner.waiting(stream, hearer, from, limit).await
+    }
+
+    async fn backlog(&self, hearers: &[&str]) -> Result<Vec<crate::Backlog>, StoreError> {
+        self.script().backlogs += 1;
+        self.outbox_read().await?;
+        self.inner.backlog(hearers).await
+    }
 }
 
 impl<S: SnapshotStore> SnapshotStore for FaultyStore<S> {
@@ -611,10 +698,11 @@ impl<S: crate::Purge> crate::Purge for FaultyStore<S> {
         stream: StreamRef<'_>,
         expected: u64,
         meta: &EventMeta,
+        hearers: &[crate::Hearer<'_>],
     ) -> Result<u64, StoreError> {
         self.interleave(At::Purge);
         let lost = judged(self.next_fault(), stream.to_cover(), expected)?;
-        let purged = self.inner.purge(stream, expected, meta).await?;
+        let purged = self.inner.purge(stream, expected, meta, hearers).await?;
         match lost {
             true => Err(unavailable()),
             false => Ok(purged),
@@ -642,12 +730,14 @@ impl<S: Watch> Watch for FaultyStore<S> {
 
 impl<S: ListStreams> ListStreams for FaultyStore<S> {
     async fn list_streams(&self, aggregate: Option<&str>) -> Result<Vec<(Cover, u64)>, StoreError> {
+        self.script().listings += 1;
         self.inner.list_streams(aggregate).await
     }
 }
 
 impl<S: Processed> Processed for FaultyStore<S> {
     async fn processed(&self, handler: &str) -> Result<Vec<(Cover, u64)>, StoreError> {
+        self.script().listings += 1;
         self.inner.processed(handler).await
     }
 }

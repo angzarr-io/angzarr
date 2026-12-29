@@ -209,7 +209,7 @@ async fn a_response_body_holds_the_lease_of_its_request() {
             http_body_util_full("body"),
         )))
     };
-    let mut leased = Leased::new(future, severance.lease());
+    let mut leased = Leased::new(Box::pin(future), severance.lease());
     let mut released = Box::pin(severance.released());
     assert!(pending(&mut leased).await, "not answered yet");
     assert!(pending(&mut released).await, "the waiting future holds it");

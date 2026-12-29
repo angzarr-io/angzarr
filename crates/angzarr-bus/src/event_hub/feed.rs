@@ -6,7 +6,9 @@ use std::num::NonZeroUsize;
 use std::pin::{pin, Pin};
 use std::sync::Arc;
 use std::task::{Context, Poll};
+use std::time::Duration;
 
+use angzarr_ports::trace::TraceContext;
 use angzarr_ports::{BoxFuture, MaybeSend, MaybeSync, SignedDuration, Time, Touched};
 use angzarr_proto::time::TimeLimit;
 use angzarr_proto::v1::EventPage;
@@ -41,6 +43,8 @@ pub struct Notice<T> {
     /// the store has, not a guess at them. None where it carries none: the stream
     /// is then looked at in the store.
     pub pages: Vec<EventPage>,
+    /// The trace that came beside the message; none where none did.
+    pub trace: Option<Arc<TraceContext>>,
     /// What the message is answered by; none where the feed expects no
     /// answer, as one from the one process that commits the events. A feed with
     /// tickets is a broker's: an event of it may have been handed to another copy
@@ -184,14 +188,37 @@ impl<H: Handler> Taker<H> {
     /// been handled all the same, read from the store or brought whole by another
     /// copy.
     async fn unreadable(&self, event: Option<(StreamKey, u64)>) -> Answer {
-        if let Some((stream, sequence)) = event.filter(|(stream, _)| !self.unwanted(stream)) {
-            if let Ok(next) = self.positions.position(&stream).await {
-                if next > sequence {
-                    return Answer::Done;
-                }
+        let later = self.later();
+        let Some((stream, sequence)) = event.filter(|(stream, _)| !self.unwanted(stream)) else {
+            return Answer::Again(later);
+        };
+        let position = self.positions.position(&stream).await;
+        let handled = position.is_ok_and(|next| next > sequence);
+        let head = sequence.saturating_add(1);
+        let asked_for = {
+            let mut mail = locked(&self.mail);
+            let asked_for = mail.is_back(&stream, head);
+            if !handled {
+                mail.gives_back(&stream, head, self.until(later));
             }
+            asked_for
+        };
+        if !handled {
+            return Answer::Again(later);
         }
-        Answer::Again(self.later())
+        if !asked_for {
+            self.handler.skipped(&stream, &[sequence]);
+        }
+        Answer::Done
+    }
+
+    /// Until when a message is remembered that is given back to come again `after` that:
+    /// a broker may take its time.
+    fn until(&self, after: SignedDuration) -> Duration {
+        let (after, slack) = (TimeLimit::from(after), TimeLimit::from(self.later()));
+        (self.time.steady())
+            .saturating_add(after.into())
+            .saturating_add(slack.into())
     }
 
     /// Take `notice` in, at once. Its ticket is kept before the stream is told
@@ -206,6 +233,7 @@ impl<H: Handler> Taker<H> {
             stream,
             head,
             pages,
+            trace,
             ticket,
         } = notice;
         let due = ticket.map(|ticket| -> Box<dyn Reply> {
@@ -221,20 +249,31 @@ impl<H: Handler> Taker<H> {
             let mut mail = locked(&self.mail);
             match mail.pause(&stream, head, self.time.steady()) {
                 Some(Early { left, held }) => {
+                    let left = TimeLimit::from(left).into();
+                    mail.gives_back(&stream, head, self.until(left));
                     drop(mail);
-                    due.give(Answer::Again(TimeLimit::from(left).into()));
+                    due.give(Answer::Again(left));
                     if !held {
                         return;
                     }
                 }
-                None => mail.came(&stream, head, due),
+                None => {
+                    let one_too_many = mail.came(&stream, head, due);
+                    drop(mail);
+                    if one_too_many {
+                        self.handler.skipped(&stream, &[head.saturating_sub(1)]);
+                    }
+                }
             }
         }
         let named = stream.cover().clone();
-        let touched = match pages.is_empty() {
+        let mut touched = [match pages.is_empty() {
             true => Touched::at(named, head),
             false => Touched::wrote(named, &pages),
-        };
+        }];
+        let trace = trace.filter(|_| self.handler.traces());
+        Touched::within(&mut touched, trace.as_ref());
+        let [touched] = touched;
         // Given back once the hub stops: the message is left unanswered.
         let _ = self.notices.tell(touched);
     }

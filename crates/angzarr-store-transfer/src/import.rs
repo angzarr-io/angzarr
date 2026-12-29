@@ -224,6 +224,7 @@ fn tally(
         }),
         Record::Position(p) => (&p.cover, &|t: &mut Tally| t.positions += 1),
         Record::DeadLetter(d) => (&d.cover, &|t: &mut Tally| t.dead_letters += 1),
+        Record::Outbox(o) => (&o.cover, &|_: &mut Tally| {}),
         Record::Suspension(_) => return Ok(()),
         Record::Header(_) => return Err(unparsable(line, "a second `header`".to_string())),
         Record::End(end) => {
@@ -327,6 +328,11 @@ impl<'p> Decoder<'p> {
                 next: p.next.0,
             },
             Record::DeadLetter(d) => ImportRow::DeadLetter(Box::new(self.letter(d, line)?)),
+            Record::Outbox(o) => ImportRow::Outbox {
+                stream: self.stream(&o.cover, line)?,
+                hearer: o.hearer.clone(),
+                sequence: o.sequence.0,
+            },
             Record::Suspension(s) => ImportRow::Suspension(Suspended {
                 suspension: self.suspension(s, line)?,
                 since: self.instant(&s.since, line)?,

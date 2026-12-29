@@ -35,6 +35,9 @@ mod library;
 // The clock a test moves itself, angzarr-embedded-host's own.
 #[path = "../../angzarr-embedded-host/src/clock.test.rs"]
 mod clock;
+// What an application installs to have its traces, angzarr-ports' own.
+#[path = "../../angzarr-ports/src/traced.test.rs"]
+pub(crate) mod traced;
 // The tests' nats-server, and the address it keeps, angzarr-bus-nats's own.
 #[path = "../../angzarr-bus-nats/tests/it/door.rs"]
 mod door;
@@ -59,6 +62,8 @@ mod world;
 
 #[path = "steps/admission.test.rs"]
 mod admission;
+#[path = "steps/after_a_crash.test.rs"]
+mod after_a_crash;
 #[path = "steps/answer_declarations.test.rs"]
 mod answer_declarations;
 #[path = "steps/application.test.rs"]
@@ -127,6 +132,8 @@ mod kept_store;
 pub(crate) mod late_copies;
 #[path = "steps/listed_events.test.rs"]
 pub(crate) mod listed_events;
+#[path = "steps/measures.test.rs"]
+pub(crate) mod measures;
 #[path = "steps/messages.test.rs"]
 pub(crate) mod messages;
 #[path = "steps/metrics.test.rs"]
@@ -189,10 +196,14 @@ pub(crate) mod suspension;
 pub(crate) mod sync_modes;
 #[path = "steps/told.test.rs"]
 mod told;
+#[path = "steps/traces.test.rs"]
+pub(crate) mod traces;
 #[path = "steps/upcasting.test.rs"]
 mod upcasting;
 #[path = "steps/versions.test.rs"]
 mod versions;
+#[path = "steps/whats_away.test.rs"]
+pub(crate) mod whats_away;
 
 /// Where the coordinator-contract tier is: the `angzarr-project` package's.
 fn features() -> String {
@@ -234,6 +245,7 @@ fn block_on<F: Future>(future: F) -> F::Output {
 fn steps() -> cucumber::step::Collection<world::Coordinator> {
     bind::collection(&[
         admission::STEPS,
+        after_a_crash::STEPS,
         answer_declarations::STEPS,
         application::STEPS,
         apps::STEPS,
@@ -268,6 +280,7 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
         history::STEPS,
         ingesters::STEPS,
         listed_events::STEPS,
+        measures::STEPS,
         messages::STEPS,
         hops::STEPS,
         metrics::STEPS,
@@ -289,8 +302,10 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
         sync_modes::STEPS,
         named_handlers::STEPS,
         upcasting::STEPS,
+        whats_away::STEPS,
         store_transfer::STEPS,
         told::STEPS,
+        traces::STEPS,
         moved_store::STEPS,
         kept_store::STEPS,
         on_tasks::STEPS,

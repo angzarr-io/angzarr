@@ -1,7 +1,7 @@
 //! What the runtime remembers of its components in memory, never in the
 //! store (decision 14.165).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use angzarr_proto::v1::{Cover, EventPage, Uuid};
@@ -14,7 +14,7 @@ use crate::sync::Listening;
 /// store (decision 14.165), so a restart starts with an empty one: which event
 /// handlers run on tasks of their own, which calls of business logic were given
 /// up and still run, how often an event failed whose handler then lost what it
-/// needs, and which synchronous calls listen for their answers.
+/// needs, which waiting events have raised an alert, and which synchronous calls listen for their answers.
 ///
 /// One per store, shared by every kernel the application builds over that
 /// store ([`Kernel::remember_in`](crate::Kernel::remember_in)).
@@ -26,12 +26,28 @@ pub struct RuntimeMemory {
     on_tasks: Mutex<BTreeMap<String, Weak<dyn Runs>>>,
     /// The calls nobody waits for any more that still run (`crate::watched`).
     given_up: Mutex<Vec<GivenUp>>,
-    /// The tries of an event that failed and were counted, while what its
-    /// handler needs is away. One for each stream of a handler: it is at one
+    /// The tries of an event, those that failed and were counted among them, while
+    /// what its handler needs is away. One for each stream of a handler: it is at one
     /// event of it.
     tried: Mutex<Vec<Counted>>,
+    /// The streams on which an event of a handler waits and has raised an alert, by
+    /// handler.
+    alerted: Mutex<HashMap<String, Alerted>>,
     /// The synchronous calls under way.
     listening: Mutex<Vec<Weak<Listening>>>,
+}
+
+/// Each stream, and the last alert of it.
+type Alerted = HashMap<Cover, Alert>;
+
+/// What an alert was raised for.
+#[derive(Clone, Copy)]
+struct Alert {
+    /// The event that waits; none where the handler's position could not be read, so that
+    /// nobody knows which it is.
+    sequence: Option<u64>,
+    /// The alert named it.
+    named: bool,
 }
 
 /// The tries counted of `stream`'s event at `sequence` at `handler`, or of a
@@ -40,8 +56,20 @@ struct Counted {
     handler: String,
     stream: Cover,
     sequence: u64,
+    /// The message that they are of; none, they are the event's own.
     message: Option<Uuid>,
-    before: Before,
+    /// Those that failed and were counted, if any did.
+    before: Option<Before>,
+    /// How many were begun, whatever they failed on.
+    begun: u32,
+}
+
+impl Counted {
+    /// Whether it is of the event `at`, a handler's, of a stream, at a sequence, or of
+    /// `message`, which that led to.
+    fn is_of(&self, at: (&str, &Cover, u64), message: Option<&Uuid>) -> bool {
+        (&*self.handler, &self.stream, self.sequence) == at && self.message.as_ref() == message
+    }
 }
 
 /// A call of `component`'s logic about `stream`, given up.
@@ -108,32 +136,62 @@ impl RuntimeMemory {
     ) -> Option<Before> {
         let tried = self.tried.lock().unwrap_or_else(PoisonError::into_inner);
         let mut tried = tried.iter();
-        let kept = tried.find(|kept| {
-            (&*kept.handler, &kept.stream, kept.sequence) == (handler, stream, sequence)
-                && kept.message.as_ref() == message
-        })?;
-        Some(kept.before.clone())
+        let at = (handler, stream, sequence);
+        let kept = tried.find(|kept| kept.is_of(at, message))?;
+        kept.before.clone()
     }
 
     /// `before` kept for [`RuntimeMemory::tried`].
     pub(crate) fn keep_tried(
         &self,
-        (handler, stream, sequence): (&str, &Cover, u64),
+        at: (&str, &Cover, u64),
         message: Option<Uuid>,
         before: Before,
     ) {
+        self.counted(at, message, |counted| counted.before = Some(before));
+    }
+
+    /// How many tries of the event `at` were begun, kept while what it needs was away.
+    pub(crate) fn begun(&self, at: (&str, &Cover, u64)) -> u32 {
+        let tried = self.tried.lock().unwrap_or_else(PoisonError::into_inner);
+        let kept = tried.iter().find(|kept| kept.is_of(at, None));
+        kept.map_or(0, |kept| kept.begun)
+    }
+
+    /// `begun` kept for [`RuntimeMemory::begun`].
+    pub(crate) fn keep_begun(&self, at: (&str, &Cover, u64), begun: u32) {
+        self.counted(at, None, |counted| counted.begun = begun);
+    }
+
+    /// `keeps` done to what is counted of the event `at`, or of `message`, which it led
+    /// to; what is counted of any other event of the stream at its handler goes.
+    fn counted(
+        &self,
+        at: (&str, &Cover, u64),
+        message: Option<Uuid>,
+        keeps: impl FnOnce(&mut Counted),
+    ) {
+        let (handler, stream, sequence) = at;
         let mut tried = self.tried.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(kept) = tried
+            .iter_mut()
+            .find(|kept| kept.is_of(at, message.as_ref()))
+        {
+            return keeps(kept);
+        }
         tried.retain(|kept| {
-            let of = (&*kept.handler, &kept.stream);
-            of != (handler, stream) || (kept.sequence == sequence && kept.message != message)
+            (&*kept.handler, &kept.stream) != (handler, stream) || kept.sequence == sequence
         });
-        tried.push(Counted {
+        let mut counted = Counted {
             handler: handler.to_string(),
             stream: stream.clone(),
             sequence,
             message,
-            before,
-        });
+            before: None,
+            begun: 0,
+        };
+        keeps(&mut counted);
+        tried.push(counted);
     }
 
     /// `handler` is done with the event of `stream` that it was at: handled, or
@@ -141,6 +199,53 @@ impl RuntimeMemory {
     pub(crate) fn forget_tried(&self, handler: &str, stream: &Cover) {
         let mut tried = self.tried.lock().unwrap_or_else(PoisonError::into_inner);
         tried.retain(|kept| (&*kept.handler, &kept.stream) != (handler, stream));
+    }
+
+    /// An alert was raised of `stream`'s event at `sequence`, which waits for `handler`.
+    pub(crate) fn alerted(&self, handler: &str, stream: &Cover, sequence: Option<u64>) {
+        let mut alerted = self.alerted.lock().unwrap_or_else(PoisonError::into_inner);
+        let of_it = alerted.entry(handler.to_string()).or_default();
+        let named = sequence.is_some();
+        of_it.insert(stream.clone(), Alert { sequence, named });
+    }
+
+    /// The event of `stream` that raised an alert and waits no more, now that `handler`
+    /// stands at `next`, where an event `waits` or none does: answered once.
+    pub(crate) fn released(
+        &self,
+        handler: &str,
+        stream: &Cover,
+        (next, waits): (u64, bool),
+    ) -> Option<u64> {
+        let mut alerted = self.alerted.lock().unwrap_or_else(PoisonError::into_inner);
+        let of_it = alerted.get_mut(handler)?;
+        let at = of_it.get_mut(stream)?;
+        let sequence = match *at {
+            Alert {
+                sequence: Some(at), ..
+            } if next > at => at,
+            _ if waits => {
+                at.sequence.get_or_insert(next);
+                return None;
+            }
+            // The event that it named was never saved.
+            Alert {
+                sequence: Some(at),
+                named: true,
+            } => at,
+            // Which one it was nobody knows: the last that the handler has handled.
+            _ => next.saturating_sub(1),
+        };
+        of_it.remove(stream);
+        Some(sequence)
+    }
+
+    /// What waited on `stream` for `handler` is told of otherwise: a dead letter.
+    pub(crate) fn forget_alerted(&self, handler: &str, stream: &Cover) {
+        let mut alerted = self.alerted.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(of_it) = alerted.get_mut(handler) {
+            of_it.remove(stream);
+        }
     }
 
     /// `component`'s call about `stream` was given up, `running` for as long as
