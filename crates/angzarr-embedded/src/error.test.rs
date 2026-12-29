@@ -574,7 +574,7 @@ fn a_call_that_broke_off_is_a_crash_and_one_never_sent_is_the_logic_being_away()
         );
     }
     let undescribed = UpcasterUndescribed {
-        aggregate: "shelf".to_string(),
+        component: "shelf".to_string(),
     };
     let undescribed = KernelError::Upcast {
         stream: Box::new(stream()),

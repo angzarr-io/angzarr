@@ -9,6 +9,8 @@ components:
     image: ghcr.io/angzarr-io/angzarr-shop-agg-stock:v0.5.1
   policy-order-stock:
     image: ghcr.io/angzarr-io/angzarr-shop-policy-order-stock:v0.5.1
+    upcaster:
+      image: ghcr.io/angzarr-io/angzarr-shop-policy-order-stock-upcaster:v0.5.1
   projector-stock-reservations:
     image: ghcr.io/angzarr-io/angzarr-shop-projector-stock-reservations:v0.5.1
   # In a new shop, whose receipts are printed from the first order on: no handleFrom.

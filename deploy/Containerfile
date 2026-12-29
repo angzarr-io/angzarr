@@ -85,6 +85,10 @@ FROM runtime AS shop-policy-order-stock
 COPY --from=shop-build /src/target/release/policy-order-stock /usr/local/bin/
 ENTRYPOINT ["/usr/local/bin/policy-order-stock"]
 
+FROM runtime AS shop-policy-order-stock-upcaster
+COPY --from=shop-build /src/target/release/policy-order-stock-upcaster /usr/local/bin/
+ENTRYPOINT ["/usr/local/bin/policy-order-stock-upcaster"]
+
 FROM runtime AS shop-projector-stock-reservations
 COPY --from=shop-build /src/target/release/projector-stock-reservations /usr/local/bin/
 ENTRYPOINT ["/usr/local/bin/projector-stock-reservations"]

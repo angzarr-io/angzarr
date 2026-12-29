@@ -2,8 +2,8 @@
 //! `shop`, the example shop with a coordinator beside each of its programs, over
 //! real brokers and a real database (`just test-coordinator`, feature `server`);
 //! `held`, the shop with a test for its projector; `receipts`, its reactor, in several
-//! copies too; `deletes`, its streams removed, or not; `upcaster`, the order with a
-//! second program beside it, which knows its old events; `telemetry`, what it sends to a
+//! copies too; `deletes`, its streams removed, or not; `upcaster`, the order and the
+//! policy with a second program beside each, which knows old events; `telemetry`, what it sends to a
 //! collector; and `cluster`, that shop's pods in
 //! Kubernetes (`just deploy::slice-test`, feature `cluster`).
 

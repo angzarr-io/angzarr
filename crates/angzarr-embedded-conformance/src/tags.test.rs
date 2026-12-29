@@ -198,7 +198,13 @@ const PARKED: Tag = Tag {
 /// the upcaster beside it.
 const UNBOUND_COORDINATOR_PROGRAM: Tag = Tag {
     name: "unbound_coordinator_program",
-    why: "it is of the coordinator's own program, which these scenarios do not start: angzarr-coordinator-app's tests/it hold it to them: telemetry.rs, with a collector and both brokers, and upcaster.rs, with the example shop's upcaster",
+    why: "it is of the coordinator's own program, which these scenarios do not start: angzarr-coordinator-app's tests/it hold it to them: telemetry.rs, with a collector and both brokers, and upcaster.rs, with the example shop's upcasters",
+};
+
+/// An upcaster of a policy's, a projector's or a reactor's own.
+const UNBOUND_HANDLERS_UPCASTER: Tag = Tag {
+    name: "unbound_handlers_upcaster",
+    why: "an event is old as it reaches a handler only where a broker kept it over a release, and these scenarios have no broker; held by angzarr-embedded's feeds.test.rs, over one in memory, and upcast_rules.test.rs",
 };
 
 /// Two copies of a handler, each with business logic of its own.
@@ -633,6 +639,9 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0586#6", PARKED),
     ("C-2510", UNBOUND_COORDINATOR_PROGRAM),
     ("C-2511", UNBOUND_COORDINATOR_PROGRAM),
+    ("C-2522", UNBOUND_COORDINATOR_PROGRAM),
+    ("C-2523", UNBOUND_HANDLERS_UPCASTER),
+    ("C-2524", UNBOUND_HANDLERS_UPCASTER),
     // wire_versioning.feature
     ("C-1807#3", PARKED),
     ("C-1194", PENDING_STORE_REASONS),

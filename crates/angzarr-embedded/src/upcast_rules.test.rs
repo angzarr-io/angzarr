@@ -63,7 +63,7 @@ fn a_sidecar_description_is_refused_for_each_fault_under_its_key() {
     let current = current();
     let component = Component {
         name: "order",
-        current: &current,
+        current: Some(&current),
     };
     let check = |descriptor: ComponentDescriptor| {
         checked(&descriptor, &component).map_err(|refusal| refusal.code().to_string())
@@ -149,7 +149,7 @@ fn a_sidecar_description_is_refused_for_each_fault_under_its_key() {
 #[test]
 fn a_chain_not_ending_in_current_types_names_where_it_goes_wrong() {
     let current = current();
-    let problem = |rules: Vec<UpcastRule>| Routes::of(rules).problems("order", &current);
+    let problem = |rules: Vec<UpcastRule>| Routes::of(rules).problems("order", Some(&current));
     let not_current = |from: &str, to: &str| Misconfigured::UpcastChainNotCurrent {
         component: "order".to_string(),
         from_type: from.to_string(),
@@ -211,7 +211,7 @@ fn each_problem_is_named_once_and_the_first_refuses() {
         to_type: "orders.v9.B".to_string(),
     };
     assert_eq!(
-        twice.problems("order", &current),
+        twice.problems("order", Some(&current)),
         [
             dead_end.clone(),
             Misconfigured::UpcastRuleDuplicate {
@@ -222,7 +222,7 @@ fn each_problem_is_named_once_and_the_first_refuses() {
     );
     let order = Component {
         name: "order",
-        current: &current,
+        current: Some(&current),
     };
     assert_eq!(twice.refusal(&order), Some(dead_end));
     assert_eq!(routes().refusal(&order), None);
@@ -537,7 +537,7 @@ fn an_outage_is_alerted_once_and_the_next_one_again() {
     let logged = crate::testing::Logged::new();
     let _here = tracing::dispatcher::set_default(&logged.dispatch());
     let why = crate::UpcasterUndescribed {
-        aggregate: "order".to_string(),
+        component: "order".to_string(),
     };
     let alerts = || logged.of(crate::log::UPCASTER).len();
     upcaster.stays_away(&why);
@@ -740,4 +740,89 @@ fn the_component_described_again_is_refused_where_an_in_process_rule_takes_a_now
     business
         .replace(order(&["toy.account.v1.Deposited", "orders.v1.OrderNoted"]))
         .unwrap();
+}
+
+/// The projector "summary", following the order, with an upcaster of its own.
+fn followed_by_a_projector() -> (Registry, crate::UpcasterDescription) {
+    struct Summary;
+    impl cpb::ProjectorService for Summary {
+        fn project<'a>(
+            &'a self,
+            _: &'a cpb::ProjectRequest,
+            _: Deadline,
+        ) -> BoxFuture<'a, Result<cpb::ProjectResponse, crate::angzarr_router::error::CodedError>>
+        {
+            unreachable!("it is given nothing")
+        }
+    }
+    let mut registry = Registry::new();
+    let described = crate::toys::projector_descriptor("summary", &["order"]);
+    registry.described_projector(described, Summary).unwrap();
+    let port = Recording::default();
+    let upcaster = registry.upcast_sidecar("summary", "summary-upcaster", port);
+    let upcaster = upcaster.expect("registered");
+    (registry, upcaster)
+}
+
+/// The projector's sidecar's description, with `rules`.
+fn described_for_a_projector(component: &str, rules: Vec<UpcastRule>) -> ComponentDescriptor {
+    ComponentDescriptor {
+        name: component.to_string(),
+        rules_version: "s1".to_string(),
+        kind: Some(Kind::Upcaster(UpcasterDescriptor {
+            component: component.to_string(),
+            rules,
+        })),
+    }
+}
+
+/// C-2524. Why: a handler names no types, so nobody can say that a chain ends in the
+/// wrong one; to refuse every chain for that would leave it with no upcaster. What can
+/// be seen without its types is refused, or it would be found by the first old event.
+// @spec C-2524
+#[test]
+fn a_handlers_upcaster_is_refused_for_doubles_and_circles_alone() {
+    let (old, older, new) = ("orders.v1.Placed", "orders.v0.Placed", "orders.v2.Placed");
+    let double = vec![rule(old, new), rule(old, "orders.v2.Noted")];
+    let circle = vec![rule(older, old), rule(old, older)];
+    let rows = [
+        (
+            "invoice",
+            vec![],
+            "ANGZARR_REASON_UPCASTER_NOT_ITS_COMPONENT",
+        ),
+        ("summary", double, "ANGZARR_REASON_UPCAST_RULE_DUPLICATE"),
+        ("summary", circle, "ANGZARR_REASON_UPCAST_CHAIN_NOT_CURRENT"),
+    ];
+    let (registry, upcaster) = followed_by_a_projector();
+    let unchecked = registry.check().expect("nothing is wrong yet").unchecked;
+    assert_eq!(unchecked, ["summary"]);
+    for (component, rules, reason) in rows {
+        let refused = upcaster.replace(described_for_a_projector(component, rules));
+        assert_eq!(refused.expect_err("refused").code(), reason);
+        assert!(registry.check().is_err(), "the check names it too");
+    }
+    let sound = vec![rule(older, old), rule(old, "orders.v9.NobodyKnows")];
+    let held = upcaster.replace(described_for_a_projector("summary", sound));
+    held.expect("nothing says that it is wrong");
+    let ready = registry.catalog().upcaster_readiness("summary");
+    assert_eq!(ready, Some(UpcasterReadiness::Ready));
+    assert_eq!(registry.check(), Ok(crate::UpcastersChecked::default()));
+}
+
+/// Why (C-1198): an operator is told of a handler's upcaster that is away as of an
+/// aggregate's, and by the handler's name: what it holds up is that handler's work.
+#[test]
+fn a_handlers_upcaster_that_is_away_is_reported_by_the_handlers_name() {
+    use crate::v1::RuntimeCondition::UpcasterUnavailable;
+    let (registry, upcaster) = followed_by_a_projector();
+    let conditions = angzarr_ports::runtime_readiness::RuntimeConditions::new();
+    registry.catalog().report_upcasters(&conditions);
+    assert!(conditions.holds(UpcasterUnavailable) && conditions.statuses().overall);
+    let failures = conditions.readiness().failures;
+    let cause = failures[0].cause.clone().expect("why");
+    assert!(format!("{cause:?}").contains("summary"), "{cause:?}");
+    let known = upcaster.replace(described_for_a_projector("summary", vec![]));
+    known.expect("sound");
+    assert!(!conditions.holds(UpcasterUnavailable));
 }

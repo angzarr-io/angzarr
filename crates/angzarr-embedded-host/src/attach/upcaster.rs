@@ -3,7 +3,8 @@
 //! their present form.
 //!
 //! Nothing waits for it, the start neither: until it is described, and whenever it is
-//! away, only what is of an old type waits, and the runtime stays ready
+//! away, only what is of an old type waits (of a policy, a projector or a reactor every
+//! event does until it is first described), and the runtime stays ready
 //! (`RUNTIME_CONDITION_UPCASTER_UNAVAILABLE`). A try that fails is logged as one of the
 //! business process is, but that a whole outage is one alert, once the quick tries are
 //! spent. What it says that it is, the kernel checks: whatever is no upcaster of this
@@ -70,7 +71,7 @@ impl Beside {
         let _ = self.component.name.set(name.clone());
         let upcasts = match &descriptor.kind {
             Some(Kind::Aggregate(aggregate)) => aggregate.aggregate.clone(),
-            // Which the registry refuses: it is no aggregate's.
+            // An event handler's own.
             _ => descriptor.name.clone(),
         };
         let parts = (name.clone(), Default::default(), self.link, timed);

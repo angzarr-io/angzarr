@@ -645,8 +645,8 @@ impl Host {
     /// leaves it unreachable, the refusal logged; decision 14.155). In-process components are registered by the caller as
     /// ever. Refused as the registry refuses a component: an aggregate
     /// registered already, a descriptor with no state or rules version, a
-    /// policy, projector or reactor of a name registered already, an upcaster of an
-    /// aggregate not registered.
+    /// policy, projector or reactor of a name registered already, an upcaster of
+    /// what is not registered.
     pub fn register(&self, registry: &mut Registry) -> Result<(), Misconfigured> {
         for component in &self.aggregates {
             match &component.hosted {
@@ -672,8 +672,8 @@ impl Host {
                 Hosted::Upcaster(_) => {}
             }
         }
-        // Each sidecar upcasts an aggregate registered by now: a remote one,
-        // above, or an in-process one, by the caller before.
+        // Each sidecar upcasts what is registered by now, an aggregate or a handler: a
+        // remote one, above, or an in-process one, by the caller before.
         for component in &self.aggregates {
             if let Hosted::Upcaster(upcaster) = &component.hosted {
                 register_sidecar(registry, upcaster)?;
@@ -727,7 +727,7 @@ fn register_reactor(
     Ok(())
 }
 
-/// `upcaster` registered as its aggregate's sidecar, under the lock its
+/// `upcaster` registered as its component's sidecar, under the lock its
 /// supervisor describes it under: by its child's description, if it has
 /// one by now; later ones replace it.
 fn register_sidecar(
@@ -747,7 +747,7 @@ fn register_sidecar(
 
 /// What a remote component of `kind` is handed back as, from its `parts`
 /// (its name, descriptor, link, call timeout and time) and, for an
-/// upcaster, the aggregate it `upcasts`.
+/// upcaster, the aggregate or the handler it `upcasts` for.
 pub(crate) fn hosted(
     kind: ComponentKindConfig,
     parts: (String, pb::ComponentDescriptor, Arc<Link>, Timed),
@@ -1612,7 +1612,7 @@ impl Supervisor {
             });
         } else if undescribed {
             upcaster.stays_away(&angzarr_embedded::UpcasterUndescribed {
-                aggregate: self.aggregate.clone(),
+                component: self.aggregate.clone(),
             });
         }
     }

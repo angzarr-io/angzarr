@@ -15,8 +15,13 @@
 #     resources: {}                  # of your program; as `resources` below unless said
 #   agg-stock:
 #     image: registry.example/shop-agg-stock:2.0.0
-#     # An aggregate's program that brings its old events to their present form, beside
-#     # it. Kubernetes takes a pod for ready only while all of its containers run: while
+#     # A program that brings the component's old events to their present form, beside it:
+#     # an aggregate's, those that are stored; a policy's, a projector's or a reactor's,
+#     # those that waited in the broker while its new release came, which it would else
+#     # pass over without a word. Until that of a handler has once been there, the handler
+#     # is given no event. What it says of itself does not tell two builds of it apart:
+#     # its version may be its types' alone, and stay when a rule's code changes. The
+#     # image's tag tells them apart, so give each build one of its own. Kubernetes takes a pod for ready only while all of its containers run: while
 #     # this one is started anew, the pod gets no calls, though its coordinator could
 #     # answer those that meet no old event. With two replicas the other one does.
 #     upcaster: {image: registry.example/shop-agg-stock-upcaster:2.0.0}

@@ -246,10 +246,10 @@ impl Registry {
 
     /// The service of the one component registered, where it is an aggregate, a
     /// policy, a projector or a reactor, its own verdict among its calls: what a
-    /// program that serves it alone hands to its coordinator. `None` for any other registry, and for an aggregate whose
+    /// program that serves it alone hands to its coordinator. `None` for any other registry, and for one component whose
     /// payloads something upcasts, which its service does not do.
     pub fn logic(&self) -> Option<Logic> {
-        let upcast = self.catalog.upcast_aggregates().next().is_some();
+        let upcast = self.catalog.upcast().next().is_some();
         if self.descriptors.len() != 1 || upcast {
             return None;
         }
@@ -448,8 +448,20 @@ impl Registry {
     /// `ANGZARR_REASON_UPCASTER_UNAVAILABLE`. Described, only the payloads
     /// its rules take are sent to it. The kernel sets its calls no deadline:
     /// a child's has its host's call timeout, but one of the host's own that
-    /// never answers holds the stream it was asked for. Refused for an
-    /// aggregate not registered
+    /// never answers holds the stream it was asked for.
+    ///
+    /// `aggregate` may name a policy, a projector or a reactor registered here instead:
+    /// the sidecar is its own then, and each event that it is about to be given goes
+    /// through it, after the aggregate's own. That is for an event that waited in a
+    /// broker while a release came that does not know its type any more, which it would
+    /// else answer with nothing. **Warning:** a handler does not say which types it
+    /// knows, so its sidecar's rules are checked for two that take one type and for a
+    /// cycle alone: a rule that leads to a type that the handler does not know is not
+    /// noticed, and the event is passed over. Until the sidecar has first been
+    /// described every event waits, and while it is away later, what it took by its last
+    /// description.
+    ///
+    /// Refused for a name not registered here
     /// ([`Misconfigured::UpcasterUnknownAggregate`]).
     pub fn upcast_sidecar<P: UpcasterService + 'static>(
         &mut self,
@@ -785,10 +797,10 @@ impl Registry {
     pub fn check(&self) -> Result<UpcastersChecked, Vec<Misconfigured>> {
         let mut checked = UpcastersChecked::default();
         let mut problems = Vec::new();
-        for aggregate in self.catalog.upcast_aggregates() {
-            match self.catalog.check_upcaster(aggregate) {
+        for of in self.catalog.upcast() {
+            match self.catalog.check_upcaster(of) {
                 Some(found) => problems.extend(found),
-                None => checked.unchecked.push(aggregate.to_string()),
+                None => checked.unchecked.push(of.to_string()),
             }
         }
         match problems.is_empty() {

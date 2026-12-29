@@ -271,8 +271,8 @@ pub enum UpcastError {
 /// 14.155), the cause of [`UpcastError::Unavailable`].
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct UpcasterUndescribed {
-    /// The aggregate whose payloads it upcasts.
-    pub aggregate: String,
+    /// Whose payloads it upcasts: an aggregate, or an event handler by its name.
+    pub component: String,
 }
 
 impl fmt::Display for UpcasterUndescribed {
@@ -289,7 +289,7 @@ impl Diagnostic for UpcasterUndescribed {
     }
 
     fn args(&self) -> Vec<(&str, Arg)> {
-        vec![("aggregate", self.aggregate.as_str().into())]
+        vec![("component", self.component.as_str().into())]
     }
 }
 

@@ -1079,7 +1079,7 @@ fn logs_refusal(w: &mut Coordinator, aggregate: String) {
     assert!(
         refused.iter().any(|event| {
             event.field(log::SIDECAR) == Some(sidecar_name(&aggregate).as_str())
-                && event.field(log::AGGREGATE) == Some(aggregate.as_str())
+                && event.field(log::COMPONENT) == Some(aggregate.as_str())
         }),
         "{refused:?}"
     );

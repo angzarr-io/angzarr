@@ -7,7 +7,7 @@
 //! of its tries.
 //!
 //! - **What is open** is every call that this coordinator has begun to a
-//!   [`Program`] and that has not ended: a handler's logic, or an aggregate's
+//!   [`Program`] and that has not ended: a handler's logic, or an
 //!   upcaster, whose calls for commands and readers are open there too.
 //! - **The first call found broken off** says for all that were open beside it
 //!   that they were ([`OpenCalls::called`]), so each knows it whenever it hears of
@@ -36,7 +36,7 @@ use crate::log;
 pub(crate) enum Program {
     /// The event handler's of this name.
     Handler(String),
-    /// The upcaster of this aggregate.
+    /// The upcaster of this aggregate, or of the event handler of this name.
     Upcaster(String),
 }
 
@@ -44,7 +44,7 @@ impl std::fmt::Display for Program {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Program::Handler(name) => f.write_str(name),
-            Program::Upcaster(aggregate) => write!(f, "{aggregate}/upcaster"),
+            Program::Upcaster(of) => write!(f, "{of}/upcaster"),
         }
     }
 }
@@ -296,6 +296,13 @@ pub(crate) struct Step {
 }
 
 impl Step {
+    /// Whose it is.
+    pub(crate) fn handler(&self) -> &str {
+        match &self.of.handler {
+            Program::Handler(name) | Program::Upcaster(name) => name,
+        }
+    }
+
     /// Whether it is given alone.
     pub(crate) fn is_suspect(&self) -> bool {
         self.calls.state().is_suspect(self.of.step)

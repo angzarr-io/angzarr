@@ -5,7 +5,7 @@
 //! | Variable | What | Unless it is set |
 //! |---|---|---|
 //! | `ANGZARR_SOCKET` | Where the business process serves: the absolute path of its socket, as the process itself is told, or its host and port | has to be set |
-//! | `ANGZARR_UPCASTER_SOCKET` | Where the component's upcaster serves, written as `ANGZARR_SOCKET` is: a second process, which nothing waits for but what is stored in an old form | there is no upcaster |
+//! | `ANGZARR_UPCASTER_SOCKET` | Where the component's upcaster serves, written as `ANGZARR_SOCKET` is: a second process, which nothing waits for but what is of an old form, and a handler's events until it has once been there | there is no upcaster |
 //! | `ANGZARR_STORE_URL` | The Postgres database of this component alone, `postgres://user:password@host:5432/database`. The connection is not encrypted | has to be set |
 //! | `ANGZARR_EVENT_BUS_URL` | The broker of the application: `nats://user:password@host:4222`, or without the login, several, each in full, with commas between them and one login for all; or `amqp://user:password@host:5672` for RabbitMQ | has to be set |
 //! | `ANGZARR_COORDINATOR_ADDRESS` | Where the coordinator of any other aggregate answers, `{aggregate}` in place of its name | `http://agg-{aggregate}:50051` |

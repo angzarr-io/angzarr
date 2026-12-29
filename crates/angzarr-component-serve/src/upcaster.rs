@@ -26,7 +26,15 @@ impl Component {
     /// ```
     ///
     /// Its coordinator checks its rules, and refuses it where they do not lead to what
-    /// the component has now.
+    /// the component has now. A policy, a projector and a reactor have one for the events
+    /// that waited in a broker while a release of them came; they do not say which types
+    /// they know, so of its rules only two for one type and a circle are refused.
+    /// **Warning:** the handler passes over an event that a rule makes a type of which it
+    /// does not know.
+    ///
+    /// Its version, in its description, is the types of its rules, and stays as it was
+    /// when the code of one changes: what tells two builds apart is what they are shipped
+    /// as, an image's tag.
     pub fn upcaster(upcaster: Upcaster) -> Component {
         Component {
             descriptor: described(&upcaster),
@@ -36,7 +44,7 @@ impl Component {
     }
 }
 
-/// Its version is its rules, all that there is of it: two of one version do the same.
+/// Its version is the types of its rules, which is all that is known of them here.
 fn described(upcaster: &Upcaster) -> ComponentDescriptor {
     let (component, rules) = (upcaster.aggregate().to_string(), upcaster.rules());
     let version = |rule: &UpcastRule| format!("{} to {}", rule.from_type, rule.to_type);

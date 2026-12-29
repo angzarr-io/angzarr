@@ -28,15 +28,17 @@ use super::direct_tests::{
     aggregate, does, message, notes, Desk, Does, Fails, Live, OfDesk, Rule, World, HOUR,
 };
 use crate::angzarr_router::error::{Code, CodedError};
-use crate::angzarr_router::Deadline;
+use crate::angzarr_router::{cpb, Deadline};
 use crate::event_handlers::EventHandlers;
 use crate::testing::{FaultyStore, MemoryStore};
 use crate::toys::Declares as _;
 use crate::toys::{at, cover, position, BrokerDown};
 use crate::v1::{
-    CommandBook, Cover, DeleteStreamRequest, EventPage, ReadinessCondition, ReferenceBook,
+    component_descriptor, CommandBook, ComponentDescriptor, ComponentKind as Kind, Cover,
+    DeleteStreamRequest, EventBook, EventPage, ReactorDescriptor, ReadinessCondition,
+    ReferenceBook, UpcastRule, UpcasterDescriptor,
 };
-use crate::{Misconfigured, Registry, Remote, Settings};
+use crate::{Misconfigured, Registry, Remote, Settings, UpcasterDescription};
 use angzarr_ports::trace::{taken, OpenTelemetry, TraceContext, HANDLER, SEQUENCE};
 use coded_diagnostic::Diagnostic as _;
 use tracing::Instrument as _;
@@ -875,5 +877,243 @@ fn a_handler_of_an_aggregate_elsewhere_starts_only_where_its_events_come_and_are
         });
         let expected = if read && fed { Ok(()) } else { absent };
         assert_eq!(EventHandlers::admitted(&settings), expected, "{read} {fed}");
+    }
+}
+
+// ----------------------------------------------- a handler's own upcaster
+
+const OLD: &str = "test.bank.v1.Done";
+const NEW: &str = "test.bank.v2.Done";
+/// A handler of each kind.
+const HANDLERS: [(&str, Kind); 3] = [
+    ("policy", Kind::Policy),
+    ("projector", Kind::Projector),
+    ("reactor", Kind::Reactor),
+];
+
+/// A handler that keeps the stream and the type of each event that it is given.
+#[derive(Clone, Default)]
+struct Given(Arc<Mutex<Vec<(Cover, String)>>>);
+
+impl Given {
+    fn takes(&self, book: Option<&EventBook>) {
+        let book = book.expect("events");
+        let stream = book.cover.clone().expect("a cover");
+        let events = book
+            .pages
+            .iter()
+            .filter_map(crate::angzarr_router::page_event);
+        let types = events.map(|event| crate::type_name(&event.type_url).to_string());
+        let mut given = self.0.lock().unwrap();
+        given.extend(types.map(|name| (stream.clone(), name)));
+    }
+
+    /// The types that it was given of the bank `n`.
+    fn of(&self, n: u128) -> Vec<String> {
+        let given = self.0.lock().unwrap();
+        let of = given
+            .iter()
+            .filter(|(stream, _)| *stream == cover("bank", n));
+        of.map(|(_, name)| name.clone()).collect()
+    }
+}
+
+impl cpb::PolicyService for Given {
+    fn react<'a>(
+        &'a self,
+        request: &'a cpb::ReactRequest,
+        _: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ReactResponse, CodedError>> {
+        self.takes(request.events.as_ref());
+        Box::pin(std::future::ready(Ok(Default::default())))
+    }
+}
+
+impl cpb::ProjectorService for Given {
+    fn project<'a>(
+        &'a self,
+        request: &'a cpb::ProjectRequest,
+        _: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ProjectResponse, CodedError>> {
+        self.takes(request.events.as_ref());
+        Box::pin(std::future::ready(Ok(Default::default())))
+    }
+}
+
+impl cpb::ReactorService for Given {
+    fn react<'a>(
+        &'a self,
+        request: &'a cpb::ReactorTrigger,
+        _: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ReactorResponse, CodedError>> {
+        self.takes(request.trigger.as_ref());
+        Box::pin(std::future::ready(Ok(Default::default())))
+    }
+
+    fn verdict<'a>(
+        &'a self,
+        _: &'a cpb::VerdictRequest,
+        _: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::VerdictResponse, CodedError>> {
+        let deliver = cpb::VerdictResponse {
+            verdict: cpb::ReactorVerdict::Deliver.into(),
+            ..Default::default()
+        };
+        Box::pin(std::future::ready(Ok(deliver)))
+    }
+}
+
+/// An upcaster beside, which makes a [`NEW`] of whatever it is sent.
+struct Upcasts;
+
+impl cpb::UpcasterService for Upcasts {
+    fn upcast<'a>(
+        &'a self,
+        call: &'a cpb::UpcastCall,
+        _: Deadline,
+    ) -> BoxFuture<'a, Result<Vec<cpb::UpcastResponse>, CodedError>> {
+        let answers = call.payloads.iter().map(|sent| {
+            let Some(cpb::upcast_request::Input::Event(page)) = &sent.input else {
+                panic!("a handler is given events alone");
+            };
+            let event = crate::angzarr_router::page_event(page).expect("an event");
+            let payload = crate::Any {
+                type_url: format!("/{NEW}"),
+                value: event.value.clone(),
+            };
+            cpb::UpcastResponse {
+                key: page.sequence.map(cpb::upcast_response::Key::Sequence),
+                payload: Some(payload),
+                serialization: None,
+            }
+        });
+        Box::pin(std::future::ready(Ok(answers.collect())))
+    }
+}
+
+/// What the upcaster of `handler` says that it is.
+fn upcasts(handler: &str) -> ComponentDescriptor {
+    let rule = UpcastRule {
+        from_type: OLD.to_string(),
+        to_type: NEW.to_string(),
+    };
+    ComponentDescriptor {
+        name: handler.to_string(),
+        rules_version: "1".to_string(),
+        kind: Some(component_descriptor::Kind::Upcaster(UpcasterDescriptor {
+            component: handler.to_string(),
+            rules: vec![rule],
+        })),
+    }
+}
+
+/// A process that has `handler`, of the bank of `there`, fed by `broker`, with an
+/// upcaster of its own that has not said yet what it is.
+fn upcasting(
+    there: &Arc<World>,
+    broker: &Broker,
+    (handler, kind): (&str, Kind),
+) -> (World, Given, UpcasterDescription) {
+    let given = Given::default();
+    let mut registry = Registry::new();
+    let remote = Remote::new(Process(Arc::clone(there))).events(Arc::clone(&there.store));
+    registry.remote("bank", remote).expect("registered");
+    let policy = crate::toys::policy_descriptor(handler, &["bank"], &[]);
+    let added = match kind {
+        Kind::Policy => registry.described_policy(policy, given.clone()),
+        Kind::Projector => {
+            let described = crate::toys::projector_descriptor(handler, &["bank"]);
+            registry.described_projector(described, given.clone())
+        }
+        _ => {
+            let reactor = component_descriptor::Kind::Reactor(ReactorDescriptor {
+                input_aggregates: vec!["bank".to_string()],
+                ..Default::default()
+            });
+            let described = ComponentDescriptor {
+                kind: Some(reactor),
+                ..policy
+            };
+            registry.reactor(described, given.clone())
+        }
+    };
+    added.expect("registered");
+    let upcaster = registry.upcast_sidecar(handler, "beside", Upcasts);
+    let upcaster = upcaster.expect("registered");
+    let feeds = Arc::new(broker.clone());
+    let set = |settings: Settings| settings.fed_by(&["bank"], feeds);
+    (World::set(registry, 0, [], set), given, upcaster)
+}
+
+/// The first event of the bank `n`, of type `name`, put on `broker`.
+async fn waits(broker: &Broker, n: u128, name: &str) {
+    let event = crate::Any {
+        type_url: format!("/{name}"),
+        value: 10u64.to_be_bytes().to_vec().into(),
+    };
+    let page = EventPage {
+        sequence: Some(crate::v1::Sequence::at(0)),
+        body: Some(crate::v1::event_page::Body::Event(event)),
+        ..Default::default()
+    };
+    let published = broker.publish(&cover("bank", n), &[page]).await;
+    published.expect("published");
+}
+
+/// C-2522. Why (434): an event was of today as it was published, and waited in the broker
+/// while a release of the handler came that does not know its type any more. The handler
+/// would say that it has nothing to do, and nobody would hear that it missed one.
+// @spec C-2522
+#[tokio::test(start_paused = true)]
+async fn an_event_that_waited_over_a_release_is_given_in_its_present_form() {
+    for (name, kind) in HANDLERS {
+        let broker = Broker::default();
+        let there = there(&broker);
+        waits(&broker, 3, OLD).await;
+        waits(&broker, 4, NEW).await;
+        let (here, given, upcaster) = upcasting(&there, &broker, (name, kind));
+        upcaster.replace(upcasts(name)).expect("sound");
+        let live = here.started().await;
+        broker.is_empty_for(name).await;
+        live.quiet().await;
+        assert_eq!(given.of(3), [NEW], "{name}");
+        assert_eq!(given.of(4), [NEW], "{name}");
+        assert_eq!(here.letters().len(), 0, "{name}");
+    }
+}
+
+/// C-2523. Why (436, 453): nothing that is away makes an event fail, and a handler that
+/// was given an old one would pass over it. Until its upcaster has once said what it takes
+/// nobody knows what is old, so all waits; from then on its outage holds up the old alone.
+// @spec C-2523
+#[tokio::test(start_paused = true)]
+async fn an_old_event_waits_for_the_handlers_upcaster() {
+    for (name, kind) in HANDLERS {
+        for was_there in [false, true] {
+            let broker = Broker::default();
+            let there = there(&broker);
+            let (here, given, upcaster) = upcasting(&there, &broker, (name, kind));
+            if was_there {
+                upcaster.replace(upcasts(name)).expect("sound");
+                upcaster.withdraw();
+            }
+            let live = here.started().await;
+            waits(&broker, 3, OLD).await;
+            waits(&broker, 4, NEW).await;
+            tokio::time::sleep(HOUR).await;
+            assert_eq!(given.of(3), [""; 0], "{name}, {was_there}");
+            assert_eq!(
+                given.of(4).len(),
+                usize::from(was_there),
+                "{name}, {was_there}"
+            );
+            assert_eq!(here.letters().len(), 0, "{name}, {was_there}");
+
+            upcaster.replace(upcasts(name)).expect("sound");
+            broker.is_empty_for(name).await;
+            live.quiet().await;
+            assert_eq!(given.of(3), [NEW], "{name}, {was_there}");
+            assert_eq!(given.of(4), [NEW], "{name}, {was_there}");
+        }
     }
 }

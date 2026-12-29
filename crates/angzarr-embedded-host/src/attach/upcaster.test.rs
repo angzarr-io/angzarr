@@ -271,3 +271,35 @@ async fn a_stop_lets_go_of_the_upcaster_too() {
     let wanted = [let_go("orders"), let_go("orders-upcaster")];
     assert_eq!(exits.expect("in time"), wanted);
 }
+
+/// C-2524: the upcaster beside a policy, a projector or a reactor is taken as that
+/// handler's own, whatever aggregate the handler follows.
+///
+/// Why: an event of today may wait in a broker until a release comes that knows it no
+/// more. The aggregate's upcaster is in another pod, and has been asked already.
+// @spec C-2524
+#[tokio::test(flavor = "multi_thread")]
+async fn a_handler_has_an_upcaster_of_its_own() {
+    let follows = || vec!["order".to_string()];
+    let kinds = [
+        following(&["order"]),
+        Some(Kind::Projector(pb::ProjectorDescriptor {
+            input_aggregates: follows(),
+        })),
+        Some(Kind::Reactor(pb::ReactorDescriptor {
+            input_aggregates: follows(),
+            ..Default::default()
+        })),
+    ];
+    for kind in kinds {
+        let (own, beside) = files();
+        let _handler = Process::describing(orders("1.4.2", kind), Some(&own), None);
+        let _upcaster = Process::describing(upcasts(), Some(&beside), None);
+        let (attach, mut told) = observed(both(&own, &beside), false);
+        let host = attach.start().await.expect("attached");
+        let mut registry = Registry::new();
+        host.register(&mut registry).expect("registered");
+        assert_eq!(next(&mut told).await, "published");
+        assert_eq!(registry.check().expect("sound").unchecked, [""; 0]);
+    }
+}

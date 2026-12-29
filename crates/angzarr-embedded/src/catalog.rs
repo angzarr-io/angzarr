@@ -44,6 +44,7 @@ use super::upcast_rules::{
 
 /// What an aggregate's descriptor tells the kernel: replaced whole, under
 /// its lock, when the aggregate is described again ([`Description::replace`]).
+#[derive(Default)]
 struct Described {
     /// The component's name in its application (`ComponentDescriptor.name`):
     /// what a check of its answers names it by.
@@ -65,11 +66,12 @@ struct Described {
     commuting: BTreeSet<(String, String)>,
     /// Its current types, by full name, as its descriptor lists them: an
     /// aggregate's events, commands and facts. What an upcaster's chain must
-    /// end in (decision 14.155).
-    current: BTreeSet<String>,
+    /// end in (decision 14.155). `None`: an event handler's, whose descriptor lists
+    /// none.
+    current: Option<BTreeSet<String>>,
 }
 
-/// One aggregate handled here.
+/// One aggregate handled here, or one event handler that has an upcaster of its own.
 struct Listed {
     /// What its descriptor says and what is held of its upcaster, shared
     /// with the handles its coordinator replaces them through.
@@ -84,6 +86,55 @@ impl Listed {
     /// await.
     fn described(&self) -> RwLockReadGuard<'_, Described> {
         self.shared.described()
+    }
+
+    /// The event handler `name`, to be given its own upcaster.
+    fn handler(name: &str) -> Listed {
+        let described = Described {
+            name: name.to_string(),
+            ..Described::default()
+        };
+        Listed {
+            shared: ListedShared {
+                described: Arc::new(RwLock::new(described)),
+                held: upcast_rules::Shared::default(),
+            },
+            upcast: None,
+        }
+    }
+
+    /// Whether it is known without its upcaster that none of `types` is old: each is a
+    /// current type of the aggregate, or is none that the handler's upcaster took by its
+    /// last description.
+    fn needs_none<'t>(&self, mut types: impl Iterator<Item = &'t str>) -> bool {
+        let described = self.described();
+        let held = upcast_rules::read(&self.shared.held);
+        types.all(|one| match &described.current {
+            Some(current) => current.contains(type_name(one)),
+            None => (held.as_ref()).is_some_and(|held| held.passes(type_name(one))),
+        })
+    }
+
+    /// The upcaster and the rules that the payloads of `of`, which this lists, are
+    /// routed by; `None` when nothing upcasts them.
+    fn routed(&self, of: &str) -> Result<Option<Routed<'_>>, UpcastError> {
+        let (Some(port), Some(routes)) = (&self.upcast, self.shared.routes(of)?) else {
+            return Ok(None);
+        };
+        Ok(Some((&**port, routes)))
+    }
+
+    /// [`Listed::routed`] for payloads of `types`: `None` too while the upcaster cannot
+    /// be asked and none of them is old, which goes on.
+    fn routed_for<'t, T: Iterator<Item = &'t str>>(
+        &self,
+        of: &str,
+        types: impl Fn() -> T,
+    ) -> Result<Option<Routed<'_>>, UpcastError> {
+        match self.routed(of) {
+            Err(_) if self.needs_none(types()) => Ok(None),
+            routed => routed,
+        }
     }
 }
 
@@ -169,7 +220,7 @@ impl Described {
     fn component(&self) -> upcast_rules::Component<'_> {
         upcast_rules::Component {
             name: &self.name,
-            current: &self.current,
+            current: self.current.as_ref(),
         }
     }
 }
@@ -258,7 +309,7 @@ fn described(
             kind: ComponentKind::Aggregate.as_str_name().to_string(),
         });
     }
-    let current = (aggregates.events.iter().map(|event| &event.type_name))
+    let current: BTreeSet<String> = (aggregates.events.iter().map(|event| &event.type_name))
         .chain(aggregates.commands.iter().map(|command| &command.type_name))
         .chain(aggregates.facts.iter().map(|fact| &fact.type_name))
         .cloned()
@@ -275,7 +326,7 @@ fn described(
         facts: (aggregates.facts.into_iter())
             .map(|fact| (fact.type_name.clone(), fact))
             .collect(),
-        current,
+        current: Some(current),
     })
 }
 
@@ -317,6 +368,9 @@ pub struct Catalog {
     /// The readers listed here (policies, reactors (decision 14.173) and
     /// projectors), in registration order.
     readers: Vec<Reader>,
+    /// Those of `readers` that have an upcaster of their own, by name: for an event that
+    /// waited in a broker while a release of the reader came.
+    upcast_readers: BTreeMap<String, Listed>,
     /// What the registered ingesters send.
     ingesters: IngesterSends,
     /// The calls of business logic that are open.
@@ -399,7 +453,7 @@ impl Catalog {
         self.unnamed(&descriptor.name)?;
         let component = descriptor.name.clone();
         let mut described = described(&component, &aggregate, descriptor)?;
-        described.current.extend(current);
+        described.current.get_or_insert_default().extend(current);
         let shared = ListedShared {
             described: Arc::new(RwLock::new(described)),
             held: upcast_rules::Shared::default(),
@@ -431,17 +485,23 @@ impl Catalog {
         in_process(self.listed_mut(aggregate)?, upcaster)
     }
 
-    /// Upcast `aggregate`'s payloads through `port`, its sidecar configured
-    /// as `name`, which counts as unreachable until its coordinator hands
-    /// in its description through the handle answered; refused for an
-    /// aggregate not listed here.
+    /// Upcast the payloads of `of`, an aggregate or a reader listed here, through
+    /// `port`, its sidecar configured as `name`, which counts as unreachable until its
+    /// coordinator hands in its description through the handle answered; refused for
+    /// anything else.
     pub(crate) fn upcast_sidecar(
         &mut self,
-        aggregate: &str,
+        of: &str,
         name: &str,
         port: Arc<dyn UpcasterService>,
     ) -> Result<UpcasterDescription, Misconfigured> {
-        let listed = self.listed_mut(aggregate)?;
+        let is_reader = !self.aggregates.contains_key(of) && self.reader_kind(of).is_some();
+        let listed = match is_reader {
+            true => {
+                (self.upcast_readers.entry(of.to_string())).or_insert_with(|| Listed::handler(of))
+            }
+            false => self.listed_mut(of)?,
+        };
         listed.upcast = Some(port);
         *upcast_rules::write(&listed.shared.held) =
             Some(Held::Sidecar(Box::new(upcast_rules::Sidecar {
@@ -449,7 +509,7 @@ impl Catalog {
                 ..upcast_rules::Sidecar::default()
             })));
         Ok(UpcasterDescription {
-            aggregate: aggregate.to_string(),
+            of: of.to_string(),
             listed: listed.shared.clone(),
         })
     }
@@ -676,8 +736,8 @@ impl Catalog {
             let described = listed.described();
             described.commands.contains_key(input) || described.facts.contains_key(input)
         });
-        let upcast =
-            || matches!(self.routed(aggregate), Ok(Some((_, routes))) if routes.takes(input));
+        let routed = || self.aggregates.get(aggregate)?.routed(aggregate).ok()?;
+        let upcast = || routed().is_some_and(|(_, routes)| routes.takes(input));
         declares || upcast()
     }
 
@@ -715,25 +775,34 @@ impl Catalog {
         aggregate: &str,
         pages: Cow<'p, [EventPage]>,
     ) -> Result<Cow<'p, [EventPage]>, UpcastError> {
-        self.upcast_of((aggregate, None), pages).await
+        let listed = self.aggregates.get(aggregate);
+        self.upcast_of(listed, (aggregate, None), pages).await
     }
 
     /// `page`, an event of `aggregate` that the handler of `step` is about to be
-    /// given, upcast as [`Catalog::upcast_pages`] upcasts it: a call of its own
-    /// ([`OpenCalls`]).
+    /// given, upcast as [`Catalog::upcast_pages`] upcasts it, and then through the
+    /// handler's own upcaster: each a call of its own ([`OpenCalls`]).
     pub(crate) async fn upcast_event(
         &self,
         aggregate: &str,
         page: EventPage,
         step: &Step,
     ) -> Result<Vec<EventPage>, UpcastError> {
-        let upcast = self.upcast_of((aggregate, Some(step)), Cow::Owned(vec![page]));
-        Ok(upcast.await?.into_owned())
+        let handler = step.handler();
+        let its_aggregates = (self.aggregates.get(aggregate), aggregate);
+        let its_own = (self.upcast_readers.get(handler), handler);
+        let mut pages = Cow::Owned(vec![page]);
+        for (listed, of) in [its_aggregates, its_own] {
+            pages = self.upcast_of(listed, (of, Some(step)), pages).await?;
+        }
+        Ok(pages.into_owned())
     }
 
+    /// `pages` through the upcaster of `of`, which is `listed`: as they are with none.
     async fn upcast_of<'p>(
         &self,
-        (aggregate, step): (&str, Option<&Step>),
+        listed: Option<&Listed>,
+        (of, step): (&str, Option<&Step>),
         pages: Cow<'p, [EventPage]>,
     ) -> Result<Cow<'p, [EventPage]>, UpcastError> {
         let types = || {
@@ -741,10 +810,13 @@ impl Catalog {
                 .filter_map(page_event)
                 .map(|event| &*event.type_url)
         };
-        match self.routed_for(aggregate, types)? {
+        let Some(listed) = listed else {
+            return Ok(pages);
+        };
+        match listed.routed_for(of, types)? {
             Some((port, routes)) if routes.takes_any(&pages) => {
                 let call = angzarr_coordinator_base::upcast_pages(port, &routes, pages);
-                let program = Program::Upcaster(aggregate.to_string());
+                let program = Program::Upcaster(of.to_string());
                 let calls = &self.open_calls;
                 Ok(calls.called(program, step, (call, upcaster_ended)).await?)
             }
@@ -766,7 +838,10 @@ impl Catalog {
         input: Written,
     ) -> Result<Written, UpcastError> {
         let types = || std::iter::once(&*input.payload.type_url);
-        match self.routed_for(aggregate, types)? {
+        let Some(listed) = self.aggregates.get(aggregate) else {
+            return Ok(input);
+        };
+        match listed.routed_for(aggregate, types)? {
             Some((port, routes)) if routes.takes(type_name(&input.payload.type_url)) => {
                 let call = angzarr_coordinator_base::upcast_input(port, &routes, input);
                 let program = Program::Upcaster(aggregate.to_string());
@@ -777,77 +852,59 @@ impl Catalog {
         }
     }
 
-    /// [`Catalog::routed`] for payloads of `types`: `None` too while its upcaster cannot
-    /// be asked and each of them is a current type of the aggregate's, which goes on.
-    fn routed_for<'t, T: Iterator<Item = &'t str>>(
-        &self,
-        aggregate: &str,
-        types: impl Fn() -> T,
-    ) -> Result<Option<Routed<'_>>, UpcastError> {
-        let current = |listed: &Listed| {
-            let described = listed.described();
-            types().all(|one| described.current.contains(type_name(one)))
-        };
-        match self.routed(aggregate) {
-            Err(_) if self.aggregates.get(aggregate).is_some_and(current) => Ok(None),
-            routed => routed,
-        }
+    /// What is listed that may have an upcaster, by name: the aggregates handled here,
+    /// and the readers with one of their own.
+    fn listed(&self) -> impl Iterator<Item = (&String, &Listed)> {
+        self.aggregates.iter().chain(&self.upcast_readers)
     }
 
-    /// `aggregate`'s upcaster and the rules its payloads are routed by;
-    /// `None` when nothing upcasts them.
-    fn routed(&self, aggregate: &str) -> Result<Option<Routed<'_>>, UpcastError> {
-        let Some(listed) = self.aggregates.get(aggregate) else {
-            return Ok(None);
-        };
-        let (Some(port), Some(routes)) = (&listed.upcast, listed.shared.routes(aggregate)?) else {
-            return Ok(None);
-        };
-        Ok(Some((&**port, routes)))
+    /// `of`, an aggregate or a reader with an upcaster of its own.
+    fn listed_as(&self, of: &str) -> Option<&Listed> {
+        (self.aggregates.get(of)).or_else(|| self.upcast_readers.get(of))
     }
 
-    /// Whether `aggregate`'s upcaster can be asked to upcast (decision
-    /// 14.155): its sidecar's readiness, which its coordinator reports;
-    /// `None` for an aggregate not handled here or with no upcaster.
-    pub fn upcaster_readiness(&self, aggregate: &str) -> Option<UpcasterReadiness> {
-        let listed = self.aggregates.get(aggregate)?;
+    /// Whether the upcaster of `of`, an aggregate or a reader, can be asked to upcast
+    /// (decision 14.155): its sidecar's readiness, which its coordinator reports;
+    /// `None` for one not handled here or with no upcaster.
+    pub fn upcaster_readiness(&self, of: &str) -> Option<UpcasterReadiness> {
+        let listed = self.listed_as(of)?;
         listed.upcast.as_ref()?;
         Some(listed.shared.upcaster_readiness())
     }
 
-    /// Has `conditions` say from here on whether an upcaster of the aggregates handled
+    /// Has `conditions` say from here on whether an upcaster of what is handled
     /// here cannot be asked (`RUNTIME_CONDITION_UPCASTER_UNAVAILABLE`), and why.
     pub fn report_upcasters(&self, conditions: &RuntimeConditions) {
         let reports = Reports::on(conditions.clone());
-        for (aggregate, listed) in &self.aggregates {
+        for (of, listed) in self.listed() {
             let mut held = upcast_rules::write(&listed.shared.held);
             if let Some(Held::Sidecar(sidecar)) = held.as_mut() {
                 sidecar.reports = Some(Arc::clone(&reports));
             }
             if let Some(held) = held.as_mut() {
-                held.report(aggregate);
+                held.report(of);
             }
         }
     }
 
     /// The aggregates handled here whose payloads something upcasts, in name
-    /// order.
-    pub(crate) fn upcast_aggregates(&self) -> impl Iterator<Item = &str> {
-        (self.aggregates.iter())
+    /// order, then the readers so.
+    pub(crate) fn upcast(&self) -> impl Iterator<Item = &str> {
+        (self.listed())
             .filter(|(_, listed)| listed.upcast.is_some())
-            .map(|(aggregate, _)| aggregate.as_str())
+            .map(|(of, _)| of.as_str())
     }
 
-    /// `aggregate`'s upcaster's chain checked against its current types
+    /// The chain of the upcaster of `of` checked against its current types
     /// (decision 14.155): every problem of an in-process upcaster's rules,
     /// or the refusal of a sidecar's last description. `None` for a sidecar
     /// not described: it cannot be checked.
-    pub(crate) fn check_upcaster(&self, aggregate: &str) -> Option<Vec<Misconfigured>> {
-        let listed = self.aggregates.get(aggregate)?;
+    pub(crate) fn check_upcaster(&self, of: &str) -> Option<Vec<Misconfigured>> {
+        let listed = self.listed_as(of)?;
         let described = listed.described();
         let component = described.component();
         match upcast_rules::read(&listed.shared.held).as_ref()? {
-            Held::InProcess(routes) => Some(routes.problems(&described.name, &described.current)),
+            Held::InProcess(routes) => Some(routes.problems(component.name, component.current)),
             Held::Sidecar(sidecar) => {
                 let descriptor = sidecar.descriptor.as_ref()?;
                 let refused = upcast_rules::checked(descriptor, &component).err();

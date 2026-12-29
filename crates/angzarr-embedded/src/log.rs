@@ -61,12 +61,12 @@
 //!
 //! - an upcaster sidecar's description refused (decision 14.155): a
 //!   readiness refusal, logged at error under [`UPCASTER`], naming the
-//!   sidecar, its aggregate and the reason; the sidecar counts as
+//!   sidecar, what it upcasts for and the reason; the sidecar counts as
 //!   unreachable until a description passes.
 //!
 //! - an upcaster sidecar that stays away once the few quick tries are spent: at
-//!   error under [`UPCASTER`], once for one outage, naming the sidecar, its
-//!   aggregate and why ([`REASON`], [`ERROR`]).
+//!   error under [`UPCASTER`], once for one outage, naming the sidecar, what
+//!   it upcasts for and why ([`REASON`], [`ERROR`]).
 //!
 //! - a store write refused for contention: another write moved the
 //!   stream's length ([`StoreError::Conflict`]) or the reader's position
@@ -796,28 +796,28 @@ pub(crate) fn ended_with_several(program: &str, streams: &[Cover]) {
     );
 }
 
-/// `sidecar`, the upcaster of `aggregate`, refused for `refusal`: its
+/// `sidecar`, the upcaster of `component`, refused for `refusal`: its
 /// description failed a check (decision 14.155), so it upcasts nothing until
 /// one passes.
-pub(crate) fn upcaster_refused(sidecar: &str, aggregate: &str, refusal: &dyn Diagnostic) {
+pub(crate) fn upcaster_refused(sidecar: &str, component: &str, refusal: &dyn Diagnostic) {
     tracing::error!(
         target: UPCASTER,
         parent: None,
         sidecar = %sidecar,
-        aggregate = %aggregate,
+        component = %component,
         reason = %refusal.code(),
         "an upcaster sidecar's description refused",
     );
 }
 
-/// `sidecar`, the upcaster of `aggregate`, away for `why` longer than the few quick
+/// `sidecar`, the upcaster of `component`, away for `why` longer than the few quick
 /// tries: an alert, once for one outage.
-pub(crate) fn upcaster_away(sidecar: &str, aggregate: &str, why: &dyn Diagnostic) {
+pub(crate) fn upcaster_away(sidecar: &str, component: &str, why: &dyn Diagnostic) {
     tracing::error!(
         target: UPCASTER,
         parent: None,
         sidecar = %sidecar,
-        aggregate = %aggregate,
+        component = %component,
         reason = %why.code(),
         error = %why,
         "an upcaster is away: what is of an old type waits for it, and all else goes on",
