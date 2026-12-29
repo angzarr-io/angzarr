@@ -141,6 +141,8 @@ struct Place {
 
 pub struct World {
     dir: TestDir,
+    /// The application's, on its broker too: another for each test.
+    name: String,
     pub broker: Broker,
     places: BTreeMap<&'static str, Place>,
     pairs: BTreeMap<&'static str, Pair>,
@@ -167,6 +169,7 @@ impl World {
         let (orders, stock) = (places["order"].ordinary, places["stock"].ordinary);
         let mut world = World {
             dir: TestDir::new("coordinator-shop"),
+            name: name.to_string(),
             broker,
             places,
             pairs: BTreeMap::new(),
@@ -194,7 +197,7 @@ impl World {
             .env("ANGZARR_SOCKET", self.socket(component))
             .env("ANGZARR_STORE_URL", &place.database)
             .env("ANGZARR_EVENT_BUS_URL", self.broker.url())
-            .env("ANGZARR_EVENT_BUS_NAME", "shop")
+            .env("ANGZARR_EVENT_BUS_NAME", &self.name)
             .env("ANGZARR_LISTEN", place.ordinary.to_string())
             .env("ANGZARR_MANAGEMENT_LISTEN", place.management.to_string())
             // Nobody waits here: a port that is anyone's.

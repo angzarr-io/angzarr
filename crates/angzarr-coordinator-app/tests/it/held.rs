@@ -120,12 +120,12 @@ async fn a_drain_leaves_the_rest_to_the_next_pod(name: &str, broker: Broker) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn over_nats_a_drain_leaves_the_rest_to_the_next_pod() {
+async fn a_drain_leaves_the_rest_to_the_next_pod_over_nats() {
     a_drain_leaves_the_rest_to_the_next_pod("leaves_nats", Broker::nats()).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn over_rabbitmq_a_drain_leaves_the_rest_to_the_next_pod() {
+async fn a_drain_leaves_the_rest_to_the_next_pod_over_rabbitmq() {
     a_drain_leaves_the_rest_to_the_next_pod("leaves_rabbitmq", Broker::RabbitMq).await;
 }
 

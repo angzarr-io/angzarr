@@ -66,5 +66,12 @@ answers "$rabbitmq" rabbitmq rabbitmq-diagnostics -q check_port_listener 5672
 export ANGZARR_TEST_RABBITMQ_CONTAINER=$rabbitmq ANGZARR_TEST_RABBITMQ_ENGINE=$engine
 
 echo "with $engine"
-gates/jobserver.sh cargo nextest run --hide-progress-bar --no-fail-fast \
-    --package angzarr-coordinator-app --features server
+tests() {
+    gates/jobserver.sh cargo nextest run --hide-progress-bar --no-fail-fast \
+        --package angzarr-coordinator-app --features server "$@"
+}
+# Those over RabbitMQ one at a time: they share the server, and one kills it.
+rc=0
+tests -E 'not test(/_over_rabbitmq/)' || rc=$?
+tests --test-threads 1 -E 'test(/_over_rabbitmq/)' || rc=$?
+exit "$rc"
