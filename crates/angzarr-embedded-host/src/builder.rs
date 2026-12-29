@@ -371,11 +371,14 @@ impl<R: Stores> AppBuilder<R> {
     ///
     /// Its event handlers run on tasks of their own beside each store from
     /// its opening, fed by its commits, each stream in order; no call waits
-    /// for one but those that name it ([`App::handle_sync`]). They go on by themselves with the streams they
-    /// were left waiting on. Any other event not handled (committed by a
-    /// process that crashed before it was) is handled when its stream's next
-    /// event arrives, or at a catch-up an operator triggers
-    /// ([`App::catch_up`]).
+    /// for one but those that name it ([`App::handle_sync`]).
+    ///
+    /// Each handler is handed at once what was saved for it and it has not had:
+    /// what a stop, a crash or a suspension since lifted left. A reactor's verdict
+    /// is asked first, as always. What was saved for no such handler (recorded
+    /// before the handler was added, imported, or written by another program) is
+    /// handed with its stream's next event, or at a catch-up an operator
+    /// triggers ([`App::catch_up`]).
     ///
     /// A time limit of zero, a limit for a component that is not there
     /// ([`AppBuilder::component_within`]) or a start time for what is no policy or

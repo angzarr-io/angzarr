@@ -444,7 +444,8 @@ impl<R: Stores> App<R> {
     /// `suspension` lifted, in process, from the event handler it names, in the
     /// store of `key` ([`Kernel::resume`]): what an operator does once the
     /// handler that angzarr suspended is repaired. It hands the handler nothing;
-    /// each stream goes on with its next event, or at [`App::catch_up`].
+    /// each stream goes on with its next event, at the program's next start, or
+    /// at [`App::catch_up`].
     ///
     /// # Errors
     ///
@@ -754,8 +755,8 @@ impl<R: Stores> App<R> {
     /// that the store has not answered among it, and leaves what a crash leaves. A
     /// caller whose call is cut off is told so and may send the same again. One
     /// whose command is recorded is told that, and what is known of the handlers
-    /// it waited for. What the handlers still owe on a stream they are handed with
-    /// its next event, or by a catch-up. A store that is being opened is let go.
+    /// it waited for. What the handlers still owe they are handed at the next
+    /// start. A store that is being opened is let go.
     ///
     /// One thing is waited for past `within`, since nothing can end it: a handler
     /// whose logic blocks its thread, up to its limit ([`AppBuilder::logic_within`]);

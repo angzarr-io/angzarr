@@ -97,8 +97,9 @@
 //! the policy's position moved past the event once every one is
 //! answered; a step that fails keeps
 //! every write before it and is reported, never the caller's, and what is
-//! owed is run by position when its stream's next event arrives, or by a
-//! catch-up an operator triggers ([`Kernel::catch_up`], decision 14.166).
+//! owed is run by position when its stream's next event arrives, at the
+//! program's next start, or by a catch-up an operator triggers
+//! ([`Kernel::catch_up`], decision 14.166).
 //! Projectors run on written events only: the registry's
 //! ([`Registry::described_projector`]), handed a stream's events in order. A reaction's trigger edge, which
 //! no event records, is the reaction's own causation, for tracing.

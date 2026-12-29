@@ -159,7 +159,8 @@ pub trait RuntimeStore: MaybeSend + MaybeSync {
     /// nothing is changed.
     ///
     /// It searches for nothing and hands nobody anything: each stream goes on
-    /// with its next event, or when somebody asks for it (MANAGE-RESUME-001).
+    /// with its next event, at the program's next start, or when somebody asks
+    /// for it (MANAGE-RESUME-001).
     /// The handler's dead letters stay, and after its whole suspension is
     /// lifted none of them counts towards the next one
     /// ([`Letter::counts`](crate::Letter::counts)).
