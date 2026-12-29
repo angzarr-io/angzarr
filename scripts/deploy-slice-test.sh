@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # `just deploy::slice-test`: the example shop as an application runs, from the chart, in
 # the test cluster, over NATS and then over RabbitMQ: orders placed, a pod killed, the
-# broker stopped, a release under load, a pod away (angzarr-coordinator-app's
+# broker stopped, a release under load, a pod away, a stock deleted (angzarr-coordinator-app's
 # tests/it/cluster.rs, which prints a line for each step).
 #
 #   scripts/deploy-slice-test.sh <engine> <tag> [nats|rabbitmq]...   both unless said
