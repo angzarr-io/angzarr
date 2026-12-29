@@ -36,7 +36,7 @@ use angzarr_ports::{
     TimeLimit, Timestamp, Touched, Uuid, Watch, WireStamp, Write, Written,
 };
 use angzarr_ports::{BoxFuture, LockHeld, WriteLockHook};
-use angzarr_store_sql::{Dialect, Listed, Session, SqlStatement};
+use angzarr_store_sql::{Dialect, Listed, Session, SqlRunner, SqlStatement};
 use sea_query::{Alias, Cond, Condition, Expr, ExprTrait as _, Func, SimpleExpr};
 use sqlx::migrate::Migrator;
 use sqlx::sqlite::{SqliteConnection, SqlitePool, SqliteRow};
@@ -751,9 +751,7 @@ where
     }
 }
 
-/// What the SQL stores do on a connection, SQLite's part. A write holds
-/// SQLite's one write lock, so what it reads stays as it is until it ends.
-impl<C> Session for Exec<'_, C>
+impl<C> SqlRunner for Exec<'_, C>
 where
     C: DerefMut<Target = SqliteConnection> + Send,
 {
@@ -773,7 +771,14 @@ where
             .map_err(unavailable)?;
         Ok(done.rows_affected())
     }
+}
 
+/// What the SQL stores do on a connection, SQLite's part. A write holds
+/// SQLite's one write lock, so what it reads stays as it is until it ends.
+impl<C> Session for Exec<'_, C>
+where
+    C: DerefMut<Target = SqliteConnection> + Send,
+{
     fn touch(&mut self, stream: StreamRef<'_>, written: &[EventPage]) {
         self.touched
             .push(Touched::wrote(stream.to_cover(), written));

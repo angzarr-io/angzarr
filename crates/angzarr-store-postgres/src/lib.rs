@@ -49,6 +49,7 @@ mod migrations;
 mod schema;
 mod statements;
 pub mod store;
+mod tables;
 
 pub use error::{causes, errors, PgError};
 pub use migrations::PostgresSchema;
@@ -59,6 +60,7 @@ pub use store::{
     PostgresConnections, PostgresDialect, PostgresRead, PostgresStore, Settings, ANSWER_TIMEOUT,
     IDLE_TIMEOUT, LOCK_TIMEOUT,
 };
+pub use tables::PostgresTables;
 
 /// What the SQL stores share: its [`RowError`](angzarr_store_sql::RowError), the
 /// cause of a damaged row, has its message in its own

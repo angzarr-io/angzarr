@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use angzarr_embedded::angzarr_bus::{StopHandle, stop};
+use angzarr_embedded::angzarr_proto_transport_distributed::v1::EndStreamRequest;
 use angzarr_embedded::angzarr_router::{EventMetaExt as _, page_event};
 use angzarr_embedded::coded_diagnostic::Diagnostic as _;
 use angzarr_embedded::markup::{AggregateRoot as _, pack_message};
@@ -17,15 +18,14 @@ use angzarr_embedded_host::{App, TokioSpawn, TokioTime};
 use angzarr_scheduler::domain::SchedulerAggregateClient;
 use angzarr_scheduler::{Alarms, SchedulerError, scheduler_of};
 use angzarr_scheduler_shop_app::PAYMENT;
-use angzarr_scheduler_shop_app::default_order::DefaultOrder;
-use angzarr_scheduler_shop_app::default_payment::DefaultPayment;
-use angzarr_scheduler_shop_app::default_returns::DefaultReturns;
 use angzarr_scheduler_shop_app::domain::PlaceOrder;
 use angzarr_store_sqlite::sqlx::sqlite::SqliteConnectOptions;
 use angzarr_store_sqlite::sqlx::{self, SqlitePool};
-use angzarr_store_sqlite::{SqliteStore, connect};
+use angzarr_store_sqlite::{SqliteStore, SqliteTables, connect};
 use test_dir::TestDir;
 use tokio::task::JoinHandle;
+
+use crate::killed::with_shop;
 
 /// How long a wait lasts before it fails the test: never the way it passes.
 const SAFETY_NET: Duration = Duration::from_secs(20);
@@ -56,19 +56,9 @@ impl Started {
         let pool = SqlitePool::connect_with(SqliteConnectOptions::new().filename(file)).await;
         let pool = pool.expect("the same file opens");
         let mut registry = Registry::new();
-        registry
-            .with(angzarr_scheduler_shop_app::Components {
-                order: DefaultOrder::default(),
-                payment: DefaultPayment,
-                returns: DefaultReturns,
-            })
-            .and_then(|all| {
-                all.with(crate::Components {
-                    payment_deadline: crate::default_payment_deadline::DefaultPaymentDeadline,
-                })
-            })
-            .expect("registered");
-        let added = angzarr_scheduler::register(&mut registry, pool.clone()).await;
+        with_shop(&mut registry);
+        let table = SqliteTables::on(pool.clone());
+        let added = angzarr_scheduler::register(&mut registry, table).await;
         let time = TokioTime::new();
         let app = App::builder(Arc::new(store), registry, time.clone())
             .spawn_on(Arc::new(TokioSpawn::current()))
@@ -224,12 +214,21 @@ async fn what_follows_an_alarm_is_counted_anew() {
     shop.stops().await;
 }
 
-/// Why: a scheduler's stream that was deleted takes no fact any more, so an alarm
-/// of it that the list still holds can never fire. Only the scheduler's events
-/// change the list, so the row stays and the host is told why, or the target would
-/// wait for ever and nobody would know.
+/// Why: a scheduler's stream that was deleted or has ended takes no fact any more, so an alarm
+/// of it that the list still holds can never fire, and no event will come to take its
+/// row away. The host is told why, or the target would wait for ever and nobody would
+/// know; and once, for the row holds what the deletion was to remove, so it goes.
 #[tokio::test(flavor = "multi_thread")]
-async fn an_alarm_whose_scheduler_stream_is_deleted_is_reported_and_stays() {
+async fn an_alarm_whose_scheduler_stream_is_over_is_reported_once_and_goes() {
+    for (deleted, why) in [
+        (true, "ANGZARR_REASON_STREAM_PURGED"),
+        (false, "ANGZARR_REASON_STREAM_ENDED"),
+    ] {
+        reported_once_and_gone(deleted, why).await;
+    }
+}
+
+async fn reported_once_and_gone(deleted: bool, why: &str) {
     let dir = TestDir::new("angzarr-scheduler-app-hosted");
     let shop = Started::on(&dir.path().join("shop.db")).await;
     let order = order();
@@ -242,8 +241,17 @@ async fn an_alarm_whose_scheduler_stream_is_deleted_is_reported_and_stays() {
         edition: None,
     };
     let request = Uuid::from_bytes([2; 16]);
-    let removed = shop.app.purge(&schedule, 1, &request).await;
-    assert_eq!(removed.expect("deleted"), 1);
+    if deleted {
+        let removed = shop.app.purge(&schedule, 1, &request).await;
+        assert_eq!(removed.expect("deleted"), 1);
+    } else {
+        let request = EndStreamRequest {
+            stream: Some(schedule),
+            request_id: Some(request),
+            ..EndStreamRequest::default()
+        };
+        shop.app.end_stream(&request).await.expect("ended");
+    }
     shop.app.quiet().await;
     assert_eq!(shop.listed().await, Vec::<String>::new(), "it follows");
     // As a list that did not follow.
@@ -251,16 +259,12 @@ async fn an_alarm_whose_scheduler_stream_is_deleted_is_reported_and_stays() {
     sqlx::query(behind).execute(&shop.pool).await.expect("put");
 
     let clock = shop.ticking();
-    until("a report", || async {
-        !clock.reported.lock().expect("reported").is_empty()
-    })
-    .await;
+    until("the row goes", || async { shop.listed().await.is_empty() }).await;
     let reported = clock.reported.lock().expect("reported").clone();
     let [SchedulerError::NotFired { cause, .. }] = &reported[..] else {
         panic!("one alarm, once: {reported:?}");
     };
-    assert_eq!(cause.code(), "ANGZARR_REASON_STREAM_PURGED");
-    assert_eq!(shop.listed().await, [PAYMENT]);
+    assert_eq!(cause.code(), why);
     assert_eq!(shop.last(&order).await, "shop.v1.OrderPlaced");
     clock.stops().await;
     shop.stops().await;

@@ -9,6 +9,10 @@ use crate::EN_US;
 fn own() -> Vec<SchedulerError> {
     vec![
         SchedulerError::AlarmWithoutName,
+        SchedulerError::AlarmNameUnfit {
+            bytes: 6_000,
+            most: 1_024,
+        },
         SchedulerError::AlarmWithoutTarget,
         SchedulerError::NotFired {
             aggregate: "order".to_string(),
@@ -18,7 +22,7 @@ fn own() -> Vec<SchedulerError> {
         },
         SchedulerError::List {
             list: "projector-scheduler-list".to_string(),
-            ext_err_txt: "database is locked".to_string(),
+            cause: Report::of(&SchedulerError::AlarmWithoutName),
         },
     ]
 }

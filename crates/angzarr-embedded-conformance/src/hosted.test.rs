@@ -44,7 +44,7 @@ use angzarr_embedded_host::{App, AppBuilder, HostError};
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
 use angzarr_proto_transport_distributed::v1::{CatchUpBehind, StreamCatchUp};
 use angzarr_scheduler::Alarms;
-use angzarr_store_sqlite::{connect, SqliteStore};
+use angzarr_store_sqlite::{connect, SqliteStore, SqliteTables};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use sqlx::{ConnectOptions as _, Connection as _};
 use test_dir::TestDir;
@@ -275,7 +275,8 @@ pub(crate) fn runtime(workers: usize, logged: Option<&Dispatch>) -> Runtime {
 async fn schedule(registry: &mut Registry, file: &std::path::Path) -> Alarms {
     let options = SqliteConnectOptions::new().filename(file);
     let pool = sqlx::SqlitePool::connect_with(options).await;
-    let added = angzarr_scheduler::register(registry, pool.expect("the file opens")).await;
+    let tables = SqliteTables::on(pool.expect("the file opens"));
+    let added = angzarr_scheduler::register(registry, tables).await;
     added.expect("the scheduler is added")
 }
 

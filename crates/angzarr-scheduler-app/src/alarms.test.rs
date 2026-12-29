@@ -27,6 +27,7 @@ use angzarr_scheduler_shop_app::domain::{
     self as shop, Bug, Context, Payment, PaymentExpired, PaymentRecordAlarmEmits, PlaceOrder,
     RecordAlarm,
 };
+use angzarr_store_sqlite::SqliteTables;
 use angzarr_store_sqlite::sqlx::SqlitePool;
 use angzarr_store_sqlite::sqlx::sqlite::SqliteConnectOptions;
 use test_dir::TestDir;
@@ -118,7 +119,8 @@ async fn registry(dir: &TestDir, has: Has) -> Registry {
         payment_deadline: crate::default_payment_deadline::DefaultPaymentDeadline,
     })
     .expect("registered");
-    let added = angzarr_scheduler::register(r, pool.expect("the file opens")).await;
+    let tables = SqliteTables::on(pool.expect("the file opens"));
+    let added = angzarr_scheduler::register(r, tables).await;
     added.expect("the scheduler is added");
     registry
 }

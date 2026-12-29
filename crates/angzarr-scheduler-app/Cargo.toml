@@ -13,6 +13,11 @@ license = "Apache-2.0 OR BSD-3-Clause"
 publish = false
 rust-version = "1.96"
 
+# `server`: the tests on Postgres, off by default so that `just test` needs no
+# container engine; `just test-postgres` starts one and turns it on.
+[features]
+server = []
+
 [dependencies]
 angzarr-embedded = { path = "../angzarr-embedded" }
 angzarr-scheduler = { path = "../angzarr-scheduler" }
@@ -25,8 +30,10 @@ angzarr-embedded = { path = "../angzarr-embedded", features = ["purge", "test-su
 # The App over a SQLite file that holds the list too, as a host builds it.
 angzarr-embedded-host = { path = "../angzarr-embedded-host", features = ["purge"] }
 angzarr-store-sqlite = { path = "../angzarr-store-sqlite" }
+# The tests on Postgres (`server`).
+angzarr-store-postgres = { path = "../angzarr-store-postgres" }
 test-dir.workspace = true
-tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time"] }
+tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
 
 [build-dependencies]
 angzarr-build.workspace = true

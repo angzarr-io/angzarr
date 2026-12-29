@@ -1,4 +1,4 @@
-//! The clock, on a list in a real SQLite file, a time that the test moves by hand
+//! The clock, on a list in memory, a time that the test moves by hand
 //! and a scheduler that keeps what it is told and answers as the test says. The
 //! list has no projector here, so a row stays until the test takes it away: a list
 //! that is behind, for as long as a test wants it.
@@ -16,15 +16,13 @@ use angzarr_embedded::angzarr_proto_transport_distributed::v1 as distributed;
 use angzarr_embedded::coded_diagnostic::Diagnostic as _;
 use angzarr_embedded::markup::{AsyncProjector as _, ProjectionContext, Received, pack_message};
 use angzarr_embedded::v1::{CommandBook, Cover, EventMeta, ReferenceBook, fact_page};
-use angzarr_store_sqlite::sqlx::{self, SqlitePool, sqlite::SqliteConnectOptions};
 use prost::Message as _;
-use test_dir::TestDir;
 
 use super::*;
 use crate::domain::{AlarmArmed, AlarmFired};
+use crate::memory::MemoryAlarms;
 use crate::wire;
 
-const LIST: &str = "projector-scheduler-list";
 const MINUTE: Duration = Duration::from_secs(60);
 
 /// How long the clock lets the scheduler take to answer.
@@ -220,7 +218,7 @@ impl distributed::CommandHandlerCoordinatorService for Scheduler {
 
 /// A clock and what it is given.
 struct Fixture {
-    pool: SqlitePool,
+    table: MemoryAlarms,
     list: AlarmList,
     time: Arc<HandTime>,
     scheduler: Scheduler,
@@ -228,7 +226,6 @@ struct Fixture {
     pause: Option<Duration>,
     stop: StopHandle,
     stopped: Stop,
-    _dir: TestDir,
 }
 
 /// `ends`, or the test fails.
@@ -244,15 +241,12 @@ fn root(byte: u8) -> Uuid {
 impl Fixture {
     /// A list with nothing in it, and a clock not yet run, at the second `now`.
     async fn at(now: u64) -> Fixture {
-        let dir = TestDir::new("angzarr-scheduler-clock");
-        let options = SqliteConnectOptions::new().filename(dir.path().join("list.db"));
-        let pool = SqlitePool::connect_with(options.create_if_missing(true)).await;
-        let pool = pool.expect("the file opens");
-        let list = AlarmList::on(pool.clone()).await.expect("made");
+        let table = MemoryAlarms::default();
+        let list = AlarmList::on(table.clone()).await.expect("made");
         let (stop, stopped) = stop();
         let time = HandTime::at(now);
         Fixture {
-            pool,
+            table,
             list,
             scheduler: Scheduler {
                 time: time.clone(),
@@ -263,7 +257,6 @@ impl Fixture {
             pause: None,
             stop,
             stopped,
-            _dir: dir,
         }
     }
 
@@ -436,7 +429,7 @@ async fn a_jump_of_the_time_is_noticed_at_the_pause() {
 }
 
 /// Why (C-1930, SCHED-FIRE-004): one alarm that cannot be fired, its scheduler's
-/// stream deleted for instance, is no reason for another to wait. The operator is
+/// store away for instance, is no reason for another to wait. The operator is
 /// told which, and why, each time: the row stays, and nobody else would say that
 /// the target waits in vain. It is tried once in a pause, however often the list
 /// changes meanwhile, or a list that is busy would make it spin.
@@ -608,6 +601,45 @@ async fn a_row_that_stays_is_told_again_under_the_same_id() {
     assert_eq!(told[0], told[1]);
 }
 
+/// Why: a copy that stood still can put the row of an alarm back after the event that
+/// took it away, and no event comes for it any more: the clock would tell of it for
+/// ever. It is taken away once the scheduler has confirmed it twice, a pause apart,
+/// and one that the scheduler does not answer for is not.
+#[tokio::test]
+async fn a_row_that_no_event_takes_away_goes_in_the_end() {
+    let f = Fixture::at(1_000).await;
+    locked(&f.scheduler.fails).insert("settle");
+    f.set((1, 5), "pay", 900).await;
+    f.set((2, 0), "settle", 950).await;
+    f.runs();
+    for nth in 1..=3 {
+        f.look(nth).await;
+        f.time.passes(MINUTE);
+    }
+    f.look(4).await;
+    let told = f.scheduler.names();
+    let of = |name| told.iter().filter(|told| *told == name).count();
+    assert_eq!((of("pay"), of("settle")), (2, 4));
+    let left = f.list.due(Timestamp::MAX).await.expect("read");
+    let left: Vec<_> = left.iter().map(|alarm| &*alarm.alarm_id).collect();
+    assert_eq!(left, ["settle"]);
+}
+
+/// Why: the alarm can be set again between the scheduler's answer and the removal, and
+/// the row is then the new setting's.
+#[tokio::test]
+async fn a_row_that_was_set_since_it_was_read_is_left() {
+    let f = Fixture::at(1_000).await;
+    f.set((1, 5), "pay", 900).await;
+    let read = f.list.due(Timestamp::MAX).await.expect("read");
+    f.set((1, 6), "pay", 2_000).await;
+    f.list.forget(&read[0]).await.expect("asked");
+    let left = f.list.due(Timestamp::MAX).await.expect("read");
+    assert_eq!(left[0].armed_at, 6);
+    f.list.forget(&left[0]).await.expect("asked");
+    assert_eq!(f.list.due(Timestamp::MAX).await.expect("read"), []);
+}
+
 /// Why (C-1923): an alarm that was set again is another one, though its name is
 /// the same: it does not wait for the pause of the first.
 #[tokio::test]
@@ -624,21 +656,18 @@ async fn an_alarm_set_again_is_told_of_at_once() {
     assert_eq!(sequences.collect::<Vec<_>>(), expected);
 }
 
-/// Why: a list that cannot be read, its file locked for instance, fires nothing. An
+/// Why: a list that cannot be read, its database away for instance, fires nothing. An
 /// operator hears of it, the clock tries again after the pause and does not spin,
 /// and what came due meanwhile fires once it can be read.
 #[tokio::test]
 async fn a_list_that_cannot_be_read_is_reported_and_read_again() {
     let f = Fixture::at(1_000).await;
     f.set((1, 0), "pay", 900).await;
-    let rename = |from: &str, to: &str| format!("ALTER TABLE \"{from}\" RENAME TO \"{to}\"");
-    let away = sqlx::query(sqlx::AssertSqlSafe(rename(LIST, "away")));
-    away.execute(&f.pool).await.expect("renamed");
+    f.table.is_away(true);
     f.runs();
     assert_eq!(f.look(1).await.waits, MINUTE);
     assert_eq!(f.reports(), ["angzarr-scheduler-list"]);
-    let back = sqlx::query(sqlx::AssertSqlSafe(rename("away", LIST)));
-    back.execute(&f.pool).await.expect("renamed");
+    f.table.is_away(false);
     f.time.passes(MINUTE);
     f.look(2).await;
     assert_eq!(f.reports(), ["angzarr-scheduler-list"]);

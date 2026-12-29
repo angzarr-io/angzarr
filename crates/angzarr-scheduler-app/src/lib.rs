@@ -23,3 +23,12 @@ mod killed;
 #[cfg(test)]
 #[path = "../../angzarr-build-buyin-app/tests/it/killing.test.rs"]
 mod killing;
+
+// The same over Postgres: two copies at once, and one that crashed (`just
+// test-postgres`).
+#[cfg(all(test, feature = "server"))]
+#[path = "postgres.test.rs"]
+mod postgres;
+#[cfg(all(test, feature = "server"))]
+#[path = "../../angzarr-scheduler/src/server.test.rs"]
+mod server;

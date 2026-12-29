@@ -14,9 +14,10 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use angzarr_ports::{Time, TimeLimit};
+use sea_query_sqlx::SqlxValues;
 use sqlx::pool::PoolConnection;
 use sqlx::postgres::{PgConnection, PgRow};
-use sqlx::{AssertSqlSafe, Database, Postgres, SqlSafeStr};
+use sqlx::{AssertSqlSafe, Database, Postgres, SqlSafeStr, SqlStr};
 use sqlx_core::transaction::TransactionManager;
 
 use crate::store::Settings;
@@ -57,6 +58,26 @@ impl Lent {
     /// The connection, and what to wait on it with.
     pub(crate) fn asks(&mut self) -> (&mut PgConnection, &mut Patience) {
         (&mut self.conn, &mut self.patience)
+    }
+
+    /// The rows that the statement `(sql, values)` answers.
+    pub(crate) async fn rows(
+        &mut self,
+        (sql, values): (SqlStr, SqlxValues),
+    ) -> Result<Vec<PgRow>, sqlx::Error> {
+        let (conn, patience) = self.asks();
+        let mut rows = sqlx::query_with(sql, values).fetch(conn);
+        patience.rows(|cx| rows.as_mut().poll_next(cx)).await
+    }
+
+    /// The statement `(sql, values)` run: how many rows it changed.
+    pub(crate) async fn execute(
+        &mut self,
+        (sql, values): (SqlStr, SqlxValues),
+    ) -> Result<u64, sqlx::Error> {
+        let (conn, patience) = self.asks();
+        let done = sqlx::query_with(sql, values).execute(conn);
+        Ok(patience.until(done).await?.rows_affected())
     }
 
     pub(crate) async fn begin(&mut self, begin: String) -> Result<(), sqlx::Error> {

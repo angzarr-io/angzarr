@@ -15,53 +15,11 @@ use angzarr_ports::{
     SignedDuration, Slice, Start, Started, StoreError, StoredInstant as _, StreamRef, Suspended,
     Suspension, Timestamp, Uuid, Waiting, Write, Written,
 };
-use sea_query::QueryStatementWriter;
-use sqlx::{ColumnIndex, Decode, Row, Type};
 
 use crate::error::{bad_column, RowError};
 use crate::schema::Outbox;
-use crate::statements::{Built, StoredKey};
-use crate::{rows, statements, Dialect};
-
-/// A statement sea-query built, to be rendered as the database's text.
-pub trait SqlStatement: QueryStatementWriter + Send {}
-
-impl<T: QueryStatementWriter + Send> SqlStatement for T {}
-
-/// One row a statement answered: the values in its columns, by place.
-pub trait Stored: Send {
-    fn text(&self, at: usize) -> Result<String, sqlx::Error>;
-    fn bytes(&self, at: usize) -> Result<Vec<u8>, sqlx::Error>;
-    fn number(&self, at: usize) -> Result<i64, sqlx::Error>;
-    fn number_or_none(&self, at: usize) -> Result<Option<i64>, sqlx::Error>;
-    /// The name of the column at `at`.
-    fn column(&self, at: usize) -> &str;
-}
-
-impl<R> Stored for R
-where
-    R: Row + Send,
-    usize: ColumnIndex<R>,
-    for<'r> String: Decode<'r, R::Database> + Type<R::Database>,
-    for<'r> Vec<u8>: Decode<'r, R::Database> + Type<R::Database>,
-    for<'r> i64: Decode<'r, R::Database> + Type<R::Database>,
-{
-    fn text(&self, at: usize) -> Result<String, sqlx::Error> {
-        self.try_get(at)
-    }
-    fn bytes(&self, at: usize) -> Result<Vec<u8>, sqlx::Error> {
-        self.try_get(at)
-    }
-    fn number(&self, at: usize) -> Result<i64, sqlx::Error> {
-        self.try_get(at)
-    }
-    fn number_or_none(&self, at: usize) -> Result<Option<i64>, sqlx::Error> {
-        self.try_get(at)
-    }
-    fn column(&self, at: usize) -> &str {
-        sqlx::Column::name(Row::column(self, at))
-    }
-}
+use crate::statements::StoredKey;
+use crate::{rows, statements, Dialect, SqlRunner, SqlStatement, Stored};
 
 /// The value that `read` finds in `row`'s column `at`; one of a type that the
 /// store does not write there is damage, naming the column.
@@ -129,22 +87,7 @@ const UNION: usize = 256;
 /// writes decides on what it reads there, so the store sees to it that no other
 /// writer changes that until the transaction ends (SQLite's one write lock, a
 /// lock for each thing it reads under Postgres).
-pub trait Session: Send {
-    type Dialect: Dialect;
-    type Row: Stored;
-
-    /// The rows `statement` answers.
-    fn rows(
-        &mut self,
-        statement: impl SqlStatement,
-    ) -> impl Future<Output = Result<Vec<Self::Row>, StoreError>> + Send;
-
-    /// `statement` run: how many rows it changed.
-    fn execute(
-        &mut self,
-        statement: impl SqlStatement,
-    ) -> impl Future<Output = Result<u64, StoreError>> + Send;
-
+pub trait Session: SqlRunner {
     /// The store's followers learn `stream` was written to, or purged, in
     /// this transaction: the events `written`, the last at its head.
     fn touch(&mut self, stream: StreamRef<'_>, written: &[EventPage]);
@@ -161,14 +104,6 @@ pub trait Session: Send {
     /// a database that lets writers in one at a time, that is so already.
     fn alone_with_dead_letters(&mut self) -> impl Future<Output = Result<(), StoreError>> + Send {
         async { Ok(()) }
-    }
-
-    /// `insert`, as sea-query built it, run.
-    fn insert(&mut self, insert: Built) -> impl Future<Output = Result<u64, StoreError>> + Send {
-        async move {
-            let insert = insert.map_err(Self::Dialect::unbuildable)?;
-            self.execute(insert).await
-        }
     }
 
     /// The store's identity. One not sixteen bytes long is damage.

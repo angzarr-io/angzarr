@@ -12,16 +12,24 @@ rust-version = "1.96"
 # this one.
 links = "angzarr_scheduler"
 
+# `server`: the list's tests on Postgres too, off by default so that `just test`
+# needs no container engine; `just test-postgres` starts one and turns it on.
+[features]
+server = []
+
 [dependencies]
 angzarr-embedded = { path = "../angzarr-embedded" }
-# sqlx, for the list's table on the pool that the host hands in: the one that
-# the store re-exports, so a host has one sqlx.
-angzarr-store-sqlite = { path = "../angzarr-store-sqlite" }
+# What runs the list's statements in whichever database the host hands in
+# (`SqlTables`): no store and no driver.
+angzarr-store-sql = { path = "../angzarr-store-sql" }
 # io.angzarr.v1's types, as the generated wire types name them.
 angzarr-proto = { path = "../angzarr-proto" }
 prost.workspace = true
 # google.protobuf.Timestamp, which the wire types hold as prost's type.
 prost-types.workspace = true
+# The list's statements are built with it, as the stores' are, and held by futures
+# that move between threads.
+sea-query = { version = "1.0.2", features = ["thread-safe"] }
 # The clock's wait for the first of several things, and the list's word to it
 # that an alarm was set. No runtime: the clock's task is the host's.
 tokio = { version = "1", default-features = false, features = ["macros", "sync"] }
@@ -29,7 +37,9 @@ tokio = { version = "1", default-features = false, features = ["macros", "sync"]
 [dev-dependencies]
 # The kernel's test support: given, when and then on one stream in memory.
 angzarr-embedded = { path = "../angzarr-embedded", features = ["test-support"] }
-# The list's tests run on a real SQLite file, under a directory of their own.
+# The list's tests run on both databases, a SQLite file under a directory of its own.
+angzarr-store-sqlite = { path = "../angzarr-store-sqlite" }
+angzarr-store-postgres = { path = "../angzarr-store-postgres" }
 test-dir.workspace = true
 # The application of the crate's example.
 angzarr-embedded-host = { path = "../angzarr-embedded-host" }

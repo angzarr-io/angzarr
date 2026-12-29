@@ -5,21 +5,14 @@ use angzarr_embedded::angzarr_proto::{BoxFuture, CodedError, Deadline};
 use angzarr_embedded::angzarr_proto_transport_distributed::v1 as distributed;
 use angzarr_embedded::v1::{CommandBook, ComponentKind, DeleteStreamRequest, ReferenceBook};
 use angzarr_embedded::{GeneratedDescriptors as _, Misconfigured};
-use angzarr_store_sqlite::sqlx::{query_scalar, sqlite::SqlitePoolOptions};
 
 use super::*;
 use crate::descriptors::DESCRIPTORS;
+use crate::memory::MemoryAlarms;
 use crate::scheduler::Scheduler;
 
 const LIST: &str = "projector-scheduler-list";
 const DELIVERY: &str = "policy-scheduler-delivery";
-
-/// A pool on a database in memory: one connection, as each has its own.
-async fn pool() -> SqlitePool {
-    let one = SqlitePoolOptions::new().max_connections(1);
-    let opened = one.connect("sqlite::memory:").await;
-    opened.expect("a database in memory")
-}
 
 /// Why: each of the three has the name that the specification declares: Delivery's
 /// is in the id of every fact it sends, and under another a target would record an
@@ -27,7 +20,9 @@ async fn pool() -> SqlitePool {
 #[tokio::test]
 async fn the_scheduler_its_list_and_delivery_are_registered() {
     let mut registry = Registry::new();
-    register(&mut registry, pool().await).await.expect("added");
+    listed_in(&mut registry, MemoryAlarms::default())
+        .await
+        .expect("added");
     let kinds = ["scheduler", LIST, DELIVERY].map(|name| registry.kind_of(name));
     let expected = [
         ComponentKind::Aggregate,
@@ -42,15 +37,11 @@ async fn the_scheduler_its_list_and_delivery_are_registered() {
 #[tokio::test]
 async fn a_second_scheduler_is_refused() {
     let mut registry = Registry::new();
-    register(&mut registry, pool().await).await.expect("added");
-    let refused = register(&mut registry, pool().await).await;
+    listed_in(&mut registry, MemoryAlarms::default())
+        .await
+        .expect("added");
+    let refused = listed_in(&mut registry, MemoryAlarms::default()).await;
     assert_taken(refused, "scheduler");
-}
-
-/// The tables that `pool`'s database has.
-async fn tables(pool: &SqlitePool) -> i64 {
-    let counted = query_scalar("SELECT count(*) FROM sqlite_schema WHERE type = 'table'");
-    counted.fetch_one(pool).await.expect("counted")
 }
 
 /// `refused` names `taken` as the component that is registered already.
@@ -67,16 +58,17 @@ fn assert_taken(refused: Result<Alarms, SchedulerError>, taken: &str) {
 #[tokio::test]
 async fn a_try_that_failed_in_the_database_is_made_again() {
     let mut registry = Registry::new();
-    let away = pool().await;
-    away.close().await;
-    let failed = register(&mut registry, away).await;
+    let table = MemoryAlarms::default();
+    table.is_away(true);
+    let failed = listed_in(&mut registry, table.clone()).await;
     assert!(
         matches!(&failed, Err(SchedulerError::List { list, .. }) if list == LIST),
         "{failed:?}"
     );
     let kinds = ["scheduler", LIST, DELIVERY].map(|name| registry.kind_of(name));
     assert_eq!(kinds, [None; 3]);
-    let again = register(&mut registry, pool().await).await;
+    table.is_away(false);
+    let again = listed_in(&mut registry, table).await;
     assert_eq!(again.err(), None);
 }
 
@@ -85,17 +77,17 @@ async fn a_try_that_failed_in_the_database_is_made_again() {
 #[tokio::test]
 async fn a_name_that_the_application_has_already_leaves_nothing() {
     for taken in [LIST, DELIVERY] {
-        let pool = pool().await;
+        let table = MemoryAlarms::default();
         let mut registry = Registry::new();
         let mut own = DESCRIPTORS.descriptor(DELIVERY).expect("declared");
         own.name = taken.to_string();
         let policy = crate::delivery::Delivery;
         registry.policy(own, policy).expect("the application's");
 
-        let refused = register(&mut registry, pool.clone()).await;
+        let refused = listed_in(&mut registry, table.clone()).await;
         assert_taken(refused, taken);
         assert_eq!(registry.kind_of("scheduler"), None, "{taken}");
-        assert_eq!(tables(&pool).await, 0, "{taken}");
+        assert!(!table.is_made(), "{taken}");
     }
 }
 
@@ -112,11 +104,11 @@ async fn an_aggregate_that_is_taken_leaves_nothing() {
     (elsewhere.remote("scheduler", Remote::new(Elsewhere))).expect("routed");
 
     for mut registry in [here, elsewhere] {
-        let pool = pool().await;
-        let refused = register(&mut registry, pool.clone()).await;
+        let table = MemoryAlarms::default();
+        let refused = listed_in(&mut registry, table.clone()).await;
         assert_taken(refused, "scheduler");
         assert_eq!(registry.kind_of(DELIVERY), None);
-        assert_eq!(tables(&pool).await, 0);
+        assert!(!table.is_made());
     }
 }
 

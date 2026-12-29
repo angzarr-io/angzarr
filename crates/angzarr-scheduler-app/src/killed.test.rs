@@ -23,10 +23,24 @@ use angzarr_scheduler_shop_app::default_order::DefaultOrder;
 use angzarr_scheduler_shop_app::default_payment::DefaultPayment;
 use angzarr_scheduler_shop_app::default_returns::DefaultReturns;
 use angzarr_scheduler_shop_app::domain::PlaceOrder;
-use angzarr_store_sqlite::SqliteStore;
 use angzarr_store_sqlite::sqlx::{self, SqlitePool};
+use angzarr_store_sqlite::{SqliteStore, SqliteTables};
 
 use crate::killing::{Program, Tasks, Told, ends_at, options, store, told};
+
+/// The shop's components, and this crate's, given to `registry`.
+pub(crate) fn with_shop(registry: &mut Registry) {
+    let shop = angzarr_scheduler_shop_app::Components {
+        order: DefaultOrder::default(),
+        payment: DefaultPayment,
+        returns: DefaultReturns,
+    };
+    registry.with(shop).expect("registered");
+    let here = crate::Components {
+        payment_deadline: crate::default_payment_deadline::DefaultPaymentDeadline,
+    };
+    registry.with(here).expect("registered");
+}
 
 const PROGRAM: &str = "killed::the_program";
 
@@ -38,7 +52,7 @@ const DELIVERY: &str = "policy-scheduler-delivery";
 /// How long a program waits for what its clock leads to before it fails.
 const SAFETY_NET: Duration = Duration::from_secs(20);
 
-fn order() -> Cover {
+pub(crate) fn order() -> Cover {
     Cover {
         aggregate: "order".to_string(),
         root: Some(Uuid::from_bytes([1; 16])),
@@ -47,7 +61,7 @@ fn order() -> Cover {
 }
 
 /// The stream of the order's alarms.
-fn schedule() -> Cover {
+pub(crate) fn schedule() -> Cover {
     Cover {
         aggregate: "scheduler".to_string(),
         root: Some(scheduler_of(&order()).uuid().clone()),
@@ -77,19 +91,9 @@ impl Started {
         let pool = SqlitePool::connect_with(options(file)).await;
         let pool = pool.expect("the same file opens");
         let mut registry = Registry::new();
-        registry
-            .with(angzarr_scheduler_shop_app::Components {
-                order: DefaultOrder::default(),
-                payment: DefaultPayment,
-                returns: DefaultReturns,
-            })
-            .and_then(|all| {
-                all.with(crate::Components {
-                    payment_deadline: crate::default_payment_deadline::DefaultPaymentDeadline,
-                })
-            })
-            .expect("registered");
-        let added = angzarr_scheduler::register(&mut registry, pool.clone()).await;
+        with_shop(&mut registry);
+        let table = SqliteTables::on(pool.clone());
+        let added = angzarr_scheduler::register(&mut registry, table).await;
         let app = App::builder(Arc::clone(&store), registry, TokioTime::new())
             .spawn_on(Arc::new(tasks.clone()))
             .start()

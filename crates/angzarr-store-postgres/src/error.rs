@@ -316,6 +316,16 @@ pub(crate) fn unavailable(error: impl Driven) -> StoreError {
     failed(class, &error.cause())
 }
 
+/// [`unavailable`], of a table that is no store's: one that is not there says nothing
+/// of a release's format.
+pub(crate) fn untabled(error: sqlx::Error) -> StoreError {
+    let cause = error.cause();
+    match unavailable(error) {
+        StoreError::FormatChanged => failed(Class::Unwritable, &cause),
+        other => other,
+    }
+}
+
 /// No connection to be had from the host's pool: `error`. One that timed out
 /// although the pool may still open more (`more`) never reached the server,
 /// which is away; one that timed out with all of them in use is contention.

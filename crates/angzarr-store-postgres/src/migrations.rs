@@ -48,7 +48,7 @@ type LedgerRow = (i64, String, i64, bool, Vec<u8>, i64);
 /// The ledger, `_sqlx_migrations`, whole and in version order: empty when
 /// sqlx has made none. A read.
 pub(crate) async fn ledger(conn: &mut PgConnection) -> Result<Vec<AppliedMigration>, StoreError> {
-    let (sql, values) = statements::postgres(&statements::ledger_made());
+    let (sql, values) = statements::postgres(&statements::made(SqlxMigrations::Table.to_string()));
     let made = sqlx::query_with(sql, values)
         .fetch_optional(&mut *conn)
         .await

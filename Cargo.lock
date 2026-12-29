@@ -650,7 +650,7 @@ dependencies = [
 [[package]]
 name = "angzarr-project"
 version = "0.1.0"
-source = "git+https://github.com/angzarr-io/angzarr-project?rev=f1714df7e0ac86d103b5dfce18eb5a4503de49f1#f1714df7e0ac86d103b5dfce18eb5a4503de49f1"
+source = "git+https://github.com/angzarr-io/angzarr-project?rev=8840828c8467fef19801cf9cba8560e45b2b7668#8840828c8467fef19801cf9cba8560e45b2b7668"
 
 [[package]]
 name = "angzarr-proto"
@@ -793,10 +793,13 @@ dependencies = [
  "angzarr-embedded-host",
  "angzarr-project",
  "angzarr-proto",
+ "angzarr-store-postgres",
+ "angzarr-store-sql",
  "angzarr-store-sqlite",
  "coded-diagnostic",
  "prost",
  "prost-types",
+ "sea-query",
  "test-dir",
  "tokio",
 ]
@@ -810,6 +813,7 @@ dependencies = [
  "angzarr-embedded-host",
  "angzarr-scheduler",
  "angzarr-scheduler-shop-app",
+ "angzarr-store-postgres",
  "angzarr-store-sqlite",
  "test-dir",
  "tokio",

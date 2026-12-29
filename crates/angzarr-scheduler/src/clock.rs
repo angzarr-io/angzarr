@@ -1,8 +1,8 @@
 //! The clock: what tells the scheduler that an alarm is due.
 //!
 //! It is an ordinary client of the scheduler, on a task and a time that the host
-//! gives. It reads the list alone, never a stream, and writes to nothing: a row
-//! goes by the scheduler's own events.
+//! gives. It reads the list alone, never a stream. A row goes by the scheduler's own
+//! events, and what the clock takes away itself is only a row that no event will.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
@@ -10,15 +10,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use angzarr_embedded::angzarr_bus::Stop;
-use angzarr_embedded::coded_diagnostic::Report;
+use angzarr_embedded::coded_diagnostic::{Diagnostic as _, Report};
 use angzarr_embedded::markup::AggregateRoot as _;
-use angzarr_embedded::v1::{Sequence, Uuid};
+use angzarr_embedded::v1::{AngzarrReason, Sequence, Uuid};
 use angzarr_embedded::{SendOptions, Time, TimeLimit, Timestamp};
 use tokio::sync::watch;
 
 use crate::SchedulerError;
 use crate::domain::SchedulerAggregateClient;
-use crate::list::{AlarmList, DueAlarm};
+use crate::list::AlarmList;
+use crate::table::SetAlarm;
 
 /// The longest wait between two looks, unless the host says otherwise.
 const PAUSE: Duration = Duration::from_secs(60);
@@ -72,7 +73,16 @@ impl Clock {
     /// minute, unless said. It is how late a time that was changed, a computer that
     /// slept or an alarm that another process set can be noticed, and how long after
     /// its answer, or after it was given up, an alarm that did not fire is tried
-    /// again. A pause of less than ten seconds is also how long the scheduler has to
+    /// again.
+    ///
+    /// A database that does not answer adds to that. Each look asks the list twice, and
+    /// each time may wait for one of the pool's connections and then for the answer, for
+    /// as long as the host has set for both (Postgres: `PostgresTables::with_settings`,
+    /// a minute unless said; SQLite: the pool's `busy_timeout`). So with a silent server
+    /// an alarm can be told of that much later than the pause. It is neither lost nor
+    /// told of early.
+    ///
+    /// A pause of less than ten seconds is also how long the scheduler has to
     /// answer about one alarm.
     ///
     /// A pause of zero is no clock to run: it never rests, and it gives up every
@@ -91,7 +101,14 @@ impl Clock {
     /// `report` is told, each time it happens, of the list that could not be read
     /// and of each alarm that is due and that the scheduler did not confirm. Such an
     /// alarm stays in the list and is told of again after a pause, for as long as its
-    /// row is there: only the scheduler's events take it away.
+    /// row is there.
+    ///
+    /// What the scheduler confirmed has fired, or is not set any more, and the
+    /// scheduler's events take its row away. A row that is still there a pause later is
+    /// confirmed once more and then taken away here: a copy of the application that
+    /// stood still may have put it back after those events, and none would come for it.
+    /// So may one of a scheduler's stream that was deleted or has ended, which confirms
+    /// nothing: it is reported once and taken away.
     ///
     /// The alarms are told of one at a time, so one that the scheduler does not
     /// answer about holds up the others until it is given up, after ten seconds, or
@@ -154,11 +171,11 @@ impl Clock {
     /// others wait for the next look, which finds what was set or came due meanwhile.
     async fn tell_again(
         &mut self,
-        told: Vec<DueAlarm>,
+        told: Vec<SetAlarm>,
         report: &mut (impl FnMut(&SchedulerError) + Send),
     ) {
         let begun = self.time.steady();
-        let until = |alarm: DueAlarm| Some((*self.told.get(&setting(&alarm))?, alarm));
+        let until = |alarm: SetAlarm| Some((*self.told.get(&setting(&alarm))?, alarm));
         let mut rested: Vec<_> = told.into_iter().filter_map(until).collect();
         rested.retain(|(until, _)| *until <= begun);
         rested.sort_by_key(|(until, _)| *until);
@@ -186,19 +203,27 @@ impl Clock {
         first.map_or(self.pause, |first| first.min(self.pause))
     }
 
-    /// Tells the scheduler that `alarm` is due, and `report` if it did not confirm it.
-    /// It rests for a pause from the answer on: then it failed, or its row waits for
+    /// Tells the scheduler that `alarm` is due, and `report` if it did not confirm it. The
+    /// row goes that is still there after an earlier word, or whose stream is over. The
+    /// alarm rests for a pause from the answer on: then it failed, or its row waits for
     /// the list to follow.
-    async fn tell(&mut self, alarm: DueAlarm, report: &mut (impl FnMut(&SchedulerError) + Send)) {
+    async fn tell(&mut self, alarm: SetAlarm, report: &mut (impl FnMut(&SchedulerError) + Send)) {
         let setting = setting(&alarm);
-        if let Err(error) = self.confirmed(alarm).await {
+        let gone = match self.confirmed(alarm.clone()).await {
+            Ok(()) => self.told.contains_key(&setting),
+            Err(error) => {
+                report(&error);
+                is_over(&error)
+            }
+        };
+        if gone && let Err(error) = self.list.forget(&alarm).await {
             report(&error);
         }
         let until = self.time.steady().saturating_add(self.pause);
         self.told.insert(setting, until);
     }
 
-    async fn confirmed(&self, alarm: DueAlarm) -> Result<(), SchedulerError> {
+    async fn confirmed(&self, alarm: SetAlarm) -> Result<(), SchedulerError> {
         let due = (self.scheduler.record_alarm_due(alarm.scheduler))
             .alarm_id(alarm.alarm_id.clone())
             .armed_at_sequence(Sequence::at(alarm.armed_at));
@@ -218,7 +243,15 @@ impl Clock {
     }
 }
 
-fn setting(alarm: &DueAlarm) -> Setting {
+/// Whether the scheduler did not confirm an alarm because its stream was deleted or has
+/// ended: it takes no word of it any more, and no event will take its row away.
+fn is_over(error: &SchedulerError) -> bool {
+    let over = [AngzarrReason::StreamPurged, AngzarrReason::StreamEnded];
+    let over = over.map(|reason| reason.as_str_name());
+    matches!(error, SchedulerError::NotFired { cause, .. } if over.contains(&cause.code()))
+}
+
+fn setting(alarm: &SetAlarm) -> Setting {
     (alarm.scheduler.uuid().value.to_vec(), alarm.armed_at)
 }
 

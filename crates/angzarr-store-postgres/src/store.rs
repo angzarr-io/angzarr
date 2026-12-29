@@ -41,7 +41,7 @@ use angzarr_ports::{
     Slice, SnapshotStore, Start, StoreError, StreamRef, Suspended, Suspension, Time, Timestamp,
     Touched, Uuid, Write, Written,
 };
-use angzarr_store_sql::{Dialect, Listed, Session, SqlStatement};
+use angzarr_store_sql::{Dialect, Listed, Session, SqlRunner, SqlStatement};
 use sea_query::{Cond, Condition, Expr, SimpleExpr};
 use sqlx::postgres::{PgPool, PgRow};
 use sqlx::Row;
@@ -215,6 +215,16 @@ pub(crate) fn begin_migrating() -> String {
     format!("{WRITE}; {}", idle_for(IDLE_TIMEOUT))
 }
 
+/// The `BEGIN` of a write, each of its waits for a lock bounded, and how long it may
+/// leave the server waiting.
+pub(crate) fn begin_write(settings: &Settings) -> String {
+    format!(
+        "{WRITE}; SET LOCAL lock_timeout = {}; {}",
+        millis(settings.lock_timeout),
+        idle_for(settings.idle_timeout),
+    )
+}
+
 fn idle_for(limit: SignedDuration) -> String {
     let limit = millis(limit);
     format!("SET LOCAL idle_in_transaction_session_timeout = {limit}")
@@ -264,6 +274,11 @@ impl Locks {
     /// The whole store's.
     pub(crate) fn whole() -> Locks {
         Locks::on(Locks::FORMAT, true)
+    }
+
+    /// Of whoever makes a table that is no store's ([`PostgresTables`](crate::PostgresTables)).
+    pub(crate) fn tables() -> Locks {
+        Locks::on("angzarr tables", true)
     }
 
     fn and(mut self, name: &str, alone: bool) -> Locks {
@@ -426,7 +441,7 @@ impl Conn {
         body: impl AsyncFnOnce(&mut Within<'_>) -> Result<T, StoreError>,
         tell: impl FnOnce(Vec<Touched>) + Send + 'static,
     ) -> Result<T, StoreError> {
-        let mut ex = self.begin(self.begin_write()).await?;
+        let mut ex = self.begin(begin_write(&self.settings)).await?;
         let done = async {
             ex.count();
             locked(&mut ex.conn, locks).await?;
@@ -455,16 +470,6 @@ impl Conn {
         };
         let ended = sqlx_core::rt::spawn(committing).await;
         ended.map(|()| done).map_err(unavailable)
-    }
-
-    /// The `BEGIN` of a write, each of its waits for a lock bounded, and how long
-    /// it may leave the server waiting.
-    fn begin_write(&self) -> String {
-        format!(
-            "{WRITE}; SET LOCAL lock_timeout = {}; {}",
-            millis(self.settings.lock_timeout),
-            idle_for(self.settings.idle_timeout),
-        )
     }
 
     /// Refused where a newer release has brought the store to its own format:
@@ -502,16 +507,13 @@ impl Exec<'_> {
 
     /// The rows `statement` answers, or why the server answers none.
     async fn asked(&mut self, statement: impl SqlStatement) -> Result<Vec<PgRow>, sqlx::Error> {
-        let (sql, values) = statements::postgres(&statement);
+        let statement = statements::postgres(&statement);
         self.count();
-        let (conn, patience) = self.conn.asks();
-        let mut rows = sqlx::query_with(sql, values).fetch(conn);
-        patience.rows(|cx| rows.as_mut().poll_next(cx)).await
+        self.conn.rows(statement).await
     }
 }
 
-/// What the SQL stores do on a connection, Postgres's part.
-impl Session for Exec<'_> {
+impl SqlRunner for Exec<'_> {
     type Dialect = PostgresDialect;
     type Row = PgRow;
 
@@ -520,15 +522,14 @@ impl Session for Exec<'_> {
     }
 
     async fn execute(&mut self, statement: impl SqlStatement) -> Result<u64, StoreError> {
-        let (sql, values) = statements::postgres(&statement);
+        let statement = statements::postgres(&statement);
         self.count();
-        let (conn, patience) = self.conn.asks();
-        let done = (patience.until(sqlx::query_with(sql, values).execute(conn)))
-            .await
-            .map_err(unavailable)?;
-        Ok(done.rows_affected())
+        self.conn.execute(statement).await.map_err(unavailable)
     }
+}
 
+/// What the SQL stores do on a connection, Postgres's part.
+impl Session for Exec<'_> {
     fn touch(&mut self, stream: StreamRef<'_>, written: &[EventPage]) {
         self.touched
             .push(Touched::wrote(stream.to_cover(), written));

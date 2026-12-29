@@ -19,4 +19,5 @@ mod outbox;
 mod races;
 mod server;
 mod silence;
+mod tables;
 mod underfoot;

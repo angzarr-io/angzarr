@@ -222,7 +222,11 @@ fn an_alarm_without_its_name_or_target_is_its_senders_failure() {
         }),
         ..order()
     };
-    for target in [no_aggregate, no_root, short_root] {
+    let nul_aggregate = Cover {
+        aggregate: "or\0der".to_string(),
+        ..order()
+    };
+    for target in [no_aggregate, nul_aggregate, no_root, short_root] {
         let lost = ArmAlarm {
             target,
             ..arm(PAYMENT, 900)
@@ -230,6 +234,26 @@ fn an_alarm_without_its_name_or_target_is_its_senders_failure() {
         assert!(failed(&mut on, lost).contains(homeless));
     }
     assert_eq!(on.pages(), []);
+}
+
+/// Why: the list keeps the name in a key of its table. Postgres takes neither a NUL nor
+/// a very long one, and the row that it refuses keeps every later alarm of the same
+/// target out of the list too. So it fails for its sender, on every database alike. The
+/// cancel of such a name finds nothing set, as any other would.
+#[test]
+fn an_alarm_whose_name_a_database_cannot_keep_is_its_senders_failure() {
+    let mut on = scheduler();
+    let longest = "n".repeat(LONGEST_NAME);
+    for name in ["pay\0ment", &format!("{longest}n")] {
+        let unfit = failed(&mut on, arm(name, 900));
+        assert!(
+            unfit.contains("angzarr-scheduler-alarm-name-unfit"),
+            "{unfit}"
+        );
+        assert_eq!(on.when(cancel(name)).events(), []);
+    }
+    assert_eq!(on.pages(), []);
+    assert_eq!(on.when(arm(&longest, 900)).events(), [armed(&longest, 900)]);
 }
 
 /// Why (SCHED-FIRE-001, C-1069): the list sorts an instant by its seconds, then its
