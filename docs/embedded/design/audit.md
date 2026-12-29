@@ -190,7 +190,8 @@ What may pass is tried three times in all, 100 ms and then 200 ms apart, each wa
 moved by up to a fifth at random (`OnRetryable`). Trying again is always safe: it
 begins at the lookup. Then it is given up. A caller is answered with the last
 failure, and nothing of its message is kept. For an event handler the event is the
-dead letter, and its position stays before it.
+dead letter, and its position stays before it. After a message to a stream that is over it
+moves on ([Bus, *When it fails*](../../intent/bus/bus-design.md#when-it-fails)).
 
 Logic that runs too long is given up as well: 30 seconds in an application
 (`AppBuilder::logic_within`), no limit in a kernel that is given none.

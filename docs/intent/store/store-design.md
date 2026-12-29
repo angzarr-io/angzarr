@@ -24,7 +24,7 @@ rules are in the feature files, as `@STORE-...`. What `[proposed]`, `[open]`, `[
 | **Newest [snapshot](../../prior-art.md#snapshot)** | each stream whose aggregate declares a state | a newer one, or a shred of a subject with a value in it |
 | **Position** | each handler and stream | replaced; it outlasts its stream |
 | **[Outbox](../../prior-art.md#transactional-outbox)** | each event and each that has to hear of it, a handler or the broker *(planned)*: only which event, who, and when the event was recorded | that handler has handled it or has it as a dead letter, or the broker has it ([Bus](../bus/bus-design.md#the-outbox)); or the stream is deleted |
-| **Dead letters**, the bus's DLQ | each event that a handler failed on | it is handled, or its stream is deleted |
+| **Dead letters**, the bus's DLQ | each event that a handler failed on | it is handled, an operator throws it out, or its stream is deleted |
 | **Sensitive values**, encrypted, and an index of where each subject's are *(planned)* | whatever holds one | what holds them goes; an event's also by a shred, while its index entry stays |
 | **Suspensions** | what an operator set, and the bus's own | an operator changes it |
 
@@ -49,7 +49,7 @@ Only a snapshot may be missing, since it merely saves reading: the rest is then 
 |---|---|
 | An aggregate decides | Its events, an entry in the outbox for each event and each that has to hear of it, their sensitive values and index entries *(planned)*, and a snapshot if one is due |
 | A policy, projector or reactor has handled an event | Its position. The event's dead letter goes, if there was one, and its own entries in the outbox up to that position |
-| A handler has failed on an event for good | The dead letter, with the event in it. The position stays before the event, and its own entry in the outbox for that event goes |
+| A handler has failed on an event for good | The dead letter, with the event in it. The position stays before the event, and its own entry in the outbox for that event goes. If only messages to streams that are over failed, the position moves past the event |
 | The broker has taken an event *(planned)* | That event's entry for the broker goes |
 | A handler is about to send a message with a sensitive value *(planned)* | The value. It goes in the write that moves the position past the event that caused the message |
 
@@ -166,6 +166,7 @@ is already deleted is answered as deleted, in every build. A shred removes no ev
 **What goes, in one write**, whether the stream has ended or not:
 - its events, with all their entries in the outbox, and its snapshot;
 - the dead letters about its events, which hold those events;
+- its state, where the program keeps states in memory. Another copy of the program is told by nobody: there the state goes when something meets the delete;
 - the sensitive values of all these, with their index entries, and those of messages that its events caused and that were sent directly *(planned)*.
 
 Where there is no stream, nothing is deleted, no mark is left, and the answer says so: a
@@ -200,7 +201,7 @@ broker still keeps, in its DLQ too, and dead letters that a monitoring tool took
 
 ## Relies on
 - **Aggregates**: *Repeats and conflicts* (AGG-SEQ-002), *State, snapshots and old events* (AGG-STATE-002), *Ended and deleted streams* (AGG-DELETE-001).
-- **The bus**: *The DLQ* (BUS-STUCK-002, -003) for dead letters, *Stops and crashes* and *The outbox* (BUS-RUN-005), *A handler asked again* (BUS-ORDER-003), *When something is away* (BUS-AWAY-001).
+- **The bus**: *The DLQ* (BUS-STUCK-002, -003, -008) for dead letters, *Stops and crashes* and *The outbox* (BUS-RUN-005), *A handler asked again* (BUS-ORDER-003), *When something is away* (BUS-AWAY-001).
 - **Handlers**: *Deletes, ends and shreds* (HANDLER-DELETE-001), which clears records in another store.
 - **Management**: *Looking*, for the look before a delete.
 - **Sealing**: *Where a value is* (SEAL-VALUE-003), *The shred* (SEAL-REMAINS-001).

@@ -102,8 +102,8 @@ instant fires at the next look: refusing it would lose the deadline whenever a p
 is set again after it fired is new, and fires again, even for the same instant; the comparison makes that
 harmless.
 
-**When the target is over**, ended or deleted, nobody has to cancel its alarms: the late fact is logged and passed over
-(the bus). The scheduler's own stream for that target stays, with the target's id in it, until someone deletes it.
+**When the target is over**, ended or deleted, nobody has to cancel its alarms: the late fact leaves a dead letter, with an alert, and the delivery goes on
+(Bus). The scheduler's own stream for that target stays, with the target's id in it, until someone deletes it.
 
 **When the target does not take alarms**, because its aggregate was retired or never declared `RecordAlarm`, there is an alert,
 and the alarm is passed over (Handlers). Otherwise a few such targets would stop the delivery for all. The cost: an author who
