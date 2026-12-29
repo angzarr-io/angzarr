@@ -21,8 +21,9 @@ use crate::tests::policy::internal;
 use crate::tests::projecting::{run_inline, Pace};
 use crate::tests::world::Coordinator;
 
-/// How often a handler is tried whose failure may pass.
-const TRIES: u32 = 1;
+/// How often a handler is tried whose failure may pass: once more than for a call that its
+/// process still took as it ended.
+const TRIES: u32 = 2;
 /// How long the business logic takes, and how long the store does.
 const DECIDES: Duration = Duration::from_secs(3);
 const WRITES: Duration = Duration::from_secs(2);
@@ -317,7 +318,9 @@ fn nothing_is_away(w: &Coordinator) {
     assert_eq!(holding(w), [""; 0]);
 }
 
-/// How each try of `handler` at order "order-1"'s event ended, once one did.
+/// How each try of `handler` at order "order-1"'s event ended, once one did. One that its
+/// process still took, and that broke off with it, tells nothing of business logic that
+/// cannot be reached: the next one does.
 fn until_tried(w: &Coordinator, handler: &str) -> Vec<(String, Option<String>)> {
     let mut tries = Vec::new();
     until("a try ends", || {
@@ -332,7 +335,9 @@ fn until_tried(w: &Coordinator, handler: &str) -> Vec<(String, Option<String>)> 
             _ => None,
         });
         // One before it was there at all.
-        tries = of.filter(|(outcome, _)| outcome != "handled").collect();
+        let of = of.filter(|(outcome, _)| outcome != "handled");
+        let broke_off = |why: &Option<String>| why.as_deref() == Some(causes::BROKEN_OFF);
+        tries = of.filter(|(_, why)| !broke_off(why)).collect();
         !tries.is_empty()
     });
     tries
