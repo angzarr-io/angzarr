@@ -39,7 +39,9 @@ pub(super) trait Waits: MaybeSend + MaybeSync + 'static {
     ) -> BoxFuture<'a, Result<Vec<(Cover, u64)>, StoreError>>;
 
     /// Once there is a use in taking up further streams: whoever has them has to have what
-    /// each of them needs.
+    /// each of them needs. The start waits for it only while it has no stream in hand
+    /// ([`Opener::takes_more`]), so what ends the wait must be found out by a turn that the
+    /// start does not give.
     fn there(&self) -> BoxFuture<'_, ()> {
         Box::pin(std::future::ready(()))
     }
@@ -121,8 +123,7 @@ where
         let mut all_named = false;
         loop {
             let room = STREAMS - in_hand.len();
-            if !all_named && room > 0 {
-                self.waits.there().await;
+            if !all_named && room > 0 && self.takes_more(in_hand.is_empty()).await {
                 let page = self.page(after.as_ref(), room).await;
                 after = page.last().and_then(|(last, _)| last.try_into().ok());
                 all_named = page.len() < room || after.is_none();
@@ -133,6 +134,20 @@ where
             }
             in_hand = self.round(in_hand).await?;
         }
+    }
+
+    /// Whether further streams are taken up now. With `nothing` in hand it waits until they
+    /// are. A stream in hand has more to do and no turn but the one that the start gives it,
+    /// so it may be the only one that can find out that there is a use again: it has its
+    /// round first.
+    async fn takes_more(&self, nothing: bool) -> bool {
+        let mut there = self.waits.there();
+        poll_fn(|cx| match there.as_mut().poll(cx) {
+            Poll::Ready(()) => Poll::Ready(true),
+            Poll::Pending if nothing => Poll::Pending,
+            Poll::Pending => Poll::Ready(false),
+        })
+        .await
     }
 
     async fn round(&self, streams: Vec<(Cover, u64)>) -> Option<Vec<(Cover, u64)>> {

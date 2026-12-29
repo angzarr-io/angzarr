@@ -5,7 +5,7 @@
 //! their saves, so that they are not read, and whether the store has to be asked which
 //! events wait. A stream on which nothing waits leaves nothing here.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -44,6 +44,8 @@ pub(super) struct Sent {
     pub(super) taken: Vec<u64>,
     /// The first that was refused.
     pub(super) refused: Option<Refused>,
+    /// The broker was to have one of them.
+    pub(super) tried: bool,
 }
 
 /// Where a turn left its stream.
@@ -104,8 +106,12 @@ pub(super) struct Mail {
     streams: HashMap<StreamKey, Waits>,
     /// The bytes of the pages kept.
     kept: usize,
-    /// The broker could not be reached for the last event that it was to have.
-    away: bool,
+    /// The streams whose last turn that tried the broker found it away, none of any stream
+    /// having found it there since. **Each has a turn to come that nothing else has to happen
+    /// for**: its next sweep after the pause, or, while it has more to send, the turn that
+    /// whoever takes it up gives it. That turn tries the broker, or takes the stream out of
+    /// here ([`Mail::end`]). So whoever waits for the broker to be there is told in the end.
+    away: HashSet<StreamKey>,
 }
 
 impl Mail {
@@ -237,10 +243,13 @@ impl Mail {
         self.waits(stream).lacks |= !kept;
     }
 
-    /// The broker was to have an event: whether it could not be reached. One that it refuses
-    /// says that it is there.
-    pub(super) fn found(&mut self, is_away: bool) {
-        self.away = is_away;
+    /// The broker was to have an event of `stream`: whether it could not be reached. One that
+    /// it refuses says that it is there.
+    pub(super) fn found(&mut self, stream: &StreamKey, is_away: bool) {
+        match is_away {
+            true => drop(self.away.insert(stream.clone())),
+            false => self.away.clear(),
+        }
     }
 
     /// The entries of `taken` are gone.
@@ -254,7 +263,10 @@ impl Mail {
 
     /// The turn on `stream` that had `page` is over, and came to `sent`.
     pub(super) fn end(&mut self, stream: &StreamKey, page: &Page, sent: Sent) -> Left {
-        let nothing = sent.taken.is_empty() && sent.refused.is_some() && self.away;
+        if !sent.tried {
+            self.away.remove(stream);
+        }
+        let nothing = sent.taken.is_empty() && self.away.contains(stream);
         let waits = self.waits(stream);
         waits.refused = waits.refused.take().or(sent.refused);
         match page.events.last() {
@@ -310,7 +322,7 @@ impl Mail {
 
     /// Whether the broker is away, as far as anybody knows here.
     pub(super) fn is_away(&self) -> bool {
-        self.away && !self.streams.is_empty()
+        !self.away.is_empty()
     }
 
     fn waits(&mut self, stream: &StreamKey) -> &mut Waits {

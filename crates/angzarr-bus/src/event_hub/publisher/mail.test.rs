@@ -20,7 +20,7 @@ fn sized(sequence: u64, bytes: usize) -> EventPage {
 fn taken(taken: &[u64]) -> Sent {
     Sent {
         taken: taken.to_vec(),
-        refused: None,
+        ..Sent::default()
     }
 }
 

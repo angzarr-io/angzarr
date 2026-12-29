@@ -420,6 +420,29 @@ fn a_start_takes_up_no_further_streams_until_the_broker_is_back() {
     assert_eq!(locked(&world.broker.0).taken.len(), 600);
 }
 
+/// Why (race review D9): a stream that has more to send has its next turn from the start alone. A
+/// start that waited for the broker with such a one in hand, in an outage of one send, would
+/// wait for what only it could find out, for ever.
+#[test]
+fn an_outage_of_one_send_holds_no_start() {
+    let world = World::new();
+    let backlog = |n| if n == 255 { 100 } else { 1 };
+    for n in 0..300 {
+        drop(saved_on(&world.store, &one_of_many(n), backlog(n), None));
+    }
+    // The last of the first page is away, after those before it on its stream.
+    world
+        .broker
+        .away_for((1..=255 + 64).map(|at| at == 255 + 64));
+    let mut copy = world.copy();
+    copy.run();
+    world.pass(2 * SECOND, [&mut copy]);
+    assert_eq!(locked(&world.broker.0).taken.len(), 299 + 100);
+    let quiet = copy.pool.spawn_watched(copy.publisher.quiet());
+    copy.run();
+    assert!(quiet.take().is_some(), "the start is over");
+}
+
 /// Why (C-2473): the broker has the event, and the store did not take the removal. The event is
 /// sent again: a repeat, which receivers drop, never a loss.
 #[test]
@@ -769,6 +792,41 @@ fn an_event_that_the_broker_refuses_for_good_turns_no_look_off() {
     }
     assert_eq!(world.broker.taken_of(1), [0]);
     assert_eq!(world.waiting(2), [1]);
+}
+
+/// Why (race review D11): that a broker is away is known of a stream that could not send, and only
+/// that one's next try finds out more. Once another copy has sent what waited there, nobody
+/// here knows: kept on for the sake of another stream, which has nothing that can be sent, it
+/// would turn the look off for as long as that one waits.
+#[test]
+fn an_outage_is_over_with_the_last_stream_that_met_it() {
+    let world = World::new();
+    let mut copy = world.copy();
+    copy.run();
+    world.store.hollow(true);
+    world.left(2, 1);
+    copy.publisher.told(Touched::at(ledger(2), 1));
+    world.broker.away(true);
+    world.commit(&copy, 1, 1);
+    copy.run();
+    world.broker.away(false);
+    let gone = |root| {
+        let stream = key(root);
+        let write = Write {
+            taken: &[(stream.at(), 0..1)],
+            ..Write::by(COMPONENT)
+        };
+        now(world.store.inner().write(write)).expect("removed");
+    };
+    // Another copy has sent it.
+    gone(1);
+    world.pass(SECOND, [&mut copy]);
+    world.left(3, 2);
+    gone(3);
+    for _ in 0..2 {
+        world.pass(LOOK, [&mut copy]);
+    }
+    assert!(copy.held().contains(&(Some(1), 1)), "it was taken up");
 }
 
 /// The `n`th of many ledgers, by the store's order.

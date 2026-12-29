@@ -9,7 +9,8 @@
 //! sweep after a pause, is left alone. They are taken in random order, for two copies that went
 //! through them in the same would send the same events side by side. While the broker is away
 //! nothing is looked for, and what was seen is forgotten: once it is back, whoever waited for it
-//! goes first. Away it is only while it cannot be reached: one that refuses an event is there.
+//! goes first. Away it is only while it cannot be reached, and a stream here still waits for it:
+//! one that refuses an event is there.
 
 use std::collections::HashMap;
 use std::convert::Infallible;

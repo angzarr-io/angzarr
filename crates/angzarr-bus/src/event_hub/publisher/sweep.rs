@@ -154,7 +154,7 @@ where
         let published = pin!(self.publishing.to.publish(stream.cover(), pages));
         let refused = brought(trace, published).await.err();
         let is_away = refused.as_ref().is_some_and(PublishFailure::is_away);
-        self.mail().found(is_away);
+        self.mail().found(stream, is_away);
         refused.map(|refused| (self.publishing.coded)(&refused))
     }
 
@@ -165,6 +165,7 @@ where
             let due = self.mail().due(stream, *event, read.pages.get(event));
             let (page, refused) = match due {
                 Some((page, trace)) => {
+                    sent.tried = true;
                     let refused = self.refusal(stream, &page, trace).await;
                     (Some(page), refused)
                 }
@@ -284,8 +285,9 @@ where
         Box::pin(store.open_streams(&self.name, after, limit))
     }
 
-    /// Once the broker is not away. The streams that are held try it again, so this ends
-    /// with the first of them that it takes something of, or that has nothing left.
+    /// Once the broker is not away. Each stream that found it away has a turn to come, after
+    /// its pause, so this ends with the first of them that finds it there, or with the last
+    /// that has nothing left. The start has none of them in hand by then.
     fn there(&self) -> BoxFuture<'_, ()> {
         Box::pin(poll_fn(|cx| {
             *self.starting() = Some(cx.waker().clone());
