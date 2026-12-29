@@ -531,6 +531,91 @@ async fn a_new_event_on_a_stream_that_waited_itself_waits_no_longer() {
     }
 }
 
+/// G1 of the race review (BUS-RUN-006). Why: the stream of a client's new event may have
+/// several events waiting, which come first. Each of them has at most 256 of the others
+/// before it, and so has the new one: a stream that lost its place at each turn would wait
+/// for the whole outage.
+#[tokio::test(start_paused = true)]
+async fn each_event_before_a_new_one_on_its_stream_waits_behind_no_more_than_256() {
+    let summary = Summary::held();
+    let world = summed_by(&[&summary]);
+    let waits = waiting(5_000);
+    let one = &waits[200];
+    for stream in &waits {
+        let count = if stream == one { 4 } else { 1 };
+        left(&world, stream, count, &[PROJECTOR]).await;
+    }
+    let handlers = world.running().await;
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    left(&world, one, 1, &[PROJECTOR]).await;
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    summary.goes_on();
+    handlers.quiet().await;
+
+    assert_eq!(summary.of(one), [0, 1, 2, 3, 4]);
+    let handed = summary.handed();
+    let others: Vec<usize> = handed
+        .split(|(stream, _)| stream == one)
+        .map(<[_]>::len)
+        .collect();
+    let (_, before_each) = others.split_last().expect("some");
+    assert!(before_each.iter().all(|n| *n <= AHEAD), "{others:?}");
+}
+
+/// G2 of the race review (BUS-RUN-006). Why: a call on one of the start's streams may hang
+/// for as long as its limit, or for ever if the host set none. A client's new event on
+/// another of them must no more wait for that than one on a stream that nothing waits on.
+#[tokio::test(start_paused = true)]
+async fn a_new_event_waits_for_no_hanging_call_of_another_stream() {
+    let hangs = Summary::named(PROJECTOR, 0, true);
+    let world = summed_by(&[&hangs]);
+    let waits = waiting(300);
+    for stream in &waits {
+        left(&world, stream, 1, &[PROJECTOR]).await;
+    }
+    let handlers = world.running().await;
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    let (first, begun) = (&waits[..AHEAD], hangs.handed());
+    let one = first.iter().rev().find(|one| hangs.of(one).is_empty());
+    let one = one.expect("one with no turn yet");
+    assert!(!begun.is_empty(), "a call hangs");
+    left(&world, one, 1, &[PROJECTOR]).await;
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    hangs.goes_on();
+    // Far short of the limit that a projector is held to.
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    assert_eq!(hangs.of(one), [0, 1]);
+    handlers.quiet().await;
+}
+
+/// G3 of the race review (BUS-RUN-005). Why: a handler may be at its limit with 256 streams
+/// that get an event for each that it handles. Were these the start's for as long, what
+/// waits on the others would never be handed on, and nobody would be told.
+#[tokio::test(start_paused = true)]
+async fn streams_that_stay_busy_give_up_their_place_in_the_start() {
+    let summary = Summary::held();
+    let world = summed_by(&[&summary]);
+    let waits = waiting(300);
+    for stream in &waits {
+        left(&world, stream, 2, &[PROJECTOR]).await;
+    }
+    let handlers = world.running().await;
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    let mut done = 0;
+    for _ in 0..4 * AHEAD {
+        summary.0.lets_on.add_permits(1);
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        let handed = summary.handed();
+        for (stream, _) in &handed[done..] {
+            left(&world, stream, 1, &[PROJECTOR]).await;
+        }
+        done = handed.len();
+    }
+    let never = waits.iter().filter(|one| summary.of(one).is_empty());
+    assert_eq!(never.count(), 0, "of {} after {done}", waits.len());
+    handlers.shutdown(Duration::ZERO).await;
+}
+
 /// Why: after a long outage every stream may have more waiting than one turn takes. A start
 /// that kept each of them in memory for its next turn would keep as many as the store holds.
 #[tokio::test(start_paused = true)]

@@ -110,6 +110,43 @@ fn a_stream_written_during_its_turn_has_another() {
     opening.end();
 }
 
+/// Why: a client's new event would wait with its stream for whoever waits for the round, and
+/// so for the slowest turn of all the others. One that a commit told of has its next turn
+/// here, whether that came before the round, or in it before its turn.
+#[test]
+fn a_stream_that_a_commit_told_of_is_not_the_rounds() {
+    let (running, mut rig) = Rig::new(0, 2);
+    let opening = running.opening();
+    for comes in [
+        Book::Waits(7),
+        Book::Waits(8),
+        Book::Comes(more(1, 6)),
+        Book::Comes(more(1, 5)),
+    ] {
+        rig.gated.book(comes);
+    }
+    rig.wrote(4, 5);
+    rig.run();
+    let over = begun(&rig, &opening, [1, 2, 3, 4]);
+    rig.run();
+    rig.wrote(2, 6);
+    rig.run();
+    rig.gated.open(8);
+    rig.run();
+    let of = |root| {
+        heads(&rig)
+            .iter()
+            .filter(|(of, _)| *of == ledger(root))
+            .count()
+    };
+    assert_eq!([of(1), of(2), of(3), of(4)], [1, 2, 1, 1]);
+    let left = vec![(ledger(3), 5)];
+    assert_eq!(over.take(), Some(Some(left)), "4 is at its call yet");
+    rig.gated.open(7);
+    rig.run();
+    opening.end();
+}
+
 /// Why: a program that says that it is at rest while a start has not asked yet, or has
 /// more to tell, is stopped or read too early.
 #[test]
