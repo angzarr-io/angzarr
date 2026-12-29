@@ -53,6 +53,8 @@ angzarr-proto-transport-embedded = { path = "../angzarr-proto-transport-embedded
 # `CommandHandlerCoordinatorService`'s client stub, which
 # `RemoteCoordinator` calls: an aggregate whose streams a coordinator elsewhere
 # owns (`Registry::remote`), reached by `Handle` and `Deliver`.
+# Another aggregate's events, read from its coordinator (`Elsewhere`).
+angzarr-store-remote = { path = "../angzarr-store-remote" }
 angzarr-proto-transport-distributed = { path = "../angzarr-proto-transport-distributed" }
 angzarr-router = { path = "../angzarr-router" }
 hyper-util = { version = "0.1", features = ["tokio"] }

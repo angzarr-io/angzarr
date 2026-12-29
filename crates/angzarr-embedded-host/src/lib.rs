@@ -92,6 +92,7 @@ mod by_age;
 pub mod config;
 pub mod coordinator;
 mod door;
+mod elsewhere;
 pub mod error;
 pub mod host;
 mod open;
@@ -125,6 +126,7 @@ pub use config::{
     Placement, StoreConfig, Supervision,
 };
 pub use coordinator::{RemoteCoordinator, RemoteStreams};
+pub use elsewhere::Elsewhere;
 pub use error::{Embedded, HostError};
 pub use host::{runtime_socket_dir, ChildExit, Host, Launcher, Observer, SupervisorEvent, Verdict};
 pub use output::{ChildOutput, Route, Stream, ToStderr};

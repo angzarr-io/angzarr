@@ -542,6 +542,8 @@ dependencies = [
  "angzarr-proto-transport-distributed",
  "angzarr-proto-transport-embedded",
  "angzarr-router",
+ "angzarr-store-remote",
+ "angzarr-store-remote",
  "angzarr-store-sqlite",
  "coded-diagnostic",
  "criterion",

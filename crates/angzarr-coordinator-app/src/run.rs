@@ -9,7 +9,7 @@ use angzarr_coordinator_grpc::{Edge, Listener, Running, Server};
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_server::CommandHandlerCoordinatorServiceServer;
 use angzarr_embedded::v1::{ComponentDescriptor, component_descriptor::Kind};
 use angzarr_embedded::{Registry, Remote, Spawn, Time};
-use angzarr_embedded_host::{App, AppBuilder, Attach, Host, HostError, SupervisorEvent, TokioSpawn, TokioTime};
+use angzarr_embedded_host::{App, AppBuilder, Attach, Elsewhere, Host, HostError, SupervisorEvent, TokioSpawn, TokioTime};
 use angzarr_embedded_serve::{ServedApp, edge, reads, serve, serve_admin};
 use angzarr_otel::{Sending, Service, Telemetry};
 use angzarr_store_postgres::PostgresStore;
@@ -21,7 +21,6 @@ use tokio::sync::{mpsc, watch};
 
 use crate::bus::{self, Joined};
 use crate::drained;
-use crate::elsewhere::Elsewhere;
 use crate::error::AppError;
 use crate::not_yet::NotYet;
 use crate::settings::Settings;
@@ -282,7 +281,9 @@ async fn started(
         opened.sends(telemetry, &name);
     }
     if let Some(inputs) = inputs {
-        let elsewhere = Elsewhere::at(settings.addresses.clone(), on.time.clone());
+        let addresses = settings.addresses.clone();
+        let at = move |aggregate: &str| addresses.of(aggregate);
+        let elsewhere = Elsewhere::at(at, on.time.clone());
         for aggregate in inputs {
             let remote = registry.remote(aggregate, elsewhere.remote(aggregate));
             remote.map_err(report)?;

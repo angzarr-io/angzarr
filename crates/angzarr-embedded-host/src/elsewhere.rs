@@ -1,31 +1,36 @@
-//! The coordinators of the other aggregates, each reached at its address
-//! ([`Addresses`]) over one connection, made when it is first needed and made anew
+//! The coordinators of the other aggregates, each reached at the address that the host
+//! knows it by, over one connection, made when it is first needed and made anew
 //! whenever it is lost.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use angzarr_embedded::angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_client::CommandHandlerCoordinatorServiceClient;
-use angzarr_embedded::angzarr_proto_transport_distributed::v1::{
-    Accepted, AcceptedSync, CommandResult, CommandSyncResult, HandleSyncRequest, RecordSyncRequest,
-};
 use angzarr_embedded::v1::{CommandBook, Cover, ReferenceBook};
 use angzarr_embedded::{
     BoxFuture, CodedError, CommandHandlerCoordinatorService, Deadline, KernelError, Malformed,
     Remote, Time,
 };
-use angzarr_embedded_host::{Keepalive, RemoteCoordinator, coded};
+use angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_client::CommandHandlerCoordinatorServiceClient;
+use angzarr_proto_transport_distributed::v1::{
+    Accepted, AcceptedSync, CommandResult, CommandSyncResult, HandleSyncRequest, RecordSyncRequest,
+};
 use angzarr_store_remote::RemoteStore;
 use tonic::transport::{Channel, Endpoint};
 
-use crate::addresses::Addresses;
+use crate::{coded, Keepalive, RemoteCoordinator};
 
 /// How long a coordinator may take to be connected to: a machine that is gone does
 /// not answer at all.
 const CONNECT_WITHIN: Duration = Duration::from_secs(5);
 
-/// Every other aggregate's coordinator.
+/// Where an aggregate's coordinator answers, by its name; none for a name that no
+/// address can hold.
+pub type Addresses = dyn Fn(&str) -> Option<Endpoint> + Send + Sync;
+
+/// Every other aggregate's coordinator: what is sent to one goes to that of the
+/// aggregate that its cover names. A connection is given up after five seconds, and
+/// notices that its machine is gone ([`Keepalive`]).
 #[derive(Clone)]
 pub struct Elsewhere {
     addresses: Arc<Addresses>,
@@ -45,7 +50,11 @@ fn noticing(endpoint: Endpoint) -> Endpoint {
 }
 
 impl Elsewhere {
-    pub fn at(addresses: Addresses, time: Arc<dyn Time>) -> Elsewhere {
+    /// The coordinators at `addresses`; none is connected to yet.
+    pub fn at(
+        addresses: impl Fn(&str) -> Option<Endpoint> + Send + Sync + 'static,
+        time: Arc<dyn Time>,
+    ) -> Elsewhere {
         Elsewhere {
             addresses: Arc::new(addresses),
             time,
@@ -55,12 +64,12 @@ impl Elsewhere {
 
     /// The connection to `aggregate`'s coordinator, which is made when it is first
     /// used; none for a name that no address can hold.
-    pub fn channel(&self, aggregate: &str) -> Option<Channel> {
+    fn channel(&self, aggregate: &str) -> Option<Channel> {
         let mut channels = (self.channels.lock()).unwrap_or_else(PoisonError::into_inner);
         if let Some(channel) = channels.get(aggregate) {
             return Some(channel.clone());
         }
-        let endpoint = self.addresses.of(aggregate)?;
+        let endpoint = (self.addresses)(aggregate)?;
         let channel = noticing(endpoint).connect_lazy();
         channels.insert(aggregate.to_string(), channel.clone());
         Some(channel)

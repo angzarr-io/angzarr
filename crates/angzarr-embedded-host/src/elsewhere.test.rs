@@ -1,10 +1,10 @@
-use angzarr_embedded_host::TokioTime;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpListener;
 use tokio::sync::oneshot;
 use tonic_health::pb::HealthCheckRequest;
 
 use super::*;
+use crate::TokioTime;
 
 /// Why: a machine that is gone does not refuse a connection, it says nothing, and the
 /// system waits for it for two minutes and more: a handler would hang as long on one
@@ -33,11 +33,10 @@ async fn a_machine_that_vanishes_during_a_call_is_noticed_in_a_minute() {
         std::future::pending::<()>().await;
         drop(connection);
     });
-    let told = BTreeMap::from([(
-        crate::settings::name::COORDINATOR_ADDRESS.to_string(),
-        format!("http://{at}/{{aggregate}}"),
-    )]);
-    let (addresses, _) = Addresses::told(&told);
+    let addresses = move |aggregate: &str| {
+        let address = format!("http://{at}/{aggregate}");
+        Endpoint::from_shared(address).ok()
+    };
     let elsewhere = Elsewhere::at(addresses, Arc::new(TokioTime::new()));
     let channel = elsewhere.channel("stock").expect("an address");
     let mut client = tonic_health::pb::health_client::HealthClient::new(channel);
