@@ -86,7 +86,8 @@ pub enum Answered {
 }
 
 /// What an event handler tells its host of ([`EventHandler::telling`]):
-/// each event that failed, and that it is suspended.
+/// each event that failed, that one which waited waits no more, and that it is
+/// suspended.
 pub type Telling = Arc<dyn Fn(&Report<'_>) + Send + Sync>;
 
 /// See the module.
@@ -563,6 +564,8 @@ impl<S: Store + Purge + DeadLetterStore + 'static> EventHandler<S> {
                 if let Some(watch) = self.kernel.watch(self.name()) {
                     watch.letter_kept(attempts.stream, attempts.sequence);
                 }
+                let memory = self.kernel.memory();
+                memory.forget_alerted(self.name(), attempts.stream);
                 attempts.tell(&tried.error, Outcome::DeadLettered);
                 if written.suspended {
                     self.kernel.measured_by().suspended(self.name(), true);
@@ -706,6 +709,11 @@ impl<S: Store + Purge + DeadLetterStore + 'static> Handler for EventHandler<S> {
         if error.key == GivenAlone.code() {
             return;
         }
+        // The few quick tries first.
+        let alert = failures > self.kernel.retryable().max_retries;
+        if alert {
+            (self.kernel.memory()).alerted(self.name(), stream.cover(), next);
+        }
         let why = fault_of_kernel(&KernelError::Router(error.clone()));
         told(&Report::Failed(&Failed {
             subscription: self.name().to_string(),
@@ -713,11 +721,24 @@ impl<S: Store + Purge + DeadLetterStore + 'static> Handler for EventHandler<S> {
             sequence: next,
             cause: why.cause,
             status: why.status,
-            // The few quick tries first.
-            outcome: Outcome::Held {
-                alert: failures > self.kernel.retryable().max_retries,
-            },
+            outcome: Outcome::Held { alert },
         }));
+    }
+
+    // @spec BUS-AWAY-002
+    fn stands(&self, stream: &StreamKey, next: u64, waits: bool) {
+        let (Some(told), stream) = (&self.told, stream.cover()) else {
+            return;
+        };
+        let subscription = self.name();
+        let memory = self.kernel.memory();
+        if let Some(sequence) = memory.released(subscription, stream, (next, waits)) {
+            told(&Report::Released {
+                subscription,
+                stream,
+                sequence,
+            });
+        }
     }
 
     /// Told once an outage, at the first.

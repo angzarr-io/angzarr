@@ -591,7 +591,7 @@ async fn a_third_order(w: &mut Coordinator, happens: &str) {
 }
 
 /// What `happens` while the projector is suspended, three orders having
-/// stopped it.
+/// stopped it, or else to an event that waits.
 async fn to_a_suspended_handler(w: &mut Coordinator, happens: &str) {
     let first = w.cover("order", "order-1");
     match happens {
@@ -609,7 +609,7 @@ async fn to_a_suspended_handler(w: &mut Coordinator, happens: &str) {
             assert_eq!(w.letters().len(), 2);
         }
         "the application is started again" => restarts(w).await,
-        other => panic!("nothing happens so: {other}"),
+        other => crate::tests::away_targets::to_a_waiting_event(w, other).await,
     }
 }
 

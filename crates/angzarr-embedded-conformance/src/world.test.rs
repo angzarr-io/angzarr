@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::convert::Infallible;
 use std::fmt;
 use std::num::{NonZeroU32, NonZeroU64};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tracing::instrument::WithSubscriber as _;
@@ -178,6 +179,8 @@ pub(crate) struct Coordinator {
     /// no caller's answer (decision 14.171), so a step reads it here, as
     /// a host's observer sees it.
     failed: std::sync::Arc<Mutex<Vec<angzarr_embedded::angzarr_bus::Failed>>>,
+    /// Each event whose waiting is over, as the host was told.
+    released: Arc<Mutex<Vec<(String, Cover, u64)>>>,
     /// The observer telling [`Coordinator::failed`].
     pub(crate) told: angzarr_embedded::Telling,
     pub(crate) policies: Vec<PolicyDef>,
@@ -280,6 +283,8 @@ pub(crate) struct Remote {
     takes_none: bool,
     /// The root whose messages it rejects, and what it answers each.
     rejects: Option<(Uuid, CodedError)>,
+    /// How many more it rejects so.
+    times: Arc<AtomicUsize>,
     /// Every delete asked of it, in order.
     deletes: Arc<Mutex<Vec<DeleteStreamRequest>>>,
     /// The streams it has, where a scenario says what becomes of them.
@@ -314,6 +319,7 @@ impl Remote {
             taken: Arc::default(),
             takes_none: !takes,
             rejects: None,
+            times: Arc::new(AtomicUsize::new(usize::MAX)),
             deletes: Arc::default(),
             holds: None,
         }
@@ -361,6 +367,19 @@ impl Remote {
         }
     }
 
+    /// It, taking what it is sent once it has rejected that many.
+    pub(crate) fn for_so_many(self, times: usize) -> Remote {
+        self.times.store(times, Ordering::Relaxed);
+        self
+    }
+
+    /// Whether it rejects one more.
+    fn once_more(&self) -> bool {
+        let less = |left: usize| left.checked_sub(1);
+        let (set, read) = (Ordering::Relaxed, Ordering::Relaxed);
+        self.times.fetch_update(set, read, less).is_ok()
+    }
+
     /// Every input handed to it, in order.
     pub(crate) fn delivered(&self) -> Vec<Input> {
         self.handed
@@ -386,7 +405,9 @@ impl Remote {
         let root = input.cover().and_then(|cover| cover.root.clone());
         crate::tests::policy::locked(&self.handed).push(input.clone());
         match &self.rejects {
-            Some((rejects, error)) if root.as_ref() == Some(rejects) => return Err(error.clone()),
+            Some((rejects, error)) if root.as_ref() == Some(rejects) && self.once_more() => {
+                return Err(error.clone())
+            }
             _ if self.takes_none => return Err(crate::tests::business::unknown_command_type(&of)),
             _ => {}
         }
@@ -573,6 +594,8 @@ impl Coordinator {
         let told = failed.clone();
         let suspended = Arc::<Mutex<Vec<String>>>::default();
         let alerted = suspended.clone();
+        let released = Arc::<Mutex<Vec<(String, Cover, u64)>>>::default();
+        let ending = released.clone();
         Coordinator {
             store: MemoryStore::new(),
             hosted: None,
@@ -596,6 +619,7 @@ impl Coordinator {
             inputs: 0,
             row: BTreeMap::new(),
             failed: failed.clone(),
+            released,
             told: Arc::new(move |report| {
                 use crate::tests::policy::locked;
                 use angzarr_embedded::angzarr_bus::{Failed, Report};
@@ -603,6 +627,14 @@ impl Coordinator {
                     Report::Failed(one) => locked(&told).push(Failed::clone(one)),
                     Report::Suspended { subscription } => {
                         locked(&alerted).push(subscription.to_string());
+                    }
+                    Report::Released {
+                        subscription,
+                        stream,
+                        sequence,
+                    } => {
+                        let of = (subscription.to_string(), (*stream).clone(), *sequence);
+                        locked(&ending).push(of);
                     }
                 }
             }),
@@ -1451,6 +1483,12 @@ impl Coordinator {
         let failed = self.failed.lock().unwrap_or_else(PoisonError::into_inner);
         let held = |outcome| matches!(outcome, Outcome::Held { .. });
         (failed.iter()).any(|failed| failed.stream == *stream && held(failed.outcome))
+    }
+
+    /// Each event of which the host was told that it waits no more: its handler,
+    /// stream and sequence.
+    pub(crate) fn released(&self) -> Vec<(String, Cover, u64)> {
+        crate::tests::policy::locked(&self.released).clone()
     }
 
     /// The reasons alerted on: an event given up or held for a while, as the

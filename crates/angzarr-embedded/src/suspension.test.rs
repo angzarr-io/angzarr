@@ -169,6 +169,7 @@ impl Alerts {
                 Report::Failed(failed) => {
                     alerts.1 += usize::from(failed.outcome == Outcome::DeadLettered);
                 }
+                Report::Released { .. } => {}
             }
         })
     }

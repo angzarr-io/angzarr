@@ -237,13 +237,21 @@ pub trait Handler: MaybeSend + MaybeSync + 'static {
 
     /// `stream` is held for `error`: what the handler needs is away
     /// ([`Handled::Away`]), a read of the hub's own failed, or an event is
-    /// missing. `next` is where the handler stands on it, none where that is
+    /// missing. `next` is the event it is held at, none where the handler's position is
     /// what could not be read; `failures` how many attempts failed in a row
     /// before this one, and the tries of this one. Told once an attempt, an operator's
     /// ([`Hub::backfill`]) among them, for the handler's host; nothing is done
     /// here.
     fn held(&self, stream: &StreamKey, next: Option<u64>, error: &CodedError, failures: u32) {
         let _ = (stream, next, error, failures);
+    }
+
+    /// The handler's position on `stream` is `next`, as a turn read it or its step
+    /// saved it; unless `waits`, no event is there to be handled. So whoever told that
+    /// the stream is held ([`Handler::held`]) knows when it no longer waits. For the
+    /// handler's host; nothing is done here.
+    fn stands(&self, stream: &StreamKey, next: u64, waits: bool) {
+        let _ = (stream, next, waits);
     }
 
     /// What waits for it since before the hub started cannot be read

@@ -345,6 +345,7 @@ async fn started(
                 bus::Report::Suspended { subscription } => {
                     locked(&suspended).push((*subscription).to_string());
                 }
+                bus::Report::Released { .. } => {}
             }
         })
         .start()

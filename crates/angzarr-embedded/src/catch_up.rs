@@ -477,6 +477,7 @@ fn word(outcome: CatchUpOutcome) -> &'static str {
         CatchUpOutcome::Level => "level",
         CatchUpOutcome::Failed => "failed",
         CatchUpOutcome::Suspended => "suspended",
+        CatchUpOutcome::Away => "away",
     }
 }
 

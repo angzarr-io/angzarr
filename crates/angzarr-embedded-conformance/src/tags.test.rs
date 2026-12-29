@@ -44,6 +44,24 @@ const PENDING_DLQ_MEASURES: Tag = Tag {
     why: "no handler's dead letters are counted, nor their age told, on the meter that the host hands in",
 };
 
+/// What an operator measures of the events that wait (MANAGE-MEASURE-003).
+const PENDING_OUTBOX_MEASURES: Tag = Tag {
+    name: "pending_outbox_measures",
+    why: "what waits for each handler is not counted, nor its age told, on the meter that the host hands in",
+};
+
+/// An operator's call past a stream that waits for something away (C-2482).
+const PENDING_CATCH_UP_PAST_AWAY: Tag = Tag {
+    name: "pending_catch_up_past_away",
+    why: "a catch-up ends at the first stream whose target is away",
+};
+
+/// What an operator measures of the events that came twice (MANAGE-MEASURE-004).
+const PENDING_DUPLICATES: Tag = Tag {
+    name: "pending_duplicates",
+    why: "events that came to a handler twice are not counted",
+};
+
 /// An ingester's fact that fails is reported and stops its feed until the
 /// next serve, the ingester's position left before the record: no
 /// dead letter is kept of it (ruling 430).
@@ -407,6 +425,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-1479#5", PARKED),
     ("C-1518", PENDING_REMOTE_FEED),
     ("C-1532", PENDING_BROKER_FEED),
+    ("C-2482", PENDING_CATCH_UP_PAST_AWAY),
     ("C-2431", PARKED),
     ("C-2432", PARKED),
     ("C-2433", PARKED),
@@ -579,6 +598,13 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2429", PARKED),
     // readiness.feature
     ("C-1184", PARKED),
+    ("C-2483", PENDING_OUTBOX_MEASURES),
+    ("C-2484", PENDING_OUTBOX_MEASURES),
+    ("C-2485", PENDING_OUTBOX_MEASURES),
+    ("C-2486", PENDING_OUTBOX_MEASURES),
+    ("C-2487", PARKED),
+    ("C-2488", PARKED),
+    ("C-2489", PENDING_DUPLICATES),
     ("C-1523", PENDING_HOLDS),
     // readiness_admin.feature
     ("C-1149", UNBOUND_READINESS_ADMIN),

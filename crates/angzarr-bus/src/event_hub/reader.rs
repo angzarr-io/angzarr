@@ -229,6 +229,7 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
                 return (self.away(stream, None, task, (error, 1)), None);
             }
         };
+        self.handler.stands(stream, position, true);
         let step = Box::pin(self.step(stream, position, task));
         let stepped = unless_panicked(step).await;
         match stepped.unwrap_or_else(|| Err(CodedError::panicked())) {
@@ -255,7 +256,10 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
             return Ok((Ended::At { next, end }, None));
         }
         match self.next(stream, position, task).await.map_err(coded)? {
-            Read::End => Ok((Ended::At { next, end }, None)),
+            Read::End => {
+                self.handler.stands(stream, position, false);
+                Ok((Ended::At { next, end }, None))
+            }
             Read::Book(book, seen) => self.hand(stream, position, task, (book, seen)).await,
         }
     }
@@ -354,6 +358,7 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
         };
         match self.handler.handle(book).await {
             Handled::To { next, answer } if next > position && next <= whole => {
+                self.handler.stands(stream, next, true);
                 Ok((Ended::At { next, end }, Some(answer)))
             }
             // It names no event of its book, or one past it.
@@ -366,8 +371,8 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
                 Ok((Ended::At { next, end }, None))
             }
             Handled::Away(error, tries) => {
-                let ended = self.away(stream, Some(position), task, (error, tries));
-                Ok((ended, None))
+                let at = (Some(position), Some(first));
+                Ok((self.held(stream, at, task, (error, tries)), None))
             }
             Handled::Stopped(error) => {
                 let let_go = position..seen.max(locked(&self.mail).let_go(stream));
@@ -384,16 +389,24 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
         stream: &StreamKey,
         position: Option<u64>,
         task: &Task,
+        met: (CodedError, u32),
+    ) -> Ended {
+        self.held(stream, (position, position), task, met)
+    }
+
+    /// [`Reader::away`], the handler's position `at`, met at the event `next`: past it
+    /// where a delete took those between.
+    fn held(
+        &self,
+        stream: &StreamKey,
+        (at, next): (Option<u64>, Option<u64>),
+        task: &Task,
         (error, tries): (CodedError, u32),
     ) -> Ended {
         let failed = task.failures.saturating_add(tries);
-        self.handler.held(stream, position, &error, failed);
+        self.handler.held(stream, next, &error, failed);
         let after = self.retry.after(task.failures, self.time.draw());
-        Ended::Away {
-            at: position,
-            after,
-            error,
-        }
+        Ended::Away { at, after, error }
     }
 
     /// `stream`'s turn, begun: what ends it.

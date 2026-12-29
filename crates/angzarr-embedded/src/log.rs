@@ -131,6 +131,12 @@
 //!   ([`SUBSCRIPTION`]) and the store, by the host's name for it
 //!   ([`STORE_NAME`]). It is handed nothing there until an operator resumes it.
 //!
+//! - an event that raised an alert since what it needs was away, and waits no more
+//!   (`angzarr_bus::Report::Released`; BUS-AWAY-002), whatever the host's report
+//!   callback does with it: at info under [`BUS`], naming the handler
+//!   ([`SUBSCRIPTION`]), the stream ([`STREAM`]), the sequence ([`SEQUENCE`]) and what
+//!   became of it ([`OUTCOME`]: `released`).
+//!
 //! - a dead letter that the host's timer put back by its age
 //!   ([`Kernel::put_back_by_age`](crate::Kernel::put_back_by_age)), once its event
 //!   was handed out: at info under [`BUS`], naming the handler ([`SUBSCRIPTION`]),
@@ -206,8 +212,8 @@ pub const PUBLISH: &str = "angzarr_embedded::publish";
 /// The target of damage found in the store while running, and of a snapshot
 /// that it does not take.
 pub const STORE: &str = "angzarr_embedded::store";
-/// The target of what an event handler tells: of an event that failed, that it is
-/// suspended, and of a dead letter put back by its age.
+/// The target of what an event handler tells: of an event that failed or no longer
+/// waits, that it is suspended, and of a dead letter put back by its age.
 pub const BUS: &str = "angzarr_embedded::bus";
 /// The target of an operator's act.
 pub const ACTS: &str = "angzarr_embedded::acts";
@@ -272,7 +278,7 @@ pub const AGGREGATE: &str = "aggregate";
 pub const ACTUAL: &str = "actual";
 /// The field naming what became of a step whose write was refused
 /// (`covered`, `rerun` or `given_up`), of an event
-/// its handler failed on (`tried`, `dead_lettered` or `held`), or of a command
+/// its handler failed on (`tried`, `dead_lettered`, `held` or `released`), or of a command
 /// or fact that arrived (`accepted`, `repeated`, `refused`, `sequence_error`,
 /// `failed` or `unanswered`).
 pub const OUTCOME: &str = "outcome";
@@ -1139,6 +1145,20 @@ pub fn handler_suspended(store: &str, name: &str) {
         store = %store,
         subscription = %name,
         "a handler failed on too many streams: it is suspended until an operator resumes it",
+    );
+}
+
+/// The event of `stream` at `sequence`, whose waiting at `handler` raised an alert,
+/// waits no more, at info under [`BUS`].
+pub fn event_released(handler: &str, stream: &Cover, sequence: u64) {
+    tracing::info!(
+        target: BUS,
+        parent: None,
+        subscription = %handler,
+        stream = %cover_text(stream),
+        sequence = %sequence,
+        outcome = "released",
+        "an event that waited for something that was away waits no more",
     );
 }
 
