@@ -145,20 +145,21 @@ impl<S: EventStore + 'static> Publishing<S> {
     pub(crate) fn of(kernel: &Kernel, store: &Arc<S>, on: &OnTasks<'_>) -> Option<Publishing<S>> {
         let to = Arc::clone(kernel.settings().publishes()?);
         let (told, quick) = (Arc::clone(&on.told), kernel.retryable().max_retries);
-        let (alerts, knows) = (kernel.clone(), kernel.clone());
+        let alerts = Arc::clone(kernel.memory().alerts());
+        let raised = Arc::clone(&alerts);
         let hears = Arc::clone(&told);
         let left = move |stream: &StreamKey, at: Option<u64>, error: &CodedError, failures: u32| {
             let alert = failures > quick;
             if alert {
-                alerts.memory().alerted(PUBLISHER, stream.cover(), at);
+                raised.raised(PUBLISHER, stream.cover(), at);
             }
             let failed = held(PUBLISHER, (stream, at), error, alert);
             told(&angzarr_bus::Report::Failed(&failed));
         };
         // @spec BUS-AWAY-002
         let over = move |stream: &StreamKey, next: u64| {
-            let (memory, stream) = (knows.memory(), stream.cover());
-            if let Some(sequence) = memory.released(PUBLISHER, stream, (next, false)) {
+            let stream = stream.cover();
+            if let Some(sequence) = alerts.released(PUBLISHER, stream, (next, false)) {
                 hears(&angzarr_bus::Report::Released {
                     subscription: PUBLISHER,
                     stream,

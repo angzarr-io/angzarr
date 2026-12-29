@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use angzarr_bus_nats::{CommandReceiver, CommandSender, NatsTransport, Settings};
+use angzarr_embedded::angzarr_bus::format;
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::{
     command_result, Accepted, AcceptedSync, CommandHandlerCoordinatorService, CommandResult,
     CommandSyncResult, HandleSyncRequest, RecordSyncRequest,
@@ -35,6 +36,9 @@ use crate::tests::world::Coordinator;
 /// on it.
 pub(crate) const LIMIT: usize = 16 * 1024;
 
+/// The largest message that a scenario's event bus carries, in bytes: nats-server's default.
+pub(crate) const MOST: usize = 1024 * 1024;
+
 /// The server of a scenario's buses, and who joined it.
 pub(crate) struct Bus {
     server: Option<NatsServer>,
@@ -50,6 +54,9 @@ pub(crate) struct Other {
     pub(crate) world: Box<Coordinator>,
     pub(crate) joined: Joined,
 }
+
+/// What a broker was sent: an event, and the format that its header names.
+pub(crate) type Message = (EventPage, Option<String>);
 
 /// A process's place on the command bus.
 pub(crate) struct Joined {
@@ -218,6 +225,12 @@ impl Joined {
 
     /// Every message of the event bus, in the order that the server took them.
     pub(crate) fn sent(&self, w: &mut Coordinator) -> Vec<EventPage> {
+        let messages = self.messages(w).into_iter();
+        messages.map(|(page, _)| page).collect()
+    }
+
+    /// The same, each with the format that its header names.
+    pub(crate) fn messages(&self, w: &mut Coordinator) -> Vec<Message> {
         w.hosted().block_outside(async {
             let context = jetstream::new(self.client.clone());
             let stream = context.get_stream(Settings::default().stream).await;
@@ -225,7 +238,9 @@ impl Joined {
             let mut sent = Vec::new();
             for at in 1..=stream.cached_info().state.last_sequence {
                 let message = stream.get_raw_message(at).await.expect("a message");
-                sent.push(EventPage::decode(message.payload).expect("a page"));
+                let format = message.headers.get(format::HEADER);
+                let page = EventPage::decode(message.payload).expect("a page");
+                sent.push((page, format.map(ToString::to_string)));
             }
             sent
         })

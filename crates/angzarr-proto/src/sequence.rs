@@ -17,12 +17,14 @@ impl v1::EventPage {
         self.sequence.as_ref().map_or(0, |at| at.sequence)
     }
 
-    /// It without its content, its sequence alone: how a stored event is told of
-    /// where it cannot travel whole. Who is told reads it from its source.
+    /// It without its content, its sequence and the name of its content's format alone: how a
+    /// stored event is told of where it cannot travel whole. Who is told reads it from its
+    /// source.
     #[must_use]
     pub fn announced(&self) -> Self {
         Self {
             sequence: self.sequence,
+            serialization: self.serialization.clone(),
             ..Self::default()
         }
     }

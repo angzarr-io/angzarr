@@ -94,6 +94,14 @@ caught! {
         NeverAgain: "never came: the damaged copy",
         DoneIsKept: "it is whole",
     }
+    a_message_brings_the_name_of_its_format {
+        Formatless: "the event and its format's name",
+        Hollow: "a message carries its event",
+    }
+    a_message_that_names_another_format_than_its_event_is_damaged {
+        AnyFormat: "its event says another format than",
+        DropsDamaged: "never came: the message",
+    }
     a_stream_with_many_waiting_events_stops_no_other {
         SmallWindow: "never came: each that waits",
     }

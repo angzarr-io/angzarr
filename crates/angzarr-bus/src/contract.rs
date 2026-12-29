@@ -37,11 +37,11 @@ use std::time::Duration;
 
 use angzarr_ports::trace::{brought, TraceContext};
 use angzarr_ports::{MaybeSend, SignedDuration, Time};
-use angzarr_proto::v1::{event_page, Cover, EventPage, Sequence, Uuid};
+use angzarr_proto::v1::{event_page, Cover, EventPage, Sequence, Serialization, Uuid};
 use angzarr_proto::Any;
 
 use crate::event_hub::{Answer, Brought, Feed, Notice, Prefetch, StreamKey, Unreadable};
-use crate::Scope;
+use crate::{format, Scope};
 
 mod hub;
 mod saves;
@@ -80,6 +80,15 @@ pub trait Broker {
         &self,
         stream: &Cover,
         sequence: u64,
+    ) -> impl Future<Output = ()> + MaybeSend;
+
+    /// Put `event` of `stream` on the broker, sound but for its [`HEADER`](crate::format::HEADER):
+    /// that says `name`, or is not there.
+    fn publish_named(
+        &self,
+        stream: &Cover,
+        event: &EventPage,
+        name: Option<&str>,
     ) -> impl Future<Output = ()> + MaybeSend;
 
     /// The host's time.
@@ -136,6 +145,16 @@ fn event(sequence: u64) -> EventPage {
         })),
         meta: None,
         serialization: None,
+    }
+}
+
+/// The same, its content in the format `name`.
+fn written(sequence: u64, name: &str) -> EventPage {
+    EventPage {
+        serialization: Some(Serialization {
+            format: name.to_string(),
+        }),
+        ..event(sequence)
     }
 }
 
@@ -539,6 +558,51 @@ pub async fn a_damaged_copy_says_whose_it_is_and_comes_again(broker: impl Broker
     copy.answer(ticket, Answer::Done).await;
 }
 
+/// Why (PLATFORM-FORMAT-001, ruling 743): a driver and a coordinator know no business type, so
+/// content in a format that they never heard of is only theirs to carry, and logic that has it
+/// can read it by the name alone. A message with no name is protobuf, as whatever names none.
+pub async fn a_message_brings_the_name_of_its_format(broker: impl Broker) {
+    let broker = made(broker, LONG).await;
+    let copy = copy(&broker, Prefetch::default()).await;
+    let theirs = written(0, "a format of their own");
+    let named = written(2, format::PROTOBUF);
+    broker.publish(&ledger(1), &theirs).await;
+    broker.publish_named(&ledger(1), &event(1), None).await;
+    broker.publish_named(&ledger(1), &named, None).await;
+    let protobuf = Some(format::PROTOBUF);
+    broker.publish_named(&ledger(1), &event(3), protobuf).await;
+    for sent in [theirs, event(1), named, event(3)] {
+        let (_, page, ticket) = soon(&broker, "the event", told(&copy)).await;
+        assert_eq!(page, sent, "the event and its format's name");
+        copy.answer(ticket, Answer::Done).await;
+    }
+}
+
+/// Why (ruling 743): where the header says one format and the event another, one of the two is
+/// wrong, and content read by the wrong one is damage that nobody sees. So it is a damaged copy
+/// as any other: told with the event's name, and asked for again.
+pub async fn a_message_that_names_another_format_than_its_event_is_damaged(broker: impl Broker) {
+    let broker = made(broker, SOON).await;
+    let copy = copy(&broker, Prefetch::default()).await;
+    let theirs = |sequence| written(sequence, "a format of their own");
+    let announced = event(3).announced();
+    for (sent, says) in [
+        (event(0), Some("json")),
+        (theirs(1), None),
+        (theirs(2), Some(format::PROTOBUF)),
+        (announced, Some("json")),
+    ] {
+        broker.publish_named(&ledger(1), &sent, says).await;
+        let brought = soon(&broker, "the message", taken(&copy)).await;
+        let Brought::Unreadable(Unreadable { event, ticket }) = brought else {
+            panic!("its event says another format than {says:?}");
+        };
+        let named = StreamKey::try_from(&ledger(1)).expect("a stream");
+        assert_eq!(event, Some((named, sent.plain_sequence())));
+        copy.answer(ticket, Answer::Done).await;
+    }
+}
+
 /// Why (C-1511): the events behind one that failed are all kept by the broker, each
 /// brought and not done. A broker lets only so many be so at once, and then
 /// brings nothing more of any stream: one stream that stopped would stop them all.
@@ -581,6 +645,8 @@ macro_rules! bus_contract {
             a_full_prefetch_goes_on_once_some_are_given_back,
             a_full_copy_that_waits_is_brought_more_once_there_is_room,
             a_damaged_copy_says_whose_it_is_and_comes_again,
+            a_message_brings_the_name_of_its_format,
+            a_message_that_names_another_format_than_its_event_is_damaged,
             a_stream_with_many_waiting_events_stops_no_other,
         );
     };
