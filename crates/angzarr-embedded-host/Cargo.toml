@@ -108,7 +108,7 @@ file-system = { workspace = true, features = ["test-support"] }
 # What an application installs to have its traces: a request's steps in two
 # applications, and in a child, are read back as a tracing system is sent them.
 opentelemetry = { workspace = true, features = ["trace"] }
-opentelemetry_sdk = { workspace = true }
+opentelemetry_sdk = { workspace = true, features = ["testing"] }
 tracing = { workspace = true }
 tracing-opentelemetry = { workspace = true }
 tracing-subscriber = { workspace = true }

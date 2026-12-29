@@ -111,7 +111,7 @@ tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time", 
 # What an application installs to have its traces (`traced.test.rs`): the kernel's steps
 # are read back as a tracing system is sent them.
 opentelemetry = { workspace = true, features = ["trace"] }
-opentelemetry_sdk = { workspace = true }
+opentelemetry_sdk = { workspace = true, features = ["testing"] }
 tracing-opentelemetry = { workspace = true }
 tracing-subscriber = { workspace = true }
 # A kernel-on-SQLite test's database file in a directory of its own

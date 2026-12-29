@@ -1,0 +1,53 @@
+[package]
+name = "angzarr-otel"
+version = "0.1.0"
+description = "Sends a program's measures and traces to where OpenTelemetry's standard variables say"
+edition = "2024"
+authors = ["Benjamin Abbitt"]
+license = "Apache-2.0 OR BSD-3-Clause"
+publish = false
+rust-version = "1.96"
+
+[dependencies]
+# What is measured, and how a step's place in a trace is read, both over OpenTelemetry;
+# and the host's time.
+angzarr-ports = { path = "../angzarr-ports", features = ["opentelemetry", "opentelemetry-trace"] }
+# Every error is a Diagnostic, told to a person by its message.
+coded-diagnostic.workspace = true
+# The one file that a variable names, a certificate, read on the host's filesystem.
+file-system.workspace = true
+# The API and the SDK that the measures and the steps are gathered with (ruling 684).
+opentelemetry = { workspace = true, features = ["trace"] }
+opentelemetry_sdk = { workspace = true, features = ["metrics"] }
+# What sends them (ruling 684), over gRPC and over HTTP, for which its small client is
+# enough: reqwest, its usual one, brings 33 crates more. Encrypted over gRPC, by the
+# `ring` that async-nats has already. Without its defaults: it logs what it sends, an
+# address with a password among it, and errors by the SDK's own choice.
+opentelemetry-otlp = { version = "0.33", default-features = false, features = ["grpc-tonic", "gzip-http", "gzip-tonic", "http-proto", "hyper-client", "metrics", "tls-ring", "tls-roots", "trace"] }
+# The runtime that sends, which is the host's.
+tokio = { version = "1", default-features = false, features = ["macros", "rt", "sync"] }
+# An address read, and the headers that go along.
+tonic = { version = "0.14", default-features = false, features = ["channel", "tls-ring"] }
+tracing.workspace = true
+# The steps, which are `tracing`'s, made OpenTelemetry's (ruling 684).
+tracing-opentelemetry.workspace = true
+# The layer that a program adds to its listener (ruling 736).
+tracing-subscriber.workspace = true
+
+[build-dependencies]
+# The crate's catalog, under its name.
+coded-diagnostic = { workspace = true, features = ["build"] }
+
+[dev-dependencies]
+# The catalog's parity with the errors.
+coded-diagnostic = { workspace = true, features = ["build"] }
+# The time that a host gives.
+angzarr-embedded-host = { path = "../angzarr-embedded-host" }
+# The collector of the tests, a server of its own.
+prost.workspace = true
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "time"] }
+tokio-stream = { version = "0.1", features = ["net"] }
+tonic = { version = "0.14", default-features = false, features = ["codegen", "gzip", "router", "tls-ring"] }
+
+[lints]
+workspace = true

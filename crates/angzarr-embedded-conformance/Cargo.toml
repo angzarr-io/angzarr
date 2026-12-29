@@ -87,7 +87,7 @@ tracing.workspace = true
 # What an application installs to have its traces (tracing.feature): its steps are read
 # back as a tracing system is sent them.
 opentelemetry = { workspace = true, features = ["trace"] }
-opentelemetry_sdk = { workspace = true }
+opentelemetry_sdk = { workspace = true, features = ["testing"] }
 tracing-opentelemetry = { workspace = true }
 tracing-subscriber = { workspace = true }
 # A health check, asked as a platform's probe asks it (C-1185).

@@ -95,6 +95,7 @@ fields, the `LICENSE-*` files and this table to it.
 | `angzarr-build-reactors-payments-app` | test-only: the reactors fixture's payments aggregate, a crate of its own |
 | `angzarr-build-reactors-app` | test-only: the reactors fixture's projector, generated alone in a crate of its own, and the app of three crates, run |
 | `archlint` | module-level architecture rules for a workspace |
+| `angzarr-otel` | sends a program's measures and traces to where OpenTelemetry's standard variables say (native only) |
 | `angzarr-store-remote` | the broker-free Subscribe client: a feed of the bus's hub over Subscribe, EventRead over GetEvents and ListStreams |
 | `angzarr-bus-nats` | the NATS adapter: the command bus, and over JetStream the publish side and an event hub's feed (native only) |
 | `angzarr-bus-rabbitmq` | the RabbitMQ adapter: the publish side and the feed of an event hub, over quorum queues (native only) |

@@ -62,7 +62,7 @@ angzarr-ports = { path = ".", features = ["contract", "memory", "faulty", "opent
 # What an application installs, for the tests of `trace::OpenTelemetry`: a subscriber,
 # and OpenTelemetry's SDK with its exporter in memory. Not for the browser: the SDK's
 # random numbers (`getrandom`) build there only with a flag for the compiler.
-opentelemetry_sdk = { workspace = true }
+opentelemetry_sdk = { workspace = true, features = ["testing"] }
 tracing-subscriber = { workspace = true }
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time"] }
 
