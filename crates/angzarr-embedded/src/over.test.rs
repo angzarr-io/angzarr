@@ -504,20 +504,17 @@ async fn two_who_put_it_back_have_it_handled_once() {
 /// comes back.
 #[tokio::test(start_paused = true)]
 async fn one_that_goes_while_it_is_put_back_stays_gone() {
-    let gone: [fn(&angzarr_ports::memory::MemoryStore); 2] = [
+    let gone: &[fn(&angzarr_ports::memory::MemoryStore)] = &[
         |store| {
             use crate::toys::prelude::*;
             let id = crate::toys::one_letter(store).id;
             assert_eq!(store.discard(id).ready(), Ok(true));
         },
+        #[cfg(feature = "purge")]
         |store| {
-            #[cfg(feature = "purge")]
             assert_eq!(purge(store, &cover("order", 1), 3), Ok(3));
-            #[cfg(not(feature = "purge"))]
-            let _ = store;
         },
     ];
-    let gone = &gone[..if cfg!(feature = "purge") { 2 } else { 1 }];
     for goes in gone {
         let (world, _live, to) = left_behind().await;
         to.store(TAKES as u64, SeqCst);
