@@ -17,7 +17,7 @@ use angzarr_embedded::{
 };
 use angzarr_embedded_host::{App, TokioTime};
 use angzarr_scheduler::domain::SchedulerAggregateClient;
-use angzarr_scheduler::{Alarms, SchedulerError, SqlAlarms, scheduler_of};
+use angzarr_scheduler::{Alarms, SchedulerError, scheduler_of};
 use angzarr_scheduler_shop_app::PAYMENT;
 use angzarr_scheduler_shop_app::domain::PlaceOrder;
 use angzarr_store_sqlite::sqlx::{self, SqlitePool};
@@ -76,7 +76,7 @@ impl Started {
         let mut registry = Registry::new();
         angzarr_scheduler_shop_app::register(&mut registry).expect("registered");
         crate::register(&mut registry).expect("registered");
-        let table = SqlAlarms::on(SqliteTables::on(pool.clone()));
+        let table = SqliteTables::on(pool.clone());
         let added = angzarr_scheduler::register(&mut registry, table).await;
         let app = App::builder(Arc::clone(&store), registry, TokioTime::new())
             .spawn_on(Arc::new(tasks.clone()))

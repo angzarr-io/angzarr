@@ -18,7 +18,7 @@ use angzarr_embedded::{
     type_name,
 };
 use angzarr_scheduler::domain::{ArmAlarm, RecordAlarmDue};
-use angzarr_scheduler::{SqlAlarms, scheduler_of};
+use angzarr_scheduler::scheduler_of;
 use angzarr_scheduler_shop_app::PAYMENT;
 use angzarr_scheduler_shop_app::default_order::DefaultOrder;
 use angzarr_scheduler_shop_app::default_payment::DefaultPayment;
@@ -118,7 +118,7 @@ async fn registry(dir: &TestDir, has: Has) -> Registry {
     }
     crate::register(r).expect("registered");
     let tables = SqliteTables::on(pool.expect("the file opens"));
-    let added = angzarr_scheduler::register(r, SqlAlarms::on(tables)).await;
+    let added = angzarr_scheduler::register(r, tables).await;
     added.expect("the scheduler is added");
     registry
 }

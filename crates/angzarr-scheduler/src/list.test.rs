@@ -12,7 +12,8 @@ use test_dir::TestDir;
 use super::*;
 use crate::memory::MemoryAlarms;
 use crate::scheduler::LONGEST_NAME;
-use crate::{SqlAlarms, wire};
+use crate::sql::SqlAlarms;
+use crate::wire;
 
 const PAYMENT: &str = "payment";
 const REMINDER: &str = "reminder";

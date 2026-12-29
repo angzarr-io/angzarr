@@ -20,7 +20,7 @@ const DELIVERY: &str = "policy-scheduler-delivery";
 #[tokio::test]
 async fn the_scheduler_its_list_and_delivery_are_registered() {
     let mut registry = Registry::new();
-    register(&mut registry, MemoryAlarms::default())
+    listed_in(&mut registry, MemoryAlarms::default())
         .await
         .expect("added");
     let kinds = ["scheduler", LIST, DELIVERY].map(|name| registry.kind_of(name));
@@ -37,10 +37,10 @@ async fn the_scheduler_its_list_and_delivery_are_registered() {
 #[tokio::test]
 async fn a_second_scheduler_is_refused() {
     let mut registry = Registry::new();
-    register(&mut registry, MemoryAlarms::default())
+    listed_in(&mut registry, MemoryAlarms::default())
         .await
         .expect("added");
-    let refused = register(&mut registry, MemoryAlarms::default()).await;
+    let refused = listed_in(&mut registry, MemoryAlarms::default()).await;
     assert_taken(refused, "scheduler");
 }
 
@@ -60,7 +60,7 @@ async fn a_try_that_failed_in_the_database_is_made_again() {
     let mut registry = Registry::new();
     let table = MemoryAlarms::default();
     table.is_away(true);
-    let failed = register(&mut registry, table.clone()).await;
+    let failed = listed_in(&mut registry, table.clone()).await;
     assert!(
         matches!(&failed, Err(SchedulerError::List { list, .. }) if list == LIST),
         "{failed:?}"
@@ -68,7 +68,7 @@ async fn a_try_that_failed_in_the_database_is_made_again() {
     let kinds = ["scheduler", LIST, DELIVERY].map(|name| registry.kind_of(name));
     assert_eq!(kinds, [None; 3]);
     table.is_away(false);
-    let again = register(&mut registry, table).await;
+    let again = listed_in(&mut registry, table).await;
     assert_eq!(again.err(), None);
 }
 
@@ -84,7 +84,7 @@ async fn a_name_that_the_application_has_already_leaves_nothing() {
         let policy = crate::delivery::Delivery;
         registry.policy(own, policy).expect("the application's");
 
-        let refused = register(&mut registry, table.clone()).await;
+        let refused = listed_in(&mut registry, table.clone()).await;
         assert_taken(refused, taken);
         assert_eq!(registry.kind_of("scheduler"), None, "{taken}");
         assert!(!table.is_made(), "{taken}");
@@ -105,7 +105,7 @@ async fn an_aggregate_that_is_taken_leaves_nothing() {
 
     for mut registry in [here, elsewhere] {
         let table = MemoryAlarms::default();
-        let refused = register(&mut registry, table.clone()).await;
+        let refused = listed_in(&mut registry, table.clone()).await;
         assert_taken(refused, "scheduler");
         assert_eq!(registry.kind_of(DELIVERY), None);
         assert!(!table.is_made());

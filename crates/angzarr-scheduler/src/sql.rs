@@ -39,17 +39,15 @@ const REST: [&str; 6] = [
 ];
 
 /// The list of the alarms that are set, in a table named `projector-scheduler-list`
-/// of the database that `T` reaches: angzarr-store-sqlite's `SqliteTables` or
-/// angzarr-store-postgres's `PostgresTables`. It may be in the event store's
-/// database, and is then backed up and moved together with it.
+/// of the database that `T` reaches.
 #[derive(Clone, Debug)]
-pub struct SqlAlarms<T> {
+pub(crate) struct SqlAlarms<T> {
     tables: T,
 }
 
 impl<T: SqlTables> SqlAlarms<T> {
     /// The list in the database of `tables`.
-    pub fn on(tables: T) -> SqlAlarms<T> {
+    pub(crate) fn on(tables: T) -> SqlAlarms<T> {
         SqlAlarms { tables }
     }
 

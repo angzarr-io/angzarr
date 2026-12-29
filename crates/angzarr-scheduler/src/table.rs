@@ -8,19 +8,19 @@ use crate::domain::SchedulerAggregateRoot;
 
 /// An alarm that is set, as the list keeps it.
 #[derive(Clone, Debug, PartialEq)]
-pub struct SetAlarm {
+pub(crate) struct SetAlarm {
     /// The scheduler's stream that it was set in, which with its name is its key.
-    pub scheduler: SchedulerAggregateRoot,
+    pub(crate) scheduler: SchedulerAggregateRoot,
     /// Its name.
-    pub alarm_id: String,
+    pub(crate) alarm_id: String,
     /// Whose alarm it is.
-    pub target: Cover,
+    pub(crate) target: Cover,
     /// The instant that it is set for.
-    pub at: Timestamp,
+    pub(crate) at: Timestamp,
     /// The correlation of the event that set it, if that had one.
-    pub correlation: Option<Uuid>,
+    pub(crate) correlation: Option<Uuid>,
     /// Where that event stands in the scheduler's stream.
-    pub armed_at: u64,
+    pub(crate) armed_at: u64,
 }
 
 /// Where the list of the alarms that are set is kept: in a database of either kind
@@ -30,7 +30,7 @@ pub struct SetAlarm {
 /// Two copies of an application may be handed the same event, and what one of them
 /// does may land long after the other went on to later ones. So a row is changed only
 /// by what is not older than the event that set it.
-pub trait AlarmTable: Send + Sync {
+pub(crate) trait AlarmTable: Send + Sync {
     /// The table made, if there is none. Two copies of an application may ask at once.
     fn make(&self) -> BoxFuture<'_, Result<(), StoreError>>;
 

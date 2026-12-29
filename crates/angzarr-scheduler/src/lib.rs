@@ -14,8 +14,7 @@
 //! - the scheduler, an aggregate with one stream for each target
 //!   ([`scheduler_of`]): the alarms of it that are set;
 //! - the list, a projector: every alarm that is set, by instant, in one table
-//!   ([`AlarmTable`]) of a database that the host hands in, SQLite or Postgres
-//!   ([`SqlAlarms`]);
+//!   of a database that the host hands in, SQLite or Postgres ([`register`]);
 //! - Delivery, a policy: an alarm that fired becomes the target's fact.
 //!
 //! What it returns, [`Alarms`], makes the [`Clock`], which tells the scheduler
@@ -34,8 +33,8 @@
 //! use angzarr_embedded_host::{App, TokioSpawn, TokioTime};
 //! use angzarr_scheduler::domain::SchedulerAggregateClient;
 //!
-//! let table = angzarr_scheduler::SqlAlarms::on(SqliteTables::on(pool));
-//! let alarms = angzarr_scheduler::register(&mut registry, table).await?;
+//! let tables = SqliteTables::on(pool);
+//! let alarms = angzarr_scheduler::register(&mut registry, tables).await?;
 //! let time = TokioTime::new();
 //! let app = App::builder(store, registry, time.clone())
 //!     .spawn_on(Arc::new(TokioSpawn::current()))
@@ -106,8 +105,6 @@ pub use error::SchedulerError;
 pub use outputs::AlarmOutputs;
 pub use register::{Alarms, register};
 pub use scheduler::scheduler_of;
-pub use sql::SqlAlarms;
-pub use table::{AlarmTable, SetAlarm};
 
 /// This crate's en-US messages, its name first: the text of
 /// `locales/en-US/messages.ftl`, its ids under the crate's package name

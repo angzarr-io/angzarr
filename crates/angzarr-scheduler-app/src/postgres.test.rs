@@ -7,22 +7,20 @@ use std::time::Duration;
 
 use angzarr_embedded::angzarr_bus::{StopHandle, stop};
 use angzarr_embedded::angzarr_ports::Migrations as _;
-use angzarr_embedded::angzarr_proto::BoxFuture;
 use angzarr_embedded::angzarr_router::page_event;
 use angzarr_embedded::markup::pack_message;
 use angzarr_embedded::v1::{CommandBook, Cover, Uuid};
-use angzarr_embedded::{CommandBookExt as _, Registry, StoreError, Timestamp, type_name};
+use angzarr_embedded::{CommandBookExt as _, Registry, Timestamp, type_name};
 use angzarr_embedded_host::{App, TokioSpawn, TokioTime};
-use angzarr_scheduler::domain::{SchedulerAggregateClient, SchedulerAggregateRoot};
-use angzarr_scheduler::{AlarmTable, Alarms, SchedulerError, SetAlarm, SqlAlarms};
+use angzarr_scheduler::domain::SchedulerAggregateClient;
+use angzarr_scheduler::{Alarms, SchedulerError};
 use angzarr_scheduler_shop_app::PAYMENT;
 use angzarr_scheduler_shop_app::domain::PlaceOrder;
-use angzarr_store_postgres::sqlx::{self, Connection as _, PgConnection};
+use angzarr_store_postgres::sqlx::{self, Connection as _, PgConnection, PgPool};
 use angzarr_store_postgres::{
     PostgresConnections, PostgresSchema, PostgresStore, PostgresTables, Settings,
 };
 use tokio::runtime::Runtime;
-use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
 use crate::killed::{order, schedule};
@@ -31,13 +29,12 @@ use crate::server;
 /// How long a wait lasts before it fails the test: never the way it passes.
 const SAFETY_NET: Duration = Duration::from_secs(20);
 
-type Table = SqlAlarms<PostgresTables>;
-
 /// One copy of the application, with a pool of its own.
 struct Running {
     app: Arc<App<Arc<PostgresStore>>>,
     alarms: Alarms,
-    table: Table,
+    /// The host's.
+    pool: PgPool,
 }
 
 /// A copy's clock on its task.
@@ -47,20 +44,19 @@ struct Ticking {
 }
 
 impl Running {
-    /// A copy on `database`, whose schema is made if it is not there, its list in what
-    /// `kept` makes of the table.
-    async fn on<T: AlarmTable + 'static>(database: &str, kept: impl FnOnce(Table) -> T) -> Running {
+    /// A copy on `database`, whose schema is made if it is not there.
+    async fn on(database: &str) -> Running {
         let time = TokioTime::new();
         let pool = server::pool(database).await;
-        let held = PostgresConnections::new(pool, Arc::new(time.clone()));
+        let held = PostgresConnections::new(pool.clone(), Arc::new(time.clone()));
         let made = PostgresSchema::new(held.clone()).run().await;
         drop(made.expect("the schema is made"));
         let store = PostgresStore::open(held.clone(), Settings::default()).await;
-        let table = SqlAlarms::on(PostgresTables::on(held));
+        let tables = PostgresTables::on(held);
         let mut registry = Registry::new();
         angzarr_scheduler_shop_app::register(&mut registry).expect("registered");
         crate::register(&mut registry).expect("registered");
-        let added = angzarr_scheduler::register(&mut registry, kept(table.clone())).await;
+        let added = angzarr_scheduler::register(&mut registry, tables).await;
         let app = App::builder(Arc::new(store.expect("it opens")), registry, time)
             .spawn_on(Arc::new(TokioSpawn::current()))
             .start()
@@ -68,7 +64,7 @@ impl Running {
         Running {
             app: Arc::new(app.expect("the App starts")),
             alarms: added.expect("the scheduler is added"),
-            table,
+            pool,
         }
     }
 
@@ -101,9 +97,8 @@ impl Running {
 
     /// The alarms in the list, by name.
     async fn listed(&self) -> Vec<String> {
-        let listed = self.table.due(Timestamp::MAX).await;
-        let names = |alarm: SetAlarm| alarm.alarm_id;
-        listed.expect("read").into_iter().map(names).collect()
+        let listed = sqlx::query_scalar("SELECT alarm_id FROM \"projector-scheduler-list\"");
+        listed.fetch_all(&self.pool).await.expect("read")
     }
 
     /// Waits until the alarm went off and is out of the list, and what followed from
@@ -164,9 +159,9 @@ async fn waiting(asks: &mut PgConnection, count: i64) {
 #[tokio::test(flavor = "multi_thread")]
 async fn two_clocks_at_once_fire_an_alarm_once() {
     let database = server::database().await;
-    let old = Running::on(&database, |table| table).await;
+    let old = Running::on(&database).await;
     old.places().await;
-    let new = Running::on(&database, |table| table).await;
+    let new = Running::on(&database).await;
     assert_eq!(new.listed().await, [PAYMENT]);
 
     let pool = server::pool(&database).await;
@@ -191,49 +186,6 @@ async fn two_clocks_at_once_fire_an_alarm_once() {
     new.stops().await;
 }
 
-/// The list's table in a copy that crashes as an alarm that fired is to be taken from
-/// it: `reached` is told, and nothing is done.
-struct Crashes {
-    table: Table,
-    reached: Arc<Notify>,
-}
-
-impl AlarmTable for Crashes {
-    fn make(&self) -> BoxFuture<'_, Result<(), StoreError>> {
-        self.table.make()
-    }
-
-    fn put(&self, alarm: SetAlarm) -> BoxFuture<'_, Result<(), StoreError>> {
-        self.table.put(alarm)
-    }
-
-    fn remove<'a>(
-        &'a self,
-        _: &'a SchedulerAggregateRoot,
-        _: &'a str,
-        _: u64,
-    ) -> BoxFuture<'a, Result<(), StoreError>> {
-        self.reached.notify_one();
-        Box::pin(std::future::pending())
-    }
-
-    fn remove_all<'a>(
-        &'a self,
-        scheduler: &'a SchedulerAggregateRoot,
-        sequence: u64,
-    ) -> BoxFuture<'a, Result<(), StoreError>> {
-        self.table.remove_all(scheduler, sequence)
-    }
-
-    fn due(&self, now: Timestamp) -> BoxFuture<'_, Result<Vec<SetAlarm>, StoreError>> {
-        self.table.due(now)
-    }
-
-    fn next(&self, now: Timestamp) -> BoxFuture<'_, Result<Option<Timestamp>, StoreError>> {
-        self.table.next(now)
-    }
-}
-
 /// Why (C-1928): the alarm is recorded as fired in one transaction and its row goes in
 /// another. A crash between them leaves a row that the next start's clock finds due
 /// again; the order must not hear of it twice, and the row must go, or it is due for
@@ -243,17 +195,20 @@ fn a_crash_between_firing_and_removing_fires_it_once() {
     let crashed = Runtime::new().expect("a runtime");
     let database = crashed.block_on(async {
         let database = server::database().await;
-        let reached = Arc::new(Notify::new());
-        let (copy, told) = (Arc::clone(&reached), &database);
-        let copy = Running::on(told, |table| Crashes {
-            table,
-            reached: copy,
-        });
-        let copy = copy.await;
+        let copy = Running::on(&database).await;
         copy.places().await;
+        assert_eq!(copy.listed().await, [PAYMENT]);
+        // Nobody takes a row away while this holds the list; it can be read.
+        let pool = server::pool(&database).await;
+        let (mut holds, mut asks) = (
+            pool.acquire().await.expect("a connection"),
+            pool.acquire().await.expect("a connection"),
+        );
+        let mut held = holds.begin().await.expect("begun");
+        let kept = sqlx::query("LOCK TABLE \"projector-scheduler-list\" IN SHARE MODE");
+        kept.execute(&mut *held).await.expect("held");
         let _clock = copy.ticking();
-        let fired = tokio::time::timeout(SAFETY_NET, reached.notified()).await;
-        fired.expect("it fires");
+        waiting(&mut asks, 1).await;
         assert_eq!(copy.events(&schedule()).await, ["AlarmArmed", "AlarmFired"]);
         assert_eq!(copy.listed().await, [PAYMENT]);
         database
@@ -261,7 +216,14 @@ fn a_crash_between_firing_and_removing_fires_it_once() {
     crashed.shutdown_background();
 
     Runtime::new().expect("a runtime").block_on(async {
-        let again = Running::on(&database, |table| table).await;
+        // What the crashed copy still had under way went with it.
+        let pool = server::pool("postgres").await;
+        let gone = "SELECT pg_terminate_backend(pid, 20000) FROM pg_stat_activity \
+                    WHERE datname = $1";
+        let gone = sqlx::query(gone).bind(&database).execute(&pool).await;
+        gone.expect("ended");
+        let again = Running::on(&database).await;
+        assert_eq!(again.listed().await, [PAYMENT]);
         let clock = again.ticking();
         again.went_off().await;
         clock.stops().await;
