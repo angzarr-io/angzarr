@@ -60,8 +60,7 @@ impl Taken {
             true => self.least,
             false => self.least.min(Level::WARN),
         };
-        let is_told = metadata.target() != angzarr_bus_nats::CONNECTION;
-        metadata.is_event() && *metadata.level() <= at && is_told
+        metadata.is_event() && *metadata.level() <= at
     }
 }
 

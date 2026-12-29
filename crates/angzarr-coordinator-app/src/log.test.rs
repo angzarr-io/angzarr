@@ -76,16 +76,3 @@ fn the_answer_that_rabbitmq_can_hold_back_is_no_error() {
     assert_eq!(refusal(delay, "angzarr.policy", "rabbit_quorum_queue"), 1);
     assert_eq!(refusal("x-overflow", "angzarr.policy", classic), 1);
 }
-
-/// Why: an outage of the broker with an event that waits for it is one alert, the one that
-/// says so of the event. The watch that measures the connection has another, and two of one
-/// thing teach whoever is called at night to overlook both.
-#[test]
-fn a_connection_that_is_away_is_told_by_the_measure() {
-    let log = || {
-        tracing::error!(target: angzarr_bus_nats::CONNECTION, "away");
-        tracing::error!(target: "angzarr_bus_nats::commands", "refused");
-    };
-    let said = logged(Level::INFO, log);
-    assert_eq!(said, ["ERROR angzarr_bus_nats::commands: refused"]);
-}

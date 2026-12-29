@@ -239,48 +239,52 @@ mod shop {
         assert_eq!(ready, Some(true));
     }
 
-    /// `name`'s shop over `broker`, which goes away and comes back: the last that the
-    /// collector is told follows it.
-    async fn outage(name: &str, broker: Broker, system: &'static str) {
+    /// `name`'s shop over `broker`, which goes away and comes back while nothing waits for
+    /// it: the last that the collector is told follows it, and the alerts are of `alerted`.
+    async fn outage(name: &str, broker: Broker, (system, alerted): (&'static str, &str)) {
         let mut world = World::open(name, broker).await;
         let collector = Collector::grpc(|usual| usual).await;
-        let lines = ordered(&mut world, sent_to(&collector), 1).await;
+        world.settings = sent_to(&collector);
+        let lines = Lines::default();
+        world.restart_coordinator("order", &lines).await;
         let is = |now: u64| {
             move |got: &[Got]| (is_told_of(got, system).last() == Some(&now)).then_some(())
         };
         collector.sees("it stands", is(1)).await;
         world.broker.kill();
         collector.sees("it is away", is(0)).await;
-        world.callers.orders(2, "lamp", 1).await;
-        let alerted = async || (!alerts(&lines).is_empty()).then_some(());
-        until("somebody is called", alerted).await;
-        // Longer than the watch of the connection takes to call somebody too.
-        tokio::time::sleep(Duration::from_secs(8)).await;
+        let called = async || (!alerts(&lines).is_empty()).then_some(());
+        until("somebody is called", called).await;
         world.broker.start();
         collector.sees("it stands again", is(1)).await;
+        let who = alerts(&lines);
+        assert!(who.iter().all(|target| target == alerted), "{who:?}");
         let lost = |got: &[Got]| {
             let points = got.iter().flat_map(Got::points);
             let mut lost = points.filter(|point| point.measure == "angzarr.bus.disconnects");
             lost.any(|point| point.value == 1).then_some(())
         };
         collector.sees("that it was lost once", lost).await;
-        let mut who = alerts(&lines);
-        who.dedup();
-        assert_eq!(who.len(), 1, "one outage is one alert: {who:?}");
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        assert_eq!(alerts(&lines), who, "it stands");
         world.close().await;
     }
 
-    /// Why: that the broker is away is what an operator asks first when events stay out,
-    /// and he is called for it once, not by each part that notices.
+    /// Why (C-2493, C-2500): a broker that stays away is told before the first event has to
+    /// wait for it, while there is time to mend it; and an operator sees since when.
     // @spec MANAGE-MEASURE-005
+    // @spec BUS-AWAY-001
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_broker_that_is_away_is_measured_and_is_one_alert_over_nats() {
-        outage("away_nats", Broker::nats(), "nats").await;
+    async fn a_broker_that_is_away_is_an_alert_though_nothing_waits_over_nats() {
+        let told = ("nats", "angzarr_bus_nats::connection");
+        outage("away_nats", Broker::nats(), told).await;
     }
 
     // @spec MANAGE-MEASURE-005
+    // @spec BUS-AWAY-001
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_broker_that_is_away_is_measured_and_is_one_alert_over_rabbitmq() {
-        outage("away_rabbitmq", Broker::RabbitMq, "rabbitmq").await;
+    async fn a_broker_that_is_away_is_an_alert_though_nothing_waits_over_rabbitmq() {
+        let told = ("rabbitmq", "angzarr_coordinator::bus");
+        outage("away_rabbitmq", Broker::RabbitMq, told).await;
     }
 }
