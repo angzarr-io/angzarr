@@ -16,7 +16,8 @@
 //!
 //! What one searches by is in the fields of [`angzarr_ports::trace`]. A step that
 //! failed or was refused has [`ERROR_TYPE`] too, a code or a type and **never a text**:
-//! what a message says is in none. The log's lines, which can hold another party's
+//! of a code that stands for several causes, the cause's (`error::told_as`). What a
+//! message says is in none. The log's lines, which can hold another party's
 //! text, stand outside every step for that ([`log`](crate::log)).
 //!
 //! The type of a command or fact is one that the application declares, else
@@ -32,6 +33,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use angzarr_bus::event_hub::{Missed, StreamKey};
+use angzarr_ports::metrics::AWAY;
 use angzarr_ports::metrics::UNDECLARED;
 pub(crate) use angzarr_ports::trace::FAILED;
 use angzarr_ports::trace::{
@@ -47,7 +49,7 @@ use tracing::{info_span, Instrument as _, Span};
 
 use super::check::{Arm, Identified};
 use super::coordinator::{Contextual, Deduplicated};
-use super::error::{Failure, KernelError};
+use super::error::{told_as, Failure, KernelError};
 use super::handle::Kernel;
 use super::payload::type_name;
 use super::route::Rejected;
@@ -174,7 +176,7 @@ pub(crate) fn written<T>(step: &Span, answer: Result<T, StoreError>) -> Result<T
         Err(error) => {
             let overtaken = matches!(error.first(), StoreError::Conflict { .. });
             let outcome = if overtaken { "overtaken" } else { FAILED };
-            ended(step, outcome, Some(error.code()));
+            ended(step, outcome, Some(error.cause_code()));
         }
     }
     answer
@@ -200,7 +202,7 @@ pub(crate) fn loaded(
     match &loaded {
         Ok(Deduplicated::Novel(contextual)) => these(&step, &contextual.pages),
         Err(Failure::Kernel(KernelError::Store(error))) => {
-            ended(&step, FAILED, Some(error.code()));
+            ended(&step, FAILED, Some(error.cause_code()));
         }
         // That the command is known, or stale, is its own end.
         Ok(Deduplicated::Duplicate { .. }) | Err(_) => {}
@@ -255,7 +257,9 @@ impl<'a> Arriving<'a> {
         if self.here {
             let took = self.kernel.time().steady().saturating_sub(self.began);
             let aggregate = self.input.aggregate();
-            (self.kernel.measured_by()).message_took(aggregate, self.kind, (outcome, None), took);
+            // What was refused has not failed: its measure has no cause.
+            let why = why.as_deref().filter(|_| *outcome == FAILED);
+            (self.kernel.measured_by()).message_took(aggregate, self.kind, (outcome, why), took);
         }
     }
 }
@@ -438,7 +442,7 @@ impl<'a> AtHandler<'a> {
     /// computer's clock may be ahead of this one's, or this one was set back.
     // @spec MANAGE-MEASURE-005
     pub(crate) fn handled(&self) {
-        self.ended(HANDLED, None);
+        self.ends((HANDLED, HANDLED), None);
         let asked = (self.tries.lock().unwrap_or_else(PoisonError::into_inner)).asked;
         let meta = self.event.page.meta.as_ref();
         let Some(recorded) = (meta.filter(|_| asked)).and_then(|meta| meta.recorded_at.as_ref())
@@ -458,8 +462,17 @@ impl<'a> AtHandler<'a> {
         self.kernel.memory().keep_begun(at, begun);
     }
 
-    /// The try under way, if one is, ended as `outcome` says, for `why`.
-    pub(crate) fn ended(&self, outcome: &str, why: Option<&str>) {
+    /// The try under way, if one is, failed with `error`; where that says only that what the
+    /// event needs is `away`, its measure does not have it as failed.
+    // @spec MANAGE-MEASURE-006
+    pub(crate) fn failed(&self, error: &KernelError, away: bool) {
+        let measured = if away { AWAY } else { FAILED };
+        self.ends((FAILED, measured), Some(&told_as(error)));
+    }
+
+    /// The try under way, if one is, ended for `why`, as its step says and as its measure
+    /// does.
+    fn ends(&self, (outcome, measured): (&str, &str), why: Option<&str>) {
         let mut tries = self.tries.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(present) = tries.present.take() else {
             return;
@@ -467,7 +480,7 @@ impl<'a> AtHandler<'a> {
         ended(&present.step, outcome, why);
         let took = self.kernel.time().steady().saturating_sub(present.began);
         let handler = self.handler.0;
-        (self.kernel.measured_by()).event_took(handler, (outcome, None), took);
+        (self.kernel.measured_by()).event_took(handler, (measured, why), took);
     }
 }
 

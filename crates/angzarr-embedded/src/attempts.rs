@@ -39,7 +39,6 @@ use angzarr_ports::trace::{brought, Traces};
 use angzarr_ports::{LetterFailure, MaybeSend, Why};
 use angzarr_proto::v1::{AngzarrReason, Cover, Diagnostic, Uuid};
 use angzarr_router::error::CodedError;
-use coded_diagnostic::Diagnostic as _;
 use tracing::Instrument as _;
 
 use super::error::{
@@ -257,8 +256,9 @@ impl Tries<'_> {
     /// for it before.
     pub(crate) async fn again(&mut self, error: KernelError) -> Result<(), Ended> {
         let kernel = self.of.kernel;
+        let away = (self.away)(&error);
         if !self.of_a_message {
-            self.of.at.ended(trace_steps::FAILED, Some(error.code()));
+            self.of.at.failed(&error, away);
         }
         if self.of.step.was_beside() && broke_off(&error) {
             // No try of its event, which is given again alone.
@@ -266,7 +266,6 @@ impl Tries<'_> {
             return Err(self.ended(true, tried));
         }
         self.of.tell(&error, Outcome::Tried);
-        let away = (self.away)(&error);
         let before = match away {
             true => None,
             false => self.failed.take(),

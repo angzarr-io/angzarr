@@ -30,6 +30,8 @@ const WRITES: Duration = Duration::from_secs(2);
 const LIMIT: Duration = Duration::from_secs(60);
 /// The code that a handler gives of its own failure.
 const OWN: &str = "LEDGER_MISMATCH";
+/// A command whose event the scenario's policy does not answer.
+const CONFIRMS: &str = "RecordOrderConfirmed";
 /// The condition of a store that cannot be written.
 const UNWRITABLE: &str = "unwritable";
 
@@ -53,7 +55,9 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         r"^a started application whose measures say that nothing is away$",
         |w, _| {
             w.apps.away.asked = true;
-            w.started();
+            starts(w);
+            // A handler has nothing to do for as long as nothing can be saved.
+            w.hosted().settles = false;
             nothing_is_away(w);
             done()
         },
@@ -66,7 +70,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     when(r"^<it is over>, and the measures are read$", |w, _| {
         w.started().store.refuse_writes(None);
         let order = w.order();
-        let command = w.command(&order, "RecordOrderConfirmed");
+        let command = w.command(&order, CONFIRMS);
         Box::pin(async move {
             w.handle(command).await;
             assert_eq!(w.answer().delivery(), Some("APPLIED"), "{:?}", w.answer());
@@ -132,7 +136,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                 other => panic!("the store does no such thing: {other}"),
             };
             w.hosted().logic_within = Some(LIMIT);
-            w.started();
+            starts(w);
             w.speak_of(c.text(0));
             sends(w, full);
             done()
@@ -208,7 +212,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
 pub(crate) fn is_away<'a>(w: &'a mut Coordinator, happens: &str) -> LocalBoxFuture<'a, ()> {
     assert_eq!(happens, "the disk of its store, SQLite, is full");
     let order = w.order();
-    let command = w.command(&order, "RecordOrderConfirmed");
+    let command = w.command(&order, CONFIRMS);
     w.started().store.refuse_writes(Some(trouble("is full")));
     Box::pin(async move {
         w.handle(command).await;
@@ -280,7 +284,7 @@ fn lines(w: &Coordinator) -> Vec<(String, Option<String>)> {
 /// written then, the disk `full`.
 fn sends(w: &mut Coordinator, full: bool) {
     let order = w.order();
-    let command = w.command(&order, "RecordOrderConfirmed");
+    let command = w.command(&order, CONFIRMS);
     let hold = w.business("order").hangs_on(Vec::new());
     let clock = Arc::clone(&w.hosted().clock);
     let store = Arc::clone(&w.hosted().running().store);
@@ -332,4 +336,10 @@ fn until_tried(w: &Coordinator, handler: &str) -> Vec<(String, Option<String>)> 
         !tries.is_empty()
     });
     tries
+}
+
+/// The application, started, whose order handles [`CONFIRMS`].
+fn starts(w: &mut Coordinator) {
+    w.business("order").sent(CONFIRMS);
+    w.started();
 }

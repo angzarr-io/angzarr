@@ -762,6 +762,50 @@ fn unanswered(error: &KernelError) -> Option<String> {
     }
 }
 
+/// What a step and a measure say of `error`, for a person to tell causes apart: its code,
+/// or, where that stands for several, its cause's. Never a text: a cause that is not shaped
+/// as a code is passed over.
+// @spec MANAGE-MEASURE-006
+pub(crate) fn told_as(error: &KernelError) -> String {
+    match error {
+        KernelError::Store(error) => error.cause_code().to_string(),
+        KernelError::HandlerUnavailable { cause, .. } if is_code(cause) => cause.clone(),
+        KernelError::Upcast {
+            error: UpcastError::Unavailable { cause },
+            ..
+        } => (cause_of(cause).filter(|cause| is_code(cause)))
+            .unwrap_or_else(|| cause.code().to_string()),
+        KernelError::Router(coded) => coded_told_as(coded).to_string(),
+        error => error.code().to_string(),
+    }
+}
+
+/// The keys that stand for several causes, which their `cause` tells apart.
+const OF_SEVERAL: [AngzarrReason; 5] = [
+    AngzarrReason::HandlerUnavailable,
+    AngzarrReason::UnhandledHandlerError,
+    AngzarrReason::UpcasterUnavailable,
+    AngzarrReason::StoreUnavailable,
+    AngzarrReason::StoreLost,
+];
+
+fn coded_told_as(coded: &CodedError) -> &str {
+    if !(OF_SEVERAL.iter()).any(|one| one.as_str_name() == coded.key) {
+        return &coded.key;
+    }
+    let cause = why_of_upcaster(coded).or_else(|| coded.args.get(CAUSE).map(String::as_str));
+    cause.filter(|cause| is_code(cause)).unwrap_or(&coded.key)
+}
+
+/// Whether `cause` is shaped as a code: no text that somebody wrote can be a label.
+fn is_code(cause: &str) -> bool {
+    let of_a_code = |byte: u8| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte);
+    !cause.is_empty() && cause.len() <= LONGEST_CODE && cause.bytes().all(of_a_code)
+}
+
+/// Longer than any code.
+const LONGEST_CODE: usize = 100;
+
 /// The text of `report`'s arg `cause`.
 fn cause_of(report: &Report) -> Option<String> {
     report

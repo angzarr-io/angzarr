@@ -80,12 +80,11 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         r"^of a try that failed before, or of an event passed over for its type, they hold no such time$",
         |w, _| {
             let measures = w.metrics.measures();
-            let tries = measures
-                .iter()
-                .filter(|one| matches!(one, Measure::EventTook { .. }));
-            let lags = measures
-                .iter()
-                .filter(|one| matches!(one, Measure::EventLag { .. }));
+            let its = |handler: &str| w.row["handler"].contains(handler);
+            let tries = (measures.iter())
+                .filter(|one| matches!(one, Measure::EventTook { handler, .. } if its(handler)));
+            let lags = (measures.iter())
+                .filter(|one| matches!(one, Measure::EventLag { handler, .. } if its(handler)));
             let (tries, lags) = (tries.count(), lags.count());
             assert!(tries > 1, "a try failed before: {measures:?}");
             assert_eq!(lags, 1, "{measures:?}");

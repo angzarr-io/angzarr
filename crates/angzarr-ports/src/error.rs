@@ -256,6 +256,19 @@ impl StoreError {
         }
     }
 
+    /// The code that a step and a measure give of it, for a person to tell causes apart:
+    /// its cause's, where its own stands for several, as [`StoreError::Unavailable`]'s does.
+    // @spec MANAGE-MEASURE-006
+    pub fn cause_code(&self) -> &str {
+        match self.first() {
+            StoreError::Unavailable { cause, .. }
+            | StoreError::Damaged { cause }
+            | StoreError::Lost { cause }
+            | StoreError::TooLarge { cause } => cause.code,
+            error => error.code(),
+        }
+    }
+
     pub fn conflict(stream: impl Into<Cover>, expected: u64, actual: u64) -> StoreError {
         StoreError::Conflict {
             stream: Box::new(stream.into()),

@@ -111,7 +111,7 @@ use std::time::Duration;
 use coded_diagnostic::Report;
 use file_system::Fs;
 
-use angzarr_embedded::angzarr_ports::metrics::Metrics;
+use angzarr_embedded::angzarr_ports::metrics::{self, Metrics};
 use angzarr_embedded::angzarr_ports::BoxFuture;
 use angzarr_embedded::{Misconfigured, Registry, Spawn, Time};
 use angzarr_proto::v1 as pb;
@@ -1159,6 +1159,7 @@ pub(crate) fn unobserved() -> Observer {
 }
 
 /// How a running child's supervision ended ([`Supervisor::watch`]).
+#[derive(PartialEq)]
 enum Ended {
     /// It exited by itself: it is restarted at once.
     Exited,
@@ -1169,6 +1170,21 @@ enum Ended {
     /// It was unhealthy past its grace with its component's restart limit
     /// spent, and is stopped: none is launched again.
     GivenUp,
+    /// It broke the protocol, and is stopped: none is launched again.
+    Refused,
+}
+
+impl Ended {
+    /// How its component's logic was lost by it, as a measure has it; not where the host
+    /// asked for its end.
+    fn lost(&self) -> Option<&'static str> {
+        match self {
+            Ended::Stopped(_) => None,
+            Ended::Exited => Some(metrics::EXITED),
+            Ended::Unhealthy | Ended::GivenUp => Some(metrics::UNHEALTHY),
+            Ended::Refused => Some(metrics::REFUSED),
+        }
+    }
 }
 
 /// One remote component's supervisor: it starts the child, restarts it when it
@@ -1244,7 +1260,9 @@ impl Supervisor {
                         self.told(SupervisorEvent::ReportedUp).await;
                     }
                     vitals.launched();
-                    match self.watch(&mut child, &mut stop, &mut vitals, &clock).await {
+                    let ended = self.watch(&mut child, &mut stop, &mut vitals, &clock).await;
+                    self.lost(&ended);
+                    match ended {
                         Ended::Stopped(exit) => return exit,
                         // Restarted at once (child-protocol.md §8): the
                         // backoff is for a child that fails to come up.
@@ -1259,7 +1277,7 @@ impl Supervisor {
                                 return ChildExit::NotRunning;
                             }
                         }
-                        Ended::GivenUp => {
+                        Ended::GivenUp | Ended::Refused => {
                             drop(child);
                             let _ = (&mut stop).await;
                             return ChildExit::NotRunning;
@@ -1283,13 +1301,41 @@ impl Supervisor {
     }
 
     /// The `failed`th child in a row launched again that did not come up,
-    /// with `error`: logged, and counted on the host's metrics.
+    /// with `error`: logged, and counted on the host's metrics, one that came up as
+    /// something else than before as a loss of its component's logic too.
     fn relaunch_failed(&self, failed: u32, error: &HostError) {
         use coded_diagnostic::Diagnostic;
         angzarr_embedded::log::child_relaunch_failed(&self.aggregate, failed, error);
-        let metrics = self.metrics.as_deref();
-        let metrics = metrics.unwrap_or(angzarr_embedded::DEFAULT_METRICS);
+        let metrics = self.measured_by();
         metrics.relaunch_failed(&self.aggregate, error.code());
+        let another = matches!(
+            error,
+            HostError::DescriptorChanged { .. }
+                | HostError::Descriptor { .. }
+                | HostError::KindMismatch { .. }
+        );
+        if another {
+            metrics.component_lost(&self.aggregate, metrics::REFUSED);
+        }
+    }
+
+    /// The component's logic lost as its child `ended`, measured, and beside it that no
+    /// other child is launched.
+    // @spec MANAGE-MEASURE-005
+    fn lost(&self, ended: &Ended) {
+        let Some(reason) = ended.lost() else {
+            return;
+        };
+        let metrics = self.measured_by();
+        metrics.component_lost(&self.aggregate, reason);
+        if matches!(ended, Ended::GivenUp | Ended::Refused) {
+            metrics.component_lost(&self.aggregate, metrics::GIVEN_UP);
+        }
+    }
+
+    fn measured_by(&self) -> &dyn Metrics {
+        let metrics = self.metrics.as_deref();
+        metrics.unwrap_or(angzarr_embedded::DEFAULT_METRICS)
     }
 
     /// `event`, of this supervisor's child, told to the host's observer,
@@ -1407,7 +1453,7 @@ impl Supervisor {
         angzarr_embedded::log::child_not_serving(&self.aggregate, &error);
         self.stopped(child).await;
         self.told(SupervisorEvent::Misconfigured(&error)).await;
-        Ended::GivenUp
+        Ended::Refused
     }
 
     /// The child's liveness, by a `Check` once the check interval has

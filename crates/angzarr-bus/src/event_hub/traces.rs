@@ -68,8 +68,8 @@ impl Missed {
             }
             Ok(Read::End) => {}
             Err(error) => {
-                failed(&load, error.code());
-                failed(&self.step, error.code());
+                failed(&load, error.cause_code());
+                failed(&self.step, error.cause_code());
             }
         }
         read

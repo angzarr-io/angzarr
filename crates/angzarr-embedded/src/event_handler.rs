@@ -383,7 +383,7 @@ impl<S: Store + Purge + DeadLetterStore + 'static> EventHandler<S> {
         };
         let (Ended::Away(tried) | Ended::Failed(tried)) = &ended;
         // Where it was a message that failed, the try is under way still.
-        at.ended(trace_steps::FAILED, Some(tried.error.code()));
+        at.failed(&tried.error, matches!(ended, Ended::Away(_)));
         match ended {
             Ended::Away(tried) => {
                 at.kept();
@@ -697,7 +697,9 @@ impl<S: Store + Purge + DeadLetterStore + 'static> Handler for EventHandler<S> {
         Box::pin(async move {
             self.ended(stream).await?;
             let held = suspension::holds(&*self.store, self.name(), stream.at()).await?;
-            self.kernel.measured_by().suspended(self.name(), held);
+            if held {
+                self.kernel.measured_by().suspended(self.name(), true);
+            }
             Ok(held)
         })
     }

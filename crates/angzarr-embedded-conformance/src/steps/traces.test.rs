@@ -22,6 +22,7 @@ use crate::tests::catch_up::asks_stream;
 use crate::tests::dead_letter_queue::puts_back;
 use crate::tests::hosted::{until, until_passing};
 use crate::tests::how_it_stands::{runs, unavailable, RESERVE, UNHANDLED};
+use crate::tests::on_tasks::starts_by_commits;
 use crate::tests::policies::reaction;
 use crate::tests::policy::{internal, locked, Root};
 use crate::tests::projecting::run_inline;
@@ -531,8 +532,12 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             })
         },
     ),
-    // What was read last is told, and has the next read made: so they are read until it is so.
-    when(r"^the measures are read$", |_, _| done()),
+    // By an application started since, for which no event comes. What was read last is told,
+    // and has the next read made: so they are read until it is so.
+    when(r"^the measures are read$", |w, _| {
+        starts_by_commits(w);
+        done()
+    }),
     then(
         r#"^they say that "(\w+)" is (suspended|not suspended), and that "(\w+)" is not suspended$"#,
         |w, c| {

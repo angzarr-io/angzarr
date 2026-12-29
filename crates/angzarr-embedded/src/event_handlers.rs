@@ -367,7 +367,10 @@ impl EventHandlers {
         }
         let names = running.iter().map(|(name, _)| name.clone()).collect();
         let settings = kernel.settings();
-        let measures = (&**settings.measured_by(), Arc::clone(settings.time()));
+        let measures = (
+            Arc::clone(settings.measured_by()),
+            Arc::clone(settings.time()),
+        );
         EventHandlers {
             measured: Measured::start(Arc::clone(store), names, measures, on.spawn),
             running,

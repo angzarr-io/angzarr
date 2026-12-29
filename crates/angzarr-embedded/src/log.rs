@@ -193,7 +193,7 @@ use tracing::Span;
 use super::answer::undeclared;
 use super::catalog::Catalog;
 use super::check::{Arm, Identified, Input};
-use super::error::{cover_text, crashed, Failure, KernelError, UpcastError};
+use super::error::{cover_text, crashed, told_as, Failure, KernelError, UpcastError};
 use super::handle::is_mismatch;
 use super::payload::type_name;
 use super::route::{is_handler_fault, Rejected};
@@ -530,7 +530,7 @@ fn outside_id(input: &Input) -> Option<Uuid> {
 }
 
 /// How `taken`, of a command or a fact, ended, in the words of [`OUTCOME`], and why it
-/// was not taken: a refusal's type or a failure's code, never a text.
+/// was not taken: a refusal's type or a failure's code ([`told_as`]), never a text.
 pub(crate) fn became<T>(
     arm: Arm,
     taken: Result<&T, &Failure<Rejected>>,
@@ -553,7 +553,7 @@ pub(crate) fn became<T>(
         Failure::Kernel(error) => {
             let stale = error.code() == AngzarrReason::ExpectedSequenceMismatch.as_str_name();
             let outcome = if stale { "sequence_error" } else { "failed" };
-            (outcome, Some(error.code().to_string()))
+            (outcome, Some(told_as(error)))
         }
     }
 }

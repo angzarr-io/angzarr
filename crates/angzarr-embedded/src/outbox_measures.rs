@@ -1,9 +1,11 @@
-//! What a store's handlers have yet to do, measured (MANAGE-MEASURE-001 and -003).
+//! What a store's handlers have yet to do, and which are suspended, measured
+//! (MANAGE-MEASURE-001 and -003).
 //!
 //! A collection of measures waits for nobody, and a store's read is not done at once: so
 //! each collection is told what was read last, and has it read again for the next
 //! ([`OutboxWaits::now`]). The numbers are a collection old at most, the ages as of now;
-//! where nobody collects, nothing is read. The reading is one task on the host's
+//! where nobody collects, nothing is read. A handler that was suspended before the start
+//! is told of so, though no event comes for it. The reading is one task on the host's
 //! executor, one read at a time: whoever asks meanwhile asks together for one more.
 //!
 //! A read that fails leaves the numbers as they are, and the ages go on, until they were
@@ -20,7 +22,7 @@ use std::time::Duration;
 
 use angzarr_bus::StopHandle;
 use angzarr_ports::metrics::{Metrics, OutboxWait, OutboxWaits};
-use angzarr_ports::{Backlog, Cause, EventStore, Spawn, StoreError, Time, Timestamp};
+use angzarr_ports::{Backlog, Cause, RuntimeStore as _, Spawn, Store, StoreError, Time, Timestamp};
 use coded_diagnostic::{code, Diagnostic};
 use futures_util::future::{select, Either};
 use futures_util::task::AtomicWaker;
@@ -141,10 +143,11 @@ pub(crate) struct Measured {
 struct Reading<S> {
     store: Arc<S>,
     handlers: Vec<String>,
+    metrics: Arc<dyn Metrics>,
     end: End,
 }
 
-impl<S: EventStore> Reading<S> {
+impl<S: Store> Reading<S> {
     /// Read each time it is asked for, for ever.
     async fn goes_on(&self) {
         let names: Vec<&str> = self.handlers.iter().map(String::as_str).collect();
@@ -160,14 +163,30 @@ impl<S: EventStore> Reading<S> {
         }
     }
 
+    /// What the store holds of the handlers: what waits, and whether each is suspended.
+    async fn asks(&self, names: &[&str]) -> Result<(Vec<Backlog>, Vec<bool>), StoreError> {
+        let backlogs = self.store.backlog(names).await?;
+        let mut held = Vec::with_capacity(names.len());
+        for name in names {
+            let suspensions = self.store.runtime_store().suspensions(name).await?;
+            held.push(!suspensions.is_empty());
+        }
+        Ok((backlogs, held))
+    }
+
     /// The numbers read once. Who asks meanwhile asks for the next.
+    // @spec MANAGE-MEASURE-001
     async fn reads(&self, names: &[&str]) -> Result<(), StoreError> {
         let read = &self.end.read;
         let begun = read.time.steady();
-        let backlogs = pin!(self.store.backlog(names));
-        match select(backlogs, pin!(read.overdue(begun))).await {
-            Either::Left((backlogs, _)) => {
-                *read.last() = Some((read.time.steady(), backlogs?));
+        let answer = pin!(self.asks(names));
+        match select(answer, pin!(read.overdue(begun))).await {
+            Either::Left((answer, _)) => {
+                let (backlogs, held) = answer?;
+                *read.last() = Some((read.time.steady(), backlogs));
+                for (name, held) in names.iter().zip(held) {
+                    self.metrics.suspended(name, held);
+                }
                 Ok(())
             }
             Either::Right(_) => {
@@ -194,10 +213,10 @@ impl Drop for End {
 impl Measured {
     /// What `store` holds for `handlers`, for `metrics` to ask, read on `spawn`; none of
     /// no handler.
-    pub(crate) fn start<S: EventStore + 'static>(
+    pub(crate) fn start<S: Store + 'static>(
         store: Arc<S>,
         handlers: Vec<String>,
-        (metrics, time): (&dyn Metrics, Arc<dyn Time>),
+        (metrics, time): (Arc<dyn Metrics>, Arc<dyn Time>),
         spawn: &dyn Spawn,
     ) -> Option<Measured> {
         if handlers.is_empty() {
@@ -218,6 +237,7 @@ impl Measured {
         let reading = Reading {
             store,
             handlers,
+            metrics: Arc::clone(&metrics),
             end,
         };
         spawn.spawn(Box::pin(async move {
