@@ -362,6 +362,10 @@ impl Rabbit {
 /// ([`ConnectionWatch`]): a server that is started again is back by then.
 const QUICK: Duration = Duration::from_secs(5);
 
+/// The target of the alert that RabbitMQ stays away, its own as NATS's is
+/// ([`angzarr_bus_nats::CONNECTION`]), so that an alarm can take that one alone.
+const CONNECTION: &str = "angzarr_coordinator::connection";
+
 /// Since when RabbitMQ is away, by [`Time::steady`]; none while it is there.
 #[derive(Default)]
 struct Away(Option<Duration>);
@@ -377,7 +381,9 @@ impl Away {
     // @spec BUS-AWAY-001
     fn told(&mut self, why: &str, now: Duration) {
         match self.stays(now) {
-            true => tracing::error!(why, "the event bus is away, and tried again"),
+            true => {
+                tracing::error!(target: CONNECTION, why, "the event bus is away, and tried again");
+            }
             false => told(why),
         }
     }

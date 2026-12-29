@@ -15,6 +15,12 @@
 //! open, `angzarr-readiness` while the business process is attached and the program does
 //! not stop. A broker that is away changes neither: commands are accepted without it.
 //!
+//! **Alerts** are the log's ERROR lines, each with its target. That the broker stays away
+//! is `angzarr_bus_nats::connection` for NATS and `angzarr_coordinator::connection` for
+//! RabbitMQ, at each failed try after the first five seconds, whether an event waits or
+//! not. An alarm for an outage takes those two alone: a stream that waits for the broker,
+//! and a handler that is brought no events, have lines of their own beside them.
+//!
 //! **What is waited for**: the process, the database and the broker, in whatever order
 //! they come. What waiting does not mend ends the program with a sentence that says why:
 //! a setting, a database without this program's migrations, or a process that is back

@@ -340,7 +340,7 @@ mod shop {
     // @spec BUS-AWAY-001
     #[tokio::test(flavor = "multi_thread")]
     async fn a_broker_that_is_away_is_an_alert_though_nothing_waits_over_rabbitmq() {
-        let told = ("rabbitmq", "angzarr_coordinator::bus");
+        let told = ("rabbitmq", "angzarr_coordinator::connection");
         outage("away_rabbitmq", Broker::RabbitMq, told).await;
     }
 }
