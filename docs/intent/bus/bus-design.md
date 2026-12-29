@@ -340,7 +340,7 @@ is slow or suspended keeps no other's entries.
 | The event | Its entry |
 |---|---|
 | was handled, or passed over because the author names no such type | goes in the write that saves the position, with all that the handler still had before it |
-| is a dead letter | goes in the write that saves the dead letter, also if the handler is suspended. So neither a start nor a resume brings it back: a replay does, its age, a backfill, or the stream's next event |
+| is a dead letter | goes in the write that saves the dead letter, also if the handler is suspended. With no later event of its stream behind it, neither a start nor a resume brings it back: a replay does, its age, a backfill, or the stream's next event. If later events wait behind it, a start or a resume gives it again first, for they cannot go before it |
 | waits behind a dead letter | stays. The start gives the failed event first, then those behind it. So a corrected release also mends a quiet stream on which later events wait |
 | waits because the handler is suspended | stays, until the handler was resumed and has handled it |
 | waits because something is away | stays |
