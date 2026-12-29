@@ -17,6 +17,10 @@
 //! keeps from naming a real one) and its root's sixteen bytes. A database
 //! may keep NULLs distinct in a key, so the key holds none.
 //!
+//! A component with a table of its own, outside any store, writes its statements
+//! once too: it takes [`SqlTables`], which each store crate has over a pool of the
+//! host's.
+//!
 //! Its dependencies: angzarr-ports (the keys, rows and errors the statements are
 //! about), prost and prost-types (a stored value is an encoded message),
 //! sea-query (every statement is built with it) and sqlx, without a driver (a
@@ -28,6 +32,7 @@
 #![allow(clippy::result_large_err)]
 
 pub mod rows;
+mod runner;
 pub mod schema;
 mod session;
 pub mod statements;
@@ -35,7 +40,8 @@ pub mod statements;
 use angzarr_ports::{Cause, StoreError, Timestamp};
 use sea_query::{Condition, SimpleExpr};
 
-pub use session::{Listed, Session, SqlStatement, Stored};
+pub use runner::{SqlRunner, SqlStatement, SqlTables, Stored};
+pub use session::{Listed, Session};
 
 /// What differs between SQL databases in a statement that both run, and the
 /// errors that the store names for what its database answers.

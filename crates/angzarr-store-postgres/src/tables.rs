@@ -1,0 +1,84 @@
+//! Tables that are no store's, over the host's connections.
+
+use angzarr_ports::StoreError;
+use angzarr_store_sql::{SqlRunner, SqlStatement, SqlTables};
+use sea_query::{IndexCreateStatement, PostgresQueryBuilder, TableCreateStatement};
+use sqlx::postgres::PgRow;
+use sqlx::{raw_sql, AssertSqlSafe};
+
+use crate::error::{unavailable, untabled};
+use crate::statements;
+use crate::store::{begin_write, locked, Locks, PostgresConnections, PostgresDialect, Settings};
+
+/// What a component of the host's keeps a table of its own through
+/// ([`SqlTables`]), over the host's connections. The table is in the schema that
+/// the pool's options name, and no migration of the store's knows it.
+///
+/// Each statement is one transaction. A server that says nothing is waited for as
+/// a store waits ([`Settings::answer_timeout`]).
+#[derive(Clone)]
+pub struct PostgresTables {
+    held: PostgresConnections,
+    settings: Settings,
+}
+
+impl PostgresTables {
+    /// Tables in the database of `connections`, the host's. Nothing is asked of it
+    /// yet.
+    pub fn on(connections: PostgresConnections) -> PostgresTables {
+        PostgresTables {
+            held: connections,
+            settings: Settings::default(),
+        }
+    }
+}
+
+impl SqlRunner for PostgresTables {
+    type Dialect = PostgresDialect;
+    type Row = PgRow;
+
+    async fn rows(&mut self, statement: impl SqlStatement) -> Result<Vec<PgRow>, StoreError> {
+        let statement = statements::postgres(&statement);
+        let mut conn = self.held.acquire(&self.settings).await?;
+        conn.rows(statement).await.map_err(untabled)
+    }
+
+    async fn execute(&mut self, statement: impl SqlStatement) -> Result<u64, StoreError> {
+        let statement = statements::postgres(&statement);
+        let mut conn = self.held.acquire(&self.settings).await?;
+        conn.execute(statement).await.map_err(untabled)
+    }
+}
+
+impl SqlTables for PostgresTables {
+    /// One program at a time makes tables: `IF NOT EXISTS` looks at what is
+    /// committed, so of two at once the second would fail on the name.
+    async fn make(
+        &self,
+        table: TableCreateStatement,
+        index: IndexCreateStatement,
+    ) -> Result<(), StoreError> {
+        let (table, index) = (
+            table
+                .to_owned()
+                .if_not_exists()
+                .to_string(PostgresQueryBuilder),
+            index
+                .to_owned()
+                .if_not_exists()
+                .to_string(PostgresQueryBuilder),
+        );
+        let made = raw_sql(AssertSqlSafe(format!("{table}; {index}")));
+        let mut tx = self
+            .held
+            .begin(begin_write(&self.settings), &self.settings)
+            .await?;
+        locked(&mut tx, Locks::tables()).await?;
+        let (conn, patience) = tx.asks();
+        patience
+            .until(made.execute(conn))
+            .await
+            .map_err(unavailable)?;
+        tx.commit().await.map_err(unavailable)
+    }
+}

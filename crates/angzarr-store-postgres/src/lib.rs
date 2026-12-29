@@ -49,6 +49,7 @@ mod migrations;
 mod schema;
 mod statements;
 pub mod store;
+mod tables;
 
 pub use error::{causes, errors, PgError};
 pub use migrations::PostgresSchema;
@@ -59,6 +60,7 @@ pub use store::{
     PostgresConnections, PostgresDialect, PostgresRead, PostgresStore, Settings, ANSWER_TIMEOUT,
     IDLE_TIMEOUT, LOCK_TIMEOUT,
 };
+pub use tables::PostgresTables;
 
 /// This crate's en-US Fluent catalog, its name first: what a dependent
 /// embeds to render this crate's errors. The text of

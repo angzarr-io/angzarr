@@ -99,6 +99,7 @@ mod returns;
 mod schema;
 mod stamp;
 mod statements;
+mod tables;
 
 pub mod sqlite;
 
@@ -110,6 +111,7 @@ pub use sqlite::{SqliteRead, SqliteStore, BUSY_TIMEOUT};
 /// The sqlx a host makes a store's pools with ([`SqliteConnections`]):
 /// this crate's, so the pools are the types the store takes.
 pub use sqlx;
+pub use tables::SqliteTables;
 
 /// This crate's en-US Fluent catalog, its name first: what a dependent
 /// embeds to render this crate's errors. The text of
