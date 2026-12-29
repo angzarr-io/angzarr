@@ -105,6 +105,11 @@ pub enum NatsError {
         /// The question's subject.
         subject: String,
     },
+    /// The connection to the server is away: it was lost, or could not be made.
+    Disconnected {
+        /// The client's text.
+        ext_err_txt: String,
+    },
 }
 
 impl NatsError {
@@ -218,6 +223,7 @@ impl Diagnostic for NatsError {
             NatsError::TooLarge { .. } => code!("too-large"),
             NatsError::Misaddressed { .. } => code!("misaddressed"),
             NatsError::Stranger { .. } => code!("stranger"),
+            NatsError::Disconnected { .. } => code!("disconnected"),
         }
     }
 
@@ -284,6 +290,9 @@ impl Diagnostic for NatsError {
             ],
             NatsError::Misaddressed { subject } | NatsError::Stranger { subject } => {
                 vec![("subject", text(subject))]
+            }
+            NatsError::Disconnected { ext_err_txt } => {
+                vec![("ext_err_txt", text(ext_err_txt))]
             }
         }
     }

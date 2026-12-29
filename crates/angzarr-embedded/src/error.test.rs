@@ -587,3 +587,28 @@ fn a_call_that_broke_off_is_a_crash_and_one_never_sent_is_the_logic_being_away()
         (false, true)
     );
 }
+
+/// Why (C-2494): a label that a handler can fill makes a series of each order that failed,
+/// and shows a name to whoever sees the measures. What tells a code from a text is only its
+/// shape, so each of the ways to break it is one here.
+// @spec MANAGE-MEASURE-006
+#[test]
+fn what_is_not_shaped_as_a_code_is_none() {
+    let longest = "x".repeat(100);
+    let too_long = "x".repeat(101);
+    for code in ["LEDGER_BUSY", "toy-bug", "orders.v1.Late2", &longest] {
+        assert!(super::is_code(code), "{code}");
+    }
+    let broken = [
+        "",
+        "two words",
+        "a@b",
+        "late:1",
+        "line\n",
+        "caf\u{e9}",
+        &too_long,
+    ];
+    for text in broken {
+        assert!(!super::is_code(text), "{text}");
+    }
+}

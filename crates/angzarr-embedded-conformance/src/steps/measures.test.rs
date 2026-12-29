@@ -12,7 +12,7 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
-use angzarr_embedded::angzarr_ports::metrics::{OutboxWait, DISCARDED, SKIPPED};
+use angzarr_embedded::angzarr_ports::metrics::{Measure, OutboxWait, DISCARDED, SKIPPED};
 use angzarr_embedded::angzarr_ports::{SignedDuration, Timestamp};
 use angzarr_embedded::angzarr_router::error::{AngzarrReason, Code, CodedError};
 use angzarr_proto_transport_distributed::v1::{
@@ -30,6 +30,7 @@ use crate::tests::policies::{last_policy, reacts};
 use crate::tests::policy::internal;
 use crate::tests::projecting::{inline_named, run_inline, Pace};
 use crate::tests::suspension::suspended;
+use crate::tests::whats_away::is_away;
 use crate::tests::world::Coordinator;
 
 const MINUTE: Duration = Duration::from_secs(60);
@@ -46,6 +47,50 @@ const FAULT: &str = "LEDGER_MISMATCH";
 
 /// This module's steps, bound.
 pub(crate) const STEPS: &[Binding<Coordinator>] = &[
+    // C-2492
+    given(
+        r#"^the (projector|policy) "(\w+)" of aggregate "order", and an event of order "([\w-]+)" that (.+)$"#,
+        |w, c| {
+            match c.text(0) {
+                "projector" => drop(run_inline(w, c.text(1), "order").clone()),
+                _ => drop(w.policy(c.text(1), "order", "inventory")),
+            }
+            w.speak_of(c.text(2));
+            waited(w, c.text(1), c.text(3));
+            done()
+        },
+    ),
+    when(
+        r#"^the (?:projector|policy) "(\w+)" has handled it, and the measures are read$"#,
+        |w, c| {
+            let order = w.order();
+            until("it is handled", || w.position(c.text(0), &order) == 1);
+            quiet(w);
+            done()
+        },
+    ),
+    then(
+        r#"^they hold one event for the (?:projector|policy) "(\w+)" that was handled (.+) after its recording$"#,
+        |w, c| {
+            assert_eq!(w.metrics.lags(c.text(0)), [ago(c.text(1))]);
+            done()
+        },
+    ),
+    then(
+        r"^of a try that failed before, they hold no such time$",
+        |w, _| {
+            let measures = w.metrics.measures();
+            let its = |handler: &str| w.row["handler"].contains(handler);
+            let tries = (measures.iter())
+                .filter(|one| matches!(one, Measure::EventTook { handler, .. } if its(handler)));
+            let lags = (measures.iter())
+                .filter(|one| matches!(one, Measure::EventLag { handler, .. } if its(handler)));
+            let (tries, lags) = (tries.count(), lags.count());
+            assert!(tries > 1, "a try failed before: {measures:?}");
+            assert_eq!(lags, 1, "{measures:?}");
+            done()
+        },
+    ),
     // C-2483
     given(
         r#"^a policy "(\w+)" and a projector "(\w+)", both of aggregate "order", and "(\w+)" has handled everything$"#,
@@ -69,6 +114,9 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     ),
     when(r"^<what happens>, and the measures are read$", |w, _| {
         let happens = w.row["what happens"].clone();
+        if w.apps.away.is_asked() {
+            return is_away(w, &happens);
+        }
         what(w, &happens);
         done()
     }),
@@ -339,6 +387,60 @@ fn what(w: &mut Coordinator, happens: &str) {
     says(w, NOW);
 }
 
+/// The order's first event, recorded at [`THEN`], until `handler` is given it for the time
+/// that it handles it, which it does by itself.
+fn waited(w: &mut Coordinator, handler: &str, so: &str) {
+    let order = w.order();
+    says(w, THEN);
+    match so {
+        "was handled at the second try, a second after its recording" => {
+            let busy = CodedError::new(Code::Unavailable, "LEDGER_BUSY", []);
+            (inline_named(w, handler).expect("a projector")).fails_once_on(&order, busy);
+            w.apps.on_tasks.retried_after = SignedDuration::from_secs(1);
+            starts_by_commits(w);
+            records(w, &order, PLACED);
+            clock(w).advance_ending(Duration::from_secs(1));
+        }
+        "waited ten minutes, \"inventory\" being away" => {
+            let header = from_orders(handler.to_string());
+            reacts(w, &header, stock("ReserveStock", STOCK));
+            // What follows "inventory" is where that is, which is elsewhere.
+            w.projecting.clear();
+            turns_away(w, "inventory", STOCK, AngzarrReason::ComponentStopped);
+            starts_by_commits(w);
+            records(w, &order, PLACED);
+            // Its next try is the one, ten minutes after its recording.
+            let next = next_try(w);
+            w.remotes["inventory"].clone().for_so_many(0);
+            says(w, THEN + 10 * MINUTE - next);
+            clock(w).advance_ending(next);
+        }
+        "was on the DLQ for two hours, until its dead letter was put back" => {
+            (inline_named(w, handler).expect("a projector"))
+                .sticks_on(&order, Some(internal(FAULT)));
+            starts_by_commits(w);
+            records(w, &order, PLACED);
+            quiet(w);
+            assert_eq!(w.letters().len(), 1);
+            says(w, THEN + 2 * HOUR);
+            puts_back_the_first(w);
+        }
+        other => panic!("no such wait: {other}"),
+    }
+}
+
+/// In how long an event is tried again whose target is away.
+fn next_try(w: &Coordinator) -> Duration {
+    let clock = clock(w);
+    let mut next = Duration::ZERO;
+    until("it waits for its next try", || {
+        let wakes = clock.wakes().first().copied().unwrap_or(Duration::MAX);
+        next = wakes.saturating_sub(clock.elapsed());
+        next < 10 * MINUTE
+    });
+    next
+}
+
 /// Three events of the order, recorded two hours ago, an hour ago and at [`LAST`]; each of
 /// the first two has the policy `name` send a message whose target is away.
 fn three_wait(w: &mut Coordinator, name: &str) {
@@ -385,6 +487,7 @@ fn waiting(handler: &str, count: u64, age: Duration) -> OutboxWait {
 /// How long a scenario's words say.
 fn ago(words: &str) -> Duration {
     match words {
+        "a second" => Duration::from_secs(1),
         "ten minutes" => 10 * MINUTE,
         "half an hour" => 30 * MINUTE,
         "an hour" => HOUR,

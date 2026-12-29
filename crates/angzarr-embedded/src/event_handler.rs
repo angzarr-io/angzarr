@@ -401,7 +401,7 @@ impl<S: Store + Purge + DeadLetterStore + 'static> EventHandler<S> {
                 Err(ended) => ended,
                 Ok(false) => return Handled::Moved,
                 Ok(true) => {
-                    at.ended(trace_steps::HANDLED, None);
+                    at.handled();
                     let next = book.next();
                     let answer = match tombstone::is(page) {
                         true => Answered::Deleted,
@@ -427,7 +427,7 @@ impl<S: Store + Purge + DeadLetterStore + 'static> EventHandler<S> {
         let (Ended::Away(tried) | Ended::Failed(tried)) = &ended;
         // Where it was a message that failed, the try is under way still.
         if !is_unmade(&tried.error) {
-            (attempts.at).ended(trace_steps::FAILED, Some(tried.error.code()));
+            (attempts.at).failed(&tried.error, matches!(ended, Ended::Away(_)));
         }
         match ended {
             Ended::Away(tried) => {
@@ -840,7 +840,9 @@ impl<S: Store + Purge + DeadLetterStore + 'static> Handler for EventHandler<S> {
         Box::pin(async move {
             self.ended(stream).await?;
             let held = suspension::holds(&*self.store, self.name(), stream.at()).await?;
-            self.kernel.measured_by().suspended(self.name(), held);
+            if held {
+                self.kernel.measured_by().suspended(self.name(), true);
+            }
             Ok(held)
         })
     }

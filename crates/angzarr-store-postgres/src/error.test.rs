@@ -27,11 +27,11 @@ fn an_error_displays_its_code_and_args_never_english() {
     );
     let driver = PgError::Unavailable {
         sqlstate: None,
-        detail: "pool timed out".to_string(),
+        detail: "broken pipe".to_string(),
     };
     assert_eq!(
         driver.to_string(),
-        concat!(code!("driver-failed"), " ext_err_txt=\"pool timed out\"")
+        concat!(code!("driver-failed"), " ext_err_txt=\"broken pipe\"")
     );
 }
 
@@ -45,6 +45,9 @@ fn every_cause_has_this_crates_code_once() {
         [
             code!("unavailable"),
             code!("driver-failed"),
+            code!("unanswered"),
+            code!("connect-refused"),
+            code!("pool-timed-out"),
             code!("undecodable"),
             code!("bad-root"),
             code!("bad-identity"),
@@ -154,7 +157,7 @@ fn a_failure_reaches_the_ports_in_its_class_with_the_sqlstate_and_text() {
         panic!("a pool timing out is unavailable");
     };
     assert_eq!(class, Unavailability::Transient, "no SQLSTATE: transient");
-    assert_eq!(cause.code, code!("driver-failed"));
+    assert_eq!(cause.code, code!("pool-timed-out"));
 }
 
 /// A stored root of the wrong length is damage naming its length.
@@ -180,6 +183,40 @@ fn a_bad_identity_and_a_bad_column_name_what_is_wrong() {
     }
     let cause = bad_column("event");
     assert_eq!(cause.args, [("column", Arg::Str("event".to_string()))]);
+}
+
+/// Why (C-2495): a silent server, one that is not there and a pool too small are three
+/// repairs, and the first thing that an operator asks of a failed call is which. Only
+/// what is none of them is a failure of the driver's.
+// @spec MANAGE-MEASURE-006
+#[test]
+fn a_failure_without_an_answer_says_which_of_the_three_it_was() {
+    let io = |kind: std::io::ErrorKind| sqlx::Error::Io(kind.into());
+    let pool = || sqlx::Error::PoolTimedOut;
+    let refused = || io(std::io::ErrorKind::ConnectionRefused);
+    let applying = sqlx::migrate::MigrateError::Execute(refused());
+    let table = [
+        (
+            unavailable(io(std::io::ErrorKind::TimedOut)),
+            code!("unanswered"),
+        ),
+        (unavailable(refused()), code!("connect-refused")),
+        (unavailable(applying), code!("connect-refused")),
+        (unconnected(refused(), false), code!("connect-refused")),
+        // It could have opened another, and could not in all that time.
+        (unconnected(pool(), true), code!("connect-refused")),
+        (unconnected(pool(), false), code!("pool-timed-out")),
+        (
+            unavailable(io(std::io::ErrorKind::BrokenPipe)),
+            code!("driver-failed"),
+        ),
+    ];
+    for (error, expected) in table {
+        let StoreError::Unavailable { cause, .. } = error else {
+            panic!("unavailable: {error:?}");
+        };
+        assert_eq!(cause.code, expected);
+    }
 }
 
 /// Without an answer from the server: a connection broken is a server away, a pool

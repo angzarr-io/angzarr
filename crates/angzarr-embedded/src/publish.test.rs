@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use angzarr_bus::{Outcome, Report};
 use angzarr_ports::faulty::FaultyStore;
-use angzarr_ports::metrics::{OutboxWait, Recorder};
+use angzarr_ports::metrics::{Measure, OutboxWait, Recorder};
 use angzarr_ports::{BoxFuture, EventStore as _};
 use coded_diagnostic::Diagnostic;
 
@@ -151,8 +151,9 @@ async fn nobody_who_writes_waits_for_the_broker_which_has_each_stream_in_order()
 /// Why (C-1506, ruling 36): an outage outlasts any count of tries, and an event
 /// given up in it would never reach a handler whose stream has no other. Each
 /// sweep that left something is told, at the first event refused, an alert once the quick
-/// ones are spent, and each refusal is counted; it is no failure of the event, so nothing
-/// is on the DLQ. All goes on by itself.
+/// ones are spent; it is no failure of the event, so nothing is on the DLQ. All goes on by
+/// itself. No measure has it: how late the application's own handlers are would be hidden by
+/// what sends to a broker.
 #[tokio::test(start_paused = true)]
 async fn an_outage_is_waited_out_told_and_leaves_no_dead_letter() {
     let (broker, measured) = (Broker::refusing(3 * 5), Arc::new(Recorder::new()));
@@ -194,10 +195,14 @@ async fn an_outage_is_waited_out_told_and_leaves_no_dead_letter() {
         (of, what)
     });
     assert_eq!(*heard.lock().unwrap(), each.collect::<Vec<_>>());
-    assert_eq!(
-        measured.publish_failures("account", BrokerDown::CODE),
-        3 * 5
-    );
+    let of_an_event = |one: &Measure| {
+        matches!(
+            one,
+            Measure::EventTook { .. } | Measure::EventLag { .. } | Measure::Duplicates { .. }
+        )
+    };
+    let measures = measured.measures();
+    assert!(!measures.iter().any(of_an_event), "{measures:?}");
 }
 
 /// Why: other programs miss what waits for the broker, and nothing in this one shows it. The
@@ -223,6 +228,9 @@ async fn what_waits_for_the_broker_is_measured_under_the_publishers_name() {
     broker.0.lock().unwrap().refuses = 0;
     handlers.quiet().await;
     assert_eq!(waiting().await, [(PUBLISHER.to_string(), 0, 0)]);
+    let measures = measured.measures();
+    let suspended = |one: &Measure| matches!(one, Measure::Suspended { .. });
+    assert!(!measures.iter().any(suspended), "nobody can suspend it");
 }
 
 /// Why (C-2479): what is wrong with one event for the broker is not wrong with the next,

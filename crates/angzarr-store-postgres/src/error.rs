@@ -24,13 +24,21 @@ use sqlx::postgres::PgDatabaseError;
 pub enum PgError {
     /// The database failed: the store could not say. `sqlstate` is the
     /// server's SQLSTATE, when it answered one (`unavailable`); without one
-    /// the driver failed before the server answered, an I/O error or the
-    /// pool timing out, under a key of its own (`driver-failed`). `detail`
-    /// is the server's or the driver's text, verbatim.
+    /// the driver failed in a way that is none of the next three, under a key of
+    /// its own (`driver-failed`). `detail` is the server's or the driver's text,
+    /// verbatim.
     Unavailable {
         sqlstate: Option<String>,
         detail: String,
     },
+    /// The server was silent for longer than it is waited for: `detail` is the
+    /// system's text, verbatim, as with the next.
+    Unanswered { detail: String },
+    /// No connection to the server could be made.
+    ConnectRefused { detail: String },
+    /// Every connection of the pool stayed in use for as long as one is waited for:
+    /// `detail` is the pool's text, verbatim.
+    PoolTimedOut { detail: String },
     /// A stored value's bytes do not decode as what was written: `detail`
     /// is the decoder's text, verbatim.
     Undecodable { detail: String },
@@ -50,6 +58,9 @@ impl PgError {
                 sqlstate: Some(_), ..
             } => code!("unavailable"),
             PgError::Unavailable { sqlstate: None, .. } => code!("driver-failed"),
+            PgError::Unanswered { .. } => code!("unanswered"),
+            PgError::ConnectRefused { .. } => code!("connect-refused"),
+            PgError::PoolTimedOut { .. } => code!("pool-timed-out"),
             PgError::Undecodable { .. } => code!("undecodable"),
             PgError::BadRoot { .. } => code!("bad-root"),
             PgError::BadIdentity { .. } => code!("bad-identity"),
@@ -66,7 +77,10 @@ impl PgError {
                 .into_iter()
                 .chain([text(detail)])
                 .collect(),
-            PgError::Undecodable { detail } => vec![text(detail)],
+            PgError::Unanswered { detail }
+            | PgError::ConnectRefused { detail }
+            | PgError::PoolTimedOut { detail }
+            | PgError::Undecodable { detail } => vec![text(detail)],
             PgError::BadRoot { length } | PgError::BadIdentity { length } => {
                 vec![("length", Arg::Uint(*length as u64))]
             }
@@ -119,6 +133,9 @@ pub fn errors() -> Vec<PgError> {
             sqlstate: None,
             detail: detail(),
         },
+        PgError::Unanswered { detail: detail() },
+        PgError::ConnectRefused { detail: detail() },
+        PgError::PoolTimedOut { detail: detail() },
         PgError::Undecodable { detail: detail() },
         PgError::BadRoot { length: 3 },
         PgError::BadIdentity { length: 2 },
@@ -149,6 +166,15 @@ pub(crate) trait Driven: fmt::Display {
 
     /// The class of the error, when no server answered.
     fn unanswered(&self) -> Class;
+
+    /// Its cause.
+    // @spec MANAGE-MEASURE-006
+    fn cause(&self) -> PgError {
+        PgError::Unavailable {
+            sqlstate: self.sqlstate(),
+            detail: self.text(),
+        }
+    }
 }
 
 impl Driven for sqlx::Error {
@@ -186,6 +212,23 @@ impl Driven for sqlx::Error {
             _ => Class::Unwritable,
         }
     }
+
+    /// The first three are three repairs, and an operator is told which.
+    fn cause(&self) -> PgError {
+        use std::io::ErrorKind::{ConnectionRefused, TimedOut};
+        let detail = self.text();
+        match self {
+            sqlx::Error::Io(error) if error.kind() == TimedOut => PgError::Unanswered { detail },
+            sqlx::Error::Io(error) if error.kind() == ConnectionRefused => {
+                PgError::ConnectRefused { detail }
+            }
+            sqlx::Error::PoolTimedOut => PgError::PoolTimedOut { detail },
+            _ => PgError::Unavailable {
+                sqlstate: self.sqlstate(),
+                detail,
+            },
+        }
+    }
 }
 
 impl Driven for sqlx::migrate::MigrateError {
@@ -199,6 +242,14 @@ impl Driven for sqlx::migrate::MigrateError {
 
     fn unanswered(&self) -> Class {
         driver(self).map_or(Class::Unwritable, Driven::unanswered)
+    }
+
+    fn cause(&self) -> PgError {
+        let own = || PgError::Unavailable {
+            sqlstate: None,
+            detail: self.text(),
+        };
+        driver(self).map_or_else(own, Driven::cause)
     }
 }
 
@@ -285,7 +336,7 @@ pub(crate) fn unavailable(error: impl Driven) -> StoreError {
         Some(state) => class(&state),
         None => error.unanswered(),
     };
-    failed(class, &error)
+    failed(class, &error.cause())
 }
 
 /// No connection to be had from the host's pool: `error`. One that timed out
@@ -293,17 +344,16 @@ pub(crate) fn unavailable(error: impl Driven) -> StoreError {
 /// which is away; one that timed out with all of them in use is contention.
 pub(crate) fn unconnected(error: sqlx::Error, more: bool) -> StoreError {
     match error {
-        sqlx::Error::PoolTimedOut if more => failed(Class::Unwritable, &error),
+        sqlx::Error::PoolTimedOut if more => {
+            let detail = error.text();
+            failed(Class::Unwritable, &PgError::ConnectRefused { detail })
+        }
         error => unavailable(error),
     }
 }
 
-fn failed(class: Class, error: &impl Driven) -> StoreError {
-    let cause = PgError::Unavailable {
-        sqlstate: error.sqlstate(),
-        detail: error.text(),
-    }
-    .cause();
+fn failed(class: Class, error: &PgError) -> StoreError {
+    let cause = error.cause();
     match class {
         Class::Transient => StoreError::transient(cause),
         Class::Unwritable => StoreError::unwritable(cause),

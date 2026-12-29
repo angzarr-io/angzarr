@@ -1637,6 +1637,30 @@ fn millis(duration: Duration) -> std::num::NonZeroU64 {
 }
 const GRACE_MS: u64 = 1_500;
 
+/// What a host measured and logged of its child.
+struct Seen {
+    metrics: Arc<angzarr_embedded::angzarr_ports::metrics::Recorder>,
+    logged: angzarr_embedded::testing::Logged,
+}
+
+impl Seen {
+    /// How its business logic was lost, in order, as its host measured it.
+    fn losses(&self) -> Vec<String> {
+        self.metrics.losses("player")
+    }
+
+    /// What its supervisor logged of its child: each line's level and its reason.
+    fn lines(&self) -> Vec<(String, Option<String>)> {
+        let lines = self.logged.of(angzarr_embedded::log::CHILD);
+        let of = |line: &angzarr_embedded::testing::LoggedEvent| {
+            assert_eq!(line.field("component"), Some("player"), "{line:?}");
+            let reason = line.field(angzarr_embedded::log::REASON);
+            (line.level.to_string(), reason.map(str::to_string))
+        };
+        lines.iter().map(of).collect()
+    }
+}
+
 /// A host of `player` whose supervisor runs on a clock the test moves,
 /// its check interval [`INTERVAL`], its deadline [`DEADLINE`], its grace
 /// [`GRACE_MS`] and its restart limit `limit`, telling the test each
@@ -1656,6 +1680,8 @@ struct OnTheClock {
     delays: mpsc::Receiver<Duration>,
     /// What the host measured.
     metrics: Arc<angzarr_embedded::angzarr_ports::metrics::Recorder>,
+    /// What its supervisor logged.
+    logged: angzarr_embedded::testing::Logged,
     sockets: TestDir,
 }
 
@@ -1721,8 +1747,10 @@ impl OnTheClock {
         let (apply, applied) = mpsc::channel();
         let (delay, delays) = mpsc::channel();
         let metrics = Arc::new(angzarr_embedded::angzarr_ports::metrics::Recorder::new());
+        let logged = angzarr_embedded::testing::Logged::new();
         let hooks = Hooks {
             metrics: Some(metrics.clone()),
+            logged: Some(logged.clone()),
             clock: Some(clock.clone()),
             judged: Some(judge),
             relaunch_failed: Some(fail),
@@ -1741,7 +1769,16 @@ impl OnTheClock {
             applied,
             delays,
             metrics,
+            logged,
             sockets,
+        }
+    }
+
+    /// What its host measures and logs of its child, its host's stop included.
+    fn seen(&self) -> Seen {
+        Seen {
+            metrics: Arc::clone(&self.metrics),
+            logged: self.logged.clone(),
         }
     }
 
@@ -1905,7 +1942,10 @@ fn a_wedged_child_is_restarted_once_its_grace_has_passed() {
     let answered = supervised.sit().expect("the new child answers");
     assert_ne!(answered.rules_version, first, "a new child answered");
     assert!(!alive(&first));
+    let seen = supervised.seen();
     supervised.host.shutdown_blocking();
+    // MANAGE-MEASURE-005: one loss, and the stop that the host asked for is none.
+    assert_eq!(seen.losses(), ["unhealthy"]);
 }
 
 /// A child whose health reports NOT_SERVING past its grace is restarted,
@@ -2060,7 +2100,9 @@ fn restart_delays(wedge: &str, draw: f64) -> Vec<Duration> {
 
 /// A component restarted for its health as often as its limit stays down
 /// the next time: its child stopped and none launched, its calls failing
-/// retryably as a child not running does, until the host ends (C-0767).
+/// retryably as a child not running does, until the host ends (C-0767). It waits for a
+/// person from there on, so it is told him once, with its component and why
+/// (BUS-AWAY-001), and each end and each launch before it is on record.
 #[test]
 fn past_its_restart_limit_a_child_stays_down() {
     use crate::vitals::Verdict;
@@ -2096,10 +2138,40 @@ fn past_its_restart_limit_a_child_stays_down() {
     assert_eq!(cause(&down), Some(crate::remote::causes::NOT_RUNNING));
     crate::disk::remove_file(&wedge).unwrap();
     assert!(!alive(&first) && !alive(&second));
+    let seen = supervised.seen();
     assert_eq!(
         supervised.host.shutdown_blocking(),
         [("player".to_string(), ChildExit::NotRunning)]
     );
+    assert_eq!(seen.losses(), ["unhealthy", "unhealthy", "given_up"]);
+    let line = |level: &str, reason: Option<&str>| (level.into(), reason.map(str::to_string));
+    let expected = [
+        line("INFO", None),
+        line("INFO", Some("unhealthy")),
+        line("INFO", None),
+        line("INFO", Some("unhealthy")),
+        line("ERROR", Some("unhealthy")),
+    ];
+    assert_eq!(seen.lines(), expected);
+}
+
+/// Why (C-2501, MANAGE-MEASURE-005): a crash that a new launch hides is seen nowhere but
+/// here: its component answers again before anybody asks. It is a loss of its own, on
+/// record beside the launch after it, and nobody is woken for it.
+#[test]
+fn a_child_that_crashes_is_a_loss_and_on_record_with_the_launch_after_it() {
+    let supervised = OnTheClock::start(player(mode::SERVE), 3);
+    let dies = command("player", "/examples.blackjack.Die");
+    let died = supervised.handler().handle(&dies, Deadline::NONE).awaited();
+    died.expect_err("the child died mid-call");
+    supervised.came_up(2);
+    let seen = supervised.seen();
+    assert_eq!(seen.losses(), ["exited"]);
+    let line = |reason: Option<&str>| ("INFO".to_string(), reason.map(str::to_string));
+    let expected = [line(None), line(Some("exited")), line(None)];
+    assert_eq!(seen.lines(), expected);
+    supervised.host.shutdown_blocking();
+    assert_eq!(seen.losses(), ["exited"], "a stop asked for is no loss");
 }
 
 /// C-1201, decision 14.164 (child-protocol.md §8): readiness withdraws,
@@ -2136,7 +2208,9 @@ fn a_child_not_ready_is_sent_no_call_and_never_restarted_for_it() {
     let answered = supervised.sit().expect("the child answers again");
     assert_eq!(answered.rules_version, first, "the same child");
     let _ = crate::disk::remove_file(&socket);
+    let seen = supervised.seen();
     supervised.host.shutdown_blocking();
+    assert_eq!(seen.losses(), [""; 0], "it was there throughout");
 }
 
 /// C-1204, decision 14.164 (child-protocol.md §8): a running child whose
@@ -2188,10 +2262,16 @@ fn a_child_whose_health_does_not_serve_the_named_statuses_is_stopped_and_not_res
     let down = supervised.sit().expect_err("given up");
     assert!(is_retryable(&down), "{down:?}");
     assert_eq!(cause(&down), Some(crate::remote::causes::NOT_RUNNING));
+    let seen = supervised.seen();
     assert_eq!(
         supervised.host.shutdown_blocking(),
         [("player".to_string(), ChildExit::NotRunning)]
     );
+    assert_eq!(seen.losses(), ["refused", "given_up"]);
+    let alerts = seen.lines().into_iter();
+    let alerts: Vec<_> = alerts.filter(|(level, _)| level == "ERROR").collect();
+    let reason = Some("EMBEDDED_REASON_CHILD_NOT_SERVING".to_string());
+    assert_eq!(alerts, [("ERROR".to_string(), reason)], "told once");
 }
 
 /// C-1203, decision 14.164 (health.md section 2, child-protocol.md
@@ -2627,7 +2707,10 @@ fn a_child_refused_at_its_start_is_stopped_by_its_stdins_end() {
 /// host's observer, and the next launch waits the restart backoff on the
 /// host's time (told to the observer too), and counted on the host's
 /// metrics (`angzarr.relaunch_failed`, `health.md` §8) before the observer
-/// is told; nothing is relaunched within the test, its backoff an hour.
+/// is told. Launched once more it is refused again: a wrong release counts one
+/// launch each time, and one loss of the component's logic in all, or an
+/// operator would read a component that keeps going away.
+// @spec MANAGE-MEASURE-005
 #[test]
 fn a_restarted_child_describing_another_component_is_refused() {
     use crate::vitals::Verdict;
@@ -2699,6 +2782,17 @@ fn a_restarted_child_describing_another_component_is_refused() {
         "both children exited on their stdin's end"
     );
     assert_eq!(supervised.handler().descriptor(), first, "the first kept");
+    supervised.clock.advance(delay);
+    let again = (supervised.relaunch_failed)
+        .recv_timeout(Duration::from_secs(20))
+        .expect("the next child is refused too");
+    assert_eq!(again.code(), refused.code());
+    assert_eq!(
+        (supervised.metrics).relaunch_failures("player", refused.code()),
+        2
+    );
+    let seen = supervised.seen();
+    assert_eq!(seen.losses(), ["unhealthy", "refused"]);
     let _ = crate::disk::remove_file(&socket);
     supervised.host.shutdown_blocking();
 }

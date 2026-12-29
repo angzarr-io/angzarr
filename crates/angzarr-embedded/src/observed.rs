@@ -46,23 +46,28 @@
 //! is where the store underneath has it, a shared store (an `Arc`, as
 //! handlers hold it) included: angzarr-ports' `Arc<T>` forwards them.
 //!
-//! The runtime state a store hands out (`runtime_store`) is the inner
-//! store's, unobserved.
+//! The runtime state a store hands out (`runtime_store`) sets and clears no
+//! condition.
+//!
+//! Given the host's measures ([`Observed::measured`]), each call is timed as well: how
+//! long the store took, and why it failed, apart from the logic that asked for it.
 
+use std::future::Future;
 use std::sync::Arc;
 
+use angzarr_ports::metrics::{Metrics, LOAD, OTHER, WRITE};
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::{
     Begun, ChangeToken, CommitNotify, CommitWait, DeadLetterStore, EventStore, Follower, Head,
     Letter, LetterId, ListStreams, PositionKey, PositionStore, Processed, ReadStore, ReadUnit,
-    SignedDuration, Slice, SnapshotStore, Start, StoreError, StreamRef, Timestamp, Unavailability,
-    Uuid, Watch, Write, Written,
+    RuntimeStore, SignedDuration, Slice, SnapshotStore, Start, StoreError, StreamRef, Suspended,
+    Suspension, Timestamp, Unavailability, Uuid, Watch, Write, Written,
 };
 use angzarr_proto::v1::{Cover, EventMeta, EventPage, RuntimeCondition, Snapshot};
 
 use crate::log::{store_in_trouble, InTrouble};
 use crate::medium::Landed;
-use crate::WriteWatch;
+use crate::{Time, WriteWatch};
 use angzarr_coordinator_base::DiagnosticToWire;
 
 /// `store`, its calls' outcomes setting and clearing `conditions`.
@@ -70,6 +75,13 @@ pub struct Observed<S> {
     store: S,
     conditions: RuntimeConditions,
     watch: Arc<WriteWatch>,
+    measured: Option<Measured>,
+}
+
+/// What a store's calls are measured through, and the clock they are timed on.
+struct Measured {
+    metrics: Arc<dyn Metrics>,
+    time: Arc<dyn Time>,
 }
 
 impl<S: EventStore> Observed<S> {
@@ -82,11 +94,42 @@ impl<S: EventStore> Observed<S> {
             store,
             conditions,
             watch,
+            measured: None,
         }
     }
 }
 
 impl<S> Observed<S> {
+    /// Each call of the store told to `metrics` as it ends (`angzarr.store.duration`):
+    /// [`LOAD`] a stream's history or its snapshot, [`WRITE`] a step's one
+    /// write, [`OTHER`] the rest, with how long it took on `time`'s steady clock and
+    /// why it failed. Until then nothing is timed.
+    // @spec MANAGE-MEASURE-006
+    pub fn measured(mut self, metrics: Arc<dyn Metrics>, time: Arc<dyn Time>) -> Observed<S> {
+        self.measured = Some(Measured { metrics, time });
+        self
+    }
+
+    /// `call`, one of the store's, awaited and measured as `operation`.
+    async fn timed<T>(
+        &self,
+        operation: &str,
+        call: impl Future<Output = Result<T, StoreError>>,
+    ) -> Result<T, StoreError> {
+        let Some(Measured { metrics, time }) = &self.measured else {
+            return call.await;
+        };
+        let since = time.steady();
+        let answer = call.await;
+        let took = time.steady().saturating_sub(since);
+        metrics.store_took(
+            operation,
+            answer.as_ref().err().map(StoreError::cause_code),
+            took,
+        );
+        answer
+    }
+
     /// `watch` the store's, whose conditions are set under the watch's name for it
     /// ([`EventStore::name`]), shared by every handle on it: each write made
     /// with it as its write lock hook, and told it.
@@ -123,6 +166,15 @@ impl<S> Observed<S> {
             }
         }
         outcome
+    }
+
+    /// The answer of `read`, measured as `operation`, seen ([`Observed::answered`]).
+    async fn asked<T>(
+        &self,
+        operation: &str,
+        read: impl Future<Output = Result<T, StoreError>>,
+    ) -> Result<T, StoreError> {
+        self.answered(self.timed(operation, read).await)
     }
 
     /// `outcome`, a read's, seen: an answer clears STORE_UNREADABLE; the
@@ -234,7 +286,8 @@ impl<S: angzarr_ports::Purge> angzarr_ports::Purge for Observed<S> {
         meta: &EventMeta,
         hearers: &[angzarr_ports::Hearer<'_>],
     ) -> Result<u64, StoreError> {
-        let purged = self.store.purge(stream, expected, meta, hearers).await;
+        let purge = self.store.purge(stream, expected, meta, hearers);
+        let purged = self.timed(OTHER, purge).await;
         let landed = match &purged {
             Ok(1..) => Landed::Work,
             _ => Landed::Nothing,
@@ -244,15 +297,44 @@ impl<S: angzarr_ports::Purge> angzarr_ports::Purge for Observed<S> {
 }
 
 impl<S: angzarr_ports::Store> angzarr_ports::Store for Observed<S> {
-    fn runtime_store(&self) -> &impl angzarr_ports::RuntimeStore {
-        self.store.runtime_store()
+    fn runtime_store(&self) -> &impl RuntimeStore {
+        self
+    }
+}
+
+/// The runtime state of the store observed, its calls measured.
+impl<S: angzarr_ports::Store> RuntimeStore for Observed<S> {
+    async fn suspend(&self, suspended: &Suspended) -> Result<(), StoreError> {
+        let state = self.store.runtime_store();
+        self.timed(OTHER, state.suspend(suspended)).await
+    }
+
+    async fn resume_suspension(&self, suspension: &Suspension) -> Result<(), StoreError> {
+        let state = self.store.runtime_store();
+        self.timed(OTHER, state.resume_suspension(suspension)).await
+    }
+
+    async fn suspensions(&self, component: &str) -> Result<Vec<Suspended>, StoreError> {
+        let state = self.store.runtime_store();
+        self.timed(OTHER, state.suspensions(component)).await
+    }
+
+    async fn is_suspended(
+        &self,
+        component: &str,
+        stream: StreamRef<'_>,
+    ) -> Result<bool, StoreError> {
+        let state = self.store.runtime_store();
+        self.timed(OTHER, state.is_suspended(component, stream))
+            .await
     }
 }
 
 impl<S: EventStore> EventStore for Observed<S> {
     async fn write(&self, write: Write<'_>) -> Result<Written, StoreError> {
         let landed = work(&write);
-        let written = self.store.write_hooked(write, &*self.watch).await;
+        let write = self.store.write_hooked(write, &*self.watch);
+        let written = self.timed(WRITE, write).await;
         self.landed(written, landed)
     }
 
@@ -266,11 +348,11 @@ impl<S: EventStore> EventStore for Observed<S> {
         from: u64,
         to: Option<u64>,
     ) -> Result<Slice, StoreError> {
-        self.answered(self.store.read(stream, from, to).await)
+        self.asked(LOAD, self.store.read(stream, from, to)).await
     }
 
     async fn head(&self, stream: StreamRef<'_>) -> Result<Head, StoreError> {
-        self.answered(self.store.head(stream).await)
+        self.asked(OTHER, self.store.head(stream)).await
     }
 
     async fn find_command(
@@ -278,15 +360,16 @@ impl<S: EventStore> EventStore for Observed<S> {
         stream: StreamRef<'_>,
         command_id: Uuid,
     ) -> Result<Vec<EventPage>, StoreError> {
-        self.answered(self.store.find_command(stream, command_id).await)
+        self.asked(OTHER, self.store.find_command(stream, command_id))
+            .await
     }
 
     async fn probe(&self) -> Result<(), StoreError> {
-        self.landed(self.store.probe().await, Landed::Test)
+        self.landed(self.timed(OTHER, self.store.probe()).await, Landed::Test)
     }
 
     async fn covers(&self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
-        self.answered(self.store.covers(aggregate).await)
+        self.asked(OTHER, self.store.covers(aggregate)).await
     }
 
     fn name(&self) -> &str {
@@ -306,7 +389,8 @@ impl<S: EventStore> EventStore for Observed<S> {
         after: Option<StreamRef<'_>>,
         limit: usize,
     ) -> Result<Vec<(Cover, u64)>, StoreError> {
-        self.answered(self.store.open_streams(hearer, after, limit).await)
+        self.asked(OTHER, self.store.open_streams(hearer, after, limit))
+            .await
     }
 
     async fn waiting(
@@ -316,27 +400,28 @@ impl<S: EventStore> EventStore for Observed<S> {
         from: u64,
         limit: usize,
     ) -> Result<Vec<u64>, StoreError> {
-        self.answered(self.store.waiting(stream, hearer, from, limit).await)
+        self.asked(OTHER, self.store.waiting(stream, hearer, from, limit))
+            .await
     }
 
     async fn backlog(&self, hearers: &[&str]) -> Result<Vec<angzarr_ports::Backlog>, StoreError> {
-        self.answered(self.store.backlog(hearers).await)
+        self.asked(OTHER, self.store.backlog(hearers)).await
     }
 }
 
 impl<S: SnapshotStore> SnapshotStore for Observed<S> {
     async fn read_snapshot(&self, stream: StreamRef<'_>) -> Result<Option<Snapshot>, StoreError> {
-        self.answered(self.store.read_snapshot(stream).await)
+        self.asked(LOAD, self.store.read_snapshot(stream)).await
     }
 }
 
 impl<S: PositionStore> PositionStore for Observed<S> {
     async fn position(&self, key: PositionKey<'_>) -> Result<u64, StoreError> {
-        self.answered(self.store.position(key).await)
+        self.asked(OTHER, self.store.position(key)).await
     }
 
     async fn start(&self, start: Start<'_>) -> Result<Begun, StoreError> {
-        let started = self.store.start(start).await;
+        let started = self.timed(OTHER, self.store.start(start)).await;
         let landed = match &started {
             Ok(Begun::Here(_)) => Landed::Work,
             _ => Landed::Nothing,
@@ -347,13 +432,13 @@ impl<S: PositionStore> PositionStore for Observed<S> {
 
 impl<S: ListStreams> ListStreams for Observed<S> {
     async fn list_streams(&self, aggregate: Option<&str>) -> Result<Vec<(Cover, u64)>, StoreError> {
-        self.answered(self.store.list_streams(aggregate).await)
+        self.asked(OTHER, self.store.list_streams(aggregate)).await
     }
 }
 
 impl<S: Processed> Processed for Observed<S> {
     async fn processed(&self, handler: &str) -> Result<Vec<(Cover, u64)>, StoreError> {
-        self.answered(self.store.processed(handler).await)
+        self.asked(OTHER, self.store.processed(handler)).await
     }
 }
 
@@ -365,14 +450,15 @@ impl<S: DeadLetterStore> DeadLetterStore for Observed<S> {
         after: Option<LetterId>,
         limit: usize,
     ) -> Result<Vec<Letter>, StoreError> {
-        self.answered(self.store.letters(handler, stream, after, limit).await)
+        self.asked(OTHER, self.store.letters(handler, stream, after, limit))
+            .await
     }
 
     async fn next_passing(
         &self,
         after: Option<(Timestamp, LetterId)>,
     ) -> Result<Option<(Timestamp, LetterId)>, StoreError> {
-        self.answered(self.store.next_passing(after).await)
+        self.asked(OTHER, self.store.next_passing(after)).await
     }
 }
 
@@ -383,7 +469,7 @@ impl<S: ReadStore> ReadStore for Observed<S> {
         Self: 's;
 
     async fn begin_read(&self) -> Result<ObservedReads<'_, S>, StoreError> {
-        let unit = self.answered(self.store.begin_read().await)?;
+        let unit = self.asked(OTHER, self.store.begin_read()).await?;
         Ok(ObservedReads { unit, store: self })
     }
 }
@@ -400,7 +486,7 @@ pub struct ObservedReads<'s, S: ReadStore + 's> {
 
 impl<'s, S: ReadStore + 's> ReadUnit for ObservedReads<'s, S> {
     async fn covers(&mut self, aggregate: &str) -> Result<Vec<Cover>, StoreError> {
-        self.store.answered(self.unit.covers(aggregate).await)
+        self.store.asked(OTHER, self.unit.covers(aggregate)).await
     }
 
     async fn read(
@@ -409,24 +495,28 @@ impl<'s, S: ReadStore + 's> ReadUnit for ObservedReads<'s, S> {
         from: u64,
         to: Option<u64>,
     ) -> Result<Slice, StoreError> {
-        self.store.answered(self.unit.read(stream, from, to).await)
+        self.store
+            .asked(LOAD, self.unit.read(stream, from, to))
+            .await
     }
 
     async fn head(&mut self, stream: StreamRef<'_>) -> Result<Head, StoreError> {
-        self.store.answered(self.unit.head(stream).await)
+        self.store.asked(OTHER, self.unit.head(stream)).await
     }
 
     async fn read_snapshot(
         &mut self,
         stream: StreamRef<'_>,
     ) -> Result<Option<Snapshot>, StoreError> {
-        self.store.answered(self.unit.read_snapshot(stream).await)
+        self.store
+            .asked(LOAD, self.unit.read_snapshot(stream))
+            .await
     }
 }
 
 impl<S: Watch> Watch for Observed<S> {
     async fn change_token(&self) -> Result<ChangeToken, StoreError> {
-        self.answered(self.store.change_token().await)
+        self.asked(OTHER, self.store.change_token()).await
     }
 }
 

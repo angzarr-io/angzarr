@@ -210,6 +210,8 @@ pub(crate) mod traces;
 mod upcasting;
 #[path = "steps/versions.test.rs"]
 mod versions;
+#[path = "steps/whats_away.test.rs"]
+pub(crate) mod whats_away;
 
 /// Where the coordinator-contract tier is: the `angzarr-project` package's.
 fn features() -> String {
@@ -308,6 +310,7 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
         sync_modes::STEPS,
         named_handlers::STEPS,
         upcasting::STEPS,
+        whats_away::STEPS,
         store_transfer::STEPS,
         told::STEPS,
         traces::STEPS,

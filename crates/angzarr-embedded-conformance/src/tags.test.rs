@@ -90,8 +90,9 @@ const PENDING_FULL_AT_START: Tag = Tag {
 /// What decision 14.164 asks of a runtime beyond reporting its conditions,
 /// not shown by this runner: the distributed coordinator's own conditions. A
 /// process that describes itself late is one that angzarr-embedded-host attaches
-/// to, whose attach.test.rs holds C-1197, and this runner attaches to none; no
-/// sidecar's reach is a runtime condition (C-1198).
+/// to, whose attach.test.rs holds C-1197, and this runner attaches to none; neither a
+/// sidecar's reach (C-1198) nor a child's (C-2493) is a runtime condition. That a child's
+/// end is counted is held by angzarr-embedded-host's host.test.rs.
 const UNBUILT_RUNTIME_HEALTH: Tag = Tag {
     name: "unbound_runtime_health_unbuilt",
     why: "this runner attaches to no process (C-1197 is held by angzarr-embedded-host's attach.test.rs), and no sidecar's reach is a runtime condition yet",
@@ -466,6 +467,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-0786#9", PARKED),
     ("C-1600#9", PARKED),
     // handler_failure.feature
+    ("C-2500", PARKED),
     ("C-2123#6", PARKED),
     ("C-2123#7", PARKED),
     ("C-2123#8", PARKED),
@@ -620,6 +622,15 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2407#8", UNBOUND_TRACE_TIMES),
     ("C-2408", UNBOUND_TRACED_CONTENTS),
     ("C-2409", UNBOUND_TRACE_PLATFORMS),
+    ("C-2493#2", UNBUILT_RUNTIME_HEALTH),
+    ("C-2493#3", PARKED),
+    ("C-2493#4", PARKED),
+    ("C-2495#3", PARKED),
+    ("C-2495#4", PARKED),
+    ("C-2495#5", PARKED),
+    ("C-2496", PARKED),
+    ("C-2497", PARKED),
+    ("C-2502", PARKED),
     // upcasting.feature
     ("C-0586#4", PARKED),
     ("C-0586#5", PARKED),

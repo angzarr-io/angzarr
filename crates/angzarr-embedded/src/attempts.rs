@@ -43,7 +43,6 @@ use angzarr_ports::trace::{brought, Traces};
 use angzarr_ports::{LetterFailure, MaybeSend, Why};
 use angzarr_proto::v1::{AngzarrReason, Cover, Diagnostic, Uuid};
 use angzarr_router::error::CodedError;
-use coded_diagnostic::Diagnostic as _;
 use tracing::Instrument as _;
 
 use super::error::{
@@ -194,6 +193,7 @@ impl Attempts<'_> {
         T: MaybeSend + 'static,
         F: Future<Output = Result<T, CodedError>> + MaybeSend + 'static,
     {
+        self.at.asks();
         let place = trace_steps::present(&*self.traces());
         let call = move || async move { brought(place, pin!(call())).await };
         let call = async { watched(self.kernel.watch(self.handler), self.stream, call).await };
@@ -315,8 +315,9 @@ impl Tries<'_> {
             acting.failed(&error);
         }
         let unmade = is_unmade(&error);
+        let away = (self.away)(&error);
         if !self.of_a_message && !unmade {
-            self.of.at.ended(trace_steps::FAILED, Some(error.code()));
+            self.of.at.failed(&error, away);
         }
         if unmade || self.of.step.was_beside() && broke_off(&error) {
             // No try of its event, which another copy may have by now, or which is
@@ -325,7 +326,6 @@ impl Tries<'_> {
             return Err(self.ended(true, tried));
         }
         self.of.tell(&error, Outcome::Tried);
-        let away = (self.away)(&error);
         let before = match away {
             true => None,
             false => self.failed.take(),

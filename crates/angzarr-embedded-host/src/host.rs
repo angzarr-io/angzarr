@@ -111,7 +111,7 @@ use std::time::Duration;
 use coded_diagnostic::Report;
 use file_system::Fs;
 
-use angzarr_embedded::angzarr_ports::metrics::Metrics;
+use angzarr_embedded::angzarr_ports::metrics::{self, Metrics};
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_embedded::angzarr_ports::BoxFuture;
 use angzarr_embedded::{Misconfigured, Registry, Spawn, Time};
@@ -1257,7 +1257,17 @@ pub(crate) fn unobserved() -> Observer {
     Arc::new(|_: &str, _: &SupervisorEvent<'_>| Box::pin(std::future::ready(())))
 }
 
+/// The children launched again since one was up.
+#[derive(Default)]
+struct Relaunches {
+    /// Those that did not come up: the restart backoff's attempt.
+    in_a_row: u32,
+    /// Whether one of them came up as something else than before.
+    refused: bool,
+}
+
 /// How a running child's supervision ended ([`Supervisor::watch`]).
+#[derive(PartialEq)]
 enum Ended {
     /// It exited by itself: it is restarted at once.
     Exited,
@@ -1268,6 +1278,21 @@ enum Ended {
     /// It was unhealthy past its grace with its component's restart limit
     /// spent, and is stopped: none is launched again.
     GivenUp,
+    /// It broke the protocol, and is stopped: none is launched again.
+    Refused,
+}
+
+impl Ended {
+    /// How its component's logic was lost by it, as a measure has it; not where the host
+    /// asked for its end.
+    fn lost(&self) -> Option<&'static str> {
+        match self {
+            Ended::Stopped(_) => None,
+            Ended::Exited => Some(metrics::EXITED),
+            Ended::Unhealthy | Ended::GivenUp => Some(metrics::UNHEALTHY),
+            Ended::Refused => Some(metrics::REFUSED),
+        }
+    }
 }
 
 /// One remote component's supervisor: it starts the child, restarts it when it
@@ -1303,8 +1328,7 @@ impl Supervisor {
         up: oneshot::Sender<Result<pb::ComponentDescriptor, HostError>>,
     ) -> ChildExit {
         let mut up = Some(up);
-        // The restarts that failed in a row: the restart backoff's attempt.
-        let mut failed: u32 = 0;
+        let mut failed = Relaunches::default();
         let clock = Clock::of(self.time.clone());
         let mut vitals = Vitals::new(&self.supervision);
         loop {
@@ -1334,7 +1358,7 @@ impl Supervisor {
             };
             match started {
                 Ok(mut child) => {
-                    failed = 0;
+                    failed = Relaunches::default();
                     // Published before `start` hears the child is up, so
                     // the handler it hands back reaches the child at once.
                     self.serve(child.serving(), &child.channel).await;
@@ -1343,7 +1367,9 @@ impl Supervisor {
                         self.told(SupervisorEvent::ReportedUp).await;
                     }
                     vitals.launched();
-                    match self.watch(&mut child, &mut stop, &mut vitals, &clock).await {
+                    let ended = self.watch(&mut child, &mut stop, &mut vitals, &clock).await;
+                    self.lost(&ended);
+                    match ended {
                         Ended::Stopped(exit) => return exit,
                         // Restarted at once (child-protocol.md §8): the
                         // backoff is for a child that fails to come up.
@@ -1358,7 +1384,7 @@ impl Supervisor {
                                 return ChildExit::NotRunning;
                             }
                         }
-                        Ended::GivenUp => {
+                        Ended::GivenUp | Ended::Refused => {
                             drop(child);
                             let _ = (&mut stop).await;
                             return ChildExit::NotRunning;
@@ -1370,10 +1396,12 @@ impl Supervisor {
                         let _ = up.send(Err(error));
                         return ChildExit::NotRunning;
                     }
-                    failed = failed.saturating_add(1);
-                    self.relaunch_failed(failed, &error);
+                    self.relaunch_failed(&mut failed, &error);
                     self.told(SupervisorEvent::RelaunchFailed(&error)).await;
-                    if !self.waited_out(failed - 1, &clock, &mut stop).await {
+                    if !self
+                        .waited_out(failed.in_a_row - 1, &clock, &mut stop)
+                        .await
+                    {
                         return ChildExit::NotRunning;
                     }
                 }
@@ -1381,14 +1409,52 @@ impl Supervisor {
         }
     }
 
-    /// The `failed`th child in a row launched again that did not come up,
-    /// with `error`: logged, and counted on the host's metrics.
-    fn relaunch_failed(&self, failed: u32, error: &HostError) {
+    /// One more child launched again that did not come up, after those that `failed`,
+    /// with `error`: logged, and counted on the host's metrics. The first of them that came
+    /// up as something else than before is a loss of its component's logic too: the next
+    /// are the same wrong release.
+    // @spec MANAGE-MEASURE-005
+    fn relaunch_failed(&self, failed: &mut Relaunches, error: &HostError) {
         use coded_diagnostic::Diagnostic;
-        angzarr_embedded::log::child_relaunch_failed(&self.aggregate, failed, error);
-        let metrics = self.metrics.as_deref();
-        let metrics = metrics.unwrap_or(angzarr_embedded::DEFAULT_METRICS);
+        failed.in_a_row = failed.in_a_row.saturating_add(1);
+        angzarr_embedded::log::child_relaunch_failed(&self.aggregate, failed.in_a_row, error);
+        let metrics = self.measured_by();
         metrics.relaunch_failed(&self.aggregate, error.code());
+        let another = matches!(
+            error,
+            HostError::DescriptorChanged { .. }
+                | HostError::Descriptor { .. }
+                | HostError::KindMismatch { .. }
+        );
+        if another && !std::mem::replace(&mut failed.refused, true) {
+            metrics.component_lost(&self.aggregate, metrics::REFUSED);
+        }
+    }
+
+    /// The component's logic lost as its child `ended`, logged and measured, and beside it
+    /// that no other child is launched, which a person is told once. Of one that broke the
+    /// protocol he was ([`Supervisor::misconfigured`]).
+    // @spec MANAGE-MEASURE-005
+    // @spec BUS-AWAY-001
+    fn lost(&self, ended: &Ended) {
+        let lost = ended.lost();
+        angzarr_embedded::log::child_ended(&self.aggregate, lost.unwrap_or("stopped"));
+        let Some(reason) = lost else {
+            return;
+        };
+        if matches!(ended, Ended::GivenUp) {
+            angzarr_embedded::log::child_given_up(&self.aggregate, reason);
+        }
+        let metrics = self.measured_by();
+        metrics.component_lost(&self.aggregate, reason);
+        if matches!(ended, Ended::GivenUp | Ended::Refused) {
+            metrics.component_lost(&self.aggregate, metrics::GIVEN_UP);
+        }
+    }
+
+    fn measured_by(&self) -> &dyn Metrics {
+        let metrics = self.metrics.as_deref();
+        metrics.unwrap_or(angzarr_embedded::DEFAULT_METRICS)
     }
 
     /// `event`, of this supervisor's child, told to the host's observer,
@@ -1506,7 +1572,7 @@ impl Supervisor {
         angzarr_embedded::log::child_not_serving(&self.aggregate, &error);
         self.stopped(child).await;
         self.told(SupervisorEvent::Misconfigured(&error)).await;
-        Ended::GivenUp
+        Ended::Refused
     }
 
     /// The child's liveness, by a `Check` once the check interval has
@@ -1683,6 +1749,7 @@ impl Supervisor {
             command.current_dir(dir);
         }
         let mut child = spawn(&mut command).map_err(unstarted)?;
+        angzarr_embedded::log::child_launched(&self.aggregate);
         self.told(SupervisorEvent::Launched).await;
         let stdin = child.stdin.take();
         let stdout_of = (self.aggregate.as_str(), Stream::Stdout);

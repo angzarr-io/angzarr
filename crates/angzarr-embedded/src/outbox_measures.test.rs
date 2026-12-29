@@ -465,3 +465,40 @@ async fn handlers_that_have_stopped_are_told_of_no_more_and_let_go_of_the_store(
         );
     }
 }
+
+/// Why (MANAGE-MEASURE-001): what an operator, or angzarr, stopped before the last start
+/// stays stopped, and with no event for it nobody would see that. Every handler has its
+/// series, so that a missing one is seen as well.
+// @spec MANAGE-MEASURE-001
+#[tokio::test(start_paused = true)]
+async fn a_handler_suspended_before_the_start_is_told_of_with_no_event_for_it() {
+    use angzarr_ports::metrics::Measure;
+    use angzarr_ports::{RuntimeStore as _, Suspended, Suspension};
+    let mut both = registry();
+    both.handler_projector(&["account"], View(Scripted::default()))
+        .unwrap();
+    both.handler_projector(&["account"], Other(View(Scripted::default())))
+        .unwrap();
+    let app = Collected::of(both);
+    let suspended = Suspended {
+        suspension: Suspension::of_handler(PROJECTOR),
+        since: crate::toys::at(1),
+    };
+    let suspends = app.world.store.suspend(&suspended);
+    suspends.await.expect("suspended");
+    let _handlers = app.world.running().await;
+    settled().await;
+    assert_eq!(app.recorder.measures(), [], "nobody collects");
+    app.told().await;
+    let mut said: Vec<_> = (app.recorder.measures().into_iter())
+        .filter_map(|measure| match measure {
+            Measure::Suspended { handler, suspended } => Some((handler, suspended)),
+            _ => None,
+        })
+        .collect();
+    said.sort();
+    said.dedup();
+    let expected = [("other-view", false), (PROJECTOR, true)];
+    let expected = expected.map(|(name, suspended)| (name.to_string(), suspended));
+    assert_eq!(said, expected);
+}

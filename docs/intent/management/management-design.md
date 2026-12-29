@@ -43,6 +43,7 @@ The limit: what was recorded before a handler was added, or before the release t
 | `angzarr.dead_letters.entries`, `angzarr.dead_letters.oldest_age` `[proposed]` | what it failed on |
 | `angzarr.event.duplicates`, by `outcome` | how many events came to it twice: `skipped`, nothing was done for them; `discarded`, its logic ran and another copy was first |
 | `angzarr.handler.suspended` | whether it is suspended |
+| `angzarr.event.lag` | how long after its recording an event was handled |
 
 `skipped` also counts an event whose first message comes after the handler has read the event from the store, because a later one came first. With several copies of a handler that is normal, and nothing can tell it from a repeat. So watch how the number changes, not that it is above 0.
 
@@ -79,7 +80,7 @@ Two commands to one stream do not wait for each other: one is run again when the
 | the event's sequence; the last one too, where a step loads or writes several | `angzarr.event.sequence`, `angzarr.event.last_sequence` | ours |
 | the full type name of the command, fact or event; `_OTHER` for one that its aggregate does not declare, or a caller's for an aggregate elsewhere | `angzarr.message.type` | ours |
 | the handler, and its kind | `angzarr.handler.name`, `angzarr.handler.kind` | ours |
-| the code of a failure, or the type of a refusal | `error.type` | OpenTelemetry's |
+| the code of a failure, its cause's where it stands for several, or the type of a refusal | `error.type` | OpenTelemetry's |
 | how it ended, and which try or run it was | `angzarr.outcome`, `angzarr.attempt` | ours |
 | what an operator did | `angzarr.act` | ours |
 

@@ -5,16 +5,23 @@
 //! |---|---|---|---|
 //! | [`Metrics::refused`] | counter [`REFUSALS`] | [`COMMAND_TYPE`], [`REFUSAL_TYPE`] | a refusal is an OK answer (rule A13, decision 14.124), so status metrics no longer show it |
 //! | [`Metrics::causation_depth`] | histogram [`CAUSATION_DEPTH`] | [`AGGREGATE`] | a chain of reactions is stopped at a limit (HANDLER-SEND-003): how near one comes to it shows here first, alertable |
-//! | [`Metrics::publish_failed`] | counter [`PUBLISH_FAILED`] | [`AGGREGATE`], [`REASON`] | a broker that refuses an event is tried again until it takes it, and nothing is dead-lettered: this count shows how it is doing |
-//! | [`Metrics::relaunch_failed`] | counter [`RELAUNCH_FAILED`] | [`COMPONENT`], [`REASON`] | a child launched again that fails to come up is stopped and launched again after the restart backoff, and no status shows it (angzarr-project's `health.md` §8), so only this count and its log show a child that keeps failing to come back (the owner's ruling) |
-//! | [`Metrics::message_took`] | histogram [`MESSAGE_DURATION`], seconds | [`AGGREGATE`], [`MESSAGE_TYPE`], [`OUTCOME`] | how long commands and facts take: a trace shows one request, this whether all of them grew slow (MANAGE-MEASURE-002) |
-//! | [`Metrics::event_took`] | histogram [`EVENT_DURATION`], seconds | [`HANDLER`], [`OUTCOME`] | how long a handler takes with an event, each try (MANAGE-MEASURE-002) |
+//! | [`Metrics::relaunch_failed`] | counter [`RELAUNCH_FAILED`] | [`COMPONENT`], [`ERROR_TYPE`] | a child launched again that fails to come up is stopped and launched again after the restart backoff, and no status shows it (angzarr-project's `health.md` §8), so only this count and its log show a child that keeps failing to come back (the owner's ruling) |
+//! | [`Metrics::component_lost`] | counter [`COMPONENT_LOST`] | [`COMPONENT`], [`REASON`]: [`EXITED`], [`UNHEALTHY`], [`REFUSED`] or [`GIVEN_UP`] | business logic in another process that ended or went away, also between two collections (MANAGE-MEASURE-005). A stop that was asked for is no loss |
+//! | [`Metrics::message_took`] | histogram [`MESSAGE_DURATION`], seconds | [`AGGREGATE`], [`MESSAGE_TYPE`], [`OUTCOME`], [`ERROR_TYPE`] | how long commands and facts take: a trace shows one request, this whether all of them grew slow (MANAGE-MEASURE-002), and why those failed that did (MANAGE-MEASURE-006) |
+//! | [`Metrics::event_took`] | histogram [`EVENT_DURATION`], seconds | [`HANDLER`], [`OUTCOME`], [`ERROR_TYPE`] | how long a handler takes with an event, each try (MANAGE-MEASURE-002), and why it failed or what is away (MANAGE-MEASURE-006) |
+//! | [`Metrics::event_lag`] | histogram [`EVENT_LAG`], seconds | [`HANDLER`] | how long after its recording an event was handled: whether a handler is late (MANAGE-MEASURE-005) |
+//! | [`Metrics::store_took`] | histogram [`STORE_DURATION`], seconds | [`OPERATION`]: [`LOAD`], [`WRITE`] or [`OTHER`]; [`ERROR_TYPE`] | how long the store takes, each call, so that it can be told from the business logic (MANAGE-MEASURE-006) |
+//! | [`Metrics::conditions`] | gauge [`RUNTIME_CONDITION`], 1 or 0 | [`CONDITION`] | whether the store or business logic is away, and since when: an alert said it once, and may have been missed (MANAGE-MEASURE-005) |
+//! | [`Metrics::bus_connected`] | gauge [`BUS_CONNECTED`], 1 or 0 | [`MESSAGING_SYSTEM`] | whether the broker is connected (MANAGE-MEASURE-005) |
+//! | [`Metrics::bus_disconnected`] | counter [`BUS_DISCONNECTS`] | [`MESSAGING_SYSTEM`], [`ERROR_TYPE`] | connections to the broker that were lost, also one that came back between two collections (MANAGE-MEASURE-005) |
 //! | [`Metrics::suspended`] | gauge [`SUSPENDED`], 1 or 0 | [`HANDLER`] | a suspended handler is handed nothing until somebody resumes it, and a missed alert must not hide it (MANAGE-MEASURE-001) |
 //! | [`Metrics::duplicates`] | counter [`EVENT_DUPLICATES`] | [`HANDLER`], [`OUTCOME`] | how many events came to a handler twice: many say that events are sent twice for nothing ([`SKIPPED`]), or that its copies get in each other's way ([`DISCARDED`]) (MANAGE-MEASURE-004) |
 //! | [`Metrics::outbox`] | gauges [`OUTBOX_ENTRIES`] and [`OUTBOX_OLDEST_AGE`], seconds | [`HANDLER`] | how many events wait for a handler, and for how long: one that is behind for good is suspended, stands behind a dead letter, or needs something that is away (MANAGE-MEASURE-003). Several copies over one store each report all of it: take the highest, never the sum |
 //! | [`Metrics::outbox`] | gauges [`DEAD_LETTERS_ENTRIES`] and [`DEAD_LETTERS_OLDEST_AGE`], seconds | [`HANDLER`] | what waits for a person, who may have missed the alert (MANAGE-MEASURE-001) |
 //!
 //! No root, id or correlation is in one: each would make a series of its own.
+//!
+//! [`ERROR_TYPE`] is there only where something failed, and is a code, never a text.
 //!
 //! A type is named by its full protobuf name (`orders.v1.CancelOrder`), and only one that
 //! the application declares: any other is [`UNDECLARED`].
@@ -38,7 +45,9 @@
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
+use crate::runtime_readiness::{RuntimeConditions, WeakConditions};
 use crate::send::{MaybeSend, MaybeSync};
+pub use crate::trace::ERROR_TYPE;
 
 /// The counter of refusals: one per command refused.
 pub const REFUSALS: &str = "angzarr.refusals";
@@ -48,27 +57,58 @@ pub const CAUSATION_DEPTH: &str = "angzarr.causation_depth";
 pub const COMMAND_TYPE: &str = "command_type";
 /// The refusal's type, a [`REFUSALS`] attribute.
 pub const REFUSAL_TYPE: &str = "refusal_type";
-/// The aggregate: that took the input, a [`CAUSATION_DEPTH`] attribute;
-/// whose stream's event a broker did not take, a [`PUBLISH_FAILED`]
-/// attribute.
+/// The aggregate that took the input, a [`CAUSATION_DEPTH`] attribute.
 pub const AGGREGATE: &str = "aggregate";
-/// The counter of failed tries to publish committed events: one for each.
-pub const PUBLISH_FAILED: &str = "angzarr.publish_failed";
 /// The counter of a host's child launches that failed: one per child
 /// launched again (once its component's first came up) that did not come
 /// up, or was refused, and was stopped.
 pub const RELAUNCH_FAILED: &str = "angzarr.relaunch_failed";
-/// The component whose child failed to come up again, a
-/// [`RELAUNCH_FAILED`] attribute.
+/// The component whose business logic is in another process, a [`RELAUNCH_FAILED`] and
+/// [`COMPONENT_LOST`] attribute.
 pub const COMPONENT: &str = "component";
-/// Why it failed: the failure's code (`coded_diagnostic`'s), a
-/// [`PUBLISH_FAILED`] and [`RELAUNCH_FAILED`] attribute.
+/// The counter of a component's business logic in another process that ended or went away.
+pub const COMPONENT_LOST: &str = "angzarr.component.lost";
+/// How it was lost, a [`COMPONENT_LOST`] attribute.
 pub const REASON: &str = "reason";
+/// The process ended by itself, a crash included.
+pub const EXITED: &str = "exited";
+/// It was stopped, for its health was failing for its whole grace.
+pub const UNHEALTHY: &str = "unhealthy";
+/// It came up as something else than before, or is set up wrongly.
+pub const REFUSED: &str = "refused";
+/// It is not launched again: a person is needed. Counted beside the loss that led to it.
+pub const GIVEN_UP: &str = "given_up";
 
 /// The histogram of how long commands and facts took: one for each handled.
 pub const MESSAGE_DURATION: &str = "angzarr.message.duration";
 /// The histogram of how long handlers took with an event: one for each try.
 pub const EVENT_DURATION: &str = "angzarr.event.duration";
+/// The histogram of how long after their recording events were handled: one for each that
+/// a handler is through with.
+pub const EVENT_LAG: &str = "angzarr.event.lag";
+/// The histogram of how long the store took: one for each call of it.
+pub const STORE_DURATION: &str = "angzarr.store.duration";
+/// What the store was asked, a [`STORE_DURATION`] attribute: [`LOAD`], [`WRITE`] or
+/// [`OTHER`].
+pub const OPERATION: &str = "operation";
+/// A stream's history was read.
+pub const LOAD: &str = "load";
+/// The one write of a step was made.
+pub const WRITE: &str = "write";
+/// Anything else.
+pub const OTHER: &str = "other";
+/// The gauge of the runtime's conditions, each there from the start.
+pub const RUNTIME_CONDITION: &str = "angzarr.runtime.condition";
+/// The condition, a [`RUNTIME_CONDITION`] attribute: its name without the enum's prefix, in
+/// small letters.
+pub const CONDITION: &str = "condition";
+/// The gauge of the connection to a broker.
+pub const BUS_CONNECTED: &str = "angzarr.bus.connected";
+/// The counter of the connections to a broker that were lost.
+pub const BUS_DISCONNECTS: &str = "angzarr.bus.disconnects";
+/// The broker, a [`BUS_CONNECTED`] and [`BUS_DISCONNECTS`] attribute, as OpenTelemetry's
+/// conventions name it.
+pub const MESSAGING_SYSTEM: &str = "messaging.system.name";
 /// The counter of the events that came to a handler twice: one for each time too many.
 pub const EVENT_DUPLICATES: &str = "angzarr.event.duplicates";
 /// The gauge of the suspended handlers.
@@ -82,9 +122,11 @@ pub const MESSAGE_TYPE: &str = "message_type";
 pub const UNDECLARED: &str = "_OTHER";
 /// How it ended, a [`MESSAGE_DURATION`] attribute (as the log's: `accepted`,
 /// `repeated`, `refused`, `sequence_error` or `failed`), an [`EVENT_DURATION`]
-/// attribute (`handled` or `failed`) and an [`EVENT_DUPLICATES`] attribute ([`SKIPPED`] or
+/// attribute (`handled`, `failed` or [`AWAY`]) and an [`EVENT_DUPLICATES`] attribute ([`SKIPPED`] or
 /// [`DISCARDED`]).
 pub const OUTCOME: &str = "outcome";
+/// What the event needs is away, and it has not failed: it waits.
+pub const AWAY: &str = "away";
 /// Nothing was done for an event that a broker brought: it was handled, or waited, already.
 pub const SKIPPED: &str = "skipped";
 /// The handler's logic ran, and what it came to was thrown away: another copy was first.
@@ -112,21 +154,40 @@ pub trait Metrics: MaybeSend + MaybeSync {
     /// one, one more than its trigger's for a produced one.
     fn causation_depth(&self, aggregate: &str, depth: u32);
 
-    /// A try to publish a committed event of a stream of `aggregate` failed with
-    /// `reason` (the broker's code). It is tried again.
-    fn publish_failed(&self, aggregate: &str, reason: &str);
-
     /// A child of `component` launched again did not come up, failing
-    /// with `reason` (its code), and was stopped; another is launched after
+    /// with `why` (its code), and was stopped; another is launched after
     /// the restart backoff.
-    fn relaunch_failed(&self, component: &str, reason: &str);
+    fn relaunch_failed(&self, component: &str, why: &str);
+
+    /// The business logic of `component`, in another process, was lost: [`EXITED`],
+    /// [`UNHEALTHY`] or [`REFUSED`]; or is not launched again, [`GIVEN_UP`].
+    fn component_lost(&self, component: &str, reason: &str);
 
     /// `aggregate` took `took` with a command or a fact of `message_type`, from being
-    /// taken to being answered, which ended as `outcome`.
-    fn message_took(&self, aggregate: &str, message_type: &str, outcome: &str, took: Duration);
+    /// taken to being answered, which ended as `ended` says.
+    fn message_took(&self, aggregate: &str, message_type: &str, ended: Outcome<'_>, took: Duration);
 
-    /// `handler` took `took` with one try of an event, which ended as `outcome`.
-    fn event_took(&self, handler: &str, outcome: &str, took: Duration);
+    /// `handler` took `took` with one try of an event, which ended as `ended` says.
+    fn event_took(&self, handler: &str, ended: Outcome<'_>, took: Duration);
+
+    /// `handler` has handled an event that was recorded `lag` before.
+    fn event_lag(&self, handler: &str, lag: Duration);
+
+    /// The store took `took` with one call, of the kind `operation` ([`LOAD`], [`WRITE`] or
+    /// [`OTHER`]), its waits for a connection and for locks among it; it failed for the code
+    /// `why`, if it did.
+    fn store_took(&self, operation: &str, why: Option<&str>, took: Duration);
+
+    /// `conditions` are those of a runtime. A runtime hands them over once, as it begins to
+    /// start: to be asked at each collection, and kept by a weak reference.
+    fn conditions(&self, conditions: &RuntimeConditions);
+
+    /// Whether the connection to the broker `system` stands, as is known now: told by
+    /// whoever holds the connection, first before there is one.
+    fn bus_connected(&self, system: &str, connected: bool);
+
+    /// The connection to the broker `system`, which stood, was lost, for the code `why`.
+    fn bus_disconnected(&self, system: &str, why: &str);
 
     /// Whether `handler` is suspended, as is known now.
     fn suspended(&self, handler: &str, suspended: bool);
@@ -141,6 +202,10 @@ pub trait Metrics: MaybeSend + MaybeSync {
     /// kept by a weak reference.
     fn outbox(&self, waits: &Arc<dyn OutboxWaits>);
 }
+
+/// How a message or a try of an event ended: its word ([`OUTCOME`]), and, where it failed or
+/// what it needed was away, the code that says why.
+pub type Outcome<'a> = (&'a str, Option<&'a str>);
 
 /// What the handlers of one runtime over one store have yet to do, for a collection to
 /// ask.
@@ -191,11 +256,11 @@ pub enum Measure {
         aggregate: String,
         depth: u32,
     },
-    PublishFailed {
-        aggregate: String,
-        reason: String,
-    },
     RelaunchFailed {
+        component: String,
+        why: String,
+    },
+    ComponentLost {
         component: String,
         reason: String,
     },
@@ -203,12 +268,31 @@ pub enum Measure {
         aggregate: String,
         message_type: String,
         outcome: String,
+        why: Option<String>,
         took: Duration,
     },
     EventTook {
         handler: String,
         outcome: String,
+        why: Option<String>,
         took: Duration,
+    },
+    EventLag {
+        handler: String,
+        lag: Duration,
+    },
+    StoreTook {
+        operation: String,
+        why: Option<String>,
+        took: Duration,
+    },
+    BusConnected {
+        system: String,
+        connected: bool,
+    },
+    BusDisconnected {
+        system: String,
+        why: String,
     },
     Suspended {
         handler: String,
@@ -227,6 +311,7 @@ pub enum Measure {
 pub struct Recorder {
     measures: Mutex<Vec<Measure>>,
     outboxes: Mutex<Vec<Weak<dyn OutboxWaits>>>,
+    conditions: Mutex<Vec<WeakConditions>>,
 }
 
 impl Recorder {
@@ -263,25 +348,48 @@ impl Recorder {
         depths.collect()
     }
 
-    /// How many tries to publish `aggregate`'s events failed with `reason`.
-    pub fn publish_failures(&self, aggregate: &str, reason: &str) -> u64 {
+    /// How many children of `component` launched again failed with
+    /// the code `why`.
+    pub fn relaunch_failures(&self, component: &str, why: &str) -> u64 {
         let held = self.held();
         let counted = held.iter().filter(|measure| {
-            matches!(measure, Measure::PublishFailed { aggregate: a, reason: r }
-                if a == aggregate && r == reason)
+            matches!(measure, Measure::RelaunchFailed { component: c, why: w }
+                if c == component && w == why)
         });
         counted.count() as u64
     }
 
-    /// How many children of `component` launched again failed with
-    /// `reason`.
-    pub fn relaunch_failures(&self, component: &str, reason: &str) -> u64 {
+    /// How `component`'s business logic was lost, each time, in order.
+    pub fn losses(&self, component: &str) -> Vec<String> {
         let held = self.held();
-        let counted = held.iter().filter(|measure| {
-            matches!(measure, Measure::RelaunchFailed { component: c, reason: r }
-                if c == component && r == reason)
+        let losses = held.iter().filter_map(|measure| match measure {
+            Measure::ComponentLost {
+                component: c,
+                reason,
+            } if c == component => Some(reason.clone()),
+            _ => None,
         });
-        counted.count() as u64
+        losses.collect()
+    }
+
+    /// How long after their recording `handler` had handled its events, in order.
+    pub fn lags(&self, handler: &str) -> Vec<Duration> {
+        let held = self.held();
+        let lags = held.iter().filter_map(|measure| match measure {
+            Measure::EventLag { handler: h, lag } if h == handler => Some(*lag),
+            _ => None,
+        });
+        lags.collect()
+    }
+
+    /// What every runtime that measures through it says now of its conditions: a
+    /// collection.
+    pub fn conditions_now(&self) -> Vec<(String, bool)> {
+        let runtimes = self
+            .conditions
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        crate::runtime_readiness::of_all(&runtimes)
     }
 
     /// How many events came to `handler` twice and ended as `outcome`.
@@ -330,34 +438,77 @@ impl Metrics for Recorder {
         });
     }
 
-    fn publish_failed(&self, aggregate: &str, reason: &str) {
-        self.keep(Measure::PublishFailed {
-            aggregate: aggregate.to_string(),
-            reason: reason.to_string(),
+    fn relaunch_failed(&self, component: &str, why: &str) {
+        self.keep(Measure::RelaunchFailed {
+            component: component.to_string(),
+            why: why.to_string(),
         });
     }
 
-    fn relaunch_failed(&self, component: &str, reason: &str) {
-        self.keep(Measure::RelaunchFailed {
+    fn component_lost(&self, component: &str, reason: &str) {
+        self.keep(Measure::ComponentLost {
             component: component.to_string(),
             reason: reason.to_string(),
         });
     }
 
-    fn message_took(&self, aggregate: &str, message_type: &str, outcome: &str, took: Duration) {
+    fn message_took(
+        &self,
+        aggregate: &str,
+        message_type: &str,
+        ended: Outcome<'_>,
+        took: Duration,
+    ) {
+        let (outcome, why) = ended;
         self.keep(Measure::MessageTook {
             aggregate: aggregate.to_string(),
             message_type: message_type.to_string(),
             outcome: outcome.to_string(),
+            why: why.map(str::to_string),
             took,
         });
     }
 
-    fn event_took(&self, handler: &str, outcome: &str, took: Duration) {
+    fn event_took(&self, handler: &str, (outcome, why): Outcome<'_>, took: Duration) {
         self.keep(Measure::EventTook {
             handler: handler.to_string(),
             outcome: outcome.to_string(),
+            why: why.map(str::to_string),
             took,
+        });
+    }
+
+    fn event_lag(&self, handler: &str, lag: Duration) {
+        self.keep(Measure::EventLag {
+            handler: handler.to_string(),
+            lag,
+        });
+    }
+
+    fn store_took(&self, operation: &str, why: Option<&str>, took: Duration) {
+        self.keep(Measure::StoreTook {
+            operation: operation.to_string(),
+            why: why.map(str::to_string),
+            took,
+        });
+    }
+
+    fn conditions(&self, conditions: &RuntimeConditions) {
+        let mut runtimes = (self.conditions.lock()).unwrap_or_else(PoisonError::into_inner);
+        runtimes.push(conditions.weak());
+    }
+
+    fn bus_connected(&self, system: &str, connected: bool) {
+        self.keep(Measure::BusConnected {
+            system: system.to_string(),
+            connected,
+        });
+    }
+
+    fn bus_disconnected(&self, system: &str, why: &str) {
+        self.keep(Measure::BusDisconnected {
+            system: system.to_string(),
+            why: why.to_string(),
         });
     }
 
@@ -392,13 +543,23 @@ impl Metrics for Unmeasured {
 
     fn causation_depth(&self, _aggregate: &str, _depth: u32) {}
 
-    fn publish_failed(&self, _aggregate: &str, _reason: &str) {}
+    fn relaunch_failed(&self, _component: &str, _why: &str) {}
 
-    fn relaunch_failed(&self, _component: &str, _reason: &str) {}
+    fn component_lost(&self, _component: &str, _reason: &str) {}
 
-    fn message_took(&self, _aggregate: &str, _type: &str, _outcome: &str, _took: Duration) {}
+    fn message_took(&self, _aggregate: &str, _type: &str, _ended: Outcome<'_>, _took: Duration) {}
 
-    fn event_took(&self, _handler: &str, _outcome: &str, _took: Duration) {}
+    fn event_took(&self, _handler: &str, _ended: Outcome<'_>, _took: Duration) {}
+
+    fn event_lag(&self, _handler: &str, _lag: Duration) {}
+
+    fn store_took(&self, _operation: &str, _why: Option<&str>, _took: Duration) {}
+
+    fn conditions(&self, _conditions: &RuntimeConditions) {}
+
+    fn bus_connected(&self, _system: &str, _connected: bool) {}
+
+    fn bus_disconnected(&self, _system: &str, _why: &str) {}
 
     fn suspended(&self, _handler: &str, _suspended: bool) {}
 
@@ -412,6 +573,7 @@ pub use otel::{GlobalOpenTelemetry, OpenTelemetry, METER};
 
 #[cfg(feature = "opentelemetry")]
 mod otel {
+    mod conditions;
     #[cfg(not(target_arch = "wasm32"))]
     mod outbox;
 
@@ -436,9 +598,11 @@ mod otel {
     use opentelemetry::KeyValue;
 
     use super::{
-        Metrics, OutboxWaits, AGGREGATE, CAUSATION_DEPTH, COMMAND_TYPE, COMPONENT,
-        EVENT_DUPLICATES, EVENT_DURATION, HANDLER, MESSAGE_DURATION, MESSAGE_TYPE, OUTCOME,
-        PUBLISH_FAILED, REASON, REFUSALS, REFUSAL_TYPE, RELAUNCH_FAILED, SUSPENDED,
+        Metrics, OutboxWaits, Outcome, RuntimeConditions, AGGREGATE, BUS_CONNECTED,
+        BUS_DISCONNECTS, CAUSATION_DEPTH, COMMAND_TYPE, COMPONENT, COMPONENT_LOST, ERROR_TYPE,
+        EVENT_DUPLICATES, EVENT_DURATION, EVENT_LAG, HANDLER, MESSAGE_DURATION, MESSAGE_TYPE,
+        MESSAGING_SYSTEM, OPERATION, OUTCOME, REASON, REFUSALS, REFUSAL_TYPE, RELAUNCH_FAILED,
+        STORE_DURATION, SUSPENDED,
     };
 
     /// The name of the meter [`GlobalOpenTelemetry`] takes from the
@@ -453,32 +617,63 @@ mod otel {
         10.0,
     ];
 
+    /// The buckets of how late an event was handled, in seconds: from what nobody notices
+    /// to a day.
+    const LATE: [f64; 13] = [
+        0.01, 0.1, 0.5, 1.0, 5.0, 10.0, 30.0, 60.0, 300.0, 900.0, 3600.0, 14400.0, 86400.0,
+    ];
+
+    /// `attributes`, and why something failed, if it did.
+    fn and_why(attributes: impl Into<Vec<KeyValue>>, why: Option<&str>) -> Vec<KeyValue> {
+        let mut attributes = attributes.into();
+        attributes.extend(why.map(|why| KeyValue::new(ERROR_TYPE, why.to_string())));
+        attributes
+    }
+
     /// [`Metrics`] through the `opentelemetry` metrics API: the
     /// instruments, made once on the meter it was given.
     #[derive(Clone, Debug)]
     pub struct OpenTelemetry {
         refusals: Counter<u64>,
         depth: Histogram<u64>,
-        unpublished: Counter<u64>,
         unrelaunched: Counter<u64>,
+        lost: Counter<u64>,
         messages: Histogram<f64>,
         events: Histogram<f64>,
+        lag: Histogram<f64>,
+        store: Histogram<f64>,
         suspended: Gauge<u64>,
         duplicates: Counter<u64>,
+        connected: Gauge<u64>,
+        disconnects: Counter<u64>,
+        asked: Asked,
+    }
+
+    /// Whom a collection asks.
+    #[derive(Clone, Debug, Default)]
+    struct Asked {
         waits: outbox::Sources,
+        conditions: conditions::Sources,
     }
 
     impl OpenTelemetry {
         /// The instruments on `meter`.
         pub fn new(meter: &Meter) -> OpenTelemetry {
-            OpenTelemetry::asking(meter, outbox::Sources::default())
+            OpenTelemetry::asking(meter, Asked::default())
         }
 
-        /// The instruments on `meter`, its gauges of what waits asking `waits`.
-        fn asking(meter: &Meter, waits: outbox::Sources) -> OpenTelemetry {
-            outbox::gauges(meter, waits.clone());
+        /// The instruments on `meter`, its gauges of what is so at a collection asking
+        /// `asked`.
+        fn asking(meter: &Meter, asked: Asked) -> OpenTelemetry {
+            outbox::gauges(meter, asked.waits.clone());
+            conditions::gauge(meter, asked.conditions.clone());
+            let seconds = |name, buckets: &[f64], description| {
+                let histogram = meter.f64_histogram(name).with_unit("s");
+                let histogram = histogram.with_boundaries(buckets.to_vec());
+                histogram.with_description(description).build()
+            };
             OpenTelemetry {
-                waits,
+                asked,
                 refusals: meter
                     .u64_counter(REFUSALS)
                     .with_description("commands refused, per command and refusal type")
@@ -487,31 +682,47 @@ mod otel {
                     .u64_histogram(CAUSATION_DEPTH)
                     .with_description("the causation depth of each input taken, per aggregate")
                     .build(),
-                unpublished: meter
-                    .u64_counter(PUBLISH_FAILED)
-                    .with_description(
-                        "failed tries to publish committed events, per aggregate and failure code",
-                    )
-                    .build(),
                 unrelaunched: meter
                     .u64_counter(RELAUNCH_FAILED)
                     .with_description(
                         "children launched again that failed to come up, per component and failure code",
                     )
                     .build(),
-                messages: meter
-                    .f64_histogram(MESSAGE_DURATION)
-                    .with_unit("s")
-                    .with_boundaries(SECONDS.to_vec())
+                lost: meter
+                    .u64_counter(COMPONENT_LOST)
+                    .with_unit("{loss}")
                     .with_description(
-                        "how long commands and facts took, per aggregate, type and outcome",
+                        "business logic in another process that was lost, per component and how",
                     )
                     .build(),
-                events: meter
-                    .f64_histogram(EVENT_DURATION)
-                    .with_unit("s")
-                    .with_boundaries(SECONDS.to_vec())
-                    .with_description("how long one try of an event took, per handler and outcome")
+                messages: seconds(
+                    MESSAGE_DURATION,
+                    &SECONDS,
+                    "how long commands and facts took, per aggregate, type and outcome",
+                ),
+                events: seconds(
+                    EVENT_DURATION,
+                    &SECONDS,
+                    "how long one try of an event took, per handler and outcome",
+                ),
+                lag: seconds(
+                    EVENT_LAG,
+                    &LATE,
+                    "how long after its recording an event was handled, per handler",
+                ),
+                store: seconds(
+                    STORE_DURATION,
+                    &SECONDS,
+                    "how long a call of the store took, per operation",
+                ),
+                connected: meter
+                    .u64_gauge(BUS_CONNECTED)
+                    .with_description("whether the broker is connected, 1 or 0")
+                    .build(),
+                disconnects: meter
+                    .u64_counter(BUS_DISCONNECTS)
+                    .with_unit("{disconnect}")
+                    .with_description("connections to the broker that were lost")
                     .build(),
                 duplicates: meter
                     .u64_counter(EVENT_DUPLICATES)
@@ -546,37 +757,70 @@ mod otel {
             self.depth.record(u64::from(depth), &attributes);
         }
 
-        fn publish_failed(&self, aggregate: &str, reason: &str) {
-            let attributes = [
-                KeyValue::new(AGGREGATE, aggregate.to_string()),
-                KeyValue::new(REASON, reason.to_string()),
-            ];
-            self.unpublished.add(1, &attributes);
-        }
-
-        fn relaunch_failed(&self, component: &str, reason: &str) {
+        fn relaunch_failed(&self, component: &str, why: &str) {
             let attributes = [
                 KeyValue::new(COMPONENT, component.to_string()),
-                KeyValue::new(REASON, reason.to_string()),
+                KeyValue::new(ERROR_TYPE, why.to_string()),
             ];
             self.unrelaunched.add(1, &attributes);
         }
 
-        fn message_took(&self, aggregate: &str, message_type: &str, outcome: &str, took: Duration) {
+        fn component_lost(&self, component: &str, reason: &str) {
+            let attributes = [
+                KeyValue::new(COMPONENT, component.to_string()),
+                KeyValue::new(REASON, reason.to_string()),
+            ];
+            self.lost.add(1, &attributes);
+        }
+
+        fn message_took(
+            &self,
+            aggregate: &str,
+            message_type: &str,
+            (outcome, why): Outcome<'_>,
+            took: Duration,
+        ) {
             let attributes = [
                 KeyValue::new(AGGREGATE, aggregate.to_string()),
                 KeyValue::new(MESSAGE_TYPE, message_type.to_string()),
                 KeyValue::new(OUTCOME, outcome.to_string()),
             ];
-            self.messages.record(took.as_secs_f64(), &attributes);
+            (self.messages).record(took.as_secs_f64(), &and_why(attributes, why));
         }
 
-        fn event_took(&self, handler: &str, outcome: &str, took: Duration) {
+        fn event_took(&self, handler: &str, (outcome, why): Outcome<'_>, took: Duration) {
             let attributes = [
                 KeyValue::new(HANDLER, handler.to_string()),
                 KeyValue::new(OUTCOME, outcome.to_string()),
             ];
-            self.events.record(took.as_secs_f64(), &attributes);
+            (self.events).record(took.as_secs_f64(), &and_why(attributes, why));
+        }
+
+        fn event_lag(&self, handler: &str, lag: Duration) {
+            let attributes = [KeyValue::new(HANDLER, handler.to_string())];
+            self.lag.record(lag.as_secs_f64(), &attributes);
+        }
+
+        fn store_took(&self, operation: &str, why: Option<&str>, took: Duration) {
+            let attributes = [KeyValue::new(OPERATION, operation.to_string())];
+            (self.store).record(took.as_secs_f64(), &and_why(attributes, why));
+        }
+
+        fn conditions(&self, conditions: &RuntimeConditions) {
+            self.asked.conditions.add(conditions);
+        }
+
+        fn bus_connected(&self, system: &str, connected: bool) {
+            let attributes = [KeyValue::new(MESSAGING_SYSTEM, system.to_string())];
+            self.connected.record(u64::from(connected), &attributes);
+        }
+
+        fn bus_disconnected(&self, system: &str, why: &str) {
+            let attributes = [
+                KeyValue::new(MESSAGING_SYSTEM, system.to_string()),
+                KeyValue::new(ERROR_TYPE, why.to_string()),
+            ];
+            self.disconnects.add(1, &attributes);
         }
 
         fn suspended(&self, handler: &str, suspended: bool) {
@@ -593,7 +837,7 @@ mod otel {
         }
 
         fn outbox(&self, waits: &Arc<dyn OutboxWaits>) {
-            self.waits.add(waits);
+            self.asked.waits.add(waits);
         }
     }
 
@@ -613,8 +857,8 @@ mod otel {
 
     static BOUND: RwLock<Option<Bound>> = RwLock::new(None);
 
-    /// Whom the instruments ask what waits, whichever provider they are made on.
-    static WAITS: OnceLock<outbox::Sources> = OnceLock::new();
+    /// Whom the instruments ask at a collection, whichever provider they are made on.
+    static ASKED: OnceLock<Asked> = OnceLock::new();
 
     impl GlobalOpenTelemetry {
         /// `measure` on the instruments of the global provider installed
@@ -629,8 +873,8 @@ mod otel {
                     }
                 }
             }
-            let waits = WAITS.get_or_init(outbox::Sources::default).clone();
-            let instruments = OpenTelemetry::asking(&provider.meter(METER), waits);
+            let asked = ASKED.get_or_init(Asked::default).clone();
+            let instruments = OpenTelemetry::asking(&provider.meter(METER), asked);
             measure(&instruments);
             *BOUND.write().unwrap_or_else(PoisonError::into_inner) = Some(Bound {
                 provider,
@@ -648,22 +892,48 @@ mod otel {
             GlobalOpenTelemetry::measure(|on| on.causation_depth(aggregate, depth));
         }
 
-        fn publish_failed(&self, aggregate: &str, reason: &str) {
-            GlobalOpenTelemetry::measure(|on| on.publish_failed(aggregate, reason));
+        fn relaunch_failed(&self, component: &str, why: &str) {
+            GlobalOpenTelemetry::measure(|on| on.relaunch_failed(component, why));
         }
 
-        fn relaunch_failed(&self, component: &str, reason: &str) {
-            GlobalOpenTelemetry::measure(|on| on.relaunch_failed(component, reason));
+        fn component_lost(&self, component: &str, reason: &str) {
+            GlobalOpenTelemetry::measure(|on| on.component_lost(component, reason));
         }
 
-        fn message_took(&self, aggregate: &str, message_type: &str, outcome: &str, took: Duration) {
+        fn message_took(
+            &self,
+            aggregate: &str,
+            message_type: &str,
+            ended: Outcome<'_>,
+            took: Duration,
+        ) {
             GlobalOpenTelemetry::measure(|on| {
-                on.message_took(aggregate, message_type, outcome, took);
+                on.message_took(aggregate, message_type, ended, took);
             });
         }
 
-        fn event_took(&self, handler: &str, outcome: &str, took: Duration) {
-            GlobalOpenTelemetry::measure(|on| on.event_took(handler, outcome, took));
+        fn event_took(&self, handler: &str, ended: Outcome<'_>, took: Duration) {
+            GlobalOpenTelemetry::measure(|on| on.event_took(handler, ended, took));
+        }
+
+        fn event_lag(&self, handler: &str, lag: Duration) {
+            GlobalOpenTelemetry::measure(|on| on.event_lag(handler, lag));
+        }
+
+        fn store_took(&self, operation: &str, why: Option<&str>, took: Duration) {
+            GlobalOpenTelemetry::measure(|on| on.store_took(operation, why, took));
+        }
+
+        fn conditions(&self, conditions: &RuntimeConditions) {
+            GlobalOpenTelemetry::measure(|on| on.conditions(conditions));
+        }
+
+        fn bus_connected(&self, system: &str, connected: bool) {
+            GlobalOpenTelemetry::measure(|on| on.bus_connected(system, connected));
+        }
+
+        fn bus_disconnected(&self, system: &str, why: &str) {
+            GlobalOpenTelemetry::measure(|on| on.bus_disconnected(system, why));
         }
 
         fn suspended(&self, handler: &str, suspended: bool) {

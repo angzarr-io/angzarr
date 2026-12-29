@@ -11,16 +11,14 @@
 //!
 //! - **While the broker is away**, or does not take an event, it goes on trying. It gives nothing
 //!   up, and leaves no dead letter. The host is told of each try of a stream that left something,
-//!   with an alert once the few quick ones are spent, and the metrics count each event that the
-//!   broker refused ([`Metrics::publish_failed`]).
+//!   with an alert once the few quick ones are spent. No measure counts the tries: what waits
+//!   is in the outbox's, under this name.
 //! - **What a crash or a stop left** is sent at the next start, or by another copy that runs.
 //!   Nobody catches the publisher up: it has no place on a stream that could be behind.
 //! - **In its present form.** An old event is upcast first, for its handler
 //!   elsewhere has no upcaster of this store's aggregates. One that cannot be is
 //!   announced without its content ([`angzarr_bus::Publish`]): its handler reads it
 //!   from here, and meets the failure there, so no other stream waits for it.
-//!
-//! [`Metrics::publish_failed`]: angzarr_ports::metrics::Metrics::publish_failed
 
 use std::borrow::Cow;
 use std::sync::{Arc, Mutex};
@@ -130,13 +128,9 @@ impl Publish for Outlet {
         let trace = taken();
         let pages = self.present(stream, pages).await;
         let published = self.to.publish_committed(stream, &pages);
-        brought(trace, published).await.map_err(|failure| {
-            let metrics = self.kernel.measured_by();
-            metrics.publish_failed(&stream.aggregate, failure.code());
-            Untaken {
-                why: Report::of(&*failure),
-                fault: failure.fault(),
-            }
+        brought(trace, published).await.map_err(|failure| Untaken {
+            why: Report::of(&*failure),
+            fault: failure.fault(),
         })
     }
 }

@@ -399,6 +399,7 @@ impl<R: Stores> AppBuilder<R> {
     /// STARTING until all of that is done, and are cleared of it only
     /// then: an application refused at start never reports ready.
     pub async fn start(self) -> Result<App<R>, HostError> {
+        (self.settings.measured_by()).conditions(&self.conditions);
         let wrong = self.wrong_setting();
         let Some(spawn) = self.spawn else {
             self.conditions.set(RuntimeCondition::Stopping, "", None);

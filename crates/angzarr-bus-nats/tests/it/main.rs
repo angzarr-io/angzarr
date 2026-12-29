@@ -11,4 +11,5 @@ mod page;
 mod publisher;
 mod server;
 mod stream;
+mod watched;
 mod world;

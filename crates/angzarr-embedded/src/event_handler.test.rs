@@ -182,10 +182,14 @@ impl crate::Time for Clock {
         crate::Timestamp::UNIX_EPOCH
     }
 
+    /// From a point that all tests of the process share: one whose clock went on may have set
+    /// it, and is ahead of another's, for which time is still to pass.
     fn steady(&self) -> Duration {
+        const AHEAD: Duration = Duration::from_secs(10 * 365 * 24 * 3600);
         static BEGAN: OnceLock<tokio::time::Instant> = OnceLock::new();
         let now = tokio::time::Instant::now();
-        now.saturating_duration_since(*BEGAN.get_or_init(|| now))
+        let began = *BEGAN.get_or_init(|| now);
+        AHEAD + now.saturating_duration_since(began) - began.saturating_duration_since(now)
     }
 }
 
