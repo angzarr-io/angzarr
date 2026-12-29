@@ -329,7 +329,7 @@ flowchart LR
 2. **Sweep.** Each hearer is given what waits for it, lowest first. Events just saved are still in memory; only older ones are read.
 3. **The entry goes** when its hearer has the event.
 
-**If nobody knows the outcome** of a save or a delete, because the store failed or fell silent meanwhile, each handler here that follows the stream looks at that stream alone `[proposed]`. First it waits until the store has ended that save, however long that takes, with the usual retries. So nothing that landed is passed over. If the program stops before, the start has it.
+**If nobody knows the outcome** of a save or a delete, because the store failed or fell silent meanwhile, each handler here that follows the stream, and what sends to the broker, looks at that stream alone `[proposed]`. First it waits until the store has ended that save, however long that takes, with the usual retries. So nothing that landed is passed over. If the program stops before, the start has it.
 
 A start does the same from step 2, for every stream on which something waits. There is no other way for an event to its hearer beside the store, unless somebody asks for it (a caller who waits, a replay, a backfill). No hearer looks at what another has done. So nothing is locked, and one that
 is slow or suspended keeps no other's entries.
@@ -360,11 +360,11 @@ any others, a reactor's verdict first.
 
 **Sending to a broker**. An event that the broker did not take stops none after it. Its entry stays, and it is sent again: after a pause while the program runs, at once when the stream has a new event, else at the next
 start or by another copy. A handler that was brought event 6 before 5 finds the gap, reads 5 from the source, and passes over 5 when that comes. So each handler has the order, though the broker may not. While the broker is
-away, a sweep ends after 64 events of which it took none `[proposed]`.
+away, a sweep ends after 64 events of which it took none `[proposed]`, a new event lengthens no pause, and a start takes up no more than the 256 streams that it has in hand. After a pause the store is asked again what waits, so nothing is sent that another copy has deleted or sent meanwhile.
 
 **What a copy left that is gone for good**, on a stream with no further event, another copy sends. Every 10 seconds each copy looks which streams have
 something waiting for the broker, 256 of them at a time `[proposed]`: twice at the same, then on to the next, and behind the last it begins anew. It takes up those whose lowest waiting event is the one it saw at the look before, in an order drawn by chance. It leaves alone what it is sending or waits to send
-again itself, and what another copy makes progress on. While the broker is away it forgets what it saw. One event that is refused while others go through is no such time.
+again itself, and what another copy makes progress on. While the broker is away, that is while it cannot be reached, it forgets what it saw. A broker that refuses an event is there.
 
 **An event may be sent twice**: if the program ends after the broker took it and before the entry is gone, or if two copies send what waits on one stream at the same moment. Each handler passes over the second by its position.
 [NATS](../../prior-art.md#nats) drops a repeat itself within its window; RabbitMQ does not. A broker that is new to a store is sent only what is recorded from then on; handlers read what is older from the source.
@@ -377,7 +377,8 @@ so no start tells a handler of the other. Several copies need a store server
 **The limits:**
 - **A host with the bare kernel that drops a call** while its save or delete is in hand wakes nobody: what landed goes to its handlers with the stream's next event, or at the next start `[proposed]`. Angzarr's own host (`angzarr-embedded-host`) finishes the save when its caller leaves.
 - **An import, or a write by another program**, wakes nobody either.
-- **A delete, with several copies.** Another copy that has just read an event may still send it to the broker, after the delete. Handlers pass over it, but the broker has had the deleted content.
+- **A delete, with several copies.** Another copy that has just read an event may still send it to the broker, after the delete. So may the copy that deletes, if a save of that same moment is told to what sends after the delete `[proposed]`. Handlers pass over it, but the broker has had the deleted content.
+- **A stop while the broker is away** takes all the time that the platform gives it, trying to send what waits. Nothing is lost: the next start sends it.
 - **A handler that is taken out** gets no new entries. Its old ones stay until their stream is deleted, and nobody reads them. If it comes back under its name, a start goes on with them.
 - **A new handler** has no entries for what was recorded before it. An old stream reaches it with its next event, or when an operator has it backfilled. The same holds for what an older copy
   of the program records during a release, for a handler that only the newer one has.

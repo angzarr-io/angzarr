@@ -322,8 +322,8 @@ pub struct Settings {
     /// default, with which an event the server said it stored can be gone: it
     /// answers before the message is on the disk, which it [syncs every two
     /// minutes][sync], so a machine that loses its power loses what came since;
-    /// and with [`StorageType::Memory`] a restart loses all. The publisher's
-    /// position is past those events, and does not send them again. More
+    /// and with [`StorageType::Memory`] a restart loses all. The
+    /// publisher sends none of them again: their entries went as it answered. More
     /// replicas, on machines that do not fail together, or `sync_interval:
     /// always` on the server, close this.
     ///

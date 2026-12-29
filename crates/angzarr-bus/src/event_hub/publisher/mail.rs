@@ -76,6 +76,9 @@ struct Waits {
     /// More of the first: the pages may not be all that waits.
     ask: u64,
     asked: u64,
+    /// A write whose answer was lost may still be landing, as the store was to be asked for
+    /// so often.
+    unsure: Option<u64>,
     /// The first sequence that no delete told of here took.
     deleted: u64,
     /// Where the sweep goes on.
@@ -130,6 +133,9 @@ impl Mail {
         if all == 0 || known < all {
             waits.ask += 1;
         }
+        if touched.head == 0 {
+            waits.unsure = Some(waits.ask);
+        }
     }
 
     /// Everything before the event at `sequence`, a purge's tombstone, is gone.
@@ -177,8 +183,15 @@ impl Mail {
         Err(Ask {
             from: waits.at,
             ask: waits.ask,
+            unsure: waits.unsure,
             kept: kept.collect(),
         })
+    }
+
+    /// The write that `asked` was unsure of has ended.
+    pub(super) fn ended(&mut self, stream: &StreamKey, asked: &Ask) {
+        let unsure = &mut self.waits(stream).unsure;
+        unsure.take_if(|unsure| Some(*unsure) == asked.unsure);
     }
 
     /// The store answered `asked` with `events`: what was kept by then, and is not among
@@ -309,6 +322,8 @@ impl Mail {
 pub(super) struct Ask {
     pub(super) from: u64,
     ask: u64,
+    /// Which write may still be landing.
+    pub(super) unsure: Option<u64>,
     /// Those that are kept here.
     kept: Vec<u64>,
 }

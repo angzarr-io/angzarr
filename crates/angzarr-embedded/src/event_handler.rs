@@ -218,19 +218,12 @@ impl<S: Store + Purge + DeadLetterStore + 'static> EventHandler<S> {
         self.unsure.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Once a save that is in the store's hand on `stream` has ended, if one may be: a
-    /// write of nothing comes after it ([`Append`](angzarr_ports::Append)).
+    /// Once a save that is in the store's hand on `stream` has ended, if one may be.
     async fn ended(&self, stream: &StreamKey) -> Result<(), StoreError> {
         let Some(met) = self.unsure().get(stream.cover()).cloned() else {
             return Ok(());
         };
-        let nothing = Write::append(self.name(), stream.at(), 0, &[]);
-        let ended = self.store.write(nothing).await.map(drop);
-        // The stream has events, or none.
-        ended.or_else(|error| match error.first() {
-            StoreError::Conflict { .. } => Ok(()),
-            _ => Err(error),
-        })?;
+        angzarr_ports::outbox::ended(&*self.store, self.name(), stream.at()).await?;
         let left = |of: &Cover, one: &mut Arc<()>| of != stream.cover() || !Arc::ptr_eq(one, &met);
         self.unsure().retain(left);
         Ok(())

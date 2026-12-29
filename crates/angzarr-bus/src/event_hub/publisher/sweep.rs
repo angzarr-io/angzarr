@@ -8,6 +8,7 @@ use std::pin::pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Poll, Waker};
 
+use angzarr_ports::outbox::ended;
 use angzarr_ports::trace::{brought, TraceContext};
 use angzarr_ports::{
     BoxFuture, EventStore, StoreError, StreamRef, Time, Touched, Write, WAITING_PAGE,
@@ -102,6 +103,10 @@ where
             Ok(page) => return Ok(page),
             Err(ask) => ask,
         };
+        if ask.unsure.is_some() {
+            ended(&*self.publishing.store, &self.name, stream.at()).await?;
+            self.mail().ended(stream, &ask);
+        }
         let events = self.waiting(stream, ask.from, WAITING_PAGE).await?;
         Ok(self.mail().answered(stream, ask, events))
     }

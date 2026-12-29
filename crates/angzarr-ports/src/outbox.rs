@@ -9,9 +9,10 @@ use std::sync::Arc;
 use angzarr_proto::v1::EventPage;
 
 use crate::notify::Touched;
-use crate::store::Write;
+use crate::store::{EventStore, Write};
 use crate::stream::StreamRef;
 use crate::time::Timestamp;
+use crate::StoreError;
 
 /// How many events a write answers for each hearer ([`Written::waiting`]), lowest first.
 /// For each, and not for the stream: after an hour without a broker the lowest of a stream
@@ -53,6 +54,27 @@ pub struct Backlog {
     pub dead_letters: u64,
     /// When the event of the one kept longest failed first.
     pub oldest_dead_letter: Option<Timestamp>,
+}
+
+/// Once a write that is in `store`'s hand on `stream` has ended, whose answer was lost: a
+/// write of nothing, by the component `by`, comes after it ([`Append`](crate::Append)). Who
+/// looks for what it left has to wait for this, or may look too early.
+///
+/// # Errors
+///
+/// The store's.
+pub async fn ended<S: EventStore>(
+    store: &S,
+    by: &str,
+    stream: StreamRef<'_>,
+) -> Result<(), StoreError> {
+    let nothing = Write::append(by, stream, 0, &[]);
+    let ended = store.write(nothing).await.map(drop);
+    // The stream has events, or none.
+    ended.or_else(|error| match error.first() {
+        StoreError::Conflict { .. } => Ok(()),
+        _ => Err(error),
+    })
 }
 
 /// One for each of `hearers`, in their order, of what was `found` of them: nothing, of one

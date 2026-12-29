@@ -750,6 +750,9 @@ impl<R: Stores> App<R> {
     /// it waited for. What the handlers still owe on a stream they are handed with
     /// its next event, or by a catch-up. A store that is being opened is let go.
     ///
+    /// While the host's broker is away ([`AppBuilder::publish_to`]) a stop takes all of
+    /// `within`, for what waits to be sent; the next start sends it.
+    ///
     /// One thing is waited for past `within`, since nothing can end it: a handler
     /// whose logic blocks its thread, up to its limit ([`AppBuilder::logic_within`]);
     /// one with no limit holds the stop for as long as it blocks.

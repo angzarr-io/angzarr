@@ -196,8 +196,17 @@ fn saved_on(
     count: u64,
     trace: Option<&Arc<TraceContext>>,
 ) -> Touched {
+    saved_in(store.inner(), cover, count, trace)
+}
+
+/// The same, whatever the store is made to do.
+fn saved_in(
+    store: &MemoryStore,
+    cover: &Cover,
+    count: u64,
+    trace: Option<&Arc<TraceContext>>,
+) -> Touched {
     let stream = StreamKey::try_from(cover).expect("a stream");
-    let store = store.inner();
     let head = now(EventStore::head(store, stream.at())).expect("read");
     let head = head.next_sequence;
     let pages: Vec<EventPage> = (head..head + count).map(event).collect();
@@ -610,6 +619,24 @@ fn nothing_is_sent_after_a_pause_that_waits_no_more() {
     world.pass(TimeLimit::from(RETRY.max).into(), [&mut one]);
     assert_eq!(world.broker.taken_of(1), [2], "the delete alone");
     assert_eq!(world.broker.taken_of(2), [1]);
+}
+
+/// Why (race review D8): whoever saved was told that nobody knows, and the store may still be at
+/// it. A look before that has ended finds nothing, and nobody tells of the event again: it
+/// would wait for the second look.
+#[test]
+fn a_save_that_lands_after_its_answer_was_lost_is_sent_at_once() {
+    let world = World::new();
+    let mut copy = world.copy();
+    copy.run();
+    world
+        .store
+        .before(angzarr_ports::faulty::At::Write, |inner| {
+            drop(saved_in(inner, &ledger(1), 1, None));
+        });
+    copy.publisher.told(Touched::at(ledger(1), 0));
+    copy.run();
+    assert_eq!(world.broker.taken_of(1), [0]);
 }
 
 /// Why: an entry whose event the store has lost can never be sent. It is no reason to keep the
