@@ -32,7 +32,7 @@ use {
 };
 
 /// How long one try of a call is waited for.
-const ANSWERED: Duration = Duration::from_secs(5);
+pub const ANSWERED: Duration = Duration::from_secs(5);
 
 /// What the recipe tells the tests.
 pub fn given(name: &str) -> String {
@@ -50,7 +50,7 @@ pub struct Callers {
 }
 
 /// Order `n`'s root, and its command's id.
-fn id(n: u32) -> Uuid {
+pub fn id(n: u32) -> Uuid {
     let mut bytes = [n.to_be_bytes()[3]; 16];
     bytes[..4].copy_from_slice(&n.to_be_bytes());
     Uuid::from_bytes(bytes)
@@ -84,7 +84,8 @@ fn names(events: &[Any]) -> Vec<String> {
     names.collect()
 }
 
-fn sent_over(aggregate: &str, channel: &Channel) -> RemoteCoordinator<Channel> {
+/// The way to `aggregate`'s coordinator over `channel`.
+pub fn sent_over(aggregate: &str, channel: &Channel) -> RemoteCoordinator<Channel> {
     let client = CommandHandlerCoordinatorServiceClient::new(channel.clone());
     RemoteCoordinator::new(aggregate, client, Arc::new(TokioTime::new()))
 }

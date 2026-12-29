@@ -3,13 +3,15 @@
 //! real brokers and a real database (`just test-coordinator`, feature `server`);
 //! `held`, the shop with a test for its projector; `receipts`, its reactor, in several
 //! copies too; `deletes`, its streams
-//! removed, or not; `telemetry`, what it sends to a
+//! removed, or not; `calls`, every call that the specification has, each as its row
+//! says; `telemetry`, what it sends to a
 //! collector; and `cluster`, that shop's pods in
 //! Kubernetes (`just deploy::slice-test`, feature `cluster`).
 
 mod alone;
 #[cfg(any(feature = "server", feature = "cluster"))]
 mod callers;
+mod calls;
 #[cfg(feature = "cluster")]
 mod cluster;
 #[cfg(feature = "server")]
