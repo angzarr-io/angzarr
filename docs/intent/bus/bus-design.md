@@ -126,7 +126,7 @@ letter, and alerts again.
 - A **backfill** does the same for a stream that is behind, with or without a dead letter, or for all of them.
 
 An operator who asks for one stream waits like any caller. Many streams take their ordinary place behind other work,
-and each is reported as it ends. When the call ends, by a stop too, what has not begun is dropped; it is safe to ask
+and each is reported as it ends. A stream whose target is away is reported as such, and the others go on `[proposed]`. When the call ends, by a stop too, what has not begun is dropped; it is safe to ask
 again.
 
 **A message to a stream that is over**, ended or deleted, was answered, and trying again would change nothing. So the event
@@ -188,6 +188,10 @@ before is known by its id. So a restart or a peak at the target leaves no dead l
 - If another message of the same answer failed for good, the event goes on the DLQ at once all the same.
 - The cost: a target that is gone for good, or always too busy, shows only in the alerts. Its streams wait until a release sends
   elsewhere, or until they are deleted. And a handler with two targets holds back the stream for both.
+
+**Its end.** If the waiting raised an alert, the application is told once when the event waits no more: when it was handled, or when its stream was deleted and the handler has handled that. It is told inside the program, with the handler,
+the stream and the sequence, and the log has a line. It is no event. A dead letter ends the waiting too, and has an alert of its own, so nothing more is told. While the handler is suspended the event still waits. A start knows nothing of alerts
+before it, so a display begins empty then; what still waits raises its alert anew.
 
 **A crash** is logic that ended without an answer, or an exception that nobody caught. If the coordinator lives on, that
 was one try, as for any transient. So it is when a call to another process breaks off after the event was sent; while the logic is then
@@ -261,7 +265,7 @@ failure never is. The bus knows when the oldest is due and waits for that, on th
 pace. What came due while the application was down is put back as its store opens. Several that are due together come one after the
 other.
 
-**Two measurements** *(planned)* for each handler: how many dead letters it has, and how old the oldest is (Management).
+**Two measurements** for each handler: how many dead letters it has, and how old the oldest is (Management). They are apart from the outbox's two, which count what still goes on by itself.
 
 **Behind a broker** *(planned)* it is the same DLQ: an event that a handler fails on is a dead letter of angzarr's own, with
 the reason, and the broker brings the event again. A broker's own DLQ has only what its readers died on too often. When the broker is told "done" stands under *Transports*.

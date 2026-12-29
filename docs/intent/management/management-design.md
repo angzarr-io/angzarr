@@ -31,9 +31,17 @@ there too.
 The first two cost the same however long the history is.
 
 **Measures.** Without being asked, angzarr reports how long commands and facts take, by aggregate, type and outcome; how long a handler takes with an event, by handler and outcome, each try by itself; and
-whether a handler is suspended. No root is in a measure, since each would make a series of its own; for the same reason every type that nobody declared is the one label `_OTHER`, never what its sender wrote. Planned beside them: how many dead letters each handler has, and how old the oldest is *(planned)*, so that a missed alert
-still shows. They go out through [OpenTelemetry](../../prior-art.md#opentelemetry), on the meter that the platform hands in. How far a handler is behind is shown nowhere, since that would compare every stream. The cost:
-nobody can see that a quiet stream waits for a handler that was added later, short of having it brought up to date.
+whether a handler is suspended. No root is in a measure, since each would make a series of its own; for the same reason every type that nobody declared is the one label `_OTHER`, never what its sender wrote. For each handler there are two pairs more. The first says how many events wait for it in the outbox, and how old the oldest is: work still to be done, which happens by itself. The second says how many dead letters it has, and how old the oldest
+is: what has failed and needs someone. An event is in one of them, never in both, so what waits behind a dead letter is counted in the first. All of these go out through [OpenTelemetry](../../prior-art.md#opentelemetry), on the meter that the platform hands in.
+A collection is given the numbers read last, so it never waits for the store, and where nobody collects nothing is read. Each copy of a program reports the whole: take the highest, not the sum.
+The limit: what was recorded before a handler was added, or before the release that brought the outbox, is in neither. Nobody sees that such a quiet stream waits, short of a backfill.
+
+| The measure | What it says of a handler |
+|---|---|
+| `angzarr.outbox.entries`, `angzarr.outbox.oldest_age` | what waits for it |
+| `angzarr.dead_letters.entries`, `angzarr.dead_letters.oldest_age` `[proposed]` | what it failed on |
+| `angzarr.event.duplicates`, by `outcome` | how many events came to it twice: `skipped`, nothing was done for them; `discarded`, its logic ran and another copy was first |
+| `angzarr.handler.suspended` | whether it is suspended |
 
 Every component's coordinator follows the stream of shreds. There it is looked at, replayed and backfilled like a handler *(planned)*.
 
@@ -53,7 +61,7 @@ faults. What caused what is in the events, by cause and correlation, whether any
 | The loading of what the handler missed; each message that it sends; a reactor's verdict, and its act | `load_missed`; `send`; `verdict`, `act` | the event at the handler | how many events were loaded; target and type; the verdict |
 | A put-back, a backfill, and any other act of an operator | `operator` | whoever asked | which act |
 
-An event that waits because something it needs is away, the target of its message for one, is tried once a round, and shows as one `event` for each round, with the messages sent in it; the wait between is in no step and no measure.
+An event that waits because something it needs is away, the target of its message for one, is tried once a round, and shows as one `event` for each round, with the messages sent in it; the wait between is in no step; the outbox's oldest age shows it.
 
 Two commands to one stream do not wait for each other: one is run again when the other overtook it, and shows as a second `decide`. Handing a history to logic in another process is part of `decide` `[proposed]`.
 
