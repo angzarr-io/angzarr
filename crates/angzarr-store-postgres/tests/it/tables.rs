@@ -56,6 +56,42 @@ async fn a_table_that_is_there_is_left_as_it_is() {
     assert_eq!(numbers(&mut tables).await, [0; 0]);
 }
 
+/// Why: an operator may make the tables himself and give the application a user who may
+/// make none. The event store opens for that user, so a component with a table of its own
+/// must start too; and one whose table is not there is told why.
+#[tokio::test]
+async fn a_user_who_may_make_no_table_uses_the_one_that_is_there() {
+    let database = Database::bare().await;
+    let as_user = || async {
+        let pool = database.pool(1).await;
+        // A role of the database's own name: the server's, which other tests share.
+        let role = format!("SET ROLE \"{}\"", database.0);
+        let taken = sqlx::raw_sql(sqlx::AssertSqlSafe(role))
+            .execute(&pool)
+            .await;
+        taken.expect("the role is taken");
+        PostgresTables::on(crate::server::over(pool))
+    };
+    let role = format!("CREATE ROLE \"{}\"", database.0);
+    let mut admin = database.connect().await;
+    let role = sqlx::raw_sql(sqlx::AssertSqlSafe(role)).execute(&mut admin);
+    role.await.expect("the role is made");
+    let refused = made(&as_user().await).await.expect_err("it may not");
+    assert!(
+        refused.to_string().contains("permission denied"),
+        "{refused}"
+    );
+
+    let owner = PostgresTables::on(database.connections(1).await);
+    made(&owner).await.expect("made");
+    let granted = format!("GRANT SELECT, INSERT ON own TO \"{}\"", database.0);
+    let granted = sqlx::raw_sql(sqlx::AssertSqlSafe(granted)).execute(&mut admin);
+    granted.await.expect("granted");
+    let mut tables = as_user().await;
+    made(&tables).await.expect("found");
+    assert_eq!(put(&mut tables, "one", 1).await, Ok(1));
+}
+
 /// Why: two copies of a program that start at once both find no table. Left to
 /// `IF NOT EXISTS`, the second fails on the name as the first commits, and does not
 /// start. Both are held here by a third that has the name and gives it up.

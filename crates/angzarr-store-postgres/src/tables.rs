@@ -2,7 +2,9 @@
 
 use angzarr_ports::StoreError;
 use angzarr_store_sql::{SqlRunner, SqlStatement, SqlTables};
-use sea_query::{IndexCreateStatement, PostgresQueryBuilder, TableCreateStatement};
+use sea_query::{
+    IndexCreateStatement, PostgresQueryBuilder, TableCreateStatement, TableName, TableRef,
+};
 use sqlx::postgres::PgRow;
 use sqlx::{raw_sql, AssertSqlSafe};
 
@@ -60,6 +62,9 @@ impl SqlRunner for PostgresTables {
 }
 
 impl SqlTables for PostgresTables {
+    /// Looked for first: a user who may not make a table can have had it made by one who
+    /// may. The index came with it, in one transaction.
+    ///
     /// One program at a time makes tables: `IF NOT EXISTS` looks at what is
     /// committed, so of two at once the second would fail on the name.
     async fn make(
@@ -67,6 +72,12 @@ impl SqlTables for PostgresTables {
         table: TableCreateStatement,
         index: IndexCreateStatement,
     ) -> Result<(), StoreError> {
+        if let Some(TableRef::Table(TableName(_, name), _)) = table.get_table_name() {
+            let made = statements::made(name.to_string());
+            if !self.clone().rows(made).await?.is_empty() {
+                return Ok(());
+            }
+        }
         let (table, index) = (
             table
                 .to_owned()

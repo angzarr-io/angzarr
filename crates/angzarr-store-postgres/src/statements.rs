@@ -183,16 +183,16 @@ pub(crate) fn format() -> SelectStatement {
         .to_owned()
 }
 
-/// Row `(1)` if sqlx has made its ledger in the current schema. Read from the
+/// Row `(1)` if the current schema has the table `name`. Read from the
 /// catalog's rows, never its name cache: a migrator that waited on another's lock
 /// reads the table the other committed, where a name looked up before the wait
 /// could still answer that there is none.
-pub(crate) fn ledger_made() -> SelectStatement {
+pub(crate) fn made(name: String) -> SelectStatement {
     Query::select()
         .expr(literal(1))
         .from((PgTables::Schema, PgTables::Table))
         .and_where(Expr::col(PgTables::Schemaname).eq(Expr::cust("current_schema()")))
-        .and_where(Expr::col(PgTables::Tablename).eq(SqlxMigrations::Table.to_string()))
+        .and_where(Expr::col(PgTables::Tablename).eq(name))
         .to_owned()
 }
 
