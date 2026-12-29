@@ -53,6 +53,8 @@ pub(crate) struct Apps {
     pub(crate) sends_over: Option<crate::tests::buses::SentOver>,
     /// The event bus over RabbitMQ, where a scenario sees what it was sent.
     pub(crate) rabbit: Option<crate::tests::rabbit::Rabbit>,
+    /// A broker that does not take one event.
+    pub(crate) unwilling: Option<std::sync::Arc<crate::tests::event_buses::Unwilling>>,
     /// Commands on their way over it.
     pub(crate) sent: Vec<crate::tests::buses::Sent>,
     /// Why its platform is told that it does not start.
