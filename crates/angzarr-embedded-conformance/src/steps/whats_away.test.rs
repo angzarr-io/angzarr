@@ -118,7 +118,10 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                 "one that waits" => "away",
                 other => panic!("no such try: {other}"),
             };
-            let tries = until_tried(w, c.text(0));
+            // Of the row of the child process: its process still took one, which broke off
+            // with it and tells nothing of logic that cannot be reached. The next one does.
+            let passed_over = (ended == "away").then_some(causes::BROKEN_OFF);
+            let tries = until_tried(w, c.text(0), passed_over);
             for (outcome, why) in tries {
                 let why = why.unwrap_or_default();
                 assert_eq!(outcome, ended, "{why}");
@@ -318,10 +321,13 @@ fn nothing_is_away(w: &Coordinator) {
     assert_eq!(holding(w), [""; 0]);
 }
 
-/// How each try of `handler` at order "order-1"'s event ended, once one did. One that its
-/// process still took, and that broke off with it, tells nothing of business logic that
-/// cannot be reached: the next one does.
-fn until_tried(w: &Coordinator, handler: &str) -> Vec<(String, Option<String>)> {
+/// How each try of `handler` at order "order-1"'s event ended, once one did, but for
+/// those of the cause `passed_over`.
+fn until_tried(
+    w: &Coordinator,
+    handler: &str,
+    passed_over: Option<&str>,
+) -> Vec<(String, Option<String>)> {
     let mut tries = Vec::new();
     until("a try ends", || {
         let measures = w.metrics.measures().into_iter();
@@ -336,8 +342,8 @@ fn until_tried(w: &Coordinator, handler: &str) -> Vec<(String, Option<String>)> 
         });
         // One before it was there at all.
         let of = of.filter(|(outcome, _)| outcome != "handled");
-        let broke_off = |why: &Option<String>| why.as_deref() == Some(causes::BROKEN_OFF);
-        tries = of.filter(|(_, why)| !broke_off(why)).collect();
+        let is_told = |why: &Option<String>| passed_over.is_none() || why.as_deref() != passed_over;
+        tries = of.filter(|(_, why)| is_told(why)).collect();
         !tries.is_empty()
     });
     tries
