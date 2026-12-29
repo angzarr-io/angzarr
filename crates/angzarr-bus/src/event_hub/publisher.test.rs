@@ -537,6 +537,32 @@ fn what_another_copy_deleted_is_no_failure() {
     );
 }
 
+/// Why (race review D3): what a copy keeps in an outage may be hours old when the broker is back.
+/// Sent from memory it would put on the broker what another copy has deleted meanwhile, and
+/// what another copy has sent, once more. So after a pause the store is asked what waits.
+#[test]
+fn nothing_is_sent_after_a_pause_that_waits_no_more() {
+    let world = World::new();
+    let (mut one, mut other) = (world.copy(), world.copy());
+    world.broker.away(true);
+    world.commit(&one, 1, 2);
+    world.commit(&one, 2, 2);
+    one.run();
+    world.pass(600 * SECOND, [&mut one, &mut other]);
+    let _ = deleted(&world.store, 1);
+    world.broker.away(false);
+    // Another copy has sent it.
+    let (stream, gone) = (key(2), 0..1);
+    let write = Write {
+        taken: &[(stream.at(), gone)],
+        ..Write::by(COMPONENT)
+    };
+    now(world.store.inner().write(write)).expect("removed");
+    world.pass(TimeLimit::from(RETRY.max).into(), [&mut one]);
+    assert_eq!(world.broker.taken_of(1), [2], "the delete alone");
+    assert_eq!(world.broker.taken_of(2), [1]);
+}
+
 /// Why: an entry whose event the store has lost can never be sent. It is no reason to keep the
 /// others back, and none to be silent.
 #[test]

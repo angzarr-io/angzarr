@@ -269,7 +269,8 @@ impl Mail {
     /// A sweep of `stream` failed at `now`, after which one that failed so many times in a row
     /// waits for as long as `pause` says. One that a new event began before a pause was over
     /// is no further failure, and leaves the pause its end: else many saves in a short outage
-    /// would have the stream wait long after it.
+    /// would have the stream wait long after it. The next sweep asks the store what waits:
+    /// by then another copy may have sent it, or deleted the stream.
     pub(super) fn failed(
         &mut self,
         stream: &StreamKey,
@@ -277,6 +278,8 @@ impl Mail {
         pause: impl FnOnce(u32) -> Duration,
     ) -> Failing {
         let waits = self.waits(stream);
+        // What is kept is as old as the pause will be.
+        waits.ask += 1;
         if waits.due <= now {
             waits.due = now.saturating_add(pause(waits.failures));
             waits.failures = waits.failures.saturating_add(1);

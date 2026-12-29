@@ -22,8 +22,9 @@
 //!   their positions. What a copy leaves that is gone for good, another takes up
 //!   ([`second_look`]).
 //! - **What was deleted here is not sent**: it is looked at before each send, so only the
-//!   one under way as the delete is told still goes out. The delete follows it. An event that
-//!   was read before another copy deleted its stream may go out after the delete.
+//!   one under way as the delete is told still goes out. The delete follows it. What
+//!   another copy deletes is not told of here: after a pause the store is asked what still
+//!   waits, so only what a sweep had in hand by then may go out after the delete.
 //! - **With its trace.** The [`Publish`] finds the trace that the event was recorded in
 //!   beside its call ([`taken`](angzarr_ports::trace::taken)), to go beside the message.
 //!
