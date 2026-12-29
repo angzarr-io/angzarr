@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Self-test of .claude/hooks/format.sh, which formats what Claude Code's tools change. One
+# Self-test of .claude/hooks/format.sh, which formats what a turn of Claude Code changed. One
 # that does nothing is not noticed until the commit; one that formats a golden, another
 # program's file or a file nobody touched changes work behind its author's back.
 #
 # Over a throwaway repository with two trees: a file edited is formatted, by its crate's
 # edition; a golden, a file that does not parse, one of no crate and one of another repository
-# stay; after a command, only what it changed is formatted, in a tree that it names too.
+# stay; after a command, only what it changed is formatted, in a tree that it names too. Nothing
+# is touched before the turn ends, or as another agent's ends: its next edit would find other text.
 set -euo pipefail
 while IFS= read -r v; do unset "$v"; done < <(git rev-parse --local-env-vars)
 here=$(cd "$(dirname "$0")" && pwd)
@@ -28,13 +29,25 @@ git -C "$ws" worktree add -q "$tmp/other tree" -b other
 git -C "$ws" worktree add -q "$tmp/tree" -b tree
 
 hook() { "$ws/.claude/hooks/format.sh" || fail "it failed the tool"; }
-edit() { jq -n --arg f "$1" '{tool_name: "Edit", tool_input: {file_path: $f}}' | hook; }
-bash_ran() { jq -n --arg c "$1" --arg d "$2" '{tool_name: "Bash", tool_input: {command: $c}, cwd: $d, duration_ms: 1000}' | hook; }
+edited() { jq -n --arg f "$1" '{session_id: "s", hook_event_name: "PostToolUse", tool_name: "Edit", tool_input: {file_path: $f}}' | hook; }
+ends() { jq -n '{session_id: "s", hook_event_name: "Stop"}' | hook; }
+helper_ends() { jq -n '{session_id: "s", agent_id: "helper", hook_event_name: "SubagentStop"}' | hook; }
+edit() { edited "$1"; ends; }
+bash_ran() {
+    jq -n --arg c "$1" --arg d "$2" '{session_id: "s", hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: {command: $c}, cwd: $d, duration_ms: 1000}' | hook
+    ends
+}
 formatted() { [ "$(cat "$1")" = 'fn a() {}' ]; }
 
 lib=$ws/crates/a/src/lib.rs
-echo "$ugly" > "$lib"; edit "$lib"
-formatted "$lib" || fail "an edited file is not formatted"
+echo "$ugly" > "$lib"; edited "$lib"
+[ "$(cat "$lib")" = "$ugly" ] || fail "a file was formatted before the turn ended"
+helper_ends
+[ "$(cat "$lib")" = "$ugly" ] || fail "an agent that ended formatted what another is writing"
+ends
+formatted "$lib" || fail "an edited file is not formatted as the turn ends"
+echo "$ugly" > "$lib"; ends
+[ "$(cat "$lib")" = "$ugly" ] || fail "a turn formatted what only an earlier one had changed"
 
 echo 'async fn a(){let gen = 1;}' > "$lib"; edit "$lib"
 grep -q 'let gen' "$lib" || fail "what does not parse in the crate's edition was rewritten"
@@ -67,5 +80,8 @@ cp "$ws/crates/a/Cargo.toml" "$tmp/foreign/"; echo "$ugly" > "$tmp/foreign/src/l
 bash_ran "cd $tmp/foreign && ./change" "$ws"
 [ "$(cat "$tmp/foreign/src/lib.rs")" = "$ugly" ] || fail "a command formatted another repository's file"
 
-grep -q 'format.sh' "$root/.claude/settings.json" || fail ".claude/settings.json does not run it"
+for event in PostToolUse Stop SubagentStop; do
+    jq -e --arg e "$event" '.hooks[$e][].hooks[].command | select(endswith("/.claude/hooks/format.sh"))' \
+        "$root/.claude/settings.json" > /dev/null || fail ".claude/settings.json does not run it at $event"
+done
 echo "ok   claude-format.selftest"
