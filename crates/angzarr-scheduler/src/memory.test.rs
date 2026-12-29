@@ -66,22 +66,31 @@ impl AlarmTable for MemoryAlarms {
     }
 
     fn put(&self, alarm: SetAlarm) -> BoxFuture<'_, Result<(), StoreError>> {
-        self.with(|rows| drop(rows.insert(key(&alarm), alarm)))
+        self.with(|rows| {
+            let there = rows.get(&key(&alarm));
+            if there.is_none_or(|there| there.armed_at <= alarm.armed_at) {
+                rows.insert(key(&alarm), alarm);
+            }
+        })
     }
 
     fn remove<'a>(
         &'a self,
         scheduler: &'a SchedulerAggregateRoot,
         alarm_id: &'a str,
+        sequence: u64,
     ) -> BoxFuture<'a, Result<(), StoreError>> {
-        self.with(|rows| drop(rows.remove(&(root(scheduler), alarm_id.to_string()))))
+        let gone = (root(scheduler), alarm_id.to_string());
+        self.with(|rows| rows.retain(|key, alarm| *key != gone || alarm.armed_at >= sequence))
     }
 
     fn remove_all<'a>(
         &'a self,
         scheduler: &'a SchedulerAggregateRoot,
+        sequence: u64,
     ) -> BoxFuture<'a, Result<(), StoreError>> {
-        self.with(|rows| rows.retain(|(of, _), _| *of != root(scheduler)))
+        let gone = root(scheduler);
+        self.with(|rows| rows.retain(|(of, _), alarm| *of != gone || alarm.armed_at >= sequence))
     }
 
     fn due(&self, now: Timestamp) -> BoxFuture<'_, Result<Vec<SetAlarm>, StoreError>> {

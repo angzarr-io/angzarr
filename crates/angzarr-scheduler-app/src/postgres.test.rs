@@ -211,6 +211,7 @@ impl AlarmTable for Crashes {
         &'a self,
         _: &'a SchedulerAggregateRoot,
         _: &'a str,
+        _: u64,
     ) -> BoxFuture<'a, Result<(), StoreError>> {
         self.reached.notify_one();
         Box::pin(std::future::pending())
@@ -219,8 +220,9 @@ impl AlarmTable for Crashes {
     fn remove_all<'a>(
         &'a self,
         scheduler: &'a SchedulerAggregateRoot,
+        sequence: u64,
     ) -> BoxFuture<'a, Result<(), StoreError>> {
-        self.table.remove_all(scheduler)
+        self.table.remove_all(scheduler, sequence)
     }
 
     fn due(&self, now: Timestamp) -> BoxFuture<'_, Result<Vec<SetAlarm>, StoreError>> {

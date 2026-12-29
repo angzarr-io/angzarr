@@ -82,6 +82,15 @@ impl Kept {
         }
     }
 
+    fn name(&self) -> &'static str {
+        match self {
+            Kept::Memory(_) => "memory",
+            Kept::Sqlite(_) => "SQLite",
+            #[cfg(feature = "server")]
+            Kept::Postgres(_) => "Postgres",
+        }
+    }
+
     /// The words that its database has for a table that is not there.
     fn words(&self) -> &'static str {
         match self {
@@ -225,6 +234,40 @@ async fn an_event_that_comes_twice_counts_once() {
             assert_eq!(rows(&list).await, []);
         }
     }
+}
+
+/// Why: two copies of an application may be handed the same event, and one of them can
+/// stand still before it changes the table, while the other goes on to later events.
+/// What lands late must not undo a later setting: the alarm would never fire, as no
+/// event comes that puts its row back.
+#[tokio::test]
+async fn what_a_slow_copy_does_late_leaves_a_later_setting() {
+    let over = pack(&StreamEnded::default());
+    let set = [(1, PAYMENT.to_string(), 600, 2)];
+    let mut undone = Vec::new();
+    for (late, at_sequence) in [
+        (armed(PAYMENT, 900), 0),
+        (fired(PAYMENT), 1),
+        (cancelled(PAYMENT), 1),
+        (over, 1),
+    ] {
+        for kept in everywhere().await {
+            let (mut quick, mut slow) = (kept.list().await, kept.list().await);
+            handed(&mut quick, 1, 0, armed(PAYMENT, 900))
+                .await
+                .expect("kept");
+            handed(&mut quick, 1, 2, armed(PAYMENT, 600))
+                .await
+                .expect("kept");
+            handed(&mut slow, 1, at_sequence, late.clone())
+                .await
+                .expect("passed over");
+            if rows(&slow).await != set {
+                undone.push((late.type_url.clone(), kept.name()));
+            }
+        }
+    }
+    assert_eq!(undone, []);
 }
 
 /// Why: nothing more is recorded on a scheduler's stream that ended or was

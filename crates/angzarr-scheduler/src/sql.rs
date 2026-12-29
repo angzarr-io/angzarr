@@ -21,6 +21,10 @@ const SCHEDULER: &str = "scheduler_root";
 const ALARM: &str = "alarm_id";
 const SECONDS: &str = "at_seconds";
 const NANOS: &str = "at_nanos";
+const ARMED_AT: &str = "armed_at_sequence";
+
+/// What both databases call the row that an `INSERT` found no place for.
+const EXCLUDED: &str = "excluded";
 
 /// The table's columns. What is no part of its key is what a second setting of an
 /// alarm replaces.
@@ -31,7 +35,7 @@ const REST: [&str; 6] = [
     SECONDS,
     NANOS,
     "correlation",
-    "armed_at_sequence",
+    ARMED_AT,
 ];
 
 /// The list of the alarms that are set, in a table named `projector-scheduler-list`
@@ -63,7 +67,11 @@ impl<T: SqlTables + 'static> AlarmTable for SqlAlarms<T> {
         let mut put = Query::insert();
         put.into_table(DECLARED)
             .columns(KEY.into_iter().chain(REST));
-        put.on_conflict(OnConflict::columns(KEY).update_columns(REST).to_owned());
+        let there = Expr::col((DECLARED, ARMED_AT));
+        let not_later = there.lte(Expr::col((EXCLUDED, ARMED_AT)));
+        let mut replaced = OnConflict::columns(KEY);
+        (replaced.update_columns(REST)).action_and_where(not_later);
+        put.on_conflict(replaced);
         let put = put.values(row(alarm)).map(|put| put.take());
         Box::pin(async move { self.tables.clone().insert(put).await.map(drop) })
     }
@@ -72,8 +80,9 @@ impl<T: SqlTables + 'static> AlarmTable for SqlAlarms<T> {
         &'a self,
         scheduler: &'a SchedulerAggregateRoot,
         alarm_id: &'a str,
+        sequence: u64,
     ) -> BoxFuture<'a, Result<(), StoreError>> {
-        let mut gone = all_of(scheduler);
+        let mut gone = set_before(sequence, scheduler);
         gone.and_where(Expr::col(ALARM).eq(alarm_id));
         Box::pin(self.removed(gone))
     }
@@ -81,8 +90,9 @@ impl<T: SqlTables + 'static> AlarmTable for SqlAlarms<T> {
     fn remove_all<'a>(
         &'a self,
         scheduler: &'a SchedulerAggregateRoot,
+        sequence: u64,
     ) -> BoxFuture<'a, Result<(), StoreError>> {
-        Box::pin(self.removed(all_of(scheduler)))
+        Box::pin(self.removed(set_before(sequence, scheduler)))
     }
 
     fn due(&self, now: Timestamp) -> BoxFuture<'_, Result<Vec<SetAlarm>, StoreError>> {
@@ -180,10 +190,12 @@ fn at<T: SqlRunner>(row: &T::Row, from: usize) -> Result<Timestamp, StoreError> 
     Ok(prost_types::Timestamp { seconds, nanos }.nearest())
 }
 
-fn all_of(scheduler: &SchedulerAggregateRoot) -> DeleteStatement {
+/// The rows of the stream `scheduler` that an event before the one at `sequence` set.
+fn set_before(sequence: u64, scheduler: &SchedulerAggregateRoot) -> DeleteStatement {
     Query::delete()
         .from_table(DECLARED)
         .and_where(Expr::col(SCHEDULER).eq(bytes(scheduler.uuid())))
+        .and_where(Expr::col(ARMED_AT).lt(sequence.cast_signed()))
         .take()
 }
 

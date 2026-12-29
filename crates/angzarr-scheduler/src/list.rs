@@ -2,7 +2,7 @@
 //! that what is due is found by its instant and no stream is read for it.
 //!
 //! Each event leaves the table as it would if it came once: a row is put there, or
-//! taken away, by its key.
+//! taken away, by its key, and one that a later event set is left alone.
 
 use std::fmt;
 use std::sync::Arc;
@@ -78,8 +78,12 @@ impl AlarmList {
                 self.set.send_replace(());
                 Ok(())
             }
-            Change::Gone(alarm_id) => self.table.remove(&scheduler, &alarm_id).await,
-            Change::AllGone => self.table.remove_all(&scheduler).await,
+            Change::Gone(alarm_id) => {
+                self.table
+                    .remove(&scheduler, &alarm_id, ctx.sequence())
+                    .await
+            }
+            Change::AllGone => self.table.remove_all(&scheduler, ctx.sequence()).await,
         }
     }
 

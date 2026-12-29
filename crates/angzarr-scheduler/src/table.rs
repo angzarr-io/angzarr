@@ -26,24 +26,33 @@ pub struct SetAlarm {
 /// Where the list of the alarms that are set is kept: in a database of either kind
 /// ([`SqlAlarms`](crate::SqlAlarms)). What a method did is there when it answers, and
 /// stays there. A failure of it is tried again.
+///
+/// Two copies of an application may be handed the same event, and what one of them
+/// does may land long after the other went on to later ones. So a row is changed only
+/// by what is not older than the event that set it.
 pub trait AlarmTable: Send + Sync {
     /// The table made, if there is none. Two copies of an application may ask at once.
     fn make(&self) -> BoxFuture<'_, Result<(), StoreError>>;
 
-    /// `alarm` put there, in place of the one that has its key.
+    /// `alarm` put there, in place of the one that has its key; not if that was set by
+    /// a later event.
     fn put(&self, alarm: SetAlarm) -> BoxFuture<'_, Result<(), StoreError>>;
 
-    /// The alarm `alarm_id` of the stream `scheduler` taken away, if it is there.
+    /// The alarm `alarm_id` of the stream `scheduler` taken away, if it is there and was
+    /// set before the event at `sequence`.
     fn remove<'a>(
         &'a self,
         scheduler: &'a SchedulerAggregateRoot,
         alarm_id: &'a str,
+        sequence: u64,
     ) -> BoxFuture<'a, Result<(), StoreError>>;
 
-    /// Every alarm of the stream `scheduler` taken away.
+    /// Every alarm of the stream `scheduler` that was set before the event at
+    /// `sequence` taken away.
     fn remove_all<'a>(
         &'a self,
         scheduler: &'a SchedulerAggregateRoot,
+        sequence: u64,
     ) -> BoxFuture<'a, Result<(), StoreError>>;
 
     /// The alarms whose instant is `now` or has passed, earliest first.
