@@ -73,7 +73,16 @@ impl Clock {
     /// minute, unless said. It is how late a time that was changed, a computer that
     /// slept or an alarm that another process set can be noticed, and how long after
     /// its answer, or after it was given up, an alarm that did not fire is tried
-    /// again. A pause of less than ten seconds is also how long the scheduler has to
+    /// again.
+    ///
+    /// A database that does not answer adds to that. Each look asks the list twice, and
+    /// each time may wait for one of the pool's connections and then for the answer, for
+    /// as long as the host has set for both (Postgres: `PostgresTables::with_settings`,
+    /// a minute unless said; SQLite: the pool's `busy_timeout`). So with a silent server
+    /// an alarm can be told of that much later than the pause. It is neither lost nor
+    /// told of early.
+    ///
+    /// A pause of less than ten seconds is also how long the scheduler has to
     /// answer about one alarm.
     ///
     /// A pause of zero is no clock to run: it never rests, and it gives up every

@@ -15,7 +15,8 @@ use crate::store::{begin_write, locked, Locks, PostgresConnections, PostgresDial
 /// the pool's options name, and no migration of the store's knows it.
 ///
 /// Each statement is one transaction. A server that says nothing is waited for as
-/// a store waits ([`Settings::answer_timeout`]).
+/// a store waits ([`Settings::answer_timeout`]), unless the host says otherwise
+/// ([`PostgresTables::with_settings`]).
 #[derive(Clone)]
 pub struct PostgresTables {
     held: PostgresConnections,
@@ -30,6 +31,14 @@ impl PostgresTables {
             held: connections,
             settings: Settings::default(),
         }
+    }
+
+    /// These tables, whose calls wait as `settings` say: a store's, until given. A
+    /// statement here is a small one, so [`Settings::answer_timeout`] may be far
+    /// shorter than a store's, whose delete can take long.
+    #[must_use]
+    pub fn with_settings(self, settings: Settings) -> PostgresTables {
+        PostgresTables { settings, ..self }
     }
 }
 

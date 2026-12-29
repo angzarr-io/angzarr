@@ -13,7 +13,11 @@ use angzarr_ports::{
 };
 use angzarr_store_postgres::sqlx::postgres::{PgPool, PgPoolOptions};
 use angzarr_store_postgres::sqlx::raw_sql;
-use angzarr_store_postgres::{PostgresConnections, PostgresStore, Settings, ANSWER_TIMEOUT};
+use angzarr_store_postgres::{
+    PostgresConnections, PostgresStore, PostgresTables, Settings, ANSWER_TIMEOUT,
+};
+use angzarr_store_sql::SqlRunner as _;
+use sea_query::Query;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{watch, Semaphore};
@@ -196,6 +200,31 @@ async fn a_call_left_during_a_silence_gives_its_connection_up() {
     far.time.sleeps_after(slept).await;
     far.time.pass(limit());
     far.serves_on(0).await;
+}
+
+/// A component's own table is asked for by something that has to go on, a clock for one:
+/// how long a silent server holds it up is the host's to say.
+#[tokio::test]
+async fn a_table_of_a_components_own_waits_as_long_as_the_host_says() {
+    let far = Far::new().await;
+    let settings = Settings {
+        answer_timeout: angzarr_ports::SignedDuration::from_secs(5),
+        ..Settings::default()
+    };
+    let connections = PostgresConnections::new(far.pool.clone(), Arc::new(far.time.clone()));
+    let mut tables = PostgresTables::on(connections).with_settings(settings);
+    far.proxy.falls_silent_at("nobody_has_this");
+    let asked = Query::select()
+        .column("nobody_has_this")
+        .from("events")
+        .take();
+    let asked = tokio::spawn(async move { tables.rows(asked).await.map(drop) });
+    far.proxy.is_silent().await;
+    far.time.pass(Duration::from_secs(5));
+    let given_up = tokio::time::timeout(HANGS, asked).await;
+    let given_up = given_up.expect("it ends").expect("no panic");
+    let given_up = given_up.expect_err("no answer").to_string();
+    assert!(given_up.contains("unanswered"), "{given_up}");
 }
 
 /// A long answer is no silence: its rows go on coming, here for many times what the
