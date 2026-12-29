@@ -155,15 +155,3 @@ async fn a_damaged_row_is_unreadable_and_named() {
     assert!(named, "{listed:?}");
     assert_eq!(store.read(t, 0, None).await.expect("reads").pages.len(), 1);
 }
-
-/// Postgres keeps no NUL in a text: a name with one is refused for good, never as
-/// something to try again.
-#[tokio::test]
-async fn a_name_with_a_nul_is_refused_for_good() {
-    let store = Database::new().await.open().await;
-    let refused = append(&store, main_stream("a\0b", 1), 0, &[page(0, 1)]).await;
-    assert!(
-        matches!(refused, Err(StoreError::TooLarge { .. })),
-        "{refused:?}"
-    );
-}

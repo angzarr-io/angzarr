@@ -1,6 +1,7 @@
 //! Whether a store admits a [`Write`]: the one rule every store judges by,
 //! so a write wrong in two ways is refused alike by each. In this order:
 //!
+//! 0. its events' stream has a name that every store can hold;
 //! 1. its events run on from their stream's head;
 //! 2. each mark replaces the position it expects;
 //! 3. the event it failed on is where its owner stands, its marks made, and
@@ -17,7 +18,7 @@
 //! which costs less than a fact fetched for nothing.
 //!
 //! Two stages, because a store lands the first's rows before the second
-//! moves a position: [`lands`] (1), then [`Landing::moves`] (2 and 3),
+//! moves a position: [`lands`] (0 and 1), then [`Landing::moves`] (2 and 3),
 //! which only an admitted [`Landing`] has. A store may fetch a fact by
 //! doing what it asks about (moving the position), as
 //! long as a refusal undoes it.
@@ -143,6 +144,7 @@ fn appends<'a>(events: Append<'a>, facts: &Facts) -> Result<(), Halt<'a>> {
         pages,
         ..
     } = events;
+    stream.nameable()?;
     let actual = known(facts.length, Need::Length(stream))?;
     if expected != actual {
         return Err(StoreError::conflict(stream, expected, actual).into());

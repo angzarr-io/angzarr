@@ -40,6 +40,10 @@ fn a_malformed_cover_is_no_stream() {
             cover(Some(""), Some(ROOT.to_vec())),
             "an edition set empty: main is unset, never \"\"",
         ),
+        (
+            cover(Some("a\0b"), Some(ROOT.to_vec())),
+            "a NUL in a name, which not every database holds",
+        ),
     ] {
         assert_eq!(
             StreamRef::try_from(&bad),

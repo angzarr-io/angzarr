@@ -2,7 +2,7 @@
 //! decides it (decision 14.65, the owner's ruling): an aggregate, policy or projector registered in Rust and a
 //! child's descriptor are held to the same rules, each refusal under a spec
 //! key, verbatim, with that key's args (decision 14.60), but for a time limit of zero
-//! ([`Misconfigured::ZeroLimit`]).
+//! ([`Misconfigured::ZeroLimit`]) and a name with a NUL ([`Misconfigured::NameWithNul`]).
 
 use std::fmt;
 
@@ -115,6 +115,9 @@ pub enum Misconfigured {
     /// ([`Settings::logic_without_limit`](super::Settings::logic_without_limit)).
     /// The spec has no key for it.
     ZeroLimit { limit: String },
+    /// `component` has a NUL character in its name, or in that of an aggregate it
+    /// names: not every store can hold it. The spec has no key for it.
+    NameWithNul { component: String },
 }
 
 impl fmt::Display for Misconfigured {
@@ -130,6 +133,7 @@ impl Diagnostic for Misconfigured {
         use Misconfigured as M;
         let key = match self {
             M::ZeroLimit { .. } => return coded_diagnostic::code!("zero-limit"),
+            M::NameWithNul { .. } => return coded_diagnostic::code!("name-with-nul"),
             M::DuplicateComponent { .. } => AngzarrReason::DuplicateComponent,
             M::UpcasterUnknownAggregate { .. } => AngzarrReason::UpcasterUnknownAggregate,
             M::UpcasterForAnotherAggregate { .. } => AngzarrReason::UpcasterOtherAggregate,
@@ -227,6 +231,7 @@ impl Diagnostic for Misconfigured {
                 text(args::TO_TYPE, to_type),
             ],
             M::NoSpawner => Vec::new(),
+            M::NameWithNul { component } => vec![text("component", component)],
             M::ZeroLimit { limit } => vec![text("limit", limit)],
             M::IngesterSendsCommand {
                 component,
@@ -254,8 +259,24 @@ pub fn kind_of(descriptor: &ComponentDescriptor) -> ComponentKind {
     }
 }
 
+/// Whether no name that `descriptor` gives a store, its own or an aggregate's, has a
+/// NUL.
+fn names_are_storable(descriptor: &ComponentDescriptor) -> bool {
+    use component_descriptor::Kind;
+    let aggregates: &[String] = match &descriptor.kind {
+        Some(Kind::Aggregate(own)) => std::slice::from_ref(&own.aggregate),
+        Some(Kind::Policy(policy)) => &policy.input_aggregates,
+        Some(Kind::Projector(projector)) => &projector.input_aggregates,
+        Some(Kind::Reactor(reactor)) => &reactor.input_aggregates,
+        Some(Kind::Upcaster(_) | Kind::Ingester(_)) | None => &[],
+    };
+    let mut names = aggregates.iter().chain([&descriptor.name]);
+    !names.any(|name| name.contains('\0'))
+}
+
 /// `descriptor`, held to the coordinator's rules
-/// (docs/design/component-descriptors.md §4), in order: a rules version; a kind
+/// (docs/design/component-descriptors.md §4), in order: names that every store can
+/// hold; a rules version; a kind
 /// of component dispatched to, so neither none nor the upcaster arm, a
 /// sidecar's (decision 14.155); an aggregate's aggregate; a policy's, a
 /// projector's and a reactor's input aggregates (decision 14.173). A state is
@@ -266,6 +287,11 @@ pub fn validate_descriptor(descriptor: &ComponentDescriptor) -> Result<(), Misco
     use component_descriptor::Kind;
     let component = || descriptor.name.clone();
     let kind_name = || kind_of(descriptor).as_str_name().to_string();
+    if !names_are_storable(descriptor) {
+        return Err(Misconfigured::NameWithNul {
+            component: component(),
+        });
+    }
     if descriptor.rules_version.is_empty() {
         return Err(Misconfigured::MissingRulesVersion {
             component: component(),

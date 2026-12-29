@@ -484,6 +484,21 @@ pub async fn append_checks_the_expected_length_and_continuity<S: Store>(store: S
     );
 }
 
+/// Why: one database keeps a NUL character in a text and another refuses it, so an
+/// application would run over one store and not over the next. Every store refuses a
+/// stream so named, for good, and nothing is written.
+pub async fn a_stream_with_a_nul_in_its_name_is_refused<S: Store>(store: S) {
+    for stream in [
+        main_stream("a\0b", 1),
+        edition_stream("account", 1, "what\0if"),
+    ] {
+        let refused = append(&store, stream, 0, &[page(0, 1)]).await;
+        assert_eq!(refused, Err(StoreError::malformed_stream(stream)));
+    }
+    let aggregates = store.covers("account").await;
+    assert_eq!(aggregates, Ok(Vec::new()), "nothing written");
+}
+
 /// Core's rule, "the first page must be the head", is `expected =
 /// pages[0].sequence`: a writer whose stamped pages are stale is refused,
 /// as a conflict, not a gap.
@@ -4571,6 +4586,7 @@ macro_rules! store_contract {
         $crate::store_contract!(@each [$(#[$t])+], $f;
             append_checks_the_expected_length_and_continuity,
             append_refuses_a_stale_first_sequence,
+            a_stream_with_a_nul_in_its_name_is_refused,
             an_empty_append_checks_and_creates_nothing,
             a_probe_lands_and_leaves_the_store_as_it_was,
             read_is_bounded_by_from_and_to,
