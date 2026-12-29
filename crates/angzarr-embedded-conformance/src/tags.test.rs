@@ -385,6 +385,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2446#2", PARKED),
     ("C-2447#2", PARKED),
     // catch_up.feature
+    ("C-2530", PARKED),
     ("C-1215#2", UNBOUND_HANDLER_KIND),
     ("C-1215#3", UNBOUND_HANDLER_KIND),
     ("C-1217#2", UNBOUND_HANDLER_KIND),
