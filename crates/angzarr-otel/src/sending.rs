@@ -15,7 +15,7 @@ use opentelemetry_sdk::trace::{
     BatchConfig, BatchConfigBuilder, BatchSpanProcessor, IdGenerator as _, RandomIdGenerator,
     SdkTracerProvider, Span, SpanData, SpanProcessor,
 };
-use tokio::sync::{mpsc, watch};
+use tokio::sync::mpsc;
 
 use crate::settings::{NAME, Settings};
 use crate::{Service, Telemetry};
@@ -45,7 +45,6 @@ impl Telemetry {
             },
             measures,
             traces,
-            over: self.over,
             time: self.time,
         }
     }
@@ -157,7 +156,6 @@ pub struct Sending {
     metrics: Arc<dyn Metrics>,
     measures: Option<SdkMeterProvider>,
     traces: Option<SdkTracerProvider>,
-    over: watch::Sender<bool>,
     time: Arc<dyn Time>,
 }
 
@@ -203,7 +201,6 @@ impl Sending {
             biased;
             _ = ended.recv() => {}
             () = self.time.sleep(within) => {
-                self.over.send_replace(true);
                 tracing::warn!(
                     "OpenTelemetry: the last measures and traces were not received in time, and are not waited for"
                 );

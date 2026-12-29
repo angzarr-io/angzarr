@@ -11,13 +11,12 @@ use opentelemetry_otlp::{
     MetricExporter, Protocol, SpanExporter, WithExportConfig, WithHttpConfig, WithTonicConfig,
 };
 use opentelemetry_sdk::Resource;
-use opentelemetry_sdk::error::{OTelSdkError, OTelSdkResult};
+use opentelemetry_sdk::error::OTelSdkResult;
 use opentelemetry_sdk::metrics::Temporality;
 use opentelemetry_sdk::metrics::data::ResourceMetrics;
 use opentelemetry_sdk::metrics::exporter::PushMetricExporter;
 use opentelemetry_sdk::trace::SpanData;
 use tokio::runtime::Handle;
-use tokio::sync::watch;
 use tonic::transport::{Certificate, ClientTlsConfig};
 
 use crate::error::{Takes, Unusable};
@@ -89,27 +88,20 @@ fn over_grpc<B: WithExportConfig + WithTonicConfig>(builder: B, to: &To) -> B {
     builder.with_tls_config(trusted)
 }
 
-/// `inner`, on the host's runtime, until the program's stop has no time left.
+/// `inner`, on the host's runtime.
 #[derive(Debug)]
 pub(crate) struct Exporter<E> {
     inner: E,
     runtime: Handle,
-    is_over: watch::Receiver<bool>,
     fares: Fares,
 }
 
 impl<E> Exporter<E> {
     /// `inner`, which sends `signal` to `to`.
-    pub(crate) fn new(
-        inner: E,
-        signal: Signal,
-        to: &To,
-        (runtime, is_over): (&Handle, &watch::Receiver<bool>),
-    ) -> Exporter<E> {
+    pub(crate) fn new(inner: E, signal: Signal, to: &To, runtime: &Handle) -> Exporter<E> {
         Exporter {
             inner,
             runtime: runtime.clone(),
-            is_over: is_over.clone(),
             fares: Fares {
                 signal,
                 place: to.place.clone(),
@@ -124,21 +116,14 @@ impl<E> Exporter<E> {
     }
 
     async fn sent(&self, sending: impl Future<Output = OTelSdkResult> + Send) -> OTelSdkResult {
-        let mut is_over = self.is_over.clone();
         let mut sending = pin!(sending);
         let sent = std::future::poll_fn(|cx| {
             let _on = self.runtime.enter();
             sending.as_mut().poll(cx)
         });
-        tokio::select! {
-            biased;
-            // Its sender is gone only with the program.
-            _ = is_over.wait_for(|over| *over) => Err(OTelSdkError::Timeout(Duration::ZERO)),
-            sent = sent => {
-                self.fares.told(&sent);
-                sent
-            }
-        }
+        let sent = sent.await;
+        self.fares.told(&sent);
+        sent
     }
 }
 

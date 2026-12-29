@@ -57,7 +57,6 @@ use opentelemetry::trace::TracerProvider as _;
 use opentelemetry_otlp::{MetricExporter, SpanExporter};
 use opentelemetry_sdk::trace::{SdkTracerProvider, SpanLimits};
 use tokio::runtime::Handle;
-use tokio::sync::watch;
 use tracing::{Level, Metadata, Subscriber};
 use tracing_subscriber::filter::{LevelFilter, filter_fn};
 use tracing_subscriber::layer::Layer;
@@ -95,7 +94,6 @@ pub struct Telemetry {
     measures: Option<(Exporter<MetricExporter>, Duration)>,
     traces: Option<Steps>,
     settings: Settings,
-    over: watch::Sender<bool>,
     time: Arc<dyn Time>,
 }
 
@@ -115,15 +113,14 @@ impl Telemetry {
     // @spec MANAGE-MEASURE-007
     pub fn told(told: &BTreeMap<String, String>, fs: &dyn Fs, host: Host) -> Telemetry {
         let mut settings = Settings::told(told, fs);
-        let (over, is_over) = watch::channel(false);
-        let on = (&host.runtime, &is_over);
+        let on = &host.runtime;
         let measures = settings.measures.take().and_then(|(to, interval)| {
-            let made = exporters::of_measures(&to, &host.runtime);
+            let made = exporters::of_measures(&to, on);
             let made = settings.used(made.map(Some))?;
             Some((Exporter::new(made, Signal::Measures, &to, on), interval))
         });
         let traces = settings.traces.take().and_then(|(to, recorded)| {
-            let made = exporters::of_traces(&to, &host.runtime);
+            let made = exporters::of_traces(&to, on);
             let made = settings.used(made.map(Some))?;
             let later = Later::default();
             let provider = SdkTracerProvider::builder()
@@ -141,7 +138,6 @@ impl Telemetry {
             measures,
             traces,
             settings,
-            over,
             time: host.time,
         }
     }
