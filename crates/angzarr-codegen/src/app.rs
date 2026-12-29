@@ -53,11 +53,11 @@ use crate::warnings::Warning;
 // A gate (scripts/scaffold-pins.sh) holds this to them: a call is listed in the commit
 // that adds it, and the next change after that one is on main moves the pins and empties
 // the list.
-// not-at-the-pins: angzarr_app::on_file angzarr_app::in_memory angzarr_app::App angzarr_app::AppError
+// not-at-the-pins:
 /// The angzarr-embedded commit a generated application's `Cargo.toml` pins
 /// (its kernel, which re-exports the diagnostics, its markup and its host): the one this generator's output is
 /// written against.
-pub const ANGZARR_EMBEDDED_REV: &str = "b85f1bd729409aa742ed901522b602b61126c0e5";
+pub const ANGZARR_EMBEDDED_REV: &str = "ff0db8f49eefe1b35c05ca07f7c07211919f364e";
 /// Where [`ANGZARR_EMBEDDED_REV`] is fetched from.
 pub const ANGZARR_EMBEDDED_GIT: &str = "https://github.com/angzarr-io/angzarr";
 /// Where angzarr-build is fetched from when a seed names no other source.
@@ -68,7 +68,7 @@ pub const ANGZARR_BUILD_GIT: &str = "https://github.com/angzarr-io/angzarr";
 /// change to what the generated build script calls moves it, in a later
 /// commit, to a pushed commit that has the change; a release moves it to
 /// the release's commit.
-pub const ANGZARR_BUILD_REV: &str = "b85f1bd729409aa742ed901522b602b61126c0e5";
+pub const ANGZARR_BUILD_REV: &str = "ff0db8f49eefe1b35c05ca07f7c07211919f364e";
 
 /// From how far a command may reach an aggregate through the host's listener
 /// (the host config's `expose`); not exposed is the default and is not
