@@ -132,7 +132,6 @@ fn hearer(name: &str) -> Hearer<'_> {
     Hearer {
         name,
         aggregate: "account",
-        from: None,
     }
 }
 
@@ -348,6 +347,24 @@ async fn a_start_takes_the_entries_that_a_later_start_time_leaves_behind() {
     assert_eq!(policy.handed(), [0_u64; 0]);
     assert_eq!(waits_for(&world, POLICY, &account()).await, [0_u64; 0]);
     assert_eq!(world.position(POLICY), 0, "it has handled nothing");
+}
+
+/// Why (BUS-RUN-005): a start time may be a date to come. Whatever is recorded before it is
+/// nothing that the policy has to hear of, on a stream that it has passed over already too:
+/// an entry that stayed would look like an event that waits, until the next start.
+#[tokio::test(start_paused = true)]
+async fn no_event_older_than_a_start_time_goes_on_waiting() {
+    let policy = Scripted::default();
+    let world = World::reacting_so(&policy, |settings| {
+        settings.component_handles_from(POLICY, crate::toys::at(100))
+    });
+    let handlers = world.running().await;
+    for n in 1..=3 {
+        world.commit(n).await;
+        handlers.quiet().await;
+        assert_eq!(waits_for(&world, POLICY, &account()).await, [0_u64; 0]);
+    }
+    assert_eq!(policy.handed(), [0_u64; 0]);
 }
 
 /// B25 (BUS-RUN-005). Why: a release may leave a handler out and the next one bring it

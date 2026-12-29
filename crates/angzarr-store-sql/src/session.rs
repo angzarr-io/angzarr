@@ -749,34 +749,6 @@ pub trait Session: Send {
         }
     }
 
-    /// What waits of `events` of `stream` gone, whoever it is for.
-    #[cfg(feature = "purge")]
-    fn remove_everybodys(
-        &mut self,
-        stream: StreamRef<'_>,
-        events: std::ops::Range<u64>,
-    ) -> impl Future<Output = Result<(), StoreError>> + Send {
-        async move {
-            let mut after: Option<String> = None;
-            loop {
-                let next = statements::next_hearer(after.as_deref());
-                let rows = self.rows(next).await?;
-                let Some(row) = rows.first() else {
-                    return Ok(());
-                };
-                let hearer = row.text(0).map_err(Self::Dialect::unavailable)?;
-                let events = events.clone();
-                let of_it = Entries {
-                    stream,
-                    hearer: &hearer,
-                    events,
-                };
-                self.execute(statements::remove_entries(&of_it)).await?;
-                after = Some(hearer);
-            }
-        }
-    }
-
     /// `stream` purged, `meta` on the tombstone it leaves, of which `hearers` have to hear,
     /// if it is at `expected`: how many events went.
     #[cfg(feature = "purge")]
@@ -815,7 +787,10 @@ pub trait Session: Send {
             } else {
                 self.insert(statements::insert_pages::<Self::Dialect>(stream, &closed))
                     .await?;
-                self.remove_everybodys(stream, from..actual).await?;
+                // Before their events, and by hand: a host's connection to SQLite may
+                // keep no foreign key.
+                self.execute(statements::remove_everybodys(stream, &(from..actual)))
+                    .await?;
                 self.add_entries(&outbox::of_tombstone(stream, &closed[0], hearers))
                     .await?;
                 self.execute(statements::delete_events_between(stream, from, actual))

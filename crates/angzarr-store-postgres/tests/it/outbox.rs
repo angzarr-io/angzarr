@@ -13,7 +13,6 @@ use crate::server::Database;
 const A: Hearer<'static> = Hearer {
     name: "a",
     aggregate: "account",
-    from: None,
 };
 
 /// The first event of `stream`, and A's position on `beside` moved in the same write.
@@ -69,6 +68,23 @@ async fn a_statement_that_postgres_refuses_leaves_neither_event_nor_entry() {
         database.run(mended).await;
         first_of(&store, s, other).await.expect("lands");
         assert_eq!(store.waiting(s, "a", 0, 10).await, Ok(vec![0]));
+    }
+}
+
+/// Ruling 696. Why: an entry without its event has every start look for what never was, and
+/// none of the store's own writes makes one. Whoever else writes to the database, a repair
+/// by hand say, is refused by the database itself.
+#[tokio::test]
+async fn the_database_refuses_an_entry_without_its_event() {
+    let database = Database::new().await;
+    let store = database.open().await;
+    let (s, other) = (main_stream("account", 1), main_stream("ledger", 1));
+    first_of(&store, s, other).await.expect("lands");
+    let mut conn = database.connect().await;
+    for sql in ["UPDATE outbox SET sequence = 1", "DELETE FROM events"] {
+        let refused = sqlx::query(sql).execute(&mut conn).await.expect_err(sql);
+        let refused = refused.into_database_error().expect("Postgres's own");
+        assert!(refused.is_foreign_key_violation(), "{sql}: {refused}");
     }
 }
 

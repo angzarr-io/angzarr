@@ -53,8 +53,8 @@ Only a snapshot may be missing, since it merely saves reading: the rest is then 
 | The broker has taken an event *(planned)* | That event's entry for the broker goes |
 | A handler is about to send a message with a sensitive value *(planned)* | The value. It goes in the write that moves the position past the event that caused the message |
 
-An entry in the outbox is keyed to its event, in a table of its own. So there is none for an event that was not saved, and none is left for one
-that was deleted. Who gets an entry and which ones go is decided once, for every kind of store.
+An entry in the outbox is keyed to its event, in a table of its own, and the database refuses an entry without its event. A delete takes the entries first,
+so none is left for an event that is gone. A platform's own SQLite connection may not check this; there the store's own deletes keep it alone. Who gets an entry and which ones go is decided once, for every kind of store.
 
 A shred is one such write for each stream: the shred event, the snapshot dropped, and the values deleted *(planned)*.
 

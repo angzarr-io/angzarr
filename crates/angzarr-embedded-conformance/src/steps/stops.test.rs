@@ -249,7 +249,6 @@ async fn others_recorded(store: &Store, type_url: &str) {
         write.events.as_mut().expect("it appends").hearers = &[Hearer {
             name: NAME,
             aggregate: "order",
-            from: None,
         }];
         store.write(write).await.expect("recorded");
     }

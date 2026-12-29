@@ -196,8 +196,8 @@ erases its copies. If the events it follows hold sensitive fields and its author
 
 **Who has heard.** A call that ends or deletes a stream may name handlers to wait for; each answers, or its error is given.
 A call that shreds waits for none (Sealing). The stream has no next event, so for the rest:
-- one that a crash cut off, or whose logic was away, hears by itself, at the latest at the next start *(planned)*;
-- one that was suspended hears at the first start after its resume *(planned)*, or when an operator has it brought up to date;
+- one that a crash cut off, or whose logic was away, hears by itself, at the latest at the next start;
+- one that was suspended hears at the first start after its resume, or when an operator has it brought up to date;
 - one that was not in the program, or is fed by another program with no broker between and was away, hears only when an operator has it brought up to date (Bus).
 
 ## Decisions

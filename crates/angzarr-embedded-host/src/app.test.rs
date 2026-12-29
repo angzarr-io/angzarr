@@ -1368,7 +1368,6 @@ mod parts {
         let counted_hears = [Hearer {
             name: "counted",
             aggregate: "left",
-            from: None,
         }];
         let write = Write::append("left", at, 0, &event);
         let store = stores.store(&later).await.expect("opened");

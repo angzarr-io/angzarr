@@ -143,7 +143,6 @@ const fn hears(name: &str) -> Hearer<'_> {
     Hearer {
         name,
         aggregate: "task",
-        from: None,
     }
 }
 

@@ -4,6 +4,8 @@
 //! reads of one stream share one condition, its key ([`keyed`]).
 
 use std::num::NonZeroU32;
+#[cfg(feature = "purge")]
+use std::ops::Range;
 
 use angzarr_ports::angzarr_proto::v1::event_meta::Causation;
 use angzarr_ports::angzarr_proto::v1::{EventPage, Snapshot};
@@ -533,8 +535,8 @@ fn all_of(selects: impl IntoIterator<Item = SelectStatement>) -> Option<SelectSt
     })
 }
 
-/// An entry for each event held that `made` names, with when that was recorded, unless it is there already; none, for
-/// none.
+/// An entry for each event held that `made` names, with when that was recorded, unless it
+/// is there already; none, for none.
 pub fn add_entries(made: &[Entries<'_>]) -> Option<Built> {
     let of_events = all_of(made.iter().map(
         |Entries {
@@ -575,6 +577,17 @@ pub fn remove_entries(entries: &Entries<'_>) -> DeleteStatement {
     Query::delete()
         .from_table(Outbox::Table)
         .cond_where(entries_of(entries))
+        .to_owned()
+}
+
+/// Delete the entries of `events` of `stream`, whoever they are for.
+#[cfg(feature = "purge")]
+pub fn remove_everybodys(stream: StreamRef<'_>, events: &Range<u64>) -> DeleteStatement {
+    Query::delete()
+        .from_table(Outbox::Table)
+        .cond_where(keyed::<Outbox>(stream_key(stream)))
+        .and_where(Expr::col(Outbox::Sequence).gte(sequence_column(events.start)))
+        .and_where(Expr::col(Outbox::Sequence).lt(sequence_column(events.end)))
         .to_owned()
 }
 
@@ -627,21 +640,6 @@ pub fn open_streams(hearer: &str, after: Option<StreamRef<'_>>, count: usize) ->
         .order_by_columns(ascending(Outbox::KEY))
         .limit(limit(count))
         .to_owned()
-}
-
-/// Row `(hearer)`: the first for whom anything waits after `after`, the first of all with
-/// none. By the outbox's key, so asking for each costs a seek.
-#[cfg(feature = "purge")]
-pub fn next_hearer(after: Option<&str>) -> SelectStatement {
-    let mut next = Query::select();
-    next.column(Outbox::Hearer)
-        .from(Outbox::Table)
-        .order_by(Outbox::Hearer, Order::Asc)
-        .limit(1);
-    if let Some(after) = after {
-        next.and_where(Expr::col(Outbox::Hearer).gt(after));
-    }
-    next
 }
 
 /// Rows `(domain, edition, root, hearer, sequence)`: every entry, by stream, hearer and

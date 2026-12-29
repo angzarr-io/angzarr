@@ -18,7 +18,6 @@ const ACCOUNT: &str = "account";
 const A: Hearer<'static> = Hearer {
     name: "a",
     aggregate: ACCOUNT,
-    from: None,
 };
 
 /// Where A keeps its position on `stream`.
@@ -47,13 +46,17 @@ async fn first_of(
 }
 
 /// `sql` run on the file at `path`, past the store.
-async fn run(path: &Path, sql: &'static str) {
+async fn ran(path: &Path, sql: &'static str) -> Result<(), sqlx::Error> {
     let options = sqlx::sqlite::SqliteConnectOptions::new().filename(path);
-    let mut conn = sqlx::SqliteConnection::connect_with(&options)
-        .await
-        .unwrap();
-    sqlx::query(sql).execute(&mut conn).await.unwrap();
-    conn.close().await.unwrap();
+    let mut conn = sqlx::SqliteConnection::connect_with(&options).await?;
+    let ran = sqlx::query(sql).execute(&mut conn).await.map(drop);
+    conn.close().await?;
+    ran
+}
+
+/// [`ran`], which has to land.
+async fn run(path: &Path, sql: &'static str) {
+    ran(path, sql).await.unwrap();
 }
 
 /// S2 (STORE-KEEP-002, C-1802). Why: an event that lands without its entry is one that a
@@ -86,6 +89,23 @@ async fn a_statement_that_sqlite_refuses_leaves_neither_event_nor_entry() {
         first_of(&store, s, other).await.unwrap();
         assert_eq!(open_for_a(&store).await, [(s.to_cover(), 1)], "{at}");
         store.close().await.unwrap();
+    }
+}
+
+/// Ruling 696. Why: an entry without its event has every start look for what never was, and
+/// none of the store's own writes makes one. Whoever else writes to the file, a repair by
+/// hand say, is refused by the file itself.
+#[tokio::test]
+async fn the_file_refuses_an_entry_without_its_event() {
+    let path = database();
+    let (s, other) = (main_stream(ACCOUNT, 1), main_stream("ledger", 1));
+    let store = open(&path).await.unwrap();
+    first_of(&store, s, other).await.unwrap();
+    store.close().await.unwrap();
+    for sql in ["UPDATE outbox SET sequence = 1", "DELETE FROM events"] {
+        let refused = ran(&path, sql).await.expect_err(sql);
+        let refused = refused.into_database_error().expect("SQLite's own");
+        assert!(refused.is_foreign_key_violation(), "{sql}: {refused}");
     }
 }
 

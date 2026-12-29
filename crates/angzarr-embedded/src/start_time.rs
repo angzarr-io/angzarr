@@ -63,8 +63,8 @@ impl StartTime {
         let mut next = page.plain_sequence() + 1;
         if !self.locked().contains_key(stream) {
             next = self.begin(store, stream, next).await?;
-            self.forgets(store, stream, next).await?;
         }
+        self.forgets(store, stream, next).await?;
         self.locked().insert(stream.clone(), next);
         Ok(true)
     }
