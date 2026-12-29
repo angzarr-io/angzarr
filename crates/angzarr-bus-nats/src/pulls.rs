@@ -19,8 +19,13 @@ use futures_util::StreamExt as _;
 
 use crate::durable::Held;
 
-/// How long the server keeps a request that it has too little for. One is always there,
-/// so that the server sees that the consumer is in use.
+/// How long the server keeps a request that it has too little for, at most: each is kept
+/// for between half of this and all of it, by chance. One is always there, so that the
+/// server sees that the consumer is in use.
+///
+/// By chance, as the server gives a message to the copy whose request it has had longest.
+/// Copies that asked for the same time each would ask in the same order for ever, and a
+/// message that one gives back for another to take would come to that one each time.
 const STANDS: Duration = Duration::from_secs(5);
 
 /// How often a feed that is brought nothing looks whether its connection is a new one:
@@ -73,6 +78,11 @@ impl Pulls {
         }
     }
 
+    /// How long the next request is kept.
+    fn stands(&self) -> Duration {
+        STANDS.mul_f64((1.0 + self.time.draw()) / 2.0)
+    }
+
     /// The next message; while `held` has the prefetch, none until one is answered. The
     /// error is why there will be no more: the client's own words.
     pub(crate) async fn next(&mut self, held: &Held) -> Result<jetstream::Message, String> {
@@ -81,7 +91,8 @@ impl Pulls {
                 Asked::Nothing => {
                     let room = held.room(self.prefetch).await;
                     self.connects = self.connects();
-                    self.asked = Asked::Asking(Box::pin(ask(self.consumer.clone(), room)));
+                    self.asked =
+                        Asked::Asking(Box::pin(ask(self.consumer.clone(), room, self.stands())));
                 }
                 Asked::Asking(asking) => {
                     let asked = asking.await;
@@ -108,8 +119,8 @@ impl Pulls {
     }
 }
 
-async fn ask(consumer: PullConsumer, room: usize) -> Result<Batch, BatchError> {
-    let batch = consumer.batch().max_messages(room).expires(STANDS);
+async fn ask(consumer: PullConsumer, room: usize, stands: Duration) -> Result<Batch, BatchError> {
+    let batch = consumer.batch().max_messages(room).expires(stands);
     batch.messages().await
 }
 
