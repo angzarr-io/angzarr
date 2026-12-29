@@ -15,6 +15,8 @@ const A: Hearer<'static> = Hearer {
     aggregate: "account",
 };
 
+const B: Hearer<'static> = Hearer { name: "b", ..A };
+
 /// The first event of `stream`, and A's position on `beside` moved in the same write.
 async fn first_of(
     store: &PostgresStore,
@@ -212,4 +214,39 @@ async fn times(database: &Database) -> Vec<Option<i64>> {
 mod saves {
     use crate::server::store;
     angzarr_bus::bus_contract!(saves, #[tokio::test], store().await);
+}
+
+/// Why: each command pays for its save, and a publisher and each handler for a sweep, in
+/// statements, each a round trip to the server. One more would be paid at every event.
+#[tokio::test]
+async fn a_save_and_a_sweep_cost_these_statements() {
+    let database = Database::new().await;
+    let store = database.open().await;
+    let (s, pages) = (main_stream("account", 1), [page(0, 1), page(1, 2)]);
+    let mut trips = Vec::new();
+    let mut before = store.round_trips();
+    let mut paid = |now| trips.push(now - std::mem::replace(&mut before, now));
+    let write = heard(Write::append("account", s, 0, &pages), &[A, B]);
+    store.write(write).await.expect("saved");
+    paid(store.round_trips());
+    let open = store.open_streams("a", None, 10).await;
+    assert_eq!(open.expect("read").len(), 1);
+    paid(store.round_trips());
+    let waits = store.waiting(s, "a", 0, 10).await;
+    assert_eq!(waits.expect("read"), [0, 1]);
+    paid(store.round_trips());
+    let taken = [(s, 0..1), (s, 1..2)];
+    let swept = Write {
+        taken: &taken,
+        ..Write::by("a")
+    };
+    store.write(swept).await.expect("removed");
+    paid(store.round_trips());
+    let left = store.backlog(&["a", "b"]).await.expect("read");
+    assert_eq!(
+        left.iter().map(|one| one.entries).collect::<Vec<_>>(),
+        [0, 2]
+    );
+    paid(store.round_trips());
+    assert_eq!(trips, [7, 1, 1, 6, 1]);
 }
