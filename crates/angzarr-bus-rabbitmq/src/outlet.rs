@@ -6,7 +6,7 @@ use std::time::Duration;
 use angzarr_bus::Time;
 use futures_util::future::{select, Either};
 use lapin::options::{BasicPublishOptions, ConfirmSelectOptions};
-use lapin::protocol::AMQPErrorKind;
+use lapin::protocol::{AMQPErrorKind, AMQPSoftError};
 use lapin::types::ShortString;
 use lapin::{BasicProperties, Channel, Connection, ErrorKind};
 use tokio::sync::Mutex;
@@ -23,7 +23,7 @@ pub(crate) enum Unsent {
     Full,
     /// No word of it in time. The server may have it.
     Unanswered,
-    /// The connection is gone, by the client's text. The server may have it.
+    /// The connection or the exchange is gone, by the client's text. The server may have it.
     Unreached(String),
     /// The server closed the channel for it, by the client's text.
     Failed(String),
@@ -32,11 +32,15 @@ pub(crate) enum Unsent {
 impl From<lapin::Error> for Unsent {
     fn from(error: lapin::Error) -> Unsent {
         let why = error.to_string();
-        match error.kind() {
-            ErrorKind::ProtocolError(told) if matches!(told.kind(), AMQPErrorKind::Soft(_)) => {
-                Unsent::Failed(why)
+        let ErrorKind::ProtocolError(told) = error.kind() else {
+            return Unsent::Unreached(why);
+        };
+        match told.kind() {
+            // It has no such exchange, so it takes no other message either.
+            AMQPErrorKind::Soft(AMQPSoftError::NOTFOUND) | AMQPErrorKind::Hard(_) => {
+                Unsent::Unreached(why)
             }
-            _ => Unsent::Unreached(why),
+            AMQPErrorKind::Soft(_) => Unsent::Failed(why),
         }
     }
 }

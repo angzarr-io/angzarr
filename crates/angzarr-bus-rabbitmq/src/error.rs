@@ -38,7 +38,8 @@ pub enum RabbitError {
         /// The client's text.
         ext_err_txt: String,
     },
-    /// An event could not be published, for the connection is gone. The server may have it.
+    /// An event could not be published, for the connection is gone, and the server may have it; or
+    /// the server has no such exchange.
     Unreached {
         /// Its stream's aggregate.
         aggregate: String,
@@ -47,8 +48,7 @@ pub enum RabbitError {
         /// The client's text.
         ext_err_txt: String,
     },
-    /// The server would not have an event published: it is too large, or there is no such
-    /// exchange.
+    /// The server would not have an event published: it is too large, or not allowed.
     Publish {
         /// Its stream's aggregate.
         aggregate: String,

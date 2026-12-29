@@ -102,10 +102,17 @@
 //! | What the server says | The error | It is |
 //! |---|---|---|
 //! | the connection is gone, or cannot make a channel | [`RabbitError::Unreached`] | away |
+//! | the channel closed by 404: there is no such exchange | [`RabbitError::Unreached`] | away |
 //! | nothing within [`Settings::answer_within`] | [`RabbitError::Unanswered`] | away |
 //! | [`basic.nack`](https://www.rabbitmq.com/docs/confirms#server-sent-nacks): a queue is at its length limit | [`RabbitError::Full`] | full |
-//! | the channel closed, by a soft error: 311 or 406, too large; 404, no such exchange; 403, not allowed | [`RabbitError::Publish`] | there, and refuses this event |
+//! | the channel closed, by a soft error: 311 or 406, too large; 403, not allowed | [`RabbitError::Publish`] | there, and refuses this event |
 //! | a name that it takes none like | [`RabbitError::BadName`] | there, and refuses this event |
+//!
+//! **An exchange that was deleted** while the connection stands is not made again by a publish.
+//! It is when the host calls [`RabbitTransport::ensure_exchange`], as angzarr's coordinator does
+//! at each new connection, or when a feed is opened over it. Until then events wait in their store,
+//! with an alert at each failed try. An operator makes it again (direct, durable), or has the
+//! program connect anew.
 //!
 //! **Two applications in one virtual host** need an exchange each ([`Settings::exchange`]):
 //! with the same one, two handlers of one name would share a queue, and each would be given

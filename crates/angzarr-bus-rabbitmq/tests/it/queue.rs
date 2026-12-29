@@ -363,6 +363,25 @@ async fn a_message_that_the_server_finds_too_large_fails_alone() {
     sent.expect("the next is published");
 }
 
+/// Why: where the exchange is gone, no event of any stream can be sent. Counted as a refusal of
+/// this one, each save would have all that waits sent again. It is as if the server were away,
+/// until somebody makes the exchange again.
+#[tokio::test]
+async fn a_server_without_the_exchange_is_away() {
+    let (server, transport) = made().await;
+    let connection = server.connection_by(port()).await;
+    let channel = connection.create_channel().await.expect("a channel");
+    let removed = channel.exchange_delete(server.exchange.as_str().into(), Default::default());
+    removed.await.expect("removed");
+    let sent = transport.publish(&ledger(1), &[page(0)]).await;
+    let failed = sent.expect_err("there is no exchange");
+    assert!(matches!(failed, RabbitError::Unreached { .. }), "{failed}");
+    assert_eq!(failed.fault(), PublishFault::Away);
+    transport.ensure_exchange().await.expect("made again");
+    let sent = transport.publish(&ledger(1), &[page(0)]).await;
+    sent.expect("published");
+}
+
 /// Why (ruling 607): by default the server takes a message back from a consumer that has not
 /// answered it in 30 minutes, and gives it to another copy. What waits here for its turn may
 /// take longer. The feed asks for longer: another consumer meets the server's limit, which
