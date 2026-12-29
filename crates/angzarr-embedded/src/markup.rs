@@ -1600,7 +1600,7 @@ where
 
 /// An AGGREGATE_HANDLES command's window (decision 14.122, C-1048): the
 /// events of its stream after the command's expected sequence, as the
-/// aggregate's events `E` (upcast; a purge's tombstone is no event), empty at
+/// aggregate's events `E` (upcast; a delete's tombstone is no event), empty at
 /// the head. Its handler takes it by value and answers only through
 /// [`Window::resolve`]: a [`Resolved`] has no other constructor, and a
 /// window none but the kernel's ([`windowed`]), so a handler that ignores

@@ -10,7 +10,7 @@ use crate::rules::Verdict;
 
 /// The type of what ends a stream, `StreamEnded`.
 const ENDED: &str = "io.angzarr.v1.StreamEnded";
-/// The type of the mark that a purge leaves, `StreamDeleted`.
+/// The type of the mark that a delete leaves, `StreamDeleted`.
 const DELETED: &str = "io.angzarr.v1.StreamDeleted";
 
 /// What components' descriptors declare, by aggregate and full type names:
@@ -65,8 +65,8 @@ pub fn refusal<D: Declarations + ?Sized>(
 /// first undeclared event (decision 14.146): an empty emits records nothing.
 /// Of angzarr's own two no declaration says anything (decision 14.177): the end of
 /// the stream (`StreamEnded`) comes last, an event after it being the handler's
-/// bug, `ANGZARR_REASON_TERMINAL_EVENT_NOT_LAST`; and a purge's mark
-/// (`StreamDeleted`) is undeclared, for only a purge writes it.
+/// bug, `ANGZARR_REASON_TERMINAL_EVENT_NOT_LAST`; and a delete's mark
+/// (`StreamDeleted`) is undeclared, for only a delete writes it.
 pub fn events<'e, D: Declarations + ?Sized>(
     declarations: &D,
     aggregate: &str,

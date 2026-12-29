@@ -122,7 +122,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                 panic!("one: {:?}", w.letters());
             };
             let ended = ("ANGZARR_REASON_STREAM_ENDED", "inventory", c.text(0));
-            let deleted = ("ANGZARR_REASON_STREAM_PURGED", "inventory", c.text(1));
+            let deleted = ("ANGZARR_REASON_STREAM_DELETED", "inventory", c.text(1));
             names_each(letter, &[ended, deleted]);
             assert!(!format!("{letter:?}").contains(RESERVE), "{letter:?}");
             done()

@@ -376,5 +376,5 @@ async fn a_deleted_scheduler_stream_sets_no_alarm_again() {
     let mut refused = shop.logged.of(log::COMMAND);
     refused.retain(|line| line.level.as_str() == "WARN");
     let why: Vec<_> = refused.iter().map(|line| line.field(log::REASON)).collect();
-    assert_eq!(why, [Some("ANGZARR_REASON_STREAM_PURGED")]);
+    assert_eq!(why, [Some("ANGZARR_REASON_STREAM_DELETED")]);
 }

@@ -81,7 +81,7 @@ fn a_well_formed_descriptor_of_each_kind_passes() {
 /// Why (HANDLER-DELETE-003, C-1349, ruling 762): in a build that cannot delete, a
 /// handler that answers with a delete would have its event counted as handled and
 /// the stream kept, a person's data in it. Found by what it declares, before any
-/// event; whoever declares none runs in every build. `just plain-purge` holds this
+/// event; whoever declares none runs in every build. `just plain-delete` holds this
 /// of a program that is built so.
 #[test]
 fn a_handler_that_declares_deletes_is_refused_where_the_build_cannot_delete() {

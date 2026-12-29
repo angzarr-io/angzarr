@@ -382,12 +382,12 @@ fn folds_observe_the_run_cover_and_page_sequence() {
     );
 }
 
-// A tombstone (a purge's) puts the projection back to its default: what was
+// A tombstone (a delete's) puts the projection back to its default: what was
 // folded before it is gone, and the events after it are the projection's
 // alone.
 
 /// A run of `before` events, a tombstone, then `after` events, numbered.
-fn purged_run(before: usize, after: usize) -> Vec<pb::EventPage> {
+fn deleted_run(before: usize, after: usize) -> Vec<pb::EventPage> {
     let mut pages = cover_pages("order", before);
     pages.push(angzarr_ports::tombstone::page(
         before as u64,
@@ -409,14 +409,14 @@ fn tombstone_name() -> String {
 #[test]
 fn a_tombstone_resets_the_projection_before_what_follows_folds() {
     let proj = counting_projector(None)
-        .dispatch(&book("order", purged_run(3, 2)))
+        .dispatch(&book("order", deleted_run(3, 2)))
         .expect("dispatch");
     assert_eq!(count(&proj), 2, "only what follows the tombstone is folded");
 }
 
 #[test]
 fn the_latest_of_several_tombstones_resets() {
-    let mut pages = purged_run(2, 1);
+    let mut pages = deleted_run(2, 1);
     pages.push(angzarr_ports::tombstone::page(4, Default::default()));
     pages.extend(cover_pages("order", 3));
     let proj = counting_projector(None)
@@ -428,7 +428,7 @@ fn the_latest_of_several_tombstones_resets() {
 #[test]
 fn a_run_ending_in_a_tombstone_projects_the_default() {
     let proj = counting_projector(None)
-        .dispatch(&book("order", purged_run(4, 0)))
+        .dispatch(&book("order", deleted_run(4, 0)))
         .expect("dispatch");
     assert_eq!(count(&proj), 0, "a destroyed stream projects nothing");
 }
@@ -444,7 +444,7 @@ fn a_projector_with_a_tombstone_handler_is_handed_it_after_the_reset() {
         Ok(())
     });
     let proj = projector
-        .dispatch(&book("order", purged_run(3, 2)))
+        .dispatch(&book("order", deleted_run(3, 2)))
         .expect("dispatch");
     assert_eq!(
         *seen.lock().unwrap(),
@@ -492,7 +492,7 @@ fn a_projector_with_no_handler_for_an_end_fails_unimplemented() {
 // under a resolver host resets the projection.
 #[test]
 fn a_tombstone_under_any_type_url_prefix_resets_the_projection() {
-    let mut pages = purged_run(3, 2);
+    let mut pages = deleted_run(3, 2);
     if let Some(pb::event_page::Body::Event(event)) = pages[3].body.as_mut() {
         event.type_url = format!("type.googleapis.com{}", event.type_url);
     }

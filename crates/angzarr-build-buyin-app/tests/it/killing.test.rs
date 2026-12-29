@@ -154,7 +154,7 @@ impl Tasks {
     /// It halts as `store` is asked for its next write or delete, which is made: a
     /// call's caller runs that itself.
     pub fn halt_at_the_next_write(&self, store: &FaultyStore<SqliteStore>) {
-        for call in [At::Write, At::Purge] {
+        for call in [At::Write, At::Delete] {
             let halted = Arc::clone(&self.halted);
             store.before(call, move |_| halted.store(true, Ordering::SeqCst));
         }

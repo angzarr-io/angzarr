@@ -110,7 +110,7 @@ fn an_end_needs_no_declaration() {
     }
 }
 
-/// Decision 14.177: only a purge writes a delete. An aggregate that lists one
+/// Decision 14.177: only a delete writes its mark. An aggregate that lists one
 /// and answers it would have its stream read as deleted, its events still there.
 #[test]
 fn a_delete_in_an_answer_is_undeclared_whatever_is_listed() {

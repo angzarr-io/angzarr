@@ -71,7 +71,7 @@ impl ImportPlan {
 ///
 /// Each stream is as stores keep it (decision 14.68, amended), whatever order its rows come in:
 /// - pages run on by one from 0 or from the stream's latest
-///   tombstone; below that tombstone a purge leaves only earlier
+///   tombstone; below that tombstone a delete leaves only earlier
 ///   tombstones, at rising sequences ([`StoreError::Discontinuous`] otherwise);
 /// - a position is its handler's record and only
 ///   refers to a stream, which another store may hold: it is held to none

@@ -687,29 +687,29 @@ async fn finding_what_is_behind_costs_per_stream_never_per_event() {
     assert_eq!(at_longer, at_forty, "never per event");
 }
 
-#[cfg(feature = "purge")]
-/// Why: a projector registered after a purge, nothing written since, has
+#[cfg(feature = "delete")]
+/// Why: a projector registered after a delete, nothing written since, has
 /// only the tombstone to be handed; every event below it is deleted. On the
 /// SQLite store as on memory that is no miss (bus-interface.md section 7):
 /// it is handed the tombstone, rather than holding the stream at an event
 /// it takes for missing.
 #[tokio::test]
-async fn a_projector_new_to_a_purged_stream_with_nothing_since_is_handed_its_tombstone() {
-    use crate::Purge;
+async fn a_projector_new_to_a_deleted_stream_with_nothing_since_is_handed_its_tombstone() {
+    use crate::Delete;
     let registry = Arc::new(toys::registry());
     let store = open_in_memory().await.unwrap();
     let kernel = crate::testing::Attended::new(Kernel::new(Settings::new(registry.clone())));
-    let purged = cover("account", 1);
+    let deleted = cover("account", 1);
     for (id, cmd) in [(1, AccountCmd::Open), (2, AccountCmd::Deposit(1))] {
-        let book = toys::command(purged.clone(), cmd.into_any()).id(id);
+        let book = toys::command(deleted.clone(), cmd.into_any()).id(id);
         kernel
             .handle::<toys::Account, _>(&store, book, sampled(10))
             .await
             .unwrap();
     }
-    let stream = StreamRef::try_from(&purged).unwrap();
+    let stream = StreamRef::try_from(&deleted).unwrap();
     store
-        .purge(stream, 2, &Default::default(), &[])
+        .delete(stream, 2, &Default::default(), &[])
         .await
         .unwrap();
     let mut registry = toys::registry();
@@ -717,7 +717,7 @@ async fn a_projector_new_to_a_purged_stream_with_nothing_since_is_handed_its_tom
     let reports = toys::Reports::new();
     let kernel = Kernel::new(Settings::new(Arc::new(registry)));
     let late = crate::testing::Attended::new(kernel).told(reports.told());
-    late.told_of(&store, std::slice::from_ref(&purged))
+    late.told_of(&store, std::slice::from_ref(&deleted))
         .await
         .unwrap();
     assert!(reports.failed().is_empty(), "no miss");

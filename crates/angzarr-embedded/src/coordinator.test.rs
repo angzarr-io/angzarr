@@ -88,7 +88,7 @@ mod dedup {
     /// accident, and its sender must learn that it is over, not that it lost a
     /// race. A deleted root takes nothing more: the command it had already, one
     /// that states the sequence or none, one as to a new root, and a fact.
-    #[cfg(feature = "purge")]
+    #[cfg(feature = "delete")]
     #[test]
     fn a_deleted_root_refuses_every_message_before_business_logic() {
         use crate::angzarr_router::error::{AngzarrReason, Code};
@@ -102,7 +102,7 @@ mod dedup {
         let stream = cover("account", 1);
         let head = slice(&store, &stream).next_sequence;
         store
-            .purge(sref(&stream), head, &Default::default(), &[])
+            .delete(sref(&stream), head, &Default::default(), &[])
             .ready()
             .unwrap();
         let left = slice(&store, &stream);
@@ -128,7 +128,7 @@ mod dedup {
             let Err(Failure::Kernel(KernelError::Router(coded))) = answer else {
                 panic!("refused, not {answer:?}");
             };
-            assert_eq!(coded.key, AngzarrReason::StreamPurged.as_str_name());
+            assert_eq!(coded.key, AngzarrReason::StreamDeleted.as_str_name());
             assert_eq!(coded.code, Code::FailedPrecondition);
             assert_eq!(
                 coded.args.get("stream"),
@@ -701,7 +701,7 @@ mod snapshot {
         );
     }
 
-    /// A cached state at or past the stream's head (a purge left it, or it
+    /// A cached state at or past the stream's head (a delete left it, or it
     /// was kept ahead of the events) is forgotten, and the stream read
     /// from its start. Guards a cache that offers events the stream does
     /// not hold.
@@ -800,7 +800,7 @@ mod snapshot {
     }
 
     /// A snapshot at or past the head claims events the stream does not
-    /// hold (one a purge left, or one written ahead of its events): not
+    /// hold (one a delete left, or one written ahead of its events): not
     /// used, and the stream is read from its events. Used, the stream
     /// would resume past its head, its next events would not run on from
     /// it, and every later command on it would fail.

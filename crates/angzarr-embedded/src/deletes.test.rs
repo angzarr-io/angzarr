@@ -130,7 +130,7 @@ fn a_request_that_is_wrong_removes_nothing_and_says_what_is() {
     }
 }
 
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 mod deleted {
     use super::*;
     use crate::payload::Payload as _;
@@ -355,7 +355,7 @@ mod deleted {
     }
 
     /// The account 1 deleted by `kernel`.
-    fn gone<S: crate::Store + angzarr_ports::Purge>(kernel: &Kernel, store: &S) {
+    fn gone<S: crate::Store + angzarr_ports::Delete>(kernel: &Kernel, store: &S) {
         let deleted = kernel.delete_stream(store, &asks(40)).ready();
         let outcome = deleted.expect("deleted").outcome;
         assert!(matches!(outcome, Some(Outcome::Deleted(_))), "{outcome:?}");
@@ -384,7 +384,7 @@ mod deleted {
         let deletes = Arc::clone(&kernel);
         store.before(At::SnapshotRead, move |store| gone(&deletes, store));
         let refused = deposit(&kernel, &store).expect_err("the root is spent");
-        assert_eq!(refused, "ANGZARR_REASON_STREAM_PURGED");
+        assert_eq!(refused, "ANGZARR_REASON_STREAM_DELETED");
         assert!(!holds(&cache));
     }
 
@@ -510,7 +510,7 @@ mod deleted {
         places.lock().unwrap().clear();
         let store = angzarr_ports::faulty::FaultyStore::new(store);
         let stored = places.clone();
-        store.before(angzarr_ports::faulty::At::Purge, move |_| {
+        store.before(angzarr_ports::faulty::At::Delete, move |_| {
             stored.lock().unwrap().push(taken());
         });
         let asks_so = asks(7);

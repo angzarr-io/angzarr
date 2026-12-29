@@ -35,7 +35,7 @@ fn table() -> Vec<Row> {
     let mut rows = [race_rows(), stream_rows()].concat();
     rows.extend(migration_rows());
     rows.extend(import_rows());
-    rows.extend(purge_rows());
+    rows.extend(delete_rows());
     rows.extend(runtime_rows());
     rows.extend(failure_rows());
     rows.push(row(
@@ -180,14 +180,14 @@ fn stream_rows() -> Vec<Row> {
     ]
 }
 
-/// A purge in a build without the `purge` feature: the capability is
+/// A delete in a build without the `delete` feature: the capability is
 /// visible and not enabled there (the owner's ruling), which a
 /// client is told as gRPC's "not enabled in this service", UNIMPLEMENTED,
-/// under the ports' own code: retrying the call never purges.
-fn purge_rows() -> Vec<Row> {
+/// under the ports' own code: retrying the call never deletes.
+fn delete_rows() -> Vec<Row> {
     vec![row(
-        StoreError::PurgeNotEnabled,
-        "angzarr-ports-store-purge-not-enabled",
+        StoreError::DeleteNotEnabled,
+        "angzarr-ports-store-delete-not-enabled",
         Code::Unimplemented,
         [],
     )]

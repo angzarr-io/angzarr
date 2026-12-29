@@ -141,7 +141,7 @@ async fn one_that_hangs_at_the_first_event_that_came_back_is_not_done() {
 async fn a_message_back_that_met_the_end_of_the_stream_is_told_as_refused() {
     for (ends, reason) in [
         (true, "ANGZARR_REASON_STREAM_ENDED"),
-        (false, "ANGZARR_REASON_STREAM_PURGED"),
+        (false, "ANGZARR_REASON_STREAM_DELETED"),
     ] {
         let gate = std::sync::Arc::new(tokio::sync::Notify::new());
         let rule = Rule::new((POLICY, "order"), |value, _| match value {

@@ -87,24 +87,24 @@ opentelemetry-trace = ["angzarr-ports/opentelemetry-trace"]
 # with no store (`Stream::execute`), for tests of the pipeline's steps.
 # Tests only; an application runs `Kernel::handle`.
 test-support = ["angzarr-ports/memory", "angzarr-ports/faulty"]
-# The purge capability: purging enabled on the ports, on the SQLite store and
+# The delete capability, for good: deleting enabled on the ports, on the SQLite store and
 # in `Kernel::delete_stream`. OFF by default: the default build keeps all history;
-# `Purge` and `Kernel::delete_stream` are in it and refuse (`PurgeNotEnabled`), and
+# `Delete` and `Kernel::delete_stream` are in it and refuse (`DeleteNotEnabled`), and
 # no code that removes history is compiled in. Reading a tombstone is in
 # every build.
-purge = ["angzarr-ports/purge", "angzarr-store-sqlite?/purge"]
+delete = ["angzarr-ports/delete", "angzarr-store-sqlite?/delete"]
 
 # The kernel's tests run on angzarr-ports' MemoryStore and, on a tokio
 # runtime, on the shared SQLite adapter (sqlite.test.rs); components written
 # by hand on angzarr-embedded as a dependent sees it (`::angzarr_embedded`,
 # hand_written.test.rs); with `sqlite` on, so the re-export is tested, and
 # `test-support`, its fixtures. Its handlers' tests run them
-# concurrently on tokio, each bounded by tokio's timer (`time`). `purge` is on
-# for the tests so the purge path is compiled, tested and mutated.
+# concurrently on tokio, each bounded by tokio's timer (`time`). `delete` is on
+# for the tests so the delete path is compiled, tested and mutated.
 # angzarr-ports' `contract` is for its `put_snapshot`, which puts a snapshot
 # in a test's store.
 [dev-dependencies]
-angzarr-embedded = { path = ".", features = ["sqlite", "test-support", "purge", "opentelemetry-trace"] }
+angzarr-embedded = { path = ".", features = ["sqlite", "test-support", "delete", "opentelemetry-trace"] }
 angzarr-ports = { path = "../angzarr-ports", features = ["memory", "faulty", "contract"] }
 angzarr-store-sqlite = { path = "../angzarr-store-sqlite" }
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "time", "test-util"] }

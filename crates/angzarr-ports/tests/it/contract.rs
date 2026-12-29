@@ -35,15 +35,15 @@
 //!   come before the write.
 //! - **RULED(9) No commit position.** angzarr has no global or
 //!   store-wide position: ordering is per stream (decision 14.35).
-//! - **RULED(10) Purge** is opt-in, its own call, and deletes a stream's
+//! - **RULED(10) Delete** is opt-in, its own call, and deletes a stream's
 //!   events, snapshot, command ids and dead letters but KEEPS the stream: it
 //!   appends ONE tombstone (`angzarr_ports::tombstone::StreamDeleted`) at the
 //!   next sequence, so sequences never restart, the stream stays listed, a
 //!   later write continues after the tombstone, and readers fold it as an
-//!   ordinary event. A repeat purge removes the events after the last
+//!   ordinary event. A repeat delete removes the events after the last
 //!   tombstone and adds a tombstone only if it removed any; old tombstones
 //!   stay. The positions on the stream stay and stay true. This supersedes
-//!   14.68 (a purge deleted the stream whole; a driver found it gone by its
+//!   14.68 (a delete removed the stream whole; a driver found it gone by its
 //!   listing and forgot it).
 //! - **A handler's records only refer to streams** (its positions and
 //!   marks), so they are kept on one the store holds nothing
@@ -71,7 +71,7 @@
 //! - **RULED(G) `ListStreams`** is opt-in, required of any backend serving
 //!   angzarr's `QueryService`.
 //! - **RULED `Processed`** is opt-in: one handler's record, its positions
-//!   above 0, per stream, in `ListStreams`' order, which a purge never
+//!   above 0, per stream, in `ListStreams`' order, which a delete never
 //!   touches (14.68). Nothing orders positions across streams beyond that
 //!   listing order.
 //! - **RULED(H) The wasm suite runs** (`just wasm-test`, in `just check`).
@@ -86,7 +86,7 @@
 //!   (`a_failed_event_is_kept_where_its_handler_stays`); the event failing
 //!   again counts on the letter; it goes in the write that moves the
 //!   position (`a_position_moved_takes_its_letter_and_no_other`) and with
-//!   its stream by a purge.
+//!   its stream by a delete.
 //! - **RULED(W2) Positions are written only in a write;** `PositionStore`
 //!   is reads alone.
 
@@ -178,10 +178,10 @@ mod shared_handles_read {
     angzarr_ports::store_contract!(shared_handles_read, #[tokio::test], pair());
 }
 
-#[cfg(feature = "purge")]
-mod shared_handles_read_purge {
+#[cfg(feature = "delete")]
+mod shared_handles_read_delete {
     use super::*;
-    angzarr_ports::store_contract!(shared_handles_read_purge, #[tokio::test], pair());
+    angzarr_ports::store_contract!(shared_handles_read_delete, #[tokio::test], pair());
 }
 
 mod shared_handles_watch {
@@ -194,22 +194,22 @@ mod read_one_handle {
     angzarr_ports::store_contract!(read_one_handle, #[tokio::test], MemoryStore::new());
 }
 
-#[cfg(feature = "purge")]
-mod read_one_handle_purge {
+#[cfg(feature = "delete")]
+mod read_one_handle_delete {
     use super::*;
-    angzarr_ports::store_contract!(read_one_handle_purge, #[tokio::test], MemoryStore::new());
+    angzarr_ports::store_contract!(read_one_handle_delete, #[tokio::test], MemoryStore::new());
 }
 
-#[cfg(feature = "purge")]
-mod purge {
+#[cfg(feature = "delete")]
+mod delete {
     use super::*;
-    angzarr_ports::store_contract!(purge, #[tokio::test], MemoryStore::new());
+    angzarr_ports::store_contract!(delete, #[tokio::test], MemoryStore::new());
 }
 
-#[cfg(not(feature = "purge"))]
-mod purge_not_enabled {
+#[cfg(not(feature = "delete"))]
+mod delete_not_enabled {
     use super::*;
-    angzarr_ports::store_contract!(purge_not_enabled, #[tokio::test], MemoryStore::new());
+    angzarr_ports::store_contract!(delete_not_enabled, #[tokio::test], MemoryStore::new());
 }
 
 mod watch {
@@ -232,10 +232,10 @@ mod follow {
     angzarr_ports::store_contract!(follow, #[tokio::test], MemoryStore::new());
 }
 
-#[cfg(feature = "purge")]
-mod follow_purge {
+#[cfg(feature = "delete")]
+mod follow_delete {
     use super::*;
-    angzarr_ports::store_contract!(follow_purge, #[tokio::test], MemoryStore::new());
+    angzarr_ports::store_contract!(follow_delete, #[tokio::test], MemoryStore::new());
 }
 
 mod follow_letters {
@@ -258,10 +258,10 @@ mod list_streams {
     angzarr_ports::store_contract!(list_streams, #[tokio::test], MemoryStore::new());
 }
 
-#[cfg(feature = "purge")]
-mod list_streams_purge {
+#[cfg(feature = "delete")]
+mod list_streams_delete {
     use super::*;
-    angzarr_ports::store_contract!(list_streams_purge, #[tokio::test], MemoryStore::new());
+    angzarr_ports::store_contract!(list_streams_delete, #[tokio::test], MemoryStore::new());
 }
 
 mod processed {
@@ -269,10 +269,10 @@ mod processed {
     angzarr_ports::store_contract!(processed, #[tokio::test], MemoryStore::new());
 }
 
-#[cfg(feature = "purge")]
-mod processed_purge {
+#[cfg(feature = "delete")]
+mod processed_delete {
     use super::*;
-    angzarr_ports::store_contract!(processed_purge, #[tokio::test], MemoryStore::new());
+    angzarr_ports::store_contract!(processed_delete, #[tokio::test], MemoryStore::new());
 }
 
 mod dead_letters {
@@ -285,10 +285,10 @@ mod dead_letters_watch {
     angzarr_ports::store_contract!(dead_letters_watch, #[tokio::test], MemoryStore::new());
 }
 
-#[cfg(feature = "purge")]
-mod dead_letters_purge {
+#[cfg(feature = "delete")]
+mod dead_letters_delete {
     use super::*;
-    angzarr_ports::store_contract!(dead_letters_purge, #[tokio::test], MemoryStore::new());
+    angzarr_ports::store_contract!(dead_letters_delete, #[tokio::test], MemoryStore::new());
 }
 
 mod export {
@@ -301,10 +301,10 @@ mod shared_handles_export {
     angzarr_ports::store_contract!(shared_handles_export, #[tokio::test], pair());
 }
 
-#[cfg(feature = "purge")]
-mod export_purge {
+#[cfg(feature = "delete")]
+mod export_delete {
     use super::*;
-    angzarr_ports::store_contract!(export_purge, #[tokio::test], MemoryStore::new());
+    angzarr_ports::store_contract!(export_delete, #[tokio::test], MemoryStore::new());
 }
 
 mod export_dead_letters {
@@ -355,10 +355,10 @@ mod runtime_state {
         use super::*;
         angzarr_ports::runtime_store_contract!(counted_import, #[tokio::test], MemoryStore::new());
     }
-    #[cfg(feature = "purge")]
-    mod counted_purge {
+    #[cfg(feature = "delete")]
+    mod counted_delete {
         use super::*;
-        angzarr_ports::runtime_store_contract!(counted_purge, #[tokio::test], MemoryStore::new());
+        angzarr_ports::runtime_store_contract!(counted_delete, #[tokio::test], MemoryStore::new());
     }
 }
 

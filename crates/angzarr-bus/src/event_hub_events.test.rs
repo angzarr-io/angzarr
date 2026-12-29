@@ -1,7 +1,7 @@
 //! An event comes with its message (BUS-FEED-004, ruling 442): a handler is
 //! given what the commit or the message brought, and the store is asked for the
 //! events missing before it alone. Every test here counts the reads of events
-//! that the hub made, in a build with `purge` as in one without.
+//! that the hub made, in a build with `delete` as in one without.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;

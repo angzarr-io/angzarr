@@ -9,15 +9,15 @@ rust-version = "1.96"
 
 # A LEAF: angzarr-ports (and the wire types through it), what the SQL stores
 # share (angzarr-store-sql) and SQL, nothing of angzarr-embedded.
-# The purge capability, off by default: without it the store implements
-# `Purge` by refusing (`PurgeNotEnabled`) and compiles no statement that
-# removes history. angzarr-embedded-host's `purge` does not reach it: a host that
+# The delete capability, off by default: without it the store implements
+# `Delete` by refusing (`DeleteNotEnabled`) and compiles no statement that
+# removes history. angzarr-embedded-host's `delete` does not reach it: a host that
 # deletes on Postgres turns on both.
 # `server`: the integration tests (tests/it), which need a Postgres server, off
 # by default so that `just test` needs no container engine; `just test-postgres`
 # starts one in a container and turns it on.
 [features]
-purge = ["angzarr-ports/purge", "angzarr-store-sql/purge"]
+delete = ["angzarr-ports/delete", "angzarr-store-sql/delete"]
 server = []
 
 [dependencies]

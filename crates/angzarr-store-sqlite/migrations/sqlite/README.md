@@ -104,7 +104,7 @@ column names (main when NULL). The store begins every stream at 0.
 
 Migration 0008 indexes the edition streams' rows (`events_of_editions`) and
 adds `events.parent`. The store writes no `parent`, which stays NULL, and
-reads neither. A purge appends its
+reads neither. A delete appends its
 tombstone at the head before deleting the events below it, so a stream is
 dense from 0 or from its latest tombstone. It touches no row, so the
 backfills and the wire stamp do not know of it.
@@ -138,7 +138,7 @@ each dead letter as it was, and keeps the last id given. Why each failed becomes
 (`DiagnosticList`) of the one reason that it held (`Diagnostic`).
 
 Migration 0011 lets an import (angzarr-ports' `Import`) land a stream as
-purges left it, which 0010's trigger refuses: one starting at its tombstone.
+deletes left it, which 0010's trigger refuses: one starting at its tombstone.
 It adds the one-row table `bulk_load` and re-creates
 `events_run_on` with the same check, skipped while `bulk_load` holds a row.
 The import checks every stream's shape before inserting any row

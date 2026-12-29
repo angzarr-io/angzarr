@@ -80,8 +80,8 @@ tower = { version = "0.5", default-features = false, features = ["util"] }
 # that is not angzarr's writes, so the tests' statuses are not this
 # workspace's reading of the wire.
 tonic-types = "0.14"
-# `purge` on for the tests, so the application's purge is tested and mutated.
-angzarr-embedded-host = { path = ".", features = ["purge", "opentelemetry-trace"] }
+# `delete` on for the tests, so the application's delete is tested and mutated.
+angzarr-embedded-host = { path = ".", features = ["delete", "opentelemetry-trace"] }
 # Its `test-support` feature: `testing::Attended`, with which the component and
 # kernel tests run a registry's event handlers beside each call, and its
 # in-memory stores.
@@ -138,11 +138,11 @@ opentelemetry = ["angzarr-embedded/opentelemetry"]
 # `tracing-opentelemetry` and hands it to `AppBuilder::traces`. OFF by default: whoever
 # has no traces links none of it.
 opentelemetry-trace = ["angzarr-embedded/opentelemetry-trace"]
-# The application's delete enabled: `App::delete_stream` over angzarr-embedded's
+# The application's delete enabled, for good: `App::delete_stream` over angzarr-embedded's
 # `Kernel::delete_stream`. OFF by default, as the ports' is: the call is in every
-# build and, without it, refuses (`PurgeNotEnabled`). It reaches the SQLite store
-# alone: a host on Postgres turns on angzarr-store-postgres' `purge` too.
-purge = ["angzarr-embedded/purge", "angzarr-store-sqlite/purge"]
+# build and, without it, refuses (`DeleteNotEnabled`). It reaches the SQLite store
+# alone: a host on Postgres turns on angzarr-store-postgres' `delete` too.
+delete = ["angzarr-embedded/delete", "angzarr-store-sqlite/delete"]
 
 [build-dependencies]
 coded-diagnostic = { workspace = true, features = ["build"] }

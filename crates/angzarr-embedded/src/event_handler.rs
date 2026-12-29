@@ -52,7 +52,7 @@ use angzarr_ports::metrics::{DISCARDED, SKIPPED};
 use angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_ports::trace::TraceContext;
 use angzarr_ports::{
-    tombstone, Backoff, BoxFuture, DeadLetterStore, FailedEvent, Letter, Mark, Purge, Time, Write,
+    tombstone, Backoff, BoxFuture, DeadLetterStore, Delete, FailedEvent, Letter, Mark, Time, Write,
 };
 use angzarr_proto::v1::{AngzarrReason, ComponentKind, Cover, EventPage};
 use angzarr_router::error::{Code, CodedError};
@@ -124,7 +124,7 @@ enum Receives {
     Reacts(PolicyEntry),
 }
 
-impl<S: Store + Purge + DeadLetterStore + 'static> EventHandler<S> {
+impl<S: Store + Delete + DeadLetterStore + 'static> EventHandler<S> {
     /// Every event handler `kernel`'s registry holds, over `store`: each to
     /// be started on a hub of its own, under its [`name`](Self::name), with
     /// its [`positions`](Self::positions).
@@ -785,7 +785,7 @@ impl Receives {
     }
 }
 
-impl<S: Store + Purge + DeadLetterStore + 'static> Handler for EventHandler<S> {
+impl<S: Store + Delete + DeadLetterStore + 'static> Handler for EventHandler<S> {
     type Answer = Answered;
 
     fn wants(&self, stream: &Cover) -> bool {

@@ -354,7 +354,7 @@ fn a_stream_whose_state_is_kept_in_memory_is_found_ended() {
 
 /// Why (AGG-OVER-001, C-1722): an ended stream may still be deleted, and says
 /// from then on that it was deleted. What was deleted is not ended after it.
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 #[test]
 fn an_ended_stream_is_deleted_and_a_deleted_one_is_not_ended() {
     let (store, kernel) = kept(|settings| settings);
@@ -370,13 +370,13 @@ fn an_ended_stream_is_deleted_and_a_deleted_one_is_not_ended() {
         .expect("deleted");
     let left = pages(&store, &cover("account", 1));
     assert_eq!(left.len(), 1, "the mark alone");
-    let purged = "ANGZARR_REASON_STREAM_PURGED";
+    let deleted = "ANGZARR_REASON_STREAM_DELETED";
     let refused = asked((&store, &kernel), &asks(9)).expect_err("deleted");
     assert_eq!(
         (refused.code, &*refused.key),
-        (Code::FailedPrecondition, purged)
+        (Code::FailedPrecondition, deleted)
     );
     let refused = kernel.handle_any(&store, deposit(31), at(31)).ready();
-    assert_eq!(over(refused), purged);
+    assert_eq!(over(refused), deleted);
     assert_eq!(pages(&store, &cover("account", 1)), left);
 }

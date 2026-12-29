@@ -36,7 +36,7 @@ async fn handed<S>(store: &S, kernel: &Kernel) -> Vec<angzarr_bus::Failed>
 where
     S: crate::Store
         + angzarr_ports::DeadLetterStore
-        + angzarr_ports::Purge
+        + angzarr_ports::Delete
         + angzarr_ports::CommitNotify
         + Clone
         + 'static,
@@ -125,7 +125,7 @@ fn at_clock() -> crate::Timestamp {
 }
 
 /// `served`'s policy asked about `page` of account 1, and what it answers sent.
-async fn stepped<S: crate::Store + angzarr_ports::DeadLetterStore + angzarr_ports::Purge>(
+async fn stepped<S: crate::Store + angzarr_ports::DeadLetterStore + angzarr_ports::Delete>(
     store: &S,
     kernel: &Kernel,
     served: &Registry,
@@ -176,18 +176,18 @@ fn deposit(store: &impl crate::toys::Fed, registry: &Arc<Registry>, n: u128, id:
     .unwrap();
 }
 
-#[cfg(feature = "purge")]
-/// A projector new to a purged stream (no position on it) is handed the
+#[cfg(feature = "delete")]
+/// A projector new to a deleted stream (no position on it) is handed the
 /// tombstone alone: the events below it are deleted, and it does not take them
 /// for missing.
 #[tokio::test]
-async fn a_projector_new_to_a_purged_stream_is_handed_its_tombstone() {
+async fn a_projector_new_to_a_deleted_stream_is_handed_its_tombstone() {
     let registry = Arc::new(registry());
     let store = MemoryStore::new();
     opened(&store, &registry, 1, 5);
     let stream = cover("account", 1);
     store
-        .purge(sref(&stream), 2, &Default::default(), &[])
+        .delete(sref(&stream), 2, &Default::default(), &[])
         .ready()
         .unwrap();
     let (seen, viewing) = Seen::registered();
@@ -219,7 +219,7 @@ fn ledger() -> Cover {
 /// Why (C-2144, ruling 421): a policy whose author wrote nothing for a
 /// stream's delete fails on it, and its dead letter names the event that no
 /// answer was written to. Passed over, what the stream led to would stay for
-/// ever. This holds in every build, purge or not.
+/// ever. This holds in every build, delete or not.
 #[tokio::test]
 async fn a_delete_a_policy_says_nothing_of_is_its_dead_letter() {
     let store = MemoryStore::new();

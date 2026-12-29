@@ -214,7 +214,7 @@ fn crashes_deleting(w: &mut Coordinator) {
     let request = goes(w, &order);
     // The process ends in the delete: once it is told that nobody knows whether the
     // delete landed, a handler would look, and try the event of its dead letter again.
-    w.hosted().halts_at(At::Purge);
+    w.hosted().halts_at(At::Delete);
     let running = w.started();
     let deleted = running.app.delete_stream(&request);
     let deleted = running.block_on("the delete", deleted);

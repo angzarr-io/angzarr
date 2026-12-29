@@ -16,9 +16,9 @@ use std::sync::{Arc, Mutex};
 use angzarr_embedded::angzarr_ports::runtime_readiness::RuntimeConditions;
 use angzarr_embedded::angzarr_ports::Backoff;
 use angzarr_embedded::angzarr_ports::{
-    CommitNotify, CommitWait, EventStore, Follower, Head, ListStreams, PositionKey, PositionStore,
-    Processed, Purge, ReadStore, Slice, SnapshotStore, StoredInstant, Timestamp, Uuid, WireTime,
-    Write, WriteLockHook, Written,
+    CommitNotify, CommitWait, Delete, EventStore, Follower, Head, ListStreams, PositionKey,
+    PositionStore, Processed, ReadStore, Slice, SnapshotStore, StoredInstant, Timestamp, Uuid,
+    WireTime, Write, WriteLockHook, Written,
 };
 use angzarr_embedded::testing::MemoryStore;
 use angzarr_embedded::v1::Sequence;
@@ -384,9 +384,9 @@ pub(crate) struct Yielding {
     store: MemoryStore,
     /// Its records of the handlers' dead letters cannot be reached.
     pub(crate) away: bool,
-    /// The streams it took a write to, or a purge of, in order.
+    /// The streams it took a write to, or a delete of, in order.
     pub(crate) written: Arc<Mutex<Vec<Cover>>>,
-    /// Told when a purge is asked for, which is then never made: the process
+    /// Told when a delete is asked for, which is then never made: the process
     /// ends there.
     pub(crate) ends: Option<Arc<tokio::sync::Notify>>,
     /// It ends so at a write as well, once this many streams were written.
@@ -472,8 +472,8 @@ impl DeadLetterStore for Yielding {
     }
 }
 
-impl Purge for Yielding {
-    async fn purge(
+impl Delete for Yielding {
+    async fn delete(
         &self,
         stream: StreamRef<'_>,
         expected: u64,
@@ -482,8 +482,8 @@ impl Purge for Yielding {
     ) -> Result<u64, StoreError> {
         tokio::task::yield_now().await;
         self.ended().await;
-        let purged = self.store.purge(stream, expected, meta, hearers).await;
-        self.keep(Some(stream.to_cover()), purged)
+        let deleted = self.store.delete(stream, expected, meta, hearers).await;
+        self.keep(Some(stream.to_cover()), deleted)
     }
 }
 
@@ -735,7 +735,7 @@ fn ends_the_call(w: &mut Coordinator) {
 /// runtime that this is called on.
 pub(crate) fn started<S>(kernel: &angzarr_embedded::Kernel, store: &Arc<S>) -> EventHandlers
 where
-    S: angzarr_embedded::Store + Purge + DeadLetterStore + CommitNotify + 'static,
+    S: angzarr_embedded::Store + Delete + DeadLetterStore + CommitNotify + 'static,
 {
     let on = OnTasks {
         spawn: &angzarr_embedded_host::TokioSpawn::current(),

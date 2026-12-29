@@ -13,13 +13,13 @@
 //! | [`SnapshotStore`] | the snapshot last written per stream, in the [`Write`] of its events, which the caller judges | base |
 //! | [`PositionStore`] | a handler's next sequence per stream, moved only by a conditional [`Mark`] | base |
 //! | [`EventStore::write`] | ONE handling step's atomic write, of one component's rows only: optionally one stream's events at an expected length and its snapshot when one is due, with the step's marks and dead letters; there is no unit of work | base |
-//! | [`Purge`] (enabled by the `purge` feature, off by default) | delete a stream's history and its snapshot, never the positions on it; in every build, and without the feature every store here refuses it ([`StoreError::PurgeNotEnabled`]), removing nothing, with no code that removes history compiled in (reading a tombstone is in every build) | opt-in, feature |
+//! | [`Delete`] (enabled by the `delete` feature, off by default) | delete a stream's history and its snapshot, never the positions on it; in every build, and without the feature every store here refuses it ([`StoreError::DeleteNotEnabled`]), removing nothing, with no code that removes history compiled in (reading a tombstone is in every build) | opt-in, feature |
 //! | [`EventRead`] | [`EventStore`]'s read, head and covers, with no `write`; every [`EventStore`] is one | read-only |
 //! | [`ReadStore`] / [`ReadUnit`] | reads that all see one moment | opt-in |
 //! | [`Watch`] | a cheap "anything committed?" | opt-in |
 //! | [`CommitNotify`] | a push when this process commits ([`CommitSignal`], [`CommitWait`], [`WeakCommitSignal`]), and the streams each commit wrote ([`Follower`], [`Touched`]); [`Watch`] is its fallback for other processes | opt-in |
 //! | [`ReadUntilTime`], [`ListStreams`] (every aggregate's, or one's) | core's queries | opt-in |
-//! | [`Processed`] | a driver's record of what its handler processed: every stream it holds a position on, which a purge never touches: the tombstone is its next event | opt-in |
+//! | [`Processed`] | a driver's record of what its handler processed: every stream it holds a position on, which a delete never touches: the tombstone is its next event | opt-in |
 //! | [`RuntimeStore`] | the runtime's durable operational state, never an event: [`Suspension`]s, offered through [`Store::runtime_store`] | a coordinator's store ([`Store`]) |
 //! | [`DeadLetterStore`] | dead letters, read and drained per stream or by key (written in a [`Write`]), and listed store-wide in the order of their [`LetterId`]s | opt-in |
 //! | [`Migrations`] | the build's migration set, the store's ledger, `info`, `validate` and `run` (an open runs it unless the host refuses pending migrations) | opt-in |
@@ -132,7 +132,7 @@ pub use notify::{CommitNotify, CommitSignal, CommitWait, Follower, Touched, Weak
 pub use outbox::{Backlog, Hearer, Waiting, WAITING_PAGE};
 pub use runtime_store::{RuntimeStore, Suspended, SuspendedStream, Suspension};
 pub use send::{MaybeSend, MaybeSync, Spawn};
-pub use store::Purge;
+pub use store::Delete;
 pub use store::{
     Append, ChangeToken, DeadLetterStore, EventRead, EventStore, Export, ExportRow, FailedEvent,
     Import, ImportRow, Imported, Letter, LetterFailure, LetterId, ListStreams, Mark, PositionStore,

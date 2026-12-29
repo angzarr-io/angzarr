@@ -23,8 +23,8 @@ use angzarr_proto::v1::{CommandCause, ComponentKind, Diagnostic};
 
 use super::*;
 use crate::contract::{command, edition_stream, main_stream, page};
-#[cfg(feature = "purge")]
-use crate::Purge;
+#[cfg(feature = "delete")]
+use crate::Delete;
 
 // ------------------------------------------------- counting allocations
 
@@ -304,21 +304,21 @@ fn find_command_finds_one_command_among_many() {
     assert_eq!(find(&store, e, command_no(10)), [by(10, command_no(10))]);
 }
 
-#[cfg(feature = "purge")]
-/// The lookup follows the stream's rows out: a purge takes its command ids,
+#[cfg(feature = "delete")]
+/// The lookup follows the stream's rows out: a delete takes its command ids,
 /// and an edition's stream of the same root keeps its own.
 #[test]
-fn find_command_follows_a_purge() {
+fn find_command_follows_a_delete() {
     let store = MemoryStore::new();
     let main = main_stream("account", 1);
     let e = edition_stream("account", 1, "what-if");
     grow(&store, main, 0, 100);
     grow(&store, e, 0, 90);
     assert_eq!(
-        now(store.purge(main, 100, &Default::default(), &[])),
+        now(store.delete(main, 100, &Default::default(), &[])),
         Ok(100)
     );
-    assert_eq!(find(&store, main, command_no(60)), [], "purged with main");
+    assert_eq!(find(&store, main, command_no(60)), [], "deleted with main");
     grow(&store, main, 101, 111);
     assert_eq!(
         find(&store, main, command_no(105)),
@@ -327,9 +327,9 @@ fn find_command_follows_a_purge() {
     assert_eq!(find(&store, e, command_no(60)), [by(60, command_no(60))]);
 }
 
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 /// A read unit keeps its moment through every kind of write to the stream
-/// it reads: an append, a purge.
+/// it reads: an append, a delete.
 #[test]
 fn a_held_read_unit_keeps_its_moment_through_every_write() {
     let store = MemoryStore::new();
@@ -349,10 +349,10 @@ fn a_held_read_unit_keeps_its_moment_through_every_write() {
     grow(&store, e, 250, 260);
     assert_eq!(before, as_began(&mut unit), "after appends");
     assert_eq!(
-        now(store.purge(main, 310, &Default::default(), &[])),
+        now(store.delete(main, 310, &Default::default(), &[])),
         Ok(310)
     );
-    assert_eq!(before, as_began(&mut unit), "after a purge");
+    assert_eq!(before, as_began(&mut unit), "after a delete");
     assert_eq!(before.0.next_sequence, 300);
     assert_eq!(before.1.next_sequence, 250);
     assert_eq!(read(&store, main, 0, None).next_sequence, 311);

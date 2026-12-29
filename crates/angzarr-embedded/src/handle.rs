@@ -90,7 +90,7 @@ use angzarr_ports::metrics::GlobalOpenTelemetry;
 use angzarr_ports::metrics::Metrics;
 #[cfg(not(feature = "opentelemetry"))]
 use angzarr_ports::metrics::Unmeasured;
-use angzarr_ports::{Backoff, Purge, SignedDuration, Time};
+use angzarr_ports::{Backoff, Delete, SignedDuration, Time};
 use tracing::{Instrument as _, Span};
 
 /// The caps the kernel judges by unless told otherwise: the pipeline's
@@ -825,8 +825,8 @@ pub(crate) fn is_mismatch(failure: &Failure<Rejected>) -> bool {
 /// told as one that was not taken, and leaves its dead letter. One that has ended
 /// answers the repeat first.
 fn is_over(failure: &Failure<Rejected>) -> bool {
-    use angzarr_proto::v1::AngzarrReason::{StreamEnded, StreamPurged};
-    let over = [StreamEnded, StreamPurged].map(|reason| reason.as_str_name());
+    use angzarr_proto::v1::AngzarrReason::{StreamDeleted, StreamEnded};
+    let over = [StreamEnded, StreamDeleted].map(|reason| reason.as_str_name());
     matches!(
         failure,
         Failure::Kernel(KernelError::Router(coded)) if over.contains(&coded.key.as_str())
@@ -966,10 +966,10 @@ impl Turn<'_> {
     /// Whether `failure`, of a message to its event's own stream, says that the event is
     /// gone: deleted since it was handed on. A delete is not deleted by another.
     fn is_gone(&self, failure: &Failure<Rejected>) -> bool {
-        let purged = AngzarrReason::StreamPurged.as_str_name();
+        let deleted = AngzarrReason::StreamDeleted.as_str_name();
         let event = self.event.pages.last();
         event.is_some_and(|event| !angzarr_ports::tombstone::is(event))
-            && matches!(failure, Failure::Kernel(KernelError::Router(coded)) if coded.key == purged)
+            && matches!(failure, Failure::Kernel(KernelError::Router(coded)) if coded.key == deleted)
     }
 }
 
@@ -1189,7 +1189,7 @@ impl<'k> Run<'k> {
     /// # Errors
     ///
     /// What came of those that failed, together ([`Ended::and`]).
-    async fn deliver<S: Store + Purge>(
+    async fn deliver<S: Store + Delete>(
         &mut self,
         port: &mut StorePort<'_, S>,
         turn: Turn<'_>,

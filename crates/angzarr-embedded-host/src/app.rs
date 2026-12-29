@@ -421,13 +421,13 @@ impl<R: Stores> App<R> {
     /// The one stream that `request` names deleted, in the store of `key`
     /// ([`Kernel::delete_stream`]), its request the application's own, an operator's
     /// or a handler's of another process. An embedder deletes by this call, and never by
-    /// [`Purge::purge`](angzarr_embedded::Purge::purge) on [`App::stores`]' store, which
+    /// [`Delete::delete`](angzarr_embedded::Delete::delete) on [`App::stores`]' store, which
     /// knows of none of the App's conditions.
     ///
-    /// **Enabled by the `purge` feature, visible in every build**: without it a stream
+    /// **Enabled by the `delete` feature, visible in every build**: without it a stream
     /// that holds events keeps them, and the call is refused
-    /// (`ANGZARR_REASON_PURGE_NOT_ENABLED`). The feature reaches the SQLite store; a
-    /// host on Postgres turns on angzarr-store-postgres' `purge` too.
+    /// (`ANGZARR_REASON_DELETE_NOT_ENABLED`). The feature reaches the SQLite store; a
+    /// host on Postgres turns on angzarr-store-postgres' `delete` too.
     pub async fn delete_stream_in(
         &self,
         key: &R::Key,
@@ -1033,7 +1033,7 @@ impl<R: Stores<Key = ()>> App<R> {
 impl<S> App<Arc<S>>
 where
     S: angzarr_embedded::Store
-        + angzarr_embedded::Purge
+        + angzarr_embedded::Delete
         + DeadLetterStore
         + angzarr_embedded::CommitNotify
         + angzarr_embedded::Processed

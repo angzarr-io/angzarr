@@ -121,7 +121,7 @@ pub enum Misconfigured {
         output_type: String,
     },
     /// A policy or a reactor, `component`, whose sends list a delete, in a build
-    /// without the feature `purge`, which could not make one: refused before any event
+    /// without the feature `delete`, which could not make one: refused before any event
     /// asks for it. `ANGZARR_REASON_DELETES_NOT_ENABLED`.
     DeletesNotEnabled { component: String },
     /// An application started with no spawner ([`Spawn`](super::Spawn)):
@@ -302,7 +302,7 @@ pub fn validate_descriptor(descriptor: &ComponentDescriptor) -> Result<(), Misco
             component: component(),
         });
     }
-    deletes_enabled(descriptor, cfg!(feature = "purge"))?;
+    deletes_enabled(descriptor, cfg!(feature = "delete"))?;
     let aggregate = match &descriptor.kind {
         None | Some(Kind::Upcaster(_)) => {
             return Err(Misconfigured::DescriptorNoKind {

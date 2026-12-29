@@ -23,7 +23,9 @@ use angzarr_embedded::v1::{
     command_page, event_page, fact_page, CommandDescriptor, ConflictMode, Cover, EventBook,
     EventDescriptor, EventMeta, EventPage, EventRef, FactDescriptor, Produced, Sequence,
 };
-use angzarr_embedded::{Any, EventStore, Input, Purge as _, StreamRef, Timestamp, WireTime, Write};
+use angzarr_embedded::{
+    Any, Delete as _, EventStore, Input, StreamRef, Timestamp, WireTime, Write,
+};
 
 use crate::tests::clock::ManualClock;
 use crate::tests::hold::Hold;
@@ -52,8 +54,8 @@ pub(crate) async fn deleted_meanwhile(store: &MemoryStore, stream: &Cover) {
     let at = StreamRef::try_from(stream).expect("a stream");
     let read = store.read(at, 0, None).await.expect("read");
     let meta = EventMeta::default();
-    let purged = store.purge(at, read.next_sequence, &meta, &[]);
-    purged.await.expect("deleted");
+    let deleted = store.delete(at, read.next_sequence, &meta, &[]);
+    deleted.await.expect("deleted");
     all_have_a_turn().await;
 }
 

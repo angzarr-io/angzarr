@@ -34,8 +34,8 @@ use crate::returns::{Returns, Taken};
 ///   A write is `BEGIN IMMEDIATE`, so they must be able to write (a store
 ///   over read-only ones refuses every write, `unavailable`). Each has
 ///   `secure_delete` on, or what its writes replace and what SQLite moves
-///   between pages stays in the file, out of reach of a later purge; a
-///   purge turns it on for itself, whoever made its connection.
+///   between pages stays in the file, out of reach of a later delete; a
+///   delete turns it on for itself, whoever made its connection.
 /// - `reads`: the connections its read units read on, one held by each
 ///   unit while it is open. Kept apart from `calls`, so units open at once
 ///   never leave the store without a connection to write on; read-only, so
@@ -236,7 +236,7 @@ impl SqliteConnections {
     /// and removes it. Every store over these, and every clone of them, is
     /// closed with them.
     ///
-    /// In a build that purges, the log is emptied first: SQLite's own last close
+    /// In a build that deletes, the log is emptied first: SQLite's own last close
     /// does it only where that connection can write and finds no other still
     /// there, and the last may be another's. One that is in the middle of a read
     /// of the log keeps it, for the next that closes, or opens, the file to write.
@@ -245,14 +245,14 @@ impl SqliteConnections {
         for pool in [&held.watch, &held.reads] {
             close_all(&held.returns, pool).await;
         }
-        #[cfg(feature = "purge")]
+        #[cfg(feature = "delete")]
         self.log_emptied().await;
         close_all(&held.returns, &held.calls).await;
     }
 
     /// The write-ahead log emptied, as far as no other's read of it is under way
     /// ([`log_emptied`]). Without a connection left to do it on, it is not.
-    #[cfg(feature = "purge")]
+    #[cfg(feature = "delete")]
     async fn log_emptied(&self) {
         let held = &self.held;
         held.returns.settle(&held.calls).await;
@@ -277,7 +277,7 @@ impl SqliteConnections {
 /// The write-ahead log beside the file of `conn` moved into it and cut to nothing,
 /// tried once and waiting on no lock. Without a log (a rollback journal, a
 /// database in memory) SQLite does nothing.
-#[cfg(feature = "purge")]
+#[cfg(feature = "delete")]
 pub(crate) async fn log_emptied(conn: &mut Taken) -> Result<(), sqlx::Error> {
     sqlx::query("PRAGMA wal_checkpoint(TRUNCATE)")
         .execute(conn.waiting_on_no_lock().await?)

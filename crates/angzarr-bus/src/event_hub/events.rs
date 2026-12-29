@@ -109,7 +109,7 @@ impl<S: EventRead> Events<S> {
                 };
             }
             if end <= to {
-                // A purge leaves its tombstone, so an end past `from` with
+                // A delete leaves its tombstone, so an end past `from` with
                 // nothing before it is events lost.
                 if from < end {
                     return Err(lost(stream, from));
@@ -119,7 +119,7 @@ impl<S: EventRead> Events<S> {
                     false => Ok(Read::End),
                 };
             }
-            // No event here and one further on: a purge deleted these.
+            // No event here and one further on: a delete removed these.
             (at, span) = (to, PAGE);
         }
     }
@@ -140,7 +140,7 @@ fn missing(stream: &StreamKey, sequence: u64) -> Cause {
 }
 
 /// `pages` of a stream, from `start` on, as far as each follows the one before
-/// it. A purge deletes events and leaves a gap below its tombstone; any other
+/// it. A delete removes events and leaves a gap below its tombstone; any other
 /// gap is an event lost.
 fn run_from(start: u64, pages: Vec<EventPage>) -> impl Iterator<Item = EventPage> {
     let mut expected = start;

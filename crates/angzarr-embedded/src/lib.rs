@@ -317,10 +317,10 @@ pub use settings::{Settings, DEFAULT_SUSPEND_AFTER};
 pub use snapshot_policy::SnapshotPolicy;
 pub use state_cache::StateCache;
 pub use store::{
-    Append, ChangeToken, CommitNotify, CommitWait, DeadLetterStore, EventStore, FailedEvent, Head,
-    Letter, LetterFailure, LetterId, ListStreams, Mark, PositionKey, PositionStore, Processed,
-    Purge, ReadStore, ReadUnit, ReadUntilTime, Slice, SnapshotStore, Store, StoreError, StreamRef,
-    Suspension, Watch, Why, Write, Written,
+    Append, ChangeToken, CommitNotify, CommitWait, DeadLetterStore, Delete, EventStore,
+    FailedEvent, Head, Letter, LetterFailure, LetterId, ListStreams, Mark, PositionKey,
+    PositionStore, Processed, ReadStore, ReadUnit, ReadUntilTime, Slice, SnapshotStore, Store,
+    StoreError, StreamRef, Suspension, Watch, Why, Write, Written,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use stream::execute::Executed;
@@ -584,7 +584,7 @@ fn replay_samples() -> Vec<ReplayError> {
 
 /// The store's errors, angzarr-ports': forwarded under their own codes,
 /// every one a step's reads and write, an open migrating the store, or a
-/// purge where it is not enabled can meet.
+/// delete where it is not enabled can meet.
 fn store_samples() -> Vec<StoreError> {
     use angzarr_ports::Cause;
     vec![
@@ -637,7 +637,7 @@ fn store_samples() -> Vec<StoreError> {
         StoreError::BackupExists {
             target: "/p/state.db.pre-4-20261031T120000.000Z".to_string(),
         },
-        StoreError::PurgeNotEnabled,
+        StoreError::DeleteNotEnabled,
         // A write's failure, then its rollback's.
         StoreError::Conflict {
             stream: Box::new(sample_stream()),
