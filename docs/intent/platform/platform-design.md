@@ -106,7 +106,7 @@ A start waits for no component and no store server: it tries on, and alerts if t
 **A stop** has the time that the platform gives.
 1. The application says that it is not ready, takes no new call from outside (its sender is told that the component has stopped, and to send the same again), ends its subscriptions and says so. A program with a scheduler stops its clock before.
 2. It answers the calls that it has, and lets the bus finish what it can. What its components send each other still goes through, and it answers for sensitive values until its end, since a target may need them for a message just sent.
-3. When the time is up it cuts off what still runs, but for a write that has begun, and ends its children. A caller who was cut off sends his command again under the same id.
+3. When the time is up it cuts off what still runs, and ends its children. That leaves what a crash leaves: a write that the store has not answered may have been recorded. A caller who was cut off sends his command again under the same id.
 
 ## Transports
 A transport connects, carries, and writes and reads bytes. The bus decides everything else.

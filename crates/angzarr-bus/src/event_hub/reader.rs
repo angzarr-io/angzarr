@@ -315,8 +315,7 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
                 Some(first) if missing => most.min(first - position),
                 _ => most,
             };
-            let goes_to = |end| self.goes_to(stream, task, end);
-            let read = self.events.book(stream, position, span, goes_to);
+            let read = self.events.book(stream, position, span, task.told);
             let mut missed = std::mem::take(&mut book.missed);
             match missed.reading(read).await? {
                 Read::Book(read, end) => (book, seen) = (Pages { missed, ..read }, end),
@@ -331,16 +330,6 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
         }
         let seen = seen.max(book.next);
         Ok(Read::Book(book, seen))
-    }
-
-    /// How far `stream` goes, which the store has to `end`: as far as the `task` was
-    /// told, unless that was of a save that never landed. Who asks for an event is not
-    /// told that it is handled for that ([`Roots::goes_to`]).
-    fn goes_to(&self, stream: &StreamKey, task: &Task, end: u64) -> u64 {
-        match &task.asked {
-            Some(asked) if asked.head > end => task.told,
-            _ => locked(&self.mail).goes_to(stream, task.told, end),
-        }
     }
 
     /// Give the handler `pages`, from its position on, of a stream `seen` to go

@@ -65,7 +65,7 @@ Everything else on this page is one of four questions about this loop: what sets
 is given, what happens when step 4 or 5 fails, and what is left when the process stops.
 
 ### What sets it going
-A commit in the same process, a gRPC message from the process that has the store, or a message from a broker, each with its
+What a save in the same process answers (*The outbox*), a gRPC message from the process that has the store, or a message from a broker, each with its
 events; an operator's replay or backfill; or, at the program's start, an entry in the outbox. None is
 trusted to say where the handler stands; the position does. So an event that comes twice, late or out of order does no
 harm.
@@ -137,12 +137,9 @@ raises an alert too: the one that compensates a refusal (Handlers), since what w
 alerted, with the stream and the event's place in it, there is no dead letter, and the stream waits until the store is repaired. Then it goes on
 by itself, but the application reports the damage until it is restarted (Store).
 
-An event that the bus was told of and that the store does not show, with nothing after it, proves no loss. The save may have failed after its
-caller left, or a copy of the store may be behind. The stream waits and is tried again, with no dead
+An event that the bus was told of and that the store does not show, with nothing after it, proves no loss: a copy of the store may be behind. The stream waits and is tried again, with no dead
 letter, and is reported as any stream that is held; the store is not reported as damaged. So a loss at the very end of a stream is not
-told from this. The waiting ends with the stream's next save, once the pause that is running then is over. If the store now ends
-within what the failed save was to write, that save failed: the store knows what it holds, and the bus is told of a save only once it
-has ended. The handler has then handled all there is, and nothing is tried again.
+told from this.
 
 **Messages sent directly.** The messages of one answer have no order among them. If one fails, the others are sent all the same, and
 only that one is tried again. Only a delete goes last, once the others are answered. If a message still fails, the
@@ -333,7 +330,9 @@ flowchart LR
 2. **Sweep.** Each hearer is given what waits for it, lowest first. Events just saved are still in memory; only older ones are read.
 3. **The entry goes** when its hearer has the event.
 
-A start does the same from step 2, for every stream on which something waits. There is no other way, and no hearer looks at what another has done. So nothing is locked, and one that
+**If nobody knows the outcome** of a save or a delete, because the store failed or fell silent meanwhile, each handler here that follows the stream looks at that stream alone `[proposed]`. First it waits until the store has ended that save, however long that takes, with the usual retries. So nothing that landed is passed over. If the program stops before, the start has it.
+
+A start does the same from step 2, for every stream on which something waits. There is no other way for an event to its hearer beside the store, unless somebody asks for it (a caller who waits, a replay, a backfill). No hearer looks at what another has done. So nothing is locked, and one that
 is slow or suspended keeps no other's entries.
 
 **Which entries go:**
@@ -373,6 +372,8 @@ so no start tells a handler of the other. Several copies need a store server
 *(planned)*. A SQLite file has one copy at a time `[proposed]`: a second one that starts takes up what the first is at work on, and though only one of them saves it, a reactor may act twice.
 
 **The limits:**
+- **A host with the bare kernel that drops a call** while its save or delete is in hand wakes nobody: what landed goes to its handlers with the stream's next event, or at the next start `[proposed]`. Angzarr's own host (`angzarr-embedded-host`) finishes the save when its caller leaves.
+- **An import, or a write by another program**, wakes nobody either.
 - **A delete, with several copies.** Another copy that has just read an event may still send it to the broker, after the delete. Handlers pass over it, but the broker has had the deleted content.
 - **A handler that is taken out** gets no new entries. Its old ones stay until their stream is deleted, and nobody reads them. If it comes back under its name, a start goes on with them.
 - **A new handler** has no entries for what was recorded before it. An old stream reaches it with its next event, or when an operator has it backfilled. The same holds for what an older copy
@@ -394,7 +395,7 @@ every failed one raises an alert.
 | | The in-process bus | A broker: NATS, RabbitMQ *(planned)* |
 |---|---|---|
 | Who uses it | A handler beside the store; or one of another program, over a gRPC connection *(planned)* | Handlers of other programs |
-| How a handler hears | Each commit hands over its events; over gRPC, the store's owner passes them on | A durable consumer for each handler (a [durable subscriber](../../prior-art.md#durable-subscriber)), named by the platform, and shared by the handler's copies |
+| How a handler hears | What a save answers names its events, which are still in memory; over gRPC, the store's owner passes them on | A durable consumer for each handler (a [durable subscriber](../../prior-art.md#durable-subscriber)), named by the platform, and shared by the handler's copies |
 | Who keeps events while a handler is busy | The bus, in memory, up to a limit | The broker |
 | Events a handler missed while away | Beside the store: given at the program's next start, or the stream's next event. In another program: given at the stream's next event, or at a backfill | Brought again, unless they are past the age or amount that the platform lets the broker keep |
 

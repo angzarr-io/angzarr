@@ -232,3 +232,9 @@ async fn times(path: &Path) -> Vec<Option<i64>> {
     conn.close().await.unwrap();
     times
 }
+
+/// A hub told of what this store's saves answer.
+mod saves {
+    use super::*;
+    angzarr_bus::bus_contract!(saves, #[tokio::test], open(&database()).await.unwrap());
+}

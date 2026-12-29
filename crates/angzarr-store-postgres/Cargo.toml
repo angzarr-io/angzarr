@@ -38,6 +38,8 @@ sqlx-core = { version = "=0.9.1", default-features = false }
 
 [dev-dependencies]
 angzarr-ports = { path = "../angzarr-ports", features = ["contract"] }
+# Its suite of a hub told of what this store's saves answer (`contract`, section `saves`).
+angzarr-bus = { path = "../angzarr-bus", features = ["contract"] }
 # The catalog test checks the en-US catalog against the errors.
 coded-diagnostic.workspace = true
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }

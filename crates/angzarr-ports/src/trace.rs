@@ -365,6 +365,7 @@ mod otel {
     }
 }
 
-#[cfg(test)]
+// Not in the browser build: the tests' SDK is not there (Cargo.toml).
+#[cfg(all(test, not(target_arch = "wasm32")))]
 #[path = "trace.test.rs"]
 mod tests;

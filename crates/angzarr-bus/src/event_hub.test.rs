@@ -257,8 +257,8 @@ fn a_long_hole_is_damage_too() {
     assert!(world.ledger.books().is_empty());
 }
 
-/// Why (C-1192): the hub can be told of an event that never landed, by a commit
-/// that failed once its caller had left, or of one that a copy does not have yet.
+/// Why (C-1192): the hub can be told of an event that never landed, or of one that a copy does not
+/// have yet.
 /// Nothing later is there, so nothing says that it was lost: the store cannot tell
 /// for now. The stream waits, and goes on once the event is there.
 #[test]

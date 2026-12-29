@@ -7,7 +7,6 @@ use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 
 use angzarr_bus::component::{start, Answered, Asked, Behind, Limits, Outcome, Running, Step};
-use angzarr_ports::CommitSignal;
 use angzarr_proto::v1::{EventBook, Uuid};
 
 use super::*;
@@ -107,7 +106,6 @@ fn started<Svc: Called + Send + Sync + ?Sized + 'static>(
     start(
         "player",
         Arc::new(lanes),
-        CommitSignal::new().follow(),
         Limits {
             instances: NonZeroUsize::MIN,
             waiting: 4,

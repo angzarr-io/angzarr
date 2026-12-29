@@ -18,3 +18,4 @@ mod migrations;
 mod outbox;
 mod races;
 mod server;
+mod silence;

@@ -59,6 +59,8 @@ os.workspace = true
 [dev-dependencies]
 angzarr-ports = { path = "../angzarr-ports", features = ["contract"] }
 angzarr-reads = { path = "../angzarr-reads" }
+# Its suite of a hub told of what this store's saves answer (`contract`, section `saves`).
+angzarr-bus = { path = "../angzarr-bus", features = ["contract"] }
 tokio = { version = "1", features = ["macros", "rt", "rt-multi-thread", "sync", "time"] }
 # A test's database file in a directory of its own (`test_database.test.rs`),
 # removed when its guard drops.

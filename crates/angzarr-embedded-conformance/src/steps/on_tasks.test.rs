@@ -1,16 +1,16 @@
 //! Handlers that go on running while a step waits, stops them or starts them
 //! again: the App over a store in memory, which counts what is read of its
-//! streams and tells its handlers of a commit only as the scenario has it.
+//! streams for a handler.
 
 use angzarr_embedded::SignedDuration;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Duration;
 
-use angzarr_embedded::angzarr_ports::{Backoff, CommitSignal, Timestamp, Touched};
+use angzarr_embedded::angzarr_ports::{Backoff, Timestamp};
 use angzarr_embedded::angzarr_router::error::CodedError;
-use angzarr_embedded::v1::{event_page, CommandBook, Cover, EventPage};
-use angzarr_embedded::OnRetryable;
+use angzarr_embedded::v1::{CommandBook, Cover, EventPage};
+use angzarr_embedded::{Input, OnRetryable};
 use angzarr_embedded_host::report::Report;
 use angzarr_embedded_host::{App, TokioSpawn};
 use angzarr_proto_transport_distributed::v1::catch_up_request::Scope;
@@ -55,8 +55,6 @@ struct Running {
     app: Arc<App<Arc<Yielding>>>,
     clock: Arc<ManualClock>,
     store: Arc<Yielding>,
-    /// What tells the handlers of a commit, where the store's own does not.
-    told: Option<CommitSignal>,
 }
 
 impl Drop for OnTasks {
@@ -66,15 +64,6 @@ impl Drop for OnTasks {
             hold.let_go();
         }
     }
-}
-
-/// Who tells the handlers of what is committed.
-#[derive(Clone, Copy, PartialEq)]
-enum Told {
-    /// The store, as an application's does.
-    ByCommits,
-    /// The scenario's steps alone ([`arrives`]).
-    BySteps,
 }
 
 /// The bytes of events that wait for one handler in memory, as angzarr-bus's
@@ -91,12 +80,16 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         r#"^the (projector|policy|reactor) "(\w+)" of aggregate "order" has handled the events of order "([\w-]+)" up to sequence (\d+)$"#,
         |w, c| {
             follows(w, c.text(0), c.text(1));
-            let next = c.arg::<u64>(3) + 1;
+            let last = c.arg::<u64>(3);
             let order = w.cover("order", c.text(2));
-            w.write(&order, &vec!["Happened"; next as usize]);
-            mark(w, c.text(1), c.text(2), next);
+            w.write(&order, &vec!["Happened"; last as usize]);
+            mark(w, c.text(1), c.text(2), last);
             w.apps.on_tasks.stream = Some(order);
-            starts(w, Told::BySteps);
+            starts(w);
+            arrives(w, last);
+            quiet(w);
+            assert_eq!(given_since(w), [last]);
+            forgets(w);
             done()
         },
     ),
@@ -112,7 +105,13 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                 w.write(&order, &["Happened", "Happened"]);
                 arrives(w, 7);
             }
-            "the event at sequence 4 arrives once more" => arrives(w, 4),
+            // Whoever had it saved asks again, not having had the answer.
+            "the event at sequence 4 arrives once more" => {
+                let Some((Input::Command(again), _)) = w.handled.last() else {
+                    panic!("its command");
+                };
+                handles(w, again.clone());
+            }
             other => panic!("no such arrival: {other}"),
         }
         quiet(w);
@@ -166,7 +165,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             w.holds_for("event bus", "the in-process bus");
             follows(w, "projector", c.text(0));
             w.apps.on_tasks.stream = Some(w.cover("order", c.text(1)));
-            starts(w, Told::BySteps);
+            starts(w);
             hangs(w);
             arrives(w, 0);
             the_hold(w).blocks(1);
@@ -178,9 +177,11 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         |w, _| {
             for sequence in 1..=OTHERS {
                 let order = the_stream(w);
-                let page = large(w, &order);
-                w.append_pages(&order, &[page]);
-                arrives(w, sequence);
+                assert_eq!(w.pages(&order).len() as u64, sequence);
+                let mut large = w.command(&order, "RecordHappened");
+                let page = large.page.as_mut().expect("its page");
+                page.payload.as_mut().expect("it").value = vec![0; LARGE].into();
+                handles(w, large);
             }
             are_taken(w);
             done()
@@ -255,7 +256,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             return done();
         }
         locked(&w.projectors[&name].books).clear();
-        starts(w, Told::ByCommits);
+        starts(w);
         quiet(w);
         done()
     }),
@@ -310,7 +311,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     when(
         r#"^the coordinator starts again, and (?:the operator asks for "(\w+)" to be caught up on it|the event at sequence \d+ of it is committed here)$"#,
         |w, c| {
-            starts(w, Told::ByCommits);
+            starts(w);
             quiet(w);
             assert_eq!(
                 given_since(w),
@@ -371,7 +372,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     when(r"^the coordinator crashes and restarts$", |w, _| {
         crash(w);
         forgets(w);
-        starts(w, Told::ByCommits);
+        starts(w);
         quiet(w);
         done()
     }),
@@ -431,7 +432,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     when(r"^a corrected release is started$", |w, _| {
-        starts(w, Told::ByCommits);
+        starts(w);
         quiet(w);
         done()
     }),
@@ -556,17 +557,17 @@ pub(crate) fn fails_with(w: &mut Coordinator, name: &str, why: Option<CodedError
 }
 
 /// The App started on the world's components and what its store holds.
-fn starts(w: &mut Coordinator, told: Told) {
+fn starts(w: &mut Coordinator) {
     for event in EVENTS.iter().chain(&["Happened"]) {
         w.business("order").sent(&format!("Record{event}"));
     }
-    starts_as_it_is(w, told);
+    starts_as_it_is(w);
 }
 
 /// [`starts`], told by its store, with every handler that the scenario has.
 pub(crate) fn starts_by_commits(w: &mut Coordinator) {
     w.caught.inline = true;
-    starts(w, Told::ByCommits);
+    starts(w);
 }
 
 /// The program started again on what its store holds, on whichever application the
@@ -579,7 +580,7 @@ pub(crate) fn starts_again(w: &mut Coordinator) {
         return;
     }
     w.caught.inline = true;
-    starts_as_it_is(w, Told::ByCommits);
+    starts_as_it_is(w);
     quiet(w);
     crash(w);
 }
@@ -608,12 +609,19 @@ pub(crate) fn store(w: &Coordinator) -> &Yielding {
     &w.apps.on_tasks.running().store
 }
 
-fn starts_as_it_is(w: &mut Coordinator, told: Told) {
+/// The same, one sleep of which never ends: so a step that moves it for a sleep that
+/// ends at that moment waits for no other.
+pub(crate) fn clock_never_at_rest(w: &Coordinator) -> Arc<ManualClock> {
+    let (clock, sleeps) = (clock(w), clock(w));
+    let runtime = &w.apps.on_tasks.running().runtime;
+    let sleep = async move { angzarr_embedded::Time::sleep(&*sleeps, Duration::MAX).await };
+    drop(runtime.spawn(sleep));
+    clock
+}
+
+fn starts_as_it_is(w: &mut Coordinator) {
     w.begin();
-    let told = (told == Told::BySteps).then(CommitSignal::new);
-    let mut store = Yielding::over(&w.store);
-    store.told.clone_from(&told);
-    let store = Arc::new(store);
+    let store = Arc::new(Yielding::over(&w.store));
     let runtime = runtime(4, Some(&w.listener()));
     // Its time stands, or a step moves it: no limit passes, and a try waits for
     // nothing.
@@ -648,7 +656,6 @@ fn starts_as_it_is(w: &mut Coordinator, told: Told) {
         app,
         clock,
         store,
-        told,
     });
 }
 
@@ -687,7 +694,7 @@ pub(crate) fn records(w: &mut Coordinator, order: &Cover, event: &str) {
 /// `book` sent to the App, and kept with its answer, whatever its handlers do.
 pub(crate) fn handles(w: &mut Coordinator, book: CommandBook) {
     if w.apps.on_tasks.running.is_none() {
-        starts(w, Told::ByCommits);
+        starts(w);
     }
     let app = Arc::clone(&w.apps.on_tasks.running().app);
     let called = app.handle(book.clone());
@@ -708,21 +715,12 @@ fn asks_to_catch_up(w: &Coordinator, name: &str) {
     });
 }
 
-/// The event at `sequence` of the stream arrives for its handlers, recorded now
-/// if it was not.
+/// The event at `sequence` of the stream, its next, is recorded and so arrives for its
+/// handlers: those before it that were recorded beside the App never did.
 fn arrives(w: &mut Coordinator, sequence: u64) {
     let stream = the_stream(w);
-    if w.pages(&stream).len() as u64 == sequence {
-        w.write(&stream, &["Happened"]);
-    }
-    let page = w.pages(&stream)[sequence as usize].clone();
-    tells(w, stream, page);
-}
-
-fn tells(w: &Coordinator, stream: Cover, page: EventPage) {
-    let told = w.apps.on_tasks.running().told.as_ref();
-    told.expect("the steps tell")
-        .wrote(&[Touched::wrote(stream, &[page])]);
+    assert_eq!(w.pages(&stream).len() as u64, sequence, "the next");
+    records(w, &stream, "Happened");
 }
 
 /// The handler hangs at every event, until it [`goes_on`].
@@ -757,22 +755,8 @@ fn arrives_while_busy(w: &mut Coordinator) {
 /// has taken in all that came before.
 fn are_taken(w: &mut Coordinator) {
     let other = w.cover("order", "order-of-another");
-    w.write(&other, &["Happened"]);
-    let page = w.pages(&other)[0].clone();
-    tells(w, other, page);
+    records(w, &other, "Happened");
     the_hold(w).blocks(2);
-}
-
-/// An event as large as [`LARGE`], next on `order`.
-fn large(w: &mut Coordinator, order: &Cover) -> EventPage {
-    let sequence = w.pages(order).len();
-    w.write(&w.cover("order", "order-of-a-pattern"), &["Happened"]);
-    let mut page = w.pages(&w.cover("order", "order-of-a-pattern"))[0].clone();
-    page.sequence = Some(angzarr_embedded::v1::Sequence::at(sequence as u64));
-    if let Some(event_page::Body::Event(event)) = &mut page.body {
-        event.value = vec![0; LARGE].into();
-    }
-    page
 }
 
 /// The sequences of the stream's events that the handler was given, in order,
@@ -808,7 +792,8 @@ pub(crate) fn forgets(w: &mut Coordinator) {
     }
 }
 
-/// The sequences of the stream's events that were read from the store, in order.
+/// The sequences of the stream's events that were read from the store for its handler,
+/// in order.
 fn read(w: &Coordinator) -> Vec<u64> {
     let stream = the_stream(w);
     let store = &w.apps.on_tasks.running().store;
@@ -852,7 +837,7 @@ fn ends_the_process_at(w: &mut Coordinator, event: Option<&str>) {
     projector.paced(Some(order.clone()), Pace::hangs());
     match event {
         Some(event) => records(w, &order, event),
-        None => starts(w, Told::ByCommits),
+        None => starts(w),
     }
     until("its logic is at an event", || {
         projector.in_hand.load(Ordering::SeqCst) == 1

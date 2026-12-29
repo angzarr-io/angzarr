@@ -2,7 +2,7 @@
 //! mark it leaves handed to a policy as each event is (C-1317), and what a
 //! client (C-1316) and a policy (C-1487) send to one after that.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use angzarr_embedded::angzarr_ports::tombstone;
 use angzarr_embedded::angzarr_router::page_event;
@@ -11,12 +11,12 @@ use angzarr_embedded::v1::{CommandBook, Cover, EventBook};
 use angzarr_embedded::{log, type_name, CommandBookExt as _, Input};
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
-use crate::tests::business::Delivered;
+use crate::tests::business::{all_have_a_turn, Delivered};
 use crate::tests::catch_up::started;
 use crate::tests::ended_streams::ends;
 use crate::tests::handler_deletes::delete_on;
 use crate::tests::policies::{arm_of, last_policy, of_its_rows_kind, reaction};
-use crate::tests::policy::{bare, locked, Reaction, Root};
+use crate::tests::policy::{bare, locked, Reaction, Root, Script};
 use crate::tests::processed::Projected;
 use crate::tests::projecting::event_names;
 use crate::tests::world::{root, sref, Coordinator};
@@ -200,10 +200,9 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     given(
         r#"^the (?:policy|reactor) "(\w+)" of aggregate "order" is reacting to an event of order "([\w-]+)" it was handed$"#,
         |w, c| {
-            let order = w.cover("order", c.text(1));
-            let script = w.policy(c.text(0), "order", "inventory");
+            assert_eq!(w.pages(&w.cover("order", c.text(1))), []);
+            w.policy(c.text(0), "order", "inventory");
             of_its_rows_kind(w);
-            locked(&script).meanwhile = Some((w.store.clone(), order));
             done()
         },
     ),
@@ -220,7 +219,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                 locked(&script).reactions.push(delete);
             }
             let order = w.cover("order", c.text(0));
-            answers_a_deleted(w, &order);
+            answers_a_deleted(w, &script, &order);
             done()
         },
     ),
@@ -289,14 +288,21 @@ pub(crate) async fn deletes(w: &mut Coordinator, stream: &Cover) {
     purged.expect("the stream is deleted");
 }
 
-/// `order` records what a policy is to answer, whose script has the order deleted
-/// before it does. The handlers run as an application's do: one hears of a commit
-/// while it is at work.
-fn answers_a_deleted(w: &mut Coordinator, order: &Cover) {
+/// `order` records what the policy of `script` is to answer, and is deleted before it
+/// does. The handlers run as an application's do: one hears of a commit while it is at
+/// work.
+fn answers_a_deleted(w: &mut Coordinator, script: &Mutex<Script>, order: &Cover) {
     let book = w.command(order, &format!("Record{REACTED}"));
     let (now, _) = w.next_sample();
     let kernel = w.kernel(&Arc::new(w.registry()));
     let store = Arc::new(FaultyStore::new(w.store.clone()));
+    let (deletes, held_by, order) = (kernel.kernel().clone(), store.clone(), order.clone());
+    let (at, request) = w.next_sample();
+    locked(script).meanwhile = Some(Box::pin(async move {
+        let purged = deletes.purge(&*held_by, sref(&order), 1, &request, at);
+        assert_eq!(purged.await.expect("the order is deleted"), 1);
+        all_have_a_turn().await;
+    }));
     let runtime = tokio::runtime::Builder::new_current_thread().build();
     runtime.expect("a runtime").block_on(async {
         let handlers = started(kernel.kernel(), &store);

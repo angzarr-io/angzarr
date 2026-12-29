@@ -11,6 +11,7 @@ use crate::toys::{at, command_id, cover, sref};
 use crate::v1::Cover;
 use crate::{StoreError, Suspension};
 use angzarr_bus::event_hub::{Handler, StreamKey};
+use angzarr_ports::faulty::Fault;
 use angzarr_ports::{Cause, Suspended};
 use angzarr_proto_transport_distributed::v1::CatchUpOutcome;
 use std::time::Duration;
@@ -286,5 +287,38 @@ async fn an_alert_ends_when_the_stream_is_found_with_nothing_left_to_handle() {
         handler.held(&order, None, &away, 100);
         handler.stands(&order, 2, waits);
         assert_eq!(released(&world), told, "waits: {waits}");
+    }
+}
+
+/// Why (BUS-AWAY-002): nobody knows whether a save landed whose answer was lost, so its
+/// handlers look, and people are alerted for as long as the store is away. That alert ends
+/// once, of the event that it named, whether the event is found or was never saved: on a
+/// stream that has none, no later event would end it.
+// @spec BUS-AWAY-002
+#[tokio::test(start_paused = true)]
+async fn an_alert_of_a_look_for_a_save_with_no_known_outcome_ends_once() {
+    for (before, lands) in [(0, true), (0, false), (1, true), (1, false)] {
+        let world = World::usual([to_its_stock()]);
+        let live = world.started().await;
+        if before == 1 {
+            world.records("order", 1, 9).await;
+        }
+        live.quiet().await;
+        let first = match lands {
+            true => Fault::LandsThenFails,
+            false => Fault::Unavailable,
+        };
+        let away = std::iter::repeat_n(Fault::Unavailable, 12);
+        world.store.fail(std::iter::once(first).chain(away));
+        let sent = world.sends(&cover("order", 1), 10).await;
+        // Its own second try finds what landed.
+        assert_eq!(sent.is_ok(), lands);
+        live.quiet().await;
+        tokio::time::sleep(HOUR).await;
+        assert!(world.alerts() > 0, "the store was away for long");
+        let told = world.reports.failed().pop().expect("it waited").sequence;
+        assert_eq!(told, Some(before));
+        assert_eq!(world.stands_at(1), before + u64::from(lands));
+        assert_eq!(released(&world), [before], "before {before}, lands {lands}");
     }
 }

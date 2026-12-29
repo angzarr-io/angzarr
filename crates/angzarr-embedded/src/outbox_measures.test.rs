@@ -9,8 +9,8 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use angzarr_ports::faulty::FaultyStore;
-use angzarr_ports::metrics::{OutboxWait, Recorder, Unmeasured};
+use angzarr_ports::faulty::{Fault, FaultyStore};
+use angzarr_ports::metrics::{OutboxWait, Recorder, Unmeasured, DISCARDED, SKIPPED};
 use angzarr_ports::BoxFuture;
 use tokio::sync::oneshot;
 
@@ -19,7 +19,7 @@ use crate::event_handlers::tests::busy;
 use crate::event_handlers::EventHandlers;
 use crate::testing::Logged;
 use crate::toys::prelude::*;
-use crate::toys::{registry, Named};
+use crate::toys::{registry, Account, Named};
 use angzarr_ports::memory::MemoryStore;
 
 /// A day, in seconds.
@@ -245,6 +245,44 @@ async fn a_read_that_fails_leaves_the_numbers_as_they_are() {
     assert_eq!(app.told().await, [waits(3, 7_199, (0, 0))]);
     settled().await;
     assert_eq!(app.recorder.waits(), [waits(4, 7_199, (0, 0))]);
+}
+
+/// Why (C-2483, C-2489): the answer to a save was lost, and the store is away when the
+/// handler looks for it. If the event is there it waits, though its sender was told nothing,
+/// and is told of once it is handled no more; if not, nothing ever waited. The looks are the
+/// handler's own, and no event came twice for them.
+// @spec MANAGE-MEASURE-003, MANAGE-MEASURE-004
+#[tokio::test(start_paused = true)]
+async fn a_save_with_no_known_outcome_is_measured_as_what_became_of_it() {
+    for lands in [true, false] {
+        let view = Scripted::default();
+        let app = Collected::projecting(&view);
+        let (store, handlers) = faulted(&app).await;
+        let first = match lands {
+            true => Fault::LandsThenFails,
+            false => Fault::Unavailable,
+        };
+        store.fail([first, Fault::Unavailable, Fault::Unavailable]);
+        let command = crate::toys::nth(1);
+        let handled = (app.world.kernel).handle::<Account, _>(&*store, command, crate::toys::at(1));
+        handled.await.expect_err("nobody knows");
+        let count = u64::from(lands);
+        assert_eq!(app.told().await, [waits(count, 7_199 * count, (0, 0))]);
+        settled().await;
+        handlers.quiet().await;
+        assert_eq!(view.handed().len() as u64, count);
+        assert_eq!(app.told().await, [waits(0, 0, (0, 0))]);
+        // Told again of what is handled: the save's own answer comes late, or a client
+        // sends the command again.
+        let again = crate::toys::nth(1);
+        let handled = (app.world.kernel).handle::<Account, _>(&*store, again, crate::toys::at(1));
+        handled.await.expect("handled");
+        handlers.quiet().await;
+        assert_eq!(view.handed(), [0]);
+        for outcome in [SKIPPED, DISCARDED] {
+            assert_eq!(app.recorder.came_twice(PROJECTOR, outcome), 0, "{outcome}");
+        }
+    }
 }
 
 /// How often the log says that the measures cannot be read, and for what each time.

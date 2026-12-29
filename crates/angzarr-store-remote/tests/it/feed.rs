@@ -23,8 +23,8 @@ use angzarr_bus::event_hub::{
 use angzarr_coordinator_grpc::Follow;
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::{
-    contract, tombstone, Backoff, BoxFuture, CommitSignal, EventRead, EventStore, Purge, Slice,
-    StoreError, StreamRef, Write,
+    contract, tombstone, Backoff, BoxFuture, EventRead, EventStore, Purge, Slice, StoreError,
+    StreamRef, Write,
 };
 use angzarr_proto::google::rpc::Code;
 use angzarr_proto::v1::{event_page, Cover, EventPage, Uuid};
@@ -206,7 +206,6 @@ impl Process {
             handler: Arc::clone(&runner),
             positions: positions_of(Arc::clone(own), RUNNER),
             events: Arc::new(Events::new(Arc::clone(&reads))),
-            commits: CommitSignal::new().follow(),
             instances: NonZeroUsize::new(2).expect("two"),
             retry: Backoff {
                 initial: TimeLimit::from(quick).into(),

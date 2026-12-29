@@ -29,9 +29,8 @@ impl<S: EventStore> Observed<S> {
     ///
     /// Runs until `stop` resolves, or the store is found lost, which only a
     /// restart mends; damage ends nothing, for the disk may fill and empty all the
-    /// same. A test write begun is awaited to its
-    /// end, a stop meanwhile or not, so none runs on in a store its host
-    /// then closes. One at a time for a store: its host runs it on a task
+    /// same. A stop drops a test write that has not ended: a store that is silent
+    /// may not end one for long. One at a time for a store: its host runs it on a task
     /// of its own, beside every handle on the store of the same
     /// [`WriteWatch`](crate::WriteWatch).
     pub async fn recover(&self, time: &dyn Time, backoff: Backoff, stop: impl Future<Output = ()>) {
@@ -47,7 +46,7 @@ impl<S: EventStore> Observed<S> {
                     medium.tested();
                     // Its outcome is this store's condition, seen as it
                     // was answered.
-                    let _ = self.probe().await;
+                    unless_stopped(self.probe(), stop.as_mut()).await;
                 }
             }
             // A host's timer may let its time pass at once.
@@ -62,6 +61,19 @@ async fn refuses(medium: &Medium, mut stop: Pin<&mut impl Future<Output = ()>>) 
     std::future::poll_fn(|cx| match stop.as_mut().poll(cx) {
         Poll::Ready(()) => Poll::Ready(false),
         Poll::Pending => medium.poll_refuses(cx),
+    })
+    .await
+}
+
+/// `test` made to its end, or dropped once `stop` resolves.
+async fn unless_stopped<T>(
+    test: impl Future<Output = T>,
+    mut stop: Pin<&mut impl Future<Output = ()>>,
+) {
+    let mut test = pin!(test);
+    std::future::poll_fn(|cx| match stop.as_mut().poll(cx) {
+        Poll::Ready(()) => Poll::Ready(()),
+        Poll::Pending => test.as_mut().poll(cx).map(drop),
     })
     .await
 }

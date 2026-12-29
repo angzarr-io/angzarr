@@ -6,25 +6,31 @@
 //!
 //! The clock is tokio's, stopped: it moves only when every task waits.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use angzarr_bus::Report;
 use angzarr_ports::contract::heard;
-use angzarr_ports::faulty::{At, FaultyStore};
-use angzarr_ports::{BoxFuture, EventStore as _, Hearer, StreamRef, Write};
+use angzarr_ports::faulty::{At, Fault, FaultyStore};
+use angzarr_ports::{BoxFuture, EventStore as _, Hearer, Spawn, StreamRef, Write};
 use angzarr_proto_transport_distributed::v1::{CatchUpBehind, CatchUpOutcome};
+use futures_util::FutureExt as _;
 use tokio::sync::{oneshot, Semaphore};
 
 use super::tests::busy;
+use super::{EventHandlers, OnTasks, INSTANCES};
 use crate::angzarr_router::cpb;
 use crate::angzarr_router::error::CodedError;
 use crate::angzarr_router::Deadline;
-use crate::event_handler::tests::{account, away, Books, Scripted, View, World, POLICY, PROJECTOR};
+use crate::event_handler::tests::{
+    account, away, Books, Scripted, Tasks, View, World, POLICY, PROJECTOR, RETRY,
+};
 use crate::testing::Logged;
 use crate::toys::prelude::*;
-use crate::toys::{cover, registry, Named};
+use crate::toys::{accepted, another_id, at, command, cover, registry, Account, AccountCmd, Named};
 use crate::v1::{Cover, EventPage, Sequence};
-use crate::OnRetryable;
+use crate::{CommandBookExt as _, OnRetryable, Payload as _};
 
 /// Time enough for whatever is not held up.
 const HOUR: Duration = Duration::from_secs(3600);
@@ -161,6 +167,14 @@ async fn left(world: &World, stream: &Cover, count: u64, hearers: &[&str]) {
         .write(heard(write, &hearers))
         .await
         .expect("saved");
+}
+
+/// One further event on `stream`, by a client's command.
+async fn one_more(world: &World, stream: &Cover) {
+    let deposit = AccountCmd::Deposit(1).into_any();
+    let book = command(stream.clone(), deposit).with_id(another_id());
+    let handled = (world.kernel).handle::<Account, _>(&*world.store, book, at(1));
+    accepted(handled.await.expect("handled"));
 }
 
 /// What waits for `name` on `stream`.
@@ -528,7 +542,7 @@ async fn a_new_event_on_a_stream_that_waited_itself_waits_no_longer() {
         let has_begun = |one: &Cover| begun.iter().any(|(stream, _)| stream == one);
         let one = of_it.iter().rev().find(|one| !has_begun(one));
         let one = one.expect("one with no turn yet");
-        left(&world, one, 1, &[PROJECTOR]).await;
+        one_more(&world, one).await;
         tokio::time::sleep(Duration::from_millis(1)).await;
         summary.goes_on();
         handlers.quiet().await;
@@ -564,7 +578,7 @@ async fn each_event_before_a_new_one_on_its_stream_waits_behind_no_more_than_256
     }
     let handlers = world.running().await;
     tokio::time::sleep(Duration::from_millis(1)).await;
-    left(&world, one, 1, &[PROJECTOR]).await;
+    one_more(&world, one).await;
     tokio::time::sleep(Duration::from_millis(1)).await;
     summary.goes_on();
     handlers.quiet().await;
@@ -596,7 +610,7 @@ async fn a_new_event_waits_for_no_hanging_call_of_another_stream() {
     let one = first.iter().rev().find(|one| hangs.of(one).is_empty());
     let one = one.expect("one with no turn yet");
     assert!(!begun.is_empty(), "a call hangs");
-    left(&world, one, 1, &[PROJECTOR]).await;
+    one_more(&world, one).await;
     tokio::time::sleep(Duration::from_millis(1)).await;
     hangs.goes_on();
     // Far short of the limit that a projector is held to.
@@ -624,7 +638,7 @@ async fn streams_that_stay_busy_give_up_their_place_in_the_start() {
         tokio::time::sleep(Duration::from_millis(1)).await;
         let handed = summary.handed();
         for (stream, _) in &handed[done..] {
-            left(&world, stream, 1, &[PROJECTOR]).await;
+            one_more(&world, stream).await;
         }
         done = handed.len();
     }
@@ -699,6 +713,176 @@ async fn streams_that_fail_make_room_for_those_behind_them() {
     handlers.quiet().await;
     assert_eq!(view.handed().len(), AHEAD + 10);
     assert_eq!(world.letters().len(), AHEAD);
+}
+
+// ----------------------------------------------------- what a save answers
+
+/// Ruling 737. Why: what goes to a handler is what a save answers, and nothing beside it.
+/// The event comes with the answer, so a store that every handler asked for every event
+/// would be swamped for nothing.
+#[tokio::test(start_paused = true)]
+async fn a_save_wakes_the_handler_and_brings_its_event() {
+    let view = Scripted::default();
+    let world = World::projecting(&view);
+    let store = Arc::new(FaultyStore::new(Arc::clone(&world.store)));
+    let handlers = world.running_over(&store).await;
+    handlers.quiet().await;
+    let handled = (world.kernel).handle::<Account, _>(&*store, crate::toys::nth(1), at(1));
+    accepted(handled.await.expect("handled"));
+    store.before(At::Read, |_| {});
+    handlers.quiet().await;
+    assert_eq!(view.handed(), [0]);
+    assert!(!store.ran(At::Read), "the event was at hand");
+}
+
+/// Why: a save, or a delete, may have landed though its answer was lost, and its retry
+/// saves nothing. A handler that nobody woke would stand still in a program that runs,
+/// until that stream's next event. It looks for itself, once the store answers again,
+/// at that stream alone.
+#[tokio::test(start_paused = true)]
+async fn a_save_or_delete_that_nobody_knows_the_outcome_of_has_its_handlers_look() {
+    for (lands, deletes) in [(true, false), (false, false), (true, true)] {
+        let view = Scripted::default();
+        let world = World::projecting(&view);
+        let store = Arc::new(FaultyStore::new(Arc::clone(&world.store)));
+        let handlers = world.running_over(&store).await;
+        handlers.quiet().await;
+        // Nobody told of this one, which came after the start.
+        left(&world, &cover("account", 2), 1, &[PROJECTOR]).await;
+        if deletes {
+            world.commit(1).await;
+        }
+        handlers.quiet().await;
+        let before = view.handed().len();
+
+        // The store is still away as they look for the first time.
+        let (away, meets) = (
+            Arc::clone(&store),
+            if deletes { At::Purge } else { At::Write },
+        );
+        store.before(meets, move |_| {
+            away.fail([match lands {
+                true => Fault::LandsThenFails,
+                false => Fault::Unavailable,
+            }]);
+            away.fail_read(1);
+        });
+        if deletes {
+            let (stream, request) = (account(), another_id());
+            let stream = crate::toys::sref(&stream);
+            let purged = (world.kernel).purge(&*store, stream, 1, &request, at(1));
+            purged.await.expect_err("nobody knows");
+        } else {
+            let first = crate::toys::nth(1);
+            let handled = (world.kernel).handle::<Account, _>(&*store, first, at(1));
+            handled.await.expect_err("nobody knows");
+        }
+        handlers.quiet().await;
+        assert_eq!(view.handed().len() - before, usize::from(lands));
+        let left = waits_for(&world, PROJECTOR, &account()).await;
+        assert!(left.is_empty(), "{left:?}");
+        assert_eq!(
+            waits_for(&world, PROJECTOR, &cover("account", 2)).await,
+            [0]
+        );
+    }
+}
+
+/// Why: a save can still be under way in the database when its caller was told that nobody
+/// knows. A handler that looks before it has ended finds nothing, and nobody wakes it
+/// again. Here the database is still at it for the handler's first two tries.
+#[tokio::test(start_paused = true)]
+async fn a_save_that_lands_after_its_caller_gave_it_up_reaches_its_handler() {
+    let view = Scripted::default();
+    let world = Arc::new(World::projecting(&view));
+    let store = Arc::new(FaultyStore::new(Arc::clone(&world.store)));
+    let handlers = world.running_over(&store).await;
+    handlers.quiet().await;
+    // The save's own, and two that wait for it for too long.
+    store.fail([Fault::Unavailable, Fault::Unavailable, Fault::Unavailable]);
+    let event = an_event().await;
+    store.before_nth(At::Write, 4, move |inner| {
+        let (stream, pages, hearers) = (account(), [event], [hearer(PROJECTOR)]);
+        let at = crate::toys::sref(&stream);
+        let write = Write::append("account", at, 0, &pages);
+        let landed = inner.write(heard(write, &hearers));
+        crate::testing::block_on_ready(landed).expect("it lands");
+    });
+    let first = crate::toys::nth(1);
+    let handled = (world.kernel).handle::<Account, _>(&*store, first, at(1));
+    handled.await.expect_err("nobody knows");
+    handlers.quiet().await;
+    assert_eq!(view.handed(), [0]);
+    assert_eq!(store.attempts(), 5, "none more, but its position's");
+}
+
+/// Runs a handler's last task, the one that asks the store what waits for it, at once,
+/// and has a client's event saved right after that.
+struct Quick<'w> {
+    world: &'w World,
+    given: AtomicUsize,
+}
+
+impl Spawn for Quick<'_> {
+    fn spawn(&self, mut task: BoxFuture<'static, ()>) {
+        // The instances and the dispatcher come before it.
+        if self.given.fetch_add(1, Ordering::SeqCst) != INSTANCES.get() + 1 {
+            return Tasks.spawn(task);
+        }
+        assert!(task.as_mut().now_or_never().is_some(), "nothing waits");
+        let saved = self.world.commit(1);
+        saved.now_or_never().expect("a store in memory");
+    }
+}
+
+/// Why: other threads save while a handler starts. An event that is saved after the
+/// handler has asked what waits for it, and before a save can find it, would wake nobody.
+#[tokio::test(start_paused = true)]
+async fn an_event_saved_while_its_handler_starts_is_handed_to_it() {
+    let view = Scripted::default();
+    let world = World::projecting(&view);
+    let handlers = {
+        let quick = Quick {
+            world: &world,
+            given: AtomicUsize::new(0),
+        };
+        let on = OnTasks {
+            spawn: &quick,
+            retry: RETRY,
+            conditions: &world.unwritable,
+            told: Arc::new(|_: &Report<'_>| {}),
+        };
+        EventHandlers::start(&world.kernel, &world.store, &on)
+    };
+    handlers.quiet().await;
+    assert_eq!(view.handed(), [0]);
+}
+
+/// Ruling 737. Why: an event may be saved here by nobody who runs these handlers, another
+/// program or an import. Nobody then wakes them, and the event must still reach them,
+/// once and before the next: with that one, or at the next start.
+#[tokio::test(start_paused = true)]
+async fn an_event_saved_beside_the_kernel_comes_with_the_next_or_at_a_start() {
+    for starts_again in [false, true] {
+        let view = Scripted::default();
+        let world = World::projecting(&view);
+        let handlers = world.running().await;
+        handlers.quiet().await;
+        left(&world, &account(), 1, &[PROJECTOR]).await;
+        handlers.quiet().await;
+        assert!(view.handed().is_empty(), "nobody is woken");
+
+        if starts_again {
+            handlers.shutdown(Duration::ZERO).await;
+            let handlers = world.running().await;
+            handlers.quiet().await;
+            assert_eq!(view.handed(), [0]);
+            continue;
+        }
+        one_more(&world, &account()).await;
+        handlers.quiet().await;
+        assert_eq!(view.handed(), [0, 1]);
+    }
 }
 
 // ----------------------------------------------------- a store that is away

@@ -35,8 +35,9 @@
 //!
 //! One event a call, whatever the handler declares.
 
+use std::collections::HashMap;
 use std::pin::pin;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use angzarr_bus::event_hub::{
     positions_of, Book, Called, Handled, Handler, Missed, Positions, StreamKey, Turned,
@@ -103,6 +104,8 @@ pub struct EventHandler<S> {
     conditions: Option<RuntimeConditions>,
     /// Its steps that wait for the store to take writes.
     waits: DiskWaits,
+    /// As of [`Self::unsure`].
+    unsure: Mutex<HashMap<Cover, Arc<()>>>,
     told: Option<Telling>,
     /// The delays between the attempts on an event that is given alone, and the time
     /// that they are waited out on.
@@ -150,6 +153,7 @@ impl<S: Store + Purge + DeadLetterStore + 'static> EventHandler<S> {
                 sources,
                 conditions: None,
                 waits: DiskWaits::default(),
+                unsure: Mutex::default(),
                 told: None,
                 alone: (
                     kernel.retryable().backoff,
@@ -203,6 +207,30 @@ impl<S: Store + Purge + DeadLetterStore + 'static> EventHandler<S> {
     /// Where it stands on each stream.
     pub fn positions(&self) -> Arc<dyn Positions> {
         Arc::clone(&self.positions)
+    }
+
+    /// Each stream with a save that may still be landing, and what tells one such save
+    /// from the next.
+    pub(crate) fn unsure(&self) -> MutexGuard<'_, HashMap<Cover, Arc<()>>> {
+        self.unsure.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Once a save that is in the store's hand on `stream` has ended, if one may be: a
+    /// write of nothing comes after it ([`Append`](angzarr_ports::Append)).
+    async fn ended(&self, stream: &StreamKey) -> Result<(), StoreError> {
+        let Some(met) = self.unsure().get(stream.cover()).cloned() else {
+            return Ok(());
+        };
+        let nothing = Write::append(self.name(), stream.at(), 0, &[]);
+        let ended = self.store.write(nothing).await.map(drop);
+        // The stream has events, or none.
+        ended.or_else(|error| match error.first() {
+            StoreError::Conflict { .. } => Ok(()),
+            _ => Err(error),
+        })?;
+        let left = |of: &Cover, one: &mut Arc<()>| of != stream.cover() || !Arc::ptr_eq(one, &met);
+        self.unsure().retain(left);
+        Ok(())
     }
 
     /// Resolves once nothing pauses the step on `stream`
@@ -667,6 +695,7 @@ impl<S: Store + Purge + DeadLetterStore + 'static> Handler for EventHandler<S> {
 
     fn paused<'a>(&'a self, stream: &'a StreamKey) -> BoxFuture<'a, Result<bool, StoreError>> {
         Box::pin(async move {
+            self.ended(stream).await?;
             let held = suspension::holds(&*self.store, self.name(), stream.at()).await?;
             self.kernel.measured_by().suspended(self.name(), held);
             Ok(held)

@@ -624,7 +624,7 @@ async fn a_write_dropped_after_any_poll_leaves_the_connection_clean() {
     }
 }
 
-fn is_transient(ended: &Result<angzarr_ports::Written, StoreError>) -> bool {
+fn is_transient<T>(ended: &Result<T, StoreError>) -> bool {
     let class = match ended {
         Err(StoreError::Unavailable { class, .. }) => Some(class),
         _ => None,
@@ -645,6 +645,7 @@ async fn a_writer_that_stops_holds_no_other_up() {
     let settings = Settings {
         idle_timeout: SignedDuration::from_millis(200),
         lock_timeout: SignedDuration::from_secs(60),
+        ..Settings::default()
     };
     let paused = database.open_with(1, settings).await;
     let mut holder = database.connect().await;
@@ -686,6 +687,47 @@ async fn a_writer_that_stops_holds_no_other_up() {
     assert!(is_transient(&cut_off), "{cut_off:?}");
     let read = paused.read(s, 0, None).await.expect("it serves on");
     assert_eq!(read.pages, [page(0, 2)]);
+}
+
+/// Why: a save whose answer was lost may still be landing. Who asks what became of it
+/// writes nothing to its stream first, which has to come after it: too early, it would
+/// find no event, and never ask again.
+#[tokio::test]
+async fn a_write_of_nothing_comes_after_the_write_in_hand_on_its_stream() {
+    let database = Database::new().await;
+    let settings = Settings {
+        lock_timeout: SignedDuration::from_millis(100),
+        ..Settings::default()
+    };
+    let (writes, asks) = (database.open().await, database.open_with(1, settings).await);
+    let mut holder = database.connect().await;
+    sqlx::raw_sql("BEGIN; LOCK TABLE events IN SHARE MODE")
+        .execute(&mut holder)
+        .await
+        .expect("held");
+    let (s, pages) = (stream(1), [page(0, 1)]);
+    let mut write = Box::pin(append(&writes, s, 0, &pages));
+    let nothing = || append(&asks, s, 0, &[]);
+    let locked = async {
+        // It lands nothing while the write in hand does not have the lock.
+        while !is_transient(&nothing().await) {}
+    };
+    let held = async {
+        tokio::select! {
+            ended = &mut write => panic!("it is held: {ended:?}"),
+            () = locked => {}
+        }
+    };
+    tokio::time::timeout(HANGS, held).await.expect("locked");
+    let read = asks.read(s, 0, None).await.expect("read");
+    assert_eq!(read.pages, [], "not landed yet");
+    sqlx::raw_sql("COMMIT")
+        .execute(&mut holder)
+        .await
+        .expect("let through");
+    assert_eq!(write.await, Ok(1));
+    let conflict = StoreError::conflict(s, 0, 1);
+    assert_eq!(nothing().await, Err(conflict));
 }
 
 /// A `COMMIT` that a proxy or a dying server answers for may have landed: the

@@ -249,7 +249,7 @@ impl Kernel {
     pub(crate) fn port<'s, S>(&'s self, store: &'s S) -> StorePort<'s, S> {
         StorePort::new(store, self.publishing())
             .cached(self.cache.as_ref())
-            .heard_by(OutboxHearers::of(&self.settings))
+            .heard_by(OutboxHearers::of(&self.settings), &self.memory)
             .traced(&**self.settings.traced_by())
     }
 

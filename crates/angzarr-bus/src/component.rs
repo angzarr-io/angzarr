@@ -10,9 +10,8 @@
 //! Two things reach a component:
 //!
 //! - **A notice**: a stream is to be looked at ([`Touched`]), because it was
-//!   written, from the [`Follower`] the component is started with, or for a
-//!   reason of its own (a broker's message, a person's request), through
-//!   [`Notices`]. If the component wants the stream ([`Step::wants`]), it waits
+//!   written or for a reason of its own (a broker's message, a person's request),
+//!   through [`Notices`]. If the component wants the stream ([`Step::wants`]), it waits
 //!   for nothing and is never refused: the component is told of the notice, with
 //!   the events it brought ([`Step::told`]), the notices of one stream merge
 //!   into one entry at the highest head, and the component's own [`Step::hand`]
@@ -99,9 +98,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use angzarr_ports::{
-    BoxFuture, Follower, MaybeSend, MaybeSync, SignedDuration, Spawn, Time, Touched,
-};
+use angzarr_ports::{BoxFuture, MaybeSend, MaybeSync, SignedDuration, Spawn, Time, Touched};
 use angzarr_proto::v1::Cover;
 use angzarr_proto::CodedError;
 use futures_channel::{mpsc, oneshot};
@@ -311,8 +308,7 @@ pub struct Limits {
 }
 
 /// Start the component `name` (its registered name, what a refusal names):
-/// its dispatcher and its instances handed to `spawn`, told of the streams
-/// `events` is told of, its holds and its calls' deadlines timed on `time`.
+/// its dispatcher and its instances handed to `spawn`, its holds and its calls' deadlines timed on `time`.
 ///
 /// `time` has to pass: on one whose sleeps end at once
 /// ([`Inert`](angzarr_ports::time::Inert)) every deadline has passed and
@@ -320,7 +316,6 @@ pub struct Limits {
 pub fn start<S: Step>(
     name: &str,
     step: Arc<S>,
-    events: Follower,
     limits: Limits,
     spawn: &dyn Spawn,
     time: Arc<dyn Time>,
@@ -342,7 +337,6 @@ pub fn start<S: Step>(
         component: name.to_string(),
         step,
         waiting: limits.waiting,
-        events,
         time: Arc::clone(&time),
         lost: Arc::clone(&lost),
     };

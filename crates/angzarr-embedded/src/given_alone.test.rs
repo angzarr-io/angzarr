@@ -15,7 +15,7 @@ use angzarr_ports::{tombstone, BoxFuture, CommitNotify, StoreError};
 use angzarr_proto::unreachable::{BROKEN_OFF, NOT_RUNNING};
 use tokio::sync::{mpsc, watch};
 
-use super::tests::{Clock, Heard, Tasks, World, PROJECTOR, RETRY};
+use super::tests::{told_by, Clock, Heard, Tasks, World, PROJECTOR, RETRY};
 use super::EventHandler;
 use crate::angzarr_router::cpb;
 use crate::angzarr_router::error::CodedError;
@@ -174,7 +174,7 @@ fn world(process: &Process, suspended: u32) -> World {
 }
 
 /// What the handler tells its host of, and its hub, which has ten streams at once.
-fn started(world: &World) -> (Heard, Hub<EventHandler<MemoryStore>>) {
+fn started(world: &World) -> (Heard, Arc<Hub<EventHandler<MemoryStore>>>) {
     let told = Heard::default();
     let heard = Arc::clone(&told);
     let handler = EventHandler::all(&world.kernel, &world.store).remove(0);
@@ -190,11 +190,11 @@ fn started(world: &World) -> (Heard, Hub<EventHandler<MemoryStore>>) {
         positions: handler.positions(),
         handler: Arc::new(handler),
         events: Arc::new(Events::new(Arc::clone(&world.store))),
-        commits: world.store.follow(),
         instances: NonZeroUsize::new(10).unwrap(),
         retry: RETRY,
     };
-    (told, start(PROJECTOR, parts, &Tasks, Arc::new(Clock)))
+    let hub = start(PROJECTOR, parts, &Tasks, Arc::new(Clock));
+    (told, told_by(hub, world.store.follow()))
 }
 
 /// The next event of account `n`.
@@ -405,7 +405,10 @@ async fn a_stop_does_not_wait_for_logic_that_is_away() {
     world.unwritable.set(stopping, "", None);
     // The few quick tries of the one whose turn it is take three seconds, and the
     // delay after them half a minute.
-    let stopped = tokio::time::timeout(Duration::from_secs(4), hub.stop());
+    let stopped = {
+        let hub = Arc::into_inner(hub).expect("nobody else has it");
+        tokio::time::timeout(Duration::from_secs(4), hub.stop())
+    };
     stopped.await.expect("it ends");
 }
 

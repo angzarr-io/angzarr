@@ -37,9 +37,18 @@ pub struct RuntimeMemory {
     listening: Mutex<Vec<Weak<Listening>>>,
 }
 
-/// Each stream, and its event that raised the last alert; none where the handler's
-/// position could not be read, so that nobody knows which it is.
-type Alerted = HashMap<Cover, Option<u64>>;
+/// Each stream, and the last alert of it.
+type Alerted = HashMap<Cover, Alert>;
+
+/// What an alert was raised for.
+#[derive(Clone, Copy)]
+struct Alert {
+    /// The event that waits; none where the handler's position could not be read, so that
+    /// nobody knows which it is.
+    sequence: Option<u64>,
+    /// The alert named it.
+    named: bool,
+}
 
 /// The tries counted of `stream`'s event at `sequence` at `handler`, or of a
 /// `message` that it led to.
@@ -196,7 +205,8 @@ impl RuntimeMemory {
     pub(crate) fn alerted(&self, handler: &str, stream: &Cover, sequence: Option<u64>) {
         let mut alerted = self.alerted.lock().unwrap_or_else(PoisonError::into_inner);
         let of_it = alerted.entry(handler.to_string()).or_default();
-        of_it.insert(stream.clone(), sequence);
+        let named = sequence.is_some();
+        of_it.insert(stream.clone(), Alert { sequence, named });
     }
 
     /// The event of `stream` that raised an alert and waits no more, now that `handler`
@@ -211,16 +221,23 @@ impl RuntimeMemory {
         let of_it = alerted.get_mut(handler)?;
         let at = of_it.get_mut(stream)?;
         let sequence = match *at {
-            Some(at) if next > at => Some(at),
+            Alert {
+                sequence: Some(at), ..
+            } if next > at => at,
             _ if waits => {
-                at.get_or_insert(next);
+                at.sequence.get_or_insert(next);
                 return None;
             }
+            // The event that it named was never saved.
+            Alert {
+                sequence: Some(at),
+                named: true,
+            } => at,
             // Which one it was nobody knows: the last that the handler has handled.
-            _ => next.checked_sub(1),
+            _ => next.saturating_sub(1),
         };
         of_it.remove(stream);
-        sequence
+        Some(sequence)
     }
 
     /// What waited on `stream` for `handler` is told of otherwise: a dead letter.

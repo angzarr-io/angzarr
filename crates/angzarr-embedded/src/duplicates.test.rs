@@ -8,7 +8,7 @@ use std::sync::Arc;
 use angzarr_bus::event_hub::{start, Answer, Brought, Events, Feed, Hub, Notice, Parts};
 use angzarr_ports::memory::MemoryStore;
 use angzarr_ports::metrics::{Recorder, DISCARDED, SKIPPED};
-use angzarr_ports::{CommitSignal, StoreError};
+use angzarr_ports::StoreError;
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
@@ -122,7 +122,6 @@ fn fed(world: &World) -> Fed {
         positions: handler.positions(),
         handler: Arc::new(handler),
         events: Arc::new(Events::new(Arc::clone(&world.store))),
-        commits: CommitSignal::new().follow(),
         instances: NonZeroUsize::MIN,
         retry: RETRY,
     };

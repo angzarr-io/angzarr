@@ -207,3 +207,9 @@ async fn times(database: &Database) -> Vec<Option<i64>> {
         .await
         .expect("read")
 }
+
+/// A hub told of what this store's saves answer.
+mod saves {
+    use crate::server::store;
+    angzarr_bus::bus_contract!(saves, #[tokio::test], store().await);
+}

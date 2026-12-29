@@ -13,7 +13,7 @@ use std::time::Duration;
 use angzarr_embedded::angzarr_bus::component::{
     start, Answered, Asked, Behind, Limits, Outcome, Running, Step,
 };
-use angzarr_embedded::angzarr_ports::{BoxFuture, CommitSignal, Time as _};
+use angzarr_embedded::angzarr_ports::{BoxFuture, Time as _};
 use angzarr_embedded::local::{Called, Local};
 use angzarr_embedded::v1::{AngzarrReason, CommandBook, Cover, EventBook, ReferenceBook};
 use angzarr_embedded::Any;
@@ -205,7 +205,6 @@ where
     start(
         COMPONENT,
         Arc::new(Lanes(time.clone(), service)),
-        CommitSignal::new().follow(),
         Limits {
             instances: NonZeroUsize::MIN,
             waiting: 4,

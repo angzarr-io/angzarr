@@ -86,6 +86,11 @@ pub trait Stores: Send + Sync {
     /// error. What it answers that call is told to nobody. An opening that a set
     /// goes on with apart from [`Stores::store`]'s future is the set's own to
     /// close.
+    ///
+    /// No handler is at work in a store by then, but a call that the stop cut off may
+    /// still be on its way out of one. A close waits for what that call has of the
+    /// store, and refuses what it asks for later, as `SqliteStore::close` does.
+    ///
     /// A store the host opened and handed over is the host's to close:
     /// by default nothing is closed. Not `close`: on an `Arc` of an adapter
     /// (one store), a trait method `close` in scope would be found before

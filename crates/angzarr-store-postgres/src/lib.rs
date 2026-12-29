@@ -44,6 +44,7 @@
 #![allow(clippy::result_large_err)]
 
 mod error;
+mod lent;
 mod migrations;
 mod schema;
 mod statements;
@@ -55,8 +56,8 @@ pub use migrations::PostgresSchema;
 /// this crate's, so the pool is the type the store takes.
 pub use sqlx;
 pub use store::{
-    PostgresConnections, PostgresDialect, PostgresRead, PostgresStore, Settings, IDLE_TIMEOUT,
-    LOCK_TIMEOUT,
+    PostgresConnections, PostgresDialect, PostgresRead, PostgresStore, Settings, ANSWER_TIMEOUT,
+    IDLE_TIMEOUT, LOCK_TIMEOUT,
 };
 
 /// This crate's en-US Fluent catalog, its name first: what a dependent
