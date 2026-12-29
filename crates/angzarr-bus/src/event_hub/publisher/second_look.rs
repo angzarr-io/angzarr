@@ -13,28 +13,41 @@
 //! one that is full, or refuses an event, is there, for the queue of one handler may be full alone.
 
 use std::collections::HashMap;
-use std::convert::Infallible;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
 
-use angzarr_ports::{EventStore, MaybeSend, StoreError, Time, Touched};
+use angzarr_ports::{BoxFuture, MaybeSend, StoreError, Time, Touched};
 use angzarr_proto::v1::Cover;
 use futures_channel::oneshot;
 
-use super::sweep::Sweeper;
 use crate::component::Notices;
-use crate::event_hub::opening::{until, Waits as _, STREAMS};
+use crate::event_hub::opening::{until, Waits, STREAMS};
 use crate::event_hub::StreamKey;
-use crate::{Publish, Stop};
+use crate::Stop;
 
 const EVERY: Duration = Duration::from_secs(10);
 
+/// One whose streams are looked at.
+pub(super) trait Looked: Waits {
+    /// What takes its events is away, so nothing is looked for.
+    fn is_away(&self) -> bool;
+
+    /// `stream` is in hand here, or is to be after a pause.
+    fn has(&self, stream: &StreamKey) -> bool;
+
+    /// The lowest event that waits on `stream`.
+    fn lowest<'a>(
+        &'a self,
+        stream: &'a StreamKey,
+    ) -> BoxFuture<'a, Result<Option<u64>, StoreError>>;
+}
+
 /// See the module.
-pub(super) struct SecondLook<B, S> {
-    pub(super) sweeper: Arc<Sweeper<B, S>>,
+pub(super) struct SecondLook<W, Req, Resp> {
+    pub(super) looked: Arc<W>,
     pub(super) time: Arc<dyn Time>,
-    pub(super) notices: Notices<Infallible, Infallible>,
+    pub(super) notices: Notices<Req, Resp>,
 }
 
 /// The lowest event that waited on each stream at the last look.
@@ -73,10 +86,11 @@ impl Place {
     }
 }
 
-impl<B, S> SecondLook<B, S>
+impl<W, Req, Resp> SecondLook<W, Req, Resp>
 where
-    B: Publish + 'static,
-    S: EventStore + 'static,
+    W: Looked,
+    Req: MaybeSend + 'static,
+    Resp: MaybeSend + 'static,
 {
     /// Its task, until `stop`. What is given beside it ends with it, and it has let go of
     /// the store by then.
@@ -107,7 +121,7 @@ where
             if self.time.steady() == before {
                 return;
             }
-            let away = self.sweeper.mail().is_away();
+            let away = self.looked.is_away();
             place = match away {
                 true => Place::default(),
                 false => self.look(place).await,
@@ -131,16 +145,16 @@ where
     /// What waits at `place`, and the last stream there, if more may follow.
     async fn page(&self, place: &Place) -> Result<(Seen, Option<StreamKey>), StoreError> {
         let mut now = Seen::new();
-        let page = self.sweeper.open(place.after.as_ref(), STREAMS).await?;
+        let page = self.looked.open(place.after.as_ref(), STREAMS).await?;
         let end = page.last().filter(|_| page.len() >= STREAMS);
         let end = end.map(|(last, _)| StreamKey::try_from(last)).transpose()?;
         let mut left: Vec<(f64, Cover, u64)> = Vec::new();
         for (stream, head) in page {
             let key = StreamKey::try_from(&stream)?;
-            if self.sweeper.mail().has(&key) {
+            if self.looked.has(&key) {
                 continue;
             }
-            let Some(lowest) = self.sweeper.waiting(&key, 0, 1).await?.first().copied() else {
+            let Some(lowest) = self.looked.lowest(&key).await? else {
                 continue;
             };
             if place.seen.get(&key) == Some(&lowest) {
