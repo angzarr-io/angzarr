@@ -368,7 +368,7 @@ impl<S: Store + Purge + DeadLetterStore + 'static> EventHandler<S> {
                 Err(ended) => ended,
                 Ok(false) => return Handled::Moved,
                 Ok(true) => {
-                    at.ended(trace_steps::HANDLED, None);
+                    at.handled();
                     let next = book.next();
                     let answer = match tombstone::is(page) {
                         true => Answered::Deleted,

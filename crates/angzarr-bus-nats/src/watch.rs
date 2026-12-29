@@ -1,17 +1,19 @@
 //! What becomes of a client's connection, told to the host's measures and log.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use angzarr_ports::metrics::Metrics;
 use async_nats::Event;
+use coded_diagnostic::Diagnostic as _;
+
+use crate::error::NatsError;
 
 /// `messaging.system.name`, as OpenTelemetry names NATS.
 const SYSTEM: &str = "nats";
 
 /// Watches the connection of one NATS client, which its host made: whether it stands
-/// (`angzarr.bus.connected`), how often one that stood was lost
-/// (`angzarr.bus.disconnects`), and, while the server stays away, an alert at each failed
-/// try past the few quick ones, under [`crate::CONNECTION`]. It asks the server nothing.
+/// (`angzarr.bus.connected`), and how often one that stood was lost
+/// (`angzarr.bus.disconnects`). It asks the server nothing.
 ///
 /// The client tells its events in the order they came to one callback, which the host sets:
 ///
@@ -29,18 +31,50 @@ const SYSTEM: &str = "nats";
 /// ```
 pub struct ConnectionWatch {
     metrics: Arc<dyn Metrics>,
+    seen: Mutex<Seen>,
+}
+
+#[derive(Default)]
+struct Seen {
+    /// Whether the connection stands.
+    stands: bool,
 }
 
 impl ConnectionWatch {
     /// One that tells `metrics`, of a client that has yet to connect: it stands not, which
     /// is no loss.
     pub fn new(metrics: Arc<dyn Metrics>) -> ConnectionWatch {
-        ConnectionWatch { metrics }
+        metrics.bus_connected(SYSTEM, false);
+        ConnectionWatch {
+            metrics,
+            seen: Mutex::default(),
+        }
     }
 
     /// What the client told its host's callback, in the order it came.
-    pub fn told(&self, _event: &Event) {
-        let _ = (&self.metrics, SYSTEM);
+    // @spec MANAGE-MEASURE-004
+    pub fn told(&self, event: &Event) {
+        let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+        match event {
+            Event::Connected => {
+                seen.stands = true;
+                self.metrics.bus_connected(SYSTEM, true);
+            }
+            Event::Disconnected if seen.stands => {
+                seen.stands = false;
+                let why = NatsError::Disconnected {
+                    ext_err_txt: event.to_string(),
+                };
+                self.metrics.bus_connected(SYSTEM, false);
+                self.metrics.bus_disconnected(SYSTEM, why.code());
+            }
+            // The host closed it: no loss.
+            Event::Closed => {
+                seen.stands = false;
+                self.metrics.bus_connected(SYSTEM, false);
+            }
+            _ => {}
+        }
     }
 }
 

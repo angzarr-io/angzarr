@@ -174,6 +174,7 @@ impl Attempts<'_> {
         T: MaybeSend + 'static,
         F: Future<Output = Result<T, CodedError>> + MaybeSend + 'static,
     {
+        self.at.asks();
         let place = trace_steps::present(&*self.traces());
         let call = move || async move { brought(place, pin!(call())).await };
         let call = async { watched(self.kernel.watch(self.handler), self.stream, call).await };

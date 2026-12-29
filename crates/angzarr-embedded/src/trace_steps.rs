@@ -39,7 +39,7 @@ use angzarr_ports::trace::{
     ERROR_TYPE, EVENTS, HANDLER, HANDLER_KIND, LAST_SEQUENCE, MESSAGE_ID, MESSAGE_TYPE, OUTCOME,
     ROOT, SEQUENCE, STATUS,
 };
-use angzarr_ports::StoreError;
+use angzarr_ports::{StoreError, StoredInstant as _};
 use angzarr_proto::v1::{event_meta, ComponentKind, Cover, EventBook, EventMeta, EventPage, Uuid};
 use angzarr_proto::CodedError;
 use tracing::field::{display, Empty};
@@ -272,7 +272,7 @@ pub(crate) fn ended(step: &Span, outcome: &str, why: Option<&str>) {
 }
 
 /// Of an event that its handler is through with.
-pub(crate) const HANDLED: &str = "handled";
+const HANDLED: &str = "handled";
 
 /// `step`, made to go on from the trace that the present call came in, if any.
 fn gone_on(traces: &dyn Traces, step: Span) -> Span {
@@ -332,7 +332,8 @@ pub(crate) struct Given<'a> {
     pub(crate) trace: Option<&'a TraceContext>,
 }
 
-/// One event at one handler: a step, and a measure, for each try of it.
+/// One event at one handler: a step, and a measure, for each try of it, and how late it
+/// was once it is handled.
 pub(crate) struct AtHandler<'a> {
     kernel: &'a Kernel,
     handler: (&'a str, ComponentKind),
@@ -348,6 +349,9 @@ struct Tries {
     /// it does: a step ends once nobody has it.
     missed: Span,
     present: Option<Try>,
+    /// Whether the handler's logic was asked of the event: what angzarr alone records is
+    /// for none.
+    asked: bool,
 }
 
 struct Try {
@@ -370,6 +374,7 @@ impl<'a> AtHandler<'a> {
             begun: kernel.memory().begun(at),
             missed,
             present: None,
+            asked: false,
         };
         AtHandler {
             kernel,
@@ -421,6 +426,28 @@ impl<'a> AtHandler<'a> {
             step.record(CAUSE_ID, cause(meta).map(display));
         }
         step
+    }
+
+    /// The handler's logic is given the event.
+    pub(crate) fn asks(&self) {
+        (self.tries.lock().unwrap_or_else(PoisonError::into_inner)).asked = true;
+    }
+
+    /// The event is handled, its position saved: the try under way ends so, and how long
+    /// after its recording that was is measured. Never less than nothing: another
+    /// computer's clock may be ahead of this one's, or this one was set back.
+    // @spec MANAGE-MEASURE-005
+    pub(crate) fn handled(&self) {
+        self.ended(HANDLED, None);
+        let asked = (self.tries.lock().unwrap_or_else(PoisonError::into_inner)).asked;
+        let meta = self.event.page.meta.as_ref();
+        let Some(recorded) = (meta.filter(|_| asked)).and_then(|meta| meta.recorded_at.as_ref())
+        else {
+            return;
+        };
+        let lag = self.kernel.time().now().duration_since(recorded.nearest());
+        let lag = Duration::try_from(lag).unwrap_or_default();
+        self.kernel.measured_by().event_lag(self.handler.0, lag);
     }
 
     /// What the handler needs is away: its tries are counted on from here.
