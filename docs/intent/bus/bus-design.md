@@ -326,6 +326,8 @@ flowchart LR
 2. **Sweep.** Each hearer is given what waits for it, lowest first. Events just saved are still in memory; only older ones are read.
 3. **The entry goes** when its hearer has the event.
 
+**If nobody knows the outcome** of a save or a delete, because the store failed or fell silent meanwhile, each handler here that follows the stream looks at that stream alone `[proposed]`. First it waits until the store has ended that save, however long that takes, with the usual retries. So nothing that landed is passed over. If the program stops before, the start has it.
+
 A start does the same from step 2, for every stream on which something waits. There is no other way for an event to its hearer beside the store, unless somebody asks for it (a caller who waits, a replay, a backfill). No hearer looks at what another has done. So nothing is locked, and one that
 is slow or suspended keeps no other's entries.
 
@@ -366,7 +368,7 @@ so no start tells a handler of the other. Several copies need a store server
 *(planned)*. A SQLite file has one copy at a time `[proposed]`: a second one that starts takes up what the first is at work on, and though only one of them saves it, a reactor may act twice.
 
 **The limits:**
-- **A save or delete whose outcome nobody knows**, because the store failed or fell silent meanwhile: each handler here that follows the stream looks at that stream alone, as soon as the store answers again `[proposed]`. So what landed does not wait for the next event. Three cases still wait for it, or for the next start: the store finishes the save only after that look; the program stops; or a host without angzarr's own (`angzarr-embedded-host`) drops the call while the save is in hand. Angzarr's own finishes the save when its caller leaves, and wakes the handlers.
+- **A host with the bare kernel that drops a call** while its save or delete is in hand wakes nobody: what landed goes to its handlers with the stream's next event, or at the next start `[proposed]`. Angzarr's own host (`angzarr-embedded-host`) finishes the save when its caller leaves.
 - **An import, or a write by another program**, wakes nobody either.
 - **A delete, with several copies.** Another copy that has just read an event may still send it to the broker, after the delete. Handlers pass over it, but the broker has had the deleted content.
 - **A handler that is taken out** gets no new entries. Its old ones stay until their stream is deleted, and nobody reads them. If it comes back under its name, a start goes on with them.

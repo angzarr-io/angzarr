@@ -6,20 +6,26 @@
 //!
 //! The clock is tokio's, stopped: it moves only when every task waits.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use angzarr_bus::Report;
 use angzarr_ports::contract::heard;
 use angzarr_ports::faulty::{At, Fault, FaultyStore};
-use angzarr_ports::{BoxFuture, EventStore as _, Hearer, StreamRef, Write};
+use angzarr_ports::{BoxFuture, EventStore as _, Hearer, Spawn, StreamRef, Write};
 use angzarr_proto_transport_distributed::v1::{CatchUpBehind, CatchUpOutcome};
+use futures_util::FutureExt as _;
 use tokio::sync::{oneshot, Semaphore};
 
 use super::tests::busy;
+use super::{EventHandlers, OnTasks, INSTANCES};
 use crate::angzarr_router::cpb;
 use crate::angzarr_router::error::CodedError;
 use crate::angzarr_router::Deadline;
-use crate::event_handler::tests::{account, away, Books, Scripted, View, World, POLICY, PROJECTOR};
+use crate::event_handler::tests::{
+    account, away, Books, Scripted, Tasks, View, World, POLICY, PROJECTOR, RETRY,
+};
 use crate::testing::Logged;
 use crate::toys::prelude::*;
 use crate::toys::{accepted, another_id, at, command, cover, registry, Account, AccountCmd, Named};
@@ -780,6 +786,76 @@ async fn a_save_or_delete_that_nobody_knows_the_outcome_of_has_its_handlers_look
             [0]
         );
     }
+}
+
+/// Why: a save can still be under way in the database when its caller was told that nobody
+/// knows. A handler that looks before it has ended finds nothing, and nobody wakes it
+/// again. Here the database is still at it for the handler's first two tries.
+#[tokio::test(start_paused = true)]
+async fn a_save_that_lands_after_its_caller_gave_it_up_reaches_its_handler() {
+    let view = Scripted::default();
+    let world = Arc::new(World::projecting(&view));
+    let store = Arc::new(FaultyStore::new(Arc::clone(&world.store)));
+    let handlers = world.running_over(&store).await;
+    handlers.quiet().await;
+    // The save's own, and two that wait for it for too long.
+    store.fail([Fault::Unavailable, Fault::Unavailable, Fault::Unavailable]);
+    let event = an_event().await;
+    store.before_nth(At::Write, 4, move |inner| {
+        let (stream, pages, hearers) = (account(), [event], [hearer(PROJECTOR)]);
+        let at = crate::toys::sref(&stream);
+        let write = Write::append("account", at, 0, &pages);
+        let landed = inner.write(heard(write, &hearers));
+        crate::testing::block_on_ready(landed).expect("it lands");
+    });
+    let first = crate::toys::nth(1);
+    let handled = (world.kernel).handle::<Account, _>(&*store, first, at(1));
+    handled.await.expect_err("nobody knows");
+    handlers.quiet().await;
+    assert_eq!(view.handed(), [0]);
+    assert_eq!(store.attempts(), 5, "none more, but its position's");
+}
+
+/// Runs a handler's last task, the one that asks the store what waits for it, at once,
+/// and has a client's event saved right after that.
+struct Quick<'w> {
+    world: &'w World,
+    given: AtomicUsize,
+}
+
+impl Spawn for Quick<'_> {
+    fn spawn(&self, mut task: BoxFuture<'static, ()>) {
+        // The instances and the dispatcher come before it.
+        if self.given.fetch_add(1, Ordering::SeqCst) != INSTANCES.get() + 1 {
+            return Tasks.spawn(task);
+        }
+        assert!(task.as_mut().now_or_never().is_some(), "nothing waits");
+        let saved = self.world.commit(1);
+        saved.now_or_never().expect("a store in memory");
+    }
+}
+
+/// Why: other threads save while a handler starts. An event that is saved after the
+/// handler has asked what waits for it, and before a save can find it, would wake nobody.
+#[tokio::test(start_paused = true)]
+async fn an_event_saved_while_its_handler_starts_is_handed_to_it() {
+    let view = Scripted::default();
+    let world = World::projecting(&view);
+    let handlers = {
+        let quick = Quick {
+            world: &world,
+            given: AtomicUsize::new(0),
+        };
+        let on = OnTasks {
+            spawn: &quick,
+            retry: RETRY,
+            conditions: &world.unwritable,
+            told: Arc::new(|_: &Report<'_>| {}),
+        };
+        EventHandlers::start(&world.kernel, &world.store, &on)
+    };
+    handlers.quiet().await;
+    assert_eq!(view.handed(), [0]);
 }
 
 /// Ruling 737. Why: an event may be saved here by nobody who runs these handlers, another

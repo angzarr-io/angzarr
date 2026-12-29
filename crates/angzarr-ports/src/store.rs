@@ -121,6 +121,10 @@ pub struct FailedEvent<'a> {
 
 /// One stream's pages at the length the writer expects it to have, and its
 /// snapshot when one is due.
+///
+/// With no pages it is judged as any other, so it comes after every write to the
+/// stream that the store has in hand, or fails: once it is answered, whether refused as
+/// a [`StoreError::Conflict`] or not, a read shows what became of those.
 #[derive(Clone, Copy, Debug)]
 pub struct Append<'a> {
     pub stream: StreamRef<'a>,

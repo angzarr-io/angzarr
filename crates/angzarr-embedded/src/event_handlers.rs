@@ -60,7 +60,8 @@ type Answering = BoxFuture<'static, Result<Called<Answered>, CodedError>>;
 
 /// One event handler that runs on tasks of its own, as the kernel reaches it.
 pub(crate) trait Runs: MaybeSend + MaybeSync {
-    /// [`Hub::told`].
+    /// [`Hub::told`]. At head 0 nobody knows what became of a save there: the handler looks
+    /// once that has ended.
     fn told(&self, saved: Touched);
 
     /// [`Hub::call`]; answered `ANGZARR_REASON_COMPONENT_STOPPED` once it is
@@ -155,7 +156,13 @@ fn now<T: MaybeSend + 'static>(value: T) -> BoxFuture<'static, T> {
 impl<S: Store + Purge + DeadLetterStore + 'static> Runs for Running<S> {
     fn told(&self, saved: Touched) {
         if self.woken {
-            self.hub(|on| on.hub.told(saved), ());
+            let tell = |on: &Started<S>| {
+                if saved.head == 0 {
+                    (on.handler.unsure()).insert(saved.stream.clone(), Arc::default());
+                }
+                on.hub.told(saved);
+            };
+            self.hub(tell, ());
         }
     }
 
@@ -339,7 +346,8 @@ impl EventHandlers {
                 instances: INSTANCES,
                 retry: on.retry,
             };
-            let hub = event_hub::start(&name, parts, on.spawn, Arc::clone(&time));
+            let begins = Begins::default();
+            let hub = event_hub::start(&name, parts, &begins, Arc::clone(&time));
             let (cutting, cut) = angzarr_bus::stop();
             let runs: Arc<dyn Runs> = Arc::new(Running {
                 name: name.clone(),
@@ -349,7 +357,9 @@ impl EventHandlers {
                 traces: Arc::clone(kernel.settings().traced_by()),
                 woken: hears.woken,
             });
+            // From here on a save finds it; what was saved before, its start reads.
             kernel.memory().runs_on_tasks(&name, &runs);
+            begins.on(on.spawn);
             running.push((name, runs));
         }
         EventHandlers { running, time }
@@ -390,6 +400,24 @@ impl EventHandlers {
         for (_, runs) in &self.running {
             runs.stop().await;
         }
+    }
+}
+
+/// The tasks of a handler that is not yet begun.
+#[derive(Default)]
+struct Begins(Mutex<Vec<BoxFuture<'static, ()>>>);
+
+impl Spawn for Begins {
+    fn spawn(&self, task: BoxFuture<'static, ()>) {
+        let mut tasks = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        tasks.push(task);
+    }
+}
+
+impl Begins {
+    fn on(self, spawn: &dyn Spawn) {
+        let tasks = self.0.into_inner().unwrap_or_else(PoisonError::into_inner);
+        tasks.into_iter().for_each(|task| spawn.spawn(task));
     }
 }
 
