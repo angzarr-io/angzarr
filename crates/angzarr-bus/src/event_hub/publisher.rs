@@ -59,6 +59,10 @@ use sweep::Sweeper;
 /// sweeps of the stream failed in a row, this one included.
 pub type Held = Arc<dyn Fn(&StreamKey, Option<u64>, &CodedError, u32) + Send + Sync>;
 
+/// Told once as a stream that a sweep had left something on ([`Held`]) has nothing left: the
+/// stream, and the sequence after the last event that waited, as far as is known.
+pub type Over = Arc<dyn Fn(&StreamKey, u64) + Send + Sync>;
+
 /// What a publisher is made of.
 pub struct Publishing<B, S> {
     /// What takes the events.
@@ -72,6 +76,7 @@ pub struct Publishing<B, S> {
     /// How this runtime codes a failure, the broker's and the store's.
     pub coded: fn(&dyn Diagnostic) -> CodedError,
     pub held: Held,
+    pub over: Over,
 }
 
 /// A started publisher. See the module. Dropped, it stops: the steps running finish.

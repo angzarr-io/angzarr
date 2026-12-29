@@ -11,7 +11,8 @@
 //!
 //! - **While the broker is away**, or does not take an event, it goes on trying. It gives nothing
 //!   up, and leaves no dead letter. The host is told of each try of a stream that left something,
-//!   with an alert once the few quick ones are spent. No measure counts the tries: what waits
+//!   with an alert once the few quick ones are spent, and once more as nothing is left there
+//!   that was alerted ([`Report::Released`](angzarr_bus::Report::Released)). No measure counts the tries: what waits
 //!   is in the outbox's, under this name.
 //! - **What a crash or a stop left** is sent at the next start, or by another copy that runs.
 //!   Nobody catches the publisher up: it has no place on a stream that could be behind.
@@ -144,9 +145,26 @@ impl<S: EventStore + 'static> Publishing<S> {
     pub(crate) fn of(kernel: &Kernel, store: &Arc<S>, on: &OnTasks<'_>) -> Option<Publishing<S>> {
         let to = Arc::clone(kernel.settings().publishes()?);
         let (told, quick) = (Arc::clone(&on.told), kernel.retryable().max_retries);
+        let (alerts, knows) = (kernel.clone(), kernel.clone());
+        let hears = Arc::clone(&told);
         let left = move |stream: &StreamKey, at: Option<u64>, error: &CodedError, failures: u32| {
-            let failed = held(PUBLISHER, (stream, at), error, failures > quick);
+            let alert = failures > quick;
+            if alert {
+                alerts.memory().alerted(PUBLISHER, stream.cover(), at);
+            }
+            let failed = held(PUBLISHER, (stream, at), error, alert);
             told(&angzarr_bus::Report::Failed(&failed));
+        };
+        // @spec BUS-AWAY-002
+        let over = move |stream: &StreamKey, next: u64| {
+            let (memory, stream) = (knows.memory(), stream.cover());
+            if let Some(sequence) = memory.released(PUBLISHER, stream, (next, false)) {
+                hears(&angzarr_bus::Report::Released {
+                    subscription: PUBLISHER,
+                    stream,
+                    sequence,
+                });
+            }
         };
         Some(Publishing(event_hub::Publishing {
             to: Outlet {
@@ -158,6 +176,7 @@ impl<S: EventStore + 'static> Publishing<S> {
             retry: on.retry,
             coded: |error| CodedError::from_diagnostic(Code::Unavailable, &error.to_wire()),
             held: Arc::new(left),
+            over: Arc::new(over),
         }))
     }
 

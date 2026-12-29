@@ -186,7 +186,7 @@ before is known by its id. So a restart or a peak at the target leaves no dead l
 - The cost: a target that is gone for good, or always too busy, shows only in the alerts. Its streams wait until a release sends
   elsewhere, or until they are deleted. And a handler with two targets holds back the stream for both.
 
-**Its end.** If the waiting raised an alert, the application is told once when the event waits no more: when it was handled, or when its stream was deleted and the handler has handled that. It is told inside the program, with the handler,
+**Its end.** If the waiting raised an alert, the application is told once when the event waits no more: when it was handled, or when its stream was deleted and the handler has handled that; for what sends to a broker, when nothing of the stream is left to send. It is told inside the program, with the handler,
 the stream and the sequence, and the log has a line. It is no event. A dead letter ends the waiting too, and has an alert of its own, so nothing more is told. While the handler is suspended the event still waits. A start knows nothing of alerts
 before it, so a display begins empty then; what still waits raises its alert anew.
 
@@ -362,7 +362,8 @@ any others, a reactor's verdict first.
 start or by another copy. A handler that was brought event 6 before 5 finds the gap, reads 5 from the source, and passes over 5 when that comes. So each handler has the order, though the broker may not. While the broker is
 away, a sweep ends after 64 events of which it took none `[proposed]`, a new event lengthens no pause, and a start takes up no more than the 256 streams that it has in hand. After a pause the store is asked again what waits, so nothing is sent that another copy has deleted or sent meanwhile.
 While the broker is full, that is while it is there and has no room for an event, the stream stops at that event and nothing goes past it; it is tried again as in an outage. The queue of one handler may be full alone, so other streams go on, and
-a start stops only once 256 streams wait for room `[proposed]`. The adapter's error says which it is: away, full, or a refusal of this one event.
+a start stops only once 256 streams wait for room `[proposed]`. The streams behind these are then reached by the look described next: so at a start other streams may wait about 20 seconds for each 256 full ones ahead of them,
+some two hours behind 100 000 `[proposed]`. New events on them go out at once. The adapter's error says which it is: away, full, or a refusal of this one event.
 
 **What a copy left that is gone for good**, on a stream with no further event, another copy sends. Every 10 seconds each copy looks which streams have
 something waiting for the broker, 256 of them at a time `[proposed]`: twice at the same, then on to the next, and behind the last it begins anew. It takes up those whose lowest waiting event is the one it saw at the look before, in an order drawn by chance. It leaves alone what it is sending or waits to send

@@ -332,6 +332,12 @@ impl Mail {
         }
     }
 
+    /// Whether the last sweep of `stream` failed.
+    pub(super) fn is_held(&self, stream: &StreamKey) -> bool {
+        let waits = self.streams.get(stream);
+        waits.is_some_and(|waits| waits.failures > 0)
+    }
+
     /// Whether something of `stream` waits here: it is being swept, or is to be.
     pub(super) fn has(&self, stream: &StreamKey) -> bool {
         self.streams.contains_key(stream)

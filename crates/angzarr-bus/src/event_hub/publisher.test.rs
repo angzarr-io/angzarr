@@ -182,11 +182,15 @@ struct World {
 /// What a publisher told its host of each sweep that left something.
 type Held = Arc<Mutex<Vec<(Option<u64>, u32)>>>;
 
+/// What it told him of each stream that waits no more: the root's first byte, and the next event.
+type Ends = Arc<Mutex<Vec<(u8, u64)>>>;
+
 /// One running copy of the program.
 struct Copy {
     pool: LocalPool,
     publisher: Publisher,
     held: Held,
+    over: Ends,
 }
 
 impl Copy {
@@ -196,6 +200,10 @@ impl Copy {
 
     fn held(&self) -> Vec<(Option<u64>, u32)> {
         std::mem::take(&mut locked(&self.held))
+    }
+
+    fn over(&self) -> Vec<(u8, u64)> {
+        std::mem::take(&mut locked(&self.over))
     }
 }
 
@@ -254,6 +262,8 @@ impl World {
     fn copy_on(&self, time: Arc<dyn Time>) -> Copy {
         let (pool, held) = (LocalPool::new(), Held::default());
         let told = Arc::clone(&held);
+        let over = Ends::default();
+        let ended = Arc::clone(&over);
         let publishing = Publishing {
             to: self.broker.clone(),
             store: Arc::clone(&self.store),
@@ -265,12 +275,17 @@ impl World {
                     locked(&told).push((at, failures));
                 },
             ),
+            over: Arc::new(move |stream: &StreamKey, next: u64| {
+                let root = stream.cover().root.as_ref().expect("a root").value[0];
+                locked(&ended).push((root, next));
+            }),
         };
         let publisher = Publisher::start(COMPONENT, publishing, &*pool.spawner(), time);
         Copy {
             pool,
             publisher,
             held,
+            over,
         }
     }
 
@@ -358,6 +373,35 @@ fn an_outage_is_waited_out_and_all_goes_out_by_itself() {
     }
     assert_eq!(world.broker.taken_of(1), [0, 1]);
     assert_eq!(world.waiting(1), [0; 0]);
+}
+
+/// Why (BUS-AWAY-002): whoever was told that a stream is held hears once that it is not any more,
+/// though another copy sent what waited. While one of its events is refused still it is held, and a
+/// stream that nothing was wrong with is not told of.
+#[test]
+fn a_stream_that_was_held_is_told_of_once_as_nothing_is_left() {
+    let world = World::new();
+    let (mut copy, mut other) = (world.copy(), world.copy());
+    other.run();
+    world.broker.never_takes([0, 1]);
+    world.commit(&copy, 1, 3);
+    copy.run();
+    world.broker.never_takes([1]);
+    world.pass(SECOND, [&mut copy]);
+    assert_eq!(world.waiting(1), [1]);
+    assert_eq!(copy.over(), [], "it is held still");
+
+    world.broker.never_takes([]);
+    let root = ledger(1);
+    other.publisher.told(Touched::at(root, 3));
+    other.run();
+    assert_eq!(world.waiting(1), [0; 0]);
+    world.pass(TimeLimit::from(RETRY.max).into(), [&mut copy, &mut other]);
+    assert_eq!(copy.over(), [(1, 3)]);
+
+    world.commit(&copy, 1, 1);
+    copy.run();
+    assert_eq!((copy.over(), other.over()), (vec![], vec![]));
 }
 
 /// Why (race review D2): each save has its stream swept at once. Were each such sweep one more
