@@ -12,11 +12,13 @@ cd "$root"
 engine=${CONTAINER_ENGINE:-podman}
 image=docker.io/library/rabbitmq:4.4.2
 
-# Tried again: a rootless engine can pick a host port that another program just took.
+# On a port that is named here, below those that a system gives out by itself: docker
+# would pick another when a test starts the container again. Tried again: it may be taken.
 server=angzarr-test-rabbitmq-$$
 trap '"$engine" rm --force --volumes "$server" > /dev/null 2>&1' EXIT
 for try in 1 2 3 4 5; do
-    "$engine" run --detach --name "$server" --publish 127.0.0.1::5672 "$image" && break
+    port=$((20000 + RANDOM % 10000))
+    "$engine" run --detach --name "$server" --publish "127.0.0.1:$port:5672" "$image" && break
     "$engine" rm --force --volumes "$server"
     [ "$try" -lt 5 ] || exit 1
 done
@@ -29,8 +31,7 @@ for _ in $(seq 120); do
     sleep 0.5
 done
 [ "${ready:-}" = 1 ] || { "$engine" logs "$server"; echo "RabbitMQ does not answer"; exit 1; }
-address=$("$engine" port "$server" 5672)
-export ANGZARR_TEST_RABBITMQ_PORT=${address##*:}
+export ANGZARR_TEST_RABBITMQ_PORT=$port
 export ANGZARR_TEST_RABBITMQ_CONTAINER=$server
 export ANGZARR_TEST_RABBITMQ_ENGINE=$engine
 

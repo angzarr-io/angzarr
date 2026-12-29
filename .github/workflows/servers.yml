@@ -1,0 +1,61 @@
+# The tests that need a real server, on every push to main and every pull request:
+# the store over Postgres, the bus over RabbitMQ, and the coordinator program as it
+# is deployed, in both of its builds, each call that it is to offer asked of it
+# (crates/angzarr-coordinator-app/tests/it/calls.rs). `just check` leaves them out, for
+# they start containers.
+#
+# On the runner itself, not in the dev image: a container has no engine of its own.
+# The tools are the image's versions (scripts/tool-versions.sh). One job: the three
+# share most of what they build.
+#
+# Every action is pinned to a commit, its release in the comment.
+
+name: servers
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: servers-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: never
+  CONTAINER_ENGINE: docker
+
+jobs:
+  servers:
+    name: over Postgres, RabbitMQ and NATS
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The tools' versions (.devcontainer/Containerfile)
+        run: scripts/tool-versions.sh >> "$GITHUB_ENV"
+      - name: Toolchain (rust-toolchain.toml)
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: ctxloom/ci/.github/actions/setup-protoc@fa01764571615bd3174313e84631bdd5c13a02e6 # main 2026-11-12, by checksum
+        with:
+          version: ${{ env.PROTOC_VERSION }}
+      - uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        with:
+          tool: just@${{ env.JUST_VERSION }},cargo-nextest@${{ env.NEXTEST_VERSION }}
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
+      - run: just test-postgres
+      # One that fails hides none of the others.
+      - run: just test-rabbitmq
+        if: success() || failure()
+      - run: just test-coordinator
+        if: success() || failure()
+      - name: The gates' logs
+        if: failure()
+        run: shopt -s nullglob; for log in target/logs/*.log; do echo "::group::$log"; cat "$log"; echo "::endgroup::"; done

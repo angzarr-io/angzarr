@@ -69,4 +69,14 @@ expect --dependents "a crate no crate depends on" $'changed c\nc' crates/c/src/l
 expect --dependents "two crates and a dependent" $'changed a c\na\nb\nc' crates/a/src/lib.rs crates/c/src/lib.rs
 expect --dependents "a file in no crate" none README.md
 expect --dependents "a workspace-wide file" "workspace Cargo.lock" Cargo.lock
+
+# A push's range is judged as committed, whatever is staged beside it.
+git -C "$ws" reset -q --hard
+base=$(git -C "$ws" rev-parse HEAD)
+echo "// changed" >> "$ws/crates/a/src/lib.rs"
+git -C "$ws" -c user.name=t -c user.email=t@t commit -qam a
+echo "// changed" >> "$ws/crates/c/src/lib.rs"
+git -C "$ws" add -A
+got=$(cd "$ws" && "$root/gates/affected.sh" --dependents --range "$base..HEAD" "$ws" "$wide")
+[ "$got" = $'changed a\na\nb' ] || fail "a range: got [$got]"
 echo "ok   affected.selftest"

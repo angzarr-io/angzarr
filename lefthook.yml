@@ -42,9 +42,10 @@ pre-commit:
 # Added here: first, the refusal of a patched lock or a pin its remote lacks;
 # after the pushed commit's tests (gates/lefthook.yml's `tests`, priority 2,
 # which leaves them to this when it tests the same tree), `just check`
-# (gates/pre-push.sh), which lints and tests the whole workspace. No hook runs mutation: the weekly CI pass
-# (`just mutants-all`, .github/workflows/mutation.yml) holds every crate to its
-# threshold. `files` with `{files}` in `run` keeps lefthook from skipping a
+# (gates/pre-push.sh), which lints and tests the whole workspace; last, the tests
+# against a server that the push touches (gates/push-servers.sh). No hook runs
+# mutation: the weekly CI pass (`just mutants-all`, .github/workflows/mutation.yml)
+# holds every crate to its threshold. `files` with `{files}` in `run` keeps lefthook from skipping a
 # command for a push that changes no file; the recipes ignore it.
 pre-push:
   commands:
@@ -56,6 +57,13 @@ pre-push:
       priority: 3
       files: echo justfile
       run: gates/pre-push.sh {1} {files}
+    # The tests against a real Postgres, RabbitMQ or both, which `check` leaves out:
+    # those of the crates that the push touches.
+    servers:
+      priority: 4
+      use_stdin: true
+      files: echo justfile
+      run: gates/push-servers.sh {1} {files}
 
 # The working tree patched again after a commit, a merge or a branch checkout.
 post-commit:
