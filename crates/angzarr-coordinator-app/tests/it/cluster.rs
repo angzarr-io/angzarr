@@ -284,6 +284,7 @@ async fn the_shop_runs_in_kubernetes() {
     an_order_waits_for_the_broker(&mut cluster).await;
     a_release_under_load_loses_nothing(&mut cluster).await;
     an_order_waits_for_the_stock(&mut cluster).await;
+    an_aggregate_killed_among_orders_loses_none(&mut cluster).await;
 }
 
 async fn an_order_is_reserved(cluster: &mut Cluster) {
@@ -329,12 +330,7 @@ async fn a_killed_policy_handles_each_order_once(cluster: &mut Cluster) {
 /// that the shop has accepted is accepted, whatever ends then. The broker is stopped so
 /// that some are stored and not published at that moment for certain: with it there, the
 /// moment is so short that a kill among 400 orders missed it.
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "waits for the event outbox: a coordinator publishes an event after it is \
-            stored, and one killed in between publishes it only with its stream's next \
-            event, which these orders never have"]
-async fn an_aggregate_killed_among_orders_loses_none() {
-    let mut cluster = Cluster::open().await;
+async fn an_aggregate_killed_among_orders_loses_none(cluster: &mut Cluster) {
     cluster.callers.receives("desk", 1_000_000).await;
     let wanted: Vec<u32> = (5001..=5060).collect();
     for n in &wanted {
