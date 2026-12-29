@@ -119,6 +119,44 @@ impl Held {
     }
 }
 
+/// The suite's races of a purge and a write.
+#[cfg(feature = "purge")]
+mod races_purge {
+    use super::*;
+    use angzarr_ports::MaybeSend;
+    use tokio::sync::Mutex;
+
+    struct Forced(Mutex<Held>);
+
+    impl angzarr_ports::contract::RaceFixture for Forced {
+        type Store = PostgresStore;
+
+        async fn store(&self) -> PostgresStore {
+            self.0.lock().await.database.open().await
+        }
+
+        async fn race<A, B, FA, FB>(
+            &self,
+            first: impl FnOnce(PostgresStore) -> FA,
+            second: impl FnOnce(PostgresStore) -> FB,
+        ) -> (A, B)
+        where
+            A: MaybeSend + 'static,
+            B: MaybeSend + 'static,
+            FA: Future<Output = A> + MaybeSend + 'static,
+            FB: Future<Output = B> + MaybeSend + 'static,
+        {
+            self.0.lock().await.race(first, second).await
+        }
+    }
+
+    angzarr_ports::store_contract!(
+        races_purge,
+        #[tokio::test],
+        Forced(Mutex::new(Held::new().await))
+    );
+}
+
 fn key<'k>(handler: &'k str, stream: StreamRef<'k>) -> PositionKey<'k> {
     PositionKey { handler, stream }
 }

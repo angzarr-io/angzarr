@@ -50,6 +50,13 @@
 //! | `import` | [`Import`] | a store |
 //! | `import_watch` | [`Import`], [`Watch`] | a store |
 //! | `export_import` | [`Import`], [`Export`], [`DeadLetterStore`] | a store |
+//! | `rows` (a stream keeps no hole, whoever inserts, and a damaged event is told) | [`Store`], a database that others can open | a [`RowsFixture`] |
+//! | `rows_import` | [`Import`], the same | a [`RowsFixture`] |
+//! | `rows_dead_letters` | [`DeadLetterStore`], the same | a [`RowsFixture`] |
+//! | `rows_suspensions` | [`RuntimeStore`](crate::RuntimeStore), the same | a [`RowsFixture`] |
+//! | `rows_purge` | [`Purge`], the same | a [`RowsFixture`] |
+//! | `rows_list_streams_purge` | [`ListStreams`], [`Purge`], the same | a [`RowsFixture`] |
+//! | `races_purge` (a purge and a write under way at one time) | [`Purge`] | a [`RaceFixture`] |
 //! | `migrations` | [`Migrations`] | an opened store |
 //! | `backup` | [`Migrations`], [`Backup`] | a [`BackupFixture`] |
 //! | `migrate_on_open` | [`Migrations`] | an [`OpenFixture`] |
@@ -134,6 +141,9 @@ mod outbox;
 #[path = "runtime_store_contract.rs"]
 pub mod runtime_store;
 pub use outbox::*;
+#[path = "rows_contract.rs"]
+mod rows;
+pub use rows::*;
 
 // ------------------------------------------------------------- the fixtures
 
@@ -4862,6 +4872,49 @@ macro_rules! store_contract {
             an_imported_letter_can_pass_as_it_did,
             an_import_lands_the_entries_it_is_given_and_makes_none,
             an_import_refuses_an_entry_twice_or_without_its_event,
+        );
+    };
+    (rows, $(#[$t:meta])+, $f:expr) => {
+        $crate::store_contract!(@each [$(#[$t])+], $f;
+            a_row_skipping_a_sequence_is_refused,
+            rows_out_of_order_are_refused_whole,
+            a_row_into_a_hole_below_the_head_is_refused,
+            a_first_row_anywhere_but_zero_is_refused,
+            an_editions_stream_runs_on_by_its_own_rows,
+            a_damaged_event_is_unreadable_and_named,
+        );
+    };
+    (rows_import, $(#[$t:meta])+, $f:expr) => {
+        $crate::store_contract!(@each [$(#[$t])+], $f;
+            a_gap_is_refused_after_an_import,
+        );
+    };
+    (rows_dead_letters, $(#[$t:meta])+, $f:expr) => {
+        $crate::store_contract!(@each [$(#[$t])+], $f;
+            an_undecodable_dead_letter_is_unreadable,
+            a_dead_letter_whose_streams_name_is_damaged_is_damage,
+        );
+    };
+    (rows_suspensions, $(#[$t:meta])+, $f:expr) => {
+        $crate::store_contract!(@each [$(#[$t])+], $f;
+            a_stored_scope_that_is_no_suspensions_is_refused,
+            a_stored_instant_that_does_not_decode_is_refused,
+        );
+    };
+    (rows_purge, $(#[$t:meta])+, $f:expr) => {
+        $crate::store_contract!(@each [$(#[$t])+], $f;
+            a_purge_that_fails_part_way_deletes_nothing,
+        );
+    };
+    (rows_list_streams_purge, $(#[$t:meta])+, $f:expr) => {
+        $crate::store_contract!(@each [$(#[$t])+], $f;
+            a_damaged_event_keeps_no_stream_out_of_the_listing,
+        );
+    };
+    (races_purge, $(#[$t:meta])+, $f:expr) => {
+        $crate::store_contract!(@each [$(#[$t])+], $f;
+            a_purge_racing_an_append_is_refused,
+            an_append_racing_a_purge_lands_after_its_tombstone,
         );
     };
     (migrations, $(#[$t:meta])+, $f:expr) => {

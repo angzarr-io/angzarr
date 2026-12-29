@@ -2051,6 +2051,7 @@ macro_rules! passes {
 }
 
 mod outbox;
+mod rows;
 
 // ------------------------------------------------- base: each check catches
 
@@ -3818,7 +3819,12 @@ const SUITE_HELPERS: &[&str] = &[
 #[test]
 fn every_store_check_has_a_broken_store_that_fails_it() {
     let suite = include_str!("../../src/contract.rs");
-    let here = [include_str!("meta.rs"), include_str!("meta/outbox.rs")].concat();
+    let here = [
+        include_str!("meta.rs"),
+        include_str!("meta/outbox.rs"),
+        include_str!("meta/rows.rs"),
+    ]
+    .concat();
     let here: String = here.split_whitespace().collect();
     let checks = section_checks(suite, "store_contract");
     assert!(

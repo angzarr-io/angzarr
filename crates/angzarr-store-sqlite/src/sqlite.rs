@@ -1284,8 +1284,8 @@ mod tests;
 mod reads_engine_tests;
 
 #[cfg(test)]
-#[path = "contiguity.test.rs"]
-mod contiguity_tests;
+#[path = "rows.test.rs"]
+mod rows_tests;
 
 #[cfg(test)]
 #[path = "concurrency.test.rs"]
