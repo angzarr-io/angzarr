@@ -11,6 +11,7 @@ use test_dir::TestDir;
 
 use super::*;
 use crate::memory::MemoryAlarms;
+use crate::scheduler::LONGEST_NAME;
 use crate::{SqlAlarms, wire};
 
 const PAYMENT: &str = "payment";
@@ -347,6 +348,26 @@ async fn a_far_instant_and_no_correlation_are_kept() {
         let alarms = all(&list).await;
         assert_eq!(alarms[0].at, at(5_000_000_000));
         assert_eq!(alarms[0].correlation, None);
+    }
+}
+
+/// Why: the scheduler lets a name through that has the most bytes it allows, so the
+/// table has to take it. These bytes do not compress, which would hide a key that is too
+/// long.
+#[tokio::test]
+async fn the_longest_name_is_kept() {
+    let mut last = 1_u32;
+    let mut letter = || {
+        last = last.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+        char::from(b'!' + u8::try_from((last >> 16) % 90).expect("below 90"))
+    };
+    let longest: String = (0..LONGEST_NAME).map(|_| letter()).collect();
+    for kept in everywhere().await {
+        let mut list = kept.list().await;
+        handed(&mut list, 1, 0, armed(&longest, 900))
+            .await
+            .expect("kept");
+        assert_eq!(rows(&list).await, [(1, longest.clone(), 900, 0)]);
     }
 }
 

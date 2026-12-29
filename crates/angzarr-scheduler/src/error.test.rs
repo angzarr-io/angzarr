@@ -9,6 +9,10 @@ use crate::EN_US;
 fn own() -> Vec<SchedulerError> {
     vec![
         SchedulerError::AlarmWithoutName,
+        SchedulerError::AlarmNameUnfit {
+            bytes: 6_000,
+            most: 1_024,
+        },
         SchedulerError::AlarmWithoutTarget,
         SchedulerError::NotFired {
             aggregate: "order".to_string(),

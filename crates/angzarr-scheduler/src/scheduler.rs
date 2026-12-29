@@ -22,6 +22,11 @@ use crate::domain::{
 };
 use crate::wire;
 
+/// The most bytes that an alarm's name may have. The list's key holds it, and Postgres
+/// takes no key of more than 2,704 bytes; one limit for every database, so that an
+/// application runs on each alike.
+pub(crate) const LONGEST_NAME: usize = 1024;
+
 /// The scheduler's stream for `target`: rooted by the target's text, its
 /// aggregate, `/` and its root (docs/design/scheduler.md, section 2).
 pub fn scheduler_of(target: &Cover) -> SchedulerAggregateRoot {
@@ -57,6 +62,7 @@ impl Scheduler {
     /// Sets the alarm. One set for that instant already stays as it is.
     fn arm(&self, command: &ArmAlarm, _: &Context) -> Result<Emit<Self>, Failed<Unrefusable>> {
         named(&command.alarm_id)?;
+        listable(&command.alarm_id)?;
         if !names_a_stream(&command.target) {
             return Err(Failed::bug(&SchedulerError::AlarmWithoutTarget));
         }
@@ -106,10 +112,25 @@ fn named(alarm_id: &str) -> Result<(), Failed<Unrefusable>> {
     }
 }
 
-/// Whether `target` is the address of a stream.
+/// A name that a database does not take would keep the list from every later alarm of
+/// its target too.
+fn listable(alarm_id: &str) -> Result<(), Failed<Unrefusable>> {
+    if alarm_id.len() <= LONGEST_NAME && !alarm_id.contains('\0') {
+        return Ok(());
+    }
+    Err(Failed::bug(&SchedulerError::AlarmNameUnfit {
+        bytes: alarm_id.len(),
+        most: LONGEST_NAME,
+    }))
+}
+
+/// Whether `target` is the address of a stream: no aggregate's name has a NUL, which a
+/// database's text does not hold.
 fn names_a_stream(target: &Cover) -> bool {
     let root = target.root.as_ref();
-    !target.aggregate.is_empty() && root.is_some_and(Uuid::is_well_formed)
+    let aggregate = &target.aggregate;
+    let named = !aggregate.is_empty() && !aggregate.contains('\0');
+    named && root.is_some_and(Uuid::is_well_formed)
 }
 
 impl State for Scheduler {

@@ -13,6 +13,13 @@ use crate::list;
 pub enum SchedulerError {
     /// An alarm set or cancelled without its name: its sender's error.
     AlarmWithoutName,
+    /// An alarm set under a name that not every database can keep: its sender's error.
+    AlarmNameUnfit {
+        /// How long the name is.
+        bytes: usize,
+        /// How long one may be.
+        most: usize,
+    },
     /// An alarm whose target names no stream: its sender's error.
     AlarmWithoutTarget,
     /// An alarm of the target `aggregate`/`root` is due, and the scheduler did not
@@ -59,6 +66,7 @@ impl Diagnostic for SchedulerError {
     fn code(&self) -> &str {
         match self {
             SchedulerError::AlarmWithoutName => code!("alarm-without-name"),
+            SchedulerError::AlarmNameUnfit { .. } => code!("alarm-name-unfit"),
             SchedulerError::AlarmWithoutTarget => code!("alarm-without-target"),
             SchedulerError::NotFired { .. } => code!("not-fired"),
             SchedulerError::List { .. } => code!("list"),
@@ -69,6 +77,10 @@ impl Diagnostic for SchedulerError {
     fn args(&self) -> Vec<(&str, Arg)> {
         match self {
             SchedulerError::AlarmWithoutName | SchedulerError::AlarmWithoutTarget => Vec::new(),
+            SchedulerError::AlarmNameUnfit { bytes, most } => vec![
+                ("bytes", Arg::from(*bytes as u64)),
+                ("most", Arg::from(*most as u64)),
+            ],
             SchedulerError::NotFired {
                 aggregate,
                 root,

@@ -5,7 +5,8 @@
 ## Its sender's error: nothing is set and nothing is cancelled.
 
 alarm-without-name = the message does not say which alarm it is for: its alarm_id is empty
-alarm-without-target = the alarm's target names no stream: it needs an aggregate and a root of 16 bytes
+alarm-name-unfit = the alarm's name, of { $bytes } bytes, cannot be kept: it may have { $most } bytes at most, and no NUL character
+alarm-without-target = the alarm's target names no stream: it needs an aggregate, without a NUL character in its name, and a root of 16 bytes
 
 ## The clock's report. The alarm stays in the list, and is tried again.
 
