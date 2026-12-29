@@ -283,7 +283,7 @@ async fn a_database_that_does_not_answer_holds_up_no_stop() {
     assert!(took < Duration::from_secs(4), "{took:?}");
     let left = async || (lines.all().into_iter()).find(|line| line.contains("is not waited for"));
     let said = until("it says that it did not wait", left).await;
-    assert!(said.starts_with("WARN"), "{said}");
+    assert!(said.trim_start().starts_with("WARN"), "{said}");
 }
 
 /// Why: a `preStop` hook hands off the coordinator's work while the business process

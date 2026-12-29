@@ -18,6 +18,12 @@
 //! | `ANGZARR_STOP_WITHIN` | How long a stop waits for what is under way | `20s` |
 //! | `ANGZARR_LOG` | The least that is logged: `error`, `warn`, `info`, `debug` or `trace` | `info` |
 //!
+//! **OpenTelemetry is built in, and on by default:** give the address of a collector in
+//! `OTEL_EXPORTER_OTLP_ENDPOINT` (`http://collector:4317`), and the measures and the traces
+//! are sent there under the component's name, by the standard's own variables, which
+//! angzarr-otel lists. Without the address nothing is sent; `OTEL_SDK_DISABLED=true` turns
+//! it off. One line at the start says where to.
+//!
 //! A variable that is set to nothing counts as not set. In an address, whatever has a
 //! meaning there is written by its code, such as `%2F` for a `/` in a password. No
 //! address that may hold a password is told in an error or in the log.

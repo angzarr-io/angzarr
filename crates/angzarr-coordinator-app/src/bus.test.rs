@@ -1,3 +1,5 @@
+use angzarr_embedded::angzarr_ports::metrics::{Measure, Recorder};
+
 use super::*;
 
 /// Why: a full place stops the handler for every stream, so the word of it comes while
@@ -6,6 +8,58 @@ use super::*;
 fn the_alert_comes_at_half() {
     let taken = [0, 49_999, 50_000, 100_000].map(|unanswered| half_taken(unanswered, 100_000));
     assert_eq!(taken, [false, false, true, true]);
+}
+
+/// What is measured of `system` once it was told all of `changes`.
+async fn measured(changes: Changes) -> Vec<Measure> {
+    let recorder = Arc::new(Recorder::new());
+    let metrics = Arc::clone(&recorder) as Arc<dyn Metrics>;
+    let time = Arc::new(angzarr_embedded_host::TokioTime::new());
+    changes.measured(metrics, time).await;
+    recorder.measures()
+}
+
+/// Why: the program knows what it is called, and so what it measures as, only from its
+/// business process, which may come long after the broker. An outage before that is one
+/// that an operator looks for too; and one that never stood was not lost.
+// @spec MANAGE-MEASURE-005
+#[tokio::test]
+async fn a_loss_before_anything_is_measured_is_measured_too() {
+    let (told, stands) = mpsc::unbounded_channel();
+    for stands in [true, false, true] {
+        told.send(stands).expect("open");
+    }
+    drop(told);
+    let rabbit = measured(Changes::OfRabbit(stands)).await;
+    let (told, events) = mpsc::unbounded_channel();
+    use async_nats::Event::{Connected, Disconnected};
+    for event in [Connected, Disconnected, Connected] {
+        told.send(event).expect("open");
+    }
+    drop(told);
+    let nats = measured(Changes::OfNats(events)).await;
+    for (measures, system, why) in [
+        (rabbit, "rabbitmq", "angzarr-bus-rabbitmq-lost"),
+        (nats, "nats", "angzarr-bus-nats-disconnected"),
+    ] {
+        let system = system.to_string();
+        let connected = |connected| Measure::BusConnected {
+            system: system.clone(),
+            connected,
+        };
+        let lost = Measure::BusDisconnected {
+            system: system.clone(),
+            why: why.to_string(),
+        };
+        let expected = [
+            connected(false),
+            connected(true),
+            connected(false),
+            lost,
+            connected(true),
+        ];
+        assert_eq!(measures, expected);
+    }
 }
 
 /// What a program leaves with a server when it leaves NATS: one message handed to the
@@ -23,6 +77,8 @@ fn sent_at_the_end(at: std::net::SocketAddr) {
             keeper: tokio::spawn(async {}),
             nats: Some((client.clone(), transport)),
             watch: None,
+            changes: None,
+            measures: None,
             time: Arc::new(angzarr_embedded_host::TokioTime::new()),
         };
         let sent = client.publish("done", "last".into()).await;

@@ -7,16 +7,18 @@ use std::time::Duration;
 
 use angzarr_bus::Scope;
 use angzarr_bus::event_hub::{AnyFeed, Feeds};
-use angzarr_bus_nats::NatsTransport;
-use angzarr_bus_rabbitmq::{Connections, RabbitTransport};
+use angzarr_bus_nats::{ConnectionWatch, NatsTransport};
+use angzarr_bus_rabbitmq::{Connections, RabbitError, RabbitTransport};
+use angzarr_embedded::angzarr_ports::metrics::Metrics;
 use angzarr_embedded::v1::{Cover, EventPage};
 use angzarr_embedded::{BoxFuture, PublishFailure, Publishes, Time};
 use async_nats::connection::State;
 use async_nats::jetstream::{self, ErrorCode, context::GetStreamErrorKind};
 use async_nats::{ClientError, ConnectErrorKind};
-use coded_diagnostic::Report;
+use coded_diagnostic::{Diagnostic as _, Report};
 use lapin::protocol::{AMQPErrorKind, AMQPSoftError};
 use lapin::uri::AMQPUri;
+use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 use crate::error::{AppError, Told};
@@ -33,6 +35,9 @@ const LOOKED_AT: Duration = Duration::from_millis(500);
 /// How often the place that is left for a handler's messages is looked at.
 const WINDOW_LOOKED_AT: Duration = Duration::from_secs(30);
 
+/// `messaging.system.name`, as OpenTelemetry names RabbitMQ.
+const RABBITMQ: &str = "rabbitmq";
+
 /// The broker as an application is given it: where its events go, and what brings
 /// those of others.
 pub struct Joined {
@@ -43,7 +48,18 @@ pub struct Joined {
     nats: Option<(async_nats::Client, NatsTransport)>,
     /// What looks at the place left for a handler's messages.
     watch: Option<JoinHandle<()>>,
+    /// What became of the connection since the start; none once it is measured.
+    changes: Option<Changes>,
+    /// What measures them.
+    measures: Option<JoinHandle<()>>,
     time: Arc<dyn Time>,
+}
+
+/// What becomes of the connection to the broker, in the order it does.
+enum Changes {
+    OfNats(mpsc::UnboundedReceiver<async_nats::Event>),
+    /// Whether it stands, at each change.
+    OfRabbit(mpsc::UnboundedReceiver<bool>),
 }
 
 /// `bus` joined: connected to from here on, whether it is there yet or not.
@@ -66,11 +82,19 @@ impl Joined {
         self.watch = Some(tokio::spawn(looking));
     }
 
+    /// Measures from here on whether the connection stands, and how often it was lost since
+    /// the start.
+    pub fn measured(&mut self, metrics: Arc<dyn Metrics>) {
+        let time = Arc::clone(&self.time);
+        let changes = self.changes.take();
+        self.measures = changes.map(|changes| tokio::spawn(changes.measured(metrics, time)));
+    }
+
     /// What was answered last is sent, if that takes no longer than `within`, and the
     /// connection is let go.
     pub async fn left(self, within: Duration) {
         self.keeper.abort();
-        if let Some(watch) = &self.watch {
+        for watch in [&self.watch, &self.measures].into_iter().flatten() {
             watch.abort();
         }
         let Some((client, _)) = self.nats else { return };
@@ -81,6 +105,37 @@ impl Joined {
             flushed = client.flush() => drop(flushed),
             () = self.time.sleep(within) => {}
         }
+    }
+}
+
+impl Changes {
+    /// Each told to `metrics`, until the connection is let go.
+    async fn measured(self, metrics: Arc<dyn Metrics>, time: Arc<dyn Time>) {
+        match self {
+            Changes::OfNats(mut events) => {
+                let watch = ConnectionWatch::new(metrics, time);
+                while let Some(event) = events.recv().await {
+                    watch.told(&event);
+                }
+            }
+            Changes::OfRabbit(mut stands) => {
+                metrics.bus_connected(RABBITMQ, false);
+                while let Some(stands) = stands.recv().await {
+                    metrics.bus_connected(RABBITMQ, stands);
+                    if !stands {
+                        metrics.bus_disconnected(RABBITMQ, lost().code());
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// That the connection to RabbitMQ was lost, as its adapter names it.
+fn lost() -> RabbitError {
+    RabbitError::Lost {
+        queue: String::new(),
+        ext_err_txt: String::new(),
     }
 }
 
@@ -112,9 +167,14 @@ async fn heard(event: async_nats::Event) {
 }
 
 async fn joined_nats(at: &Nats, name: &str, time: Arc<dyn Time>) -> Result<Joined, Report> {
+    let (told, events) = mpsc::unbounded_channel();
     let options = async_nats::ConnectOptions::new()
         .name("angzarr-coordinator")
-        .event_callback(heard)
+        .event_callback(move |event| {
+            // Closed where the program ends already.
+            let _ = told.send(event.clone());
+            heard(event)
+        })
         .retry_on_initial_connect();
     let options = match at.login.clone() {
         Some(Login::User { name, password }) => options.user_and_password(name, password),
@@ -136,6 +196,8 @@ async fn joined_nats(at: &Nats, name: &str, time: Arc<dyn Time>) -> Result<Joine
         keeper: tokio::spawn(making),
         nats: Some((client, transport)),
         watch: None,
+        changes: Some(Changes::OfNats(events)),
+        measures: None,
         time,
     })
 }
@@ -198,6 +260,7 @@ fn half_taken(unanswered: usize, window: usize) -> bool {
 }
 
 fn joined_rabbit(at: Secret<AMQPUri>, name: &str, time: Arc<dyn Time>) -> Joined {
+    let (told, stands) = mpsc::unbounded_channel();
     let rabbit = Arc::new(Rabbit {
         at,
         settings: angzarr_bus_rabbitmq::Settings {
@@ -206,6 +269,7 @@ fn joined_rabbit(at: Secret<AMQPUri>, name: &str, time: Arc<dyn Time>) -> Joined
         },
         time: Arc::clone(&time),
         transport: OnceLock::new(),
+        stands: told,
     });
     let keeper = Arc::clone(&rabbit);
     Joined {
@@ -214,6 +278,8 @@ fn joined_rabbit(at: Secret<AMQPUri>, name: &str, time: Arc<dyn Time>) -> Joined
         keeper: tokio::spawn(async move { match keeper.kept().await {} }),
         nats: None,
         watch: None,
+        changes: Some(Changes::OfRabbit(stands)),
+        measures: None,
         time,
     }
 }
@@ -225,6 +291,8 @@ struct Rabbit {
     settings: angzarr_bus_rabbitmq::Settings,
     time: Arc<dyn Time>,
     transport: OnceLock<RabbitTransport>,
+    /// Told whenever the connection is there, and whenever it is lost.
+    stands: mpsc::UnboundedSender<bool>,
 }
 
 impl Rabbit {
@@ -235,7 +303,10 @@ impl Rabbit {
             match self.connected().await {
                 Ok(connections) => {
                     failed = 0;
+                    // Closed where the program ends already.
+                    let _ = self.stands.send(true);
                     self.while_connected(&connections).await;
+                    let _ = self.stands.send(false);
                     told("the connection is lost");
                 }
                 Err(why) => told(&why),

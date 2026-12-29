@@ -3,8 +3,10 @@
 
 use std::time::{Duration, Instant};
 
+use tokio::net::TcpListener;
+
 use crate::alone::elsewhere;
-use crate::program::{Lines, Program, free, until};
+use crate::program::{Lines, Program, SAFETY_NET, free, until};
 
 const ADDRESS: &str = "OTEL_EXPORTER_OTLP_ENDPOINT";
 
@@ -15,7 +17,7 @@ const ADDRESS: &str = "OTEL_EXPORTER_OTLP_ENDPOINT";
 // @spec MANAGE-MEASURE-007
 #[tokio::test(flavor = "multi_thread")]
 async fn a_collector_that_does_not_answer_holds_up_no_stop() {
-    let silent = std::net::TcpListener::bind("127.0.0.1:0").expect("bound");
+    let silent = TcpListener::bind("127.0.0.1:0").await.expect("bound");
     let address = format!("http://{}", silent.local_addr().expect("bound"));
     let told = [
         (ADDRESS, address.as_str()),
@@ -25,8 +27,8 @@ async fn a_collector_that_does_not_answer_holds_up_no_stop() {
     ];
     let lines = Lines::default();
     let program = Program::started(&mut elsewhere(&told), &lines);
-    let caller = tokio::task::spawn_blocking(move || silent.accept().expect("called").0);
-    let _caller = caller.await.expect("it sends");
+    let caller = tokio::time::timeout(SAFETY_NET, silent.accept()).await;
+    let _caller = caller.expect("it sends").expect("called");
     let stops = Instant::now();
     assert!(program.terminated().await.success());
     let took = stops.elapsed();
@@ -145,12 +147,14 @@ mod shop {
         ]
     }
 
-    /// The lines that call somebody, each its target.
+    /// The lines of angzarr's that call somebody, each its target. RabbitMQ's client writes
+    /// its own of a lost connection.
     fn alerts(lines: &Lines) -> Vec<String> {
         let lines = lines.all().into_iter();
         let alerts = lines.filter_map(|line| {
             let line = line.trim_start().strip_prefix("ERROR ")?;
-            Some(line.split_once(": ")?.0.to_string())
+            let target = line.split_once(": ")?.0;
+            target.starts_with("angzarr").then(|| target.to_string())
         });
         alerts.collect()
     }

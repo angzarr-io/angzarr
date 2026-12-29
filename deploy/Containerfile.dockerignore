@@ -4,6 +4,7 @@
 !.cargo/config.toml
 !Cargo.lock
 !Cargo.toml
+!VERSION
 !crates
 !rust-toolchain.toml
 !tools

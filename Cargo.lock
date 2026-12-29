@@ -390,14 +390,17 @@ dependencies = [
  "angzarr-embedded",
  "angzarr-embedded-host",
  "angzarr-embedded-serve",
+ "angzarr-otel",
  "angzarr-proto",
  "angzarr-store-postgres",
  "angzarr-store-remote",
  "async-nats",
  "coded-diagnostic",
+ "file-system",
  "futures-util",
  "lapin",
  "libc",
+ "os",
  "prost",
  "test-dir",
  "tokio",
@@ -405,6 +408,7 @@ dependencies = [
  "tonic",
  "tonic-health",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

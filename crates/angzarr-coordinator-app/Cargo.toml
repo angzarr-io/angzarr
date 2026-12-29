@@ -50,6 +50,11 @@ angzarr-proto = { path = "../angzarr-proto" }
 # lapin's on this program's runtime (`tokio`).
 async-nats = { version = "0.53", default-features = false, features = ["jetstream", "ring", "server_2_10", "server_2_11", "server_2_12", "server_2_14"] }
 lapin = { version = "4.13.1", default-features = false, features = ["tokio"] }
+# What sends the measures and the steps, and the filesystem that it reads a
+# certificate on (ruling 736).
+angzarr-otel = { path = "../angzarr-otel" }
+file-system.workspace = true
+os.workspace = true
 # Every error is a Diagnostic, told to a person by its message.
 coded-diagnostic.workspace = true
 # The signal that `drain` sends to the program.
@@ -58,8 +63,10 @@ libc.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync"] }
 # The channels to other coordinators.
 tonic = { version = "0.14", default-features = false, features = ["channel", "codegen"] }
-# What the libraries log, written to stderr by the program (src/lines.rs).
+# What the libraries log, written to stderr by the program (src/log.rs), by the
+# listener that is OpenTelemetry's too (ruling 734).
 tracing.workspace = true
+tracing-subscriber = { workspace = true, features = ["fmt"] }
 
 [build-dependencies]
 # The crate's catalog, under its name.

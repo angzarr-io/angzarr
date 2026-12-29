@@ -11,6 +11,7 @@ use angzarr_embedded::v1::{ComponentDescriptor, component_descriptor::Kind};
 use angzarr_embedded::{Registry, Remote, Spawn, Time};
 use angzarr_embedded_host::{App, Attach, Host, HostError, SupervisorEvent, TokioSpawn, TokioTime};
 use angzarr_embedded_serve::{ServedApp, edge, reads, serve, serve_admin};
+use angzarr_otel::{Sending, Service, Telemetry};
 use angzarr_store_postgres::PostgresStore;
 use angzarr_store_postgres::sqlx::postgres::PgPool;
 use coded_diagnostic::{Diagnostic, Report};
@@ -34,6 +35,12 @@ const LAST: Duration = Duration::from_secs(1);
 /// sends calls to a pod for a moment after it began to end it; one sent to a pod that is
 /// gone already is not even refused, and its caller waits for over a minute.
 const STILL_CALLED: Duration = Duration::from_secs(3);
+
+/// Who measures, where the name that it is given is not used.
+const PROGRAM: &str = "angzarr-coordinator";
+
+/// The release that this is of.
+const VERSION: &str = include_str!("../../../VERSION");
 
 /// An application of the one component.
 type Coordinator = Arc<App<Arc<PostgresStore>>>;
@@ -65,6 +72,28 @@ struct Ports {
 struct Opened {
     pool: PgPool,
     joined: Joined,
+    /// Once it is known what is sent as.
+    sending: Option<Sending>,
+}
+
+impl Opened {
+    /// `telemetry` sent from here on if it has its name already; else handed back.
+    fn sends_named(&mut self, telemetry: Option<Telemetry>) -> Option<Telemetry> {
+        let telemetry = telemetry?;
+        if !telemetry.is_named() {
+            return Some(telemetry);
+        }
+        self.sends(telemetry, PROGRAM);
+        None
+    }
+
+    /// What is measured and traced is sent from here on, as `name`'s.
+    fn sends(&mut self, telemetry: Telemetry, name: &str) {
+        let version = Some(VERSION.trim());
+        let sending = telemetry.begin(Service { name, version });
+        self.joined.measured(sending.metrics());
+        self.sending = Some(sending);
+    }
 }
 
 /// Why a running coordinator ends.
@@ -80,7 +109,7 @@ enum Ending {
 /// # Errors
 ///
 /// Why it cannot run, or run on. All that it can wait for, it waits for.
-pub async fn run(settings: Settings) -> Result<(), Report> {
+pub async fn run(settings: Settings, telemetry: Option<Telemetry>) -> Result<(), Report> {
     let mut terminated = std::pin::pin!(angzarr_component_serve::terminated().map_err(report)?);
     let drained = signal(SignalKind::user_defined1()).map_err(|error| AppError::system(&error));
     let mut drained = drained.map_err(report)?;
@@ -95,7 +124,9 @@ pub async fn run(settings: Settings) -> Result<(), Report> {
     let mut opened = Opened {
         pool: store::pool(&settings.store),
         joined: bus::joined(&settings.bus, on.time.clone()).await?,
+        sending: None,
     };
+    let unnamed = opened.sends_named(telemetry);
     let ports = ports(&settings, &on, &attach).await?;
     let mut coordinator = None;
     let mut ending = tokio::select! {
@@ -104,7 +135,7 @@ pub async fn run(settings: Settings) -> Result<(), Report> {
         _ = drained.recv() => Ending::Drained,
         Some(refused) = refused.recv() => Ending::Failed(refused),
         Err(failed) = async {
-            let started = started(&settings, &on, attach, &mut opened).await?;
+            let started = started(&settings, &on, (attach, unnamed), &mut opened).await?;
             served(&ports, &coordinator.insert(started).app, &on)?;
             std::future::pending::<Result<(), Report>>().await
         } => Ending::Failed(failed),
@@ -208,7 +239,7 @@ fn inputs(descriptor: &ComponentDescriptor) -> Option<&[String]> {
 async fn started(
     settings: &Settings,
     on: &On,
-    attach: Attach,
+    (attach, telemetry): (Attach, Option<Telemetry>),
     opened: &mut Opened,
 ) -> Result<Started, Report> {
     let store = store::opened(&opened.pool, on.time.clone()).await?;
@@ -216,6 +247,9 @@ async fn started(
     let mut registry = Registry::new();
     host.register(&mut registry).map_err(report)?;
     let descriptor = registry.descriptors()[0].clone();
+    if let Some(telemetry) = telemetry {
+        opened.sends(telemetry, &descriptor.name);
+    }
     let inputs = inputs(&descriptor);
     if let Some(inputs) = inputs {
         let elsewhere = Elsewhere::at(settings.addresses.clone(), on.time.clone());
@@ -229,6 +263,10 @@ async fn started(
         .host(host)
         .spawn_on(Arc::clone(&on.spawn))
         .logic_within(settings.logic_within);
+    let builder = match &opened.sending {
+        Some(sending) => builder.metrics(sending.metrics()).traces(sending.traces()),
+        None => builder,
+    };
     let builder = match inputs {
         None => builder
             .publish_to(Arc::clone(&opened.joined.publishes))
@@ -289,5 +327,11 @@ async fn stopped(
         tracing::warn!(why = %error, "a port did not close well");
     }
     opened.joined.left(left()).await;
-    store::closed(&opened.pool, left(), time).await;
+    // At once with the database, of which nothing more is measured.
+    let last = async {
+        if let Some(sending) = opened.sending {
+            sending.stop(left()).await;
+        }
+    };
+    tokio::join!(store::closed(&opened.pool, left(), time), last);
 }
