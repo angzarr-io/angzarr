@@ -13,8 +13,12 @@
 //! refused, whichever process the other writer is in; writes on other streams do
 //! not wait. A process that stops in the middle of a write holds the others up for
 //! at most [`Settings::idle_timeout`]. The events' primary key and a trigger hold a
-//! stream dense under whatever else inserts. A deadlock, or a wait too long, is transient: the call
-//! is retried.
+//! stream dense under whatever else inserts. A deadlock, or a wait for a lock too
+//! long, is transient: the call is retried.
+//!
+//! A server that says nothing is waited for at most [`Settings::answer_timeout`], in
+//! every call, and its connection is then closed: the call fails, and the next one
+//! has another.
 //!
 //! A read of more than one statement, and a read unit, run in one
 //! `REPEATABLE READ READ ONLY` transaction, one moment; a read of one statement
@@ -24,26 +28,26 @@
 //! in this process only ([`CommitNotify`]).
 
 use std::collections::BTreeMap;
-use std::ops::{Deref, DerefMut};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 use angzarr_ports::angzarr_proto::v1::{Cover, EventMeta, EventPage, Snapshot};
 use angzarr_ports::{
     Cause, CommitNotify, CommitSignal, CommitWait, DeadLetterStore, EventStore, Export, ExportRow,
     Follower, Head, Import, ImportRow, Imported, Letter, LetterId, ListStreams, PositionKey,
     PositionStore, Processed, ReadStore, ReadUnit, ReadUntilTime, RuntimeStore, SignedDuration,
-    Slice, SnapshotStore, StoreError, StreamRef, Suspended, Suspension, Timestamp, Touched, Uuid,
-    WireVersion, Write, Written,
+    Slice, SnapshotStore, StoreError, StreamRef, Suspended, Suspension, Time, Timestamp, Touched,
+    Uuid, WireVersion, Write, Written,
 };
 use angzarr_store_sql::{Dialect, Listed, Session, SqlStatement};
 use sea_query::{Cond, Condition, Expr, SimpleExpr};
-use sqlx::pool::PoolConnection;
-use sqlx::postgres::{PgConnection, PgPool, PgRow};
-use sqlx::{AssertSqlSafe, Postgres, Row, Transaction};
+use sqlx::postgres::{PgPool, PgRow};
+use sqlx::Row;
 
 use crate::error::{
     bad_column, bad_identity, bad_root, refused, unavailable, unconnected, undecodable,
 };
+use crate::lent::Lent;
 use crate::statements;
 
 /// Postgres's words in the SQL stores' statements, and this crate's errors in
@@ -100,6 +104,12 @@ pub const LOCK_TIMEOUT: SignedDuration = SignedDuration::from_secs(5);
 /// reached only by a process that is paused or gone.
 pub const IDLE_TIMEOUT: SignedDuration = SignedDuration::from_secs(10);
 
+/// How long the server may be silent while a call waits for it, unless the host
+/// says ([`Settings::answer_timeout`]). Nearly every statement of a store's is
+/// answered in milliseconds; a minute is well past a long one's, a big stream's
+/// delete or a listing of every stream.
+pub const ANSWER_TIMEOUT: SignedDuration = SignedDuration::from_secs(60);
+
 /// What the host sets of a store's behaviour.
 #[derive(Clone, Debug)]
 pub struct Settings {
@@ -112,6 +122,16 @@ pub struct Settings {
     /// has landed nothing and is told so: as contention, whose call is retried, or
     /// as a server that is away, where all it finds is its connection closed.
     pub idle_timeout: SignedDuration,
+    /// How long the server may say nothing while a call waits for it
+    /// ([`ANSWER_TIMEOUT`]), on the host's time. A machine or a network that is gone
+    /// without a word ends nothing by itself: past this the call fails as with a
+    /// server that is away, and its connection is dropped. Counted anew for each
+    /// statement and each row, so a call of many (an import, an export) runs for as
+    /// long as it goes on; a wait for locks has [`Settings::lock_timeout`] beside it.
+    /// It has to be longer than the longest single statement takes to begin its
+    /// answer: a healthy one cut off is cut off at every try. A migration's own
+    /// statements have no limit.
+    pub answer_timeout: SignedDuration,
 }
 
 impl Default for Settings {
@@ -119,6 +139,7 @@ impl Default for Settings {
         Settings {
             lock_timeout: LOCK_TIMEOUT,
             idle_timeout: IDLE_TIMEOUT,
+            answer_timeout: ANSWER_TIMEOUT,
         }
     }
 }
@@ -130,15 +151,18 @@ impl Default for Settings {
 #[derive(Clone)]
 pub struct PostgresConnections {
     pool: PgPool,
+    time: Arc<dyn Time>,
     signal: CommitSignal,
 }
 
 impl PostgresConnections {
-    /// The connections of `pool`, the host's, with a commit signal of
-    /// their own.
-    pub fn new(pool: PgPool) -> PostgresConnections {
+    /// The connections of `pool`, the host's, with a commit signal of their own.
+    /// `time`, the host's, says when a server has been silent for too long
+    /// ([`Settings::answer_timeout`]).
+    pub fn new(pool: PgPool, time: Arc<dyn Time>) -> PostgresConnections {
         PostgresConnections {
             pool,
+            time,
             signal: CommitSignal::new(),
         }
     }
@@ -149,18 +173,21 @@ impl PostgresConnections {
     }
 
     /// A connection of the pool.
-    pub(crate) async fn acquire(&self) -> Result<PoolConnection<Postgres>, StoreError> {
+    pub(crate) async fn acquire(&self, settings: &Settings) -> Result<Lent, StoreError> {
         let taken = self.pool.acquire().await;
-        taken.map_err(|error| self.unconnected(error))
+        let taken = taken.map_err(|error| self.unconnected(error))?;
+        Ok(Lent::new(taken, Arc::clone(&self.time), settings))
     }
 
     /// A transaction on a connection of the pool, begun by `begin`.
     pub(crate) async fn begin(
         &self,
         begin: String,
-    ) -> Result<Transaction<'static, Postgres>, StoreError> {
-        let begun = self.pool.begin_with(AssertSqlSafe(begin)).await;
-        begun.map_err(|error| self.unconnected(error))
+        settings: &Settings,
+    ) -> Result<Lent, StoreError> {
+        let mut conn = self.acquire(settings).await?;
+        conn.begin(begin).await.map_err(unavailable)?;
+        Ok(conn)
     }
 
     fn unconnected(&self, error: sqlx::Error) -> StoreError {
@@ -288,11 +315,13 @@ fn named(what: &str, handler: &str, stream: StreamRef<'_>) -> String {
 }
 
 /// `locks` waited for on `conn` and held until its transaction ends.
-pub(crate) async fn locked(conn: &mut PgConnection, locks: Locks) -> Result<(), StoreError> {
-    sqlx::query(statements::LOCKS)
+pub(crate) async fn locked(conn: &mut Lent, locks: Locks) -> Result<(), StoreError> {
+    let count = locks.names.len();
+    let wanted = sqlx::query(statements::LOCKS)
         .bind(locks.names)
-        .bind(locks.alone)
-        .execute(conn)
+        .bind(locks.alone);
+    let (conn, patience) = conn.asks();
+    (patience.for_locks(count, wanted.execute(conn)))
         .await
         .map(drop)
         .map_err(unavailable)
@@ -328,7 +357,7 @@ impl PostgresStore {
         connections: PostgresConnections,
         settings: Settings,
     ) -> Result<PostgresStore, StoreError> {
-        let latest = crate::migrations::current(&connections).await?;
+        let latest = crate::migrations::current(&connections, &settings).await?;
         Ok(PostgresStore {
             name: connections.name(),
             conn: Conn {
@@ -353,29 +382,11 @@ impl PostgresStore {
 }
 
 /// Statements run in a transaction.
-type Within<'a> = Exec<'a, Tx>;
-
-/// A transaction that has its connection of the pool to itself. Dropped, it is
-/// rolled back.
-struct Tx(Transaction<'static, Postgres>);
-
-impl Deref for Tx {
-    type Target = PgConnection;
-
-    fn deref(&self) -> &PgConnection {
-        &self.0
-    }
-}
-
-impl DerefMut for Tx {
-    fn deref_mut(&mut self) -> &mut PgConnection {
-        &mut self.0
-    }
-}
+type Within<'a> = Exec<'a>;
 
 impl Conn {
     /// `conn`'s statements, added to this handle's count.
-    fn on<C>(&self, conn: C) -> Exec<'_, C> {
+    fn on(&self, conn: Lent) -> Exec<'_> {
         Exec {
             conn,
             sent: &self.sent,
@@ -384,13 +395,13 @@ impl Conn {
     }
 
     /// A connection of the pool, outside any transaction.
-    async fn exec(&self) -> Result<Exec<'_, PoolConnection<Postgres>>, StoreError> {
-        Ok(self.on(self.held.acquire().await?))
+    async fn exec(&self) -> Result<Exec<'_>, StoreError> {
+        Ok(self.on(self.held.acquire(&self.settings).await?))
     }
 
     async fn begin(&self, begin: String) -> Result<Within<'_>, StoreError> {
         self.sent.fetch_add(1, Ordering::Relaxed);
-        Ok(self.on(Tx(self.held.begin(begin).await?)))
+        Ok(self.on(self.held.begin(begin, &self.settings).await?))
     }
 
     /// `body` in one write transaction under `locks`, refused where the store is
@@ -399,8 +410,7 @@ impl Conn {
     /// over these connections. Rolled back however else it ends: an error
     /// returned, by a `ROLLBACK` before the call answers, so its locks are let go
     /// at once; a panic, or this future dropped before the commit, by dropping the
-    /// transaction, whose `ROLLBACK` sqlx sends before the connection serves
-    /// again.
+    /// connection, whose `ROLLBACK` is sent before it serves again ([`Lent`]).
     async fn written<T>(
         &self,
         locks: Locks,
@@ -416,8 +426,8 @@ impl Conn {
     /// The `COMMIT` runs in a task of the host's runtime, as sqlx's own return of a
     /// connection to its pool does, and that task tells: a caller that leaves
     /// meanwhile stops neither. Where the server did not say whether it landed
-    /// ([`refused`]), the streams are told without their events, so that a follower
-    /// reads what is there.
+    /// ([`refused`]), or said nothing for too long, the streams are told without
+    /// their events, so that a follower reads what is there.
     async fn committed<T>(
         &self,
         locks: Locks,
@@ -433,13 +443,11 @@ impl Conn {
         };
         let done = done.await;
         ex.count();
-        let (Tx(tx), mut touched) = (ex.conn, ex.touched);
+        let (tx, mut touched) = (ex.conn, ex.touched);
         let done = match done {
             Ok(done) => done,
             Err(failed) => {
-                // Fails, harmlessly, where the connection is gone: the pool
-                // drops it.
-                let _ = tx.rollback().await;
+                tx.rollback().await;
                 return Err(failed);
             }
         };
@@ -492,38 +500,30 @@ impl Conn {
 }
 
 /// Statements run on one connection, each counted.
-struct Exec<'a, C> {
-    conn: C,
+struct Exec<'a> {
+    conn: Lent,
     sent: &'a AtomicU64,
     /// The streams its commit hands to the store's followers.
     touched: Vec<Touched>,
 }
 
-impl<C> Exec<'_, C> {
+impl Exec<'_> {
     fn count(&self) {
         self.sent.fetch_add(1, Ordering::Relaxed);
     }
-}
 
-impl<C> Exec<'_, C>
-where
-    C: DerefMut<Target = PgConnection> + Send,
-{
     /// The rows `statement` answers, or why the server answers none.
     async fn asked(&mut self, statement: impl SqlStatement) -> Result<Vec<PgRow>, sqlx::Error> {
         let (sql, values) = statements::postgres(&statement);
         self.count();
-        sqlx::query_with(sql, values)
-            .fetch_all(&mut *self.conn)
-            .await
+        let (conn, patience) = self.conn.asks();
+        let mut rows = sqlx::query_with(sql, values).fetch(conn);
+        patience.rows(|cx| rows.as_mut().poll_next(cx)).await
     }
 }
 
 /// What the SQL stores do on a connection, Postgres's part.
-impl<C> Session for Exec<'_, C>
-where
-    C: DerefMut<Target = PgConnection> + Send,
-{
+impl Session for Exec<'_> {
     type Dialect = PostgresDialect;
     type Row = PgRow;
 
@@ -534,8 +534,8 @@ where
     async fn execute(&mut self, statement: impl SqlStatement) -> Result<u64, StoreError> {
         let (sql, values) = statements::postgres(&statement);
         self.count();
-        let done = sqlx::query_with(sql, values)
-            .execute(&mut *self.conn)
+        let (conn, patience) = self.conn.asks();
+        let done = (patience.until(sqlx::query_with(sql, values).execute(conn)))
             .await
             .map_err(unavailable)?;
         Ok(done.rows_affected())

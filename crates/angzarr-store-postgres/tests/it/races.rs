@@ -9,14 +9,14 @@ use std::sync::Arc;
 use angzarr_ports::contract::{append, every_letter, fails, main_stream, mark, page, put_failure};
 use angzarr_ports::{
     CommitNotify, EventStore, Import, ImportRow, PositionKey, PositionStore, RuntimeStore,
-    SignedDuration, StoreError, StreamRef, Unavailability, Write, Written,
+    SignedDuration, StoreError, StreamRef, TimeLimit, Unavailability, Write, Written,
 };
 use angzarr_store_postgres::sqlx::{self, PgConnection};
-use angzarr_store_postgres::{PostgresStore, Settings};
+use angzarr_store_postgres::{PostgresConnections, PostgresStore, Settings, ANSWER_TIMEOUT};
 use std::task::Poll;
 use tokio::task::JoinHandle;
 
-use crate::server::{Database, HANGS};
+use crate::server::{ByHand, Database, HANGS};
 
 /// A database whose every commit waits while the test's own connection holds it.
 struct Held {
@@ -497,4 +497,29 @@ async fn a_write_overtaken_by_a_writer_without_locks_is_tried_again() {
     assert!(passes, "{overtaken:?}");
     let again = append(&*store, s, 1, &[page(1, 2)]).await;
     assert_eq!(again, Err(StoreError::conflict(s, 1, 2)));
+}
+
+/// A wait for a lock is no silence: a writer behind another has the lock's own limit
+/// beside the one on the server's answer, or a queue of writers would lose its
+/// connections one after the other.
+#[tokio::test]
+async fn a_wait_for_a_lock_is_no_silence() {
+    let mut held = Held::new().await;
+    let time = ByHand::default();
+    let pool = held.database.pool(1).await;
+    let connections = PostgresConnections::new(pool, Arc::new(time.clone()));
+    let second = PostgresStore::open(connections, Settings::default()).await;
+    let second = second.expect("opens");
+    let first = held.database.open().await;
+    let s = stream(1);
+    held.hold().await;
+    let first = tokio::spawn(async move { append(&first, s, 0, &[page(0, 1)]).await });
+    held.waiting(1).await;
+    let second = tokio::spawn(async move { append(&second, s, 0, &[page(0, 2)]).await });
+    held.waiting(2).await;
+    time.pass(TimeLimit::from(ANSWER_TIMEOUT).into());
+    held.let_go().await;
+    assert_eq!(first.await.expect("ends"), Ok(1));
+    let second = second.await.expect("ends");
+    assert_eq!(second, Err(StoreError::conflict(s, 0, 1)));
 }

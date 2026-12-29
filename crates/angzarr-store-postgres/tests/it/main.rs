@@ -17,3 +17,4 @@ mod format;
 mod migrations;
 mod races;
 mod server;
+mod silence;
