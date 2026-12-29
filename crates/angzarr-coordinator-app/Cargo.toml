@@ -72,6 +72,10 @@ coded-diagnostic = { workspace = true, features = ["build"] }
 angzarr-component-serve-app = { path = "../angzarr-component-serve-app" }
 # The questions to a NATS server, which a test answers in its place.
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
+# The collector that a test has the program send to (angzarr-otel's).
+prost.workspace = true
+tokio-stream = { version = "0.1", features = ["net"] }
+tonic = { version = "0.14", default-features = false, features = ["codegen", "gzip", "router"] }
 # A NATS server's files, and the sockets.
 test-dir.workspace = true
 # The programs' health, asked as a probe asks it.

@@ -1,0 +1,282 @@
+//! What a coordinator sends of its measures and its steps, received by a collector over the
+//! network. The rules of the variables themselves are held by angzarr-otel's tests.
+
+use std::time::{Duration, Instant};
+
+use crate::alone::elsewhere;
+use crate::program::{Lines, Program, free, until};
+
+const ADDRESS: &str = "OTEL_EXPORTER_OTLP_ENDPOINT";
+
+/// Why: the pod has a fixed time for its whole stop, in which the business process ends
+/// too. A collector that takes a connection and never answers must not use that up. And a
+/// coordinator whose name its platform gives is heard of from its start, which is when an
+/// operator looks for one that waits for its database.
+// @spec MANAGE-MEASURE-007
+#[tokio::test(flavor = "multi_thread")]
+async fn a_collector_that_does_not_answer_holds_up_no_stop() {
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").expect("bound");
+    let address = format!("http://{}", silent.local_addr().expect("bound"));
+    let told = [
+        (ADDRESS, address.as_str()),
+        ("OTEL_METRIC_EXPORT_INTERVAL", "20"),
+        ("OTEL_SERVICE_NAME", "order-of-the-shop"),
+        ("ANGZARR_STOP_WITHIN", "100ms"),
+    ];
+    let lines = Lines::default();
+    let program = Program::started(&mut elsewhere(&told), &lines);
+    let caller = tokio::task::spawn_blocking(move || silent.accept().expect("called").0);
+    let _caller = caller.await.expect("it sends");
+    let stops = Instant::now();
+    assert!(program.terminated().await.success());
+    let took = stops.elapsed();
+    assert!(took < Duration::from_secs(4), "{took:?}");
+    let said =
+        async || (lines.all().into_iter()).find(|line| line.contains("not received in time"));
+    let said = until("it says that it did not wait", said).await;
+    assert!(said.trim_start().starts_with("WARN"), "{said}");
+}
+
+/// Why (C-2496): most coordinators have no collector. One that sent somewhere all the same
+/// would try somebody else's port for as long as it runs. That OpenTelemetry is there, and
+/// what turns it on, is said to whoever asks for all that is logged.
+// @spec MANAGE-MEASURE-007
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_is_sent_that_nobody_asked_for() {
+    let lines = Lines::default();
+    let mut command = elsewhere(&[("ANGZARR_LOG", "debug")]);
+    let program = Program::started(&mut command, &lines);
+    let off = async || {
+        (lines.all().iter())
+            .any(|line| line.contains("built in and off"))
+            .then_some(())
+    };
+    until("it says that nothing is sent", off).await;
+    let threads = format!("/proc/{}/task", program.id());
+    let threads = std::fs::read_dir(threads).expect("it runs").map(|thread| {
+        let thread = thread.expect("read").path().join("comm");
+        std::fs::read_to_string(thread).unwrap_or_default()
+    });
+    let threads: Vec<_> = threads.collect();
+    assert!(threads.len() > 1, "{threads:?}");
+    let sends = |thread: &String| thread.starts_with("OpenTelemetry");
+    assert!(!threads.iter().any(sends), "{threads:?}");
+    assert!(program.terminated().await.success());
+}
+
+/// Why: a program sends whatever is said of the collector in its environment, wrong or
+/// right, and coordinates all the same.
+// @spec MANAGE-MEASURE-007
+#[tokio::test(flavor = "multi_thread")]
+async fn a_collector_that_cannot_be_is_an_error_and_no_end() {
+    let lines = Lines::default();
+    let address = format!("me:marker@{}", free());
+    let mut program = Program::started(&mut elsewhere(&[(ADDRESS, &address)]), &lines);
+    let told = async || (lines.all().into_iter()).find(|line| line.contains(ADDRESS));
+    let told = until("it says what to mend", told).await;
+    assert!(told.trim_start().starts_with("ERROR"), "{told}");
+    assert!(!lines.all().join("\n").contains("marker"));
+    assert!(program.runs());
+    assert!(program.terminated().await.success());
+}
+
+/// The shop with real servers around it.
+#[cfg(feature = "server")]
+mod shop {
+    use super::*;
+    use crate::program::health;
+    use crate::receiver::{Collector, Does, Got, Step};
+    use crate::world::{Broker, World};
+
+    /// `order`'s coordinator started anew in `world`, told `settings` besides, and `n`
+    /// ordered of it: what it says.
+    async fn ordered(world: &mut World, settings: Vec<(&'static str, String)>, n: u32) -> Lines {
+        world.settings = settings;
+        let lines = Lines::default();
+        world.restart_coordinator("order", &lines).await;
+        world.callers.orders(n, "lamp", 1).await;
+        lines
+    }
+
+    /// Whether the collector was told how the connection to the broker, `system`, is.
+    fn is_told_of(got: &[Got], system: &str) -> Vec<u64> {
+        let points = got.iter().flat_map(Got::points);
+        let told = points.filter(|point| {
+            point.measure == "angzarr.bus.connected"
+                && point.attributes["messaging.system.name"] == system
+        });
+        told.map(|point| point.value).collect()
+    }
+
+    /// Who sent the collector the step of a command, in which no line of the log is.
+    fn who_was_asked(got: &[Got]) -> Option<String> {
+        let mut got = got.iter();
+        let got = got.find(|got| {
+            let steps = got.steps();
+            let is_it = |step: &Step| {
+                let is_of_order = step.attributes["angzarr.aggregate"] == "order";
+                step.name == "command" && step.lines == 0 && is_of_order
+            };
+            steps.iter().any(is_it)
+        })?;
+        Some(got.sender()["service.name"].clone())
+    }
+
+    /// What of a command was measured, and who says so.
+    fn who_measured(got: &[Got]) -> Option<String> {
+        let is_it = |got: &&Got| {
+            let points = got.points();
+            let of = |name: &str| points.iter().any(|point| point.measure == name);
+            of("angzarr.message.duration")
+        };
+        Some(got.iter().find(is_it)?.sender()["service.name"].clone())
+    }
+
+    fn sent_to(collector: &Collector) -> Vec<(&'static str, String)> {
+        let protocol = match collector.is_grpc {
+            true => "grpc",
+            false => "http/protobuf",
+        };
+        vec![
+            ("OTEL_EXPORTER_OTLP_PROTOCOL", protocol.to_string()),
+            (ADDRESS, format!("http://{}", collector.at)),
+            ("OTEL_METRIC_EXPORT_INTERVAL", "100".to_string()),
+            ("OTEL_BSP_SCHEDULE_DELAY", "100".to_string()),
+        ]
+    }
+
+    /// The lines that call somebody, each its target.
+    fn alerts(lines: &Lines) -> Vec<String> {
+        let lines = lines.all().into_iter();
+        let alerts = lines.filter_map(|line| {
+            let line = line.trim_start().strip_prefix("ERROR ")?;
+            Some(line.split_once(": ")?.0.to_string())
+        });
+        alerts.collect()
+    }
+
+    /// Why (C-2496, C-2497): an operator who names a collector finds there, under the
+    /// component's name or the one that he gave, what became of a command. The customer
+    /// waits no longer for that, whatever the collector does: it takes what it is sent, it
+    /// never answers, it lets nobody in, or it is not there. And what it is sent to let the
+    /// coordinator in is told to nobody else.
+    // @spec MANAGE-MEASURE-007
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_command_is_told_to_the_collector_and_never_waits_for_it() {
+        let mut world = World::open("telemetry", Broker::nats()).await;
+        world.callers.receives("lamp", 10).await;
+        let collector = Collector::grpc(|usual| usual).await;
+        let said = ordered(&mut world, sent_to(&collector), 1).await;
+        let name = collector.sees("the order's step", who_was_asked).await;
+        assert_eq!(name, "order");
+        let name = collector.sees("the order's measures", who_measured).await;
+        assert_eq!(name, "order");
+        let on = format!(
+            "sent to http://{} (off: OTEL_SDK_DISABLED=true)",
+            collector.at
+        );
+        let on = |line: &&String| line.contains(&on);
+        assert_eq!(said.all().iter().filter(on).count(), 1);
+
+        let collector = Collector::grpc(|usual| usual).await;
+        let mut settings = sent_to(&collector);
+        settings.push(("OTEL_SERVICE_NAME", "orders-of-the-shop".to_string()));
+        ordered(&mut world, settings, 2).await;
+        let name = collector.sees("the order's step", who_was_asked).await;
+        assert_eq!(name, "orders-of-the-shop");
+
+        let collector = Collector::http().await;
+        collector.does(Does::Hang);
+        ordered(&mut world, sent_to(&collector), 3).await;
+        collector.sees("the order's step", who_was_asked).await;
+
+        let collector = Collector::grpc(|usual| usual).await;
+        collector.does(Does::Refuse);
+        let mut settings = sent_to(&collector);
+        let password = "authorization=Basic%20marker".to_string();
+        settings.push(("OTEL_EXPORTER_OTLP_HEADERS", password));
+        settings.push(("OTEL_EXPORTER_OTLP_COMPRESSION", "gzip".to_string()));
+        let said = ordered(&mut world, settings, 4).await;
+        collector.sees("the order's step", who_was_asked).await;
+        is_warned_of(&world, &said).await;
+        let got = collector.got();
+        let shown =
+            |got: &Got| got.was_zipped && got.authorization.as_deref() == Some("Basic marker");
+        assert!(got.iter().all(shown));
+        assert!(!got.iter().any(|got| got.holds("marker")));
+        assert!(!said.all().join("\n").contains("marker"));
+
+        let nobody = vec![
+            (ADDRESS, format!("http://{}", free())),
+            sent_to(&collector)[2].clone(),
+        ];
+        let said = ordered(&mut world, nobody, 5).await;
+        is_warned_of(&world, &said).await;
+        world.close().await;
+    }
+
+    /// `order`'s coordinator says once of the measures that nobody receives them; it calls
+    /// nobody, and is ready.
+    async fn is_warned_of(world: &World, said: &Lines) {
+        let away = || {
+            let lines = said.all().into_iter();
+            let away = lines.filter(|line| line.contains("measures are not received"));
+            away.collect::<Vec<_>>()
+        };
+        until("it says so", async || (!away().is_empty()).then_some(())).await;
+        assert_eq!(away().len(), 1);
+        assert!(
+            away()[0].trim_start().starts_with("WARN"),
+            "{away:?}",
+            away = away()
+        );
+        assert_eq!(alerts(said), [""; 0]);
+        let ready = health(world.management("order"), "angzarr-readiness").await;
+        assert_eq!(ready, Some(true));
+    }
+
+    /// `name`'s shop over `broker`, which goes away and comes back: the last that the
+    /// collector is told follows it.
+    async fn outage(name: &str, broker: Broker, system: &'static str) {
+        let mut world = World::open(name, broker).await;
+        let collector = Collector::grpc(|usual| usual).await;
+        let lines = ordered(&mut world, sent_to(&collector), 1).await;
+        let is = |now: u64| {
+            move |got: &[Got]| (is_told_of(got, system).last() == Some(&now)).then_some(())
+        };
+        collector.sees("it stands", is(1)).await;
+        world.broker.kill();
+        collector.sees("it is away", is(0)).await;
+        world.callers.orders(2, "lamp", 1).await;
+        let alerted = async || (!alerts(&lines).is_empty()).then_some(());
+        until("somebody is called", alerted).await;
+        // Longer than the watch of the connection takes to call somebody too.
+        tokio::time::sleep(Duration::from_secs(8)).await;
+        world.broker.start();
+        collector.sees("it stands again", is(1)).await;
+        let lost = |got: &[Got]| {
+            let points = got.iter().flat_map(Got::points);
+            let mut lost = points.filter(|point| point.measure == "angzarr.bus.disconnects");
+            lost.any(|point| point.value == 1).then_some(())
+        };
+        collector.sees("that it was lost once", lost).await;
+        let mut who = alerts(&lines);
+        who.dedup();
+        assert_eq!(who.len(), 1, "one outage is one alert: {who:?}");
+        world.close().await;
+    }
+
+    /// Why: that the broker is away is what an operator asks first when events stay out,
+    /// and he is called for it once, not by each part that notices.
+    // @spec MANAGE-MEASURE-005
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_broker_that_is_away_is_measured_and_is_one_alert_over_nats() {
+        outage("away_nats", Broker::nats(), "nats").await;
+    }
+
+    // @spec MANAGE-MEASURE-005
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_broker_that_is_away_is_measured_and_is_one_alert_over_rabbitmq() {
+        outage("away_rabbitmq", Broker::RabbitMq, "rabbitmq").await;
+    }
+}
