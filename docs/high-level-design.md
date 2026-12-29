@@ -16,8 +16,8 @@ angzarr is a [CQRS](prior-art.md#cqrs) and [event-sourcing](prior-art.md#event-s
 
 Each piece of business logic has a **coordinator** beside it, which is angzarr's part of the work. angzarr runs in two ways, and the interfaces are the same gRPC services in both:
 
-- **Embedded**: one program on one machine holds all of the application's coordinators. That does not mean a single process. The business logic runs inside the program, in child processes that it starts *(planned)*, or some of each, so components in any language can take part. Several copies of such a program may also share one store, if that is a server *(planned)*.
-- **Distributed** *(planned)*: each component has its coordinator in a process of its own, a [sidecar](prior-art.md#sidecar), on as many machines as needed.
+- **Embedded**: one program on one machine holds all of the application's coordinators. That does not mean a single process. The business logic runs inside the program, in child processes that it starts, or some of each, so components in any language can take part. Several copies of such a program may also share one store, if that is a server *(planned)*.
+- **Distributed**: each component has its coordinator in a process of its own, a [sidecar](prior-art.md#sidecar), on as many machines as needed. Built for aggregates, policies and projectors, for tests or a closed network; reactors, ingesters, encrypted links and a check of who calls are *(planned)*.
 
 Embedded, the program is a Rust shell. A Rust application drives it in code, with its own Rust components inside; or the ready-made program that angzarr supplies *(planned)* drives it from a configuration file.
 
@@ -156,15 +156,15 @@ Components pass messages to each other through their coordinators, never directl
 
 The platform makes two separate choices, and the business logic knows neither:
 
-- **The bus**: in process, gRPC to another process *(planned)*, or a broker *(planned)*. NATS and RabbitMQ are the first brokers.
+- **The bus**: in process, gRPC to another process, or a broker. NATS and RabbitMQ are the first brokers.
 - **The store**: SQLite or Postgres.
 
 Both are interfaces, and what stands behind them can be exchanged ([ports and adapters](prior-art.md#ports-and-adapters)). More brokers and stores are added as applications need them. A new one changes nothing in the business logic, nor in the rest of angzarr. How a store does its work, a cache of its own included, is up to its driver.
 
-| | Embedded | Distributed *(planned)* |
+| | Embedded | Distributed |
 |---|---|---|
 | Coordinators | all in one program | one process beside each component |
-| Business logic | in the same program, in child processes *(planned)*, or both | in a process of its own for each component |
+| Business logic | in the same program, in child processes, or both | in a process of its own for each component |
 | Calls to business logic | the gRPC service: a direct call inside the program, local gRPC to a child | the gRPC service, over the network, one stream for each thing handled |
 | Usual bus | in process | a broker |
 | Usual store | SQLite | Postgres |
@@ -178,7 +178,7 @@ Every bus passes one shared set of tests, and so does every store. That is what 
 | **Aggregates** | Accepting or refusing commands; recording events | Who hears of them |
 | **Handlers** (projectors, policies, reactors) | Business reactions; choosing where their messages go | Delivery, order, retry |
 | **Bus** | Who wants an event, order for each stream, repeats, gaps, waiting, retry; its DLQ, with listing and replay | Carrying bytes; business meaning |
-| **Platform and transports** (in process, gRPC, NATS *(planned)*) | Assembling, starting and stopping an application; running its parts together or apart; moving events, reading them, and answering "done" or "again later"; saying whether a process is ready | Order, retry policy |
+| **Platform and transports** (in process, gRPC, NATS, RabbitMQ) | Assembling, starting and stopping an application; running its parts together or apart; moving events, reading them, and answering "done" or "again later"; saying whether a process is ready | Order, retry policy |
 | **Store** | Events; separately, each handler's positions | Checking one against the other |
 | **Management** | What else an operator does: look, backfill, suspend *(planned)*, delete a stream, and ask for a shred *(planned)* | Anything automatic |
 | **Editions** (planned; only their name is built in now) | A what-if on changed data: where it diverges, what it changed, what stands in for the outside | Other business logic; accepting its outcome |
@@ -225,7 +225,7 @@ Each aggregate is a domain of its own. A policy and a reactor each follow the ev
 
 A projector may follow several, because it decides nothing and sends no commands. Order holds within each stream; between aggregates none is promised.
 
-Where a component runs has nothing to do with this: it may follow an aggregate from another process *(planned)*.
+Where a component runs has nothing to do with this: it may follow an aggregate from another process.
 
 ### Decisions belong to aggregates
 No component decides from a read model something that would be wrong if the model were stale. It sends a command, and the aggregate refuses it if need be.

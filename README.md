@@ -126,8 +126,8 @@ machine, `just dev-image::run <recipe>` builds it and runs a recipe in it.
 ### Images, chart and test cluster
 
 `deploy/` holds what distributed mode runs as: the Containerfile, a target for each
-program; the Helm chart, a pod for each component, its program beside angzarr's
-coordinator; and Postgres, NATS and RabbitMQ for a test cluster. With podman (or
+program; the Helm chart `angzarr` (`deploy/chart`), a pod for each component, its program
+beside angzarr's coordinator; and Postgres, NATS and RabbitMQ for a test cluster. With podman (or
 docker, by `CONTAINER_ENGINE=docker`), kind, kubectl and Helm 3.19 or 4 on the machine:
 
 ```bash
@@ -135,6 +135,10 @@ just deploy::check   # what this machine lacks for the cluster, in sentences
 just deploy::test    # images, cluster, servers and chart, each tried; then all taken down
 just --list deploy   # the steps, one by one
 ```
+
+**For tests or a closed network only.** The links between the parts, to Postgres and to
+the broker are not encrypted, and no port asks who calls: whoever reaches a coordinator
+can send it commands (port 50051) and delete streams (port 50052).
 
 What an application sets is in `deploy/chart/values.yaml`, with what an upgrade that
 updates the databases interrupts, and what `helm rollback` does not undo.

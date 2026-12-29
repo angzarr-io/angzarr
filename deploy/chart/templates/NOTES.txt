@@ -8,6 +8,6 @@ were refused from then on, and restarted until they were replaced. `helm rollbac
 does not undo it: an older release refuses the newer database.
 {{- end }}
 
-WARNING: the links between the pods are neither encrypted nor authenticated. Any pod
-that reaches a coordinator can send it commands on port 50051, and delete streams on
-port 50052. Run this in a test, or where a network policy says who reaches them.
+WARNING: nothing here is encrypted: neither the links between the pods, nor those to
+Postgres and to the broker. And no port asks who calls: any pod that reaches a coordinator can send it commands on port 50051, and
+delete streams on port 50052. Run this in a test, or in a closed network only.
