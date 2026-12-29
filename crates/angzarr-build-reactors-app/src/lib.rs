@@ -1,7 +1,7 @@
 //! The reactors fixture's ledger projector on angzarr-embedded: its wire
-//! types, domain layer, adapters, descriptors and register() generated
+//! types, domain layer, adapters, descriptors and `Components` generated
 //! from its proto alone, over two aggregates generated in crates of their
-//! own, its implementation written here. Its `register` registers the
+//! own, its implementation written here. Its `Components` holds the
 //! projector only: the host (`src/main.rs`) composes it with the two
 //! aggregates' crates' own.
 

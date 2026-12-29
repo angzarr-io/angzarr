@@ -1,0 +1,28 @@
+[package]
+name = "angzarr-app"
+version = "0.1.0"
+description = "Starts an angzarr application written in Rust: a store in one file, the system's clock, tokio's tasks and the usual limits, each of them replaceable."
+edition = "2024"
+authors = ["Benjamin Abbitt"]
+license = "Apache-2.0 OR BSD-3-Clause"
+publish = false
+rust-version = "1.96"
+
+# The one crate that makes an application's choices, which angzarr's others leave to
+# their host: so it names the kernel, the App and the store that it puts together, and
+# nothing else.
+[dependencies]
+angzarr-embedded = { path = "../angzarr-embedded" }
+angzarr-embedded-host = { path = "../angzarr-embedded-host" }
+angzarr-store-sqlite = { path = "../angzarr-store-sqlite" }
+
+[dev-dependencies]
+# A whole application, generated, to start: its components and its clients.
+angzarr-build-buyin-app = { path = "../angzarr-build-buyin-app" }
+# Its `test-support`: a clock that a test moves.
+angzarr-embedded = { path = "../angzarr-embedded", features = ["test-support"] }
+test-dir.workspace = true
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+
+[lints]
+workspace = true

@@ -548,6 +548,9 @@ pub use ::angzarr_embedded::markup::PageContext;
 /// `command_id`); `ResourceExhausted` means wait longer before
 /// resending (a quota or a capacity limit was hit).
 pub use ::angzarr_embedded::markup::{Failed, RetryableStatus, Unrefusable};
+/// The marker of a function that its author has not written: it warns when it is
+/// built, and fails when it is run.
+pub use ::angzarr_embedded::unwritten;
 /// Why an aggregate's `restore` refuses a snapshot: a diagnostic key
 /// and its args, never text.
 pub use ::angzarr_embedded::markup::Report;
@@ -628,6 +631,19 @@ impl ::angzarr_embedded::coded_diagnostic::Diagnostic for Bug {
     }
     fn args(&self) -> Vec<(&str, ::angzarr_embedded::coded_diagnostic::Arg)> {
         self.args.iter().map(|(name, value)| (*name, value.as_str().into())).collect()
+    }
+}
+/// What a function that has the marker `unwritten!` fails with.
+impl ::angzarr_embedded::Unwritten for Bug {
+    fn unwritten(at: &'static str) -> Bug {
+        let bug = Bug::new("answer-unwritten").arg("at", at);
+        Bug { unwritten: true, ..bug }
+    }
+}
+/// What a handler asked for and cannot be read (`ctx.event::<T>()?`).
+impl ::core::convert::From<::angzarr_embedded::PayloadError> for Bug {
+    fn from(cause: ::angzarr_embedded::PayloadError) -> Bug {
+        Bug::new("event-unreadable").arg("cause", cause)
     }
 }
 /// A command handler's bug, as it fails: `Failed::Bug`, or
@@ -772,6 +788,7 @@ impl ::angzarr_embedded::Payload for LedgerCommand {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LedgerRoot(::angzarr_embedded::v1::Uuid);
 impl ::angzarr_embedded::markup::AggregateRoot for LedgerRoot {
+    type Event = LedgerEvent;
     const AGGREGATE: &'static str = "ledger";
     fn of(uuid: ::angzarr_embedded::v1::Uuid) -> Self {
         LedgerRoot(uuid)
@@ -1502,6 +1519,7 @@ impl ::angzarr_embedded::Payload for AuditCommand {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AuditRoot(::angzarr_embedded::v1::Uuid);
 impl ::angzarr_embedded::markup::AggregateRoot for AuditRoot {
+    type Event = AuditEvent;
     const AGGREGATE: &'static str = "audit";
     fn of(uuid: ::angzarr_embedded::v1::Uuid) -> Self {
         AuditRoot(uuid)
@@ -2126,10 +2144,8 @@ pub struct LedgerClient(::angzarr_embedded::markup::Client);
 )]
 impl LedgerClient {
     /// The client over `calls`: tonic's client, or the application itself.
-    pub fn new(
-        calls: impl ::angzarr_embedded::CommandHandlerCoordinatorService + 'static,
-    ) -> Self {
-        LedgerClient(::angzarr_embedded::markup::Client::new(calls))
+    pub fn new(calls: impl Into<::angzarr_embedded::markup::Client>) -> Self {
+        LedgerClient(calls.into())
     }
     /// The command `Post`.
     pub fn post(&self, root: LedgerRoot) -> PostCall {
@@ -2204,14 +2220,14 @@ pub struct PostCall {
 impl PostCall {
     /// Sends it, decided once under `id`.
     /// A field that it must have and that nobody gave is an error naming it, and
-    /// nothing is sent. An answer that has not come within `limit`, jiff's duration
-    /// or Rust's own, is a failure that says so: sending again under the same id is safe.
+    /// nothing is sent. An answer that has not come within the client's limit, 30
+    /// seconds unless it says otherwise, is a failure that says so: sending again
+    /// under the same id is safe.
     pub async fn send(
         self,
         id: impl Into<::angzarr_embedded::v1::Uuid>,
-        limit: impl Into<::angzarr_embedded::TimeLimit>,
     ) -> Result<PostAnswer, ::angzarr_embedded::KernelError> {
-        self.send_with(::angzarr_embedded::SendOptions::new(id, limit)).await
+        self.send_with(::angzarr_embedded::SendOptions::new(id)).await
     }
     /// As `send`, with what else `options` says about the sending.
     pub async fn send_with(
@@ -2235,17 +2251,17 @@ pub struct OpenCall {
 impl OpenCall {
     /// Sends it, decided once under `id`.
     /// A field that it must have and that nobody gave is an error naming it, and
-    /// nothing is sent. An answer that has not come within `limit`, jiff's duration
-    /// or Rust's own, is a failure that says so: sending again under the same id is safe.
+    /// nothing is sent. An answer that has not come within the client's limit, 30
+    /// seconds unless it says otherwise, is a failure that says so: sending again
+    /// under the same id is safe.
     pub async fn send(
         self,
         id: impl Into<::angzarr_embedded::v1::Uuid>,
-        limit: impl Into<::angzarr_embedded::TimeLimit>,
     ) -> Result<
         ::angzarr_embedded::Accepted<LedgerEvent>,
         ::angzarr_embedded::KernelError,
     > {
-        self.send_with(::angzarr_embedded::SendOptions::new(id, limit)).await
+        self.send_with(::angzarr_embedded::SendOptions::new(id)).await
     }
     /// As `send`, with what else `options` says about the sending.
     pub async fn send_with(
@@ -2272,17 +2288,17 @@ pub struct FourCall {
 impl FourCall {
     /// Sends it, decided once under `id`.
     /// A field that it must have and that nobody gave is an error naming it, and
-    /// nothing is sent. An answer that has not come within `limit`, jiff's duration
-    /// or Rust's own, is a failure that says so: sending again under the same id is safe.
+    /// nothing is sent. An answer that has not come within the client's limit, 30
+    /// seconds unless it says otherwise, is a failure that says so: sending again
+    /// under the same id is safe.
     pub async fn send(
         self,
         id: impl Into<::angzarr_embedded::v1::Uuid>,
-        limit: impl Into<::angzarr_embedded::TimeLimit>,
     ) -> Result<
         ::angzarr_embedded::Accepted<LedgerEvent>,
         ::angzarr_embedded::KernelError,
     > {
-        self.send_with(::angzarr_embedded::SendOptions::new(id, limit)).await
+        self.send_with(::angzarr_embedded::SendOptions::new(id)).await
     }
     /// As `send`, with what else `options` says about the sending.
     pub async fn send_with(
@@ -2309,17 +2325,17 @@ pub struct MaybeCall {
 impl MaybeCall {
     /// Sends it, decided once under `id`.
     /// A field that it must have and that nobody gave is an error naming it, and
-    /// nothing is sent. An answer that has not come within `limit`, jiff's duration
-    /// or Rust's own, is a failure that says so: sending again under the same id is safe.
+    /// nothing is sent. An answer that has not come within the client's limit, 30
+    /// seconds unless it says otherwise, is a failure that says so: sending again
+    /// under the same id is safe.
     pub async fn send(
         self,
         id: impl Into<::angzarr_embedded::v1::Uuid>,
-        limit: impl Into<::angzarr_embedded::TimeLimit>,
     ) -> Result<
         ::angzarr_embedded::Accepted<LedgerEvent>,
         ::angzarr_embedded::KernelError,
     > {
-        self.send_with(::angzarr_embedded::SendOptions::new(id, limit)).await
+        self.send_with(::angzarr_embedded::SendOptions::new(id)).await
     }
     /// As `send`, with what else `options` says about the sending.
     pub async fn send_with(
@@ -2346,17 +2362,17 @@ pub struct MaybeBothCall {
 impl MaybeBothCall {
     /// Sends it, decided once under `id`.
     /// A field that it must have and that nobody gave is an error naming it, and
-    /// nothing is sent. An answer that has not come within `limit`, jiff's duration
-    /// or Rust's own, is a failure that says so: sending again under the same id is safe.
+    /// nothing is sent. An answer that has not come within the client's limit, 30
+    /// seconds unless it says otherwise, is a failure that says so: sending again
+    /// under the same id is safe.
     pub async fn send(
         self,
         id: impl Into<::angzarr_embedded::v1::Uuid>,
-        limit: impl Into<::angzarr_embedded::TimeLimit>,
     ) -> Result<
         ::angzarr_embedded::Accepted<LedgerEvent>,
         ::angzarr_embedded::KernelError,
     > {
-        self.send_with(::angzarr_embedded::SendOptions::new(id, limit)).await
+        self.send_with(::angzarr_embedded::SendOptions::new(id)).await
     }
     /// As `send`, with what else `options` says about the sending.
     pub async fn send_with(
@@ -2388,14 +2404,14 @@ pub struct BatchCall {
 impl BatchCall {
     /// Sends it, decided once under `id`.
     /// A field that it must have and that nobody gave is an error naming it, and
-    /// nothing is sent. An answer that has not come within `limit`, jiff's duration
-    /// or Rust's own, is a failure that says so: sending again under the same id is safe.
+    /// nothing is sent. An answer that has not come within the client's limit, 30
+    /// seconds unless it says otherwise, is a failure that says so: sending again
+    /// under the same id is safe.
     pub async fn send(
         self,
         id: impl Into<::angzarr_embedded::v1::Uuid>,
-        limit: impl Into<::angzarr_embedded::TimeLimit>,
     ) -> Result<BatchAnswer, ::angzarr_embedded::KernelError> {
-        self.send_with(::angzarr_embedded::SendOptions::new(id, limit)).await
+        self.send_with(::angzarr_embedded::SendOptions::new(id)).await
     }
     /// As `send`, with what else `options` says about the sending.
     pub async fn send_with(
@@ -2419,17 +2435,17 @@ pub struct RawCall {
 impl RawCall {
     /// Sends it, decided once under `id`.
     /// A field that it must have and that nobody gave is an error naming it, and
-    /// nothing is sent. An answer that has not come within `limit`, jiff's duration
-    /// or Rust's own, is a failure that says so: sending again under the same id is safe.
+    /// nothing is sent. An answer that has not come within the client's limit, 30
+    /// seconds unless it says otherwise, is a failure that says so: sending again
+    /// under the same id is safe.
     pub async fn send(
         self,
         id: impl Into<::angzarr_embedded::v1::Uuid>,
-        limit: impl Into<::angzarr_embedded::TimeLimit>,
     ) -> Result<
         ::angzarr_embedded::Accepted<LedgerEvent>,
         ::angzarr_embedded::KernelError,
     > {
-        self.send_with(::angzarr_embedded::SendOptions::new(id, limit)).await
+        self.send_with(::angzarr_embedded::SendOptions::new(id)).await
     }
     /// As `send`, with what else `options` says about the sending.
     pub async fn send_with(
@@ -2456,17 +2472,17 @@ pub struct ArrivedCall {
 impl ArrivedCall {
     /// Records it, once under `id`, its sender's name for it.
     /// A field that it must have and that nobody gave is an error naming it, and
-    /// nothing is sent. An answer that has not come within `limit`, jiff's duration
-    /// or Rust's own, is a failure that says so: sending again under the same id is safe.
+    /// nothing is sent. An answer that has not come within the client's limit, 30
+    /// seconds unless it says otherwise, is a failure that says so: sending again
+    /// under the same id is safe.
     pub async fn send(
         self,
         id: &str,
-        limit: impl Into<::angzarr_embedded::TimeLimit>,
     ) -> Result<
         ::angzarr_embedded::Accepted<LedgerEvent>,
         ::angzarr_embedded::KernelError,
     > {
-        self.send_with(::angzarr_embedded::SendOptions::new(id, limit)).await
+        self.send_with(::angzarr_embedded::SendOptions::new(id)).await
     }
     /// As `send`, with what else `options` says about the sending.
     pub async fn send_with(
@@ -2493,17 +2509,17 @@ pub struct SweptCall {
 impl SweptCall {
     /// Records it, once under `id`, its sender's name for it.
     /// A field that it must have and that nobody gave is an error naming it, and
-    /// nothing is sent. An answer that has not come within `limit`, jiff's duration
-    /// or Rust's own, is a failure that says so: sending again under the same id is safe.
+    /// nothing is sent. An answer that has not come within the client's limit, 30
+    /// seconds unless it says otherwise, is a failure that says so: sending again
+    /// under the same id is safe.
     pub async fn send(
         self,
         id: &str,
-        limit: impl Into<::angzarr_embedded::TimeLimit>,
     ) -> Result<
         ::angzarr_embedded::Accepted<LedgerEvent>,
         ::angzarr_embedded::KernelError,
     > {
-        self.send_with(::angzarr_embedded::SendOptions::new(id, limit)).await
+        self.send_with(::angzarr_embedded::SendOptions::new(id)).await
     }
     /// As `send`, with what else `options` says about the sending.
     pub async fn send_with(
@@ -2527,10 +2543,8 @@ pub struct AuditClient(::angzarr_embedded::markup::Client);
 )]
 impl AuditClient {
     /// The client over `calls`: tonic's client, or the application itself.
-    pub fn new(
-        calls: impl ::angzarr_embedded::CommandHandlerCoordinatorService + 'static,
-    ) -> Self {
-        AuditClient(::angzarr_embedded::markup::Client::new(calls))
+    pub fn new(calls: impl Into<::angzarr_embedded::markup::Client>) -> Self {
+        AuditClient(calls.into())
     }
     /// The command `RunAudit`.
     pub fn run_audit(&self, root: AuditRoot) -> RunAuditCall {
@@ -2557,14 +2571,14 @@ pub struct RunAuditCall {
 impl RunAuditCall {
     /// Sends it, decided once under `id`.
     /// A field that it must have and that nobody gave is an error naming it, and
-    /// nothing is sent. An answer that has not come within `limit`, jiff's duration
-    /// or Rust's own, is a failure that says so: sending again under the same id is safe.
+    /// nothing is sent. An answer that has not come within the client's limit, 30
+    /// seconds unless it says otherwise, is a failure that says so: sending again
+    /// under the same id is safe.
     pub async fn send(
         self,
         id: impl Into<::angzarr_embedded::v1::Uuid>,
-        limit: impl Into<::angzarr_embedded::TimeLimit>,
     ) -> Result<RunAuditAnswer, ::angzarr_embedded::KernelError> {
-        self.send_with(::angzarr_embedded::SendOptions::new(id, limit)).await
+        self.send_with(::angzarr_embedded::SendOptions::new(id)).await
     }
     /// As `send`, with what else `options` says about the sending.
     pub async fn send_with(
@@ -2829,7 +2843,9 @@ impl ::angzarr_embedded::markup::DomainMessage for Audited {
 /// input's emits enum, exactly the events its `emits` lists (`Each` for
 /// several, `then` a step deciding more once they are applied). Each `apply_`
 /// folds an event into the state, and only assigns it; its `PageContext` says
-/// where and when the event was recorded (its sequence and `EventMeta`).
+/// where and when the event was recorded (its sequence and `EventMeta`). `fold`
+/// folds a list of its events, those that `App::read_stream` answers, from a
+/// fresh state.
 #[allow(clippy::result_large_err)]
 pub trait Ledger: Sized + ::core::default::Default + ::core::clone::Clone + ::core::fmt::Debug + ::core::marker::Send + ::core::marker::Sync + 'static {
     fn post(&self, cmd: &Post, ctx: &Context) -> Result<PostEmits<Self>, Failed<PostRefuses>>;
@@ -2861,6 +2877,14 @@ pub trait Ledger: Sized + ::core::default::Default + ::core::clone::Clone + ::co
     fn apply_cleared(state: &mut Self, event: &Cleared, page: &PageContext<'_>);
 
     fn apply_closed(state: &mut Self, event: &Closed, page: &PageContext<'_>);
+
+    fn apply(state: &mut Self, event: &LedgerEvent, page: &PageContext<'_>) {
+        match event { LedgerEvent::Posted(event) => Self::apply_posted(state, event, page),LedgerEvent::Noted(event) => Self::apply_noted(state, event, page),LedgerEvent::Cleared(event) => Self::apply_cleared(state, event, page),LedgerEvent::Closed(event) => Self::apply_closed(state, event, page), }
+    }
+
+    fn fold(events: &[:: angzarr_embedded::Envelope<LedgerEvent>]) -> Self {
+        :: angzarr_embedded::markup::fold(events, Self::apply)
+    }
 }
 
 /// Audit: the interface of `kinds.v1.Audit`, generated from its protos: its
@@ -2874,7 +2898,9 @@ pub trait Ledger: Sized + ::core::default::Default + ::core::clone::Clone + ::co
 /// input's emits enum, exactly the events its `emits` lists (`Each` for
 /// several, `then` a step deciding more once they are applied). Each `apply_`
 /// folds an event into the state, and only assigns it; its `PageContext` says
-/// where and when the event was recorded (its sequence and `EventMeta`).
+/// where and when the event was recorded (its sequence and `EventMeta`). `fold`
+/// folds a list of its events, those that `App::read_stream` answers, from a
+/// fresh state.
 #[allow(clippy::result_large_err)]
 pub trait Audit: Sized + ::core::default::Default + ::core::clone::Clone + ::core::fmt::Debug + ::core::marker::Send + ::core::marker::Sync + 'static {
     fn run_audit(
@@ -2884,6 +2910,14 @@ pub trait Audit: Sized + ::core::default::Default + ::core::clone::Clone + ::cor
     ) -> Result<RunAuditEmits<Self>, Failed<RunAuditRefuses>>;
 
     fn apply_audited(state: &mut Self, event: &Audited, page: &PageContext<'_>);
+
+    fn apply(state: &mut Self, event: &AuditEvent, page: &PageContext<'_>) {
+        match event { AuditEvent::Audited(event) => Self::apply_audited(state, event, page), }
+    }
+
+    fn fold(events: &[:: angzarr_embedded::Envelope<AuditEvent>]) -> Self {
+        :: angzarr_embedded::markup::fold(events, Self::apply)
+    }
 }
 
 /// LedgerView: the interface of `kinds.v1.LedgerView`, generated from its
@@ -2900,7 +2934,8 @@ pub trait Audit: Sized + ::core::default::Default + ::core::clone::Clone + ::cor
 ///
 /// `stream_deleted` and `stream_ended` answer the delete and the end of a
 /// stream it follows. Until it is written, each fails as unimplemented, and
-/// leaves a dead letter: with nothing to do, say so in one line.
+/// leaves a dead letter: `angzarr scaffold rust --missing` adds both, each with
+/// the one line to delete where nothing is to be done.
 #[allow(clippy::result_large_err)]
 pub trait LedgerView: ::core::marker::Send + 'static {
     fn posted(
@@ -2945,7 +2980,8 @@ pub trait LedgerView: ::core::marker::Send + 'static {
 ///
 /// `stream_deleted` and `stream_ended` answer the delete and the end of a
 /// stream it follows. Until it is written, each fails as unimplemented, and
-/// leaves a dead letter: with nothing to do, say so in one line.
+/// leaves a dead letter: `angzarr scaffold rust --missing` adds both, each with
+/// the one line to delete where nothing is to be done.
 #[allow(clippy::result_large_err)]
 pub trait Tally: ::core::marker::Send + 'static {
     fn posted(
@@ -3093,7 +3129,8 @@ impl LedgerAuditPolicyRefusal {
 ///
 /// `stream_deleted` and `stream_ended` answer the delete and the end of a
 /// stream it follows. Until it is written, each fails as unimplemented, and
-/// leaves a dead letter: with nothing to do, say so in one line.
+/// leaves a dead letter: `angzarr scaffold rust --missing` adds both, each with
+/// the one line to delete where nothing is to be done.
 #[allow(clippy::result_large_err)]
 pub trait LedgerAuditPolicy: Sized + ::core::marker::Send + ::core::marker::Sync + 'static {
     fn noted(

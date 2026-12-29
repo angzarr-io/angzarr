@@ -6,12 +6,11 @@
 //! 14.145). A failure of any other class never reaches HandleRefusal.
 
 use angzarr_embedded::angzarr_router::error::CodedError;
-use angzarr_embedded::v1::{Cover, RefusedCommand};
+use angzarr_embedded::v1::{AngzarrReason, Cover, RefusedCommand};
 use angzarr_embedded::{log, type_name, Any, Input};
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
-use crate::tests::business::{recorded, Delivered, Race, Refusal};
-use crate::tests::deletes::is_gone;
+use crate::tests::business::{recorded, Delivered, Refusal};
 use crate::tests::policies::{last_policy, reaction};
 use crate::tests::policy::{bare, internal, locked, payload, Root, Translation};
 use crate::tests::policy_facts::the_events_letter;
@@ -19,7 +18,7 @@ use crate::tests::world::Coordinator;
 
 /// The refusal object a wallet refuses with, as the wire carries it:
 /// `available` and `requested`, varint fields 1 and 2.
-fn insufficient_funds(available: u64, requested: u64) -> Any {
+pub(crate) fn insufficient_funds(available: u64, requested: u64) -> Any {
     fn varint(mut n: u64, out: &mut Vec<u8>) {
         while n >= 0x80 {
             out.push((n as u8) | 0x80);
@@ -69,9 +68,6 @@ fn named_policy<'w>(w: &'w Coordinator, name: &str) -> &'w crate::tests::world::
         .find(|p| p.name == name)
         .unwrap_or_else(|| panic!("the policy {name}"))
 }
-
-/// The buy-in that is deleted while its hold is refused.
-pub(crate) const BUY_IN: &str = "the-buy-in";
 
 /// This module's steps, bound.
 pub(crate) const STEPS: &[Binding<Coordinator>] = &[
@@ -207,48 +203,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
-    // C-2298
-    given(
-        r#"^"(\w+)" answered an? (\w+) event with an? (\w+) command, and the buy-in was then deleted$"#,
-        |w, c| {
-            let def = named_policy(w, c.text(0));
-            let answers = locked(&def.script).reactions.clone();
-            let [one] = &answers[..] else {
-                panic!("one command: {answers:?}");
-            };
-            assert_eq!((&*one.on, &*one.command), (c.text(1), c.text(2)));
-            let buy_in = w.cover("buy-in", BUY_IN);
-            w.business("wallet")
-                .every(|answer| answer.race = Some(Race::Deletes(buy_in)));
-            done()
-        },
-    ),
-    when(r#"^wallet "([\w-]+)" refuses (\w+) with (\w+)$"#, |w, c| {
-        Box::pin(async move {
-            assert_eq!((c.text(1), c.text(2)), ("HoldFunds", "InsufficientFunds"));
-            let refusal = Refusal::Typed(insufficient_funds(220, 500));
-            w.business("wallet")
-                .every(|answer| answer.refuse = Some(refusal));
-            let (buy_in, wallet) = ("buy-in".to_string(), c.arg(0));
-            records_buy_in(
-                w,
-                buy_in,
-                "BuyInStarted".to_string(),
-                wallet,
-                BUY_IN.to_string(),
-            )
-            .await;
-        })
-    }),
-    then(
-        r"^the deleted buy-in records nothing, which is logged and alerted, and no dead letter is written$",
-        |w, _| {
-            assert!(is_gone(w, &w.cover("buy-in", BUY_IN)));
-            assert_eq!(w.alerts(), ["ANGZARR_REASON_STREAM_PURGED"]);
-            assert_eq!(w.letters(), []);
-            done()
-        },
-    ),
     then(r#"^"(\w+)"'s refusal callback is not called$"#, |w, c| {
         assert_eq!(locked(&named_policy(w, c.text(0)).script).refusals, []);
         done()
@@ -301,6 +255,12 @@ fn the_translation(w: &Coordinator, name: &str) -> RefusedCommand {
 /// The fact `name` that `aggregate`'s deleted stream was to record for a
 /// refusal is told as not recorded, in the log and as an alert.
 pub(crate) fn compensation_unrecorded(w: &mut Coordinator, aggregate: &str, name: &str) {
+    unrecorded(w, (aggregate, name), AngzarrReason::StreamPurged);
+}
+
+/// The fact `name` that `aggregate`'s stream was to record for a refusal is told
+/// as not recorded, for `why`, in the log and as an alert.
+pub(crate) fn unrecorded(w: &mut Coordinator, (aggregate, name): (&str, &str), why: AngzarrReason) {
     let fact = w.type_url(aggregate, name);
     let told = w.logged.of(log::FACT);
     let alerts: Vec<_> = (told.iter())
@@ -309,10 +269,7 @@ pub(crate) fn compensation_unrecorded(w: &mut Coordinator, aggregate: &str, name
     let [alert] = &alerts[..] else {
         panic!("one alert: {told:?}");
     };
-    assert_eq!(
-        alert.field(log::REASON),
-        Some("ANGZARR_REASON_STREAM_PURGED")
-    );
+    assert_eq!(alert.field(log::REASON), Some(why.as_str_name()));
     let told = alert.field(log::FACT_TYPE).map(type_name);
     assert_eq!(told, Some(type_name(&fact)));
 }

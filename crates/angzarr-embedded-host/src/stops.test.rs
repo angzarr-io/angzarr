@@ -3,7 +3,6 @@
 //! being opened, an earlier stop that was given up half way.
 
 use std::future::Future;
-use std::num::NonZeroUsize;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -302,7 +301,7 @@ async fn a_broker_that_is_away_holds_neither_a_caller_nor_the_stop() {
     let registry = gated(&[("order", &open())]);
     let app = over(Arc::new(MemoryStore::new()), registry, &ManualClock::new())
         .publish_to(Arc::new(Away))
-        .calls_at_once(NonZeroUsize::MIN);
+        .calls_at_once(1);
     let app = Arc::new(app.start().await.expect("the app starts"));
     for command in [order(1), order(2)] {
         applied(told(sent(&app, command)).await);
@@ -322,7 +321,7 @@ async fn a_caller_that_left_keeps_no_place_while_only_the_waiting_is_left() {
         viewed(&[("view", &gate)]),
         &clock,
     );
-    let app = app.calls_at_once(NonZeroUsize::MIN).start().await;
+    let app = app.calls_at_once(1).start().await;
     let app = Arc::new(app.expect("the app starts"));
     let call = waits(&app, 1, &["view"]);
     gate.came(1);

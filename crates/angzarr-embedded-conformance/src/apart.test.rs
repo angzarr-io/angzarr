@@ -295,7 +295,7 @@ impl Coordinator {
     /// Whether the handler `name`, which runs here, has its connections.
     pub(crate) fn is_connected(&mut self, name: &str) -> bool {
         let running = self.hosted().running();
-        let asked = running.app.component_readiness(&(), name);
+        let asked = running.app.component_readiness(name);
         let readiness = running.block_on("its readiness", asked).expect("it stands");
         !(readiness.conditions).contains(&ReadinessCondition::Disconnected.into())
     }

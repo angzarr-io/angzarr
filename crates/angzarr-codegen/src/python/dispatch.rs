@@ -150,10 +150,14 @@ pub(super) fn dispatch(app: &PythonApp, unit: &Unit) -> String {
         out.push_str(&converter_pair(m));
     }
     let returns = format!("_az.{}", dispatch_type(unit.kind()));
+    let mut params = vec![format!("logic: {logic}")];
+    if named(unit.kind()) {
+        params.push(format!("name: str = \"{}\"", unit.name));
+    }
     let new = head(
         0,
         &format!("def new_{stem}_dispatch"),
-        &[format!("logic: {logic}")],
+        &params,
         &returns,
         "",
     );
@@ -165,6 +169,12 @@ pub(super) fn dispatch(app: &PythonApp, unit: &Unit) -> String {
     });
     out.push_str("    return dispatch\n");
     out
+}
+
+/// Whether a component of `kind` may be served under another name than it declares,
+/// so several times. An aggregate may not: its name is where its streams are.
+pub(super) fn named(kind: ComponentKind) -> bool {
+    kind != ComponentKind::Aggregate
 }
 
 /// The registration of the handler `_<method>` with `registrar`, for
@@ -393,7 +403,7 @@ fn policy_dispatch(unit: &Unit, new: &str) -> String {
     out.push_str(&call(
         4,
         "dispatch = _az.PolicyDispatch",
-        &format!("\"{}\", \"{}\"", unit.name, unit.first_target),
+        &format!("name, \"{}\"", unit.first_target),
     ));
     let sends: Vec<String> = component.sends.iter().map(|s| format!("{s:?}")).collect();
     out.push_str(&call(4, "dispatch.sending", &sends.join(", ")));
@@ -448,7 +458,7 @@ fn projector_dispatch(unit: &Unit, new: &str) -> String {
     out.push_str(&call(
         4,
         "dispatch = _az.ProjectorDispatch",
-        &format!("\"{}\", {class}", unit.name),
+        &format!("name, {class}"),
     ));
     let sources: Vec<String> = unit.sources.iter().map(|s| format!("{s:?}")).collect();
     out.push_str(&call(4, "dispatch.for_aggregates", &sources.join(", ")));

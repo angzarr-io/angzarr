@@ -699,6 +699,10 @@ fn handler_reexports() -> TokenStream {
         /// resending (a quota or a capacity limit was hit).
         pub use #root::markup::{Failed, RetryableStatus, Unrefusable};
 
+        /// The marker of a function that its author has not written: it warns when it is
+        /// built, and fails when it is run.
+        pub use #root::unwritten;
+
         /// Why an aggregate's `restore` refuses a snapshot: a diagnostic key
         /// and its args, never text.
         pub use #root::markup::Report;
@@ -834,6 +838,21 @@ fn handler_context() -> TokenStream {
                     .iter()
                     .map(|(name, value)| (*name, value.as_str().into()))
                     .collect()
+            }
+        }
+
+        /// What a function that has the marker `unwritten!` fails with.
+        impl #root::Unwritten for Bug {
+            fn unwritten(at: &'static str) -> Bug {
+                let bug = Bug::new("answer-unwritten").arg("at", at);
+                Bug { unwritten: true, ..bug }
+            }
+        }
+
+        /// What a handler asked for and cannot be read (`ctx.event::<T>()?`).
+        impl ::core::convert::From<#root::PayloadError> for Bug {
+            fn from(cause: #root::PayloadError) -> Bug {
+                Bug::new("event-unreadable").arg("cause", cause)
             }
         }
 

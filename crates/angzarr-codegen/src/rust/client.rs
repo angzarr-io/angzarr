@@ -109,8 +109,8 @@ pub(super) fn items(component: &Component, at: &Layer) -> TokenStream {
         #allowed
         impl #name {
             /// The client over `calls`: tonic's client, or the application itself.
-            pub fn new(calls: impl #root::CommandHandlerCoordinatorService + 'static) -> Self {
-                #name(#root::markup::Client::new(calls))
+            pub fn new(calls: impl Into<#root::markup::Client>) -> Self {
+                #name(calls.into())
             }
 
             #(#functions)*
@@ -302,14 +302,11 @@ fn send(component: &Component, input: &Input, fields: &[Field]) -> TokenStream {
     quote! {
         #[doc = #doc]
         /// A field that it must have and that nobody gave is an error naming it, and
-        /// nothing is sent. An answer that has not come within `limit`, jiff's duration
-        /// or Rust's own, is a failure that says so: sending again under the same id is safe.
-        pub async fn send(
-            self,
-            id: #id,
-            limit: impl Into<#root::TimeLimit>,
-        ) -> Result<#answer, #root::KernelError> {
-            self.send_with(#root::SendOptions::new(id, limit)).await
+        /// nothing is sent. An answer that has not come within the client's limit, 30
+        /// seconds unless it says otherwise, is a failure that says so: sending again
+        /// under the same id is safe.
+        pub async fn send(self, id: #id) -> Result<#answer, #root::KernelError> {
+            self.send_with(#root::SendOptions::new(id)).await
         }
 
         /// As `send`, with what else `options` says about the sending.

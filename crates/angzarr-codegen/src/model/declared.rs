@@ -134,7 +134,10 @@ impl Markup {
                 aggregate,
             });
         }
-        let words = words_of(kind);
+        let takes = word(message, TAKES)?;
+        let facts = self.facts_elsewhere(message, &takes)?;
+        let mut words = words_of(kind).to_vec();
+        words.extend(facts.iter().map(MessageDescriptor::name));
         if let Some(stray) = nested(message).find(|n| !words.contains(&n.name())) {
             return Err(unresolved(message, stray.full_name()));
         }
@@ -148,11 +151,36 @@ impl Markup {
             component_name,
             aggregate,
             idempotent: bool_field(&declaration, "idempotent"),
-            takes: word(message, TAKES)?,
+            takes,
             keeps: keeps.into_iter().next(),
             follows: word(message, FOLLOWS)?,
             sends: word(message, SENDS)?,
         }))
+    }
+
+    /// Those of `takes`, what the aggregate `marker` takes, that are facts of
+    /// another package: it says itself which events it records for each. Two of
+    /// one name are refused, since it says so by the name alone.
+    fn facts_elsewhere(
+        &self,
+        marker: &MessageDescriptor,
+        takes: &[MessageDescriptor],
+    ) -> Result<Vec<MessageDescriptor>, MarkupError> {
+        let mut facts: Vec<MessageDescriptor> = Vec::new();
+        for fact in takes {
+            if !self.is_fact(fact) || fact.package_name() == marker.package_name() {
+                continue;
+            }
+            if let Some(first) = facts.iter().find(|first| first.name() == fact.name()) {
+                return Err(MarkupError::FactsOfOneName {
+                    message: marker.full_name().to_string(),
+                    first: first.full_name().to_string(),
+                    second: fact.full_name().to_string(),
+                });
+            }
+            facts.push(fact.clone());
+        }
+        Ok(facts)
     }
 
     /// The fields of `message` marked `(root)`.
@@ -275,6 +303,27 @@ pub(super) fn word(
         }
     }
     Ok(once)
+}
+
+/// The events that the aggregate `marker` declares for `fact`, one of another
+/// package: the message nested in it that has the fact's name, and its Emits.
+/// Refused where there is none, or a word beside it.
+pub(super) fn fact_events(
+    marker: &MessageDescriptor,
+    fact: &MessageDescriptor,
+) -> Result<(MessageDescriptor, Vec<MessageDescriptor>), MarkupError> {
+    let undeclared = || MarkupError::FactEventsUndeclared {
+        message: marker.full_name().to_string(),
+        type_name: fact.full_name().to_string(),
+    };
+    let declared = nested(marker).find(|n| n.name() == fact.name());
+    let declared = declared.ok_or_else(undeclared)?;
+    only_words(&declared, &[EMITS], &BTreeSet::new())?;
+    if nested(&declared).next().is_none() {
+        return Err(undeclared());
+    }
+    let events = word(&declared, EMITS)?;
+    Ok((declared, events))
 }
 
 /// `message`, a command, a fact or an event, holding a nested message that is

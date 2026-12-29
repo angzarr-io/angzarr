@@ -69,7 +69,7 @@ jobs:
               {"name": "otel", "crates": "angzarr-otel"},
               {"name": "router", "crates": "angzarr-router"},
               {"name": "build", "crates": "angzarr-build angzarr-build-buyin-app angzarr-build-kinds-app angzarr-build-reactors-app angzarr-build-reactors-orders-app angzarr-build-reactors-payments-app angzarr-build-surface-app angzarr-build-wiring-app angzarr-build-wiring-approvals-app angzarr-build-wiring-scheduler-app angzarr-cli angzarr-codegen"},
-              {"name": "embedded", "crates": "angzarr-embedded angzarr-embedded-catalog-check angzarr-embedded-conformance angzarr-embedded-host angzarr-embedded-host-config angzarr-embedded-serve angzarr-store-sql angzarr-store-sqlite"},
+              {"name": "embedded", "crates": "angzarr-app angzarr-embedded angzarr-embedded-catalog-check angzarr-embedded-conformance angzarr-embedded-host angzarr-embedded-host-config angzarr-embedded-serve angzarr-store-sql angzarr-store-sqlite"},
               {"name": "scheduler", "crates": "angzarr-scheduler angzarr-scheduler-app angzarr-scheduler-shop-app"},
               {"name": "store-postgres", "crates": "angzarr-store-postgres"},
               {"name": "sqlite-store-opener", "crates": "sqlite-store-opener"},

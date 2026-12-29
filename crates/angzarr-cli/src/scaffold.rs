@@ -170,6 +170,9 @@ fn without_effect(args: &App, done: &[Scaffolded]) -> Vec<Box<dyn Diagnostic>> {
         ("--domain-crate", args.domain_crate.is_some()),
         ("--domain-wire", args.domain_wire.is_some()),
     ];
+    let kept = |file: &Scaffolded, name: &str| matches!(file, Scaffolded::Kept { path, .. } if path.ends_with(name));
+    // Without a config, or with one that is only now written, `main` says it all.
+    let configured = done.iter().any(|file| kept(file, "angzarr.yaml"));
     let mut warnings: Vec<Box<dyn Diagnostic>> = Vec::new();
     for file in done {
         let Scaffolded::Kept { path, .. } = file else {
@@ -177,6 +180,7 @@ fn without_effect(args: &App, done: &[Scaffolded]) -> Vec<Box<dyn Diagnostic>> {
         };
         let written_into = match path.file_name().and_then(|name| name.to_str()) {
             Some("angzarr.yaml") => &config[..],
+            Some("main.rs") if !configured => &config[..],
             Some("Cargo.toml") => &manifest[..],
             _ => &[],
         };

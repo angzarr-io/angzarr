@@ -37,12 +37,25 @@ fn scaffolded(dir: &Path, more: &str) {
     assert_eq!(exit, Some(0), "{err}");
 }
 
-/// The first thing a user does: a project from protos alone, and its config
-/// agrees with them.
+/// What an application asks for that only a config can say, so that it has one.
+const CONFIGURED: &str = " --max-retries 7";
+
+/// Why (ruling 637): the first thing a user does is a project from protos alone. In
+/// Rust alone it is started by its `main`, and has no config to understand.
+#[test]
+fn an_application_from_protos_alone_has_no_config() {
+    let dir = workspace();
+    scaffolded(dir.path(), "");
+    let there = |path: &str| dir.path().join("shop").join(path).exists();
+    assert!(there("Cargo.toml") && there("build.rs") && there("src/main.rs"));
+    assert!(!there("angzarr.yaml") && !there("src/driver.rs"));
+}
+
+/// Its config agrees with the protos.
 #[test]
 fn a_scaffolded_application_passes_the_lint() {
     let dir = workspace();
-    scaffolded(dir.path(), "");
+    scaffolded(dir.path(), CONFIGURED);
     let lint = "lint app -I protos --config shop/angzarr.yaml";
     let (exit, out, err) = ended(&mut over_protos(dir.path(), lint));
     assert_eq!(exit, Some(0), "{err}");
@@ -78,7 +91,7 @@ fn a_scaffolded_application_is_as_its_line_describes_it() {
 #[test]
 fn a_config_that_no_longer_fits_its_protos_is_a_finding() {
     let dir = workspace();
-    scaffolded(dir.path(), "");
+    scaffolded(dir.path(), CONFIGURED);
     let config = dir.path().join("shop/angzarr.yaml");
     let text = disk::read(&config).replace("name: wallet", "name: purse");
     disk::write(&config, &text);
@@ -136,7 +149,7 @@ fn a_line_that_the_protos_contradict_is_refused() {
 #[test]
 fn a_rerun_says_which_options_had_no_effect() {
     let dir = workspace();
-    scaffolded(dir.path(), "");
+    scaffolded(dir.path(), CONFIGURED);
     let line = "scaffold app --format text -I protos --dir shop";
     let (_, _, err) = ended(&mut over_protos(dir.path(), line));
     assert_eq!(err, "", "nothing was asked for in vain");
@@ -146,9 +159,23 @@ fn a_rerun_says_which_options_had_no_effect() {
     let said: Vec<&str> = err.lines().filter(|l| l.contains("warning")).collect();
     assert_eq!(said.len(), 2, "{err}");
     let config = "shop/angzarr.yaml is kept as it is, so --expose, --in-memory had no effect";
-    assert!(said[0].contains(config), "{err}");
+    assert!(said[1].contains(config), "{err}");
     let manifest = "shop/Cargo.toml is kept as it is, so --name had no effect";
-    assert!(said[1].contains(manifest), "{err}");
+    assert!(said[0].contains(manifest), "{err}");
+}
+
+/// Why: an application that its `main` starts has these options there, or, once it is
+/// asked for one, gets a config that its `main` does not read. Its author is told that
+/// `main` is as it was.
+#[test]
+fn a_rerun_without_a_config_says_that_main_is_as_it_was() {
+    let dir = workspace();
+    scaffolded(dir.path(), "");
+    let line = "scaffold app --format text -I protos --dir shop --in-memory --expose wallet=ip";
+    let (exit, _, err) = ended(&mut over_protos(dir.path(), line));
+    assert_eq!(exit, Some(0), "{err}");
+    let kept = "shop/src/main.rs is kept as it is, so --expose, --in-memory had no effect";
+    assert!(err.contains(kept), "{err}");
 }
 
 /// protoc's own words reach the user: which proto, and what is wrong with it.

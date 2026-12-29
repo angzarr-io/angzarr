@@ -17,6 +17,7 @@ app-manifest = the manifest does not read as one: { $ext_err_txt }
 app-domain-path = the domain crate's { $path } is no Rust path: name it as Rust does (examples_proto, not examples-proto)
 app-unknown-language = { $name } is in { $language }, which has no default launch; give it a launch
 app-empty-launch = { $name }'s launch names no program
+facts-of-one-name = { $message } takes { $first } and { $second }, two facts of one name: it says by the name alone which events it records for a fact, so it can take one of them; leave the other to another aggregate, or rename it
 aggregate-name = the aggregate of { $component } is "{ $aggregate }"; name it with ASCII letters, digits, - and _, starting with a letter
 id-part-on-non-fact = the field { $field } of { $message } is marked (id_part), but { $message } is no fact
 id-part-field-type = the field { $field } of { $message } is marked (id_part), but it is a list or a map, an Any, or a message that holds one, which no id can be made from

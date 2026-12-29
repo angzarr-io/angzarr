@@ -6,9 +6,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 
 use angzarr_component_serve_app::domain::{Bug, ProjectionContext, Reservations, StockReserved};
-use angzarr_component_serve_app::{
-    default_reservations::DefaultReservations, register_reservations,
-};
+use angzarr_component_serve_app::{adapters, default_reservations::DefaultReservations};
 use angzarr_embedded::v1::component_descriptor::Kind;
 use angzarr_embedded::{Logic, Misconfigured, Registry};
 use futures_util::StreamExt as _;
@@ -56,9 +54,7 @@ async fn held_over(
     let mut world = World::open(name, broker).await;
     let (begun, begins) = mpsc::unbounded_channel();
     let (go, free) = watch::channel(false);
-    world.stand_in(PROJECTOR, |registry| {
-        register_reservations(registry, Held { begun, free })
-    });
+    world.stand_in(PROJECTOR, adapters::Reservations(Held { begun, free }));
     world.callers.receives("lamp", 1000).await;
     (world, begins, go)
 }
@@ -176,7 +172,7 @@ async fn a_process_has_the_time_that_is_set_and_no_more() {
 /// The projector of the shop, which follows the orders too.
 fn follows_more(registry: &mut Registry) -> Result<(), Misconfigured> {
     let mut usual = Registry::new();
-    register_reservations(&mut usual, DefaultReservations)?;
+    usual.with(adapters::Reservations(DefaultReservations))?;
     let mut descriptor = usual.descriptors()[0].clone();
     let Some(Kind::Projector(projector)) = &mut descriptor.kind else {
         panic!("a projector");

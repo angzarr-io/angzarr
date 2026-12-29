@@ -1930,8 +1930,8 @@ pub fn letters(store: &impl crate::DeadLetterStore) -> Vec<crate::Letter> {
 }
 
 /// `handler` caught up on every stream it is behind on, as an operator
-/// triggers it (decision 14.166): a start catches nothing up, and a test
-/// that wants a handler's owed work run asks for it. Each stream's answer.
+/// triggers it (decision 14.166): a start hands only what was saved for the
+/// handler, and a test that wants anything else run asks for it. Each stream's answer.
 pub fn triggered<S: crate::testing::Managed>(
     kernel: &crate::Kernel,
     store: &S,

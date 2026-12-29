@@ -337,20 +337,7 @@ pub mod adapters {
             event: &LedgerEvent,
             page: &::angzarr_embedded::markup::PageContext<'_>,
         ) {
-            match event {
-                LedgerEvent::Posted(event) => {
-                    crate::domain::Ledger::apply_posted(&mut state.0, event, page)
-                }
-                LedgerEvent::Noted(event) => {
-                    crate::domain::Ledger::apply_noted(&mut state.0, event, page)
-                }
-                LedgerEvent::Cleared(event) => {
-                    crate::domain::Ledger::apply_cleared(&mut state.0, event, page)
-                }
-                LedgerEvent::Closed(event) => {
-                    crate::domain::Ledger::apply_closed(&mut state.0, event, page)
-                }
-            }
+            crate::domain::Ledger::apply(&mut state.0, event, page)
         }
     }
     impl<I: crate::domain::Ledger> ::angzarr_embedded::markup::Routed for Ledger<I> {
@@ -534,11 +521,7 @@ pub mod adapters {
             event: &AuditEvent,
             page: &::angzarr_embedded::markup::PageContext<'_>,
         ) {
-            match event {
-                AuditEvent::Audited(event) => {
-                    crate::domain::Audit::apply_audited(&mut state.0, event, page)
-                }
-            }
+            crate::domain::Audit::apply(&mut state.0, event, page)
         }
     }
     impl<I: crate::domain::Audit> ::angzarr_embedded::markup::Routed for Audit<I> {

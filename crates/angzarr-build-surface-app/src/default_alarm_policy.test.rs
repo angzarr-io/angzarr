@@ -34,7 +34,7 @@ fn recorded(store: &Mem, aggregate: &str) -> Vec<Any> {
 #[test]
 fn an_alarm_goes_to_each_aggregate_that_its_policy_names() {
     let mut registry = Registry::new();
-    crate::register(&mut registry).unwrap();
+    registry.with(crate::components()).unwrap();
     let (store, registry) = (Mem::new(), Arc::new(registry));
     let logged = Logged::new();
     let address = "1 High Street".to_string();

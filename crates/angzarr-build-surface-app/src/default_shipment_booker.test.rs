@@ -20,14 +20,22 @@ use crate::fixtures::*;
 /// The order, the stock and `reactor`, registered as the generated code does.
 fn with(reactor: impl ShipmentBooker) -> Arc<Registry> {
     let mut registry = aggregates();
-    crate::register_shipment_booker(&mut registry, reactor).unwrap();
+    registry
+        .with(crate::adapters::ShipmentBooker(reactor))
+        .unwrap();
     Arc::new(registry)
 }
 
 fn aggregates() -> Registry {
     let mut registry = Registry::new();
-    crate::register_order(&mut registry, crate::default_order::DefaultOrder::default).unwrap();
-    crate::register_stock(&mut registry, crate::default_stock::DefaultStock::default).unwrap();
+    registry
+        .with(crate::adapters::Order(crate::default_order::DefaultOrder))
+        .unwrap();
+    registry
+        .with(crate::adapters::Stock(
+            crate::default_stock::DefaultStock::default(),
+        ))
+        .unwrap();
     registry
 }
 
@@ -336,7 +344,9 @@ fn after_a_crash_behind_a_refusals_act_its_verdict_brings_the_compensation() {
 fn a_reactor_declared_idempotent_runs_without_a_verdict() {
     let printer = DefaultLabelPrinter::default();
     let mut registry = aggregates();
-    crate::register_label_printer(&mut registry, printer.clone()).unwrap();
+    registry
+        .with(crate::adapters::LabelPrinter(printer.clone()))
+        .unwrap();
     let store = Mem::new();
     place(&store, &Arc::new(registry), 1, "Elm Street 1");
     assert_eq!(printer.carrier.books().printed, ["Elm Street 1"]);
@@ -455,6 +465,11 @@ fn an_author_tests_a_reactor_with_a_key_of_their_choosing() {
     let event = OrderPlaced {
         address: "Elm Street 1".to_string(),
     };
+    let of_it = ctx.clone().because_of(event.clone());
+    assert_eq!(of_it.event().unwrap().as_deref(), Some(&event));
+    let deleted = ctx.clone().because_deleted();
+    assert!(deleted.event_deleted());
+    assert_eq!(deleted.event::<OrderPlaced>(), Ok(None));
     let verdict = || block_on_ready(booker.order_placed_verdict(&event, &ctx));
     assert!(matches!(verdict(), Ok(Verdict::Deliver)));
     let outputs = block_on_ready(booker.order_placed(&event, &ctx)).unwrap();

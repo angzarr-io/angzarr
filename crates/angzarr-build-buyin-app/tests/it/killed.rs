@@ -7,6 +7,14 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
+use angzarr_build_buyin_app::Components;
+use angzarr_build_buyin_app::default_buy_in::DefaultBuyIn;
+use angzarr_build_buyin_app::default_buy_in_wallet_policy::DefaultBuyInWalletPolicy;
+use angzarr_build_buyin_app::default_table::DefaultTable;
+use angzarr_build_buyin_app::default_table_buy_in_policy::DefaultTableBuyInPolicy;
+use angzarr_build_buyin_app::default_wallet::DefaultWallet;
+use angzarr_build_buyin_app::default_wallet_buy_in_policy::DefaultWalletBuyInPolicy;
+use angzarr_build_buyin_app::default_wallet_table_policy::DefaultWalletTablePolicy;
 use angzarr_build_buyin_app::domain::{Deposit, JoinTable};
 use angzarr_embedded::angzarr_ports::BoxFuture;
 use angzarr_embedded::angzarr_ports::faulty::{At, FaultyStore};
@@ -165,7 +173,16 @@ fn components(told: &Arc<Told>) -> Registry {
         ..ReactorDescriptor::default()
     });
     let mut registry = Registry::new();
-    angzarr_build_buyin_app::register(&mut registry).expect("registered");
+    let components = Components {
+        buy_in: DefaultBuyIn::default(),
+        buy_in_wallet_policy: DefaultBuyInWalletPolicy,
+        table: DefaultTable::default(),
+        table_buy_in_policy: DefaultTableBuyInPolicy,
+        wallet: DefaultWallet::default(),
+        wallet_buy_in_policy: DefaultWalletBuyInPolicy,
+        wallet_table_policy: DefaultWalletTablePolicy,
+    };
+    registry.with(components).expect("registered");
     let journal = described(JOURNAL, journal);
     (registry.described_projector(journal, Journal(Arc::clone(told)))).expect("registered");
     let clerk = described(CLERK, clerk);
@@ -260,7 +277,7 @@ impl Started {
             request_id: Some(Uuid::from_bytes([9; 16])),
             ..EndStreamRequest::default()
         };
-        let ended = self.app.end_stream(&(), &request).await;
+        let ended = self.app.end_stream(&request).await;
         ended.expect("ended");
     }
 

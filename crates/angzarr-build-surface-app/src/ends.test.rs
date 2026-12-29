@@ -7,12 +7,10 @@ use std::sync::Arc;
 
 use angzarr_embedded::markup::{AsyncProjector as _, ProjectionContext, Received};
 use angzarr_embedded::testing::{Attended, block_on_ready};
-use angzarr_embedded::v1::{
-    Cover, EventPage, EventRef, MetaEvent, Sequence, Uuid, event_page, meta_event,
-};
+use angzarr_embedded::v1::{Cover, EventPage, MetaEvent, Sequence, Uuid, event_page, meta_event};
 use angzarr_embedded::{
     Any, EventStore as _, Kernel, Policy as _, PositionKey, PositionStore as _, Purge as _,
-    Registry, Settings, StreamRef, Timestamp, Write,
+    Registry, Settings, StreamRef, Write,
 };
 
 use crate::adapters;
@@ -30,11 +28,11 @@ fn event(name: &str) -> Any {
 }
 
 fn policy_context() -> PolicyContext {
-    PolicyContext::new(EventRef::default(), root(), Timestamp::default())
+    PolicyContext::about(&WalletRoot::of(root()))
 }
 
 fn projection_context() -> ProjectionContext {
-    ProjectionContext::new(Cover::default(), 0, Timestamp::default())
+    ProjectionContext::about(&WalletRoot::of(root()))
 }
 
 /// `failure` names the event that no answer was written to.
@@ -58,6 +56,22 @@ fn an_unwritten_delete_or_end_fails_the_policy_and_the_projector() {
         let bug = block_on_ready(projecting).unwrap_err();
         is_unwritten(&bug.to_string(), name);
     }
+}
+
+/// Why (ruling 636): what the marker `unwritten!` fails with is unimplemented, as a
+/// function that was left out is: a dead letter at once, never tried again, and it
+/// says which line to replace. A command's sender is told the same.
+#[test]
+fn a_marked_function_fails_as_unwritten_and_says_where() {
+    let at = "src/default_wallet.rs:12";
+    let bug: angzarr_embedded::markup::Bug =
+        <Bug as angzarr_embedded::Unwritten>::unwritten(at).into();
+    let args = [("at".to_string(), at.to_string())];
+    let unimplemented = angzarr_embedded::markup::Bug::unimplemented("answer-unwritten", args);
+    assert_eq!(format!("{bug:?}"), format!("{unimplemented:?}"));
+    let refused = <Failed<Unrefusable> as angzarr_embedded::Unwritten>::unwritten(at);
+    assert!(matches!(refused, Failed::Bug(_)), "{refused:?}");
+    is_unwritten(&format!("{refused:?}"), at);
 }
 
 #[test]
@@ -149,11 +163,19 @@ struct OfPolicy {
 impl OfPolicy {
     fn over(policy: impl BuyInWalletPolicy + Clone, over: Over) -> OfPolicy {
         let mut registry = Registry::new();
-        crate::register_wallet(&mut registry, crate::default_wallet::DefaultWallet::default)
+        registry
+            .with(crate::adapters::Wallet(
+                crate::default_wallet::DefaultWallet::default(),
+            ))
             .unwrap();
-        crate::register_buy_in(&mut registry, crate::default_buy_in::DefaultBuyIn::default)
+        registry
+            .with(crate::adapters::BuyIn(
+                crate::default_buy_in::DefaultBuyIn::default(),
+            ))
             .unwrap();
-        crate::register_buy_in_wallet_policy(&mut registry, policy).unwrap();
+        registry
+            .with(crate::adapters::BuyInWalletPolicy(policy))
+            .unwrap();
         let registry = Arc::new(registry);
         let store = Mem::new();
         let wallet = Uuid::from_bytes([0x0b; 16]);

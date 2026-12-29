@@ -75,12 +75,16 @@ fn every_app_file_is_headed() {
 
 #[test]
 fn a_users_existing_file_is_headed_once() {
+    // It needs a config: a retry setting is said there.
     let seed = AppSeed {
         name: "shop".to_string(),
         includes: vec!["proto".to_string()],
         languages: Vec::new(),
         expose: Vec::new(),
-        retry: RetrySeed::default(),
+        retry: RetrySeed {
+            max_retries: Some(3),
+            max_race_runs: None,
+        },
         in_memory: false,
         angzarr_build: None,
         domain: None,

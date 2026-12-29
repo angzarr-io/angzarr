@@ -170,20 +170,7 @@ pub mod adapters {
             event: &WalletEvent,
             page: &::angzarr_embedded::markup::PageContext<'_>,
         ) {
-            match event {
-                WalletEvent::Deposited(event) => {
-                    crate::domain::Wallet::apply_deposited(&mut state.0, event, page)
-                }
-                WalletEvent::Held(event) => {
-                    crate::domain::Wallet::apply_held(&mut state.0, event, page)
-                }
-                WalletEvent::Captured(event) => {
-                    crate::domain::Wallet::apply_captured(&mut state.0, event, page)
-                }
-                WalletEvent::Refunded(event) => {
-                    crate::domain::Wallet::apply_refunded(&mut state.0, event, page)
-                }
-            }
+            crate::domain::Wallet::apply(&mut state.0, event, page)
         }
     }
     impl<I: crate::domain::Wallet> ::angzarr_embedded::markup::Routed for Wallet<I> {
@@ -391,17 +378,7 @@ pub mod adapters {
             event: &BuyInEvent,
             page: &::angzarr_embedded::markup::PageContext<'_>,
         ) {
-            match event {
-                BuyInEvent::BuyInStarted(event) => {
-                    crate::domain::BuyIn::apply_buy_in_started(&mut state.0, event, page)
-                }
-                BuyInEvent::BuyInHeld(event) => {
-                    crate::domain::BuyIn::apply_buy_in_held(&mut state.0, event, page)
-                }
-                BuyInEvent::BuyInFailed(event) => {
-                    crate::domain::BuyIn::apply_buy_in_failed(&mut state.0, event, page)
-                }
-            }
+            crate::domain::BuyIn::apply(&mut state.0, event, page)
         }
     }
     impl<I: crate::domain::BuyIn> ::angzarr_embedded::markup::Routed for BuyIn<I> {
@@ -562,14 +539,7 @@ pub mod adapters {
             event: &TableEvent,
             page: &::angzarr_embedded::markup::PageContext<'_>,
         ) {
-            match event {
-                TableEvent::SeatRequested(event) => {
-                    crate::domain::Table::apply_seat_requested(&mut state.0, event, page)
-                }
-                TableEvent::Seated(event) => {
-                    crate::domain::Table::apply_seated(&mut state.0, event, page)
-                }
-            }
+            crate::domain::Table::apply(&mut state.0, event, page)
         }
     }
     impl<I: crate::domain::Table> ::angzarr_embedded::markup::Routed for Table<I> {

@@ -127,7 +127,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             let scope = CatchUp::Stream(stream(w, "order", c.text(0)));
             let running = w.started();
             let ended = running.block_on("the catch-up", async {
-                let asked = running.app.catch_up(&(), &name, scope).await;
+                let asked = running.app.catch_up(&name, scope).await;
                 asked.expect("answered").next().await
             });
             let ended = ended.expect("the stream").expect("caught up");

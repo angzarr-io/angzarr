@@ -14,7 +14,7 @@ use angzarr_embedded::angzarr_proto_transport_distributed::v1::command_handler_c
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::readiness_admin_service_client::ReadinessAdminServiceClient;
 use angzarr_embedded::angzarr_router::page_event;
 use angzarr_embedded::v1::{Cover, ReadinessCondition, Uuid};
-use angzarr_embedded::{Any, StreamRef, type_name};
+use angzarr_embedded::{Any, SendOptions, StreamRef, type_name};
 use angzarr_embedded_host::{RemoteCoordinator, TokioTime};
 use angzarr_store_remote::RemoteStore;
 use tonic::transport::Channel;
@@ -74,7 +74,9 @@ impl Callers {
         let received = until("stock is received", async || {
             let stock = StockClient::new(sent_over("stock", &self.stock));
             let call = stock.receive_stock().item(item).quantity(quantity);
-            call.send(id(u32::MAX), ANSWERED).await.ok()
+            call.send_with(SendOptions::new(id(u32::MAX)).within(ANSWERED))
+                .await
+                .ok()
         });
         received.await;
     }
@@ -84,7 +86,10 @@ impl Callers {
         let accepted = until("an order is accepted", async || {
             let orders = OrderClient::new(sent_over("order", &self.order));
             let call = orders.place_order(OrderRoot::of(id(n)));
-            let sent = call.item(item).quantity(quantity).send(id(n), ANSWERED);
+            let sent = call
+                .item(item)
+                .quantity(quantity)
+                .send_with(SendOptions::new(id(n)).within(ANSWERED));
             sent.await.ok()
         });
         accepted.await;

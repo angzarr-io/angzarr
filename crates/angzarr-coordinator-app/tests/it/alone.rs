@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 
 use angzarr_component_serve_app::domain::{AggregateRoot as _, OrderClient, OrderRoot};
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_client::CommandHandlerCoordinatorServiceClient;
+use angzarr_embedded::SendOptions;
 use angzarr_embedded::v1::Uuid;
 use angzarr_embedded_host::{RemoteCoordinator, TokioTime};
 use test_dir::TestDir;
@@ -227,7 +228,9 @@ async fn a_coordinator_without_anything_is_alive_and_not_ready() {
     let id = Uuid::from_bytes([1; 16]);
     let order = orders.place_order(OrderRoot::of(id.clone()));
     let sent = order.item("lamp").quantity(1);
-    let refused = sent.send(id, Duration::from_millis(500)).await;
+    let refused = sent
+        .send_with(SendOptions::new(id).within(Duration::from_millis(500)))
+        .await;
     let refused = refused.expect_err("nobody decides it").to_string();
     assert!(refused.contains("COMPONENT_NOT_REGISTERED"), "{refused}");
 

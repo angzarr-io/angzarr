@@ -9,7 +9,7 @@
 
 use std::collections::BTreeSet;
 use std::future::Future;
-use std::num::{NonZeroU32, NonZeroU64};
+use std::num::NonZeroU64;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -360,7 +360,7 @@ async fn started(
         .spawn_on(Arc::new(TokioSpawn::current()))
         .metrics(metrics.clone())
         .retry_on(short)
-        .suspend_after(NonZeroU32::new(THREE).expect("not zero"))
+        .suspend_after(THREE)
         .on_retryable(OnRetryable {
             max_retries: tries - 1,
             backoff: short,
@@ -564,7 +564,7 @@ fn comes_back(w: &mut Coordinator, what: &str) {
     }
     children.block_on(async {
         let asked = Some(Which::Handler(handler));
-        let mut asked = children.app.put_back(&(), asked).await.expect("asked");
+        let mut asked = children.app.put_back(asked).await.expect("asked");
         tokio::join!(asked.next(), async {
             tokio::task::block_in_place(|| waits(children, &of));
         });

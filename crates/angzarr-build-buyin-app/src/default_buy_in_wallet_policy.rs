@@ -53,4 +53,13 @@ impl BuyInWalletPolicy for DefaultBuyInWalletPolicy {
         let BuyInWalletPolicyRefusal::InsufficientFunds(InsufficientFunds { short }) = refusal;
         Ok(Some(RecordHoldRefused { short }))
     }
+
+    fn stream_deleted(&self, _ctx: &PolicyContext) -> Result<Outputs<BuyInWalletPolicySends>, Bug> {
+        // Copies of a deleted stream are yours to erase.
+        Ok(Outputs::new())
+    }
+
+    fn stream_ended(&self, _ctx: &PolicyContext) -> Result<Outputs<BuyInWalletPolicySends>, Bug> {
+        Ok(Outputs::new())
+    }
 }

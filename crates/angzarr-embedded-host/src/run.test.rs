@@ -439,7 +439,7 @@ async fn a_store_that_cannot_open_fails_the_run() {
     config.store.in_memory = false;
     let failed = run_config(&config, nothing).await.err();
     assert!(
-        matches!(&failed, Some(HostError::Store { cause }) if cause != &Report::new("")),
+        matches!(&failed, Some(HostError::Store { store, .. }) if store.ends_with("app.db")),
         "{failed:?}"
     );
 }

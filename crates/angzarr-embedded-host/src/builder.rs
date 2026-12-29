@@ -1,6 +1,6 @@
 //! [`AppBuilder`]: an application being built from its parts, and its start.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -61,6 +61,8 @@ pub struct AppBuilder<R: Stores> {
     /// The components that have a limit of their own
     /// ([`AppBuilder::component_within`]).
     pub(crate) components_within: BTreeMap<String, Option<Duration>>,
+    /// The settings last given a count of zero, by name.
+    pub(crate) zeroes: BTreeSet<&'static str>,
     /// The policies and reactors that have a start time
     /// ([`AppBuilder::component_handles_from`]).
     pub(crate) start_times: BTreeMap<String, Timestamp>,
@@ -263,8 +265,11 @@ impl<R: Stores> AppBuilder<R> {
     /// is turned away at once, `ANGZARR_REASON_COMPONENT_BUSY`, which may be sent
     /// again. What the application's own policies send is not counted. 256 until
     /// given.
-    pub fn calls_at_once(mut self, room: NonZeroUsize) -> AppBuilder<R> {
-        self.room = room;
+    /// Zero is refused at start ([`Misconfigured::ZeroLimit`]).
+    pub fn calls_at_once(mut self, room: usize) -> AppBuilder<R> {
+        if let Some(room) = self.counted("calls_at_once", NonZeroUsize::new(room)) {
+            self.room = room;
+        }
         self
     }
 
@@ -278,8 +283,11 @@ impl<R: Stores> AppBuilder<R> {
     /// How many streams an event handler may stop at before it is suspended
     /// ([`Settings::suspend_after`]), until an operator resumes it
     /// ([`App::resume`]): the kernel's default until given.
-    pub fn suspend_after(mut self, streams: NonZeroU32) -> AppBuilder<R> {
-        self.settings = self.settings.suspend_after(streams);
+    /// Zero is refused at start ([`Misconfigured::ZeroLimit`]).
+    pub fn suspend_after(mut self, streams: u32) -> AppBuilder<R> {
+        if let Some(streams) = self.counted("suspend_after", NonZeroU32::new(streams)) {
+            self.settings = self.settings.suspend_after(streams);
+        }
         self
     }
 
@@ -337,8 +345,11 @@ impl<R: Stores> AppBuilder<R> {
     ///
     /// **Warning:** the limit bounds how long a chain is, not how many messages it
     /// sends. Handlers that send two for each event may double them at each hop.
-    pub fn max_hops(mut self, hops: NonZeroU32) -> AppBuilder<R> {
-        self.settings = self.settings.max_hops(hops);
+    /// Zero is refused at start ([`Misconfigured::ZeroLimit`]).
+    pub fn max_hops(mut self, hops: u32) -> AppBuilder<R> {
+        if let Some(hops) = self.counted("max_hops", NonZeroU32::new(hops)) {
+            self.settings = self.settings.max_hops(hops);
+        }
         self
     }
 
@@ -379,11 +390,14 @@ impl<R: Stores> AppBuilder<R> {
     ///
     /// Its event handlers run on tasks of their own beside each store from
     /// its opening, fed by its commits, each stream in order; no call waits
-    /// for one but those that name it ([`App::handle_sync`]). They go on by themselves with the streams they
-    /// were left waiting on. Any other event not handled (committed by a
-    /// process that crashed before it was) is handled when its stream's next
-    /// event arrives, or at a catch-up an operator triggers
-    /// ([`App::catch_up`]).
+    /// for one but those that name it ([`App::handle_sync`]).
+    ///
+    /// Each handler is handed at once what was saved for it and it has not had:
+    /// what a stop, a crash or a suspension since lifted left. A reactor's verdict
+    /// is asked first, as always. What was saved for no such handler (recorded
+    /// before the handler was added, imported, or written by another program) is
+    /// handed with its stream's next event, or at a catch-up an operator
+    /// triggers ([`App::catch_up`]).
     ///
     /// A time limit of zero, a limit for a component that is not there
     /// ([`AppBuilder::component_within`]) or a start time for what is no policy or
@@ -454,11 +468,9 @@ impl<R: Stores> AppBuilder<R> {
             app.shutdown(Duration::ZERO).await;
             return Err(HostError::Register { cause });
         }
-        if let Err(cause) = app.opened_at_start().await {
+        if let Err(refused) = app.opened_at_start().await {
             app.shutdown(Duration::ZERO).await;
-            return Err(HostError::Store {
-                cause: Report::of(&cause),
-            });
+            return Err(refused);
         }
         app.opening.conditions.clear(RuntimeCondition::Starting, "");
         Ok(app)
@@ -472,6 +484,16 @@ impl<R: Stores> AppBuilder<R> {
         unknown.or_else(|| self.zero_limit())
     }
 
+    /// The count that `setting` was `given`, none for zero, which the start refuses
+    /// unless another is given.
+    fn counted<N>(&mut self, setting: &'static str, given: Option<N>) -> Option<N> {
+        match given {
+            Some(_) => self.zeroes.remove(setting),
+            None => self.zeroes.insert(setting),
+        };
+        given
+    }
+
     /// The first limit of zero.
     fn zero_limit(&self) -> Option<Misconfigured> {
         let whole = [
@@ -482,9 +504,11 @@ impl<R: Stores> AppBuilder<R> {
             ),
         ];
         let whole = whole.map(|(limit, set)| (limit.to_string(), set));
+        let zeroes = self.zeroes.iter();
+        let zeroes = zeroes.map(|name| (name.to_string(), Some(Duration::ZERO)));
         let each = self.components_within.iter();
         let each = each.map(|(name, set)| (format!("component_within({name})"), *set));
-        let mut limits = whole.into_iter().chain(each);
+        let mut limits = whole.into_iter().chain(zeroes).chain(each);
         let (limit, _) = limits.find(|(_, set)| *set == Some(Duration::ZERO))?;
         Some(Misconfigured::ZeroLimit { limit })
     }

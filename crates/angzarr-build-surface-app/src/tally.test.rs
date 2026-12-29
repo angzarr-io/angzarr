@@ -8,7 +8,7 @@ use crate::adapters;
 use crate::domain::surface::v1::{Deposited, Open, Opened};
 use crate::fixtures::*;
 
-/// One registry holds the generated components (`register()`) and the
+/// One registry holds the generated components (`Components`) and the
 /// tally, written by hand on the untyped traits and registered by its
 /// proto name; each decides and folds as its own code says, and the
 /// tally's declarations are its generated descriptor's (its rules version

@@ -3,7 +3,6 @@
 //! it go, and the clock is the test's.
 
 use std::future::Future;
-use std::num::NonZeroUsize;
 use std::pin::Pin;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
@@ -206,7 +205,7 @@ async fn a_call_beyond_the_room_is_turned_away_at_once() {
     let (clock, gate) = (ManualClock::new(), Arc::<Gate>::default());
     let registry = gated(&[("order", &gate), ("payment", &open())]);
     let store = Arc::new(MemoryStore::new());
-    let app = over(Arc::clone(&store), registry, &clock).calls_at_once(NonZeroUsize::MIN);
+    let app = over(Arc::clone(&store), registry, &clock).calls_at_once(1);
     let app = Arc::new(app.start().await.expect("the app starts"));
     let first = sent(&app, order(1));
     gate.came(1);
@@ -217,7 +216,7 @@ async fn a_call_beyond_the_room_is_turned_away_at_once() {
         stream: Some(cover("order", 2)),
         ..Default::default()
     };
-    let deleted = app.delete_stream(&(), &deleted).await.expect_err("no room");
+    let deleted = app.delete_stream(&deleted).await.expect_err("no room");
     assert_eq!(deleted.key, BUSY);
     applied(app.handle(book("payment", 1, 3, MEET)).await);
     gate.let_go(usize::MAX);

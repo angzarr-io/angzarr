@@ -228,7 +228,7 @@ fn a_package_of_types_alone_is_generated_once_and_named_by_its_users() {
         "{}",
         words.source
     );
-    for absent in ["pub fn register", "mod adapters", "struct Bug"] {
+    for absent in ["pub struct Components", "mod adapters", "struct Bug"] {
         assert!(!words.source.contains(absent), "{absent}: {}", words.source);
     }
     for user in ["shop", "till"] {
@@ -394,7 +394,7 @@ fn a_crate_of_policies_alone_has_their_interfaces_and_no_types() {
         "pub trait ApprovalsSchedulerPolicy:",
         "::approvals::domain::ApprovalRequested",
         "pub struct SchedulerApprovalsPolicy<",
-        "pub fn register_approvals_scheduler_policy<",
+        "pub approvals_scheduler_policy: ",
     ] {
         assert!(made.source.contains(named), "{named}: {}", made.source);
     }
@@ -419,9 +419,8 @@ fn a_component_written_by_hand_is_described_and_not_registered() {
     let one = by_hand(&["wallet"]);
     assert!(one.contains("(\n        \"wallet\","), "{one}");
     assert!(one.contains("pub trait Wallet"), "{one}");
-    assert!(!one.contains("pub fn register_wallet("), "{one}");
     assert!(!one.contains("default_wallet::"), "{one}");
-    assert!(one.contains("pub fn register_table<"), "{one}");
+    assert!(one.contains("pub table: crate::default_table::"), "{one}");
     let all = by_hand(&[
         "wallet",
         "buyin",
@@ -433,7 +432,7 @@ fn a_component_written_by_hand_is_described_and_not_registered() {
     ]);
     assert!(all.contains("pub mod descriptors"), "{all}");
     assert!(
-        !all.contains("pub fn register") && !all.contains("mod adapters"),
+        !all.contains("pub struct Components") && !all.contains("mod adapters"),
         "{all}"
     );
 }
@@ -484,6 +483,45 @@ fn json_is_generated_when_asked_for() {
         .unwrap();
     let written = "impl JsonMessage for crate::wire::Placed";
     assert!(json.source.contains(written), "{}", json.source);
+}
+
+/// Why: an author who takes the scheduler's alarm for the first time has never seen the
+/// lines that say which events it leads to. The build that stops for them shows them,
+/// and with them it goes through.
+#[test]
+fn the_build_shows_the_lines_that_a_fact_of_another_package_needs() {
+    let project = Project::new();
+    let ring = "message Ring { option (io.angzarr.v1.fact) = {}; }";
+    project.proto("bells", "bells/v1/bells.proto", "bells.v1", ring);
+    let bells = project.generate("bells", &[]);
+    let door = |declared: &str| {
+        format!(
+            "import \"bells/v1/bells.proto\";
+             message Door {{
+               option (io.angzarr.v1.component) =
+                 {{component_name: \"door\" aggregate: {{aggregate: \"door\"}}}};
+               message Takes {{ bells.v1.Ring ring = 1; }} {declared}
+             }}"
+        )
+    };
+    project.proto("shop", "shop/v1/shop.proto", "shop.v1", &door(""));
+    let refused = project.refusal("shop", &[&bells]);
+    assert_eq!(refused.code(), "ANGZARR_REASON_FACT_EVENTS_UNDECLARED");
+    let said = format!("{refused:?}");
+    let shown = said.split_once("The lines to add:\n");
+    let (_, lines) = shown.unwrap_or_else(|| panic!("{said}"));
+    let written: Vec<&str> = lines.lines().map(str::trim).collect();
+    let expected = [
+        "message Ring {",
+        "message Emits {",
+        "// Each event that it records, such as",
+        "// OrderCancelled order_cancelled = 1;",
+        "}",
+        "}",
+    ];
+    assert_eq!(written, expected);
+    project.proto("shop", "shop/v1/shop.proto", "shop.v1", &door(lines));
+    project.generate("shop", &[&bells]);
 }
 
 /// Why: a message may hold what has no domain type, an `Any` for one, and still be sent

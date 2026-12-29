@@ -7,8 +7,11 @@
 //! [`CodedError`]: angzarr_router::error::CodedError
 //! [`RemoteCommandHandler`]: crate::RemoteCommandHandler
 
+use std::convert::Infallible;
 use std::fmt;
 
+use angzarr_embedded::angzarr_proto_transport_distributed::v1::StreamCatchUp;
+use angzarr_embedded::{CatchUpError, Failure};
 use angzarr_proto::v1::{reason_args as core_args, AngzarrReason};
 use coded_diagnostic::{code, Arg, Diagnostic, Report};
 // A child's failures are the local-process transport's keys (decision
@@ -41,7 +44,7 @@ impl angzarr_embedded::SpecKey for Embedded {
 /// store that cannot be opened, a runtime gone) keeps this crate's code. A
 /// `component_kind` is a `ComponentKind`'s name
 /// (`COMPONENT_KIND_AGGREGATE`).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub enum HostError {
     /// Two `component` entries with one name:
     /// `ANGZARR_REASON_DUPLICATE_COMPONENT`, naming it as the one registered
@@ -207,8 +210,9 @@ pub enum HostError {
     /// The registry refused an aggregate: answered as `cause`, the kernel's
     /// `Misconfigured`, its key and args.
     Register { cause: Report },
-    /// The store could not be opened (the kernel's store error).
-    Store { cause: Report },
+    /// The store named `store`, its file, could not be opened (the kernel's store
+    /// error).
+    Store { store: String, cause: Report },
     /// The host was given no spawner and was not awaited on a tokio
     /// runtime: it has no executor of its own to hand its supervisors to.
     /// `ANGZARR_REASON_NO_EXECUTOR`.
@@ -231,6 +235,87 @@ pub(crate) fn component_kind(kind: crate::config::ComponentKindConfig) -> &'stat
         Config::Upcaster => ComponentKind::Upcaster,
     }
     .as_str_name()
+}
+
+/// A `main` that returns the error prints it with `Debug`, where a person reads it: its
+/// English, from the catalog that has its code; one that none has, its code and args.
+impl fmt::Debug for HostError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        english(self, f)
+    }
+}
+
+/// `error` in English, from the catalog that has its code; one that none has, its code
+/// and args.
+fn english(error: &dyn Diagnostic, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    let line = format!("{} =", error.code());
+    let catalogs = [
+        crate::EN_US.1,
+        angzarr_embedded::EN_US.1,
+        angzarr_embedded::angzarr_ports::EN_US.1,
+        angzarr_proto::REASONS_EN_US.1,
+        angzarr_proto_transport_embedded::REASONS_EN_US.1,
+        angzarr_proto_transport_distributed::REASONS_EN_US.1,
+    ];
+    let has = |ftl: &&str| ftl.lines().any(|it| it.starts_with(&line));
+    let ftl = catalogs.into_iter().find(has).unwrap_or_default();
+    coded_diagnostic::catalog::render(ftl, error, f)
+}
+
+/// What an application's `main` returns: any error, as `?` hands it on, angzarr's or the
+/// application's own. A `main` prints it with `Debug`, which is a sentence here: the
+/// English of an error of angzarr's, whichever call of the application it came from, and
+/// what any other says of itself.
+pub struct AppError(Box<dyn std::error::Error>);
+
+impl<E: Into<Box<dyn std::error::Error>>> From<E> for AppError {
+    fn from(error: E) -> AppError {
+        AppError(error.into())
+    }
+}
+
+/// `error`, if it is an `E` of angzarr's.
+fn coded<'a, E: Diagnostic + std::error::Error + 'static>(
+    error: &'a (dyn std::error::Error + 'static),
+) -> Option<&'a dyn Diagnostic> {
+    error
+        .downcast_ref::<E>()
+        .map(|error| error as &dyn Diagnostic)
+}
+
+/// Why a command, or a fact, that the application was handed failed.
+fn failed<'a>(error: &'a (dyn std::error::Error + 'static)) -> Option<&'a dyn Diagnostic> {
+    match error.downcast_ref::<Failure<Infallible>>()? {
+        Failure::Rejected(never) => match *never {},
+        Failure::Kernel(error) => Some(error),
+    }
+}
+
+impl fmt::Debug for AppError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        use angzarr_embedded::{
+            markup::RootError, KernelError, Misconfigured, PayloadError, StoreError,
+        };
+        let known = [
+            coded::<HostError>,
+            coded::<NotCaughtUp>,
+            coded::<KernelError>,
+            failed,
+            coded::<StoreError>,
+            coded::<CatchUpError>,
+            coded::<Misconfigured>,
+            coded::<PayloadError>,
+            coded::<RootError>,
+        ];
+        let error = &*self.0;
+        if let Some(coded) = error.downcast_ref::<angzarr_proto::CodedError>() {
+            return english(&KernelError::Router(coded.clone()), f);
+        }
+        match known.into_iter().find_map(|coded| coded(error)) {
+            Some(error) => english(error, f),
+            None => fmt::Display::fmt(error, f),
+        }
+    }
 }
 
 impl fmt::Display for HostError {
@@ -448,7 +533,12 @@ impl HostError {
                 ("kind", text(kind)),
                 (core_args::EXT_ERR_TXT, text(ext_err_txt)),
             ],
-            HostError::Store { cause } => vec![("cause", Arg::nested(cause))],
+            HostError::Store { store, cause } => {
+                vec![
+                    ("store", store.as_str().into()),
+                    ("cause", Arg::nested(cause)),
+                ]
+            }
             _ => Vec::new(),
         }
     }
@@ -456,10 +546,61 @@ impl HostError {
 
 impl std::error::Error for HostError {}
 
+/// What a catch-up of every handler left behind ([`App::catch_up_all`](crate::App::catch_up_all)),
+/// each of them having had its turn. Each entry names its handler first.
+#[derive(Clone, PartialEq)]
+pub struct NotCaughtUp {
+    /// The streams that came through all the same.
+    pub caught_up: Vec<(String, StreamCatchUp)>,
+    /// The streams on which the handler failed again, or is suspended.
+    pub behind: Vec<(String, StreamCatchUp)>,
+    /// The handlers that could not be caught up at all, or not to the end, and why.
+    pub failed: Vec<(String, CatchUpError)>,
+}
+
+impl fmt::Display for NotCaughtUp {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        coded_diagnostic::display(self, f)
+    }
+}
+
+/// Its English, as a [`HostError`]'s.
+impl fmt::Debug for NotCaughtUp {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        coded_diagnostic::catalog::render(crate::EN_US.1, self, f)
+    }
+}
+
+impl std::error::Error for NotCaughtUp {}
+
+impl Diagnostic for NotCaughtUp {
+    fn code(&self) -> &str {
+        code!("not-caught-up")
+    }
+
+    fn args(&self) -> Vec<(&str, Arg)> {
+        let behind = self.behind.iter().map(|(handler, stream)| {
+            let outcome = stream.outcome().as_str_name();
+            let cover = stream.cover.clone().unwrap_or_default();
+            let root = cover.root.unwrap_or_default();
+            format!("{handler} on {}/{root} ({outcome})", cover.aggregate)
+        });
+        let failed = (self.failed.iter()).map(|(handler, why)| format!("{handler} ({why})"));
+        let left: Vec<String> = behind.chain(failed).collect();
+        vec![("left", left.join(", ").into())]
+    }
+}
+
 /// One value of every error this module defines, each variant once.
 pub(crate) fn diagnostic_samples() -> Vec<Box<dyn Diagnostic>> {
     let host = component_samples().into_iter().chain(host_samples());
-    host.map(|e| Box::new(e) as _).collect()
+    let left = NotCaughtUp {
+        caught_up: Vec::new(),
+        behind: Vec::new(),
+        failed: Vec::new(),
+    };
+    let left = std::iter::once(Box::new(left) as _);
+    host.map(|e| Box::new(e) as _).chain(left).collect()
 }
 
 /// Each [`HostError`] variant about one component, which it names.
@@ -598,6 +739,7 @@ fn host_samples() -> Vec<HostError> {
             }),
         },
         HostError::Store {
+            store: "store".to_string(),
             cause: Report::new(code!("runtime-gone")),
         },
         HostError::NoRuntime,

@@ -789,14 +789,15 @@ mod owed_at_a_crash {
     }
 
     /// Why: a start's cost must not grow with the store (decision
-    /// 14.166), so policy work a crash left owed is not run at start: it
-    /// waits, and a catch-up the host triggers in process runs it.
+    /// 14.166), so a policy added after an event was recorded, for which nothing
+    /// was saved, is not handed it at a start: it waits, and a catch-up the host
+    /// triggers in process runs it.
     #[tokio::test(flavor = "multi_thread")]
-    async fn policy_work_owed_at_a_crash_waits_for_a_catch_up() {
+    async fn what_was_recorded_before_a_policy_was_added_waits_for_a_catch_up() {
         let dir = TestDir::new("angzarr-host-app");
         let db = dir.join("app.db");
 
-        // The first process: `left`'s event committed, its step never run.
+        // The first process: `left`'s event committed, with no policy there.
         {
             let store = angzarr_store_sqlite::connect::to_write(&db, &Default::default())
                 .await
@@ -851,7 +852,7 @@ mod owed_at_a_crash {
         let behind = angzarr_proto_transport_distributed::v1::catch_up_request::Scope::Behind(
             angzarr_proto_transport_distributed::v1::CatchUpBehind { aggregate: None },
         );
-        let caught = to_end(app.catch_up(&(), "left-right", behind)).await;
+        let caught = to_end(app.catch_up("left-right", behind)).await;
         let outcomes: Vec<_> = caught.unwrap().iter().map(|c| c.outcome()).collect();
         assert_eq!(
             outcomes,
@@ -1431,10 +1432,10 @@ mod parts {
     }
 
     /// At start, no store the resolver names is caught up (decision
-    /// 14.166): the policy work each owes waits, and the host catches a
-    /// handler up in each store by its key, a step's failure answered as
-    /// that stream's outcome. The crash is forced: each store's `left`
-    /// event is committed by a kernel with no policy.
+    /// 14.166): what was recorded before the policy was added waits, and the
+    /// host catches a handler up in each store by its key, a step's failure
+    /// answered as that stream's outcome. Each store's `left` event is
+    /// committed by a kernel with no policy.
     #[tokio::test(flavor = "multi_thread")]
     async fn each_stores_owed_work_waits_for_a_catch_up_by_its_key() {
         let projects = Projects::default();
@@ -1488,7 +1489,7 @@ mod parts {
                 angzarr_proto_transport_distributed::v1::CatchUpBehind { aggregate: None },
             );
             let key_of = key.to_string();
-            let caught = to_end(app.catch_up(&key_of, "left-right", behind)).await;
+            let caught = to_end(app.catch_up_in(&key_of, "left-right", behind)).await;
             let caught = caught.expect("answered");
             answered.extend(caught.iter().map(|c| (key, c.outcome())));
         }

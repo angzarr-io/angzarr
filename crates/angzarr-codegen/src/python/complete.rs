@@ -60,8 +60,8 @@ pub(crate) fn complete(
 
 /// Whether `method` is a handler the scaffold writes, named as it names one
 /// for the message it takes: a decision or a reaction (`<message>`), a fold
-/// (`apply_<message>`), a projection (`project_<message>`) or a policy's
-/// one refusal callback (`refused`). Any other method is the user's own.
+/// (`apply_<message>`), a projection (`project_<message>`) or one of
+/// [`NAMED`]. Any other method is the user's own.
 fn handles(method: &Found) -> bool {
     let message = snake(&method.ty);
     [
@@ -72,10 +72,11 @@ fn handles(method: &Found) -> bool {
     .contains(&method.name)
 }
 
-/// The name of a policy's one refusal callback: the one method keyed by its
-/// name, not by the type of its input (a choice of the commands it sends,
-/// which a user may name with an alias of their own).
-const REFUSED: &str = "refused";
+/// The methods keyed by their names, not by the type of their input: a policy's one
+/// refusal callback, handed a choice of the commands it sends, which a user may name
+/// with an alias of their own, and the answers to a delete and an end, handed no
+/// message.
+const NAMED: [&str; 3] = ["refused", crate::model::ENDS[0].1, crate::model::ENDS[1].1];
 
 /// A class of a Python module: its name, its methods and where its body
 /// ends (the byte after its last non-blank line).
@@ -154,8 +155,8 @@ fn class(source: &str, name: Option<&str>) -> Option<Class> {
         let Some((param, ty)) = first_param(&text) else {
             continue;
         };
-        let (param, ty) = if name == REFUSED {
-            ("command".to_string(), REFUSED.to_string())
+        let (param, ty) = if NAMED.contains(&name.as_str()) {
+            (String::new(), name.clone())
         } else {
             (param, ty)
         };

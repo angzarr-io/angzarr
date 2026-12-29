@@ -31,4 +31,13 @@ impl WalletTablePolicy for DefaultWalletTablePolicy {
         let WalletTablePolicyCommand::SeatPlayer(SeatPlayer { cents }) = command;
         Ok(Some(RefundCaptured { cents }))
     }
+
+    fn stream_deleted(&self, _ctx: &PolicyContext) -> Result<Outputs<WalletTablePolicySends>, Bug> {
+        // Copies of a deleted stream are yours to erase.
+        Ok(Outputs::new())
+    }
+
+    fn stream_ended(&self, _ctx: &PolicyContext) -> Result<Outputs<WalletTablePolicySends>, Bug> {
+        Ok(Outputs::new())
+    }
 }

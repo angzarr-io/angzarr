@@ -272,6 +272,7 @@ fn ending(name: &syn::Ident, state: &TokenStream) -> TokenStream {
 /// or from a natural key under its aggregate, never bytes.
 fn root_type(component: &Component) -> TokenStream {
     let name = format_ident!("{}", root_type_name(component));
+    let event = format_ident!("{}Event", component.name);
     let aggregate = &component.aggregate;
     let root = root();
     let doc = format!(
@@ -285,6 +286,8 @@ fn root_type(component: &Component) -> TokenStream {
         pub struct #name(#root::v1::Uuid);
 
         impl #root::markup::AggregateRoot for #name {
+            type Event = #event;
+
             const AGGREGATE: &'static str = #aggregate;
 
             fn of(uuid: #root::v1::Uuid) -> Self {

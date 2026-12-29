@@ -17,6 +17,9 @@ use angzarr_embedded_host::{App, TokioSpawn, TokioTime};
 use angzarr_scheduler::domain::SchedulerAggregateClient;
 use angzarr_scheduler::{Alarms, SchedulerError, scheduler_of};
 use angzarr_scheduler_shop_app::PAYMENT;
+use angzarr_scheduler_shop_app::default_order::DefaultOrder;
+use angzarr_scheduler_shop_app::default_payment::DefaultPayment;
+use angzarr_scheduler_shop_app::default_returns::DefaultReturns;
 use angzarr_scheduler_shop_app::domain::PlaceOrder;
 use angzarr_store_sqlite::sqlx::sqlite::SqliteConnectOptions;
 use angzarr_store_sqlite::sqlx::{self, SqlitePool};
@@ -53,8 +56,18 @@ impl Started {
         let pool = SqlitePool::connect_with(SqliteConnectOptions::new().filename(file)).await;
         let pool = pool.expect("the same file opens");
         let mut registry = Registry::new();
-        angzarr_scheduler_shop_app::register(&mut registry).expect("registered");
-        crate::register(&mut registry).expect("registered");
+        registry
+            .with(angzarr_scheduler_shop_app::Components {
+                order: DefaultOrder::default(),
+                payment: DefaultPayment,
+                returns: DefaultReturns,
+            })
+            .and_then(|all| {
+                all.with(crate::Components {
+                    payment_deadline: crate::default_payment_deadline::DefaultPaymentDeadline,
+                })
+            })
+            .expect("registered");
         let added = angzarr_scheduler::register(&mut registry, pool.clone()).await;
         let time = TokioTime::new();
         let app = App::builder(Arc::new(store), registry, time.clone())

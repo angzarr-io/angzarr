@@ -203,7 +203,7 @@ impl Clock {
             .alarm_id(alarm.alarm_id.clone())
             .armed_at_sequence(Sequence::at(alarm.armed_at));
         let id = alarm.armed_at.to_string();
-        let options = SendOptions::new(id.as_str(), self.limit());
+        let options = SendOptions::new(id.as_str()).within(self.limit());
         let options = match alarm.correlation {
             Some(correlation) => options.correlation_id(correlation),
             None => options,

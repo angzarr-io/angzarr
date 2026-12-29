@@ -147,7 +147,7 @@ fn test_main_py_registers_the_logic_it_is_handed_with_its_generated_descriptor()
         "from ._descriptor import DESCRIPTOR\n",
         "from .logic import PlayerAggregate\n",
         "new_player_aggregate_dispatch(player_aggregate), DESCRIPTOR",
-        "def run(player_aggregate: PlayerAggregate) -> None:",
+        "def run(*, player_aggregate: PlayerAggregate) -> None:",
     ] {
         assert!(main.contains(expected), "{expected}:\n{main}");
     }
@@ -155,7 +155,7 @@ fn test_main_py_registers_the_logic_it_is_handed_with_its_generated_descriptor()
     for expected in [
         "from ._gen.main import run\n",
         "from .default_player_aggregate import DefaultPlayerAggregate\n",
-        "    run(DefaultPlayerAggregate())\n",
+        "    run(player_aggregate=DefaultPlayerAggregate())\n",
     ] {
         assert!(dunder.contains(expected), "{expected}:\n{dunder}");
     }

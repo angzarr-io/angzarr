@@ -52,7 +52,7 @@ class Standing(DefaultPlayerAggregate):
 def channel():
     """The generated host over ``Standing``, served on a free local port:
     ``start`` returns once it is bound."""
-    served = host(Standing())
+    served = host(player_aggregate=Standing())
     address = served.start("127.0.0.1:0")
     with grpc.insecure_channel(address) as channel:
         yield channel

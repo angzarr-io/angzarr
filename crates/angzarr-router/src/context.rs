@@ -189,6 +189,9 @@ pub struct RefusalContext<'a> {
     /// The triggering event the handler reacted to: its cover, sequence and
     /// metadata (the event the refused command's provenance names).
     pub trigger: PageContext<'a>,
+    /// What it holds, packed: the event, or the stream's `StreamDeleted` where
+    /// the stream was deleted meanwhile.
+    pub event: Option<&'a angzarr_proto::Any>,
     /// The refused command exactly as it was sent: its cover (the
     /// destination and root), its provenance and the identity the
     /// coordinator stamped.
@@ -234,6 +237,7 @@ pub(crate) fn refusal_context<'a>(
                 meta: None,
             },
         },
+        event: page.and_then(crate::page_event),
         command,
     }
 }

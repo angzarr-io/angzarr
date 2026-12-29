@@ -29,9 +29,10 @@ fn test_the_projector_adapter_projects_every_source_under_its_name() {
     assert!(flat.contains("event.read::<Audited>()"), "{source}");
     let register = register(&common::descriptors(&[KINDS]), &[KINDS], &[], "1.0.0").unwrap();
     assert!(
-        register.split_whitespace().collect::<String>().contains(
-            "\"projector-ledger-view\",)?,crate::adapters::LedgerView(implementation),)?;"
-        ),
+        register
+            .split_whitespace()
+            .collect::<String>()
+            .contains("registry.with(crate::adapters::LedgerView(self.ledger_view))?;"),
         "{register}"
     );
 }

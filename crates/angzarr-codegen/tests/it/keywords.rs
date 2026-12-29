@@ -52,6 +52,11 @@ fn test_a_package_part_that_is_a_keyword_is_a_module_named_as_prost_names_it() {
 /// The domain layer of an aggregate whose one command, `Make`, holds `fields`, and
 /// whose event is `event`.
 fn layer(event: &str, fields: &str) -> Result<Vec<Generated>, CodegenError> {
+    layer_of("Make", event, fields)
+}
+
+/// [`layer`], its command named `command`.
+fn layer_of(command: &str, event: &str, fields: &str) -> Result<Vec<Generated>, CodegenError> {
     const FILE: &str = "cased/v1/cased.proto";
     let source = format!(
         r#"syntax = "proto3";
@@ -62,9 +67,9 @@ fn layer(event: &str, fields: &str) -> Result<Vec<Generated>, CodegenError> {
             component_name: "thing"
             aggregate: {{aggregate: "thing"}}
           }};
-          message Takes {{ Make make = 1; }}
+          message Takes {{ {command} make = 1; }}
         }}
-        message Make {{
+        message {command} {{
           option (io.angzarr.v1.command) = {{}};
           message Emits {{ {event} made = 1; }}
           {fields}
@@ -263,4 +268,20 @@ fn an_only_refusal_named_as_a_type_that_the_step_more_is_over_is_refused() {
         assert_eq!(layer, Err(CodegenError::Proto(refused)));
     }
     beside("command", "Make", "Made", &["S", "O", "F"], false).expect("one of several");
+}
+
+/// Why: an aggregate's interface has functions that nobody writes, `apply` and `fold`.
+/// A command of such a name would be a second one of it, which rustc would blame on
+/// code that the author never wrote. He is told which message to rename.
+#[test]
+fn a_command_named_as_a_function_that_folds_is_refused() {
+    for (command, name) in [("Apply", "apply"), ("Fold", "fold")] {
+        let taken = ProtoError::NameTaken {
+            name: name.to_string(),
+            first: format!("cased.v1.{command}"),
+            second: "cased.v1.Thing".to_string(),
+        };
+        let refused = layer_of(command, "Made", "");
+        assert_eq!(refused, Err(CodegenError::Proto(taken)));
+    }
 }

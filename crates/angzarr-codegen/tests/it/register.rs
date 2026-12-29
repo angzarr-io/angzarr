@@ -1,7 +1,6 @@
-//! The generated `register(&mut Registry)`: every component the protos
-//! declare, its adapter registered with angzarr-embedded, so an application
-//! calls one function; an aggregate served by a child process is left to the
-//! host. Pinned by a golden file; the
+//! The generated `Components`: a value for every component the protos
+//! declare, each registered with angzarr-embedded through its adapter; an
+//! aggregate served by a child process is left to the host. Pinned by a golden file; the
 //! end-to-end test (angzarr-build's `tests/it/local.rs`) runs it.
 
 use crate::common;
@@ -31,163 +30,153 @@ fn test_register_matches_the_golden_file() {
     assert_eq!(actual, crate::common::read_to_string(GOLDEN).unwrap());
 }
 
-/// `function`'s signature and statements in `source`, each as text
-/// without spacing or trailing commas.
-fn function(source: &str, function: &str) -> (String, Vec<String>) {
+/// The fields of the generated `Components`, `name: type` each, as text
+/// without spacing.
+fn components(source: &str) -> Vec<String> {
     let file = syn::parse_file(source).expect("register parses");
-    let found = file
-        .items
-        .iter()
-        .find_map(|i| match i {
-            syn::Item::Fn(f) if f.sig.ident == function => Some(f),
+    let found = file.items.iter().find_map(|item| match item {
+        syn::Item::Struct(item) if item.ident == "Components" => Some(item),
+        _ => None,
+    });
+    let found = found.unwrap_or_else(|| panic!("Components in {source}"));
+    assert!(found.attrs.iter().all(|attr| attr.path().is_ident("doc")));
+    let field = |field: &syn::Field| {
+        let name = field.ident.as_ref().expect("a named field");
+        format!("{}{name}:{}", text(&field.vis), text(&field.ty))
+    };
+    found.fields.iter().map(field).collect()
+}
+
+/// The body of `for_type`'s `method`, as text without spacing or trailing
+/// commas; none where no implementation has it.
+fn method(source: &str, for_type: &str, method: &str) -> Option<String> {
+    let file = syn::parse_file(source).expect("register parses");
+    let impls = file.items.iter().filter_map(|item| match item {
+        syn::Item::Impl(item) if text(&item.self_ty) == for_type => Some(item),
+        _ => None,
+    });
+    let mut found = impls
+        .flat_map(|item| &item.items)
+        .filter_map(|item| match item {
+            syn::ImplItem::Fn(item) if item.sig.ident == method => Some(text(&item.block)),
             _ => None,
-        })
-        .unwrap_or_else(|| panic!("fn {function} in {source}"));
-    let flat = |s: String| s.replace(",)", ")").replace(",>", ">");
-    // syn keeps `pub` in `vis`, apart from the signature.
-    let signature = flat(format!("{}{}", text(&found.vis), text(&found.sig)));
-    let mut stmts: Vec<String> = found.block.stmts.iter().map(|s| flat(text(s))).collect();
-    assert_eq!(
-        stmts.pop().as_deref(),
-        Some("::core::result::Result::Ok(())"),
-        "every registration refused is the caller's: it ends Ok"
-    );
-    (signature, stmts)
-}
-
-/// Each call in `register`'s body: one per component, over its first
-/// implementation.
-fn registrations(source: &str) -> Vec<String> {
-    let (signature, stmts) = function(source, "register");
-    assert_eq!(
-        signature,
-        "pubfnregister(registry:&mut::angzarr_embedded::Registry)->::core::result::Result<(),::angzarr_embedded::Misconfigured>"
-    );
-    stmts
-}
-
-/// `register` registers each component once, over its first implementation
-/// built by its `Default` (a factory for an aggregate, a value for a policy),
-/// through the component's own function, so the two never disagree.
-#[test]
-fn test_register_registers_every_component_once_over_its_first_implementation() {
-    assert_eq!(
-        registrations(&buyin_register()),
-        [
-            "register_wallet(registry,<crate::default_wallet::DefaultWallet>::default)?;",
-            "register_buy_in(registry,<crate::default_buy_in::DefaultBuyIn>::default)?;",
-            "register_table(registry,<crate::default_table::DefaultTable>::default)?;",
-            "register_table_buy_in_policy::<crate::default_table_buy_in_policy::DefaultTableBuyInPolicy>(registry,::core::default::Default::default())?;",
-            "register_wallet_buy_in_policy::<crate::default_wallet_buy_in_policy::DefaultWalletBuyInPolicy>(registry,::core::default::Default::default())?;",
-            "register_buy_in_wallet_policy::<crate::default_buy_in_wallet_policy::DefaultBuyInWalletPolicy>(registry,::core::default::Default::default())?;",
-            "register_wallet_table_policy::<crate::default_wallet_table_policy::DefaultWalletTablePolicy>(registry,::core::default::Default::default())?;",
-        ]
-    );
-}
-
-/// IoC audit F23: a host hands each component the implementation it built, with
-/// whatever that depends on, rather than taking `Default`. An aggregate's is a
-/// factory, since the kernel builds a fresh state per stream; any
-/// implementation of the interface will do, registered through the generic
-/// adapter with the generated descriptor.
-#[test]
-fn test_an_aggregates_function_takes_a_factory_of_any_implementation() {
-    let (signature, stmts) = function(&buyin_register(), "register_wallet");
-    assert_eq!(
-        signature,
-        "pubfnregister_wallet<I:crate::domain::Wallet>(registry:&mut::angzarr_embedded::Registry,implementation:implFn()->I+::core::marker::Send+::core::marker::Sync+'static)->::core::result::Result<(),::angzarr_embedded::Misconfigured>"
-    );
-    assert_eq!(
-        stmts,
-        [
-            "registry.aggregate::<crate::adapters::Wallet<I>>(::angzarr_embedded::GeneratedDescriptors::descriptor(REGISTER_DESCRIPTORS,\"wallet\")?,move||crate::adapters::Wallet(implementation()))?;"
-        ]
-    );
-}
-
-/// IoC audit F23: a policy is handed the one instance that serves every
-/// event, built by the host.
-#[test]
-fn test_a_policys_function_takes_its_implementation() {
-    let (signature, stmts) = function(&buyin_register(), "register_buy_in_wallet_policy");
-    assert_eq!(
-        signature,
-        "pubfnregister_buy_in_wallet_policy<I:crate::domain::BuyInWalletPolicy>(registry:&mut::angzarr_embedded::Registry,implementation:I)->::core::result::Result<(),::angzarr_embedded::Misconfigured>"
-    );
-    assert_eq!(
-        stmts,
-        [
-            "registry.policy(::angzarr_embedded::GeneratedDescriptors::descriptor(REGISTER_DESCRIPTORS,\"policy-buyin-wallet\")?,crate::adapters::BuyInWalletPolicy(implementation))?;"
-        ]
-    );
-}
-
-/// IoC audit F23: a projector, which writes to an outside sink, is handed
-/// its implementation, the sink's client with it.
-#[test]
-fn test_a_projectors_function_takes_its_implementation() {
-    const KINDS: &[&str] = &["kinds/v1/kinds.proto"];
-    let source = register(&descriptors(KINDS), KINDS, &[], "1.0.0").unwrap();
-    let (signature, stmts) = function(&source, "register_ledger_view");
-    assert_eq!(
-        signature,
-        "pubfnregister_ledger_view<I:crate::domain::LedgerView>(registry:&mut::angzarr_embedded::Registry,implementation:I)->::core::result::Result<(),::angzarr_embedded::Misconfigured>"
-    );
-    assert_eq!(
-        stmts,
-        [
-            "registry.projector(::angzarr_embedded::GeneratedDescriptors::descriptor(REGISTER_DESCRIPTORS,\"projector-ledger-view\")?,crate::adapters::LedgerView(implementation))?;"
-        ]
-    );
-}
-
-/// Over domain layers placed elsewhere (`adapters_with`), each function's
-/// interface is read where its package's layer is, as the adapters read it.
-#[test]
-fn test_register_with_reads_each_interface_in_its_packages_layer() {
-    let source = register_with(
-        &descriptors(BUYIN),
-        BUYIN,
-        &[],
-        "1.0.0",
-        &[("buyin.v1", "crate::layers::buyin")],
+        });
+    let found = found.next()?;
+    Some(
+        found
+            .replace(",)", ")")
+            .replace(",>", ">")
+            .replace(",}", "}"),
     )
-    .unwrap();
-    let (signature, _) = function(&source, "register_wallet");
-    assert!(
-        signature.starts_with("pubfnregister_wallet<I:crate::layers::buyin::Wallet>("),
-        "{signature}"
+}
+
+/// Why: what a host serves stands in its `main`, one value for each component
+/// that it built itself, with whatever that depends on; a component more in the
+/// proto is a field missing there, which the compiler shows.
+#[test]
+fn test_components_has_a_field_for_each_component() {
+    assert_eq!(
+        components(&buyin_register()),
+        [
+            "pubwallet:crate::default_wallet::DefaultWallet",
+            "pubbuy_in:crate::default_buy_in::DefaultBuyIn",
+            "pubtable:crate::default_table::DefaultTable",
+            "pubtable_buy_in_policy:crate::default_table_buy_in_policy::DefaultTableBuyInPolicy",
+            "pubwallet_buy_in_policy:crate::default_wallet_buy_in_policy::DefaultWalletBuyInPolicy",
+            "pubbuy_in_wallet_policy:crate::default_buy_in_wallet_policy::DefaultBuyInWalletPolicy",
+            "pubwallet_table_policy:crate::default_wallet_table_policy::DefaultWalletTablePolicy",
+        ]
     );
 }
 
+/// Why: each goes through its adapter's own registration, so the struct and a
+/// component given alone never disagree.
 #[test]
-fn test_register_of_one_aggregate_registers_it_alone() {
+fn test_components_registers_each_through_its_adapter() {
     const SHOP: &str = "shop/v1/shop.proto";
     let source = register(&descriptors(&[SHOP]), &[SHOP], &[], "1.0.0").unwrap();
     assert_eq!(
-        registrations(&source),
-        ["register_cart(registry,<crate::default_cart::DefaultCart>::default)?;"]
+        components(&source),
+        ["pubcart:crate::default_cart::DefaultCart"]
     );
+    assert_eq!(
+        method(&source, "Components", "register").unwrap(),
+        "{registry.with(crate::adapters::Cart(self.cart))?;::core::result::Result::Ok(())}"
+    );
+}
+
+/// Why: an aggregate has a state for each stream, so each stream starts from a
+/// copy of the value that the host gave. An aggregate has no second name: its name
+/// is where its streams are.
+#[test]
+fn test_each_stream_starts_from_a_copy_of_the_aggregates_value() {
+    let source = buyin_register();
+    assert_eq!(
+        method(&source, "crate::adapters::Wallet<I>", "register").unwrap(),
+        "{registry.aggregate(::angzarr_embedded::GeneratedDescriptors::descriptor(REGISTER_DESCRIPTORS,\"wallet\")?,move||self.clone())?;::core::result::Result::Ok(())}"
+    );
+    let named = method(&source, "crate::adapters::Wallet<I>", "register_as");
+    assert_eq!(named, None);
+}
+
+/// Why (ruling 676): a policy, a reactor or a projector may be registered several
+/// times, each with a name and a value of its own; the declared name is the default.
+/// Each kind goes into the registry by its own call.
+#[test]
+fn test_a_component_is_registered_under_its_own_name_or_the_declared_one() {
+    for (files, component, declared, call) in [
+        (
+            BUYIN.to_vec(),
+            "BuyInWalletPolicy",
+            "policy-buyin-wallet",
+            "policy",
+        ),
+        (
+            vec!["kinds/v1/kinds.proto"],
+            "LedgerView",
+            "projector-ledger-view",
+            "projector",
+        ),
+        (
+            vec!["booking/v1/booking.proto"],
+            "ShipmentBooker",
+            "shipment-booker",
+            "reactor",
+        ),
+    ] {
+        let source = register(&descriptors(&files), &files, &[], "1.0.0").unwrap();
+        let adapter = format!("crate::adapters::{component}<I>");
+        let plain = method(&source, &adapter, "register").unwrap_or_else(|| panic!("{source}"));
+        assert!(
+            plain.starts_with("{::angzarr_embedded::RegisterAs::register_as(self,\""),
+            "{plain}"
+        );
+        assert!(plain.contains(declared), "{plain}");
+        let named = method(&source, &adapter, "register_as").expect("its own name");
+        assert!(named.contains("name:name.to_string()"), "{named}");
+        let call = format!("registry.{call}(descriptor,self)?;");
+        assert!(named.contains(&call), "{named}");
+    }
+}
+
+/// Over domain layers placed elsewhere (`adapters_with`), each adapter's
+/// interface is read where its package's layer is, as the adapters read it.
+#[test]
+fn test_register_with_reads_each_interface_in_its_packages_layer() {
+    let layers = [("buyin.v1", "crate::layers::buyin")];
+    let source = register_with(&descriptors(BUYIN), BUYIN, &[], "1.0.0", &layers).unwrap();
+    let source = squash(&source);
+    let read = "impl<I:crate::layers::buyin::Wallet>::angzarr_embedded::Registerforcrate::adapters::Wallet<I>";
+    assert!(source.contains(read), "{source}");
 }
 
 #[test]
 fn test_register_leaves_a_remote_aggregate_to_the_host_and_keeps_its_policies() {
     let source = register(&descriptors(BUYIN), BUYIN, &["table"], "1.0.0").unwrap();
-    assert_eq!(
-        registrations(&source),
-        [
-            "register_wallet(registry,<crate::default_wallet::DefaultWallet>::default)?;",
-            "register_buy_in(registry,<crate::default_buy_in::DefaultBuyIn>::default)?;",
-            "register_table_buy_in_policy::<crate::default_table_buy_in_policy::DefaultTableBuyInPolicy>(registry,::core::default::Default::default())?;",
-            "register_wallet_buy_in_policy::<crate::default_wallet_buy_in_policy::DefaultWalletBuyInPolicy>(registry,::core::default::Default::default())?;",
-            "register_buy_in_wallet_policy::<crate::default_buy_in_wallet_policy::DefaultBuyInWalletPolicy>(registry,::core::default::Default::default())?;",
-            "register_wallet_table_policy::<crate::default_wallet_table_policy::DefaultWalletTablePolicy>(registry,::core::default::Default::default())?;",
-        ]
-    );
-    assert!(
-        !source.contains("fn register_table<"),
-        "a remote aggregate has no function: {source}"
-    );
+    let named = components(&source);
+    assert_eq!(named.len(), 6, "{named:?}");
+    assert!(!source.contains("DefaultTable,"), "{source}");
+    assert!(!source.contains("adapters::Table<"), "{source}");
 }
 
 #[test]
@@ -201,19 +190,18 @@ fn test_register_leaves_out_a_policy_with_an_end_not_in_the_files() {
     ];
     let source = register(&descriptors(BLACKJACK), FILES, &[], "1.0.0").unwrap();
     assert_eq!(
-        registrations(&source),
+        components(&source),
         [
-            "register_table_aggregate(registry,<crate::default_table_aggregate::DefaultTableAggregate>::default)?;",
-            "register_player_aggregate(registry,<crate::default_player_aggregate::DefaultPlayerAggregate>::default)?;",
-            "register_table_player_policy::<crate::default_table_player_policy::DefaultTablePlayerPolicy>(registry,::core::default::Default::default())?;",
-            "register_player_table_policy::<crate::default_player_table_policy::DefaultPlayerTablePolicy>(registry,::core::default::Default::default())?;",
+            "pubtable_aggregate:crate::default_table_aggregate::DefaultTableAggregate",
+            "pubplayer_aggregate:crate::default_player_aggregate::DefaultPlayerAggregate",
+            "pubtable_player_policy:crate::default_table_player_policy::DefaultTablePlayerPolicy",
+            "pubplayer_table_policy:crate::default_player_table_policy::DefaultPlayerTablePolicy",
         ]
     );
 }
 
 /// rustc with warnings denied on `source` as a library, `::angzarr_embedded`
-/// a stub holding only the `Registry` and `Misconfigured` the signature
-/// names: the
+/// a stub holding only what `Components` names where it is empty: the
 /// diagnostics, if rustc refused it.
 fn compile_denying_warnings(source: &str) -> Result<(), String> {
     use std::process::Command;
@@ -229,7 +217,8 @@ fn compile_denying_warnings(source: &str) -> Result<(), String> {
     };
     crate::common::write(
         dir.join("stub.rs"),
-        "pub struct Registry; pub struct Misconfigured;",
+        "pub struct Registry; pub struct Misconfigured;\n\
+         pub trait Register { fn register(self, registry: &mut Registry) -> Result<(), Misconfigured>; }",
     )
     .unwrap();
     let stub = rustc(&["--crate-name=angzarr_embedded", "stub.rs"]);

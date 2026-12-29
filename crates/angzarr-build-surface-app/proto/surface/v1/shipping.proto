@@ -81,6 +81,11 @@ message Stock {
     ReserveStock reserve_stock = 1;
     surface.alarms.v1.RecordAlarm record_alarm = 2;
   }
+  message RecordAlarm {
+    message Emits {
+      StockReserved stock_reserved = 1;
+    }
+  }
 }
 
 message ReserveStock {

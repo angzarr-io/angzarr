@@ -714,7 +714,7 @@ fn asks_to_catch_up(w: &Coordinator, name: &str) {
     let app = Arc::clone(&w.apps.on_tasks.running().app);
     let scope = Scope::Stream(the_stream(w));
     block_on(w, "the catch-up", async {
-        let mut caught = (app.catch_up(&(), name, scope).await).expect("answered");
+        let mut caught = (app.catch_up(name, scope).await).expect("answered");
         while let Some(one) = caught.next().await {
             assert!(one.is_ok(), "{one:?}");
         }

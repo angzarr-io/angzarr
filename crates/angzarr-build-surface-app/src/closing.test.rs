@@ -78,7 +78,9 @@ struct Orders {
 impl Orders {
     fn new() -> Orders {
         let mut registry = Registry::new();
-        crate::register_order(&mut registry, Closing::default).unwrap();
+        registry
+            .with(crate::adapters::Order(Closing::default()))
+            .unwrap();
         Orders {
             store: Mem::new(),
             kernel: Kernel::new(Settings::new(Arc::new(registry))),

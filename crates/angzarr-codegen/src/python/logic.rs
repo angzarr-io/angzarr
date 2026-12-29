@@ -1,6 +1,6 @@
 //! The logic interface (`_gen/logic.py`: an `abc.ABC` of the required methods
 //! over the plain types), the CLI's, and its implementation
-//! (`default_<component>.py`, every method a TODO), the user's, written once.
+//! (`default_<component>.py`, a stub of every method), the user's, written once.
 //! Every method is required, a policy's one refusal callback when a command it
 //! sends can refuse, but a handler's answers to a delete and to an end of a
 //! stream it follows, which fail until they are written.
@@ -189,7 +189,10 @@ fn end_methods<'a>(
             asynchronous,
             params: params.to_vec(),
             returns: returns.to_string(),
-            todo: String::new(),
+            todo: match name {
+                "stream_deleted" => "Nothing to do on a delete? Delete this line.".to_string(),
+                _ => "Nothing to do at an end? Delete this line.".to_string(),
+            },
             unwritten: Some(event),
         })
 }
@@ -269,7 +272,8 @@ fn signature(indent: usize, method: &Method, tail: &str) -> String {
 /// What a handler's logic does with a delete and an end, for its doc.
 const ENDS: &str = " ``stream_deleted`` and ``stream_ended`` answer the delete and the end of a \
     stream it follows: until it is written, each fails as unimplemented, and leaves a dead \
-    letter.";
+    letter. ``angzarr scaffold python --missing`` adds both, each with the one line to delete \
+    where nothing is to be done.";
 
 /// What the logic does, for the interface's doc, by kind.
 fn duties(unit: &Unit) -> String {
@@ -368,12 +372,11 @@ fn indented(text: &str) -> String {
 /// every method.
 pub(super) fn implementation(unit: &Unit) -> String {
     let name = logic_name(unit);
-    let mut stubs = methods(unit);
-    stubs.retain(|method| method.unwritten.is_none());
+    let stubs = methods(unit);
     let mut out = format!(
         "\"\"\"Default{name}: the first implementation of ``{name}``, written once by\n\
          ``angzarr scaffold python`` and yours from then on: ``--missing`` adds the\n\
-         required methods it lacks, each a TODO.\n\"\"\"\n\n\
+         methods it lacks. One that is not written yet fails when it is run.\n\"\"\"\n\n\
          from __future__ import annotations\n\n",
     );
     out.push_str(&import(
@@ -388,11 +391,24 @@ pub(super) fn implementation(unit: &Unit) -> String {
     out
 }
 
-/// An implementation method: its signature and a TODO body.
+/// An implementation method: its signature and a TODO body, or, for the answer to a
+/// delete or an end, the one line to delete over what then does nothing.
 fn stub(method: &Method) -> String {
+    let signature = signature(4, method, "");
+    let todo = &method.todo;
+    if method.unwritten.is_none() {
+        return format!("{signature}\n        raise NotImplementedError  # TODO: {todo}\n");
+    }
+    let copies = match method.name.as_str() {
+        "stream_deleted" => "        # Copies of a deleted stream are yours to erase.\n",
+        _ => "",
+    };
+    let nothing = match method.returns.as_str() {
+        "None" => "None",
+        _ => "[]",
+    };
     format!(
-        "{}\n        raise NotImplementedError  # TODO: {}\n",
-        signature(4, method, ""),
-        method.todo
+        "{signature}\n{copies}        raise NotImplementedError({todo:?})\n        \
+         return {nothing}\n"
     )
 }

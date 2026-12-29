@@ -5,7 +5,7 @@
 //! - the user's, written once into the source tree by `angzarr scaffold
 //!   rust`: per component its first implementation (`Default<Component>` in
 //!   `default_<component>.rs`, every
-//!   body `todo!()` but the `snapshot` and `restore` of a component
+//!   body marked unwritten but the `snapshot` and `restore` of a component
 //!   declaring its state, which take snapshots of the state it holds) of
 //!   the component's interface, importing nothing of
 //!   angzarr-embedded directly: their context types, `Failed`,
@@ -159,7 +159,7 @@ pub fn scaffold_with(
             .into());
         }
         let methods = interface_methods(component, &pool, home, &paths)?;
-        let stubs: Vec<&Method> = methods.iter().filter(|m| m.default.is_none()).collect();
+        let stubs: Vec<&Method> = methods.iter().filter(|m| m.is_asked()).collect();
         out.push(ScaffoldFile::new(
             component.marker.full_name().to_string(),
             format!("{}.rs", component.default_module()),
@@ -186,15 +186,21 @@ struct Method {
     refused: bool,
     /// The implementation's body, when the scaffold can write it over the
     /// state's domain type it holds: `snapshot`'s and `restore`'s. Else
-    /// `todo!()`.
+    /// [`unwritten`].
     body: Option<&'static str>,
     /// The interface's default body, for a method it does not require: a
     /// handler's answer to a delete and to an end, which fails until it is
-    /// written ([`end_methods`]). The scaffold stubs no such method.
+    /// written ([`end_methods`]), and a verdict on one, to act.
     default: Option<String>,
 }
 
 impl Method {
+    /// Whether an implementation is asked for it: it is required, or its default
+    /// fails, as the answers to a delete and to an end do.
+    fn is_asked(&self) -> bool {
+        self.default.is_none() || model::ENDS.iter().any(|(_, name)| *name == self.name)
+    }
+
     /// The signature as rustfmt lays it out at an indent of 4: on one line
     /// when it fits in 100 columns, else one parameter a line. `prefix`
     /// prefixes the parameters (`_` in an implementation, which writes an
@@ -216,7 +222,8 @@ impl Method {
             true => format!("{prefix}{}", self.receiver),
             false => self.receiver.to_string(),
         };
-        let params: Vec<String> = std::iter::once(receiver)
+        let receiver = Some(receiver).filter(|receiver| !receiver.is_empty());
+        let params: Vec<String> = (receiver.into_iter())
             .chain(self.params.iter().map(|(p, t)| format!("{prefix}{p}: {t}")))
             .collect();
         let line = format!(
@@ -500,6 +507,46 @@ pub(crate) fn compensation_choice(sender: &Component, pool: &[Component]) -> Opt
     .then(|| format!("{}Compensation", sender.name))
 }
 
+/// What an aggregate's interface provides over its folds: `apply`, any event handed to
+/// its own, and `fold`, a list of them from a fresh state. No author writes either.
+fn fold_methods(component: &Component) -> [Method; 2] {
+    let root = crate::rust::root().to_string();
+    let event = format!("{}Event", component.name);
+    let arms = component.events.iter().map(|e| {
+        let (arm, apply) = (ident(&message_name(e)), snake(e.name()));
+        format!("{event}::{arm}(event) => Self::apply_{apply}(state, event, page),")
+    });
+    let arms = match component.events.is_empty() {
+        true => "let _ = (state, page); match *event {}".to_string(),
+        false => format!("match event {{ {} }}", arms.collect::<String>()),
+    };
+    let provided = |name: &str, receiver, params, returns: Option<&str>, body: String| Method {
+        name: name.to_string(),
+        receiver,
+        params,
+        returns: returns.map(str::to_string),
+        asynchronous: false,
+        refused: false,
+        body: None,
+        default: Some(body),
+    };
+    let page = vec![
+        param("event", format!("&{event}")),
+        param("page", "&PageContext<'_>"),
+    ];
+    let events = vec![param("events", format!("&[{root}::Envelope<{event}>]"))];
+    [
+        provided("apply", "state: &mut Self", page, None, arms),
+        provided(
+            "fold",
+            "",
+            events,
+            Some("Self"),
+            format!("{root}::markup::fold(events, Self::apply)"),
+        ),
+    ]
+}
+
 /// The domain layer's choice of the commands `policy` sends that can be
 /// refused (`<Policy>Command`): the command its refusal callback is handed.
 pub(crate) fn sent_command_name(policy: &Component) -> String {
@@ -510,7 +557,8 @@ pub(crate) fn sent_command_name(policy: &Component) -> String {
 /// pattern): a pure decision per command and a record per fact, each over the
 /// state as folded so far (`&self`) and returning its emits enum; a pure fold
 /// per event of the state (`apply_*(state, event, page)`: [`fold_params`]);
-/// then its snapshots ([`snapshot_methods`]).
+/// what folds any of them, and a list ([`fold_methods`]); then its snapshots
+/// ([`snapshot_methods`]).
 fn aggregate_methods(
     component: &Component,
     paths: &crate::Paths,
@@ -559,6 +607,7 @@ fn aggregate_methods(
     });
     Ok(decisions
         .chain(folds)
+        .chain(fold_methods(component))
         .chain(snapshot_methods(component, paths)?)
         .collect())
 }
@@ -667,7 +716,8 @@ fn handling(kind: ComponentKind) -> &'static str {
              emits enum, exactly the events its `emits` lists (`Each` for several, \
              `then` a step deciding more once they are applied). Each `apply_` folds an \
              event into the state, and only assigns it; its `PageContext` says where and \
-             when the event was recorded (its sequence and `EventMeta`)."
+             when the event was recorded (its sequence and `EventMeta`). `fold` folds a list \
+             of its events, those that `App::read_stream` answers, from a fresh state."
         }
     }
 }
@@ -691,7 +741,8 @@ fn interface_source(component: &Component, methods: &[Method]) -> String {
                  and resumes a fresh implementation from (`markup::Snapshots`).";
     let ends = "`stream_deleted` and `stream_ended` answer the delete and the end of a \
                 stream it follows. Until it is written, each fails as unimplemented, and \
-                leaves a dead letter: with nothing to do, say so in one line.";
+                leaves a dead letter: `angzarr scaffold rust --missing` adds both, each with the one \
+                line to delete where nothing is to be done.";
     let mut paragraphs = vec![head.as_str(), what];
     match component.kind {
         ComponentKind::Aggregate if component.state.is_none() => {}
@@ -748,7 +799,7 @@ fn interface_source(component: &Component, methods: &[Method]) -> String {
 /// interface's required methods, over the state it holds: an aggregate's
 /// declared state, its domain type at its package's layer where that type has a
 /// `Default`, so its `snapshot` and `restore` clone and assign it; else that
-/// message's wire type, and their bodies, like every other, are `todo!()`. A
+/// message's wire type, and their bodies are `todo!()`. Every other is [`unwritten`]. A
 /// component that declares no state, and a handler, holds nothing the scaffold
 /// knows of.
 fn impl_source(
@@ -763,15 +814,11 @@ fn impl_source(
     let state = (component.state.as_ref()).map(|state| (state, crate::rust::has_default(state)));
     let held = state.is_some_and(|(_, held)| held);
     let written = |m: &Method| m.body.filter(|_| held);
-    let stubs = if methods.iter().any(|m| written(m).is_some()) {
-        "each `todo!()` but\n//! `snapshot` and `restore`, which take snapshots of `state`"
-    } else {
-        "each `todo!()`"
-    };
     let mut out = format!(
         "//! {name}: the first implementation of `{interface}`, the generated domain layer's\n\
          //! interface, written once by `angzarr scaffold rust` and yours from then on:\n\
-         //! `--missing` adds the required methods it lacks, {stubs}.\n\n"
+         //! `--missing` adds the functions it lacks. One that is not written yet warns when\n\
+         //! it is built, and fails when it is run.\n\n"
     );
     out.push_str(&format!("use {}::*;\n\n", home.path(domain)));
     out.push_str(&match state {
@@ -809,14 +856,65 @@ fn impl_source(
         .map(|m| match written(m) {
             Some(body) => format!("{}\n        {body}\n    }}\n", m.signature("", " {", true)),
             None => format!(
-                "{}\n        todo!()\n    }}\n",
-                m.signature("_", " {", true)
+                "{}\n        {}\n    }}\n",
+                m.signature("_", " {", true),
+                unwritten(component.kind, m)
             ),
         })
         .collect();
     out.push_str(&body.join("\n"));
     out.push_str("}\n");
     out
+}
+
+/// The body of `method`, of a component of `kind`, until its author writes it: the
+/// marker `unwritten!`, a line that the build shows and that fails when it is run, over
+/// what the function does once that line is deleted, nothing where that can be said. A
+/// function that cannot fail has no marker: it is `todo!()`.
+fn unwritten(kind: ComponentKind, method: &Method) -> String {
+    let returns = method.returns.as_deref().unwrap_or_default();
+    let marked = |what: &str, then: &str| format!("unwritten!({what:?});\n        {then}");
+    match (method.name.as_str(), kind) {
+        _ if !returns.ends_with("Bug>") && !returns.contains("Failed<") => "todo!()".to_string(),
+        _ if returns.starts_with("Result<Verdict<") => format!(
+            "// Harmless when done twice? Set `idempotent: true` in the proto: this function goes away.\n        {}",
+            marked(
+                "Write whether it was done already, then delete this line.",
+                "Ok(Verdict::Deliver)",
+            )
+        ),
+        ("stream_deleted", _) => format!(
+            "// Copies of a deleted stream are yours to erase.\n        {}",
+            marked(
+                "Nothing to do when a stream is deleted? Delete this line.",
+                nothing(returns),
+            )
+        ),
+        ("stream_ended", _) => marked(
+            "Nothing to do when a stream ends? Delete this line.",
+            nothing(returns),
+        ),
+        (_, ComponentKind::Aggregate) => {
+            marked("Write the decision, then delete this line.", "todo!()")
+        }
+        _ if method.refused => marked(
+            "Write what the refusal leads to, then delete this line.",
+            nothing(returns),
+        ),
+        _ => marked(
+            "Write what it leads to, then delete this line.",
+            nothing(returns),
+        ),
+    }
+}
+
+/// What a handler's function that `returns` this answers with nothing to do.
+fn nothing(returns: &str) -> &'static str {
+    match returns {
+        _ if returns.starts_with("Result<Outputs<") => "Ok(Outputs::new())",
+        _ if returns.starts_with("Result<Option<") => "Ok(None)",
+        _ => "Ok(())",
+    }
 }
 
 /// `tokens`, a whole file, formatted.
@@ -977,11 +1075,17 @@ pub(crate) fn judge(
     }
     completion.notes.obsolete = user_methods
         .iter()
-        .filter(|m| ours(m))
+        .filter(|m| ours(m) && !over(m))
         .filter(|m| !fresh_methods.iter().any(|f| f.ty == m.ty))
         .map(|m| m.name.clone())
         .collect();
     Ok((adding, completion))
+}
+
+/// Whether `method` is a verdict on a delete or an end, which its author may write and
+/// is not asked for.
+fn over(method: &Found) -> bool {
+    (model::ENDS.iter()).any(|(_, name)| method.name == verdict_of(name))
 }
 
 /// The dependencies `existing`, a user's manifest (TOML), pins at another
@@ -1098,10 +1202,15 @@ fn block(file: &syn::File, like: Option<&Block>) -> Option<Block> {
         let methods = sigs
             .into_iter()
             .map(|(sig, first, last)| {
-                // A method taking no message (an aggregate's `snapshot`)
-                // is keyed by its name, written so no message's name is it.
+                // A method taking no message (an aggregate's `snapshot`, an answer
+                // to a delete) is keyed by its name, written so no message's name is
+                // it; and a verdict takes what the act takes that it is of.
                 let (param, ty) = first_message(sig)
                     .unwrap_or_else(|| (String::new(), format!("{}()", sig.ident)));
+                let ty = match sig.ident.to_string().ends_with("_verdict") {
+                    true => verdict_of(&ty),
+                    false => ty,
+                };
                 BlockMethod {
                     name: sig.ident.to_string(),
                     ty,
@@ -1134,6 +1243,9 @@ fn last_line(semi: Option<proc_macro2::Span>, body: Option<&syn::Block>) -> usiz
     }
 }
 
+/// The contexts that an answer to a delete or an end is handed, and nothing else.
+const CONTEXTS: [&str; 3] = ["PolicyContext", "ProjectionContext", "ReactorContext"];
+
 /// A signature's first parameter naming a message, as `(param, type)`:
 /// the source root (`&[u8]`) is passed over.
 fn first_message(sig: &syn::Signature) -> Option<(String, String)> {
@@ -1154,8 +1266,9 @@ fn first_message(sig: &syn::Signature) -> Option<(String, String)> {
         let last = path.path.segments.last()?;
         let name = last.ident.to_string();
         // `Option<Refusal>` and the like are not what a method takes first,
-        // nor is a fold's state (`state: &mut Self`).
-        if !matches!(last.arguments, syn::PathArguments::None) || name == "Self" {
+        // nor is a fold's state (`state: &mut Self`), nor a context alone.
+        let context = CONTEXTS.contains(&name.as_str());
+        if !matches!(last.arguments, syn::PathArguments::None) || name == "Self" || context {
             return None;
         }
         Some((

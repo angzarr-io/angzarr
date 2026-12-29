@@ -22,8 +22,7 @@ fn calling(body: &str) -> Option<String> {
     ))
 }
 
-const HOLD: &str =
-    "let answer = wallet.hold().wallet(at.uuid().clone()).cents(5).send(id, limit).await?;";
+const HOLD: &str = "let answer = wallet.hold().wallet(at.uuid().clone()).cents(5).send(id).await?;";
 
 /// Why (tests 1 and 2): every refusal that a command declares is an answer
 /// that its caller has to have thought of. One left out is found by the
@@ -51,12 +50,12 @@ fn a_refusal_left_out_does_not_compile() {
 /// answer nor that of a command that declares no refusal has one to match.
 #[test]
 fn a_fact_and_a_command_that_nobody_refuses_answer_what_was_done() {
-    let gift = "let accepted = wallet.gift(at).cents(5).send(\"gift-1\", limit).await?;\n    \
+    let gift = "let accepted = wallet.gift(at).cents(5).send(\"gift-1\").await?;\n    \
                 let _: Vec<WalletEvent> = accepted.events()?;";
     assert_eq!(calling(gift), None);
     let restock = "let restock = market.restock(stock).call(\"a\").expected_sequence(1);\n    \
                    let restock = restock.correlation_id(\"c\").wait_for(2);\n    \
-                   let accepted = restock.send(id, limit).await?;\n    \
+                   let accepted = restock.send(id).await?;\n    \
                    let _: Vec<MarketEvent> = accepted.events()?;";
     assert_eq!(calling(restock), None);
 }
@@ -64,23 +63,20 @@ fn a_fact_and_a_command_that_nobody_refuses_answer_what_was_done() {
 /// A message sent by `form` under `id`.
 fn sending(form: &str, id: &str) -> String {
     match form {
-        "send" => format!("send({id}, limit)"),
-        _ => format!("send_with(SendOptions::new({id}, limit))"),
+        "send" => format!("send({id})"),
+        _ => format!("send_with(SendOptions::new({id}).within(limit))"),
     }
 }
 
-/// Why (test 7): a call without an id cannot be sent again safely, and one
-/// without a limit waits for ever. Neither can be forgotten.
+/// Why (test 7): a call without an id cannot be sent again safely, so it cannot be
+/// forgotten.
 #[test]
-fn a_call_without_its_id_or_its_limit_does_not_compile() {
+fn a_call_without_its_id_does_not_compile() {
     assert_eq!(calling(HOLD), None);
-    for left in ["id", "limit"] {
-        for form in ["send", "send_with"] {
-            let short = sending(form, "id").replace("id, limit", left);
-            let short = HOLD.replace("send(id, limit)", &short);
-            let missing = calling(&short).expect(left);
-            assert!(missing.contains("argument"), "{form}, {left}: {missing}");
-        }
+    for form in ["send", "send_with"] {
+        let short = HOLD.replace("send(id)", &sending(form, ""));
+        let missing = calling(&short).expect("no id");
+        assert!(missing.contains("argument"), "{form}: {missing}");
     }
 }
 
@@ -107,12 +103,12 @@ fn a_fact_that_marks_the_parts_of_its_id_goes_without_one() {
 /// can refuse it.
 #[test]
 fn a_call_says_what_it_expects_and_whom_it_waits_for() {
-    let whole = "let options = SendOptions::new(id.clone(), limit).expected_sequence(3)\
+    let whole = "let options = SendOptions::new(id.clone()).within(limit).expected_sequence(3)\
                  .correlation_id(id).wait_for([\"balances\"]);\n    \
                  wallet.note(at).send_with(options).await?;";
     assert_eq!(calling(whole), None);
     let gift = |said: &str| {
-        let options = format!("SendOptions::new(\"gift-1\", limit){said}");
+        let options = format!("SendOptions::new(\"gift-1\"){said}");
         calling(&format!(
             "wallet.gift(at).cents(5).send_with({options}).await?;"
         ))
