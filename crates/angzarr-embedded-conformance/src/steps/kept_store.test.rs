@@ -41,7 +41,7 @@ pub(crate) struct Kept {
     deciding: Option<(UnderWay, Arc<Hold>)>,
     /// Where the projector hangs on an event.
     handling: Option<Arc<Hold>>,
-    /// The dead letters before a delete that a crash cut off.
+    /// The dead letters before a delete that a crash cut off, or that a crash left.
     letters: Vec<Letter>,
     /// The client's read, begun, and who reads.
     reading: Option<(Reader, Reading)>,
@@ -126,6 +126,9 @@ async fn crashes_saving(w: &mut Coordinator) {
     }
     w.hosted().crash();
     w.hosted().fails_no_more();
+    // Read here: the next process hands the event out at its start, and where that
+    // fails again, its dead letter is a new one.
+    w.apps.kept.letters = w.letters();
     for projector in &w.projecting {
         locked(&projector.handed).clear();
     }
@@ -415,7 +418,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(r#"^no dead letter of "(\w+)" is listed$"#, |w, _| {
-        assert_eq!(w.letters(), []);
+        assert_eq!(w.apps.kept.letters, []);
         done()
     }),
     then(
