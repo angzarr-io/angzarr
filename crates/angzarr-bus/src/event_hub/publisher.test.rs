@@ -306,7 +306,7 @@ fn an_event_that_the_broker_refuses_stops_none_after_it_and_is_sent_again() {
     world.commit(&copy, 1, 1);
     copy.run();
     assert_eq!(world.broker.taken_of(1), [0, 2, 3], "no time has passed");
-    assert_eq!(copy.held(), [(Some(1), 1), (Some(1), 2)]);
+    assert_eq!(copy.held(), [(Some(1), 1), (Some(1), 1)]);
 
     world.broker.never_takes([]);
     world.pass(2 * SECOND, [&mut copy]);
@@ -333,6 +333,44 @@ fn an_outage_is_waited_out_and_all_goes_out_by_itself() {
     }
     assert_eq!(world.broker.taken_of(1), [0, 1]);
     assert_eq!(world.waiting(1), [0; 0]);
+}
+
+/// Why (race review D2): each save has its stream swept at once. Were each such sweep one more
+/// failure in a row, a stream with a dozen saves in an outage of a moment would wait for the
+/// longest pause after it, and its host would be alerted at once.
+#[test]
+fn many_saves_in_a_short_outage_lengthen_no_pause() {
+    let world = World::new();
+    let mut copy = world.copy();
+    copy.run();
+    world.broker.away(true);
+    for _ in 0..12 {
+        world.commit(&copy, 1, 1);
+        copy.run();
+    }
+    assert_eq!(copy.held(), [(Some(0), 1); 12]);
+    world.broker.away(false);
+    world.pass(SECOND, [&mut copy]);
+    assert_eq!(world.broker.taken_of(1), (0..12).collect::<Vec<u64>>());
+}
+
+/// Why (race review D2): an outage has to come to an alert on a stream that is always written to
+/// as well. Its sweeps begun by new events leave the pause the end that it had.
+#[test]
+fn a_stream_that_is_always_written_to_counts_its_pauses_all_the_same() {
+    let world = World::new();
+    let mut copy = world.copy();
+    copy.run();
+    world.broker.away(true);
+    let mut most = 0;
+    // The pauses: 1, 2 and 4 seconds.
+    for _ in 0..15 {
+        world.commit(&copy, 1, 1);
+        copy.run();
+        world.pass(SECOND / 2, [&mut copy]);
+        most = (copy.held().iter()).fold(most, |most, (_, failures)| most.max(*failures));
+    }
+    assert_eq!(most, 4);
 }
 
 /// Why (BUS-RUN-005, C-1541): a process that dies has told nobody what it had not sent. The

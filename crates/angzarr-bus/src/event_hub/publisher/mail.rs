@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
+use std::time::Duration;
 
 use angzarr_ports::trace::{Causes, TraceContext};
 use angzarr_ports::{tombstone, Touched, WAITING_PAGE};
@@ -56,6 +57,15 @@ pub(super) enum Left {
     Refused(Refused),
 }
 
+/// The sweeps of a stream that failed.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Failing {
+    /// So many in a row, each after a pause.
+    pub(super) failures: u32,
+    /// How long the pause still is.
+    pub(super) left: Duration,
+}
+
 /// One stream.
 #[derive(Default)]
 struct Waits {
@@ -74,6 +84,9 @@ struct Waits {
     refused: Option<Refused>,
     /// One that was refused in the sweep could not be kept.
     lacks: bool,
+    /// How many sweeps failed in a row, and when the pause after the last is over.
+    failures: u32,
+    due: Duration,
 }
 
 impl Waits {
@@ -239,6 +252,9 @@ impl Mail {
             _ => waits.at = 0,
         }
         let refused = waits.refused.take();
+        if refused.is_none() {
+            (waits.failures, waits.due) = (0, Duration::ZERO);
+        }
         // What is behind the page was not looked at, and what is not kept has to be named.
         let lacks = std::mem::take(&mut waits.lacks) || page.is_full();
         if let Some(ask) = page.named_at.filter(|_| !lacks) {
@@ -248,6 +264,27 @@ impl Mail {
             self.streams.remove(stream);
         }
         refused.map_or(Left::Nothing, Left::Refused)
+    }
+
+    /// A sweep of `stream` failed at `now`, after which one that failed so many times in a row
+    /// waits for as long as `pause` says. One that a new event began before a pause was over
+    /// is no further failure, and leaves the pause its end: else many saves in a short outage
+    /// would have the stream wait long after it.
+    pub(super) fn failed(
+        &mut self,
+        stream: &StreamKey,
+        now: Duration,
+        pause: impl FnOnce(u32) -> Duration,
+    ) -> Failing {
+        let waits = self.waits(stream);
+        if waits.due <= now {
+            waits.due = now.saturating_add(pause(waits.failures));
+            waits.failures = waits.failures.saturating_add(1);
+        }
+        Failing {
+            failures: waits.failures,
+            left: waits.due.saturating_sub(now),
+        }
     }
 
     /// Whether something of `stream` waits here: it is being swept, or is to be.

@@ -11,10 +11,11 @@ use angzarr_ports::{
     BoxFuture, EventStore, StoreError, StreamRef, Time, Touched, Write, WAITING_PAGE,
 };
 use angzarr_proto::payload;
+use angzarr_proto::time::TimeLimit;
 use angzarr_proto::v1::{Cover, EventPage};
 use angzarr_proto::CodedError;
 
-use super::mail::{Left, Mail, Page, Sent};
+use super::mail::{Failing, Left, Mail, Page, Sent};
 use super::Publishing;
 use crate::component::{Answered, Asked, Behind, Outcome, Step};
 use crate::event_hub::events::lost;
@@ -67,17 +68,15 @@ impl<B, S> Sweeper<B, S> {
 
     /// `stream` has something left, `at` the first of it, for `error`: it is swept again
     /// after a pause.
-    fn held(
-        &self,
-        stream: &StreamKey,
-        (at, error): (Option<u64>, CodedError),
-        before: u32,
-    ) -> Outcome {
-        (self.publishing.held)(stream, at, &error, before.saturating_add(1));
+    fn held(&self, stream: &StreamKey, (at, error): (Option<u64>, CodedError)) -> Outcome {
         let retry = RetryPolicy {
             backoff: self.publishing.retry,
         };
-        let after = retry.after(before, self.time.draw());
+        let (now, draw) = (self.time.steady(), self.time.draw());
+        let pause = |before| TimeLimit::from(retry.after(before, draw)).into();
+        let Failing { failures, left } = self.mail().failed(stream, now, pause);
+        (self.publishing.held)(stream, at, &error, failures);
+        let after = TimeLimit::from(left).into();
         Outcome::Held { after, error }
     }
 }
@@ -188,26 +187,26 @@ where
         Ok(())
     }
 
-    /// One turn, `before` it so many that failed in a row.
-    async fn turn(&self, stream: &StreamKey, before: u32) -> Outcome {
+    /// One turn.
+    async fn turn(&self, stream: &StreamKey) -> Outcome {
         let away = |error: StoreError| (None, (self.publishing.coded)(&error));
         let page = match self.page(stream).await {
             Ok(page) => page,
-            Err(error) => return self.held(stream, away(error), before),
+            Err(error) => return self.held(stream, away(error)),
         };
         let read = match self.read(stream, &page.events).await {
             Ok(read) => read,
-            Err(error) => return self.held(stream, away(error), before),
+            Err(error) => return self.held(stream, away(error)),
         };
         let sent = self.sent(stream, &page.events, &read).await;
         if let Err(error) = self.settled(stream, &sent.taken).await {
-            return self.held(stream, away(error), before);
+            return self.held(stream, away(error));
         }
         let left = self.mail().end(stream, &page, sent);
         match left {
             Left::More => Outcome::At { next: 0, end: 1 },
             Left::Nothing => Outcome::At { next: 0, end: 0 },
-            Left::Refused((at, error)) => self.held(stream, (Some(at), error), before),
+            Left::Refused((at, error)) => self.held(stream, (Some(at), error)),
         }
     }
 }
@@ -240,8 +239,7 @@ where
             let Ok(stream) = StreamKey::try_from(&behind.stream) else {
                 return Outcome::Parked;
             };
-            let before = behind.hold.map_or(0, |hold| hold.failures);
-            self.turn(&stream, before).await
+            self.turn(&stream).await
         })
     }
 
