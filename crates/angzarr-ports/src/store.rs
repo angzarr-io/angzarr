@@ -522,26 +522,22 @@ impl<T: Store + ?Sized> Store for Arc<T> {
 /// purge; what follows is a purge where it is enabled.
 ///
 /// Delete a stream's events, its snapshot, its command ids and the dead
-/// letters about it ([`DeadLetterStore`]), and keep the stream: ONE
-/// tombstone ([`crate::tombstone`]) is appended at its next sequence, so
-/// sequence numbers never restart; a coordinator refuses every later
-/// command and fact to the stream, while a store takes a write after it. A
-/// stream is dense from 0, or from its latest tombstone; a purged stream
-/// stays listed, and one whose last event is a tombstone is destroyed.
-/// Readers fold the tombstone as an ordinary event: an aggregate's state is
-/// the default again and has no prior events (writes resume from the
-/// tombstone's sequence), and a projection the framework holds
-/// (`angzarr_router`'s `ProjectorDispatch`) is put back to its default
-/// before what follows folds, so a read model forgets what was purged
-/// without code of its own; one that keeps state outside the projection is
-/// handed the tombstone to clear it. A repeat purge removes the events
-/// written after the last tombstone and appends a new tombstone only if it
-/// removed any (nothing after the tombstone is a no-op answering 0); the
-/// old tombstones are kept. Its own call. The positions on the stream stay
-/// ([`Processed`]): sequences do not restart, so they stay true, and the
-/// tombstone is the next event of a handler at its position. This
-/// supersedes decision 14.68, by which a purge deleted the stream whole
-/// and a driver found it gone by its listing.
+/// letters about it ([`DeadLetterStore`]). ONE tombstone
+/// ([`crate::tombstone`]) stays, at the stream's next sequence: sequence
+/// numbers never restart, the stream stays listed, and nothing says any more
+/// what it held. The stream is over: a coordinator refuses every later command
+/// and fact to it. The store itself does not: it takes a write at the head as on
+/// any stream, whoever makes one.
+///
+/// The tombstone is an event as any other to who reads the stream or follows
+/// it. The positions on the stream stay ([`Processed`]): they are true still,
+/// and the tombstone is the next event of a handler at its position. What a
+/// handler made of the events is its own to remove, when it is handed the
+/// tombstone.
+///
+/// A purge of a stream with nothing after its tombstone changes nothing and
+/// answers 0. Where a write came after the tombstone, a purge removes that too:
+/// a new tombstone is appended, and the one before it is kept.
 ///
 /// **Guarded by the head the caller read** (14.43). A purge is a
 /// decision made on a read: the stream is deleted only if it is still at
@@ -553,9 +549,8 @@ impl<T: Store + ?Sized> Store for Arc<T> {
 /// - An absent stream is at 0: a purge at 0 removes whatever it still
 ///   holds (a snapshot, dead letters) and answers 0; a purge at more is a
 ///   conflict (a racing purge got there first).
-/// - A head is a length and sequences never restart, so a stream purged
-///   and written again can never pass the guard or a position for the
-///   stream it was.
+/// - A head is a length and sequences never restart, so no head read before a
+///   purge passes the guard after it.
 ///
 /// Answers how many events it removed (a tombstone is no event: a purge of
 /// a stream with nothing after its last tombstone answers 0 and changes

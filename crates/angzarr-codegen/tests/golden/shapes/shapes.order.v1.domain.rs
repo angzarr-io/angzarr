@@ -545,6 +545,10 @@ impl Bug {
         Bug { unwritten: true, ..bug }
     }
     /// This bug with the arg `name` set to `value`.
+    ///
+    /// **The value outlives the stream**: it goes to the log and into dead
+    /// letters, other streams' too, and stays there when the stream is
+    /// deleted. Give ids, and never a person's data.
     pub fn arg(mut self, name: &'static str, value: impl ToString) -> Bug {
         self.args.push((name, value.to_string()));
         self

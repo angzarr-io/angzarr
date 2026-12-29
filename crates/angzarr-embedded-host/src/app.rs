@@ -426,7 +426,8 @@ impl<R: Stores> App<R> {
     ///
     /// **Enabled by the `purge` feature, visible in every build**: without it a stream
     /// that holds events keeps them, and the call is refused
-    /// (`ANGZARR_REASON_PURGE_NOT_ENABLED`).
+    /// (`ANGZARR_REASON_PURGE_NOT_ENABLED`). The feature reaches the SQLite store; a
+    /// host on Postgres turns on angzarr-store-postgres' `purge` too.
     pub async fn delete_stream_in(
         &self,
         key: &R::Key,
