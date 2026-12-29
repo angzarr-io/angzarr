@@ -35,10 +35,15 @@ pub struct RuntimeMemory {
     down: Mutex<BTreeSet<(String, usize)>>,
     /// The streams on which an event of a handler waits and has raised an alert, by
     /// handler.
-    alerted: Mutex<HashMap<String, Alerted>>,
+    alerts: Arc<Alerts>,
     /// The synchronous calls under way.
     listening: Mutex<Vec<Weak<Listening>>>,
 }
+
+/// The alerts raised of events that wait. Shared by itself: whoever takes an alert back needs
+/// nothing else of the memory, whose other parts stay on their thread on wasm32.
+#[derive(Default)]
+pub(crate) struct Alerts(Mutex<HashMap<String, Alerted>>);
 
 /// Each stream, and the last alert of it.
 type Alerted = HashMap<Cover, Alert>;
@@ -51,6 +56,55 @@ struct Alert {
     sequence: Option<u64>,
     /// The alert named it.
     named: bool,
+}
+
+impl Alerts {
+    /// An alert was raised of `stream`'s event at `sequence`, which waits for `handler`.
+    pub(crate) fn raised(&self, handler: &str, stream: &Cover, sequence: Option<u64>) {
+        let mut alerted = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let of_it = alerted.entry(handler.to_string()).or_default();
+        let named = sequence.is_some();
+        of_it.insert(stream.clone(), Alert { sequence, named });
+    }
+
+    /// The event of `stream` that raised an alert and waits no more, now that `handler`
+    /// stands at `next`, where an event `waits` or none does: answered once.
+    pub(crate) fn released(
+        &self,
+        handler: &str,
+        stream: &Cover,
+        (next, waits): (u64, bool),
+    ) -> Option<u64> {
+        let mut alerted = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let of_it = alerted.get_mut(handler)?;
+        let at = of_it.get_mut(stream)?;
+        let sequence = match *at {
+            Alert {
+                sequence: Some(at), ..
+            } if next > at => at,
+            _ if waits => {
+                at.sequence.get_or_insert(next);
+                return None;
+            }
+            // The event that it named was never saved.
+            Alert {
+                sequence: Some(at),
+                named: true,
+            } => at,
+            // Which one it was nobody knows: the last that the handler has handled.
+            _ => next.saturating_sub(1),
+        };
+        of_it.remove(stream);
+        Some(sequence)
+    }
+
+    /// What waited on `stream` for `handler` is told of otherwise: a dead letter.
+    pub(crate) fn forget(&self, handler: &str, stream: &Cover) {
+        let mut alerted = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(of_it) = alerted.get_mut(handler) {
+            of_it.remove(stream);
+        }
+    }
 }
 
 /// The tries counted of `stream`'s event at `sequence` at `handler`, or of a
@@ -220,51 +274,9 @@ impl RuntimeMemory {
         tried.retain(|kept| (&*kept.handler, &kept.stream) != (handler, stream));
     }
 
-    /// An alert was raised of `stream`'s event at `sequence`, which waits for `handler`.
-    pub(crate) fn alerted(&self, handler: &str, stream: &Cover, sequence: Option<u64>) {
-        let mut alerted = self.alerted.lock().unwrap_or_else(PoisonError::into_inner);
-        let of_it = alerted.entry(handler.to_string()).or_default();
-        let named = sequence.is_some();
-        of_it.insert(stream.clone(), Alert { sequence, named });
-    }
-
-    /// The event of `stream` that raised an alert and waits no more, now that `handler`
-    /// stands at `next`, where an event `waits` or none does: answered once.
-    pub(crate) fn released(
-        &self,
-        handler: &str,
-        stream: &Cover,
-        (next, waits): (u64, bool),
-    ) -> Option<u64> {
-        let mut alerted = self.alerted.lock().unwrap_or_else(PoisonError::into_inner);
-        let of_it = alerted.get_mut(handler)?;
-        let at = of_it.get_mut(stream)?;
-        let sequence = match *at {
-            Alert {
-                sequence: Some(at), ..
-            } if next > at => at,
-            _ if waits => {
-                at.sequence.get_or_insert(next);
-                return None;
-            }
-            // The event that it named was never saved.
-            Alert {
-                sequence: Some(at),
-                named: true,
-            } => at,
-            // Which one it was nobody knows: the last that the handler has handled.
-            _ => next.saturating_sub(1),
-        };
-        of_it.remove(stream);
-        Some(sequence)
-    }
-
-    /// What waited on `stream` for `handler` is told of otherwise: a dead letter.
-    pub(crate) fn forget_alerted(&self, handler: &str, stream: &Cover) {
-        let mut alerted = self.alerted.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(of_it) = alerted.get_mut(handler) {
-            of_it.remove(stream);
-        }
+    /// The alerts raised of events that wait.
+    pub(crate) fn alerts(&self) -> &Arc<Alerts> {
+        &self.alerts
     }
 
     /// `component`'s call about `stream` was given up, `running` for as long as
