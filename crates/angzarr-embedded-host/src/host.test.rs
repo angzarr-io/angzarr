@@ -2710,7 +2710,10 @@ fn a_child_refused_at_its_start_is_stopped_by_its_stdins_end() {
 /// host's observer, and the next launch waits the restart backoff on the
 /// host's time (told to the observer too), and counted on the host's
 /// metrics (`angzarr.relaunch_failed`, `health.md` §8) before the observer
-/// is told; nothing is relaunched within the test, its backoff an hour.
+/// is told. Launched once more it is refused again: a wrong release counts one
+/// launch each time, and one loss of the component's logic in all, or an
+/// operator would read a component that keeps going away.
+// @spec MANAGE-MEASURE-005
 #[test]
 fn a_restarted_child_describing_another_component_is_refused() {
     use crate::vitals::Verdict;
@@ -2782,6 +2785,15 @@ fn a_restarted_child_describing_another_component_is_refused() {
         "both children exited on their stdin's end"
     );
     assert_eq!(supervised.handler().descriptor(), first, "the first kept");
+    supervised.clock.advance(delay);
+    let again = (supervised.relaunch_failed)
+        .recv_timeout(Duration::from_secs(20))
+        .expect("the next child is refused too");
+    assert_eq!(again.code(), refused.code());
+    assert_eq!(
+        (supervised.metrics).relaunch_failures("player", refused.code()),
+        2
+    );
     let seen = supervised.seen();
     assert_eq!(seen.losses(), ["unhealthy", "refused"]);
     let _ = crate::disk::remove_file(&socket);

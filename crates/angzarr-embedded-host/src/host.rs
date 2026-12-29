@@ -1158,6 +1158,15 @@ pub(crate) fn unobserved() -> Observer {
     Arc::new(|_: &str, _: &SupervisorEvent<'_>| Box::pin(std::future::ready(())))
 }
 
+/// The children launched again since one was up.
+#[derive(Default)]
+struct Relaunches {
+    /// Those that did not come up: the restart backoff's attempt.
+    in_a_row: u32,
+    /// Whether one of them came up as something else than before.
+    refused: bool,
+}
+
 /// How a running child's supervision ended ([`Supervisor::watch`]).
 #[derive(PartialEq)]
 enum Ended {
@@ -1220,8 +1229,7 @@ impl Supervisor {
         up: oneshot::Sender<Result<pb::ComponentDescriptor, HostError>>,
     ) -> ChildExit {
         let mut up = Some(up);
-        // The restarts that failed in a row: the restart backoff's attempt.
-        let mut failed: u32 = 0;
+        let mut failed = Relaunches::default();
         let clock = Clock::of(self.time.clone());
         let mut vitals = Vitals::new(&self.supervision);
         loop {
@@ -1251,7 +1259,7 @@ impl Supervisor {
             };
             match started {
                 Ok(mut child) => {
-                    failed = 0;
+                    failed = Relaunches::default();
                     // Published before `start` hears the child is up, so
                     // the handler it hands back reaches the child at once.
                     self.serve(child.serving(), &child.channel).await;
@@ -1289,10 +1297,12 @@ impl Supervisor {
                         let _ = up.send(Err(error));
                         return ChildExit::NotRunning;
                     }
-                    failed = failed.saturating_add(1);
-                    self.relaunch_failed(failed, &error);
+                    self.relaunch_failed(&mut failed, &error);
                     self.told(SupervisorEvent::RelaunchFailed(&error)).await;
-                    if !self.waited_out(failed - 1, &clock, &mut stop).await {
+                    if !self
+                        .waited_out(failed.in_a_row - 1, &clock, &mut stop)
+                        .await
+                    {
                         return ChildExit::NotRunning;
                     }
                 }
@@ -1300,12 +1310,15 @@ impl Supervisor {
         }
     }
 
-    /// The `failed`th child in a row launched again that did not come up,
-    /// with `error`: logged, and counted on the host's metrics, one that came up as
-    /// something else than before as a loss of its component's logic too.
-    fn relaunch_failed(&self, failed: u32, error: &HostError) {
+    /// One more child launched again that did not come up, after those that `failed`,
+    /// with `error`: logged, and counted on the host's metrics. The first of them that came
+    /// up as something else than before is a loss of its component's logic too: the next
+    /// are the same wrong release.
+    // @spec MANAGE-MEASURE-005
+    fn relaunch_failed(&self, failed: &mut Relaunches, error: &HostError) {
         use coded_diagnostic::Diagnostic;
-        angzarr_embedded::log::child_relaunch_failed(&self.aggregate, failed, error);
+        failed.in_a_row = failed.in_a_row.saturating_add(1);
+        angzarr_embedded::log::child_relaunch_failed(&self.aggregate, failed.in_a_row, error);
         let metrics = self.measured_by();
         metrics.relaunch_failed(&self.aggregate, error.code());
         let another = matches!(
@@ -1314,7 +1327,7 @@ impl Supervisor {
                 | HostError::Descriptor { .. }
                 | HostError::KindMismatch { .. }
         );
-        if another {
+        if another && !std::mem::replace(&mut failed.refused, true) {
             metrics.component_lost(&self.aggregate, metrics::REFUSED);
         }
     }
