@@ -38,6 +38,10 @@ impl Alarms {
 /// `projector-scheduler-list`, which is made if there is none. It may be the event
 /// store's database, and the list is then backed up and moved together with it.
 ///
+/// **A list that is moved to another database starts empty**, and the alarms that were set
+/// before do not fire: the events that set them were handled already, and are not
+/// handled again. Take the table's rows along.
+///
 /// Two copies of one application may share the table, each with its clock. Two
 /// schedulers must not share one database, for their lists would be one table:
 /// each clock would tell its own scheduler of the other's alarms, again and again

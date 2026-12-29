@@ -318,6 +318,23 @@ async fn what_is_due_and_what_is_next_go_by_the_nanosecond() {
     }
 }
 
+/// Why: the clock tells of alarms in this order, so two that are set for one instant fire in
+/// the same one on every database, and at every try.
+#[tokio::test]
+async fn alarms_of_one_instant_have_an_order() {
+    for kept in everywhere().await {
+        let mut list = kept.list().await;
+        for (root, name) in [(2, PAYMENT), (1, REMINDER), (1, PAYMENT)] {
+            handed(&mut list, root, 0, armed(name, 900))
+                .await
+                .expect("kept");
+        }
+        let expected = [(1, PAYMENT), (1, REMINDER), (2, PAYMENT)];
+        let expected = expected.map(|(root, name)| (root, name.to_string(), 900, 0));
+        assert_eq!(rows(&list).await, expected, "{}", kept.name());
+    }
+}
+
 /// Why (C-1934): a start finds the rows that an earlier one left, so none reads the
 /// history.
 #[tokio::test]

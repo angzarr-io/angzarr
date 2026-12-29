@@ -55,7 +55,8 @@ pub(crate) trait AlarmTable: Send + Sync {
         sequence: u64,
     ) -> BoxFuture<'a, Result<(), StoreError>>;
 
-    /// The alarms whose instant is `now` or has passed, earliest first.
+    /// The alarms whose instant is `now` or has passed, earliest first, and those of one
+    /// instant by their scheduler and their name.
     fn due(&self, now: Timestamp) -> BoxFuture<'_, Result<Vec<SetAlarm>, StoreError>>;
 
     /// The first instant after `now` that an alarm is set for.

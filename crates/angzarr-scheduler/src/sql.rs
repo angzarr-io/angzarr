@@ -97,6 +97,7 @@ impl<T: SqlTables + 'static> AlarmTable for SqlAlarms<T> {
         let mut due = earliest_first();
         due.columns(KEY.into_iter().chain(REST));
         due.and_where(set_for().lte(instant(now)));
+        due.order_by_columns(KEY.map(|column| (column, Order::Asc)));
         Box::pin(async move {
             let rows = self.tables.clone().rows(due).await?;
             rows.iter().map(alarm::<T>).collect()
