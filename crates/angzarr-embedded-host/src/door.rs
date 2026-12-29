@@ -32,9 +32,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 
 use angzarr_embedded::angzarr_bus::{self, Fired, Stop, StopHandle};
+use angzarr_embedded::angzarr_ports::{Arg as CauseArg, Cause, Uuid};
 use angzarr_embedded::angzarr_ports::{
-    Arg as CauseArg, BoxFuture, Cause, EventStore, Head, PositionKey, PositionStore, Purge,
-    RuntimeStore, Slice, SnapshotStore, Store, StreamRef, Uuid, Write, Written,
+    BoxFuture, EventStore, Head, PositionKey, PositionStore, Purge, RuntimeStore, Slice,
+    SnapshotStore, Store, StreamRef, Write, Written,
 };
 use angzarr_embedded::angzarr_router::error::CodedError;
 use angzarr_embedded::v1::{Cover, EventMeta, EventPage, Snapshot};
