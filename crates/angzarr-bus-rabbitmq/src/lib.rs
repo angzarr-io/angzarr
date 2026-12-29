@@ -14,18 +14,27 @@
 //!   `<exchange>.<consumer>`, bound to the aggregates that it reads and shared by its copies.
 //! - Its dead letter queue, `<exchange>.<consumer>.dead-letters`.
 //!
-//! A message is the event page's protobuf. Its headers `angzarr-aggregate`, `angzarr-root`
-//! (hex) and `angzarr-sequence` name the event, so a copy whose body is damaged still says
-//! which it is of. One that cannot be read is asked for again, and logged at warn under
+//! A message is the event page's protobuf (`io.angzarr.v1.EventPage`). Other programs may read
+//! it, so its headers, each a text, stay as they are:
+//!
+//! | Header | Says | There |
+//! |---|---|---|
+//! | `angzarr-aggregate`, `angzarr-root` (hex), `angzarr-sequence` | which event it is, so that a copy whose body is damaged still says so | always |
+//! | `angzarr-format` ([`format::HEADER`](angzarr_bus::format::HEADER)) | the format of the event's business content, as the page's `serialization` names it: `protobuf` or another name ([`angzarr_bus::format`]) | always; a message without it is protobuf |
+//! | `traceparent`, `tracestate` (W3C Trace Context) | the trace ([`angzarr_ports::trace`]), at each delivery and in the dead letter queue too | where whoever recorded the event stands in one |
+//!
+//! A message whose `angzarr-format` says something else than its page cannot be read. An event
+//! that is announced names the format that its content has in the store. A deleted stream's last
+//! event is angzarr's own message, so it is `protobuf`.
+//!
+//! One that cannot be read is asked for again, and logged at warn under
 //! [`UNREADABLE`]; it is done once its event is handled. One that names no event of
-//! angzarr's comes again until an operator removes it. Where whoever recorded the event
-//! stands in a trace, `traceparent` and `tracestate` (W3C Trace Context) say so
-//! ([`angzarr_ports::trace`]), at each delivery and in the dead letter queue too.
+//! angzarr's comes again until an operator removes it.
 //!
 //! # An event that is too large
 //!
 //! An event above [`Settings::max_message`] is announced: its message has the page's
-//! sequence and nothing else, and its feed tells of it without a page. Its handler reads it
+//! sequence, the name of its content's format and nothing else, and its feed tells of it without a page. Its handler reads it
 //! from its source, as any event that is missing, so it waits where the source is away.
 //!
 //! # Order, with several copies
@@ -577,7 +586,7 @@ impl RabbitTransport {
             _ => page.announced().encode_to_vec(),
         };
         let (exchange, key) = (short(&self.settings.exchange)?, short(&stream.aggregate)?);
-        let beside = message::of(stream, sequence, place);
+        let beside = message::of(stream, page, place);
         let sent = (self.outlet).send((exchange, key), beside, &body);
         sent.await.map_err(|why| match why {
             Unsent::Full => RabbitError::Full {

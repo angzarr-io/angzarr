@@ -11,10 +11,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use angzarr_bus::event_hub::{Answer, Brought, Feed, Notice, Prefetch, StreamKey, Unreadable};
-use angzarr_bus::Time;
+use angzarr_bus::{format, Time};
 use angzarr_proto::time::TimeLimit;
 use angzarr_proto::v1::EventPage;
 use async_nats::jetstream::{self, message::Acker, AckKind};
+use async_nats::HeaderValue;
 use prost::Message as _;
 use tokio::sync::Notify;
 
@@ -207,7 +208,8 @@ impl Feed for DurableFeed {
 /// The event that `message` carries, or announces with no content
 /// ([`EventPage::announced`]), and its stream; or, where that cannot be read, which
 /// event it is a copy of, if it says so. Its subject names the stream and its
-/// id the sequence, the page only where there is no id of ours. An edition is no
+/// id the sequence, the page only where there is no id of ours. One whose header names another
+/// format than its event is damaged. An edition is no
 /// stream that anybody knows (ruling 417).
 fn read(
     prefix: &str,
@@ -227,6 +229,9 @@ fn read(
     // Bytes that are no event's can decode as a page with nothing in it.
     let page = page.filter(|page| page.sequence.is_some());
     let page = page.filter(|page| page.body.is_some() || *page == page.announced());
+    let said = message.headers.as_ref();
+    let said = said.and_then(|headers| headers.get(format::HEADER));
+    let page = page.filter(|page| format::is_said(page, said.map(HeaderValue::as_str)));
     let page = page.filter(|page| named.is_none_or(|named| named == page.plain_sequence()));
     match page {
         Some(page) => Ok((stream, page)),

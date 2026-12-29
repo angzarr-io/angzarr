@@ -418,6 +418,11 @@ The event is sent in its current form. One that cannot be brought to it, or that
 content, and its handler reads it from the event store. If the process that has the store cannot translate it for the handler either, that is
 the event's failure at that handler, and permanent: it goes on the handler's DLQ, without its content.
 
+**What a message says beside its event.** A program that is not angzarr's may read the broker too, so the headers are a contract. On every broker `angzarr-format` `[proposed]` names the format that the business content is written in, protobuf included; a
+message without it is protobuf. It says what the event itself says. If the two disagree, the message counts as damaged. The coordinator passes on a format that it does not know, since only business logic reads the content. An event that is announced names the format
+that its content has at its source, for that is what its receiver reads next `[proposed]`. A deleted stream's last event is angzarr's own, so it is protobuf. `traceparent` and `tracestate` name the trace, where there is one. Which event it is stands in the subject and the
+`Nats-Msg-Id` on NATS, and in `angzarr-aggregate`, `angzarr-root` and `angzarr-sequence` on RabbitMQ.
+
 **When a broker is told "done"**. Only when the event is handled. Otherwise the answer is no (a nack), and the
 broker brings the event again, as often as it takes. That holds for an event that failed, one too damaged to read, one of a
 suspended handler, one of an aggregate that only a newer copy of the handler reads, one whose target is away, and one that waits behind a failed event. For the last, the failed event is read from the event store and tried
