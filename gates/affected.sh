@@ -12,7 +12,15 @@
 # dependent against the change, and the push tests the whole workspace. With
 # `--dependents`, it closes over the workspace crates depending on those
 # (normal or build), transitively, and has each crate whose tests alone depend on one
-# (dev), but not who depends on that. Prints one of:
+# (dev).
+#
+# Not followed: from a crate reached only by its dev-dependency, to who depends on
+# that crate. It is safe because cargo builds a crate's dev-dependencies into that
+# crate's own tests alone: its library, which its dependents link, has nothing of the
+# change, so no test of theirs can run a changed line through it. A dependent that
+# reaches the change by a normal or build dependency too is selected by that one.
+#
+# Prints one of:
 #
 #     workspace <path>      <path> is workspace-wide (one of the globs, `*`
 #                           crossing `/`), or Rust source or a manifest no
