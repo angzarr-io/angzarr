@@ -6,7 +6,6 @@ use angzarr_ports::Touched;
 use angzarr_proto::v1::{event_page, EventPage};
 
 use super::{Left, Mail, Sent, KEPT};
-use crate::component::fixture::unreachable_target;
 use crate::event_hub::fixture::{event, key, ledger};
 
 /// The event at `sequence`, of `bytes`.
@@ -62,36 +61,4 @@ fn a_stream_at_rest_leaves_nothing() {
     let page = mail.answered(&key(1), ask, vec![]);
     assert_eq!(mail.end(&key(1), &page, taken(&[])), Left::Nothing);
     assert!(!mail.has(&key(1)));
-}
-
-/// Why (ruling 727): in an outage the looks do nothing, or each copy would take up what every
-/// other waits to send. One event that the broker never takes is no outage: a copy that took it
-/// for one would look for nothing as long as that waits, which may be for ever.
-#[test]
-fn an_event_that_is_refused_while_others_go_through_is_no_outage() {
-    let refused = |at: u64, taken: &[u64]| Sent {
-        taken: taken.to_vec(),
-        refused: Some((at, unreachable_target())),
-    };
-    let mut mail = Mail::default();
-    let turn = |mail: &mut Mail, root: u8, sent: Sent| {
-        mail.told(
-            &key(root),
-            &Touched::wrote(ledger(root), &[event(4), event(5)]),
-        );
-        let page = mail.page(&key(root)).ok().expect("kept");
-        mail.gone(&key(root), &sent.taken);
-        mail.end(&key(root), &page, sent);
-        mail.is_away()
-    };
-    assert!(turn(&mut mail, 1, refused(5, &[])));
-    assert!(turn(&mut mail, 1, refused(5, &[])), "nothing else is known");
-    assert!(!turn(&mut mail, 2, taken(&[5])));
-    assert!(!turn(&mut mail, 1, refused(5, &[])), "it alone is refused");
-    assert!(turn(&mut mail, 3, refused(5, &[])), "another too");
-    assert!(!turn(&mut mail, 3, refused(4, &[5])));
-    assert!(!turn(&mut mail, 3, refused(4, &[])), "it alone is refused");
-    // An outage that begins within a page.
-    assert!(!turn(&mut mail, 4, refused(5, &[4])));
-    assert!(turn(&mut mail, 4, refused(5, &[])));
 }

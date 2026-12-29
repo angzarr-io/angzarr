@@ -585,14 +585,24 @@ impl Publish for NatsTransport {
         let place = taken();
         for page in pages {
             let sequence = page.plain_sequence();
-            let failed = |error: &dyn std::fmt::Display| NatsError::Publish {
+            let unreached = |ext_err_txt: String| NatsError::Unreached {
                 subject: subject.clone(),
                 sequence,
-                ext_err_txt: error.to_string(),
+                ext_err_txt,
+            };
+            let failed = |error: PublishError| match error.kind() {
+                PublishErrorKind::StreamNotFound
+                | PublishErrorKind::TimedOut
+                | PublishErrorKind::BrokenPipe => unreached(error.to_string()),
+                _ => NatsError::Publish {
+                    subject: subject.clone(),
+                    sequence,
+                    ext_err_txt: error.to_string(),
+                },
             };
             let connection = self.context.client().connection_state();
             if connection != State::Connected {
-                return Err(failed(&connection));
+                return Err(unreached(connection.to_string()));
             }
             let place = place.as_deref();
             let sent = match self.sent(&subject, page, place).await {
@@ -601,8 +611,8 @@ impl Publish for NatsTransport {
                 }
                 sent => sent,
             };
-            let stored = sent.map_err(|error| failed(&error))?;
-            stored.await.map_err(|error| failed(&error))?;
+            let stored = sent.map_err(failed)?;
+            stored.await.map_err(failed)?;
         }
         Ok(())
     }

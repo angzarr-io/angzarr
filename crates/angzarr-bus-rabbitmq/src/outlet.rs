@@ -6,8 +6,9 @@ use std::time::Duration;
 use angzarr_bus::Time;
 use futures_util::future::{select, Either};
 use lapin::options::{BasicPublishOptions, ConfirmSelectOptions};
+use lapin::protocol::AMQPErrorKind;
 use lapin::types::ShortString;
-use lapin::{BasicProperties, Channel, Connection};
+use lapin::{BasicProperties, Channel, Connection, ErrorKind};
 use tokio::sync::Mutex;
 
 use crate::Current;
@@ -22,13 +23,21 @@ pub(crate) enum Unsent {
     Refused,
     /// No word of it in time. The server may have it.
     Unanswered,
-    /// The client's text. The server may have it.
+    /// The connection is gone, by the client's text. The server may have it.
+    Unreached(String),
+    /// The server closed the channel for it, by the client's text.
     Failed(String),
 }
 
 impl From<lapin::Error> for Unsent {
     fn from(error: lapin::Error) -> Unsent {
-        Unsent::Failed(error.to_string())
+        let why = error.to_string();
+        match error.kind() {
+            ErrorKind::ProtocolError(told) if matches!(told.kind(), AMQPErrorKind::Soft(_)) => {
+                Unsent::Failed(why)
+            }
+            _ => Unsent::Unreached(why),
+        }
     }
 }
 

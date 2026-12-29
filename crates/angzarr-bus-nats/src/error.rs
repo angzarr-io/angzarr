@@ -3,6 +3,7 @@
 
 use std::fmt;
 
+use angzarr_bus::PublishFailure;
 use angzarr_coordinator_base::DiagnosticToWire as _;
 use angzarr_proto::google::rpc::Code;
 use angzarr_proto::CodedError;
@@ -47,8 +48,17 @@ pub enum NatsError {
         /// The client's text.
         ext_err_txt: String,
     },
-    /// An event could not be published, or the server did not take it (a
-    /// stream at its limits refuses new messages).
+    /// An event could not be published, for the server is not connected, or no stream
+    /// answered for it in time. The server may have it.
+    Unreached {
+        /// The subject it was published to.
+        subject: String,
+        /// The event's sequence on its stream.
+        sequence: u64,
+        /// The client's text.
+        ext_err_txt: String,
+    },
+    /// The server did not take an event (a stream at its limits refuses new messages).
     Publish {
         /// The subject it was published to.
         subject: String,
@@ -173,6 +183,12 @@ impl fmt::Display for NatsError {
 
 impl std::error::Error for NatsError {}
 
+impl PublishFailure for NatsError {
+    fn is_away(&self) -> bool {
+        matches!(self, NatsError::Unreached { .. })
+    }
+}
+
 impl Diagnostic for NatsError {
     fn code(&self) -> &str {
         match self {
@@ -181,6 +197,7 @@ impl Diagnostic for NatsError {
             NatsError::Pull { .. } => code!("pull"),
             NatsError::Settle { .. } => code!("settle"),
             NatsError::Close { .. } => code!("close"),
+            NatsError::Unreached { .. } => code!("unreached"),
             NatsError::Publish { .. } => code!("publish"),
             NatsError::Listen { .. } => code!("listen"),
             NatsError::TooLarge { .. } => code!("too-large"),
@@ -215,7 +232,12 @@ impl Diagnostic for NatsError {
                 ("subscription", text(subscription)),
                 ("ext_err_txt", text(ext_err_txt)),
             ],
-            NatsError::Publish {
+            NatsError::Unreached {
+                subject,
+                sequence,
+                ext_err_txt,
+            }
+            | NatsError::Publish {
                 subject,
                 sequence,
                 ext_err_txt,

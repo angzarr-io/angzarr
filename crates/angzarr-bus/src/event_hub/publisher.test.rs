@@ -23,25 +23,41 @@ use super::super::fixture::{event, key, ledger, now, RETRY};
 use super::{Publisher, Publishing, StreamKey};
 use crate::component::fixture::{some, ManualTime, COMPONENT};
 use crate::component::local_pool::{locked, LocalPool};
-use crate::Publish;
+use crate::{Publish, PublishFailure};
 
 const SECOND: Duration = Duration::from_secs(1);
 /// From one second look to the next.
 const LOOK: Duration = Duration::from_secs(10);
 
-/// The broker does not take it.
-#[derive(Debug)]
-struct Away;
+/// Why the broker does not take an event.
+#[derive(Debug, PartialEq)]
+enum Untaken {
+    /// It cannot be reached.
+    Away,
+    /// It will not have this one.
+    Refused,
+}
 
-impl fmt::Display for Away {
+impl std::error::Error for Untaken {}
+
+impl PublishFailure for Untaken {
+    fn is_away(&self) -> bool {
+        *self == Untaken::Away
+    }
+}
+
+impl fmt::Display for Untaken {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         coded_diagnostic::display(self, f)
     }
 }
 
-impl Diagnostic for Away {
+impl Diagnostic for Untaken {
     fn code(&self) -> &str {
-        "broker-away"
+        match self {
+            Untaken::Away => "broker-away",
+            Untaken::Refused => "broker-refuses",
+        }
     }
 
     fn args(&self) -> Vec<(&str, Arg)> {
@@ -49,7 +65,7 @@ impl Diagnostic for Away {
     }
 }
 
-/// A broker: what it took, in order, and which it refuses.
+/// A broker: what it took, in order, which it refuses, and when it is away.
 #[derive(Clone, Default)]
 struct Broker(Arc<Mutex<Sent>>);
 
@@ -59,8 +75,10 @@ struct Sent {
     taken: Vec<(Cover, u64)>,
     /// The trace that each came beside.
     traces: Vec<Option<String>>,
-    /// For each attempt to come, whether it is refused; none, taken.
-    refuses: VecDeque<bool>,
+    /// For each attempt to come, whether it is away; none, it is not.
+    aways: VecDeque<bool>,
+    /// It is, whoever tries.
+    away: bool,
     /// The events that it never takes.
     never: BTreeSet<u64>,
     attempts: usize,
@@ -69,8 +87,12 @@ struct Sent {
 }
 
 impl Broker {
-    fn refuses(&self, attempts: impl IntoIterator<Item = bool>) {
-        locked(&self.0).refuses.extend(attempts);
+    fn away_for(&self, attempts: impl IntoIterator<Item = bool>) {
+        locked(&self.0).aways.extend(attempts);
+    }
+
+    fn away(&self, away: bool) {
+        locked(&self.0).away = away;
     }
 
     fn never_takes(&self, events: impl IntoIterator<Item = u64>) {
@@ -98,9 +120,13 @@ impl Broker {
 }
 
 impl Publish for Broker {
-    type Error = Away;
+    type Error = Untaken;
 
-    async fn publish<'a>(&'a self, stream: &'a Cover, pages: &'a [EventPage]) -> Result<(), Away> {
+    async fn publish<'a>(
+        &'a self,
+        stream: &'a Cover,
+        pages: &'a [EventPage],
+    ) -> Result<(), Untaken> {
         let trace = trace::taken().map(|trace| trace.traceparent.clone());
         let hangs = {
             let mut sent = locked(&self.0);
@@ -116,8 +142,11 @@ impl Publish for Broker {
         };
         let sequence = page.plain_sequence();
         let mut sent = locked(&self.0);
-        if sent.refuses.pop_front().unwrap_or(false) || sent.never.contains(&sequence) {
-            return Err(Away);
+        if sent.aways.pop_front().unwrap_or(false) || sent.away {
+            return Err(Untaken::Away);
+        }
+        if sent.never.contains(&sequence) {
+            return Err(Untaken::Refused);
         }
         sent.taken.push((stream.clone(), sequence));
         sent.traces.push(trace);
@@ -292,7 +321,7 @@ fn an_event_that_the_broker_refuses_stops_none_after_it_and_is_sent_again() {
 fn an_outage_is_waited_out_and_all_goes_out_by_itself() {
     let world = World::new();
     let mut copy = world.copy();
-    world.broker.refuses([true; 24]);
+    world.broker.away_for([true; 24]);
     let writes = world.store.attempts();
     world.commit(&copy, 1, 2);
     copy.run();
@@ -344,12 +373,12 @@ fn an_entry_that_could_not_be_removed_repeats_the_event_and_loses_none() {
 fn a_sweep_ends_after_a_page_of_which_the_broker_took_nothing() {
     let world = World::new();
     world.left(1, 200);
-    world.broker.refuses([true; 64]);
+    world.broker.away_for([true; 64]);
     let mut copy = world.copy();
     copy.run();
     assert_eq!(world.broker.attempts(), 64);
 
-    world.broker.refuses((0..63).map(|_| true));
+    world.broker.away_for((0..63).map(|_| true));
     world.pass(SECOND, [&mut copy]);
     let first: Vec<u64> = (63..200).collect();
     assert_eq!(world.broker.taken_of(1), first);
@@ -403,7 +432,7 @@ fn an_event_saved_while_another_copy_sends_is_sent_by_the_copy_that_saved_it() {
 fn what_another_copy_has_sent_is_forgotten_as_the_store_names_what_waits() {
     let world = World::new();
     let (mut one, mut other) = (world.copy(), world.copy());
-    world.broker.refuses([true]);
+    world.broker.away_for([true]);
     world.commit(&one, 1, 1);
     one.run();
     world.commit(&other, 1, 1);
@@ -492,7 +521,7 @@ fn an_event_that_the_store_lost_is_told_of() {
 fn an_event_is_published_with_the_trace_it_was_recorded_in() {
     let world = World::new();
     let mut copy = world.copy();
-    world.broker.refuses([true; 3]);
+    world.broker.away_for([true; 3]);
     let first = Arc::new(TraceContext {
         traceparent: "first".to_string(),
         ..TraceContext::default()
@@ -559,7 +588,7 @@ fn a_look_neither_ends_a_pause_nor_remembers_what_it_saw_in_an_outage() {
     // Seen once before the outage.
     world.left(1, 1);
     world.pass(LOOK, [&mut copy]);
-    world.broker.never_takes([1]);
+    world.broker.away(true);
     world.commit(&copy, 2, 1);
     copy.run();
     // Its pauses: 1, 2, 4, 8 and 16 seconds.
@@ -570,7 +599,7 @@ fn a_look_neither_ends_a_pause_nor_remembers_what_it_saw_in_an_outage() {
     world.pass(LOOK, [&mut copy]);
     assert_eq!(world.broker.attempts(), attempts);
 
-    world.broker.never_takes([]);
+    world.broker.away(false);
     world.pass(TimeLimit::from(RETRY.max).into(), [&mut copy]);
     assert_eq!(world.broker.taken_of(2), [0, 1]);
     assert_eq!(
@@ -581,6 +610,25 @@ fn a_look_neither_ends_a_pause_nor_remembers_what_it_saw_in_an_outage() {
     world.pass(LOOK, [&mut copy]);
     world.pass(LOOK, [&mut copy]);
     assert_eq!(world.broker.taken_of(1), [0]);
+}
+
+/// Why (ruling 727, race review D1): an event that the broker refuses for good is its own trouble. In a
+/// copy that has no other traffic nothing but this refusal says how the broker is. Taken for an
+/// outage it would turn the look off for as long as that event waits, which may be for ever.
+#[test]
+fn an_event_that_the_broker_refuses_for_good_turns_no_look_off() {
+    let world = World::new();
+    let mut copy = world.copy();
+    copy.run();
+    world.broker.never_takes([1]);
+    world.commit(&copy, 2, 2);
+    copy.run();
+    world.left(1, 1);
+    for _ in 0..2 {
+        world.pass(LOOK, [&mut copy]);
+    }
+    assert_eq!(world.broker.taken_of(1), [0]);
+    assert_eq!(world.waiting(2), [1]);
 }
 
 /// The `n`th of many ledgers, by the store's order.

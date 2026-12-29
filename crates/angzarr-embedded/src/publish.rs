@@ -26,7 +26,7 @@ use std::borrow::Cow;
 use std::sync::{Arc, Mutex};
 
 use angzarr_bus::event_hub::{self, AnyFeed, Publisher, StreamKey};
-use angzarr_bus::{Publish, StopHandle};
+use angzarr_bus::{Publish, PublishFailure, StopHandle};
 use angzarr_ports::trace::{brought, taken};
 use angzarr_ports::{BoxFuture, EventStore, MaybeSend, MaybeSync, Spawn, Time, Touched};
 use angzarr_router::error::{Code, CodedError};
@@ -43,17 +43,8 @@ use crate::DiagnosticToWire as _;
 /// component can have it.
 pub const PUBLISHER: &str = "angzarr.publisher";
 
-/// A broker's error as [`Publishes`] answers it, erased: its code and args
-/// ([`Diagnostic`]) and its `source` chain ([`std::error::Error`]) kept as
-/// the broker gave them. Every such error, `Send` and `Sync` on every
-/// target but wasm32, is one.
-pub trait PublishFailure: Diagnostic + std::error::Error + MaybeSend + MaybeSync {}
-
-impl<E: Diagnostic + std::error::Error + MaybeSend + MaybeSync> PublishFailure for E {}
-
 /// A [`Publish`] as the settings hold it: object-safe, the broker's error
-/// erased once, here ([`PublishFailure`]). Every [`Publish`] whose error is
-/// a [`PublishFailure`] is one.
+/// erased once, here ([`PublishFailure`]). Every [`Publish`] is one.
 pub trait Publishes: MaybeSend + MaybeSync {
     /// Publish `pages`, committed on `stream`, in their order: `Ok` once
     /// the broker holds every one, else the broker's error.
@@ -64,11 +55,7 @@ pub trait Publishes: MaybeSend + MaybeSync {
     ) -> BoxFuture<'a, Result<(), Box<dyn PublishFailure + 'a>>>;
 }
 
-impl<T> Publishes for T
-where
-    T: Publish,
-    T::Error: PublishFailure,
-{
+impl<T: Publish> Publishes for T {
     fn publish_committed<'a>(
         &'a self,
         stream: &'a Cover,
@@ -100,14 +87,45 @@ impl Outlet {
     }
 }
 
+/// A broker's error, that of a [`Publishes`] whose borrow is over.
+#[derive(Debug)]
+struct Untaken {
+    why: Report,
+    is_away: bool,
+}
+
+impl std::fmt::Display for Untaken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.why.fmt(f)
+    }
+}
+
+impl std::error::Error for Untaken {}
+
+impl Diagnostic for Untaken {
+    fn code(&self) -> &str {
+        self.why.code()
+    }
+
+    fn args(&self) -> Vec<(&str, coded_diagnostic::Arg)> {
+        self.why.args()
+    }
+}
+
+impl PublishFailure for Untaken {
+    fn is_away(&self) -> bool {
+        self.is_away
+    }
+}
+
 impl Publish for Outlet {
-    type Error = Report;
+    type Error = Untaken;
 
     async fn publish<'a>(
         &'a self,
         stream: &'a Cover,
         pages: &'a [EventPage],
-    ) -> Result<(), Report> {
+    ) -> Result<(), Untaken> {
         // The broker's, and not an upcaster's.
         let trace = taken();
         let pages = self.present(stream, pages).await;
@@ -115,7 +133,10 @@ impl Publish for Outlet {
         brought(trace, published).await.map_err(|failure| {
             let metrics = self.kernel.measured_by();
             metrics.publish_failed(&stream.aggregate, failure.code());
-            Report::of(&*failure)
+            Untaken {
+                why: Report::of(&*failure),
+                is_away: failure.is_away(),
+            }
         })
     }
 }

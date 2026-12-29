@@ -569,6 +569,11 @@ impl RabbitTransport {
                 aggregate,
                 sequence,
             },
+            Unsent::Unreached(ext_err_txt) => RabbitError::Unreached {
+                aggregate,
+                sequence,
+                ext_err_txt,
+            },
             Unsent::Failed(ext_err_txt) => RabbitError::Publish {
                 aggregate,
                 sequence,

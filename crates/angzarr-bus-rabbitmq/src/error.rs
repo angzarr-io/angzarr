@@ -3,6 +3,7 @@
 
 use std::fmt;
 
+use angzarr_bus::PublishFailure;
 use coded_diagnostic::{code, Arg, Diagnostic};
 
 /// What failed, against the RabbitMQ server.
@@ -37,7 +38,17 @@ pub enum RabbitError {
         /// The client's text.
         ext_err_txt: String,
     },
-    /// An event could not be published.
+    /// An event could not be published, for the connection is gone. The server may have it.
+    Unreached {
+        /// Its stream's aggregate.
+        aggregate: String,
+        /// Its sequence on its stream.
+        sequence: u64,
+        /// The client's text.
+        ext_err_txt: String,
+    },
+    /// The server would not have an event published: it is too large, or there is no such
+    /// exchange.
     Publish {
         /// Its stream's aggregate.
         aggregate: String,
@@ -73,6 +84,15 @@ impl fmt::Display for RabbitError {
 
 impl std::error::Error for RabbitError {}
 
+impl PublishFailure for RabbitError {
+    fn is_away(&self) -> bool {
+        matches!(
+            self,
+            RabbitError::Unreached { .. } | RabbitError::Unanswered { .. }
+        )
+    }
+}
+
 impl Diagnostic for RabbitError {
     fn code(&self) -> &str {
         match self {
@@ -81,6 +101,7 @@ impl Diagnostic for RabbitError {
             RabbitError::BadName { .. } => code!("bad-name"),
             RabbitError::Consume { .. } => code!("consume"),
             RabbitError::Lost { .. } => code!("lost"),
+            RabbitError::Unreached { .. } => code!("unreached"),
             RabbitError::Publish { .. } => code!("publish"),
             RabbitError::Refused { .. } => code!("refused"),
             RabbitError::Unanswered { .. } => code!("unanswered"),
@@ -99,7 +120,12 @@ impl Diagnostic for RabbitError {
             | RabbitError::Lost { queue, ext_err_txt } => {
                 vec![("queue", text(queue)), ("ext_err_txt", text(ext_err_txt))]
             }
-            RabbitError::Publish {
+            RabbitError::Unreached {
+                aggregate,
+                sequence,
+                ext_err_txt,
+            }
+            | RabbitError::Publish {
                 aggregate,
                 sequence,
                 ext_err_txt,

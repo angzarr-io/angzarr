@@ -43,6 +43,11 @@ fn every_error_has_its_message() {
             queue: text(),
             ext_err_txt: text(),
         },
+        RabbitError::Unreached {
+            aggregate: text(),
+            sequence: 1,
+            ext_err_txt: text(),
+        },
         RabbitError::Publish {
             aggregate: text(),
             sequence: 1,

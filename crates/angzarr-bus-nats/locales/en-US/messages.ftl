@@ -7,6 +7,7 @@ consumer = the consumer of subscription { $subscription } could not be created: 
 pull = the messages of subscription { $subscription } could not be pulled, so its live feed is lost: { $ext_err_txt }
 settle = a delivery of subscription { $subscription } could not be settled: { $ext_err_txt }
 close = the consumer of subscription { $subscription } could not be removed: { $ext_err_txt }
+unreached = sequence { $sequence } could not be published to { $subject }, for the server did not answer: { $ext_err_txt }
 publish = sequence { $sequence } could not be published to { $subject }: { $ext_err_txt }
 listen = the command bus could not be listened to on { $subject }: { $ext_err_txt }
 too-large = a message of { $size } bytes for { $subject } is larger than the { $limit } that the server takes, and was not sent

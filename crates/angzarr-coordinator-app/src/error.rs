@@ -139,6 +139,12 @@ impl fmt::Display for AppError {
 
 impl std::error::Error for AppError {}
 
+impl angzarr_embedded::PublishFailure for AppError {
+    fn is_away(&self) -> bool {
+        matches!(self, AppError::BusNotConnected)
+    }
+}
+
 impl Diagnostic for AppError {
     fn code(&self) -> &str {
         match self {

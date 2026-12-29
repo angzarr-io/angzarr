@@ -2296,6 +2296,12 @@ impl std::error::Error for BrokerDown {
     }
 }
 
+impl angzarr_bus::PublishFailure for BrokerDown {
+    fn is_away(&self) -> bool {
+        true
+    }
+}
+
 impl Diagnostic for BrokerDown {
     fn code(&self) -> &str {
         BrokerDown::CODE

@@ -9,7 +9,7 @@
 //! sweep after a pause, is left alone. They are taken in random order, for two copies that went
 //! through them in the same would send the same events side by side. While the broker is away
 //! nothing is looked for, and what was seen is forgotten: once it is back, whoever waited for it
-//! goes first. An event that is refused while others go through is no such time.
+//! goes first. Away it is only while it cannot be reached: one that refuses an event is there.
 
 use std::collections::HashMap;
 use std::convert::Infallible;
@@ -19,7 +19,6 @@ use std::time::Duration;
 
 use angzarr_ports::{EventStore, MaybeSend, StoreError, Time, Touched};
 use angzarr_proto::v1::Cover;
-use coded_diagnostic::Diagnostic;
 use futures_channel::oneshot;
 
 use super::sweep::Sweeper;
@@ -76,7 +75,6 @@ impl Place {
 impl<B, S> SecondLook<B, S>
 where
     B: Publish + 'static,
-    B::Error: Diagnostic,
     S: EventStore + 'static,
 {
     /// Its task, until `stop`. What is given beside it ends with it, and it has let go of

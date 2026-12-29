@@ -4,7 +4,7 @@
 use std::time::{Duration, Instant};
 
 use angzarr_bus::event_hub::{Answer, Brought, Feed as _, Feeds as _, Notice};
-use angzarr_bus::{Publish as _, Scope};
+use angzarr_bus::{Publish as _, PublishFailure as _, Scope};
 use angzarr_bus_rabbitmq::lapin::options::{BasicGetOptions, QueueDeclareOptions};
 use angzarr_bus_rabbitmq::lapin::types::{AMQPValue, FieldTable};
 use angzarr_bus_rabbitmq::{RabbitError, RabbitFeed, RabbitTransport, Settings, Ticket};
@@ -94,9 +94,13 @@ async fn an_application_opens_a_handlers_feed_again_once_its_host_is_connected()
     let lost = server.connections_by(port()).await;
     let closed = lost.consumes.close(200, "lost".into()).await;
     closed.expect("closed");
+    let closed = lost.publishes.close(200, "lost".into()).await;
+    closed.expect("closed");
     transport.reconnected(lost);
     let away = transport.open(HANDLER, &scope, time()).await;
     assert!(away.is_err(), "there is no connection");
+    let away = transport.publish(&ledger(1), &[page(0)]).await;
+    assert!(away.is_err_and(|why| why.is_away()), "nor to publish over");
 
     transport.reconnected(server.connections_by(port()).await);
     let feed = transport.open(HANDLER, &scope, time()).await;
@@ -350,6 +354,7 @@ async fn a_message_that_the_server_finds_too_large_fails_alone() {
         .await;
     let refused = sent.expect_err("too large");
     assert!(matches!(refused, RabbitError::Publish { .. }), "{refused}");
+    assert!(!refused.is_away(), "the server is there");
     let sent = transport.publish(&ledger(1), &[page(1)]).await;
     sent.expect("the next is published");
 }

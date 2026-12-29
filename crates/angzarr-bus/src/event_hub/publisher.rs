@@ -90,7 +90,6 @@ impl Publisher {
     ) -> Publisher
     where
         B: Publish + 'static,
-        B::Error: Diagnostic,
         S: EventStore + 'static,
     {
         let limits = Limits {

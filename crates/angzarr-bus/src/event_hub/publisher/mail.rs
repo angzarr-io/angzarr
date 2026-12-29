@@ -74,8 +74,6 @@ struct Waits {
     refused: Option<Refused>,
     /// One that was refused in the sweep could not be kept.
     lacks: bool,
-    /// The broker takes nothing of it since it had taken so many pages ([`Mail::took`]).
-    nothing_since: Option<u64>,
 }
 
 impl Waits {
@@ -90,9 +88,7 @@ pub(super) struct Mail {
     streams: HashMap<StreamKey, Waits>,
     /// The bytes of the pages kept.
     kept: usize,
-    /// How many pages the broker took something of.
-    took: u64,
-    /// The broker took nothing of the last page that says so.
+    /// The broker could not be reached for the last event that it was to have.
     away: bool,
 }
 
@@ -215,6 +211,12 @@ impl Mail {
         self.waits(stream).lacks |= !kept;
     }
 
+    /// The broker was to have an event: whether it could not be reached. One that it refuses
+    /// says that it is there.
+    pub(super) fn found(&mut self, is_away: bool) {
+        self.away = is_away;
+    }
+
     /// The entries of `taken` are gone.
     pub(super) fn gone(&mut self, stream: &StreamKey, taken: &[u64]) {
         self.forget(stream, taken);
@@ -227,7 +229,6 @@ impl Mail {
     /// The turn on `stream` that had `page` is over, and came to `sent`.
     pub(super) fn end(&mut self, stream: &StreamKey, page: &Page, sent: Sent) -> Left {
         let nothing = sent.taken.is_empty() && sent.refused.is_some();
-        self.learns(stream, &sent);
         let waits = self.waits(stream);
         waits.refused = waits.refused.take().or(sent.refused);
         match page.events.last() {
@@ -247,22 +248,6 @@ impl Mail {
             self.streams.remove(stream);
         }
         refused.map_or(Left::Nothing, Left::Refused)
-    }
-
-    /// Whether the broker is there, by a page of `stream` that came to `sent`. One that is
-    /// refused while others go through, of its stream or of another, says nothing: that is
-    /// its own trouble.
-    fn learns(&mut self, stream: &StreamKey, sent: &Sent) {
-        let took = self.took;
-        let refused = sent.refused.as_ref().map(|(at, _)| at);
-        if let Some(last) = sent.taken.last() {
-            (self.took, self.away) = (took + 1, false);
-            let own_trouble = refused.is_some_and(|at| at < last);
-            self.waits(stream).nothing_since = own_trouble.then_some(took);
-        } else if refused.is_some() {
-            let since = self.waits(stream).nothing_since.get_or_insert(took);
-            self.away |= *since == took;
-        }
     }
 
     /// Whether something of `stream` waits here: it is being swept, or is to be.

@@ -4,6 +4,16 @@ use std::future::Future;
 
 use angzarr_ports::{MaybeSend, MaybeSync};
 use angzarr_proto::v1::{Cover, EventPage};
+use coded_diagnostic::Diagnostic;
+
+/// Why a broker did not take an event: its code and args ([`Diagnostic`]), its `source`
+/// chain ([`std::error::Error`]), and which of two things it says.
+pub trait PublishFailure: Diagnostic + std::error::Error + MaybeSend + MaybeSync {
+    /// The broker could not be reached, or gave no answer in time: it takes no other event
+    /// either, for now. If not, the broker is there and did not take this event. Whoever
+    /// publishes waits for the first to end, and goes on with other events after the second.
+    fn is_away(&self) -> bool;
+}
 
 /// Puts committed events on the live feed other processes hear of a commit
 /// by. A [`Publisher`](crate::event_hub::Publisher) that is told of the saves calls
@@ -18,7 +28,7 @@ use angzarr_proto::v1::{Cover, EventPage};
 /// is larger than its broker takes.
 pub trait Publish: MaybeSend + MaybeSync {
     /// Why it failed.
-    type Error;
+    type Error: PublishFailure;
 
     /// Publish `pages`, committed on `stream`, in their order: one message
     /// per stored sequence, ordered by its stream.

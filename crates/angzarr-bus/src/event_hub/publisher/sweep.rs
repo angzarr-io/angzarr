@@ -13,7 +13,6 @@ use angzarr_ports::{
 use angzarr_proto::payload;
 use angzarr_proto::v1::{Cover, EventPage};
 use angzarr_proto::CodedError;
-use coded_diagnostic::Diagnostic;
 
 use super::mail::{Left, Mail, Page, Sent};
 use super::Publishing;
@@ -21,7 +20,7 @@ use crate::component::{Answered, Asked, Behind, Outcome, Step};
 use crate::event_hub::events::lost;
 use crate::event_hub::opening::Waits;
 use crate::event_hub::StreamKey;
-use crate::{Publish, RetryPolicy};
+use crate::{Publish, PublishFailure, RetryPolicy};
 
 /// The publisher as a component's step. See the module.
 pub(super) struct Sweeper<B, S> {
@@ -86,7 +85,6 @@ impl<B, S> Sweeper<B, S> {
 impl<B, S> Sweeper<B, S>
 where
     B: Publish,
-    B::Error: Diagnostic,
     S: EventStore,
 {
     /// Which events wait, the next page of them.
@@ -140,8 +138,10 @@ where
     ) -> Option<CodedError> {
         let pages = std::slice::from_ref(page);
         let published = pin!(self.publishing.to.publish(stream.cover(), pages));
-        let refused = brought(trace, published).await.err()?;
-        Some((self.publishing.coded)(&refused))
+        let refused = brought(trace, published).await.err();
+        let is_away = refused.as_ref().is_some_and(PublishFailure::is_away);
+        self.mail().found(is_away);
+        refused.map(|refused| (self.publishing.coded)(&refused))
     }
 
     /// `events` sent, one after another, whatever becomes of the one before.
@@ -215,7 +215,6 @@ where
 impl<B, S> Step for Sweeper<B, S>
 where
     B: Publish + 'static,
-    B::Error: Diagnostic,
     S: EventStore + 'static,
 {
     type Request = Infallible;
