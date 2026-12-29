@@ -53,6 +53,8 @@ pub struct Settings {
     /// The same, of the components that have a limit of their own, by name
     /// ([`Settings::component_within`]).
     components_within: BTreeMap<String, Option<Duration>>,
+    /// What ends the calls of a reactor whose own handler gives them up.
+    given_up_after: BTreeMap<String, Duration>,
     /// The policies and reactors that have a start time, by name
     /// ([`Settings::component_handles_from`]).
     start_times: BTreeMap<String, Timestamp>,
@@ -82,6 +84,7 @@ impl Settings {
             sync_deadline: None,
             logic_within: None,
             components_within: BTreeMap::new(),
+            given_up_after: BTreeMap::new(),
             start_times: BTreeMap::new(),
             spawn: None,
             snapshots: SnapshotPolicy::default(),
@@ -298,6 +301,20 @@ impl Settings {
         self
     }
 
+    /// Says that the handler registered as the reactor `component` gives each of its
+    /// calls up after `limit` itself, as one that calls another process does: nothing
+    /// here ends a call by it. Its copies wait by it for one that ended at work
+    /// (reactors.md section 6).
+    pub fn reactor_gives_up_after(
+        mut self,
+        component: impl Into<String>,
+        limit: impl Into<TimeLimit>,
+    ) -> Settings {
+        let limit = limit.into().into();
+        self.given_up_after.insert(component.into(), limit);
+        self
+    }
+
     /// Has the policy or reactor `component`, by the name it is registered as, begin a
     /// stream that is new to it at the first event recorded at `start` or after
     /// (event-receivers.md §1.1): one that must not act on old events. Until given, it
@@ -401,6 +418,13 @@ impl Settings {
         let own = self.components_within.get(component);
         let limit = own.copied().unwrap_or(self.logic_within);
         limit.filter(|_| self.timed)
+    }
+
+    /// How long a call of the reactor `component` may take, whoever ends it: its
+    /// limit here, or its handler's own ([`Settings::reactor_gives_up_after`]).
+    pub(crate) fn reactor_limit(&self, component: &str) -> Option<Duration> {
+        let own = || self.given_up_after.get(component).copied();
+        self.limit_of(component).or_else(own)
     }
 
     /// The start time of `component`, if it has one

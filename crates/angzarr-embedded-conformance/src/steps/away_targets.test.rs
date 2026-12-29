@@ -37,7 +37,7 @@ pub(crate) const SHIPMENT: &str = "ship-1";
 const AGAIN: usize = 6;
 /// How soon a broker brings it again, at the latest: of the server's own time, which no
 /// test moves.
-const SOON: Backoff = Backoff {
+pub(crate) const SOON: Backoff = Backoff {
     initial: SignedDuration::from_millis(50),
     multiplier: 2.0,
     max: SignedDuration::from_millis(200),

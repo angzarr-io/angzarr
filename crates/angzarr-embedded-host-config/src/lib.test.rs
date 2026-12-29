@@ -427,7 +427,7 @@ fn a_limit_of_zero_is_refused_at_its_key() {
 /// A component's `kind` names what it is: `aggregate`, `policy`, `projector`
 /// or `upcaster`, with no default; anything else is refused at its key.
 #[test]
-fn a_components_kind_is_aggregate_policy_projector_or_upcaster() {
+fn a_components_kind_is_one_of_the_five() {
     let kind = |kind: &str| {
         read(&format!(
             "component:\n  - name: x\n    language: python\n    kind: {kind}\n"
@@ -437,6 +437,7 @@ fn a_components_kind_is_aggregate_policy_projector_or_upcaster() {
     assert_eq!(kind("aggregate"), Ok(ComponentKindConfig::Aggregate));
     assert_eq!(kind("policy"), Ok(ComponentKindConfig::Policy));
     assert_eq!(kind("projector"), Ok(ComponentKindConfig::Projector));
+    assert_eq!(kind("reactor"), Ok(ComponentKindConfig::Reactor));
     assert_eq!(kind("upcaster"), Ok(ComponentKindConfig::Upcaster));
     for bad in ["saga", "Policy"] {
         assert_eq!(

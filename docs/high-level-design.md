@@ -17,7 +17,7 @@ angzarr is a [CQRS](prior-art.md#cqrs) and [event-sourcing](prior-art.md#event-s
 Each piece of business logic has a **coordinator** beside it, which is angzarr's part of the work. angzarr runs in two ways, and the interfaces are the same gRPC services in both:
 
 - **Embedded**: one program on one machine holds all of the application's coordinators. That does not mean a single process. The business logic runs inside the program, in child processes that it starts, or some of each, so components in any language can take part. Several copies of such a program may also share one store, if that is a server *(planned)*.
-- **Distributed**: each component has its coordinator in a process of its own, a [sidecar](prior-art.md#sidecar), on as many machines as needed. Built for aggregates, policies and projectors, for tests or a closed network; reactors, ingesters, encrypted links and a check of who calls are *(planned)*.
+- **Distributed**: each component has its coordinator in a process of its own, a [sidecar](prior-art.md#sidecar), on as many machines as needed. Built for aggregates, policies, projectors and reactors, for tests or a closed network; ingesters, encrypted links and a check of who calls are *(planned)*.
 
 Embedded, the program is a Rust shell. A Rust application drives it in code, with its own Rust components inside; or the ready-made program that angzarr supplies *(planned)* drives it from a configuration file.
 

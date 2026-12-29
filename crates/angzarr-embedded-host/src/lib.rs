@@ -80,6 +80,7 @@
 //! [`CommandHandlerService`]: angzarr_router::cpb::CommandHandlerService
 //! [`PolicyService`]: angzarr_router::cpb::PolicyService
 //! [`ProjectorService`]: angzarr_router::cpb::ProjectorService
+//! [`ReactorService`]: angzarr_router::cpb::ReactorService
 //!
 //! [HashiCorp go-plugin]: https://github.com/angzarr-io/angzarr/blob/main/docs/prior-art.md#go-plugin
 
@@ -91,6 +92,7 @@ mod by_age;
 pub mod config;
 pub mod coordinator;
 mod door;
+mod elsewhere;
 pub mod error;
 pub mod host;
 mod open;
@@ -124,12 +126,14 @@ pub use config::{
     Placement, StoreConfig, Supervision,
 };
 pub use coordinator::{RemoteCoordinator, RemoteStreams};
+pub use elsewhere::Elsewhere;
 pub use error::{Embedded, HostError};
 pub use host::{runtime_socket_dir, ChildExit, Host, Launcher, Observer, SupervisorEvent, Verdict};
 pub use output::{ChildOutput, Route, Stream, ToStderr};
 pub use probe::{probe, Input, Outcome, Probed, Step, PROBE_ROOT};
 pub use remote::{
-    is_retryable, RemoteCommandHandler, RemotePolicyHandler, RemoteProjectorHandler, RemoteUpcaster,
+    is_retryable, RemoteCommandHandler, RemotePolicyHandler, RemoteProjectorHandler,
+    RemoteReactorHandler, RemoteUpcaster,
 };
 pub use run::{run, run_with, run_with_languages, Configured, RunApp};
 pub use spawn::TokioSpawn;

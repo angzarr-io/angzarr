@@ -36,6 +36,7 @@ fn what_is_not_set_has_the_common_value() {
     assert_eq!(settings.bus.name, "angzarr");
     assert_eq!(settings.logic_within, Duration::from_secs(30));
     assert_eq!(settings.stop_within, Duration::from_secs(20));
+    assert_eq!(settings.handle_from, None, "the whole history");
     assert_eq!(log_level(&environment(&[])), tracing::Level::INFO);
 }
 
@@ -53,6 +54,7 @@ fn everything_can_be_set() {
         (name::DRAINED_LISTEN, "127.0.0.1:3"),
         (name::LOGIC_WITHIN, "2m"),
         (name::STOP_WITHIN, "1m 5s"),
+        (name::HANDLE_FROM, "1970-01-01T01:00:05+01:00"),
         (name::LOG, "debug"),
     ]);
     let settings = settings.expect("taken");
@@ -67,6 +69,8 @@ fn everything_can_be_set() {
     assert_eq!(settings.drained, "127.0.0.1:3".parse().unwrap());
     assert_eq!(settings.logic_within, Duration::from_secs(120));
     assert_eq!(settings.stop_within, Duration::from_secs(65));
+    let from = settings.handle_from.map(|from| from.as_second());
+    assert_eq!(from, Some(5));
     assert_eq!(
         log_level(&environment(&[(name::LOG, "debug")])),
         tracing::Level::DEBUG
@@ -104,6 +108,7 @@ fn all_that_is_missing_or_wrong_is_told_at_once() {
         (name::MANAGEMENT_LISTEN, "50052"),
         (name::LOGIC_WITHIN, "0s"),
         (name::STOP_WITHIN, "20"),
+        (name::HANDLE_FROM, "2027-01-01"),
         (name::LOG, "loud"),
     ]);
     let wanted = [
@@ -119,6 +124,7 @@ fn all_that_is_missing_or_wrong_is_told_at_once() {
         name::MANAGEMENT_LISTEN,
         name::LOGIC_WITHIN,
         name::STOP_WITHIN,
+        name::HANDLE_FROM,
         name::LOG,
     ];
     assert_eq!(variables(&wrong.expect_err("all are")), wanted);

@@ -233,6 +233,15 @@ pub(super) fn following(inputs: &[&str]) -> Option<Kind> {
     }))
 }
 
+/// A reactor's kind.
+fn acting(inputs: &[&str], idempotent: bool) -> Option<Kind> {
+    Some(Kind::Reactor(pb::ReactorDescriptor {
+        input_aggregates: inputs.iter().map(|input| input.to_string()).collect(),
+        idempotent,
+        ..Default::default()
+    }))
+}
+
 /// A command given to the aggregate behind `host`.
 async fn commanded(host: &Host) -> Result<cpb::HandleResponse, CodedError> {
     let handler = host.handler("order").expect("the aggregate");
@@ -473,25 +482,52 @@ async fn a_process_back_with_another_shape_is_refused() {
     }
 }
 
+/// C-1127: whether its acts tolerate being done again is what a reactor is run by, as
+/// its inputs are: its coordinator is started anew for either.
+///
+/// Why: a reactor that says no longer that it is idempotent, and was believed to be,
+/// would act twice at every failure; one that says so newly would be asked for a
+/// verdict it has none of.
+// @spec C-1127
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reactor_back_with_another_declaration_is_refused() {
+    for (first, changed) in [
+        (acting(&["order"], false), acting(&["order"], true)),
+        (acting(&["order"], true), acting(&["order"], false)),
+        (
+            acting(&["order"], false),
+            acting(&["order", "stock"], false),
+        ),
+    ] {
+        let (socket, _) = files();
+        let process = Process::describing(orders("1.4.2", first), Some(&socket), None);
+        let (attach, mut told) = orders_on(&socket);
+        let host = attach.start().await.expect("attached");
+        assert!(host.reactor("orders").is_some());
+        assert_eq!(told.next_but_tries().await, "published");
+        drop(process);
+        assert_eq!(told.next().await, "withdrawn");
+        let _second = Process::describing(orders("1.5.0", changed), Some(&socket), None);
+        let refused = "refused angzarr-embedded-host-rerouted";
+        assert_eq!(told.next_but_tries().await, refused);
+    }
+}
+
 /// C-0564 and C-0687: a descriptor that the coordinator's validation refuses is
 /// not registered, and an alert at once, not after some tries: the process
-/// answered, and will say the same until it is replaced. A reactor cannot be
-/// attached to either.
+/// answered, and will say the same until it is replaced. An upcaster cannot
+/// be attached to.
 // @spec C-0564, C-0687
 #[tokio::test(flavor = "multi_thread")]
 async fn a_descriptor_that_cannot_be_registered_is_an_alert_at_once() {
     let upcaster = Some(Kind::Upcaster(pb::UpcasterDescriptor::default()));
-    let reactor = Some(Kind::Reactor(pb::ReactorDescriptor {
-        input_aggregates: vec!["order".to_string()],
-        ..Default::default()
-    }));
     let cases = [
         (orders("", owning("order")), "MISSING_RULES_VERSION"),
         (orders("1.0.0", None), "DESCRIPTOR_NO_KIND"),
         (orders("1.0.0", upcaster), "DESCRIPTOR_NO_KIND"),
         (orders("1.0.0", owning("")), "DESCRIPTOR_NO_AGGREGATE"),
         (orders("1.0.0", following(&[])), "NO_INPUT_AGGREGATE"),
-        (orders("1.0.0", reactor), "DESCRIPTOR_NO_KIND"),
+        (orders("1.0.0", acting(&[], false)), "NO_INPUT_AGGREGATE"),
     ];
     for (descriptor, reason) in cases {
         let (socket, _) = files();

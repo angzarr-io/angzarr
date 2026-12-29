@@ -816,6 +816,10 @@ fn lint_app_flags_exposing_anything_but_an_aggregate() {
                   \n    kind: projector\
                   \n    language: python\
                   \n    expose: ip\
+                  \n  - name: table-mail\
+                  \n    kind: reactor\
+                  \n    language: python\
+                  \n    expose: ip\
                   \n";
     assert_eq!(
         lints(config, TABLE_AND_PLAYER),
@@ -828,8 +832,12 @@ fn lint_app_flags_exposing_anything_but_an_aggregate() {
                 name: "table-view".to_string(),
                 kind: "COMPONENT_KIND_PROJECTOR".to_string(),
             },
+            AppLint::NotExposable {
+                name: "table-mail".to_string(),
+                kind: "COMPONENT_KIND_REACTOR".to_string(),
+            },
         ],
-        "an exposed aggregate is fine; a projector is not checked against the protos"
+        "an exposed aggregate is fine; the rest is not checked against the protos"
     );
 }
 

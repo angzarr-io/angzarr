@@ -19,6 +19,17 @@ impl Order for DefaultOrder {
         .into())
     }
 
+    fn recall_item(
+        &self,
+        cmd: &RecallItem,
+        _ctx: &Context,
+    ) -> Result<RecallItemEmits<Self>, Failed<Unrefusable>> {
+        Ok(ItemRecalled {
+            item: cmd.item.clone(),
+        }
+        .into())
+    }
+
     fn record_shortage(
         &self,
         fact: &RecordShortage,
@@ -28,6 +39,8 @@ impl Order for DefaultOrder {
     }
 
     fn apply_order_placed(_state: &mut Self, _event: &OrderPlaced, _page: &PageContext<'_>) {}
+
+    fn apply_item_recalled(_state: &mut Self, _event: &ItemRecalled, _page: &PageContext<'_>) {}
 
     fn apply_order_short(_state: &mut Self, _event: &OrderShort, _page: &PageContext<'_>) {}
 }

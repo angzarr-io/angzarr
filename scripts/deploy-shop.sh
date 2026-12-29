@@ -5,12 +5,13 @@
 #
 #   scripts/deploy-shop.sh install <tag> nats|rabbitmq   new, with empty databases and an empty broker
 #   scripts/deploy-shop.sh upgrade   every pod replaced, as a release does
+#   scripts/deploy-shop.sh purging   the same, to the coordinator that deletes streams
 #   scripts/deploy-shop.sh logs      its pods, and what their coordinators and the updates of the databases say
 #   scripts/deploy-shop.sh remove
 set -euo pipefail
 cd "$(dirname "$0")/.."
 helm=${HELM:-helm}
-components=(agg-order agg-stock policy-order-stock projector-stock-reservations)
+components=(agg-order agg-stock policy-order-stock projector-stock-reservations reactor-order-receipt)
 declare -A schemes=([nats]=nats [rabbitmq]=amqp) ports=([nats]=4222 [rabbitmq]=5672)
 
 secret() { kubectl --namespace shop create secret generic "$1" --from-literal "url=$2"; }
@@ -27,6 +28,9 @@ case "$1" in
         kubectl rollout status "statefulset/$3" --timeout 120s
         kubectl create namespace shop
         kubectl label namespace shop pod-security.kubernetes.io/enforce=restricted
+        # The printer of the receipts, outside the shop: new, with nothing printed.
+        kubectl delete deployment/printer --ignore-not-found
+        sed "s|:TAG$|:$tag|" deploy/cluster/printer.yaml | kubectl apply --filename -
         secret event-bus "$scheme://$login@$3.default:${ports[$3]}"
         images=(--set "coordinator.tag=$tag")
         for component in "${components[@]}"; do
@@ -45,6 +49,9 @@ case "$1" in
         # Any value that is in every pod makes a release of all of them.
         "$helm" upgrade shop deploy/chart --namespace shop --reuse-values --set stopSeconds=15 --wait --timeout 180s
         ;;
+    purging)
+        "$helm" upgrade shop deploy/chart --namespace shop --reuse-values --set coordinator.purge=true --wait --timeout 180s
+        ;;
     logs)
         kubectl --namespace shop get pods
         for component in "${components[@]}"; do
@@ -55,9 +62,12 @@ case "$1" in
             kubectl --namespace shop logs --tail 40 "job/$component-migrate" 2> /dev/null || true
         done
         ;;
-    remove) kubectl delete namespace shop --ignore-not-found ;;
+    remove)
+        kubectl delete namespace shop --ignore-not-found
+        kubectl delete --filename deploy/cluster/printer.yaml --ignore-not-found
+        ;;
     *)
-        echo "$1 is none of install, upgrade, logs and remove" >&2
+        echo "$1 is none of install, upgrade, purging, logs and remove" >&2
         exit 2
         ;;
 esac

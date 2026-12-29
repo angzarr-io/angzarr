@@ -889,6 +889,12 @@ impl Catalog {
         self.reader_names(ComponentKind::Projector)
     }
 
+    /// The registered reactors' names, in registration order: what a
+    /// host holds its config's in-process reactors to.
+    pub fn reactor_names(&self) -> impl Iterator<Item = &str> {
+        self.reader_names(ComponentKind::Reactor)
+    }
+
     /// The names of the readers of `kind`, in registration order.
     fn reader_names(&self, kind: ComponentKind) -> impl Iterator<Item = &str> {
         (self.readers.iter())

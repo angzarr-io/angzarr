@@ -691,9 +691,10 @@ fn alone_three_times(given: &[Given], of: impl Fn(&Given) -> bool) {
     assert_eq!((by.len(), each.len()), (3, 3), "{given:?}");
 }
 
-const HANDLERS: [(&str, ComponentKindConfig); 2] = [
+const HANDLERS: [(&str, ComponentKindConfig); 3] = [
     ("projector", ComponentKindConfig::Projector),
     ("policy", ComponentKindConfig::Policy),
+    ("reactor", ComponentKindConfig::Reactor),
 ];
 
 /// The `kind` `name`, its logic and the order's each in a child, set to three
@@ -952,14 +953,14 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     }),
     // C-2362
     given(
-        r#"^the (projector|policy) "(\w+)" of aggregate "order", its business logic running <logic runs>(?:, set to three tries)?(?:, and started again whenever it ends|, its platform setting three)?$"#,
+        r#"^the (projector|policy|reactor) "(\w+)" of aggregate "order", its business logic running <logic runs>(?:, set to three tries)?(?:, and started again whenever it ends|, its platform setting three)?$"#,
         |w, c| {
             handler(w, c.text(0), c.text(1));
             done()
         },
     ),
     when(
-        r#"^order "order-1" records OrderPlaced, and the call that gives it to the (?:projector|policy) "(\w+)", the only one open, breaks off before it is answered$"#,
+        r#"^order "order-1" records OrderPlaced, and the call that gives it to the (?:projector|policy|reactor) "(\w+)", the only one open, breaks off before it is answered$"#,
         |w, c| {
             let stream = order_1(w);
             let children = children(w);
@@ -974,7 +975,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^that counts as one failed try, and the position of the (?:projector|policy) "(\w+)" does not pass the event$"#,
+        r#"^that counts as one failed try, and the position of the (?:projector|policy|reactor) "(\w+)" does not pass the event$"#,
         |w, c| {
             let stream = order_1(w);
             let children = children(w);
@@ -1014,7 +1015,21 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^the position of the (?:projector|policy) "(\w+)" is past the event$"#,
+        r"^it is asked for its verdict on the event, and acts only if that says so, with no later event of the order needed$",
+        |w, _| {
+            let children = children(w);
+            let reactor = children.children[1].clone();
+            until("it acts", || !reactor.acts().is_empty());
+            children.block_on(children.app.quiet());
+            let asked = reactor.asked();
+            // Its first try ended its process before it acted.
+            assert_eq!(asked.len(), 2, "before each try: {asked:?}");
+            assert_eq!(reactor.acts(), asked[1..], "once, on the event asked about");
+            done()
+        },
+    ),
+    then(
+        r#"^the position of the (?:projector|policy|reactor) "(\w+)" is past the event$"#,
         |w, c| {
             let stream = order_1(w);
             let children = children(w);
@@ -1038,7 +1053,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^the (?:projector|policy) "\w+" is given the event of order "order-1" alone three times, each once its logic is back, and then no more$"#,
+        r#"^the (?:projector|policy|reactor) "\w+" is given the event of order "order-1" alone three times, each once its logic is back, and then no more$"#,
         |w, _| {
             let of = root_of(w, "order-1");
             let children = children(w);
@@ -1055,7 +1070,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^the (?:projector|policy) "\w+" handles the OrderPlaced event of order "order-2", with no failure counted for it$"#,
+        r#"^the (?:projector|policy|reactor) "\w+" handles the OrderPlaced event of order "order-2", with no failure counted for it$"#,
         |w, _| {
             are_handled(w, &[order(2)]);
             done()
@@ -1221,7 +1236,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
     ),
     // C-2440
     given(
-        r#"^the (projector|policy) "(\w+)" of aggregate "order", its business logic running <logic runs>, whose process ended while the events of five orders were open$"#,
+        r#"^the (projector|policy|reactor) "(\w+)" of aggregate "order", its business logic running <logic runs>, whose process ended while the events of five orders were open$"#,
         |w, c| {
             handler(w, c.text(0), c.text(1));
             let of = root_of(w, "order-1");
@@ -1244,7 +1259,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         done()
     }),
     then(
-        r#"^the (?:projector|policy) "\w+" is not given it before each of the five was handled or is on the DLQ$"#,
+        r#"^the (?:projector|policy|reactor) "\w+" is not given it before each of the five was handled or is on the DLQ$"#,
         |w, _| {
             let handler = children(w).handler().to_string();
             is_handled(w, &handler, "order-9");

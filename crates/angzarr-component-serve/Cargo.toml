@@ -1,7 +1,7 @@
 [package]
 name = "angzarr-component-serve"
 version = "0.1.0"
-description = "Serves one angzarr component, an aggregate, a policy or a projector, or its upcaster, from a program of its own: what its main calls, so that a coordinator beside it describes it and gives it work over gRPC."
+description = "Serves one angzarr component, an aggregate, a policy, a projector or a reactor, or its upcaster, from a program of its own: what its main calls, so that a coordinator beside it describes it and gives it work over gRPC."
 edition = "2024"
 authors = ["Benjamin Abbitt"]
 license = "Apache-2.0 OR BSD-3-Clause"

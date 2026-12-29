@@ -201,22 +201,16 @@ const UNBOUND_COORDINATOR_PROGRAM: Tag = Tag {
     why: "it is of the coordinator's own program, which these scenarios do not start: angzarr-coordinator-app's tests/it hold it to them: telemetry.rs, with a collector and both brokers, and upcaster.rs, with the example shop's upcaster",
 };
 
-/// A reactor whose business logic runs in a child process.
-const UNSUPPORTED_CHILD_REACTOR: Tag = Tag {
-    name: "unsupported_child_reactor",
-    why: "the component host starts no reactor: a component's kind is aggregate, policy, projector or upcaster (angzarr-embedded-host-config's ComponentKindConfig), so a reactor's logic runs in process alone",
-};
-
 /// Two copies of a handler, each with business logic of its own.
 const UNBOUND_COPIES_OF_LOGIC: Tag = Tag {
     name: "unbound_copies_of_logic",
-    why: "no App is fed by a broker, so no step gives two copies a child process each; held by angzarr-embedded's given_alone.test.rs, which feeds a handler as a broker does and hears what each message is answered",
+    why: "a broker brings an event to a copy of its own choice, and no step can have it bring the five to the copy that a scenario names; held by angzarr-embedded's given_alone.test.rs, which feeds a handler as a broker does and hears what each message is answered",
 };
 
 /// Copies of a reactor that compete for its events.
 const UNBOUND_COPIES_OF_A_REACTOR: Tag = Tag {
     name: "unbound_copies_of_a_reactor",
-    why: "no App is fed by a broker, so no step has two copies compete; held by angzarr-embedded's starts.test.rs, which feeds copies on one store as a broker does, and whose tests name these scenarios",
+    why: "a broker brings an event to a copy of its own choice, and no step can have it bring one to both, or to the copy that a scenario names; held by angzarr-embedded's starts.test.rs, which feeds copies on one store as a broker does, and whose tests name these scenarios, and over both brokers by angzarr-coordinator-app's receipts.rs, whose copies are programs on one database",
 };
 
 /// What a handler is told of a refusal once its event's stream is deleted, or where the
@@ -360,18 +354,14 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2360#4", PARKED),
     ("C-2361#5", PARKED),
     ("C-2361#6", PARKED),
-    ("C-2362#3", UNSUPPORTED_CHILD_REACTOR),
     ("C-2362#4", PARKED),
     ("C-2362#5", PARKED),
     ("C-2362#6", PARKED),
-    ("C-2378#3", UNSUPPORTED_CHILD_REACTOR),
     ("C-2378#4", PARKED),
     ("C-2363#2", PARKED),
     ("C-2382#2", PARKED),
     ("C-2364", PARKED),
-    ("C-2439#3", UNSUPPORTED_CHILD_REACTOR),
     ("C-2439#4", PARKED),
-    ("C-2440#3", UNSUPPORTED_CHILD_REACTOR),
     ("C-2440#4", PARKED),
     ("C-2441#3", PARKED),
     ("C-2441#4", PARKED),
@@ -389,6 +379,7 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2446#2", PARKED),
     ("C-2447#2", PARKED),
     // catch_up.feature
+    ("C-2530", PARKED),
     ("C-1215#2", UNBOUND_HANDLER_KIND),
     ("C-1215#3", UNBOUND_HANDLER_KIND),
     ("C-1217#2", UNBOUND_HANDLER_KIND),
@@ -554,7 +545,8 @@ const TAGGED: &[(&str, Tag)] = &[
     ("C-2421", UNBOUND_COPIES_OF_A_REACTOR),
     ("C-2422", UNBOUND_COPIES_OF_A_REACTOR),
     ("C-2437", UNBOUND_COPIES_OF_A_REACTOR),
-    ("C-2438", UNBOUND_COPIES_OF_A_REACTOR),
+    ("C-2438#3", RUN_OVER_RABBITMQ),
+    ("C-2438#4", RUN_OVER_RABBITMQ),
     ("C-2423", UNBOUND_COPIES_OF_A_REACTOR),
     ("C-2424", UNBOUND_COPIES_OF_A_REACTOR),
     ("C-2425", UNBOUND_COPIES_OF_A_REACTOR),

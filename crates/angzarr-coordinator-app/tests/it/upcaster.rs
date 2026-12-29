@@ -15,7 +15,7 @@ const REFUSED: &str = "ANGZARR_REASON_DESCRIPTOR_NO_KIND";
 /// The first event of order `n` as it would have been stored in the old form: `world`'s
 /// order does not run.
 async fn stored_long_ago(world: &World, n: u32) {
-    let mut database = PgConnection::connect(world.database("order")).await;
+    let mut database = PgConnection::connect(&world.database("order")).await;
     let database = database.as_mut().expect("Postgres answers");
     let root = id(n).value.to_vec();
     let page = sqlx::query_scalar("SELECT page FROM events WHERE root = $1 AND sequence = 0");

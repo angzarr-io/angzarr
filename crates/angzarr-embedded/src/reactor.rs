@@ -285,6 +285,11 @@ impl PolicyService for Reacting {
 }
 
 impl Reacting {
+    /// The reactor's own service, its verdict as it answers it.
+    pub(crate) fn service(&self) -> &Arc<dyn cpb::ReactorService> {
+        &self.effects
+    }
+
     /// Whether several copies may act on one event at once, as it declares.
     pub(crate) fn is_idempotent(&self) -> bool {
         self.idempotent

@@ -261,6 +261,9 @@ impl Coordinator {
                 allowed = allowed.send(BodyKind::Fact, sent);
             }
         }
+        for sent in self.reactors.sends() {
+            allowed = allowed.send(BodyKind::Fact, format!("/{sent}"));
+        }
         let time = Arc::clone(&self.hosted().clock);
         let (to, ends) = mpsc::unbounded_channel();
         let ends = UnboundedReceiverStream::new(ends).map(Ok);
@@ -277,6 +280,7 @@ impl Coordinator {
         world.projecting = self.projecting.clone();
         world.projectors = self.projectors.clone();
         world.policies = self.policies.clone();
+        world.reactors = self.reactors.clone();
         world.configured.registered = self.configured.registered;
         world.caught.inline = self.caught.inline;
         world.retry = self.retry;
@@ -357,9 +361,10 @@ impl Coordinator {
             .iter()
             .map(|(name, one)| (name, &one.aggregates));
         let policies = self.policies.iter().map(|one| (&one.name, &one.inputs));
-        (projecting.chain(recording).chain(policies))
+        let known = projecting.chain(recording).chain(policies);
+        (known.map(|(name, sources)| (name.clone(), sources.clone())))
+            .chain(self.reactors.followed())
             .filter(|(name, _)| registry.kind_of(name).is_some())
-            .map(|(name, sources)| (name.clone(), sources.clone()))
             .collect()
     }
 }

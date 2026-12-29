@@ -11,3 +11,10 @@ components:
     image: ghcr.io/angzarr-io/angzarr-shop-policy-order-stock:v0.5.1
   projector-stock-reservations:
     image: ghcr.io/angzarr-io/angzarr-shop-projector-stock-reservations:v0.5.1
+  # In a new shop, whose receipts are printed from the first order on: no handleFrom.
+  reactor-order-receipt:
+    image: ghcr.io/angzarr-io/angzarr-shop-reactor-order-receipt:v0.5.1
+    replicas: 2
+    env:
+      - name: PRINTER
+        value: printer.default:9100

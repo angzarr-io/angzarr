@@ -659,17 +659,28 @@ tells!(PolicyService:
 tells!(ProjectorService:
     project(cpb::ProjectRequest) -> cpb::ProjectResponse,
 );
+tells!(ReactorService:
+    verdict(cpb::VerdictRequest) -> cpb::VerdictResponse,
+    react(cpb::ReactorTrigger) -> cpb::ReactorResponse,
+    handle_refusal(cpb::ReactorRefusal) -> cpb::HandleRefusalResponse,
+);
 tells!(UpcasterService: upcast(cpb::UpcastCall) -> Vec<cpb::UpcastResponse>);
 
 /// `told`, every service of it served.
 fn all_of<T>(told: &Arc<T>) -> tonic::service::Routes
 where
-    T: CommandHandlerService + PolicyService + ProjectorService + UpcasterService + 'static,
+    T: CommandHandlerService
+        + PolicyService
+        + ProjectorService
+        + ReactorService
+        + UpcasterService
+        + 'static,
 {
     use angzarr_proto_component::v1::{
         command_handler_service_server::CommandHandlerServiceServer,
         policy_service_server::PolicyServiceServer,
         projector_service_server::ProjectorServiceServer,
+        reactor_service_server::ReactorServiceServer,
         upcaster_service_server::UpcasterServiceServer,
     };
     let told = || Arc::clone(told);
@@ -681,6 +692,9 @@ where
             policy_service_grpc::Server(told()),
         ))
         .add_service(ProjectorServiceServer::new(projector_service_grpc::Server(
+            told(),
+        )))
+        .add_service(ReactorServiceServer::new(reactor_service_grpc::Server(
             told(),
         )))
         .add_service(UpcasterServiceServer::new(upcaster_service_grpc::Server(
@@ -708,6 +722,10 @@ async fn every_call_asked_of_a_remote_component_hands_on_its_deadline() {
     let _ = policy.handle_refusal(&Default::default(), within).await;
     let projector = RemoteProjectorHandler::new(name(), Default::default(), link(), timed(LONG));
     let _ = projector.project(&Default::default(), within).await;
+    let reactor = RemoteReactorHandler::new(name(), Default::default(), link(), timed(LONG));
+    let _ = reactor.verdict(&Default::default(), within).await;
+    let _ = reactor.react(&Default::default(), within).await;
+    let _ = reactor.handle_refusal(&Default::default(), within).await;
     let upcaster = RemoteUpcaster::new(name(), name(), link(), timed(LONG));
     let _ = upcaster.upcast(&Default::default(), within).await;
 
@@ -717,6 +735,9 @@ async fn every_call_asked_of_a_remote_component_hands_on_its_deadline() {
         "react",
         "handle_refusal",
         "project",
+        "verdict",
+        "react",
+        "handle_refusal",
         "upcast",
     ];
     assert_eq!(*told.0.lock().unwrap(), made.map(|call| (call, within)));
@@ -1214,12 +1235,59 @@ says_much!(ProjectorService:
         ..Default::default()
     };
 );
+says_much!(ReactorService:
+    verdict(cpb::VerdictRequest) -> cpb::VerdictResponse, cpb::VerdictResponse {
+        outputs: vec![cpb::Output {
+            body: Some(cpb::output::Body::Command(large())),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    react(cpb::ReactorTrigger) -> cpb::ReactorResponse, cpb::ReactorResponse {
+        outputs: vec![cpb::Output {
+            body: Some(cpb::output::Body::Command(large())),
+            ..Default::default()
+        }],
+    };
+    handle_refusal(cpb::ReactorRefusal) -> cpb::HandleRefusalResponse, cpb::HandleRefusalResponse {
+        compensation: Some(large()),
+        ..Default::default()
+    };
+);
 says_much!(UpcasterService:
     upcast(cpb::UpcastCall) -> Vec<cpb::UpcastResponse>, vec![cpb::UpcastResponse {
         payload: Some(large()),
         ..Default::default()
     }];
 );
+
+/// The calls of a reactor on `link`, each with an event of [`LARGE`] bytes.
+async fn ten_mebibytes_to_a_reactor(link: Arc<Link>) {
+    let name = "toy".to_string();
+    let reactor = RemoteReactorHandler::new(name, Default::default(), link, timed(LONG));
+    let none = Deadline::NONE;
+    let command = Some(cpb::output::Body::Command(large()));
+    let trigger = cpb::ReactorTrigger {
+        trigger: Some(large_book()),
+        ..Default::default()
+    };
+    let acted = reactor.react(&trigger, none).await.expect("acted");
+    assert!(acted.outputs[0].body == command);
+    let asked = cpb::VerdictRequest {
+        cause: Some(cpb::verdict_request::Cause::Trigger(trigger)),
+    };
+    let verdict = reactor.verdict(&asked, none).await.expect("answered");
+    assert!(verdict.outputs[0].body == command);
+    let refused = cpb::ReactorRefusal {
+        refusal: Some(pb::RefusedCommand {
+            refusal: Some(large()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let undone = reactor.handle_refusal(&refused, none).await;
+    assert!(undone.expect("answered").compensation == Some(large()));
+}
 
 /// Why (ruling 255; handler-contract.md section 9): what a store holds, its logic
 /// can be given, and what the logic answers can be recorded. gRPC's own limit of
@@ -1268,6 +1336,7 @@ async fn ten_mebibytes_cross_to_every_kind_of_component_and_back() {
         .project(&cpb::ProjectRequest { events }, none)
         .await;
     assert!(shown.expect("projected").publish == [large()]);
+    ten_mebibytes_to_a_reactor(link()).await;
 
     let upcaster = RemoteUpcaster::new(name(), name(), link(), timed(LONG));
     let old = cpb::UpcastRequest {

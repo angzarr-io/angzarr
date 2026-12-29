@@ -367,8 +367,8 @@ pub struct ComponentConfig {
     pub language: String,
     /// What it is, required: `aggregate` (an aggregate or a process
     /// manager; a child serves `CommandHandlerService`), `policy`
-    /// (`PolicyService`), `projector` (`ProjectorService`) or
-    /// `upcaster` (a child is a sidecar, serving `UpcasterService` and
+    /// (`PolicyService`), `projector` (`ProjectorService`), `reactor`
+    /// (`ReactorService`) or `upcaster` (a child is a sidecar, serving `UpcasterService` and
     /// gRPC health).
     pub kind: ComponentKindConfig,
     /// An upcaster's: the aggregate whose payloads it upcasts (decision
@@ -452,6 +452,8 @@ pub enum ComponentKindConfig {
     Policy,
     /// A projector (`ProjectorService`).
     Projector,
+    /// A reactor (`ReactorService`).
+    Reactor,
     /// An upcaster sidecar (`UpcasterService` and gRPC health, decision
     /// 14.39) for the aggregate its component `upcasts`: no descriptor, no
     /// coordinator of its own.
@@ -459,13 +461,14 @@ pub enum ComponentKindConfig {
 }
 
 impl ComponentKindConfig {
-    /// Its form in the file: `aggregate`, `policy`, `projector` or
-    /// `upcaster`.
+    /// Its form in the file: `aggregate`, `policy`, `projector`,
+    /// `reactor` or `upcaster`.
     pub fn as_str(&self) -> &'static str {
         match self {
             ComponentKindConfig::Aggregate => "aggregate",
             ComponentKindConfig::Policy => "policy",
             ComponentKindConfig::Projector => "projector",
+            ComponentKindConfig::Reactor => "reactor",
             ComponentKindConfig::Upcaster => "upcaster",
         }
     }

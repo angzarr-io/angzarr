@@ -1036,7 +1036,6 @@ impl Coordinator {
             source.register(&mut registry);
         }
         self.apps.objects.register(&mut registry);
-        self.reactors.register(&mut registry);
         if let Some(listed) = &self.apps.listed {
             listed.register(&mut registry);
         }
@@ -1045,6 +1044,7 @@ impl Coordinator {
         }
         if self.apps.apart.is_none() {
             self.register_handlers(&mut registry);
+            self.reactors.register(&mut registry);
         }
         registry
     }

@@ -20,6 +20,9 @@ doc = false
 # `cluster`: the shop's pods in the test cluster, which `just deploy::slice-test` runs.
 [features]
 server = []
+# Streams are deleted for good on request; without it every such request is refused. Off
+# by default: the image that is built with it is another (deploy/Containerfile).
+purge = ["angzarr-embedded-host/purge", "angzarr-store-postgres/purge"]
 cluster = []
 
 [dependencies]
@@ -42,8 +45,8 @@ angzarr-bus = { path = "../angzarr-bus" }
 angzarr-bus-nats = { path = "../angzarr-bus-nats" }
 angzarr-bus-rabbitmq = { path = "../angzarr-bus-rabbitmq" }
 angzarr-store-postgres = { path = "../angzarr-store-postgres" }
-# Another aggregate's events, read from its coordinator.
-angzarr-store-remote = { path = "../angzarr-store-remote" }
+# A failure as a gRPC status, for the one call that is served here (src/deletes.rs).
+angzarr-proto-status = { path = "../angzarr-proto-status" }
 # The types of a time, and the messages of the spec's reasons.
 angzarr-proto = { path = "../angzarr-proto" }
 # The connections are the program's: async-nats at the adapter's version, and
@@ -61,7 +64,7 @@ coded-diagnostic.workspace = true
 libc.workspace = true
 # The program's own runtime, its signals and its tasks.
 tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "signal", "sync"] }
-# The channels to other coordinators.
+# The channels to other coordinators, and the service of src/deletes.rs.
 tonic = { version = "0.14", default-features = false, features = ["channel", "codegen"] }
 # What the libraries log, written to stderr by the program (src/log.rs), by the
 # listener that is OpenTelemetry's too (ruling 734).
@@ -75,8 +78,10 @@ coded-diagnostic = { workspace = true, features = ["build"] }
 [dev-dependencies]
 # The catalog's parity with the errors.
 coded-diagnostic = { workspace = true, features = ["build"] }
-# The shop's messages and clients: its four programs run in tests/it.
+# The shop's messages and clients: its programs run in tests/it.
 angzarr-component-serve-app = { path = "../angzarr-component-serve-app" }
+# A stream read as a client reads it.
+angzarr-store-remote = { path = "../angzarr-store-remote" }
 # The questions to a NATS server, which a test answers in its place.
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 # The collector that a test has the program send to (angzarr-otel's).

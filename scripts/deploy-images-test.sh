@@ -7,7 +7,7 @@
 # Why: a program that wants root, a writable root or a library the base lacks
 # starts nowhere but in a cluster to say so, minutes later and in a pod's log.
 #
-# The coordinator's image, alone: it is alive with nothing around it, drains by its
+# The coordinator's images, alone: it is alive with nothing around it, drains by its
 # own subcommand, and stops when told.
 #
 #   scripts/deploy-images-test.sh <engine> <tag> <component>...
@@ -58,19 +58,22 @@ stops() {
     "$engine" rm "$run" > /dev/null
 }
 
-image=ghcr.io/angzarr-io/angzarr-coordinator:$tag
-not_root_and_no_shell "$image"
-as_in_a_pod --env ANGZARR_SOCKET=/run/angzarr/component/component.sock \
-    --env ANGZARR_STORE_URL=postgres://nobody@127.0.0.1:1/none --env ANGZARR_EVENT_BUS_URL=nats://127.0.0.1:1 "$image"
-for _ in $(seq 50); do
-    if "$engine" logs "$run" 2>&1 | grep -q 'the database is waited for'; then alive=1; break; fi
-    sleep 0.1
+for program in coordinator coordinator-purge; do
+    image=ghcr.io/angzarr-io/angzarr-$program:$tag
+    not_root_and_no_shell "$image"
+    as_in_a_pod --env ANGZARR_SOCKET=/run/angzarr/component/component.sock \
+        --env ANGZARR_STORE_URL=postgres://nobody@127.0.0.1:1/none --env ANGZARR_EVENT_BUS_URL=nats://127.0.0.1:1 "$image"
+    alive=
+    for _ in $(seq 50); do
+        if "$engine" logs "$run" 2>&1 | grep -q 'the database is waited for'; then alive=1; break; fi
+        sleep 0.1
+    done
+    [ "${alive:-}" = 1 ] || { "$engine" logs "$run" >&2; fail "$image does not wait for its database"; }
+    "$engine" exec "$run" /usr/local/bin/angzarr-coordinator drain || fail "$image does not drain"
+    "$engine" logs "$run" 2>&1 | grep -q drained || fail "$image has not drained"
+    stops "$image"
+    echo "$image: waits for what is away, drains, stops when told"
 done
-[ "${alive:-}" = 1 ] || { "$engine" logs "$run" >&2; fail "$image does not wait for its database"; }
-"$engine" exec "$run" /usr/local/bin/angzarr-coordinator drain || fail "$image does not drain"
-"$engine" logs "$run" 2>&1 | grep -q drained || fail "$image has not drained"
-stops "$image"
-echo "$image: waits for what is away, drains, stops when told"
 
 for component; do
     image=ghcr.io/angzarr-io/angzarr-shop-$component:$tag

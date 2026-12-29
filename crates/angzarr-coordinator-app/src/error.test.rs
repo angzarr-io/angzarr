@@ -12,6 +12,7 @@ fn samples() -> Vec<Box<dyn Diagnostic>> {
         Asked::Address,
         Asked::Listener,
         Asked::Time,
+        Asked::Instant,
         Asked::Count,
         Asked::LogLevel,
         Asked::Name,
@@ -19,9 +20,16 @@ fn samples() -> Vec<Box<dyn Diagnostic>> {
     let wrong = asked.map(|asked| Box::new(Wrong::new("X", None, asked)) as Box<dyn Diagnostic>);
     let own = [
         AppError::usage("help"),
+        AppError::OperatorsCall { call: "EndStream" },
         AppError::MigrationsPending { pending: 2 },
         AppError::BusNotConnected,
         AppError::MigrationStopped,
+        AppError::ProjectorHandlesAll {
+            component: "shelf".to_string(),
+        },
+        AppError::AggregateHandlesNone {
+            component: "order".to_string(),
+        },
         AppError::bus(&fmt::Error),
         AppError::system(&fmt::Error),
         AppError::NotTold {

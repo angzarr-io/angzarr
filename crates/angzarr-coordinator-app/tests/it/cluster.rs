@@ -1,4 +1,4 @@
-//! The first slice: the shop's four pods in Kubernetes, made by the chart, over the
+//! The first slice: the shop's pods in Kubernetes, made by the chart, over the
 //! broker that `just deploy::slice-test` names. What `shop` shows of the programs is
 //! shown here of their pods: that Kubernetes and the chart start them, end them and
 //! replace them so that nothing is lost. Each step prints a line that says what it
@@ -15,13 +15,17 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use crate::callers::{Callers, dead_letters, fed, given, id, of_long_ago};
-use crate::program::{Lines, Program, until};
+use angzarr_embedded::angzarr_proto_transport_distributed::v1::stream_admin_service_client::StreamAdminServiceClient;
+use angzarr_embedded::v1::{DeleteStreamRequest, Uuid};
+
+use crate::callers::{Callers, dead_letters, fed, given, id, of_long_ago, stock};
+use crate::program::{Lines, Program, channel, until};
 
 const PLACED: &str = "shop.v1.OrderPlaced";
 const SHORT: &str = "shop.v1.OrderShort";
 const POLICY: &str = "policy-order-stock";
 const PROJECTOR: &str = "projector-stock-reservations";
+const REACTOR: &str = "reactor-order-receipt";
 
 /// `kubectl` in the shop's namespace, or in that of the servers.
 fn kubectl(namespace: &str, arguments: &[&str]) -> String {
@@ -50,23 +54,24 @@ fn pods(namespace: &str, app: &str) -> BTreeSet<String> {
     running.collect()
 }
 
-/// Every program of `app`'s pod ended by SIGKILL, on its node: they are told nothing, and
-/// their containers are started anew.
+/// Every program of `app`'s pods ended by SIGKILL, on their node: they are told nothing,
+/// and their containers are started anew.
 fn killed(app: &str) {
     kill(&[app]);
 }
 
-/// As [`killed`], the pod or the one container of it that `what` names.
-fn kill(what: &[&str]) {
+/// The same, `of` a component, or of one pod of it, named after it, or of one container,
+/// named after that; of all its pods where the pod's name is empty.
+fn kill(of: &[&str]) {
     let script = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../scripts/deploy-cluster.sh"
     );
     let killed = Command::new(script)
         .args([&given("ENGINE"), "kill"])
-        .args(what)
+        .args(of)
         .status();
-    assert!(killed.expect("the script runs").success(), "{what:?}");
+    assert!(killed.expect("the script runs").success(), "{of:?}");
 }
 
 /// How often the containers of `app` were started again.
@@ -203,8 +208,10 @@ fn following(pod: &str, lines: &Lines) -> Program {
 struct Cluster {
     broker: String,
     callers: Callers,
+    stock: SocketAddr,
     policy: SocketAddr,
     projector: SocketAddr,
+    reactor: SocketAddr,
     written: Written,
     began: Instant,
 }
@@ -215,13 +222,20 @@ impl Cluster {
         let cluster = Cluster {
             broker: given("BUS"),
             callers: Callers::at(at("ORDER_CALLS"), at("STOCK_CALLS")),
+            stock: at("STOCK_MANAGEMENT"),
             policy: at("POLICY_MANAGEMENT"),
             projector: at("PROJECTOR_MANAGEMENT"),
+            reactor: at("REACTOR_MANAGEMENT"),
             written: Written::followed(),
             began: Instant::now(),
         };
         // What is published before a handler has its queue is not brought to it.
-        for (at, component) in [(cluster.policy, POLICY), (cluster.projector, PROJECTOR)] {
+        let handlers = [
+            (cluster.policy, POLICY),
+            (cluster.projector, PROJECTOR),
+            (cluster.reactor, REACTOR),
+        ];
+        for (at, component) in handlers {
             until("a handler is fed", async || fed(at, component).await).await;
         }
         cluster
@@ -267,6 +281,7 @@ impl Cluster {
     async fn no_dead_letter(&self) {
         assert_eq!(dead_letters(self.policy, POLICY).await, 0);
         assert_eq!(dead_letters(self.projector, PROJECTOR).await, 0);
+        assert_eq!(dead_letters(self.reactor, REACTOR).await, 0);
         if self.broker == "rabbitmq" {
             let list = "exec rabbitmq-0 -- rabbitmqctl --quiet list_queues name messages";
             let list: Vec<&str> = list.split(' ').collect();
@@ -291,7 +306,123 @@ async fn the_shop_runs_in_kubernetes() {
     a_release_under_load_loses_nothing(&mut cluster).await;
     an_order_waits_for_the_stock(&mut cluster).await;
     an_aggregate_killed_among_orders_loses_none(&mut cluster).await;
+    a_reactor_killed_as_it_acts_repeats_none(&mut cluster).await;
+    a_stock_is_deleted_by_the_coordinator_that_can(&mut cluster).await;
     a_pod_whose_upcaster_was_killed_is_ready_once_it_is_back(&mut cluster).await;
+}
+
+/// Why (ruling 755): the shop as it is installed removes nothing, whoever asks. Once its
+/// operator picks the image that can, the policy's answer, a delete, removes the stream
+/// of another pod, and the projector's pod hears of it.
+async fn a_stock_is_deleted_by_the_coordinator_that_can(cluster: &mut Cluster) {
+    cluster.callers.receives("kettle", 5).await;
+    let mut admin = StreamAdminServiceClient::new(channel(cluster.stock));
+    let request = DeleteStreamRequest {
+        stream: Some(stock("kettle")),
+        request_id: Some(Uuid::from_bytes([7; 16])),
+        ..Default::default()
+    };
+    let refused = admin.delete_stream(request).await.expect_err("it cannot");
+    let refused = angzarr_proto_status::from_status(&refused);
+    assert_eq!(refused.key, "ANGZARR_REASON_PURGE_NOT_ENABLED");
+    let kept = cluster.callers.all_of("kettle").await.expect("read");
+    assert_eq!(kept, ["shop.v1.StockReceived"]);
+
+    let changed = tokio::task::spawn_blocking(|| shop("purging")).await;
+    assert!(changed.expect("ran"), "every pod is replaced");
+    cluster.callers.recalls(7000, "kettle").await;
+    let deleted = async || {
+        let all = cluster.callers.all_of("kettle").await?;
+        (all == ["io.angzarr.v1.StreamDeleted"]).then_some(())
+    };
+    until("the policy's delete is done", deleted).await;
+    let shown = async || {
+        let lines = cluster.written.lines.all();
+        (lines.iter().any(|line| line.ends_with("deleted a stock"))).then_some(())
+    };
+    until("the projector is told", shown).await;
+    cluster.no_dead_letter().await;
+    cluster.shown(
+        9,
+        "the ordinary coordinator refuses to delete a stock and keeps it; the one with \
+         coordinator.purge deletes it for the policy of another pod, and the projector's hears",
+    );
+}
+
+/// What the printer said so far: how often it began each receipt, by its text; and how
+/// many it was asked about that it had printed, which are those of a copy that died, or
+/// was replaced, before it heard that they were.
+fn receipts() -> (BTreeMap<String, usize>, usize) {
+    let log = kubectl("default", &["logs", "deployment/printer"]);
+    let (mut begun, mut known) = (BTreeMap::new(), BTreeSet::new());
+    for line in log.lines() {
+        let mut words = line.splitn(3, ' ');
+        match (words.next(), words.next(), words.next()) {
+            (Some("begins"), Some(_), Some(receipt)) => {
+                *begun.entry(receipt.to_string()).or_default() += 1;
+            }
+            (Some("asked"), Some(number), Some("yes")) => drop(known.insert(number.to_string())),
+            _ => {}
+        }
+    }
+    (begun, known.len())
+}
+
+/// Why (HANDLER-ACT-001, HANDLER-ACT-002): what is done outside cannot be taken back. Two
+/// pods share the receipts, and one dies with the printer at work on some of its own:
+/// each customer has his receipt, and none has two.
+async fn a_reactor_killed_as_it_acts_repeats_none(cluster: &mut Cluster) {
+    cluster.callers.receives("rug", 1_000_000).await;
+    let pods = pods("shop", REACTOR);
+    assert_eq!(pods.len(), 2, "two copies");
+    let (_, known) = receipts();
+    // A receipt takes the printer two seconds, so some are in print all the while.
+    let pod = pods.first().expect("one").clone();
+    let mut killing = None;
+    let mut wanted = BTreeSet::new();
+    let mut n = 6000;
+    while killing
+        .as_ref()
+        .is_none_or(|kill: &tokio::task::JoinHandle<()>| !kill.is_finished())
+    {
+        cluster.callers.orders(n, "rug", n).await;
+        wanted.insert(format!("{n} of rug"));
+        n += 1;
+        if n == 6020 {
+            let pod = pod.clone();
+            killing = Some(tokio::task::spawn_blocking(move || kill(&[REACTOR, &pod])));
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    killing.expect("begun").await.expect("killed");
+    let died = Instant::now();
+    // The other copy waits until the dead one's acts can be over: 70 s.
+    let all = async || {
+        let (begun, now) = receipts();
+        (now > known && wanted.iter().all(|receipt| begun.contains_key(receipt))).then_some(now)
+    };
+    let mut now = None;
+    while now.is_none() && died.elapsed() < Duration::from_secs(240) {
+        now = all().await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    let now = now.expect("every receipt is printed, and the dead copy's were asked about");
+    let took = died.elapsed().as_secs();
+    let (begun, _) = receipts();
+    let twice: Vec<_> = begun.iter().filter(|(_, times)| **times > 1).collect();
+    assert!(twice.is_empty(), "printed again: {twice:?}");
+    cluster.no_dead_letter().await;
+    cluster.shown(
+        8,
+        &format!(
+            "one of two pods of the reactor killed among {} orders with receipts in print: {} of \
+             its receipts asked about by a copy after it, within {took}s, and of all {} receipts \
+             of this test none lost and 0 printed twice",
+            wanted.len(),
+            now - known,
+            begun.len(),
+        ),
+    );
 }
 
 async fn an_order_is_reserved(cluster: &mut Cluster) {
@@ -383,14 +514,19 @@ async fn an_order_waits_for_the_broker(cluster: &mut Cluster) {
 
 /// `helm upgrade`, which replaces every pod; whether it went well.
 fn released() -> bool {
+    shop("upgrade")
+}
+
+/// The shop's pods replaced, as the script's `command` says; whether it went well.
+fn shop(command: &str) -> bool {
     let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../scripts/deploy-shop.sh");
-    let release = Command::new(script).arg("upgrade").status();
+    let release = Command::new(script).arg(command).status();
     release.expect("the script runs").success()
 }
 
 async fn a_release_under_load_loses_nothing(cluster: &mut Cluster) {
     const ITEMS: [&str; 4] = ["sofa", "bench", "stool", "shelf"];
-    let components = ["agg-order", "agg-stock", POLICY, PROJECTOR];
+    let components = ["agg-order", "agg-stock", POLICY, PROJECTOR, REACTOR];
     let running = || components.map(|component| pods("shop", component));
     let before = running();
     for item in ITEMS {
@@ -556,7 +692,7 @@ async fn a_pod_whose_upcaster_was_killed_is_ready_once_it_is_back(cluster: &mut 
     let mut kills = 0;
     let unready = loop {
         assert!(kills < 5, "the pod was ready all the time");
-        kill(&["agg-order", "upcaster"]);
+        kill(&["agg-order", "", "upcaster"]);
         kills += 1;
         let began = Instant::now();
         let seen = async || {
@@ -577,7 +713,7 @@ async fn a_pod_whose_upcaster_was_killed_is_ready_once_it_is_back(cluster: &mut 
     cluster.reserved("vase", &[1, 2]).await;
     cluster.no_dead_letter().await;
     cluster.shown(
-        8,
+        10,
         &format!(
             "the orders' upcaster killed, the {kills}. time: the pod was not ready for {unready}s \
              though its coordinator was, then ready by itself; an order given meanwhile was \

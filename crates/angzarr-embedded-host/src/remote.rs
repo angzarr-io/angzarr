@@ -1,7 +1,7 @@
 //! A remote component as the kernel sees one: its service's generated trait, as
 //! a component in this process is, over gRPC. An aggregate is a
 //! [`CommandHandlerService`]; a policy a [`PolicyService`]; a projector a
-//! [`ProjectorService`]. Each is on its child's socket, its descriptor the one
+//! [`ProjectorService`]; a reactor a [`ReactorService`]. Each is on its child's socket, its descriptor the one
 //! its current child's `ComponentService.Describe` gave.
 //!
 //! Each call is its service's generated gRPC client's, on the child's
@@ -26,7 +26,7 @@ use angzarr_embedded::Time;
 use angzarr_proto::v1 as pb;
 use angzarr_proto_status::call::unavailable;
 use angzarr_router::cpb::{
-    self, CommandHandlerService, PolicyService, ProjectorService, UpcasterService,
+    self, CommandHandlerService, PolicyService, ProjectorService, ReactorService, UpcasterService,
 };
 use angzarr_router::error::{AngzarrReason, CodedError};
 use angzarr_router::send::BoxFuture;
@@ -38,10 +38,11 @@ use angzarr_proto::v1::reason_args as args;
 use angzarr_proto_component::v1::command_handler_service_client::CommandHandlerServiceClient;
 use angzarr_proto_component::v1::policy_service_client::PolicyServiceClient;
 use angzarr_proto_component::v1::projector_service_client::ProjectorServiceClient;
+use angzarr_proto_component::v1::reactor_service_client::ReactorServiceClient;
 use angzarr_proto_component::v1::upcaster_service_client::UpcasterServiceClient;
 use angzarr_proto_component::v1::{
     command_handler_service_grpc, policy_service_grpc, projector_service_grpc,
-    upcaster_service_grpc,
+    reactor_service_grpc, upcaster_service_grpc,
 };
 
 /// The values of a remote handler's `cause` when it gave no answer
@@ -536,6 +537,106 @@ impl ProjectorService for RemoteProjectorHandler {
             );
             client.project(req, deadline).await
         }))
+    }
+}
+
+/// A remote reactor's handler: its child serves `ReactorService`, and the kernel
+/// runs it on a policy's step, its verdict asked first unless it is declared
+/// idempotent. Cloning it is cheap.
+#[derive(Clone)]
+pub struct RemoteReactorHandler {
+    inner: Arc<Remote>,
+}
+
+impl RemoteReactorHandler {
+    pub(crate) fn new(
+        name: String,
+        descriptor: pb::ComponentDescriptor,
+        link: Arc<Link>,
+        (call_timeout, time): Timed,
+    ) -> Self {
+        RemoteReactorHandler {
+            inner: Arc::new(Remote {
+                name,
+                descriptor,
+                link,
+                call_timeout,
+                time,
+            }),
+        }
+    }
+
+    /// The `component` entry name it is configured as.
+    pub fn configured(&self) -> &str {
+        &self.inner.name
+    }
+
+    /// The descriptor its child answered `Describe` with, as it is registered.
+    pub fn descriptor(&self) -> pb::ComponentDescriptor {
+        self.inner.descriptor.clone()
+    }
+
+    /// After how long each of its calls is given up.
+    pub(crate) fn call_timeout(&self) -> Duration {
+        self.inner.call_timeout
+    }
+
+    /// Whether it declares that each act tolerates being done again.
+    pub fn is_idempotent(&self) -> bool {
+        use pb::component_descriptor::Kind;
+        matches!(&self.inner.descriptor.kind, Some(Kind::Reactor(reactor)) if reactor.idempotent)
+    }
+
+    /// `call` made of its child.
+    async fn call<T, Fut>(
+        &self,
+        call: impl FnOnce(reactor_service_grpc::Client<Channel>) -> Fut,
+    ) -> Result<T, CodedError>
+    where
+        Fut: std::future::Future<Output = Result<T, CodedError>>,
+    {
+        let called = self.inner.call(|name, channel, time| {
+            let client = ReactorServiceClient::new(channel);
+            call(reactor_service_grpc::Client::new(name, client, time))
+        });
+        called.await
+    }
+}
+
+impl std::fmt::Debug for RemoteReactorHandler {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RemoteReactorHandler")
+            .field("component", &self.inner.name)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ReactorService for RemoteReactorHandler {
+    /// `ReactorService.Verdict` on the child: whether the act was done already.
+    fn verdict<'a>(
+        &'a self,
+        req: &'a cpb::VerdictRequest,
+        deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::VerdictResponse, CodedError>> {
+        Box::pin(self.call(move |client| async move { client.verdict(req, deadline).await }))
+    }
+
+    /// `ReactorService.React` on the child: the act for one event, and its outputs.
+    fn react<'a>(
+        &'a self,
+        req: &'a cpb::ReactorTrigger,
+        deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::ReactorResponse, CodedError>> {
+        Box::pin(self.call(move |client| async move { client.react(req, deadline).await }))
+    }
+
+    /// `ReactorService.HandleRefusal` on the child: the act for a refused command.
+    fn handle_refusal<'a>(
+        &'a self,
+        req: &'a cpb::ReactorRefusal,
+        deadline: Deadline,
+    ) -> BoxFuture<'a, Result<cpb::HandleRefusalResponse, CodedError>> {
+        Box::pin(self.call(move |client| async move { client.handle_refusal(req, deadline).await }))
     }
 }
 

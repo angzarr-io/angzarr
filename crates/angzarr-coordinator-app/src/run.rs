@@ -7,9 +7,10 @@ use std::time::Duration;
 use angzarr_coordinator::{Exposure, NoReads, Reach, Trusted};
 use angzarr_coordinator_grpc::{Edge, Listener, Running, Server};
 use angzarr_embedded::angzarr_proto_transport_distributed::v1::command_handler_coordinator_service_server::CommandHandlerCoordinatorServiceServer;
+use angzarr_embedded::angzarr_proto_transport_distributed::v1::stream_admin_service_server::StreamAdminServiceServer;
 use angzarr_embedded::v1::{ComponentDescriptor, component_descriptor::Kind};
-use angzarr_embedded::{Registry, Remote, Spawn, Time};
-use angzarr_embedded_host::{App, Attach, Host, HostError, SupervisorEvent, TokioSpawn, TokioTime};
+use angzarr_embedded::{Registry, Spawn, Time};
+use angzarr_embedded_host::{App, AppBuilder, Attach, Elsewhere, Host, HostError, SupervisorEvent, TokioSpawn, TokioTime};
 use angzarr_embedded_serve::{ServedApp, edge, reads, serve, serve_admin};
 use angzarr_otel::{Sending, Service, Telemetry};
 use angzarr_store_postgres::PostgresStore;
@@ -20,8 +21,8 @@ use tokio::net::TcpListener;
 use tokio::sync::{mpsc, watch};
 
 use crate::bus::{self, Joined};
+use crate::deletes::Deletes;
 use crate::drained;
-use crate::elsewhere::Elsewhere;
 use crate::error::AppError;
 use crate::not_yet::NotYet;
 use crate::settings::Settings;
@@ -182,8 +183,8 @@ async fn drained_port(settings: &Settings) -> Result<watch::Sender<bool>, Report
     Ok(is_drained)
 }
 
-/// The business process about to be attached to. One that comes back with other inputs
-/// or outputs is a release that only a new start takes, which is told to `rerouted`.
+/// The business process about to be attached to. One that comes back declared
+/// otherwise (another input or output, or a reactor that is idempotent no more) is a release that only a new start takes, which is told to `rerouted`.
 fn attaching(settings: &Settings, on: &On, rerouted: mpsc::UnboundedSender<Report>) -> Attach {
     let attach = Host::attach_any(settings.place.clone(), on.time.clone());
     attach
@@ -216,7 +217,9 @@ async fn ports(settings: &Settings, on: &On, attach: &Attach) -> Result<Ports, R
     let halves = angzarr_coordinator::Coordinator::new(NotYet, NoReads, Trusted);
     let early = Edge::new(Arc::new(halves), Arc::clone(&on.spawn), on.time.clone());
     let early = CommandHandlerCoordinatorServiceServer::new(early);
-    let ordinary = server(settings.listen).add_service(early).bind().await;
+    let ordinary = server(settings.listen).add_service(early);
+    let ordinary = ordinary.add_service(StreamAdminServiceServer::new(Deletes(None)));
+    let ordinary = ordinary.bind().await;
     let management = server(settings.management).bind().await;
     match (ordinary, management) {
         (Ok(ordinary), Ok(management)) => Ok(Ports {
@@ -232,12 +235,37 @@ async fn ports(settings: &Settings, on: &On, attach: &Attach) -> Result<Ports, R
     }
 }
 
+/// `builder` with the start time that `settings` give the component of `descriptor`, if
+/// any: a policy's or a reactor's.
+///
+/// # Errors
+///
+/// It is given to another.
+fn handling_from(
+    builder: AppBuilder<Arc<PostgresStore>>,
+    settings: &Settings,
+    descriptor: &ComponentDescriptor,
+) -> Result<AppBuilder<Arc<PostgresStore>>, Report> {
+    let Some(from) = settings.handle_from else {
+        return Ok(builder);
+    };
+    let component = descriptor.name.clone();
+    match &descriptor.kind {
+        Some(Kind::Policy(_) | Kind::Reactor(_)) => {
+            Ok(builder.component_handles_from(component, from))
+        }
+        Some(Kind::Projector(_)) => Err(report(AppError::ProjectorHandlesAll { component })),
+        _ => Err(report(AppError::AggregateHandlesNone { component })),
+    }
+}
+
 /// The aggregates whose events the component handles; none for an aggregate, which
 /// handles its own commands alone.
 fn inputs(descriptor: &ComponentDescriptor) -> Option<&[String]> {
     match descriptor.kind.as_ref()? {
         Kind::Policy(policy) => Some(&policy.input_aggregates),
         Kind::Projector(projector) => Some(&projector.input_aggregates),
+        Kind::Reactor(reactor) => Some(&reactor.input_aggregates),
         _ => None,
     }
 }
@@ -265,17 +293,20 @@ async fn started(
         opened.sends(telemetry, &name);
     }
     if let Some(inputs) = inputs {
-        let elsewhere = Elsewhere::at(settings.addresses.clone(), on.time.clone());
+        let addresses = settings.addresses.clone();
+        let at = move |aggregate: &str| addresses.of(aggregate);
+        let elsewhere = Elsewhere::at(at, on.time.clone());
         for aggregate in inputs {
             let remote = registry.remote(aggregate, elsewhere.remote(aggregate));
             remote.map_err(report)?;
         }
-        registry.others(Remote::new(elsewhere)).map_err(report)?;
+        registry.others(elsewhere.others()).map_err(report)?;
     }
     let builder = App::builder(store, registry, on.time.clone())
         .host(host)
         .spawn_on(Arc::clone(&on.spawn))
         .logic_within(settings.logic_within);
+    let builder = handling_from(builder, settings, &descriptor)?;
     let builder = match &opened.sending {
         Some(sending) => builder.metrics(sending.metrics()).traces(sending.traces()),
         None => builder,
@@ -309,7 +340,10 @@ fn served(ports: &Ports, app: &Coordinator, on: &On) -> Result<(), Report> {
     let commands = ServedApp::new(Arc::clone(app));
     let (spawn, time) = (Arc::clone(&on.spawn), on.time.clone());
     let edge = edge(commands, reads, Trusted, spawn, time);
-    let ordinary = ports.ordinary.serves(|server| serve(server, edge));
+    let ordinary = ports.ordinary.serves(|server| {
+        let deletes = Deletes(Some(Arc::clone(app)));
+        serve(server, edge).add_service(StreamAdminServiceServer::new(deletes))
+    });
     ordinary.map_err(report)?;
     let management = ports.management.serves(|server| serve_admin(server, app));
     management.map_err(report)

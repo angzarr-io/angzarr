@@ -8,9 +8,9 @@ TOP := justfile_directory()
 engine := env("CONTAINER_ENGINE", "podman")
 
 # The example shop's programs, each a target `shop-<program>` of
-# deploy/Containerfile; its other target is `coordinator`. An upcaster's is named
-# after its component's.
-shop := "agg-order agg-order-upcaster agg-stock policy-order-stock projector-stock-reservations"
+# deploy/Containerfile; its other target is `coordinator`, built twice. An
+# upcaster's is named after its component's.
+shop := "agg-order agg-order-upcaster agg-stock policy-order-stock projector-stock-reservations reactor-order-receipt"
 
 default:
     @just --list deploy
@@ -25,7 +25,7 @@ tag:
 
 # CARGO_BUILD_JOBS is the caller's; another number of jobs builds all again. A tree
 # whose Cargo.lock names a local checkout is refused: no image can hold that.
-# Build the images: ghcr.io/angzarr-io/angzarr-coordinator, and the example shop's, angzarr-shop-<component>.
+# Build the images: ghcr.io/angzarr-io/angzarr-coordinator; angzarr-coordinator-purge, which deletes streams for good; and the example shop's, angzarr-shop-<component>.
 [no-exit-message]
 images:
     #!/usr/bin/env bash
@@ -36,14 +36,17 @@ images:
         exit 1
     fi
     tag=$(just deploy::tag)
-    for target in coordinator {{prepend("shop-", shop)}}; do
-        just _run "deploy-image-$target" "{{engine}}, $tag" cargo \
+    for name in coordinator coordinator-purge {{prepend("shop-", shop)}}; do
+        target=${name%-purge} features=()
+        [ "$name" = "$target" ] || features=(--build-arg COORDINATOR_FEATURES=purge)
+        just _run "deploy-image-$name" "{{engine}}, $tag" cargo \
             '{{engine}}' build --file deploy/Containerfile --target "$target" \
             ${CARGO_BUILD_JOBS:+--build-arg "CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS"} \
+            ${features[@]+"${features[@]}"} \
             --label "org.opencontainers.image.version=$tag" \
             --label "org.opencontainers.image.revision=$(git rev-parse HEAD)" \
             --label org.opencontainers.image.source=https://github.com/angzarr-io/angzarr \
-            --tag "ghcr.io/angzarr-io/angzarr-$target:$tag" .
+            --tag "ghcr.io/angzarr-io/angzarr-$name:$tag" .
     done
 
 # Run each image as its pod does, and ask it over its socket what it is.
@@ -78,7 +81,7 @@ load: images
     cd '{{TOP}}'
     tag=$(just deploy::tag)
     images=()
-    for target in coordinator {{prepend("shop-", shop)}}; do images+=("ghcr.io/angzarr-io/angzarr-$target:$tag"); done
+    for name in coordinator coordinator-purge {{prepend("shop-", shop)}}; do images+=("ghcr.io/angzarr-io/angzarr-$name:$tag"); done
     exec just _run deploy-load "{{engine}}, $tag" cargo scripts/deploy-cluster.sh '{{engine}}' load "${images[@]}"
 
 # deploy/cluster/servers/*.yaml, from their plain images, nothing kept. For tests alone.
