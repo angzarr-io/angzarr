@@ -176,7 +176,7 @@
 //!
 //! The host's client makes its connection again by itself, and says nothing louder than
 //! an event to the host's callback. A [`ConnectionWatch`] there tells the host's measures
-//! whether the connection stands and how often it was lost, and alerts while it is away.
+//! whether the connection stands and how often it was lost, and alerts once it stays away.
 //!
 //! # Dependencies
 //!
