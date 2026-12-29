@@ -9,6 +9,7 @@ components:
   projector-order-list:
     image: registry.example/order-list:2
     replicas: 3
+    restartHung: false
     storeSecret: order-list
     env:
       - name: LIST_URL

@@ -58,12 +58,23 @@ impl Program {
 
     /// Told to stop, as Kubernetes does: how it ended.
     pub async fn terminated(mut self) -> ExitStatus {
+        self.signalled(libc::SIGTERM);
+        self.ended().await
+    }
+
+    /// Held by the system where it stands, or, not `held`, going on: it answers nothing
+    /// and its connections stay open, as those of a program that hangs.
+    #[cfg(feature = "server")]
+    pub fn hangs(&self, held: bool) {
+        self.signalled(if held { libc::SIGSTOP } else { libc::SIGCONT });
+    }
+
+    fn signalled(&self, signal: libc::c_int) {
         let id = i32::try_from(self.id()).expect("a process's id");
         // SAFETY: a signal to a child of this process that is not waited for yet, so
         // its id is still its own.
-        let sent = unsafe { libc::kill(id, libc::SIGTERM) };
-        assert_eq!(sent, 0, "told to stop");
-        self.ended().await
+        let sent = unsafe { libc::kill(id, signal) };
+        assert_eq!(sent, 0, "signalled");
     }
 
     /// Whether it has not ended yet.

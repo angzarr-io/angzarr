@@ -151,6 +151,10 @@ chart, deletes for good. With it, **whoever reaches either port can remove histo
 aggregate commands can purge its streams too. `deploy/chart/values.yaml` says how a
 NetworkPolicy closes the ports.
 
+**A program that hangs is restarted**, by Kubernetes, which hears it from the program's
+coordinator. Before you hold one with a debugger, set `restartHung: false` for its component
+(`deploy/chart/values.yaml`).
+
 **What was deleted is still on Postgres' disk.** No reader finds it, but its bytes stay in
 the files of the tables, in the write-ahead log, in the log's archive and in backups. A
 plain `VACUUM` may leave some of them. To be rid of them, run this on the component's

@@ -44,3 +44,23 @@ capabilities:
       name: {{ .is.storeSecret | default (printf "%s-store" .component) }}
       key: url
 {{- end }}
+
+{{/* What has Kubernetes restart a program that hangs, unless its component says not to:
+(dict "is" its entry "service" the name that the coordinator answers for it). */}}
+{{- define "angzarr.hangs" -}}
+{{- if not (and (hasKey .is "restartHung") (not .is.restartHung)) -}}
+# The coordinator's port, which all containers of the pod share, and its answer: it asks
+# the program, which listens on a socket. One that the coordinator has lost sight of, for
+# it still starts or has ended, does not hang.
+livenessProbe:
+  grpc:
+    port: 50052
+    service: {{ .service }}
+  periodSeconds: 10
+  failureThreshold: 3
+  timeoutSeconds: 2
+  # Not the pod's time: one that hangs has nothing to finish, and its stop hook would
+  # wait all that time for a drain that does not come.
+  terminationGracePeriodSeconds: 1
+{{- end }}
+{{- end }}

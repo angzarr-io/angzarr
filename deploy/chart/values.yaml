@@ -13,6 +13,7 @@
 #       - name: LIST_URL
 #         valueFrom: {secretKeyRef: {name: order-list, key: list}}
 #     resources: {}                  # of your program; as `resources` below unless said
+#     restartHung: true              # unless said; false while you debug it, see below
 #   agg-stock:
 #     image: registry.example/shop-agg-stock:2.0.0
 #     # A program that brings the component's old events to their present form, beside it:
@@ -40,6 +41,20 @@
 # the copy that it reached has recorded, and nothing says that something is missing.
 # Keep one copy of an aggregate that has subscribers, or have them read as well.
 # Policies, projectors and reactors miss nothing: they hear by the broker.
+#
+# A program that hangs, or its upcaster, is restarted: its coordinator asks each every 5 s
+# whether it is alive, by gRPC's health service, and gives one that fails three times in a
+# row no work; Kubernetes, which asks the coordinator, restarts it after another half
+# minute. A command that takes minutes is no hang, so long as the program answers beside
+# it: one written with angzarr-component-serve does, on tokio's runtime of several threads.
+# A debugger that holds the program holds its answer too. So for the time of your work set
+# `restartHung: false` for the component (`--set components.agg-order.restartHung=false`),
+# or it is restarted under your hands. The pod is still not ready while the program is
+# held, and gets its work once you let it go on.
+#
+# The price: Kubernetes hears of the program from its coordinator alone. Is that gone for
+# half a minute, as one that cannot start is, the program is restarted too, which had no
+# work without it.
 #
 # Not served yet: an ingester, an aggregate with an upcaster, and the scheduler.
 components: {}

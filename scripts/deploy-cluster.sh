@@ -11,6 +11,8 @@
 #   scripts/deploy-cluster.sh <engine> kill <component> [pod] [container]
 #                                                         the shop's: SIGKILL to its pods, or to the one,
 #                                                         or to that container of them; "" is every pod
+#   scripts/deploy-cluster.sh <engine> hang <component> [pod] [container]
+#                                                         the same with SIGSTOP: they stand still
 set -euo pipefail
 cd "$(dirname "$0")/.."
 engine=$1 command=$2
@@ -27,7 +29,7 @@ export KUBECONFIG=$state/kubeconfig
 on=$(cat "$state/engine" 2> /dev/null || true)
 case "$command" in
     down) engine=${on:-$engine} ;;
-    load | run | at | kill)
+    load | run | at | kill | hang)
         [ -n "$on" ] || { echo "No cluster of this worktree is up: run 'just deploy::up'." >&2; exit 1; }
         [ "$on" = "$engine" ] || { echo "The cluster is on $on, and this was asked with $engine: set CONTAINER_ENGINE=$on." >&2; exit 1; }
         ;;
@@ -77,7 +79,9 @@ case "$command" in
         ;;
     run) exec "$@" ;;
     at) "$engine" port "$name-control-plane" "$1/tcp" ;;
-    kill)
+    kill | hang)
+        signal=KILL
+        [ "$command" = kill ] || signal=STOP
         # From the node: Kubernetes itself has a program told first, by SIGTERM.
         "$engine" exec "$name-control-plane" sh -euc '
             for pod in $(crictl pods --quiet --state ready --namespace shop --label "app.kubernetes.io/name=$1" ${2:+--name "^$2\$"}); do
@@ -85,10 +89,10 @@ case "$command" in
                     pids="${pids:-} $(crictl inspect --output go-template --template "{{.info.pid}}" "$container")"
                 done
             done
-            kill -KILL $pids' kill "$@"
+            kill -"$0" $pids' "$signal" "$@"
         ;;
     *)
-        echo "$command is none of up, load, down, run, at and kill" >&2
+        echo "$command is none of up, load, down, run, at, kill and hang" >&2
         exit 2
         ;;
 esac

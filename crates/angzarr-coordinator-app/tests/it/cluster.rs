@@ -63,15 +63,20 @@ fn killed(app: &str) {
 /// The same, `of` a component, or of one pod of it, named after it, or of one container,
 /// named after that; of all its pods where the pod's name is empty.
 fn kill(of: &[&str]) {
+    on_the_node("kill", of);
+}
+
+/// `command` of the cluster's script, `kill` or `hang`, done to the programs `of` that.
+fn on_the_node(command: &str, of: &[&str]) {
     let script = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../../scripts/deploy-cluster.sh"
     );
-    let killed = Command::new(script)
-        .args([&given("ENGINE"), "kill"])
+    let done = Command::new(script)
+        .args([&given("ENGINE"), command])
         .args(of)
         .status();
-    assert!(killed.expect("the script runs").success(), "{of:?}");
+    assert!(done.expect("the script runs").success(), "{command} {of:?}");
 }
 
 /// How often the containers of `app` were started again.
@@ -309,6 +314,7 @@ async fn the_shop_runs_in_kubernetes() {
     a_reactor_killed_as_it_acts_repeats_none(&mut cluster).await;
     a_stock_is_deleted_by_the_coordinator_that_can(&mut cluster).await;
     a_pod_whose_upcaster_was_killed_is_ready_once_it_is_back(&mut cluster).await;
+    a_program_that_hangs_is_restarted(&mut cluster).await;
 }
 
 /// Why (ruling 755): the shop as it is installed removes nothing, whoever asks. Once its
@@ -717,6 +723,52 @@ async fn a_pod_whose_upcaster_was_killed_is_ready_once_it_is_back(cluster: &mut 
             "the orders' upcaster killed, the {kills}. time: the pod was not ready for {unready}s \
              though its coordinator was, then ready by itself; an order given meanwhile was \
              accepted, and one of an old form read"
+        ),
+    );
+}
+
+/// How often `container` of the order's pod was started again.
+fn restarts_of(container: &str) -> u32 {
+    let list = match container {
+        "component" => "containerStatuses",
+        _ => "initContainerStatuses",
+    };
+    let what =
+        format!("jsonpath={{.items[*].status.{list}[?(@.name==\"{container}\")].restartCount}}");
+    let of = "app.kubernetes.io/name=agg-order";
+    let read = kubectl("shop", &["get", "pods", "--selector", of, "-o", &what]);
+    read.trim().parse().expect("a count of one pod")
+}
+
+/// Why (C-2561): a program that hangs keeps its connection, so Kubernetes, which sees only
+/// that it runs, would leave it so for ever. It restarts the one that hangs, soon, and
+/// neither the coordinator nor the other program.
+// @spec C-2560, C-2561, C-2563
+async fn a_program_that_hangs_is_restarted(cluster: &mut Cluster) {
+    cluster.callers.receives("bench", 1000).await;
+    let all = || ["component", "upcaster", "coordinator"].map(restarts_of);
+    let mut took = Vec::new();
+    for (n, hung) in [(70, 0), (71, 1)] {
+        let before = all();
+        on_the_node("hang", &["agg-order", "", ["component", "upcaster"][hung]]);
+        let began = Instant::now();
+        let again =
+            async || (restarts_of(["component", "upcaster"][hung]) > before[hung]).then_some(());
+        until("the program that hangs is started anew", again).await;
+        took.push(began.elapsed().as_secs());
+        until("the pod is ready", async || readiness().0.then_some(())).await;
+        cluster.callers.orders(n, "bench", n).await;
+        let mut wanted = before;
+        wanted[hung] += 1;
+        assert_eq!(all(), wanted, "it alone");
+    }
+    cluster.reserved("bench", &[70, 71]).await;
+    cluster.no_dead_letter().await;
+    cluster.shown(
+        11,
+        &format!(
+            "the orders' program held still, then its upcaster: Kubernetes started each anew, \
+             and nothing beside it, after {took:?}s, and the orders that followed were reserved"
         ),
     );
 }

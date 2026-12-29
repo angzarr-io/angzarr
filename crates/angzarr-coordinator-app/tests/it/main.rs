@@ -1,7 +1,7 @@
 //! The program itself, run as an operator runs it: `alone`, with nothing around it, and
 //! `shop`, the example shop with a coordinator beside each of its programs, over
 //! real brokers and a real database (`just test-coordinator`, feature `server`);
-//! `held`, the shop with a test for its projector; `receipts`, its reactor, in several
+//! `held`, the shop with a test for its projector; `hung`, a program that hangs; `receipts`, its reactor, in several
 //! copies too; `released`, what a caller sees as its old pod ends; `deletes`, its streams removed, or not; `upcaster`, the order and the
 //! policy with a second program beside each, which knows old events; `telemetry`, what it sends to a
 //! collector; and `cluster`, that shop's pods in
@@ -16,6 +16,8 @@ mod cluster;
 mod deletes;
 #[cfg(feature = "server")]
 mod held;
+#[cfg(feature = "server")]
+mod hung;
 mod ports;
 mod program;
 #[cfg(feature = "server")]

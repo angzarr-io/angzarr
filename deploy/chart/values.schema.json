@@ -21,6 +21,7 @@
           },
           "env": { "type": "array", "items": { "type": "object", "required": ["name"] } },
           "resources": { "type": "object" },
+          "restartHung": { "type": "boolean" },
           "upcaster": {
             "type": "object",
             "additionalProperties": false,
