@@ -520,13 +520,13 @@ fn kind_name(kind: Kind) -> &'static str {
 }
 
 /// The kind a component of the protos is listed as in a host config: none for
-/// a reactor, which a host config has no kind for.
+/// a reactor and an ingester, which a host config has no kind for.
 fn config_kind(kind: ComponentKind) -> Option<Kind> {
     match kind {
         ComponentKind::Aggregate => Some(Kind::Aggregate),
         ComponentKind::Policy => Some(Kind::Policy),
         ComponentKind::Projector => Some(Kind::Projector),
-        ComponentKind::Reactor => None,
+        ComponentKind::Reactor | ComponentKind::Ingester => None,
     }
 }
 
@@ -738,7 +738,7 @@ fn pair(key: &str, value: Value) -> (String, Value) {
 /// The entries a seed makes for `components`, in the config's order: every
 /// aggregate (Rust, or a Python child for an aggregate the seed names); every
 /// policy both of whose aggregates are among them; every projector, each in
-/// Rust; no reactor, which the config has no word for; then each name the seed gives
+/// Rust; no reactor and no ingester, which the config has no word for; then each name the seed gives
 /// that is none of them, and each exposure naming nothing listed, for the lint to name.
 fn seeded_entries(components: &[Component], seed: &AppSeed) -> Vec<Entry> {
     let runs = application(components);
@@ -935,7 +935,9 @@ fn main_rs(seed: &AppSeed, components: &[Component], config: Option<&HostConfig>
     modules.sort_unstable();
     modules.dedup();
     let modules: String = modules.iter().map(|m| format!("pub mod {m};\n")).collect();
-    let given = served.iter().map(|c| {
+    // An ingester has its file, and no program here runs it.
+    let run = served.iter().filter(|c| c.kind != ComponentKind::Ingester);
+    let given = run.map(|c| {
         let field = snake(&c.name);
         // As the scaffold wrote it: without a state it is a unit.
         let made = c.state.as_ref().map_or("", |_| "::default()");

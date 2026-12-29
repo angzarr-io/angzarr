@@ -88,7 +88,8 @@ pub enum MarkupError {
     /// A message carrying both `(command)` and `(fact)` (C-0865).
     CommandAndFact { message: String },
     /// An entry of a policy's or a reactor's Sends that is no command or fact
-    /// of an aggregate, no fact that any may take and no delete (C-1043).
+    /// of an aggregate, no fact that any may take and no delete (C-1043); or of an
+    /// ingester's, that is no fact (C-1301).
     SendsNotInput { component: String, sends: String },
     /// An event's CommutesWith naming no event of the same aggregate
     /// (C-1049).

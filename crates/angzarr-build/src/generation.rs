@@ -564,7 +564,9 @@ impl Layout {
                 return Err(BuildError::NotDeclared { name: name.clone() });
             }
         }
-        let wired = |c: &ComponentName| [NameKind::Policy, NameKind::Reactor].contains(&c.kind);
+        let wired = |c: &ComponentName| {
+            [NameKind::Policy, NameKind::Reactor, NameKind::Ingester].contains(&c.kind)
+        };
         let wiring = !components.is_empty() && components.iter().all(wired);
         let mut layers = Vec::new();
         if app.domain.is_none() && !generation.wire_only {

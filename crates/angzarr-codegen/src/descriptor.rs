@@ -15,7 +15,7 @@
 use angzarr_proto::v1::component_descriptor::Kind;
 use angzarr_proto::v1::{
     AggregateDescriptor, CommandDescriptor, ComponentDescriptor, EventDescriptor, FactDescriptor,
-    PolicyDescriptor, ProjectorDescriptor, ReactorDescriptor, StateDescriptor,
+    IngesterDescriptor, PolicyDescriptor, ProjectorDescriptor, ReactorDescriptor, StateDescriptor,
 };
 use prost_reflect::prost::Message;
 use quote::quote;
@@ -88,6 +88,9 @@ fn encode(component: &Component, rules_version: &str) -> Vec<u8> {
         }),
         ComponentKind::Projector => Kind::Projector(ProjectorDescriptor {
             input_aggregates: component.sources.clone(),
+        }),
+        ComponentKind::Ingester => Kind::Ingester(IngesterDescriptor {
+            sends: component.sends.clone(),
         }),
         ComponentKind::Reactor => Kind::Reactor(ReactorDescriptor {
             input_aggregates: component.sources.clone(),

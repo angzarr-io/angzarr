@@ -7,7 +7,7 @@ prefix: PLATFORM
 ## Purpose
 How an application is put together, started and stopped; how business logic is reached; what carries messages; how recorded events are read; and what a process tells its supervisor.
 
-It does **not** decide order, retry or what follows a failure (the bus). An ingester *(planned)*, which turns an outside feed into facts, is not designed yet. The words stand in the [high-level design](../../high-level-design.md). The rules are in the feature files, as `@PLATFORM-...`, those of health as `@PLATFORM-HEALTH-...`. What `[proposed]`, `[open]`, `[inferred]` and *(planned)* mean stands there too.
+It does **not** decide order, retry or what follows a failure (the bus). An ingester's coordinator, which takes in what an outside feed brings, is *(planned)*. The words stand in the [high-level design](../../high-level-design.md). The rules are in the feature files, as `@PLATFORM-...`, those of health as `@PLATFORM-HEALTH-...`. What `[proposed]`, `[open]`, `[inferred]` and *(planned)* mean stands there too.
 
 ## More words
 | Word | Meaning here |

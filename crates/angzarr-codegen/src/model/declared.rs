@@ -37,6 +37,7 @@ fn words_of(kind: ComponentKind) -> &'static [&'static str] {
         ComponentKind::Aggregate => &[TAKES, KEEPS],
         ComponentKind::Policy | ComponentKind::Reactor => &[FOLLOWS, SENDS],
         ComponentKind::Projector => &[FOLLOWS],
+        ComponentKind::Ingester => &[SENDS],
     }
 }
 
@@ -97,22 +98,13 @@ impl Markup {
             .unwrap_or(ConflictMode::Unspecified)
     }
 
-    /// The marker `message` is; `None` when it marks no component, or an
-    /// ingester in a file that is not generated here. Refused: one with no
-    /// kind (an ingester that is `generated` among them), an ill-formed name, a nested message that is no
-    /// word of its kind, a word naming no message, and a second field in
-    /// Keeps.
-    pub fn marker(
-        &self,
-        message: &MessageDescriptor,
-        generated: bool,
-    ) -> Result<Option<Marker>, MarkupError> {
+    /// The marker `message` is; `None` when it marks no component. Refused: one with
+    /// no kind, an ill-formed name, a nested message that is no word of its kind, a
+    /// word naming no message, and a second field in Keeps.
+    pub fn marker(&self, message: &MessageDescriptor) -> Result<Option<Marker>, MarkupError> {
         let Some(options) = value(message, &self.component) else {
             return Ok(None);
         };
-        if !generated && options.has_field_by_name("ingester") {
-            return Ok(None);
-        }
         let component = || message.full_name().to_string();
         let Some((kind, declaration)) = ComponentKind::declared(&options) else {
             return Err(MarkupError::UnsupportedKind {

@@ -22,7 +22,9 @@ fn dispatch_type(kind: ComponentKind) -> &'static str {
         ComponentKind::Aggregate => "AggregateDispatch",
         ComponentKind::Projector => "ProjectorDispatch",
         ComponentKind::Policy => "PolicyDispatch",
-        ComponentKind::Reactor => unreachable!("no code is generated for a reactor"),
+        ComponentKind::Reactor | ComponentKind::Ingester => {
+            unreachable!("no code is generated for a reactor or an ingester")
+        }
     }
 }
 
@@ -42,7 +44,9 @@ fn dispatch_doc(unit: &Unit, package: &str, logic: &str) -> String {
              ``Refused``, a fact's list of events into the events it records, a fold's \
              next state into the state."
             .to_string(),
-        ComponentKind::Reactor => unreachable!("no code is generated for a reactor"),
+        ComponentKind::Reactor | ComponentKind::Ingester => {
+            unreachable!("no code is generated for a reactor or an ingester")
+        }
         ComponentKind::Policy => format!(
             "and converts what it returns back: each output, with its destination \
              root, into a command or a fact, in the arm its destination declares (a \
@@ -165,7 +169,9 @@ pub(super) fn dispatch(app: &PythonApp, unit: &Unit) -> String {
         ComponentKind::Aggregate => aggregate_dispatch(unit, &new),
         ComponentKind::Projector => projector_dispatch(unit, &new),
         ComponentKind::Policy => policy_dispatch(unit, &new),
-        ComponentKind::Reactor => unreachable!("no code is generated for a reactor"),
+        ComponentKind::Reactor | ComponentKind::Ingester => {
+            unreachable!("no code is generated for a reactor or an ingester")
+        }
     });
     out.push_str("    return dispatch\n");
     out

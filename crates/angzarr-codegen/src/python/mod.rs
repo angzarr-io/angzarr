@@ -235,7 +235,7 @@ fn served_units(
     let pool = model::pool_components(descriptor_set)?;
     let components: Vec<Component> = model::components(descriptor_set, files)?
         .into_iter()
-        .filter(|c| c.kind != ComponentKind::Reactor)
+        .filter(|c| ![ComponentKind::Reactor, ComponentKind::Ingester].contains(&c.kind))
         .filter(|c| c.aggregate == app.aggregate || c.component_name == app.aggregate)
         .collect();
     if components.is_empty() {
@@ -522,7 +522,9 @@ fn served(app: &PythonApp, unit: &Unit) -> String {
         ComponentKind::Aggregate => format!("the {} aggregate", app.aggregate),
         ComponentKind::Projector => format!("the {} projector", unit.name),
         ComponentKind::Policy => format!("the {} policy", unit.name),
-        ComponentKind::Reactor => unreachable!("no code is generated for a reactor"),
+        ComponentKind::Reactor | ComponentKind::Ingester => {
+            unreachable!("no code is generated for a reactor or an ingester")
+        }
     }
 }
 

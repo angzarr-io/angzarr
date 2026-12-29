@@ -56,7 +56,9 @@ fn add(kind: ComponentKind) -> &'static str {
         ComponentKind::Aggregate => "add_aggregate",
         ComponentKind::Projector => "add_projector",
         ComponentKind::Policy => "add_policy",
-        ComponentKind::Reactor => unreachable!("no code is generated for a reactor"),
+        ComponentKind::Reactor | ComponentKind::Ingester => {
+            unreachable!("no code is generated for a reactor or an ingester")
+        }
     }
 }
 

@@ -68,7 +68,7 @@ fn an_undeclared_send_does_not_compile() {
     );
     assert!(
         undeclared.contains(
-            "add `angzarr_build_surface_app::domain::surface::v1::Payout` to the policy's `sends` in its .proto"
+            "add `angzarr_build_surface_app::domain::surface::v1::Payout` to its `sends` in its .proto"
         ),
         "{undeclared}"
     );
@@ -172,6 +172,29 @@ fn an_idempotent_reactor_that_nobody_refuses_compiles_with_its_act_alone() {
     assert_eq!(compile(&reactor("LabelPrinter", &[act])), None);
 }
 
+/// Why (C-1301): what an ingester's proto does not list, its coordinator refuses once it
+/// runs, a record at a time. The compiler says it first; what is listed compiles, so
+/// nothing else is wrong with the rest.
+#[test]
+fn an_ingester_hands_in_only_what_its_proto_lists() {
+    let handing_in = |fact: &str| {
+        compile(&format!(
+            "use angzarr_build_surface_app::domain::surface::v1::*;\n\
+             pub async fn hand_in(feeds: &Feeds<BankFeedSends>, order: OrderRoot) \
+             -> Result<(), IngestError> {{\n    \
+                 Ok(feeds.hand_in({fact}.to(order).id(\"t-1\")).await?)\n\
+             }}\n"
+        ))
+    };
+    assert_eq!(handing_in("RecordPaid { cents: 1 }"), None);
+    let undeclared = handing_in("RecordLabel {}").expect("an undeclared fact is refused");
+    assert!(
+        undeclared.contains("BankFeedSends` does not list")
+            && undeclared.contains("::RecordLabel` to its `sends` in its .proto"),
+        "{undeclared}"
+    );
+}
+
 /// What `angzarr scaffold rust` writes of `protos`, found under `own` with
 /// angzarr's of the spec, its layers at `domain`: each file's name and source.
 fn scaffolded(own: &Path, protos: &[&str], domain: &[(&str, &str)]) -> Vec<(String, String)> {
@@ -208,12 +231,16 @@ fn scaffolded(own: &Path, protos: &[&str], domain: &[(&str, &str)]) -> Vec<(Stri
 /// Why (test 8 of ruling 477): the scaffold is what an author starts from. One
 /// that does not build would have them mend code that they did not write.
 #[test]
-fn a_reactors_scaffold_compiles() {
+fn a_reactors_and_an_ingesters_scaffold_compiles() {
     let protos = Path::new(env!("CARGO_MANIFEST_DIR")).join("proto");
     // One proto of a crate of two packages does not show where its own is.
     let domain = &[("surface.v1", "crate::domain::surface::v1")];
     let files = scaffolded(&protos, &["surface/v1/shipping.proto"], domain);
-    for file in ["default_shipment_booker.rs", "default_label_printer.rs"] {
+    for file in [
+        "default_shipment_booker.rs",
+        "default_label_printer.rs",
+        "default_bank_feed.rs",
+    ] {
         let (_, source) = files.iter().find(|(name, _)| name == file).expect(file);
         let source = source.replace("crate::domain", "angzarr_build_surface_app::domain");
         assert_eq!(compile(&source), None, "{file}");

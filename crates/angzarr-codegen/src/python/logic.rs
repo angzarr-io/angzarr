@@ -68,7 +68,9 @@ fn methods(unit: &Unit) -> Vec<Method> {
         ComponentKind::Aggregate => aggregate_methods(unit),
         ComponentKind::Projector => projector_methods(unit),
         ComponentKind::Policy => policy_methods(unit),
-        ComponentKind::Reactor => unreachable!("no code is generated for a reactor"),
+        ComponentKind::Reactor | ComponentKind::Ingester => {
+            unreachable!("no code is generated for a reactor or an ingester")
+        }
     }
 }
 
@@ -289,7 +291,9 @@ fn duties(unit: &Unit) -> String {
         ComponentKind::Aggregate => "each decision its ``CommandContext`` too, returning its \
              events or one of its typed refusals (or raising ``Bug`` for a defect)."
             .to_string(),
-        ComponentKind::Reactor => unreachable!("no code is generated for a reactor"),
+        ComponentKind::Reactor | ComponentKind::Ingester => {
+            unreachable!("no code is generated for a reactor or an ingester")
+        }
         ComponentKind::Policy => format!(
             "each reaction its event's source root and ``PageContext`` too, \
              returning what it sends, each with its target root: a command, or a \
@@ -312,7 +316,9 @@ pub(super) fn interface(app: &PythonApp, unit: &Unit) -> String {
         ComponentKind::Aggregate => format!("the {} aggregate's logic", app.aggregate),
         ComponentKind::Projector => format!("the {} projector's logic", unit.name),
         ComponentKind::Policy => format!("the {} policy's logic", unit.name),
-        ComponentKind::Reactor => unreachable!("no code is generated for a reactor"),
+        ComponentKind::Reactor | ComponentKind::Ingester => {
+            unreachable!("no code is generated for a reactor or an ingester")
+        }
     };
     let all = methods(unit);
     let doc = wrap(&format!(

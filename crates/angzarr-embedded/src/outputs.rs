@@ -21,15 +21,15 @@ use angzarr_proto::CodedError;
 use super::markup::{pack_message, Bug, Context, DomainMessage, Failed, IntoBug};
 use super::DiagnosticToWire as _;
 
-/// What a policy declares it sends: its generated marker `M` implements
-/// `Sends<C>` for each command or fact its `sends` lists, so a reaction
+/// What a policy, a reactor or an ingester declares it sends: its generated marker `M`
+/// implements `Sends<C>` for each command or fact its `sends` lists, so one
 /// sending anything else does not compile. The marker also sends
 /// [`Unsendable`], so even a policy of one output is held by this bound,
 /// not by type inference.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` does not list `{C}` in its `sends`",
-    label = "not declared in the policy's `sends`",
-    note = "add `{C}` to the policy's `sends` in its .proto"
+    label = "not declared in its `sends`",
+    note = "add `{C}` to its `sends` in its .proto"
 )]
 pub trait Sends<C> {}
 

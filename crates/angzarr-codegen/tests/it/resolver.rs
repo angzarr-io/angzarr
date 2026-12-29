@@ -394,17 +394,13 @@ fn a_second_field_in_keeps_is_refused_whatever_its_type() {
     }
 }
 
-/// An ingester is a kind of the spec's that this generator writes nothing
-/// for: one in a file that is only imported is another generation's affair,
-/// and must not stop this one.
+/// Why: a crate that imports a file with an ingester's marker would generate the
+/// ingester a second time.
 #[test]
-fn an_ingester_in_a_file_not_generated_is_passed_over() {
+fn an_ingester_of_a_file_that_is_only_imported_is_another_generations() {
     let mut p = orders();
     p.message("feed.Rates").component = Some(component("INGESTER", "rates"));
-    assert!(matches!(
-        describe(&p),
-        Err(CodegenError::Markup(MarkupError::UnsupportedKind { component, .. })) if component == "feed.Rates"
-    ));
+    assert_eq!(describe(&p), Ok(2));
     p.elsewhere.insert("feed.markers".to_string());
     assert_eq!(describe(&p), Ok(1));
     assert_eq!(lint(&p), Ok(vec![]));

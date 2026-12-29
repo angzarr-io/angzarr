@@ -51,6 +51,7 @@ pub(crate) enum ComponentKind {
     Policy,
     Projector,
     Reactor,
+    Ingester,
 }
 
 impl ComponentKind {
@@ -63,6 +64,7 @@ impl ComponentKind {
             ComponentKind::Policy => Proto::Policy,
             ComponentKind::Projector => Proto::Projector,
             ComponentKind::Reactor => Proto::Reactor,
+            ComponentKind::Ingester => Proto::Ingester,
         }
         .as_str_name()
     }
@@ -71,11 +73,12 @@ impl ComponentKind {
     /// oneof that is set, with that arm's declaration (decision 14.78);
     /// `None` when no arm is.
     fn declared(options: &DynamicMessage) -> Option<(ComponentKind, DynamicMessage)> {
-        const ARMS: [(&str, ComponentKind); 4] = [
+        const ARMS: [(&str, ComponentKind); 5] = [
             ("aggregate", ComponentKind::Aggregate),
             ("policy", ComponentKind::Policy),
             ("projector", ComponentKind::Projector),
             ("reactor", ComponentKind::Reactor),
+            ("ingester", ComponentKind::Ingester),
         ];
         ARMS.into_iter().find_map(|(arm, kind)| {
             if !options.has_field_by_name(arm) {
@@ -96,6 +99,7 @@ impl ComponentKind {
             ComponentKind::Policy => NameKind::Policy,
             ComponentKind::Projector => NameKind::Projector,
             ComponentKind::Reactor => NameKind::Reactor,
+            ComponentKind::Ingester => NameKind::Ingester,
         }
     }
 }
@@ -243,6 +247,10 @@ impl Component {
                 .chain(own)
                 .collect();
         }
+        if self.kind == ComponentKind::Ingester {
+            let marker = self.marker.full_name().to_string();
+            return vec![(crate::scaffold::DRAIN.to_string(), marker)];
+        }
         let reactor = self.kind == ComponentKind::Reactor;
         let judged = reactor && !self.idempotent;
         let refused = crate::scaffold::refusal_choice(self, components).map(|_| "refused");
@@ -257,29 +265,28 @@ impl Component {
             .collect()
     }
 
-    /// Whether a wiring crate generates it: a policy or a reactor, which may follow
-    /// and send to aggregates of several crates (decision 14.153,
-    /// [`crate::policies`]).
+    /// Whether it sends: a policy, a reactor or an ingester, which a wiring crate
+    /// generates, for they may follow and send to aggregates of several crates
+    /// (decision 14.153, [`crate::policies`]).
     pub fn is_wired(&self) -> bool {
-        matches!(self.kind, ComponentKind::Policy | ComponentKind::Reactor)
+        use ComponentKind::{Ingester, Policy, Reactor};
+        matches!(self.kind, Policy | Reactor | Ingester)
     }
 
-    /// A component an application of `components` runs: a policy or a reactor each of
+    /// A component an application of `components` runs: one that sends each of
     /// whose events an aggregate of them emits, and each of whose `sends` an
     /// aggregate of them takes, but for a delete and a fact that any may take
     /// (its adapter names each source), and any other.
     pub fn is_connected(&self, components: &[Component]) -> bool {
         let owned = |aggregate: &String| owner(components, aggregate).is_some();
-        match self.kind {
-            ComponentKind::Policy | ComponentKind::Reactor => {
-                let sent = crate::common::sent(self, components).count();
-                let unaddressed = self.shared.len() + usize::from(self.deletes());
-                self.elsewhere.is_empty()
-                    && self.sources.iter().all(owned)
-                    && sent + unaddressed == self.sends.len()
-            }
-            _ => true,
+        if !self.is_wired() {
+            return true;
         }
+        let sent = crate::common::sent(self, components).count();
+        let unaddressed = self.shared.len() + usize::from(self.deletes());
+        self.elsewhere.is_empty()
+            && self.sources.iter().all(owned)
+            && sent + unaddressed == self.sends.len()
     }
 }
 
@@ -566,7 +573,7 @@ fn shared_facts(
     let Some(markup) = Markup::of(&pool) else {
         return Ok(Vec::new());
     };
-    let declarations = resolve::read(&markup, &messages, Some(files))?;
+    let declarations = resolve::read(&markup, &messages)?;
     Ok((messages.iter())
         .filter(|m| files.contains(&m.parent_file().name()))
         .filter(|m| declarations.any_may_take(m))
@@ -726,7 +733,7 @@ fn declare(descriptor_set: &[u8], files: Option<&[&str]>) -> Result<Vec<Componen
     let Some(markup) = Markup::of(&pool) else {
         return Ok(Vec::new());
     };
-    let declarations = resolve::read(&markup, &messages, files)?;
+    let declarations = resolve::read(&markup, &messages)?;
     resolve::field_marks(&markup, &generated)?;
     Ok(declarations.components(files)?)
 }

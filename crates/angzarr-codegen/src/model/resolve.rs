@@ -26,13 +26,10 @@ pub(super) struct Declarations<'a> {
 }
 
 /// `messages`, the set's, read whole: every marker, what each aggregate
-/// takes, and which aggregate each event belongs to. `files` are those
-/// generated here, `None` for a reading of the whole set, whose components
-/// are references.
+/// takes, and which aggregate each event belongs to.
 pub(super) fn read<'a>(
     markup: &'a Markup,
     messages: &[MessageDescriptor],
-    files: Option<&[&str]>,
 ) -> Result<Declarations<'a>, MarkupError> {
     let used = used(messages);
     for message in messages {
@@ -45,9 +42,7 @@ pub(super) fn read<'a>(
     }
     let mut markers = Vec::new();
     for message in messages {
-        let file = message.parent_file();
-        let generated = files.is_some_and(|files| files.contains(&file.name()));
-        markers.extend(markup.marker(message, generated)?);
+        markers.extend(markup.marker(message)?);
     }
     one_name_each(&markers)?;
     let inputs = taken(markup, &markers)?;
@@ -266,9 +261,10 @@ impl Declarations<'_> {
 
     /// What `component`'s handler follows, held to section 4: an event at
     /// least, each emitted here or declared in a file outside `files`, and
-    /// one aggregate for a policy or a reactor.
+    /// one aggregate for a policy or a reactor. An aggregate and an ingester follow
+    /// nothing.
     fn follows(&self, component: &mut Component, files: &[&str]) -> Result<(), MarkupError> {
-        if component.kind == ComponentKind::Aggregate {
+        if [ComponentKind::Aggregate, ComponentKind::Ingester].contains(&component.kind) {
             return Ok(());
         }
         let name = || component.marker.full_name().to_string();
@@ -322,16 +318,21 @@ impl Declarations<'_> {
     }
 
     /// Each entry of `component`'s Sends is a command or a fact that an
-    /// aggregate takes, a fact that any may take, or a delete (section 10).
+    /// aggregate takes, a fact that any may take, or a delete (section 10); of an
+    /// ingester's, a fact: nobody would hear that a command was refused.
+    // @spec INGEST-CALL-001
     fn sends(&self, component: &Component) -> Result<(), MarkupError> {
+        let facts_only = component.kind == ComponentKind::Ingester;
         let taken = |sent: &String| {
             (self.markers.iter())
                 .flat_map(|marker| &marker.takes)
-                .any(|input| input.full_name() == sent)
+                .any(|input| {
+                    input.full_name() == sent && (!facts_only || self.markup.is_fact(input))
+                })
         };
+        let deletes = |sent: &String| sent == DELETE_STREAM && !facts_only;
         let shared = |sent: &String| component.shared.iter().any(|m| m.full_name() == sent);
-        match (component.sends.iter())
-            .find(|sent| !(*sent == DELETE_STREAM || shared(sent) || taken(sent)))
+        match (component.sends.iter()).find(|sent| !(deletes(sent) || shared(sent) || taken(sent)))
         {
             Some(sends) => Err(MarkupError::SendsNotInput {
                 component: component.marker.full_name().to_string(),

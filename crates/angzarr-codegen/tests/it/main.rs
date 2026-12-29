@@ -10,6 +10,7 @@ mod domain_shapes;
 mod files_read;
 mod handled;
 mod homonym;
+mod ingesters;
 mod json;
 mod json_runtime;
 mod kernel_impls;

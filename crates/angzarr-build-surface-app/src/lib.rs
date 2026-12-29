@@ -9,10 +9,13 @@ pub use angzarr_embedded;
 
 angzarr_embedded::include_generated!();
 
+/// The bank that the ingester reads: outside, played in memory.
+pub mod bank;
 /// The carrier that the reactors book with: outside, played in memory.
 pub mod carrier;
 pub mod default_alarm_policy;
 pub mod default_balances;
+pub mod default_bank_feed;
 pub mod default_buy_in;
 pub mod default_buy_in_wallet_policy;
 pub mod default_label_printer;

@@ -118,7 +118,9 @@ fn registration(
         Generation::Ordinary => application(&components),
         Generation::PoliciesAlone => components.iter().filter(|c| c.is_wired()).collect(),
     };
-    let kept: Vec<&Component> = generated.into_iter().filter(|c| keep(c)).collect();
+    // An ingester is given to no registry: it runs beside a coordinator of its own.
+    let given = |c: &&Component| c.kind != ComponentKind::Ingester && keep(c);
+    let kept: Vec<&Component> = generated.into_iter().filter(given).collect();
     crate::scaffold::one_component_of_each_name(&kept)?;
     let table = (!kept.is_empty()).then(|| {
         let table = format_ident!("{TABLE}");
@@ -219,6 +221,7 @@ fn one(component: &Component, layer: &str) -> TokenStream {
         ComponentKind::Projector => quote!(projector),
         ComponentKind::Reactor if component.idempotent => quote!(idempotent_reactor),
         ComponentKind::Reactor => quote!(reactor),
+        ComponentKind::Ingester => unreachable!("an ingester is given to no registry"),
     };
     quote! {
         impl<I: #layer::#name> #root::Register for crate::adapters::#name<I> {

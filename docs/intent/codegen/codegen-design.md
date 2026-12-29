@@ -27,6 +27,7 @@ as `@GEN-...`. What `[proposed]`, `[open]`, `[inferred]` and *(planned)* mean st
 | **A component** | its name and its kind; for an aggregate also the message that holds its state, if angzarr is to keep a snapshot of it | the name keeps its position in each stream |
 | **An aggregate** | its commands and facts; which events each may record; which refusals a command may give; what an outdated command meets | its coordinator checks every answer against this |
 | **An event** | only which events it does not conflict with, if any ([conflict detection](../../prior-art.md#conflict-detection)) | its coordinator can then stack commands |
+| **An ingester** | the facts it may hand in; no command, no delete and no event | its coordinator refuses to take in others |
 | **A handler** | the events it follows, and the messages it sends, a delete included, but never a shred; for a reactor, whether it is idempotent | the generated code passes over all other events, and its coordinator refuses to send other messages |
 | **A field** | that it names the message's stream; that it holds a sensitive value *(planned)*; in a fact, that it is part of the id | generated code can then address, and seal, the message |
 
@@ -79,7 +80,7 @@ A message nested more than about 100 deep, which only one of a type that contain
 read back. Such an event is stored, and its stream then takes no command; angzarr does not check it. So write a tree flat, as
 a list whose entries name their parent.
 
-A projector may answer messages to publish, and nobody has to declare what it publishes. An ingester is not designed yet.
+A projector may answer messages to publish, and nobody has to declare what it publishes.
 
 An [upcaster](../../prior-art.md#upcasting) is not declared: only its code knows which old types it takes, and it says so itself when asked. Its author
 registers a function for each old type with the client library, and that function's shape gives exactly one message,
@@ -99,6 +100,13 @@ each further question its kind is asked, such as what follows a refusal. A react
 follows, and for a refusal: its **verdict**, whether the act was already done (Handlers).
 An aggregate has one more for each event it records, which brings the state up to date (a [decider](../../prior-art.md#decider)). It may
 be left empty, but not left out, so an event added later cannot be forgotten.
+
+An ingester has one function, `drain`, which its author fills in: it opens the source, reads it, and hands in each record as
+a fact. It is given its **feeds**, which take only the facts that the declaration names; anything else does not compile. For a
+source that is read by position, a feed says where it stands, and each fact is handed in with the position after it. A source
+that keeps its own, as a webhook's sender does, names no feed. Whatever goes wrong is returned, and `drain` is begun again.
+What takes the facts in is *(planned)*; until then an ingester runs only against `testing::Intake`, the coordinator that an
+author's own tests put in its place. `Components` has no field for an ingester.
 In Rust the interface also has `fold`, which nobody writes: a list of the aggregate's events, as `App::read_stream` answers
 them, folded by those same functions from a fresh state. So who shows or checks a stream folds it as the aggregate does.
 
