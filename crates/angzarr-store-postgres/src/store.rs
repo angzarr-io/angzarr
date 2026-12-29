@@ -703,8 +703,9 @@ impl angzarr_ports::Purge for PostgresStore {
     /// wholly before or wholly after any write to the stream, or not at all.
     ///
     /// No read answers what it removed, but the bytes are the server's to
-    /// overwrite: they stay in its files until a vacuum, in its write-ahead log
-    /// and in every copy made of them until those go.
+    /// overwrite. They stay in its files, some of them after a plain `VACUUM` too,
+    /// until `VACUUM FULL` has written the tables anew; and in its write-ahead log,
+    /// its archive and every backup until those are replaced.
     async fn purge(
         &self,
         stream: StreamRef<'_>,

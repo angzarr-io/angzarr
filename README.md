@@ -150,6 +150,46 @@ chart, deletes for good. With it, **whoever reaches either port can remove histo
 aggregate commands can purge its streams too. `deploy/chart/values.yaml` says how a
 NetworkPolicy closes the ports.
 
+**What was deleted is still on Postgres' disk.** No reader finds it, but its bytes stay in
+the files of the tables, in the write-ahead log, in the log's archive and in backups. A
+plain `VACUUM` may leave some of them. To be rid of them, run this on the component's
+database; it holds the component up while it runs, and needs room for a second copy of
+the tables:
+
+```sql
+VACUUM FULL events, snapshots, dead_letters;
+```
+
+Then wait until the log, its archive and the backups made before have been replaced. The
+broker keeps its messages for its own time. (SQLite overwrites the bytes in its file.)
+
+**What distributed mode does not do yet:**
+
+- *Wait for a handler.* A command with `HandleSync` is refused, since no handler runs in
+  the aggregate's coordinator. Send it without, and read or subscribe to what the handler
+  makes of it.
+- *Serve an ingester, or an aggregate with an upcaster.* The program that serves a
+  component refuses both.
+- *Alarms.* The scheduler cannot run in it.
+- *Tell a subscriber what another copy recorded.* With `replicas` above 1 for an
+  aggregate, one hears only what the copy that it reached has recorded. Keep one copy of
+  an aggregate that has subscribers, or read as well. Handlers miss nothing: they hear by
+  the broker.
+- *Take these settings*, which an application in one program can choose:
+
+  | Setting | Fixed at |
+  |---|---|
+  | how a failed try is repeated | the core's tries and growing pauses |
+  | streams that a handler may stop at before it is suspended | 128 |
+  | putting dead letters back by themselves | off |
+  | a snapshot of an aggregate's state | every 100 events |
+  | calls that an aggregate has under way at once | 256 |
+  | messages in a chain, from the first | 100 hops |
+  | memory for the states of aggregates | none |
+
+  What can be set is in the chart's values, and in the table of
+  `crates/angzarr-coordinator-app/src/settings.rs`.
+
 What an application sets is in `deploy/chart/values.yaml`, with what an upgrade that
 updates the databases interrupts, and what `helm rollback` does not undo.
 

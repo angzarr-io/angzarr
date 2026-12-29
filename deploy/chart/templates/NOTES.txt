@@ -17,6 +17,12 @@ this in a test, or in a closed network only.
 WARNING: this coordinator deletes streams for good (coordinator.purge). Any pod that
 reaches port 50052, or port 50051, where the commands go, can remove history with it.
 The chart's values.yaml says how a NetworkPolicy closes them.
+The bytes of what is deleted stay on Postgres' disk until `VACUUM FULL` has run, and in
+its write-ahead log, archive and backups until those are replaced (values.yaml too).
 {{- else }}
 No stream can be deleted: this coordinator refuses it (coordinator.purge is false).
 {{- end }}
+
+Not there yet: a command cannot wait for a handler (HandleSync is refused), and with more
+than one copy of an aggregate a subscriber hears only what the copy that it reached has
+recorded. The README lists the rest, with the settings that cannot be changed.
