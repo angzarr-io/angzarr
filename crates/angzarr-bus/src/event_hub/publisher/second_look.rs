@@ -10,7 +10,7 @@
 //! through them in the same would send the same events side by side. While the broker is away
 //! nothing is looked for, and what was seen is forgotten: once it is back, whoever waited for it
 //! goes first. Away it is only while it cannot be reached, and a stream here still waits for it:
-//! one that refuses an event is there.
+//! one that is full, or refuses an event, is there, for the queue of one handler may be full alone.
 
 use std::collections::HashMap;
 use std::convert::Infallible;

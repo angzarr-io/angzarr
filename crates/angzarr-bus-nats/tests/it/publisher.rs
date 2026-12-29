@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use angzarr_bus::coded_diagnostic::Diagnostic;
 use angzarr_bus::event_hub::{Publisher, Publishing, StreamKey};
-use angzarr_bus::{Publish, PublishFailure as _};
+use angzarr_bus::{Publish, PublishFailure as _, PublishFault};
 use angzarr_bus_nats::{NatsError, NatsTransport, Settings};
 use angzarr_ports::{EventStore, Hearer, Touched, Write};
 use angzarr_proto::v1::{Cover, EventMeta, EventPage};
@@ -203,7 +203,7 @@ async fn an_outage_keeps_no_instance_and_every_stream_goes_on_after_it() {
     let mut sends = Sends::start(&world);
     world.server_dies().await;
     let away = world.try_publish(&ledger(1), 0..1).await;
-    assert!(away.is_err_and(|why| why.is_away()));
+    assert!(away.is_err_and(|why| why.fault() == PublishFault::Away));
     for root in 1..=60 {
         sends.commit(root, 1).await;
     }
@@ -268,9 +268,12 @@ async fn a_full_stream_refuses_an_event_and_keeps_those_it_has() {
     world.publish(1, 0..2).await;
     let refused = world.try_publish(&ledger(1), 2..3).await;
     assert!(
-        matches!(&refused, Err(NatsError::Publish { sequence: 2, .. })),
+        matches!(&refused, Err(NatsError::Full { sequence: 2, .. })),
         "{refused:?}"
     );
-    assert!(refused.is_err_and(|why| !why.is_away()), "it is there");
+    assert!(
+        refused.is_err_and(|why| why.fault() == PublishFault::Full),
+        "it is there"
+    );
     assert_eq!(held(&world, 2).await, ["01:0", "01:1"]);
 }

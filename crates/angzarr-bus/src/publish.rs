@@ -6,13 +6,26 @@ use angzarr_ports::{MaybeSend, MaybeSync};
 use angzarr_proto::v1::{Cover, EventPage};
 use coded_diagnostic::Diagnostic;
 
+/// What it says of a broker that it did not take an event.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PublishFault {
+    /// It could not be reached, or gave no answer in time: it takes no other event either, for
+    /// now. Whoever publishes waits for that to end.
+    Away,
+    /// It is there, and what the event goes to is full: it takes the event once there is room.
+    /// What goes elsewhere it may take meanwhile. Whoever publishes sends nothing more of the
+    /// stream until then.
+    Full,
+    /// It is there, and will not have this event. Whoever publishes goes on with those after it.
+    Refused,
+}
+
 /// Why a broker did not take an event: its code and args ([`Diagnostic`]), its `source`
-/// chain ([`std::error::Error`]), and which of two things it says.
+/// chain ([`std::error::Error`]), and what that says of the broker.
 pub trait PublishFailure: Diagnostic + std::error::Error + MaybeSend + MaybeSync {
-    /// The broker could not be reached, or gave no answer in time: it takes no other event
-    /// either, for now. If not, the broker is there and did not take this event. Whoever
-    /// publishes waits for the first to end, and goes on with other events after the second.
-    fn is_away(&self) -> bool;
+    /// Said from the broker's own error, for each broker by the table in its adapter's
+    /// documentation.
+    fn fault(&self) -> PublishFault;
 }
 
 /// Puts committed events on the live feed other processes hear of a commit

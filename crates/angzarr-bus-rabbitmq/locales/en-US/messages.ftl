@@ -9,5 +9,5 @@ consume = the queue { $queue } could not be read: { $ext_err_txt }
 lost = the connection that brings the messages of { $queue } is lost: { $ext_err_txt }
 unreached = sequence { $sequence } of a stream of { $aggregate } could not be published, for the server cannot be reached: { $ext_err_txt }
 publish = sequence { $sequence } of a stream of { $aggregate } could not be published: { $ext_err_txt }
-refused = the server refused sequence { $sequence } of a stream of { $aggregate }: a queue that it goes to is full
+full = the server refused sequence { $sequence } of a stream of { $aggregate }: a queue that it goes to is full
 unanswered = the server did not confirm sequence { $sequence } of a stream of { $aggregate } in time

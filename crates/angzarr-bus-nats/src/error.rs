@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use angzarr_bus::PublishFailure;
+use angzarr_bus::{PublishFailure, PublishFault};
 use angzarr_coordinator_base::DiagnosticToWire as _;
 use angzarr_proto::google::rpc::Code;
 use angzarr_proto::CodedError;
@@ -58,7 +58,17 @@ pub enum NatsError {
         /// The client's text.
         ext_err_txt: String,
     },
-    /// The server did not take an event (a stream at its limits refuses new messages).
+    /// The server did not store an event: the stream is at its limits, which refuses new
+    /// messages, or the server or the account is.
+    Full {
+        /// The subject it was published to.
+        subject: String,
+        /// The event's sequence on its stream.
+        sequence: u64,
+        /// The client's text.
+        ext_err_txt: String,
+    },
+    /// The server did not take an event.
     Publish {
         /// The subject it was published to.
         subject: String,
@@ -184,8 +194,12 @@ impl fmt::Display for NatsError {
 impl std::error::Error for NatsError {}
 
 impl PublishFailure for NatsError {
-    fn is_away(&self) -> bool {
-        matches!(self, NatsError::Unreached { .. })
+    fn fault(&self) -> PublishFault {
+        match self {
+            NatsError::Unreached { .. } => PublishFault::Away,
+            NatsError::Full { .. } => PublishFault::Full,
+            _ => PublishFault::Refused,
+        }
     }
 }
 
@@ -198,6 +212,7 @@ impl Diagnostic for NatsError {
             NatsError::Settle { .. } => code!("settle"),
             NatsError::Close { .. } => code!("close"),
             NatsError::Unreached { .. } => code!("unreached"),
+            NatsError::Full { .. } => code!("full"),
             NatsError::Publish { .. } => code!("publish"),
             NatsError::Listen { .. } => code!("listen"),
             NatsError::TooLarge { .. } => code!("too-large"),
@@ -233,6 +248,11 @@ impl Diagnostic for NatsError {
                 ("ext_err_txt", text(ext_err_txt)),
             ],
             NatsError::Unreached {
+                subject,
+                sequence,
+                ext_err_txt,
+            }
+            | NatsError::Full {
                 subject,
                 sequence,
                 ext_err_txt,

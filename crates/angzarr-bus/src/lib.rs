@@ -34,7 +34,7 @@ mod scope;
 mod stop;
 
 pub use lost::Lost;
-pub use publish::{Publish, PublishFailure};
+pub use publish::{Publish, PublishFailure, PublishFault};
 pub use report::{Failed, Fault, Outcome, Report};
 pub(crate) use retry::RetryPolicy;
 pub use scope::Scope;

@@ -20,7 +20,7 @@ pub(crate) type To = (ShortString, ShortString);
 #[derive(Debug)]
 pub(crate) enum Unsent {
     /// A queue that it goes to is full.
-    Refused,
+    Full,
     /// No word of it in time. The server may have it.
     Unanswered,
     /// The connection is gone, by the client's text. The server may have it.
@@ -89,7 +89,7 @@ impl Outlet {
         let sent = channel.basic_publish(exchange, key, options, body, properties);
         match sent.await?.await?.is_ack() {
             true => Ok(()),
-            false => Err(Unsent::Refused),
+            false => Err(Unsent::Full),
         }
     }
 

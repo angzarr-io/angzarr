@@ -53,7 +53,7 @@ fn every_error_has_its_message() {
             sequence: 1,
             ext_err_txt: text(),
         },
-        RabbitError::Refused {
+        RabbitError::Full {
             aggregate: text(),
             sequence: 1,
         },

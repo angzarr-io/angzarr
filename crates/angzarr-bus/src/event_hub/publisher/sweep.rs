@@ -32,7 +32,7 @@ pub(super) struct Sweeper<B, S> {
     publishing: Publishing<B, S>,
     time: Arc<dyn Time>,
     mail: Mutex<Mail>,
-    /// The start, while it waits for the broker to be back.
+    /// The start, while it waits for the broker to be back, or to have room.
     starting: Mutex<Option<Waker>>,
 }
 
@@ -153,12 +153,13 @@ where
         let pages = std::slice::from_ref(page);
         let published = pin!(self.publishing.to.publish(stream.cover(), pages));
         let refused = brought(trace, published).await.err();
-        let is_away = refused.as_ref().is_some_and(PublishFailure::is_away);
-        self.mail().found(stream, is_away);
+        let fault = refused.as_ref().map(PublishFailure::fault);
+        self.mail().found(stream, fault);
         refused.map(|refused| (self.publishing.coded)(&refused))
     }
 
-    /// `events` sent, one after another, whatever becomes of the one before.
+    /// `events` sent, one after another, whatever becomes of the one before, up to one that the
+    /// broker has no room for.
     async fn sent(&self, stream: &StreamKey, events: &[u64], read: &Read) -> Sent {
         let mut sent = Sent::default();
         for event in events {
@@ -181,6 +182,9 @@ where
                 Some(error) => {
                     self.mail().refused(stream, page.as_ref());
                     sent.refused.get_or_insert((*event, error));
+                    if self.mail().is_full(stream) {
+                        break;
+                    }
                 }
             }
         }
@@ -258,7 +262,7 @@ where
                 return Outcome::Parked;
             };
             let how = self.turn(&stream).await;
-            if !self.mail().is_away() {
+            if self.mail().has_use_for_more() {
                 self.starting().take().into_iter().for_each(Waker::wake);
             }
             how
@@ -285,15 +289,16 @@ where
         Box::pin(store.open_streams(&self.name, after, limit))
     }
 
-    /// Once the broker is not away. Each stream that found it away has a turn to come, after
-    /// its pause, so this ends with the first of them that finds it there, or with the last
+    /// Once the broker is not away, nor full for as many streams as a start has in hand. Each
+    /// stream that found it so has a turn to come, after
+    /// its pause, so this ends with the first of them that finds it better, or with the last
     /// that has nothing left. The start has none of them in hand by then.
     fn there(&self) -> BoxFuture<'_, ()> {
         Box::pin(poll_fn(|cx| {
             *self.starting() = Some(cx.waker().clone());
-            match self.mail().is_away() {
-                true => Poll::Pending,
-                false => Poll::Ready(()),
+            match self.mail().has_use_for_more() {
+                true => Poll::Ready(()),
+                false => Poll::Pending,
             }
         }))
     }

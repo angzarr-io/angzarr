@@ -222,7 +222,7 @@ pub use aggregate::{Aggregate, NotSnapshotted, State};
 /// angzarr-bus, the components on tasks and the hub of event handlers this
 /// crate runs on, re-exported so a dependent names the one it is built on.
 pub use angzarr_bus;
-pub use angzarr_bus::PublishFailure;
+pub use angzarr_bus::{PublishFailure, PublishFault};
 pub use angzarr_coordinator_base::{DiagnosticToWire, WireDiagnosticExt};
 /// angzarr-ports, angzarr's shared storage contract, which the kernel runs
 /// on, re-exported. Its en-US catalog, the messages for the store errors

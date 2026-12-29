@@ -16,8 +16,10 @@
 //! - **While the broker is away** a sweep ends after a page of which it took nothing. Nothing is
 //!   given up, and there is no dead letter. A [`Publish`] whose broker is known to be away
 //!   fails at once: one that waits keeps its instance, and every stream behind it.
-//! - **At a start** it sends what the store has for it ([`Opener`]). While the broker is away it
-//!   takes up no more than the 256 streams that it has in hand.
+//! - **While the broker is full** a stream stops at the event that there is no room for, and
+//!   nothing goes past it: it is taken once there is room. Tried again as in an outage.
+//! - **At a start** it sends what the store has for it ([`Opener`]). While the broker is away, or
+//!   full for 256 streams, it takes up no more than it has in hand.
 //! - **Several copies** send without a lock. An event can be sent twice: by two copies, or
 //!   again after a crash between the broker's answer and the removal. Its receivers drop it by
 //!   their positions. What a copy leaves that is gone for good, another takes up

@@ -2297,8 +2297,8 @@ impl std::error::Error for BrokerDown {
 }
 
 impl angzarr_bus::PublishFailure for BrokerDown {
-    fn is_away(&self) -> bool {
-        true
+    fn fault(&self) -> angzarr_bus::PublishFault {
+        angzarr_bus::PublishFault::Away
     }
 }
 

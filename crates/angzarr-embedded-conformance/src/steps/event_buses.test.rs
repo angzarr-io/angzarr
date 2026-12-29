@@ -49,9 +49,10 @@ impl Publishes for Unwilling {
         }
         self.refused.fetch_add(1, Ordering::SeqCst);
         Box::pin(async {
-            let refused = RabbitError::Refused {
+            let refused = RabbitError::Publish {
                 aggregate: stream.aggregate.clone(),
                 sequence: self.not,
+                ext_err_txt: "not this one".to_string(),
             };
             Err(Box::new(refused) as Box<dyn PublishFailure>)
         })

@@ -361,10 +361,12 @@ any others, a reactor's verdict first.
 **Sending to a broker**. An event that the broker did not take stops none after it. Its entry stays, and it is sent again: after a pause while the program runs, at once when the stream has a new event, else at the next
 start or by another copy. A handler that was brought event 6 before 5 finds the gap, reads 5 from the source, and passes over 5 when that comes. So each handler has the order, though the broker may not. While the broker is
 away, a sweep ends after 64 events of which it took none `[proposed]`, a new event lengthens no pause, and a start takes up no more than the 256 streams that it has in hand. After a pause the store is asked again what waits, so nothing is sent that another copy has deleted or sent meanwhile.
+While the broker is full, that is while it is there and has no room for an event, the stream stops at that event and nothing goes past it; it is tried again as in an outage. The queue of one handler may be full alone, so other streams go on, and
+a start stops only once 256 streams wait for room `[proposed]`. The adapter's error says which it is: away, full, or a refusal of this one event.
 
 **What a copy left that is gone for good**, on a stream with no further event, another copy sends. Every 10 seconds each copy looks which streams have
 something waiting for the broker, 256 of them at a time `[proposed]`: twice at the same, then on to the next, and behind the last it begins anew. It takes up those whose lowest waiting event is the one it saw at the look before, in an order drawn by chance. It leaves alone what it is sending or waits to send
-again itself, and what another copy makes progress on. While the broker is away, that is while it cannot be reached, it forgets what it saw. A broker that refuses an event is there.
+again itself, and what another copy makes progress on. While the broker is away, that is while it cannot be reached, it forgets what it saw. A broker that is full or refuses an event is there: the look goes on, so while a broker is full for all, each copy comes to hold more of the streams that wait, 256 with every second look `[proposed]`.
 
 **An event may be sent twice**: if the program ends after the broker took it and before the entry is gone, or if two copies send what waits on one stream at the same moment. Each handler passes over the second by its position.
 [NATS](../../prior-art.md#nats) drops a repeat itself within its window; RabbitMQ does not. A broker that is new to a store is sent only what is recorded from then on; handlers read what is older from the source.

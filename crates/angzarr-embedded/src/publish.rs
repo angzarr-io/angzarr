@@ -26,7 +26,7 @@ use std::borrow::Cow;
 use std::sync::{Arc, Mutex};
 
 use angzarr_bus::event_hub::{self, AnyFeed, Publisher, StreamKey};
-use angzarr_bus::{Publish, PublishFailure, StopHandle};
+use angzarr_bus::{Publish, PublishFailure, PublishFault, StopHandle};
 use angzarr_ports::trace::{brought, taken};
 use angzarr_ports::{BoxFuture, EventStore, MaybeSend, MaybeSync, Spawn, Time, Touched};
 use angzarr_router::error::{Code, CodedError};
@@ -91,7 +91,7 @@ impl Outlet {
 #[derive(Debug)]
 struct Untaken {
     why: Report,
-    is_away: bool,
+    fault: PublishFault,
 }
 
 impl std::fmt::Display for Untaken {
@@ -113,8 +113,8 @@ impl Diagnostic for Untaken {
 }
 
 impl PublishFailure for Untaken {
-    fn is_away(&self) -> bool {
-        self.is_away
+    fn fault(&self) -> PublishFault {
+        self.fault
     }
 }
 
@@ -135,7 +135,7 @@ impl Publish for Outlet {
             metrics.publish_failed(&stream.aggregate, failure.code());
             Untaken {
                 why: Report::of(&*failure),
-                is_away: failure.is_away(),
+                fault: failure.fault(),
             }
         })
     }

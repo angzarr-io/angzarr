@@ -14,7 +14,9 @@ use angzarr_ports::{tombstone, Touched, WAITING_PAGE};
 use angzarr_proto::v1::EventPage;
 use angzarr_proto::CodedError;
 
+use crate::event_hub::opening::STREAMS;
 use crate::event_hub::StreamKey;
+use crate::PublishFault;
 
 /// The bytes of events ([`EventPage::size`]) that are kept, of all streams together. One that
 /// comes past it is read from the store in its turn.
@@ -112,6 +114,9 @@ pub(super) struct Mail {
     /// whoever takes it up gives it. That turn tries the broker, or takes the stream out of
     /// here ([`Mail::end`]). So whoever waits for the broker to be there is told in the end.
     away: HashSet<StreamKey>,
+    /// Those whose next event the broker had no room for as it was last to have it. Each has its
+    /// next sweep after the pause.
+    full: HashSet<StreamKey>,
 }
 
 impl Mail {
@@ -243,13 +248,23 @@ impl Mail {
         self.waits(stream).lacks |= !kept;
     }
 
-    /// The broker was to have an event of `stream`: whether it could not be reached. One that
-    /// it refuses says that it is there.
-    pub(super) fn found(&mut self, stream: &StreamKey, is_away: bool) {
-        match is_away {
-            true => drop(self.away.insert(stream.clone())),
-            false => self.away.clear(),
+    /// The broker was to have an event of `stream`, and did not take it for `fault`; none, it
+    /// did. One that is full or refuses the event is there.
+    pub(super) fn found(&mut self, stream: &StreamKey, fault: Option<PublishFault>) {
+        self.full.remove(stream);
+        match fault {
+            Some(PublishFault::Away) => drop(self.away.insert(stream.clone())),
+            Some(PublishFault::Full) => {
+                self.away.clear();
+                self.full.insert(stream.clone());
+            }
+            Some(PublishFault::Refused) | None => self.away.clear(),
         }
+    }
+
+    /// Whether the broker had no room for the next event of `stream`.
+    pub(super) fn is_full(&self, stream: &StreamKey) -> bool {
+        self.full.contains(stream)
     }
 
     /// The entries of `taken` are gone.
@@ -265,12 +280,14 @@ impl Mail {
     pub(super) fn end(&mut self, stream: &StreamKey, page: &Page, sent: Sent) -> Left {
         if !sent.tried {
             self.away.remove(stream);
+            self.full.remove(stream);
         }
         let nothing = sent.taken.is_empty() && self.away.contains(stream);
+        let ends = nothing || self.is_full(stream);
         let waits = self.waits(stream);
         waits.refused = waits.refused.take().or(sent.refused);
         match page.events.last() {
-            Some(last) if page.is_full() && !nothing => {
+            Some(last) if page.is_full() && !ends => {
                 waits.at = last + 1;
                 return Left::More;
             }
@@ -323,6 +340,13 @@ impl Mail {
     /// Whether the broker is away, as far as anybody knows here.
     pub(super) fn is_away(&self) -> bool {
         !self.away.is_empty()
+    }
+
+    /// Whether there is a use in more streams: the broker is not away, and fewer of them than a
+    /// start has in hand wait for room there. So those of one handler whose queue is full hold no
+    /// start up, unless they are that many.
+    pub(super) fn has_use_for_more(&self) -> bool {
+        !self.is_away() && self.full.len() < STREAMS
     }
 
     fn waits(&mut self, stream: &StreamKey) -> &mut Waits {

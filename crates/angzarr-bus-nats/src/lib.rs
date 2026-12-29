@@ -125,8 +125,7 @@
 //!   repeats by its position anyway;
 //! - retention that refuses a new publish rather than discarding what a
 //!   consumer has not taken (`discard: new`): a full stream fails the
-//!   publish, and loses nothing committed, which a handler reads
-//!   from the store when a later event of its stream arrives.
+//!   publish, and loses nothing committed, which goes out once there is room.
 //!
 //! **On the server** a message is the event page's protobuf, its event under
 //! its type URL.
@@ -151,6 +150,17 @@
 //! event is announced: its message has the page's sequence and nothing else, and its
 //! feed tells of it without a page. Its handler reads it from its source, as any event
 //! that is missing, so it waits where the source is away.
+//!
+//! ## An event that the server does not take
+//!
+//! What it says decides what the publisher does ([`PublishFault`](angzarr_bus::PublishFault)):
+//!
+//! | What the server or the client says | The error | It is |
+//! |---|---|---|
+//! | not connected; no answer in time; the request dropped; no stream listens on the subject | [`NatsError::Unreached`] | away |
+//! | [10077](https://github.com/nats-io/nats-server/blob/main/server/errors.json), the stream could not store it: its limit of messages or bytes, or the server's disk | [`NatsError::Full`] | full |
+//! | 10002, the account is at its limit; 10023, the server is | [`NatsError::Full`] | full |
+//! | anything else, such as 10054, larger than the stream takes | [`NatsError::Publish`] | there, and refuses this event |
 //!
 //! ## What a handler can miss
 //!
@@ -594,6 +604,11 @@ impl Publish for NatsTransport {
                 PublishErrorKind::StreamNotFound
                 | PublishErrorKind::TimedOut
                 | PublishErrorKind::BrokenPipe => unreached(error.to_string()),
+                _ if is_full(&error) => NatsError::Full {
+                    subject: subject.clone(),
+                    sequence,
+                    ext_err_txt: error.to_string(),
+                },
                 _ => NatsError::Publish {
                     subject: subject.clone(),
                     sequence,
@@ -616,6 +631,20 @@ impl Publish for NatsTransport {
         }
         Ok(())
     }
+}
+
+/// Whether the server had no room for the message, by its own code ([what a publish that
+/// failed says](crate#an-event-that-the-server-does-not-take)).
+fn is_full(error: &PublishError) -> bool {
+    let told = std::error::Error::source(error).and_then(|told| told.downcast_ref());
+    told.is_some_and(|told: &jetstream::Error| {
+        matches!(
+            told.error_code(),
+            ErrorCode::STREAM_STORE_FAILED
+                | ErrorCode::ACCOUNT_RESOURCES_EXCEEDED
+                | ErrorCode::INSUFFICIENT_RESOURCES
+        )
+    })
 }
 
 impl NatsTransport {

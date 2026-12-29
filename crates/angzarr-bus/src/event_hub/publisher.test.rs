@@ -23,17 +23,19 @@ use super::super::fixture::{event, key, ledger, now, RETRY};
 use super::{Publisher, Publishing, StreamKey};
 use crate::component::fixture::{some, ManualTime, COMPONENT};
 use crate::component::local_pool::{locked, LocalPool};
-use crate::{Publish, PublishFailure};
+use crate::{Publish, PublishFailure, PublishFault};
 
 const SECOND: Duration = Duration::from_secs(1);
 /// From one second look to the next.
 const LOOK: Duration = Duration::from_secs(10);
 
 /// Why the broker does not take an event.
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 enum Untaken {
     /// It cannot be reached.
     Away,
+    /// There is no room for it.
+    Full,
     /// It will not have this one.
     Refused,
 }
@@ -41,8 +43,12 @@ enum Untaken {
 impl std::error::Error for Untaken {}
 
 impl PublishFailure for Untaken {
-    fn is_away(&self) -> bool {
-        *self == Untaken::Away
+    fn fault(&self) -> PublishFault {
+        match self {
+            Untaken::Away => PublishFault::Away,
+            Untaken::Full => PublishFault::Full,
+            Untaken::Refused => PublishFault::Refused,
+        }
     }
 }
 
@@ -56,6 +62,7 @@ impl Diagnostic for Untaken {
     fn code(&self) -> &str {
         match self {
             Untaken::Away => "broker-away",
+            Untaken::Full => "broker-full",
             Untaken::Refused => "broker-refuses",
         }
     }
@@ -79,6 +86,8 @@ struct Sent {
     aways: VecDeque<bool>,
     /// It is, whoever tries.
     away: bool,
+    /// The events that it has no room for.
+    full: Option<fn(&Cover, u64) -> bool>,
     /// The events that it never takes.
     never: BTreeSet<u64>,
     attempts: usize,
@@ -93,6 +102,10 @@ impl Broker {
 
     fn away(&self, away: bool) {
         locked(&self.0).away = away;
+    }
+
+    fn full_for(&self, events: fn(&Cover, u64) -> bool) {
+        locked(&self.0).full = Some(events);
     }
 
     fn never_takes(&self, events: impl IntoIterator<Item = u64>) {
@@ -144,6 +157,9 @@ impl Publish for Broker {
         let mut sent = locked(&self.0);
         if sent.aways.pop_front().unwrap_or(false) || sent.away {
             return Err(Untaken::Away);
+        }
+        if sent.full.is_some_and(|full| full(stream, sequence)) {
+            return Err(Untaken::Full);
         }
         if sent.never.contains(&sequence) {
             return Err(Untaken::Refused);
@@ -506,6 +522,77 @@ fn a_page_that_the_broker_refuses_whole_stops_none_behind_it() {
         [of(1, 0), of(2, 0), of(1, 131), of(1, 132), of(1, 133)],
         "the other had its turn between"
     );
+}
+
+/// Why (race review D10): a broker that is full takes the event once there is room. One that was sent past
+/// it would be on the broker before it, and each try of all that waits is a read and a send to a
+/// broker that has enough to do. So the stream stops at the event: it is tried again after
+/// pauses that grow, and once with each new event. Then all goes out in order.
+#[test]
+fn a_stream_that_a_full_broker_has_no_room_for_waits_at_its_event() {
+    let world = World::new();
+    let mut copy = world.copy();
+    copy.run();
+    world.broker.full_for(|_, sequence| sequence >= 2);
+    world.left(1, 200);
+    for _ in 0..10 {
+        world.commit(&copy, 1, 1);
+        copy.run();
+    }
+    assert_eq!(world.broker.taken_of(1), [0, 1]);
+    assert_eq!(world.broker.attempts(), 2 + 10);
+    // Pauses of 1, 2, 4 and 8 seconds.
+    copy.held();
+    for _ in 0..15 {
+        world.pass(SECOND, [&mut copy]);
+    }
+    let held = [2, 3, 4, 5].map(|failures| (Some(2), failures));
+    assert_eq!(copy.held(), held);
+
+    world.broker.full_for(|_, _| false);
+    world.pass(TimeLimit::from(RETRY.max).into(), [&mut copy]);
+    assert_eq!(world.broker.taken_of(1), (0..210).collect::<Vec<u64>>());
+    assert_eq!(world.waiting(1), [0; 0]);
+}
+
+/// Why (race review D10): what a start takes up while the broker has no room is held in memory,
+/// each stream of it. It goes on by itself once there is room.
+#[test]
+fn a_start_takes_up_no_further_streams_until_a_full_broker_has_room() {
+    let world = World::new();
+    world.broker.full_for(|_, _| true);
+    for n in 0..600 {
+        drop(saved_on(&world.store, &one_of_many(n), 1, None));
+    }
+    let mut copy = world.copy();
+    copy.run();
+    assert_eq!(copy.held().len(), 256);
+    assert_eq!(world.broker.attempts(), 256);
+    world.broker.full_for(|_, _| false);
+    world.pass(TimeLimit::from(RETRY.max).into(), [&mut copy]);
+    assert_eq!(locked(&world.broker.0).taken.len(), 600);
+}
+
+/// Why (race review D10): the queue of one handler may be full alone, for as long as that handler is
+/// away. The streams that go elsewhere wait for nothing: a start goes on to them, and
+/// the second look finds what a dead copy left.
+#[test]
+fn what_is_full_for_some_streams_holds_up_no_other() {
+    let world = World::new();
+    world
+        .broker
+        .full_for(|stream, _| (0..10).any(|n| *stream == one_of_many(n)));
+    for n in 0..600 {
+        drop(saved_on(&world.store, &one_of_many(n), 1, None));
+    }
+    let mut copy = world.copy();
+    copy.run();
+    assert_eq!(locked(&world.broker.0).taken.len(), 590);
+    world.left(1, 1);
+    for _ in 0..2 {
+        world.pass(LOOK, [&mut copy]);
+    }
+    assert_eq!(world.broker.taken_of(1), [0]);
 }
 
 /// Why: a save answers at most 64 entries. Where more wait, there is a hole between these and the

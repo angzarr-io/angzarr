@@ -3,7 +3,7 @@
 
 use std::fmt;
 
-use angzarr_bus::PublishFailure;
+use angzarr_bus::{PublishFailure, PublishFault};
 use coded_diagnostic::{code, Arg, Diagnostic};
 
 /// What failed, against the RabbitMQ server.
@@ -57,9 +57,9 @@ pub enum RabbitError {
         /// The client's text.
         ext_err_txt: String,
     },
-    /// The server refused an event: a queue that it goes to is at its length limit.
+    /// The server confirmed an event with a `basic.nack`: a queue that it goes to is at its length limit.
     /// Another queue may have it.
-    Refused {
+    Full {
         /// Its stream's aggregate.
         aggregate: String,
         /// Its sequence on its stream.
@@ -85,11 +85,12 @@ impl fmt::Display for RabbitError {
 impl std::error::Error for RabbitError {}
 
 impl PublishFailure for RabbitError {
-    fn is_away(&self) -> bool {
-        matches!(
-            self,
-            RabbitError::Unreached { .. } | RabbitError::Unanswered { .. }
-        )
+    fn fault(&self) -> PublishFault {
+        match self {
+            RabbitError::Unreached { .. } | RabbitError::Unanswered { .. } => PublishFault::Away,
+            RabbitError::Full { .. } => PublishFault::Full,
+            _ => PublishFault::Refused,
+        }
     }
 }
 
@@ -103,7 +104,7 @@ impl Diagnostic for RabbitError {
             RabbitError::Lost { .. } => code!("lost"),
             RabbitError::Unreached { .. } => code!("unreached"),
             RabbitError::Publish { .. } => code!("publish"),
-            RabbitError::Refused { .. } => code!("refused"),
+            RabbitError::Full { .. } => code!("full"),
             RabbitError::Unanswered { .. } => code!("unanswered"),
         }
     }
@@ -134,7 +135,7 @@ impl Diagnostic for RabbitError {
                 ("sequence", Arg::Uint(*sequence)),
                 ("ext_err_txt", text(ext_err_txt)),
             ],
-            RabbitError::Refused {
+            RabbitError::Full {
                 aggregate,
                 sequence,
             }

@@ -3,6 +3,7 @@
 
 use std::fmt;
 
+use angzarr_embedded::{PublishFailure, PublishFault};
 use coded_diagnostic::{Arg, Diagnostic, Report, code};
 
 use crate::secret::tellable;
@@ -139,9 +140,12 @@ impl fmt::Display for AppError {
 
 impl std::error::Error for AppError {}
 
-impl angzarr_embedded::PublishFailure for AppError {
-    fn is_away(&self) -> bool {
-        matches!(self, AppError::BusNotConnected)
+impl PublishFailure for AppError {
+    fn fault(&self) -> PublishFault {
+        match self {
+            AppError::BusNotConnected => PublishFault::Away,
+            _ => PublishFault::Refused,
+        }
     }
 }
 

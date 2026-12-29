@@ -90,10 +90,22 @@
 //!
 //! By [policy](https://www.rabbitmq.com/docs/policies), as `^angzarr\.`: `delivery-limit`,
 //! and `expires` for queues that nobody reads. A length limit makes the server refuse
-//! publishes ([`RabbitError::Refused`]), and one full queue refuses them for the handlers
+//! publishes ([`RabbitError::Full`]), and one full queue refuses them for the handlers
 //! of the same aggregate too; what waits counts as well. `delayed-retry-min` makes the
 //! delay shorter than the host's, never longer. A message's TTL would move events
 //! that only wait to the dead letter queue.
+//!
+//! # An event that the server does not take
+//!
+//! What it says decides what the publisher does ([`PublishFault`](angzarr_bus::PublishFault)):
+//!
+//! | What the server says | The error | It is |
+//! |---|---|---|
+//! | the connection is gone, or cannot make a channel | [`RabbitError::Unreached`] | away |
+//! | nothing within [`Settings::answer_within`] | [`RabbitError::Unanswered`] | away |
+//! | [`basic.nack`](https://www.rabbitmq.com/docs/confirms#server-sent-nacks): a queue is at its length limit | [`RabbitError::Full`] | full |
+//! | the channel closed, by a soft error: 311 or 406, too large; 404, no such exchange; 403, not allowed | [`RabbitError::Publish`] | there, and refuses this event |
+//! | a name that it takes none like | [`RabbitError::BadName`] | there, and refuses this event |
 //!
 //! **Two applications in one virtual host** need an exchange each ([`Settings::exchange`]):
 //! with the same one, two handlers of one name would share a queue, and each would be given
@@ -561,7 +573,7 @@ impl RabbitTransport {
         let beside = message::of(stream, sequence, place);
         let sent = (self.outlet).send((exchange, key), beside, &body);
         sent.await.map_err(|why| match why {
-            Unsent::Refused => RabbitError::Refused {
+            Unsent::Full => RabbitError::Full {
                 aggregate,
                 sequence,
             },
