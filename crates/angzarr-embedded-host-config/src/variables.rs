@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 
-use angzarr_yaml::variables::{Settings, Taken, VariableError};
+use angzarr_yaml::variables::{part, Settings, Taken, VariableError};
 use angzarr_yaml::versioned::{LoadError, LoadProblem};
 use angzarr_yaml::Value;
 use coded_diagnostic::Report;
@@ -26,9 +26,11 @@ pub struct InProgram {
     /// Each one's name and kind: what the `component` entries are where the file lists
     /// none.
     pub components: Vec<(String, ComponentKindConfig)>,
-    /// Its aggregates, by name: what `store.snapshots.aggregate` may have besides those
-    /// that the file has there.
-    pub aggregates: Vec<String>,
+    /// The application's aggregates, by name: what `store.snapshots.aggregate` may have. A
+    /// component need not have its aggregate's name. `None` while they are not known: a
+    /// variable of any is taken then, and it is known whether it is one's once the
+    /// config is read again with them.
+    pub aggregates: Option<Vec<String>>,
 }
 
 /// A host config that cannot be read.
@@ -73,8 +75,10 @@ impl HostConfig {
         if !listed(&document) && !here.components.is_empty() {
             *document.entry("component") = Value::Seq(here.entries());
         }
-        let aggregates = aggregates(&document).chain(here.aggregates.iter().cloned());
-        let aggregates: Vec<String> = aggregates.collect();
+        let aggregates = match &here.aggregates {
+            Some(known) => known.clone(),
+            None => aggregates(&document, variables),
+        };
         let taken = settings()
             .over(&mut document, variables, &aggregates)
             .map_err(Unread::Variable)?;
@@ -98,17 +102,27 @@ fn listed(document: &Value) -> bool {
     entries.is_some_and(|entries| !entries.is_empty())
 }
 
-/// Of the variables that name no setting ([`Taken::unknown`]), those that are none of
-/// angzarr's others either: a slip, or a platform's own.
-pub fn strange(taken: &Taken) -> Vec<String> {
+/// The key of one aggregate's setting, `<name>` in place of its name.
+const OF_AGGREGATE: &str = "store.snapshots.aggregate.<name>.every";
+
+/// The variables that do nothing for the application whose program and aggregates are
+/// `here`: those that name no setting ([`Taken::unknown`]) and are none of angzarr's others
+/// either, a slip or a platform's own; and those of an aggregate that is not there.
+pub fn strange(taken: &Taken, here: &InProgram) -> Vec<String> {
     let known = |variable: &str| match KNOWN.iter().find(|known| variable.starts_with(*known)) {
         Some(known) => known.ends_with('_') || known.len() == variable.len(),
         None => false,
     };
+    let nobodys = |key: &str| {
+        let aggregates = here.aggregates.as_ref();
+        let of = between(OF_AGGREGATE, "<name>", key);
+        of.is_some_and(|of| aggregates.is_some_and(|all| !all.iter().any(|one| one == of)))
+    };
     let unknown = taken.unknown().iter();
+    let unknown = unknown.filter(|variable| !known(variable)).cloned();
+    let given = taken.set().filter(|given| nobodys(&given.key));
     unknown
-        .filter(|variable| !known(variable))
-        .cloned()
+        .chain(given.map(|given| given.variable.clone()))
         .collect()
 }
 
@@ -130,15 +144,30 @@ impl InProgram {
     }
 }
 
-/// The aggregates that `document`'s `component` entries list, by the component's name.
-fn aggregates(document: &Value) -> impl Iterator<Item = String> + '_ {
-    let entries = document.get("component").and_then(Value::as_seq);
-    let named = |entry: &Value| {
-        let kind = entry.get("kind")?.as_str()?;
-        let aggregate = kind == ComponentKindConfig::Aggregate.as_str();
-        aggregate.then(|| entry.get("name")?.as_str().map(str::to_string))?
+/// What `text` has where `pattern` has `hole`, if it is otherwise the same.
+fn between<'a>(pattern: &str, hole: &str, text: &'a str) -> Option<&'a str> {
+    let (before, after) = pattern.split_once(hole)?;
+    text.strip_prefix(before)?.strip_suffix(after)
+}
+
+/// Aggregates that `variables` would be of, by a name that each could have. One that
+/// `document` has there is left out: that is its name.
+fn aggregates(document: &Value, variables: &BTreeMap<OsString, OsString>) -> Vec<String> {
+    let listed = settings().listed().into_iter();
+    let mut named = listed.filter(|setting| setting.key == OF_AGGREGATE);
+    let Some(setting) = named.next() else {
+        return Vec::new();
     };
-    entries.unwrap_or_default().iter().filter_map(named)
+    let has = document.get("store").and_then(|at| at.get("snapshots"));
+    let has = has.and_then(|at| at.get("aggregate")?.as_map());
+    let has = has.unwrap_or_default();
+    let has: Vec<String> = has.iter().map(|(name, _)| part(name)).collect();
+    let of = |variable: &OsString| {
+        let name = between(&setting.variable, "<NAME>", variable.to_str()?)?;
+        let new = !name.is_empty() && !has.iter().any(|one| one == name);
+        new.then(|| name.to_ascii_lowercase())
+    };
+    variables.keys().filter_map(of).collect()
 }
 
 #[cfg(test)]

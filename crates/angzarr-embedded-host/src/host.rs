@@ -124,6 +124,7 @@ use crate::config::{
     Placement, Supervision,
 };
 use crate::error::HostError;
+use crate::origins::Origins;
 use crate::output::{copied, stdio, ChildOutput, Stream, ToStderr};
 use crate::remote::{
     causes, Link, RemoteCommandHandler, RemotePolicyHandler, RemoteProjectorHandler,
@@ -201,16 +202,17 @@ pub struct Launcher {
     time: Arc<dyn Time>,
     observer: Observer,
     metrics: Option<Arc<dyn Metrics>>,
-    withheld: Vec<String>,
+    origins: Origins,
 }
 
 impl Launcher {
-    /// Environment variables of this program that no child inherits: those that the
-    /// config was read from ([`crate::config::WithVariables::taken`]). A child that is an
-    /// application of angzarr's itself would take them for its own settings, and open this
-    /// one's store. What a component's `env` names it is given all the same.
-    pub fn without(mut self, variables: Vec<String>) -> Launcher {
-        self.withheld = variables;
+    /// The environment variables of this program that the config was read from
+    /// ([`crate::config::WithVariables::origins`]). An error is told by them
+    /// ([`Origins::told`]), and no child inherits them: one that is an application of
+    /// angzarr's itself would take them for its own settings, and open this one's store.
+    /// What a component's `env` names it is given all the same.
+    pub fn read_from(mut self, origins: Origins) -> Launcher {
+        self.origins = origins;
         self
     }
 
@@ -273,6 +275,7 @@ impl Launcher {
                 Arc::new(TokioSpawn::new(runtime))
             }
         };
+        let origins = Arc::new(self.origins);
         let launched = Launched {
             fs: self.fs,
             spawn,
@@ -280,9 +283,10 @@ impl Launcher {
             time: self.time,
             observer: self.observer,
             metrics: self.metrics,
-            withheld: self.withheld.into(),
+            origins: Arc::clone(&origins),
         };
-        Host::started(self.config, &self.socket_dir, &self.languages, launched).await
+        let started = Host::started(self.config, &self.socket_dir, &self.languages, launched);
+        started.await.map_err(|error| origins.told(error))
     }
 }
 
@@ -342,7 +346,7 @@ struct Launched {
     time: Arc<dyn Time>,
     observer: Observer,
     metrics: Option<Arc<dyn Metrics>>,
-    withheld: Arc<[String]>,
+    origins: Arc<Origins>,
 }
 
 /// What a remote component is handed back as, by its kind.
@@ -447,7 +451,7 @@ impl Host {
             time: Arc::new(time),
             observer: unobserved(),
             metrics: None,
-            withheld: Vec::new(),
+            origins: Origins::default(),
         }
     }
 
@@ -475,7 +479,7 @@ impl Host {
             time,
             observer,
             metrics,
-            withheld,
+            origins,
         } = launched;
         let remote = remote_components(&config, languages)?;
         let socket_dir = socket_dir(&*fs, config.supervision.socket_dir.as_deref(), given)?;
@@ -507,7 +511,7 @@ impl Host {
                 time: time.clone(),
                 observer: observer.clone(),
                 metrics: metrics.clone(),
-                withheld: Arc::clone(&withheld),
+                origins: Arc::clone(&origins),
             };
             spawn.spawn(Box::pin(async move {
                 let _ = end.send(supervisor.run(stopped, up).await);
@@ -1234,8 +1238,8 @@ pub(crate) struct Supervisor {
     /// What it measures through ([`Launcher::metrics`]); the kernel's
     /// default when none.
     pub(crate) metrics: Option<Arc<dyn Metrics>>,
-    /// What its child does not inherit ([`Launcher::without`]).
-    pub(crate) withheld: Arc<[String]>,
+    /// The variables that the config was read from ([`Launcher::read_from`]).
+    pub(crate) origins: Arc<Origins>,
 }
 
 impl Supervisor {
@@ -1316,6 +1320,7 @@ impl Supervisor {
                         return ChildExit::NotRunning;
                     }
                     self.relaunch_failed(&mut failed, &error);
+                    let error = self.origins.told(error);
                     self.told(SupervisorEvent::RelaunchFailed(&error)).await;
                     if !self
                         .waited_out(failed.in_a_row - 1, &clock, &mut stop)
@@ -1336,7 +1341,8 @@ impl Supervisor {
     fn relaunch_failed(&self, failed: &mut Relaunches, error: &HostError) {
         use coded_diagnostic::Diagnostic;
         failed.in_a_row = failed.in_a_row.saturating_add(1);
-        angzarr_embedded::log::child_relaunch_failed(&self.aggregate, failed.in_a_row, error);
+        let told = self.origins.told(error.clone());
+        angzarr_embedded::log::child_relaunch_failed(&self.aggregate, failed.in_a_row, &told);
         let metrics = self.measured_by();
         metrics.relaunch_failed(&self.aggregate, error.code());
         let another = matches!(
@@ -1488,6 +1494,7 @@ impl Supervisor {
             timeout_ms: self.supervision.handshake_timeout_ms.get(),
             exited: None,
         };
+        let error = self.origins.told(error);
         angzarr_embedded::log::child_not_serving(&self.aggregate, &error);
         self.stopped(child).await;
         self.told(SupervisorEvent::Misconfigured(&error)).await;
@@ -1688,7 +1695,7 @@ impl Supervisor {
         if !self.launch.inherit_env {
             command.env_clear();
         }
-        for variable in &*self.withheld {
+        for variable in self.origins.variables() {
             command.env_remove(variable);
         }
         command

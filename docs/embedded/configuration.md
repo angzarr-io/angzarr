@@ -38,8 +38,15 @@ It is `ANGZARR_`, and the key in upper case with `_` between its parts.
 | `dir` of the component `gift-card` | `ANGZARR_COMPONENT_GIFT_CARD_DIR` |
 | `TOKEN` in the `env` of the component `player` | `ANGZARR_COMPONENT_PLAYER_ENV_TOKEN` |
 
-- In a component's or an aggregate's name, `-` becomes `_`. Two components that would
-  share a variable, `gift-card` and `gift_card`, do not start together.
+- In a component's or an aggregate's name, `-` becomes `_`. Two components whose variables
+  are all the same, `gift-card` and `gift_card`, do not start together. Of `player` and
+  `player-env` only some are: `ANGZARR_COMPONENT_PLAYER_ENV_DIR` could be `DIR` in the
+  `env` of the one, or the `dir` of the other. They do not start if it is set, and the
+  error names both readings `[proposed]`.
+- How often an aggregate is snapshotted is set by the **aggregate's** name, which need not
+  be its component's: `ANGZARR_STORE_SNAPSHOTS_AGGREGATE_WALLET_EVERY` for `wallet`, also
+  where `agg-wallet` is what the file lists. By the other name it does nothing, and you
+  are warned.
 - A variable adds no component, removes none and renames none.
 - What follows `_ENV_` is the child's own variable, in upper or lower case as you write it.
 
@@ -58,8 +65,12 @@ It is `ANGZARR_`, and the key in upper case with `_` between its parts.
 ## What goes wrong
 
 - **A value that the setting does not take**: the application does not start. The error
-  names the variable and says what it takes, but never what it held: that may be a
-  password in the wrong place.
+  names the variable and says what it takes (of a number that is too large or too small,
+  the range), but never what it held: that may be a password in the wrong place.
+- **A value that is found wrong only when it is used**, a folder that is not there or a
+  program that is not installed: the error names each variable that it may be due to, and
+  has `$` and the variable's name where the value would stand. What the file says is shown
+  as it is.
 - **A name that is no setting**: one warning lists all such names, and the application
   starts. It may be a slip of yours. It may also be Kubernetes', which adds variables for
   each service: for one called `angzarr-shop`, `ANGZARR_SHOP_SERVICE_HOST` and more.

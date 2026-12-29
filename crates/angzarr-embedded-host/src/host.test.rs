@@ -13,6 +13,7 @@ use crate::config::ComponentConfig;
 use crate::fake_child::{self, aggregate, config, mode, SOCKETS};
 use crate::hooks::Hooks;
 use crate::remote::is_retryable;
+use angzarr_embedded_host_config::angzarr_yaml::variables::Given;
 use test_dir::{OnPanic, TestDir, TestFile};
 
 /// A [`TestDir`] for a host's sockets, given to its host as an
@@ -1110,10 +1111,17 @@ fn a_child_does_not_inherit_the_variables_that_the_config_was_read_from() {
         let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
         let mut child = with(player(mode::SERVE), &env);
         child.inherit_env = true;
+        let given = |variable: &str| Given {
+            key: "store.path".to_string(),
+            variable: variable.to_string(),
+            held: Vec::new(),
+        };
         let time = crate::TokioTime::new();
         let config = config(vec![child]);
         let launcher = Host::launcher(config, "/tmp", crate::disk::given(), time);
-        let launcher = launcher.without(vec!["PATH".to_string(), "NOT_SET".to_string()]);
+        let launcher = launcher.read_from(Origins {
+            given: ["PATH", "NOT_SET"].map(given).into(),
+        });
         let host = fake_child::runtime().block_on(launcher.start());
         host.expect("the host starts").shutdown_blocking();
         let seen = crate::disk::read_to_string(&*names).expect("the child listed its environment");
@@ -1154,7 +1162,7 @@ fn fake_supervisor(sockets: &Path) -> Supervisor {
         time: Arc::new(crate::TokioTime::new()),
         observer: crate::host::unobserved(),
         metrics: None,
-        withheld: Default::default(),
+        origins: Default::default(),
     }
 }
 
@@ -1486,7 +1494,7 @@ fn a_child_described_again_is_refused_unless_the_registry_takes_it() {
         time: Arc::new(crate::TokioTime::new()),
         observer: crate::host::unobserved(),
         metrics: None,
-        withheld: Default::default(),
+        origins: Default::default(),
     };
     let order = supervisor(ComponentKindConfig::Aggregate);
     let first = described(pb::ComponentKind::Aggregate);

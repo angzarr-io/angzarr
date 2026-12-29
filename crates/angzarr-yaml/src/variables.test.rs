@@ -9,6 +9,7 @@ use coded_diagnostic::Diagnostic as _;
 use serde::Deserialize;
 
 use super::{Listed, Settings, Taken, VariableError, VariableProblem};
+use crate::decode::Range;
 use crate::{from_value, parse, Value};
 
 #[derive(Debug, Default, PartialEq, Deserialize)]
@@ -26,6 +27,26 @@ struct Store {
     path: Option<String>,
     every: Option<NonZeroU32>,
     each: BTreeMap<String, Each>,
+    share: Share,
+}
+
+/// A number with a range of its own.
+#[derive(Debug, Default, PartialEq)]
+struct Share(f64);
+
+impl<'de> Deserialize<'de> for Share {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Share, D::Error> {
+        use serde::de::{Error as _, Unexpected};
+        let share = f64::deserialize(from)?;
+        let range = Range {
+            from: 0.0,
+            to: Some(1.0),
+        };
+        match (0.0..=1.0).contains(&share) {
+            true => Ok(Share(share)),
+            false => Err(D::Error::invalid_value(Unexpected::Float(share), &range)),
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Deserialize)]
@@ -98,6 +119,7 @@ fn each_key_of_the_type_has_a_variable() {
             "store.path SHOP_STORE_PATH text",
             "store.every SHOP_STORE_EVERY integer-from-0",
             "store.each.<name>.every SHOP_STORE_EACH_<NAME>_EVERY integer-from-0",
+            "store.share SHOP_STORE_SHARE number",
             "in_memory SHOP_IN_MEMORY true,false",
         ]
     );
@@ -229,6 +251,15 @@ fn a_value_that_a_setting_does_not_take_is_told_by_its_variable_and_never_shown(
         ("SHOP_IN_MEMORY", "secret", "true,false"),
         ("SHOP_STORE_EVERY", "secret", "integer-from-0"),
         ("SHOP_STORE_EVERY", "0", "integer-from-1"),
+        ("SHOP_STORE_EVERY", "-1", "integer-from-0"),
+        (
+            "SHOP_STORE_EVERY",
+            "99999999999",
+            "integer-from-0-to-4294967295",
+        ),
+        ("SHOP_STORE_SHARE", "secret", "number"),
+        ("SHOP_STORE_SHARE", "77.5", "number-from-0-to-1"),
+        ("SHOP_STORE_SHARE", ".nan", "number-from-0-to-1"),
         ("SHOP_COMPONENT_TILL_KIND", "secret", "aggregate,policy"),
         ("SHOP_COMPONENT_TILL_LAUNCH", "secret", "list"),
         ("SHOP_COMPONENT_TILL_LAUNCH", "[secret", "list"),
@@ -280,7 +311,16 @@ fn two_settings_that_share_a_variable_are_refused_and_both_are_named() {
     assert!(shop(&two("gift-card-env"), &[]).is_ok());
     let refused = shop(&two("gift-card-env"), &[both]).unwrap_err();
     assert_eq!(refused.variable, both.0);
-    assert!(refused.to_string().contains("component.gift-card-env.kind"));
+    for reading in [
+        "component.gift-card.env.KIND",
+        "component.gift-card-env.kind",
+    ] {
+        assert!(refused.to_string().contains(reading), "{refused}");
+    }
+    let each = "store: {each: {a-b: {every: 1}, a_b: {every: 1}}}\n";
+    assert!(shop(each, &[]).is_ok(), "no variable is set");
+    let refused = shop(each, &[("SHOP_STORE_EACH_A_B_EVERY", "7")]).unwrap_err();
+    assert!(matches!(refused.problem, VariableProblem::Shared { .. }));
 }
 
 /// Why: a document that is wrong where no variable is set is its own fault, and its reader
@@ -304,4 +344,56 @@ fn a_setting_refused_later_is_told_by_its_variable() {
     let refused = taken.refused_at("store.every", "integer-from-2").unwrap();
     assert_eq!(refused.variable, "SHOP_STORE_EVERY");
     assert_eq!(taken.refused_at("store.path", "text"), None);
+}
+
+/// Why: a caller that finds later that a setting is wrong must know which variable gave it,
+/// and what to keep out of the error; it may print the rest without a thought.
+#[test]
+fn what_a_variable_gave_is_known_by_its_key_and_not_printed() {
+    let document = "component:\n  - name: gift-card\n";
+    let given = [
+        ("SHOP_COMPONENT_GIFT_CARD_ENV_TOKEN", "secret"),
+        ("SHOP_COMPONENT_GIFT_CARD_LAUNCH", "[run, secret]"),
+    ];
+    let (_, taken) = shop(document, &given).unwrap();
+    let set: Vec<_> = taken
+        .set()
+        .map(|g| (g.key.as_str(), g.held.join("|")))
+        .collect();
+    let keys = [
+        "component.gift-card.env.TOKEN",
+        "component.gift-card.launch",
+    ];
+    assert_eq!(
+        set,
+        [
+            (keys[0], "secret".to_string()),
+            (keys[1], "run|secret".to_string())
+        ]
+    );
+    let shown = format!("{taken:?}");
+    assert!(
+        shown.contains(given[1].0) && !shown.contains("secret"),
+        "{shown}"
+    );
+}
+
+/// Why: whoever wrote a document reads in which range a number must be, not that it is no
+/// number.
+#[test]
+fn a_documents_number_outside_its_range_is_told_the_range() {
+    let error = from_value::<Shop>(&parse("store: {share: 77.5}\n").unwrap()).unwrap_err();
+    assert_eq!(error.code(), "angzarr-yaml-decode-range");
+    let told = error.to_string();
+    for part in ["store.share", "number-from-0-to-1", "77.5"] {
+        assert!(told.contains(part), "{told}");
+    }
+    let from_1 = Range {
+        from: 1.0,
+        to: None,
+    };
+    assert_eq!(
+        (&from_1 as &dyn serde::de::Expected).to_string(),
+        "number-from-1"
+    );
 }

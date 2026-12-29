@@ -254,7 +254,7 @@ fn the_retry_settings_are_the_kernels() {
             initial_backoff_ms: 50,
             multiplier: 3.0,
             max_backoff_ms: 1_000,
-            jitter: 0.5,
+            jitter: Fraction::new(0.5).unwrap(),
             ..RetryConfig::default()
         }),
         OnRetryable {
@@ -484,10 +484,8 @@ mod with_variables {
         assert_eq!(read.config.store.path, Path::new("/shop/data/a.db"));
         let on_disk = fs.real_path(Path::new("/shop/child")).unwrap();
         assert_eq!(read.config.components[0].dir, Some(on_disk));
-        assert_eq!(
-            read.taken,
-            ["ANGZARR_COMPONENT_A_DIR", "ANGZARR_STORE_PATH"]
-        );
+        let variables: Vec<_> = read.origins.variables().collect();
+        assert_eq!(variables, ["ANGZARR_COMPONENT_A_DIR", "ANGZARR_STORE_PATH"]);
         assert_eq!(read.strange, [""; 0]);
     }
 

@@ -80,6 +80,7 @@ decode-scalar = `{ $key_path }`: { $expected ->
     [u128-from-1] { $found } is too small, the number must be at least 1
    *[other] "{ $found }" is not a { $expected }
 }
+decode-range = `{ $key_path }`: { $found } is out of its range, which is: { $expected }
 decode-unknown-key = `{ $key_path }`: unknown key "{ $found }" (the keys are: { $expected })
 decode-missing-key = `{ $key_path }`: the key "{ $expected }" is { $found ->
     [absent] missing
@@ -90,7 +91,7 @@ decode-length = `{ $key_path }`: expected { $expected } items, found { $found }
 decode-invalid = `{ $key_path }`: "{ $found }" is not a valid { $expected }: { $ext_err_txt }
 
 ## Settings from environment variables. $expected is a word for what the setting
-## takes (integer-from-0, number, text, list, utf-8, ...) or the words that it
+## takes (integer-from-0, number-from-0-to-1, text, list, utf-8, ...) or the words that it
 ## takes, joined by a comma. What the variable holds is never told: it may be a
 ## secret. Each message is one line, for a program with no Fluent library.
 

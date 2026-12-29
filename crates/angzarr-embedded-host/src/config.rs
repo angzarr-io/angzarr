@@ -48,6 +48,7 @@ use coded_diagnostic::Report;
 use file_system::Fs;
 
 use crate::error::HostError;
+pub use crate::origins::Origins;
 
 /// `text`, a config's YAML, read strictly through the [`loader`]: one that
 /// does not load is refused as [`HostError::ConfigInvalid`], naming `path`
@@ -128,12 +129,12 @@ pub fn read(fs: &dyn Fs, path: &std::path::Path) -> Result<HostConfig, HostError
 pub struct WithVariables {
     /// The config, its relative paths taken from the file's folder.
     pub config: HostConfig,
-    /// The variables that gave a setting of it. A child has no use for them, and one that
-    /// is an application of angzarr's itself would take them for its own
-    /// ([`crate::Launcher::without`]).
-    pub taken: Vec<String>,
-    /// The variables that begin as angzarr's do and that nothing of angzarr's knows: a
-    /// slip, or a platform's own.
+    /// Which settings of it variables gave: for the errors that come later
+    /// ([`Origins::told`]), and for the children, which inherit none of those variables
+    /// ([`crate::Launcher::read_from`]).
+    pub origins: Origins,
+    /// The variables that begin as angzarr's do and do nothing: a slip, or a platform's
+    /// own ([`strange`]).
     pub strange: Vec<String>,
 }
 
@@ -198,10 +199,11 @@ impl File {
             return Err(by_variable(refused));
         }
         let (folder, on_disk) = folder_of(fs, &self.path)?;
+        let config = config.in_folder(&folder, &on_disk);
         Ok(WithVariables {
-            config: config.in_folder(&folder, &on_disk),
-            taken: taken.set().map(str::to_string).collect(),
-            strange: strange(&taken),
+            origins: Origins::of(&taken, &config, fs),
+            config,
+            strange: strange(&taken, here),
         })
     }
 }
@@ -225,10 +227,13 @@ fn language_by_variable(
     languages: &Languages,
 ) -> Option<VariableError> {
     let loaded = languages.names().collect::<Vec<_>>().join(",");
-    let components = config.components.iter().enumerate();
+    let components = config.components.iter();
     components
-        .filter(|(_, component)| languages.get(&component.language).is_none())
-        .find_map(|(at, _)| taken.refused_at(&format!("component[{at}].language"), &loaded))
+        .filter(|component| languages.get(&component.language).is_none())
+        .find_map(|component| {
+            let key = format!("component.{}.language", component.name);
+            taken.refused_at(&key, &loaded)
+        })
 }
 
 /// The config of an application whose store is in memory.
@@ -293,7 +298,7 @@ pub fn on_retryable(retry: &RetryConfig) -> OnRetryable {
             initial: signed(retry.initial_backoff_ms),
             multiplier: retry.multiplier,
             max: signed(retry.max_backoff_ms),
-            jitter: retry.jitter,
+            jitter: retry.jitter.get(),
         },
     }
 }

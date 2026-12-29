@@ -240,7 +240,8 @@ impl Starting {
 
     /// The application, started, on the tokio runtime that this runs on. What is wrong
     /// with a component or a setting is told before a message is taken or a store is opened,
-    /// and a store that cannot be opened as it is.
+    /// and a store that cannot be opened as it is. Where a variable gave what is wrong, it is
+    /// told by the variable's name, and never with what that held.
     pub async fn start(self) -> Result<App, HostError> {
         let time = self.time.unwrap_or_else(|| Arc::new(TokioTime::new()));
         let spawn = (self.spawn).unwrap_or_else(|| Arc::new(TokioSpawn::current()));
@@ -253,25 +254,41 @@ impl Starting {
             true => (InProgram::default(), self.components),
             false => alone(self.components)?,
         };
+        let read = |here: &InProgram| file.read(&*fs, &self.variables, here, &languages);
         let WithVariables {
             config,
-            taken,
+            origins,
             strange,
-        } = file.read(&*fs, &self.variables, &here, &languages)?;
-        if !strange.is_empty() {
-            log::variables_strange(&strange);
-        }
+        } = read(&here)?;
+        warned(&strange);
         let sockets = sockets(&self.variables);
         let host = Host::launcher(config.clone(), sockets, Arc::clone(&fs), Arc::clone(&time));
-        let host = host.without(taken).spawn_on(Arc::clone(&spawn));
+        let host = host.read_from(origins.clone()).spawn_on(Arc::clone(&spawn));
         let host = host.start().await?;
         let configured =
-            angzarr_embedded_host::App::from_config(&config, &languages, host, components).await?;
+            angzarr_embedded_host::App::from_config(&config, &languages, host, components);
+        let configured = configured.await.map_err(|error| origins.told(error))?;
+        let here = InProgram {
+            aggregates: Some(configured.aggregates()),
+            ..here
+        };
+        // Which aggregates there are is known by now, and so whose snapshots a variable sets.
+        let configured = match read(&here) {
+            Ok(again) => {
+                let new = again.strange.into_iter();
+                warned(&new.filter(|one| !strange.contains(one)).collect::<Vec<_>>());
+                configured.snapshots(&again.config.store.snapshots)
+            }
+            Err(refused) => {
+                configured.shutdown().await;
+                return Err(refused);
+            }
+        };
         let store = match opened(&config, self.store, fs, &time).await {
             Ok(opened) => Arc::new(SqliteStore::over(opened)),
             Err(refused) => {
                 configured.shutdown().await;
-                return Err(refused);
+                return Err(origins.told(refused));
             }
         };
         let app = configured.stores(Arc::clone(&store), time);
@@ -284,9 +301,16 @@ impl Starting {
             Err(refused) => {
                 // Nothing was written: why it does not start is what matters.
                 let _ = store.close().await;
-                Err(refused)
+                Err(origins.told(refused))
             }
         }
+    }
+}
+
+/// Whoever set the variables told that they do nothing, if there are any.
+fn warned(strange: &[String]) {
+    if !strange.is_empty() {
+        log::variables_strange(strange);
     }
 }
 

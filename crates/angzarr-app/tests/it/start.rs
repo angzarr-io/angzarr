@@ -89,7 +89,9 @@ async fn a_file_that_cannot_be_opened_is_named_with_the_reason() {
         ("nowhere/shop.db", "unable to open database file"),
         ("notes.txt", "file is not a database"),
     ] {
-        let app = on_file(folder.join("angzarr.yaml")).env([("ANGZARR_STORE_PATH", file)]);
+        let settings = folder.join("angzarr.yaml");
+        std::fs::write(&settings, format!("store: {{path: {file}}}\n")).unwrap();
+        let app = on_file(settings);
         let file = folder.join(file);
         let refused = app.with(components()).start().await;
         let told = told(refused);

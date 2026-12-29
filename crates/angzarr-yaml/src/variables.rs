@@ -33,7 +33,7 @@ use std::fmt;
 use coded_diagnostic::{code, Arg, Diagnostic};
 use serde::de::{self, DeserializeSeed, Deserializer, IntoDeserializer, MapAccess, Visitor};
 
-use crate::decode::{key_path, DecodeError, DecodeProblem, Expected, PathSeg};
+use crate::decode::{DecodeError, DecodeProblem, Expected, PathSeg};
 use crate::Value;
 
 /// The key that names an entry of a list.
@@ -97,8 +97,27 @@ struct Placed {
 /// What [`Settings::over`] took from the variables.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Taken {
-    set: Vec<(Vec<PathSeg>, String)>,
+    set: Vec<(Vec<PathSeg>, Given)>,
     unknown: Vec<String>,
+}
+
+/// A setting that a variable gave.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Given {
+    /// Its key in the document, an entry on the way by its name: `component.player.dir`.
+    pub key: String,
+    /// The variable.
+    pub variable: String,
+    /// What the variable held, a list's items each: for whoever must keep it out of an
+    /// error, never to be shown.
+    pub held: Vec<String>,
+}
+
+/// Without what it held, which may be a secret.
+impl fmt::Debug for Given {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} by {}", self.key, self.variable)
+    }
 }
 
 /// Settings that cannot be taken from variables.
@@ -114,7 +133,8 @@ pub struct VariableError {
 pub enum VariableProblem {
     /// Its setting does not take what it holds. `expected` is what the setting takes:
     /// `integer`, `integer-from-0` or `-from-1`, `number`, `text`, `character`, `list`,
-    /// `utf-8`, or, joined by a comma, the words that it takes (`true,false`).
+    /// `utf-8`, the range that a number is outside of (`integer-from-0-to-255`,
+    /// `number-from-0-to-1`), or, joined by a comma, the words that it takes (`true,false`).
     Refused { expected: String },
     /// It would be the variable of two settings, whose keys these are.
     Shared { one: String, other: String },
@@ -164,18 +184,17 @@ impl Settings {
 
     /// `variables` laid over `document`, a mapping. A key of a mapping whose keys are not
     /// the type's is one that `document` has there, or one of `keys`. A variable that
-    /// names no setting changes nothing ([`Taken::unknown`]). Refused: two settings of
-    /// this document that share one variable, whether or not it is set; and a variable
-    /// that holds no list where one goes, or no UTF-8.
+    /// names no setting changes nothing ([`Taken::unknown`]). Refused: two entries of a list
+    /// whose names give the same variables, whether or not one is set; a variable that is
+    /// set and would be that of two settings; and one that holds no list where one goes, or
+    /// no UTF-8.
     pub fn over(
         &self,
         document: &mut Value,
         variables: &BTreeMap<OsString, OsString>,
         keys: &[String],
     ) -> Result<Taken, VariableError> {
-        let placed = self.placed(document, keys);
-        let named = placed.iter().map(|p| p.named.clone());
-        apart(&named.collect::<Vec<_>>())?;
+        let placed = self.placed(document, keys)?;
         let mut taken = Taken::default();
         for (variable, held) in variables.iter().filter(|(_, held)| !held.is_empty()) {
             let variable = variable.to_string_lossy();
@@ -186,8 +205,9 @@ impl Settings {
         Ok(taken)
     }
 
-    /// The settings of `document`.
-    fn placed(&self, document: &Value, keys: &[String]) -> Vec<Placed> {
+    /// The settings of `document`. Refused: two of a list's entries that are one by their
+    /// variables, since no variable could then say which is meant.
+    fn placed(&self, document: &Value, keys: &[String]) -> Result<Vec<Placed>, VariableError> {
         let mut placed = Vec::new();
         for setting in &self.settings {
             let start = Placed {
@@ -195,9 +215,14 @@ impl Settings {
                 named: template(&self.prefix, &[]),
                 takes: setting.takes,
             };
+            let from = placed.len();
             place(Some(document), &setting.path, start, keys, &mut placed);
+            if setting.path.contains(&Step::Listed) {
+                let named = placed[from..].iter().map(|p| p.named.clone());
+                apart(&named.collect::<Vec<_>>())?;
+            }
         }
-        placed
+        Ok(placed)
     }
 }
 
@@ -231,6 +256,20 @@ fn word(expected: Expected) -> &'static str {
     }
 }
 
+/// What a setting takes whose type is `expected` and which refused `text`: a number that
+/// is too large is told how large it may be.
+fn scalar(expected: Expected, text: &str) -> String {
+    let largest = expected.largest().filter(|_| {
+        let digits = text.strip_prefix('+').unwrap_or(text);
+        !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit())
+    });
+    match (expected.begins_at_one(text), largest) {
+        (Some(_), _) => FROM_1.to_string(),
+        (None, Some(largest)) => format!("{}-to-{largest}", word(expected)),
+        (None, None) => word(expected).to_string(),
+    }
+}
+
 impl Listed {
     /// This place, one step further: `key` in the document and `part` of the variable.
     fn then(&self, key: &str, part: &str) -> Listed {
@@ -248,7 +287,7 @@ impl Listed {
 
 /// `key` as a part of a variable's name: in upper case, with `_` for whatever no letter
 /// and no digit is.
-fn part(key: &str) -> String {
+pub fn part(key: &str) -> String {
     let upper = |c: char| match c.is_ascii_alphanumeric() {
         true => c.to_ascii_uppercase(),
         false => '_',
@@ -382,12 +421,12 @@ fn take(
     taken: &mut Taken,
 ) -> Result<(), VariableError> {
     let mut its = placed.iter().filter_map(|p| Some((p, p.of(variable)?)));
-    let Some((setting, place)) = its.next() else {
+    let Some((setting, (place, key))) = its.next() else {
         taken.unknown.push(variable.to_string());
         return Ok(());
     };
-    if let Some((other, _)) = its.find(|(p, _)| p.named.key != setting.named.key) {
-        return Err(shared(variable, &setting.named.key, &other.named.key));
+    if let Some((_, (_, other))) = its.find(|(_, (_, other))| *other != key) {
+        return Err(shared(variable, &key, &other));
     }
     let refused = |expected: String| VariableError {
         variable: variable.to_string(),
@@ -399,22 +438,36 @@ fn take(
         _ => Value::scalar(text),
     };
     if let Some(at) = place_in(document, &place) {
+        let given = Given {
+            key,
+            variable: variable.to_string(),
+            held: match value.as_seq() {
+                Some(items) => items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect(),
+                None => vec![text.to_string()],
+            },
+        };
         *at = value;
-        taken.set.push((place, variable.to_string()));
+        taken.set.push((place, given));
     }
     Ok(())
 }
 
 impl Placed {
-    /// Where `variable` goes, if it is one of this setting's.
-    fn of(&self, variable: &str) -> Option<Vec<PathSeg>> {
+    /// Where `variable` goes, and by which key, if it is one of this setting's.
+    fn of(&self, variable: &str) -> Option<(Vec<PathSeg>, String)> {
         let rest = variable.strip_prefix(&self.named.variable)?;
+        let own = &self.named.key;
         match (self.takes, rest.strip_prefix('_')) {
             (Takes::Texts, Some(key)) if !key.is_empty() => {
-                Some([self.path.as_slice(), &[PathSeg::Key(key.to_string())]].concat())
+                let place = [self.path.as_slice(), &[PathSeg::Key(key.to_string())]].concat();
+                Some((place, format!("{own}.{key}")))
             }
             (Takes::Texts, _) => None,
-            _ => rest.is_empty().then(|| self.path.clone()),
+            _ => rest.is_empty().then(|| (self.path.clone(), own.clone())),
         }
     }
 }
@@ -450,9 +503,9 @@ fn place_in<'a>(document: &'a mut Value, path: &[PathSeg]) -> Option<&'a mut Val
 }
 
 impl Taken {
-    /// The variables that a setting was taken from, in order.
-    pub fn set(&self) -> impl Iterator<Item = &str> {
-        self.set.iter().map(|(_, variable)| variable.as_str())
+    /// The settings that variables gave, in the variables' order.
+    pub fn set(&self) -> impl Iterator<Item = &Given> {
+        self.set.iter().map(|(_, given)| given)
     }
 
     /// The variables with the prefix that name no setting, in order.
@@ -465,30 +518,27 @@ impl Taken {
     pub fn refused(&self, refused: &DecodeError) -> Option<VariableError> {
         let expected = match &refused.problem {
             DecodeProblem::UnknownVariant { known, .. } => known.join(","),
-            DecodeProblem::Scalar { expected, text } => match expected.begins_at_one(text) {
-                Some(_) => FROM_1.to_string(),
-                None => word(*expected).to_string(),
-            },
+            DecodeProblem::Scalar { expected, text } => scalar(*expected, text),
+            DecodeProblem::Range { expected, .. } => expected.clone(),
             DecodeProblem::Invalid { expected, .. } | DecodeProblem::Type { expected, .. } => {
                 word(*expected).to_string()
             }
             _ => return None,
         };
-        let at = |(path, _): &&(Vec<PathSeg>, String)| refused.path.starts_with(path);
-        let (_, variable) = self.set.iter().find(at)?;
+        let at = |(path, _): &&(Vec<PathSeg>, Given)| refused.path.starts_with(path);
+        let (_, given) = self.set.iter().find(at)?;
         Some(VariableError {
-            variable: variable.clone(),
+            variable: given.variable.clone(),
             problem: VariableProblem::Refused { expected },
         })
     }
 
     /// As [`Taken::refused`], for a setting that the caller refuses after the decode: the
-    /// one at `key`, its keys joined by a dot, which takes `expected`.
+    /// one at [`Given::key`] `key`, which takes `expected`.
     pub fn refused_at(&self, key: &str, expected: &str) -> Option<VariableError> {
-        let at = |(path, _): &&(Vec<PathSeg>, String)| key_path(path) == key;
-        let (_, variable) = self.set.iter().find(at)?;
+        let given = self.set().find(|given| given.key == key)?;
         Some(VariableError {
-            variable: variable.clone(),
+            variable: given.variable.clone(),
             problem: VariableProblem::Refused {
                 expected: expected.to_string(),
             },
