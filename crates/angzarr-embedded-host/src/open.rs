@@ -102,7 +102,9 @@ impl Opening {
             let bound = angzarr_embedded::wedge_bound(lock_wait, self.wedged_write_factor);
             wedged::start(Arc::clone(&watch), time(), bound, &*self.spawn)
         });
-        let observed = Observed::new(store, self.conditions.clone()).watched(watch);
+        let observed = Observed::new(store, self.conditions.clone())
+            .watched(watch)
+            .measured(Arc::clone(self.settings.measured_by()), time());
         let store = Arc::new(observed);
         let recovering = wedged::recovering(Arc::clone(&store), time(), self.backoff, &*self.spawn);
         let spawn = OffWorker {

@@ -70,6 +70,9 @@ pub enum SqlError {
 impl SqlError {
     pub fn code(&self) -> &'static str {
         match self {
+            SqlError::Unavailable {
+                errno: Some(FULL), ..
+            } => code!("full"),
             SqlError::Unavailable { errno: Some(_), .. } => code!("unavailable"),
             SqlError::Unavailable { errno: None, .. } => code!("driver-failed"),
             SqlError::Undecodable { .. } => code!("undecodable"),

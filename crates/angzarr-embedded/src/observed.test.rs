@@ -443,6 +443,7 @@ fn observed_shared() -> (Observed<std::sync::Arc<Refusing>>, RuntimeConditions) 
         store: std::sync::Arc::new(Refusing::default()),
         conditions: conditions.clone(),
         watch: crate::WriteWatch::new(conditions.clone(), "store"),
+        measured: None,
     };
     (store, conditions)
 }

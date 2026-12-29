@@ -166,6 +166,15 @@ pub(crate) trait Driven: fmt::Display {
 
     /// The class of the error, when no server answered.
     fn unanswered(&self) -> Class;
+
+    /// Its cause.
+    // @spec MANAGE-MEASURE-006
+    fn cause(&self) -> PgError {
+        PgError::Unavailable {
+            sqlstate: self.sqlstate(),
+            detail: self.text(),
+        }
+    }
 }
 
 impl Driven for sqlx::Error {
@@ -203,6 +212,23 @@ impl Driven for sqlx::Error {
             _ => Class::Unwritable,
         }
     }
+
+    /// The first three are three repairs, and an operator is told which.
+    fn cause(&self) -> PgError {
+        use std::io::ErrorKind::{ConnectionRefused, TimedOut};
+        let detail = self.text();
+        match self {
+            sqlx::Error::Io(error) if error.kind() == TimedOut => PgError::Unanswered { detail },
+            sqlx::Error::Io(error) if error.kind() == ConnectionRefused => {
+                PgError::ConnectRefused { detail }
+            }
+            sqlx::Error::PoolTimedOut => PgError::PoolTimedOut { detail },
+            _ => PgError::Unavailable {
+                sqlstate: self.sqlstate(),
+                detail,
+            },
+        }
+    }
 }
 
 impl Driven for sqlx::migrate::MigrateError {
@@ -216,6 +242,14 @@ impl Driven for sqlx::migrate::MigrateError {
 
     fn unanswered(&self) -> Class {
         driver(self).map_or(Class::Unwritable, Driven::unanswered)
+    }
+
+    fn cause(&self) -> PgError {
+        let own = || PgError::Unavailable {
+            sqlstate: None,
+            detail: self.text(),
+        };
+        driver(self).map_or_else(own, Driven::cause)
     }
 }
 
@@ -302,7 +336,7 @@ pub(crate) fn unavailable(error: impl Driven) -> StoreError {
         Some(state) => class(&state),
         None => error.unanswered(),
     };
-    failed(class, &error)
+    failed(class, &error.cause())
 }
 
 /// No connection to be had from the host's pool: `error`. One that timed out
@@ -310,17 +344,16 @@ pub(crate) fn unavailable(error: impl Driven) -> StoreError {
 /// which is away; one that timed out with all of them in use is contention.
 pub(crate) fn unconnected(error: sqlx::Error, more: bool) -> StoreError {
     match error {
-        sqlx::Error::PoolTimedOut if more => failed(Class::Unwritable, &error),
+        sqlx::Error::PoolTimedOut if more => {
+            let detail = error.text();
+            failed(Class::Unwritable, &PgError::ConnectRefused { detail })
+        }
         error => unavailable(error),
     }
 }
 
-fn failed(class: Class, error: &impl Driven) -> StoreError {
-    let cause = PgError::Unavailable {
-        sqlstate: error.sqlstate(),
-        detail: error.text(),
-    }
-    .cause();
+fn failed(class: Class, error: &PgError) -> StoreError {
+    let cause = error.cause();
     match class {
         Class::Transient => StoreError::transient(cause),
         Class::Unwritable => StoreError::unwritable(cause),
