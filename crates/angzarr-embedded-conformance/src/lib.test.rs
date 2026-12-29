@@ -150,6 +150,8 @@ pub(crate) mod objects;
 mod on_tasks;
 #[path = "steps/outcomes.test.rs"]
 mod outcomes;
+#[path = "steps/over.test.rs"]
+mod over;
 #[path = "steps/own_database.test.rs"]
 pub(crate) mod own_database;
 #[path = "steps/policies.test.rs"]
@@ -284,6 +286,7 @@ fn steps() -> cucumber::step::Collection<world::Coordinator> {
         metrics::STEPS,
         objects::STEPS,
         outcomes::STEPS,
+        over::STEPS,
         policies::STEPS,
         policy_facts::STEPS,
         processed::STEPS,

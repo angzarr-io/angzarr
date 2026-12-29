@@ -350,12 +350,11 @@ async fn a_refusal_is_told_though_the_events_stream_was_deleted_meanwhile() {
         assert_eq!(*told.lock().unwrap(), 1);
         assert_eq!(world.recorded("order", 1), [GONE]);
         assert_eq!(stood, [0, 0], "nothing saved, reactor: {reactor}");
-        let levels = logged
-            .of(crate::log::FACT)
-            .into_iter()
-            .map(|line| line.level);
-        let alerted = levels.filter(|level| *level == tracing::Level::ERROR);
-        assert_eq!(alerted.count(), 1, "alerted once, reactor: {reactor}");
+        let mut alerts = logged.of(crate::log::FACT);
+        alerts.retain(|line| line.level == tracing::Level::ERROR);
+        let said: Vec<_> = alerts.iter().map(|line| line.field("message")).collect();
+        let once = [Some("a compensation to a stream that is over")];
+        assert_eq!(said, once, "reactor: {reactor}");
     }
 }
 

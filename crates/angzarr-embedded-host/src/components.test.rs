@@ -540,7 +540,10 @@ fn a_remote_projectors_bug_is_fatal_not_retried_and_dead_lettered() {
         "the events stay committed"
     );
     let failures = reports.failed();
-    assert_eq!(outcomes(&failures), [Outcome::Tried, Outcome::DeadLettered]);
+    assert_eq!(
+        outcomes(&failures),
+        [Outcome::Tried, Outcome::DeadLettered { behind: false }]
+    );
     assert_eq!(failures[0].subscription, "table-view");
     assert!(
         failures[0].cause.to_string().contains("PROJECTOR_BROKE"),
@@ -582,7 +585,10 @@ fn a_remote_projectors_business_status_is_its_bug() {
         handled.err()
     );
     let failures = reports.failed();
-    assert_eq!(outcomes(&failures), [Outcome::Tried, Outcome::DeadLettered]);
+    assert_eq!(
+        outcomes(&failures),
+        [Outcome::Tried, Outcome::DeadLettered { behind: false }]
+    );
     assert!(
         failures[0].cause.to_string().contains("VIEW_REFUSED"),
         "{}",
@@ -624,7 +630,10 @@ fn a_remote_projectors_retryable_failure_is_dead_lettered_at_the_cap() {
     let failures = reports.failed();
     let tried = [Outcome::Tried; 4];
     assert_eq!(outcomes(&failures)[..4], tried);
-    assert_eq!(outcomes(&failures)[4..], [Outcome::DeadLettered]);
+    assert_eq!(
+        outcomes(&failures)[4..],
+        [Outcome::DeadLettered { behind: false }]
+    );
     lettered(&store, "VIEW_DB_DOWN", 4);
     host.shutdown_blocking();
 }
@@ -769,7 +778,10 @@ fn a_remote_projectors_own_aborted_is_its_bug_never_retried() {
         handled.err()
     );
     let told = outcomes(&reports.failed());
-    assert_eq!(told, [Outcome::Tried, Outcome::DeadLettered]);
+    assert_eq!(
+        told,
+        [Outcome::Tried, Outcome::DeadLettered { behind: false }]
+    );
     lettered(&store, "ANGZARR_REASON_UNHANDLED_HANDLER_ERROR", 1);
     host.shutdown_blocking();
 }

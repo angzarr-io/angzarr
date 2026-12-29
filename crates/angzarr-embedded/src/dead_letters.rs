@@ -17,6 +17,10 @@
 //! found. It writes nothing of its own: the handler's own step moves the
 //! position, and takes the dead letter off with it.
 //!
+//! One whose handler went on past its event ([`Letter::behind`]) has that event given
+//! alone: nothing waits behind it, and what followed is not given again. It is off the
+//! queue once its event is handled.
+//!
 //! The dead letters are those kept as the call begins, in the order they were first
 //! kept: one that a stream has only since is not put back. A caller that
 //! leaves, dropping the [`PutBack`], has no further dead letter put back; the event in
@@ -122,6 +126,8 @@ pub async fn list_dead_letters(
 
 /// One dead letter to put back: where its event is, and whose.
 struct Named {
+    /// Its handler went on past the event as it was named.
+    behind: bool,
     id: LetterId,
     handler: String,
     kind: ComponentKind,
@@ -133,6 +139,7 @@ impl From<Letter> for Named {
     fn from(letter: Letter) -> Named {
         Named {
             id: letter.id,
+            behind: letter.behind,
             sequence: letter.event.plain_sequence(),
             handler: letter.handler,
             kind: letter.handler_kind,
@@ -191,6 +198,24 @@ async fn kept(store: &impl DeadLetterStore, id: LetterId) -> Result<Option<Lette
 }
 
 /// What the log says a call to put back `which` was asked for.
+/// The first dead letter of `handler` on `stream` that `is_it`, if `store` has one.
+pub(crate) async fn on(
+    store: &impl DeadLetterStore,
+    (handler, stream): (&str, StreamRef<'_>),
+    is_it: impl Fn(&Letter) -> bool,
+) -> Result<Option<Letter>, StoreError> {
+    let mut after = None;
+    loop {
+        let letters = (store.letters(Some(handler), Some(stream), after, PAGE)).await?;
+        let is_last = letters.len() < PAGE;
+        after = letters.last().map(|last| last.id);
+        let found = letters.into_iter().find(|letter| is_it(letter));
+        if found.is_some() || is_last {
+            return Ok(found);
+        }
+    }
+}
+
 fn asked_for(which: Option<&Which>) -> String {
     match which {
         None => "nothing".to_string(),
@@ -414,9 +439,19 @@ where
             let Some(asked) = runs.put_back(&stream, letter.sequence) else {
                 return Err(stopped(name));
             };
-            match ended(asked.await?.turned)? {
+            let called = asked.await?;
+            let handled = called.answer.is_some();
+            match ended(called.turned)? {
                 Turned::To { next } if next >= past => {
-                    return self.passed(letter, &stream, next).await;
+                    let turned = Turned::To { next };
+                    return match kept(&*self.store, letter.id).await? {
+                        Some(behind) if behind.behind => {
+                            Ok(self.stood(letter, &turned, Some(behind)))
+                        }
+                        // It went with its event, or another act was before this one.
+                        None if letter.behind && !handled => Ok(self.gone(letter)),
+                        _ => self.passed(letter, &stream, next).await,
+                    };
                 }
                 Turned::To { .. } => {}
                 turned => break turned,
@@ -428,13 +463,13 @@ where
         let mut port = self.kernel.port(&*self.store);
         let position = port.position(name, &letter.stream).await;
         match position.map_err(unavailable)? {
-            position if position < past => Ok(self.stood(letter, &turned, kept)),
+            position if position < past || letter.behind => Ok(self.stood(letter, &turned, kept)),
             position => self.passed(letter, &stream, position).await,
         }
     }
 
     /// What became of `letter`, `kept` or not, its handler not past its event
-    /// once a turn ended so.
+    /// once a turn ended so, or gone on without having handled it.
     fn stood(&self, letter: &Named, turned: &Turned, kept: Option<Letter>) -> Outcome {
         match (kept, turned) {
             // It went with its event, which was deleted meanwhile.

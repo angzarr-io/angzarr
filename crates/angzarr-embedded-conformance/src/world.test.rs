@@ -1500,7 +1500,7 @@ impl Coordinator {
         let alerts = |outcome| {
             matches!(
                 outcome,
-                Outcome::DeadLettered | Outcome::Held { alert: true }
+                Outcome::DeadLettered { .. } | Outcome::Held { alert: true }
             )
         };
         let reported = failed.iter().filter(|failed| alerts(failed.outcome));

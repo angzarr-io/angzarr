@@ -506,6 +506,8 @@ pub(crate) struct Ledger {
     seen: Mutex<Vec<(Vec<u8>, Seen)>>,
     script: Mutex<BTreeMap<Vec<u8>, VecDeque<Does>>>,
     paused: Mutex<BTreeSet<Vec<u8>>>,
+    /// As of [`Ledger::leaves`].
+    behind: Mutex<BTreeSet<(Vec<u8>, u64)>>,
     /// Whether it is paused cannot be read.
     pub(crate) pauses_hidden: AtomicBool,
     /// One event a call.
@@ -546,6 +548,7 @@ impl Ledger {
             seen: Mutex::default(),
             script: Mutex::default(),
             paused: Mutex::default(),
+            behind: Mutex::default(),
             pauses_hidden: AtomicBool::new(false),
             one_a_call: false,
             untraced: false,
@@ -584,6 +587,12 @@ impl Ledger {
             true => streams.insert(root),
             false => streams.remove(&root),
         };
+    }
+
+    /// It went on past the event of the ledger of `root` at `sequence`, which it failed
+    /// on; so until it handles that.
+    pub(crate) fn leaves(&self, root: u8, sequence: u64) {
+        locked(&self.behind).insert((root_of(&ledger(root)), sequence));
     }
 
     /// The books its business code was given, in order: each its stream and
@@ -658,6 +667,11 @@ impl Ledger {
     }
 
     async fn handled(&self, book: &Book, next: u64) -> Handled<u64> {
+        if book.is_behind() {
+            let left = (root_of(book.stream.cover()), book.position);
+            assert!(locked(&self.behind).remove(&left), "it left {left:?}");
+            return Handled::To { next, answer: next };
+        }
         let Some(mark) = book.mark(next) else {
             return Handled::Moved;
         };
@@ -800,6 +814,15 @@ impl Handler for Ledger {
             let suspended = locked(&self.paused).contains(&root_of(stream.cover()));
             Ok(suspended)
         })
+    }
+
+    fn left_behind<'a>(
+        &'a self,
+        stream: &'a StreamKey,
+        sequence: u64,
+    ) -> BoxFuture<'a, Result<bool, StoreError>> {
+        let left = (root_of(stream.cover()), sequence);
+        Box::pin(async move { Ok(locked(&self.behind).contains(&left)) })
     }
 
     fn handle(&self, book: Book) -> BoxFuture<'_, Handled<u64>> {

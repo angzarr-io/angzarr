@@ -6,12 +6,15 @@
 //! 14.145). A failure of any other class never reaches HandleRefusal.
 
 use angzarr_embedded::angzarr_router::error::CodedError;
+use angzarr_embedded::angzarr_router::page_event;
 use angzarr_embedded::v1::{Cover, RefusedCommand};
-use angzarr_embedded::{log, type_name, Any, Input};
+use angzarr_embedded::{Any, Input};
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::business::{recorded, Delivered, Race, Refusal};
 use crate::tests::deletes::is_gone;
+use crate::tests::ended_streams::ends;
+use crate::tests::over::names_each;
 use crate::tests::policies::{last_policy, reaction};
 use crate::tests::policy::{bare, internal, locked, payload, Root, Translation};
 use crate::tests::policy_facts::the_events_letter;
@@ -249,6 +252,61 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
             done()
         },
     ),
+    // C-2451
+    given(
+        r#"^the (policy|reactor) "(\w+)" answers the end of a buy-in with a HoldFunds command for wallet "([\w-]+)"$"#,
+        |w, c| {
+            let def = w.policies.last_mut().expect("the background's");
+            def.name = c.arg(1);
+            def.reactor = c.text(0) == "reactor";
+            let hold = reaction("StreamEnded", "wallet", "HoldFunds", Root::Named(c.arg(2)));
+            locked(&def.script).reactions = vec![hold];
+            done()
+        },
+    ),
+    when(
+        r#"^the buy-in is ended, and wallet "[\w-]+" refuses HoldFunds with InsufficientFunds$"#,
+        |w, _| {
+            Box::pin(async move {
+                let refusal = Refusal::Typed(insufficient_funds(220, 500));
+                w.business("wallet")
+                    .every(|answer| answer.refuse = Some(refusal));
+                let buy_in = w.cover("buy-in", BUY_IN);
+                w.record(&buy_in, "BuyInStarted", None).await;
+                w.begin();
+                ends(w, &buy_in).await;
+            })
+        },
+    ),
+    then(
+        r#"^the (?:policy|reactor) "(\w+)"'s refusal callback is called with the HoldFunds command as it was sent, that refusal, and the end of the buy-in, which has no contents$"#,
+        |w, c| {
+            let told = the_translation(w, c.text(0));
+            let sent = w.business("wallet").delivered().remove(0).input();
+            assert_eq!(sent, told.command.map(Input::Command));
+            assert_eq!(told.refusal, Some(insufficient_funds(220, 500)));
+            let trigger = told.trigger.expect("a trigger");
+            let events: Vec<_> = trigger.pages.iter().filter_map(page_event).collect();
+            let [end] = &events[..] else {
+                panic!("the end alone: {events:?}");
+            };
+            assert_eq!((&*bare(end), end.value.len()), ("StreamEnded", 0));
+            done()
+        },
+    ),
+    then(
+        r#"^the ended buy-in records nothing of what it compensates with: a dead letter of the (?:policy|reactor) "(\w+)" holds that end, with reason (\w+), and an alert is raised$"#,
+        |w, c| {
+            let buy_in = w.cover("buy-in", BUY_IN);
+            assert_eq!(w.pages(&buy_in).len(), 2, "its start and its end");
+            the_events_letter(w, "StreamEnded", c.text(1));
+            let letter = &w.letters()[0];
+            assert_eq!(letter.handler, c.text(0));
+            names_each(letter, &[(c.text(1), "buy-in", BUY_IN)]);
+            assert_eq!(w.alerts(), [c.text(1)]);
+            done()
+        },
+    ),
     then(r#"^"(\w+)"'s refusal callback is not called$"#, |w, c| {
         assert_eq!(locked(&named_policy(w, c.text(0)).script).refusals, []);
         done()
@@ -296,25 +354,6 @@ fn the_translation(w: &Coordinator, name: &str) -> RefusedCommand {
     let script = locked(&named_policy(w, name).script);
     assert_eq!(script.refusals.len(), 1, "{:?}", script.refusals);
     script.refusals[0].clone()
-}
-
-/// The fact `name` that `aggregate`'s deleted stream was to record for a
-/// refusal is told as not recorded, in the log and as an alert.
-pub(crate) fn compensation_unrecorded(w: &mut Coordinator, aggregate: &str, name: &str) {
-    let fact = w.type_url(aggregate, name);
-    let told = w.logged.of(log::FACT);
-    let alerts: Vec<_> = (told.iter())
-        .filter(|line| line.level.to_string() == "ERROR")
-        .collect();
-    let [alert] = &alerts[..] else {
-        panic!("one alert: {told:?}");
-    };
-    assert_eq!(
-        alert.field(log::REASON),
-        Some("ANGZARR_REASON_STREAM_PURGED")
-    );
-    let told = alert.field(log::FACT_TYPE).map(type_name);
-    assert_eq!(told, Some(type_name(&fact)));
 }
 
 /// Decoded varint fields 1 and 2 of an InsufficientFunds.

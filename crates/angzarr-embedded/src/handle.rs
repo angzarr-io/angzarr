@@ -60,7 +60,6 @@ use angzarr_proto::v1::{
     AngzarrReason, CommandBook, Cover, EventBook, EventMeta, EventPage, EventRef, ReferenceBook,
     Sequence, Uuid,
 };
-use angzarr_proto::Any;
 use angzarr_router::cpb;
 
 use super::aggregate::Aggregate;
@@ -824,7 +823,8 @@ pub(crate) fn is_mismatch(failure: &Failure<Rejected>) -> bool {
 /// Whether `failure` says that its target's stream ended or was deleted:
 /// nothing is recorded there any more. An accepted cost: a command that the
 /// stream took before an event's own answer deleted it, sent again when that
-/// event is handed again, is told as one that was not taken.
+/// event is handed again, is told as one that was not taken, and leaves its dead
+/// letter.
 fn is_over(failure: &Failure<Rejected>) -> bool {
     use angzarr_proto::v1::AngzarrReason::{StreamEnded, StreamPurged};
     let over = [StreamEnded, StreamPurged].map(|reason| reason.as_str_name());
@@ -939,9 +939,9 @@ impl Tries {
 enum Sent {
     /// Its target took it, or had it already.
     Taken,
-    /// Its target's stream is over ([`is_over`]), for this reason, packed, and
-    /// nobody will take it.
-    Over(Any),
+    /// Its target's stream is over ([`is_over`]), as this says, and nobody will take
+    /// it.
+    Over(KernelError),
     /// Its aggregate takes no fact of its type, which any may take.
     Untaken,
     /// A command, refused with this typed refusal, packed.
@@ -961,6 +961,17 @@ struct Turn<'a> {
     again: bool,
     /// What is sent for it now is the compensation of a refusal.
     compensates: bool,
+}
+
+impl Turn<'_> {
+    /// Whether `failure`, of a message to its event's own stream, says that the event is
+    /// gone: deleted since it was handed on. A delete is not deleted by another.
+    fn is_gone(&self, failure: &Failure<Rejected>) -> bool {
+        let purged = AngzarrReason::StreamPurged.as_str_name();
+        let event = self.event.pages.last();
+        event.is_some_and(|event| !angzarr_ports::tombstone::is(event))
+            && matches!(failure, Failure::Kernel(KernelError::Router(coded)) if coded.key == purged)
+    }
 }
 
 impl<'k> Run<'k> {
@@ -1173,8 +1184,8 @@ impl<'k> Run<'k> {
     /// `due`, the messages of `turn`'s event, each sent as a step of its own
     /// ([`Run::output`]) whatever came of the others: the messages of one
     /// answer have no order among them (ruling 409). The deletes among them go last
-    /// ([`Run::delete`]), and none goes while anything else failed, or once the
-    /// event is known to be deleted itself, which is answered.
+    /// ([`Run::delete`]), and none goes while anything else failed, but for a stream
+    /// that is over, or once the event is known to be deleted itself, which is answered.
     ///
     /// # Errors
     ///
@@ -1193,14 +1204,19 @@ impl<'k> Run<'k> {
                 failed = Some(Ended::with(failed, met));
             }
         }
-        self.tell(failed.is_none(), messages.iter().chain(&deletes));
+        let handled = matches!(failed, None | Some(Ended::Over(_)));
+        self.tell(handled, messages.iter().chain(&deletes));
         for message in messages {
             if let Err(met) = self.output(port, turn, message).await {
                 failed = Some(Ended::with(failed, met));
             }
         }
-        failed.map_or(Ok(()), Err)?;
-        self.delete(port, turn, deletes).await
+        let over = Ended::but_over(failed)?;
+        match (self.delete(port, turn, deletes).await, over) {
+            (Ok(Reacted::Sent), Some(over)) => Err(over),
+            (Err(met), over) => Err(Ended::with(over, met)),
+            (reacted, _) => reacted,
+        }
     }
 
     /// Of `messages`, `turn`'s, those that a caller waits for, which go first: the
@@ -1229,9 +1245,9 @@ impl<'k> Run<'k> {
     /// One message of `turn`'s event, and, when it is a command that was
     /// refused, the compensation that the refusal callback answers
     /// ([`Run::handle_refusal`]): one fact, which nothing refuses, or none. A
-    /// message for a stream that is over ([`is_over`]) nothing mends: it is
-    /// done. A command that was compensated before is neither sent nor told of
-    /// ([`Run::is_compensated`]).
+    /// message for a stream that is over ([`is_over`]) nothing mends
+    /// ([`Ended::Over`]). A command that was compensated before is neither sent nor
+    /// told of ([`Run::is_compensated`]).
     async fn output<S: Store>(
         &mut self,
         port: &mut StorePort<'_, S>,
@@ -1244,7 +1260,8 @@ impl<'k> Run<'k> {
         }
         let refusal = match self.answered_by(port, turn, &delivered).await? {
             Sent::Refused(refusal) => refusal,
-            Sent::Over(_) | Sent::Untaken | Sent::Taken => return Ok(()),
+            Sent::Over(error) => return Err(turn.tries.over(error)),
+            Sent::Untaken | Sent::Taken => return Ok(()),
         };
         let Some(fact) = self.handle_refusal(turn, &refusal, &delivered).await? else {
             return Ok(());
@@ -1254,8 +1271,10 @@ impl<'k> Run<'k> {
             ..turn
         };
         let fact = fact.identify();
-        self.answered_by(port, turn, &fact).await?;
-        Ok(())
+        match self.answered_by(port, turn, &fact).await? {
+            Sent::Over(error) => Err(turn.tries.over(error)),
+            Sent::Refused(_) | Sent::Untaken | Sent::Taken => Ok(()),
+        }
     }
 
     /// [`Run::delivered`], those who wait for the answer following it.
@@ -1273,7 +1292,7 @@ impl<'k> Run<'k> {
             let refused = match &sent {
                 Sent::Refused(refused) => Some(refused.clone()),
                 Sent::Over(why) => Some(Written {
-                    payload: why.clone(),
+                    payload: crate::pack(&reason(why)),
                     serialization: None,
                 }),
                 Sent::Taken | Sent::Untaken => None,
@@ -1411,10 +1430,13 @@ impl<'k> Run<'k> {
             return Ok(self.passed_over(delivered, arrival));
         }
         let over = is_over(&failure);
-        arrival.not_taken(&failure, over && (turn.compensates || !fact));
-        self.over |= over && turn.event.cover.as_ref() == Some(delivered.cover());
+        let own = over && turn.event.cover.as_ref() == Some(delivered.cover());
+        // Of an event that is deleted no dead letter is kept, which is told of alike.
+        let untold = own && turn.is_gone(&failure) && (turn.compensates || !fact);
+        arrival.not_taken(&failure, untold);
+        self.over |= own;
         match failure {
-            Failure::Kernel(error) if over => Ok(Sent::Over(crate::pack(&reason(&error)))),
+            Failure::Kernel(error) if over => Ok(Sent::Over(error)),
             Failure::Rejected(rejected) if !fact => Ok(Sent::Refused(rejected.written())),
             Failure::Rejected(rejected) => Err(undeclared(rejected.refusal_object())),
             Failure::Kernel(error) => Err(error),

@@ -1,25 +1,24 @@
 //! Streams that are deleted, by the store's own purge (`Kernel::purge`): the
 //! mark it leaves handed to a policy as each event is (C-1317), and what a
-//! client (C-1316) and a policy (C-1487) send to one after that.
+//! client (C-1316) sends to one after that.
 
 use std::sync::{Arc, Mutex};
 
 use angzarr_embedded::angzarr_ports::tombstone;
 use angzarr_embedded::angzarr_router::page_event;
-use angzarr_embedded::testing::{FaultyStore, LoggedEvent};
+use angzarr_embedded::testing::FaultyStore;
 use angzarr_embedded::v1::{CommandBook, Cover, EventBook};
-use angzarr_embedded::{log, type_name, CommandBookExt as _, Input};
+use angzarr_embedded::{CommandBookExt as _, Input};
 
 use crate::tests::bind::{done, given, then, when, Binding, Captures as _};
 use crate::tests::business::{all_have_a_turn, Delivered};
 use crate::tests::catch_up::started;
-use crate::tests::ended_streams::ends;
 use crate::tests::handler_deletes::delete_on;
-use crate::tests::policies::{arm_of, last_policy, of_its_rows_kind, reaction};
-use crate::tests::policy::{bare, locked, Reaction, Root, Script};
+use crate::tests::policies::{last_policy, of_its_rows_kind, reaction};
+use crate::tests::policy::{bare, locked, Root, Script};
 use crate::tests::processed::Projected;
 use crate::tests::projecting::event_names;
-use crate::tests::world::{root, sref, Coordinator};
+use crate::tests::world::{sref, Coordinator};
 
 /// The event that a policy is at while its order is deleted.
 const REACTED: &str = "OrderPlaced";
@@ -133,66 +132,6 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         r#"^"player" "([\w-]+)" still holds no event, only the mark that it was deleted$"#,
         |w, c| {
             assert!(is_gone(w, &w.cover("player", c.text(0))));
-            done()
-        },
-    ),
-    // C-1487
-    given(
-        r#"^the "inventory" stream "([\w-]+)" is over: it was (ended|deleted)$"#,
-        |w, c| {
-            Box::pin(async move {
-                let stock = w.cover("inventory", c.text(0));
-                w.write(&stock, &["StockAdded"]);
-                match c.text(1) {
-                    "ended" => ends(w, &stock).await,
-                    _ => deletes(w, &stock).await,
-                }
-            })
-        },
-    ),
-    given(
-        r#"^order "([\w-]+)" records (\w+) and then (\w+), and "(\w+)" answers \w+ with a (\w+) (command|fact) for "([\w-]+)"$"#,
-        |w, c| {
-            let sent = Reaction {
-                arm: arm_of(c.text(5)),
-                ..reaction(c.text(1), "inventory", c.text(4), Root::Named(c.arg(6)))
-            };
-            let script = w.policy(c.text(3), "order", "inventory");
-            locked(&script).reactions.push(sent);
-            let order = w.cover("order", c.text(0));
-            w.write(&order, &[c.text(1), c.text(2)]);
-            done()
-        },
-    ),
-    then(
-        r#"^an alert is raised that names (\w+) and "([\w-]+)", with reason (\w+), and nothing is dead-lettered$"#,
-        |w, c| {
-            let raised = over(w, log::COMMAND, c.text(2));
-            let named = raised.field(log::COMMAND_TYPE).map(type_name);
-            let sent = w.type_url("inventory", c.text(0));
-            assert_eq!(named, Some(type_name(&sent)));
-            let stream = raised.field(log::STREAM).expect("a stream");
-            assert!(stream.contains(&root(c.text(1)).to_string()), "{stream}");
-            done()
-        },
-    ),
-    then(
-        r"^the fact is only logged, and nothing is dead-lettered$",
-        |w, _| {
-            let reason = match w.apps.ended {
-                Some(_) => "ANGZARR_REASON_STREAM_ENDED",
-                None => "ANGZARR_REASON_STREAM_PURGED",
-            };
-            over(w, log::FACT, reason);
-            assert_eq!(w.alerts(), [] as [&str; 0]);
-            done()
-        },
-    ),
-    then(
-        r#"^"(\w+)" is not told that "[\w-]+" is over: nothing comes back to it as a refusal$"#,
-        |w, c| {
-            let script = w.policy(c.text(0), "order", "inventory");
-            assert_eq!(locked(&script).refusals, []);
             done()
         },
     ),
@@ -331,17 +270,6 @@ fn says(w: &mut Coordinator, player: &Cover, words: &str) -> Input {
         "a new command that states no sequence" => w.command(player, "Play").into(),
         other => panic!("no such message: {other}"),
     }
-}
-
-/// The one line that `target` had, for a message that a stream that is over
-/// did not take, for `reason`; and nothing is dead-lettered.
-pub(crate) fn over(w: &Coordinator, target: &str, reason: &str) -> LoggedEvent {
-    let mut logged = w.logged.of(target);
-    assert_eq!(logged.len(), 1, "{logged:?}");
-    assert_eq!(w.letters(), []);
-    let line = logged.remove(0);
-    assert_eq!(line.field(log::REASON), Some(reason));
-    line
 }
 
 /// The handler `name` of a `kind`, of "order".

@@ -631,7 +631,7 @@ fn given_up(w: &mut Coordinator, reason: &str) {
     }
     until("an alert", || {
         let failed = locked(&children.failed);
-        let given_up = |failed: &&Failed| failed.outcome == Outcome::DeadLettered;
+        let given_up = |failed: &&Failed| failed.outcome == Outcome::DeadLettered { behind: false };
         failed.iter().filter(given_up).count() == 1
     });
 }

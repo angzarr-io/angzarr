@@ -971,7 +971,7 @@ fn a_policys_one_failed_output_never_moves_its_position() {
     assert!(!failed.is_empty(), "its output failed");
     let held = failed
         .iter()
-        .all(|f| f.outcome == angzarr_bus::Outcome::DeadLettered);
+        .all(|f| f.outcome == angzarr_bus::Outcome::DeadLettered { behind: false });
     assert!(held, "{failed:?}");
     let past = ("account-ledger".to_string(), cover("account", 1), 2);
     let writes = store.writes();

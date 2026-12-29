@@ -368,14 +368,22 @@ struct Holding {
     waiting: Option<Waker>,
 }
 
+/// Whether a handler stays at an event that it failed on so.
+fn stays(outcome: Outcome) -> bool {
+    match outcome {
+        Outcome::Held { .. } | Outcome::DeadLettered { behind: false } => true,
+        Outcome::Tried | Outcome::DeadLettered { behind: true } => false,
+    }
+}
+
 impl Holds {
     /// `told`, `holds` hearing of every hold and every dead letter first.
     fn heard(holds: &Arc<Holds>, told: Telling) -> Telling {
         let holds = Arc::clone(holds);
         Arc::new(move |report| {
             match report {
-                Report::Failed(failed) if failed.outcome != Outcome::Tried => {
-                    let given_up = failed.outcome == Outcome::DeadLettered;
+                Report::Failed(failed) if stays(failed.outcome) => {
+                    let given_up = matches!(failed.outcome, Outcome::DeadLettered { .. });
                     holds.add(&failed.subscription, &failed.stream, given_up);
                 }
                 Report::Failed(_) | Report::Suspended { .. } | Report::Released { .. } => {}

@@ -294,7 +294,8 @@ async fn a_sync_call_and_its_commits_notice_are_one_round_of_tries() {
         let Report::Failed(failed) = report else {
             return;
         };
-        *told.lock().unwrap() += u32::from(failed.outcome == Outcome::DeadLettered);
+        *told.lock().unwrap() +=
+            u32::from(failed.outcome == Outcome::DeadLettered { behind: false });
     })))
     .await;
     let answered = world.commit_sync(1).await.expect("accepted");

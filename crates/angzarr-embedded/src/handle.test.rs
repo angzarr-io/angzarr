@@ -1031,7 +1031,10 @@ fn a_policys_error_dead_letters_its_event() {
         Some(angzarr_proto::google::rpc::Code::Internal),
         "a defect, alertable, not a business refusal"
     );
-    assert_eq!(failed.outcome, angzarr_bus::Outcome::DeadLettered);
+    assert_eq!(
+        failed.outcome,
+        angzarr_bus::Outcome::DeadLettered { behind: false }
+    );
     assert_eq!(
         slice(&store, &cover("account", 1)).next_sequence,
         before + 1,
@@ -3036,7 +3039,7 @@ fn a_policys_fact_answered_with_a_rejection_leaves_its_event_unhandled() {
     let failed = reported(failure, &reports, "unchecked");
     assert_eq!(
         failed.outcome,
-        angzarr_bus::Outcome::DeadLettered,
+        angzarr_bus::Outcome::DeadLettered { behind: false },
         "the fact is not answered"
     );
     assert_eq!(one_letter(&store).event.plain_sequence(), 0);
@@ -3255,7 +3258,7 @@ fn a_refusal_fact_answered_with_a_rejection_leaves_its_event_unhandled() {
     let failed = reported(failure, &reports, "unchecked");
     assert_eq!(
         failed.outcome,
-        angzarr_bus::Outcome::DeadLettered,
+        angzarr_bus::Outcome::DeadLettered { behind: false },
         "the refusal fact is not answered"
     );
     assert_eq!(one_letter(&store).event.plain_sequence(), 0);
@@ -3327,7 +3330,7 @@ fn a_later_commands_chain_never_moves_a_held_position_past_its_trigger() {
     let failed = reported(failed, &reports, "unlucky");
     assert_eq!(
         failed.outcome,
-        angzarr_bus::Outcome::DeadLettered,
+        angzarr_bus::Outcome::DeadLettered { behind: false },
         "the bug"
     );
     assert_eq!(position(&store, "unlucky", &account), held, "held");

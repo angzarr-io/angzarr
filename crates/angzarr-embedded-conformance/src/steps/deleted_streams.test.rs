@@ -17,11 +17,11 @@ use crate::tests::ended_streams::ended_untold;
 use crate::tests::failed_messages::from_orders;
 use crate::tests::handler_failure::handed_to;
 use crate::tests::on_tasks::starts_again;
+use crate::tests::over::names_each;
 use crate::tests::policies::{also_sends, last_policy, of_its_rows_kind, reaction, reacts, Header};
 use crate::tests::policy::{bare, internal, locked, Arm, Reaction, Root, Translation};
 use crate::tests::processed::{handed, Projected};
 use crate::tests::projecting::{inline_named, run_inline, Broken};
-use crate::tests::refusals::compensation_unrecorded;
 use crate::tests::suspension::{is_suspended, resumes, suspended};
 use crate::tests::world::{cause_of, root, sref, Coordinator};
 
@@ -334,7 +334,7 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
         },
     ),
     then(
-        r#"^the handler's refusal callback is handed the refusal, the command as it was sent, and the delete of order "([\w-]+)" at the sequence it had, which has no contents; what it compensates with is not recorded, which is logged and alerted$"#,
+        r#"^the handler's refusal callback is handed the refusal, the command as it was sent, and the delete of order "([\w-]+)" at the sequence it had, which has no contents; what it compensates with is not recorded, and a dead letter holds that delete, with reason (\w+)$"#,
         |w, c| {
             let script = w.policies.last().expect("the policy").script.clone();
             let refusals = locked(&script).refusals.clone();
@@ -354,9 +354,14 @@ pub(crate) const STEPS: &[Binding<Coordinator>] = &[
                 sent,
                 one.command.clone().map(angzarr_embedded::Input::Command)
             );
-            compensation_unrecorded(w, "order", UNRELEASED);
-            assert!(is_gone(w, &w.cover("order", c.text(0))));
-            assert_eq!(w.letters(), []);
+            let order = w.cover("order", c.text(0));
+            assert!(is_gone(w, &order));
+            let [letter] = &w.letters()[..] else {
+                panic!("one letter: {:?}", w.letters());
+            };
+            assert!(tombstone::is(&letter.event), "{letter:?}");
+            assert_eq!(letter.stream, order);
+            names_each(letter, &[(c.text(1), "order", c.text(0))]);
             done()
         },
     ),

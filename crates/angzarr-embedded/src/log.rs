@@ -37,10 +37,10 @@
 //!     aggregate ([`COMPONENT`]). Not one that a component sent: its sender's
 //!     dead letter is the alert. Nor a message that does not decode: its sender is
 //!     told, whose mistake it is.
-//!   - an event handler's command to a stream that ended or was deleted
-//!     (BUS-ORDER-003): nobody will take it, and its event is handled all the
-//!     same. A fact to such a stream is no alert, but for a refusal's
-//!     compensation: what it was to undo stands (policies.md §4).
+//!   - an event handler's command to its event's own stream, deleted meanwhile, and a
+//!     refusal's compensation there: what it was to undo stands (policies.md §4), and
+//!     no dead letter is kept of an event that is deleted. A message to any other
+//!     stream that is over is told of by its event's dead letter (BUS-STUCK-008).
 //!
 //!   A message for an aggregate that runs elsewhere, once answered there, is
 //!   told of by the coordinator that it arrived at, and here only where it
@@ -1151,7 +1151,7 @@ pub fn item_failed(failed: &Failed) {
         Outcome::Tried => ("tried", tracing::Level::WARN),
         Outcome::Held { alert: false } => ("held", tracing::Level::WARN),
         Outcome::Held { alert: true } => ("held", tracing::Level::ERROR),
-        Outcome::DeadLettered => ("dead_lettered", tracing::Level::ERROR),
+        Outcome::DeadLettered { .. } => ("dead_lettered", tracing::Level::ERROR),
     };
     let stream = cover_text(&failed.stream);
     let sequence = failed.sequence.map(|n| n.to_string()).unwrap_or_default();

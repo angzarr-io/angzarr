@@ -277,7 +277,7 @@ async fn a_failed_event_is_told_to_the_host_and_handled_with_the_streams_next() 
     app.quiet().await;
 
     let policy = seating_descriptor().name;
-    let failed = [Outcome::Tried, Outcome::DeadLettered]
+    let failed = [Outcome::Tried, Outcome::DeadLettered { behind: false }]
         .map(|outcome| (policy.clone(), "table".to_string(), outcome));
     assert_eq!(told.all(), failed, "the host is told");
     assert_eq!(letters(&store).await.len(), 1);

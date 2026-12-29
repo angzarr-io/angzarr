@@ -366,6 +366,7 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
             deleted,
             again: read || handed,
             brokered,
+            behind: false,
             waited: task.failures > 0,
         };
         match self.handler.handle(book).await {
@@ -428,6 +429,83 @@ impl<H: Handler, S: EventRead> Reader<H, S> {
             alone,
             error,
         }
+    }
+
+    /// The event that an operator `asked` for, given alone to a handler that went on past
+    /// it: how that ended. None, the handler left none behind there.
+    async fn behind(&self, stream: &StreamKey, asked: &Through) -> Option<Called<H::Answer>> {
+        let sequence = asked.head.saturating_sub(1);
+        let away = |error| Turned::Away(self.handler.coded(&error));
+        let ended = |turned| {
+            let answer = None;
+            Some(Called { turned, answer })
+        };
+        loop {
+            match self.handler.left_behind(stream, sequence).await {
+                Ok(true) => {}
+                Ok(false) => return None,
+                Err(error) => return ended(away(error)),
+            }
+            match self.handler.paused(stream).await {
+                Ok(false) => {}
+                Ok(true) => return ended(Turned::Paused),
+                Err(error) => return ended(away(error)),
+            }
+            let book = match self.left(stream, sequence, asked).await {
+                Ok(Some(book)) => book,
+                Ok(None) => return None,
+                Err(error) => return ended(away(error)),
+            };
+            return match self.handler.handle(book).await {
+                Handled::To { answer, .. } => Some(Called {
+                    turned: Turned::To { next: asked.head },
+                    answer: Some(answer),
+                }),
+                Handled::Moved => continue,
+                Handled::Away(error, _) => ended(Turned::Away(error)),
+                Handled::NeedAway(error, _) => ended(Turned::NeedAway(error)),
+                Handled::Stopped(error) => ended(Turned::Stopped(error)),
+            };
+        }
+    }
+
+    /// The book of the one event of `stream` at `sequence`, which the handler left
+    /// behind; none, it was deleted.
+    async fn left(
+        &self,
+        stream: &StreamKey,
+        sequence: u64,
+        asked: &Through,
+    ) -> Result<Option<Book>, StoreError> {
+        let traces = Traces {
+            asked: asked.trace.clone(),
+            told: Causes::default(),
+        };
+        let mut missed = (self.handler).missed(stream, sequence, traces.of(sequence));
+        let read = self.events.book(stream, sequence, 1, asked.head);
+        let pages = match missed.reading(read).await? {
+            Read::Book(read, _) => read.pages,
+            Read::End => return Ok(None),
+        };
+        if pages.first().map(EventPage::plain_sequence) != Some(sequence) {
+            return Ok(None);
+        }
+        let (_, writing, deleted) = locked(&self.mail).steps(stream);
+        Ok(Some(Book {
+            traces,
+            step: missed.step,
+            stream: stream.clone(),
+            pages,
+            position: sequence,
+            next: asked.head,
+            cancellation: Cancellation::default(),
+            writing,
+            deleted,
+            again: true,
+            brokered: false,
+            behind: true,
+            waited: true,
+        }))
     }
 
     /// `stream`'s turn, begun: what ends it.
@@ -554,8 +632,20 @@ impl<H: Handler, S: EventRead + 'static> Step for Reader<H, S> {
                 _ => false,
             };
             let outcome = (!as_it_was).then(|| ended.outcome());
+            let is_past = answer.is_none() && matches!(turned, Turned::To { .. });
+            let behind = match request.goes_on && is_past {
+                true => {
+                    let behind = Box::pin(self.behind(&stream, &request));
+                    unless_panicked(behind).await.unwrap_or_else(|| {
+                        let turned = Turned::Away(CodedError::panicked());
+                        let answer = None;
+                        Some(Called { turned, answer })
+                    })
+                }
+                false => None,
+            };
             Answered {
-                answer: Ok(Called { turned, answer }),
+                answer: Ok(behind.unwrap_or(Called { turned, answer })),
                 outcome,
             }
         })

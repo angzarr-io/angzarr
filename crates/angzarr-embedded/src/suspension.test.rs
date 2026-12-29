@@ -167,7 +167,8 @@ impl Alerts {
             match report {
                 Report::Suspended { subscription } => alerts.0.push(subscription.to_string()),
                 Report::Failed(failed) => {
-                    alerts.1 += usize::from(failed.outcome == Outcome::DeadLettered);
+                    alerts.1 +=
+                        usize::from(failed.outcome == Outcome::DeadLettered { behind: false });
                 }
                 Report::Released { .. } => {}
             }

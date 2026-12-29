@@ -235,6 +235,18 @@ pub trait Handler: MaybeSend + MaybeSync + 'static {
         Missed::default()
     }
 
+    /// Whether the handler went on past the event of `stream` at `sequence` though that
+    /// failed, and is to be given it now that an operator puts it back
+    /// ([`Hub::put_back`]). Asked where its position is past the event.
+    fn left_behind<'a>(
+        &'a self,
+        stream: &'a StreamKey,
+        sequence: u64,
+    ) -> BoxFuture<'a, Result<bool, StoreError>> {
+        let _ = (stream, sequence);
+        Box::pin(std::future::ready(Ok(false)))
+    }
+
     /// `stream` is held for `error`: what the handler needs is away
     /// ([`Handled::Away`]), a read of the hub's own failed, or an event is
     /// missing. `next` is the event it is held at, none where the handler's position is
@@ -363,6 +375,8 @@ pub struct Book {
     again: bool,
     /// As of [`Book::is_brokered`].
     brokered: bool,
+    /// As of [`Book::is_behind`].
+    behind: bool,
     /// As of [`Book::trace`].
     traces: Traces,
     /// As of [`Book::take_step`].
@@ -395,6 +409,13 @@ impl Book {
     /// elsewhere may take.
     pub fn is_brokered(&self) -> bool {
         self.brokered
+    }
+
+    /// Whether its one event is one that the handler went on past
+    /// ([`Handler::left_behind`]): the position stays where it is, and no
+    /// [`Book::mark`] of it is written.
+    pub fn is_behind(&self) -> bool {
+        self.behind
     }
 
     /// The trace that its event at `sequence` is handled in, if any is known: that of
@@ -636,7 +657,9 @@ impl<H: Handler> Hub<H> {
     /// is answered before that and has no part in it: what follows is handed in turns
     /// of its own, whether or not the operator stays, and one that fails is a failure
     /// like any other. A handler that was past the event already has nothing put back,
-    /// and nothing is owed.
+    /// and nothing is owed; but one that left it behind ([`Handler::left_behind`]) is
+    /// given that event alone, in the stream's turn, and a failure of it holds nothing.
+    /// Its answer is then the event's, and none where the event is gone.
     ///
     /// # Errors
     ///
