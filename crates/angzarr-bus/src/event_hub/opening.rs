@@ -38,6 +38,12 @@ pub(super) trait Waits: MaybeSend + MaybeSync + 'static {
         limit: usize,
     ) -> BoxFuture<'a, Result<Vec<(Cover, u64)>, StoreError>>;
 
+    /// Once there is a use in taking up further streams: whoever has them has to have what
+    /// each of them needs.
+    fn there(&self) -> BoxFuture<'_, ()> {
+        Box::pin(std::future::ready(()))
+    }
+
     /// That cannot be read, for `error`, `failures` reads in a row having failed before this
     /// one. It is read again after a delay.
     fn unlisted(&self, error: &StoreError, failures: u32) {
@@ -116,6 +122,7 @@ where
         loop {
             let room = STREAMS - in_hand.len();
             if !all_named && room > 0 {
+                self.waits.there().await;
                 let page = self.page(after.as_ref(), room).await;
                 after = page.last().and_then(|(last, _)| last.try_into().ok());
                 all_named = page.len() < room || after.is_none();

@@ -387,6 +387,30 @@ fn what_a_crash_left_goes_out_at_the_next_start() {
     assert_eq!((world.waiting(1), world.waiting(2)), (vec![], vec![]));
 }
 
+/// Why (race review D4): after a long outage every stream may have something that waits. A start
+/// that took them all up while the broker is still away would hold each in memory, and try and
+/// read each again after every pause. It keeps to those it has, and goes on by itself.
+#[test]
+fn a_start_takes_up_no_further_streams_until_the_broker_is_back() {
+    let world = World::new();
+    world.broker.away(true);
+    for n in 0..600 {
+        drop(saved_on(&world.store, &one_of_many(n), 1, None));
+    }
+    let mut copy = world.copy();
+    copy.run();
+    assert_eq!(world.broker.attempts(), 256);
+    let mut held = copy.held().len();
+    for _ in 0..8 {
+        world.pass(TimeLimit::from(RETRY.max).into(), [&mut copy]);
+        held = held.max(copy.held().len());
+    }
+    assert_eq!(held, 256, "and none more after a pause");
+    world.broker.away(false);
+    world.pass(TimeLimit::from(RETRY.max).into(), [&mut copy]);
+    assert_eq!(locked(&world.broker.0).taken.len(), 600);
+}
+
 /// Why (C-2473): the broker has the event, and the store did not take the removal. The event is
 /// sent again: a repeat, which receivers drop, never a loss.
 #[test]

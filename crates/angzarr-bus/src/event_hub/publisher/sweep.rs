@@ -2,9 +2,11 @@
 
 use std::collections::BTreeMap;
 use std::convert::Infallible;
+use std::future::poll_fn;
 use std::ops::Range;
 use std::pin::pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::task::{Poll, Waker};
 
 use angzarr_ports::trace::{brought, TraceContext};
 use angzarr_ports::{
@@ -29,6 +31,8 @@ pub(super) struct Sweeper<B, S> {
     publishing: Publishing<B, S>,
     time: Arc<dyn Time>,
     mail: Mutex<Mail>,
+    /// The start, while it waits for the broker to be back.
+    starting: Mutex<Option<Waker>>,
 }
 
 /// The events that a turn had to read.
@@ -58,7 +62,13 @@ impl<B, S> Sweeper<B, S> {
             publishing,
             time,
             mail: Mutex::default(),
+            starting: Mutex::default(),
         }
+    }
+
+    /// The start waits for the broker to be back.
+    fn starting(&self) -> MutexGuard<'_, Option<Waker>> {
+        self.starting.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// What it knows. Nothing panics under the lock with it half-changed.
@@ -239,7 +249,11 @@ where
             let Ok(stream) = StreamKey::try_from(&behind.stream) else {
                 return Outcome::Parked;
             };
-            self.turn(&stream).await
+            let how = self.turn(&stream).await;
+            if !self.mail().is_away() {
+                self.starting().take().into_iter().for_each(Waker::wake);
+            }
+            how
         })
     }
 
@@ -261,5 +275,17 @@ where
         let after = after.map(StreamKey::at);
         let store = &self.publishing.store;
         Box::pin(store.open_streams(&self.name, after, limit))
+    }
+
+    /// Once the broker is not away. The streams that are held try it again, so this ends
+    /// with the first of them that it takes something of, or that has nothing left.
+    fn there(&self) -> BoxFuture<'_, ()> {
+        Box::pin(poll_fn(|cx| {
+            *self.starting() = Some(cx.waker().clone());
+            match self.mail().is_away() {
+                true => Poll::Pending,
+                false => Poll::Ready(()),
+            }
+        }))
     }
 }
