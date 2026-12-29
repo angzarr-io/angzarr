@@ -4,5 +4,4 @@
 mod digest;
 mod export;
 mod import;
-mod old_keys;
 mod same_bytes;

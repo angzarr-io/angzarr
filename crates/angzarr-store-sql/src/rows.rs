@@ -189,7 +189,7 @@ fn failure(
 ) -> Result<LetterFailure, &'static str> {
     let why = match kind.as_str() {
         "transport" => Any::decode(why.as_slice()).map(Why::Transport),
-        "reasons" => DiagnosticList::decode(why.as_slice()).map(Why::stored),
+        "reasons" => DiagnosticList::decode(why.as_slice()).map(Why::Reasons),
         _ => return Err(kind_column),
     };
     Ok(LetterFailure {

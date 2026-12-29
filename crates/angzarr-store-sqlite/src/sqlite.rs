@@ -1325,10 +1325,6 @@ mod probe_write_tests;
 mod outbox_tests;
 
 #[cfg(test)]
-#[path = "old_keys.test.rs"]
-mod old_keys_tests;
-
-#[cfg(test)]
 #[path = "runtime_state.test.rs"]
 mod runtime_state_tests;
 

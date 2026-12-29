@@ -98,7 +98,6 @@ mod error;
 pub mod import;
 pub mod jitter;
 mod notify;
-mod old_keys;
 pub mod outbox;
 mod runtime_store;
 mod send;

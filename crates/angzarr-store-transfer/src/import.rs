@@ -378,7 +378,7 @@ impl<'p> Decoder<'p> {
         Ok(LetterFailure {
             at: self.instant(&f.at, line)?,
             why: match &f.why {
-                WhyRecord::Reasons(why) => Why::stored(self.message(&self.reasons, why, line)?),
+                WhyRecord::Reasons(why) => Why::Reasons(self.message(&self.reasons, why, line)?),
                 WhyRecord::Transport(why) => Why::Transport(self.any(why, line)?),
             },
         })

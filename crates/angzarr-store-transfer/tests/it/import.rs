@@ -28,13 +28,13 @@ fn uuid(n: u8) -> Uuid {
     Uuid::from_bytes([n; 16])
 }
 
-pub(crate) fn stream() -> StreamRef<'static> {
+fn stream() -> StreamRef<'static> {
     StreamRef::main("tasks", uuid(1))
 }
 
 /// The pool of an application that has angzarr's own types and Protobuf's
 /// `Duration`, which none of those uses.
-pub(crate) fn pool() -> DescriptorPool {
+fn pool() -> DescriptorPool {
     let field = |name: &str, number, kind: Type| FieldDescriptorProto {
         name: Some(name.to_string()),
         number: Some(number),
@@ -121,7 +121,7 @@ async fn source() -> MemoryStore {
     store
 }
 
-pub(crate) async fn exported<S: Export + Migrations>(store: &S) -> Vec<u8> {
+async fn exported<S: Export + Migrations>(store: &S) -> Vec<u8> {
     let mut out = Vec::new();
     export(store, &pool(), &mut out).await.unwrap();
     out.flush().unwrap();
@@ -599,7 +599,7 @@ async fn a_file_that_names_an_edition_is_refused() {
 
 /// A failure on the event at `sequence` of `stream`, first for a reason, then
 /// for a transport's.
-pub(crate) fn letter_on(stream: StreamRef<'static>, sequence: u64) -> Fails {
+fn letter_on(stream: StreamRef<'static>, sequence: u64) -> Fails {
     let mut failure = fails(stream, sequence, 3, 1);
     failure.event = page(sequence);
     failure.latest.why = Why::Transport(origin("cut off"));
