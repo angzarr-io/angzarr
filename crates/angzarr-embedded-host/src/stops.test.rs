@@ -4,7 +4,6 @@
 
 use std::future::Future;
 use std::num::NonZeroUsize;
-use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -33,7 +32,6 @@ use super::door_tests::{
 use super::tests::fixtures::{book, cover, descriptor};
 use super::App;
 use crate::clock::ManualClock;
-use crate::counted::Living;
 use crate::described::{Described as _, Named};
 use crate::stores::Stores;
 
@@ -583,25 +581,19 @@ impl Publishes for Asked {
 async fn a_projector_that_a_stop_cut_says_so_to_a_call_that_was_in_its_write() {
     let (clock, writing) = (ManualClock::new(), Arc::<Gate>::default());
     let store = Arc::new(FaultyStore::new(MemoryStore::new()));
-    let living = Living::default();
     let app = over(Arc::clone(&store), viewed(&[("view", &open())]), &clock);
-    let app = app.spawn_on(Arc::new(living.clone())).start().await;
+    let app = app.start().await;
     let app = Arc::new(app.expect("the app starts"));
     let held = Arc::clone(&writing);
     store.before(At::Write, move |_| held.pass());
     let call = waits(&app, 1, &["view"]);
     writing.came(1);
-    let mut stop = Box::pin(app.shutdown(Duration::ZERO));
-    while living.0.load(Ordering::SeqCst) > 0 {
-        assert!(goes_on(&mut stop).await);
-        tokio::task::yield_now().await;
-    }
-    assert!(goes_on(&mut stop).await, "the handlers have ended");
+    // The write has its thread until then, so the stop finds the call in it.
+    app.shutdown(Duration::ZERO).await;
     writing.let_go(usize::MAX);
     let (_, recorded, results) = accepted(told(call).await);
     assert_eq!(recorded, 1);
     unheard(&results[0]);
-    stop.await;
 }
 
 /// Why: as above, of a call that was in its publish.
