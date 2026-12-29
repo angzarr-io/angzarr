@@ -75,7 +75,8 @@ _dev-image-check:
 # angzarr-embedded, angzarr-embedded-host and angzarr-store-sqlite built
 # without dev-dependencies (a probe crate on their default features, run),
 # `Purge::purge`, `Kernel::delete_stream` and `App::delete_stream` each answer
-# that purge is not enabled and leave the stream as it was. Their own tests build with
+# that purge is not enabled and leave the stream as it was, and a handler that
+# declares deletes is refused where it is registered. Their own tests build with
 # purge on, so only this sees the plain build.
 [no-exit-message]
 plain-purge:

@@ -36,9 +36,6 @@ use crate::payload::type_name;
 use crate::watched::within;
 use crate::DiagnosticToWire as _;
 
-/// Whether this build can delete.
-const ENABLED: bool = cfg!(feature = "purge");
-
 impl Kernel {
     /// The one stream that `request` names deleted
     /// (`StreamAdminService.DeleteStream`): deleted now or before, moved on
@@ -380,9 +377,7 @@ pub(super) fn is_delete(message: &Checked) -> bool {
 impl Run<'_> {
     /// `deletes`, those of `turn`'s answers, once everything else of them is
     /// answered: the stream that the event is on last, and not while another
-    /// is not deleted. A build that cannot delete sends none, and logs each: the
-    /// handler asked for what this build is not to do, which is no failure of
-    /// its event. None is sent either if the event was deleted meanwhile: what a
+    /// is not deleted. None is sent if the event was deleted meanwhile: what a
     /// delete removes nothing brings back, and the handler goes on from the
     /// delete that overtook it. The store is asked for that only where there is a
     /// delete to send, or a message found the stream over.
@@ -400,13 +395,8 @@ impl Run<'_> {
         let deletes = deletes.into_iter().map(|one| one.identify());
         let (last, first): (Vec<_>, Vec<_>) = deletes.partition(own);
         let none = first.is_empty() && last.is_empty();
-        if (self.over || (ENABLED && !none)) && self.event_gone(port, turn).await? {
+        if (self.over || !none) && self.event_gone(port, turn).await? {
             return Ok(Reacted::Deleted);
-        }
-        if !ENABLED {
-            let deletes = first.iter().chain(&last);
-            deletes.for_each(log::delete_not_sent);
-            return Ok(Reacted::Sent);
         }
         for deletes in [first, last] {
             let mut failed = None;

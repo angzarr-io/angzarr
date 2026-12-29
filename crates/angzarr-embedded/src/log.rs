@@ -779,20 +779,6 @@ pub(crate) fn fact_not_taken(
     );
 }
 
-/// `delete`, an event handler's, that this build is not made to do.
-pub(crate) fn delete_not_sent(delete: &Identified) {
-    let reason = angzarr_proto::v1::AngzarrReason::PurgeNotEnabled.as_str_name();
-    tracing::warn!(
-        target: COMMAND,
-        parent: None,
-        stream = %cover_text(delete.cover()),
-        command_type = %type_name(&delete.payload().type_url),
-        command_id = %delete.command_id(),
-        reason,
-        "a delete, in a build that deletes nothing",
-    );
-}
-
 /// `program` ended while the events of `streams` were open there: none of them loses
 /// a try, and each is given again alone.
 pub(crate) fn ended_with_several(program: &str, streams: &[Cover]) {
